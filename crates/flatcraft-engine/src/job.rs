@@ -1945,8 +1945,7 @@ pub fn restrict(
     }
     // The bridges that hold a kept object in the whole job come along:
     // they cut nothing themselves, but keep its cut as it is there. What
-    // they hold is read from the whole cut, not from the hosts a bridge
-    // last recorded, which a change of its host does not update.
+    // they hold is read from the whole cut itself, at this knife.
     if doc.objects.iter().any(|o| o.bridge.is_some()) {
         let whole = crate::commands::bridge::bridged_cut(doc, knife, seed);
         if let Some(layer) = whole.bridges.as_deref() {

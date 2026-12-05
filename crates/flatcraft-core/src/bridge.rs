@@ -29,7 +29,9 @@ pub struct Bridge {
     /// True while the program placed it (Auto bridges).
     #[serde(default)]
     pub auto: bool,
-    /// The objects this bridge holds on to.
+    /// The objects this bridge holds on to in the cut: kept up to date by
+    /// the engine's follow pass whenever an object under it changes, and
+    /// read by following, Auto groups and Auto bridges' Replace.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<ObjectId>,
     /// What the bridge last followed, so a change can be told from none.

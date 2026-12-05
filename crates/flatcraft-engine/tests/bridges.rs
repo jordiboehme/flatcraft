@@ -1649,7 +1649,15 @@ fn a_deleted_host_leaves_the_list() {
     let mut s = session(&d);
     let (a, c, b) = two_squares(&mut s);
     run(&mut s, "object.delete", json!({ "ids": [a] }));
-    assert_eq!(hosts(&s, b), vec![c]);
+    // Its other end now lies on the open sheet, so it holds no place: its
+    // hosts are what it holds in the cut.
+    let live: Vec<u64> = layer(&cut(&s))
+        .hosts_of(ObjectId(b))
+        .iter()
+        .map(|h| h.0)
+        .collect();
+    assert_eq!(hosts(&s, b), live);
+    assert!(!live.contains(&a) && !live.contains(&c), "{live:?}");
 }
 
 #[test]
@@ -1834,6 +1842,65 @@ fn arrange_once_carries_bridges_and_never_packs_them() {
 }
 
 #[test]
+fn a_bridge_follows_a_stencil_it_started_to_hold() {
+    let d = dirs();
+    let mut s = session(&d);
+    // On Pieces the counter is no waste: the bridge holds nothing yet.
+    let o = o_ring(&mut s, "pieces");
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    assert!(hosts(&s, b).is_empty());
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [o], "keep": "stencil" }),
+    );
+    assert_eq!(hosts(&s, b), vec![o], "it holds the O now");
+    let before = placed(&s, b);
+    let at = placement(&s, o);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [o], "dx_mm": 30.0, "dy_mm": 10.0 }),
+    );
+    let d = placement(&s, o) * at.inverse();
+    assert!(
+        same_points(&placed(&s, b), &moved(&before, d), 1e-9),
+        "it came along with the O"
+    );
+    assert_eq!(hosts(&s, b), vec![o]);
+    assert_eq!(layer(&cut(&s)).hosts_of(ObjectId(b)), vec![ObjectId(o)]);
+    // Back to Pieces it holds nothing, and stays when the O moves.
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [o], "keep": "pieces" }),
+    );
+    assert!(hosts(&s, b).is_empty());
+    let here = placed(&s, b);
+    run(&mut s, "object.move", json!({ "ids": [o], "dx_mm": 20.0 }));
+    assert!(same_points(&placed(&s, b), &here, 0.0), "it stays");
+}
+
+#[test]
+fn auto_arrange_folds_a_bridge_that_started_to_hold() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "pieces");
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [o], "keep": "stencil" }),
+    );
+    let g = run(&mut s, "group.auto_arrange", json!({ "ids": [o] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let units = children_of(&s, g);
+    assert_eq!(units.len(), 1, "one unit");
+    assert_eq!(split(&s, units[0]), (vec![b], vec![o]));
+}
+
+#[test]
 fn align_moves_a_selected_bridge() {
     let d = dirs();
     let mut s = session(&d);
@@ -1881,9 +1948,10 @@ fn a_selection_send_keeps_a_bridge_its_host_grew_under() {
     assert!(hosts(&s, b).is_empty());
     // Twice the size, the counter reaches under the bridge.
     run(&mut s, "object.scale", json!({ "ids": [o], "factor": 2.0 }));
-    assert!(
-        hosts(&s, b).is_empty(),
-        "a scale is no change of the bridge"
+    assert_eq!(
+        hosts(&s, b),
+        vec![o],
+        "its hosts are what it holds now, as in the cut"
     );
     assert_eq!(layer(&cut(&s)).hosts_of(ObjectId(b)), vec![ObjectId(o)]);
     let all = run(&mut s, "job.send", json!({}))["toolpaths"]

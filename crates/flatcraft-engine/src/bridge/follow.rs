@@ -22,15 +22,26 @@
 //! exactly as it was, so the motion of a host whose placement is
 //! unchanged is exactly the identity, and such a bridge is not written.
 //!
-//! The hosts of a changed bridge come from the waste of the cut, which no
-//! bridge changes: when every other object is as in the seed geometry,
-//! the seed's waste serves and no cut is built.
+//! A bridge's `hosts` are what it holds in the cut, as the cut, the
+//! selection send, Auto groups and Auto bridges' Replace read it: they
+//! are found again before the record whenever an object under the
+//! bridge changed for the cut since `before` (placed, shown, cut or kept
+//! another way, a new shape, added or deleted), so a bridge that starts
+//! to hold a stencil follows it from then on. A host carried along with
+//! its bridge by the same motion changes nothing it holds, so a drag
+//! finds nothing again. Finding them never changes `auto`: a change of
+//! the host is no change of the bridge by hand.
+//!
+//! The hosts come from the waste of the cut, which no bridge changes:
+//! when every other object is as in the seed geometry, the seed's waste
+//! serves and no cut is built; else one cut is built for the pass.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use flatcraft_core::bridge::{Basis, Bridge, Followed};
 use flatcraft_core::document::{Document, Object, ObjectId};
-use kurbo::{Affine, Point};
+use kurbo::{Affine, Point, Rect};
 
 use super::object::{placed_points, points_box};
 use super::span::{self, Waste};
@@ -54,13 +65,14 @@ enum Step {
 }
 
 /// Brings every bridge of `doc` up to date with its hosts (see the module
-/// documentation). `knife` cuts what has to be cut to find hosts again;
-/// `seed` is an earlier cut whose waste serves while only bridges
-/// changed.
-pub fn follow(doc: &mut Document, knife: Knife, seed: Option<Arc<CutGeometry>>) {
+/// documentation). `before` is the document before the command; `knife`
+/// cuts what has to be cut to find hosts again; `seed` is an earlier cut
+/// whose waste serves while only bridges changed.
+pub fn follow(doc: &mut Document, before: &Document, knife: Knife, seed: Option<Arc<CutGeometry>>) {
     if !doc.objects.iter().any(|o| o.bridge.is_some()) {
         return;
     }
+    let changed = changed_since(before, doc);
     // The objects and the waste, worked out once and only when a bridge
     // needs its hosts again. Only bridges change here, so they stay true.
     let mut found: Option<(Vec<JobObject>, Arc<Waste>)> = None;
@@ -79,28 +91,30 @@ pub fn follow(doc: &mut Document, knife: Knife, seed: Option<Arc<CutGeometry>>) 
                     .copied()
                     .filter(|h| doc.get(*h).is_some())
                     .collect();
-                let step = step(doc, o, b, basis, &left);
-                (left, step)
+                let (step, motion) = step(doc, o, b, basis, &left);
+                (left, step, motion)
             })
         };
-        if let Some((left, step)) = step {
+        if let Some((left, step, motion)) = step {
             let o = &mut doc.objects[i];
             if let Some(b) = o.bridge.as_mut()
                 && left.len() != b.hosts.len()
             {
-                b.hosts = left;
+                b.hosts.clone_from(&left);
             }
-            match step {
-                Step::Leave => {}
-                Step::Carry(placement) => {
-                    o.transform = transform_of(placement, o.local_bounds);
-                }
-                Step::Rehost => {
-                    let (objects, waste) =
-                        found.get_or_insert_with(|| objects_and_waste(doc, knife, seed.clone()));
-                    let hosts = hosts_now(&doc.objects[i], objects, waste);
-                    if let Some(b) = doc.objects[i].bridge.as_mut() {
+            let rehost = matches!(step, Step::Rehost);
+            if let Step::Carry(placement) = step {
+                o.transform = transform_of(placement, o.local_bounds);
+            }
+            if rehost || held_may_change(&doc.objects[i], &changed, &left, motion) {
+                let (objects, waste) =
+                    found.get_or_insert_with(|| objects_and_waste(doc, knife, seed.clone()));
+                let hosts = hosts_now(&doc.objects[i], objects, waste);
+                if let Some(b) = doc.objects[i].bridge.as_mut() {
+                    if rehost {
                         b.auto = false;
+                    }
+                    if b.hosts != hosts {
                         b.hosts = hosts;
                     }
                 }
@@ -111,8 +125,15 @@ pub fn follow(doc: &mut Document, knife: Knife, seed: Option<Arc<CutGeometry>>) 
 }
 
 /// What the bridge `o` (its value `b`, its basis `basis`, its hosts that
-/// are still there `hosts`) needs.
-fn step(doc: &Document, o: &Object, b: &Bridge, basis: &Followed, hosts: &[ObjectId]) -> Step {
+/// are still there `hosts`) needs, and the motion it made with all its
+/// hosts as one piece, if it did.
+fn step(
+    doc: &Document,
+    o: &Object,
+    b: &Bridge,
+    basis: &Followed,
+    hosts: &[ObjectId],
+) -> (Step, Option<Affine>) {
     // The motion of each host since the record; `None` for a host the
     // basis does not know.
     let moves: Option<Vec<Affine>> = hosts
@@ -138,24 +159,125 @@ fn step(doc: &Document, o: &Object, b: &Bridge, basis: &Followed, hosts: &[Objec
     if unchanged {
         return match common {
             Some(d) if d != Affine::IDENTITY && rigid(d) => {
-                Step::Carry(d * o.transform.affine(o.local_bounds))
+                (Step::Carry(d * o.transform.affine(o.local_bounds)), Some(d))
             }
-            _ => Step::Leave,
+            _ => (Step::Leave, None),
         };
     }
     // Moved with its hosts, as one piece: placed where the hosts' motion
     // puts it, with the same width.
-    let alike = common.filter(|d| similar(*d)).is_some_and(|d| {
+    let alike = common.filter(|d| similar(*d)).filter(|d| {
         let was = basis_placed(basis);
         let now = placed_points(o);
         b.width_mm == basis.width_mm
             && was.len() == now.len()
             && was.iter().zip(&now).all(|(p, q)| {
-                let p = d * Point::new(p[0], p[1]);
+                let p = *d * Point::new(p[0], p[1]);
                 (p.x - q[0]).abs() <= ALIKE_MM && (p.y - q[1]).abs() <= ALIKE_MM
             })
     });
-    if alike { Step::Leave } else { Step::Rehost }
+    match alike {
+        Some(d) => (Step::Leave, Some(d)),
+        None => (Step::Rehost, None),
+    }
+}
+
+/// An object that is not a bridge and changed for the cut since the
+/// document before the command.
+struct Changed {
+    id: ObjectId,
+    /// Where it was and where it is now, those of the two it has.
+    boxes: Vec<Rect>,
+    /// Its motion, when nothing but its placement changed.
+    moved: Option<Affine>,
+}
+
+/// The objects that are not bridges and changed for the cut from
+/// `before` to `doc`: added, deleted, or placed, shown, cut or kept
+/// another way, or with another shape.
+fn changed_since(before: &Document, doc: &Document) -> Vec<Changed> {
+    let was: BTreeMap<ObjectId, &Object> = before
+        .objects
+        .iter()
+        .filter(|o| o.bridge.is_none())
+        .map(|o| (o.id, o))
+        .collect();
+    let mut out = Vec::new();
+    for o in doc.objects.iter().filter(|o| o.bridge.is_none()) {
+        match was.get(&o.id) {
+            None => out.push(Changed {
+                id: o.id,
+                boxes: vec![placed_box(o)],
+                moved: None,
+            }),
+            Some(w) if !same_for_cut(w, o) || w.transform != o.transform => {
+                let only_moved = same_for_cut(w, o);
+                out.push(Changed {
+                    id: o.id,
+                    boxes: vec![placed_box(w), placed_box(o)],
+                    moved: only_moved.then(|| placement(o) * placement(w).inverse()),
+                });
+            }
+            Some(_) => {}
+        }
+    }
+    for w in was.values() {
+        if doc.get(w.id).is_none() {
+            out.push(Changed {
+                id: w.id,
+                boxes: vec![placed_box(w)],
+                moved: None,
+            });
+        }
+    }
+    out
+}
+
+/// True when `a` and `b` give the same cut but for where they are placed.
+fn same_for_cut(a: &Object, b: &Object) -> bool {
+    a.visible == b.visible
+        && a.cut_enabled == b.cut_enabled
+        && a.cut == b.cut
+        && a.keep == b.keep
+        && a.local_bounds == b.local_bounds
+        && a.test_pattern == b.test_pattern
+        && (Arc::ptr_eq(&a.geometry, &b.geometry) || a.geometry == b.geometry)
+}
+
+/// The box of object `o` on the mat.
+fn placed_box(o: &Object) -> Rect {
+    placement(o).transform_rect_bbox(o.local_bounds)
+}
+
+/// True when what the bridge `o` holds may have changed: an object under
+/// its band changed for the cut, unless it is one of its hosts `hosts`
+/// that only moved by `motion`, the motion the bridge made with them.
+fn held_may_change(
+    o: &Object,
+    changed: &[Changed],
+    hosts: &[ObjectId],
+    motion: Option<Affine>,
+) -> bool {
+    if changed.is_empty() {
+        return false;
+    }
+    let Some(b) = &o.bridge else {
+        return false;
+    };
+    let Some(band) = points_box(&placed_points(o)) else {
+        return false;
+    };
+    let band = band.inflate(b.width_mm / 2.0, b.width_mm / 2.0);
+    let touches =
+        |r: &Rect| r.x0 <= band.x1 && band.x0 <= r.x1 && r.y0 <= band.y1 && band.y0 <= r.y1;
+    changed
+        .iter()
+        .filter(|c| c.boxes.iter().any(touches))
+        .any(|c| {
+            let carried = hosts.contains(&c.id)
+                && matches!((c.moved, motion), (Some(m), Some(d)) if close(m, d));
+            !carried
+        })
 }
 
 /// Where object `o` is placed: local mm to mat mm.
@@ -354,5 +476,59 @@ pub(crate) mod tests {
         run(&mut s, "object.rename", json!({ "id": o, "name": "O" }));
         run(&mut s, "object.move", json!({ "ids": [b], "dy_mm": 0.1 }));
         assert_eq!(BUILDS.with(std::cell::Cell::get), 1);
+    }
+
+    #[test]
+    fn a_drag_of_a_host_builds_no_cut_geometry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path());
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M0 10A10 10 0 1 0 20 10A10 10 0 1 0 0 10Z M4 10A6 6 0 1 0 16 10A6 6 0 1 0 4 10Z"/></svg>"#;
+        let o = run(
+            &mut s,
+            "object.import_svg",
+            json!({ "svg": svg, "name": "o" }),
+        )["id"]
+            .as_u64()
+            .unwrap();
+        run(
+            &mut s,
+            "object.move",
+            json!({ "ids": [o], "x_mm": 50.0, "y_mm": 50.0 }),
+        );
+        run(
+            &mut s,
+            "object.set_keep",
+            json!({ "ids": [o], "keep": "stencil" }),
+        );
+        let b = run(
+            &mut s,
+            "object.add_bridge",
+            json!({ "points_mm": [[46.0, 60.0], [56.0, 60.0]] }),
+        )["id"]
+            .as_u64()
+            .unwrap();
+        let hosts = |s: &Session| {
+            s.doc()
+                .document
+                .get(ObjectId(b))
+                .and_then(|o| o.bridge.as_ref())
+                .unwrap()
+                .hosts
+                .clone()
+        };
+        assert_eq!(hosts(&s), vec![ObjectId(o)]);
+        s.cut_geometry().unwrap();
+        BUILDS.with(|n| n.set(0));
+        for ids in [vec![o], vec![o, b]] {
+            for _ in 0..20 {
+                run(
+                    &mut s,
+                    "object.move",
+                    json!({ "ids": ids, "dx_mm": 0.1, "coalesce_key": "drag" }),
+                );
+            }
+        }
+        assert_eq!(BUILDS.with(std::cell::Cell::get), 0);
+        assert_eq!(hosts(&s), vec![ObjectId(o)]);
     }
 }

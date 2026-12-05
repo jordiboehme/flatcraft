@@ -1399,7 +1399,7 @@ impl Session {
             let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::auto_group::pass::run(document, &before, knife, true);
                 crate::offset::follow::follow(document);
-                crate::bridge::follow::follow(document, knife, seed);
+                crate::bridge::follow::follow(document, &before, knife, seed);
             }));
             if passes.is_err() {
                 state.restore_document(before);
@@ -1585,7 +1585,7 @@ impl Session {
                     }
                 }
                 // Bridges follow their hosts, wherever the passes put them.
-                crate::bridge::follow::follow(document, knife, seed);
+                crate::bridge::follow::follow(document, &before, knife, seed);
                 (resets, detached)
             }));
             let Ok((resets, detached)) = passes else {
