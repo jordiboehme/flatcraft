@@ -2132,11 +2132,14 @@ fn edit_shapes_is_refused_on_text() {
 /// point, with whether it is closed.
 fn sorted_paths(s: &Session, ids: &[u64]) -> Vec<(Vec<Point>, bool)> {
     let mut all: Vec<(Vec<Point>, bool)> = ids.iter().flat_map(|id| paths_on_mat(s, *id)).collect();
-    all.sort_by(|a, b| {
-        (a.0[0].x, a.0[0].y, a.0.len())
-            .partial_cmp(&(b.0[0].x, b.0[0].y, b.0.len()))
-            .unwrap()
-    });
+    // By the first point, to a tenth of a micrometre: paths read back in
+    // f32 differ below that, and a centre line's stem and the crossbar
+    // that leaves it start on the same x.
+    let key = |p: &(Vec<Point>, bool)| {
+        let r = |v: f64| (v * 1e4).round() as i64;
+        (r(p.0[0].x), r(p.0[0].y), p.0.len())
+    };
+    all.sort_by_key(key);
     all
 }
 

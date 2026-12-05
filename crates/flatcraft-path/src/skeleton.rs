@@ -1031,6 +1031,7 @@ impl Graph {
     fn finish(self, grid: &Raster, edge: &SegmentGrid, options: &SkeletonOptions) -> Skeleton {
         let deg = self.degrees();
         let size = grid.size;
+        let pen = !options.extend_ends;
         // Junction positions: the mean of their pixels.
         let mut junction_of = vec![None; self.nodes.len()];
         let mut junctions: Vec<[f64; 2]> = Vec::new();
@@ -1048,7 +1049,15 @@ impl Graph {
                     .iter()
                     .map(|&q| grid.pixels[q].dist)
                     .fold(0.0, f64::max);
-                junction_reach.push(2.0 * deepest + 2.0 * size);
+                // Within it the pixels say little. For a knife, twice the
+                // junction's disc; a pen line keeps the chain from just
+                // outside the disc, so a curve that meets a bar stays a
+                // curve.
+                junction_reach.push(if pen {
+                    deepest + 2.0 * size
+                } else {
+                    2.0 * deepest + 2.0 * size
+                });
             }
         }
         let reach = 2.0 * options.max_half_width + 2.0 * size;
@@ -1097,6 +1106,9 @@ impl Graph {
             };
             let pts: Vec<[f64; 2]> = pixels.iter().map(|&q| self.at[q]).collect();
             let n = pts.len();
+            // The points whose centring failed (their middle lies far off
+            // the pixel): a pen line runs past them, as past a junction.
+            let mut failed = vec![false; n];
             let mut centred: Vec<[f64; 2]> = (0..n)
                 .map(|k| {
                     let p = pts[k];
@@ -1125,6 +1137,7 @@ impl Graph {
                             if (mid[0] - p[0]).hypot(mid[1] - p[1]) <= 2.0 * size {
                                 mid
                             } else {
+                                failed[k] = true;
                                 p
                             }
                         }
@@ -1145,7 +1158,7 @@ impl Graph {
             // Inside a junction's reach the pixels say little: the line
             // runs straight from the last centred point to the junction.
             let keep: Vec<[f64; 2]> = (0..n)
-                .filter(|&k| k == 0 || k == n - 1 || !near_junction(pts[k]))
+                .filter(|&k| k == 0 || k == n - 1 || !(near_junction(pts[k]) || (pen && failed[k])))
                 .map(|k| centred[k])
                 .collect();
             let mut points = simplify(&keep, size / 2.0);
@@ -1172,9 +1185,79 @@ impl Graph {
             }
             branches.push(Branch { points, start, end });
         }
-        Skeleton {
+        let mut s = Skeleton {
             branches,
             junctions,
+        };
+        if pen {
+            s.straighten_junctions();
+        }
+        s
+    }
+}
+
+impl Skeleton {
+    /// Moves each junction onto the straight run through it: the two
+    /// branches that leave it most nearly opposite (their directions'
+    /// dot product below -0.9). The junction goes to its foot on the line
+    /// through the nearest kept point of each, and every branch ending
+    /// there follows. The mean of the junction's pixels lies off that run
+    /// towards the third arm, which bends a stem into a crossbar.
+    fn straighten_junctions(&mut self) {
+        for j in 0..self.junctions.len() {
+            let at = self.junctions[j];
+            // (branch, at its start, its nearest kept point).
+            let mut ends: Vec<(usize, bool, [f64; 2])> = Vec::new();
+            for (k, b) in self.branches.iter().enumerate() {
+                let n = b.points.len();
+                if n < 2 {
+                    continue;
+                }
+                if b.start == End::Junction(j) {
+                    ends.push((k, true, b.points[1]));
+                }
+                if b.end == End::Junction(j) {
+                    ends.push((k, false, b.points[n - 2]));
+                }
+            }
+            let dir = |q: [f64; 2]| {
+                let (dx, dy) = (q[0] - at[0], q[1] - at[1]);
+                let len = dx.hypot(dy);
+                (len > 0.0).then(|| [dx / len, dy / len])
+            };
+            let mut best: Option<(f64, usize, usize)> = None;
+            for a in 0..ends.len() {
+                for c in a + 1..ends.len() {
+                    let (Some(u), Some(v)) = (dir(ends[a].2), dir(ends[c].2)) else {
+                        continue;
+                    };
+                    let d = u[0] * v[0] + u[1] * v[1];
+                    if best.is_none_or(|(bd, _, _)| d < bd) {
+                        best = Some((d, a, c));
+                    }
+                }
+            }
+            let Some((_, a, c)) = best.filter(|(d, _, _)| *d < -0.9) else {
+                continue;
+            };
+            let (p, q) = (ends[a].2, ends[c].2);
+            let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+            let len2 = dx * dx + dy * dy;
+            if len2 == 0.0 {
+                continue;
+            }
+            let t = ((at[0] - p[0]) * dx + (at[1] - p[1]) * dy) / len2;
+            let foot = [p[0] + dx * t, p[1] + dy * t];
+            self.junctions[j] = foot;
+            for &(k, start, _) in &ends {
+                let points = &mut self.branches[k].points;
+                let n = points.len();
+                if start {
+                    points[0] = foot;
+                } else {
+                    points[n - 1] = foot;
+                }
+            }
         }
     }
 }
@@ -1522,6 +1605,62 @@ mod tests {
                     .any(|e| (e[0] - tip[0]).hypot(e[1] - tip[1]) < 0.4),
                 "{tip:?} {ends:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_pen_line_runs_straight_through_a_junction() {
+        // An H: stems 2 wide, a crossbar 1.6 thick. The middle of the
+        // stems is x = 1 and x = 11; the crossbar ends on them.
+        let h = [vec![
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 9.2],
+            [10.0, 9.2],
+            [10.0, 0.0],
+            [12.0, 0.0],
+            [12.0, 20.0],
+            [10.0, 20.0],
+            [10.0, 10.8],
+            [2.0, 10.8],
+            [2.0, 20.0],
+            [0.0, 20.0],
+        ]];
+        let o = SkeletonOptions {
+            extend_ends: false,
+            pixels_per_width: 32.0,
+            ..SkeletonOptions::new(2.5)
+        };
+        let s = skeleton(&h, &o).unwrap();
+        // A pixel: the mean width over 32.
+        let (area, edge) = (2.0 * 2.0 * 20.0 + 8.0 * 1.6, ring_length(&h[0]));
+        let px = 2.0 * area / edge / 32.0;
+        let lines = s.joined();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        for x in [1.0, 11.0] {
+            let stem = lines
+                .iter()
+                .find(|l| l.iter().all(|p| (p[0] - x).abs() < 0.5))
+                .unwrap_or_else(|| panic!("no stem at {x}: {lines:?}"));
+            for p in stem {
+                assert!((p[0] - x).abs() <= px, "{p:?} off the stem {x}");
+            }
+        }
+        for j in &s.junctions {
+            assert!(
+                (j[0] - 1.0).abs() <= px || (j[0] - 11.0).abs() <= px,
+                "junction {j:?} off its stem"
+            );
+        }
+        let bar = lines
+            .iter()
+            .find(|l| l.iter().all(|p| (p[1] - 10.0).abs() < 0.5))
+            .unwrap_or_else(|| panic!("no bar: {lines:?}"));
+        let xs: Vec<f64> = [bar[0], bar[bar.len() - 1]].iter().map(|p| p[0]).collect();
+        let (lo, hi) = (xs[0].min(xs[1]), xs[0].max(xs[1]));
+        assert!((lo - 1.0).abs() <= px && (hi - 11.0).abs() <= px, "{bar:?}");
+        for p in bar {
+            assert!((p[1] - 10.0).abs() <= px, "{p:?} off the bar");
         }
     }
 

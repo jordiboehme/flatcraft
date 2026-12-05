@@ -353,6 +353,160 @@ mod tests {
                 "{p:?}"
             );
         }
+        // The stems run straight through the crossbar, on their middles.
+        let xs = crossings(&face, 'H', 150.0);
+        assert_eq!(xs.len(), 4, "{xs:?}");
+        let stem = xs[1] - xs[0];
+        let middles = [(xs[0] + xs[1]) / 2.0, (xs[2] + xs[3]) / 2.0];
+        let stems: Vec<_> = lines
+            .iter()
+            .filter(|l| l.iter().any(|p| p[1] < 200.0) && l.iter().any(|p| p[1] > 500.0))
+            .collect();
+        assert_eq!(stems.len(), 2, "{lines:?}");
+        for l in stems {
+            let x = middles
+                .iter()
+                .copied()
+                .min_by(|a, b| (a - l[0][0]).abs().total_cmp(&(b - l[0][0]).abs()))
+                .unwrap();
+            for p in l {
+                assert!((p[0] - x).abs() < stem / 12.0, "{p:?} off the stem at {x}");
+            }
+        }
+    }
+
+    /// Where the outline of `c` crosses the height `y`, left to right.
+    fn crossings(face: &Face, c: char, y: f64) -> Vec<f64> {
+        let outline = glyph_outline(face, gid(face, c)).unwrap();
+        let across = kurbo::Line::new((-1000.0, y), (2000.0, y));
+        let mut xs: Vec<f64> = outline
+            .segments()
+            .flat_map(|s| {
+                s.intersect_line(across)
+                    .into_iter()
+                    .map(move |h| s.eval(h.segment_t).x)
+            })
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        xs
+    }
+
+    #[test]
+    fn the_e_follows_its_middle_without_steps() {
+        let face = semibold();
+        let cap = cap_units(&face);
+        let outline = glyph_outline(&face, gid(&face, 'e')).unwrap();
+        let lines = lines_of(centre_line(&face, gid(&face, 'e'), Trim::Auto, cap));
+        // The e's stroke, on its left side below the bar (about 40 to
+        // 172).
+        let stroke = crossings(&face, 'e', 200.0);
+        let stroke = stroke[1] - stroke[0];
+        assert!((100.0..160.0).contains(&stroke), "{stroke}");
+        // Where branches meet: a point that is on the lines twice (or an
+        // end that lies on another line's point).
+        let all: Vec<[f64; 2]> = lines.iter().flatten().copied().collect();
+        let meets: Vec<[f64; 2]> = all
+            .iter()
+            .filter(|p| all.iter().filter(|q| q == p).count() >= 2)
+            .copied()
+            .collect();
+        // And where the line turns sharply (over 40 degrees at one
+        // point): the e's right side turns into its bar there, and
+        // "across" means nothing at a corner, as at a junction.
+        let mut corners = meets.clone();
+        for l in &lines {
+            for w in l.windows(3) {
+                let (u, v) = (
+                    [w[1][0] - w[0][0], w[1][1] - w[0][1]],
+                    [w[2][0] - w[1][0], w[2][1] - w[1][1]],
+                );
+                let cos = (u[0] * v[0] + u[1] * v[1]) / (u[0].hypot(u[1]) * v[0].hypot(v[1]));
+                if cos < 40f64.to_radians().cos() {
+                    corners.push(w[1]);
+                }
+            }
+        }
+        let near_meet = |p: [f64; 2]| {
+            corners
+                .iter()
+                .any(|m| (m[0] - p[0]).hypot(m[1] - p[1]) < stroke / 2.0)
+        };
+        // How far `p` is off the middle across the line (direction `d`):
+        // half the difference of the edges on either side.
+        let off = |p: [f64; 2], d: [f64; 2]| -> Option<f64> {
+            let len = d[0].hypot(d[1]);
+            let n = [-d[1] / len, d[0] / len];
+            let side = |s: f64| {
+                let a = Point::new(p[0], p[1]);
+                let b = Point::new(p[0] + n[0] * s * 400.0, p[1] + n[1] * s * 400.0);
+                let ray = kurbo::Line::new(a, b);
+                outline
+                    .segments()
+                    .flat_map(|seg| {
+                        seg.intersect_line(ray)
+                            .into_iter()
+                            .map(|h| h.line_t * 400.0)
+                            .collect::<Vec<_>>()
+                    })
+                    .fold(f64::INFINITY, f64::min)
+            };
+            let (a, b) = (side(1.0), side(-1.0));
+            (a.is_finite() && b.is_finite()).then(|| (a - b).abs() / 2.0)
+        };
+        let mut worst: f64 = 0.0;
+        for l in &lines {
+            let n = l.len();
+            for k in 0..n.saturating_sub(1) {
+                let (a, b) = (l[k], l[k + 1]);
+                let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                let ends = [l[0], l[n - 1]];
+                let near_end = |q: [f64; 2]| {
+                    ends.iter()
+                        .any(|e| (e[0] - q[0]).hypot(e[1] - q[1]) < stroke / 2.0)
+                };
+                // The chord's middle and its first point.
+                for q in [mid, a] {
+                    if near_meet(q) || near_end(q) {
+                        continue;
+                    }
+                    if let Some(d) = off(q, [b[0] - a[0], b[1] - a[1]]) {
+                        worst = worst.max(d);
+                    }
+                }
+                // No step back and forth.
+                if k + 2 < n && !near_meet(l[k + 1]) && !near_meet(l[k + 2]) {
+                    let c = l[k + 2];
+                    let dot = (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]);
+                    assert!(dot > 0.0, "a zigzag at {b:?} in {l:?}");
+                }
+            }
+        }
+        eprintln!("e: worst {worst} units off the middle");
+        assert!(
+            worst < 0.01 * cap,
+            "{worst} units off the middle: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_sans_l_keeps_its_full_length() {
+        // Plex's "l": a stem 128 wide (x 74 to 202) whose bottom left is
+        // a round corner of radius 128 about (202, 126), with a foot to
+        // the right. A pen as wide as the stem fits that corner only with
+        // its centre at y 126 or above, on the stem's middle (x 138): the
+        // line runs down to there, whatever the trim (nothing at the foot
+        // is a spur the trim takes).
+        let face = semibold();
+        let line = |trim| lines_of(centre_line(&face, gid(&face, 'l'), trim, cap_units(&face)));
+        let auto = line(Trim::Auto);
+        assert_eq!(auto, line(Trim::Percent(1.0)));
+        assert_eq!(auto.len(), 1, "{auto:?}");
+        let b = ink(&face, 'l');
+        let lo = auto[0].iter().map(|p| p[1]).fold(f64::MAX, f64::min);
+        let hi = auto[0].iter().map(|p| p[1]).fold(f64::MIN, f64::max);
+        // Within a sixth of the stem (the pen end's step and tolerance).
+        assert!((lo - 126.0).abs() < 128.0 / 6.0, "{lo} {auto:?}");
+        assert!((hi - (b.y1 - 64.0)).abs() < 128.0 / 6.0, "{hi} {auto:?}");
     }
 
     #[test]
