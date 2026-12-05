@@ -24,7 +24,7 @@ use crate::auto_group::copies::ONLY_OWN;
 use crate::offset::num;
 use crate::paste::rich::FontFacts;
 use crate::paste::words::{DEFAULT_PT, match_face, pasted_words, size_mm_of};
-use crate::report::{Issue, missing_font_issue};
+use crate::report::{Issue, missing_font_issue, mm};
 use crate::session::{CommandError, Origin, Session};
 use crate::text::{self, EMPTY_WORDS, NO_GLYPHS, TextDefaults, font_name, snap_size, snap_spacing};
 
@@ -213,10 +213,10 @@ fn pasted_font(
     let size_mm = snap_size(wanted.clamp(*range.start(), *range.end()));
     if !range.contains(&snap_size(wanted)) {
         warnings.push(format!(
-            "The copied text is {} pt, so its capitals would be {} mm tall. FlatCraft text is 1 to 500 mm, so it is {} mm now.",
+            "The copied text is {} pt, so its capitals would be {} tall. FlatCraft text is 1 to 500 mm, so it is {} now.",
             num(pt),
-            num(wanted),
-            num(size_mm)
+            mm(wanted),
+            mm(size_mm)
         ));
     }
     if f.mixed {

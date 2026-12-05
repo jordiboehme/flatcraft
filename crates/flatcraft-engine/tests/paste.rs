@@ -601,9 +601,6 @@ fn bad_data_is_refused_and_changes_nothing() {
 
 const WORDS_RTF: &str = include_str!("fixtures/words.rtf");
 
-/// The clamp warning is `The copied text is {pt} pt, so its capitals would
-/// be {mm}{CLAMP_TAIL}{clamped} mm now.`
-const CLAMP_TAIL: &str = " mm tall. FlatCraft text is 1 to 500 mm, so it is ";
 const MIXED: &str = "Some parts of the copied text used other fonts.";
 const CUT: &str =
     "FlatCraft took the first 2000 characters. A cutting mat is no place for a novel.";
@@ -779,15 +776,9 @@ fn a_size_outside_1_to_500_mm_is_clamped_with_a_warning() {
     assert_eq!(w.len(), 2, "{w:?}");
     // The cut comes first, then the clamp.
     assert_eq!(w[0], CUT);
-    assert!(
-        w[1].starts_with("The copied text is 3000 pt, so its capitals would be "),
-        "{}",
-        w[1]
-    );
-    assert!(
-        w[1].ends_with(&format!("{CLAMP_TAIL}500 mm now.")),
-        "{}",
-        w[1]
+    assert_eq!(
+        w[1],
+        "The copied text is 3000 pt, so its capitals would be 739 mm tall. FlatCraft text is 1 to 500 mm, so it is 500 mm now."
     );
 
     let font = json!({ "family": "IBM Plex Sans", "size_pt": 1.0 });
@@ -795,11 +786,9 @@ fn a_size_outside_1_to_500_mm_is_clamped_with_a_warning() {
     assert_eq!(text_of(&s, id_of(&out)).size_mm, 1.0);
     let w = warnings(&out);
     assert_eq!(w.len(), 1, "{w:?}");
-    assert!(w[0].starts_with("The copied text is 1 pt, "), "{}", w[0]);
-    assert!(
-        w[0].ends_with(&format!("{CLAMP_TAIL}1 mm now.")),
-        "{}",
-        w[0]
+    assert_eq!(
+        w[0],
+        "The copied text is 1 pt, so its capitals would be 0.25 mm tall. FlatCraft text is 1 to 500 mm, so it is 1 mm now."
     );
 }
 
