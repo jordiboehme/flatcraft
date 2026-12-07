@@ -1404,10 +1404,10 @@ fn the_empty_mat_menu_has_paste_as_after_the_pastes() {
     assert_eq!(PasteAs.label(), sysclip::PASTE_AS);
     assert_eq!(PasteAs.description(), sysclip::PASTE_AS_CARD);
     assert_eq!(PasteAs.hint(), None);
-    // The harness has no clipboard: nothing known, so it waits.
+    // The harness has no clipboard: nothing can be seen on it.
     assert_eq!(
         PasteAs.why(&snap, st, &[]),
-        Some(flatcraft::ui::clipboard::NOTHING_ANYWHERE)
+        Some(sysclip::CLIPBOARD_UNKNOWN)
     );
 }
 
