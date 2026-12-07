@@ -13,7 +13,7 @@ use common::{
 use egui::{Key, Modifiers};
 use flatcraft::ui::Action;
 use flatcraft::ui::sysclip::{self, WRITE_NAMES};
-use flatcraft_engine::paste::offer::MARKER;
+use flatcraft_engine::paste::offer::{Kind, MARKER};
 use flatcraft_engine::session::Origin;
 use flatcraft_import::text::testing;
 use flatcraft_mcp::SharedSession;
@@ -696,12 +696,15 @@ fn nothing_usable_shows_the_card_and_changes_nothing() {
 }
 
 #[test]
-fn a_file_link_on_the_clipboard_gives_the_card() {
+fn a_file_link_to_nothing_import_takes_gives_the_card() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
+    let notes = dir.path().join("notes.txt");
+    std::fs::write(&notes, "hi").unwrap();
+    let gone = dir.path().join("a.svg");
     let fake = FakeClipboard::working();
-    fake.copy_in_other_app(&[], Some("a.svg"));
-    fake.state().files = true;
+    fake.copy_in_other_app(&[], Some("notes.txt\na.svg"));
+    fake.link_files(&[&notes, &gone]);
     let mut h = rig(&dir, &s, &fake, false);
     press(&mut h, Modifiers::COMMAND, Key::V);
     wait_for_paste(&mut h);
@@ -709,10 +712,89 @@ fn a_file_link_on_the_clipboard_gives_the_card() {
     assert_eq!(title, "Nothing FlatCraft can paste");
     let detail = detail.unwrap();
     assert!(
-        detail.contains("a file link") && detail.contains("Import"),
+        detail.contains("a file link to a file FlatCraft cannot import")
+            && detail.contains("Import"),
         "{detail}"
     );
     assert!(ids(&s).is_empty());
+}
+
+const DOT_TIFF: &[u8] = include_bytes!("../../flatcraft-import/tests/fixtures/dot_200dpi.tif");
+
+/// Looks at the clipboard and gives the kinds Paste would take.
+fn offer(h: &mut AppHarness) -> Option<Vec<Kind>> {
+    app_mut(h).sysclip.look();
+    wait_for_clipboard(h);
+    app(h).sysclip.offer(false)
+}
+
+#[test]
+fn a_pixelmator_copy_pastes_the_picture_not_the_file_link() {
+    // Pixelmator Pro's select all and copy: a link to a file it wrote,
+    // the picture as TIFF, and its own formats.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let written = dir.path().join("Gruppe.tiff");
+    std::fs::write(&written, DOT_TIFF).unwrap();
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(
+        &[
+            ("public.tiff", DOT_TIFF),
+            ("NeXT TIFF v4.0 pasteboard type", DOT_TIFF),
+            ("com.pixelmatorteam.pixelmator.layers", b"x"),
+        ],
+        None,
+    );
+    fake.state().image_png = Some(DOT_NO_DPI.to_vec());
+    fake.link_files(&[&written]);
+    let mut h = rig(&dir, &s, &fake, false);
+    assert_eq!(offer(&mut h), Some(vec![Kind::Picture]));
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    assert!(
+        toast_texts(&h)
+            .iter()
+            .all(|(t, _)| t != "Nothing FlatCraft can paste"),
+        "{:?}",
+        toast_texts(&h)
+    );
+    let (o, _) = newest(&s);
+    assert_eq!(o["kind"], "raster", "{o}");
+    assert_eq!(o["name"], "Pasted picture", "{o}");
+    assert_eq!(ids(&s).len(), 1);
+}
+
+#[test]
+fn a_finder_copy_of_an_svg_imports_it_like_a_drop() {
+    // Finder: the link, the file's icon and its name as text.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let svg = dir.path().join("square.svg");
+    std::fs::write(&svg, SQUARE_20).unwrap();
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(
+        &[("com.apple.icns", b"icns"), ("public.tiff", b"icon")],
+        Some("square.svg"),
+    );
+    fake.state().image_png = Some(DOT_NO_DPI.to_vec());
+    fake.link_files(&[&svg]);
+    let mut h = rig(&dir, &s, &fake, false);
+    assert_eq!(offer(&mut h), Some(vec![Kind::Files]));
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    let (o, b) = newest(&s);
+    assert_eq!(ids(&s).len(), 1);
+    assert_eq!(o["name"], "square", "{o}");
+    // As a drop: the same object as an import of the file.
+    let s2 = session(&tempfile::tempdir().unwrap());
+    run(&s2, "object.import", json!({ "path": svg }));
+    let (o2, b2) = newest(&s2);
+    assert_eq!(o["kind"], o2["kind"]);
+    assert!(close(b, b2, 1e-9), "{b:?} {b2:?}");
+    assert_eq!(
+        state(&s)["objects"][0]["source"],
+        state(&s2)["objects"][0]["source"]
+    );
 }
 
 #[test]

@@ -30,6 +30,8 @@ pub const FILES: &[&str] = &[
     "text/uri-list",
     "CF_HDROP",
 ];
+/// The names of a file's icon, which Finder puts next to a copied file.
+pub const FILE_ICON: &[&str] = &["com.apple.icns"];
 
 /// What a look at the clipboard found.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -42,6 +44,9 @@ pub struct Found {
     pub image: bool,
     /// A file link is there.
     pub files: bool,
+    /// The local paths the file links point to, as the clipboard gives
+    /// them (they may be gone).
+    pub paths: Vec<String>,
     /// The bytes of FlatCraft's marker, when it is there.
     pub marker: Option<Vec<u8>>,
 }
@@ -58,6 +63,21 @@ pub enum Kind {
     /// Text with the font facts of RTF or HTML.
     RichText,
     PlainText,
+    /// The files the clipboard links to, imported as a drop on the mat.
+    Files,
+}
+
+/// What [`kinds`] asks only when it matters, because it costs a read of
+/// the text or a look at the disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Clues {
+    /// The plain text is an SVG document.
+    pub svg_text: bool,
+    /// The plain text only names the linked files (Finder and the file
+    /// managers put the names or paths next to a copied file).
+    pub text_names_files: bool,
+    /// A linked file is there and Import takes it.
+    pub importable_file: bool,
 }
 
 /// Why nothing on the clipboard can be pasted.
@@ -72,41 +92,58 @@ pub enum Unusable {
 }
 
 /// Every kind on the clipboard, in the order Paste tries them: own
-/// objects, SVG, PDF, picture, rich text, plain text.
+/// objects, SVG, PDF, picture, rich text, plain text, and the linked
+/// files only when none of those is there.
 ///
 /// - Own objects count when the marker holds `token` and the object
 ///   clipboard holds something (`has_objects`), or when the clipboard is
 ///   empty and the object clipboard is not.
-/// - A file link leaves only own objects.
-/// - Plain text that looks like SVG (`svg_text`, asked only when there is
-///   text and no SVG format) counts as SVG and not as text.
+/// - A file link never hides another kind: an app such as Pixelmator Pro
+///   puts a link to a file it wrote next to the picture itself.
+/// - What Finder and the file managers put next to a copied file is not
+///   what was copied: the file's icon ([`FILE_ICON`] with a link) is no
+///   picture, and text that only names the linked files
+///   ([`Clues::text_names_files`]) is no text.
+/// - The linked files ([`Kind::Files`]) count only alone, and only when
+///   one of them can be imported ([`Clues::importable_file`]).
+/// - Plain text that looks like SVG ([`Clues::svg_text`]) counts as SVG
+///   and not as text.
 /// - Rich text needs plain text as well.
+///
+/// The `clues` are asked once, and only with a file link, or with text
+/// and no SVG format.
 pub fn kinds(
     found: &Found,
     token: &[u8],
     has_objects: bool,
-    svg_text: impl FnOnce() -> bool,
+    clues: impl FnOnce() -> Clues,
 ) -> Vec<Kind> {
+    let file = has_file(found);
+    let svg_format = first_name(found, SVG).is_some();
+    let clues = if file || (found.text && !svg_format) {
+        clues()
+    } else {
+        Clues::default()
+    };
     let ours = has_objects && found.marker.as_deref() == Some(token);
     let empty = found.marker.is_none() && unusable(found) == Unusable::Nothing;
+    let mut kinds = Vec::new();
     if ours || (has_objects && empty) {
-        let mut kinds = vec![Kind::Objects];
-        if !has_file(found) {
-            kinds.extend(others(found, svg_text));
-        }
-        return kinds;
+        kinds.push(Kind::Objects);
     }
-    if has_file(found) {
-        return Vec::new();
+    kinds.extend(others(found, file, &clues));
+    if kinds.is_empty() && file && clues.importable_file {
+        kinds.push(Kind::Files);
     }
-    others(found, svg_text)
+    kinds
 }
 
-/// The kinds other apps put on the clipboard, in order.
-fn others(found: &Found, svg_text: impl FnOnce() -> bool) -> Vec<Kind> {
+/// The kinds other apps put on the clipboard, in order, without what
+/// stands for a copied file (`file`).
+fn others(found: &Found, file: bool, clues: &Clues) -> Vec<Kind> {
     let mut kinds = Vec::new();
     let svg_format = first_name(found, SVG).is_some();
-    let text_is_svg = found.text && !svg_format && svg_text();
+    let text_is_svg = found.text && !svg_format && clues.svg_text;
     if svg_format || text_is_svg {
         kinds.push(Kind::Svg);
     }
@@ -116,10 +153,12 @@ fn others(found: &Found, svg_text: impl FnOnce() -> bool) -> Vec<Kind> {
     let picture = [PNG, TIFF, JPEG]
         .iter()
         .any(|n| first_name(found, n).is_some());
-    if found.image || picture {
+    let file_icon = file && first_name(found, FILE_ICON).is_some();
+    if (found.image || picture) && !file_icon {
         kinds.push(Kind::Picture);
     }
-    if found.text && !text_is_svg {
+    let file_names = file && clues.text_names_files;
+    if found.text && !text_is_svg && !file_names {
         if first_name(found, RTF).is_some() || first_name(found, HTML).is_some() {
             kinds.push(Kind::RichText);
         }
@@ -129,8 +168,58 @@ fn others(found: &Found, svg_text: impl FnOnce() -> bool) -> Vec<Kind> {
 }
 
 /// Whether a copied file is on the clipboard.
-fn has_file(found: &Found) -> bool {
+pub fn has_file(found: &Found) -> bool {
     found.files || first_name(found, FILES).is_some()
+}
+
+/// Whether `text` only names the linked files (`paths`): each of its
+/// lines (one at least) is one of them, as a path, a `file://` URI or a
+/// file name.
+pub fn names_files(text: &str, paths: &[String]) -> bool {
+    let is_one = |line: &str| {
+        let path = file_uri_path(line).unwrap_or_else(|| line.to_string());
+        paths.iter().any(|p| *p == path || file_name(p) == line)
+    };
+    // One name per line, the lines ended by `\n`, `\r\n` or `\r`.
+    let mut lines = text
+        .split(['\n', '\r'])
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .peekable();
+    lines.peek().is_some() && lines.all(is_one)
+}
+
+/// The last part of `path`, after a `/` or a `\`.
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// The local path of a `file://` URI, its `%xx` escapes decoded; `None`
+/// for anything else.
+pub fn file_uri_path(uri: &str) -> Option<String> {
+    let rest = uri.strip_prefix("file://")?;
+    // file://localhost/path and file:///path; another host is no local file.
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !rest.starts_with('/') {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match (bytes[i], bytes.get(i + 1), bytes.get(i + 2)) {
+            (b'%', Some(&h), Some(&l)) if hex(h).is_some() && hex(l).is_some() => {
+                out.push((hex(h)? * 16 + hex(l)?) as u8);
+                i += 3;
+            }
+            (b, _, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// Whether `text` is an SVG document: after blanks it starts with `<svg`,
@@ -196,8 +285,19 @@ mod tests {
         f
     }
 
-    fn never() -> bool {
-        panic!("svg_text must not be asked here")
+    fn never() -> Clues {
+        panic!("the clues must not be asked here")
+    }
+
+    fn no() -> Clues {
+        Clues::default()
+    }
+
+    fn svg_text() -> Clues {
+        Clues {
+            svg_text: true,
+            ..Clues::default()
+        }
     }
 
     #[test]
@@ -222,7 +322,6 @@ mod tests {
 
     #[test]
     fn each_kind_alone_is_found() {
-        let no = || false;
         for name in SVG {
             assert_eq!(
                 kinds(&found(&[name], false, false), TOKEN, false, no),
@@ -263,7 +362,6 @@ mod tests {
 
     #[test]
     fn text_only_wins_when_nothing_else_is_there() {
-        let no = || false;
         assert_eq!(
             kinds(&found(&[PDF[0]], true, false), TOKEN, false, no),
             [Kind::Pdf, Kind::PlainText]
@@ -279,7 +377,7 @@ mod tests {
         let mut asked = 0;
         let k = kinds(&found(&[PDF[0], RTF[0]], true, false), TOKEN, false, || {
             asked += 1;
-            true
+            svg_text()
         });
         assert_eq!(k, [Kind::Svg, Kind::Pdf]);
         assert_eq!(asked, 1);
@@ -317,21 +415,139 @@ mod tests {
         assert_eq!(unusable(&Found::default()), Unusable::Nothing);
     }
 
-    #[test]
-    fn a_file_link_leaves_only_own_objects() {
-        let mut f = found(&[FILES[0], PNG[0]], true, true);
+    /// A file link (the formats Pixelmator and Finder put) next to `names`.
+    fn linked(names: &[&str], text: bool, image: bool) -> Found {
+        let mut all = vec![FILES[0], FILES[1]];
+        all.extend_from_slice(names);
+        let mut f = found(&all, text, image);
         f.files = true;
-        assert_eq!(kinds(&f, TOKEN, true, never), []);
+        f.paths = vec!["/tmp/Gruppe.tiff".into()];
+        f
+    }
+
+    #[test]
+    fn a_file_link_never_hides_a_usable_format() {
+        // Pixelmator Pro: a link to the temporary file it wrote, and the
+        // picture itself.
+        let f = linked(
+            &[TIFF[0], "com.pixelmatorteam.pixelmator.layers"],
+            false,
+            true,
+        );
+        assert_eq!(kinds(&f, TOKEN, false, no), [Kind::Picture]);
+        assert_eq!(kinds(&f, TOKEN, true, no), [Kind::Picture]);
+        let f = linked(&[SVG[0], PDF[0]], true, false);
+        assert_eq!(
+            kinds(&f, TOKEN, false, no),
+            [Kind::Svg, Kind::Pdf, Kind::PlainText]
+        );
+        // Our own marker still wins.
+        assert_eq!(
+            kinds(
+                &ours(linked(&[MARKER, SVG[0]], false, false)),
+                TOKEN,
+                true,
+                no
+            ),
+            [Kind::Objects, Kind::Svg]
+        );
+    }
+
+    #[test]
+    fn only_a_file_link_gives_the_files_when_one_can_be_imported() {
+        let importable = || Clues {
+            importable_file: true,
+            ..Clues::default()
+        };
+        let f = linked(&[], false, false);
+        assert_eq!(kinds(&f, TOKEN, false, importable), [Kind::Files]);
+        assert_eq!(kinds(&f, TOKEN, true, importable), [Kind::Files]);
+        assert_eq!(kinds(&f, TOKEN, false, no), []);
         assert_eq!(unusable(&f), Unusable::FileLink);
-        assert_eq!(kinds(&ours(f), TOKEN, true, never), [Kind::Objects]);
         // A file name in the formats alone is a file link too.
-        let f = found(&["CF_HDROP"], true, false);
-        assert_eq!(kinds(&f, TOKEN, true, never), []);
+        let mut f = found(&["CF_HDROP"], false, false);
+        f.paths = vec!["C:\\a.svg".into()];
+        assert_eq!(kinds(&f, TOKEN, true, importable), [Kind::Files]);
+        assert_eq!(kinds(&f, TOKEN, true, no), []);
         assert_eq!(unusable(&f), Unusable::FileLink);
         assert_eq!(
             unusable(&found(&["com.example.private"], false, false)),
             Unusable::Unknown
         );
+    }
+
+    #[test]
+    fn finder_puts_the_icon_and_the_name_next_to_the_link() {
+        // Finder: the link, the file's icon (icns and TIFF) and its name
+        // as text. None of those is what was copied.
+        let finder = || linked(&[FILE_ICON[0], TIFF[0]], true, true);
+        let names = || Clues {
+            text_names_files: true,
+            importable_file: true,
+            ..Clues::default()
+        };
+        assert_eq!(kinds(&finder(), TOKEN, false, names), [Kind::Files]);
+        // A name that is no importable file leaves nothing.
+        let names_only = || Clues {
+            text_names_files: true,
+            ..Clues::default()
+        };
+        assert_eq!(kinds(&finder(), TOKEN, false, names_only), []);
+        assert_eq!(unusable(&finder()), Unusable::FileLink);
+        // Words that are not the file's name are words.
+        assert_eq!(kinds(&finder(), TOKEN, false, no), [Kind::PlainText]);
+        // The icon without a link is a picture.
+        assert_eq!(
+            kinds(
+                &found(&[FILE_ICON[0], TIFF[0]], false, true),
+                TOKEN,
+                false,
+                no
+            ),
+            [Kind::Picture]
+        );
+        // The name as text without a link is text, unasked.
+        assert_eq!(
+            kinds(&found(&[SVG[0]], true, false), TOKEN, false, never),
+            [Kind::Svg, Kind::PlainText]
+        );
+    }
+
+    #[test]
+    fn the_text_names_the_files_when_each_line_is_one() {
+        let paths = vec![
+            "/Users/me/Cut files/heart.svg".to_string(),
+            "/Users/me/star.png".to_string(),
+        ];
+        assert!(names_files("heart.svg", &paths));
+        assert!(names_files("heart.svg\rstar.png\n", &paths));
+        assert!(names_files("/Users/me/Cut files/heart.svg", &paths));
+        assert!(names_files(
+            "file:///Users/me/Cut%20files/heart.svg",
+            &paths
+        ));
+        assert!(!names_files("Hello", &paths));
+        assert!(!names_files("heart.svg and more", &paths));
+        assert!(!names_files("", &paths));
+        assert!(!names_files("heart.svg", &[]));
+        let windows = vec!["C:\\Users\\me\\heart.svg".to_string()];
+        assert!(names_files("heart.svg", &windows));
+    }
+
+    #[test]
+    fn a_file_uri_gives_its_local_path() {
+        assert_eq!(
+            file_uri_path("file:///home/me/Cut%20files/h%C3%A9art.svg").as_deref(),
+            Some("/home/me/Cut files/h\u{e9}art.svg")
+        );
+        assert_eq!(
+            file_uri_path("file://localhost/a.svg").as_deref(),
+            Some("/a.svg")
+        );
+        assert_eq!(file_uri_path("file:///a%2").as_deref(), Some("/a%2"));
+        assert_eq!(file_uri_path("file://server/a.svg"), None);
+        assert_eq!(file_uri_path("/a.svg"), None);
+        assert_eq!(file_uri_path("https://example.com/a.svg"), None);
     }
 
     #[test]

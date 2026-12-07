@@ -89,6 +89,10 @@ pub const NOTHING_TO_REDO: &str = "No fate. Nothing to redo.";
 pub const PUNCH_IT: &str = "Punch it.";
 pub const PUNCH_IT_ODDS: usize = 5;
 
+/// A command for a document that is no longer the active one changes
+/// nothing, and says so.
+const OTHER_DOC_ACTIVE: &str = "Another document became active, so nothing was changed.";
+
 /// The toast of a send queued behind another job of its machine.
 pub const QUEUED: &str = "Queued. The job waits its turn on its machine.";
 
@@ -1615,9 +1619,7 @@ impl FlatCraftApp {
         };
         match result {
             None => {
-                self.toast(Toast::warning(
-                    "Another document became active, so nothing was changed.",
-                ));
+                self.toast(Toast::warning(OTHER_DOC_ACTIVE));
                 None
             }
             Some(Err(e)) => {
@@ -1668,8 +1670,9 @@ impl FlatCraftApp {
 
     /// Pastes what a read of the clipboard for `req` found: FlatCraft's
     /// own objects (`object.paste`), the bytes or words of another app
-    /// (`object.paste_data`, a long command), or the card that says why
-    /// nothing can be pasted. A clipboard that cannot be read leaves the
+    /// (`object.paste_data`, a long command), the linked files (imported
+    /// as a drop on the mat), or the card that says why nothing can be
+    /// pasted. A clipboard that cannot be read leaves the
     /// object clipboard, as before there was a system clipboard.
     fn paste_read(&mut self, req: &sysclip::PasteRequest, read: sysclip::Read) {
         match read {
@@ -1679,6 +1682,11 @@ impl FlatCraftApp {
             sysclip::Read::Data { params, .. } => {
                 self.run_on(req.doc_id, "object.paste_data", params);
             }
+            // Only into the document the Paste was for, as `run_on`.
+            sysclip::Read::Files(_) if lock(&self.session).doc().id() != req.doc_id => {
+                self.toast(Toast::warning(OTHER_DOC_ACTIVE));
+            }
+            sysclip::Read::Files(files) => self.import_dropped(files),
             sysclip::Read::Nothing(u) => {
                 let (title, detail) = sysclip::nothing_usable_text(u);
                 self.toast(Toast::info(title).with_detail(detail));

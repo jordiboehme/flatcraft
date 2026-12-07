@@ -257,13 +257,14 @@ impl Cmd {
 }
 
 /// Every kind "Paste as..." can list, in Paste's order.
-const KINDS: [Kind; 6] = [
+const KINDS: [Kind; 7] = [
     Kind::Objects,
     Kind::Svg,
     Kind::Pdf,
     Kind::Picture,
     Kind::RichText,
     Kind::PlainText,
+    Kind::Files,
 ];
 
 /// The part of a "Paste as..." item's id that names its kind.
@@ -275,6 +276,7 @@ fn kind_slug(k: Kind) -> &'static str {
         Kind::Picture => "picture",
         Kind::RichText => "rich-text",
         Kind::PlainText => "plain-text",
+        Kind::Files => "files",
     }
 }
 

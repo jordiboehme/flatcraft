@@ -445,6 +445,8 @@ pub struct FakeState {
     pub image_png: Option<Vec<u8>>,
     /// A copied file is there.
     pub files: bool,
+    /// The paths the file links point to.
+    pub paths: Vec<String>,
     /// Formats that are listed but whose bytes cannot be read.
     pub unreadable: Vec<String>,
     /// The format names of each write, in order.
@@ -483,6 +485,18 @@ impl FakeClipboard {
         g.text = text.map(str::to_string);
         g.image_png = None;
         g.files = false;
+        g.paths.clear();
+    }
+
+    /// Adds file links to `paths` to what is there, with the formats
+    /// macOS lists for them.
+    pub fn link_files(&self, paths: &[&std::path::Path]) {
+        let mut g = self.0.lock().unwrap();
+        for name in ["public.file-url", "NSFilenamesPboardType"] {
+            g.formats.insert(name.into(), b"link".to_vec());
+        }
+        g.files = true;
+        g.paths = paths.iter().map(|p| p.display().to_string()).collect();
     }
 
     pub fn state(&self) -> std::sync::MutexGuard<'_, FakeState> {
@@ -507,6 +521,7 @@ impl SystemClipboard for FakeClipboard {
             text: g.text.is_some(),
             image: g.image_png.is_some(),
             files: g.files,
+            paths: g.paths.clone(),
             marker: g.formats.get(MARKER).cloned(),
         })
     }
@@ -546,6 +561,7 @@ impl SystemClipboard for FakeClipboard {
         g.formats = items.into_iter().collect();
         g.text = text;
         g.files = false;
+        g.paths.clear();
         Ok(())
     }
 }

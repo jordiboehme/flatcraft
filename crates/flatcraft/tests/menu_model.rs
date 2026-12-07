@@ -1459,6 +1459,7 @@ fn the_edit_menu_has_paste_as_under_paste() {
         Kind::Picture,
         Kind::RichText,
         Kind::PlainText,
+        Kind::Files,
     ];
     let mut ids: Vec<String> = all.iter().map(|k| Cmd::PasteAs(*k).id()).collect();
     for (k, id) in all.iter().zip(&ids) {

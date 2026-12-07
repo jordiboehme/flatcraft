@@ -12,10 +12,11 @@
 //! [`NativeClipboard`] (`FlatCraftApp::with_system_clipboard`), so no test
 //! ever reaches the real clipboard.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
-use flatcraft_engine::paste::offer::{self, Found, Kind, MARKER, Unusable};
+use flatcraft_engine::paste::offer::{self, Clues, Found, Kind, MARKER, Unusable};
 use flatcraft_engine::paste::out::{CopySnapshot, Outgoing};
 use flatcraft_engine::paste::rich;
 
@@ -106,10 +107,17 @@ impl SystemClipboard for NativeClipboard {
             .any(|f| f == MARKER)
             .then(|| c.get_buffer(MARKER).ok())
             .flatten();
+        let files = c.has(ContentFormat::Files);
+        let paths = if files {
+            c.get_files().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         Ok(Found {
             text: c.has(ContentFormat::Text),
             image: c.has(ContentFormat::Image),
-            files: c.has(ContentFormat::Files),
+            files,
+            paths: paths.into_iter().map(local_path).collect(),
             formats,
             marker,
         })
@@ -142,6 +150,12 @@ impl SystemClipboard for NativeClipboard {
         // One set: on macOS each set of its own would replace the last.
         self.ctx()?.set(contents).map_err(|e| e.to_string())
     }
+}
+
+/// A linked file's local path: X11 gives `file://` URIs, macOS and
+/// Windows give paths.
+fn local_path(link: String) -> String {
+    offer::file_uri_path(&link).unwrap_or(link)
 }
 
 /// The resolution of the PNG other apps get.
@@ -257,18 +271,20 @@ pub enum Read {
         kind: Kind,
         params: serde_json::Value,
     },
+    /// The linked files Import takes, to import as a drop on the mat.
+    Files(Vec<PathBuf>),
     /// Nothing FlatCraft can paste.
     Nothing(Unusable),
     /// The clipboard cannot be read.
     Unavailable,
 }
 
-/// A look at the clipboard: what is there, and whether its plain text is
-/// an SVG document (asked only when there is text and no SVG format).
+/// A look at the clipboard: what is there, and the clues
+/// [`offer::kinds`] asks for (see [`clues`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Look {
     pub found: Found,
-    pub svg_text: bool,
+    pub clues: Clues,
 }
 
 /// What a Paste reads from the clipboard (on the worker): the kind it
@@ -283,6 +299,8 @@ pub struct Look {
 /// - A format that is listed but cannot be read gives way to the next
 ///   kind there; when none can be read, [`Unusable::Unknown`]. Never the
 ///   older objects: another app copied last.
+/// - Only file links give [`Read::Files`], the linked files Import takes
+///   that are still there; none left gives [`Unusable::FileLink`].
 /// - Only a clipboard that cannot be read at all gives
 ///   [`Read::Unavailable`].
 ///
@@ -295,13 +313,10 @@ pub fn read(clip: &mut dyn SystemClipboard, req: &PasteRequest, token: &[u8]) ->
     let Ok(found) = clip.found() else {
         return Read::Unavailable;
     };
-    // The text read to tell SVG from words, kept for the paste.
+    // The text read for the clues, kept for the paste.
     let mut cached: Option<Result<String, String>> = None;
     let kinds = offer::kinds(&found, token, req.has_objects, || {
-        let t = clip.text();
-        let svg = t.as_ref().is_ok_and(|t| offer::looks_like_svg(t));
-        cached = Some(t);
-        svg
+        clues(clip, &found, &mut cached)
     });
     // The kinds to try, in order: for Paste every kind there, for Paste
     // as... the one asked for.
@@ -313,6 +328,15 @@ pub fn read(clip: &mut dyn SystemClipboard, req: &PasteRequest, token: &[u8]) ->
         None if kinds.is_empty() => return Read::Nothing(offer::unusable(&found)),
         None => return Read::Nothing(Unusable::Unknown),
         Some(Kind::Objects) => return Read::Objects,
+        // Looked at again: a file may be gone since the look.
+        Some(Kind::Files) => {
+            let files = files_of(&found);
+            return if files.is_empty() {
+                Read::Nothing(Unusable::FileLink)
+            } else {
+                Read::Files(files)
+            };
+        }
         Some(_) => {}
     }
     // Another app copied last: a format that is listed but cannot be read
@@ -364,7 +388,7 @@ fn read_kind(
     String,
 > {
     match kind {
-        Kind::Objects => Err("not from another app".into()),
+        Kind::Objects | Kind::Files => Err("no bytes on the clipboard".into()),
         Kind::Svg => match offer::first_name(found, offer::SVG) {
             Some(name) => clip.buffer(name),
             None => text_of(cached, clip).map(String::into_bytes),
@@ -398,6 +422,45 @@ fn read_kind(
         }),
         Kind::PlainText => text_of(cached, clip).map(|words| (kind, "text", words.into(), None)),
     }
+}
+
+/// What [`offer::kinds`] asks about `found`: whether its text is an SVG
+/// document or only names the linked files, and whether a linked file
+/// can be imported. The text read is kept in `cached`.
+fn clues(
+    clip: &mut dyn SystemClipboard,
+    found: &Found,
+    cached: &mut Option<Result<String, String>>,
+) -> Clues {
+    let file = offer::has_file(found);
+    let svg_format = offer::first_name(found, offer::SVG).is_some();
+    let text = if found.text && (file || !svg_format) {
+        cached.get_or_insert_with(|| clip.text()).as_ref().ok()
+    } else {
+        None
+    };
+    Clues {
+        svg_text: !svg_format && text.is_some_and(|t| offer::looks_like_svg(t)),
+        text_names_files: file && text.is_some_and(|t| offer::names_files(t, &found.paths)),
+        importable_file: file && !files_of(found).is_empty(),
+    }
+}
+
+/// The linked files of `found` that are there and that Import takes, in
+/// their order.
+pub fn files_of(found: &Found) -> Vec<PathBuf> {
+    found
+        .paths
+        .iter()
+        .map(PathBuf::from)
+        .filter(|p| importable(p))
+        .collect()
+}
+
+/// A file Import takes (as a drop on the mat), that is there.
+fn importable(path: &Path) -> bool {
+    super::import_dialog::drop_kind(path) == super::import_dialog::DropKind::Import
+        && path.is_file()
 }
 
 /// The plain text: the one read already, else a read now.
@@ -448,18 +511,25 @@ pub const NOTHING_USABLE: &str = "Nothing FlatCraft can paste";
 /// The title and detail of the card of a Paste that found nothing usable,
 /// naming what it found (`u`).
 pub fn nothing_usable_text(u: Unusable) -> (&'static str, String) {
-    let found = match u {
-        Unusable::FileLink => "a file link",
-        Unusable::Nothing => "nothing",
-        Unusable::Unknown => "something FlatCraft cannot read",
+    let detail = match u {
+        Unusable::FileLink => FILE_LINK_CARD.to_string(),
+        Unusable::Nothing => nothing_detail("nothing"),
+        Unusable::Unknown => nothing_detail("something FlatCraft cannot read"),
     };
-    (
-        NOTHING_USABLE,
-        format!(
-            "The clipboard holds {found}. FlatCraft takes shapes (SVG or PDF), pictures and text. Copy one of those and try again. For a file, use Import or drop it on the mat."
-        ),
+    (NOTHING_USABLE, detail)
+}
+
+/// What the card of a Paste says the clipboard holds (`found`) and what
+/// FlatCraft takes.
+fn nothing_detail(found: &str) -> String {
+    format!(
+        "The clipboard holds {found}. FlatCraft takes shapes (SVG or PDF), pictures and text. Copy one of those and try again. For a file, use Import or drop it on the mat."
     )
 }
+
+/// The card's detail when the clipboard links only to files FlatCraft
+/// cannot import, or to files that are gone.
+pub const FILE_LINK_CARD: &str = "The clipboard holds a file link to a file FlatCraft cannot import, or to one that is gone. Paste takes links to SVG, PDF and picture files, and copied shapes, pictures and text. To bring in a file, use Import or drop it on the mat.";
 
 /// The title of the "Paste as..." submenu.
 pub const PASTE_AS: &str = "Paste as...";
@@ -479,6 +549,7 @@ pub fn kind_label(k: Kind) -> &'static str {
         Kind::Picture => "Picture, traced",
         Kind::RichText => "Text with its font",
         Kind::PlainText => "Plain text",
+        Kind::Files => "File, imported",
     }
 }
 
@@ -500,6 +571,9 @@ pub fn kind_card(k: Kind) -> &'static str {
         }
         Kind::PlainText => {
             "Pastes just the words, in IBM Plex Sans at the default size. Handy when the copied font is too fancy for a blade."
+        }
+        Kind::Files => {
+            "Imports the copied file, just like dropping it on the mat: an SVG, a PDF or a picture at its true size. The clipboard holds a link to the file, not its content."
         }
     }
 }
@@ -678,7 +752,7 @@ impl ClipWorker {
     pub fn offer(&self, has_objects: bool) -> Option<Vec<Kind>> {
         self.look
             .as_ref()
-            .map(|l| offer::kinds(&l.found, &self.token, has_objects, || l.svg_text))
+            .map(|l| offer::kinds(&l.found, &self.token, has_objects, || l.clues))
     }
 }
 
@@ -749,13 +823,11 @@ fn guarded_look(clip: &mut dyn SystemClipboard) -> Result<Look, String> {
     guarded("looking at the clipboard", || look(clip)).and_then(|r| r)
 }
 
-/// A look at the clipboard.
+/// A look at the clipboard, with every clue [`offer::kinds`] may ask.
 fn look(clip: &mut dyn SystemClipboard) -> Result<Look, String> {
     let found = clip.found()?;
-    let svg_text = found.text
-        && offer::first_name(&found, offer::SVG).is_none()
-        && clip.text().is_ok_and(|t| offer::looks_like_svg(&t));
-    Ok(Look { found, svg_text })
+    let clues = clues(clip, &found, &mut None);
+    Ok(Look { found, clues })
 }
 
 #[cfg(test)]
@@ -903,6 +975,8 @@ mod tests {
         formats: Vec<(&'static str, Vec<u8>)>,
         text: Option<String>,
         image: Option<Vec<u8>>,
+        /// The paths the file links point to.
+        paths: Vec<String>,
     }
 
     impl SystemClipboard for Mem {
@@ -911,7 +985,8 @@ mod tests {
                 formats: self.formats.iter().map(|(n, _)| (*n).to_string()).collect(),
                 text: self.text.is_some(),
                 image: self.image.is_some(),
-                files: false,
+                files: !self.paths.is_empty(),
+                paths: self.paths.clone(),
                 marker: self
                     .formats
                     .iter()
@@ -1218,6 +1293,105 @@ mod tests {
         );
     }
 
+    /// A clipboard with a file link to each of `paths`, as Finder and
+    /// Pixelmator Pro put it, next to `formats`.
+    fn links(paths: &[&std::path::Path], formats: Vec<(&'static str, Vec<u8>)>) -> Mem {
+        let mut all = vec![
+            (offer::FILES[0], b"file:///x".to_vec()),
+            (offer::FILES[1], b"<plist/>".to_vec()),
+        ];
+        all.extend(formats);
+        Mem {
+            formats: all,
+            paths: paths.iter().map(|p| p.display().to_string()).collect(),
+            ..Mem::default()
+        }
+    }
+
+    const DOT_TIFF: &[u8] =
+        include_bytes!("../../../flatcraft-import/tests/fixtures/dot_200dpi.tif");
+
+    #[test]
+    fn a_file_link_next_to_a_picture_pastes_the_picture() {
+        // Pixelmator Pro: a link to the file it wrote, and the picture.
+        let dir = tempfile::tempdir().unwrap();
+        let tiff = dir.path().join("Gruppe.tiff");
+        std::fs::write(&tiff, DOT_TIFF).unwrap();
+        let mut clip = links(
+            &[&tiff],
+            vec![
+                (offer::TIFF[0], DOT_TIFF.to_vec()),
+                ("com.pixelmatorteam.pixelmator.layers", b"x".to_vec()),
+            ],
+        );
+        clip.image = Some(b"png".to_vec());
+        let (kind, p) = data(read(&mut clip, &req(Want::Paste), b"tok"));
+        assert_eq!(kind, Kind::Picture);
+        assert_eq!(p["kind"], "image");
+        assert_eq!(p["data"], flatcraft_engine::paste::data_param(DOT_TIFF));
+        assert_eq!(p["anchor"], "centre");
+    }
+
+    #[test]
+    fn only_a_link_to_a_file_import_takes_gives_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let svg = dir.path().join("square.svg");
+        std::fs::write(&svg, SQUARE).unwrap();
+        let notes = dir.path().join("notes.txt");
+        std::fs::write(&notes, "hi").unwrap();
+        // Finder: the link, the file's icon and its name.
+        let mut clip = links(
+            &[&notes, &svg],
+            vec![
+                (offer::FILE_ICON[0], b"icns".to_vec()),
+                (offer::TIFF[0], b"icon".to_vec()),
+            ],
+        );
+        clip.text = Some("notes.txt\rsquare.svg".into());
+        assert_eq!(
+            read(&mut clip, &req(Want::Paste), b"tok"),
+            Read::Files(vec![svg.clone()])
+        );
+        assert_eq!(
+            read(&mut clip, &req(Want::As(Kind::Files)), b"tok"),
+            Read::Files(vec![svg.clone()])
+        );
+        // The look offers the file alone.
+        let ctx = egui::Context::default();
+        let mut w = ClipWorker::new(Box::new(clip), ctx).with_token(b"t".to_vec());
+        w.look();
+        drain(&mut w);
+        assert_eq!(w.offer(false), Some(vec![Kind::Files]));
+    }
+
+    #[test]
+    fn a_link_to_nothing_import_takes_gives_the_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = dir.path().join("notes.txt");
+        std::fs::write(&notes, "hi").unwrap();
+        let gone = dir.path().join("gone.svg");
+        for path in [&notes, &gone] {
+            let mut clip = links(&[path], Vec::new());
+            assert_eq!(
+                read(&mut clip, &req(Want::Paste), b"tok"),
+                Read::Nothing(Unusable::FileLink),
+                "{}",
+                path.display()
+            );
+        }
+        // Gone between the look and the paste: the card too.
+        let late = dir.path().join("late.svg");
+        std::fs::write(&late, SQUARE).unwrap();
+        let mut clip = links(&[&late], Vec::new());
+        let found = clip.found().unwrap();
+        std::fs::remove_file(&late).unwrap();
+        assert_eq!(files_of(&found), Vec::<std::path::PathBuf>::new());
+        assert_eq!(
+            read(&mut clip, &req(Want::Paste), b"tok"),
+            Read::Nothing(Unusable::FileLink)
+        );
+    }
+
     #[test]
     fn the_view_centre_stays_on_the_mat() {
         let mat = kurbo::Rect::new(0.0, 0.0, 300.0, 300.0);
@@ -1252,7 +1426,6 @@ mod tests {
     fn the_nothing_usable_card_names_what_was_found() {
         for (u, found) in [
             (Unusable::Nothing, "nothing"),
-            (Unusable::FileLink, "a file link"),
             (Unusable::Unknown, "something FlatCraft cannot read"),
         ] {
             let (title, detail) = nothing_usable_text(u);
@@ -1265,6 +1438,12 @@ mod tests {
             );
             assert!(!detail.contains('\u{2014}'));
         }
+        let (title, detail) = nothing_usable_text(Unusable::FileLink);
+        assert_eq!(title, "Nothing FlatCraft can paste");
+        assert_eq!(detail, FILE_LINK_CARD);
+        assert!(detail.contains("a file link to a file FlatCraft cannot import"));
+        assert!(detail.contains("Import"));
+        assert!(!detail.contains('\u{2014}'));
     }
 
     #[test]
@@ -1281,6 +1460,7 @@ mod tests {
             Kind::Picture,
             Kind::RichText,
             Kind::PlainText,
+            Kind::Files,
         ];
         assert_eq!(
             all.map(kind_label),
@@ -1290,7 +1470,8 @@ mod tests {
                 "Shapes (PDF)",
                 "Picture, traced",
                 "Text with its font",
-                "Plain text"
+                "Plain text",
+                "File, imported"
             ]
         );
         for text in all
