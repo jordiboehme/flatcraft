@@ -6,6 +6,14 @@
 //! says how many selected objects it hides. At the bottom, the project's
 //! notes, folded to their first words. What a selected object is (its
 //! name, size, file and linked copies) is in the inspector on the right.
+//!
+//! With two or more steps the list works like layers: a heading per step
+//! in cut order (colour dot, name, tool, object count, eye) with the
+//! step's objects under it. A click makes the step active, a double-click
+//! renames it in place, a heading dragged up or down changes the cut
+//! order, and rows dropped on a heading move into its step. The header's
+//! Add step button adds one after the active step. With one step there
+//! is no heading and the list looks as it always did.
 
 use std::collections::BTreeSet;
 
@@ -80,7 +88,15 @@ pub fn show(
         )
     });
     let note = note.as_ref().map(|(n, c)| (n.as_str(), c.as_str()));
-    if super::rails::header_with_note(ui, SidePanel::Objects, Side::Left, "Objects", note) {
+    let fold = super::rails::header_with_buttons(
+        ui,
+        SidePanel::Objects,
+        Side::Left,
+        "Objects",
+        note,
+        |ui| add_step_button(ui, snap, actions),
+    );
+    if fold {
         st.panels.set_collapsed(SidePanel::Objects, true);
     }
     filter_field(ui, st, snap);
@@ -112,9 +128,645 @@ pub fn show(
                         .selectable(false),
                 );
             }
-            tree_rows(ui, st, snap, t, actions, shown.as_ref(), None, 0);
+            if snap.several_steps() {
+                // Like layers: a heading per step in cut order, its
+                // objects under it.
+                for (i, step) in snap.steps.iter().enumerate() {
+                    step_heading(ui, st, snap, i, step, t, actions);
+                    if !step_folded(st, snap, step.id) {
+                        let only = Some(step.id);
+                        tree_rows(ui, st, snap, t, actions, shown.as_ref(), only, None, 0);
+                    }
+                }
+            } else {
+                tree_rows(ui, st, snap, t, actions, shown.as_ref(), None, None, 0);
+            }
             top_level_drop(ui, snap, t, actions);
         });
+}
+
+// ---------------------------------------------------------------- steps
+
+/// The accessible name and title of the header's Add step button.
+pub const ADD_STEP: &str = "Add step";
+/// The accessible name of the field that renames a step in its heading.
+pub const STEP_NAME_FIELD: &str = "Step name";
+
+/// The accessible name of the heading of the step `name`.
+pub fn step_heading_name(name: &str) -> String {
+    format!("{name} (step)")
+}
+
+/// The card of the Add step button.
+pub const ADD_STEP_CARD: &str = "Adds a step after the active one and makes it active, so new objects go into it. Use a step when part of the design needs another tool, material or force: a pen drawing first, then the blade cuts around it. Steps are cut one after the other, like layers.";
+/// Why Add step is dimmed at the most steps.
+pub const ADD_STEP_FULL: &str =
+    "A project has at most 9 steps. Remove one first, or move its objects into another step.";
+/// The card of a step heading.
+pub const STEP_HEADING_CARD: &str = "A step: these objects are cut together with one tool and one set of settings. Steps are cut from top to bottom. Click to make it the active step: new objects go into it and the mat shows it on top. Click the active step again to see all steps at full strength. Double-click to rename. Drag it up or down to change the cut order, and drop objects on it to move them into it. Right-click for more.";
+/// The card of a step's eye.
+pub const STEP_EYE_CARD: &str = "Hides this step on the mat, so you can work on the others without its lines in the way. It is only a view: a hidden step is still cut.";
+/// The card of the colour swatches of a step.
+pub const STEP_COLOUR_CARD: &str = "The colour of this step's lines on the mat and in the preview. It only helps you tell the steps apart; the plotter never sees it.";
+/// The card of Rename in the heading menu.
+pub const STEP_RENAME_CARD: &str = "Give the step a name that says what it does, like \"Pen lines\" or \"Kiss cut\". Enter keeps it, Esc keeps the old one.";
+/// The card of Add step after in the heading menu.
+pub const ADD_STEP_AFTER_CARD: &str = "Adds a new step right after this one and makes it active. It starts with this step's material and settings.";
+/// The card of Remove step in the heading menu.
+pub const REMOVE_STEP_CARD: &str = "Removes this step. If it holds objects, FlatCraft asks whether they move into the step before it or go with it. Undo brings it back.";
+/// Why Remove step is dimmed for the last step.
+pub const REMOVE_LAST_WHY: &str = "The last step cannot be removed. A project always has one.";
+
+/// The hover text of a projection's link mark: the step of its original.
+pub fn projection_mark(from: Option<&str>) -> String {
+    match from {
+        Some(step) => format!("Projection from {step}"),
+        None => "Projection".to_string(),
+    }
+}
+
+/// A step heading dragged in the list: it changes the cut order.
+#[derive(Debug, Clone)]
+struct StepDrag {
+    id: u32,
+}
+
+/// A step heading being renamed in place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepRename {
+    pub doc_id: u64,
+    pub id: u32,
+    pub name: String,
+    /// The field has not had the keyboard yet.
+    pub fresh: bool,
+}
+
+/// The question before a step with objects is removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoveStepAsk {
+    pub doc_id: u64,
+    pub id: u32,
+    pub name: String,
+    pub objects: usize,
+    /// The step its objects move into: the one before, or the one after
+    /// for the first step (as `steps.remove` does).
+    pub into: String,
+}
+
+/// The title of the Remove step question.
+pub fn remove_step_title(name: &str, objects: usize) -> String {
+    if objects == 1 {
+        format!("Remove {name} with 1 object?")
+    } else {
+        format!("Remove {name} with {objects} objects?")
+    }
+}
+
+/// The `steps.show` that makes `step` the active step.
+fn activate_step(doc_id: u64, step: u32) -> Action {
+    Action::run(doc_id, "steps.show", json!({ "id": step, "active": true }))
+}
+
+/// Whether the step `id` is folded away in the list.
+fn step_folded(st: &PrepareState, snap: &Snapshot, id: u32) -> bool {
+    st.folded_steps.contains(&(snap.doc_id, id))
+}
+
+/// The colour of the step colour `colour`, as the mat draws its lines.
+fn step_colour(snap: &Snapshot, t: &Tokens, colour: u8) -> egui::Color32 {
+    super::canvas::step_rgb(t, colour, snap.mat_colour)
+}
+
+/// Why no step can be added now, `None` when one can.
+fn add_step_why(snap: &Snapshot) -> Option<&'static str> {
+    (snap.steps.len() >= flatcraft_core::document::MAX_STEPS).then_some(ADD_STEP_FULL)
+}
+
+/// The header's Add step button: a step after the active one, made
+/// active. Dimmed at the most steps.
+fn add_step_button(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let why = add_step_why(snap);
+    let b = metrics::ICON_BUTTON;
+    let resp = ui
+        .add_enabled_ui(why.is_none(), |ui| {
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(b, b), egui::Sense::click());
+            let enabled = ui.is_enabled();
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled, ADD_STEP)
+            });
+            if ui.is_rect_visible(rect) {
+                let t = Tokens::of(ui.visuals());
+                let lit = enabled && (resp.hovered() || resp.has_focus());
+                if lit {
+                    ui.painter().rect_filled(rect, t.radius, t.surface);
+                }
+                let ink = if lit { t.text } else { t.text_dim };
+                let tex = icons::texture_colored(ui.ctx(), Icon::Plus, metrics::ICON_COMPACT, ink);
+                let tint = if enabled {
+                    egui::Color32::WHITE
+                } else {
+                    egui::Color32::WHITE.gamma_multiply(0.4)
+                };
+                ui.painter().image(
+                    tex.id(),
+                    Rect::from_center_size(rect.center(), egui::Vec2::splat(metrics::ICON_COMPACT)),
+                    Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    tint,
+                );
+            }
+            resp
+        })
+        .inner;
+    super::groups::card(&resp, ADD_STEP, ADD_STEP_CARD, why, false);
+    if resp.clicked() && why.is_none() {
+        actions.push(Action::AddStep {
+            doc_id: snap.doc_id,
+            after: snap.active_step.0,
+        });
+    }
+}
+
+/// The heading of the step `step` (number `i` in the cut order): the fold
+/// arrow, the colour dot, the name, the tool, the object count and the
+/// eye. The active step's heading is filled in its colour.
+#[allow(clippy::too_many_arguments)]
+fn step_heading(
+    ui: &mut Ui,
+    st: &mut PrepareState,
+    snap: &Snapshot,
+    i: usize,
+    step: &super::prepare::StepRow,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    let doc_id = snap.doc_id;
+    let colour = step_colour(snap, t, step.colour);
+    let folded = step_folded(st, snap, step.id);
+    let renaming = st
+        .step_rename
+        .as_ref()
+        .is_some_and(|r| r.doc_id == doc_id && r.id == step.id);
+    let (rect, row) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), ROW_HEIGHT),
+        egui::Sense::click_and_drag(),
+    );
+    let label = step_heading_name(&step.name);
+    row.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::accesskit::Role::Button,
+            true,
+            step.active,
+            label.clone(),
+        )
+    });
+    let over = row.contains_pointer();
+    if !renaming {
+        row.dnd_set_drag_payload(StepDrag { id: step.id });
+    }
+    let hover = heading_drop(&row, snap, i, step, actions);
+    if ui.is_rect_visible(rect) {
+        let fill = if step.active {
+            colour.gamma_multiply(0.2)
+        } else if over {
+            t.surface
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        ui.painter().rect_filled(rect, t.radius, fill);
+        paint_drop(ui, rect, hover, t);
+    }
+    // The fold arrow, a button of its own.
+    let arrow = egui::Rect::from_center_size(
+        egui::pos2(
+            rect.left() + ROW_INSET + metrics::ICON_COMPACT / 2.0,
+            rect.center().y,
+        ),
+        egui::Vec2::splat(metrics::ICON_BUTTON),
+    );
+    let fold = ui.interact(
+        arrow,
+        ui.make_persistent_id(("step-fold", doc_id, step.id)),
+        egui::Sense::click(),
+    );
+    let fold_name = if folded {
+        format!("Open step {}", step.name)
+    } else {
+        format!("Fold step {}", step.name)
+    };
+    fold.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, fold_name.clone())
+    });
+    super::groups::card(
+        &fold,
+        &fold_name,
+        if folded {
+            "Shows the objects of this step under its heading."
+        } else {
+            "Folds the objects of this step away, so the list is shorter. They stay on the mat and are still cut."
+        },
+        None,
+        false,
+    );
+    if fold.clicked() {
+        if folded {
+            st.folded_steps.remove(&(doc_id, step.id));
+        } else {
+            st.folded_steps.insert((doc_id, step.id));
+        }
+    }
+    let chevron = if folded {
+        Icon::ChevronRight
+    } else {
+        Icon::ChevronDown
+    };
+    let tex = icons::texture_colored(ui.ctx(), chevron, metrics::ICON_COMPACT, t.text_dim);
+    ui.painter().image(
+        tex.id(),
+        egui::Rect::from_center_size(arrow.center(), egui::Vec2::splat(metrics::ICON_COMPACT)),
+        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE,
+    );
+    // The colour dot.
+    let dot = egui::pos2(
+        arrow.right() + metrics::SPACE_2 + metrics::ICON_COMPACT / 2.0,
+        rect.center().y,
+    );
+    ui.painter()
+        .circle_filled(dot, metrics::ICON_COMPACT / 3.0, colour);
+    let mut text = rect;
+    text.set_left(dot.x + metrics::ICON_COMPACT / 2.0 + metrics::SPACE_2);
+    text.set_right(rect.right() - TOGGLE - metrics::SPACE_8);
+    let mut renamed = None;
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(text)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            if renaming {
+                renamed = rename_field(ui, st);
+                return;
+            }
+            let ink = if step.hidden { t.text_dim } else { t.text };
+            ui.add(
+                egui::Label::new(RichText::new(&step.name).color(ink).strong())
+                    .truncate()
+                    .selectable(false),
+            );
+            let (icon, tool, tool_card) = match step.tool {
+                flatcraft_core::document::Tool::Blade => {
+                    (Icon::Cut, "Blade", "This step cuts with the blade.")
+                }
+                flatcraft_core::document::Tool::Pen => (
+                    Icon::Pencil,
+                    "Pen",
+                    "This step draws with a pen in the tool holder.",
+                ),
+            };
+            badge_with(ui, icon, tool, tool_card, t.text_dim);
+            ui.add(
+                egui::Label::new(RichText::new(format!("{}", step.objects)).color(t.text_dim))
+                    .selectable(false),
+            );
+        },
+    );
+    if let Some(name) = renamed {
+        st.step_rename = None;
+        if let Some(name) = name.filter(|n| !n.trim().is_empty() && *n != step.name) {
+            actions.push(Action::run(
+                doc_id,
+                "steps.set",
+                json!({ "id": step.id, "name": name.trim() }),
+            ));
+        }
+    }
+    // The eye, after the row, so it wins its clicks.
+    let eye = egui::Rect::from_center_size(
+        egui::pos2(
+            rect.right() - metrics::SPACE_2 - TOGGLE / 2.0,
+            rect.center().y,
+        ),
+        egui::Vec2::splat(TOGGLE),
+    );
+    let (icon, hint, eye_name) = if step.hidden {
+        (Icon::EyeOff, "Show", format!("Show step {}", step.name))
+    } else {
+        (Icon::Eye, "Hide", format!("Hide step {}", step.name))
+    };
+    let eye = toggle(
+        ui,
+        eye,
+        u64::from(step.id),
+        icon,
+        &eye_name,
+        hint,
+        step.hidden,
+        true,
+        step.active,
+        t,
+    );
+    super::groups::card(&eye, &eye_name, STEP_EYE_CARD, None, false);
+    if eye.clicked() {
+        actions.push(Action::run(
+            doc_id,
+            "steps.show",
+            json!({ "id": step.id, "hidden": !step.hidden }),
+        ));
+    }
+    super::groups::card(&row, &step.name, STEP_HEADING_CARD, None, false);
+    if row.double_clicked() {
+        start_rename(st, doc_id, step);
+    } else if row.clicked() && !fold.clicked() && !renaming {
+        if step.active {
+            // The active step clicked again: all steps at full strength,
+            // and back.
+            st.all_steps_shown = !st.all_steps_shown;
+        } else {
+            actions.push(activate_step(doc_id, step.id));
+        }
+        // The right panel shows the job, whatever is selected.
+        st.inspector = super::inspector::InspectorView::Job;
+    }
+    row.context_menu(|ui| step_menu(ui, st, snap, i, step, t, actions));
+}
+
+/// Starts renaming `step` in its heading.
+fn start_rename(st: &mut PrepareState, doc_id: u64, step: &super::prepare::StepRow) {
+    st.step_rename = Some(StepRename {
+        doc_id,
+        id: step.id,
+        name: step.name.clone(),
+        fresh: true,
+    });
+}
+
+/// The name field in a heading being renamed. `Some(Some(name))` when
+/// the name is kept (Enter, or a click elsewhere), `Some(None)` when Esc
+/// cancels it, `None` while it is typed.
+fn rename_field(ui: &mut Ui, st: &mut PrepareState) -> Option<Option<String>> {
+    let r = st.step_rename.as_mut()?;
+    // Esc leaves the field in this frame; a handler may have taken the
+    // key before the panel draws (see `calc::note_keys`).
+    let (_, escape) = super::calc::keys(ui.ctx());
+    let edit = egui::TextEdit::singleline(&mut r.name)
+        .desired_width(f32::INFINITY)
+        .min_size(egui::vec2(0.0, metrics::CONTROL));
+    let out = edit.show(ui);
+    let field = out.response;
+    super::settings::set_name(ui, &field, STEP_NAME_FIELD);
+    super::groups::card(&field, "Step name", STEP_RENAME_CARD, None, false);
+    if r.fresh {
+        // The whole name is selected, so typing replaces it.
+        field.request_focus();
+        let mut state = out.state;
+        let all = egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(r.name.chars().count()),
+        );
+        state.cursor.set_char_range(Some(all));
+        state.store(ui.ctx(), field.id);
+        r.fresh = false;
+        return None;
+    }
+    if escape {
+        return Some(None);
+    }
+    if field.lost_focus() || !field.has_focus() {
+        return Some(Some(r.name.clone()));
+    }
+    None
+}
+
+/// The right-click menu of a step heading: Rename, Colour (the swatches),
+/// Add step after and Remove step.
+#[allow(clippy::too_many_arguments)]
+fn step_menu(
+    ui: &mut Ui,
+    st: &mut PrepareState,
+    snap: &Snapshot,
+    i: usize,
+    step: &super::prepare::StepRow,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    let doc_id = snap.doc_id;
+    let r = ui.button("Rename");
+    super::groups::card(&r, "Rename", STEP_RENAME_CARD, None, false);
+    if r.clicked() {
+        start_rename(st, doc_id, step);
+        ui.close();
+    }
+    super::settings::painted_label(ui, "Colour");
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = metrics::SPACE_2;
+        for c in 0..flatcraft_core::document::STEP_COLOURS as u8 {
+            let name = format!("Colour {}", c + 1);
+            let b = metrics::ICON_BUTTON;
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(b, b), egui::Sense::click());
+            let on = c == step.colour;
+            resp.widget_info(|| {
+                egui::WidgetInfo::selected(egui::accesskit::Role::Button, true, on, name.clone())
+            });
+            if ui.is_rect_visible(rect) {
+                if on || resp.hovered() {
+                    ui.painter().rect_stroke(
+                        rect,
+                        t.radius,
+                        egui::Stroke::new(1.5, t.text),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                ui.painter().circle_filled(
+                    rect.center(),
+                    metrics::ICON_COMPACT / 2.0 - 1.0,
+                    step_colour(snap, t, c),
+                );
+            }
+            super::groups::card(&resp, &name, STEP_COLOUR_CARD, None, false);
+            if resp.clicked() {
+                actions.push(Action::run(
+                    doc_id,
+                    "steps.set",
+                    json!({ "id": step.id, "colour": c }),
+                ));
+                ui.close();
+            }
+        }
+    });
+    ui.separator();
+    let why = add_step_why(snap);
+    let r = ui.add_enabled(why.is_none(), egui::Button::new("Add step after"));
+    super::groups::card(&r, "Add step after", ADD_STEP_AFTER_CARD, why, false);
+    if r.clicked() {
+        actions.push(Action::AddStep {
+            doc_id,
+            after: step.id,
+        });
+        ui.close();
+    }
+    let last = (snap.steps.len() < 2).then_some(REMOVE_LAST_WHY);
+    let r = ui.add_enabled(last.is_none(), egui::Button::new("Remove step"));
+    super::groups::card(&r, "Remove step", REMOVE_STEP_CARD, last, false);
+    if r.clicked() {
+        if step.objects == 0 {
+            actions.push(Action::run(
+                doc_id,
+                "steps.remove",
+                json!({ "id": step.id }),
+            ));
+        } else {
+            let into = if i == 0 { 1 } else { i - 1 };
+            st.remove_step = Some(RemoveStepAsk {
+                doc_id,
+                id: step.id,
+                name: step.name.clone(),
+                objects: step.objects,
+                into: snap
+                    .steps
+                    .get(into)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default(),
+            });
+        }
+        ui.close();
+    }
+}
+
+/// Makes the heading of `step` (number `i`) a drop target: rows dropped
+/// on it move into its step (the whole selection when the row is part of
+/// it), and it becomes the active step so the selection follows; a
+/// heading dropped on its upper or lower half goes before or after it in
+/// the cut order. Returns where a held row or heading would land.
+fn heading_drop(
+    row: &egui::Response,
+    snap: &Snapshot,
+    i: usize,
+    step: &super::prepare::StepRow,
+    actions: &mut Vec<Action>,
+) -> Option<DropAt> {
+    let doc_id = snap.doc_id;
+    // The rows that move: the selection when the dragged row is in it.
+    let moving = |p: &RowDrag| -> Vec<u64> {
+        let leaves: Vec<u64> = p.ids.iter().flat_map(|d| snap.leaves_of(*d)).collect();
+        if !leaves.is_empty() && leaves.iter().all(|l| snap.selection.contains(l)) {
+            snap.selection.iter().copied().collect()
+        } else {
+            p.ids.clone()
+        }
+    };
+    let rows_in = |p: &RowDrag| {
+        moving(p)
+            .iter()
+            .any(|id| row_step(snap, *id).is_some_and(|s| s != step.id))
+    };
+    // A release takes the payload whatever its type: ask for the one
+    // that is held.
+    let rows = egui::DragAndDrop::has_payload_of_type::<RowDrag>(&row.ctx);
+    if rows && let Some(p) = row.dnd_release_payload::<RowDrag>() {
+        if rows_in(&p) {
+            actions.push(Action::run(
+                doc_id,
+                "object.set_step",
+                json!({ "ids": moving(&p), "step": step.id }),
+            ));
+            actions.push(activate_step(doc_id, step.id));
+        }
+        return None;
+    }
+    if row
+        .dnd_hover_payload::<RowDrag>()
+        .is_some_and(|p| rows_in(&p))
+    {
+        return Some(DropAt::Into);
+    }
+    // A heading: before or after this one.
+    let at = |p: &StepDrag| -> Option<(DropAt, usize)> {
+        let from = snap.steps.iter().position(|s| s.id == p.id)?;
+        if p.id == step.id {
+            return None;
+        }
+        let y = row.ctx.pointer_latest_pos()?.y;
+        let before = y < row.rect.center().y;
+        // `steps.move` takes the step out first, then puts it at index.
+        let index = match (before, from < i) {
+            (true, true) => i - 1,
+            (true, false) => i,
+            (false, true) => i,
+            (false, false) => i + 1,
+        };
+        let drop = if before {
+            DropAt::Behind
+        } else {
+            DropAt::InFront
+        };
+        (index != from).then_some((drop, index))
+    };
+    if rows {
+        return None;
+    }
+    if let Some(p) = row.dnd_release_payload::<StepDrag>() {
+        if let Some((_, index)) = at(&p) {
+            actions.push(Action::run(
+                doc_id,
+                "steps.move",
+                json!({ "id": p.id, "index": index }),
+            ));
+        }
+        return None;
+    }
+    row.dnd_hover_payload::<StepDrag>()
+        .and_then(|p| at(&p))
+        .map(|(d, _)| d)
+}
+
+/// The card of Move them to in the Remove step question.
+pub const REMOVE_MOVE_HINT: &str = "Remove the step and keep its objects: they go into the step named on the button, with its settings.";
+/// The card of Delete them too.
+pub const REMOVE_DELETE_HINT: &str =
+    "Remove the step and delete its objects with it. Undo brings both back.";
+
+/// The question before a step with objects is removed: move them into
+/// the step before (the primary action), delete them too, or cancel. It
+/// closes when its document is no longer shown or the step is gone.
+pub fn remove_step_window(
+    ctx: &egui::Context,
+    slot: &mut Option<RemoveStepAsk>,
+    snap: &Snapshot,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    let Some(ask) = slot else {
+        return;
+    };
+    if ask.doc_id != snap.doc_id || !snap.steps.iter().any(|s| s.id == ask.id) {
+        *slot = None;
+        return;
+    }
+    let dialog = super::dialog::Dialog::new(
+        "remove-step",
+        super::dialog::Kind::Warning,
+        remove_step_title(&ask.name, ask.objects),
+    )
+    .about(snap.doc_id)
+    .body("Its objects can move into another step, or go with it. Undo brings everything back.")
+    .primary(format!("Move them to {}", ask.into))
+    .primary_hint(REMOVE_MOVE_HINT)
+    .secondary("Delete them too", false)
+    .secondary_hint(REMOVE_DELETE_HINT);
+    let objects = match dialog.show(ctx, t, |_| {}) {
+        Some(super::dialog::Answer::Primary) => "move",
+        Some(super::dialog::Answer::Secondary) => "delete",
+        Some(super::dialog::Answer::Cancel) => {
+            *slot = None;
+            return;
+        }
+        None => return,
+    };
+    actions.push(Action::run(
+        ask.doc_id,
+        "steps.remove",
+        json!({ "id": ask.id, "objects": objects }),
+    ));
+    *slot = None;
 }
 
 // ---------------------------------------------------------------- filter
@@ -424,7 +1076,8 @@ pub const SOURCE_CHANGED_CARD: &str = "Source file changed: the file has changed
 pub const OBJECT_ROW_HINT: &str = "An object on the mat. Click to select it. Double-click to rename. Drag it above or below another row to change which lies in front: lower rows lie in front. The eye hides it, the scissors skip it when cutting.";
 
 /// The rows of the children of `parent` (the top level for `None`), in
-/// order, with the members of open groups under their group.
+/// order, with the members of open groups under their group. With `step`,
+/// only the rows of that step.
 #[allow(clippy::too_many_arguments)]
 fn tree_rows(
     ui: &mut Ui,
@@ -433,19 +1086,20 @@ fn tree_rows(
     t: &Tokens,
     actions: &mut Vec<Action>,
     shown: Option<&BTreeSet<u64>>,
+    step: Option<u32>,
     parent: Option<u64>,
     depth: usize,
 ) {
     let parent_id = parent.map(flatcraft_core::document::ObjectId);
     for node in snap.tree.children(parent_id) {
         let id = node.0;
-        if !passes(shown, id) {
+        if !passes(shown, id) || !in_step(snap, step, id) {
             continue;
         }
         if snap.is_group(id) {
             group_row(ui, st, snap, id, depth, shown.is_some(), t, actions);
             if shows_members(st, snap, shown, id) {
-                tree_rows(ui, st, snap, t, actions, shown, Some(id), depth + 1);
+                tree_rows(ui, st, snap, t, actions, shown, step, Some(id), depth + 1);
             }
         } else if let Some(o) = snap.object(id) {
             object_row(ui, st, snap, o, depth, t, actions);
@@ -456,6 +1110,21 @@ fn tree_rows(
 /// Whether the row `id` passes the filter (`shown`, `None` when off).
 fn passes(shown: Option<&BTreeSet<u64>>, id: u64) -> bool {
     shown.is_none_or(|s| s.contains(&id))
+}
+
+/// The step of the row `id`: an object's own, a group's members' (a group
+/// lies in one step as a whole).
+pub fn row_step(snap: &Snapshot, id: u64) -> Option<u32> {
+    snap.leaves_of(id)
+        .first()
+        .and_then(|l| snap.object(*l))
+        .map(|o| o.step)
+}
+
+/// Whether the row `id` belongs under the heading of `step` (every row
+/// does for `None`, with one step).
+fn in_step(snap: &Snapshot, step: Option<u32>, id: u64) -> bool {
+    step.is_none_or(|s| row_step(snap, id) == Some(s))
 }
 
 /// Whether the group `id` shows its members: when the person folded it
@@ -478,6 +1147,7 @@ pub fn list_rows(snap: &Snapshot, st: &PrepareState) -> Vec<u64> {
         snap: &Snapshot,
         st: &PrepareState,
         shown: Option<&BTreeSet<u64>>,
+        step: Option<u32>,
         parent: Option<u64>,
         out: &mut Vec<u64>,
     ) {
@@ -486,13 +1156,13 @@ pub fn list_rows(snap: &Snapshot, st: &PrepareState) -> Vec<u64> {
             .children(parent.map(flatcraft_core::document::ObjectId))
         {
             let id = node.0;
-            if !passes(shown, id) {
+            if !passes(shown, id) || !in_step(snap, step, id) {
                 continue;
             }
             if snap.is_group(id) {
                 out.push(id);
                 if shows_members(st, snap, shown, id) {
-                    walk(snap, st, shown, Some(id), out);
+                    walk(snap, st, shown, step, Some(id), out);
                 }
             } else if snap.object(id).is_some() {
                 out.push(id);
@@ -501,7 +1171,17 @@ pub fn list_rows(snap: &Snapshot, st: &PrepareState) -> Vec<u64> {
     }
     let shown = shown_rows(snap, filter_text(st, snap));
     let mut out = Vec::new();
-    walk(snap, st, shown.as_ref(), None, &mut out);
+    if snap.several_steps() {
+        // Step by step in cut order, as the headings show them; a folded
+        // step shows no rows.
+        for step in &snap.steps {
+            if !step_folded(st, snap, step.id) {
+                walk(snap, st, shown.as_ref(), Some(step.id), None, &mut out);
+            }
+        }
+    } else {
+        walk(snap, st, shown.as_ref(), None, None, &mut out);
+    }
     out
 }
 
@@ -522,7 +1202,29 @@ fn row_click(
     use flatcraft_core::document::ObjectId;
     let doc_id = snap.doc_id;
     let parent = |id: u64| snap.tree.parent(ObjectId(id)).map(|g| g.0);
-    let rows = list_rows(snap, st);
+    // The selection never spans steps: a row of another step than the
+    // selection's starts a new selection there, whatever the keys, and
+    // makes its step the active one (as a click on the mat does).
+    let step = row_step(snap, node);
+    let foreign = snap.several_steps()
+        && snap
+            .selection
+            .iter()
+            .filter_map(|i| snap.object(*i))
+            .any(|o| Some(o.step) != step);
+    let mods = if foreign { egui::Modifiers::NONE } else { mods };
+    if let Some(step) = step
+        && step != snap.active_step.0
+        && snap.several_steps()
+    {
+        actions.push(activate_step(doc_id, step));
+    }
+    // The rows of the clicked row's step only: a range never crosses a
+    // heading.
+    let rows: Vec<u64> = list_rows(snap, st)
+        .into_iter()
+        .filter(|r| row_step(snap, *r) == step)
+        .collect();
     let anchor = st
         .list_anchor
         .filter(|(d, a)| *d == doc_id && rows.contains(a))
@@ -652,10 +1354,15 @@ fn drag_and_drop(
     // A row never drops onto itself or onto a row inside it (a group onto
     // one of its own members): the panel does not offer what the engine
     // would refuse.
+    // Nor onto a row of another step: the order there is another step's
+    // (a heading takes rows into its step).
     let fits = |p: &RowDrag| {
         !p.ids
             .iter()
             .any(|d| snap.tree.within(ObjectId(me), ObjectId(*d)))
+            && p.ids
+                .iter()
+                .all(|d| row_step(snap, *d) == row_step(snap, me))
     };
     let siblings = |p: &RowDrag| {
         p.ids
@@ -1051,6 +1758,10 @@ fn object_row(
             );
             if o.link_group.is_some() {
                 badge(ui, Icon::Linked, "Linked copy", t.text_dim);
+            }
+            if let Some(source) = o.projection {
+                let from = snap.step_of(source).map(|r| r.name.as_str());
+                badge(ui, Icon::Linked, &projection_mark(from), t.text_dim);
             }
             if editing {
                 note(ui, EDITING_NOTE, EDITING_NOTE_CARD, t);

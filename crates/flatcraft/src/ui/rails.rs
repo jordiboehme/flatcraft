@@ -737,6 +737,19 @@ pub fn header_with_note(
     heading: &str,
     note: Option<(&str, &str)>,
 ) -> bool {
+    header_with_buttons(ui, kind, side, heading, note, |_| {})
+}
+
+/// [`header_with_note`] with buttons of the panel's own (`buttons`, drawn
+/// right to left) between the note and the chevron.
+pub fn header_with_buttons(
+    ui: &mut Ui,
+    kind: SidePanel,
+    side: Side,
+    heading: &str,
+    note: Option<(&str, &str)>,
+    buttons: impl FnOnce(&mut Ui),
+) -> bool {
     let mut clicked = false;
     let w = ui.available_width();
     ui.allocate_ui_with_layout(
@@ -747,6 +760,7 @@ pub fn header_with_note(
             ui.label(egui::RichText::new(heading).font(super::metrics::heading()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 clicked = collapse_button(ui, kind, side);
+                buttons(ui);
                 if let Some((text, card)) = note {
                     let dim = Tokens::of(ui.visuals()).text_dim;
                     let r = ui.add(

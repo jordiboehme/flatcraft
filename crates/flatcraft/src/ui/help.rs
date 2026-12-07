@@ -202,6 +202,12 @@ pub enum PrepareKey {
     /// The keys while a text is typed on the canvas: the editor
     /// (`text_edit`) takes them, every other handler keeps out.
     Typing,
+    /// Makes step 1 to 9 (in cut order) the active step: Alt+1 to Alt+9
+    /// (Option on macOS).
+    ActivateStep(u8),
+    /// "All steps": the other steps at full strength, or dimmed again
+    /// (Alt+0).
+    AllSteps,
 }
 
 /// The systems FlatCraft names keys for. Each has its own table of drag
@@ -591,7 +597,7 @@ const fn on_double_click(what: &'static str, action: PrepareKey) -> Shortcut {
 /// Every shortcut the app has. The key handler runs the entries with a
 /// `run`, in this order (a Shift variant before its plain key), and the
 /// Shortcuts page of Settings lists all of them.
-pub const SHORTCUTS: [Shortcut; 58] = [
+pub const SHORTCUTS: [Shortcut; 68] = [
     global(
         CMD_SHIFT,
         Key::S,
@@ -812,6 +818,67 @@ pub const SHORTCUTS: [Shortcut; 58] = [
         PrepareKey::BridgeTool,
     )
     .for_tool("bridge"),
+    // The steps: Alt (Option) and a digit, a key no other row uses.
+    prepare(
+        Modifiers::ALT,
+        Key::Num1,
+        "Make step 1 the active step (with two or more steps)",
+        PrepareKey::ActivateStep(1),
+    ),
+    prepare(
+        Modifiers::ALT,
+        Key::Num2,
+        "Make step 2 the active step (with two or more steps)",
+        PrepareKey::ActivateStep(2),
+    ),
+    prepare(
+        Modifiers::ALT,
+        Key::Num3,
+        "Make step 3 the active step (with two or more steps)",
+        PrepareKey::ActivateStep(3),
+    ),
+    prepare(
+        Modifiers::ALT,
+        Key::Num4,
+        "Make step 4 the active step (with two or more steps)",
+        PrepareKey::ActivateStep(4),
+    ),
+    prepare(
+        Modifiers::ALT,
+        Key::Num5,
+        "Make step 5 the active step (with two or more steps)",
+        PrepareKey::ActivateStep(5),
+    ),
+    prepare(
+        Modifiers::ALT,
+        Key::Num6,
+        "Make step 6 the active step (with two or more steps)",
+        PrepareKey::ActivateStep(6),
+    ),
+    prepare(
+        Modifiers::ALT,
+        Key::Num7,
+        "Make step 7 the active step (with two or more steps)",
+        PrepareKey::ActivateStep(7),
+    ),
+    prepare(
+        Modifiers::ALT,
+        Key::Num8,
+        "Make step 8 the active step (with two or more steps)",
+        PrepareKey::ActivateStep(8),
+    ),
+    prepare(
+        Modifiers::ALT,
+        Key::Num9,
+        "Make step 9 the active step (with two or more steps)",
+        PrepareKey::ActivateStep(9),
+    ),
+    prepare(
+        Modifiers::ALT,
+        Key::Num0,
+        "All steps: show the other steps at full strength, or dim them again",
+        PrepareKey::AllSteps,
+    ),
     // The editor of the words on the canvas handles these.
     prepare(
         Modifiers::NONE,

@@ -338,6 +338,13 @@ pub enum Action {
         command: &'static str,
         params: Value,
     },
+    /// "Add step" in the Objects panel: `steps.add` after the step `after`,
+    /// then `steps.show` makes the new step active, so new objects go
+    /// into it. An agent's `steps.add` leaves the active step alone.
+    AddStep {
+        doc_id: u64,
+        after: u32,
+    },
     /// A registry command, as `Origin::User`, in the document it was made
     /// for even when another one became active meanwhile: a value typed
     /// into a Position and size field, which applies when the field is
@@ -2487,6 +2494,12 @@ impl FlatCraftApp {
                 params,
             } => {
                 self.run_on(doc_id, command, params);
+            }
+            Action::AddStep { doc_id, after } => {
+                let added = self.run_on(doc_id, "steps.add", json!({ "after": after }));
+                if let Some(id) = added.and_then(|v| v["id"].as_u64()) {
+                    self.run_on(doc_id, "steps.show", json!({ "id": id, "active": true }));
+                }
             }
             Action::CopyOut { doc_id, ids, cut } => self.copy_out(doc_id, ids, cut),
             Action::PasteFromClipboard(req) => self.sysclip.read(req),
@@ -4900,6 +4913,27 @@ fn prepare_keys(
     // selected, and the next Escape leaves its group.
     if st.inside.is_some() && help::pressed(ctx, help::PrepareKey::ClearSelection) {
         inside::leave(st);
+        return;
+    }
+    // Alt+1 to Alt+9 make a step active, Alt+0 shows all steps at full
+    // strength or dims the others again (with one step it changes
+    // nothing on the mat).
+    for n in 1..=9u8 {
+        if help::pressed(ctx, help::PrepareKey::ActivateStep(n)) {
+            if let Some(step) = snap.steps.get(usize::from(n) - 1)
+                && !step.active
+            {
+                actions.push(Action::run(
+                    snap.doc_id,
+                    "steps.show",
+                    json!({ "id": step.id, "active": true }),
+                ));
+            }
+            return;
+        }
+    }
+    if help::pressed(ctx, help::PrepareKey::AllSteps) {
+        st.all_steps_shown = !st.all_steps_shown;
         return;
     }
     let select_all = help::pressed(ctx, help::PrepareKey::SelectAll);

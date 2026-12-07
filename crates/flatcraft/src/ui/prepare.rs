@@ -467,6 +467,12 @@ pub struct PrepareState {
     pub inside_view: Option<super::inside::ViewCache>,
     /// The groups folded open in the Objects panel, with their document.
     pub open_groups: BTreeSet<(u64, u64)>,
+    /// The steps folded away in the Objects panel (document, step id).
+    pub folded_steps: BTreeSet<(u64, u32)>,
+    /// The step heading being renamed in place, and the name typed so far.
+    pub step_rename: Option<super::objects::StepRename>,
+    /// The open question before a step with objects is removed.
+    pub remove_step: Option<super::objects::RemoveStepAsk>,
     /// The row of the Objects panel a Shift+click selects a range from:
     /// the last row clicked without Shift (document, object or group).
     pub list_anchor: Option<(u64, u64)>,
@@ -738,6 +744,9 @@ impl Default for PrepareState {
             under: None,
             under_memo: Default::default(),
             open_groups: BTreeSet::new(),
+            folded_steps: BTreeSet::new(),
+            step_rename: None,
+            remove_step: None,
             list_anchor: None,
             hit_memo: Default::default(),
             rotate_cursor: None,
@@ -3051,6 +3060,7 @@ pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
     let p = &mut app.ui.prepare;
     rename_window(ui.ctx(), &mut p.rename, snap, &t, actions);
     reload_window(ui.ctx(), &mut p.reload_ask, snap, &t, actions);
+    super::objects::remove_step_window(ui.ctx(), &mut p.remove_step, snap, &t, actions);
 }
 
 /// The body of the question before a reload of objects with shape edits.

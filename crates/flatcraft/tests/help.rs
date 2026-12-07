@@ -315,6 +315,22 @@ fn every_prepare_key_does_what_the_shortcuts_page_says() {
             // forward move it (one step), back and backward change nothing.
             Key::CloseBracket => assert_eq!(common::undo_len(&sess), undo_before + 1, "{who}"),
             Key::OpenBracket => assert_eq!(common::undo_len(&sess), undo_before, "{who}"),
+            // One step: Alt+0 shows all steps at full strength (a view
+            // state), Alt+1 to 9 change nothing (tests/steps_list.rs
+            // presses them with two steps).
+            Key::Num0 => assert!(app(&h).ui.prepare.all_steps_shown, "{who}"),
+            Key::Num1
+            | Key::Num2
+            | Key::Num3
+            | Key::Num4
+            | Key::Num5
+            | Key::Num6
+            | Key::Num7
+            | Key::Num8
+            | Key::Num9 => {
+                assert_eq!(common::undo_len(&sess), undo_before, "{who}");
+                assert_eq!(selection(), 1, "{who}");
+            }
             other => panic!("no check for {other:?}"),
         }
     }
