@@ -635,6 +635,31 @@ fn pause_and_resume_on_a_knife_machine_asks_again() {
 }
 
 #[test]
+fn a_resume_check_repeats_the_steps_note() {
+    let mut b = bench();
+    b.s.doc_mut().document.job.steps[0].note = "Peel the backing first.".into();
+    b.fake.gate("Bench");
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_state(id, "running", |s| matches!(s, JobState::Running { .. }));
+    b.s.jobs.pause(id);
+    b.fake.release("Bench", 1);
+    b.s.jobs.resume(id);
+    let check = b.wait_waiting(id);
+    assert_eq!(check.reason, CheckReason::Resume);
+    // The note is the first hand action: it is said again at a resume,
+    // and nothing else is (the step goes on as it was).
+    assert_eq!(
+        check.hand_actions,
+        vec!["Peel the backing first.".to_string()]
+    );
+    assert!(check.machine_changes.is_empty());
+    b.s.jobs.stop(id);
+    b.fake.release("Bench", UNITS);
+}
+
+#[test]
 fn cancel_removes_a_queued_job() {
     let b = bench();
     let first = b.submit("Bench", "first");

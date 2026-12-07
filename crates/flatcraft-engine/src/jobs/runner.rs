@@ -747,8 +747,14 @@ impl JobRunner {
                 let i = e.step;
                 let connected = machines::kind(&job.profile) == MachineKind::Test;
                 let mut c = check::build(CheckReason::Resume, &job, &name, connected, i, &before);
-                // A resume goes on with the same step: nothing changes.
-                c.hand_actions.clear();
+                // A resume goes on with the same step: nothing changes,
+                // but the step's note (its first hand action) is said
+                // again, since the person may have forgotten it.
+                let note = job.steps[i].step.note.trim();
+                c.hand_actions = (!note.is_empty())
+                    .then(|| note.to_string())
+                    .into_iter()
+                    .collect();
                 c.machine_changes.clear();
                 c.info.clear();
                 e.state = JobState::Waiting(c);
