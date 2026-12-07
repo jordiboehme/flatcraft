@@ -464,3 +464,42 @@ fn heading_menu_recolours_the_step() {
     let colour = s.lock().unwrap().doc().document.job.steps[1].colour.0;
     assert_eq!(colour, 4);
 }
+
+#[test]
+fn alt_digit_counts_by_the_key_place() {
+    // On a German Mac Option+5 types "[": egui names the key OpenBracket
+    // and gives the digit as its physical key.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    for _ in 0..4 {
+        exec(&s, "steps.add", json!({}));
+    }
+    let five = step_ids(&s)[4];
+    let mut h = ready(&dir, s.clone());
+    h.event(egui::Event::Key {
+        key: egui::Key::OpenBracket,
+        physical_key: Some(egui::Key::Num5),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::ALT,
+    });
+    h.run_plan();
+    assert_eq!(active_step(&s), five);
+}
+
+#[test]
+fn double_click_on_the_active_heading_leaves_all_steps_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    scene(&s);
+    let mut h = ready(&dir, s.clone());
+    assert_eq!(active_step(&s), 1);
+    let at = heading_rect(&h, "Step 1").center();
+    double_click(&mut h, at);
+    h.run_plan();
+    assert!(!app(&h).ui.prepare.all_steps_shown);
+    assert!(
+        h.query_by_label(objects::STEP_NAME_FIELD).is_some(),
+        "renaming"
+    );
+}

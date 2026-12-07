@@ -474,14 +474,22 @@ fn step_heading(
     }
     super::groups::card(&row, &step.name, STEP_HEADING_CARD, None, false);
     if row.double_clicked() {
+        // The first click of the double-click flipped All steps on the
+        // active heading: a double-click only renames, so flip it back.
+        if st.all_steps_flipped_by == Some((doc_id, step.id)) {
+            st.all_steps_shown = !st.all_steps_shown;
+        }
+        st.all_steps_flipped_by = None;
         start_rename(st, doc_id, step);
     } else if row.clicked() && !fold.clicked() && !renaming {
         if step.active {
             // The active step clicked again: all steps at full strength,
             // and back.
             st.all_steps_shown = !st.all_steps_shown;
+            st.all_steps_flipped_by = Some((doc_id, step.id));
         } else {
             actions.push(activate_step(doc_id, step.id));
+            st.all_steps_flipped_by = None;
         }
         // The right panel shows the job, whatever is selected.
         st.inspector = super::inspector::InspectorView::Job;

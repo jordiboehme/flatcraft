@@ -1002,9 +1002,14 @@ pub fn pressed(ctx: &egui::Context, action: PrepareKey) -> bool {
         let mut hit = false;
         for s in rows(action) {
             let Some(want) = s.key() else { continue };
+            // The step keys go by the key's place: Option+5 on a German
+            // Mac types "[", and egui names that key OpenBracket.
+            let physical = matches!(action, PrepareKey::ActivateStep(_) | PrepareKey::AllSteps);
             let at = i.events.iter().position(|e| {
-                matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. }
-                    if same_key(*key, want, s.modifiers.shift) && modifiers.matches_exact(s.modifiers))
+                matches!(e, egui::Event::Key { key, physical_key, pressed: true, modifiers, .. }
+                    if (same_key(*key, want, s.modifiers.shift)
+                        || (physical && *physical_key == Some(want)))
+                        && modifiers.matches_exact(s.modifiers))
             });
             if let Some(at) = at {
                 i.events.remove(at);

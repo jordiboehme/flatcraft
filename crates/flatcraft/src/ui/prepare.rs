@@ -473,6 +473,9 @@ pub struct PrepareState {
     pub step_rename: Option<super::objects::StepRename>,
     /// The open question before a step with objects is removed.
     pub remove_step: Option<super::objects::RemoveStepAsk>,
+    /// The step heading (document, step) whose last click flipped "All
+    /// steps": a double-click there flips it back.
+    pub all_steps_flipped_by: Option<(u64, u32)>,
     /// The row of the Objects panel a Shift+click selects a range from:
     /// the last row clicked without Shift (document, object or group).
     pub list_anchor: Option<(u64, u64)>,
@@ -747,6 +750,7 @@ impl Default for PrepareState {
             folded_steps: BTreeSet::new(),
             step_rename: None,
             remove_step: None,
+            all_steps_flipped_by: None,
             list_anchor: None,
             hit_memo: Default::default(),
             rotate_cursor: None,
