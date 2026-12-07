@@ -27,7 +27,7 @@ use std::sync::Arc;
 use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, Outcome, Target};
 use flatcraft_engine::jobs::JobId;
-use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView};
+use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
 use flatcraft_engine::machines::{self, MachineId, MachineKind};
 
 use super::groups::card;
@@ -513,6 +513,31 @@ fn live_state(j: &JobView) -> (String, bool) {
     }
 }
 
+/// The title of the card of a job of several steps.
+pub const STEPS_CARD: &str = "Steps of this job";
+
+/// The steps of a live job of several steps, one per line with how far
+/// each got, for its state's card; `None` for a job of one step.
+pub fn steps_text(steps: &[(String, StepState)]) -> Option<String> {
+    (steps.len() > 1).then(|| {
+        steps
+            .iter()
+            .enumerate()
+            .map(|(i, (name, st))| {
+                let how = match st {
+                    StepState::Pending => "to come",
+                    StepState::Running => "running",
+                    StepState::Done => "done",
+                    StepState::Failed => "failed",
+                    StepState::Stopped => "stopped",
+                };
+                format!("{}. {name} - {how}", i + 1)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
 /// What the person asked for in the window this frame.
 enum Do {
     Close,
@@ -587,7 +612,10 @@ fn row_ui(
             (Some(j), _) => {
                 let (line, waits) = live_state(j);
                 let ink = if waits { t.warn_text } else { t.text };
-                text(ui, RichText::new(line).color(ink));
+                let r = text(ui, RichText::new(line).color(ink));
+                if let Some(steps) = steps_text(&j.steps) {
+                    card(&r, STEPS_CARD, &steps, None, false);
+                }
             }
             (None, End::Failed(why)) => {
                 let r = text(ui, RichText::new(FAILED).color(t.warn_text));

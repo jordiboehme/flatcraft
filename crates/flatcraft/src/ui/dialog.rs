@@ -132,9 +132,9 @@ pub struct Dialog {
     /// button lets go of the focus. The person's choice
     /// ("Reach the start button with the keyboard").
     pub keyboard_primary: bool,
-    /// The colour of the title, `None` for the text colour: a step's pause
-    /// card takes the step's colour.
-    pub title_colour: Option<egui::Color32>,
+    /// A marker dot before the title, in this colour: a step's pause card
+    /// shows the step's colour. The title stays in the text colour.
+    pub title_marker: Option<egui::Color32>,
 }
 
 /// The card of Cancel when the dialog says nothing else.
@@ -163,13 +163,14 @@ impl Dialog {
             safe_default: false,
             quiet: false,
             keyboard_primary: false,
-            title_colour: None,
+            title_marker: None,
         }
     }
 
-    /// Draws the title in `colour` (see [`Dialog::title_colour`]).
-    pub fn title_colour(mut self, colour: Option<egui::Color32>) -> Self {
-        self.title_colour = colour;
+    /// Puts a dot of `colour` before the title (see
+    /// [`Dialog::title_marker`]).
+    pub fn title_marker(mut self, colour: Option<egui::Color32>) -> Self {
+        self.title_marker = colour;
         self
     }
 
@@ -344,14 +345,32 @@ impl Dialog {
                                             - metrics::CLOSE_BUTTON
                                             - metrics::SPACE_4,
                                     );
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&self.title)
-                                                .font(metrics::title())
-                                                .color(self.title_colour.unwrap_or(t.text)),
-                                        )
-                                        .wrap(),
-                                    );
+                                    let label = egui::Label::new(
+                                        RichText::new(&self.title)
+                                            .font(metrics::title())
+                                            .color(t.text),
+                                    )
+                                    .wrap();
+                                    match self.title_marker {
+                                        Some(colour) => {
+                                            ui.horizontal_top(|ui| {
+                                                let h = metrics::line_height(ui, &metrics::title());
+                                                let (slot, _) = ui.allocate_exact_size(
+                                                    egui::vec2(metrics::MARKER_W, h),
+                                                    egui::Sense::hover(),
+                                                );
+                                                ui.painter().circle_filled(
+                                                    slot.center(),
+                                                    metrics::MARKER_W / 2.0,
+                                                    colour,
+                                                );
+                                                ui.add(label);
+                                            });
+                                        }
+                                        None => {
+                                            ui.add(label);
+                                        }
+                                    }
                                 });
                                 ui.add_space(metrics::SPACE_4);
                                 for line in &self.body {

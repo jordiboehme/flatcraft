@@ -925,3 +925,20 @@ fn a_held_back_question_waits_for_manage_or_stop_with_the_list_behind() {
     );
     assert!(app(&h).ui.jobs.open);
 }
+
+/// A live job of several steps says on its state's card each step by name
+/// and how far it got; a job of one step has no such card.
+#[test]
+fn the_state_card_lists_the_steps() {
+    use flatcraft_engine::jobs::state::StepState;
+    let steps = vec![
+        ("Pen lines".to_string(), StepState::Done),
+        ("Kiss cut".to_string(), StepState::Running),
+        ("Cut out".to_string(), StepState::Pending),
+    ];
+    assert_eq!(
+        jw::steps_text(&steps).as_deref(),
+        Some("1. Pen lines - done\n2. Kiss cut - running\n3. Cut out - to come")
+    );
+    assert_eq!(jw::steps_text(&steps[..1]), None);
+}

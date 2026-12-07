@@ -342,6 +342,22 @@ fn pause_card_shows_both_lists() {
     );
 }
 
+/// True when the last frame painted a filled circle of `colour`.
+fn has_dot(h: &DialogHarness, colour: egui::Color32) -> bool {
+    fn walk(shape: &egui::Shape, colour: egui::Color32) -> bool {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().any(|s| walk(s, colour)),
+            egui::Shape::Circle(c) => c.fill == colour,
+            _ => false,
+        }
+    }
+    // output: every frame paints the dot again
+    h.output().shapes.iter().any(|c| walk(&c.shape, colour))
+}
+
+/// The head of the card between steps carries the step colour as a dot
+/// before the title; the title itself stays in the text colour, since the
+/// step colours are made to read on the mat, not as text on the panel.
 #[test]
 fn pause_card_head_uses_the_step_colour() {
     let t = Tokens::dark();
@@ -349,18 +365,15 @@ fn pause_card_head_uses_the_step_colour() {
         let h = dialog_of(
             StartCheck::new(JobId(7), next_step(ToolLine::Pen), None).with_colour(Some(colour)),
         );
-        assert_eq!(
-            text_colour(&h, "Step 2 of 2 - Cut out"),
-            Some(t.step_colours[usize::from(colour)]),
+        assert!(
+            has_dot(&h, t.step_colours[usize::from(colour)]),
             "step colour {colour}"
         );
+        assert_eq!(text_colour(&h, "Step 2 of 2 - Cut out"), Some(t.text));
     }
-    // A check of a job without step colours keeps the plain title.
+    // A check of a job without step colours has no dot.
     let h = dialog(check(CheckReason::Start, ToolLine::Pen));
-    assert_eq!(
-        text_colour(&h, "Start \"Rocket tags\" on Workbench test?"),
-        Some(t.text)
-    );
+    assert!(!t.step_colours.iter().any(|c| has_dot(&h, *c)));
 }
 
 #[test]

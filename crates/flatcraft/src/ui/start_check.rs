@@ -200,8 +200,8 @@ pub fn numbered(actions: &[String]) -> String {
 pub struct StartCheck {
     pub job: JobId,
     pub check: Check,
-    /// The colour of the step it is about (`Tokens::step_colours`), for
-    /// the head of the card between steps; `None` keeps the plain title.
+    /// The colour of the step it is about (`Tokens::step_colours`), a dot
+    /// before the head of the card between steps; `None` shows no dot.
     pub colour: Option<u8>,
     /// The tick boxes: machine, mat, material, blade or pen.
     pub ticked: [bool; 4],
@@ -236,7 +236,8 @@ impl StartCheck {
         }
     }
 
-    /// The head in the step colour `colour` (see [`StartCheck::colour`]).
+    /// A dot of the step colour `colour` before the head (see
+    /// [`StartCheck::colour`]).
     pub fn with_colour(mut self, colour: Option<u8>) -> Self {
         self.colour = colour;
         self
@@ -356,7 +357,7 @@ pub fn show(
         .colour
         .and_then(|i| t.step_colours.get(usize::from(i)).copied());
     let mut dialog = Dialog::new("start-check", Kind::Warning, title(&c))
-        .title_colour(head)
+        .title_marker(head)
         .about(open.job.0.wrapping_mul(1024) + c.step_index as u64)
         .primary(start_label(&c))
         .primary_hint(start_hint(&c))
