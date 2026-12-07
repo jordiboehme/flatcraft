@@ -599,22 +599,38 @@ fn paste_here_puts_the_pasted_svg_top_left_at_the_click() {
     );
 }
 
+/// A picture carries no place, so Paste in place lands it like Paste: in
+/// the middle of the view, also inside an entered group (which it
+/// joins). Shapes keep their page place there instead
+/// (`paste_in_place_inside_an_entered_group_keeps_the_page_place`).
 #[test]
-fn paste_in_place_of_external_content_acts_like_paste() {
+fn paste_in_place_of_a_picture_lands_like_paste() {
     let dir = tempfile::tempdir().unwrap();
-    let mut boxes = Vec::new();
-    for mods in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
-        let s = session(&dir);
-        let fake = FakeClipboard::working();
-        fake.copy_in_other_app(&[("public.png", DOT_NO_DPI)], None);
-        let mut h = rig(&dir, &s, &fake, false);
-        close_view(&mut h, kurbo::Point::new(100.0, 80.0));
-        press(&mut h, mods, Key::V);
-        wait_for_paste(&mut h);
-        assert_eq!(ids(&s).len(), 1, "{mods:?}");
-        boxes.push(newest(&s).1);
+    for in_group in [false, true] {
+        let mut boxes = Vec::new();
+        for mods in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+            let s = session(&dir);
+            let fake = FakeClipboard::working();
+            fake.copy_in_other_app(&[("public.png", DOT_NO_DPI)], None);
+            let mut h = rig(&dir, &s, &fake, false);
+            let g = in_group.then(|| entered_group(&mut h, &s));
+            close_view(&mut h, kurbo::Point::new(100.0, 80.0));
+            let before = ids(&s).len();
+            press(&mut h, mods, Key::V);
+            wait_for_paste(&mut h);
+            assert_eq!(ids(&s).len(), before + 1, "{mods:?}");
+            let (o, b) = newest(&s);
+            assert_eq!(o["name"], "Pasted picture");
+            assert_eq!(parent_of(&s, o["id"].as_u64().unwrap()), g, "{mods:?}");
+            let c = centre(b);
+            assert!(
+                (c[0] - 100.0).abs() < 0.5 && (c[1] - 80.0).abs() < 0.5,
+                "{mods:?} {b:?}"
+            );
+            boxes.push(b);
+        }
+        assert!(close(boxes[0], boxes[1], 1e-6), "{boxes:?}");
     }
-    assert!(close(boxes[0], boxes[1], 1e-6), "{boxes:?}");
 }
 
 /// A plain group of two squares, entered in the window.
@@ -1476,16 +1492,19 @@ fn the_clipboard_cards_name_other_apps() {
     for part in [
         "another app",
         "SVG or PDF",
+        "turned into cut lines",
         "file copied in Finder",
-        "always come first",
+        "like a drop on the mat, not in the group",
     ] {
         assert!(paste.contains(part), "{part}: {paste}");
     }
     let in_place = by_act(Act::PasteInPlace).description;
     assert!(in_place.contains("another app"), "{in_place}");
+    let here = by_act(Act::PasteHere).description;
+    assert!(here.contains("from other apps"), "{here}");
     let files = sysclip::kind_card(Kind::Files);
     assert!(files.contains("the copied files"), "{files}");
-    for card in [paste, in_place, files] {
+    for card in [paste, in_place, here, files] {
         assert!(!card.contains('\u{2014}'), "{card}");
     }
 }

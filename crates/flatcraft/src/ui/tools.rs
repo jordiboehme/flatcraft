@@ -598,7 +598,7 @@ pub const TOOLS: [Tool; 61] = [
         Icon::Paste,
         G::Edit,
         Small,
-        "Bring in what you copied or cut. It lands where it was, or a step to the side when that spot is taken, and comes in selected. What you copied in another app comes in too: shapes from SVG or PDF at their true size, in their place on the page as Import puts them, pictures traced, words as text in their font. Pictures and words land in the middle of the view. A file copied in Finder or another file manager is imported like a drop on the mat, but a picture or shapes on the clipboard always come first. Inside a group you opened, it joins that group in the middle of the view; an Auto-arrange group then places it itself.",
+        "Bring in what you copied or cut, where it was or a step aside. From another app: shapes (SVG or PDF) at true size in their place on the page, a picture turned into cut lines, words as text in the middle of the view. Inside a group you opened it joins that group (an Auto-arrange group places it). A file copied in Finder lands like a drop on the mat, not in the group.",
     ),
     tool(
         "paste_in_place",
@@ -616,7 +616,7 @@ pub const TOOLS: [Tool; 61] = [
         Icon::Paste,
         G::Edit,
         Small,
-        "Paste with the top-left corner of the objects at the spot you right-clicked. Inside a group you opened, they join that group; an Auto-arrange group then places them itself.",
+        "Paste with the top-left corner of the objects at the spot you right-clicked. Shapes, pictures and words from other apps land there too. Inside a group you opened, they join that group; an Auto-arrange group then places them itself.",
     ),
     tool(
         "delete",
