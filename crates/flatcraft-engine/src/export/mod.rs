@@ -129,15 +129,11 @@ impl ExportDoc {
     }
 
     /// The page cut down to the box of the objects' shapes, exactly (no
-    /// margin), with the shapes moved so that box starts at 0,0. A side
-    /// shorter than [`MIN_PAGE_MM`] grows to it, the shapes centred on it.
-    /// The weed box and weed lines are dropped.
-    pub fn cropped(self) -> ExportDoc {
-        self.crop().0
-    }
-
-    /// [`Self::cropped`], and where the cropped page's 0,0 stood on the
-    /// mat: a paste back puts every shape exactly where it was.
+    /// margin), with the shapes moved so that box starts at 0,0, and where
+    /// the cropped page's 0,0 stood on the mat: a paste back puts every
+    /// shape exactly where it was. A side shorter than [`MIN_PAGE_MM`]
+    /// grows to it, the shapes centred on it. The weed box and weed lines
+    /// are dropped.
     pub fn crop(mut self) -> (ExportDoc, Point) {
         let points = || {
             self.objects
@@ -183,7 +179,7 @@ impl ExportDoc {
     }
 }
 
-/// The shortest side of a cropped page ([`ExportDoc::cropped`]), mm: a
+/// The shortest side of a cropped page ([`ExportDoc::crop`]), mm: a
 /// straight line has a box with no height or no width, and a page with a
 /// zero side shows nothing in other apps.
 pub const MIN_PAGE_MM: f64 = 1.0;
@@ -433,7 +429,7 @@ pub fn collect(
 /// The export of the objects `ids` of `input` for other apps (a copy to
 /// the system clipboard): their cut shapes as [`collect`] gives them
 /// without the skipped objects, on a page cropped to their box
-/// ([`ExportDoc::cropped`]), with no weed box or weed lines. Needs no mat.
+/// ([`ExportDoc::crop`]), with no weed box or weed lines. Needs no mat.
 /// `None` when no shape is left. With it, where the page's 0,0 stood on
 /// the mat ([`ExportDoc::crop`]).
 pub fn selection(input: &JobInput, ids: &[ObjectId]) -> Option<(ExportDoc, Point)> {
@@ -565,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn cropped_moves_the_shapes_to_the_origin_and_drops_weeds() {
+    fn crop_moves_the_shapes_to_the_origin_and_drops_weeds() {
         let ring = |x0: f64, y0: f64, x1: f64, y1: f64| ExportShape {
             points: vec![
                 Point::new(x0, y0),
@@ -595,7 +591,7 @@ mod tests {
             ],
             weeds: vec![ring(10.0, 10.0, 90.0, 90.0)],
         };
-        let c = doc.cropped();
+        let c = doc.crop().0;
         assert_eq!((c.width_mm, c.height_mm), (20.0, 20.0));
         assert_eq!(c.objects[0].shapes[0].points[0], Point::new(0.0, 0.0));
         assert_eq!(c.objects[1].shapes[0].points[1], Point::new(20.0, 20.0));
@@ -619,13 +615,15 @@ mod tests {
             weeds: Vec::new(),
         };
         // Horizontal: 30 mm wide, the minimum high, the line in the middle.
-        let c = line(Point::new(10.0, 50.0), Point::new(40.0, 50.0)).cropped();
+        let c = line(Point::new(10.0, 50.0), Point::new(40.0, 50.0))
+            .crop()
+            .0;
         assert_eq!((c.width_mm, c.height_mm), (30.0, MIN_PAGE_MM));
         let p = &c.objects[0].shapes[0].points;
         assert_eq!(p[0], Point::new(0.0, MIN_PAGE_MM / 2.0));
         assert_eq!(p[1], Point::new(30.0, MIN_PAGE_MM / 2.0));
         // Vertical: the same the other way round.
-        let c = line(Point::new(70.0, 5.0), Point::new(70.0, 25.0)).cropped();
+        let c = line(Point::new(70.0, 5.0), Point::new(70.0, 25.0)).crop().0;
         assert_eq!((c.width_mm, c.height_mm), (MIN_PAGE_MM, 20.0));
         assert_eq!(
             c.objects[0].shapes[0].points[0],
