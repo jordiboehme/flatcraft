@@ -914,13 +914,14 @@ fn sub_action(t: &Tool, doc_id: u64, ids: &[u64]) -> Action {
     }
 }
 
-/// The `object.select` of Select all: every visible object. Cmd+A and the
+/// The `object.select` of Select all: every object the canvas shows in
+/// the active step (with one step, every visible object). Cmd+A and the
 /// menu both use it.
 pub fn select_all_action(snap: &Snapshot) -> Action {
     let ids: Vec<u64> = snap
         .objects
         .iter()
-        .filter(|o| o.visible)
+        .filter(|o| o.shown() && snap.in_active_step(o))
         .map(|o| o.id)
         .collect();
     Action::run(snap.doc_id, "object.select", json!({ "ids": ids }))

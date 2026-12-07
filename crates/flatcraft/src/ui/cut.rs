@@ -15,6 +15,7 @@
 //! current input. A plan built for an older input is never shown.
 
 use crate::ui::metrics;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
@@ -234,7 +235,7 @@ pub struct CutState {
     /// counts while it is a machine of the document's plotter preset;
     /// otherwise the document's machine is used
     /// (`flatcraft_engine::machines::Machines::for_profile`).
-    pub machine_pick: std::collections::HashMap<u64, flatcraft_engine::machines::MachineId>,
+    pub machine_pick: HashMap<u64, flatcraft_engine::machines::MachineId>,
     /// The machine choice of the last snapshot and what it was made from
     /// (`cut_bar::ChoiceKey`): made again only when that changed.
     pub machine_cache: Option<(
@@ -273,7 +274,7 @@ impl Default for CutState {
             kept: super::kept::KeptCache::default(),
             sim: super::simulate::SimState::default(),
             sent_at: None,
-            machine_pick: std::collections::HashMap::new(),
+            machine_pick: HashMap::new(),
             machine_cache: None,
             pending_selected: None,
         }
@@ -2409,6 +2410,7 @@ fn cut_canvas(
         &painter,
         snap,
         &view,
+        t,
         mat_rgb,
         faded,
         canvas::ObjectLayer::UnderToolpaths,
@@ -2437,6 +2439,7 @@ fn cut_canvas(
                 canvas::rgb(canvas::cut_colour(mat_rgb)),
                 canvas::weed_rgb(mat_rgb, t),
             ),
+            &step_inks(snap, t, mat_rgb),
             &mut st.labels,
             st.show,
         );
@@ -2522,6 +2525,22 @@ fn sim_canvas(
     }
 }
 
+/// The cut colour of each object's step and whether it is in the active
+/// step, by object id, when the document has several steps; empty with
+/// one, where every cut is in the cut magenta as before.
+fn step_inks(snap: &Snapshot, t: &Tokens, mat_rgb: [u8; 3]) -> HashMap<u64, (Color32, bool)> {
+    if !snap.several_steps() {
+        return HashMap::new();
+    }
+    snap.objects
+        .iter()
+        .map(|o| {
+            let colour = canvas::step_rgb(t, snap.step_colour(o.step), mat_rgb);
+            (o.id, (colour, snap.in_active_step(o)))
+        })
+        .collect()
+}
+
 /// Draws the first `visible` toolpaths: the cut lines, dotted travel moves
 /// from the device home, a start dot, a direction arrow and the order
 /// number. `show` leaves out the order (numbers, dots and arrows), the
@@ -2529,7 +2548,9 @@ fn sim_canvas(
 /// left out because too many starts are on screen.
 /// Cut moves, start dots and arrows are in the cut magenta (`cut`), weed
 /// paths dashed in the weed blue (`weed`), travel and the order numbers in
-/// the mat's contrast colour, so all read on any mat.
+/// the mat's contrast colour, so all read on any mat. With several steps
+/// (`steps` not empty) each cut move and start dot is in its object's
+/// step colour, and the active step's lines are drawn last, on top.
 #[allow(clippy::too_many_arguments)]
 fn draw_toolpaths(
     painter: &egui::Painter,
@@ -2538,6 +2559,7 @@ fn draw_toolpaths(
     job: &Arc<JobResult>,
     visible: usize,
     (contrast, cut, weed): (Color32, Color32, Color32),
+    steps: &HashMap<u64, (Color32, bool)>,
     cache: &mut LabelCache,
     show: CutShow,
 ) -> bool {
@@ -2553,6 +2575,9 @@ fn draw_toolpaths(
     // The travel after a hidden weed path starts where nothing is drawn:
     // it is left out too.
     let mut after_hidden = false;
+    // The active step's lines and start dots, drawn after the others.
+    let mut on_top: Vec<(Vec<Pos2>, PlanLook, Color32, f32)> = Vec::new();
+    let mut dots_on_top: Vec<(Pos2, Color32)> = Vec::new();
     for (i, tp) in paths.iter().take(visible).enumerate() {
         let Some(first) = tp.points.first().copied() else {
             continue;
@@ -2584,14 +2609,32 @@ fn draw_toolpaths(
         }
         // Weed paths are dashed, so they read apart from the design
         // (solid) and the travel (dotted): the table the picture uses.
-        plan_stroke(painter, &pts, look, plan_colour(look, inks), width);
+        let step = steps.get(&tp.source.object.0).copied();
+        let ink = step.map_or(cut, |(c, _)| c);
+        let colour = plan_colour(look, (contrast, ink, weed));
+        let top = step.is_some_and(|(_, active)| active);
+        if top {
+            on_top.push((pts, look, colour, width));
+        } else {
+            plan_stroke(painter, &pts, look, colour, width);
+        }
         if !show.order {
             continue;
         }
-        painter.circle_filled(start, 3.0, cut);
+        if top {
+            dots_on_top.push((start, ink));
+        } else {
+            painter.circle_filled(start, 3.0, ink);
+        }
         if rect.contains(start) {
             starts.push((i + 1, start));
         }
+    }
+    for (pts, look, colour, width) in on_top {
+        plan_stroke(painter, &pts, look, colour, width);
+    }
+    for (start, ink) in dots_on_top {
+        painter.circle_filled(start, 3.0, ink);
     }
     if !show.order {
         return false;
@@ -2900,6 +2943,7 @@ mod tests {
                 job,
                 job.plan.toolpaths.len(),
                 (contrast, Color32::RED, Color32::BLUE),
+                &HashMap::new(),
                 &mut LabelCache::default(),
                 show,
             );
@@ -2974,6 +3018,7 @@ mod tests {
                 &job,
                 job.plan.toolpaths.len(),
                 (contrast, cut, weed_ink),
+                &HashMap::new(),
                 &mut LabelCache::default(),
                 CutShow::default(),
             );

@@ -17,10 +17,11 @@ use super::help::{self, PrepareKey};
 use super::metrics;
 use super::prepare::{Drag, ObjView, PrepareState, Snapshot};
 
-/// The one rule for what snapping lines things up with. Steps (a later
-/// feature) adds: and not in a hidden step.
+/// The one rule for what snapping lines things up with: what the canvas
+/// shows. Objects of the other shown steps count (to line up a pen
+/// drawing with the blade's cut), those of a hidden step do not.
 pub fn counts_as_target(o: &ObjView) -> bool {
-    o.visible
+    o.shown()
 }
 
 /// The box an object lines up by: a test pattern's page (the frame the
@@ -57,6 +58,9 @@ pub struct SnapCache {
     /// outline keeps its distance, it does not scale). Set by [`index`];
     /// `None` from [`SnapCache::new`].
     pub start_box: Option<kurbo::Rect>,
+    /// The hidden steps when it was built: they change without a new
+    /// revision, and their objects are no targets.
+    pub hidden: BTreeSet<flatcraft_core::document::StepId>,
 }
 
 impl SnapCache {
@@ -81,12 +85,14 @@ impl SnapCache {
             index,
             boxes,
             start_box: None,
+            hidden: BTreeSet::new(),
         }
     }
 
     fn fits(&self, snap: &Snapshot, dragged: &[u64], resize: bool) -> bool {
         self.doc_id == snap.doc_id
             && self.doc_rev == snap.doc_rev
+            && self.hidden == snap.step_view.hidden
             && self.dragged == dragged
             && self.resize == resize
     }
@@ -157,6 +163,7 @@ pub fn index(
         TargetIndex::new(candidates, snap.area),
     );
     cache.start_box = canvas::drag_box(snap, &moving);
+    cache.hidden.clone_from(&snap.step_view.hidden);
     let cache = Arc::new(cache);
     st.snap_cache = Some(Arc::clone(&cache));
     cache

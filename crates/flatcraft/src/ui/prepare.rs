@@ -518,6 +518,12 @@ pub struct PrepareState {
     pub offset_preview: super::offset_preview::OffsetPreview,
     /// What the canvas drew last frame (tests).
     pub canvas_drawn: cutview::Drawn,
+    /// "All steps" (Alt+0): the steps other than the active one are drawn
+    /// undimmed. The window's own view, for every document.
+    pub all_steps_shown: bool,
+    /// The projections and sources the canvas outlined faintly last
+    /// frame for the selection (tests).
+    pub related_outlined: Vec<u64>,
     /// The frame tool of "Auto-arrange group": it waits for a frame on
     /// the mat.
     pub frame_tool: Option<super::auto_group::FrameTool>,
@@ -750,6 +756,8 @@ impl Default for PrepareState {
             stencil_check: Default::default(),
             offset_preview: Default::default(),
             canvas_drawn: Default::default(),
+            all_steps_shown: false,
+            related_outlined: Vec::new(),
             frame_tool: None,
             text_tool: false,
             bridge_tool: None,
@@ -1421,9 +1429,23 @@ pub struct ObjView {
     /// The bridge when it is one: it cuts nothing of its own, and
     /// Arrange once never packs it.
     pub bridge: Option<flatcraft_core::bridge::Bridge>,
+    /// The id of the step it belongs to.
+    pub step: u32,
+    /// The object it follows into its step when it is a projection.
+    pub projection: Option<u64>,
+    /// Its step is hidden in the window: the canvas neither draws nor
+    /// picks it, but it is still cut (see [`ObjView::shown`]).
+    pub step_hidden: bool,
 }
 
 impl ObjView {
+    /// Whether the canvas draws it and a click can pick it: it is visible
+    /// and its step is not hidden. A hidden step is a view setting only,
+    /// so every "is it cut" question still asks [`ObjView::is_cut`].
+    pub fn shown(&self) -> bool {
+        self.visible && !self.step_hidden
+    }
+
     /// True for a picture (traced, or waiting for its trace).
     pub fn raster(&self) -> bool {
         self.kind == sources::FileKind::Raster
@@ -1522,6 +1544,23 @@ impl ObjView {
     }
 }
 
+/// One step of the active document as the window shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepRow {
+    pub id: u32,
+    pub name: String,
+    /// The index of its colour (`Tokens::step_colours`).
+    pub colour: u8,
+    pub tool: flatcraft_core::document::Tool,
+    /// How many objects belong to it (groups not counted).
+    pub objects: usize,
+    /// Hidden in the window (still cut).
+    pub hidden: bool,
+    /// The step being edited.
+    pub active: bool,
+    pub pause_before: bool,
+}
+
 /// The active document as Prepare draws it.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
@@ -1552,6 +1591,15 @@ pub struct Snapshot {
     pub job: JobSettings,
     /// The step being worked on (`Document::active_step`).
     pub active_step: flatcraft_core::document::StepId,
+    /// The steps in cut order.
+    pub steps: Vec<StepRow>,
+    /// Which step is active and which are hidden. A view setting: it
+    /// changes without a new [`Snapshot::doc_rev`], so whatever the window
+    /// keeps per revision and draws or picks by step keys on it too.
+    pub step_view: flatcraft_core::document::StepView,
+    /// "All steps": the other steps are drawn undimmed. The window's own
+    /// state (`PrepareState::all_steps_shown`), not the document's.
+    pub all_steps_shown: bool,
     pub plotter: Option<PlotterProfile>,
     /// The material with the plotter's overrides applied.
     pub material: Option<MaterialProfile>,
@@ -1748,6 +1796,31 @@ impl OutlineLinks {
 }
 
 impl Snapshot {
+    /// The step object `id` belongs to.
+    pub fn step_of(&self, id: u64) -> Option<&StepRow> {
+        let step = self.object(id)?.step;
+        self.steps.iter().find(|r| r.id == step)
+    }
+
+    /// True with more than one step: only then does the canvas draw steps
+    /// apart.
+    pub fn several_steps(&self) -> bool {
+        self.steps.len() > 1
+    }
+
+    /// Whether object `o` is in the active step.
+    pub fn in_active_step(&self, o: &ObjView) -> bool {
+        o.step == self.active_step.0
+    }
+
+    /// The colour index of step `step`; 0 for a step it does not know.
+    pub fn step_colour(&self, step: u32) -> u8 {
+        self.steps
+            .iter()
+            .find(|r| r.id == step)
+            .map_or(0, |r| r.colour)
+    }
+
     /// The physical mat in app coordinates (the grid's 0,0 is the origin).
     pub fn mat_rect(&self, m: &Media) -> kurbo::Rect {
         media_rect(m)
@@ -2168,6 +2241,7 @@ pub fn snapshot(app: &mut FlatCraftApp, ctx: &egui::Context) -> Snapshot {
 /// and the window repaints when it arrives.
 pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool) -> Snapshot {
     let busy = app.long.busy();
+    let all_steps_shown = app.ui.prepare.all_steps_shown;
     let picks = app.ui.cut.machine_pick.clone();
     let cached = app.ui.cut.machine_cache.take();
     // A choice made under the lock whose jobs are still to be read.
@@ -2336,6 +2410,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 shape_edits: o.shapes.is_some(),
                 text: o.text.clone(),
                 bridge: o.bridge.clone(),
+                step: o.step.0,
+                projection: o.projection.map(|p| p.source.0),
+                step_hidden: st.document.step_view.hidden.contains(&o.step),
                 shape,
             });
         }
@@ -2476,6 +2553,29 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             selection: st.selection.iter().map(|i| i.0).collect(),
             job,
             active_step: st.document.active_step(),
+            steps: st
+                .document
+                .job
+                .steps
+                .iter()
+                .map(|step| StepRow {
+                    id: step.id.0,
+                    name: step.name.clone(),
+                    colour: step.colour.0,
+                    tool: step.tool,
+                    objects: st
+                        .document
+                        .objects
+                        .iter()
+                        .filter(|o| o.step == step.id)
+                        .count(),
+                    hidden: st.document.step_view.hidden.contains(&step.id),
+                    active: step.id == st.document.active_step(),
+                    pause_before: step.pause_before,
+                })
+                .collect(),
+            step_view: st.document.step_view.clone(),
+            all_steps_shown,
             plotter: plotter.clone(),
             material: material.clone(),
             plotters: s.profiles.plotters(),

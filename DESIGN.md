@@ -73,6 +73,25 @@ carry no green and no cream, so the teal and the magenta stand out. A value with
 | `icon_accent` | #35C9B9 | #0F8A7E | Icons: the part that tells what happens. |
 | `icon_ink` | #D2D8DF | #353E49 | Icons: the rest. |
 
+Steps are drawn in their own colours (`Tokens::step_colours`, the same in both themes, since both
+draw on light default mats). Colour 0 is the cut magenta: on the canvas it is `cut-on-paper` or
+`cut-on-mat`, whichever reads on the mat in use, so a project of one step looks as before. Each
+colour reads at 3:1 on both default mats and on paper, and no two are alike
+(`step_colours_read_on_mat_and_paper`). The lines of the steps other than the active one are drawn
+at `other_step_alpha` (0.45) unless "All steps" is on.
+
+| Step colour | Value | Name |
+|---|---|---|
+| `0` | #B0145A | Magenta, the cut |
+| `1` | #1E40AF | Blue |
+| `2` | #2E7D32 | Green |
+| `3` | #B45309 | Orange |
+| `4` | #7C3AED | Violet |
+| `5` | #6B6B00 | Olive |
+| `6` | #0369A1 | Sky blue |
+| `7` | #A21CAF | Plum |
+| `8` | #6B3A12 | Brown |
+
 ## Website
 
 The website (`site/assets/css/site.css`) uses the app's slate neutrals for its pages: in light the

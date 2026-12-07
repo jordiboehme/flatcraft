@@ -251,7 +251,7 @@ pub fn selection_look(snap: &Snapshot) -> SelectionLook {
     if objs.peek().is_none() {
         return SelectionLook::None;
     }
-    if objs.any(|o| o.visible) {
+    if objs.any(ObjView::shown) {
         SelectionLook::Handles
     } else {
         SelectionLook::Hidden
@@ -1023,6 +1023,10 @@ impl HitKey {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         snap.selection.hash(&mut h);
+        // The step view changes what is picked, and it changes without a
+        // new revision.
+        snap.step_view.active.hash(&mut h);
+        snap.step_view.hidden.hash(&mut h);
         for o in &snap.objects {
             o.id.hash(&mut h);
             o.visible.hash(&mut h);
@@ -1117,7 +1121,7 @@ fn outline_at(snap: &Snapshot, view: &CanvasView, at: Pos2, selection: kurbo::Re
     snap.objects
         .iter()
         .rev()
-        .filter(|o| o.visible && !snap.selection.contains(&o.id))
+        .filter(|o| o.shown() && !snap.selection.contains(&o.id))
         .filter(|o| o.bounds().is_some_and(|b| !contains(b, selection)))
         .find(|o| hits(o, mm, reach))
         .map(|o| o.id)
@@ -1238,17 +1242,42 @@ fn object_at(snap: &Snapshot, view: &CanvasView, at: Pos2) -> Option<u64> {
     let mm = view.screen_to_mm(at);
     let reach = f64::from(LINE_PICK / view.px_per_mm);
     let slack = f64::from(3.0 / view.px_per_mm);
-    let shown = || snap.objects.iter().rev().filter(|o| o.visible);
-    shown()
-        .find(|o| hits(o, mm, reach))
-        .or_else(|| {
-            shown().find(|o| {
-                snap.selection.contains(&o.id)
-                    && o.bounds()
-                        .is_some_and(|b| b.inflate(slack, slack).contains(mm))
+    // The active step's objects first, then those of the other shown
+    // steps (a click there makes their step active, see
+    // `activate_step_of`). With one step that is every shown object.
+    let shown = |active: bool| {
+        snap.objects
+            .iter()
+            .rev()
+            .filter(move |o| o.shown() && snap.in_active_step(o) == active)
+    };
+    let hit = |active: bool| {
+        shown(active)
+            .find(|o| hits(o, mm, reach))
+            .or_else(|| {
+                shown(active).find(|o| {
+                    snap.selection.contains(&o.id)
+                        && o.bounds()
+                            .is_some_and(|b| b.inflate(slack, slack).contains(mm))
+                })
             })
-        })
-        .map(|o| o.id)
+            .map(|o| o.id)
+    };
+    hit(true).or_else(|| hit(false))
+}
+
+/// The `steps.show` that makes the step of object `id` the active one,
+/// when a click picks an object of another step.
+fn activate_step_of(snap: &Snapshot, id: u64, actions: &mut Vec<Action>) {
+    if let Some(o) = snap.object(id)
+        && !snap.in_active_step(o)
+    {
+        actions.push(Action::run(
+            snap.doc_id,
+            "steps.show",
+            json!({ "id": o.step, "active": true }),
+        ));
+    }
 }
 
 /// The last answer of [`under_inside`] and what it read: the hover asks
@@ -1260,6 +1289,9 @@ pub struct UnderMemo(Option<(UnderKey, Option<inside::Under>)>);
 struct UnderKey {
     doc_id: u64,
     doc_rev: u64,
+    /// Which steps are hidden changes what is under the pointer, without
+    /// a new revision.
+    step_view: flatcraft_core::document::StepView,
     view: CanvasView,
     at: Pos2,
     /// The shapes view of the object inside (its allocation).
@@ -1279,6 +1311,7 @@ pub fn under_inside(snap: &Snapshot, st: &mut PrepareState, at: Pos2) -> Option<
     let key = UnderKey {
         doc_id: snap.doc_id,
         doc_rev: snap.doc_rev,
+        step_view: snap.step_view.clone(),
         view: st.view,
         at,
         shapes: std::sync::Arc::as_ptr(&v.view) as usize,
@@ -1302,7 +1335,7 @@ pub fn under_inside(snap: &Snapshot, st: &mut PrepareState, at: Pos2) -> Option<
             .objects
             .iter()
             .rev()
-            .filter(|o| o.visible && o.id != v.id)
+            .filter(|o| o.shown() && o.id != v.id)
             .find(|o| hits(o, mm, reach))
         {
             let (ids, _) = pick(snap, st, o.id, false);
@@ -1370,19 +1403,24 @@ pub fn drag_preview(drag: Option<&Drag>, snap: &Snapshot, id: u64) -> Option<kur
 /// canvas draws and their boxes of what is cut.
 struct SnapOutlines<'a> {
     by_id: std::collections::HashMap<u64, &'a ObjView>,
+    /// The active step: a box or a lasso takes its objects only.
+    active: u32,
 }
 
 impl<'a> SnapOutlines<'a> {
     fn of(snap: &'a Snapshot) -> Self {
         Self {
             by_id: snap.objects.iter().map(|o| (o.id, o)).collect(),
+            active: snap.active_step.0,
         }
     }
 }
 
 impl Outlines for SnapOutlines<'_> {
     fn visible(&self, id: ObjectId) -> bool {
-        self.by_id.get(&id.0).is_some_and(|o| o.visible)
+        self.by_id
+            .get(&id.0)
+            .is_some_and(|o| o.shown() && o.step == self.active)
     }
 
     fn bounds(&self, id: ObjectId) -> Option<kurbo::Rect> {
@@ -1713,6 +1751,7 @@ pub fn show(
         &painter,
         snap,
         &view,
+        t,
         mat_rgb,
         1.0,
         ObjectLayer::Prepare(snap.cut.as_deref()),
@@ -1824,6 +1863,7 @@ pub fn show(
         t,
     );
     auto_group::draw_drop_target(&painter, snap, &view, st.drag.as_ref(), t);
+    st.related_outlined = draw_related(&painter, snap, &view, rgb(selection_colour(mat_rgb)));
     // The handles of the selection would look draggable while picking.
     if !picking && let Some(r) = draw_selection(&painter, snap, st, rgb(selection_colour(mat_rgb)))
     {
@@ -1976,6 +2016,12 @@ pub(crate) enum ObjectLayer<'a> {
 /// `shape_drag` moves the lines of the given base rings of the object
 /// inside by its affine (a drag of picked shapes, see
 /// [`inside::shape_drag_preview`]). Returns what was drawn.
+///
+/// What is cut is drawn in its step's colour ([`step_rgb`]); the active
+/// step is drawn last, on top. On the Prepare canvas the other steps are
+/// dimmed to `Tokens::other_step_alpha` unless "All steps" is on, and a
+/// hidden step is left out; under the toolpaths every step is drawn, since
+/// a hidden step is still cut.
 #[allow(
     clippy::too_many_arguments,
     reason = "each is one input of the drawing"
@@ -1984,6 +2030,7 @@ pub(crate) fn draw_objects(
     painter: &egui::Painter,
     snap: &Snapshot,
     view: &CanvasView,
+    t: &Tokens,
     mat_rgb: [u8; 3],
     alpha: f32,
     layer: ObjectLayer<'_>,
@@ -2007,14 +2054,19 @@ pub(crate) fn draw_objects(
     let looks = cut.map(|c| c.looks(&snap.objects, |id| extra(id).is_some()));
     // A bridge cuts nothing of its own: the Prepare canvas draws its band
     // (`bridge_tool::draw_bridges`), the cut view the bridged cuts.
-    for o in snap
-        .objects
-        .iter()
-        .filter(|o| o.visible && Some(o.id) != hidden && !o.is_bridge())
+    for o in in_step_order(snap)
+        .filter(|o| o.visible && (cut_preview || !o.step_hidden))
+        .filter(|o| Some(o.id) != hidden && !o.is_bridge())
     {
         if cut_preview && !o.is_cut() {
             continue;
         }
+        let cut_rgb = step_rgb(t, snap.step_colour(o.step), mat_rgb);
+        let alpha = if cut_preview {
+            alpha
+        } else {
+            alpha * step_alpha(snap, t, o)
+        };
         let will_be_uncut = uncut.contains(&o.id);
         // Inside an object, every other object waits outside, faint, and
         // the object inside shows its own shapes, not what is cut of it
@@ -2112,6 +2164,44 @@ pub(crate) fn draw_objects(
     drawn
 }
 
+/// The colour cut lines of the step colour `colour` are drawn in on the
+/// mat `mat_rgb`: colour 0 is the cut colour that reads on the mat
+/// (`colour::cut_colour`), as before steps; the others are the theme's
+/// `step_colours`.
+pub(crate) fn step_rgb(t: &Tokens, colour: u8, mat_rgb: [u8; 3]) -> Color32 {
+    match t.step_colours.get(usize::from(colour)) {
+        Some(c) if colour != 0 => *c,
+        _ => rgb(cut_colour(mat_rgb)),
+    }
+}
+
+/// How strong object `o` is drawn on the Prepare canvas: in full in the
+/// active step, with one step, or with "All steps" on; else at
+/// `Tokens::other_step_alpha`.
+pub(crate) fn step_alpha(snap: &Snapshot, t: &Tokens, o: &ObjView) -> f32 {
+    if !snap.several_steps() || snap.all_steps_shown || snap.in_active_step(o) {
+        1.0
+    } else {
+        t.other_step_alpha
+    }
+}
+
+/// The objects in the order the canvas draws them: those of the other
+/// steps first, then the active step's on top, each in document order.
+/// With one step, document order.
+pub(crate) fn in_step_order(snap: &Snapshot) -> impl Iterator<Item = &ObjView> {
+    let several = snap.several_steps();
+    let others = snap
+        .objects
+        .iter()
+        .filter(move |o| several && !snap.in_active_step(o));
+    let active = snap
+        .objects
+        .iter()
+        .filter(move |o| !several || snap.in_active_step(o));
+    others.chain(active)
+}
+
 /// The tests of a pattern being sized, each at its place on the live
 /// page, in the colour the pattern is drawn in, with their numbers. Their
 /// outlines are cached per item; a frame only moves them.
@@ -2129,7 +2219,7 @@ fn draw_pattern_drag(
     };
     let Some(tp) = &o.test_pattern else { return };
     let colour = if o.is_cut() {
-        rgb(cut_colour(mat_rgb))
+        step_rgb(t, snap.step_colour(o.step), mat_rgb)
     } else {
         rgb(object_colour(None, mat_rgb)).gamma_multiply(0.6)
     };
@@ -2192,7 +2282,7 @@ pub(crate) fn draw_pattern_numbers(
     for o in snap
         .objects
         .iter()
-        .filter(|o| o.visible && Some(o.id) != hidden && (!only_cut || o.is_cut()))
+        .filter(|o| o.shown() && Some(o.id) != hidden && (!only_cut || o.is_cut()))
     {
         let (Some(tp), Some(page)) = (&o.test_pattern, o.page) else {
             continue;
@@ -2581,6 +2671,57 @@ fn draw_selection(
     }
     draw_handles(painter, snap, st, b, pick);
     Some(r)
+}
+
+/// The projections and sources of the selected objects that are shown
+/// and not selected themselves: the projections of a selected source and
+/// the source of a selected projection, in document order.
+pub fn related(snap: &Snapshot) -> Vec<u64> {
+    let sources: std::collections::BTreeSet<u64> = snap
+        .selection
+        .iter()
+        .filter_map(|id| snap.object(*id)?.projection)
+        .collect();
+    snap.objects
+        .iter()
+        .filter(|o| o.shown() && !snap.selection.contains(&o.id))
+        .filter(|o| {
+            sources.contains(&o.id)
+                || o.projection
+                    .is_some_and(|src| snap.selection.contains(&src))
+        })
+        .map(|o| o.id)
+        .collect()
+}
+
+/// Outlines the [`related`] objects of the selection faintly and dashed
+/// in the selection colour `pick`, so the person sees what follows what
+/// across steps. Returns their ids.
+fn draw_related(
+    painter: &egui::Painter,
+    snap: &Snapshot,
+    view: &CanvasView,
+    pick: Color32,
+) -> Vec<u64> {
+    let ids = related(snap);
+    let stroke = Stroke::new(1.0, pick.gamma_multiply(0.5));
+    for o in ids.iter().filter_map(|id| snap.object(*id)) {
+        let place = kurbo::Affine::translate(o.transform.center_mm.to_vec2());
+        for line in &o.shape.lines {
+            let mut pts: Vec<Pos2> = line
+                .points
+                .iter()
+                .map(|p| view.mm_to_screen(place * *p))
+                .collect();
+            if line.closed
+                && let Some(first) = pts.first().copied()
+            {
+                pts.push(first);
+            }
+            painter.extend(egui::Shape::dashed_line(&pts, stroke, 4.0, 4.0));
+        }
+    }
+    ids
 }
 
 /// The selection box `b` (mm), solid, with the handles it has.
@@ -3252,6 +3393,7 @@ fn pointer(
                     } else {
                         let (ids, inside) = pick(snap, st, id, deep_click(mods));
                         st.entered = inside.map(|g| (doc_id, g));
+                        activate_step_of(snap, id, actions);
                         actions.push(Action::run(doc_id, "object.select", json!({ "ids": ids })));
                         ids
                     };
@@ -3573,6 +3715,7 @@ fn click_at(
         Hit::Object(id) => {
             let (picked, inside) = pick(snap, st, id, deep);
             st.entered = inside.map(|g| (doc_id, g));
+            activate_step_of(snap, id, actions);
             // The Objects panel's Shift range starts at the row clicked
             // here (the object, or its group as one row).
             if let [row] = snap.units_of(&picked).as_slice() {

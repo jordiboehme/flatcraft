@@ -1141,3 +1141,78 @@ fn the_rules_name_tests_that_exist() {
     }
     assert!(rules.contains("DESIGN.md") && design.contains("field_border"));
 }
+
+/// OKLCH lightness (0 to 1) and hue (degrees) of an sRGB colour.
+fn oklch(c: egui::Color32) -> (f64, f64) {
+    let lin = |v: u8| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let (r, g, b) = (lin(c.r()), lin(c.g()), lin(c.b()));
+    let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
+    let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
+    let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
+    let lightness = 0.210_454_255_3 * l + 0.793_617_785 * m - 0.004_072_046_8 * s;
+    let a = 1.977_998_495_1 * l - 2.428_592_205 * m + 0.450_593_709_9 * s;
+    let bb = 0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766 * s;
+    (lightness, bb.atan2(a).to_degrees().rem_euclid(360.0))
+}
+
+/// The step colours read on the mat and on paper in both themes: each at
+/// least 3:1 against the light and the dark theme's mat and every paper
+/// colour, and no two alike (at least 20 degrees of OKLCH hue or 0.1 of
+/// lightness apart). Colour 0 is the cut colour the canvas draws on the
+/// theme's mat today.
+#[test]
+fn step_colours_read_on_mat_and_paper() {
+    use flatcraft::ui::theme::{Tokens, brand};
+    use flatcraft_core::colour::{contrast_ratio, cut_colour};
+    let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
+    let light_mat = flatcraft_device::DEFAULT_MAT_COLOR_LIGHT;
+    let dark_mat = flatcraft_device::DEFAULT_MAT_COLOR_DARK;
+    let grounds = [
+        ("light mat", light_mat),
+        ("dark mat", dark_mat),
+        ("light paper", rgb(Tokens::light().kept_paper)),
+        ("dark paper", rgb(Tokens::dark().kept_paper)),
+        ("paper", rgb(brand::PAPER)),
+    ];
+    for (theme, t, mat) in [
+        ("light", Tokens::light(), light_mat),
+        ("dark", Tokens::dark(), dark_mat),
+    ] {
+        let first = cut_colour(mat);
+        assert_eq!(
+            rgb(t.step_colours[0]),
+            first,
+            "{theme}: colour 0 is the cut colour"
+        );
+        assert!(t.other_step_alpha > 0.0 && t.other_step_alpha < 1.0);
+        for (i, c) in t.step_colours.iter().enumerate() {
+            for (name, ground) in grounds {
+                let ratio = contrast_ratio(rgb(*c), ground);
+                assert!(
+                    ratio >= 3.0,
+                    "{theme} step colour {i} {c:?} on the {name}: {ratio:.2}"
+                );
+            }
+        }
+        for i in 0..t.step_colours.len() {
+            for j in i + 1..t.step_colours.len() {
+                let (li, hi) = oklch(t.step_colours[i]);
+                let (lj, hj) = oklch(t.step_colours[j]);
+                let dh = (hi - hj).abs();
+                let dh = dh.min(360.0 - dh);
+                assert!(
+                    dh >= 20.0 || (li - lj).abs() >= 0.1,
+                    "{theme} step colours {i} and {j} are too alike: {dh:.1} deg, {:.3} L",
+                    (li - lj).abs()
+                );
+            }
+        }
+    }
+}

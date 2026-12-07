@@ -97,6 +97,17 @@ pub struct Tokens {
     pub icon_cut: Color32,
     pub icon_accent: Color32,
     pub icon_ink: Color32,
+    /// The colours of the steps on the canvas, by
+    /// `flatcraft_core::document::StepColour` index. Colour 0 is the cut
+    /// colour on the theme's default mat (`colour::CUT_DEEP`); the canvas
+    /// draws it with `colour::cut_colour` of the mat in use, so a project
+    /// of one step looks as it always did. Each reads at 3:1 on the
+    /// default mats and on paper, apart from the selection teal and the
+    /// warning amber (`tests/design_rules.rs`).
+    pub step_colours: [Color32; flatcraft_core::document::STEP_COLOURS],
+    /// The opacity of the lines of the steps other than the active one,
+    /// unless "All steps" shows them all.
+    pub other_step_alpha: f32,
     /// Corner radius of the ribbon's buttons, groups and lists, in points.
     pub ribbon_radius: u8,
     /// Corner radius in points.
@@ -106,6 +117,24 @@ pub struct Tokens {
 const fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
+
+/// The step colours of both themes: both draw on light default mats and
+/// light paper, so one set reads in either. Magenta (the cut), blue,
+/// green, orange, violet, olive, sky blue, plum and brown.
+const STEP_COLOURS: [Color32; flatcraft_core::document::STEP_COLOURS] = [
+    rgb(flatcraft_core::colour::CUT_DEEP),
+    Color32::from_rgb(0x1E, 0x40, 0xAF),
+    Color32::from_rgb(0x2E, 0x7D, 0x32),
+    Color32::from_rgb(0xB4, 0x53, 0x09),
+    Color32::from_rgb(0x7C, 0x3A, 0xED),
+    Color32::from_rgb(0x6B, 0x6B, 0x00),
+    Color32::from_rgb(0x03, 0x69, 0xA1),
+    Color32::from_rgb(0xA2, 0x1C, 0xAF),
+    Color32::from_rgb(0x6B, 0x3A, 0x12),
+];
+
+/// How strong the other steps' lines are while one step is active.
+const OTHER_STEP_ALPHA: f32 = 0.45;
 
 impl Tokens {
     pub const fn dark() -> Self {
@@ -140,6 +169,8 @@ impl Tokens {
             icon_cut: Color32::from_rgb(0xFF, 0x3D, 0x8B),
             icon_accent: Color32::from_rgb(0x35, 0xC9, 0xB9),
             icon_ink: Color32::from_rgb(0xD2, 0xD8, 0xDF),
+            step_colours: STEP_COLOURS,
+            other_step_alpha: OTHER_STEP_ALPHA,
             ribbon_radius: 2,
             radius: 6,
         }
@@ -176,6 +207,8 @@ impl Tokens {
             icon_cut: Color32::from_rgb(0xB0, 0x14, 0x5A),
             icon_accent: Color32::from_rgb(0x0F, 0x8A, 0x7E),
             icon_ink: Color32::from_rgb(0x35, 0x3E, 0x49),
+            step_colours: STEP_COLOURS,
+            other_step_alpha: OTHER_STEP_ALPHA,
             ribbon_radius: 2,
             radius: 6,
         }
@@ -546,6 +579,9 @@ mod tests {
             icon_cut,
             icon_accent,
             icon_ink,
+            // A palette of its own: the step colour table of DESIGN.md.
+            step_colours: _,
+            other_step_alpha: _,
             ribbon_radius: _,
             radius: _,
         } = *t;
@@ -669,6 +705,19 @@ mod tests {
             rgb(flatcraft_core::colour::CUT_DEEP),
             Tokens::light().cut_ink
         );
+    }
+
+    /// The step colours are the ones DESIGN.md lists, in both themes.
+    #[test]
+    fn step_colours_match_design_md() {
+        let rows = table("Step colour");
+        assert_eq!(rows.len(), flatcraft_core::document::STEP_COLOURS);
+        for t in [Tokens::dark(), Tokens::light()] {
+            for (i, (name, cells)) in rows.iter().enumerate() {
+                assert_eq!(*name, i.to_string());
+                assert_eq!(hex(&cells[0]), t.step_colours[i], "step colour {i}");
+            }
+        }
     }
 
     /// The website uses the same brand values.
