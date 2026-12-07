@@ -1141,6 +1141,7 @@ fn copy_nodes(
             },
             rotation_deg: g.rotation_deg,
             auto_arrange: g.auto_arrange.clone(),
+            projection: None,
         });
     }
     // How far each copied object moved from its original.

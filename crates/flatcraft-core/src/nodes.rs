@@ -46,6 +46,10 @@ pub struct GroupNode {
     /// a frame ([`crate::auto_arrange`]). `None` for a plain group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_arrange: Option<AutoArrange>,
+    /// Set when this group is a live copy of another group in another
+    /// step. Its members are projections of the source group's members.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection: Option<crate::document::Projection>,
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -304,6 +308,7 @@ mod tests {
                     parent: Some(id(11)),
                     rotation_deg: 0.0,
                     auto_arrange: None,
+                    projection: None,
                 },
                 GroupNode {
                     id: id(11),
@@ -311,6 +316,7 @@ mod tests {
                     parent: None,
                     rotation_deg: 0.0,
                     auto_arrange: None,
+                    projection: None,
                 },
             ],
             vec![
@@ -360,6 +366,7 @@ mod tests {
                     parent: Some(id(11)),
                     rotation_deg: 0.0,
                     auto_arrange: None,
+                    projection: None,
                 },
                 GroupNode {
                     id: id(11),
@@ -367,6 +374,7 @@ mod tests {
                     parent: Some(id(10)),
                     rotation_deg: 0.0,
                     auto_arrange: None,
+                    projection: None,
                 },
             ],
             vec![(id(1), Some(id(10)))],
@@ -384,6 +392,7 @@ mod tests {
             parent: parent.map(id),
             rotation_deg: 0.0,
             auto_arrange: auto.then(|| AutoArrange::new(kurbo::Rect::new(0.0, 0.0, 100.0, 100.0))),
+            projection: None,
         };
         let t = Tree::new(
             vec![

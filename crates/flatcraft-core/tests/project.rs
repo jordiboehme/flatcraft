@@ -667,3 +667,89 @@ fn linked_texts_share_their_text_in_the_file() {
         assert_eq!(o.text, want, "{}", o.name);
     }
 }
+
+fn two_step_archive() -> (
+    Archive,
+    flatcraft_core::document::ObjectId,
+    flatcraft_core::document::ObjectId,
+) {
+    use flatcraft_core::document::{Projection, Step, StepId};
+    let mut doc = Document::new(job());
+    doc.job
+        .steps
+        .push(Step::new(StepId(2), "Step 2", "cardstock"));
+    let a = doc.add(
+        "a".into(),
+        Source::Svg {
+            name: "a.svg".into(),
+            bytes: b"<svg/>".to_vec().into(),
+        },
+        vec![square(10.0)],
+    );
+    let b = doc.add(
+        "b".into(),
+        Source::Svg {
+            name: "a.svg".into(),
+            bytes: b"<svg/>".to_vec().into(),
+        },
+        vec![square(10.0)],
+    );
+    doc.get_mut(b).unwrap().step = StepId(2);
+    doc.get_mut(b).unwrap().projection = Some(Projection { source: a });
+    (project::to_archive(&doc, None).unwrap(), a, b)
+}
+
+fn object_json(archive: &mut Archive, index: usize) -> &mut serde_json::Value {
+    &mut archive.project["objects"][index]
+}
+
+#[test]
+fn a_projection_in_its_sources_step_is_refused() {
+    let (mut archive, _, _) = two_step_archive();
+    object_json(&mut archive, 1)["step"] = serde_json::json!(1);
+    let e = project::load_archive(archive).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "The project file is not valid: 'b' is a projection in the same step as its original."
+    );
+}
+
+#[test]
+fn a_projection_of_a_missing_object_is_refused() {
+    let (mut archive, _, _) = two_step_archive();
+    object_json(&mut archive, 1)["projection"]["source"] = serde_json::json!(99);
+    let e = project::load_archive(archive).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "The project file is not valid: 'b' is a projection of an object that is missing."
+    );
+}
+
+#[test]
+fn an_object_in_a_missing_step_is_refused() {
+    let (mut archive, _, _) = two_step_archive();
+    object_json(&mut archive, 0)["step"] = serde_json::json!(7);
+    let e = project::load_archive(archive).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "The project file is not valid: 'a' is in step 7, which does not exist."
+    );
+}
+
+#[test]
+fn ten_steps_are_refused() {
+    let (mut archive, _, _) = two_step_archive();
+    let steps: Vec<_> = (1..=10)
+        .map(|i| {
+            let mut s = archive.project["job"]["steps"][0].clone();
+            s["id"] = serde_json::json!(i);
+            s
+        })
+        .collect();
+    archive.project["job"]["steps"] = serde_json::Value::Array(steps);
+    let e = project::load_archive(archive).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "The project file is not valid: it has 10 steps, and a project has at most 9."
+    );
+}

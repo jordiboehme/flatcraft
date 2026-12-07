@@ -93,6 +93,18 @@ pub enum ProjectError {
     MissingGroup { name: String, group: u64 },
     #[error("The project file is not valid: its job has no steps.")]
     NoSteps,
+    #[error("The project file is not valid: '{name}' is in step {step}, which does not exist.")]
+    MissingStep { name: String, step: u32 },
+    #[error(
+        "The project file is not valid: '{name}' is a projection of an object that is missing."
+    )]
+    MissingProjectionSource { name: String },
+    #[error(
+        "The project file is not valid: '{name}' is a projection in the same step as its original."
+    )]
+    ProjectionInSourceStep { name: String },
+    #[error("The project file is not valid: it has {n} steps, and a project has at most 9.")]
+    TooManySteps { n: usize },
     #[error("The project file is not valid: the test pattern '{name}' {why}")]
     BadPattern { name: String, why: String },
     #[error("The project file is not valid: the text '{name}' {why}")]
@@ -535,12 +547,22 @@ pub fn to_value(doc: &Document) -> Result<serde_json::Value, ProjectError> {
     use serde_json::{Map, Value};
     let mut value = serde_json::to_value(doc)?;
     value["format_version"] = FORMAT_VERSION.into();
+    let first = doc.first_step();
+    if doc.step_view.active == first
+        && doc.step_view.hidden.is_empty()
+        && let Some(v) = value.as_object_mut()
+    {
+        v.remove("step_view");
+    }
     let mut groups: Vec<(u64, Map<String, Value>)> = Vec::new();
     if let Some(objects) = value.get_mut("objects").and_then(Value::as_array_mut) {
         for (o, object) in objects.iter_mut().zip(&doc.objects) {
             let Some(o) = o.as_object_mut() else {
                 continue;
             };
+            if object.step == first {
+                o.remove("step");
+            }
             if let Some(inner) = o
                 .get_mut("source")
                 .and_then(Value::as_object_mut)
@@ -709,15 +731,26 @@ pub fn load_archive(archive: Archive) -> Result<(Document, Vec<ObjectId>), Proje
             });
         }
     }
-    let has_steps = value
+    let steps = value
         .get("job")
         .and_then(|j| j.get("steps"))
         .and_then(Value::as_array)
-        .is_some_and(|steps| !steps.is_empty());
-    if !has_steps {
-        return Err(ProjectError::NoSteps);
+        .filter(|steps| !steps.is_empty())
+        .ok_or(ProjectError::NoSteps)?;
+    if steps.len() > crate::document::MAX_STEPS {
+        return Err(ProjectError::TooManySteps { n: steps.len() });
+    }
+    let first_step = steps[0].get("id").cloned().unwrap_or(Value::from(1));
+    if value.get("step_view").is_none() {
+        value["step_view"] = serde_json::json!({ "active": first_step });
     }
     unpack_link_groups(&mut value)?;
+    // An object without a step is in the first step.
+    if let Some(objects) = value.get_mut("objects").and_then(Value::as_array_mut) {
+        for o in objects.iter_mut().filter_map(Value::as_object_mut) {
+            o.entry("step").or_insert_with(|| first_step.clone());
+        }
+    }
     // Each member carries its own source reference now, so a missing or
     // damaged file names the object. The bytes go in before linked copies
     // are compared (`share_link_groups`).
@@ -780,6 +813,7 @@ pub fn load_archive(archive: Archive) -> Result<(Document, Vec<ObjectId>), Proje
             })?;
         }
     }
+    check_steps(&doc)?;
     for (o, bytes) in doc.objects.iter_mut().zip(bytes_of) {
         match &mut o.source {
             Source::Svg { bytes: b, .. }
@@ -794,6 +828,41 @@ pub fn load_archive(archive: Archive) -> Result<(Document, Vec<ObjectId>), Proje
     doc.normalize_groups();
     doc.format_version = FORMAT_VERSION;
     Ok((doc, unlinked))
+}
+
+/// Every object is in a step of the job, and every projection follows an
+/// object that exists in another step.
+fn check_steps(doc: &Document) -> Result<(), ProjectError> {
+    for o in &doc.objects {
+        if doc.job.step(o.step).is_none() {
+            return Err(ProjectError::MissingStep {
+                name: o.name.clone(),
+                step: o.step.0,
+            });
+        }
+        if let Some(p) = &o.projection {
+            let Some(source) = doc.get(p.source) else {
+                return Err(ProjectError::MissingProjectionSource {
+                    name: o.name.clone(),
+                });
+            };
+            if source.step == o.step {
+                return Err(ProjectError::ProjectionInSourceStep {
+                    name: o.name.clone(),
+                });
+            }
+        }
+    }
+    for g in &doc.groups {
+        if let Some(p) = &g.projection
+            && !doc.groups.iter().any(|other| other.id == p.source)
+        {
+            return Err(ProjectError::MissingProjectionSource {
+                name: g.name.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Why a test pattern read from a file cannot be opened: no tests, the

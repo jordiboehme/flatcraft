@@ -260,6 +260,7 @@ pub(crate) fn insert(
                 }),
                 ..a.clone()
             }),
+            projection: None,
         });
     }
     let copy_of = |id: ObjectId| map.get(&id).copied();

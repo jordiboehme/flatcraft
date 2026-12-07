@@ -1,6 +1,8 @@
 //! Steps in the job settings.
 
-use flatcraft_core::document::{Document, JobSettings, Step, StepId, Tool};
+use flatcraft_core::document::{
+    Document, JobSettings, Projection, Source, Step, StepColour, StepId, Tool,
+};
 use flatcraft_core::project::{self, ProjectError};
 
 fn doc() -> Document {
@@ -42,4 +44,98 @@ fn a_project_without_steps_is_refused() {
     let e = project::load_report_bytes(&archive.to_bytes().unwrap()).unwrap_err();
     assert!(matches!(e, ProjectError::NoSteps), "{e:?}");
     assert!(e.to_string().contains("steps"), "{e}");
+}
+
+fn svg() -> Source {
+    Source::Svg {
+        name: "a.svg".into(),
+        bytes: b"<svg/>".to_vec().into(),
+    }
+}
+
+#[test]
+fn new_step_copies_the_active_steps_settings() {
+    let mut job = JobSettings::single("cameo2", "vinyl", "a4");
+    job.primary_mut().force = Some(12);
+    job.primary_mut().blade_setting = Some(3);
+    job.primary_mut().note = "keep".into();
+    let step = job.new_step(StepId(1));
+    assert_eq!(step.id, StepId(2));
+    assert_eq!(step.name, "Step 2");
+    assert_eq!(step.material_id, "vinyl");
+    assert_eq!(step.force, Some(12));
+    assert_eq!(step.blade_setting, Some(3));
+    assert_eq!(step.tool, Tool::Blade);
+    assert_eq!(step.note, "");
+    assert!(step.pause_before);
+    assert!(step.mat_stays_loaded);
+    assert_eq!(step.colour, StepColour(1));
+}
+
+#[test]
+fn next_colour_skips_used_colours() {
+    let mut job = JobSettings::single("cameo2", "vinyl", "a4");
+    for (id, colour) in [(2, 1), (3, 3)] {
+        let mut s = Step::new(StepId(id), format!("Step {id}"), "vinyl");
+        s.colour = StepColour(colour);
+        job.steps.push(s);
+    }
+    assert_eq!(job.next_colour(), StepColour(2));
+    assert_eq!(job.index_of(StepId(3)), Some(2));
+    assert_eq!(job.index_of(StepId(9)), None);
+}
+
+#[test]
+fn step_names_fill_the_smallest_gap() {
+    let mut job = JobSettings::single("cameo2", "vinyl", "a4");
+    job.steps.push(Step::new(StepId(2), "Step 3", "vinyl"));
+    assert_eq!(job.new_step(StepId(1)).name, "Step 2");
+    assert_eq!(job.new_step(StepId(1)).id, StepId(3));
+}
+
+#[test]
+fn one_step_projects_write_no_new_keys() {
+    let mut doc = doc();
+    doc.add("a".into(), svg(), Vec::new());
+    let json = project::to_value(&doc).unwrap().to_string();
+    for key in [
+        "\"step\"",
+        "\"colour\"",
+        "\"pause_before\"",
+        "\"blade_setting\"",
+        "\"projection\"",
+        "\"step_view\"",
+    ] {
+        assert!(!json.contains(key), "{key} in {json}");
+    }
+}
+
+#[test]
+fn steps_and_projections_round_trip() {
+    let mut doc = doc();
+    let mut pen = Step::new(StepId(2), "Draw", "copy-paper");
+    pen.tool = Tool::Pen;
+    pen.pause_before = false;
+    pen.blade_setting = Some(6);
+    pen.colour = StepColour(4);
+    doc.job.steps.push(pen);
+    let a = doc.add("a".into(), svg(), Vec::new());
+    let b = doc.add("b".into(), svg(), Vec::new());
+    doc.get_mut(b).unwrap().step = StepId(2);
+    doc.get_mut(b).unwrap().projection = Some(Projection { source: a });
+    doc.step_view.active = StepId(2);
+    doc.step_view.hidden.insert(StepId(1));
+
+    let archive = project::to_archive(&doc, None).unwrap();
+    let (back, _) = project::load_report_bytes(&archive.to_bytes().unwrap()).unwrap();
+    assert_eq!(back.job, doc.job);
+    assert_eq!(back.step_view, doc.step_view);
+    assert_eq!(back.get(a).unwrap().step, StepId(1));
+    assert_eq!(back.get(a).unwrap().projection, None);
+    assert_eq!(back.get(b).unwrap().step, StepId(2));
+    assert_eq!(
+        back.get(b).unwrap().projection,
+        Some(Projection { source: a })
+    );
+    assert_eq!(back.active_step(), StepId(2));
 }

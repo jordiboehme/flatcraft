@@ -61,6 +61,8 @@ pub fn new_object(id: ObjectId, p: TestPattern, top_left: Point) -> Object {
             ..Transform::default()
         },
         visible: true,
+        step: flatcraft_core::document::StepId(1),
+        projection: None,
         cut_enabled: true,
         cut_alone: false,
         cut: CutOptions::default(),

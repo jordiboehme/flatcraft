@@ -266,6 +266,14 @@ pub struct Object {
     pub source: Source,
     pub transform: Transform,
     pub visible: bool,
+    /// The step this object is cut in. Not written for the first step (the
+    /// project file leaves it out and reading puts it back).
+    #[serde(default = "first_step_id")]
+    pub step: StepId,
+    /// Set when this object is a live copy of another object in another
+    /// step. Per object: linked copies do not share it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection: Option<Projection>,
     /// False keeps the object visible but leaves it out of the cut. Per
     /// copy, like `visible`. Projects from before this load as true, and
     /// true is not written, so they save as they were.
@@ -375,6 +383,8 @@ impl Object {
             },
             transform,
             visible: true,
+            step: StepId(1),
+            projection: None,
             cut_enabled: true,
             cut_alone: false,
             cut,
@@ -573,6 +583,41 @@ pub const FIRST_STEP_NAME: &str = "Step 1";
 #[serde(transparent)]
 pub struct StepId(pub u32);
 
+/// How many step colours there are.
+pub const STEP_COLOURS: usize = 9;
+/// The most steps a project has.
+pub const MAX_STEPS: usize = 9;
+
+/// The colour of a step, as an index into the palette of
+/// [`STEP_COLOURS`] colours. The window maps it to a real colour.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct StepColour(pub u8);
+
+impl StepColour {
+    fn is_first(&self) -> bool {
+        self.0 == 0
+    }
+}
+
+/// An object that is a live copy of another object in a different step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Projection {
+    /// The object (or group) this one follows.
+    pub source: ObjectId,
+}
+
+/// Which step the person is editing and which steps are hidden. A view
+/// state: it is saved with the project but is not an edit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepView {
+    pub active: StepId,
+    #[serde(default)]
+    pub hidden: std::collections::BTreeSet<StepId>,
+}
+
 /// What a step puts in the machine's tool holder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -607,6 +652,17 @@ pub struct Step {
     /// The mat stays loaded after this step, so the next one cuts in place.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub mat_stays_loaded: bool,
+    /// The colour that marks this step's objects. Not written for the
+    /// first colour.
+    #[serde(default, skip_serializing_if = "StepColour::is_first")]
+    pub colour: StepColour,
+    /// The job waits for the person before this step. Not written while on.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub pause_before: bool,
+    /// The blade setting (1 to 10) the person dials in for this step, shown
+    /// before it starts. Not written while unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blade_setting: Option<u8>,
 }
 
 impl Step {
@@ -624,6 +680,9 @@ impl Step {
             weed: WeedSettings::default(),
             note: String::new(),
             mat_stays_loaded: true,
+            colour: StepColour::default(),
+            pause_before: true,
+            blade_setting: None,
         }
     }
 }
@@ -663,6 +722,41 @@ impl JobSettings {
 
     pub fn step(&self, id: StepId) -> Option<&Step> {
         self.steps.iter().find(|s| s.id == id)
+    }
+
+    /// The position of step `id` in the job.
+    pub fn index_of(&self, id: StepId) -> Option<usize> {
+        self.steps.iter().position(|s| s.id == id)
+    }
+
+    /// The first colour no step uses, or the first colour when all are
+    /// taken.
+    pub fn next_colour(&self) -> StepColour {
+        (0..STEP_COLOURS as u8)
+            .map(StepColour)
+            .find(|c| self.steps.iter().all(|s| s.colour != *c))
+            .unwrap_or_default()
+    }
+
+    /// A new step for the end of the job: named "Step n" with the smallest
+    /// free n, with the material, speed, force, passes and blade setting of
+    /// step `after` (the first step when `after` is unknown).
+    pub fn new_step(&self, after: StepId) -> Step {
+        let from = self.step(after).unwrap_or_else(|| self.primary());
+        let n = (1..)
+            .find(|n| {
+                let name = format!("Step {n}");
+                self.steps.iter().all(|s| s.name != name)
+            })
+            .unwrap_or(1);
+        let id = StepId(self.steps.iter().map(|s| s.id.0).max().unwrap_or(0) + 1);
+        let mut step = Step::new(id, format!("Step {n}"), from.material_id.clone());
+        step.speed = from.speed;
+        step.force = from.force;
+        step.passes = from.passes;
+        step.blade_setting = from.blade_setting;
+        step.colour = self.next_colour();
+        step
     }
 }
 
@@ -766,6 +860,10 @@ pub struct Document {
     /// person turned off. Not written when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored_groups: Vec<ObjectId>,
+    /// The step being edited and the hidden steps. Not an edit: undo keeps
+    /// the current one. Not written while it is the default.
+    #[serde(default = "unset_step_view")]
+    pub step_view: StepView,
 }
 
 /// One hint about a pair of objects that is turned off: the hint's code
@@ -789,6 +887,10 @@ impl IgnoredPair {
 
 impl Document {
     pub fn new(job: JobSettings) -> Self {
+        let step_view = StepView {
+            active: job.primary().id,
+            hidden: Default::default(),
+        };
         Self {
             format_version: FORMAT_VERSION,
             description: String::new(),
@@ -799,6 +901,23 @@ impl Document {
             next_id: 1,
             ignored_pairs: Vec::new(),
             ignored_groups: Vec::new(),
+            step_view,
+        }
+    }
+
+    /// The id of the first step of the job.
+    pub fn first_step(&self) -> StepId {
+        self.job.primary().id
+    }
+
+    /// The step being edited; the first step when the view names one that
+    /// is gone.
+    pub fn active_step(&self) -> StepId {
+        let id = self.step_view.active;
+        if self.job.step(id).is_some() {
+            id
+        } else {
+            self.first_step()
         }
     }
 
@@ -844,6 +963,8 @@ impl Document {
             source,
             transform: Transform::default(),
             visible: true,
+            step: self.first_step(),
+            projection: None,
             cut_enabled: true,
             cut_alone: false,
             cut: CutOptions::default(),
@@ -1128,6 +1249,7 @@ impl Document {
             parent,
             rotation_deg: 0.0,
             auto_arrange,
+            projection: None,
         });
         for member in ids {
             self.set_parent(*member, Some(id));
@@ -1347,6 +1469,19 @@ impl Document {
             }
         }
         out
+    }
+}
+
+fn first_step_id() -> StepId {
+    StepId(1)
+}
+
+/// The view of a file without one: names no step, so the first step is
+/// the active one.
+fn unset_step_view() -> StepView {
+    StepView {
+        active: StepId(0),
+        hidden: Default::default(),
     }
 }
 

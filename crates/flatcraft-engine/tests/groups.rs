@@ -569,6 +569,7 @@ fn a_broken_group_tree_in_a_file_is_mended() {
             parent: Some(ObjectId(11)),
             rotation_deg: 0.0,
             auto_arrange: None,
+            projection: None,
         },
         flatcraft_core::nodes::GroupNode {
             id: ObjectId(11),
@@ -576,6 +577,7 @@ fn a_broken_group_tree_in_a_file_is_mended() {
             parent: Some(ObjectId(10)),
             rotation_deg: 0.0,
             auto_arrange: None,
+            projection: None,
         },
     ];
     doc.get_mut(a).unwrap().parent = Some(ObjectId(10));
