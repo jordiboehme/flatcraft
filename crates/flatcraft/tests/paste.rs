@@ -664,7 +664,7 @@ fn a_pasted_picture_gets_the_card_of_an_imported_one() {
     press(&mut h, Modifiers::COMMAND, Key::V);
     wait_for_paste(&mut h);
     let card = app(&h).ui.prepare.report.clone().expect("the paste card");
-    assert_eq!(card.title, "Pasted 'Pasted picture'");
+    assert_eq!(card.title, "Pasted a picture");
     assert!(card.shows());
     // It went through the import's branch: traced with the default
     // settings, ready for Trace again, and no dialog in the way.
@@ -1328,4 +1328,46 @@ fn paste_special_on_objects_has_paste_in_place_then_the_kinds() {
     assert_eq!(ids(&s).len(), 2);
     let (o, _) = newest(&s);
     assert_eq!(o["kind"], "pdf", "{o}");
+}
+
+/// The paste card names a text by its words, and SVG, PDF and pictures,
+/// which come without a name, by their kind.
+#[test]
+fn the_paste_card_title_reads_naturally() {
+    use flatcraft::ui::clipboard::paste_card_title as title;
+    assert_eq!(title("Pasted picture"), "Pasted a picture");
+    assert_eq!(title("Pasted SVG"), "Pasted an SVG");
+    assert_eq!(title("Pasted PDF"), "Pasted a PDF");
+    assert_eq!(title("Hello"), "Pasted 'Hello'");
+}
+
+/// The clipboard cards say that other apps take part: Copy and Cut give
+/// them the cut lines, Paste and Paste in place take what they copied, and
+/// Paste names file links. The Files row speaks of every copied file.
+#[test]
+fn the_clipboard_cards_name_other_apps() {
+    use flatcraft::ui::tools::{Act, by_act};
+    for act in [Act::CopyToClipboard, Act::CutToClipboard] {
+        let card = by_act(act).description;
+        assert!(
+            card.contains("Other apps get its cut lines"),
+            "{act:?}: {card}"
+        );
+    }
+    let paste = by_act(Act::Paste).description;
+    for part in [
+        "another app",
+        "SVG or PDF",
+        "file copied in Finder",
+        "always come first",
+    ] {
+        assert!(paste.contains(part), "{part}: {paste}");
+    }
+    let in_place = by_act(Act::PasteInPlace).description;
+    assert!(in_place.contains("another app"), "{in_place}");
+    let files = sysclip::kind_card(Kind::Files);
+    assert!(files.contains("the copied files"), "{files}");
+    for card in [paste, in_place, files] {
+        assert!(!card.contains('\u{2014}'), "{card}");
+    }
 }

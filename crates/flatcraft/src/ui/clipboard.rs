@@ -66,6 +66,18 @@ pub fn pasted_text(n: usize, landed: Landed) -> String {
     }
 }
 
+/// The title of the card after a paste from another app, from the new
+/// object's name: a text by its words, an SVG, a PDF or a picture (named
+/// "Pasted ..." by the paste) by its kind.
+pub fn paste_card_title(name: &str) -> String {
+    match name {
+        "Pasted picture" => "Pasted a picture".into(),
+        "Pasted SVG" => "Pasted an SVG".into(),
+        "Pasted PDF" => "Pasted a PDF".into(),
+        _ => format!("Pasted '{name}'"),
+    }
+}
+
 /// Why Paste and Paste in place are dimmed when neither FlatCraft nor
 /// another app copied anything yet. The keys still read the clipboard, so
 /// a Cmd+V then says what it found.

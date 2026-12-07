@@ -573,7 +573,7 @@ pub fn kind_card(k: Kind) -> &'static str {
             "Pastes just the words, in IBM Plex Sans at the default size. Handy when the copied font is too fancy for a blade."
         }
         Kind::Files => {
-            "Imports the copied file, just like dropping it on the mat: an SVG, a PDF or a picture at its true size. The clipboard holds a link to the file, not its content."
+            "Imports the copied files, just like dropping them on the mat: SVG, PDF and picture files at their true size. The clipboard holds links to the files, not their content."
         }
     }
 }

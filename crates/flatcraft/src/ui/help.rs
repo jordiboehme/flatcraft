@@ -483,6 +483,9 @@ pub const SHOW_PREPARE: &str = "Show Prepare";
 pub const SHOW_CUT: &str = "Show Cut";
 pub const SEND_JOB: &str = "Send the job (in Cut, when Send can be pressed)";
 
+/// The Paste row: Cmd+V takes FlatCraft's objects and what other apps copied.
+const PASTE_ROW: &str = "Paste objects, or SVG, PDF, pictures and text from other apps";
+
 const CMD: Modifiers = Modifiers::COMMAND;
 const CMD_SHIFT: Modifiers = Modifiers {
     command: true,
@@ -671,7 +674,7 @@ pub const SHORTCUTS: [Shortcut; 58] = [
         PrepareKey::PasteInPlace,
     )
     .for_tool("paste_in_place"),
-    prepare(CMD, Key::V, "Paste from the clipboard", PrepareKey::Paste).for_tool("paste"),
+    prepare(CMD, Key::V, PASTE_ROW, PrepareKey::Paste).for_tool("paste"),
     // The other clipboard keys of Windows, after the rows the menus show.
     prepare(
         Modifiers::SHIFT,
@@ -687,12 +690,7 @@ pub const SHORTCUTS: [Shortcut; 58] = [
         PrepareKey::CopyToClipboard,
     )
     .windows_only(),
-    prepare(
-        Modifiers::SHIFT,
-        Key::Insert,
-        "Paste from the clipboard",
-        PrepareKey::Paste,
-    )
+    prepare(Modifiers::SHIFT, Key::Insert, PASTE_ROW, PrepareKey::Paste)
     .windows_only(),
     // Shift+Cmd+G before Cmd+G, as the other Shift variants.
     prepare(

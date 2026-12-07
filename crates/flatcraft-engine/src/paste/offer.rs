@@ -85,7 +85,7 @@ pub struct Clues {
 pub enum Unusable {
     /// The clipboard is empty.
     Nothing,
-    /// A copied file: Import takes it, Paste does not.
+    /// Only links to files Import does not take, or to files that are gone.
     FileLink,
     /// Something FlatCraft cannot read.
     Unknown,

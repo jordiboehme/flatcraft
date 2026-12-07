@@ -96,7 +96,7 @@ pub fn ribbon(
 /// The first line of Home's band.
 pub const HOME_BAND_TITLE: &str = "Ready when you are";
 /// Its second line: the quickest ways in.
-pub const HOME_BAND_LINE: &str = "Drop an SVG, an image or a project anywhere on the window to get going. Cmd+2 goes to Prepare, Cmd+3 to Cut (Ctrl on Windows and Linux).";
+pub const HOME_BAND_LINE: &str = "Drop an SVG, a PDF, an image or a project anywhere on the window to get going. Cmd+2 goes to Prepare, Cmd+3 to Cut (Ctrl on Windows and Linux).";
 /// Its card.
 pub const HOME_BAND_CARD: &str = "Home is where projects start: a new one, a recent one or a sample, below. A design dropped on the window is imported into the open document, a dropped project opens. The keys switch workspaces from anywhere.";
 

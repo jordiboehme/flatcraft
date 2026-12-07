@@ -62,7 +62,7 @@ pub const GROUPS: [GroupDef; 9] = [
         tab: RibbonTab::Layout,
         title: "Files",
         icon: Icon::FolderOpen,
-        description: "Bring designs onto the mat: SVG files (the drawing format most design apps save), pictures to trace. An imported object stays linked to its file: change the file in another app, then Reload reads it again. Export saves your design as a file.",
+        description: "Bring designs onto the mat: SVG files (the drawing format most design apps save), PDF files, pictures to trace. An imported object stays linked to its file: change the file in another app, then Reload reads it again. Export saves your design as a file.",
         fold: fold(6, Some(9)),
     },
     GroupDef {
@@ -422,7 +422,7 @@ pub const TOOLS: [Tool; 61] = [
         Icon::Import,
         G::Files,
         Big,
-        "Bring a design or a picture onto the mat. A design is an SVG file, the drawing format most design apps save. A picture gets traced into cut lines.",
+        "Bring a design or a picture onto the mat. A design is an SVG file, the drawing format most design apps save, or a PDF. A picture gets traced into cut lines.",
     ),
     tool(
         "trace",
@@ -580,7 +580,7 @@ pub const TOOLS: [Tool; 61] = [
         Icon::CutToClipboard,
         G::Edit,
         Small,
-        "Take the selection off the mat and keep it on the clipboard, ready to paste here or in another project tab. Nothing is sent to the plotter. Undo brings it back.",
+        "Take the selection off the mat and keep it on the clipboard, ready to paste here or in another project tab. Other apps get its cut lines too, as SVG, PDF and a picture, and the words of a text. Nothing is sent to the plotter. Undo brings it back.",
     ),
     tool(
         "copy",
@@ -589,7 +589,7 @@ pub const TOOLS: [Tool; 61] = [
         Icon::CopyToClipboard,
         G::Edit,
         Small,
-        "Keep a copy of the selection on the clipboard. Paste it here or in another project tab. The original stays put.",
+        "Keep a copy of the selection on the clipboard. Paste it here or in another project tab. Other apps get its cut lines too, as SVG, PDF and a picture, and the words of a text. The original stays put.",
     ),
     tool(
         "paste",
@@ -598,7 +598,7 @@ pub const TOOLS: [Tool; 61] = [
         Icon::Paste,
         G::Edit,
         Small,
-        "Bring in what you copied or cut. It lands where it was, or a step to the side when that spot is taken, and comes in selected. Inside a group you opened, it joins that group; an Auto-arrange group then places it itself.",
+        "Bring in what you copied or cut. It lands where it was, or a step to the side when that spot is taken, and comes in selected. What you copied in another app comes in too: shapes from SVG or PDF at their true size, in their place on the page as Import puts them, pictures traced, words as text in their font. Pictures and words land in the middle of the view. A file copied in Finder or another file manager is imported like a drop on the mat, but a picture or shapes on the clipboard always come first. Inside a group you opened, it joins that group in the middle of the view; an Auto-arrange group then places it itself.",
     ),
     tool(
         "paste_in_place",
@@ -607,7 +607,7 @@ pub const TOOLS: [Tool; 61] = [
         Icon::Paste,
         G::Edit,
         Small,
-        "Paste exactly where the objects were, even on top of the originals. Handy to move a piece to the same spot in another project tab. Inside a group you opened, they join that group; an Auto-arrange group then places them itself.",
+        "Paste exactly where the objects were, even on top of the originals. Handy to move a piece to the same spot in another project tab. Shapes from another app keep their place on the page too. A picture or words copied in another app have no place here yet, so they land in the middle of the view, like Paste. Inside a group you opened, they join that group; an Auto-arrange group then places them itself.",
     ),
     tool(
         "paste_here",

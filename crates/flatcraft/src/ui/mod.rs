@@ -400,7 +400,7 @@ pub enum Action {
         doc_id: u64,
         id: u64,
     },
-    /// Files dropped on the window: projects open, SVGs and images are
+    /// Files dropped on the window: projects open, SVGs, PDFs and images are
     /// imported into the active document, one `object.import` each.
     Dropped(Vec<PathBuf>),
     /// Ask where an object's linked file went, then `object.relink`.
@@ -1864,9 +1864,8 @@ impl FlatCraftApp {
                 });
                 Some(format!("Imported '{}'", object.unwrap_or_default()))
             }
-            None if command == "object.paste_data" => Some(format!(
-                "Pasted '{}'",
-                v["name"].as_str().unwrap_or_default()
+            None if command == "object.paste_data" => Some(clipboard::paste_card_title(
+                v["name"].as_str().unwrap_or_default(),
             )),
             None => None,
         };
@@ -2130,8 +2129,11 @@ impl FlatCraftApp {
             // A paste from another app: its card, as after an import.
             "object.paste_data" => {
                 let name = result["name"].as_str().unwrap_or_default();
-                p.report =
-                    report::ImportCard::from_result(doc_id, format!("Pasted '{name}'"), result);
+                p.report = report::ImportCard::from_result(
+                    doc_id,
+                    clipboard::paste_card_title(name),
+                    result,
+                );
             }
             "object.set_keep" => self.stencil_hint(doc_id),
             "job.set_material" => {
@@ -4736,7 +4738,7 @@ fn dropped_files(ctx: &egui::Context, t: &Tokens, actions: &mut Vec<Action>) {
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
-            "Drop it! SVGs and images are imported, projects open.",
+            "Drop it! SVGs, PDFs and images are imported, projects open.",
             fonts::medium(metrics::TEXT_DISPLAY),
             t.text,
         );

@@ -30,7 +30,7 @@ pub const SUBTITLE: &str = "Create a project, open a recent one, or try a sample
 pub enum Start {
     /// An empty project on the default mat and plotter, in Prepare.
     Empty,
-    /// Pick an SVG or an image, then import it into a new project.
+    /// Pick an SVG, a PDF or an image, then import it into a new project.
     Import,
     /// Pick a project file and open it.
     Open,
@@ -73,8 +73,8 @@ pub const NEW_CARDS: [NewCard; 4] = [
         start: Start::Import,
         icon: Icon::Import,
         title: "Import design...",
-        line: || "SVG, PNG, JPEG, WebP or GIF into a new project".into(),
-        hint: "Pick a design file. It lands in a new project, ready to place. SVG shapes are cut as drawn; a picture (PNG, JPEG, WebP or GIF) is traced into cut lines first.",
+        line: || "SVG, PDF or a picture into a new project".into(),
+        hint: "Pick a design file. It lands in a new project, ready to place. SVG and PDF shapes are cut as drawn; a picture (PNG, JPEG, WebP or GIF) is traced into cut lines first.",
     },
     NewCard {
         start: Start::Open,

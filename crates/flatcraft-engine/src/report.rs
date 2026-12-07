@@ -3236,7 +3236,7 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
             object_ids: Vec::new(),
             paths: 0,
             message: "The document is empty, so there is nothing to cut.".into(),
-            hint: "Import an SVG or an image (Import in the ribbon, or drop a file on the window), or make test patterns.".into(),
+            hint: "Import an SVG, a PDF or an image (Import in the ribbon, or drop a file on the window), or make test patterns.".into(),
             fixes: Vec::new(),
         });
         return out;

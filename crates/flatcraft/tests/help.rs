@@ -678,6 +678,24 @@ fn every_help_item_has_a_hover_card() {
     }
 }
 
+/// The text of the Cmd+V row (and of Windows' Shift+Insert).
+const PASTE_ROW: &str = "Paste objects, or SVG, PDF, pictures and text from other apps";
+
+/// Cmd+V also takes what other apps copied, and its row says so, on every
+/// platform.
+#[test]
+fn the_paste_row_names_other_apps() {
+    let rows: Vec<_> = SHORTCUTS
+        .iter()
+        .filter(|s| s.prepare == Some(help::PrepareKey::Paste))
+        .collect();
+    assert_eq!(rows.len(), 2, "Cmd+V and Shift+Insert");
+    for r in rows {
+        assert!(r.what.contains("from other apps"), "{}", r.what);
+        assert_eq!(r.what, PASTE_ROW);
+    }
+}
+
 /// Cut, Copy and the Pastes of objects, in the table's order: the Shift
 /// row before its plain key.
 #[test]
@@ -721,12 +739,7 @@ fn the_shortcuts_list_has_the_clipboard_keys() {
                 shift(true),
                 Some("paste_in_place")
             ),
-            (
-                "Paste from the clipboard",
-                Some(Key::V),
-                shift(false),
-                Some("paste")
-            ),
+            (PASTE_ROW, Some(Key::V), shift(false), Some("paste")),
         ]
     );
     // Windows also has Shift+Delete, Ctrl+Insert and Shift+Insert.
