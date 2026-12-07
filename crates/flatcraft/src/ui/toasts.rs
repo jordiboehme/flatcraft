@@ -467,6 +467,13 @@ pub fn show(
     events
 }
 
+/// The layout of a card's detail line, `width` points wide: it wraps
+/// between words, and a word longer than a row (a long path) breaks
+/// where it must, so it is still shown whole.
+fn detail_job(detail: &str, color: Color32, width: f32) -> egui::text::LayoutJob {
+    egui::text::LayoutJob::simple(detail.to_string(), metrics::secondary(), color, width)
+}
+
 /// One toast card. Returns its event and whether the pointer is on it.
 fn card(
     ui: &mut egui::Ui,
@@ -514,14 +521,7 @@ fn card(
                     .wrap(),
                 );
                 if let Some(detail) = &toast.detail {
-                    // Wrapped anywhere, so a long path is shown whole.
-                    let mut job = egui::text::LayoutJob::simple(
-                        detail.clone(),
-                        metrics::secondary(),
-                        t.text_dim,
-                        ui.available_width(),
-                    );
-                    job.wrap.break_anywhere = true;
+                    let job = detail_job(detail, t.text_dim, ui.available_width());
                     ui.add(egui::Label::new(job));
                 }
                 if let Some(action) = &toast.action {
@@ -663,6 +663,48 @@ pub const MOTION_REFRESH: Duration = Duration::from_secs(5);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rows of `detail` laid out as a card's detail, `width` wide.
+    fn detail_rows(detail: &str, width: f32) -> Vec<String> {
+        let ctx = egui::Context::default();
+        super::super::fonts::install(&ctx);
+        let mut rows = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let job = detail_job(detail, Color32::WHITE, width);
+            let galley = ui.fonts_mut(|f| f.layout_job(job));
+            rows = galley.rows.iter().map(|r| r.row.text()).collect();
+        });
+        // The glyphs drawn for the layout go nowhere.
+        out.textures_delta.clear();
+        rows
+    }
+
+    #[test]
+    fn the_detail_wraps_between_words() {
+        let detail = crate::ui::sysclip::nothing_usable_text(
+            flatcraft_engine::paste::offer::Unusable::Unknown,
+        )
+        .1;
+        let rows = detail_rows(&detail, 180.0);
+        assert!(rows.len() > 3, "{rows:?}");
+        assert_eq!(rows.concat(), detail, "nothing is lost");
+        for pair in rows.windows(2) {
+            // A row ends at the end of a word: with its space, or the
+            // next row starts with one.
+            assert!(
+                pair[0].ends_with(' ') || pair[1].starts_with(' '),
+                "{rows:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_path_still_breaks_and_is_shown_whole() {
+        let path = "/Users/someone/Library/Containers/com.example.app/Data/tmp/Gruppe-0123456789abcdef.tiff";
+        let rows = detail_rows(path, 120.0);
+        assert!(rows.len() > 1, "{rows:?}");
+        assert_eq!(rows.concat(), path);
+    }
 
     #[test]
     fn lifetimes_per_kind() {
