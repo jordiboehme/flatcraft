@@ -278,12 +278,15 @@ pub(crate) fn pieces(doc: &Document, units: &[ObjectId]) -> Vec<Piece> {
             match list.as_slice() {
                 [u] if !linked(doc, *u) && doc.group_node(*u).is_some() => {
                     let tree = doc.tree();
-                    let groups = doc
-                        .groups
-                        .iter()
-                        .filter(|g| tree.within(g.id, *u))
-                        .map(|g| g.id)
-                        .collect();
+                    // A projected group turns through its original group,
+                    // whose angle the projection follow pass copies back.
+                    let mut groups: Vec<ObjectId> = Vec::new();
+                    for g in doc.groups.iter().filter(|g| tree.within(g.id, *u)) {
+                        let g = crate::projection::original_group(doc, g.id).unwrap_or(g.id);
+                        if !groups.contains(&g) {
+                            groups.push(g);
+                        }
+                    }
                     Piece {
                         kind: PieceKind::Group(*u),
                         objects: all,

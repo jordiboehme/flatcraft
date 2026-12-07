@@ -552,12 +552,24 @@ fn duplicate_of_a_projection_is_plain() {
     assert_eq!(projections, 1);
     // A linked copy of a projection is plain too.
     let linked = ids(&run(&mut s, "object.copies", json!({ "id": p, "count": 2 }))["ids"]);
-    for c in linked {
-        if c != p {
-            assert_eq!(source_of(&s, c), None);
+    for c in &linked {
+        if *c != p {
+            assert_eq!(source_of(&s, *c), None);
         }
     }
     assert_eq!(source_of(&s, p), Some(a));
+    assert_eq!(
+        obj(&s, p).link_group,
+        None,
+        "a projection is no linked copy"
+    );
+    run(&mut s, "object.scale", json!({ "ids": [a], "factor": 2.0 }));
+    assert_eq!(obj(&s, p).transform, obj(&s, a).transform);
+    for c in &linked {
+        if *c != p {
+            assert!((obj(&s, *c).transform.scale_x - 1.0).abs() < 1e-9);
+        }
+    }
 }
 
 #[test]
@@ -628,8 +640,43 @@ fn projected_group_follows_added_and_removed_members() {
     run(&mut s, "edit.undo", json!({}));
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(members(&s), vec![a, b, c], "undo brings it back");
+    // Turning the projected group turns the original group.
+    run(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [pg], "degrees": 30.0 }),
+    );
+    let angle = |s: &Session, g: u64| {
+        s.doc()
+            .document
+            .group_node(ObjectId(g))
+            .unwrap()
+            .rotation_deg
+    };
+    assert!((angle(&s, g) - 30.0).abs() < 1e-9, "{}", angle(&s, g));
+    assert_eq!(angle(&s, pg), angle(&s, g));
     save_and_open(&mut s, &d);
     assert_eq!(members(&s), vec![a, b, c]);
+    let node = s.doc().document.group_node(ObjectId(pg)).unwrap();
+    assert_eq!(node.projection.map(|p| p.source.0), Some(g));
+}
+
+#[test]
+fn deleting_the_source_group_turns_the_projected_group_plain() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "A", 10.0, 10.0, 10.0, 10.0);
+    let b = rect(&mut s, "B", 30.0, 10.0, 10.0, 10.0);
+    let g = run(&mut s, "object.group", json!({ "ids": [a, b] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let two = add_step(&mut s);
+    let pg = project(&mut s, &[g], two)[0];
+    let reply = run(&mut s, "object.delete", json!({ "ids": [g] }));
+    assert_eq!(ids(&reply["became_plain"]).len(), 2);
+    let node = s.doc().document.group_node(ObjectId(pg)).expect("it stays");
+    assert_eq!(node.projection, None);
+    save_and_open(&mut s, &d);
 }
 
 #[test]

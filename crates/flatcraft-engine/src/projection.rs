@@ -259,6 +259,9 @@ pub fn follow_with(
         if p.source != source {
             doc.objects[i].projection = Some(Projection { source });
         }
+        // A projection is no linked copy: its shape is its original's,
+        // and its cut options, Keep and shape edits are its own.
+        doc.objects[i].link_group = None;
         let Some(src) = doc.get(source).cloned() else {
             continue;
         };
