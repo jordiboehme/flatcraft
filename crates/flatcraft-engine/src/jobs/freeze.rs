@@ -266,7 +266,7 @@ pub fn freeze(
             summary,
             estimate_s,
             result: built,
-            hidden: r.ladder.is_none() && doc.step_view.hidden.contains(&step.id),
+            hidden: r.hidden,
             ladder: r.ladder,
         });
     }
@@ -317,6 +317,8 @@ struct Run {
     doc: Option<Document>,
     /// The force of a run of the force ladder.
     ladder: Option<u8>,
+    /// The step is hidden in the window. Only one run of a step says so.
+    hidden: bool,
 }
 
 /// The name of the run of the force ladder at `force`.
@@ -405,12 +407,14 @@ fn with_ladder(
     let mut out = Vec::with_capacity(run.len());
     let left = crate::offset::links::left_out(doc);
     for step in run {
+        let hidden = doc.step_view.hidden.contains(&step.id);
         let ids = ladder_patterns(doc, &left, &step);
         if ids.is_empty() {
             out.push(Run {
                 step,
                 doc: None,
                 ladder: None,
+                hidden,
             });
             continue;
         }
@@ -442,6 +446,7 @@ fn with_ladder(
                 step: parent,
                 doc: Some(rest),
                 ladder: None,
+                hidden,
             });
         }
         for (i, (force, paths)) in forces.into_iter().enumerate() {
@@ -459,6 +464,8 @@ fn with_ladder(
                 step: own,
                 doc: Some(doc),
                 ladder: Some(force),
+                // A step left out hands its hidden notice to its first run.
+                hidden: !holds && i == 0 && hidden,
             });
         }
     }

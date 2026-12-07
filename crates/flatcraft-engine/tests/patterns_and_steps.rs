@@ -569,6 +569,27 @@ mod ladder {
     }
 
     #[test]
+    fn file_output_writes_a_file_per_run() {
+        let dir = tempfile::tempdir().unwrap();
+        // The File Output machine's folder.
+        std::fs::create_dir_all(dir.path().join("output")).unwrap();
+        let mut s = session(dir.path());
+        pattern(&mut s, &["peel", "force_ladder"]);
+        let reply = run(&mut s, "job.send", json!({ "name": "ladder" }));
+        assert_eq!(reply["state"], "done", "{reply}");
+        let files: Vec<&str> = reply["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f.as_str())
+            .collect();
+        for (i, force) in FORCES.iter().enumerate() {
+            let stem = format!("ladder-{}-Force_ladder_{force}.", i + 2);
+            assert!(files.iter().any(|f| f.contains(&stem)), "{stem}: {files:?}");
+        }
+    }
+
+    #[test]
     fn a_ladder_alone_runs_only_its_forces() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = session(dir.path());
@@ -576,6 +597,11 @@ mod ladder {
         let job = frozen(&s);
         let want: Vec<String> = FORCES.iter().map(|f| format!("Force ladder {f}")).collect();
         assert_eq!(names(&job), want);
+        // A hidden step says so once, on its first run.
+        run(&mut s, "steps.show", json!({ "id": 1, "hidden": true }));
+        let job = frozen(&s);
+        let hidden: Vec<bool> = job.steps.iter().map(|f| f.hidden).collect();
+        assert_eq!(hidden, [true, false, false, false, false]);
     }
 
     #[test]

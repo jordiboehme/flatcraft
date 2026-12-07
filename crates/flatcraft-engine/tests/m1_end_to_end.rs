@@ -106,11 +106,12 @@ fn m1_end_to_end() {
         assert!((got - want).abs() < 1e-9, "{area:?}");
     }
 
-    // 2. Test sheet, a traced PNG, auto-arrange.
+    // 2. Test sheet (every test but the force ladder, so one job), a
+    // traced PNG, auto-arrange.
     let r = run(
         &mut s,
         "tools.test_patterns",
-        json!({ "preset": "everything", "width_mm": 280 }),
+        json!({ "tests": flatcraft_engine::bench::SHEET_TESTS, "width_mm": 280 }),
     );
     let sheet = r["id"].as_u64().unwrap();
     let png = src.path().join("ring.png");

@@ -103,7 +103,7 @@ pub fn test_card(t: PatternTest) -> &'static str {
             "One smooth S. Shows wobbles or flat spots on curves. Use it when curves look rough."
         }
         PatternTest::ForceLadder => {
-            "Small squares, each cut at its own force in a short run of its own right after this step: the job lists them as Force ladder and the force. Peel them and pick the lowest force that cut cleanly. FlatCraft does not pick for you."
+            "Small squares, each cut at its own force. Peel them and pick the lowest force that cut cleanly. FlatCraft does not pick for you."
         }
     }
 }
