@@ -2,18 +2,39 @@
 
 use std::collections::BTreeSet;
 
-use flatcraft_core::document::ObjectId;
+use flatcraft_core::document::{ObjectId, StepId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{NoParams, command};
+use super::command;
 use crate::session::{CommandError, Origin, Session};
 
 /// Most listing lines `job.preview` returns.
 const PREVIEW_LINES: usize = 200;
 
-fn run_preview(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandError> {
-    let input = crate::job::JobInput::of(s)?;
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewParams {
+    /// The step to preview (see steps.list). Default: the active step.
+    pub step: Option<u32>,
+}
+
+/// The step `step` names, else the active step; refused when the active
+/// document has no such step.
+fn step_or_active(s: &Session, step: Option<u32>) -> Result<StepId, CommandError> {
+    let doc = &s.doc().document;
+    match step {
+        Some(id) => {
+            crate::steps::exists(doc, StepId(id))?;
+            Ok(StepId(id))
+        }
+        None => Ok(doc.active_step()),
+    }
+}
+
+fn run_preview(s: &mut Session, p: PreviewParams, _: Origin) -> Result<Value, CommandError> {
+    let step = step_or_active(s, p.step)?;
+    let input = crate::job::JobInput::of_step(s, step)?;
     let result = match crate::job::build_classified(&input) {
         Ok(r) => r,
         // A job that cannot be cut for reasons the report explains: the
@@ -25,6 +46,7 @@ fn run_preview(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, Command
             };
             return Ok(json!({
                 "ready": false,
+                "step": step.0,
                 "nothing_to_cut": f.nothing_to_cut,
                 "reason": reason,
                 "toolpaths": 0,
@@ -44,6 +66,8 @@ fn run_preview(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, Command
         .collect();
     let value = json!({
         "ready": true,
+        "step": step.0,
+        "estimate_s": crate::jobs::freeze::estimate(&result),
         "nothing_to_cut": false,
         "issues": crate::report::issues_json(&result.issues),
         "toolpaths": result.toolpaths_cut(),
@@ -69,21 +93,26 @@ command!(
     id: "job.preview",
     title: "Preview job",
     mutates: false,
-    params: NoParams,
+    params: PreviewParams,
     run: run_preview,
-    description: "Plans the cut of the active document and builds the GPGL bytes without sending anything. Read the project notes (document.notes or document.state) before a cut. Only visible objects are cut; they must lie inside the cutting area. Speed, force and passes come from the material for this plotter, then the job overrides. When the job cannot be cut for a reason you can fix (nothing to cut, or objects outside the cutting area) it does not fail: it returns {ready: false, nothing_to_cut (true when no object gives anything to cut), reason (the refusal job.send would give), toolpaths: 0, warnings: [text], issues: [issue]} with every reason that applies, each with fixes to run (codes empty_document, hidden, skipped, cut_alone, auto_arrange_overflow, auto_copy_overflow, fill_ignored, thin_slivers, no_paths, too_small, outside_area, larger_than_area; see document.check for the issue format and the codes). Other problems (a broken profile, passes out of range) are still errors. A job that can be cut returns {ready: true, nothing_to_cut: false, issues (problems that do not stop the cut, like fill_ignored or thin_slivers), toolpaths (how many paths are cut, passes counted, without the ones too small for one plotter step), cut_mm (blade-down length incl. overcut and passes), travel_mm, warnings: [text], settings: {speed, force, passes, track_enhancing}, bytes (job size), listing_total, listing: [{command, note}] (the first 200 commands; notes read \"object <id> '<name>', path <i> [<label>], pass <p>\", or \"..., passes 1-<n>\" for a closed path cut <n> times in a row without lifting the blade; weed paths read \"weed line <n>, pass <p>\", \"weed box <n>, pass <p>\" or, without a mat, \"weed box <n> piece, pass <p>\" for the band pieces of a box; with host knife compensation a path the blade lifts inside is cut as several runs, and each of their notes ends in \" run <k>\", counted from 1)}. Warnings also name objects that are not cut (hidden, skipped, greyed by a linked outline, not fitting the frame of their Auto-arrange or Auto-copy group: \"'<name>' does not fit its group's frame, so it is not cut.\", a linked outline is built without its originals that do not fit, and one whose originals all do not fit is not cut: \"'<name>' outlines only objects that don't fit their group's frame, so it is not cut.\", or a test pattern a job.send with ids cut on its own already: \"'<name>' was cut on its own already, so it is left out. Put it back to cut it again.\"), paths too small for the plotter, curves tighter than the material's minimum radius, and a host compensation offset that differs from the blade offset.",
+    description: "Plans the cut of one step of the active document (step, default the active step; a project of one step has one) and builds the GPGL bytes without sending anything. Each step is its own job part: it cuts only the objects of that step, with that step's material and settings; a pen step draws every line as it is, with FC0, no overcut and no weeding. Read the project notes (document.notes or document.state) before a cut. Only visible objects are cut; they must lie inside the cutting area. Speed, force and passes come from the material for this plotter, then the job overrides. When the job cannot be cut for a reason you can fix (nothing to cut, or objects outside the cutting area) it does not fail: it returns {ready: false, nothing_to_cut (true when no object gives anything to cut), reason (the refusal job.send would give), toolpaths: 0, warnings: [text], issues: [issue]} with every reason that applies, each with fixes to run (codes empty_document, hidden, skipped, cut_alone, auto_arrange_overflow, auto_copy_overflow, fill_ignored, thin_slivers, no_paths, too_small, outside_area, larger_than_area; see document.check for the issue format and the codes). Other problems (a broken profile, passes out of range) are still errors. Both replies hold step (the step id). A job that can be cut returns {ready: true, step, estimate_s (an estimated time of the step in seconds, from a provisional speed model), nothing_to_cut: false, issues (problems that do not stop the cut, like fill_ignored or thin_slivers), toolpaths (how many paths are cut, passes counted, without the ones too small for one plotter step), cut_mm (blade-down length incl. overcut and passes), travel_mm, warnings: [text], settings: {speed, force, passes, track_enhancing}, bytes (job size), listing_total, listing: [{command, note}] (the first 200 commands; notes read \"object <id> '<name>', path <i> [<label>], pass <p>\", or \"..., passes 1-<n>\" for a closed path cut <n> times in a row without lifting the blade; weed paths read \"weed line <n>, pass <p>\", \"weed box <n>, pass <p>\" or, without a mat, \"weed box <n> piece, pass <p>\" for the band pieces of a box; with host knife compensation a path the blade lifts inside is cut as several runs, and each of their notes ends in \" run <k>\", counted from 1)}. Warnings also name objects that are not cut (hidden, skipped, greyed by a linked outline, not fitting the frame of their Auto-arrange or Auto-copy group: \"'<name>' does not fit its group's frame, so it is not cut.\", a linked outline is built without its originals that do not fit, and one whose originals all do not fit is not cut: \"'<name>' outlines only objects that don't fit their group's frame, so it is not cut.\", or a test pattern a job.send with ids cut on its own already: \"'<name>' was cut on its own already, so it is left out. Put it back to cut it again.\"), paths too small for the plotter, curves tighter than the material's minimum radius, and a host compensation offset that differs from the blade offset.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SimulateParams {
-    /// Simulate the job planned with this strategy instead of the document's own: quality, fast or outlines_last. The document keeps its strategy.
+    /// Simulate the job planned with this strategy instead of the step's own: quality, fast or outlines_last. The step keeps its strategy.
     pub strategy: Option<super::profiles::StrategyParam>,
+    /// The step to simulate (see steps.list). Default: the active step.
+    pub step: Option<u32>,
 }
 
 fn run_simulate(s: &mut Session, p: SimulateParams, _: Origin) -> Result<Value, CommandError> {
-    let run = crate::simulate::current(s, p.strategy.map(Into::into))?;
-    Ok(super::landed(s, run.report_json()))
+    let step = step_or_active(s, p.step)?;
+    let run = crate::simulate::current_step(s, p.strategy.map(Into::into), Some(step))?;
+    let mut report = run.report_json();
+    report["step"] = json!(step.0);
+    Ok(super::landed(s, report))
 }
 
 command!(
@@ -93,7 +122,7 @@ command!(
     mutates: false,
     params: SimulateParams,
     run: run_simulate,
-    description: "Simulates where the blade tip really goes for the job of the active document and grades the cut, without sending anything. It plans the job like job.preview (optional strategy: quality, fast or outlines_last, for this run only) and runs the drag knife model over every toolpath that is really cut, with every point rounded to the plotter's device grid. mode follows the plotter preset's knife compensation: host (FlatCraft steers the blade, simulated), pen (no compensation, simulated with the preset's blade offset, so a knife set to None shows its real corners; set the blade offset to 0 for a pen) or firmware (not simulated: simulated is false, the note says why, and only the commanded path is reported, with max_turn_per_vertex_deg, the largest heading change at one curve vertex). Returns {doc_id, document_name, mode, simulated, note (firmware only), strategy, score (0 to 100: on_target_pct less up to 2 points for how far the trace runs off the line on average, metrics.mean_deviation_mm against end_to_end_mm, so two jobs fully on target still score apart; null in firmware mode), on_target_pct (0 to 100: the share of the cut length that is neither uncut nor stray; null in firmware mode), grade (good, fair or poor; null in firmware mode), metrics: {mean_deviation_mm, max_hausdorff_mm, max_correspondence_mm, max_span_frechet_mm, max_corner_deviation_mm, max_into_kept_mm, max_twist_deg, max_start_deviation_mm, max_closure_gap_mm (where a ring meets its start: the gap from the last tip to the trace of its first half lap), max_start_mark_mm (the part of that gap that comes from a start cut off the line, at the wrong blade heading), uncut_mm, stray_mm, waste_mm, cut_mm, travel_mm, travel_crossings, segments, lifts, pushed} (in firmware mode metrics holds only travel_mm, cut_mm, segments and lifts of the commanded path; the other keys are left out, not null), estimate_s (an estimated job time in seconds, from a provisional speed model), limits: {algorithm_mm, device_mm, end_to_end_mm}, worst_spots: [{x_mm, y_mm, deviation_mm, kind (deviation, uncut, pushed or into_kept), toolpath (the number in the path preview), note}], worst_paths: [up to 20 {toolpath, note, hausdorff_mm, corner_deviation_mm, start_deviation_mm, closure_gap_mm, start_mark_mm, uncut_mm, stray_mm, pushed}, worst first], warnings: [text]}. Good means at least 98 % on target, no point farther than end_to_end_mm from the line, no pushed blade and no cut into kept material. A length that is not a number (nothing of a path was cut) is null.",
+    description: "Simulates where the blade tip really goes for one step of the job of the active document (step, default the active step) and grades the cut, without sending anything. It plans the step like job.preview (optional strategy: quality, fast or outlines_last, for this run only) and runs the drag knife model over every toolpath that is really cut, with every point rounded to the plotter's device grid. mode follows the plotter preset's knife compensation: host (FlatCraft steers the blade, simulated), pen (no compensation, simulated with the preset's blade offset, so a knife set to None shows its real corners; set the blade offset to 0 for a pen) or firmware (not simulated: simulated is false, the note says why, and only the commanded path is reported, with max_turn_per_vertex_deg, the largest heading change at one curve vertex). Returns {doc_id, document_name, step, mode, simulated, note (firmware only), strategy, score (0 to 100: on_target_pct less up to 2 points for how far the trace runs off the line on average, metrics.mean_deviation_mm against end_to_end_mm, so two jobs fully on target still score apart; null in firmware mode), on_target_pct (0 to 100: the share of the cut length that is neither uncut nor stray; null in firmware mode), grade (good, fair or poor; null in firmware mode), metrics: {mean_deviation_mm, max_hausdorff_mm, max_correspondence_mm, max_span_frechet_mm, max_corner_deviation_mm, max_into_kept_mm, max_twist_deg, max_start_deviation_mm, max_closure_gap_mm (where a ring meets its start: the gap from the last tip to the trace of its first half lap), max_start_mark_mm (the part of that gap that comes from a start cut off the line, at the wrong blade heading), uncut_mm, stray_mm, waste_mm, cut_mm, travel_mm, travel_crossings, segments, lifts, pushed} (in firmware mode metrics holds only travel_mm, cut_mm, segments and lifts of the commanded path; the other keys are left out, not null), estimate_s (an estimated job time in seconds, from a provisional speed model), limits: {algorithm_mm, device_mm, end_to_end_mm}, worst_spots: [{x_mm, y_mm, deviation_mm, kind (deviation, uncut, pushed or into_kept), toolpath (the number in the path preview), note}], worst_paths: [up to 20 {toolpath, note, hausdorff_mm, corner_deviation_mm, start_deviation_mm, closure_gap_mm, start_mark_mm, uncut_mm, stray_mm, pushed}, worst first], warnings: [text]}. Good means at least 98 % on target, no point farther than end_to_end_mm from the line, no pushed blade and no cut into kept material. A length that is not a number (nothing of a path was cut) is null.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

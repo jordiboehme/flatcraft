@@ -1550,6 +1550,8 @@ pub struct Snapshot {
     pub tree: Tree,
     pub selection: BTreeSet<u64>,
     pub job: JobSettings,
+    /// The step being worked on (`Document::active_step`).
+    pub active_step: flatcraft_core::document::StepId,
     pub plotter: Option<PlotterProfile>,
     /// The material with the plotter's overrides applied.
     pub material: Option<MaterialProfile>,
@@ -2473,6 +2475,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             tree,
             selection: st.selection.iter().map(|i| i.0).collect(),
             job,
+            active_step: st.document.active_step(),
             plotter: plotter.clone(),
             material: material.clone(),
             plotters: s.profiles.plotters(),

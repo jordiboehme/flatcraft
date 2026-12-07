@@ -259,7 +259,8 @@ impl Bench {
         self.s.jobs.submit(self.frozen(machine, name))
     }
 
-    /// Adds a step after the first: `name`, with `tool`.
+    /// Adds a step after the first: `name`, with `tool`, and a small
+    /// square for it to cut.
     fn add_step(&mut self, name: &str, tool: Tool) {
         let job = &mut self.s.doc_mut().document.job;
         let material = job.primary().material_id.clone();
@@ -267,6 +268,23 @@ impl Bench {
         step.tool = tool;
         step.note = "Leave the mat in.".into();
         job.steps.push(step);
+        let id = self
+            .s
+            .execute(
+                "object.import_svg",
+                json!({ "svg": SMALL, "name": "small" }),
+                Origin::User,
+            )
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        self.s
+            .execute(
+                "object.set_step",
+                json!({ "ids": [id], "step": 2 }),
+                Origin::User,
+            )
+            .unwrap();
     }
 
     fn state(&self, id: JobId) -> JobState {

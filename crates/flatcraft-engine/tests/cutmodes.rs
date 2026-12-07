@@ -1238,6 +1238,7 @@ fn objects(doc: &Document) -> Vec<job::JobObject> {
         .map(|o| job::JobObject {
             id: o.id,
             name: o.name.clone(),
+            step: o.step,
             visible: o.visible,
             cut_enabled: o.visible && o.cut_enabled,
             greyed_by: None,

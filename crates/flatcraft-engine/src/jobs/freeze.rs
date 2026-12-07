@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use flatcraft_core::document::ObjectId;
+use flatcraft_core::document::{ObjectId, Step};
 use flatcraft_device::gpgl::CheckedJob;
 use flatcraft_device::{PlotterProfile, Protocol, TransportError, TransportSpec};
 use flatcraft_path::Toolpath;
@@ -32,9 +32,11 @@ pub fn snapshot_of(s: &Session, doc_id: u64) -> Result<Session, CommandError> {
 }
 
 /// The open document `doc_id` of `s` frozen as a job for `machine`: one
-/// [`FrozenStep`] per step of its job settings (every object in each step
-/// until the Steps feature assigns them), each planned and checked on its
-/// own, with the payload the machine's kind takes. `planned`, the plan the
+/// [`FrozenStep`] per step of its job settings that holds an object, in
+/// cut order, each planned and checked on its own from the objects of
+/// that step alone ([`JobInput::for_step`]), with the payload the
+/// machine's kind takes. A document whose steps are all empty gets its
+/// first step, which says there is nothing to cut. `planned`, the plan the
 /// Cut panel shows, is used when it is the plan of the document as it is
 /// in `s` (one step, same input); otherwise the job is planned here, so
 /// call it on a snapshot ([`snapshot_of`]) off the session lock.
@@ -43,8 +45,10 @@ pub fn snapshot_of(s: &Session, doc_id: u64) -> Result<Session, CommandError> {
 /// document is narrowed by [`job::restrict`], `planned` is ignored and the
 /// input gets no seed of the document's cut geometry, so covering in
 /// Visible outline and group welding are worked out for the selection
-/// alone. The test patterns it cuts are in `tests_alone`, and the job is
-/// named `<project>-selection`.
+/// alone. Only the steps that hold a selected object that is cut run,
+/// each with the selected objects of that step. The test patterns it
+/// cuts are in `tests_alone`, and the job is named
+/// `<project>-selection`.
 ///
 /// The job is named after the project file (else `flatcraft-job`) and
 /// comes from the person; a caller sets `name` and `origin` when it knows
@@ -84,20 +88,78 @@ pub fn freeze(
     } else {
         st.cached_cut_geometry()
     };
-    let mut planned = planned.filter(|_| doc.job.steps.len() == 1 && only.is_none());
-    let mut steps = Vec::with_capacity(doc.job.steps.len());
+    let several = doc.job.steps.len() > 1;
+    let mut planned = planned.filter(|_| !several && only.is_none());
+    // A job of several steps runs the steps that hold something to cut:
+    // for a one-off send the steps of the selection, else every step
+    // with an object (an empty step has nothing to cut).
+    let run: Vec<Step> = if several {
+        let left = crate::offset::links::left_out(&doc);
+        let holds = |step: &Step| {
+            doc.objects.iter().any(|o| {
+                o.step == step.id
+                    && (only.is_none()
+                        || (o.bridge.is_none() && crate::offset::links::is_cut(o, &left)))
+            })
+        };
+        let run: Vec<Step> = doc
+            .job
+            .steps
+            .iter()
+            .filter(|st| holds(st))
+            .cloned()
+            .collect();
+        if run.is_empty() {
+            // Nothing anywhere: the first step says why.
+            vec![doc.job.primary().clone()]
+        } else {
+            run
+        }
+    } else {
+        doc.job.steps.clone()
+    };
+    // The cut geometry of the whole document, step by step: each step's
+    // input takes its own part of it, and the thumbnail shows it all.
+    let whole = if several {
+        let material = s
+            .profiles
+            .material(&doc.job.primary().material_id)
+            .map_err(profile_error)?;
+        Some(
+            JobInput::from_parts(&doc, profile.clone(), &material)
+                .with_seed(seed.clone())
+                .cut_geometry(),
+        )
+    } else {
+        None
+    };
+    let step_seed = whole.clone().or_else(|| seed.clone());
+    let mut steps = Vec::with_capacity(run.len());
     let mut layers = Vec::new();
     let mut thumbnail = None;
-    for (i, step) in doc.job.steps.iter().enumerate() {
-        let mut one = doc.clone();
-        one.job.steps = vec![step.clone()];
+    if let Some(whole) = &whole {
+        thumbnail = crate::preview::render_document_png_cut(
+            &profile,
+            &doc,
+            whole,
+            THUMBNAIL_PX,
+            s.prefs.mat_color_light,
+        )
+        .ok();
+    }
+    for (i, step) in run.iter().enumerate() {
         let material = s
             .profiles
             .material(&step.material_id)
             .map_err(profile_error)?;
-        let input = JobInput::from_parts(&one, profile.clone(), &material).with_seed(seed.clone());
+        let input = JobInput::for_step(&doc, step.id, profile.clone(), &material)
+            .with_seed(step_seed.clone());
         let material = input.material.clone();
-        let tool = ToolLine::of(step.tool, material.blade_depth_hint.as_deref());
+        let tool = ToolLine::of(
+            step.tool,
+            step.blade_setting,
+            material.blade_depth_hint.as_deref(),
+        );
         let mut built = None;
         let (payload, summary, estimate_s) = match &profile.protocol {
             Protocol::Export { .. } => {
@@ -160,6 +222,8 @@ pub fn freeze(
             }
         };
         if thumbnail.is_none() {
+            let mut one = doc.clone();
+            one.job.steps = vec![step.clone()];
             thumbnail = crate::preview::render_document_png_cut(
                 &profile,
                 &one,
@@ -315,7 +379,11 @@ pub fn freeze_built(
         mat_id: media.id.clone(),
         mat: media.name.clone(),
         steps: vec![FrozenStep {
-            tool: ToolLine::of(step.tool, material.blade_depth_hint.as_deref()),
+            tool: ToolLine::of(
+                step.tool,
+                step.blade_setting,
+                material.blade_depth_hint.as_deref(),
+            ),
             material: material.name.clone(),
             speed: summary.speed,
             force: summary.force,
@@ -339,7 +407,7 @@ pub fn freeze_built(
 }
 
 /// The estimated time of `result` in seconds, as the Simulator says it.
-fn estimate(result: &JobResult) -> f64 {
+pub(crate) fn estimate(result: &JobResult) -> f64 {
     let cut: Vec<Toolpath> = job::cut_mask(result)
         .into_iter()
         .zip(&result.plan.toolpaths)

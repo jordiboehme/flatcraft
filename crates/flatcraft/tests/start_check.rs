@@ -727,6 +727,7 @@ fn a_check_is_rebuilt_quietly_for_the_next_step() {
         );
         step.note = "Leave the mat in.".into();
         job.steps.push(step);
+        common::square_in_step(&mut g, 2);
     }
     let clock: Clock = Arc::new(Mutex::new(Instant::now()));
     let c = clock.clone();

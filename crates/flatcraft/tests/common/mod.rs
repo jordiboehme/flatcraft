@@ -316,6 +316,26 @@ pub fn import_square(s: &SharedSession) -> u64 {
     r["id"].as_u64().unwrap()
 }
 
+/// Gives step `step` of the active document of `s` a square of its own:
+/// a step without objects has nothing to cut and is left out of a job.
+pub fn square_in_step(s: &mut Session, step: u32) {
+    let square = s
+        .execute(
+            "object.import_svg",
+            json!({ "svg": SQUARE_SVG, "name": "dot" }),
+            Origin::User,
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    s.execute(
+        "object.set_step",
+        json!({ "ids": [square], "step": step }),
+        Origin::User,
+    )
+    .unwrap();
+}
+
 /// A file picker that answers with queued paths and records the requests.
 #[derive(Clone, Default)]
 pub struct FakePicker {

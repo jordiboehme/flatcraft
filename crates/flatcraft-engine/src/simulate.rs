@@ -97,6 +97,9 @@ pub struct SimKey {
     /// The strategy the job was planned with.
     pub strategy: CutStrategy,
     pub grid: SimGrid,
+    /// The step simulated: a job of several steps is simulated step by
+    /// step.
+    pub step: flatcraft_core::document::StepId,
 }
 
 /// Everything a simulation reads, taken under the session lock.
@@ -199,25 +202,48 @@ impl SimInput {
 }
 
 /// Step 1, under the lock: what the simulation of the active document
-/// reads. `strategy` replaces the document's own for this run only.
+/// reads, for its active step. `strategy` replaces the step's own for
+/// this run only.
 pub fn snapshot(
     s: &Session,
     strategy: Option<CutStrategy>,
     grid: SimGrid,
 ) -> Result<SimInput, CommandError> {
+    snapshot_step(s, strategy, grid, None)
+}
+
+/// [`snapshot`] of the step `step` (the active step when `None`).
+/// Refused when the document has no such step.
+pub fn snapshot_step(
+    s: &Session,
+    strategy: Option<CutStrategy>,
+    grid: SimGrid,
+    step: Option<flatcraft_core::document::StepId>,
+) -> Result<SimInput, CommandError> {
     let st = s.doc();
     let doc = &st.document;
+    let step = step.unwrap_or_else(|| doc.active_step());
+    let material_id = &doc
+        .job
+        .step(step)
+        .ok_or_else(|| crate::steps::missing(step))?
+        .material_id;
     let plotter = s
         .profiles
         .plotter(&doc.job.plotter_id)
         .map_err(crate::commands::profile_error)?;
     let material = s
         .profiles
-        .material(&doc.job.primary().material_id)
+        .material(material_id)
         .map_err(crate::commands::profile_error)?;
-    let mut input =
-        JobInput::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry());
-    let strategy = strategy.unwrap_or(doc.job.primary().strategy);
+    let mut input = if doc.job.steps.len() == 1 {
+        JobInput::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry())
+    } else {
+        // The step's part of the document's cut geometry, when the cache
+        // holds the geometry of the document as it is.
+        JobInput::for_step(doc, step, plotter, &material).with_seed(st.cached_cut_geometry())
+    };
+    let strategy = strategy.unwrap_or(input.job.primary().strategy);
     input.job.primary_mut().strategy = strategy;
     Ok(SimInput {
         mode: SimMode::of(&input.plotter),
@@ -228,6 +254,7 @@ pub fn snapshot(
             profiles_revision: s.profiles.revision(),
             strategy,
             grid,
+            step,
         },
         input,
         hook: s.unlocked_hook.clone(),
@@ -450,7 +477,16 @@ pub fn current(
     s: &mut Session,
     strategy: Option<CutStrategy>,
 ) -> Result<Arc<SimRun>, CommandError> {
-    let input = snapshot(s, strategy, SimGrid::Device)?;
+    current_step(s, strategy, None)
+}
+
+/// [`current`] of the step `step` (the active step when `None`).
+pub fn current_step(
+    s: &mut Session,
+    strategy: Option<CutStrategy>,
+    step: Option<flatcraft_core::document::StepId>,
+) -> Result<Arc<SimRun>, CommandError> {
+    let input = snapshot_step(s, strategy, SimGrid::Device, step)?;
     if let Some(run) = reusable(s, &input.key) {
         return Ok(run);
     }
@@ -484,7 +520,12 @@ pub fn compare(s: &mut Session) -> Result<Vec<Arc<SimRun>>, CommandError> {
         .iter()
         .map(|&st| snapshot(s, Some(st), SimGrid::Device))
         .collect::<Result<Vec<_>, _>>()?;
-    let own = s.doc().document.job.primary().strategy;
+    let doc = &s.doc().document;
+    let own = doc
+        .job
+        .step(doc.active_step())
+        .unwrap_or_else(|| doc.job.primary())
+        .strategy;
     let runs: Vec<Result<Arc<SimRun>, CommandError>> = std::thread::scope(|scope| {
         let handles: Vec<_> = inputs
             .into_iter()

@@ -199,6 +199,11 @@ impl Entry {
             machine_name: self.machine_name.clone(),
             state: self.state.clone(),
             steps: self.steps.clone(),
+            estimates_s: self
+                .job
+                .as_ref()
+                .map(|j| j.steps.iter().map(|st| st.estimate_s).collect())
+                .unwrap_or_default(),
             files: self.files.clone(),
             origin: self.job.as_ref().map_or(self.origin, |j| j.origin),
             thumbnail: Arc::clone(&self.thumbnail),

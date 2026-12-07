@@ -266,6 +266,7 @@ fn tile_objects(offsets_mm: &[f64], origin: Point) -> Result<Vec<JobObject>, Com
             JobObject {
                 id,
                 name: tile_name(offset),
+                step: flatcraft_core::document::StepId(1),
                 visible: true,
                 cut_enabled: true,
                 greyed_by: None,

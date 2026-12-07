@@ -27,13 +27,16 @@ pub enum ToolLine {
 }
 
 impl ToolLine {
-    /// The line for `tool` with the material's blade hint (like "blade 3",
-    /// read as the setting "3").
-    pub fn of(tool: Tool, blade_hint: Option<&str>) -> Self {
+    /// The line for `tool`: the step's own blade setting when it has one
+    /// (`step_setting`, see `Step::blade_setting`), else the material's
+    /// blade hint (like "blade 3", read as the setting "3").
+    pub fn of(tool: Tool, step_setting: Option<u8>, blade_hint: Option<&str>) -> Self {
         match tool {
             Tool::Pen => Self::Pen,
             Tool::Blade => Self::Blade {
-                setting: blade_hint.map(blade_setting),
+                setting: step_setting
+                    .map(|n| n.to_string())
+                    .or_else(|| blade_hint.map(blade_setting)),
             },
         }
     }
@@ -264,6 +267,9 @@ pub struct JobView {
     pub state: JobState,
     /// Each step's name and state.
     pub steps: Vec<(String, StepState)>,
+    /// Each step's estimated time in seconds, in the order of `steps`;
+    /// empty while the job is prepared.
+    pub estimates_s: Vec<f64>,
     pub files: Vec<PathBuf>,
     /// Who asked for the job.
     #[serde(skip)]

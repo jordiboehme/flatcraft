@@ -137,6 +137,8 @@ pub fn follow(doc: &mut Document, before: &Document, knife: Knife, seed: Option<
                     })
                 };
                 let hosts = kept_hosts(doc, &doc.objects[i], &left, live, objects, &shared);
+                // A bridge only holds objects of its own step.
+                let hosts = crate::commands::bridge::own_step(doc, doc.objects[i].id, hosts);
                 if let Some(b) = doc.objects[i].bridge.as_mut() {
                     if rehost {
                         b.auto = false;

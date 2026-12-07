@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use flatcraft_core::document::{CutOptions, Document, GroupId, JobSettings, KeepMode, ObjectId};
+use flatcraft_core::document::{
+    CutOptions, Document, GroupId, JobSettings, KeepMode, ObjectId, StepId, Tool, WeedSettings,
+};
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::shapes::ShapeRef;
 use flatcraft_core::transform::Transform;
@@ -552,6 +554,9 @@ pub(crate) fn overflow_warning(name: &str, outline: bool) -> String {
 pub struct JobObject {
     pub id: ObjectId,
     pub name: String,
+    /// The step it is cut in: the cut geometry works out welds, covering
+    /// and bridges among the objects of one step only.
+    pub step: StepId,
     pub visible: bool,
     /// Whether it is cut ([`crate::offset::object_is_cut`]): false for a
     /// hidden object, one the person set to skip, and an original a linked
@@ -678,6 +683,7 @@ impl PartialEq for JobObject {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
             && self.name == other.name
+            && self.step == other.step
             && self.visible == other.visible
             && self.cut_enabled == other.cut_enabled
             && self.greyed_by == other.greyed_by
@@ -1106,6 +1112,7 @@ impl JobInput {
             .map(|o| JobObject {
                 id: o.id,
                 name: o.name.clone(),
+                step: o.step,
                 visible: o.visible,
                 cut_enabled: crate::offset::links::is_cut(o, &left),
                 greyed_by: left
@@ -1215,12 +1222,85 @@ impl JobInput {
         Ok(Self::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry()))
     }
 
+    /// The input of the step `step` of the active document, with its
+    /// material: what `job.preview` and `job.simulate` build. Its cut
+    /// geometry is the step's part of the document's (see
+    /// [`CutGeometry::part_for`]). For a document of one step this is
+    /// [`JobInput::of`]. Refused when the document has no step `step`.
+    pub fn of_step(session: &Session, step: StepId) -> Result<Self, CommandError> {
+        let st = session.doc();
+        let doc = &st.document;
+        let material_id = &doc
+            .job
+            .step(step)
+            .ok_or_else(|| crate::steps::missing(step))?
+            .material_id;
+        if doc.job.steps.len() == 1 {
+            return Self::of(session);
+        }
+        let plotter = session
+            .profiles
+            .plotter(&doc.job.plotter_id)
+            .map_err(profile_error)?;
+        let material = session
+            .profiles
+            .material(material_id)
+            .map_err(profile_error)?;
+        let whole = Self::of(session)?.cut_geometry();
+        Ok(Self::for_step(doc, step, plotter, &material).with_seed(Some(whole)))
+    }
+
+    /// The input of the step `step` of `doc` (the plotter of `doc.job`
+    /// and the step's material), for a job of that step alone: the
+    /// document narrowed to the objects of the step, with the step as its
+    /// only step, so the keep modes, bridges, outlines and weeds of one
+    /// step never see another step's objects. A pen step draws (see
+    /// [`JobInput::pen`]): it has no weed box or weed lines. For a
+    /// document of one step that holds every object this is
+    /// [`JobInput::from_parts`]; a step `doc` does not have gives the
+    /// input of the whole document.
+    pub fn for_step(
+        doc: &Document,
+        step: StepId,
+        plotter: PlotterProfile,
+        material: &MaterialProfile,
+    ) -> Self {
+        let Some(own) = doc.job.step(step) else {
+            return Self::from_parts(doc, plotter, material);
+        };
+        let all_in_step = doc.objects.iter().all(|o| o.step == step);
+        if doc.job.steps.len() == 1 && all_in_step && own.tool == Tool::Blade {
+            return Self::from_parts(doc, plotter, material);
+        }
+        let mut one = doc.clone();
+        one.job.steps = vec![own.clone()];
+        if one.job.primary().tool == Tool::Pen {
+            one.job.primary_mut().weed = WeedSettings::default();
+        }
+        if !all_in_step {
+            one.objects.retain(|o| o.step == step);
+            one.normalize_groups();
+            one.prune_ignored_pairs();
+        }
+        Self::from_parts(&one, plotter, material)
+    }
+
+    /// True if the input's step is a pen step: it draws every visible
+    /// path as it is, with no blade compensation, overcut, keep order or
+    /// weeding, and sends `FC0`.
+    pub fn pen(&self) -> bool {
+        self.job.primary().tool == Tool::Pen
+    }
+
     /// The input of `doc` with profiles the caller already resolved: the
     /// plotter of `doc.job` and its material. The plotter's override of
     /// the material is applied here (`MaterialProfile::for_plotter`, which
     /// gives the same result when it was applied already). The GUI uses it
     /// with the profiles of its snapshot, so it never assembles an input
-    /// itself.
+    /// itself. It holds every object of the document: what reads the
+    /// whole document (its cut geometry, the free spots, the report)
+    /// takes it. A job of a document of several steps is built step by
+    /// step from [`JobInput::for_step`].
     pub fn from_parts(doc: &Document, plotter: PlotterProfile, material: &MaterialProfile) -> Self {
         let material = material.for_plotter(&plotter.id);
         let auto_layouts: std::collections::BTreeMap<_, _> = doc
@@ -1371,7 +1451,7 @@ pub(crate) fn pipeline_settings(
         )));
     }
     let strategy = StrategySettings::for_strategy(job.primary().strategy);
-    Ok(PipelineSettings {
+    let mut settings = PipelineSettings {
         flatten_tolerance_mm: plotter.flatten_tolerance_mm,
         join_tolerance_mm: JOIN_TOLERANCE_MM,
         overcut_mm: material.overcut_mm,
@@ -1392,7 +1472,17 @@ pub(crate) fn pipeline_settings(
         keep_modes: input.keep_modes(),
         overcuts: input.overcuts(),
         ..PipelineSettings::with_defaults(area, plotter.home_mm(media))
-    })
+    };
+    if input.pen() {
+        // A pen draws each line once as it is: the tip path, no overcut,
+        // no keep order and no weeding.
+        settings.compensation = Compensation::Tip;
+        settings.overcut_mm = 0.0;
+        settings.overcuts.clear();
+        settings.keep_modes.clear();
+        settings.weed = WeedSettings::default();
+    }
+    Ok(settings)
 }
 
 /// Speed, force and track enhancing of `input`'s job: the job overrides,
@@ -1594,7 +1684,9 @@ pub(crate) fn build_planned_with(
     }
 
     let mut pipeline = pipeline_settings(input, media, area)?;
-    pipeline.piece_overcuts = input.piece_overcuts();
+    if !input.pen() {
+        pipeline.piece_overcuts = input.piece_overcuts();
+    }
     if let (PlanUnits::Float, Compensation::Host(h)) = (units, &mut pipeline.compensation) {
         h.device_grid = None;
     }
@@ -1664,7 +1756,18 @@ pub(crate) fn build_planned_with(
     warnings.extend(plan_warnings(&cut_plan, job.primary().weed.per_object));
 
     let settings = cut_settings(input);
-    let mut emitted = emit_plan(&cut_plan, objects, &cut, plotter, &media_id, &settings)?;
+    // A pen gets no knife compensation from the plotter either: `FC0`.
+    let pen_plotter;
+    let emit_for = if input.pen() {
+        pen_plotter = PlotterProfile {
+            knife_compensation: KnifeCompensation::None,
+            ..plotter.clone()
+        };
+        &pen_plotter
+    } else {
+        plotter
+    };
+    let mut emitted = emit_plan(&cut_plan, objects, &cut, emit_for, &media_id, &settings)?;
     let simulation_only = units == PlanUnits::Float;
     if simulation_only {
         // Emitted only to learn which paths collapse, so the float run
@@ -1680,7 +1783,11 @@ pub(crate) fn build_planned_with(
     // Every mode: the blade rounds tight curves with or without host
     // compensation.
     let min_radius_mm = material.min_radius_mm.unwrap_or(plotter.blade_offset_mm);
-    let tight = tight_curves(&cut_plan, min_radius_mm);
+    let tight = if input.pen() {
+        0
+    } else {
+        tight_curves(&cut_plan, min_radius_mm)
+    };
     if tight > 0 {
         warnings.push(tight_curves_warning(tight, min_radius_mm));
     }
@@ -1688,6 +1795,7 @@ pub(crate) fn build_planned_with(
     // profile's offset, the value the offset series tunes; the simulator
     // and the radius warning use the physical blade offset.
     if let KnifeCompensation::Host { offset_mm, .. } = plotter.knife_compensation
+        && !input.pen()
         && (offset_mm - plotter.blade_offset_mm).abs() > OFFSET_SAME_MM
     {
         warnings.push(offset_mismatch_warning(offset_mm, plotter.blade_offset_mm));

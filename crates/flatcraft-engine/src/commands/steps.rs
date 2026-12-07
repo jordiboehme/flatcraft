@@ -108,6 +108,19 @@ pub struct AddParams {
     pub material_id: Option<String>,
 }
 
+/// The force a new pen step starts with: a pen only needs to touch.
+pub const PEN_FORCE: u8 = 10;
+/// The speed a new pen step starts with.
+pub const PEN_SPEED: u8 = 5;
+
+/// Makes `step` a new pen step: force [`PEN_FORCE`], speed [`PEN_SPEED`]
+/// and no blade setting.
+fn start_pen(step: &mut flatcraft_core::document::Step) {
+    step.force = Some(PEN_FORCE);
+    step.speed = Some(PEN_SPEED);
+    step.blade_setting = None;
+}
+
 fn run_add(s: &mut Session, p: AddParams, _: Origin) -> Result<Value, CommandError> {
     let name = p.name.as_deref().map(clean_name).transpose()?;
     let material = p
@@ -130,11 +143,14 @@ fn run_add(s: &mut Session, p: AddParams, _: Origin) -> Result<Value, CommandErr
     if let Some(name) = name {
         step.name = name;
     }
-    if let Some(tool) = p.tool {
-        step.tool = tool.into();
-    }
     if let Some(m) = material {
         put_material(&mut step, &m.id);
+    }
+    if let Some(tool) = p.tool {
+        step.tool = tool.into();
+        if step.tool == Tool::Pen {
+            start_pen(&mut step);
+        }
     }
     let id = step.id;
     let job = &mut s.doc_mut().document.job;
@@ -151,7 +167,7 @@ command!(
     params: AddParams,
     run: run_add,
     description: concat!(
-        "Adds a step to the active document, in one undo step. Use it when part of the design needs another tool or material, or a pause: a pen drawing before the blade cuts around it, or a deeper cut through the backing after the person weeds and puts on transfer tape. The new step goes right after the step after (default: the active step) in the cut order and takes its material, speed, force, passes and blade setting. It gets the first step colour no other step uses, an empty note, a pause before it and the mat staying loaded after it. name defaults to \"Step N\" with the smallest free N; tool is blade (default) or pen; material_id picks another material, which clears the speed, force and passes it took over. The active step stays as it is: make the new one active with steps.show to put new objects into it. A project has at most 9 steps; a tenth is refused with \"A project has at most 9 steps.\" An after that names no step is refused with \"Step <id> does not exist.\" Returns the new step as steps.list lists it: ",
+        "Adds a step to the active document, in one undo step. Use it when part of the design needs another tool or material, or a pause: a pen drawing before the blade cuts around it, or a deeper cut through the backing after the person weeds and puts on transfer tape. The new step goes right after the step after (default: the active step) in the cut order and takes its material, speed, force, passes and blade setting. It gets the first step colour no other step uses, an empty note, a pause before it and the mat staying loaded after it. name defaults to \"Step N\" with the smallest free N; tool is blade (default) or pen (a pen step starts at force 10 and speed 5, with no blade setting); material_id picks another material, which clears the speed, force and passes it took over. The active step stays as it is: make the new one active with steps.show to put new objects into it. A project has at most 9 steps; a tenth is refused with \"A project has at most 9 steps.\" An after that names no step is refused with \"Step <id> does not exist.\" Returns the new step as steps.list lists it: ",
         "{id, name, colour, tool, material_id, speed, force, passes, blade_setting, note, pause_before, mat_stays_loaded, strategy, weed, objects, hidden, active}",
         "."
     ),
@@ -259,11 +275,19 @@ fn run_set(s: &mut Session, p: SetParams, _: Origin) -> Result<Value, CommandErr
     if let Some(c) = colour {
         step.colour = c;
     }
-    if let Some(t) = p.tool {
-        step.tool = t.into();
-    }
     if let Some(m) = material {
         put_material(step, &m.id);
+    }
+    if let Some(t) = p.tool {
+        let was = step.tool;
+        step.tool = t.into();
+        if was == Tool::Blade
+            && step.tool == Tool::Pen
+            && step.speed.is_none()
+            && step.force.is_none()
+        {
+            start_pen(step);
+        }
     }
     overrides.apply(step);
     if let Some(b) = blade {
@@ -294,7 +318,7 @@ command!(
     mutates: true,
     params: SetParams,
     run: run_set,
-    description: "Changes the settings of one step (id, see steps.list), in one undo step. Use it to give a step its own material, tool, force or blade setting, to tell the person what to do before it (note), or to rename or recolour it. Fields you leave out stay as they are. name: one line. colour: 0 to 8. tool: blade or pen. material_id: a material preset; a different material clears the step's speed, force and passes overrides first, as job.set_material does. speed, force and passes are checked against the plotter's ranges as job.set_overrides checks them (Cameo 2: speed 1-10, force 1-33, passes 1-20); null removes an override, so the material's value applies again. blade_setting: the blade cap setting for this step, 1 to 10, null for the material's hint; out of range is refused with \"Blade setting <n> is out of range. Use 1 to 10.\" note: what the person does before this step, in plain words (at most 2000 characters, empty for none). pause_before: true makes the job wait for the person before this step (the first step always waits). mat_stays_loaded: true keeps the mat in the machine after this step. strategy: quality, fast or outlines_last (see job.set_strategy). weed: {box, margin_mm, per_object, lines, spacing_mm} as job.set_weeding takes them. An id that names no step is refused with \"Step <id> does not exist.\" Returns the step as steps.list lists it.",
+    description: "Changes the settings of one step (id, see steps.list), in one undo step. Use it to give a step its own material, tool, force or blade setting, to tell the person what to do before it (note), or to rename or recolour it. Fields you leave out stay as they are. name: one line. colour: 0 to 8. tool: blade or pen; a blade step without speed and force overrides that becomes a pen starts at force 10 and speed 5, with no blade setting. material_id: a material preset; a different material clears the step's speed, force and passes overrides first, as job.set_material does. speed, force and passes are checked against the plotter's ranges as job.set_overrides checks them (Cameo 2: speed 1-10, force 1-33, passes 1-20); null removes an override, so the material's value applies again. blade_setting: the blade cap setting for this step, 1 to 10, null for the material's hint; out of range is refused with \"Blade setting <n> is out of range. Use 1 to 10.\" note: what the person does before this step, in plain words (at most 2000 characters, empty for none). pause_before: true makes the job wait for the person before this step (the first step always waits). mat_stays_loaded: true keeps the mat in the machine after this step. strategy: quality, fast or outlines_last (see job.set_strategy). weed: {box, margin_mm, per_object, lines, spacing_mm} as job.set_weeding takes them. An id that names no step is refused with \"Step <id> does not exist.\" Returns the step as steps.list lists it.",
 );
 
 // ---------------------------------------------------------------- steps.move

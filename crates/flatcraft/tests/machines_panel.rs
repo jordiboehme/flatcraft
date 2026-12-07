@@ -429,6 +429,7 @@ fn a_multi_step_job_lists_its_steps() {
             "Draw",
             material,
         ));
+        common::square_in_step(&mut g, 2);
     }
     let id = running_job(&mut h, &s, &machine);
     open_panel(&mut h);
@@ -1188,6 +1189,7 @@ fn cancel_on_a_job_that_ran_a_step_asks_like_stop() {
             "Draw",
             material,
         ));
+        common::square_in_step(&mut g, 2);
     }
     go.0.release();
     send_from_window(&mut h);

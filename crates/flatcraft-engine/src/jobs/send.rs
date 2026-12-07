@@ -631,10 +631,20 @@ pub fn job_json(view: &JobView) -> Value {
         "steps": view
             .steps
             .iter()
-            .map(|(name, state)| json!({ "name": name, "state": state }))
+            .enumerate()
+            .map(|(i, (name, state))| {
+                let mut step = json!({ "name": name, "state": state });
+                if let Some(e) = view.estimates_s.get(i) {
+                    step["estimate_s"] = json!(e);
+                }
+                step
+            })
             .collect::<Vec<_>>(),
         "files": view.files,
     });
+    if !view.estimates_s.is_empty() {
+        v["estimate_s"] = json!(view.estimates_s.iter().sum::<f64>());
+    }
     match &view.state {
         JobState::Waiting(check) => {
             v["check"] = serde_json::to_value(check).unwrap_or(Value::Null);

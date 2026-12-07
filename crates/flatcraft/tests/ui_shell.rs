@@ -1240,6 +1240,7 @@ fn quitting_between_the_steps_of_a_job_asks_first() {
             "Draw",
             material,
         ));
+        common::square_in_step(&mut g, 2);
     }
     held::run(
         &w.s,

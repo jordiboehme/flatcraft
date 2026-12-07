@@ -29,7 +29,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use flatcraft_core::document::{CutMode, CutOptions, KeepMode, Object, ObjectId, StrokeMode};
+use flatcraft_core::document::{
+    CutMode, CutOptions, KeepMode, Object, ObjectId, StepId, StrokeMode,
+};
 use flatcraft_core::geometry::{Cap, CutPath, FillRule, Join, Paint};
 use flatcraft_core::transform::Transform;
 use i_overlay::core::fill_rule::FillRule as OverlayFill;
@@ -172,6 +174,9 @@ struct Flags {
     visible: bool,
     cut_enabled: bool,
     keep: KeepMode,
+    /// The objects of one step are cut together, never with another
+    /// step's.
+    step: StepId,
 }
 
 impl Flags {
@@ -180,6 +185,7 @@ impl Flags {
             visible: o.visible,
             cut_enabled: o.cut_enabled,
             keep: o.keep,
+            step: o.step,
         }
     }
 }
@@ -300,6 +306,10 @@ pub struct CutGeometry {
     /// it is asked for (see [`CutGeometry::waste_now`]), with the flags of
     /// the objects it was worked out for.
     waste: Arc<std::sync::OnceLock<(Vec<Flags>, Arc<crate::bridge::span::Waste>)>>,
+    /// The geometry of each step on its own, in the order the steps first
+    /// appear, when the objects are of several steps: this geometry is
+    /// their union. Empty for the objects of one step.
+    parts: Vec<Arc<CutGeometry>>,
 }
 
 impl CutGeometry {
@@ -401,6 +411,21 @@ impl CutGeometry {
         }
     }
 
+    /// The geometry of the objects of one step, when this is the geometry
+    /// of several steps and one of them is exactly `objects` (see
+    /// [`CutGeometry::is_for`]).
+    pub fn part_for(
+        &self,
+        objects: &[JobObject],
+        tolerance_mm: f64,
+        min_width_mm: f64,
+    ) -> Option<Arc<CutGeometry>> {
+        self.parts
+            .iter()
+            .find(|p| p.is_for(objects, tolerance_mm, min_width_mm))
+            .cloned()
+    }
+
     /// The keep mode object `id` was built with, `None` for an unknown id.
     pub(crate) fn keep_of(&self, id: ObjectId) -> Option<KeepMode> {
         self.order
@@ -441,6 +466,11 @@ pub fn objects_cut_geometry(
 /// [`objects_cut_geometry`] that gives up when `stop` says so: it asks
 /// before each object's own cut, and before each weld and each visible
 /// outline of the cross-object modes. `None` if it stopped.
+///
+/// Objects of several steps are cut step by step: the cross-object modes
+/// and the bridges of one step never reach the objects of another, and
+/// the geometry is the union of the steps' own (see
+/// [`CutGeometry::part_for`]). The objects of one step are cut as one.
 pub fn objects_cut_geometry_until(
     objects: &[JobObject],
     tol: f64,
@@ -452,6 +482,97 @@ pub fn objects_cut_geometry_until(
         && p.is_for(objects, tol, min_width_mm)
     {
         return Some(p.clone());
+    }
+    if let Some(part) = previous.and_then(|p| p.part_for(objects, tol, min_width_mm)) {
+        return Some(part);
+    }
+    let mut steps: Vec<StepId> = Vec::new();
+    for o in objects {
+        if !steps.contains(&o.step) {
+            steps.push(o.step);
+        }
+    }
+    if steps.len() > 1 {
+        let mut parts = Vec::with_capacity(steps.len());
+        for step in steps {
+            let own: Vec<JobObject> = objects.iter().filter(|o| o.step == step).cloned().collect();
+            parts.push(one_step_cut_geometry(
+                &own,
+                tol,
+                min_width_mm,
+                previous,
+                stop,
+            )?);
+        }
+        return Some(Arc::new(union_of(objects, parts, tol, min_width_mm)));
+    }
+    one_step_cut_geometry(objects, tol, min_width_mm, previous, stop)
+}
+
+/// The union of `parts`, the geometry of each step of `objects` on its
+/// own, as the geometry of `objects`.
+fn union_of(
+    objects: &[JobObject],
+    parts: Vec<Arc<CutGeometry>>,
+    tol: f64,
+    min_width_mm: f64,
+) -> CutGeometry {
+    let mut out = CutGeometry {
+        tolerance_mm: tol,
+        min_width_mm,
+        ..CutGeometry::default()
+    };
+    let mut layer: Option<crate::bridge::span::Layer> = None;
+    for p in &parts {
+        out.per_object
+            .extend(p.per_object.iter().map(|(k, v)| (*k, v.clone())));
+        out.facts.extend(p.facts.iter().map(|(k, v)| (*k, *v)));
+        out.bounds.extend(p.bounds.iter().map(|(k, v)| (*k, *v)));
+        out.merged_into
+            .extend(p.merged_into.iter().map(|(k, v)| (*k, *v)));
+        out.covered.extend(p.covered.iter().copied());
+        out.regions
+            .extend(p.regions.iter().map(|(k, v)| (*k, v.clone())));
+        out.seen_shapes
+            .extend(p.seen_shapes.iter().map(|(k, v)| (*k, v.clone())));
+        out.solo.extend(p.solo.iter().map(|(k, v)| (*k, v.clone())));
+        out.cross |= p.cross;
+        out.bridged |= p.bridged;
+        if let Some(b) = &p.bridges {
+            layer
+                .get_or_insert_with(Default::default)
+                .per_bridge
+                .extend(b.per_bridge.iter().map(|(k, v)| (*k, v.clone())));
+        }
+    }
+    out.bridges = layer.map(Arc::new);
+    out.order = objects.iter().map(|o| (o.id, Flags::of(o))).collect();
+    for o in objects {
+        let slivers = out.facts(o.id).slivers;
+        if slivers > 0 {
+            out.warnings
+                .push(sliver_warning(&o.name, slivers, min_width_mm));
+        }
+    }
+    out.parts = parts;
+    out
+}
+
+/// [`objects_cut_geometry_until`] of objects that are all of one step.
+fn one_step_cut_geometry(
+    objects: &[JobObject],
+    tol: f64,
+    min_width_mm: f64,
+    previous: Option<&Arc<CutGeometry>>,
+    stop: &dyn Fn() -> bool,
+) -> Option<Arc<CutGeometry>> {
+    if let Some(p) = previous
+        && p.is_for(objects, tol, min_width_mm)
+    {
+        return Some(p.clone());
+    }
+    if let Some(part) = previous.and_then(|p| p.part_for(objects, tol, min_width_mm)) {
+        return Some(part);
     }
     let reuse = previous
         .filter(|p| same_f64(p.tolerance_mm, tol) && same_f64(p.min_width_mm, min_width_mm));
