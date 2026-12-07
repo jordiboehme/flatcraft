@@ -17,8 +17,8 @@ pub fn write(doc: &ExportDoc) -> String {
     write_with(doc, None)
 }
 
-/// The SVG text of `doc`, whose shapes' box had its top-left at `origin`
-/// on the mat: its root says so in [`crate::paste::out::ORIGIN_ATTR`] (`"x y"` in mm),
+/// The SVG text of `doc`, whose page's 0,0 stood at `origin` on the mat:
+/// its root says so in [`crate::paste::out::ORIGIN_ATTR`] (`"x y"` in mm),
 /// so a paste into FlatCraft puts the shapes back there.
 pub fn write_at(doc: &ExportDoc, origin: kurbo::Point) -> String {
     write_with(doc, Some(origin))

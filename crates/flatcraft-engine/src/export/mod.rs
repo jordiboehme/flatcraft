@@ -136,8 +136,8 @@ impl ExportDoc {
         self.crop().0
     }
 
-    /// [`Self::cropped`], and the top-left of the shapes' box where they
-    /// were (on the mat): a paste back puts them there again.
+    /// [`Self::cropped`], and where the cropped page's 0,0 stood on the
+    /// mat: a paste back puts every shape exactly where it was.
     pub fn crop(mut self) -> (ExportDoc, Point) {
         let points = || {
             self.objects
@@ -154,7 +154,6 @@ impl ExportDoc {
         if x0 > x1 {
             (x0, y0, x1, y1) = (0.0, 0.0, 0.0, 0.0);
         }
-        let origin = Point::new(x0, y0);
         // A side under the minimum (a straight line has none) grows to it,
         // the shapes in its middle: a page with a zero side shows nothing.
         let widen = |lo: f64, hi: f64| {
@@ -162,6 +161,7 @@ impl ExportDoc {
             (lo - grow, hi + grow)
         };
         ((x0, x1), (y0, y1)) = (widen(x0, x1), widen(y0, y1));
+        let origin = Point::new(x0, y0);
         let shift = kurbo::Vec2::new(-x0, -y0);
         for p in self
             .objects
@@ -434,8 +434,8 @@ pub fn collect(
 /// the system clipboard): their cut shapes as [`collect`] gives them
 /// without the skipped objects, on a page cropped to their box
 /// ([`ExportDoc::cropped`]), with no weed box or weed lines. Needs no mat.
-/// `None` when no shape is left. With it, the top-left of the shapes' box
-/// on the mat ([`ExportDoc::crop`]).
+/// `None` when no shape is left. With it, where the page's 0,0 stood on
+/// the mat ([`ExportDoc::crop`]).
 pub fn selection(input: &JobInput, ids: &[ObjectId]) -> Option<(ExportDoc, Point)> {
     let (tolerance, min_cut) = tolerances(input);
     let cut = input.cut_geometry();

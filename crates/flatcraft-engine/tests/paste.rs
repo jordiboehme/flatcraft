@@ -1170,6 +1170,50 @@ fn a_flatcraft_svg_pasted_without_at_mm_goes_back_where_it_was() {
     );
 }
 
+/// The box of every placed ring point of `ids` in `s`.
+fn rings_box(s: &Session, ids: &[u64]) -> [f64; 4] {
+    let mut r = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for id in ids {
+        for p in placed_rings(s, *id).into_iter().flatten() {
+            r = [r[0].min(p.x), r[1].min(p.y), r[2].max(p.x), r[3].max(p.y)];
+        }
+    }
+    r
+}
+
+#[test]
+fn a_round_trip_of_circles_lands_exactly_where_they_were() {
+    const TARGET: &[u8] = include_bytes!("fixtures/target.svg");
+    let d = dirs();
+    let dir = tempfile::tempdir().unwrap();
+    let mut one = session(&d);
+    let t = id_of(&import(&mut one, &file(dir.path(), "target.svg", TARGET)));
+    run(
+        &mut one,
+        "object.move",
+        json!({ "ids": [t], "x_mm": 73.3, "y_mm": 41.7 }),
+    );
+    let sq = square_at(&mut one, dir.path(), 150.0, 120.0);
+    let svg = outgoing(&one, &[t, sq]).svg.expect("an SVG");
+    let mut two = session(&d);
+    let back = id_of(&paste(&mut two, "svg", svg.as_bytes(), json!({})));
+    let want = rings_box(&one, &[t, sq]);
+    let got = rings_box(&two, &[back]);
+    // usvg reads coordinates as f32: 1e-4 mm is that noise at 200 mm.
+    assert!(close(got, want, 1e-4), "{got:?} vs {want:?}");
+    // The page's 0,0 is the box of the cut lines: the same box.
+    let at = flatcraft_engine::paste::out::origin_of(svg.as_bytes()).unwrap();
+    assert!(
+        (at.x - want[0]).abs() < 1e-9 && (at.y - want[1]).abs() < 1e-9,
+        "{at:?} {want:?}"
+    );
+}
+
 #[test]
 fn outgoing_text_lists_the_words_of_text_objects() {
     let d = dirs();

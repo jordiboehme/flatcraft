@@ -16,9 +16,9 @@ use crate::job::JobInput;
 use crate::session::{CommandError, Session};
 
 /// The attribute on the root of the SVG FlatCraft's Copy gives other apps:
-/// `"x y"`, the top-left of the copied shapes' box on the mat, in mm. A
-/// paste of that SVG into FlatCraft (another window too) puts the shapes
-/// back there.
+/// `"x y"`, where the page's 0,0 stood on the mat, in mm. A paste of that
+/// SVG into FlatCraft (another window too) puts the page's 0,0 there
+/// again, so every shape lands exactly where it was, with no box between.
 pub const ORIGIN_ATTR: &str = "data-flatcraft-origin-mm";
 
 /// The point [`ORIGIN_ATTR`] on the root `<svg>` of `svg` names, when it is

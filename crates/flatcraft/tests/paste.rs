@@ -931,3 +931,39 @@ fn nothing_readable_from_another_app_never_pastes_the_older_objects() {
     assert_eq!(common::undo_len(&s), undo);
     assert_eq!(ids(&s), vec![sq]);
 }
+
+#[test]
+fn paste_in_place_inside_an_entered_group_keeps_the_page_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(&[(WRITE_NAMES.svg, SQUARE_20)], None);
+    let mut h = rig(&dir, &s, &fake, false);
+    let g = entered_group(&mut h, &s);
+    close_view(&mut h, kurbo::Point::new(100.0, 80.0));
+    press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
+    wait_for_paste(&mut h);
+    let (o, b) = newest(&s);
+    assert_eq!(o["name"], "Pasted SVG");
+    assert_eq!(parent_of(&s, o["id"].as_u64().unwrap()), Some(g));
+    let want = imported_box(&dir, "square.svg", SQUARE_20);
+    assert!(close(b, want, 1e-6), "{b:?} vs {want:?}");
+}
+
+#[test]
+fn a_paste_from_another_app_selects_what_came_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let sq = import_square(&s);
+    select(&s, &[sq]);
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(&[(WRITE_NAMES.svg, SQUARE_20)], None);
+    let mut h = rig(&dir, &s, &fake, false);
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    let (o, _) = newest(&s);
+    let id = o["id"].as_u64().unwrap();
+    assert_ne!(id, sq);
+    assert_eq!(common::prepare::selection(&s), vec![id]);
+    assert_eq!(app(&h).ui.prepare.entered, None);
+}

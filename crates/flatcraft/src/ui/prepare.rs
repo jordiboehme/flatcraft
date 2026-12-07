@@ -2460,10 +2460,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             }
         };
         runner = Arc::clone(&s.jobs);
+        let clipboard = s.clipboard_info();
         Snapshot {
             doc_id: st.id(),
-            clipboard: s.clipboard_info(),
-            clip_offer: app.sysclip.offer(s.clipboard_info().is_some()),
+            clip_offer: app.sysclip.offer(clipboard.is_some()),
+            clipboard,
             busy,
             send_rest: None,
             doc_rev: st.revision(),

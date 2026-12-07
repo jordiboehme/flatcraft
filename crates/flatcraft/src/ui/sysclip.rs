@@ -288,8 +288,9 @@ pub struct Look {
 ///
 /// Where it lands: an SVG or PDF keeps its place on its page, as an
 /// import does (no `at_mm`), unless it is pasted here (`req.top_left`) or
-/// into an entered group (`req.group_id`); a picture or text carries no
-/// place and lands at `req.at_mm`, centred, or top-left for Paste here.
+/// with a plain Paste into an entered group (`req.group_id`); Paste in
+/// place keeps it in a group too. A picture or text carries no place and
+/// lands at `req.at_mm`, centred, or top-left for Paste here.
 pub fn read(clip: &mut dyn SystemClipboard, req: &PasteRequest, token: &[u8]) -> Read {
     let Ok(found) = clip.found() else {
         return Read::Unavailable;
@@ -330,8 +331,11 @@ pub fn read(clip: &mut dyn SystemClipboard, req: &PasteRequest, token: &[u8]) ->
         (Kind::PlainText, _) => params["plain"] = true.into(),
         _ => {}
     }
-    let keeps_its_place =
-        matches!(kind, Kind::Svg | Kind::Pdf) && !req.top_left && req.group_id.is_none();
+    // Paste in place always keeps the place; a plain Paste keeps it
+    // outside an entered group.
+    let keeps_its_place = matches!(kind, Kind::Svg | Kind::Pdf)
+        && !req.top_left
+        && (req.in_place || req.group_id.is_none());
     if !keeps_its_place {
         params["at_mm"] = serde_json::json!(req.at_mm);
         params["anchor"] = if req.top_left { "top_left" } else { "centre" }.into();
@@ -929,6 +933,11 @@ mod tests {
         let (_, p) = data(read(&mut clip, &r, b"tok"));
         assert_eq!(p["at_mm"], serde_json::json!([10.0, 20.0]));
         assert_eq!(p["anchor"], "centre");
+        assert_eq!(p["group_id"], 3);
+        // Paste in place keeps the page's place, also in a group.
+        r.in_place = true;
+        let (_, p) = data(read(&mut clip, &r, b"tok"));
+        assert!(p.get("at_mm").is_none(), "{p}");
         assert_eq!(p["group_id"], 3);
         // One kind asked for: that one, when it is there.
         let mut r = req(Want::As(Kind::Pdf));
