@@ -1404,7 +1404,9 @@ impl Session {
             // A panic leaves the document as it was.
             let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::auto_group::pass::run(document, &before, knife, true);
+                crate::projection::follow_with(document, Some(&before), None);
                 crate::offset::follow::follow(document);
+                crate::projection::follow_with(document, Some(&before), None);
                 crate::bridge::follow::follow(document, &before, knife, seed);
             }));
             if passes.is_err() {
@@ -1516,9 +1518,8 @@ impl Session {
         // The Auto-copy groups selected whole: their new copies join the
         // selection after the passes.
         let whole = crate::auto_group::copies::whole_selected(&before, &self.docs[index].selection);
-        // The selection, to put back should the Auto-copy guard refuse.
-        let selection = crate::auto_group::copies::has_copies(&before)
-            .then(|| self.docs[index].selection.clone());
+        // The selection, to put back should a guard refuse.
+        let selection = self.docs[index].selection.clone();
         let caught = run_caught(command, self, params, origin);
         let no_user_change = std::mem::take(&mut self.no_user_change);
         let coalesce = self.coalesce.take();
@@ -1540,9 +1541,7 @@ impl Session {
         {
             let state = &mut self.docs[index];
             state.restore_document(before);
-            if let Some(selection) = selection {
-                state.selection = selection;
-            }
+            state.selection = selection;
             state.prune_selection();
             return Err(CommandError::Refused(why.into()));
         }
@@ -1553,6 +1552,7 @@ impl Session {
         {
             let state = &mut self.docs[index];
             state.restore_document(before);
+            state.selection = selection;
             state.prune_selection();
             return Err(CommandError::Refused(why));
         }
@@ -1576,9 +1576,19 @@ impl Session {
             // Bridges find their hosts again on the waste of this cut
             // while only bridges changed.
             let seed = self.docs[index].cached_cut_geometry();
+            // A text projection with its own Draw as is set again in its
+            // font when its original's words change.
+            let fonts = self.fonts();
             let document = &mut self.docs[index].document;
             let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let resets = crate::shapes::rebuild_all(document);
+                let mut resets = crate::shapes::rebuild_all(document);
+                // Projections take their originals' shapes (edited just
+                // above) and places, before linked outlines follow their
+                // sources: an outline of a projection follows in the same
+                // undo step. Once more after the outlines, so a projection
+                // of an outline follows it too.
+                let mut projected =
+                    crate::projection::follow_with(document, Some(&before), Some(&fonts));
                 // Documents without Auto-arrange groups skip the pass and
                 // its extra steps.
                 let auto = crate::auto_group::pass::has_auto(&before)
@@ -1592,19 +1602,35 @@ impl Session {
                     panic!("test: the follow pass panics after it ran");
                 }
                 let mut detached = followed.detached;
+                projected.merge(crate::projection::follow_with(
+                    document,
+                    Some(&before),
+                    Some(&fonts),
+                ));
                 if auto {
                     crate::auto_group::pass::run(document, &before, knife, knife != knife_before);
+                    projected.merge(crate::projection::follow_with(
+                        document,
+                        Some(&before),
+                        Some(&fonts),
+                    ));
                     for id in crate::offset::follow::follow(document).detached {
                         if !detached.contains(&id) {
                             detached.push(id);
                         }
                     }
+                    projected.merge(crate::projection::follow_with(
+                        document,
+                        Some(&before),
+                        Some(&fonts),
+                    ));
                 }
                 // Bridges follow their hosts, wherever the passes put them.
                 crate::bridge::follow::follow(document, &before, knife, seed);
-                (resets, detached)
+                resets.append(&mut projected.resets);
+                (resets, detached, projected.plain)
             }));
-            let Ok((resets, detached)) = passes else {
+            let Ok((resets, detached, plain)) = passes else {
                 let state = &mut self.docs[index];
                 state.restore_document(before);
                 state.prune_selection();
@@ -1615,6 +1641,10 @@ impl Session {
             {
                 let ids: Vec<u64> = detached.iter().map(|id| id.0).collect();
                 reply.insert("detached_outlines".into(), serde_json::json!(ids));
+            }
+            // Projections that lost their original are plain objects now.
+            if let Ok(reply) = &mut result {
+                crate::projection::add_to_reply(reply, &plain);
             }
             // A command that built a new base already listed its resets;
             // the pass adds only objects it did not list.
@@ -1627,6 +1657,9 @@ impl Session {
             self.docs[index].document.dissolve_lonely_groups();
             // The same for groups of objects: a group of one dissolves.
             self.docs[index].document.normalize_groups();
+            // A projected group whose original group dissolved just now
+            // is a plain group.
+            crate::projection::unlink_lost_groups(&mut self.docs[index].document);
             // An ignored pair whose object is gone is forgotten, in the
             // same undo step as the delete.
             self.docs[index].document.prune_ignored_pairs();

@@ -409,7 +409,7 @@ command!(
     mutates: true,
     params: RemoveParams,
     run: run_remove,
-    description: "Removes step id from the active document, in one undo step (undo brings it back with its objects). Use it when a step is no longer needed. objects: move (default) puts its objects into the step before it (the step after, for the first step); delete deletes them with it. When it was the active step, the step its objects would go to becomes active. The last step cannot be removed: refused with \"The last step cannot be removed.\" An id that names no step is refused with \"Step <id> does not exist.\" Returns {moved_to (the step that took its objects, null for delete), moved: [id], deleted: [id], steps: [step] (as steps.list lists them)}.",
+    description: "Removes step id from the active document, in one undo step (undo brings it back with its objects). Use it when a step is no longer needed. objects: move (default) puts its objects into the step before it (the step after, for the first step); delete deletes them with it. When it was the active step, the step its objects would go to becomes active. The last step cannot be removed: refused with \"The last step cannot be removed.\" An id that names no step is refused with \"Step <id> does not exist.\" A projection (see object.project) whose original is deleted with the step, or moves into the projection's own step, becomes a plain object where it is; the reply then lists it in became_plain: [id]. Returns {moved_to (the step that took its objects, null for delete), moved: [id], deleted: [id], steps: [step] (as steps.list lists them)}.",
 );
 
 // ---------------------------------------------------------------- steps.show
@@ -527,5 +527,105 @@ command!(
     mutates: true,
     params: SetStepParams,
     run: run_set_step,
-    description: "Moves objects into another step (see steps.list), in one undo step. Use it when objects should be cut with another tool, material or settings, or after a pause. ids are objects or groups (a group moves with all its objects); an empty list means the current selection. Their linked outlines go with them (see object.offset), and so do the bridges that hold only these objects (see object.add_bridge). The objects of a group always share one step: one object of a group cannot go on its own, refused with \"Objects of different steps cannot be grouped. Move them into one step first.\" An outline and its shapes always share one step too: \"The outline and its shapes must be in the same step. Project the shapes into this step first.\" A step that does not exist is refused with \"Step <id> does not exist.\" Returns {ids: [id] (every object that moved), step}.",
+    description: "Moves objects into another step (see steps.list), in one undo step. Use it when objects should be cut with another tool, material or settings, or after a pause. ids are objects or groups (a group moves with all its objects); an empty list means the current selection. Their linked outlines go with them (see object.offset), and so do the bridges that hold only these objects (see object.add_bridge). The objects of a group always share one step: one object of a group cannot go on its own, refused with \"Objects of different steps cannot be grouped. Move them into one step first.\" An outline and its shapes always share one step too: \"The outline and its shapes must be in the same step. Project the shapes into this step first.\" A step that does not exist is refused with \"Step <id> does not exist.\" An object moved into the step of its own projection (see object.project) makes that projection a plain object, and so does a projection moved into its original's step; the reply then lists them in became_plain: [id]. Returns {ids: [id] (every object that moved), step}.",
+);
+
+// ---------------------------------------------------------------- object.project
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectParams {
+    /// Object or group ids; empty means the current selection.
+    #[serde(default)]
+    pub ids: Vec<u64>,
+    /// The step to project them into (see steps.list).
+    pub step: u32,
+}
+
+/// "'{name}' is already in {step}."
+fn already_in(doc: &Document, name: &str, step: StepId) -> CommandError {
+    let step = doc.job.step(step).map_or("that step", |s| s.name.as_str());
+    CommandError::Refused(format!("'{name}' is already in {step}."))
+}
+
+fn run_project(s: &mut Session, p: ProjectParams, _: Origin) -> Result<Value, CommandError> {
+    use crate::projection::{
+        ARRANGED, BRIDGE, add, add_group, group_projection_in, group_step, original,
+        original_group, projection_in,
+    };
+    let step = StepId(p.step);
+    steps::exists(&s.doc().document, step)?;
+    let (_, units) = super::resolve_units(s, &p.ids)?;
+    let doc = &s.doc().document;
+    let tree = doc.tree();
+    // What each unit projects: an object or a group, always the original
+    // (projecting a projection projects its original).
+    let mut wanted: Vec<(bool, ObjectId)> = Vec::new();
+    for unit in &units {
+        if let Some(g) = doc.group_node(*unit) {
+            if tree.holds_auto(*unit) {
+                return Err(CommandError::Refused(ARRANGED.into()));
+            }
+            let src = original_group(doc, *unit).unwrap_or(*unit);
+            if group_step(doc, src) == Some(step) {
+                let name = doc.group_node(src).map_or(&g.name, |n| &n.name);
+                return Err(already_in(doc, name, step));
+            }
+            if doc
+                .tree()
+                .leaves_of(src)
+                .iter()
+                .any(|l| doc.get(*l).is_some_and(|o| o.bridge.is_some()))
+            {
+                return Err(CommandError::Refused(BRIDGE.into()));
+            }
+            wanted.push((true, src));
+        } else {
+            let src = original(doc, *unit).unwrap_or(*unit);
+            let Some(o) = doc.get(src) else {
+                continue;
+            };
+            if o.step == step {
+                return Err(already_in(doc, &o.name, step));
+            }
+            if o.bridge.is_some() {
+                return Err(CommandError::Refused(BRIDGE.into()));
+            }
+            wanted.push((false, src));
+        }
+    }
+    let doc = &mut s.doc_mut().document;
+    let mut out: Vec<ObjectId> = Vec::new();
+    for (group, src) in wanted {
+        let made = if group {
+            match group_projection_in(doc, src, step) {
+                Some(existing) => Some(existing),
+                None => add_group(doc, src, step, None),
+            }
+        } else {
+            match projection_in(doc, src, step) {
+                Some(existing) => Some(existing),
+                None => add(doc, src, step, None),
+            }
+        };
+        if let Some(id) = made
+            && !out.contains(&id)
+        {
+            out.push(id);
+        }
+    }
+    let st = s.doc_mut();
+    // A projected group is selected by its objects, as a copied group is.
+    st.selection = st.document.tree().expand(&out).into_iter().collect();
+    Ok(json!({ "projections": ids_json(&out), "step": step.0 }))
+}
+
+command!(
+    ObjectProject,
+    id: "object.project",
+    title: "Project into step",
+    mutates: true,
+    params: ProjectParams,
+    run: run_project,
+    description: "Puts a live copy (a projection) of objects into another step (see steps.list), in one undo step, and selects the projections. Use it when one shape is needed in two steps, for example a sticker: the art is kiss cut in step 1, and its projection in step 2 gets an outline (object.offset) that is cut deeper. A projection follows its original: its shape (after the original's shape edits, outline or text layout), place, turn, mirror and size; a move, turn, flip, scale or nudge of the projection moves its original instead (and so every projection of it). Its own are its name, visibility, cut on or off (object.set_cut), cut options, Keep (object.set_keep), its own shape edits on top of the original's shape, and for a text its Draw as (object.set_text with draw on the projection; its words and other settings change the original). At first it takes all of these from the original. ids are objects or groups; an empty list means the current selection. A group becomes one projected group whose members are projections of its members: a member added to the original group gets a projection, one that leaves it loses its projection, and when the original group is ungrouped the projected group becomes a plain group of projections. Projecting a projection projects its original. An object has at most one projection per step: when the step has one already, that one is returned and selected. Deleting the original, or moving it into the step of its projection, makes the projection a plain object where it is; the reply of that command lists it in became_plain. object.detach makes a projection plain on purpose. Copies of a projection (object.duplicate, object.copies, object.copy and object.paste, Auto-copy) are plain objects. Refused: an object already in that step (\"'<name>' is already in <step name>.\"), an Auto-arrange or Auto-copy group, and a projection put into one later (\"A projection follows its original's place, so it cannot be arranged. Detach it first.\"), a bridge (\"A bridge holds the objects of its own step, so it cannot be projected. Add a bridge in the other step instead.\") and a step that does not exist (\"Step <id> does not exist.\"). Returns {projections: [id] (objects, or projected groups for groups, in the order given), step}.",
 );

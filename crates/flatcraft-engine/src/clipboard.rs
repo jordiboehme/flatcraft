@@ -270,6 +270,8 @@ pub(crate) fn insert(
         o.id = map[&o.id];
         o.parent = parent_of(o.parent);
         o.cut_alone = false;
+        // A pasted projection is a plain object, wherever it lands.
+        o.projection = None;
         if let Some((to, member)) = o.link_group.and_then(|g| sets.get(&g)) {
             o.link_group = Some(*to);
             if let Some(m) = member {

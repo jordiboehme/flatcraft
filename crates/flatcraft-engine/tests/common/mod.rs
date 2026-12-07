@@ -232,6 +232,7 @@ pub fn id_call(cmd: &str, id: u64) -> Option<Value> {
         | "object.reload"
         | "object.unlink"
         | "object.detach_offset"
+        | "object.detach"
         | "object.text_to_paths"
         | "job.send"
         | "job.put_back"
@@ -242,7 +243,7 @@ pub fn id_call(cmd: &str, id: u64) -> Option<Value> {
         "object.break_apart" => serde_json::json!({ "ids": [id] }),
         "object.set_visible" => serde_json::json!({ "ids": [id], "visible": true }),
         "object.set_cut" => serde_json::json!({ "ids": [id], "cut": true }),
-        "object.set_step" => serde_json::json!({ "ids": [id], "step": 1 }),
+        "object.set_step" | "object.project" => serde_json::json!({ "ids": [id], "step": 1 }),
         "object.rename" => serde_json::json!({ "id": id, "name": "x" }),
         "group.auto_copy" => {
             serde_json::json!({ "id": id, "frame": { "x": 0.0, "y": 100.0, "w": 100.0, "h": 50.0 } })

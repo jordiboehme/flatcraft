@@ -999,7 +999,86 @@ command!(
     mutates: true,
     params: DeleteParams,
     run: run_delete,
-    description: "Deletes objects (one undo step). An empty ids list means the current selection. With coalesce_key and exactly one id, the delete joins the undo step of the commands just before it with the same key and the same object (object.text, object.set_text), when nothing else changed the document in between. Returns {deleted: [id]}. In an Auto-copy group (see group.auto_copy), deleting one copy, or one object of a copy, is refused with \"The Auto-copy group makes its copies itself. Set a count or change the frame.\" Delete the whole group, or set its count with group.set_auto_copy.",
+    description: "Deletes objects (one undo step). An empty ids list means the current selection. With coalesce_key and exactly one id, the delete joins the undo step of the commands just before it with the same key and the same object (object.text, object.set_text), when nothing else changed the document in between. A projection of a deleted object (see object.project) becomes a plain object where it is, and the reply lists it in became_plain: [id] (only when there is one). Returns {deleted: [id]}. In an Auto-copy group (see group.auto_copy), deleting one copy, or one object of a copy, is refused with \"The Auto-copy group makes its copies itself. Set a count or change the frame.\" Delete the whole group, or set its count with group.set_auto_copy.",
+);
+
+// ---------------------------------------------------------------- detach
+
+/// Refused: nothing among the given objects follows another one.
+const NOTHING_TO_DETACH: &str = "there is no projection or linked outline among the given objects";
+
+fn run_detach(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, CommandError> {
+    let leaves = resolve_ids(s, &p.ids)?;
+    let doc = &s.doc().document;
+    let tree = doc.tree();
+    // Groups given (or holding what is given): projected groups among them
+    // and around a detached member become plain groups.
+    let given: Vec<ObjectId> = if p.ids.is_empty() {
+        s.doc().selection.iter().copied().collect()
+    } else {
+        p.ids.iter().map(|i| ObjectId(*i)).collect()
+    };
+    let mut groups: Vec<ObjectId> = doc
+        .groups
+        .iter()
+        .filter(|g| g.projection.is_some())
+        .filter(|g| given.iter().any(|id| tree.within(g.id, *id)))
+        .map(|g| g.id)
+        .collect();
+    let projections: Vec<ObjectId> = leaves
+        .iter()
+        .copied()
+        .filter(|id| doc.get(*id).is_some_and(|o| o.projection.is_some()))
+        .collect();
+    for id in &projections {
+        for g in tree.ancestors(*id) {
+            if doc.group_node(g).is_some_and(|n| n.projection.is_some()) && !groups.contains(&g) {
+                groups.push(g);
+            }
+        }
+    }
+    let outlines: Vec<ObjectId> = leaves
+        .iter()
+        .copied()
+        .filter(|id| linked(doc, *id))
+        .collect();
+    if projections.is_empty() && outlines.is_empty() && groups.is_empty() {
+        return Err(CommandError::InvalidParams(NOTHING_TO_DETACH.into()));
+    }
+    let doc = &mut s.doc_mut().document;
+    for g in &groups {
+        if let Some(n) = doc.group_node_mut(*g) {
+            n.projection = None;
+        }
+    }
+    for id in &projections {
+        crate::projection::make_plain(doc, *id);
+    }
+    let mut skipped = Vec::new();
+    for id in &outlines {
+        for source in crate::offset::links::detach(doc, *id) {
+            if !skipped.contains(&source) {
+                skipped.push(source);
+            }
+        }
+    }
+    let mut detached = projections;
+    detached.extend(outlines);
+    detached.extend(groups);
+    Ok(json!({
+        "detached": ids_json(&detached),
+        "skipped_originals": ids_json(&skipped),
+    }))
+}
+
+command!(
+    ObjectDetach,
+    id: "object.detach",
+    title: "Detach",
+    mutates: true,
+    params: IdsParams,
+    run: run_detach,
+    description: "Makes objects that follow another object plain, in one undo step (the window's Detach): a projection (see object.project) stops following its original, and a linked outline (see object.offset) stops following its sources. Each keeps its shape, place, name and own settings. For an outline, what is cut stays the same, as object.detach_offset does: an original it left uncut gets Skip cutting (cut_enabled false), unless another linked outline still leaves it uncut. A projected group given, or one that holds a given projection, becomes a plain group; the projections in it that are not given stay projections. Undo links them again. ids are objects or groups (a group stands for every object in it); an empty list means the current selection. Refused, and nothing changes, when none of them is a projection, a projected group or a linked outline. Returns {detached: [id] (the projections, outlines and projected groups made plain), skipped_originals: [id] (the originals whose Cut switch it turned off)}.",
 );
 
 // ---------------------------------------------------------------- duplicate
@@ -1043,6 +1122,9 @@ fn add_copy(doc: &mut Document, id: ObjectId, offset: Vec2) -> Result<ObjectId, 
     copy.id = new_id;
     // A copy was never cut: it is in the next full send.
     copy.cut_alone = false;
+    // A copy of a projection is a plain object where the copy is put,
+    // never a second projection of the same original.
+    copy.projection = None;
     translate(&mut copy, offset);
     doc.objects.push(copy);
     Ok(new_id)

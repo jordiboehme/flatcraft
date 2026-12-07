@@ -1,6 +1,7 @@
 //! The rules of steps: every object is in one step of the job, the
 //! members of a group share one step, a linked outline is in the step of
-//! its shapes, and new objects go into the active step.
+//! its shapes, a projection is in no Auto-arrange or Auto-copy group, and
+//! new objects go into the active step.
 
 use std::collections::HashMap;
 
@@ -75,36 +76,63 @@ pub fn check_same_step(doc: &Document, ids: &[ObjectId]) -> Result<StepId, Comma
     }
 }
 
-/// Why `doc` breaks a rule of steps, or `Ok`: an object in a step the
-/// job does not have, a group whose objects are in different steps, or a
-/// linked outline that is not in the step of its shapes.
-pub fn check(doc: &Document) -> Result<(), String> {
-    if let [only] = doc.job.steps.as_slice() {
-        // One step: every object must be in it, and nothing else can go
-        // wrong.
-        return match doc.objects.iter().find(|o| o.step != only.id) {
-            Some(o) => Err(format!("Step {} does not exist.", o.step.0)),
-            None => Ok(()),
-        };
+/// One way a document breaks a rule of steps, with what breaks it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Problem {
+    /// An object is in a step the job does not have.
+    MissingStep(ObjectId, StepId),
+    /// A group holds objects of different steps.
+    Grouped(ObjectId),
+    /// A linked outline is not in the step of all its shapes.
+    Outline(ObjectId),
+    /// A projection (an object or a group) is in an Auto-arrange or
+    /// Auto-copy group, or is one.
+    Arranged(ObjectId),
+}
+
+impl Problem {
+    /// What the person reads when a command is refused for it.
+    pub fn message(&self) -> String {
+        match self {
+            Problem::MissingStep(_, step) => format!("Step {} does not exist.", step.0),
+            Problem::Grouped(_) => GROUPED.into(),
+            Problem::Outline(_) => OUTLINE.into(),
+            Problem::Arranged(_) => crate::projection::ARRANGED.into(),
+        }
     }
-    if let Some(o) = doc.objects.iter().find(|o| doc.job.step(o.step).is_none()) {
-        return Err(format!("Step {} does not exist.", o.step.0));
+}
+
+/// Every way `doc` breaks a rule of steps, in a fixed order: objects in a
+/// step the job does not have, groups whose objects are in different
+/// steps, linked outlines that are not in the step of their shapes, and
+/// projections in Auto-arrange or Auto-copy groups. A projection in its
+/// original's step or without its original is no problem here: the
+/// follow pass after the command makes it plain
+/// ([`crate::projection::follow`]).
+pub fn problems(doc: &Document) -> Vec<Problem> {
+    let mut out = Vec::new();
+    for o in &doc.objects {
+        if doc.job.step(o.step).is_none() {
+            out.push(Problem::MissingStep(o.id, o.step));
+        }
     }
     if !doc.groups.is_empty() {
         let parent: HashMap<ObjectId, Option<ObjectId>> =
             doc.groups.iter().map(|g| (g.id, g.parent)).collect();
         let mut step_of: HashMap<ObjectId, StepId> = HashMap::new();
+        let mut mixed: Vec<ObjectId> = Vec::new();
         for o in &doc.objects {
             let mut at = o.parent;
             // A sound tree has no cycles; the bound guards a broken one.
             for _ in 0..=doc.groups.len() {
                 let Some(g) = at else { break };
-                if *step_of.entry(g).or_insert(o.step) != o.step {
-                    return Err(GROUPED.into());
+                if *step_of.entry(g).or_insert(o.step) != o.step && !mixed.contains(&g) {
+                    mixed.push(g);
                 }
                 at = parent.get(&g).copied().flatten();
             }
         }
+        out.extend(mixed.into_iter().map(Problem::Grouped));
     }
     for o in &doc.objects {
         if let Some(f) = &o.offset
@@ -113,19 +141,49 @@ pub fn check(doc: &Document) -> Result<(), String> {
                 .filter_map(|s| doc.get(s.object))
                 .any(|s| s.step != o.step)
         {
-            return Err(OUTLINE.into());
+            out.push(Problem::Outline(o.id));
         }
     }
-    Ok(())
+    let arranged = doc.groups.iter().any(|g| g.auto_arrange.is_some())
+        && (doc.objects.iter().any(|o| o.projection.is_some())
+            || doc.groups.iter().any(|g| g.projection.is_some()));
+    if arranged {
+        let tree = doc.tree();
+        for o in doc.objects.iter().filter(|o| o.projection.is_some()) {
+            if tree.auto_of(o.id).is_some() {
+                out.push(Problem::Arranged(o.id));
+            }
+        }
+        for g in doc.groups.iter().filter(|g| g.projection.is_some()) {
+            if g.auto_arrange.is_some() || tree.auto_of(g.id).is_some() {
+                out.push(Problem::Arranged(g.id));
+            }
+        }
+    }
+    out
+}
+
+/// Why `doc` breaks a rule of steps ([`problems`], the first of them), or
+/// `Ok`.
+pub fn check(doc: &Document) -> Result<(), String> {
+    match problems(doc).first() {
+        Some(p) => Err(p.message()),
+        None => Ok(()),
+    }
 }
 
 /// The refusal for a command that took `before` to `after` and broke a
-/// rule of steps ([`check`]). A document that broke one already (a file
-/// edited by hand) is let through, so it can still be repaired.
+/// rule of steps ([`problems`]) that `before` did not break already. A
+/// document that broke one already (a file edited by hand) keeps that
+/// one, so it can still be repaired, but nothing new may break.
 pub(crate) fn guard(before: &Document, after: &Document) -> Result<(), String> {
-    match check(after) {
-        Ok(()) => Ok(()),
-        Err(_) if check(before).is_err() => Ok(()),
-        Err(why) => Err(why),
+    let now = problems(after);
+    if now.is_empty() {
+        return Ok(());
+    }
+    let old = problems(before);
+    match now.into_iter().find(|p| !old.contains(p)) {
+        Some(p) => Err(p.message()),
+        None => Ok(()),
     }
 }

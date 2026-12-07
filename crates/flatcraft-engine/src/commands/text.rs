@@ -1,6 +1,7 @@
 //! Text objects: `object.text`, `object.set_text`, `object.text_to_paths`,
 //! the `text` block of `document.state`, and `fonts.list`.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use flatcraft_core::document::{CutOptions, KeepMode, Object, ObjectId, Source};
@@ -444,6 +445,9 @@ fn run_set_text(s: &mut Session, p: SetTextParams, _: Origin) -> Result<Value, C
         (None, Some(ids)) if !ids.is_empty() => ids.clone(),
         _ => return Err(CommandError::InvalidParams(ID_OR_IDS.into())),
     };
+    // A projection of a text keeps its own Draw as; its words and every
+    // other setting are its original's, so they change there.
+    let (given, keep_draw, own_draw) = to_originals(&s.doc().document, given, p.draw);
     // A linked copy shares its text: each link group once, by its
     // smallest id, so the order of ids never changes what is sent.
     let mut ids: Vec<u64> = Vec::new();
@@ -470,7 +474,11 @@ fn run_set_text(s: &mut Session, p: SetTextParams, _: Origin) -> Result<Value, C
     // document as it was.
     let mut replies = Vec::new();
     for id in &ids {
-        replies.push(set_one(s, *id, &p)?);
+        // An original reached through its projection keeps its own draw.
+        replies.push(set_one(s, *id, &p, keep_draw.contains(id))?);
+    }
+    for (projection, draw) in own_draw {
+        set_own_draw(s, projection, draw)?;
     }
     if let Some(key) = p.coalesce_key.clone() {
         let mut all: Vec<ObjectId> = ids.iter().copied().map(ObjectId).collect();
@@ -483,8 +491,86 @@ fn run_set_text(s: &mut Session, p: SetTextParams, _: Origin) -> Result<Value, C
     }
 }
 
-/// `object.set_text`'s values `p` for the one text `id`.
-fn set_one(s: &mut Session, id: u64, p: &SetTextParams) -> Result<Value, CommandError> {
+/// The texts `given` with every projection replaced by its original, each
+/// once; the originals reached only through a projection, which keep
+/// their own Draw as; and each projection with the Draw as `draw` it
+/// takes for itself, when one is given.
+fn to_originals(
+    doc: &flatcraft_core::document::Document,
+    given: Vec<u64>,
+    draw: Option<DrawParam>,
+) -> (Vec<u64>, BTreeSet<u64>, Vec<(ObjectId, Draw)>) {
+    let mut out = Vec::new();
+    let mut direct = BTreeSet::new();
+    let mut through = BTreeSet::new();
+    let mut own = Vec::new();
+    for id in given {
+        let o = doc.get(ObjectId(id));
+        let original = o
+            .filter(|o| o.projection.is_some())
+            .and_then(|o| crate::projection::original(doc, o.id));
+        match original {
+            Some(src) => {
+                through.insert(src.0);
+                if let Some(d) = draw {
+                    own.push((ObjectId(id), d.into()));
+                }
+                if !out.contains(&src.0) {
+                    out.push(src.0);
+                }
+            }
+            None => {
+                direct.insert(id);
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+        }
+    }
+    let keep = through.difference(&direct).copied().collect();
+    (out, keep, own)
+}
+
+/// Sets text projection `id` in its own Draw as `draw`, with its
+/// original's words and settings: its shape, its source and the cut mode
+/// that goes with the draw. The follow pass after the command places it.
+fn set_own_draw(s: &mut Session, id: ObjectId, draw: Draw) -> Result<(), CommandError> {
+    let doc = &s.doc().document;
+    let Some(text) = crate::projection::original(doc, id)
+        .and_then(|src| doc.get(src))
+        .and_then(|o| o.text.clone())
+    else {
+        return Err(CommandError::InvalidParams(
+            NOT_A_TEXT.replace("{id}", &id.0.to_string()),
+        ));
+    };
+    if doc.get(id).and_then(|o| o.text.as_ref()).map(|t| t.draw) == Some(draw) {
+        return Ok(());
+    }
+    let lib = s.fonts();
+    let face = match lib.try_find(&text.font) {
+        Lookup::Found(face) => face,
+        Lookup::Loading => return Err(CommandError::Refused(STILL_LOOKING.into())),
+        Lookup::Missing => {
+            return Err(CommandError::Refused(
+                FONT_MISSING.replace("{font}", &font_name(&text.font)),
+            ));
+        }
+    };
+    let t = Text { draw, ..text };
+    let o = object_mut(&mut s.doc_mut().document, id)?;
+    text::build(o, t, &face).map_err(CommandError::Failed)?;
+    Ok(())
+}
+
+/// `object.set_text`'s values `p` for the one text `id`; with `keep_draw`
+/// its Draw as stays as it is.
+fn set_one(
+    s: &mut Session,
+    id: u64,
+    p: &SetTextParams,
+    keep_draw: bool,
+) -> Result<Value, CommandError> {
     let pid = id;
     let id = ObjectId(id);
     let o = s
@@ -528,6 +614,7 @@ fn set_one(s: &mut Session, id: u64, p: &SetTextParams) -> Result<Value, Command
         // A new single-line font switches to Centre line, unless a draw
         // value is given.
         draw: match (p.draw, &new_face) {
+            _ if keep_draw => old.draw,
             (Some(draw), _) => draw.into(),
             (None, Some(face)) if text::face_is_single_line(face) => Draw::CentreLine,
             (None, _) => old.draw,
@@ -643,7 +730,7 @@ command!(
     mutates: true,
     params: SetTextParams,
     run: run_set_text,
-    description: "Changes a text object made with object.text: its words, font, size or settings. Parameters: id (the text) or ids (several texts: the same values for each, linked copies once, all in one undo step and all or nothing, so a refusal for any of them changes none; give one of id and ids), and any of text, font, size_mm, letter_spacing_mm, line_spacing, align, draw, join_letters and trim_branches, with the meanings and ranges of object.text; what is left out stays. A Windows or old Mac line end becomes a line break and a tab becomes a space. Blank words and words the font has no letter for are kept (the window passes through them while typing). A text left blank has nothing to cut and stays in the project: delete it with object.delete when no words go back in. The alignment point of the first baseline stays where it is on the mat, so a new align moves the words around that point. Linked copies change too, and each keeps its own alignment point in its place; in an Auto-copy group (see group.auto_copy) the group places its copies again when the ink box changes. The name follows the words (the first line, at most 24 characters) while it is still the name the old words gave; a name the person gave stays. A new font that is a single-line pen font switches draw to centre_line unless draw is given. Values equal to the text's own change nothing and record no undo step. Refused: an object that is not a text (\"{id} is not a text\"), more than 2000 characters (\"A text holds at most 2000 characters.\"), a size_mm outside 1 to 500 (\"A text's size must stay between 1 and 500 mm.\"), other values out of range, a new font that is not installed (\"No installed font is called {name}. fonts.list names the fonts on this computer.\"), any change but size_mm alone while the text's font is not installed on this computer (\"This text uses <family> <style>, which is not installed on this computer. It still cuts, moves and resizes as it is. To change its words or other settings, install the font, or pick another font for it.\"; a new font that is installed is the way out: it sets the saved words in that font; size_mm alone scales the saved outlines, and the letter spacing with them, as object.scale does) and a font while FlatCraft is still looking for the fonts on this computer (\"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\": try again). With coalesce_key, a run of object.text, object.set_text and object.delete on this one text (or object.set_text on these same ids) with the same key joins one undo step. Returns {id, missing_chars: [character], wide_letters}, plus note for outline in a single-line font, as object.text does; with ids, {texts: [that, per text]}.",
+    description: "Changes a text object made with object.text: its words, font, size or settings. Parameters: id (the text) or ids (several texts: the same values for each, linked copies once, all in one undo step and all or nothing, so a refusal for any of them changes none; give one of id and ids), and any of text, font, size_mm, letter_spacing_mm, line_spacing, align, draw, join_letters and trim_branches, with the meanings and ranges of object.text; what is left out stays. A Windows or old Mac line end becomes a line break and a tab becomes a space. Blank words and words the font has no letter for are kept (the window passes through them while typing). A text left blank has nothing to cut and stays in the project: delete it with object.delete when no words go back in. The alignment point of the first baseline stays where it is on the mat, so a new align moves the words around that point. Linked copies change too, and each keeps its own alignment point in its place; in an Auto-copy group (see group.auto_copy) the group places its copies again when the ink box changes. The name follows the words (the first line, at most 24 characters) while it is still the name the old words gave; a name the person gave stays. A new font that is a single-line pen font switches draw to centre_line unless draw is given. Values equal to the text's own change nothing and record no undo step. A projection of a text (see object.project) keeps its own draw: draw given for the projection changes only the projection, and every other setting changes its original (and so the projection too). Refused: an object that is not a text (\"{id} is not a text\"), more than 2000 characters (\"A text holds at most 2000 characters.\"), a size_mm outside 1 to 500 (\"A text's size must stay between 1 and 500 mm.\"), other values out of range, a new font that is not installed (\"No installed font is called {name}. fonts.list names the fonts on this computer.\"), any change but size_mm alone while the text's font is not installed on this computer (\"This text uses <family> <style>, which is not installed on this computer. It still cuts, moves and resizes as it is. To change its words or other settings, install the font, or pick another font for it.\"; a new font that is installed is the way out: it sets the saved words in that font; size_mm alone scales the saved outlines, and the letter spacing with them, as object.scale does) and a font while FlatCraft is still looking for the fonts on this computer (\"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\": try again). With coalesce_key, a run of object.text, object.set_text and object.delete on this one text (or object.set_text on these same ids) with the same key joins one undo step. Returns {id, missing_chars: [character], wide_letters}, plus note for outline in a single-line font, as object.text does; with ids, {texts: [that, per text]}.",
 );
 
 // ---------------------------------------------------------------- object.text_to_paths

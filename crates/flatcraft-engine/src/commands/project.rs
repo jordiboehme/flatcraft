@@ -1208,12 +1208,18 @@ fn rebuild_loaded(
         }
     }
     // Members share their edits, so they lost the same ones.
-    let resets = resets
+    let mut resets: Vec<(ObjectId, Reset)> = resets
         .into_iter()
         .flat_map(|(id, reset)| crate::shapes::rebuild::for_members(document, id, reset))
         .collect();
     // Every source has its shapes now, wherever it is in the file.
+    // Projections share their originals' shapes (an outline of a
+    // projection is built from that), and once more after the outlines,
+    // so a projection of an outline has its shape too: the first command
+    // finds nothing to catch up with.
+    resets.extend(crate::projection::follow(document).resets);
     crate::offset::links::rebuild_on_open(document);
+    resets.extend(crate::projection::follow(document).resets);
     // What every bridge stands on now, so the first move carries it.
     let bridges: Vec<ObjectId> = document
         .objects

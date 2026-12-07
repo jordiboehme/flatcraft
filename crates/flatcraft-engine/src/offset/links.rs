@@ -60,13 +60,16 @@ pub fn outlines_of(doc: &Document, id: ObjectId) -> Vec<ObjectId> {
         .collect()
 }
 
-/// `ids` with every linked outline replaced by its sources, each once, in
-/// order. What moves, turns, flips or scales when a command is given an
-/// outline: the outline itself is only ever carried by the follow pass.
-/// An outline with no source left stays itself.
+/// `ids` with every projection replaced by its original
+/// ([`crate::projection::redirect_one`]), then every linked outline by its
+/// sources, each once, in order. What moves, turns, flips or scales when
+/// a command is given a projection or an outline: both are only ever
+/// placed by their follow passes. An outline with no source left stays
+/// itself.
 pub fn redirect(doc: &Document, ids: &[ObjectId]) -> Vec<ObjectId> {
     let mut out: Vec<ObjectId> = Vec::with_capacity(ids.len());
     for id in ids {
+        let id = &crate::projection::redirect_one(doc, *id);
         let sources: Vec<ObjectId> = doc
             .get(*id)
             .map(|o| sources_of(doc, o).iter().map(|s| s.id).collect())
@@ -74,7 +77,11 @@ pub fn redirect(doc: &Document, ids: &[ObjectId]) -> Vec<ObjectId> {
         let got = if sources.is_empty() {
             vec![*id]
         } else {
+            // The sources of an outline may be projections themselves.
             sources
+                .into_iter()
+                .map(|s| crate::projection::redirect_one(doc, s))
+                .collect()
         };
         for g in got {
             if !out.contains(&g) {

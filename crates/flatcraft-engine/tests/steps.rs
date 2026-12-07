@@ -292,6 +292,58 @@ fn grouping_two_steps_is_refused() {
 }
 
 #[test]
+fn a_broken_document_still_refuses_a_new_break() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 10.0, 10.0);
+    let b = rect(&mut s, "b", 30.0, 10.0, 10.0, 10.0);
+    let c = rect(&mut s, "c", 50.0, 10.0, 10.0, 10.0);
+    let e = rect(&mut s, "e", 70.0, 10.0, 10.0, 10.0);
+    let two = add_step(&mut s);
+    run(&mut s, "object.group", json!({ "ids": [a, b] }));
+    run(&mut s, "object.group", json!({ "ids": [c, e] }));
+    // A hand-edited file: one group holds objects of two steps.
+    s.doc_mut().document.get_mut(ObjectId(b)).unwrap().step = StepId(two as u32);
+    // That break stays, so other changes still work...
+    run(&mut s, "object.move", json!({ "ids": [a], "dx_mm": 1.0 }));
+    // ...but a second group of two steps is refused.
+    assert_eq!(
+        refused(
+            &mut s,
+            "object.set_step",
+            json!({ "ids": [c], "step": two })
+        ),
+        GROUPED
+    );
+    assert_eq!(step_of(&s, c), 1);
+}
+
+#[test]
+fn a_refused_step_change_keeps_the_selection() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 10.0, 10.0);
+    let b = rect(&mut s, "b", 30.0, 10.0, 10.0, 10.0);
+    let g = run(&mut s, "object.group", json!({ "ids": [a, b] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    run(&mut s, "object.copy", json!({ "ids": [a] }));
+    let two = add_step(&mut s);
+    make_active(&mut s, two);
+    run(&mut s, "object.select", json!({ "ids": [b] }));
+    // The paste lands in step 2, inside a group of step 1.
+    assert_eq!(
+        refused(&mut s, "object.paste", json!({ "group_id": g })),
+        GROUPED
+    );
+    assert_eq!(
+        s.doc().selection.iter().map(|i| i.0).collect::<Vec<_>>(),
+        vec![b],
+        "the selection is as it was"
+    );
+}
+
+#[test]
 fn offset_across_steps_is_refused() {
     let d = dirs();
     let mut s = session(&d);
