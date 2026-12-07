@@ -97,15 +97,43 @@ impl NativeClipboard {
     }
 }
 
+/// How long a read waits for a slow clipboard owner in all.
+pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What clipboard-rs says when an X11 clipboard owner did not answer in
+/// time (500 ms). Its setting for that time (`ClipboardContextX11Options`)
+/// cannot reach the Linux context in 0.3.5, which only has `new()`.
+pub const X11_TIMEOUT: &str = "Timeout while waiting for clipboard data";
+
+/// `call`, asked again while it fails with [`X11_TIMEOUT`] and `patience`
+/// has not run out: a slow owner (LibreOffice and Java apps answer late)
+/// gets more tries before the clipboard counts as unreadable. clipboard-rs
+/// skips an answer to an earlier request, so a late one does no harm. This
+/// runs on the worker, so no frame waits.
+pub fn patient<T>(
+    patience: std::time::Duration,
+    mut call: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    let start = std::time::Instant::now();
+    loop {
+        match call() {
+            Err(e) if e.contains(X11_TIMEOUT) && start.elapsed() < patience => {}
+            other => return other,
+        }
+    }
+}
+
 impl SystemClipboard for NativeClipboard {
     fn found(&mut self) -> Result<Found, String> {
         use clipboard_rs::{Clipboard as _, ContentFormat};
         let c = self.ctx()?;
-        let formats = c.available_formats().map_err(|e| e.to_string())?;
+        let formats = patient(PATIENCE, || {
+            c.available_formats().map_err(|e| e.to_string())
+        })?;
         let marker = formats
             .iter()
             .any(|f| f == MARKER)
-            .then(|| c.get_buffer(MARKER).ok())
+            .then(|| patient(PATIENCE, || c.get_buffer(MARKER).map_err(|e| e.to_string())).ok())
             .flatten();
         let files = c.has(ContentFormat::Files);
         let paths = if files {
@@ -125,17 +153,20 @@ impl SystemClipboard for NativeClipboard {
 
     fn buffer(&mut self, format: &str) -> Result<Vec<u8>, String> {
         use clipboard_rs::Clipboard as _;
-        self.ctx()?.get_buffer(format).map_err(|e| e.to_string())
+        let c = self.ctx()?;
+        patient(PATIENCE, || c.get_buffer(format).map_err(|e| e.to_string()))
     }
 
     fn text(&mut self) -> Result<String, String> {
         use clipboard_rs::Clipboard as _;
-        self.ctx()?.get_text().map_err(|e| e.to_string())
+        let c = self.ctx()?;
+        patient(PATIENCE, || c.get_text().map_err(|e| e.to_string()))
     }
 
     fn image_png(&mut self) -> Result<Vec<u8>, String> {
         use clipboard_rs::{Clipboard as _, common::RustImage as _};
-        let image = self.ctx()?.get_image().map_err(|e| e.to_string())?;
+        let c = self.ctx()?;
+        let image = patient(PATIENCE, || c.get_image().map_err(|e| e.to_string()))?;
         let png = image.to_png().map_err(|e| e.to_string())?;
         Ok(png.get_bytes().to_vec())
     }
@@ -923,6 +954,36 @@ mod tests {
         let dpi = flatcraft_import::dpi::read_dpi(&png).unwrap();
         let want = 4096.0 / 500.0 * 25.4;
         assert!((dpi - want).abs() < 0.05, "{dpi} {want}");
+    }
+
+    #[test]
+    fn a_slow_clipboard_owner_gets_more_tries() {
+        use std::time::Duration;
+        // Two timeouts, then the answer.
+        let mut tries = 0;
+        let got = patient(PATIENCE, || {
+            tries += 1;
+            if tries < 3 {
+                Err(X11_TIMEOUT.to_string())
+            } else {
+                Ok(tries)
+            }
+        });
+        assert_eq!(got, Ok(3));
+        // Another error is not asked again.
+        let mut tries = 0;
+        let got: Result<(), String> = patient(PATIENCE, || {
+            tries += 1;
+            Err("no such format".into())
+        });
+        assert_eq!((got, tries), (Err("no such format".into()), 1));
+        // Out of patience: the timeout stands.
+        let mut tries = 0;
+        let got: Result<(), String> = patient(Duration::ZERO, || {
+            tries += 1;
+            Err(X11_TIMEOUT.into())
+        });
+        assert_eq!((got, tries), (Err(X11_TIMEOUT.into()), 1));
     }
 
     #[test]
