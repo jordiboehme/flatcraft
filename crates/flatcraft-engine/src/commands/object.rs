@@ -67,6 +67,25 @@ pub(crate) fn import_error(e: ImportError) -> CommandError {
     CommandError::Failed(clip(e.to_string()))
 }
 
+/// Where the bytes of an import came from, for its error texts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Bytes {
+    /// A file: its errors say "The file ...".
+    File,
+    /// Data another app copied: its errors never name a file.
+    Pasted,
+}
+
+impl Bytes {
+    /// The import error `e` as a command error, in this wording.
+    pub(crate) fn error(self, e: ImportError) -> CommandError {
+        match self {
+            Bytes::File => import_error(e),
+            Bytes::Pasted => CommandError::Failed(clip(e.pasted_text())),
+        }
+    }
+}
+
 /// Blade offset of the active document's plotter, mm. 0.25 if the plotter
 /// cannot be resolved.
 pub fn blade_offset_mm(s: &Session) -> f64 {
@@ -145,8 +164,9 @@ pub(crate) fn add_svg(
     name: String,
     source_name: String,
     bytes: std::sync::Arc<[u8]>,
+    from: Bytes,
 ) -> Result<(ObjectId, Value), CommandError> {
-    let svg = bytes.clone();
+    let import = crate::memo::svg(&bytes, crate::memo::Fonts::System).map_err(|e| from.error(e))?;
     add_vector(
         s,
         name,
@@ -154,7 +174,7 @@ pub(crate) fn add_svg(
             name: source_name,
             bytes,
         },
-        &svg,
+        import,
         Vec::new(),
     )
 }
@@ -167,8 +187,11 @@ pub(crate) fn add_pdf(
     name: String,
     source_name: String,
     bytes: std::sync::Arc<[u8]>,
+    from: Bytes,
 ) -> Result<(ObjectId, Value), CommandError> {
-    let page = crate::memo::pdf(&bytes).map_err(import_error)?;
+    let page = crate::memo::pdf(&bytes).map_err(|e| from.error(e))?;
+    let import = crate::memo::svg(page.svg.as_bytes(), crate::memo::Fonts::System)
+        .map_err(|e| from.error(e))?;
     let extra = pages_warning(page.pages).into_iter().collect();
     add_vector(
         s,
@@ -177,23 +200,22 @@ pub(crate) fn add_pdf(
             name: source_name,
             bytes,
         },
-        page.svg.as_bytes(),
+        import,
         extra,
     )
 }
 
-/// Adds an object made by an SVG import of `svg` (set with the fonts of
+/// Adds an object made by the SVG import `import` (set with the fonts of
 /// this computer) and stored as `source`. `extra_warnings` come after the
 /// import's own.
 fn add_vector(
     s: &mut Session,
     name: String,
     source: Source,
-    svg: &[u8],
+    import: crate::memo::Svg,
     extra_warnings: Vec<String>,
 ) -> Result<(ObjectId, Value), CommandError> {
-    let (import, paths) =
-        crate::memo::svg(svg, crate::memo::Fonts::System).map_err(import_error)?;
+    let (import, paths) = import;
     let mut warnings: Vec<String> = import.warnings.iter().map(warning_text).collect();
     warnings.extend(extra_warnings);
     let id = add_object(s, name, source, paths, import.page_frame_mm)?;
@@ -327,10 +349,11 @@ pub(crate) fn add_raster(
     name: String,
     source_name: String,
     bytes: std::sync::Arc<[u8]>,
+    from: Bytes,
 ) -> Result<(ObjectId, Value), CommandError> {
     let settings = TraceSettings::default();
     let (t, paths) =
-        crate::memo::trace(&bytes, &settings, blade_offset_mm(s)).map_err(import_error)?;
+        crate::memo::trace(&bytes, &settings, blade_offset_mm(s)).map_err(|e| from.error(e))?;
     let (warnings, numbers) = trace_report(&t, settings.invert);
     let findings = trace_findings(&t, settings.invert);
     let id = add_object(
@@ -434,9 +457,9 @@ fn import_one(s: &mut Session, path: &std::path::Path) -> Result<Value, CommandE
     let abs = absolute(path);
     let link = new_link(&abs, s.doc().path.as_deref(), &file);
     let (id, out) = match kind {
-        FileKind::Raster => add_raster(s, name.clone(), name, file.bytes),
-        FileKind::Svg => add_svg(s, name.clone(), name, file.bytes),
-        FileKind::Pdf => add_pdf(s, name.clone(), name, file.bytes),
+        FileKind::Raster => add_raster(s, name.clone(), name, file.bytes, Bytes::File),
+        FileKind::Svg => add_svg(s, name.clone(), name, file.bytes, Bytes::File),
+        FileKind::Pdf => add_pdf(s, name.clone(), name, file.bytes, Bytes::File),
     }
     .map_err(|e| with_path(e, path))?;
     object_mut(&mut s.doc_mut().document, id)?.link = link;
@@ -606,7 +629,14 @@ fn run_import_svg_here(
     p: ImportSvgParams,
     _: Origin,
 ) -> Result<Value, CommandError> {
-    add_svg(s, p.name.clone(), p.name, p.svg.into_bytes().into()).map(|(_, out)| out)
+    add_svg(
+        s,
+        p.name.clone(),
+        p.name,
+        p.svg.into_bytes().into(),
+        Bytes::File,
+    )
+    .map(|(_, out)| out)
 }
 
 command!(

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::clipboard::TOO_FAR;
 use super::object::{
-    Anchor, ImportPlace, add_pdf, add_raster, add_svg, bounds_json, import_beside, import_error,
+    Anchor, Bytes, ImportPlace, add_pdf, add_raster, add_svg, bounds_json, import_beside,
     import_only_issues, report_of,
 };
 use super::text::{chars_json, check_text, empty_object, find_face};
@@ -33,6 +33,15 @@ pub const BAD_BASE64: &str = "data must be base64 for svg, pdf and image.";
 
 /// The refusal of pasted bytes over the size limit of a source file.
 pub const TOO_BIG: &str = "The pasted data is larger than 50 MB.";
+
+/// The refusal of a pasted picture over [`MAX_PICTURE_BYTES`].
+pub const PICTURE_TOO_BIG: &str = "The pasted picture is larger than 512 MB.";
+
+/// The most bytes a pasted picture may have as it came: a picture is
+/// stored as PNG, so only that PNG must fit the 50 MB of a source file
+/// (an uncompressed TIFF of a photo is far larger than its PNG). Its
+/// pixels are limited when it is read.
+pub const MAX_PICTURE_BYTES: u64 = flatcraft_import::raster::MAX_ALLOC_BYTES;
 
 /// The warning of pasted words that were cut to the text limit.
 const WORDS_CUT: &str =
@@ -101,11 +110,10 @@ pub struct PasteDataParams {
     pub place: ImportPlace,
 }
 
-/// The bytes of `data`, decoded from base64 and checked against the size
-/// limit of a source file.
-fn bytes_of(data: &str) -> Result<Vec<u8>, CommandError> {
-    let max = flatcraft_core::limits::MAX_SOURCE_BYTES;
-    let too_big = || CommandError::InvalidParams(TOO_BIG.into());
+/// The bytes of `data`, decoded from base64 and checked against `max`;
+/// more is refused with `too_big`.
+fn bytes_of(data: &str, max: u64, too_big: &str) -> Result<Vec<u8>, CommandError> {
+    let too_big = || CommandError::InvalidParams(too_big.into());
     // Base64 holds 3 bytes in 4 characters: refuse before decoding what
     // can only be too big.
     if (data.len() as u64 / 4).saturating_mul(3) > max + 2 {
@@ -124,7 +132,7 @@ fn bytes_of(data: &str) -> Result<Vec<u8>, CommandError> {
 /// A PNG over `max` bytes is refused with [`TOO_BIG`]: a project could
 /// not open such a source again.
 fn picture_png(bytes: &[u8], max: u64) -> Result<crate::memo::Png, CommandError> {
-    let png = crate::memo::pasted_png(bytes).map_err(import_error)?;
+    let png = crate::memo::pasted_png(bytes).map_err(|e| Bytes::Pasted.error(e))?;
     if png.0.len() as u64 > max {
         return Err(CommandError::InvalidParams(TOO_BIG.into()));
     }
@@ -329,33 +337,52 @@ fn run_paste_data(s: &mut Session, p: PasteDataParams, _: Origin) -> Result<Valu
     };
     // Where a FlatCraft copy's shapes stood on the mat.
     let mut origin = None;
+    let source_max = flatcraft_core::limits::MAX_SOURCE_BYTES;
     let (name, added, pasted_issues) = match p.kind {
         PasteKind::Svg => {
             let name = "Pasted SVG";
-            let bytes = bytes_of(&p.data)?;
+            let bytes = bytes_of(&p.data, source_max, TOO_BIG)?;
             origin = crate::paste::out::origin_of(&bytes);
             (
                 name.to_string(),
-                add_svg(s, name.into(), "pasted.svg".into(), bytes.into())?,
+                add_svg(
+                    s,
+                    name.into(),
+                    "pasted.svg".into(),
+                    bytes.into(),
+                    Bytes::Pasted,
+                )?,
                 Vec::new(),
             )
         }
         PasteKind::Pdf => {
             let name = "Pasted PDF";
-            let bytes = bytes_of(&p.data)?;
+            let bytes = bytes_of(&p.data, source_max, TOO_BIG)?;
             (
                 name.to_string(),
-                add_pdf(s, name.into(), "pasted.pdf".into(), bytes.into())?,
+                add_pdf(
+                    s,
+                    name.into(),
+                    "pasted.pdf".into(),
+                    bytes.into(),
+                    Bytes::Pasted,
+                )?,
                 Vec::new(),
             )
         }
         PasteKind::Image => {
             let name = "Pasted picture";
-            let bytes = bytes_of(&p.data)?;
-            let png = picture_png(&bytes, flatcraft_core::limits::MAX_SOURCE_BYTES)?;
+            let bytes = bytes_of(&p.data, MAX_PICTURE_BYTES, PICTURE_TOO_BIG)?;
+            let png = picture_png(&bytes, source_max)?;
             (
                 name.to_string(),
-                add_raster(s, name.into(), "pasted.png".into(), png.0.clone())?,
+                add_raster(
+                    s,
+                    name.into(),
+                    "pasted.png".into(),
+                    png.0.clone(),
+                    Bytes::Pasted,
+                )?,
                 Vec::new(),
             )
         }
@@ -407,7 +434,7 @@ command!(
     mutates: true,
     params: PasteDataParams,
     run: run_paste_data,
-    description: "Pastes data another app copied as a new object in the active document, in one undo step, and selects it. Agents never read the system clipboard; this takes bytes the agent has. kind says what data holds: svg (an SVG document), pdf (a PDF; its first page is used, as object.import does), image (a picture: PNG, JPEG, TIFF, WebP or GIF, traced with the default trace settings as object.import traces it) or text (words for a text object). data is base64 (standard alphabet, with padding) for svg, pdf and image, and the plain words for text; data that is not base64 is refused with \"data must be base64 for svg, pdf and image.\" and more than 50 MB of bytes with \"The pasted data is larger than 50 MB.\" font and plain are only for text: font is the font of the copied words {family, size_pt, bold, italic, mixed}, plain true ignores it. Text: line breaks are kept, a Windows or old Mac line end becomes a line break and a tab a space, blank lines at the start and the end are dropped, and blank words are refused with \"Type at least one character.\"; of more than 2000 characters the first 2000 are taken, with the warning \"FlatCraft took the first 2000 characters. A cutting mat is no place for a novel.\" Without font, or with plain true, the words are set in IBM Plex Sans SemiBold at 10 mm. With font, FlatCraft waits until it knows the fonts of this computer (it never refuses because it is still looking), then takes the installed family of that name (case ignored), else the face of that PostScript name; bold and italic pick the style in the family. A font that is not installed is replaced by IBM Plex Sans, and the report gets a missing_font issue naming the asked font. size_pt (default 12, also for a size_pt of 0 or below) is set at true size: the height of a capital is size_pt x 25.4 / 72 x the font's cap height per em, in mm; outside 1 to 500 mm it is clamped, with a warning (\"The copied text is {pt} pt, so its capitals would be {mm} mm tall. FlatCraft text is 1 to 500 mm, so it is {clamped} mm now.\"). mixed true adds the warning \"Some parts of the copied text used other fonts. FlatCraft set it all in {family} {style}.\" Letter spacing, line spacing, align, draw, join_letters and trim_branches are those object.text would use next (the letter spacing kept within the size); a pasted text does not change them. A text whose font has no letter for any of its characters is refused with \"None of these characters is in {family} {style}.\"; the reply lists the characters it has no letter for in missing_chars (only when there are some), and for a text has wide_letters (letters too bold for a centre line, drawn around their edge). The text is named after its first line. The object lands at true size. With at_mm [x, y] (mm, origin the 0,0 of the grid printed on the mat, y down) its box lands there, with anchor centre (default: the centre of the box) or top_left (the top-left corner of the box), and a page position in the data (an SVG's or PDF's place on its page) is ignored. Without at_mm, an svg or pdf lands as object.import places a file: at its place on its page, moved to the top-left of the cutting area only when its shapes lie outside it; an SVG that FlatCraft copied carries data-flatcraft-origin-mm=\"x y\" on its root (where its page's 0,0 stood on the mat, mm), and its page's 0,0 lands on that point, so the shapes land exactly where they were; an image or text is centred on the centre of the cutting area. A paste that would land more than 1 km from the mat is refused and adds nothing. A picture keeps the dpi written in it when that is at least 10 dpi; a picture without a dpi, or with a smaller one, is 96 dpi (the screen size most apps copy at). Pictures are stored as PNG with that dpi written in, so object.retrace keeps the size; SVG and PDF are stored as they are. The object is named \"Pasted SVG\", \"Pasted PDF\" or \"Pasted picture\" (a text by its first line) and is not linked to a file, so object.reload does not apply to it; object.relink gives a pasted SVG, PDF or picture a link to a file of the same kind (a text has no file). group_id puts it into that group (default: the top level); into an Auto-arrange group, the group then arranges it. Pasting into an Auto-copy group is refused with \"An Auto-copy group only holds copies of its own object.\" place: as_in_file (default) keeps it at at_mm; beside then moves it to the free spot of the cutting area nearest to where it landed, as object.import does with place beside (placed_beside true, or false with the no-room line in warnings). Returns what object.import returns for one file {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}, and for a picture dropped_small, despeckled, threshold_used and size_mm}, plus name (the new object's name); bounds_mm and the report are of the place it landed. The result also has doc_id and document_name (null for a document never saved): the document it landed in.",
+    description: "Pastes data another app copied as a new object in the active document, in one undo step, and selects it. Agents never read the system clipboard; this takes bytes the agent has. kind says what data holds: svg (an SVG document), pdf (a PDF; its first page is used, as object.import does), image (a picture: PNG, JPEG, TIFF, WebP or GIF, traced with the default trace settings as object.import traces it) or text (words for a text object). data is base64 (standard alphabet, with padding) for svg, pdf and image, and the plain words for text; data that is not base64 is refused with \"data must be base64 for svg, pdf and image.\", an svg or pdf of more than 50 MB with \"The pasted data is larger than 50 MB.\", and an image of more than 512 MB with \"The pasted picture is larger than 512 MB.\" (an image is stored as PNG, and a PNG of more than 50 MB is refused with \"The pasted data is larger than 50 MB.\"). Data that cannot be read fails with a text about the pasted data, never about a file. font and plain are only for text: font is the font of the copied words {family, size_pt, bold, italic, mixed}, plain true ignores it. Text: line breaks are kept, a Windows or old Mac line end becomes a line break and a tab a space, blank lines at the start and the end are dropped, and blank words are refused with \"Type at least one character.\"; of more than 2000 characters the first 2000 are taken, with the warning \"FlatCraft took the first 2000 characters. A cutting mat is no place for a novel.\" Without font, or with plain true, the words are set in IBM Plex Sans SemiBold at 10 mm. With font, FlatCraft waits until it knows the fonts of this computer (it never refuses because it is still looking), then takes the installed family of that name (case ignored), else the face of that PostScript name; bold and italic pick the style in the family. A font that is not installed is replaced by IBM Plex Sans, and the report gets a missing_font issue naming the asked font. size_pt (default 12, also for a size_pt of 0 or below) is set at true size: the height of a capital is size_pt x 25.4 / 72 x the font's cap height per em, in mm; outside 1 to 500 mm it is clamped, with a warning (\"The copied text is {pt} pt, so its capitals would be {mm} mm tall. FlatCraft text is 1 to 500 mm, so it is {clamped} mm now.\"). mixed true adds the warning \"Some parts of the copied text used other fonts. FlatCraft set it all in {family} {style}.\" Letter spacing, line spacing, align, draw, join_letters and trim_branches are those object.text would use next (the letter spacing kept within the size); a pasted text does not change them. A text whose font has no letter for any of its characters is refused with \"None of these characters is in {family} {style}.\"; the reply lists the characters it has no letter for in missing_chars (only when there are some), and for a text has wide_letters (letters too bold for a centre line, drawn around their edge). The text is named after its first line. The object lands at true size. With at_mm [x, y] (mm, origin the 0,0 of the grid printed on the mat, y down) its box lands there, with anchor centre (default: the centre of the box) or top_left (the top-left corner of the box), and a page position in the data (an SVG's or PDF's place on its page) is ignored. Without at_mm, an svg or pdf lands as object.import places a file: at its place on its page, moved to the top-left of the cutting area only when its shapes lie outside it; an SVG that FlatCraft copied carries data-flatcraft-origin-mm=\"x y\" on its root (where its page's 0,0 stood on the mat, mm), and its page's 0,0 lands on that point, so the shapes land exactly where they were; an image or text is centred on the centre of the cutting area. A paste that would land more than 1 km from the mat is refused and adds nothing. A picture keeps the dpi written in it when that is at least 10 dpi; a picture without a dpi, or with a smaller one, is 96 dpi (the screen size most apps copy at). Pictures are stored as PNG with that dpi written in, so object.retrace keeps the size; SVG and PDF are stored as they are. The object is named \"Pasted SVG\", \"Pasted PDF\" or \"Pasted picture\" (a text by its first line) and is not linked to a file, so object.reload does not apply to it; object.relink gives a pasted SVG, PDF or picture a link to a file of the same kind (a text has no file). group_id puts it into that group (default: the top level); into an Auto-arrange group, the group then arranges it. Pasting into an Auto-copy group is refused with \"An Auto-copy group only holds copies of its own object.\" place: as_in_file (default) keeps it at at_mm; beside then moves it to the free spot of the cutting area nearest to where it landed, as object.import does with place beside (placed_beside true, or false with the no-room line in warnings). Returns what object.import returns for one file {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}, and for a picture dropped_small, despeckled, threshold_used and size_mm}, plus name (the new object's name); bounds_mm and the report are of the place it landed. The result also has doc_id and document_name (null for a document never saved): the document it landed in.",
 );
 
 #[cfg(test)]
@@ -416,6 +443,32 @@ mod tests {
 
     const DOT_TIFF: &[u8] =
         include_bytes!("../../../flatcraft-import/tests/fixtures/dot_200dpi.tif");
+
+    /// A picture is measured by the PNG FlatCraft stores, not by the
+    /// bytes it came as: data over the limit of a source file is taken up
+    /// to its own limit.
+    #[test]
+    fn a_picture_may_come_larger_than_a_source_file() {
+        let max = flatcraft_core::limits::MAX_SOURCE_BYTES;
+        let data = crate::paste::data_param(&vec![0u8; 3000]);
+        assert!(bytes_of(&data, 3000, TOO_BIG).is_ok());
+        match bytes_of(&data, 2999, PICTURE_TOO_BIG) {
+            Err(CommandError::InvalidParams(m)) => assert_eq!(m, PICTURE_TOO_BIG),
+            other => panic!("{other:?}"),
+        }
+        assert!(MAX_PICTURE_BYTES > max);
+        // A TIFF stays a TIFF in the params; only its PNG must fit.
+        let png = picture_png(DOT_TIFF, max).unwrap();
+        assert!(flatcraft_import::dpi::read_dpi(&png.0).is_some());
+    }
+
+    /// Pasted data that cannot be read says so without naming a file.
+    #[test]
+    fn a_picture_that_cannot_be_read_names_no_file() {
+        let e = picture_png(b"not a picture", 1000).unwrap_err().to_string();
+        assert!(e.contains("The pasted data could not be read"), "{e}");
+        assert!(!e.to_lowercase().contains("file"), "{e}");
+    }
 
     /// A picture whose stored PNG is over the limit is refused like data
     /// over the limit, so a saved project always opens again.

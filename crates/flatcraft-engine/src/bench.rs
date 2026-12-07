@@ -253,6 +253,7 @@ pub fn cases() -> Vec<BenchCase> {
                     DENSE_TRACE.to_string(),
                     DENSE_TRACE.to_string(),
                     dense_trace_png().into(),
+                    crate::commands::object::Bytes::File,
                 ) {
                     panic!("bench: the dense trace failed: {e}");
                 }
@@ -266,6 +267,7 @@ pub fn cases() -> Vec<BenchCase> {
                     OFFSET_TRACE.to_string(),
                     OFFSET_TRACE.to_string(),
                     dense_trace_png().into(),
+                    crate::commands::object::Bytes::File,
                 ) {
                     panic!("bench: the offset trace failed: {e}");
                 }
