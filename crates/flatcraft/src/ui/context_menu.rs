@@ -61,8 +61,12 @@ pub enum Item {
     AutoCopyGroup,
     /// Turns the auto group into a normal group.
     MakePlainGroup,
+    /// A submenu of the rotate and mirror rows.
+    Transform,
     /// A submenu of the stacking order rows.
     Order,
+    /// A submenu of the rows about the linked file (`source_rows`).
+    SourceFile,
     BringToFront,
     BringForward,
     SendBackward,
@@ -177,6 +181,8 @@ impl Item {
             Item::PasteKind(k) => super::sysclip::kind_label(k),
             Item::PasteSpecial => PASTE_SPECIAL,
             Item::Order => ORDER,
+            Item::Transform => TRANSFORM,
+            Item::SourceFile => SOURCE_FILE,
             _ => unreachable!("the other items are ribbon actions"),
         }
     }
@@ -226,6 +232,8 @@ impl Item {
             Item::PasteKind(k) => super::sysclip::kind_card(k),
             Item::PasteSpecial => PASTE_SPECIAL_CARD,
             Item::Order => ORDER_CARD,
+            Item::Transform => TRANSFORM_CARD,
+            Item::SourceFile => SOURCE_FILE_CARD,
             _ => unreachable!("the other items are ribbon actions"),
         }
     }
@@ -313,10 +321,13 @@ impl Item {
             Item::PasteSpecial => Item::PasteInPlace
                 .why(snap, st, ids)
                 .filter(|_| super::clipboard::paste_as_why(snap).is_some()),
-            Item::Order => {
-                let whys: Vec<_> = ORDER_ROWS.iter().map(|i| i.why(snap, st, ids)).collect();
+            Item::Transform | Item::Order | Item::SourceFile => {
+                let whys: Vec<_> = sub_rows(self, snap, st, ids)
+                    .into_iter()
+                    .map(|i| i.why(snap, st, ids))
+                    .collect();
                 if whys.iter().all(Option::is_some) {
-                    whys[0]
+                    whys.first().copied().flatten()
                 } else {
                     None
                 }
@@ -334,10 +345,27 @@ const CUT: &str = "Cut";
 pub const PASTE_SPECIAL: &str = "Paste special";
 pub const PASTE_SPECIAL_CARD: &str = "More ways to paste: exactly where the objects were, or as one kind of thing from the clipboard, like the PDF instead of the SVG, or the words without their font.";
 
+/// The submenu of the object menu with the rotate and mirror rows, as
+/// Object > Transform in the menu bar.
+pub const TRANSFORM: &str = "Transform";
+pub const TRANSFORM_CARD: &str = "Turn the objects a quarter turn either way, or flip them like a pancake, left to right or top to bottom.";
+
+/// The rows of [`Item::Transform`], in order.
+pub const TRANSFORM_ROWS: [Item; 4] = [
+    Item::RotateLeft,
+    Item::RotateRight,
+    Item::MirrorHorizontal,
+    Item::MirrorVertical,
+];
+
 /// The submenu of the object menu with the stacking order rows.
 pub const ORDER: &str = "Order";
 pub const ORDER_CARD: &str =
     "Move the objects in front of or behind the others, one step at a time or all the way.";
+
+/// The submenu of the object menu with the rows about the linked file.
+pub const SOURCE_FILE: &str = "Source file";
+pub const SOURCE_FILE_CARD: &str = "The file these objects were imported from: read it again, find it when it moved, show it, copy its path or let it go.";
 
 /// The rows of [`Item::Order`], in order.
 pub const ORDER_ROWS: [Item; 4] = [
@@ -476,12 +504,8 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
     }
     groups.push(g);
 
-    groups.push(vec![
-        Item::RotateLeft,
-        Item::RotateRight,
-        Item::MirrorHorizontal,
-        Item::MirrorVertical,
-    ]);
+    // In a submenu, so the menu fits a small window.
+    groups.push(vec![Item::Transform]);
 
     groups.push(vec![Item::Align, Item::Distribute]);
     groups.push(vec![
@@ -510,17 +534,9 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
     if objs.iter().any(|o| o.raster()) {
         g.push(Item::TraceAgain);
     }
-    let src = &st.sources;
-    if objs.iter().any(|o| o.link.is_some() && !src.broken(o.id)) {
-        g.push(Item::Reload);
-    }
-    if objs.iter().any(|o| o.link.is_some() && src.broken(o.id)) {
-        g.push(Item::Reconnect);
-    }
-    if objs.iter().any(|o| o.link.is_some()) {
-        g.push(Item::RevealSource);
-        g.push(Item::CopySourcePath);
-        g.push(Item::UnlinkFile);
+    // In a submenu, so the menu fits a small window.
+    if !source_rows(snap, st, ids).is_empty() {
+        g.push(Item::SourceFile);
     }
     groups.push(g);
 
@@ -534,6 +550,59 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
     groups.push(vec![Item::Delete]);
     groups.retain(|g| !g.is_empty());
     groups
+}
+
+/// The rows of the Source file submenu for `ids`: Reload (or Reconnect
+/// for a file that is gone), Reveal source, Copy source path and Unlink
+/// file. None when no object is linked to a file.
+pub fn source_rows(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Item> {
+    let objs: Vec<_> = ids.iter().filter_map(|id| snap.object(*id)).collect();
+    let src = &st.sources;
+    let mut rows = Vec::new();
+    if objs.iter().any(|o| o.link.is_some() && !src.broken(o.id)) {
+        rows.push(Item::Reload);
+    }
+    if objs.iter().any(|o| o.link.is_some() && src.broken(o.id)) {
+        rows.push(Item::Reconnect);
+    }
+    if objs.iter().any(|o| o.link.is_some()) {
+        rows.extend([Item::RevealSource, Item::CopySourcePath, Item::UnlinkFile]);
+    }
+    rows
+}
+
+/// The rows of the submenu `item` for `ids`, in order; none for an item
+/// that is no submenu of rows (Align and Distribute list table rows).
+pub fn sub_rows(item: Item, snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Item> {
+    match item {
+        Item::Transform => TRANSFORM_ROWS.to_vec(),
+        Item::Order => ORDER_ROWS.to_vec(),
+        Item::SourceFile => source_rows(snap, st, ids),
+        Item::PasteSpecial => std::iter::once(Item::PasteInPlace)
+            .chain(
+                snap.clip_offer
+                    .iter()
+                    .flatten()
+                    .map(|k| Item::PasteKind(*k)),
+            )
+            .collect(),
+        Item::PasteAs => snap
+            .clip_offer
+            .iter()
+            .flatten()
+            .map(|k| Item::PasteKind(*k))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Every item of the menu for `ids`, the rows of its submenus too.
+pub fn all_items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Item> {
+    items(snap, st, ids)
+        .into_iter()
+        .flatten()
+        .flat_map(|i| std::iter::once(i).chain(sub_rows(i, snap, st, ids)))
+        .collect()
 }
 
 /// Draws the menu for the objects in `st.context` into the popup `ui`.
@@ -604,32 +673,14 @@ fn draw(
             groups::card(&r.response, item.label(), item.description(), None, true);
             return false;
         }
-        // The kinds on the clipboard now, in Paste's order.
-        Item::PasteAs if why.is_none() => {
-            let kinds = snap.clip_offer.clone().unwrap_or_default();
+        // The kinds on the clipboard now, in Paste's order; Paste in
+        // place, then those kinds; the stacking order rows; the rows of
+        // the linked file. Each row keeps its card and its reason.
+        Item::PasteAs | Item::PasteSpecial | Item::Transform | Item::Order | Item::SourceFile
+            if why.is_none() =>
+        {
+            let rows = sub_rows(item, snap, st, ids);
             let r = ui.menu_button(item.label(), |ui| {
-                for k in kinds {
-                    let row = Item::PasteKind(k);
-                    if draw(ui, row, snap, st, ids, actions) {
-                        ui.close();
-                    }
-                }
-            });
-            groups::card(&r.response, item.label(), item.description(), None, true);
-            return false;
-        }
-        // Paste in place, then the kinds on the clipboard; the stacking
-        // order rows. Each row keeps its card and its reason.
-        Item::PasteSpecial | Item::Order if why.is_none() => {
-            let r = ui.menu_button(item.label(), |ui| {
-                let rows: Vec<Item> = if item == Item::Order {
-                    ORDER_ROWS.to_vec()
-                } else {
-                    let kinds = snap.clip_offer.clone().unwrap_or_default();
-                    std::iter::once(Item::PasteInPlace)
-                        .chain(kinds.into_iter().map(Item::PasteKind))
-                        .collect()
-                };
                 for (i, row) in rows.into_iter().enumerate() {
                     if item == Item::PasteSpecial && i == 1 {
                         ui.separator();
@@ -820,19 +871,14 @@ pub fn run_item(
             };
             actions.push(super::clipboard::paste_action(snap, st, false, Some(at)));
         }
-        // On the empty mat at the point of the right-click, as Paste here;
-        // on objects where Paste puts it. A late click on a row that
-        // cannot run does nothing.
+        // Where Paste puts it, also on the empty mat: only Paste here
+        // uses the pointer. A late click on a row that cannot run does
+        // nothing.
         Item::PasteKind(k) => {
             if super::clipboard::paste_kind_why(snap, k).is_some() {
                 return false;
             }
-            let at = if ids.is_empty() {
-                st.context_at_mm
-            } else {
-                None
-            };
-            actions.push(super::clipboard::paste_as_action(snap, st, k, at));
+            actions.push(super::clipboard::paste_as_action(snap, st, k));
         }
         Item::Delete => actions.extend(ribbon::delete_action(snap, &named)),
         Item::Import => actions.push(Action::Import { doc_id }),
@@ -844,7 +890,13 @@ pub fn run_item(
         Item::ArrangeOnce => actions.push(tools::arrange_once_action(snap)),
         Item::ZoomToFit => st.fit_pending = true,
         // Dimmed submenus: a click does nothing.
-        Item::Align | Item::Distribute | Item::PasteAs | Item::PasteSpecial | Item::Order => {
+        Item::Align
+        | Item::Distribute
+        | Item::PasteAs
+        | Item::PasteSpecial
+        | Item::Transform
+        | Item::Order
+        | Item::SourceFile => {
             return false;
         }
     }

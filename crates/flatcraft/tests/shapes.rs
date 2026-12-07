@@ -2110,7 +2110,6 @@ fn every_dimmed_action_inside_says_why() {
         (Item::Offset, inside::OFFSET_INSIDE),
         (Item::EditShapes, inside::EDIT_INSIDE),
         (Item::BreakApart, inside::BREAK_INSIDE),
-        (Item::MirrorHorizontal, inside::MIRROR_INSIDE),
         (Item::Align, inside::ALIGN_INSIDE),
         (Item::Distribute, inside::ALIGN_INSIDE),
         (Item::Group, inside::GROUP_INSIDE),
@@ -2120,10 +2119,27 @@ fn every_dimmed_action_inside_says_why() {
     ] {
         assert!(menu_item_says(&mut h, &hint(item), text), "{item:?}");
     }
-    // Rotate left turns the picked shape.
-    let rotate_name = hint(Item::RotateLeft);
-    let rotate = h.get_by_role(Role::Menu).get_by_label(&rotate_name);
-    assert!(!egui_kittest::kittest::NodeT::accesskit_node(&rotate).is_disabled());
+    // In Transform, Rotate left turns the picked shape; Mirror waits.
+    h.get_by_role(Role::Menu)
+        .get_by_label(Item::Transform.label())
+        .click();
+    h.run_plan();
+    let off = |h: &AppHarness, item: Item| {
+        let sub = h
+            .query_all_by_role(Role::Menu)
+            .find(|m| m.query_by_label(Item::Transform.label()).is_none())
+            .expect("the Transform submenu is open");
+        egui_kittest::kittest::NodeT::accesskit_node(&sub.get_by_label(&hint(item))).is_disabled()
+    };
+
+    assert!(!off(&h, Item::RotateLeft));
+    assert!(off(&h, Item::MirrorHorizontal));
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    assert_eq!(
+        Item::MirrorHorizontal.why(&snap, &app(&h).ui.prepare, &[donkey]),
+        Some(inside::MIRROR_INSIDE)
+    );
     h.key_press(Key::Escape);
     h.run_plan();
     assert_eq!(inside_id(&h), Some(donkey));
@@ -2768,8 +2784,10 @@ fn reload_asks_only_with_edits() {
     let body = at(&h, &s, donkey, BODY.0, BODY.1);
     right_click_at(&mut h, body);
     h.get_by_role(Role::Menu)
-        .get_by_label(Item::Reload.label())
+        .get_by_label(Item::SourceFile.label())
         .click();
+    h.run_plan();
+    h.get_by_label(Item::Reload.label()).click();
     h.run_plan();
     answer_reload(&mut h);
     assert_eq!(undo_len(&s), steps + 1);

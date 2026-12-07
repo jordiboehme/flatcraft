@@ -861,11 +861,9 @@ fn every_way_to_turn_or_scale_a_pattern_is_dimmed() {
         let ctx = h.ctx.clone();
         let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
         let st = app(&h).ui.prepare.clone();
-        // The context menu.
-        let items: Vec<Item> = context_menu::items(&snap, &st, &ids)
-            .into_iter()
-            .flatten()
-            .collect();
+        // The context menu, its Transform submenu too.
+        let items: Vec<Item> = context_menu::all_items(&snap, &st, &ids);
+        assert_eq!(Item::Transform.why(&snap, &st, &ids), Some(want), "{ids:?}");
         for item in [
             Item::RotateLeft,
             Item::RotateRight,

@@ -412,10 +412,7 @@ pub fn object_item(cmd: &Cmd, snap: &Snapshot, st: &PrepareState, ids: &[u64]) -
         Cmd::PickKeep => Obj::PickKeep,
         _ => return None,
     };
-    let offered = context_menu::items(snap, st, ids)
-        .into_iter()
-        .flatten()
-        .any(|i| i == want);
+    let offered = context_menu::all_items(snap, st, ids).contains(&want);
     (offered && want.why(snap, st, ids).is_none()).then_some(want)
 }
 

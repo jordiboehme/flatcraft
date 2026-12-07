@@ -60,9 +60,8 @@ fn rig() -> Rig {
 fn items(r: &mut Rig, ids: &[u64]) -> Vec<(Item, Option<&'static str>)> {
     let ctx = r.h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut r.h), &ctx);
-    context_menu::items(&snap, &app(&r.h).ui.prepare, ids)
+    context_menu::all_items(&snap, &app(&r.h).ui.prepare, ids)
         .into_iter()
-        .flatten()
         .map(|i| (i, i.why(&snap, &app(&r.h).ui.prepare, ids)))
         .collect()
 }

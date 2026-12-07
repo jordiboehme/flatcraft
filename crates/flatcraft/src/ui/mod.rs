@@ -1059,7 +1059,7 @@ impl FlatCraftApp {
                 }
                 let snap = prepare::snapshot(self, ctx);
                 if clipboard::paste_kind_why(&snap, kind).is_none() {
-                    let a = clipboard::paste_as_action(&snap, &self.ui.prepare, kind, None);
+                    let a = clipboard::paste_as_action(&snap, &self.ui.prepare, kind);
                     self.apply_one(ctx, a);
                 }
             }

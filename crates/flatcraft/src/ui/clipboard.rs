@@ -86,14 +86,10 @@ pub fn paste_action(
     request(snap, st, sysclip::Want::Paste, in_place, at_mm)
 }
 
-/// A "Paste as..." of `kind`: [`paste_action`] for that kind only.
-pub fn paste_as_action(
-    snap: &Snapshot,
-    st: &PrepareState,
-    kind: Kind,
-    at_mm: Option<[f64; 2]>,
-) -> Action {
-    request(snap, st, sysclip::Want::As(kind), false, at_mm)
+/// A "Paste as..." of `kind`: a Paste ([`paste_action`]) of that kind
+/// only, with Paste's place.
+pub fn paste_as_action(snap: &Snapshot, st: &PrepareState, kind: Kind) -> Action {
+    request(snap, st, sysclip::Want::As(kind), false, None)
 }
 
 fn request(

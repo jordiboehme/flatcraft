@@ -995,25 +995,33 @@ fn paste_as_row(h: &AppHarness) -> egui_kittest::Node<'_> {
         .get_by_role_and_label(Role::Button, sysclip::PASTE_AS)
 }
 
-/// Opens the "Paste as..." submenu and gives its rows.
-fn open_paste_as(h: &mut AppHarness) -> Vec<String> {
+/// Opens the submenu of the right-click menu row `parent` and gives
+/// its rows.
+fn open_sub(h: &mut AppHarness, parent: &str) -> Vec<String> {
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
-    paste_as_row(h).click();
+    h.get_by_role(Role::Menu)
+        .get_by_role_and_label(Role::Button, parent)
+        .click();
     h.run_plan();
     h.run_plan();
     // The submenu sits inside the right-click menu: it is the menu
-    // without the "Paste as..." row.
+    // without the parent row.
     let sub = h
         .query_all_by_role(Role::Menu)
         .find(|m| {
             !m.query_all_by_role(Role::Button)
-                .any(|b| b.accesskit_node().label().as_deref() == Some(sysclip::PASTE_AS))
+                .any(|b| b.accesskit_node().label().as_deref() == Some(parent))
         })
-        .expect("the Paste as... submenu is open");
+        .unwrap_or_else(|| panic!("the {parent} submenu is not open"));
     sub.query_all_by_role(Role::Button)
         .filter_map(|b| b.accesskit_node().label())
         .collect()
+}
+
+/// Opens the "Paste as..." submenu and gives its rows.
+fn open_paste_as(h: &mut AppHarness) -> Vec<String> {
+    open_sub(h, sysclip::PASTE_AS)
 }
 
 /// Clicks the row `label` of the open "Paste as..." submenu.
@@ -1037,10 +1045,6 @@ fn hover(h: &mut AppHarness, rect: egui::Rect) {
     h.hover_at(rect.center());
     h.run_plan();
     h.run_plan();
-}
-
-fn rect_of(n: &egui_kittest::Node<'_>) -> egui::Rect {
-    n.rect()
 }
 
 #[test]
@@ -1077,7 +1081,7 @@ fn paste_as_is_dimmed_with_one_kind_or_nothing() {
         mat_menu(&mut h);
         let row = paste_as_row(&h);
         assert!(row.accesskit_node().is_disabled(), "{why}");
-        let r = rect_of(&row);
+        let r = row.rect();
         hover(&mut h, r);
         h.get_by_label(why);
         h.get_by_label(sysclip::PASTE_AS_CARD);
@@ -1101,7 +1105,6 @@ fn paste_as_pdf_when_svg_is_also_there() {
     let mut h = rig(&dir, &s, &fake, false);
     let view = close_view(&mut h, kurbo::Point::new(100.0, 80.0));
     mat_menu_at(&mut h, view.mm_to_screen(kurbo::Point::new(120.0, 90.0)));
-    let at = app(&h).ui.prepare.context_at_mm.expect("the point");
     open_paste_as(&mut h);
     pick(&mut h, "Shapes (PDF)");
     wait_for_paste(&mut h);
@@ -1109,11 +1112,28 @@ fn paste_as_pdf_when_svg_is_also_there() {
     let (o, b) = newest(&s);
     assert_eq!(o["kind"], "pdf", "{o}");
     assert_eq!(o["name"], "Pasted PDF", "{o}");
-    // From the empty mat: its top-left at the right-click, as Paste here.
-    assert!(
-        (b[0] - at[0]).abs() < 0.5 && (b[1] - at[1]).abs() < 0.5,
-        "{b:?} {at:?}"
-    );
+    // Where Paste puts it: its place on its page, as Import.
+    let want = imported_box(&dir, "square.pdf", SQUARE_PDF);
+    assert!(close(b, want, 1e-6), "{b:?} vs {want:?}");
+}
+
+#[test]
+fn paste_as_svg_on_the_empty_mat_keeps_its_page_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(&[(WRITE_NAMES.svg, SQUARE_20)], Some("words"));
+    let mut h = rig(&dir, &s, &fake, false);
+    // The right-click far from the page place: only Paste here uses it.
+    let view = close_view(&mut h, kurbo::Point::new(150.0, 150.0));
+    mat_menu_at(&mut h, view.mm_to_screen(kurbo::Point::new(160.0, 170.0)));
+    assert_eq!(open_paste_as(&mut h), ["Shapes (SVG)", "Plain text"]);
+    pick(&mut h, "Shapes (SVG)");
+    wait_for_paste(&mut h);
+    let (o, b) = newest(&s);
+    assert_eq!(o["name"], "Pasted SVG", "{o}");
+    let want = imported_box(&dir, "square.svg", SQUARE_20);
+    assert!(close(b, want, 1e-6), "{b:?} vs {want:?}");
 }
 
 #[test]
@@ -1181,7 +1201,7 @@ fn every_paste_as_row_has_a_card() {
                 .query_all_by_role(Role::Button)
                 .find(|b| b.accesskit_node().label().as_deref() == Some(sysclip::kind_label(k)))
                 .unwrap_or_else(|| panic!("{k:?}"));
-            rect_of(&row)
+            row.rect()
         };
         hover(&mut h, r);
         h.get_by_label(sysclip::kind_card(k));
@@ -1206,26 +1226,15 @@ fn paste_special_on_objects_has_paste_in_place_then_the_kinds() {
     let mid = kurbo::Point::new((f("x0") + f("x1")) / 2.0, (f("y0") + f("y1")) / 2.0);
     let view = close_view(&mut h, mid);
     mat_menu_at(&mut h, view.mm_to_screen(mid));
-    use egui::accesskit::Role;
-    use egui_kittest::kittest::{NodeT as _, Queryable as _};
-    let row = h
-        .get_by_role(Role::Menu)
-        .get_by_role_and_label(Role::Button, PASTE_SPECIAL);
-    assert!(!row.accesskit_node().is_disabled());
-    row.click();
-    h.run_plan();
-    h.run_plan();
-    let sub = h
-        .query_all_by_role(Role::Menu)
-        .find(|m| {
-            !m.query_all_by_role(Role::Button)
-                .any(|b| b.accesskit_node().label().as_deref() == Some(PASTE_SPECIAL))
-        })
-        .expect("the Paste special submenu is open");
-    let rows: Vec<String> = sub
-        .query_all_by_role(Role::Button)
-        .filter_map(|b| b.accesskit_node().label())
-        .collect();
+    {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+        let row = h
+            .get_by_role(Role::Menu)
+            .get_by_role_and_label(Role::Button, PASTE_SPECIAL);
+        assert!(!row.accesskit_node().is_disabled());
+    }
+    let rows = open_sub(&mut h, PASTE_SPECIAL);
     let in_place = format!(
         "{} {}",
         Item::PasteInPlace.label(),

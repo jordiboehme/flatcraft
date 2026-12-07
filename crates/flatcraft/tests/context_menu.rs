@@ -162,7 +162,7 @@ fn name(item: Item) -> String {
     }
 }
 
-const ALL: [Item; 49] = [
+const ALL: [Item; 51] = [
     Item::Duplicate,
     Item::Copies,
     Item::Offset,
@@ -171,6 +171,7 @@ const ALL: [Item; 49] = [
     Item::ConvertToPaths,
     Item::LinkCopies,
     Item::UnlinkCopies,
+    Item::Transform,
     Item::RotateLeft,
     Item::RotateRight,
     Item::MirrorHorizontal,
@@ -194,6 +195,7 @@ const ALL: [Item; 49] = [
     Item::PickKeep,
     Item::Rename,
     Item::TraceAgain,
+    Item::SourceFile,
     Item::Reload,
     Item::Reconnect,
     Item::RevealSource,
@@ -255,6 +257,17 @@ fn dimmed_items(h: &AppHarness) -> Vec<Item> {
 
 fn click_item(h: &mut AppHarness, item: Item) {
     h.get_by_role(Role::Menu).get_by_label(&name(item)).click();
+    h.run_plan();
+}
+
+/// Clicks `item` in the open submenu of `parent` (the menu without the
+/// `parent` row).
+fn click_in_sub(h: &mut AppHarness, parent: Item, item: Item) {
+    h.query_all_by_role(Role::Menu)
+        .find(|m| m.query_by_label(&name(parent)).is_none())
+        .expect("the submenu is open")
+        .get_by_label(&name(item))
+        .click();
     h.run_plan();
 }
 
@@ -398,10 +411,7 @@ fn the_menu_of_one_object() {
             BreakApart,
             ConvertToPaths,
             LinkCopies,
-            RotateLeft,
-            RotateRight,
-            MirrorHorizontal,
-            MirrorVertical,
+            Transform,
             Align,
             Distribute,
             Group,
@@ -493,10 +503,7 @@ fn the_menu_of_two_objects() {
             BreakApart,
             ConvertToPaths,
             LinkCopies,
-            RotateLeft,
-            RotateRight,
-            MirrorHorizontal,
-            MirrorVertical,
+            Transform,
             Align,
             Distribute,
             Group,
@@ -797,19 +804,23 @@ fn rotate_and_mirror_run_the_ribbon_commands() {
             .unwrap()
     };
     r.right_click_object(0);
-    click_item(&mut r.h, RotateRight);
+    click_item(&mut r.h, Transform);
+    click_in_sub(&mut r.h, Transform, RotateRight);
     assert!((rotation(&r) - 90.0).abs() < 1e-6, "{}", rotation(&r));
     r.right_click_object(0);
-    click_item(&mut r.h, RotateLeft);
+    click_item(&mut r.h, Transform);
+    click_in_sub(&mut r.h, Transform, RotateLeft);
     assert!(rotation(&r).abs() < 1e-6);
     r.right_click_object(0);
-    click_item(&mut r.h, MirrorHorizontal);
+    click_item(&mut r.h, Transform);
+    click_in_sub(&mut r.h, Transform, MirrorHorizontal);
     let mirrored = object(&r.s, r.ids[0])["transform"]["mirror"].clone();
     assert_ne!(mirrored, json!(null));
     assert!(!matches!(mirrored.as_str(), Some("none")), "{mirrored}");
     let undo = undo_len(&r.s);
     r.right_click_object(0);
-    click_item(&mut r.h, MirrorVertical);
+    click_item(&mut r.h, Transform);
+    click_in_sub(&mut r.h, Transform, MirrorVertical);
     assert!(undo_len(&r.s) > undo);
 }
 
@@ -928,11 +939,13 @@ fn reload_and_reconnect_follow_the_linked_file() {
     write_square(&file, 80.0);
     right_click(&mut h, at_mm(&view, cx, cy));
     let items = shown(&h);
+    assert!(items.contains(&SourceFile), "{items:?}");
+    click_item(&mut h, SourceFile);
     assert!(
-        items.contains(&Reload) && !items.contains(&Reconnect),
-        "{items:?}"
+        h.query_by_label(&name(Reload)).is_some() && h.query_by_label(&name(Reconnect)).is_none()
     );
-    click_item(&mut h, Reload);
+    h.get_by_label(&name(Reload)).click();
+    h.run_plan();
     assert!((width(&s) - 80.0).abs() < 1e-3, "{}", width(&s));
     // The file goes away: Reconnect asks where it went.
     let moved: PathBuf = dir.path().join("moved.svg");
@@ -949,11 +962,13 @@ fn reload_and_reconnect_follow_the_linked_file() {
     picker.answers.lock().unwrap().push(moved.clone());
     right_click(&mut h, at_mm(&view, cx, cy));
     let items = shown(&h);
+    assert!(items.contains(&SourceFile), "{items:?}");
+    click_item(&mut h, SourceFile);
     assert!(
-        items.contains(&Reconnect) && !items.contains(&Reload),
-        "{items:?}"
+        h.query_by_label(&name(Reconnect)).is_some() && h.query_by_label(&name(Reload)).is_none()
     );
-    click_item(&mut h, Reconnect);
+    h.get_by_label(&name(Reconnect)).click();
+    h.run_plan();
     assert_eq!(picker.requests.lock().unwrap().len(), 1);
     let link = s
         .lock()
@@ -1398,20 +1413,50 @@ fn the_empty_mat_menu_has_paste_as_after_the_pastes() {
 
 #[test]
 fn the_object_menu_fits_a_900_pt_window_with_a_row_to_spare() {
-    let mut r = rig(1);
-    let window = r.h.ctx.content_rect();
+    // The longest menu: a picture imported from a file, so linked (Trace
+    // again, and the Source file rows).
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("dot.png");
+    std::fs::write(
+        &path,
+        include_bytes!("../../flatcraft-import/tests/fixtures/dot_no_dpi.png"),
+    )
+    .unwrap();
+    let id = exec(&s, "object.import", json!({ "path": path }))["id"]
+        .as_u64()
+        .unwrap();
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    let b = object(&s, id)["bounds_mm"].clone();
+    let mid = Vec2::new(
+        ((b["x0"].as_f64().unwrap() + b["x1"].as_f64().unwrap()) / 2.0) as f32,
+        ((b["y0"].as_f64().unwrap() + b["y1"].as_f64().unwrap()) / 2.0) as f32,
+    );
+    let rect = app(&h).ui.prepare.canvas_rect;
+    let view = CanvasView {
+        offset: rect.center().to_vec2() - mid * 2.0,
+        px_per_mm: 2.0,
+    };
+    let p = &mut app_mut(&mut h).ui.prepare;
+    p.view = view;
+    p.fit_pending = false;
+    wait_for_workers(&mut h);
+    let window = h.ctx.content_rect();
     assert_eq!(window.height(), 900.0);
-    r.right_click_object(0);
+    right_click(&mut h, rect.center());
+    let items = shown(&h);
+    assert!(
+        items.contains(&TraceAgain) && items.contains(&SourceFile),
+        "{items:?}"
+    );
     // Duplicate is the first row and Delete the last. egui moves a menu
     // up to keep it in the window, so its height is what counts.
-    let first =
-        r.h.get_by_role(Role::Menu)
-            .get_by_label(&name(Duplicate))
-            .rect();
-    let delete =
-        r.h.get_by_role(Role::Menu)
-            .get_by_label(&name(Delete))
-            .rect();
+    let first = h
+        .get_by_role(Role::Menu)
+        .get_by_label(&name(Duplicate))
+        .rect();
+    let delete = h.get_by_role(Role::Menu).get_by_label(&name(Delete)).rect();
     let row = delete.height() + 6.0;
     assert!(window.contains_rect(delete), "{delete:?} in {window:?}");
     let height = delete.bottom() - first.top();
@@ -1420,20 +1465,59 @@ fn the_object_menu_fits_a_900_pt_window_with_a_row_to_spare() {
         height + row <= window.height() - 20.0,
         "the menu is {height} pt tall: no row to spare in {window:?}"
     );
-    // The stacking order and the special pastes wait in submenus, each
-    // with its card; with nothing to paste Paste special is dimmed.
-    assert_eq!(Order.description(), flatcraft::ui::context_menu::ORDER_CARD);
-    assert_eq!(
-        PasteSpecial.description(),
-        flatcraft::ui::context_menu::PASTE_SPECIAL_CARD
-    );
-    assert!(dimmed(&r.h, PasteSpecial));
-    r.h.ctx
+    // The stacking order, the file and the special pastes wait in
+    // submenus, each with its card; with nothing to paste Paste special
+    // is dimmed.
+    use flatcraft::ui::context_menu as cm;
+    assert_eq!(Order.description(), cm::ORDER_CARD);
+    assert_eq!(SourceFile.description(), cm::SOURCE_FILE_CARD);
+    assert_eq!(PasteSpecial.description(), cm::PASTE_SPECIAL_CARD);
+    assert!(dimmed(&h, PasteSpecial));
+    h.ctx
         .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
-    let at = r.h.get_by_label(&name(PasteSpecial)).rect().center();
-    r.h.hover_at(at);
-    r.h.run_plan();
-    r.h.run_plan();
-    r.h.get_by_label(flatcraft::ui::clipboard::NOTHING_ANYWHERE);
-    r.h.get_by_label(flatcraft::ui::context_menu::PASTE_SPECIAL_CARD);
+    let at = h.get_by_label(&name(PasteSpecial)).rect().center();
+    h.hover_at(at);
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label(flatcraft::ui::clipboard::NOTHING_ANYWHERE);
+    h.get_by_label(cm::PASTE_SPECIAL_CARD);
+    // The Source file rows keep their own cards.
+    click_item(&mut h, SourceFile);
+    let at = h.get_by_label(&name(Reload)).rect().center();
+    h.hover_at(at);
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label(Reload.description());
+}
+
+#[test]
+fn source_file_is_dimmed_with_a_reason_when_none_of_its_rows_applies() {
+    use flatcraft::ui::context_menu::source_rows;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("square.svg");
+    write_square(&path, 20.0);
+    let id = exec(&s, "object.import", json!({ "path": path }))["id"]
+        .as_u64()
+        .unwrap();
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    let snap = snapshot(&mut h);
+    let st = &app(&h).ui.prepare;
+    assert_eq!(
+        source_rows(&snap, st, &[id]),
+        [Reload, RevealSource, CopySourcePath, UnlinkFile]
+    );
+    assert_eq!(SourceFile.why(&snap, st, &[id]), None);
+    // Not linked: no Source file row at all.
+    let sq = import_square(&s);
+    let snap = snapshot(&mut h);
+    let st = &app(&h).ui.prepare;
+    assert!(source_rows(&snap, st, &[sq]).is_empty());
+    assert!(
+        !flatcraft::ui::context_menu::items(&snap, st, &[sq])
+            .concat()
+            .contains(&SourceFile)
+    );
 }
