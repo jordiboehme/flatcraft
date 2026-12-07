@@ -13,7 +13,7 @@ use common::{
     undo_len, wait_for_source_check,
 };
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
 use flatcraft_core::document::{ObjectId, Source, TraceSettings};
 use flatcraft_engine::session::Origin;
@@ -711,4 +711,50 @@ fn apply_with_a_text_it_cannot_read_keeps_the_old_value_and_says_why() {
         ),
         "{toasts:?}"
     );
+}
+
+/// A PDF object is named "PDF" in Objects (with the SVG file icon), and
+/// Reconnect on it asks for a PDF, not an SVG.
+#[test]
+fn a_pdf_object_is_named_pdf_and_reconnects_to_a_pdf() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let pdf = dir.path().join("square.pdf");
+    std::fs::write(
+        &pdf,
+        include_bytes!("../../flatcraft-import/tests/fixtures/square_20mm.pdf"),
+    )
+    .unwrap();
+    let id = s
+        .lock()
+        .unwrap()
+        .execute("object.import", json!({ "path": pdf }), Origin::User)
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let picker = FakePicker::default();
+    let mut h = harness_with(&dir, s.clone(), |a| a.with_file_picker(picker.clone()));
+    to_prepare(&mut h);
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(common::app_mut(&mut h), &ctx);
+    let o = snap.objects.iter().find(|o| o.id == id).unwrap();
+    assert_eq!(
+        flatcraft::ui::objects::kind_of(o),
+        (flatcraft::ui::icons::Icon::SvgFile, "PDF")
+    );
+    assert_eq!(
+        h.query_all_by_role(Role::Image)
+            .filter(|n| n.accesskit_node().label().as_deref() == Some("PDF"))
+            .count(),
+        1,
+        "the Objects row shows the PDF kind"
+    );
+    let doc_id = s.lock().unwrap().doc().id();
+    common::app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::Reconnect { doc_id, id }]);
+    h.run_plan();
+    let reqs = picker.requests.lock().unwrap();
+    assert_eq!(reqs.len(), 1);
+    let names: Vec<&str> = reqs[0].filters.iter().map(|f| f.0.as_str()).collect();
+    assert_eq!(names, ["PDF"], "{:?}", reqs[0].filters);
+    assert_eq!(reqs[0].filters[0].1, vec!["pdf".to_string()]);
 }
