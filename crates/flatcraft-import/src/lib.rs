@@ -20,6 +20,28 @@ pub enum ImportError {
     UnpacksTooLarge,
     #[error("{}", image_too_large_text(*width, *height))]
     ImageTooLarge { width: u32, height: u32 },
+    /// A picture in a PDF that unpacks to more than
+    /// [`pdf::MAX_IMAGE_BYTES`].
+    #[error(
+        "A picture in this PDF is too large to read (more than 512 MB unpacked). FlatCraft cuts only the lines of a PDF, so save it without the pictures and try again."
+    )]
+    PdfImageTooLarge,
+}
+
+impl ImportError {
+    /// The error as a sentence about pasted data: the texts that name a
+    /// file say "The pasted data" instead.
+    pub fn pasted_text(&self) -> String {
+        match self {
+            ImportError::Parse(detail) => format!(
+                "The pasted data could not be read: {}.",
+                detail.trim_end().trim_end_matches('.')
+            ),
+            ImportError::TooLarge => "The pasted data is larger than 50 MB.".into(),
+            ImportError::UnpacksTooLarge => "The pasted data unpacks to more than 50 MB.".into(),
+            ImportError::ImageTooLarge { .. } | ImportError::PdfImageTooLarge => self.to_string(),
+        }
+    }
 }
 
 /// Something the importer could not honour. The import still succeeds.
@@ -87,6 +109,35 @@ mod tests {
         assert_eq!(texts[2], "The file unpacks to more than 50 MB.");
         for t in &texts {
             assert!(t.starts_with(char::is_uppercase) && t.ends_with('.'), "{t}");
+        }
+    }
+
+    /// Pasted data was never a file, so its texts never say "file".
+    #[test]
+    fn pasted_texts_name_no_file() {
+        let errors = [
+            ImportError::Parse("bad tag".into()),
+            ImportError::TooLarge,
+            ImportError::UnpacksTooLarge,
+            ImportError::ImageTooLarge {
+                width: 20000,
+                height: 10,
+            },
+            ImportError::PdfImageTooLarge,
+        ];
+        assert_eq!(
+            errors[0].pasted_text(),
+            "The pasted data could not be read: bad tag."
+        );
+        assert_eq!(
+            errors[1].pasted_text(),
+            "The pasted data is larger than 50 MB."
+        );
+        for e in &errors {
+            let t = e.pasted_text();
+            assert!(!t.to_lowercase().contains("file"), "{t}");
+            assert!(t.starts_with(char::is_uppercase) && t.ends_with('.'), "{t}");
+            assert!(!t.contains('\u{2014}'), "{t}");
         }
     }
 }

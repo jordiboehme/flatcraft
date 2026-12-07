@@ -11,3 +11,5 @@ Made once by a small generator that is not kept in the repository.
 - `dot_200dpi.tif`: the same pixels as an 8-bit grey TIFF with XResolution 200/1 and ResolutionUnit 2 (inch), written with the `tiff` crate's encoder.
 - `clipped_page.svg`: written by hand. A 50 x 50 mm page with a 10 mm square in a group clipped to the whole page, and a 20 mm square in a group clipped to its left half.
 - `circle_clip.svg`: written by hand. A 20 mm square in a group clipped to a circle whose box holds the square, yet cuts its corners.
+- `root_without_size.svg`: written by hand. A root with a viewBox but no width and height, and a 10 x 10 rect inside.
+- `root_10_by_10.svg`: written by hand. The same with width="10" and height="10" on the root.
