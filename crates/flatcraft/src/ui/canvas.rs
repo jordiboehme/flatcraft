@@ -1280,6 +1280,21 @@ fn activate_step_of(snap: &Snapshot, id: u64, actions: &mut Vec<Action>) {
     }
 }
 
+/// True if object `id` is in the active step and every selected object
+/// is in its step too: only then may a Shift click add it to the
+/// selection.
+fn same_step_as_selection(snap: &Snapshot, id: u64) -> bool {
+    let Some(o) = snap.object(id) else {
+        return false;
+    };
+    snap.in_active_step(o)
+        && snap
+            .selection
+            .iter()
+            .filter_map(|i| snap.object(*i))
+            .all(|s| s.step == o.step)
+}
+
 /// The last answer of [`under_inside`] and what it read: the hover asks
 /// every frame, and finding the nearest line reads every ring.
 #[derive(Debug, Clone, Default)]
@@ -1667,6 +1682,7 @@ pub fn show(
                 if !ids.iter().any(|i| snap.selection.contains(i)) {
                     st.entered = inside.map(|g| (snap.doc_id, g));
                 }
+                activate_step_of(snap, id, actions);
                 context_menu::target(snap, Some(ids), actions)
             }
             Hit::Handle(_) | Hit::Rotate(_) | Hit::Point(_) => {
@@ -3389,6 +3405,8 @@ fn pointer(
                     // Cmd (Ctrl) picks one member and drags it alone, even out
                     // of a selected group.
                     let ids: Vec<u64> = if snap.selection.contains(&id) && !deep_click(mods) {
+                        // A selection an agent made in another step.
+                        activate_step_of(snap, id, actions);
                         snap.selection.iter().copied().collect()
                     } else {
                         let (ids, inside) = pick(snap, st, id, deep_click(mods));
@@ -3721,7 +3739,9 @@ fn click_at(
             if let [row] = snap.units_of(&picked).as_slice() {
                 st.list_anchor = Some((doc_id, *row));
             }
-            if toggle {
+            // The selection never spans steps: Shift on an object of
+            // another step starts a new selection there.
+            if toggle && same_step_as_selection(snap, id) {
                 let unit: Vec<ObjectId> = picked.into_iter().map(ObjectId).collect();
                 combined(snap, &[unit], true)
             } else {

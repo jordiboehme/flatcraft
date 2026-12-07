@@ -255,6 +255,63 @@ fn click_on_another_step_makes_it_active() {
 }
 
 #[test]
+fn right_click_on_another_step_makes_it_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (_, b) = two_steps(&s);
+    let mut h = ready(&dir, s.clone());
+    let p = mm(&h, 85.0, 85.0);
+    h.event(egui::Event::PointerMoved(p));
+    h.run_plan();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert_eq!(selection(&s), [b]);
+    assert_eq!(active_step(&s), 2);
+}
+
+#[test]
+fn shift_click_on_another_step_starts_a_new_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (a, b) = two_steps(&s);
+    let mut h = ready(&dir, s.clone());
+    select(&s, &[a]);
+    h.run_plan();
+    let p = mm(&h, 85.0, 85.0);
+    h.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+    click_at(&mut h, p);
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.run_plan();
+    assert_eq!(selection(&s), [b], "the selection never spans steps");
+    assert_eq!(active_step(&s), 2);
+}
+
+#[test]
+fn dragging_a_selected_object_of_another_step_makes_it_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (_, b) = two_steps(&s);
+    let mut h = ready(&dir, s.clone());
+    // An agent selects b while step 1 is active.
+    exec_agent(&s, "object.select", json!({ "ids": [b] }));
+    h.run_plan();
+    assert_eq!(active_step(&s), 1);
+    let (from, to) = (mm(&h, 85.0, 85.0), mm(&h, 88.0, 85.0));
+    drag(&mut h, from, to);
+    wait_for_workers(&mut h);
+    assert_eq!(selection(&s), [b]);
+    assert_eq!(active_step(&s), 2);
+}
+
+#[test]
 fn rubber_band_takes_the_active_step_only() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
