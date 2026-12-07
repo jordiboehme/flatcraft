@@ -420,6 +420,71 @@ fn a_newer_copy_in_another_app_wins_over_the_object_clipboard() {
     assert_eq!(ids(&s).len(), 2);
 }
 
+/// A Copy whose write fails, or lands without FlatCraft's marker, still
+/// pastes its objects: the other app's older copy never wins (also with
+/// Cmd+V before the write is answered), until another app had the focus
+/// or the next Copy lands.
+#[test]
+fn a_copy_that_missed_the_clipboard_still_pastes_the_objects() {
+    for broken in ["the write fails", "the marker is left out"] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = text_session(&dir);
+        let sq = import_square(&s);
+        select(&s, &[sq]);
+        let fake = FakeClipboard::working();
+        fake.copy_in_other_app(&[], Some("Hello"));
+        if broken == "the write fails" {
+            fake.state().fail_writes = true;
+        } else {
+            fake.state().drop_marker = true;
+        }
+        let mut h = rig(&dir, &s, &fake, false);
+        press(&mut h, Modifiers::COMMAND, Key::C);
+        press(&mut h, Modifiers::COMMAND, Key::V);
+        wait_for_paste(&mut h);
+        assert_eq!(ids(&s).len(), 2, "{broken}");
+        assert_eq!(newest(&s).0["name"], "square", "{broken}");
+        // Another app had the focus: what the clipboard holds wins again.
+        h.event(egui::Event::WindowFocused(false));
+        h.run_plan();
+        h.event(egui::Event::WindowFocused(true));
+        h.run_plan();
+        wait_for_clipboard(&mut h);
+        press(&mut h, Modifiers::COMMAND, Key::V);
+        wait_for_paste(&mut h);
+        let (o, _) = newest(&s);
+        if broken == "the write fails" {
+            assert_eq!(o["name"], "Hello", "{broken}: {o}");
+        } else {
+            // The shapes the write left are pasted as another app's.
+            assert_eq!(o["name"], "Pasted SVG", "{broken}: {o}");
+        }
+    }
+}
+
+/// The next Copy that lands ends the fallback.
+#[test]
+fn a_copy_that_lands_ends_the_fallback_to_the_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let sq = import_square(&s);
+    select(&s, &[sq]);
+    let fake = FakeClipboard::working();
+    fake.state().fail_writes = true;
+    let mut h = rig(&dir, &s, &fake, false);
+    press(&mut h, Modifiers::COMMAND, Key::C);
+    wait_for_clipboard(&mut h);
+    fake.state().fail_writes = false;
+    press(&mut h, Modifiers::COMMAND, Key::C);
+    wait_for_clipboard(&mut h);
+    // Another app copies without taking the focus (a clipboard tool).
+    fake.copy_in_other_app(&[], Some("Hello"));
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    let (o, _) = newest(&s);
+    assert_eq!(o["name"], "Hello", "{o}");
+}
+
 #[test]
 fn a_marker_from_another_flatcraft_pastes_its_svg() {
     let dir = tempfile::tempdir().unwrap();
@@ -762,6 +827,30 @@ fn a_pixelmator_copy_pastes_the_picture_not_the_file_link() {
     assert_eq!(o["kind"], "raster", "{o}");
     assert_eq!(o["name"], "Pasted picture", "{o}");
     assert_eq!(ids(&s).len(), 1);
+}
+
+/// Keynote and Preview copy a photo as a PDF that only holds the photo,
+/// next to the photo itself: Cmd+V pastes the photo, not an empty PDF.
+#[test]
+fn shapes_with_no_cut_lines_give_way_to_the_picture_next_to_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let fake = FakeClipboard::working();
+    let pdf = flatcraft_import::pdf::testing::picture_pdf(8, 8);
+    fake.copy_in_other_app(&[("com.adobe.pdf", &pdf), ("public.tiff", DOT_TIFF)], None);
+    let mut h = rig(&dir, &s, &fake, false);
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    assert_eq!(ids(&s).len(), 1);
+    let (o, _) = newest(&s);
+    assert_eq!(o["name"], "Pasted picture", "{o}");
+    // The PDF alone: the card, and nothing comes in.
+    fake.copy_in_other_app(&[("com.adobe.pdf", &pdf)], None);
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    assert_eq!(ids(&s).len(), 1);
+    let (title, _) = toast_texts(&h).last().cloned().expect("a card");
+    assert_eq!(title, "Nothing FlatCraft can paste");
 }
 
 #[test]
@@ -1154,10 +1243,16 @@ fn paste_as_is_dimmed_with_one_kind_or_nothing() {
     for (text, why) in [
         (Some("Hello"), sysclip::ONE_KIND),
         (None, flatcraft::ui::clipboard::NOTHING_ANYWHERE),
+        // A clipboard that cannot be read: nothing is known about it.
+        (Some("unreadable"), sysclip::CLIPBOARD_UNKNOWN),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let s = session(&dir);
-        let fake = FakeClipboard::working();
+        let fake = if text == Some("unreadable") {
+            FakeClipboard::unavailable()
+        } else {
+            FakeClipboard::working()
+        };
         fake.copy_in_other_app(&[], text);
         let mut h = rig(&dir, &s, &fake, false);
         mat_menu(&mut h);
@@ -1197,6 +1292,29 @@ fn paste_as_pdf_when_svg_is_also_there() {
     // Where Paste puts it: its place on its page, as Import.
     let want = imported_box(&dir, "square.pdf", SQUARE_PDF);
     assert!(close(b, want, 1e-6), "{b:?} vs {want:?}");
+}
+
+/// A row picked after another app copied something else says the
+/// clipboard changed, not that it holds something unreadable.
+#[test]
+fn a_paste_as_row_whose_kind_is_gone_says_the_clipboard_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(
+        &[(WRITE_NAMES.svg, SQUARE_20), (WRITE_NAMES.pdf, SQUARE_PDF)],
+        None,
+    );
+    let mut h = rig(&dir, &s, &fake, false);
+    mat_menu(&mut h);
+    open_paste_as(&mut h);
+    fake.copy_in_other_app(&[], Some("Hello"));
+    pick(&mut h, "Shapes (PDF)");
+    wait_for_paste(&mut h);
+    assert!(ids(&s).is_empty());
+    let (title, detail) = toast_texts(&h).last().cloned().expect("a card");
+    assert_eq!(title, sysclip::CHANGED);
+    assert_eq!(detail.as_deref(), Some(sysclip::CHANGED_CARD));
 }
 
 #[test]

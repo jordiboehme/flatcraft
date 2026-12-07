@@ -266,15 +266,15 @@ pub struct PasteRequest {
 pub enum Read {
     /// FlatCraft's own objects: `object.paste`.
     Objects,
-    /// The params of an `object.paste_data` of `kind`.
-    Data {
-        kind: Kind,
-        params: serde_json::Value,
-    },
+    /// The params of an `object.paste_data`.
+    Data(serde_json::Value),
     /// The linked files Import takes, to import as a drop on the mat.
     Files(Vec<PathBuf>),
     /// Nothing FlatCraft can paste.
     Nothing(Unusable),
+    /// The kind "Paste as..." asked for is no longer on the clipboard:
+    /// another app copied since the menu looked.
+    Changed,
     /// The clipboard cannot be read.
     Unavailable,
 }
@@ -295,10 +295,13 @@ pub struct Look {
 ///   (`req.has_objects`), or a readable but empty clipboard with one, give
 ///   [`Read::Objects`].
 /// - Nothing usable gives [`Read::Nothing`] with the reason; a kind asked
-///   for that is not there, [`Unusable::Unknown`].
+///   for that is no longer there, [`Read::Changed`].
 /// - A format that is listed but cannot be read gives way to the next
-///   kind there; when none can be read, [`Unusable::Unknown`]. Never the
-///   older objects: another app copied last.
+///   kind there, and so does an SVG or PDF with no cut lines (a photo
+///   copied in Keynote or Preview comes as a PDF that only holds the
+///   picture, next to the picture itself); when none is left,
+///   [`Unusable::Unknown`]. Never the older objects: another app copied
+///   last.
 /// - Only file links give [`Read::Files`], the linked files Import takes
 ///   that are still there; none left gives [`Unusable::FileLink`].
 /// - Only a clipboard that cannot be read at all gives
@@ -325,8 +328,8 @@ pub fn read(clip: &mut dyn SystemClipboard, req: &PasteRequest, token: &[u8]) ->
         Want::As(k) => kinds.iter().copied().filter(|x| *x == k).collect(),
     };
     match tries.first() {
-        None if kinds.is_empty() => return Read::Nothing(offer::unusable(&found)),
-        None => return Read::Nothing(Unusable::Unknown),
+        None if matches!(req.want, Want::As(_)) => return Read::Changed,
+        None => return Read::Nothing(offer::unusable(&found)),
         Some(Kind::Objects) => return Read::Objects,
         // Looked at again: a file may be gone since the look.
         Some(Kind::Files) => {
@@ -367,12 +370,12 @@ pub fn read(clip: &mut dyn SystemClipboard, req: &PasteRequest, token: &[u8]) ->
     if let Some(g) = req.group_id {
         params["group_id"] = g.into();
     }
-    Read::Data { kind, params }
+    Read::Data(params)
 }
 
 /// What [`read`] sends for `kind`: the kind it goes as, the
 /// `object.paste_data` kind, the data and the font facts. An error when its
-/// format cannot be read.
+/// format cannot be read, or when it is an SVG or PDF with no cut lines.
 fn read_kind(
     clip: &mut dyn SystemClipboard,
     found: &Found,
@@ -393,8 +396,11 @@ fn read_kind(
             Some(name) => clip.buffer(name),
             None => text_of(cached, clip).map(String::into_bytes),
         }
+        .and_then(|b| cuts_something(false, b))
         .map(|b| (kind, "svg", data_of(&b), None)),
-        Kind::Pdf => buffer_of(clip, found, offer::PDF).map(|b| (kind, "pdf", data_of(&b), None)),
+        Kind::Pdf => buffer_of(clip, found, offer::PDF)
+            .and_then(|b| cuts_something(true, b))
+            .map(|b| (kind, "pdf", data_of(&b), None)),
         Kind::Picture => {
             let name = [offer::PNG, offer::TIFF, offer::JPEG]
                 .into_iter()
@@ -421,6 +427,17 @@ fn read_kind(
             }
         }),
         Kind::PlainText => text_of(cached, clip).map(|words| (kind, "text", words.into(), None)),
+    }
+}
+
+/// The bytes of an SVG, or a PDF (`pdf`), that gives cut lines; an
+/// error for one that gives none, so the next kind is tried. This reads
+/// it once more than the paste does, here on the worker.
+fn cuts_something(pdf: bool, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    if flatcraft_engine::paste::cuts_nothing(pdf, &bytes) {
+        Err("no cut lines".into())
+    } else {
+        Ok(bytes)
     }
 }
 
@@ -540,6 +557,16 @@ pub const PASTE_AS_CARD: &str = "Pick how to paste what is on the clipboard when
 /// Why "Paste as..." is dimmed with one kind on the clipboard.
 pub const ONE_KIND: &str = "The clipboard holds one kind of thing, so Paste does it already.";
 
+/// Why "Paste as..." is dimmed while FlatCraft cannot see what the
+/// clipboard holds (not looked at yet, or it cannot be read).
+pub const CLIPBOARD_UNKNOWN: &str = "FlatCraft cannot see what the clipboard holds right now, so there is nothing to pick from. Paste still brings in what you copied in FlatCraft.";
+
+/// The title of the card of a "Paste as..." row whose kind is gone.
+pub const CHANGED: &str = "The clipboard changed";
+
+/// What that card says.
+pub const CHANGED_CARD: &str = "What you picked is no longer on the clipboard: something else was copied since the menu opened. Open Paste as... again to see what is there now.";
+
 /// The row of `k` in "Paste as...".
 pub fn kind_label(k: Kind) -> &'static str {
     match k {
@@ -578,13 +605,15 @@ pub fn kind_card(k: Kind) -> &'static str {
     }
 }
 
-/// Why "Paste as..." is dimmed with the kinds of the last look (`offer`):
-/// there is nothing to pick with fewer than two. `None` when it can run.
+/// Why "Paste as..." is dimmed with the kinds of the last look (`offer`,
+/// `None` while unknown or unreadable): there is nothing to pick with
+/// fewer than two. `None` when it can run.
 pub fn paste_as_blocked(offer: Option<&[Kind]>) -> Option<&'static str> {
-    match offer.map_or(0, <[Kind]>::len) {
-        0 => Some(super::clipboard::NOTHING_ANYWHERE),
-        1 => Some(ONE_KIND),
-        _ => None,
+    match offer.map(<[Kind]>::len) {
+        None => Some(CLIPBOARD_UNKNOWN),
+        Some(0) => Some(super::clipboard::NOTHING_ANYWHERE),
+        Some(1) => Some(ONE_KIND),
+        Some(_) => None,
     }
 }
 
@@ -601,6 +630,8 @@ enum Job {
     Write(Box<CopySnapshot>, Vec<u8>),
     Look,
     Read(PasteRequest, Vec<u8>),
+    /// The window lost the focus.
+    FocusLost,
 }
 
 /// The clipboard worker: one thread, its jobs in order (first in, first
@@ -702,6 +733,13 @@ impl ClipWorker {
         self.send(Job::Look);
     }
 
+    /// The window lost the focus: another app may copy now, so a Copy
+    /// that missed the clipboard no longer keeps Paste on the objects
+    /// (see [`work`]).
+    pub fn focus_lost(&mut self) {
+        self.send(Job::FocusLost);
+    }
+
     /// Reads the clipboard for a Paste ([`read`] on the worker). The
     /// answer always comes, as [`Reply::Read`].
     pub fn read(&mut self, req: PasteRequest) {
@@ -757,6 +795,14 @@ impl ClipWorker {
 }
 
 /// The worker's loop: one job after another until the window goes.
+///
+/// A Copy whose write fails, or whose look right after does not find
+/// this window's marker (a write can say it worked and still leave a
+/// format out), missed the clipboard: the other app's older copy is
+/// still there. Until the window loses the focus (another app needs it
+/// to copy) or a Copy lands, Paste then takes the object clipboard; the
+/// worker keeps this itself, so a Paste queued right after the Copy
+/// already knows it.
 fn work(
     mut clip: Box<dyn SystemClipboard>,
     jobs: &mpsc::Receiver<Job>,
@@ -766,6 +812,8 @@ fn work(
 ) {
     // The last look sent: a look that found the same asks for no frame.
     let mut last: Option<Result<Look, String>> = None;
+    // The last Copy missed the clipboard.
+    let mut missed = false;
     for job in jobs {
         let (answer, changed) = match job {
             Job::Write(snap, token) => {
@@ -781,8 +829,17 @@ fn work(
                 })
                 .and_then(|r| r);
                 let looked = guarded_look(clip.as_mut());
+                let landed = looked
+                    .as_ref()
+                    .is_ok_and(|l| l.found.marker.as_deref() == Some(token.as_slice()));
+                missed = written.is_err() || !landed;
                 last = Some(looked.clone());
                 (vec![Reply::Written(written), Reply::Looked(looked)], true)
+            }
+            // An empty answer: the window counts every job's answer.
+            Job::FocusLost => {
+                missed = false;
+                (Vec::new(), false)
             }
             Job::Look => {
                 let looked = guarded_look(clip.as_mut());
@@ -793,10 +850,14 @@ fn work(
             // A read is always answered, and always asks for a frame: the
             // paste waits for it.
             Job::Read(req, token) => {
-                let got = guarded("reading the clipboard", || {
-                    read(clip.as_mut(), &req, &token)
-                })
-                .unwrap_or(Read::Unavailable);
+                let got = if missed && req.has_objects && req.want == Want::Paste {
+                    Read::Objects
+                } else {
+                    guarded("reading the clipboard", || {
+                        read(clip.as_mut(), &req, &token)
+                    })
+                    .unwrap_or(Read::Unavailable)
+                };
                 (vec![Reply::Read(req, got)], true)
             }
         };
@@ -1028,10 +1089,22 @@ mod tests {
         }
     }
 
-    fn data(read: Read) -> (Kind, serde_json::Value) {
+    fn data(read: Read) -> serde_json::Value {
         match read {
-            Read::Data { kind, params } => (kind, params),
+            Read::Data(params) => params,
             other => panic!("not data: {other:?}"),
+        }
+    }
+
+    /// The kind the params `p` paste.
+    fn kind_of(p: &serde_json::Value) -> Kind {
+        match p["kind"].as_str() {
+            Some("svg") => Kind::Svg,
+            Some("pdf") => Kind::Pdf,
+            Some("image") => Kind::Picture,
+            Some("text") if p["plain"] == true => Kind::PlainText,
+            Some("text") if p.get("font").is_some() => Kind::RichText,
+            _ => panic!("no kind: {p}"),
         }
     }
 
@@ -1045,8 +1118,8 @@ mod tests {
             text: Some("words".into()),
             ..Mem::default()
         };
-        let (kind, p) = data(read(&mut clip, &req(Want::Paste), b"tok"));
-        assert_eq!(kind, Kind::Svg);
+        let p = data(read(&mut clip, &req(Want::Paste), b"tok"));
+        assert_eq!(kind_of(&p), Kind::Svg);
         // Shapes keep the place on their page, as an import does.
         assert_eq!(
             p,
@@ -1058,35 +1131,69 @@ mod tests {
         // Inside an entered group they land in the view, and join it.
         let mut r = req(Want::Paste);
         r.group_id = Some(3);
-        let (_, p) = data(read(&mut clip, &r, b"tok"));
+        let p = data(read(&mut clip, &r, b"tok"));
         assert_eq!(p["at_mm"], serde_json::json!([10.0, 20.0]));
         assert_eq!(p["anchor"], "centre");
         assert_eq!(p["group_id"], 3);
         // Paste in place keeps the page's place, also in a group.
         r.in_place = true;
-        let (_, p) = data(read(&mut clip, &r, b"tok"));
+        let p = data(read(&mut clip, &r, b"tok"));
         assert!(p.get("at_mm").is_none(), "{p}");
         assert_eq!(p["group_id"], 3);
         // One kind asked for: that one, when it is there.
         let mut r = req(Want::As(Kind::Pdf));
         r.top_left = true;
         r.group_id = Some(7);
-        let (kind, p) = data(read(&mut clip, &r, b"tok"));
-        assert_eq!(kind, Kind::Pdf);
+        let p = data(read(&mut clip, &r, b"tok"));
+        assert_eq!(kind_of(&p), Kind::Pdf);
         assert_eq!(p["kind"], "pdf");
         assert_eq!(p["data"], flatcraft_engine::paste::data_param(b"%PDF-1.4"));
         assert_eq!(p["anchor"], "top_left");
         assert_eq!(p["group_id"], 7);
-        let (kind, p) = data(read(&mut clip, &req(Want::As(Kind::PlainText)), b"tok"));
-        assert_eq!(kind, Kind::PlainText);
+        let p = data(read(&mut clip, &req(Want::As(Kind::PlainText)), b"tok"));
+        assert_eq!(kind_of(&p), Kind::PlainText);
         assert_eq!(p["kind"], "text");
         assert_eq!(p["data"], "words");
         assert_eq!(p["plain"], true);
         // Text carries no place: it lands in the view.
         assert_eq!(p["at_mm"], serde_json::json!([10.0, 20.0]));
         assert_eq!(p["anchor"], "centre");
+        // A kind picked that is no longer there: the clipboard changed.
         assert_eq!(
             read(&mut clip, &req(Want::As(Kind::Picture)), b"tok"),
+            Read::Changed
+        );
+    }
+
+    #[test]
+    fn shapes_with_no_cut_lines_give_way_to_the_picture() {
+        use flatcraft_import::pdf::testing::picture_pdf;
+        // Keynote: a PDF that only holds the photo, and the photo.
+        let pdf = picture_pdf(8, 8);
+        let mut clip = Mem {
+            formats: vec![
+                (offer::PDF[0], pdf.clone()),
+                (offer::TIFF[0], DOT_TIFF.to_vec()),
+            ],
+            ..Mem::default()
+        };
+        let p = data(read(&mut clip, &req(Want::Paste), b"tok"));
+        assert_eq!(kind_of(&p), Kind::Picture);
+        assert_eq!(p["data"], flatcraft_engine::paste::data_param(DOT_TIFF));
+        // An SVG with no cut lines too: here the SVG of that PDF.
+        let svg = flatcraft_import::pdf::first_page_svg(&pdf).unwrap().svg;
+        clip.formats[0] = (offer::SVG[1], svg.into_bytes());
+        let p = data(read(&mut clip, &req(Want::Paste), b"tok"));
+        assert_eq!(kind_of(&p), Kind::Picture);
+        // Nothing left after it: the card, never an empty object.
+        clip.formats.truncate(1);
+        clip.formats[0] = (offer::PDF[0], pdf);
+        assert_eq!(
+            read(&mut clip, &req(Want::Paste), b"tok"),
+            Read::Nothing(Unusable::Unknown)
+        );
+        assert_eq!(
+            read(&mut clip, &req(Want::As(Kind::Pdf)), b"tok"),
             Read::Nothing(Unusable::Unknown)
         );
     }
@@ -1098,12 +1205,12 @@ mod tests {
             image: Some(b"png".to_vec()),
             ..Mem::default()
         };
-        let (kind, p) = data(read(&mut clip, &req(Want::Paste), b"tok"));
-        assert_eq!(kind, Kind::Picture);
+        let p = data(read(&mut clip, &req(Want::Paste), b"tok"));
+        assert_eq!(kind_of(&p), Kind::Picture);
         assert_eq!(p["kind"], "image");
         assert_eq!(p["data"], flatcraft_engine::paste::data_param(b"tiff"));
         clip.formats.clear();
-        let (_, p) = data(read(&mut clip, &req(Want::Paste), b"tok"));
+        let p = data(read(&mut clip, &req(Want::Paste), b"tok"));
         assert_eq!(p["data"], flatcraft_engine::paste::data_param(b"png"));
     }
 
@@ -1113,8 +1220,8 @@ mod tests {
             text: Some(String::from_utf8(SQUARE.to_vec()).unwrap()),
             ..Mem::default()
         };
-        let (kind, p) = data(read(&mut clip, &req(Want::Paste), b"tok"));
-        assert_eq!(kind, Kind::Svg);
+        let p = data(read(&mut clip, &req(Want::Paste), b"tok"));
+        assert_eq!(kind_of(&p), Kind::Svg);
         assert_eq!(p["data"], flatcraft_engine::paste::data_param(SQUARE));
     }
 
@@ -1125,8 +1232,8 @@ mod tests {
             text: Some("Hello".into()),
             ..Mem::default()
         };
-        let (kind, p) = data(read(&mut clip, &req(Want::Paste), b"tok"));
-        assert_eq!(kind, Kind::RichText);
+        let p = data(read(&mut clip, &req(Want::Paste), b"tok"));
+        assert_eq!(kind_of(&p), Kind::RichText);
         assert_eq!(p["kind"], "text");
         assert_eq!(p["data"], "Hello");
         assert_eq!(p["font"]["family"], "IBMPlexMonoVar-Bold");
@@ -1140,8 +1247,8 @@ mod tests {
             text: Some("Hello".into()),
             ..Mem::default()
         };
-        let (kind, p) = data(read(&mut clip, &req(Want::Paste), b"tok"));
-        assert_eq!(kind, Kind::PlainText);
+        let p = data(read(&mut clip, &req(Want::Paste), b"tok"));
+        assert_eq!(kind_of(&p), Kind::PlainText);
         assert_eq!(p["plain"], true);
         assert_eq!(p["data"], "Hello");
         assert!(p.get("font").is_none(), "{p}");
@@ -1178,8 +1285,8 @@ mod tests {
         }
         let mut r = req(Want::Paste);
         r.has_objects = true;
-        let (kind, p) = data(read(&mut NoRtf, &r, b"tok"));
-        assert_eq!(kind, Kind::PlainText);
+        let p = data(read(&mut NoRtf, &r, b"tok"));
+        assert_eq!(kind_of(&p), Kind::PlainText);
         assert_eq!(p["plain"], true);
         assert_eq!(p["data"], "Hello");
     }
@@ -1215,8 +1322,8 @@ mod tests {
         }
         let mut r = req(Want::Paste);
         r.has_objects = true;
-        let (kind, p) = data(read(&mut NoSvg, &r, b"tok"));
-        assert_eq!(kind, Kind::PlainText);
+        let p = data(read(&mut NoSvg, &r, b"tok"));
+        assert_eq!(kind_of(&p), Kind::PlainText);
         assert_eq!(p["data"], "Hello");
         // Paste as... SVG: only that one, so the card.
         assert_eq!(
@@ -1325,8 +1432,8 @@ mod tests {
             ],
         );
         clip.image = Some(b"png".to_vec());
-        let (kind, p) = data(read(&mut clip, &req(Want::Paste), b"tok"));
-        assert_eq!(kind, Kind::Picture);
+        let p = data(read(&mut clip, &req(Want::Paste), b"tok"));
+        assert_eq!(kind_of(&p), Kind::Picture);
         assert_eq!(p["kind"], "image");
         assert_eq!(p["data"], flatcraft_engine::paste::data_param(DOT_TIFF));
         assert_eq!(p["anchor"], "centre");
@@ -1449,7 +1556,7 @@ mod tests {
     #[test]
     fn paste_as_waits_for_two_kinds() {
         use super::super::clipboard::NOTHING_ANYWHERE;
-        assert_eq!(paste_as_blocked(None), Some(NOTHING_ANYWHERE));
+        assert_eq!(paste_as_blocked(None), Some(CLIPBOARD_UNKNOWN));
         assert_eq!(paste_as_blocked(Some(&[])), Some(NOTHING_ANYWHERE));
         assert_eq!(paste_as_blocked(Some(&[Kind::Svg])), Some(ONE_KIND));
         assert_eq!(paste_as_blocked(Some(&[Kind::Svg, Kind::Pdf])), None);
@@ -1474,11 +1581,14 @@ mod tests {
                 "File, imported"
             ]
         );
-        for text in all
-            .map(kind_card)
-            .into_iter()
-            .chain([PASTE_AS, PASTE_AS_CARD, ONE_KIND])
-        {
+        for text in all.map(kind_card).into_iter().chain([
+            PASTE_AS,
+            PASTE_AS_CARD,
+            ONE_KIND,
+            CLIPBOARD_UNKNOWN,
+            CHANGED,
+            CHANGED_CARD,
+        ]) {
             assert!(!text.contains('\u{2014}'), "{text}");
         }
     }

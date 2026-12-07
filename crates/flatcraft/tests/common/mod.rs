@@ -449,6 +449,11 @@ pub struct FakeState {
     pub paths: Vec<String>,
     /// Formats that are listed but whose bytes cannot be read.
     pub unreadable: Vec<String>,
+    /// Every write fails and changes nothing.
+    pub fail_writes: bool,
+    /// A write says it worked but leaves FlatCraft's marker out, as a
+    /// Windows clipboard may when one format cannot be set.
+    pub drop_marker: bool,
     /// The format names of each write, in order.
     pub writes: Vec<Vec<String>>,
     /// The thread each write ran on.
@@ -550,6 +555,14 @@ impl SystemClipboard for FakeClipboard {
 
     fn write(&mut self, items: Vec<(String, Vec<u8>)>, text: Option<String>) -> Result<(), String> {
         let mut g = self.open()?;
+        if g.fail_writes {
+            return Err("the clipboard is busy".into());
+        }
+        let items: Vec<_> = if g.drop_marker {
+            items.into_iter().filter(|(n, _)| n != MARKER).collect()
+        } else {
+            items
+        };
         g.writes
             .push(items.iter().map(|(n, _)| n.clone()).collect());
         g.write_threads

@@ -1679,7 +1679,7 @@ impl FlatCraftApp {
             sysclip::Read::Objects => {
                 self.run_on(req.doc_id, "object.paste", clipboard::paste_params(req));
             }
-            sysclip::Read::Data { params, .. } => {
+            sysclip::Read::Data(params) => {
                 self.run_on(req.doc_id, "object.paste_data", params);
             }
             // Only into the document the Paste was for, as `run_on`.
@@ -1690,6 +1690,9 @@ impl FlatCraftApp {
             sysclip::Read::Nothing(u) => {
                 let (title, detail) = sysclip::nothing_usable_text(u);
                 self.toast(Toast::info(title).with_detail(detail));
+            }
+            sysclip::Read::Changed => {
+                self.toast(Toast::info(sysclip::CHANGED).with_detail(sysclip::CHANGED_CARD));
             }
             sysclip::Read::Unavailable if req.has_objects => {
                 self.run_on(req.doc_id, "object.paste", clipboard::paste_params(req));
@@ -4011,12 +4014,20 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         ctx.input_mut(|i| i.events.extend(events));
     }
     dropped_files(&ctx, &app.tokens, &mut actions);
-    let focused = ctx.input(|i| {
-        i.raw
-            .events
-            .iter()
-            .any(|e| matches!(e, egui::Event::WindowFocused(true)))
-    });
+    let focus_event = |want: bool| {
+        ctx.input(|i| {
+            i.raw
+                .events
+                .iter()
+                .any(|e| matches!(e, egui::Event::WindowFocused(f) if *f == want))
+        })
+    };
+    let focused = focus_event(true);
+    // Another app may copy now: a Copy that missed the clipboard no
+    // longer keeps Paste on the objects.
+    if focus_event(false) {
+        app.sysclip.focus_lost();
+    }
     // A copy in another app takes the focus away, so a look when it comes
     // back (and when a right-click menu opens) keeps Paste's dims and
     // Paste as... current without a timer.
