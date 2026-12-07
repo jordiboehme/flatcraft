@@ -21,6 +21,7 @@ pub mod project;
 pub mod selection;
 pub mod shapes;
 pub mod sources;
+pub mod steps;
 pub mod text;
 pub mod tools;
 

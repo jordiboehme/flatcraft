@@ -30,6 +30,7 @@ pub mod session;
 pub mod shapes;
 pub mod simulate;
 pub mod snapping;
+pub mod steps;
 pub mod text;
 pub mod thumbnails;
 pub mod troubleshoot;

@@ -41,6 +41,15 @@ pub(crate) fn carry_cut_alone(before: &Document, after: &mut Document) {
     }
 }
 
+/// Carries the step view (the active and the hidden steps) from
+/// `before`, the document as it is, into `after`, the one undo or redo
+/// brings back: showing a step is no undo step, so undo never changes
+/// which step the person works on. A step `after` does not have falls
+/// back to the first step when it is read ([`Document::active_step`]).
+pub(crate) fn carry_step_view(before: &Document, after: &mut Document) {
+    after.step_view = before.step_view.clone();
+}
+
 fn run_undo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, CommandError> {
     let st = history_target(s, p.doc_id)?;
     let current = st.document.clone();
@@ -49,6 +58,7 @@ fn run_undo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, Comma
         .undo(current)
         .ok_or_else(|| CommandError::Refused("there is nothing to undo".into()))?;
     carry_cut_alone(&st.document, &mut previous);
+    carry_step_view(&st.document, &mut previous);
     // An Auto-copy group selected whole stays selected whole when the
     // step brings copies back.
     let whole = copies::whole_selected(&st.document, &st.selection);
@@ -78,6 +88,7 @@ fn run_redo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, Comma
         .redo(current)
         .ok_or_else(|| CommandError::Refused("there is nothing to redo".into()))?;
     carry_cut_alone(&st.document, &mut next);
+    carry_step_view(&st.document, &mut next);
     // An Auto-copy group selected whole stays selected whole when the
     // step brings copies back.
     let whole = copies::whole_selected(&st.document, &st.selection);

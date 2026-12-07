@@ -335,6 +335,7 @@ fn run_text(s: &mut Session, p: TextParams, _: Origin) -> Result<Value, CommandE
     let doc = &mut s.doc_mut().document;
     let id = doc.take_id();
     o.id = id;
+    o.step = crate::steps::active(doc);
     doc.objects.push(o);
     let st = s.doc_mut();
     st.selection.clear();

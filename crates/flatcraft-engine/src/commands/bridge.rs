@@ -175,6 +175,14 @@ pub(crate) fn bridged_cut(
     )
 }
 
+/// The objects of `hosts` in the step of the bridge `id`: a bridge only
+/// holds objects of its own step.
+pub(crate) fn own_step(doc: &Document, id: ObjectId, mut hosts: Vec<ObjectId>) -> Vec<ObjectId> {
+    let step = doc.get(id).map(|o| o.step);
+    hosts.retain(|h| doc.get(*h).map(|o| o.step) == step);
+    hosts
+}
+
 /// The objects the bridge `id` of `doc` holds as it is now: the hosts of
 /// its used spans (see [`crate::bridge::span::hosts`]).
 pub fn bridge_hosts(
@@ -183,10 +191,11 @@ pub fn bridge_hosts(
     seed: Option<Arc<CutGeometry>>,
     id: ObjectId,
 ) -> Vec<ObjectId> {
-    bridged_cut(doc, knife, seed)
+    let hosts = bridged_cut(doc, knife, seed)
         .bridges
         .as_ref()
-        .map_or_else(Vec::new, |l| l.hosts_of(id))
+        .map_or_else(Vec::new, |l| l.hosts_of(id));
+    own_step(doc, id, hosts)
 }
 
 /// Puts the new bridge `o` into `doc` in front of everything in its
@@ -289,15 +298,12 @@ fn run_add(s: &mut Session, p: AddBridgeParams, _: Origin) -> Result<Value, Comm
     let doc = &mut s.doc_mut().document;
     let name = bridge_object::free_name(doc);
     let id = doc.take_id();
-    doc.objects.push(bridge_object::new_object(
-        id,
-        name,
-        &p.points_mm,
-        p.width_mm,
-    ));
+    let mut new = bridge_object::new_object(id, name, &p.points_mm, p.width_mm);
+    new.step = crate::steps::active(doc);
+    doc.objects.push(new);
     let cut = bridged_cut(doc, knife, seed);
     let layer = cut.bridges.as_deref();
-    let hosts = layer.map_or_else(Vec::new, |l| l.hosts_of(id));
+    let hosts = own_step(doc, id, layer.map_or_else(Vec::new, |l| l.hosts_of(id)));
     let used = layer.map_or(0, |l| l.spans_used(id));
     let mut o = doc.remove(id).expect("added above");
     refuse_on_a_copy(doc, &hosts)?;
@@ -324,7 +330,7 @@ command!(
     mutates: true,
     params: AddBridgeParams,
     run: run_add,
-    description: "Draws a bridge: a strip across a cut that keeps the waste it crosses between two kept parts, so they stay joined. It holds a part to the sheet, like the middle of an O in a stencil, or joins cut-out letters into one piece. It only acts where it crosses waste, so it does no harm to draw it a little long. A bridge cuts nothing of its own: it changes the cuts of the shapes under it. Parameters: points_mm (the points of its line on the mat, [x, y] in mm each, 2 to 32 of them; the origin is the 0,0 of the grid printed on the mat, x right, y down) and width_mm (0.5 to 20, default 2). The new object is named \"Bridge 1\", \"Bridge 2\" and so on, put in front of everything in the group of the first object it holds (the top level without one) and selected, in one undo step. When that object is a member of an Auto-arrange or Auto-copy group on its own, it and the bridge are wrapped in a new plain group at its place, so they stay together as one member; on the source of an Auto-copy group every copy then gets a linked copy of the bridge. A bridge on a copy of an Auto-copy group (not its source) is refused with \"Draw the bridge on the first one. Every copy gets it.\" Its hosts are the objects it holds now; it is not made automatically, so Auto bridges never replaces it. Refused: fewer than 2 or more than 32 points, a point that is not a number, and a width out of range. Returns {id, hosts: [id] (the objects it holds), spans_used (how many places it holds: the stretches of waste it crosses from kept material to kept material), wrapped (the id of the new plain group, or null)}.",
+    description: "Draws a bridge: a strip across a cut that keeps the waste it crosses between two kept parts, so they stay joined. It holds a part to the sheet, like the middle of an O in a stencil, or joins cut-out letters into one piece. It only acts where it crosses waste, so it does no harm to draw it a little long. A bridge cuts nothing of its own: it changes the cuts of the shapes under it. Parameters: points_mm (the points of its line on the mat, [x, y] in mm each, 2 to 32 of them; the origin is the 0,0 of the grid printed on the mat, x right, y down) and width_mm (0.5 to 20, default 2). The new object is named \"Bridge 1\", \"Bridge 2\" and so on, put in front of everything in the group of the first object it holds (the top level without one) and selected, in one undo step. When that object is a member of an Auto-arrange or Auto-copy group on its own, it and the bridge are wrapped in a new plain group at its place, so they stay together as one member; on the source of an Auto-copy group every copy then gets a linked copy of the bridge. A bridge on a copy of an Auto-copy group (not its source) is refused with \"Draw the bridge on the first one. Every copy gets it.\" It goes into the active step (see steps.list) and holds only objects of that step. Its hosts are the objects it holds now; it is not made automatically, so Auto bridges never replaces it. Refused: fewer than 2 or more than 32 points, a point that is not a number, and a width out of range. Returns {id, hosts: [id] (the objects it holds), spans_used (how many places it holds: the stretches of waste it crosses from kept material to kept material), wrapped (the id of the new plain group, or null)}.",
 );
 
 // ---------------------------------------------------------------- object.set_bridge
@@ -411,10 +417,13 @@ fn run_set(s: &mut Session, p: SetBridgeParams, _: Origin) -> Result<Value, Comm
         .filter(|id| in_a_copy(doc, &tree, *id))
         .collect();
     for id in &changed {
-        let found = cut
-            .bridges
-            .as_ref()
-            .map_or_else(Vec::new, |l| l.hosts_of(*id));
+        let found = own_step(
+            doc,
+            *id,
+            cut.bridges
+                .as_ref()
+                .map_or_else(Vec::new, |l| l.hosts_of(*id)),
+        );
         if let Some(b) = doc.get_mut(*id).and_then(|o| o.bridge.as_mut()) {
             b.auto = false;
             b.hosts = found.clone();
@@ -495,15 +504,24 @@ fn auto_chosen(s: &Session, ids: &[u64]) -> Result<Vec<ObjectId>, CommandError> 
 /// window's preview asks here too, so it holds the same islands as the
 /// command.
 pub fn auto_chosen_in(doc: &Document, given: &[u64]) -> Result<Vec<ObjectId>, CommandError> {
-    let all = if given.is_empty() {
+    // The new bridges go into the active step and hold its objects only.
+    let step = crate::steps::active(doc);
+    let all: Vec<ObjectId> = if given.is_empty() {
         doc.objects
             .iter()
-            .filter(|o| o.visible)
+            .filter(|o| o.visible && o.step == step)
             .map(|o| o.id)
             .collect()
     } else {
         super::expand_ids(doc, given)?
     };
+    if all
+        .iter()
+        .filter_map(|id| doc.get(*id))
+        .any(|o| o.step != step)
+    {
+        return Err(CommandError::Refused(crate::steps::BRIDGE.into()));
+    }
     let tree = doc.tree();
     Ok(all
         .into_iter()
@@ -543,6 +561,7 @@ fn run_auto(s: &mut Session, p: AutoBridgesParams, _: Origin) -> Result<Value, C
             let name = bridge_object::free_name(doc);
             let id = doc.take_id();
             let mut o = bridge_object::new_object(id, name, &b.points_mm, p.width_mm);
+            o.step = crate::steps::active(doc);
             if let Some(x) = o.bridge.as_mut() {
                 x.auto = true;
             }
@@ -552,10 +571,13 @@ fn run_auto(s: &mut Session, p: AutoBridgesParams, _: Origin) -> Result<Value, C
         if !ids.is_empty() {
             let cut = bridged_cut(doc, knife, seed);
             for (k, id) in ids.into_iter().enumerate() {
-                let hosts = cut
-                    .bridges
-                    .as_ref()
-                    .map_or_else(Vec::new, |l| l.hosts_of(id));
+                let hosts = own_step(
+                    doc,
+                    id,
+                    cut.bridges
+                        .as_ref()
+                        .map_or_else(Vec::new, |l| l.hosts_of(id)),
+                );
                 let mut o = doc.remove(id).expect("added above");
                 if let Some(b) = o.bridge.as_mut() {
                     b.hosts = hosts.clone();
@@ -599,5 +621,5 @@ command!(
     mutates: true,
     params: AutoBridgesParams,
     run: run_auto,
-    description: "Adds bridges (see object.add_bridge) that hold every island of the chosen objects, in one undo step. An island is a part that falls out when it is cut: the middle of an O in a stencil, a piece inside a hole of another piece (a dot inside a ring), and with join_pieces every separate piece but the largest (so cut-out letters become one piece). It finds islands on any material and reads the cut with the bridges already there, so a part held by a bridge is no island. Each bridge is a straight line from the island across the waste to kept material, at most 50 mm long, running 1 mm into the kept material at each end. Islands are joined one by one to what is already held, the largest first, so a ring in a ring is held through its neighbour and everything ends up joined to the sheet (for pieces only, to the largest piece). Parameters: ids (objects or groups; empty means the current selection, and with nothing selected every visible object; bridges and the copies of an Auto-copy group are left out, since the copies take their source's bridges), width_mm (0.5 to 20, default 2), direction (shortest, default: the shortest way across; horizontal or vertical: along x or y through the middle half of each island), per_island (1 or 2, default 2: 1 holds each island once, 2 puts the second bridge on the opposite side, at least 90 degrees away from the first; when there is no place for it the island gets one), join_pieces (default false), replace (default true: the bridges Auto bridges made before that hold any of these objects are deleted in the same step and the cut is read without them; bridges drawn or changed by hand always stay), dry_run (default false: only work out where the bridges go; nothing changes and no undo step is recorded). New bridges count as made by Auto bridges (auto true), are named like object.add_bridge's and go in front in the group of the first object they hold. Running it twice gives the same bridges. Returns {bridges: [{id (null on a dry run), points_mm: [[x, y], [x, y]] (mat mm), width_mm, island (an index into the islands found)}], islands (how many it found), unreached: [{object_id, at_mm: [x, y]}] (islands no bridge reaches: more than 50 mm of waste away, or no straight way across; move them or draw a bridge by hand), replaced: [id]}.",
+    description: "Adds bridges (see object.add_bridge) that hold every island of the chosen objects, in one undo step. The bridges go into the active step (see steps.list) and work on its objects only: with nothing chosen, on its visible objects; ids or a selection with objects of another step are refused with \"A bridge only holds objects of its own step.\" An island is a part that falls out when it is cut: the middle of an O in a stencil, a piece inside a hole of another piece (a dot inside a ring), and with join_pieces every separate piece but the largest (so cut-out letters become one piece). It finds islands on any material and reads the cut with the bridges already there, so a part held by a bridge is no island. Each bridge is a straight line from the island across the waste to kept material, at most 50 mm long, running 1 mm into the kept material at each end. Islands are joined one by one to what is already held, the largest first, so a ring in a ring is held through its neighbour and everything ends up joined to the sheet (for pieces only, to the largest piece). Parameters: ids (objects or groups; empty means the current selection, and with nothing selected every visible object; bridges and the copies of an Auto-copy group are left out, since the copies take their source's bridges), width_mm (0.5 to 20, default 2), direction (shortest, default: the shortest way across; horizontal or vertical: along x or y through the middle half of each island), per_island (1 or 2, default 2: 1 holds each island once, 2 puts the second bridge on the opposite side, at least 90 degrees away from the first; when there is no place for it the island gets one), join_pieces (default false), replace (default true: the bridges Auto bridges made before that hold any of these objects are deleted in the same step and the cut is read without them; bridges drawn or changed by hand always stay), dry_run (default false: only work out where the bridges go; nothing changes and no undo step is recorded). New bridges count as made by Auto bridges (auto true), are named like object.add_bridge's and go in front in the group of the first object they hold. Running it twice gives the same bridges. Returns {bridges: [{id (null on a dry run), points_mm: [[x, y], [x, y]] (mat mm), width_mm, island (an index into the islands found)}], islands (how many it found), unreached: [{object_id, at_mm: [x, y]}] (islands no bridge reaches: more than 50 mm of waste away, or no straight way across; move them or draw a bridge by hand), replaced: [id]}.",
 );

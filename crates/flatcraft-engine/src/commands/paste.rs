@@ -393,6 +393,7 @@ fn run_paste_data(s: &mut Session, p: PasteDataParams, _: Origin) -> Result<Valu
     };
     let (id, mut out) = added;
     object_mut(&mut s.doc_mut().document, id)?.link = None;
+    crate::steps::place_new(&mut s.doc_mut().document, &[id]);
     // Without at_mm an SVG or PDF stays where the import put it (its
     // place on its page, moved into the cutting area when it lies
     // outside), a FlatCraft copy goes back where it was, and a picture or

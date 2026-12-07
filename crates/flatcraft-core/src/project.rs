@@ -103,6 +103,8 @@ pub enum ProjectError {
         "The project file is not valid: '{name}' is a projection in the same step as its original."
     )]
     ProjectionInSourceStep { name: String },
+    #[error("The project file is not valid: step {id} is listed twice.")]
+    DuplicateStep { id: u32 },
     #[error("The project file is not valid: it has {n} steps, and a project has at most 9.")]
     TooManySteps { n: usize },
     #[error("The project file is not valid: the test pattern '{name}' {why}")]
@@ -830,9 +832,15 @@ pub fn load_archive(archive: Archive) -> Result<(Document, Vec<ObjectId>), Proje
     Ok((doc, unlinked))
 }
 
-/// Every object is in a step of the job, and every projection follows an
-/// object that exists in another step.
+/// Every step is listed once, every object is in a step of the job, and
+/// every projection follows an object that exists in another step.
 fn check_steps(doc: &Document) -> Result<(), ProjectError> {
+    let mut seen = std::collections::BTreeSet::new();
+    for s in &doc.job.steps {
+        if !seen.insert(s.id) {
+            return Err(ProjectError::DuplicateStep { id: s.id.0 });
+        }
+    }
     for o in &doc.objects {
         if doc.job.step(o.step).is_none() {
             return Err(ProjectError::MissingStep {

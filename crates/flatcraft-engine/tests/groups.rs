@@ -797,8 +797,13 @@ fn every_command_that_takes_object_ids_takes_a_group_id() {
                 || v.pointer("/items/type") == Some(&json!("integer"))
         };
         let takes = ["ids", "id"].iter().any(|k| props.get(*k).is_some_and(int));
-        // The jobs commands take a job's id, not an object's.
-        if !takes || one_object.contains(&c.id()) || c.id().starts_with("jobs.") {
+        // The jobs and steps commands take a job's or a step's id, not
+        // an object's.
+        if !takes
+            || one_object.contains(&c.id())
+            || c.id().starts_with("jobs.")
+            || c.id().starts_with("steps.")
+        {
             continue;
         }
         let mut s = session(&d);

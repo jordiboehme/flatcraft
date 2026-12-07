@@ -880,6 +880,7 @@ fn break_one(doc: &mut Document, b: Breaking) -> (ObjectId, Vec<ObjectId>) {
         o.cut_enabled = orig.cut_enabled;
         o.cut = orig.cut;
         o.keep = orig.keep;
+        o.step = orig.step;
         o.parent = orig.parent;
         // Local 0,0 at the page's top-left, then the geometry its own SVG
         // gives, so an open or a reload builds the same in the same place.

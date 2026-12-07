@@ -94,6 +94,7 @@ fn run_group(s: &mut Session, p: GroupParams, _: Origin) -> Result<Value, Comman
             "{why} A group needs 2 or more objects or groups; a whole group counts as one."
         )));
     }
+    crate::steps::check_same_step(&s.doc().document, &units)?;
     let name = match &p.name {
         Some(n) => clean_name(n)?,
         None => s.doc().document.new_group_name(),
@@ -111,7 +112,7 @@ command!(
     mutates: true,
     params: GroupParams,
     run: run_group,
-    description: "Puts objects together in a new group, in one undo step (the window's Group, Cmd+G or Ctrl+G). A group acts as one object: it is selected, moved, scaled, turned, mirrored, aligned, distributed, packed by arrange.auto, duplicated, deleted and hidden as a whole, and the weed box per object puts one box around it. Every member keeps its own geometry, cut settings, visibility and place on the mat: grouping moves nothing, and is not the same as linked copies (object.copies). ids are objects or groups (a group id stands for the whole group); 2 or more of them are needed, a whole group counting as one. Groups can hold groups. The new group goes into the nearest group that holds all of them, or the top level. Objects picked inside an Auto-arrange group (see group.auto_arrange) make a plain group inside it, which that group then places as one piece. Objects picked inside an Auto-copy group (see group.auto_copy) cannot be grouped: refused with \"An Auto-copy group only holds copies of its own object.\" name (optional, one line) defaults to \"Group N\". Every command that takes object ids takes a group id too. An empty ids list means the current selection; the members become the selection. Returns {group_id, ids (what went into the group)}.",
+    description: "Puts objects together in a new group, in one undo step (the window's Group, Cmd+G or Ctrl+G). A group acts as one object: it is selected, moved, scaled, turned, mirrored, aligned, distributed, packed by arrange.auto, duplicated, deleted and hidden as a whole, and the weed box per object puts one box around it. Every member keeps its own geometry, cut settings, visibility and place on the mat: grouping moves nothing, and is not the same as linked copies (object.copies). ids are objects or groups (a group id stands for the whole group); 2 or more of them are needed, a whole group counting as one. Groups can hold groups. The new group goes into the nearest group that holds all of them, or the top level. Objects picked inside an Auto-arrange group (see group.auto_arrange) make a plain group inside it, which that group then places as one piece. Objects picked inside an Auto-copy group (see group.auto_copy) cannot be grouped: refused with \"An Auto-copy group only holds copies of its own object.\" name (optional, one line) defaults to \"Group N\". Objects of different steps (see steps.list) cannot be grouped: refused with \"Objects of different steps cannot be grouped. Move them into one step first.\", and an object cannot join a group of another step that way either (object.move_to_group, object.paste with group_id). Every command that takes object ids takes a group id too. An empty ids list means the current selection; the members become the selection. Returns {group_id, ids (what went into the group)}.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

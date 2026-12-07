@@ -1,0 +1,531 @@
+//! Steps: the runs of a job, each with its own tool, material and
+//! settings, and the objects in each (`steps.*`, `object.set_step`). See
+//! [`crate::steps`] for the rules.
+
+use std::collections::BTreeSet;
+
+use flatcraft_core::document::{
+    Document, MAX_STEPS, ObjectId, STEP_COLOURS, StepColour, StepId, Tool,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::group::clean_name;
+use super::profiles::{
+    Overrides, StrategyParam, WeedingParams, put_material, put_weeding, step_mut, weed_json,
+};
+use super::{NoParams, command, ids_json, profile_error, resolve_ids};
+use crate::session::{CommandError, Origin, Session};
+use crate::steps::{self, LAST, TOO_MANY, missing};
+
+/// The most characters a step's note holds.
+const MAX_NOTE_CHARS: usize = 2000;
+
+/// The row of step `id` in `steps.list`, `steps.add`, `steps.set`,
+/// `steps.show` and `document.state`.
+pub(crate) fn step_json(doc: &Document, id: StepId) -> Value {
+    let Some(step) = doc.job.step(id) else {
+        return Value::Null;
+    };
+    let objects = doc.objects.iter().filter(|o| o.step == id).count();
+    json!({
+        "id": step.id.0,
+        "name": step.name,
+        "colour": step.colour.0,
+        "tool": step.tool,
+        "material_id": step.material_id,
+        "speed": step.speed,
+        "force": step.force,
+        "passes": step.passes,
+        "blade_setting": step.blade_setting,
+        "note": step.note,
+        "pause_before": step.pause_before,
+        "mat_stays_loaded": step.mat_stays_loaded,
+        "strategy": step.strategy,
+        "weed": weed_json(&step.weed),
+        "objects": objects,
+        "hidden": doc.step_view.hidden.contains(&id),
+        "active": doc.active_step() == id,
+    })
+}
+
+/// Every step of `doc` in cut order, as [`step_json`] rows.
+pub(crate) fn steps_json(doc: &Document) -> Value {
+    Value::Array(doc.job.steps.iter().map(|s| step_json(doc, s.id)).collect())
+}
+
+// ---------------------------------------------------------------- steps.list
+
+fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandError> {
+    Ok(json!({ "steps": steps_json(&s.doc().document) }))
+}
+
+command!(
+    StepsList,
+    id: "steps.list",
+    title: "List steps",
+    mutates: false,
+    params: NoParams,
+    run: run_list,
+    description: concat!(
+        "Lists the steps of the active document in cut order. A step is one run of the job with its own tool, material and settings, like a layer: every object is in exactly one step, and the job cuts the steps one after the other, with a pause between them where the person can change the blade, the pen or the material. Use it to see which steps there are and which one is active before you add objects (new objects go into the active step). Returns {steps: [",
+        "{id, name, colour (0 to 8: one of the 9 step colours), tool: blade|pen, material_id, speed, force, passes (null: the material's value), blade_setting (1 to 10, or null: the material's hint), note (what the person does before this step), pause_before (true: the job waits for the person before this step), mat_stays_loaded (true: the mat stays in the machine after this step), strategy, weed: {box, margin_mm, per_object, lines, spacing_mm}, objects (how many objects are in it), hidden (true: the window does not draw it, but it is still cut), active (true: the step being edited, where new objects go)}",
+        "]}."
+    ),
+);
+
+// ---------------------------------------------------------------- steps.add
+
+/// What a step puts in the machine's tool holder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolParam {
+    /// A blade cuts.
+    Blade,
+    /// A pen draws.
+    Pen,
+}
+
+impl From<ToolParam> for Tool {
+    fn from(p: ToolParam) -> Self {
+        match p {
+            ToolParam::Blade => Tool::Blade,
+            ToolParam::Pen => Tool::Pen,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddParams {
+    /// The step's name, one line. Default "Step N" with the smallest free N.
+    pub name: Option<String>,
+    /// The id of the step the new one follows in the cut order, and takes its material, speed, force, passes and blade setting from. Default: the active step.
+    pub after: Option<u32>,
+    /// blade (default) or pen.
+    pub tool: Option<ToolParam>,
+    /// The material preset id (see profiles.list). Default: the material of the step it follows.
+    pub material_id: Option<String>,
+}
+
+fn run_add(s: &mut Session, p: AddParams, _: Origin) -> Result<Value, CommandError> {
+    let name = p.name.as_deref().map(clean_name).transpose()?;
+    let material = p
+        .material_id
+        .as_deref()
+        .map(|id| s.profiles.material(id).map_err(profile_error))
+        .transpose()?;
+    let doc = &s.doc().document;
+    if doc.job.steps.len() >= MAX_STEPS {
+        return Err(CommandError::Refused(TOO_MANY.into()));
+    }
+    let after = match p.after {
+        Some(id) => {
+            steps::exists(doc, StepId(id))?;
+            StepId(id)
+        }
+        None => steps::active(doc),
+    };
+    let mut step = doc.job.new_step(after);
+    if let Some(name) = name {
+        step.name = name;
+    }
+    if let Some(tool) = p.tool {
+        step.tool = tool.into();
+    }
+    if let Some(m) = material {
+        put_material(&mut step, &m.id);
+    }
+    let id = step.id;
+    let job = &mut s.doc_mut().document.job;
+    let at = job.index_of(after).map_or(job.steps.len(), |i| i + 1);
+    job.steps.insert(at, step);
+    Ok(step_json(&s.doc().document, id))
+}
+
+command!(
+    StepsAdd,
+    id: "steps.add",
+    title: "Add step",
+    mutates: true,
+    params: AddParams,
+    run: run_add,
+    description: concat!(
+        "Adds a step to the active document, in one undo step. Use it when part of the design needs another tool or material, or a pause: a pen drawing before the blade cuts around it, or a deeper cut through the backing after the person weeds and puts on transfer tape. The new step goes right after the step after (default: the active step) in the cut order and takes its material, speed, force, passes and blade setting. It gets the first step colour no other step uses, an empty note, a pause before it and the mat staying loaded after it. name defaults to \"Step N\" with the smallest free N; tool is blade (default) or pen; material_id picks another material, which clears the speed, force and passes it took over. The active step stays as it is: make the new one active with steps.show to put new objects into it. A project has at most 9 steps; a tenth is refused with \"A project has at most 9 steps.\" An after that names no step is refused with \"Step <id> does not exist.\" Returns the new step as steps.list lists it: ",
+        "{id, name, colour, tool, material_id, speed, force, passes, blade_setting, note, pause_before, mat_stays_loaded, strategy, weed, objects, hidden, active}",
+        "."
+    ),
+);
+
+// ---------------------------------------------------------------- steps.set
+
+/// A field that is present: `Some(None)` for `null`, `Some(Some(v))` for a
+/// value. A missing field stays `None` (`#[serde(default)]`).
+fn present<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetParams {
+    /// The step to change (see steps.list).
+    pub id: u32,
+    /// A new name, one line.
+    pub name: Option<String>,
+    /// The step colour, 0 to 8.
+    pub colour: Option<u32>,
+    /// blade or pen.
+    pub tool: Option<ToolParam>,
+    /// The material preset id (see profiles.list). A different material clears the step's speed, force and passes overrides first.
+    pub material_id: Option<String>,
+    /// Speed override; must be inside the plotter's speed_range. null removes it.
+    #[serde(default, deserialize_with = "present")]
+    pub speed: Option<Option<u32>>,
+    /// Force (blade pressure) override; must be inside the plotter's force_range. null removes it.
+    #[serde(default, deserialize_with = "present")]
+    pub force: Option<Option<u32>>,
+    /// Number of passes; must be inside the plotter's passes_range. null removes the override.
+    #[serde(default, deserialize_with = "present")]
+    pub passes: Option<Option<u32>>,
+    /// The setting of the blade cap for this step, 1 to 10. null: the material's hint.
+    #[serde(default, deserialize_with = "present")]
+    pub blade_setting: Option<Option<u32>>,
+    /// What the person does before this step, in plain words. Empty for none.
+    pub note: Option<String>,
+    /// true: the job waits for the person before this step.
+    pub pause_before: Option<bool>,
+    /// true: the mat stays in the machine after this step.
+    pub mat_stays_loaded: Option<bool>,
+    /// quality, fast or outlines_last (see job.set_strategy).
+    pub strategy: Option<StrategyParam>,
+    /// Weed box and weed lines, as job.set_weeding takes them (without step).
+    pub weed: Option<WeedingParams>,
+}
+
+/// "Blade setting {n} is out of range. Use 1 to 10."
+fn blade_setting(n: u32) -> Result<u8, CommandError> {
+    match u8::try_from(n) {
+        Ok(v) if (1..=10).contains(&v) => Ok(v),
+        _ => Err(CommandError::Refused(format!(
+            "Blade setting {n} is out of range. Use 1 to 10."
+        ))),
+    }
+}
+
+fn run_set(s: &mut Session, p: SetParams, _: Origin) -> Result<Value, CommandError> {
+    let id = StepId(p.id);
+    steps::exists(&s.doc().document, id)?;
+    let name = p.name.as_deref().map(clean_name).transpose()?;
+    let colour = match p.colour {
+        Some(c) if (c as usize) < STEP_COLOURS => Some(StepColour(c as u8)),
+        Some(c) => {
+            return Err(CommandError::InvalidParams(format!(
+                "colour {c} is out of range. Use 0 to {}.",
+                STEP_COLOURS - 1
+            )));
+        }
+        None => None,
+    };
+    let blade = p
+        .blade_setting
+        .map(|v| v.map(blade_setting).transpose())
+        .transpose()?;
+    if let Some(note) = &p.note
+        && note.chars().count() > MAX_NOTE_CHARS
+    {
+        return Err(CommandError::InvalidParams(format!(
+            "note must be at most {MAX_NOTE_CHARS} characters"
+        )));
+    }
+    let material = p
+        .material_id
+        .as_deref()
+        .map(|m| s.profiles.material(m).map_err(profile_error))
+        .transpose()?;
+    let overrides = Overrides::checked(s, p.speed, p.force, p.passes)?;
+    if p.weed.as_ref().is_some_and(|w| w.step.is_some()) {
+        return Err(CommandError::InvalidParams(
+            "weed takes no step: the step is id".into(),
+        ));
+    }
+    let step = step_mut(s, id)?;
+    if let Some(name) = name {
+        step.name = name;
+    }
+    if let Some(c) = colour {
+        step.colour = c;
+    }
+    if let Some(t) = p.tool {
+        step.tool = t.into();
+    }
+    if let Some(m) = material {
+        put_material(step, &m.id);
+    }
+    overrides.apply(step);
+    if let Some(b) = blade {
+        step.blade_setting = b;
+    }
+    if let Some(note) = p.note {
+        step.note = note;
+    }
+    if let Some(v) = p.pause_before {
+        step.pause_before = v;
+    }
+    if let Some(v) = p.mat_stays_loaded {
+        step.mat_stays_loaded = v;
+    }
+    if let Some(v) = p.strategy {
+        step.strategy = v.into();
+    }
+    if let Some(w) = &p.weed {
+        put_weeding(&mut step.weed, w)?;
+    }
+    Ok(step_json(&s.doc().document, id))
+}
+
+command!(
+    StepsSet,
+    id: "steps.set",
+    title: "Change step",
+    mutates: true,
+    params: SetParams,
+    run: run_set,
+    description: "Changes the settings of one step (id, see steps.list), in one undo step. Use it to give a step its own material, tool, force or blade setting, to tell the person what to do before it (note), or to rename or recolour it. Fields you leave out stay as they are. name: one line. colour: 0 to 8. tool: blade or pen. material_id: a material preset; a different material clears the step's speed, force and passes overrides first, as job.set_material does. speed, force and passes are checked against the plotter's ranges as job.set_overrides checks them (Cameo 2: speed 1-10, force 1-33, passes 1-20); null removes an override, so the material's value applies again. blade_setting: the blade cap setting for this step, 1 to 10, null for the material's hint; out of range is refused with \"Blade setting <n> is out of range. Use 1 to 10.\" note: what the person does before this step, in plain words (at most 2000 characters, empty for none). pause_before: true makes the job wait for the person before this step (the first step always waits). mat_stays_loaded: true keeps the mat in the machine after this step. strategy: quality, fast or outlines_last (see job.set_strategy). weed: {box, margin_mm, per_object, lines, spacing_mm} as job.set_weeding takes them. An id that names no step is refused with \"Step <id> does not exist.\" Returns the step as steps.list lists it.",
+);
+
+// ---------------------------------------------------------------- steps.move
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveParams {
+    /// The step to move (see steps.list).
+    pub id: u32,
+    /// Its new place in the cut order, from 0 (cut first).
+    pub index: usize,
+}
+
+fn run_move(s: &mut Session, p: MoveParams, _: Origin) -> Result<Value, CommandError> {
+    let id = StepId(p.id);
+    let job = &mut s.doc_mut().document.job;
+    let from = job.index_of(id).ok_or_else(|| missing(id))?;
+    if p.index >= job.steps.len() {
+        return Err(CommandError::InvalidParams(format!(
+            "index {} is past the last step; use 0 to {}",
+            p.index,
+            job.steps.len() - 1
+        )));
+    }
+    let step = job.steps.remove(from);
+    job.steps.insert(p.index, step);
+    Ok(json!({ "steps": steps_json(&s.doc().document) }))
+}
+
+command!(
+    StepsMove,
+    id: "steps.move",
+    title: "Move step",
+    mutates: true,
+    params: MoveParams,
+    run: run_move,
+    description: "Changes the cut order: moves step id to place index (0 is cut first), in one undo step. Use it when one step has to be cut before another, for example a pen drawing before the blade cuts around it. Its objects stay in it. An id that names no step is refused with \"Step <id> does not exist.\", an index past the last step as invalid. Returns {steps: [step]} in the new order, as steps.list lists them.",
+);
+
+// ---------------------------------------------------------------- steps.remove
+
+/// What `steps.remove` does with the objects of the step.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoveObjects {
+    /// Move them into the step before (the step after, for the first step).
+    #[default]
+    Move,
+    /// Delete them with the step.
+    Delete,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveParams {
+    /// The step to remove (see steps.list).
+    pub id: u32,
+    /// move (default): its objects go into the step before (the step after, for the first step). delete: they are deleted with it.
+    #[serde(default)]
+    pub objects: RemoveObjects,
+}
+
+fn run_remove(s: &mut Session, p: RemoveParams, _: Origin) -> Result<Value, CommandError> {
+    let id = StepId(p.id);
+    let doc = &mut s.doc_mut().document;
+    let at = doc.job.index_of(id).ok_or_else(|| missing(id))?;
+    if doc.job.steps.len() == 1 {
+        return Err(CommandError::Refused(LAST.into()));
+    }
+    let into = doc.job.steps[if at == 0 { 1 } else { at - 1 }].id;
+    let ids: Vec<ObjectId> = doc
+        .objects
+        .iter()
+        .filter(|o| o.step == id)
+        .map(|o| o.id)
+        .collect();
+    let mut deleted = Vec::new();
+    match p.objects {
+        RemoveObjects::Move => {
+            for o in doc.objects.iter_mut().filter(|o| o.step == id) {
+                o.step = into;
+            }
+        }
+        RemoveObjects::Delete => {
+            for o in &ids {
+                doc.remove(*o);
+            }
+            deleted = ids.clone();
+        }
+    }
+    doc.job.steps.remove(at);
+    if doc.step_view.active == id {
+        doc.step_view.active = into;
+    }
+    doc.step_view.hidden.remove(&id);
+    let st = s.doc_mut();
+    for o in &deleted {
+        st.selection.remove(o);
+    }
+    Ok(json!({
+        "moved_to": (p.objects == RemoveObjects::Move).then_some(into.0),
+        "moved": ids_json(if p.objects == RemoveObjects::Move { &ids } else { &[] }),
+        "deleted": ids_json(&deleted),
+        "steps": steps_json(&st.document),
+    }))
+}
+
+command!(
+    StepsRemove,
+    id: "steps.remove",
+    title: "Remove step",
+    mutates: true,
+    params: RemoveParams,
+    run: run_remove,
+    description: "Removes step id from the active document, in one undo step (undo brings it back with its objects). Use it when a step is no longer needed. objects: move (default) puts its objects into the step before it (the step after, for the first step); delete deletes them with it. When it was the active step, the step its objects would go to becomes active. The last step cannot be removed: refused with \"The last step cannot be removed.\" An id that names no step is refused with \"Step <id> does not exist.\" Returns {moved_to (the step that took its objects, null for delete), moved: [id], deleted: [id], steps: [step] (as steps.list lists them)}.",
+);
+
+// ---------------------------------------------------------------- steps.show
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShowParams {
+    /// The step (see steps.list).
+    pub id: u32,
+    /// true hides the step in the window, false shows it again. It is still cut either way.
+    pub hidden: Option<bool>,
+    /// true makes it the active step: the one being edited, where new objects go. Only true is taken.
+    pub active: Option<bool>,
+}
+
+fn run_show(s: &mut Session, p: ShowParams, _: Origin) -> Result<Value, CommandError> {
+    let id = StepId(p.id);
+    steps::exists(&s.doc().document, id)?;
+    if p.active == Some(false) {
+        return Err(CommandError::InvalidParams(
+            "active takes only true: make another step active instead".into(),
+        ));
+    }
+    let view = &mut s.doc_mut().document.step_view;
+    match p.hidden {
+        Some(true) => {
+            view.hidden.insert(id);
+        }
+        Some(false) => {
+            view.hidden.remove(&id);
+        }
+        None => {}
+    }
+    if p.active == Some(true) {
+        view.active = id;
+    }
+    Ok(step_json(&s.doc().document, id))
+}
+
+command!(
+    StepsShow,
+    id: "steps.show",
+    title: "Show step",
+    mutates: false,
+    session: true,
+    params: ShowParams,
+    run: run_show,
+    description: "Changes how the window shows step id: hidden true hides its objects in the window (they are still cut), false shows them again; active true makes it the active step, the one being edited, where new objects go (the others are dimmed). Use it to show the person the step you work on, or to put the next new objects into a step. This is a view setting: it is saved with the project, but it is no undo step and does not mark the project as changed, and undo keeps it. An id that names no step is refused with \"Step <id> does not exist.\" Returns the step as steps.list lists it.",
+);
+
+// ---------------------------------------------------------------- object.set_step
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetStepParams {
+    /// Object or group ids; empty means the current selection.
+    #[serde(default)]
+    pub ids: Vec<u64>,
+    /// The step to move them into (see steps.list).
+    pub step: u32,
+}
+
+/// `ids` with what has to go along into another step: the linked
+/// outlines whose shapes all go, the shapes of every outline that goes,
+/// and the bridges whose objects all go.
+fn with_followers(doc: &Document, ids: &[ObjectId]) -> Vec<ObjectId> {
+    let mut set: BTreeSet<ObjectId> = ids.iter().copied().collect();
+    loop {
+        let before = set.len();
+        for o in &doc.objects {
+            if let Some(f) = &o.offset {
+                if set.contains(&o.id) {
+                    set.extend(f.sources.iter().map(|s| s.object));
+                } else if !f.sources.is_empty() && f.sources.iter().all(|s| set.contains(&s.object))
+                {
+                    set.insert(o.id);
+                }
+            }
+            if let Some(b) = &o.bridge
+                && !b.hosts.is_empty()
+                && b.hosts.iter().all(|h| set.contains(h))
+            {
+                set.insert(o.id);
+            }
+        }
+        if set.len() == before {
+            break;
+        }
+    }
+    doc.objects
+        .iter()
+        .map(|o| o.id)
+        .filter(|id| set.contains(id))
+        .collect()
+}
+
+fn run_set_step(s: &mut Session, p: SetStepParams, _: Origin) -> Result<Value, CommandError> {
+    let step = StepId(p.step);
+    steps::exists(&s.doc().document, step)?;
+    let ids = resolve_ids(s, &p.ids)?;
+    let doc = &mut s.doc_mut().document;
+    let moved = with_followers(doc, &ids);
+    for id in &moved {
+        if let Some(o) = doc.get_mut(*id) {
+            o.step = step;
+        }
+    }
+    Ok(json!({ "ids": ids_json(&moved), "step": step.0 }))
+}
+
+command!(
+    ObjectSetStep,
+    id: "object.set_step",
+    title: "Move to step",
+    mutates: true,
+    params: SetStepParams,
+    run: run_set_step,
+    description: "Moves objects into another step (see steps.list), in one undo step. Use it when objects should be cut with another tool, material or settings, or after a pause. ids are objects or groups (a group moves with all its objects); an empty list means the current selection. Their linked outlines go with them (see object.offset), and so do the bridges that hold only these objects (see object.add_bridge). The objects of a group always share one step: one object of a group cannot go on its own, refused with \"Objects of different steps cannot be grouped. Move them into one step first.\" An outline and its shapes always share one step too: \"The outline and its shapes must be in the same step. Project the shapes into this step first.\" A step that does not exist is refused with \"Step <id> does not exist.\" Returns {ids: [id] (every object that moved), step}.",
+);

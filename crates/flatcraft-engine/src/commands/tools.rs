@@ -157,7 +157,8 @@ fn run_test_patterns(
     if let Some(at) = at {
         let doc = &mut s.doc_mut().document;
         let new = doc.take_id();
-        let o = patterns::object::new_object(new, pattern.clone(), at);
+        let mut o = patterns::object::new_object(new, pattern.clone(), at);
+        o.step = crate::steps::active(doc);
         doc.objects.push(o);
         let st = s.doc_mut();
         st.selection.clear();

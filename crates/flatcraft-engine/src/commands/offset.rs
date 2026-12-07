@@ -199,9 +199,18 @@ fn run_offset(s: &mut Session, p: OffsetParams, _: Origin) -> Result<Value, Comm
         basis: Basis::default(),
     };
     let doc = &s.doc().document;
+    // The outline goes into the active step, with its shapes.
+    let step = crate::steps::active(doc);
     let mut per_unit = Vec::new();
     for unit in &units {
         let sources = sources_of_unit(doc, *unit)?;
+        if sources
+            .iter()
+            .filter_map(|id| doc.get(*id))
+            .any(|o| o.step != step)
+        {
+            return Err(CommandError::Refused(crate::steps::OUTLINE.into()));
+        }
         let objects: Vec<&Object> = sources.iter().filter_map(|id| doc.get(*id)).collect();
         let input = input_of(&objects, Params::of(&settings));
         if input.area.is_empty() && input.lines.is_empty() {
@@ -269,6 +278,7 @@ fn run_offset(s: &mut Session, p: OffsetParams, _: Origin) -> Result<Value, Comm
             bytes: Arc::from(Vec::new()),
         };
         o.keep = first.keep;
+        o.step = step;
         o.parent = plan.parent;
         o.offset = Some(offset);
         crate::offset::object::build(&mut o, &objects);
@@ -324,7 +334,7 @@ command!(
     mutates: true,
     params: OffsetParams,
     run: run_offset,
-    description: "Makes a linked outline at a distance around objects (the window's Offset), in one undo step; the new outlines become the selection. ids are objects or groups; an empty list means the current selection. A group counts as one unit and its objects are the sources (an earlier outline of the same group is left out, so a group can be offset again for layered borders). distance_mm is required, 0.1 to 40 mm; out of range is refused, never clamped. side: outside (default), inside, or both (one ring outside and one inside). corners: round (default) or sharp. fill_holes (default true): holes are left out, so the outline goes only around the outer edge. one_outline (default false): false makes one outline per unit, true one outline around every unit together. cut_original (default false): false leaves the originals uncut while the outline is linked, true cuts them too. Each outline is a new object named \"<name> outline\" (\"Outline N\" for one outline around several units), with the keep mode of its first source, right in front of its frontmost source. A group's outline goes into that group (an Auto-arrange or Auto-copy group's goes beside it, because the group does not place it), an object's into the object's group (one outline around several units: the first unit's). An outline follows its sources: when they move, turn, mirror, scale or change, it is made again, until object.detach_offset makes it a plain shape. Refused, and nothing changes, for: no objects, a test pattern, an outline as a source (detach it first, or offset its original with a bigger distance), a picture that is not traced yet, an object with nothing to outline, a distance out of range, and an inside outline that leaves nothing. Returns {created: [id], outlines: [{id, sources: [id], bounds_mm: {x0,y0,x1,y1}, rings (closed lines of the outline), parts_lost (parts with no inside outline)}], report: {shapes, issues} (see document.check)}. An outline of a copy in an Auto-copy group (see group.auto_copy) is refused with \"An Auto-copy group only holds copies of its own object.\"",
+    description: "Makes a linked outline at a distance around objects (the window's Offset), in one undo step; the new outlines become the selection. ids are objects or groups; an empty list means the current selection. A group counts as one unit and its objects are the sources (an earlier outline of the same group is left out, so a group can be offset again for layered borders). distance_mm is required, 0.1 to 40 mm; out of range is refused, never clamped. side: outside (default), inside, or both (one ring outside and one inside). corners: round (default) or sharp. fill_holes (default true): holes are left out, so the outline goes only around the outer edge. one_outline (default false): false makes one outline per unit, true one outline around every unit together. cut_original (default false): false leaves the originals uncut while the outline is linked, true cuts them too. Each outline is a new object named \"<name> outline\" (\"Outline N\" for one outline around several units), with the keep mode of its first source, right in front of its frontmost source. A group's outline goes into that group (an Auto-arrange or Auto-copy group's goes beside it, because the group does not place it), an object's into the object's group (one outline around several units: the first unit's). An outline follows its sources: when they move, turn, mirror, scale or change, it is made again, until object.detach_offset makes it a plain shape. The outline goes into the active step (see steps.list), and its sources must be in it: objects of another step are refused with \"The outline and its shapes must be in the same step. Project the shapes into this step first.\" Refused, and nothing changes, for: no objects, a test pattern, an outline as a source (detach it first, or offset its original with a bigger distance), a picture that is not traced yet, an object with nothing to outline, a distance out of range, and an inside outline that leaves nothing. Returns {created: [id], outlines: [{id, sources: [id], bounds_mm: {x0,y0,x1,y1}, rings (closed lines of the outline), parts_lost (parts with no inside outline)}], report: {shapes, issues} (see document.check)}. An outline of a copy in an Auto-copy group (see group.auto_copy) is refused with \"An Auto-copy group only holds copies of its own object.\"",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

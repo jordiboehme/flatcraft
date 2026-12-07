@@ -139,3 +139,37 @@ fn steps_and_projections_round_trip() {
     );
     assert_eq!(back.active_step(), StepId(2));
 }
+
+#[test]
+fn an_unknown_active_step_falls_back_to_the_first_step() {
+    let mut doc = doc();
+    doc.step_view.active = StepId(42);
+    assert_eq!(doc.active_step(), doc.first_step());
+}
+
+#[test]
+fn new_objects_go_into_the_active_step() {
+    let mut doc = doc();
+    let mut two = Step::new(StepId(2), "Step 2", "cardstock");
+    two.colour = StepColour(1);
+    doc.job.steps.push(two);
+    doc.step_view.active = StepId(2);
+    let a = doc.add("a".into(), svg(), Vec::new());
+    assert_eq!(doc.get(a).unwrap().step, StepId(2));
+}
+
+#[test]
+fn a_first_step_whose_id_is_not_1_holds_the_objects_of_the_file() {
+    let mut doc = doc();
+    doc.job.steps[0].id = StepId(5);
+    doc.step_view.active = StepId(5);
+    let a = doc.add("a".into(), svg(), Vec::new());
+    assert_eq!(doc.get(a).unwrap().step, StepId(5));
+    let archive = project::to_archive(&doc, None).unwrap();
+    // The first step is not written, on the object nor as the view.
+    assert!(archive.project["objects"][0].get("step").is_none());
+    assert!(archive.project.get("step_view").is_none());
+    let (back, _) = project::load_report_bytes(&archive.to_bytes().unwrap()).unwrap();
+    assert_eq!(back.get(a).unwrap().step, StepId(5));
+    assert_eq!(back.active_step(), StepId(5));
+}

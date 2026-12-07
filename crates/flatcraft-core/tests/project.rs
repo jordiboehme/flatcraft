@@ -753,3 +753,42 @@ fn ten_steps_are_refused() {
         "The project file is not valid: it has 10 steps, and a project has at most 9."
     );
 }
+
+#[test]
+fn a_step_listed_twice_is_refused() {
+    let (mut archive, _, _) = two_step_archive();
+    archive.project["job"]["steps"][1]["id"] = serde_json::json!(1);
+    let e = project::load_archive(archive).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "The project file is not valid: step 1 is listed twice."
+    );
+}
+
+#[test]
+fn a_group_projection_of_a_missing_group_is_refused() {
+    use flatcraft_core::document::{ObjectId, Projection};
+    let mut doc = Document::new(job());
+    let add = |doc: &mut Document, name: &str| {
+        doc.add(
+            name.into(),
+            Source::Svg {
+                name: "a.svg".into(),
+                bytes: b"<svg/>".to_vec().into(),
+            },
+            vec![square(10.0)],
+        )
+    };
+    let a = add(&mut doc, "a");
+    let b = add(&mut doc, "b");
+    let g = doc.group(&[a, b], "Pair".into());
+    doc.group_node_mut(g).unwrap().projection = Some(Projection {
+        source: ObjectId(99),
+    });
+    let archive = project::to_archive(&doc, None).unwrap();
+    let e = project::load_archive(archive).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "The project file is not valid: 'Pair' is a projection of an object that is missing."
+    );
+}

@@ -1,12 +1,13 @@
 //! Profile queries and job settings of the active document.
 
-use flatcraft_core::document::{WeedLines, WeedSettings};
+use flatcraft_core::document::{Step, StepId, WeedLines, WeedSettings};
 use flatcraft_device::{PresetInfo, ProfileError};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{NoParams, command, profile_error};
 use crate::session::{CommandError, Origin, Session};
+use crate::steps;
 
 fn info_json(i: &PresetInfo) -> Value {
     json!({ "id": i.id, "name": i.name, "system": i.system, "inherits": i.inherits, "simulator": i.simulator })
@@ -87,30 +88,33 @@ fn run_set_plotter(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, Com
     }
     let mut cleared = Vec::new();
     let in_range = |v: u8, r: [u8; 2]| v >= r[0] && v <= r[1];
-    if job
-        .primary()
-        .speed
-        .is_some_and(|v| !in_range(v, plotter.speed_range))
-    {
-        job.primary_mut().speed = None;
-        cleared.push("speed");
-    }
-    if job
-        .primary()
-        .force
-        .is_some_and(|v| !in_range(v, plotter.force_range))
-    {
-        job.primary_mut().force = None;
-        cleared.push("force");
-    }
     let [lo, hi] = plotter.passes_range;
-    if job
-        .primary()
-        .passes
-        .is_some_and(|v| v < lo.max(1) || v > hi)
-    {
-        job.primary_mut().passes = None;
-        cleared.push("passes");
+    // Every step: a step's override outside the new ranges is cleared.
+    let mut clear = [false; 3];
+    for step in &mut job.steps {
+        if step
+            .speed
+            .is_some_and(|v| !in_range(v, plotter.speed_range))
+        {
+            step.speed = None;
+            clear[0] = true;
+        }
+        if step
+            .force
+            .is_some_and(|v| !in_range(v, plotter.force_range))
+        {
+            step.force = None;
+            clear[1] = true;
+        }
+        if step.passes.is_some_and(|v| v < lo.max(1) || v > hi) {
+            step.passes = None;
+            clear[2] = true;
+        }
+    }
+    for (name, on) in ["speed", "force", "passes"].into_iter().zip(clear) {
+        if on {
+            cleared.push(name);
+        }
     }
     job.plotter_id = plotter.id.clone();
     Ok(json!({
@@ -127,29 +131,68 @@ command!(
     mutates: true,
     params: IdParams,
     run: run_set_plotter,
-    description: "Sets the plotter preset of the active document. If the current media is not available on it, the plotter's first media is used. Speed, force or passes overrides outside the new plotter's ranges are cleared. Returns {plotter_id, media_id, cleared_overrides: [name]}.",
+    description: "Sets the plotter preset of the active document. If the current media is not available on it, the plotter's first media is used. Speed, force or passes overrides outside the new plotter's ranges are cleared, in every step. Returns {plotter_id, media_id, cleared_overrides: [name]}.",
 );
 
-fn run_set_material(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, CommandError> {
-    let material = s.profiles.material(&p.id).map_err(profile_error)?;
-    if s.doc().document.job.primary().material_id == material.id {
-        // The same material again: nothing changes, so the session
-        // records no undo step and leaves the revision alone.
-        return Ok(json!({ "material_id": material.id, "cleared_overrides": [] }));
+/// The step a `job.set_*` command changes: `step` when given (it must
+/// exist), else the active step.
+pub(crate) fn target_step(s: &Session, step: Option<u32>) -> Result<StepId, CommandError> {
+    let doc = &s.doc().document;
+    match step {
+        Some(id) => {
+            steps::exists(doc, StepId(id))?;
+            Ok(StepId(id))
+        }
+        None => Ok(steps::active(doc)),
     }
-    let job = &mut s.doc_mut().document.job;
-    let primary = job.primary_mut();
-    primary.material_id = material.id.clone();
+}
+
+/// Step `id` of the active document, to change it.
+pub(crate) fn step_mut(s: &mut Session, id: StepId) -> Result<&mut Step, CommandError> {
+    s.doc_mut()
+        .document
+        .job
+        .step_mut(id)
+        .ok_or_else(|| steps::missing(id))
+}
+
+/// Gives `step` the material `material_id` and clears its speed, force
+/// and passes overrides, which were meant for the old one. Returns the
+/// names of the overrides it cleared, in the order speed, force, passes.
+/// The same material again changes nothing.
+pub(crate) fn put_material(step: &mut Step, material_id: &str) -> Vec<&'static str> {
     let mut cleared = Vec::new();
-    if primary.speed.take().is_some() {
+    if step.material_id == material_id {
+        return cleared;
+    }
+    step.material_id = material_id.to_string();
+    if step.speed.take().is_some() {
         cleared.push("speed");
     }
-    if primary.force.take().is_some() {
+    if step.force.take().is_some() {
         cleared.push("force");
     }
-    if primary.passes.take().is_some() {
+    if step.passes.take().is_some() {
         cleared.push("passes");
     }
+    cleared
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialParams {
+    /// Material preset id, as listed by profiles.list.
+    pub id: String,
+    /// The step to change (see steps.list). Default: the active step.
+    pub step: Option<u32>,
+}
+
+fn run_set_material(s: &mut Session, p: MaterialParams, _: Origin) -> Result<Value, CommandError> {
+    let material = s.profiles.material(&p.id).map_err(profile_error)?;
+    let id = target_step(s, p.step)?;
+    // The same material again changes nothing, so the session records no
+    // undo step and leaves the revision alone.
+    let cleared = put_material(step_mut(s, id)?, &material.id);
     Ok(json!({ "material_id": material.id, "cleared_overrides": cleared }))
 }
 
@@ -158,9 +201,9 @@ command!(
     id: "job.set_material",
     title: "Set material",
     mutates: true,
-    params: IdParams,
+    params: MaterialParams,
     run: run_set_material,
-    description: "Sets the material preset of the active document. The material gives speed, force and passes unless job.set_overrides overrides them. A different material clears the speed, force and passes overrides, in the same undo step; the same material again changes nothing. Returns {material_id, cleared_overrides: [name]}, in the order speed, force, passes.",
+    description: "Sets the material preset of a step of the active document: step (an id from steps.list), default the active step. The material gives speed, force and passes unless job.set_overrides overrides them. A different material clears the speed, force and passes overrides, in the same undo step; the same material again changes nothing. Returns {material_id, cleared_overrides: [name]}, in the order speed, force, passes.",
 );
 
 fn run_set_media(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, CommandError> {
@@ -209,6 +252,8 @@ pub struct OverridesParams {
     /// First remove all overrides, so the material values apply again (default false).
     #[serde(default)]
     pub clear: bool,
+    /// The step to change (see steps.list). Default: the active step.
+    pub step: Option<u32>,
 }
 
 /// A field that is present: `Some(None)` for `null`, `Some(Some(v))` for a
@@ -221,7 +266,7 @@ where
     Option::<T>::deserialize(d).map(Some)
 }
 
-fn check_range(name: &str, v: u32, r: [u8; 2]) -> Result<u8, CommandError> {
+pub(crate) fn check_range(name: &str, v: u32, r: [u8; 2]) -> Result<u8, CommandError> {
     if v >= u32::from(r[0]) && v <= u32::from(r[1]) {
         Ok(v as u8)
     } else {
@@ -232,54 +277,82 @@ fn check_range(name: &str, v: u32, r: [u8; 2]) -> Result<u8, CommandError> {
     }
 }
 
+/// Speed, force and passes overrides checked against the plotter's
+/// ranges: `None` leaves a value as it is, `Some(None)` removes the
+/// override.
+pub(crate) struct Overrides {
+    pub speed: Option<Option<u8>>,
+    pub force: Option<Option<u8>>,
+    pub passes: Option<Option<u32>>,
+}
+
+impl Overrides {
+    /// Checks the values against the plotter of the active document, as
+    /// `job.set_overrides` does.
+    pub(crate) fn checked(
+        s: &Session,
+        speed: Option<Option<u32>>,
+        force: Option<Option<u32>>,
+        passes: Option<Option<u32>>,
+    ) -> Result<Self, CommandError> {
+        let plotter_id = s.doc().document.job.plotter_id.clone();
+        let plotter = s.profiles.plotter(&plotter_id).map_err(profile_error)?;
+        let speed = speed
+            .map(|v| {
+                v.map(|v| check_range("speed", v, plotter.speed_range))
+                    .transpose()
+            })
+            .transpose()?;
+        let force = force
+            .map(|v| {
+                v.map(|v| check_range("force", v, plotter.force_range))
+                    .transpose()
+            })
+            .transpose()?;
+        let [lo, hi] = plotter.passes_range;
+        if let Some(Some(n)) = passes
+            && !(lo.max(1)..=hi).contains(&n)
+        {
+            return Err(CommandError::InvalidParams(format!(
+                "passes {n} is outside the plotter's range {} to {hi}",
+                lo.max(1)
+            )));
+        }
+        Ok(Self {
+            speed,
+            force,
+            passes,
+        })
+    }
+
+    pub(crate) fn apply(&self, step: &mut Step) {
+        if let Some(v) = self.speed {
+            step.speed = v;
+        }
+        if let Some(v) = self.force {
+            step.force = v;
+        }
+        if let Some(v) = self.passes {
+            step.passes = v;
+        }
+    }
+}
+
 fn run_set_overrides(
     s: &mut Session,
     p: OverridesParams,
     _: Origin,
 ) -> Result<Value, CommandError> {
-    let plotter_id = s.doc().document.job.plotter_id.clone();
-    let plotter = s.profiles.plotter(&plotter_id).map_err(profile_error)?;
-    let speed = p
-        .speed
-        .map(|v| {
-            v.map(|v| check_range("speed", v, plotter.speed_range))
-                .transpose()
-        })
-        .transpose()?;
-    let force = p
-        .force
-        .map(|v| {
-            v.map(|v| check_range("force", v, plotter.force_range))
-                .transpose()
-        })
-        .transpose()?;
-    let [lo, hi] = plotter.passes_range;
-    if let Some(Some(n)) = p.passes
-        && !(lo.max(1)..=hi).contains(&n)
-    {
-        return Err(CommandError::InvalidParams(format!(
-            "passes {n} is outside the plotter's range {} to {hi}",
-            lo.max(1)
-        )));
-    }
-    let job = &mut s.doc_mut().document.job;
+    let overrides = Overrides::checked(s, p.speed, p.force, p.passes)?;
+    let id = target_step(s, p.step)?;
+    let step = step_mut(s, id)?;
     if p.clear {
-        job.primary_mut().speed = None;
-        job.primary_mut().force = None;
-        job.primary_mut().passes = None;
+        step.speed = None;
+        step.force = None;
+        step.passes = None;
     }
-    if let Some(v) = speed {
-        job.primary_mut().speed = v;
-    }
-    if let Some(v) = force {
-        job.primary_mut().force = v;
-    }
-    if let Some(v) = p.passes {
-        job.primary_mut().passes = v;
-    }
-    Ok(
-        json!({ "speed": job.primary().speed, "force": job.primary().force, "passes": job.primary().passes }),
-    )
+    overrides.apply(step);
+    Ok(json!({ "speed": step.speed, "force": step.force, "passes": step.passes }))
 }
 
 command!(
@@ -289,7 +362,7 @@ command!(
     mutates: true,
     params: OverridesParams,
     run: run_set_overrides,
-    description: "Overrides the material's speed, force or passes for the active document. Values are checked against the plotter's speed_range, force_range and passes_range (Cameo 2: speed 1-10, force 1-33, passes 1-20). Fields you leave out stay as they are; a field set to null removes that override, so the material value applies again; clear: true first removes all overrides. Returns {speed, force, passes}, where null means the material value.",
+    description: "Overrides the material's speed, force or passes for a step of the active document: step (an id from steps.list), default the active step. Values are checked against the plotter's speed_range, force_range and passes_range (Cameo 2: speed 1-10, force 1-33, passes 1-20). Fields you leave out stay as they are; a field set to null removes that override, so the material value applies again; clear: true first removes all overrides. Returns {speed, force, passes}, where null means the material value.",
 );
 
 #[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
@@ -320,11 +393,15 @@ impl From<StrategyParam> for flatcraft_core::document::CutStrategy {
 pub struct StrategyParams {
     /// quality, fast or outlines_last.
     pub strategy: StrategyParam,
+    /// The step to change (see steps.list). Default: the active step.
+    pub step: Option<u32>,
 }
 
 fn run_set_strategy(s: &mut Session, p: StrategyParams, _: Origin) -> Result<Value, CommandError> {
-    s.doc_mut().document.job.primary_mut().strategy = p.strategy.into();
-    Ok(json!({ "strategy": s.doc().document.job.primary().strategy }))
+    let id = target_step(s, p.step)?;
+    let step = step_mut(s, id)?;
+    step.strategy = p.strategy.into();
+    Ok(json!({ "strategy": step.strategy }))
 }
 
 command!(
@@ -334,7 +411,7 @@ command!(
     mutates: true,
     params: StrategyParams,
     run: run_set_strategy,
-    description: "Sets the cut strategy of the active document, in one undo step: quality (clean corners first), fast (short travel first) or outlines_last (as quality, but every outline after every hole and inner piece, so the sheet holds together until the end: on a mat for the whole job; without a mat, per 50 mm feed band). Every strategy cuts the holes and inner pieces of a shape before its outline. New documents start with the strategy of the preferences. Returns {strategy}.",
+    description: "Sets the cut strategy of a step of the active document, in one undo step (step: an id from steps.list, default the active step): quality (clean corners first), fast (short travel first) or outlines_last (as quality, but every outline after every hole and inner piece, so the sheet holds together until the end: on a mat for the whole job; without a mat, per 50 mm feed band). Every strategy cuts the holes and inner pieces of a shape before its outline. New documents start with the strategy of the preferences. Returns {strategy}.",
 );
 
 #[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
@@ -375,6 +452,8 @@ pub struct WeedingParams {
     pub lines: Option<WeedLinesParam>,
     /// The distance between weed lines, mm (5 to 300).
     pub spacing_mm: Option<f64>,
+    /// The step to change (see steps.list). Default: the active step.
+    pub step: Option<u32>,
 }
 
 /// The weed settings as `document.state` and `job.set_weeding` show them.
@@ -398,7 +477,9 @@ fn check_mm(name: &str, v: f64, lo: f64, hi: f64) -> Result<f64, CommandError> {
     }
 }
 
-fn run_set_weeding(s: &mut Session, p: WeedingParams, _: Origin) -> Result<Value, CommandError> {
+/// Puts the weed settings `p` gives into `w`; fields left out stay. A
+/// margin or spacing out of range is refused, and `w` stays as it was.
+pub(crate) fn put_weeding(w: &mut WeedSettings, p: &WeedingParams) -> Result<(), CommandError> {
     use flatcraft_core::limits::{
         MAX_WEED_MARGIN_MM, MAX_WEED_SPACING_MM, MIN_WEED_MARGIN_MM, MIN_WEED_SPACING_MM,
     };
@@ -410,7 +491,6 @@ fn run_set_weeding(s: &mut Session, p: WeedingParams, _: Origin) -> Result<Value
         .spacing_mm
         .map(|v| check_mm("spacing_mm", v, MIN_WEED_SPACING_MM, MAX_WEED_SPACING_MM))
         .transpose()?;
-    let w = &mut s.doc_mut().document.job.primary_mut().weed;
     if let Some(v) = p.weed_box {
         w.weed_box = v;
     }
@@ -426,7 +506,14 @@ fn run_set_weeding(s: &mut Session, p: WeedingParams, _: Origin) -> Result<Value
     if let Some(v) = spacing {
         w.spacing_mm = v;
     }
-    Ok(weed_json(&s.doc().document.job.primary().weed))
+    Ok(())
+}
+
+fn run_set_weeding(s: &mut Session, p: WeedingParams, _: Origin) -> Result<Value, CommandError> {
+    let id = target_step(s, p.step)?;
+    let step = step_mut(s, id)?;
+    put_weeding(&mut step.weed, &p)?;
+    Ok(weed_json(&step.weed))
 }
 
 command!(
@@ -436,5 +523,5 @@ command!(
     mutates: true,
     params: WeedingParams,
     run: run_set_weeding,
-    description: "Sets the weed box and weed lines of the active document, in one undo step. Weeding means peeling the waste off the backing after the cut; these extra cuts go through the waste only and make that easier. box: a rectangle around the design, margin_mm (1 to 50, default 3) away from it; per_object: one box per object instead of one around everything (boxes that would overlap or come closer than 5 mm become one). A box that does not fit inside the cutting area with 1 mm to spare, or whose outline would cut kept material, is left out with a warning. lines: off, horizontal, vertical or both, every spacing_mm (5 to 300, default 20), across the design plus margin_mm (also with the box off), and with per_object only inside the boxes; they stop more than 1 mm before every design cut, never cut inside a shape or a letter's counter, and pieces shorter than 5 mm are left out. Weed lines are cut after the design, the weed box last; without a mat the weed lines and the box outline are cut band by band after each feed band's design, so the roll never goes back for them, and the box pieces overlap by 0.5 mm at their joins. They are cut with the job's passes, shown in the path preview and included in document.export. Fields you leave out stay as they are. Returns {box, margin_mm, per_object, lines, spacing_mm}.",
+    description: "Sets the weed box and weed lines of a step of the active document, in one undo step (step: an id from steps.list, default the active step). Weeding means peeling the waste off the backing after the cut; these extra cuts go through the waste only and make that easier. box: a rectangle around the design, margin_mm (1 to 50, default 3) away from it; per_object: one box per object instead of one around everything (boxes that would overlap or come closer than 5 mm become one). A box that does not fit inside the cutting area with 1 mm to spare, or whose outline would cut kept material, is left out with a warning. lines: off, horizontal, vertical or both, every spacing_mm (5 to 300, default 20), across the design plus margin_mm (also with the box off), and with per_object only inside the boxes; they stop more than 1 mm before every design cut, never cut inside a shape or a letter's counter, and pieces shorter than 5 mm are left out. Weed lines are cut after the design, the weed box last; without a mat the weed lines and the box outline are cut band by band after each feed band's design, so the roll never goes back for them, and the box pieces overlap by 0.5 mm at their joins. They are cut with the job's passes, shown in the path preview and included in document.export. Fields you leave out stay as they are. Returns {box, margin_mm, per_object, lines, spacing_mm}.",
 );

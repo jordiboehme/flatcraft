@@ -524,7 +524,11 @@ impl DocState {
                 self.burst = None;
                 recorded = true;
             }
+            // Which step is active or hidden is no edit: the view as it
+            // is here stays.
+            let view = self.document.step_view.clone();
             self.document = twin.document;
+            self.document.step_view = view;
             self.revision = twin.revision;
         }
         // A recorded change always leaves the document dirty, even when a
@@ -644,6 +648,8 @@ fn same_except_links_and(a: &Document, b: &Document, burst_end: bool) -> bool {
                 && x.visible == y.visible
                 && x.cut_enabled == y.cut_enabled
                 && x.cut_alone == y.cut_alone
+                && x.step == y.step
+                && x.projection == y.projection
                 && (x.transform == y.transform
                     || burst_end && near_transform(&x.transform, &y.transform))
                 && x.cut == y.cut
@@ -1540,6 +1546,16 @@ impl Session {
             state.prune_selection();
             return Err(CommandError::Refused(why.into()));
         }
+        // Every object stays in one step of the job, with its group and
+        // its outlines: one check of what the command did, as above.
+        if result.is_ok()
+            && let Err(why) = crate::steps::guard(&before, &self.docs[index].document)
+        {
+            let state = &mut self.docs[index];
+            state.restore_document(before);
+            state.prune_selection();
+            return Err(CommandError::Refused(why));
+        }
         if result.is_ok() {
             // Objects with shape edits get their edited geometry, before
             // linked outlines follow their sources, so an outline follows
@@ -1703,6 +1719,7 @@ impl Session {
                     if let Some(start) = state.undo.last() {
                         let mut start = start.clone();
                         start.next_id = state.document.next_id;
+                        start.step_view = state.document.step_view.clone();
                         state.restore_document(start);
                     }
                     state.undo.discard_last();
@@ -2060,6 +2077,7 @@ mod tests {
                 // Fills only the clipboard, never a document.
                 "object.copy",
                 "object.shapes",
+                "steps.list",
                 "profiles.list",
                 "profiles.get",
                 "job.preview",

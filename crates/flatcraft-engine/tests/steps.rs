@@ -1,0 +1,597 @@
+//! Steps: the steps.* commands, object.set_step and the rule that every
+//! object belongs to one step.
+
+mod common;
+
+use common::{dirs, run, session, text_session};
+use flatcraft_core::document::{ObjectId, StepId};
+use flatcraft_engine::session::{CommandError, Origin, Session};
+use serde_json::{Value, json};
+
+const GROUPED: &str =
+    "Objects of different steps cannot be grouped. Move them into one step first.";
+const OUTLINE: &str =
+    "The outline and its shapes must be in the same step. Project the shapes into this step first.";
+
+/// A filled `w` x `h` square named `name` with its top-left at `x`, `y`.
+fn rect(s: &mut Session, name: &str, x: f64, y: f64, w: f64, h: f64) -> u64 {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="0 0 {w} {h}"><path d="M 0 0 H {w} V {h} H 0 Z"/></svg>"#,
+    );
+    let id = run(s, "object.import_svg", json!({ "svg": svg, "name": name }))["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+    );
+    id
+}
+
+/// Adds a step after the active one and returns its id.
+fn add_step(s: &mut Session) -> u64 {
+    run(s, "steps.add", json!({}))["id"].as_u64().unwrap()
+}
+
+fn make_active(s: &mut Session, id: u64) {
+    run(s, "steps.show", json!({ "id": id, "active": true }));
+}
+
+fn step_of(s: &Session, id: u64) -> u32 {
+    s.doc().document.get(ObjectId(id)).unwrap().step.0
+}
+
+/// The step ids in cut order.
+fn order(s: &mut Session) -> Vec<u64> {
+    run(s, "steps.list", json!({}))["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_u64().unwrap())
+        .collect()
+}
+
+fn row(s: &mut Session, id: u64) -> Value {
+    run(s, "steps.list", json!({}))["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id)
+        .cloned()
+        .unwrap()
+}
+
+/// The refusal text of `id`; panics when it runs or fails otherwise.
+fn refused(s: &mut Session, id: &str, params: Value) -> String {
+    match s.execute(id, params, Origin::User) {
+        Ok(v) => panic!("{id} was not refused: {v}"),
+        Err(CommandError::Refused(why)) => why,
+        Err(e) => panic!("{id}: not a refusal: {e:?}"),
+    }
+}
+
+/// The text of any error of `id`; panics when it runs.
+fn error(s: &mut Session, id: &str, params: Value) -> String {
+    match s.execute(id, params, Origin::User) {
+        Ok(v) => panic!("{id} was not refused: {v}"),
+        Err(e) => e.to_string(),
+    }
+}
+
+#[test]
+fn add_puts_the_step_after_the_active_one() {
+    let d = dirs();
+    let mut s = session(&d);
+    let undo = s.doc().undo.undo_len();
+    let r = run(&mut s, "steps.add", json!({}));
+    assert_eq!(s.doc().undo.undo_len(), undo + 1, "one undo step");
+    assert_eq!(r["id"], 2, "{r}");
+    assert_eq!(r["name"], "Step 2", "{r}");
+    assert_eq!(r["colour"], 1, "{r}");
+    assert_eq!(r["tool"], "blade", "{r}");
+    assert_eq!(r["pause_before"], true, "{r}");
+    assert_eq!(r["mat_stays_loaded"], true, "{r}");
+    assert_eq!(r["objects"], 0, "{r}");
+    assert_eq!(r["active"], false, "{r}");
+    assert_eq!(r["hidden"], false, "{r}");
+    for key in [
+        "material_id",
+        "speed",
+        "force",
+        "passes",
+        "blade_setting",
+        "note",
+    ] {
+        assert!(r.get(key).is_some(), "{key} in {r}");
+    }
+    // Step 1 is still active: the next one goes right after it.
+    let three = add_step(&mut s);
+    assert_eq!(order(&mut s), vec![1, three, 2]);
+    make_active(&mut s, three);
+    let four = add_step(&mut s);
+    assert_eq!(order(&mut s), vec![1, three, four, 2]);
+    // after names the step to follow.
+    let five = run(
+        &mut s,
+        "steps.add",
+        json!({ "after": 2, "name": "Border", "tool": "pen" }),
+    );
+    assert_eq!(five["name"], "Border");
+    assert_eq!(five["tool"], "pen");
+    assert_eq!(
+        order(&mut s),
+        vec![1, three, four, 2, five["id"].as_u64().unwrap()]
+    );
+    assert!(error(&mut s, "steps.add", json!({ "after": 42 })).contains("Step 42 does not exist."));
+}
+
+#[test]
+fn a_tenth_step_is_refused() {
+    let d = dirs();
+    let mut s = session(&d);
+    for _ in 0..8 {
+        add_step(&mut s);
+    }
+    assert_eq!(order(&mut s).len(), 9);
+    let undo = s.doc().undo.undo_len();
+    assert_eq!(
+        refused(&mut s, "steps.add", json!({})),
+        "A project has at most 9 steps."
+    );
+    assert_eq!(s.doc().undo.undo_len(), undo);
+}
+
+#[test]
+fn new_objects_go_into_the_active_step() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 20.0);
+    let two = add_step(&mut s);
+    make_active(&mut s, two);
+    let mut made = Vec::new();
+    // An imported file.
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/letter_l.svg");
+    let imported = run(&mut s, "object.import", json!({ "path": fixture }))["id"]
+        .as_u64()
+        .unwrap();
+    made.push(("import", imported));
+    made.push(("import_svg", rect(&mut s, "b", 60.0, 10.0, 20.0, 20.0)));
+    // A paste of an object of step 1.
+    run(&mut s, "object.copy", json!({ "ids": [a] }));
+    let pasted = run(&mut s, "object.paste", json!({}))["objects"][0]
+        .as_u64()
+        .unwrap();
+    made.push(("paste", pasted));
+    let data = run(
+        &mut s,
+        "object.paste_data",
+        json!({ "kind": "text", "data": "Hi" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    made.push(("paste_data", data));
+    let text = run(
+        &mut s,
+        "object.text",
+        json!({ "text": "AB", "at": { "x": 20.0, "y": 120.0 }, "size_mm": 10.0 }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    made.push(("text", text));
+    let bridge = run(
+        &mut s,
+        "object.add_bridge",
+        json!({ "points_mm": [[5.0, 20.0], [35.0, 20.0]] }),
+    );
+    // The bridge crosses a of step 1, which it does not hold.
+    assert!(
+        !bridge["hosts"].as_array().unwrap().contains(&json!(a)),
+        "{bridge}"
+    );
+    made.push(("bridge", bridge["id"].as_u64().unwrap()));
+    let pattern = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    made.push(("test pattern", pattern));
+    let outline = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [imported], "distance_mm": 2.0 }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    made.push(("offset", outline));
+    for (what, id) in made {
+        assert_eq!(step_of(&s, id), 2, "{what}");
+    }
+    assert_eq!(step_of(&s, a), 1);
+}
+
+#[test]
+fn duplicate_stays_in_its_step() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 20.0);
+    let two_parts = r#"<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="20mm" viewBox="0 0 50 20"><path d="M0 0H20V20H0Z"/><path d="M30 0H50V20H30Z"/></svg>"#;
+    let parts = run(
+        &mut s,
+        "object.import_svg",
+        json!({ "svg": two_parts, "name": "two" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let two = add_step(&mut s);
+    make_active(&mut s, two);
+    let copy = run(&mut s, "object.duplicate", json!({ "ids": [a] }))["ids"][0]
+        .as_u64()
+        .unwrap();
+    assert_eq!(step_of(&s, copy), 1, "duplicate");
+    let linked = run(&mut s, "object.copies", json!({ "id": a, "count": 2 }));
+    let linked = linked["ids"].as_array().unwrap();
+    assert!(!linked.is_empty());
+    for id in linked {
+        assert_eq!(step_of(&s, id.as_u64().unwrap()), 1, "linked copy");
+    }
+    let r = run(&mut s, "object.break_apart", json!({ "ids": [parts] }));
+    let doc = &s.doc().document;
+    let broken: Vec<_> = doc
+        .objects
+        .iter()
+        .filter(|o| o.name.starts_with("two "))
+        .collect();
+    assert_eq!(broken.len(), 2, "{r}");
+    assert!(broken.iter().all(|o| o.step == StepId(1)), "break apart");
+}
+
+#[test]
+fn grouping_two_steps_is_refused() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 10.0, 10.0);
+    let b = rect(&mut s, "b", 30.0, 10.0, 10.0, 10.0);
+    let c = rect(&mut s, "c", 50.0, 10.0, 10.0, 10.0);
+    let two = add_step(&mut s);
+    run(
+        &mut s,
+        "object.set_step",
+        json!({ "ids": [b], "step": two }),
+    );
+    let undo = s.doc().undo.undo_len();
+    assert_eq!(
+        refused(&mut s, "object.group", json!({ "ids": [a, b] })),
+        GROUPED
+    );
+    assert_eq!(s.doc().undo.undo_len(), undo);
+    assert!(s.doc().document.groups.is_empty());
+    // Nor can an object of another step go into a group.
+    let g = run(&mut s, "object.group", json!({ "ids": [a, c] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        refused(
+            &mut s,
+            "object.move_to_group",
+            json!({ "ids": [b], "group_id": g })
+        ),
+        GROUPED
+    );
+    // One member alone cannot leave its group's step.
+    assert_eq!(
+        refused(
+            &mut s,
+            "object.set_step",
+            json!({ "ids": [a], "step": two })
+        ),
+        GROUPED
+    );
+}
+
+#[test]
+fn offset_across_steps_is_refused() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 20.0);
+    let two = add_step(&mut s);
+    make_active(&mut s, two);
+    let n = s.doc().document.objects.len();
+    assert_eq!(
+        refused(
+            &mut s,
+            "object.offset",
+            json!({ "ids": [a], "distance_mm": 2.0 })
+        ),
+        OUTLINE
+    );
+    assert_eq!(s.doc().document.objects.len(), n);
+    // In its own step it works, and the outline moves with its shape.
+    make_active(&mut s, 1);
+    let outline = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a], "distance_mm": 2.0 }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "object.set_step",
+        json!({ "ids": [a], "step": two }),
+    );
+    assert_eq!(step_of(&s, outline), 2);
+}
+
+#[test]
+fn set_step_on_a_group_moves_all_members() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 10.0, 10.0);
+    let b = rect(&mut s, "b", 30.0, 10.0, 10.0, 10.0);
+    let g = run(&mut s, "object.group", json!({ "ids": [a, b] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let two = add_step(&mut s);
+    let undo = s.doc().undo.undo_len();
+    let r = run(
+        &mut s,
+        "object.set_step",
+        json!({ "ids": [g], "step": two }),
+    );
+    assert_eq!(r["step"], two, "{r}");
+    assert_eq!((step_of(&s, a), step_of(&s, b)), (2, 2));
+    assert_eq!(s.doc().undo.undo_len(), undo + 1, "one undo step");
+    assert_eq!(row(&mut s, two)["objects"], 2);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!((step_of(&s, a), step_of(&s, b)), (1, 1));
+    assert_eq!(
+        error(&mut s, "object.set_step", json!({ "ids": [g], "step": 7 })),
+        "Refused: Step 7 does not exist."
+    );
+}
+
+#[test]
+fn remove_with_move_puts_objects_in_the_step_before() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 10.0, 10.0);
+    let b = rect(&mut s, "b", 30.0, 10.0, 10.0, 10.0);
+    let two = add_step(&mut s);
+    make_active(&mut s, two);
+    let three = add_step(&mut s);
+    run(
+        &mut s,
+        "object.set_step",
+        json!({ "ids": [b], "step": three }),
+    );
+    make_active(&mut s, three);
+    // The active step goes: the step before becomes active.
+    run(
+        &mut s,
+        "steps.remove",
+        json!({ "id": three, "objects": "move" }),
+    );
+    assert_eq!(order(&mut s), vec![1, two]);
+    assert_eq!(step_of(&s, b), 2);
+    assert_eq!(s.doc().document.active_step(), StepId(2));
+    // The first step's objects go into the step after it.
+    run(
+        &mut s,
+        "steps.remove",
+        json!({ "id": 1, "objects": "move" }),
+    );
+    assert_eq!(order(&mut s), vec![two]);
+    assert_eq!((step_of(&s, a), step_of(&s, b)), (2, 2));
+    assert_eq!(s.doc().document.objects.len(), 2);
+}
+
+#[test]
+fn remove_with_delete_deletes_them_and_undo_restores() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 10.0, 10.0);
+    let b = rect(&mut s, "b", 30.0, 10.0, 10.0, 10.0);
+    let two = add_step(&mut s);
+    run(
+        &mut s,
+        "object.set_step",
+        json!({ "ids": [b], "step": two }),
+    );
+    let undo = s.doc().undo.undo_len();
+    let r = run(
+        &mut s,
+        "steps.remove",
+        json!({ "id": two, "objects": "delete" }),
+    );
+    assert_eq!(r["deleted"], json!([b]), "{r}");
+    assert_eq!(s.doc().undo.undo_len(), undo + 1, "one undo step");
+    assert_eq!(order(&mut s), vec![1]);
+    assert!(s.doc().document.get(ObjectId(b)).is_none());
+    assert!(s.doc().document.get(ObjectId(a)).is_some());
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(order(&mut s), vec![1, two]);
+    assert_eq!(step_of(&s, b), 2);
+}
+
+#[test]
+fn the_last_step_cannot_be_removed() {
+    let d = dirs();
+    let mut s = session(&d);
+    rect(&mut s, "a", 10.0, 10.0, 10.0, 10.0);
+    assert_eq!(
+        refused(
+            &mut s,
+            "steps.remove",
+            json!({ "id": 1, "objects": "delete" })
+        ),
+        "The last step cannot be removed."
+    );
+    assert_eq!(s.doc().document.objects.len(), 1);
+    assert_eq!(
+        error(&mut s, "steps.remove", json!({ "id": 5 })),
+        "Refused: Step 5 does not exist."
+    );
+}
+
+#[test]
+fn show_is_not_undone_and_does_not_dirty() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 10.0, 10.0);
+    let two = add_step(&mut s);
+    run(&mut s, "object.move", json!({ "ids": [a], "dx_mm": 5.0 }));
+    let path = d.out.path().join("steps.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    assert!(!s.doc().dirty);
+    let undo = s.doc().undo.undo_len();
+    let r = run(&mut s, "steps.show", json!({ "id": two, "active": true }));
+    assert_eq!(r["active"], true, "{r}");
+    run(&mut s, "steps.show", json!({ "id": 1, "hidden": true }));
+    assert!(!s.doc().dirty, "a view change does not dirty");
+    assert_eq!(s.doc().undo.undo_len(), undo, "and records no undo step");
+    assert_eq!(row(&mut s, 1)["hidden"], true);
+    // Undo of the move keeps the view.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.doc().document.step_view.active, StepId(2));
+    assert!(s.doc().document.step_view.hidden.contains(&StepId(1)));
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(s.doc().document.step_view.active, StepId(2));
+    run(&mut s, "steps.show", json!({ "id": 1, "hidden": false }));
+    assert_eq!(row(&mut s, 1)["hidden"], false);
+    assert_eq!(
+        error(&mut s, "steps.show", json!({ "id": 9, "active": true })),
+        "Refused: Step 9 does not exist."
+    );
+}
+
+#[test]
+fn move_changes_the_cut_order() {
+    let d = dirs();
+    let mut s = session(&d);
+    let two = add_step(&mut s);
+    make_active(&mut s, two);
+    let three = add_step(&mut s);
+    assert_eq!(order(&mut s), vec![1, two, three]);
+    let undo = s.doc().undo.undo_len();
+    run(&mut s, "steps.move", json!({ "id": three, "index": 0 }));
+    assert_eq!(order(&mut s), vec![three, 1, two]);
+    assert_eq!(s.doc().undo.undo_len(), undo + 1);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(order(&mut s), vec![1, two, three]);
+    assert!(
+        error(&mut s, "steps.move", json!({ "id": three, "index": 3 })).contains("index"),
+        "an index past the end is refused"
+    );
+}
+
+#[test]
+fn set_refuses_blade_setting_11() {
+    let d = dirs();
+    let mut s = session(&d);
+    let undo = s.doc().undo.undo_len();
+    assert_eq!(
+        refused(&mut s, "steps.set", json!({ "id": 1, "blade_setting": 11 })),
+        "Blade setting 11 is out of range. Use 1 to 10."
+    );
+    assert_eq!(
+        refused(&mut s, "steps.set", json!({ "id": 1, "blade_setting": 0 })),
+        "Blade setting 0 is out of range. Use 1 to 10."
+    );
+    assert_eq!(s.doc().undo.undo_len(), undo);
+    let r = run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "blade_setting": 6, "name": "Kiss cut", "note": "Weed it.", "colour": 4, "pause_before": false, "mat_stays_loaded": false }),
+    );
+    assert_eq!(r["blade_setting"], 6, "{r}");
+    assert_eq!(r["name"], "Kiss cut", "{r}");
+    assert_eq!(r["note"], "Weed it.", "{r}");
+    assert_eq!(r["colour"], 4, "{r}");
+    assert_eq!(r["pause_before"], false, "{r}");
+    assert_eq!(r["mat_stays_loaded"], false, "{r}");
+    assert_eq!(s.doc().undo.undo_len(), undo + 1, "one undo step");
+    let r = run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "blade_setting": null }),
+    );
+    assert_eq!(r["blade_setting"], Value::Null, "{r}");
+    // The plotter's ranges, as job.set_overrides checks them.
+    assert!(error(&mut s, "steps.set", json!({ "id": 1, "force": 34 })).contains("force 34"));
+    assert!(error(&mut s, "steps.set", json!({ "id": 1, "speed": 11 })).contains("speed 11"));
+    assert_eq!(
+        error(&mut s, "steps.set", json!({ "id": 3, "name": "x" })),
+        "Refused: Step 3 does not exist."
+    );
+}
+
+#[test]
+fn job_set_overrides_takes_a_step() {
+    let d = dirs();
+    let mut s = session(&d);
+    let two = add_step(&mut s);
+    run(
+        &mut s,
+        "job.set_overrides",
+        json!({ "force": 20, "step": two }),
+    );
+    assert_eq!(row(&mut s, two)["force"], 20);
+    assert_eq!(row(&mut s, 1)["force"], Value::Null);
+    // Without a step, the active one.
+    make_active(&mut s, two);
+    run(&mut s, "job.set_overrides", json!({ "speed": 3 }));
+    run(&mut s, "job.set_strategy", json!({ "strategy": "fast" }));
+    run(&mut s, "job.set_weeding", json!({ "box": true }));
+    let doc = &s.doc().document;
+    let (one, two) = (doc.job.steps[0].clone(), doc.job.steps[1].clone());
+    assert_eq!((one.speed, two.speed), (None, Some(3)));
+    assert_ne!(one.strategy, two.strategy);
+    assert!(!one.weed.weed_box && two.weed.weed_box);
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "vinyl", "step": 1 }),
+    );
+    assert_eq!(s.doc().document.job.steps[0].material_id, "vinyl");
+    assert!(
+        error(
+            &mut s,
+            "job.set_overrides",
+            json!({ "force": 2, "step": 8 })
+        )
+        .contains("Step 8 does not exist.")
+    );
+}
+
+#[test]
+fn document_state_lists_steps_and_object_steps() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 10.0, 10.0);
+    let b = rect(&mut s, "b", 30.0, 10.0, 10.0, 10.0);
+    let two = add_step(&mut s);
+    run(
+        &mut s,
+        "object.set_step",
+        json!({ "ids": [b], "step": two }),
+    );
+    let st = run(&mut s, "document.state", json!({}));
+    let objects = st["objects"].as_array().unwrap();
+    let of = |id: u64| objects.iter().find(|o| o["id"] == id).unwrap();
+    assert_eq!(of(a)["step"], 1);
+    assert_eq!(of(b)["step"], 2);
+    assert_eq!(of(a)["projection"], Value::Null);
+    let steps = st["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0]["active"], true);
+    assert_eq!(steps[1]["objects"], 1);
+    assert_eq!(
+        steps,
+        run(&mut s, "steps.list", json!({}))["steps"]
+            .as_array()
+            .unwrap()
+    );
+}

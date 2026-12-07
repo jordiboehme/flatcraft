@@ -724,6 +724,11 @@ impl JobSettings {
         self.steps.iter().find(|s| s.id == id)
     }
 
+    /// Step `id`, to change it.
+    pub fn step_mut(&mut self, id: StepId) -> Option<&mut Step> {
+        self.steps.iter_mut().find(|s| s.id == id)
+    }
+
     /// The position of step `id` in the job.
     pub fn index_of(&self, id: StepId) -> Option<usize> {
         self.steps.iter().position(|s| s.id == id)
@@ -948,7 +953,7 @@ impl Document {
 
     /// [`Document::add`] with geometry held elsewhere too: the `Arc` is
     /// shared, not copied, so caches keyed on it (the cut pieces) carry
-    /// over.
+    /// over. The new object is in the active step.
     pub fn add_shared(
         &mut self,
         name: String,
@@ -963,7 +968,7 @@ impl Document {
             source,
             transform: Transform::default(),
             visible: true,
-            step: self.first_step(),
+            step: self.active_step(),
             projection: None,
             cut_enabled: true,
             cut_alone: false,

@@ -262,7 +262,8 @@ fn changed_since(before: &Document, doc: &Document) -> Vec<Changed> {
 
 /// True when `a` and `b` give the same cut but for where they are placed.
 fn same_for_cut(a: &Object, b: &Object) -> bool {
-    a.visible == b.visible
+    a.step == b.step
+        && a.visible == b.visible
         && a.cut_enabled == b.cut_enabled
         && a.cut == b.cut
         && a.keep == b.keep
@@ -316,6 +317,8 @@ fn kept_hosts(
             out.push(h);
         }
     }
+    // A bridge only holds objects of its own step.
+    out.retain(|h| doc.get(*h).is_some_and(|x| x.step == o.step));
     out
 }
 

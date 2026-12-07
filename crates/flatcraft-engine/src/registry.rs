@@ -2,7 +2,7 @@
 
 use crate::commands::{
     arrange, auto_group, bridge, check, clipboard, edit, export, group, job, jobs, machines, notes,
-    object, offset, paste, profiles, project, selection, shapes, sources, text, tools,
+    object, offset, paste, profiles, project, selection, shapes, sources, steps, text, tools,
 };
 use crate::session::{CommandError, Origin, Session};
 
@@ -87,6 +87,13 @@ static ALL: &[&dyn Command] = &[
     &shapes::ShapeShow,
     &shapes::ShapeReset,
     &shapes::ObjectBreakApart,
+    &steps::StepsList,
+    &steps::StepsAdd,
+    &steps::StepsSet,
+    &steps::StepsMove,
+    &steps::StepsRemove,
+    &steps::StepsShow,
+    &steps::ObjectSetStep,
     &group::ObjectGroup,
     &group::ObjectUngroup,
     &group::ObjectMoveToGroup,
