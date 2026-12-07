@@ -1219,7 +1219,17 @@ fn rebuild_loaded(
     // finds nothing to catch up with.
     resets.extend(crate::projection::follow(document).resets);
     crate::offset::links::rebuild_on_open(document);
-    resets.extend(crate::projection::follow(document).resets);
+    let after = crate::projection::follow(document);
+    let changed = after.changed;
+    resets.extend(after.resets);
+    // A chain (an outline of a projection of an outline) catches up now.
+    if changed {
+        resets.extend(
+            crate::projection::follow_chain(document, None, None)
+                .0
+                .resets,
+        );
+    }
     // What every bridge stands on now, so the first move carries it.
     let bridges: Vec<ObjectId> = document
         .objects

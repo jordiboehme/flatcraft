@@ -62,6 +62,10 @@ pub struct Projected {
     /// The projections whose own shape edits were not all found again on
     /// their original's new shape.
     pub resets: Vec<(ObjectId, Reset)>,
+    /// True when the pass wrote anything: a projection took a new shape
+    /// or place, became plain, or a projected group changed. What links
+    /// to a projection (an outline of it) then has to follow again.
+    pub changed: bool,
 }
 
 impl Projected {
@@ -73,6 +77,7 @@ impl Projected {
             }
         }
         self.resets.extend(other.resets);
+        self.changed |= other.changed;
     }
 }
 
@@ -223,6 +228,53 @@ pub fn make_plain(doc: &mut Document, id: ObjectId) -> bool {
     true
 }
 
+/// What [`update`] may write of a projection, to tell whether it did.
+fn shape_and_place(
+    o: &Object,
+) -> (
+    *const Vec<flatcraft_core::geometry::CutPath>,
+    Transform,
+    kurbo::Rect,
+    Option<Text>,
+) {
+    (
+        std::sync::Arc::as_ptr(&o.geometry),
+        o.transform,
+        o.local_bounds,
+        o.text.clone(),
+    )
+}
+
+/// Runs the projection pass and the linked outline pass in turn until
+/// neither has anything left to follow, so a chain (an outline of a
+/// projection of an outline) catches up in one command. Bounded, so a
+/// broken document cannot loop. Returns the projection findings and the
+/// outlines that became plain shapes.
+pub fn follow_chain(
+    doc: &mut Document,
+    before: Option<&Document>,
+    fonts: Option<&FontLibrary>,
+) -> (Projected, Vec<ObjectId>) {
+    let mut projected = follow_with(doc, before, fonts);
+    let mut detached: Vec<ObjectId> = Vec::new();
+    let mut rounds = 0;
+    loop {
+        for id in crate::offset::follow::follow(doc).detached {
+            if !detached.contains(&id) {
+                detached.push(id);
+            }
+        }
+        let again = follow_with(doc, before, fonts);
+        let changed = again.changed;
+        projected.merge(again);
+        rounds += 1;
+        if !changed || rounds >= MAX_CHAIN {
+            break;
+        }
+    }
+    (projected, detached)
+}
+
 /// [`follow`] with the fonts texts are set in, so a text projection with
 /// its own "Draw as" is set again when its original's words change, and
 /// the document as it was before the command (`before`), so a projected
@@ -238,7 +290,9 @@ pub fn follow_with(
     if !has_projections(doc) {
         return out;
     }
+    let groups_before = (doc.groups.clone(), doc.objects.len());
     groups(doc, before);
+    out.changed |= groups_before.0 != doc.groups || groups_before.1 != doc.objects.len();
     let mut seen: BTreeSet<(ObjectId, StepId)> = BTreeSet::new();
     for i in 0..doc.objects.len() {
         let Some(p) = doc.objects[i].projection else {
@@ -254,6 +308,7 @@ pub fn follow_with(
         let Some(source) = source.filter(|s| seen.insert((*s, step))) else {
             make_plain(doc, id);
             out.plain.push(id);
+            out.changed = true;
             continue;
         };
         if p.source != source {
@@ -265,7 +320,10 @@ pub fn follow_with(
         let Some(src) = doc.get(source).cloned() else {
             continue;
         };
-        if let Some(reset) = update(&mut doc.objects[i], &src, fonts) {
+        let was = shape_and_place(&doc.objects[i]);
+        let reset = update(&mut doc.objects[i], &src, fonts);
+        out.changed |= was != shape_and_place(&doc.objects[i]);
+        if let Some(reset) = reset {
             out.resets.push((id, reset));
         }
     }

@@ -1404,9 +1404,7 @@ impl Session {
             // A panic leaves the document as it was.
             let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::auto_group::pass::run(document, &before, knife, true);
-                crate::projection::follow_with(document, Some(&before), None);
-                crate::offset::follow::follow(document);
-                crate::projection::follow_with(document, Some(&before), None);
+                crate::projection::follow_chain(document, Some(&before), None);
                 crate::bridge::follow::follow(document, &before, knife, seed);
             }));
             if passes.is_err() {
@@ -1602,28 +1600,30 @@ impl Session {
                     panic!("test: the follow pass panics after it ran");
                 }
                 let mut detached = followed.detached;
-                projected.merge(crate::projection::follow_with(
-                    document,
-                    Some(&before),
-                    Some(&fonts),
-                ));
-                if auto {
-                    crate::auto_group::pass::run(document, &before, knife, knife != knife_before);
-                    projected.merge(crate::projection::follow_with(
-                        document,
-                        Some(&before),
-                        Some(&fonts),
-                    ));
-                    for id in crate::offset::follow::follow(document).detached {
+                // A projection that moved with an outline it follows may
+                // carry outlines of its own: both passes run in turn
+                // until the chain has caught up, in this undo step.
+                let chain = |document: &mut Document,
+                             projected: &mut crate::projection::Projected,
+                             detached: &mut Vec<ObjectId>| {
+                    let (more, gone) =
+                        crate::projection::follow_chain(document, Some(&before), Some(&fonts));
+                    projected.merge(more);
+                    for id in gone {
                         if !detached.contains(&id) {
                             detached.push(id);
                         }
                     }
-                    projected.merge(crate::projection::follow_with(
-                        document,
-                        Some(&before),
-                        Some(&fonts),
-                    ));
+                };
+                let again = crate::projection::follow_with(document, Some(&before), Some(&fonts));
+                let changed = again.changed;
+                projected.merge(again);
+                if changed {
+                    chain(document, &mut projected, &mut detached);
+                }
+                if auto {
+                    crate::auto_group::pass::run(document, &before, knife, knife != knife_before);
+                    chain(document, &mut projected, &mut detached);
                 }
                 // Bridges follow their hosts, wherever the passes put them.
                 crate::bridge::follow::follow(document, &before, knife, seed);

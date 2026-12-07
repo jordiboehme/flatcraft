@@ -837,3 +837,49 @@ fn detach_makes_it_plain() {
     };
     assert!(why.contains("projection"), "{why}");
 }
+
+#[test]
+fn an_outline_of_a_projection_of_an_outline_follows_in_one_command() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (a, two) = two_steps(&mut s);
+    make_active(&mut s, 1);
+    let o1 = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a], "distance_mm": 2.0 }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    let p = project(&mut s, &[o1], two)[0];
+    make_active(&mut s, two);
+    let o2 = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [p], "distance_mm": 3.0 }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    let b2 = placed_box(&s, o2);
+    run(&mut s, "object.move", json!({ "ids": [a], "dx_mm": 10.0 }));
+    assert!((placed_box(&s, p).x0 - 28.0).abs() < 1e-3);
+    let now = placed_box(&s, o2);
+    assert!((now.x0 - b2.x0 - 10.0).abs() < 1e-3, "{now:?} {b2:?}");
+    assert!((now.x1 - b2.x1 - 10.0).abs() < 1e-3, "{now:?} {b2:?}");
+    // Nothing is left to catch up in a later command.
+    let undo = s.doc().undo.undo_len();
+    run(&mut s, "object.rename", json!({ "id": p, "name": "P" }));
+    run(&mut s, "object.rename", json!({ "id": p, "name": "P" }));
+    assert_eq!(s.doc().undo.undo_len(), undo + 1, "only the rename");
+    save_and_open(&mut s, &d);
+    let undo = s.doc().undo.undo_len();
+    run(&mut s, "object.rename", json!({ "id": p, "name": "P" }));
+    assert_eq!(
+        s.doc().undo.undo_len(),
+        undo,
+        "nothing to catch up after open"
+    );
+    // Read back from the saved outline, to the precision the file keeps.
+    let b = placed_box(&s, o2);
+    assert!((b.x0 - now.x0).abs() < 1e-3, "{b:?} {now:?}");
+}
