@@ -6,8 +6,9 @@ use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
-/// False until the Steps feature exists.
-pub const LADDER_AVAILABLE: bool = false;
+/// True: the force ladder is cut, one run per force after the step that
+/// holds the pattern.
+pub const LADDER_AVAILABLE: bool = true;
 
 /// One test on the sheet, one switch in the panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -148,8 +149,8 @@ impl Preset {
     }
 
     /// The preset whose switches equal `tests`, if any: the first in
-    /// [`Preset::ALL`], so while the ladder waits for Steps the peel test
-    /// alone is Peel test, not Force only.
+    /// [`Preset::ALL`], so without the ladder the peel test alone is Peel
+    /// test, not Force only.
     pub fn matching(tests: &BTreeSet<PatternTest>, ladder_available: bool) -> Option<Preset> {
         Self::ALL
             .into_iter()

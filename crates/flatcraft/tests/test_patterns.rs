@@ -180,7 +180,7 @@ fn the_reading_guide_shows_for_a_test_sheet_only() {
             .collect();
         let want: Vec<u8> = match layout {
             "strip" => vec![1, 2, 3, 4, 5, 6],
-            _ => (1..=9).collect(),
+            _ => (1..=10).collect(),
         };
         assert_eq!(shown, want, "{layout}");
     }
@@ -205,9 +205,8 @@ fn each_guide_line_links_its_setting() {
         )
         .unwrap();
     });
-    // Everything holds tests 1 to 9 while the force ladder (10) waits for
-    // Steps (`LADDER_AVAILABLE`).
-    let shown = || GUIDE.iter().filter(|t| t.number != 10);
+    // Everything holds every test, the force ladder (10) too.
+    let shown = || GUIDE.iter();
     let lines: usize = shown().map(|t| t.lines.len()).sum();
     let links: usize = shown()
         .flat_map(|t| t.lines.iter())
@@ -369,7 +368,7 @@ fn the_arrange_preview_never_turns_a_pattern() {
 use egui::accesskit::Toggled;
 use egui_kittest::kittest::NodeT as _;
 use flatcraft::ui::inspector::pattern::{
-    self, FORCE_ONLY_WAITS, LADDER_WAITS, LAST_TEST, SECTION_CARD, preset_card, test_card,
+    self, LADDER_OFF, LAST_TEST, SECTION_CARD, preset_card, switch_card, test_card,
 };
 use flatcraft_core::test_pattern::PatternTest;
 use flatcraft_engine::commands::object::{
@@ -486,30 +485,47 @@ fn the_section_lists_every_test_with_its_card() {
 }
 
 #[test]
-fn the_ladder_switch_is_dimmed_and_says_why() {
-    // Once Steps exists, this test changes with the switch.
-    const { assert!(!LADDER_AVAILABLE) };
+fn the_ladder_fields_wait_for_its_switch() {
     let dir = tempfile::tempdir().unwrap();
-    let (_s, mut h, _) = pattern_window(&dir, |_, _| {});
-    assert!(
-        switch(&h, PatternTest::ForceLadder)
-            .accesskit_node()
-            .is_disabled()
-    );
+    let (s, mut h, id) = pattern_window(&dir, |_, _| {});
+    // The switch can be clicked; its fields are dimmed while it is off.
+    let ladder = switch(&h, PatternTest::ForceLadder);
+    assert!(!ladder.accesskit_node().is_disabled());
     assert!(card_says(
         &mut h,
         Role::CheckBox,
         PatternTest::ForceLadder.label(),
-        LADDER_WAITS
+        test_card(PatternTest::ForceLadder)
     ));
     for field in ["Start force", "Step", "Squares"] {
         let n = h.get_by_role_and_label(Role::TextInput, field);
         assert!(n.accesskit_node().is_disabled(), "{field}");
         assert!(
-            card_says(&mut h, Role::TextInput, field, LADDER_WAITS),
+            card_says(&mut h, Role::TextInput, field, LADDER_OFF),
             "{field}"
         );
     }
+    switch(&h, PatternTest::ForceLadder).click();
+    h.run_plan();
+    h.run_plan();
+    assert!(tests_of(&s, id).contains(&PatternTest::ForceLadder));
+    for field in ["Start force", "Step", "Squares"] {
+        let n = h.get_by_role_and_label(Role::TextInput, field);
+        assert!(!n.accesskit_node().is_disabled(), "{field}");
+    }
+}
+
+#[test]
+fn the_ladder_card_on_an_export_machine_names_the_layers() {
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
+    let export = profiles.plotter("cricut-design-space-svg").unwrap();
+    let knife = profiles.plotter("silhouette-cameo-2").unwrap();
+    let line = flatcraft_engine::jobs::check::LADDER_EXPORT_LINE;
+    assert!(switch_card(PatternTest::ForceLadder, Some(&export)).ends_with(line));
+    assert!(!switch_card(PatternTest::ForceLadder, Some(&knife)).contains(line));
+    assert!(!switch_card(PatternTest::Peel, Some(&export)).contains(line));
+    assert!(!switch_card(PatternTest::ForceLadder, Some(&export)).contains('\u{2014}'));
 }
 
 #[test]
@@ -579,9 +595,7 @@ fn presets_show_which_one_matches() {
 }
 
 #[test]
-fn four_presets_in_order_and_force_only_waits() {
-    // Once Steps exists, Force only is no longer dimmed.
-    const { assert!(!LADDER_AVAILABLE) };
+fn four_presets_in_order_and_force_only_adds_the_ladder() {
     let dir = tempfile::tempdir().unwrap();
     let (s, mut h, id) = pattern_window(&dir, |_, _| {});
     let names = ["Peel test", "Quick check", "Everything", "Force only"];
@@ -597,25 +611,28 @@ fn four_presets_in_order_and_force_only_waits() {
     let order: Vec<&str> = row.iter().map(|r| r.2).collect();
     assert_eq!(order, names);
     let force_only = h.get_by_role_and_label(Role::Button, "Force only");
-    assert!(force_only.accesskit_node().is_disabled());
-    assert!(!FORCE_ONLY_WAITS.contains('\u{2014}'));
+    assert!(!force_only.accesskit_node().is_disabled());
     assert!(card_says(
         &mut h,
         Role::Button,
         "Force only",
-        FORCE_ONLY_WAITS
+        preset_card(Preset::ForceOnly)
     ));
-    // Clicking it does nothing.
-    let before = tests_of(&s, id);
+    // One click gives the peel test and the force ladder.
     h.get_by_role_and_label(Role::Button, "Force only").click();
     h.run_plan();
     h.run_plan();
-    assert_eq!(tests_of(&s, id), before);
+    assert_eq!(
+        tests_of(&s, id),
+        [PatternTest::Peel, PatternTest::ForceLadder].into()
+    );
+    let force_only = h.get_by_role_and_label(Role::Button, "Force only");
+    assert_eq!(force_only.accesskit_node().toggled(), Some(Toggled::True));
     // A pattern with the peel test alone marks Peel test, not Force only.
     run(
         &s,
         "object.set_test_pattern",
-        json!({ "id": id, "disable": ["offset", "details", "mirror", "ruler_x", "tips"] }),
+        json!({ "id": id, "disable": ["force_ladder"] }),
     );
     h.run_plan();
     h.run_plan();
@@ -633,7 +650,7 @@ fn the_last_test_stays_on() {
         run(
             s,
             "object.set_test_pattern",
-            json!({ "id": id, "preset": "force_only" }),
+            json!({ "id": id, "preset": "peel_test" }),
         );
     });
     assert_eq!(tests_of(&s, id), [PatternTest::Peel].into());

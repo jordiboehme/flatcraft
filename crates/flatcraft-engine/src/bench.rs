@@ -211,8 +211,25 @@ fn import_svg(s: &mut Session, name: &str, svg: &str) {
     run(s, "object.import_svg", json!({ "svg": svg, "name": name }));
 }
 
-/// The test pattern with every test, 280 mm wide, then the six fixtures,
-/// in the order of the tables.
+/// The tests of the benchmark sheet: every test but the force ladder,
+/// whose squares are cut in runs of their own, so the numbers stay those
+/// of one job.
+pub const SHEET_TESTS: [&str; 10] = [
+    "peel",
+    "offset",
+    "details",
+    "mirror",
+    "ruler_x",
+    "ruler_y",
+    "tips",
+    "overcut_pair",
+    "circles",
+    "s_curve",
+];
+
+/// The test pattern with every test but the force ladder
+/// ([`SHEET_TESTS`]), 280 mm wide, then the six fixtures, in the order of
+/// the tables.
 pub fn cases() -> Vec<BenchCase> {
     vec![
         BenchCase {
@@ -221,7 +238,7 @@ pub fn cases() -> Vec<BenchCase> {
                 run(
                     s,
                     "tools.test_patterns",
-                    json!({ "preset": "everything", "width_mm": 280 }),
+                    json!({ "tests": SHEET_TESTS, "width_mm": 280 }),
                 )
             },
         },
@@ -1041,7 +1058,7 @@ and host compensation (FlatCraft steers the blade around every corner), on
 the 12 x 12 inch mat, and simulated on the plotter's own grid of 20 steps
 per mm, so the numbers include the rounding the plotter really gets.
 
-- **test-sheet**: the built-in test pattern with every test switched on, 280 mm wide.
+- **test-sheet**: the built-in test pattern with every test switched on except the force ladder (it is cut in runs of its own), 280 mm wide.
 - **small-text**: block letters 4.8 mm high, drawn as filled shapes.
 - **stickers-with-holes**: six stickers with windows; the donut has an
   island in its hole.

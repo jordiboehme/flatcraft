@@ -352,3 +352,350 @@ fn copies_take_a_gap_per_axis() {
         .unwrap_err();
     assert!(matches!(e, CommandError::InvalidParams(_)));
 }
+
+// ---------------------------------------------------------------- the force ladder
+
+mod ladder {
+    use flatcraft_core::document::{ObjectId, StepId};
+    use flatcraft_device::{PresetInfo, ProfileStore};
+    use flatcraft_engine::jobs::check::{
+        LADDER_EXPORT_LINE, build, hand_actions, setup_after, starts_by_itself,
+    };
+    use flatcraft_engine::jobs::{CheckReason, FrozenJob, FrozenStep, Payload, Setup, freeze};
+    use flatcraft_engine::machines::{Machine, Machines, SaveTo};
+    use flatcraft_engine::prefs::Preferences;
+    use flatcraft_engine::session::{CommandError, Session};
+    use serde_json::json;
+
+    use super::{run, session};
+
+    const FORCES: [u8; 5] = [12, 14, 16, 18, 20];
+
+    /// A pattern holding `tests`, with the ladder 12, 14, 16, 18, 20.
+    fn pattern(s: &mut Session, tests: &[&str]) -> u64 {
+        let id = run(s, "tools.test_patterns", json!({ "tests": tests }))["id"]
+            .as_u64()
+            .unwrap();
+        run(
+            s,
+            "object.set_test_pattern",
+            json!({ "id": id, "ladder": { "start_force": 12, "step": 2, "count": 5 } }),
+        );
+        id
+    }
+
+    fn machine(s: &Session, name: &str) -> Machine {
+        s.machines
+            .list
+            .iter()
+            .find(|m| m.name == name)
+            .unwrap_or_else(|| panic!("no machine {name}"))
+            .clone()
+    }
+
+    fn frozen(s: &Session) -> FrozenJob {
+        freeze(s, s.doc().id(), &machine(s, "File Output"), None, None)
+            .unwrap_or_else(|e| panic!("freeze failed: {e}"))
+    }
+
+    fn bytes(step: &FrozenStep) -> Vec<u8> {
+        step.result
+            .as_ref()
+            .expect("a built step")
+            .job
+            .bytes
+            .clone()
+    }
+
+    fn has(bytes: &[u8], what: &[u8]) -> bool {
+        bytes.windows(what.len()).any(|w| w == what)
+    }
+
+    /// How many cut toolpaths the built step has.
+    fn cut_paths(step: &FrozenStep) -> usize {
+        step.result.as_ref().unwrap().plan.toolpaths.len()
+    }
+
+    /// How many paths of the pattern `id` belong to the ladder square of
+    /// `force` and its digits.
+    fn ladder_paths(s: &Session, id: u64, force: u8) -> usize {
+        let square = format!("flatcraft-sheet-10-ladder-{force}");
+        let value = format!("{square}-value");
+        s.doc()
+            .document
+            .get(ObjectId(id))
+            .unwrap()
+            .geometry
+            .iter()
+            .filter(|p| {
+                p.label
+                    .as_deref()
+                    .is_some_and(|l| l == square || l == value)
+            })
+            .map(rings)
+            .sum()
+    }
+
+    /// How many rings (subpaths) a path has: each is cut on its own.
+    fn rings(p: &flatcraft_core::geometry::CutPath) -> usize {
+        p.path
+            .elements()
+            .iter()
+            .filter(|e| matches!(e, kurbo::PathEl::MoveTo(_)))
+            .count()
+    }
+
+    fn names(job: &FrozenJob) -> Vec<String> {
+        job.steps.iter().map(|f| f.step.name.clone()).collect()
+    }
+
+    #[test]
+    fn ladder_adds_one_run_per_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path());
+        let id = pattern(&mut s, &["peel", "force_ladder"]);
+        let job = frozen(&s);
+        let mut want = vec!["Step 1".to_string()];
+        want.extend(FORCES.iter().map(|f| format!("Force ladder {f}")));
+        assert_eq!(names(&job), want);
+        // The peel test stays in its step, at the step's force.
+        let material_force = job.steps[0].force;
+        assert!(has(
+            &bytes(&job.steps[0]),
+            format!("FX{material_force}\x03").as_bytes()
+        ));
+        let peel = s
+            .doc()
+            .document
+            .get(ObjectId(id))
+            .unwrap()
+            .geometry
+            .iter()
+            .filter(|p| {
+                p.label
+                    .as_deref()
+                    .is_some_and(|l| l.starts_with("flatcraft-sheet-1-"))
+            })
+            .map(rings)
+            .sum::<usize>();
+        assert_eq!(
+            cut_paths(&job.steps[0]),
+            peel,
+            "the ladder is not in its step"
+        );
+        for (run, force) in job.steps[1..].iter().zip(FORCES) {
+            assert_eq!(run.force, force);
+            assert_eq!(run.step.force, Some(force));
+            assert_eq!(run.step.id, StepId(1), "the run follows its step");
+            assert!(!run.step.pause_before);
+            assert!(run.step.note.is_empty());
+            let b = bytes(run);
+            assert!(has(&b, format!("FX{force}\x03").as_bytes()), "{force}");
+            assert!(b.ends_with(b"H\x03"), "every run ends with H");
+            assert_eq!(
+                cut_paths(run),
+                ladder_paths(&s, id, force),
+                "only the square of {force} and its digits"
+            );
+        }
+        assert!(bytes(&job.steps[0]).ends_with(b"H\x03"));
+    }
+
+    #[test]
+    fn ladder_runs_start_without_pause() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path());
+        pattern(&mut s, &["peel", "force_ladder"]);
+        // The person takes the mat out after the step: the runs between
+        // still keep it in, and the last one takes over the step's choice.
+        run(
+            &mut s,
+            "steps.set",
+            json!({ "id": 1, "mat_stays_loaded": false }),
+        );
+        let job = frozen(&s);
+        assert_eq!(job.steps.len(), 6);
+        for i in 1..job.steps.len() {
+            assert!(starts_by_itself(&job, i), "run {i}");
+            assert!(hand_actions(&setup_after(&job, i - 1), &job, i).is_empty());
+        }
+        assert!(job.steps[..5].iter().all(|f| f.step.mat_stays_loaded));
+        assert!(!job.steps[5].step.mat_stays_loaded);
+        // The force is what FlatCraft changes on its own.
+        let check = build(
+            CheckReason::NextStep,
+            &job,
+            "File Output",
+            true,
+            2,
+            &Setup::default(),
+        );
+        assert_eq!(check.step_name, "Force ladder 14");
+        assert_eq!(check.force, 14);
+        assert!(check.hand_actions.is_empty());
+    }
+
+    #[test]
+    fn ladder_runs_come_before_the_next_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path());
+        pattern(&mut s, &["peel", "force_ladder"]);
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><path d="M0 0H20V20H0Z"/></svg>"#;
+        let other = run(
+            &mut s,
+            "object.import_svg",
+            json!({ "svg": svg, "name": "sq" }),
+        )["id"]
+            .as_u64()
+            .unwrap();
+        run(
+            &mut s,
+            "object.move",
+            json!({ "ids": [other], "x_mm": 200.0, "y_mm": 150.0 }),
+        );
+        let two = run(&mut s, "steps.add", json!({ "tool": "blade" }))["id"]
+            .as_u64()
+            .unwrap();
+        run(
+            &mut s,
+            "object.set_step",
+            json!({ "ids": [other], "step": two }),
+        );
+        let job = frozen(&s);
+        let n = names(&job);
+        assert_eq!(n.first().map(String::as_str), Some("Step 1"));
+        assert_eq!(n.last().map(String::as_str), Some("Step 2"));
+        assert_eq!(n.len(), 7, "{n:?}");
+    }
+
+    #[test]
+    fn a_ladder_alone_runs_only_its_forces() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path());
+        pattern(&mut s, &["force_ladder"]);
+        let job = frozen(&s);
+        let want: Vec<String> = FORCES.iter().map(|f| format!("Force ladder {f}")).collect();
+        assert_eq!(names(&job), want);
+    }
+
+    #[test]
+    fn a_pen_draws_the_ladder_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path());
+        pattern(&mut s, &["peel", "force_ladder"]);
+        let blade: usize = frozen(&s).steps.iter().map(cut_paths).sum();
+        run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+        let job = frozen(&s);
+        assert_eq!(names(&job), ["Step 1"]);
+        assert_eq!(cut_paths(&job.steps[0]), blade, "every line once");
+    }
+
+    #[test]
+    fn a_ladder_past_the_plotters_force_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path());
+        let id = pattern(&mut s, &["peel", "force_ladder"]);
+        // A file can hold a ladder past the plotter's range.
+        if let Some(p) = s
+            .doc_mut()
+            .document
+            .objects
+            .iter_mut()
+            .find(|o| o.id == ObjectId(id))
+            .and_then(|o| o.test_pattern.as_mut())
+        {
+            p.ladder.start_force = 30;
+        }
+        let e = freeze(&s, s.doc().id(), &machine(&s, "File Output"), None, None).unwrap_err();
+        assert!(matches!(e, CommandError::Refused(_)), "{e:?}");
+        assert!(e.to_string().contains("highest force is 33"), "{e}");
+    }
+
+    #[test]
+    fn a_simulator_send_runs_the_ladder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path());
+        run(
+            &mut s,
+            "job.set_plotter",
+            json!({ "id": "simulator:silhouette-cameo-2" }),
+        );
+        pattern(&mut s, &["peel", "force_ladder"]);
+        let r = run(&mut s, "job.send", json!({}));
+        let id = r["job_id"].as_u64().unwrap_or_else(|| panic!("{r}"));
+        let job = run(&mut s, "jobs.get", json!({ "id": id }));
+        assert_eq!(job["steps"].as_array().map(Vec::len), Some(6), "{job}");
+    }
+
+    fn preset(id: &str, name: &str) -> PresetInfo {
+        PresetInfo {
+            id: id.into(),
+            name: name.into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: false,
+            import_hint: None,
+        }
+    }
+
+    #[test]
+    fn export_writes_a_layer_per_force() {
+        let config = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let mut m = Machines::seeded(Some(out.path().to_path_buf()));
+        let cricut = m.add(&preset("cricut-design-space-svg", "Cricut"), true);
+        m.list.iter_mut().find(|m| m.id == cricut).unwrap().save_to =
+            Some(SaveTo::Remember(Some(out.path().to_path_buf())));
+        m.save(config.path()).unwrap();
+        let profiles = ProfileStore::load(config.path()).unwrap();
+        let mut s = Session::new(
+            profiles,
+            Preferences::default(),
+            false,
+            config.path().to_path_buf(),
+        );
+        pattern(&mut s, &["peel", "force_ladder"]);
+        let job = freeze(&s, s.doc().id(), &machine(&s, "Cricut"), None, None).unwrap();
+        let Payload::Export(svg) = &job.steps[0].payload else {
+            panic!("not an export");
+        };
+        let svg = String::from_utf8(svg.clone()).unwrap();
+        let layers: Vec<&str> = svg.split("<g id=").skip(1).collect();
+        assert_eq!(layers.len(), 6, "{svg}");
+        assert!(layers[0].starts_with("\"1 Step 1\""), "{svg}");
+        for (i, force) in FORCES.iter().enumerate() {
+            let name = format!("\"{} Force ladder {force}\"", i + 2);
+            assert!(layers[i + 1].starts_with(&name), "{name}: {svg}");
+        }
+        // The start check says to set each layer's force there.
+        assert_eq!(
+            LADDER_EXPORT_LINE,
+            "Design Space and Studio take the force per layer: set each Force ladder layer to the force in its name."
+        );
+        let check = build(
+            CheckReason::Start,
+            &job,
+            "Cricut",
+            true,
+            0,
+            &Setup::default(),
+        );
+        assert!(
+            check.info.iter().any(|l| l == LADDER_EXPORT_LINE),
+            "{:?}",
+            check.info
+        );
+        // A knife machine has no such line.
+        let file = frozen(&s);
+        let check = build(
+            CheckReason::Start,
+            &file,
+            "File Output",
+            true,
+            0,
+            &Setup::default(),
+        );
+        assert!(!check.info.iter().any(|l| l == LADDER_EXPORT_LINE));
+    }
+}

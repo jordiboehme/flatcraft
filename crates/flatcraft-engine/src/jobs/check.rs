@@ -229,6 +229,11 @@ pub fn hidden_line(name: &str) -> String {
     format!("{name} is hidden in the window, but it is still cut.")
 }
 
+/// The start check's line on an export machine when the job holds runs
+/// of the force ladder: the file has a layer per force, and the force is
+/// set in the other app.
+pub const LADDER_EXPORT_LINE: &str = "Design Space and Studio take the force per layer: set each Force ladder layer to the force in its name.";
+
 /// "{name} has nothing to cut, so it is left out."
 pub fn left_out_line(name: &str) -> String {
     format!("{name} has nothing to cut, so it is left out.")
@@ -258,6 +263,13 @@ pub fn build(
             .filter(|s| s.hidden)
             .map(|s| hidden_line(&s.step.name))
             .chain(job.left_out.iter().map(|n| left_out_line(n)))
+            .chain(
+                (matches!(
+                    job.profile.protocol,
+                    flatcraft_device::Protocol::Export { .. }
+                ) && job.steps.iter().any(|s| s.ladder.is_some()))
+                .then(|| LADDER_EXPORT_LINE.to_string()),
+            )
             .collect()
     } else if step.hidden {
         vec![hidden_line(&step.step.name)]

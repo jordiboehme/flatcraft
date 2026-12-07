@@ -3573,10 +3573,6 @@ pub const PATTERN_LOCKED: &str = "A test pattern is always cut at its true size 
 /// turned or mirrored together.
 pub const PATTERN_IN_MIXED: &str = "One of these objects is a test pattern, which is always cut at its true size and the right way round. Select it alone to change its width or height.";
 
-/// Why the force ladder cannot be switched on yet.
-pub const LADDER_NEEDS_STEPS: &str =
-    "The force ladder needs Steps, which FlatCraft does not have yet.";
-
 /// Why a group that holds a test pattern gets no linked copies.
 pub const PATTERN_NO_LINKED_COPIES: &str = "One of these objects is a test pattern, and a test pattern cannot have linked copies: linked copies share one size, and a pattern's size is its own. Make copies without Linked.";
 
@@ -3632,14 +3628,6 @@ pub(crate) fn pattern_tests(keys: &[String]) -> Result<BTreeSet<PatternTest>, Co
             })
         })
         .collect()
-}
-
-/// Refuses the force ladder while FlatCraft has no Steps.
-pub(crate) fn refuse_ladder(tests: &BTreeSet<PatternTest>) -> Result<(), CommandError> {
-    if tests.contains(&PatternTest::ForceLadder) && !LADDER_AVAILABLE {
-        return Err(CommandError::Refused(LADDER_NEEDS_STEPS.into()));
-    }
-    Ok(())
 }
 
 /// The side set on purpose: `width_mm` or `height_mm`, not both, each a
@@ -3747,9 +3735,9 @@ pub enum PresetParam {
     PeelTest,
     /// Peel test, offset and closure, small details, the F, the ruler across and the sharp tips: the usual check before a job.
     QuickCheck,
-    /// Every test, both rulers (the force ladder once FlatCraft has Steps).
+    /// Every test, both rulers and the force ladder.
     Everything,
-    /// The peel test (and the force ladder once FlatCraft has Steps); for now the same tests as peel_test.
+    /// The peel test and the force ladder: what tells you the force.
     ForceOnly,
 }
 
@@ -3855,7 +3843,6 @@ fn run_set_test_pattern(
     if let Some(preset) = p.preset {
         tp.tests = preset.tests(LADDER_AVAILABLE);
     }
-    refuse_ladder(&enable)?;
     tp.tests.extend(enable);
     for t in &disable {
         tp.tests.remove(t);
@@ -3921,5 +3908,5 @@ command!(
     mutates: true,
     params: SetTestPatternParams,
     run: run_set_test_pattern,
-    description: "Changes a test pattern object (see tools.test_patterns) in one undo step: which tests it holds, its force ladder and its size. Give at least one field; they apply in this order: preset (peel_test, quick_check, everything or force_only: sets the switches; peel_test without width_mm or height_mm also sets the page to its lowest, one row, 53 x 28 mm, when the peel test is the only test left after enable and disable; when a pattern with a single test gets more tests without width_mm or height_mm, the page takes the cutting area's width, as a new pattern does), enable (test keys to switch on), disable (test keys to switch off), ladder ({start_force, step, count}), then width_mm or height_mm (not both), with anchor (top_left, the default, top_right, bottom_left or bottom_right: the corner of the page that stays put). The keys are peel, offset, details, mirror, ruler_x, ruler_y, tips, overcut_pair, circles, s_curve and force_ladder. The tests keep their size and their numbers, which are shown on screen and never cut (a pattern with a single test has none): a width packs them for the least height, a height for the least width, and the other side follows. The page keeps its top-left corner on the mat, or the corner anchor names (mm, origin the 0,0 of the grid printed on the mat, y down). Refused: an object that is no test pattern; an unknown key; switching off the last test; force_ladder, because the force ladder needs Steps, which FlatCraft does not have yet; ladder values outside their ranges (start_force inside the plotter's force range, step 1 to 10, count 2 to 7, and the highest force start_force + step * (count - 1) inside the plotter's force range); a width or height below the smallest the tests allow (the refusal names it; document.state lists min_width_mm and min_height_mm). A smaller stored size after tests are switched on is held at the smallest, not refused. Returns {id, width_mm, height_mm, tests: [key], min_width_mm, min_height_mm}.",
+    description: "Changes a test pattern object (see tools.test_patterns) in one undo step: which tests it holds, its force ladder and its size. Give at least one field; they apply in this order: preset (peel_test, quick_check, everything or force_only: sets the switches; peel_test without width_mm or height_mm also sets the page to its lowest, one row, 53 x 28 mm, when the peel test is the only test left after enable and disable; when a pattern with a single test gets more tests without width_mm or height_mm, the page takes the cutting area's width, as a new pattern does), enable (test keys to switch on), disable (test keys to switch off), ladder ({start_force, step, count}), then width_mm or height_mm (not both), with anchor (top_left, the default, top_right, bottom_left or bottom_right: the corner of the page that stays put). The keys are peel, offset, details, mirror, ruler_x, ruler_y, tips, overcut_pair, circles, s_curve and force_ladder. The tests keep their size and their numbers, which are shown on screen and never cut (a pattern with a single test has none): a width packs them for the least height, a height for the least width, and the other side follows. The page keeps its top-left corner on the mat, or the corner anchor names (mm, origin the 0,0 of the grid printed on the mat, y down). Refused: an object that is no test pattern; an unknown key; switching off the last test; ladder values outside their ranges (start_force inside the plotter's force range, step 1 to 10, count 2 to 7, and the highest force start_force + step * (count - 1) inside the plotter's force range); a width or height below the smallest the tests allow (the refusal names it; document.state lists min_width_mm and min_height_mm). A smaller stored size after tests are switched on is held at the smallest, not refused. Returns {id, width_mm, height_mm, tests: [key], min_width_mm, min_height_mm}.",
 );

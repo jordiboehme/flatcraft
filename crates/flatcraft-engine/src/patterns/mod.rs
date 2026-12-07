@@ -126,6 +126,35 @@ pub fn test_number(label: &str) -> Option<u8> {
     rest.split('-').next()?.parse().ok()
 }
 
+/// The start of the labels of the force ladder's squares and values.
+pub const LADDER_LABEL_PREFIX: &str = "flatcraft-sheet-10-ladder-";
+
+/// The force of a path of the force ladder, by its label: the square
+/// `flatcraft-sheet-10-ladder-14` and its digits
+/// `flatcraft-sheet-10-ladder-14-value` are 14. `None` for any other path.
+pub fn ladder_force(label: &str) -> Option<u8> {
+    let rest = label.strip_prefix(LADDER_LABEL_PREFIX)?;
+    let force = rest.strip_suffix("-value").unwrap_or(rest);
+    force.parse().ok()
+}
+
+/// The paths of `geometry` split by the force ladder: the paths that are
+/// not part of it, and the square and digits of each force, lowest
+/// force first.
+pub fn split_ladder(
+    geometry: &[CutPath],
+) -> (Vec<CutPath>, std::collections::BTreeMap<u8, Vec<CutPath>>) {
+    let mut rest = Vec::new();
+    let mut forces = std::collections::BTreeMap::<u8, Vec<CutPath>>::new();
+    for p in geometry {
+        match p.label.as_deref().and_then(ladder_force) {
+            Some(f) => forces.entry(f).or_default().push(p.clone()),
+            None => rest.push(p.clone()),
+        }
+    }
+    (rest, forces)
+}
+
 /// The numbers of the tests found in `geometry`, by the labels of its
 /// paths.
 pub fn sheet_tests<'a>(geometry: impl IntoIterator<Item = &'a CutPath>) -> BTreeSet<u8> {

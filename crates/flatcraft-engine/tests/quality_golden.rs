@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use flatcraft_core::document::CutStrategy;
 use flatcraft_device::ProfileStore;
+use flatcraft_engine::bench::SHEET_TESTS;
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{Origin, Session};
 use flatcraft_engine::simulate::{self, STRATEGIES, SimGrid, SimMode, SimRun, strategy_name};
@@ -76,7 +77,7 @@ fn sheet(knife: &str, blade: f64) -> Sheet {
     run(
         &mut session,
         "tools.test_patterns",
-        json!({ "preset": "everything", "width_mm": 280 }),
+        json!({ "tests": SHEET_TESTS, "width_mm": 280 }),
     );
     Sheet {
         _config: config,

@@ -2129,9 +2129,12 @@ pub(crate) fn send(
 ) -> Result<Value, CommandError> {
     let doc_id = s.doc().id();
     let click = crate::jobs::send::click(s, doc_id, machine_id.as_deref(), name, only, origin)?;
-    // A job of several steps goes through the runner, which plays the
-    // steps one after another with the checks between them.
-    if click.simulates() && s.doc().document.job.steps.len() == 1 {
+    // A job of several steps (or with the runs of a force ladder) goes
+    // through the runner, which plays the steps one after another with
+    // the checks between them.
+    let doc = &s.doc().document;
+    if click.simulates() && doc.job.steps.len() == 1 && !crate::jobs::freeze::adds_ladder_runs(doc)
+    {
         let plotter = s
             .profiles
             .plotter(&click.machine().profile_id)

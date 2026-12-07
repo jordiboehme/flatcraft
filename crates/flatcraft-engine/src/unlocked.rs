@@ -369,9 +369,13 @@ fn send(
                 .ok()
                 .filter(|p| p.transport == flatcraft_device::TransportSpec::Simulator)
                 .filter(|_| !to_machine);
-            // A job of several steps is played by the runner, step by
-            // step with the checks between them.
-            if plotter.is_some() && s.docs[index].document.job.steps.len() > 1 {
+            // A job of several steps (or with the runs of a force ladder)
+            // is played by the runner, step by step with the checks
+            // between them.
+            let doc = &s.docs[index].document;
+            if plotter.is_some()
+                && (doc.job.steps.len() > 1 || crate::jobs::freeze::adds_ladder_runs(doc))
+            {
                 return queue_send(session, s, index, params, origin);
             }
             let Some(plotter) = plotter else {

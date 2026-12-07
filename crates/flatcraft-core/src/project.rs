@@ -873,19 +873,13 @@ fn check_steps(doc: &Document) -> Result<(), ProjectError> {
     Ok(())
 }
 
-/// Why a test pattern read from a file cannot be opened: no tests, the
-/// force ladder while FlatCraft cannot cut it yet, or ladder values
-/// outside their ranges. The plotter's force range is checked when the
+/// Why a test pattern read from a file cannot be opened: no tests, or
+/// ladder values outside their ranges. The plotter's force range is checked when the
 /// pattern is changed or cut, not here.
 fn check_pattern(p: &crate::test_pattern::TestPattern) -> Result<(), String> {
-    use crate::test_pattern::{LADDER_AVAILABLE, Ladder, PatternTest};
+    use crate::test_pattern::Ladder;
     if p.tests.is_empty() {
         return Err("holds no tests. A test pattern needs at least one.".into());
-    }
-    if p.tests.contains(&PatternTest::ForceLadder) && !LADDER_AVAILABLE {
-        return Err(
-            "holds the force ladder, which this FlatCraft cannot cut yet. It needs Steps.".into(),
-        );
     }
     if !Ladder::COUNT.contains(&p.ladder.count) {
         return Err(format!(

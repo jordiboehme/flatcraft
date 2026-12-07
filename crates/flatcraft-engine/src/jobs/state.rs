@@ -261,6 +261,9 @@ pub struct FrozenStep {
     /// The step was hidden in the window at the click (it is cut all the
     /// same).
     pub hidden: bool,
+    /// The force of a run of a test pattern's force ladder, added after
+    /// the step that holds the pattern; `None` for a step of the document.
+    pub ladder: Option<u8>,
 }
 
 /// What was in a machine before a job: tool, blade setting, material and

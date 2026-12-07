@@ -237,12 +237,12 @@ fn a_project_with_a_broken_pattern_is_refused() {
         edit(&mut a.project["objects"][0]["test_pattern"]);
         project::load_report_bytes(&a.to_bytes().unwrap()).unwrap_err()
     };
-    let cases: [(Edit, &str); 4] = [
+    // The force ladder opens: it is cut, one run per force.
+    let mut a = project::to_archive(&doc, None).unwrap();
+    a.project["objects"][0]["test_pattern"]["tests"] = serde_json::json!(["peel", "force_ladder"]);
+    project::load_report_bytes(&a.to_bytes().unwrap()).unwrap();
+    let cases: [(Edit, &str); 3] = [
         (|p| p["tests"] = serde_json::json!([]), "holds no tests"),
-        (
-            |p| p["tests"] = serde_json::json!(["peel", "force_ladder"]),
-            "force ladder",
-        ),
         (|p| p["ladder"]["count"] = 9.into(), "2 to 7"),
         (|p| p["ladder"]["step"] = 0.into(), "1 to 10"),
     ];

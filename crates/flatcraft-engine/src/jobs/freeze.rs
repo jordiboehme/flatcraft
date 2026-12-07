@@ -4,7 +4,9 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use flatcraft_core::document::{ObjectId, Step};
+use flatcraft_core::document::{Document, ObjectId, Step, Tool, WeedSettings};
+use flatcraft_core::geometry::CutPath;
+use flatcraft_core::test_pattern::PatternTest;
 use flatcraft_device::gpgl::CheckedJob;
 use flatcraft_device::{PlotterProfile, Protocol, TransportError, TransportSpec};
 use flatcraft_path::Toolpath;
@@ -88,7 +90,9 @@ pub fn freeze(
     } else {
         st.cached_cut_geometry()
     };
-    let several = doc.job.steps.len() > 1;
+    // The force ladder of a test pattern runs after its step, so a
+    // document of one step with a ladder is a job of several runs.
+    let several = doc.job.steps.len() > 1 || adds_ladder_runs(&doc);
     let mut planned = planned.filter(|_| !several && only.is_none());
     // A job of several steps runs the steps that hold something to cut
     // (for a one-off send, of the selection): a step that is empty, or
@@ -145,6 +149,7 @@ pub fn freeze(
         None
     };
     let step_seed = whole.clone().or_else(|| seed.clone());
+    let run = with_ladder(&doc, run, profile.force_range)?;
     let mut steps = Vec::with_capacity(run.len());
     let mut layers = Vec::new();
     let mut thumbnail = None;
@@ -158,12 +163,14 @@ pub fn freeze(
         )
         .ok();
     }
-    for (i, step) in run.iter().enumerate() {
+    for (i, r) in run.iter().enumerate() {
+        let step = &r.step;
+        let doc = r.doc.as_ref().unwrap_or(&doc);
         let material = s
             .profiles
             .material(&step.material_id)
             .map_err(profile_error)?;
-        let input = JobInput::for_step(&doc, step.id, profile.clone(), &material)
+        let input = JobInput::for_step(doc, step.id, profile.clone(), &material)
             .with_seed(step_seed.clone());
         let material = input.material.clone();
         let tool = ToolLine::of(
@@ -259,7 +266,8 @@ pub fn freeze(
             summary,
             estimate_s,
             result: built,
-            hidden: doc.step_view.hidden.contains(&step.id),
+            hidden: r.ladder.is_none() && doc.step_view.hidden.contains(&step.id),
+            ladder: r.ladder,
         });
     }
     if let (Protocol::Export { format, flavour }, Some(first)) =
@@ -299,6 +307,162 @@ pub fn freeze(
         profile,
         left_out,
     })
+}
+
+/// One run of a frozen job: a step of the document, or a run of the
+/// force ladder after it ([`with_ladder`]).
+struct Run {
+    step: Step,
+    /// The document the run is planned from; `None` for the job's own.
+    doc: Option<Document>,
+    /// The force of a run of the force ladder.
+    ladder: Option<u8>,
+}
+
+/// The name of the run of the force ladder at `force`.
+pub fn ladder_run_name(force: u8) -> String {
+    format!("Force ladder {force}")
+}
+
+/// The test patterns of `doc` that bring their force ladder to the cut in
+/// step `step`: cut, with the ladder on, in a blade step. A pen draws a
+/// pattern as it is: a force means nothing to it.
+fn ladder_patterns(
+    doc: &Document,
+    left: &crate::offset::links::LeftOut,
+    step: &Step,
+) -> Vec<ObjectId> {
+    if step.tool != Tool::Blade {
+        return Vec::new();
+    }
+    doc.objects
+        .iter()
+        .filter(|o| {
+            o.step == step.id
+                && o.bridge.is_none()
+                && crate::offset::links::is_cut(o, left)
+                && o.test_pattern
+                    .as_ref()
+                    .is_some_and(|p| p.tests.contains(&PatternTest::ForceLadder))
+        })
+        .map(|o| o.id)
+        .collect()
+}
+
+/// True if a job of `doc` adds runs of the force ladder: a test pattern
+/// with the ladder on is cut in a blade step. Such a job runs several
+/// times even with one step.
+pub fn adds_ladder_runs(doc: &Document) -> bool {
+    let left = crate::offset::links::left_out(doc);
+    doc.job
+        .steps
+        .iter()
+        .any(|st| !ladder_patterns(doc, &left, st).is_empty())
+}
+
+/// `doc` with the step of `step.id` replaced by `step` and the geometry
+/// of the objects in `paths` replaced; an object left with no path, and
+/// every other object of that step when `only`, is taken out.
+fn with_paths(
+    doc: &Document,
+    step: &Step,
+    paths: &std::collections::BTreeMap<ObjectId, Vec<CutPath>>,
+    only: bool,
+) -> Document {
+    let mut out = doc.clone();
+    if let Some(own) = out.job.steps.iter_mut().find(|st| st.id == step.id) {
+        *own = step.clone();
+    }
+    let id = step.id;
+    out.objects.retain_mut(|o| match paths.get(&o.id) {
+        Some(p) if p.is_empty() => false,
+        Some(p) => {
+            // The frame and the place stay: only the lines go.
+            o.geometry = Arc::new(p.clone());
+            true
+        }
+        None => !(only && o.step == id),
+    });
+    out.normalize_groups();
+    out.prune_ignored_pairs();
+    out
+}
+
+/// The runs of the steps `run` of `doc`: each step, and after a step that
+/// cuts a test pattern with its force ladder on, one run per force of the
+/// ladder. A run of the ladder cuts only that force's squares and digits,
+/// at that force, with no pause, note or weeding (same tool, blade,
+/// material and mat, so it starts by itself); the rest of the pattern is
+/// cut in its own step. The mat stays loaded through the runs, and the
+/// last run keeps what the step says. A step left with nothing to cut is
+/// left out, and its first run takes its pause and note. A ladder outside
+/// `force_range` (the plotter's) is refused, never clamped.
+fn with_ladder(
+    doc: &Document,
+    run: Vec<Step>,
+    force_range: [u8; 2],
+) -> Result<Vec<Run>, CommandError> {
+    let mut out = Vec::with_capacity(run.len());
+    let left = crate::offset::links::left_out(doc);
+    for step in run {
+        let ids = ladder_patterns(doc, &left, &step);
+        if ids.is_empty() {
+            out.push(Run {
+                step,
+                doc: None,
+                ladder: None,
+            });
+            continue;
+        }
+        let mut rest = std::collections::BTreeMap::new();
+        let mut forces = std::collections::BTreeMap::<u8, std::collections::BTreeMap<_, _>>::new();
+        for id in &ids {
+            let Some(o) = doc.get(*id) else { continue };
+            if let Some(p) = &o.test_pattern {
+                p.ladder.check(force_range).map_err(CommandError::Refused)?;
+            }
+            let (others, ladder) = crate::patterns::split_ladder(&o.geometry);
+            rest.insert(*id, others);
+            for (f, paths) in ladder {
+                forces.entry(f).or_default().insert(*id, paths);
+            }
+        }
+        let count = forces.len();
+        let mut parent = step.clone();
+        if count > 0 {
+            parent.mat_stays_loaded = true;
+        }
+        let rest = with_paths(doc, &parent, &rest, false);
+        let left = crate::offset::links::left_out(&rest);
+        let holds = rest.objects.iter().any(|o| {
+            o.step == step.id && o.bridge.is_none() && crate::offset::links::is_cut(o, &left)
+        });
+        if holds {
+            out.push(Run {
+                step: parent,
+                doc: Some(rest),
+                ladder: None,
+            });
+        }
+        for (i, (force, paths)) in forces.into_iter().enumerate() {
+            let mut own = step.clone();
+            own.name = ladder_run_name(force);
+            own.force = Some(force);
+            own.weed = WeedSettings::default();
+            if holds || i > 0 {
+                own.pause_before = false;
+                own.note.clear();
+            }
+            own.mat_stays_loaded = i + 1 < count || step.mat_stays_loaded;
+            let doc = with_paths(doc, &own, &paths, true);
+            out.push(Run {
+                step: own,
+                doc: Some(doc),
+                ladder: Some(force),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// The name of a one-off send of the job named `name`.
@@ -414,6 +578,7 @@ pub fn freeze_built(
             summary,
             result: Some(result),
             hidden,
+            ladder: None,
         }],
         origin: Origin::User,
         folder: match &machine.saving() {

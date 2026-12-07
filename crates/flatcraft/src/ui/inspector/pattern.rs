@@ -4,9 +4,13 @@
 //! test (with the force ladder's values under its switch). Every change
 //! is one `object.set_test_pattern`, so one step to undo.
 
+use std::borrow::Cow;
+
 use egui::Ui;
 use flatcraft_core::numexpr::{Field, Kind};
 use flatcraft_core::test_pattern::{LADDER_AVAILABLE, Ladder, PatternTest, Preset, TestPattern};
+use flatcraft_device::{PlotterProfile, Protocol};
+use flatcraft_engine::jobs::check::LADDER_EXPORT_LINE;
 use flatcraft_engine::patterns::{self, OPEN_HEIGHT_MM};
 use serde_json::{Value, json};
 
@@ -31,14 +35,6 @@ pub const NAME: &str = "Test pattern section";
 
 /// The section's hover card.
 pub const SECTION_CARD: &str = "The tests this pattern holds and the piece of material it needs. Switch tests on or off; the numbers stay the same, so the guide still matches. Drag the side handles on the canvas, or type a width or a height, to fit a leftover piece.";
-
-/// Why the force ladder's switch and fields are dimmed until FlatCraft
-/// has Steps.
-pub const LADDER_WAITS: &str = "The force ladder cuts each square at its own force, so it needs Steps, which FlatCraft does not have yet. Use the peel test for now and change the force by hand.";
-
-/// Why the Force only preset is dimmed until FlatCraft has Steps: it
-/// would give the same switches as Peel test.
-pub const FORCE_ONLY_WAITS: &str = "Force only adds the force ladder to the peel test, and the ladder needs Steps, which FlatCraft does not have yet. Pick Peel test.";
 
 /// Why the ladder's fields are dimmed while its switch is off.
 pub const LADDER_OFF: &str =
@@ -107,7 +103,7 @@ pub fn test_card(t: PatternTest) -> &'static str {
             "One smooth S. Shows wobbles or flat spots on curves. Use it when curves look rough."
         }
         PatternTest::ForceLadder => {
-            "Small squares, each cut at its own force. Peel them and pick the lowest force that cut cleanly. FlatCraft does not pick for you."
+            "Small squares, each cut at its own force in a short run of its own right after this step: the job lists them as Force ladder and the force. Peel them and pick the lowest force that cut cleanly. FlatCraft does not pick for you."
         }
     }
 }
@@ -125,7 +121,7 @@ pub fn preset_card(p: Preset) -> &'static str {
             "Every test, for a new machine or a new blade. It takes the most material, so use it once and keep the results."
         }
         Preset::ForceOnly => {
-            "Only what tells you the force: the peel test, and the force ladder once FlatCraft has Steps. Small enough for a scrap."
+            "Only what tells you the force: the peel test and the force ladder. Small enough for a scrap."
         }
     }
 }
@@ -151,17 +147,22 @@ pub fn summary(tests: usize, width: f64, height: f64) -> String {
     format!("{n} · {} x {} mm", short(width), short(height))
 }
 
-/// Why the preset `p` is dimmed, or `None` when it can be clicked.
-pub fn preset_why(p: Preset) -> Option<&'static str> {
-    (p == Preset::ForceOnly && !LADDER_AVAILABLE).then_some(FORCE_ONLY_WAITS)
+/// The hover card of the switch of `t` for the plotter `plotter`: on an
+/// export machine the force ladder's card also says that the force is set
+/// per layer in the other app.
+pub fn switch_card(t: PatternTest, plotter: Option<&PlotterProfile>) -> Cow<'static, str> {
+    let export = plotter.is_some_and(|p| matches!(p.protocol, Protocol::Export { .. }));
+    if t == PatternTest::ForceLadder && export {
+        Cow::Owned(format!("{} {LADDER_EXPORT_LINE}", test_card(t)))
+    } else {
+        Cow::Borrowed(test_card(t))
+    }
 }
 
 /// Why the switch of `t` is dimmed, or `None` when it can be clicked.
 pub fn switch_why(tp: &TestPattern, t: PatternTest) -> Option<&'static str> {
     let on = tp.tests.contains(&t);
-    if t == PatternTest::ForceLadder && !LADDER_AVAILABLE && !on {
-        Some(LADDER_WAITS)
-    } else if on && tp.tests.len() == 1 {
+    if on && tp.tests.len() == 1 {
         Some(LAST_TEST)
     } else {
         None
@@ -211,13 +212,9 @@ fn body(
     let mut picked = None;
     blocks::actions_row(ui, "Presets", PRESETS_CARD, |ui| {
         for p in Preset::ALL {
-            let why = preset_why(p);
-            let r = ui.add_enabled(
-                why.is_none(),
-                egui::Button::selectable(matching == Some(p), p.name()),
-            );
-            groups::card(&r, p.name(), preset_card(p), why, false);
-            if r.clicked() && why.is_none() && matching != Some(p) {
+            let r = ui.add(egui::Button::selectable(matching == Some(p), p.name()));
+            groups::card(&r, p.name(), preset_card(p), None, false);
+            if r.clicked() && matching != Some(p) {
                 picked = Some(p);
             }
         }
@@ -247,7 +244,8 @@ fn body(
     for t in PatternTest::ALL {
         let on = tp.tests.contains(&t);
         let why = switch_why(tp, t);
-        let r = blocks::switch_row(ui, t.label(), test_card(t), on, why);
+        let card = switch_card(t, snap.plotter.as_ref());
+        let r = blocks::switch_row(ui, t.label(), &card, on, why);
         if r.clicked() && why.is_none() {
             let key = if on { "disable" } else { "enable" };
             actions.push(set(json!({ key: [t.key()] })));
@@ -302,8 +300,7 @@ fn unit_width(ui: &Ui, unit: &str) -> f32 {
 }
 
 /// The force ladder's rows under its switch: Start force, Step, Squares
-/// and the forces they give. Dimmed while the ladder waits for Steps or
-/// is off. Returns the new ladder when a value was typed.
+/// and the forces they give. Dimmed while the ladder is off. Returns the new ladder when a value was typed.
 fn ladder_rows(
     ui: &mut Ui,
     key: (u64, u64),
@@ -311,13 +308,7 @@ fn ladder_rows(
     on: bool,
     range: [u8; 2],
 ) -> Option<Ladder> {
-    let why = if !LADDER_AVAILABLE {
-        Some(LADDER_WAITS)
-    } else if !on {
-        Some(LADDER_OFF)
-    } else {
-        None
-    };
+    let why = (!on).then_some(LADDER_OFF);
     let enabled = why.is_none();
     let mut out = *ladder;
     let mut changed = false;

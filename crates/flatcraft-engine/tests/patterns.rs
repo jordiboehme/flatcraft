@@ -79,7 +79,7 @@ const LADDER: Ladder = Ladder {
 };
 
 fn quick() -> BTreeSet<PatternTest> {
-    Preset::QuickCheck.tests(false)
+    Preset::QuickCheck.tests(true)
 }
 
 /// Every test, the force ladder included.
@@ -1044,7 +1044,7 @@ fn test_patterns_takes_a_preset() {
     ] {
         let r = run(&mut s, "tools.test_patterns", json!({ "preset": preset }));
         let p = pattern_of(&s, r["id"].as_u64().unwrap());
-        assert_eq!(p.tests, want.tests(false), "{preset}");
+        assert_eq!(p.tests, want.tests(true), "{preset}");
     }
     let e = s
         .execute(
@@ -1475,26 +1475,10 @@ fn a_default_width_below_the_smallest_is_held_at_the_smallest() {
 }
 
 #[test]
-fn the_force_ladder_waits_for_steps() {
+fn force_only_preset_includes_the_ladder() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
-    let text = "The force ladder needs Steps, which FlatCraft does not have yet.";
     let id = add_quick(&mut s);
-    let before = pattern_of(&s, id);
-    let e = refused(
-        &mut s,
-        "object.set_test_pattern",
-        json!({ "id": id, "enable": ["force_ladder"] }),
-    );
-    assert!(e.contains(text), "{e}");
-    assert_eq!(pattern_of(&s, id), before);
-    let e = refused(
-        &mut s,
-        "tools.test_patterns",
-        json!({ "tests": ["peel", "force_ladder"] }),
-    );
-    assert!(e.contains(text), "{e}");
-    // The presets leave it out until then.
     run(
         &mut s,
         "object.set_test_pattern",
@@ -1502,8 +1486,30 @@ fn the_force_ladder_waits_for_steps() {
     );
     assert_eq!(
         pattern_of(&s, id).tests,
-        BTreeSet::from([PatternTest::Peel])
+        BTreeSet::from([PatternTest::Peel, PatternTest::ForceLadder])
     );
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "everything" }),
+    );
+    assert_eq!(
+        pattern_of(&s, id).tests,
+        PatternTest::ALL.into_iter().collect::<BTreeSet<_>>()
+    );
+    // The switch and the command take it too.
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "quick_check", "enable": ["force_ladder"] }),
+    );
+    assert!(pattern_of(&s, id).tests.contains(&PatternTest::ForceLadder));
+    let r = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "tests": ["peel", "force_ladder"] }),
+    );
+    assert_eq!(r["tests"], json!(["peel", "force_ladder"]), "{r}");
 }
 
 #[test]
@@ -1548,7 +1554,7 @@ fn set_test_pattern_order_is_preset_enable_disable_ladder_size() {
         "object.set_test_pattern",
         json!({ "id": id, "preset": "everything", "disable": ["ruler_y"], "width_mm": 200 }),
     );
-    let mut want = Preset::Everything.tests(false);
+    let mut want = Preset::Everything.tests(true);
     want.remove(&PatternTest::RulerY);
     let p = pattern_of(&s, id);
     assert_eq!(p.tests, want);
@@ -1771,7 +1777,7 @@ fn duplicate_makes_an_independent_pattern() {
     let now = s.doc().document.get(ObjectId(id)).unwrap();
     assert_eq!(now.test_pattern, original.test_pattern);
     assert_eq!(*now.geometry, *original.geometry);
-    assert_eq!(pattern_of(&s, copy).tests, Preset::Everything.tests(false));
+    assert_eq!(pattern_of(&s, copy).tests, Preset::Everything.tests(true));
     // object.copies without linked makes independent copies too.
     let r = run(&mut s, "object.copies", json!({ "id": id, "count": 1 }));
     let copy = r["ids"][0].as_u64().unwrap();
@@ -2021,7 +2027,7 @@ fn the_description_names_presets_sizes_and_refusals() {
         "height_mm",
         "All lines",
         "object.set_test_pattern",
-        "Steps",
+        "Force ladder",
     ] {
         assert!(description.contains(word), "{word}: {description}");
     }
@@ -2622,7 +2628,7 @@ fn a_sized_pattern_as_a_file_needs_no_cutting_area() {
         json!({ "preset": "everything", "width_mm": 280, "add_to_document": false, "svg_path": path }),
     );
     let want = TestPattern {
-        tests: Preset::Everything.tests(false),
+        tests: Preset::Everything.tests(true),
         size: PatternSize::Width(280.0),
         ladder: LADDER,
     };
