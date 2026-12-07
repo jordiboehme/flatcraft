@@ -1435,3 +1435,43 @@ fn an_agent_cannot_continue_a_test_machine_job_without_the_preference() {
     assert_eq!(b.fake.sent().len(), 1);
     b.s.jobs.cancel(id);
 }
+
+#[test]
+fn an_agent_cannot_resume_a_paused_job_without_the_preference() {
+    let mut b = bench();
+    // A knife machine: started by the person, then paused.
+    b.fake.gate("Bench");
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_state(id, "running", |s| matches!(s, JobState::Running { .. }));
+    b.s.jobs.pause(id);
+    assert!(matches!(b.state(id), JobState::Paused { .. }));
+    assert_eq!(
+        b.s.execute("jobs.start", json!({ "id": id.0 }), Origin::Agent),
+        Err(CommandError::Refused(AGENT_REFUSAL.into()))
+    );
+    assert!(
+        matches!(b.state(id), JobState::Paused { .. }),
+        "the refusal comes before the resume"
+    );
+    b.s.jobs.stop(id);
+    b.fake.release("Bench", UNITS);
+    b.wait_state(id, "stopped", |s| *s == JobState::Stopped);
+
+    // A file machine: it writes without a check, and a paused write is
+    // not resumed by an agent either.
+    b.fake.gate("File Output");
+    let id = b.submit("File Output", "tags");
+    b.wait_state(id, "running", |s| matches!(s, JobState::Running { .. }));
+    b.s.jobs.pause(id);
+    assert!(matches!(b.state(id), JobState::Paused { .. }));
+    assert_eq!(
+        b.s.execute("jobs.start", json!({ "id": id.0 }), Origin::Agent),
+        Err(CommandError::Refused(AGENT_REFUSAL.into()))
+    );
+    assert!(matches!(b.state(id), JobState::Paused { .. }));
+    b.s.jobs.stop(id);
+    b.fake.release("File Output", UNITS);
+    b.wait_state(id, "stopped", |s| *s == JobState::Stopped);
+}
