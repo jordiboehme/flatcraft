@@ -496,3 +496,36 @@ fn jobs_get_lists_estimates_per_step_and_in_total() {
     let total = job["estimate_s"].as_f64().unwrap();
     assert!((total - each.iter().sum::<f64>()).abs() < 1e-9, "{job}");
 }
+
+#[test]
+fn a_pen_step_on_a_host_plotter_draws_the_tip_path() {
+    let d = dirs();
+    let plotters = d.config.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("host.toml"),
+        "id = \"host\"\nname = \"host\"\ninherits = \"file-output-gpgl-cameo2\"\nknife_compensation = { Host = { offset_mm = 0.25, pivot_threshold_deg = 0.0 } }\n",
+    )
+    .unwrap();
+    let mut s = session(&d);
+    run(&mut s, "job.set_plotter", json!({ "id": "host" }));
+    place(&mut s, "a", SQUARE, 10.0, 10.0);
+    let b = place(&mut s, "b", SQUARE, 60.0, 10.0);
+    let pen = add_step(&mut s, "pen");
+    set_step(&mut s, &[b], pen);
+    let first = s.doc().document.job.steps[0].id.0;
+    let blade = run(&mut s, "job.preview", json!({ "step": first }));
+    assert!(
+        commands(&blade).iter().any(|c| c == "FC0"),
+        "host sends FC0"
+    );
+    let drawn = run(&mut s, "job.preview", json!({ "step": pen }));
+    assert!(commands(&drawn).iter().any(|c| c == "FC0"), "{drawn}");
+    assert!(
+        (drawn["cut_mm"].as_f64().unwrap() - 80.0).abs() < 0.05,
+        "{drawn}"
+    );
+    assert!(blade["cut_mm"].as_f64().unwrap() > 80.4, "{blade}");
+    let sim = run(&mut s, "job.simulate", json!({ "step": pen }));
+    assert_eq!(sim["step"], pen, "{sim}");
+}
