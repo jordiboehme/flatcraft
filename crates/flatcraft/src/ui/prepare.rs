@@ -2608,12 +2608,18 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 .shared(cut_key)),
             _ => JobInput::of(&s),
         });
-        // With several steps the Cut workspace plans the active step
-        // alone. Its objects are not the document's: it never shares the
-        // canvas's build, and its geometry never goes into the document's
-        // cache.
+        // With several steps, or a pen step, the Cut workspace plans the
+        // active step as a send cuts it (`JobInput::for_step`): only its
+        // objects, and a pen's as they are. Those are not the document's
+        // objects: it never shares the canvas's build, and its geometry
+        // never goes into the document's cache.
         let several = st.document.job.steps.len() > 1;
-        let step_input = if several {
+        let pen = st
+            .document
+            .job
+            .step(active)
+            .is_some_and(|s| s.tool == flatcraft_core::document::Tool::Pen);
+        let step_input = if several || pen {
             want_job.then(|| match (&plotter, &material) {
                 (Some(p), Some(m)) => Ok(JobInput::for_step(&st.document, active, p.clone(), m)
                     .with_seed(st.cached_cut_geometry())),

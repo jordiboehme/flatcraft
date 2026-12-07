@@ -57,6 +57,25 @@ pub fn blade_setting_choice(n: u8) -> String {
     format!("Setting {n}")
 }
 
+/// The card of the blade setting choice "From the material", with the
+/// material's suggestion (`None` when it has none).
+pub fn from_material_card(hint: Option<&str>) -> String {
+    match hint {
+        Some(h) => format!("Use the setting the material suggests, {h}. Pick this unless a test cut told you to go deeper or shallower. It follows the material when you change it."),
+        None => "Use the setting the material suggests. This material has none, so FlatCraft names no number: do a test cut and pick a setting that cuts through the vinyl but not the backing.".to_string(),
+    }
+}
+
+/// The card of the blade setting choice "Setting n".
+pub fn blade_setting_choice_card(n: u8) -> String {
+    format!(
+        "Turn the blade's cap to {n} before this step. A higher number lets the blade stick out further, for thicker material; this step keeps {n} even when you change its material."
+    )
+}
+
+/// Why the blade setting is dimmed for a pen step.
+pub const PEN_NO_BLADE: &str = "This step draws with a pen, so there is no blade to set. Switch the step's tool to Blade to set it.";
+
 /// The titles of the sections, in the panel's order, with their ids.
 pub const SECTIONS: [(&str, &str); 6] = [
     (MACHINE, "Machine and material"),
@@ -254,11 +273,10 @@ pub fn panel(
     }
     machine(ui, snap, t, actions);
     values(ui, st, snap, t, actions);
-    // A pen draws every line as it is: no cut order, no weeding.
-    if snap.step().tool == Tool::Blade {
-        order(ui, snap, actions);
-        weeding(ui, snap, st.sheet_kept, t, actions);
-    }
+    // A pen draws every line as it is: cut order and weeding stay in
+    // place, dimmed, and say why.
+    order(ui, snap, actions);
+    weeding(ui, snap, st.sheet_kept, t, actions);
     tips(ui, snap, t);
     advanced(ui, snap, t);
 }
@@ -432,7 +450,7 @@ fn values(
                 return;
             };
             let step = snap.step();
-            let blade_row = several(snap) && step.tool == Tool::Blade;
+            let blade_row = several(snap);
             if blade_row {
                 blocks::labels(ui, &["Speed", "Force", "Passes", BLADE_SETTING]);
             } else {
@@ -567,6 +585,7 @@ fn values(
 /// Order: the strategy of this document (`job.set_strategy`).
 fn order(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let current = snap.step().strategy;
+    let why = crate::ui::cut_bar::pen_why(snap);
     blocks::section(
         ui,
         ORDER,
@@ -584,7 +603,7 @@ fn order(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             let hints = STRATEGY_HINTS;
             blocks::labels(ui, &["Strategy"]);
             let mut picked = None;
-            blocks::row(ui, "Strategy", STRATEGY_CARD, None, |ui| {
+            blocks::row_dimmed(ui, "Strategy", STRATEGY_CARD, why, None, |ui| {
                 let (r, p) = combo(
                     ui,
                     "Strategy",
@@ -593,12 +612,12 @@ fn order(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                     &hints,
                     Some(&current),
                     Some(&current),
-                    true,
+                    why.is_none(),
                 );
                 picked = p;
                 r
             });
-            if let Some(s) = picked {
+            if let Some(s) = picked.filter(|_| why.is_none()) {
                 run(
                     actions,
                     snap,
@@ -609,7 +628,9 @@ fn order(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                     ),
                 );
             }
-            blocks::actions_row(ui, "", COMPARE_CARD, |ui| compare_link(ui, actions));
+            blocks::actions_row(ui, "", COMPARE_CARD, |ui| {
+                ui.add_enabled_ui(why.is_none(), |ui| compare_link(ui, why, actions));
+            });
         },
         None,
     );
@@ -628,11 +649,11 @@ pub const COMPARE: &str = "Compare strategies";
 pub const COMPARE_CARD: &str = "Opens the simulation in the Cut workspace, where this job is simulated with each cut order side by side: the grade, the worst miss, the travel and the time. Pick one there. Nothing changes until you do.";
 
 /// The link to the strategy comparison, with its card.
-pub fn compare_link(ui: &mut Ui, actions: &mut Vec<Action>) {
+pub fn compare_link(ui: &mut Ui, why: Option<&str>, actions: &mut Vec<Action>) {
     let r = ui.link(COMPARE);
     set_name(ui, &r, COMPARE);
-    groups::card(&r, COMPARE, COMPARE_CARD, None, false);
-    if r.clicked() {
+    groups::card(&r, COMPARE, COMPARE_CARD, why, false);
+    if r.clicked() && why.is_none() {
         actions.push(Action::ShowSimulation);
     }
 }
@@ -755,6 +776,8 @@ pub fn weeding_rows(
     actions: &mut Vec<Action>,
 ) {
     let w = snap.step().weed;
+    // A pen step has no weeding: every row stays, dimmed, and says why.
+    let pen = crate::ui::cut_bar::pen_why(snap);
     let mut out = WeedOut::default();
     blocks::labels(
         ui,
@@ -776,18 +799,19 @@ pub fn weeding_rows(
         "Weed box",
         w.weed_box,
         Setting::WeedBox,
-        None,
+        pen,
         Some(weed_source(snap, WeedKey::Box)),
     );
     out.add(v.map(|v| json!({ "box": v })), reset);
-    weed_margin_row(ui, snap, &mut out);
-    weed_per_object_row(ui, snap, &mut out);
+    weed_margin_row(ui, snap, pen, &mut out);
+    weed_per_object_row(ui, snap, pen, &mut out);
     let choices = WEED_LINES_HINTS.map(|(l, _)| (l, weed_lines_name(l).to_string()));
     let mut picked = None;
-    let row = blocks::row(
+    let row = blocks::row_dimmed(
         ui,
         "Weed lines",
         Setting::WeedLines.card(),
+        pen,
         Some(weed_source(snap, WeedKey::Lines)),
         |ui| {
             let (r, p) = combo(
@@ -798,7 +822,7 @@ pub fn weeding_rows(
                 &WEED_LINES_HINTS.map(|(_, card)| card),
                 Some(&w.lines),
                 Some(&w.lines),
-                true,
+                pen.is_none(),
             );
             picked = p;
             r
@@ -808,8 +832,10 @@ pub fn weeding_rows(
         picked.map(|l| json!({ "lines": weed_lines_key(l) })),
         row.reset,
     );
-    weed_spacing_row(ui, snap, &mut out);
-    out.push(actions, snap);
+    weed_spacing_row(ui, snap, pen, &mut out);
+    if pen.is_none() {
+        out.push(actions, snap);
+    }
 }
 
 /// The name of the defaults weeding values are compared with, in a row's
@@ -892,7 +918,7 @@ impl WeedOut {
 }
 
 /// The Box margin row: dimmed while the box and the lines are off.
-fn weed_margin_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
+fn weed_margin_row(ui: &mut Ui, snap: &Snapshot, pen: Option<&str>, out: &mut WeedOut) {
     use flatcraft_core::limits::{MAX_WEED_MARGIN_MM, MIN_WEED_MARGIN_MM};
     let w = snap.step().weed;
     let (v, reset) = weed_mm(
@@ -901,28 +927,28 @@ fn weed_margin_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
         w.margin_mm,
         (MIN_WEED_MARGIN_MM, MAX_WEED_MARGIN_MM),
         Setting::WeedMargin,
-        (!w.any()).then_some(WEEDING_OFF),
+        pen.or((!w.any()).then_some(WEEDING_OFF)),
         Some(weed_source(snap, WeedKey::Margin)),
     );
     out.add(v.map(|v| json!({ "margin_mm": v })), reset);
 }
 
 /// The One box per object row: dimmed while the box is off.
-fn weed_per_object_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
+fn weed_per_object_row(ui: &mut Ui, snap: &Snapshot, pen: Option<&str>, out: &mut WeedOut) {
     let w = snap.step().weed;
     let (v, reset) = weed_check(
         ui,
         "One box per object",
         w.per_object,
         Setting::WeedPerObject,
-        (!w.weed_box).then_some(WEED_BOX_OFF),
+        pen.or((!w.weed_box).then_some(WEED_BOX_OFF)),
         Some(weed_source(snap, WeedKey::PerObject)),
     );
     out.add(v.map(|v| json!({ "per_object": v })), reset);
 }
 
 /// The Line spacing row: dimmed while the lines are off.
-fn weed_spacing_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
+fn weed_spacing_row(ui: &mut Ui, snap: &Snapshot, pen: Option<&str>, out: &mut WeedOut) {
     use flatcraft_core::limits::{MAX_WEED_SPACING_MM, MIN_WEED_SPACING_MM};
     let w = snap.step().weed;
     let (v, reset) = weed_mm(
@@ -931,7 +957,7 @@ fn weed_spacing_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
         w.spacing_mm,
         (MIN_WEED_SPACING_MM, MAX_WEED_SPACING_MM),
         Setting::WeedSpacing,
-        (w.lines == WeedLines::Off).then_some(WEED_LINES_OFF),
+        pen.or((w.lines == WeedLines::Off).then_some(WEED_LINES_OFF)),
         Some(weed_source(snap, WeedKey::Spacing)),
     );
     out.add(v.map(|v| json!({ "spacing_mm": v })), reset);
@@ -949,15 +975,18 @@ pub fn weeding_values(
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
+    let pen = crate::ui::cut_bar::pen_why(snap);
     let mut out = WeedOut::default();
     blocks::labels(ui, &["Box margin", "One box per object", "Line spacing"]);
     if sheet_kept {
         blocks::note(ui, SHEET_KEPT_NO_WEEDING, t.text_dim);
     }
-    weed_margin_row(ui, snap, &mut out);
-    weed_per_object_row(ui, snap, &mut out);
-    weed_spacing_row(ui, snap, &mut out);
-    out.push(actions, snap);
+    weed_margin_row(ui, snap, pen, &mut out);
+    weed_per_object_row(ui, snap, pen, &mut out);
+    weed_spacing_row(ui, snap, pen, &mut out);
+    if pen.is_none() {
+        out.push(actions, snap);
+    }
 }
 
 /// The trimmed text of an optional note, when it has one.
@@ -1266,11 +1295,12 @@ fn step_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Acti
     let summary = parts.join(" · ");
     let id = step.id.0;
     let doc_id = snap.doc_id;
-    let set = move |params: Value| {
+    let set_step = move |step: u32, params: Value| {
         let mut p = params;
-        p["id"] = json!(id);
+        p["id"] = json!(step);
         Action::run(doc_id, "steps.set", p)
     };
+    let set = move |params: Value| set_step(id, params);
     blocks::section_named(
         ui,
         STEP,
@@ -1285,16 +1315,17 @@ fn step_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Acti
             blocks::row(ui, STEP_NAME, NAME_CARD, None, |ui| {
                 let (r, done) = committed_text(
                     ui,
-                    egui::Id::unique(("flatcraft-step-name", doc_id, id)),
+                    egui::Id::unique(("flatcraft-step-name", doc_id)),
+                    id,
                     &step.name,
                     false,
                     "",
                 );
-                renamed = done.filter(|n| !n.trim().is_empty());
+                renamed = done.filter(|(_, n)| !n.trim().is_empty());
                 r
             });
-            if let Some(name) = renamed {
-                actions.push(set(json!({ "name": name.trim() })));
+            if let Some((to, name)) = renamed {
+                actions.push(set_step(to, json!({ "name": name.trim() })));
             }
             blocks::actions_row(ui, "Colour", COLOUR_CARD, |ui| {
                 ui.spacing_mut().item_spacing.x = metrics::SPACE_2;
@@ -1342,15 +1373,16 @@ fn step_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Acti
             ui.add_space(metrics::SPACE_2);
             let (r, note) = committed_text(
                 ui,
-                egui::Id::unique(("flatcraft-step-note", doc_id, id)),
+                egui::Id::unique(("flatcraft-step-note", doc_id)),
+                id,
                 &step.note,
                 true,
                 NOTE_HINT,
             );
             set_name(ui, &r, STEP_NOTE);
             groups::card(&r, STEP_NOTE, NOTE_CARD, None, false);
-            if let Some(note) = note {
-                actions.push(set(json!({ "note": note })));
+            if let Some((to, note)) = note {
+                actions.push(set_step(to, json!({ "note": note })));
             }
             ui.add_space(metrics::SPACE_4);
             if !first {
@@ -1377,14 +1409,28 @@ fn step_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Acti
 fn committed_text(
     ui: &mut Ui,
     id: egui::Id,
+    step: u32,
     current: &str,
     multiline: bool,
     hint: &str,
-) -> (Response, Option<String>) {
-    let mut text: String = ui
-        .ctx()
-        .data(|d| d.get_temp::<String>(id))
-        .unwrap_or_else(|| current.to_string());
+) -> (Response, Option<(u32, String)>) {
+    // What was typed, with the step it was typed for and that step's text
+    // then. The field is the same for every step: when another step shows
+    // before the field saw itself lose the keyboard (a click on another
+    // step's heading), the text still goes to its own step.
+    type Typed = (u32, String, String);
+    let typed: Option<Typed> = ui.ctx().data(|d| d.get_temp(id));
+    let mut done = None;
+    let mut text = match typed {
+        Some((s, _, text)) if s == step => text,
+        Some((s, before, text)) => {
+            if text != before {
+                done = Some((s, text));
+            }
+            current.to_string()
+        }
+        None => current.to_string(),
+    };
     let edit = if multiline {
         egui::TextEdit::multiline(&mut text).desired_rows(3)
     } else {
@@ -1395,17 +1441,17 @@ fn committed_text(
             .hint_text(hint)
             .desired_width(ui.available_width()),
     );
-    let mut done = None;
-    if r.lost_focus() {
+    if r.has_focus() {
+        let typed: Typed = (step, current.to_string(), text);
+        ui.ctx().data_mut(|d| d.insert_temp(id, typed));
+    } else {
+        // Done: on Enter, or when the keyboard went elsewhere. Esc keeps
+        // the old text.
         let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
         if !escaped && text != current {
-            done = Some(text);
+            done = Some((step, text));
         }
-        ui.ctx().data_mut(|d| d.remove::<String>(id));
-    } else if r.has_focus() {
-        ui.ctx().data_mut(|d| d.insert_temp(id, text));
-    } else {
-        ui.ctx().data_mut(|d| d.remove::<String>(id));
+        ui.ctx().data_mut(|d| d.remove::<Typed>(id));
     }
     (r, done)
 }
@@ -1431,6 +1477,11 @@ fn blade_setting_row(
     };
     let mut choices: Vec<(Option<u8>, String)> = vec![(None, from_material.clone())];
     choices.extend((1..=10u8).map(|n| (Some(n), blade_setting_choice(n))));
+    let mut cards = vec![from_material_card(hint.as_deref())];
+    cards.extend((1..=10u8).map(blade_setting_choice_card));
+    let cards: Vec<&str> = cards.iter().map(String::as_str).collect();
+    // A pen has no blade: the row stays, dimmed, and says why.
+    let why = (step.tool == Tool::Pen).then_some(PEN_NO_BLADE);
     let shown = match step.blade_setting {
         Some(n) => blade_setting_choice(n),
         None => from_material,
@@ -1449,20 +1500,30 @@ fn blade_setting_row(
         ),
     };
     let mut picked = None;
-    let r = blocks::row(ui, BLADE_SETTING, BLADE_SETTING_CARD, Some(source), |ui| {
-        let (r, p) = combo(
-            ui,
-            BLADE_SETTING,
-            &shown,
-            &choices,
-            &[],
-            Some(&step.blade_setting),
-            Some(&step.blade_setting),
-            true,
-        );
-        picked = p;
-        r
-    });
+    let r = blocks::row_dimmed(
+        ui,
+        BLADE_SETTING,
+        BLADE_SETTING_CARD,
+        why,
+        Some(source),
+        |ui| {
+            let (r, p) = combo(
+                ui,
+                BLADE_SETTING,
+                &shown,
+                &choices,
+                &cards,
+                Some(&step.blade_setting),
+                Some(&step.blade_setting),
+                why.is_none(),
+            );
+            picked = p;
+            r
+        },
+    );
+    if why.is_some() {
+        return;
+    }
     if let Some(v) = picked {
         actions.push(Action::run(
             snap.doc_id,

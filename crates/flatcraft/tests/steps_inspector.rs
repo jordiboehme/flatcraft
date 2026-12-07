@@ -131,8 +131,66 @@ fn a_heading_click_shows_the_step_section() {
     assert!(has(&h, job::PAUSE_BEFORE), "of step 2");
 }
 
+/// A click on the button `label` whose press and release land in one
+/// frame, as a quick click in a slow frame does.
+fn quick_click(h: &mut AppHarness, label: &str) {
+    let at = h.get_by_role_and_label(Role::Button, label).rect().center();
+    h.hover_at(at);
+    h.step();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+    }
+    h.run_plan();
+}
+
 #[test]
-fn pen_hides_blade_only_settings() {
+fn a_heading_click_keeps_the_typed_note_and_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    two_steps(&s);
+    let mut h = prepare(&dir, &s);
+    // Typed into step 2's note, never left with Tab or a click on the
+    // panel: a quick click on step 1's heading (press and release in one
+    // frame) takes the keyboard and shows step 1 at once.
+    h.get_by_label(job::STEP_NOTE).click();
+    h.run_plan();
+    h.get_by_label(job::STEP_NOTE).type_text("Swap in the pen");
+    h.run_plan();
+    assert_eq!(step(&s, 2).note, "");
+    quick_click(&mut h, &flatcraft::ui::objects::step_heading_name("Step 1"));
+    assert_eq!(active_step(&s), 1);
+    assert_eq!(step(&s, 2).note, "Swap in the pen", "saved to its step");
+    assert_eq!(step(&s, 1).note, "", "not to the step shown now");
+    // The name, alike.
+    h.get_by_label(job::STEP_NAME).click();
+    h.run_plan();
+    h.get_by_label(job::STEP_NAME).type_text(" first");
+    h.run_plan();
+    quick_click(&mut h, &flatcraft::ui::objects::step_heading_name("Step 2"));
+    assert_eq!(active_step(&s), 2);
+    let name = step(&s, 1).name;
+    assert!(name.contains("first") && name != "Step 1", "{name}");
+    assert_eq!(step(&s, 2).name, "Step 2");
+    // Another step shown while the note still has the keyboard (an agent's
+    // steps.show): the text goes to the step it was typed for.
+    h.get_by_label(job::STEP_NOTE).click();
+    h.run_plan();
+    h.get_by_label(job::STEP_NOTE).type_text(" now");
+    h.run_plan();
+    exec(&s, "steps.show", json!({ "id": 1, "active": true }));
+    h.run_plan();
+    let note = step(&s, 2).note;
+    assert!(note.contains("now"), "{note}");
+    assert_eq!(step(&s, 1).note, "");
+}
+
+#[test]
+fn pen_dims_blade_only_settings() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     two_steps(&s);
@@ -147,16 +205,57 @@ fn pen_hides_blade_only_settings() {
     h.run_plan();
     assert_eq!(step(&s, 2).blade_setting, Some(6));
     assert_eq!(step(&s, 1).blade_setting, None);
-    // A pen: no blade setting, no cut order, no weeding.
+    // A pen: the blade setting, the cut order and the weeding stay in
+    // place, dimmed.
     h.get_by_label(job::TOOL).click();
     h.run_plan();
     h.get_by_label("Pen").click();
     h.run_plan();
     assert_eq!(step(&s, 2).tool, Tool::Pen);
-    for label in [job::BLADE_SETTING, "Strategy", "Order", "Weeding"] {
-        assert!(!has(&h, label), "{label} is gone for a pen");
+    for label in ["Order", "Weeding"] {
+        assert!(has(&h, label), "{label} stays for a pen");
     }
+    // The Weeding section opens to show its rows.
+    h.get_by_label("Weeding").click();
+    h.run_plan();
+    for label in [job::BLADE_SETTING, "Strategy", "Weed box", "Weed lines"] {
+        let node = h
+            .query_all_by_label(label)
+            .find(|n| n.accesskit_node().role() != Role::Label)
+            .unwrap_or_else(|| panic!("{label} stays for a pen"));
+        assert!(node.accesskit_node().is_disabled(), "{label} is dimmed");
+    }
+    // Their cards say why.
+    h.query_all_by_label("Strategy")
+        .find(|n| n.accesskit_node().role() != Role::Label)
+        .unwrap()
+        .hover();
+    h.run_plan();
+    assert!(
+        h.query_by_label_contains(flatcraft::ui::cut_bar::PEN_NO_ORDER)
+            .is_some(),
+        "the card says why"
+    );
+    h.query_all_by_label(job::BLADE_SETTING)
+        .find(|n| n.accesskit_node().role() != Role::Label)
+        .unwrap()
+        .hover();
+    h.run_plan();
+    assert!(
+        h.query_by_label_contains(job::PEN_NO_BLADE).is_some(),
+        "the card says why"
+    );
+    h.hover_at(egui::pos2(700.0, 500.0));
+    h.run_plan();
     assert!(has(&h, "Force"), "a pen still has its force");
+    // The Cut bar's Blade line stays too, dimmed.
+    to_cut(&mut h);
+    wait_for_workers(&mut h);
+    let blade = h
+        .query_all_by_label("Blade")
+        .find(|n| n.accesskit_node().role() == Role::TextInput)
+        .expect("the Blade line stays for a pen");
+    assert!(blade.accesskit_node().is_disabled(), "dimmed");
 }
 
 #[test]
@@ -423,4 +522,184 @@ fn a_text_projection_has_its_own_draw_as() {
         Some(flatcraft_core::text::Draw::Outline),
         "the original keeps its outline"
     );
+}
+
+#[test]
+fn a_one_step_pen_plans_what_a_send_draws() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    exec(&s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    let mut h = prepare(&dir, &s);
+    to_cut(&mut h);
+    wait_until(&mut h, |a| a.ui.cut.planning());
+    let (doc, sent, whole) = {
+        let g = s.lock().unwrap();
+        let doc = &g.doc().document;
+        let plotter = g.profiles.plotter(&doc.job.plotter_id).unwrap();
+        let material = g.profiles.material(&doc.job.primary().material_id).unwrap();
+        (
+            g.doc().id(),
+            flatcraft_engine::job::JobInput::for_step(doc, StepId(1), plotter, &material),
+            flatcraft_engine::job::JobInput::of(&g).unwrap(),
+        )
+    };
+    assert_ne!(sent, whole, "a pen draws its lines as they are");
+    let (planned, _) = app(&h).ui.cut.planned(doc).expect("a plan");
+    assert!(planned == sent, "the preview is what a send draws");
+}
+
+fn mirrored(s: &SharedSession, id: u64) -> bool {
+    s.lock()
+        .unwrap()
+        .doc()
+        .document
+        .objects
+        .iter()
+        .find(|o| o.id.0 == id)
+        .unwrap()
+        .transform
+        .mirror
+}
+
+#[test]
+fn iron_on_in_one_step_reminds_for_that_step_only() {
+    use flatcraft::ui::materials::{MIRROR_BUTTON, MIRROR_TITLE};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (a, b) = two_steps(&s);
+    exec(
+        &s,
+        "job.set_material",
+        json!({ "id": "heat-transfer-vinyl", "step": 2 }),
+    );
+    // Step 1 shown: its material is not iron-on.
+    exec(&s, "steps.show", json!({ "id": 1, "active": true }));
+    let mut h = prepare(&dir, &s);
+    to_cut(&mut h);
+    wait_for_workers(&mut h);
+    assert!(!has(&h, MIRROR_TITLE), "step 1 is not iron-on");
+    // Step 2 shown: the reminder, and its fix mirrors step 2 alone.
+    exec(&s, "steps.show", json!({ "id": 2, "active": true }));
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert!(has(&h, MIRROR_TITLE), "step 2 is iron-on");
+    h.get_by_role_and_label(Role::Button, MIRROR_BUTTON).click();
+    h.run_plan();
+    assert!(mirrored(&s, b));
+    assert!(!mirrored(&s, a), "step 1 stays as it is");
+    wait_for_workers(&mut h);
+    assert!(!has(&h, MIRROR_TITLE), "step 2 is mirrored now");
+    // A pen step in iron-on draws: no reminder.
+    exec(
+        &s,
+        "object.mirror",
+        json!({ "ids": [b], "axis": "horizontal" }),
+    );
+    exec(&s, "steps.set", json!({ "id": 2, "tool": "pen" }));
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert!(!mirrored(&s, b));
+    assert!(!has(&h, MIRROR_TITLE), "a pen draws");
+}
+
+/// The Send line as the Cut workspace shows it.
+fn send_line(h: &mut AppHarness) -> String {
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot_with(app_mut(h), &ctx, true);
+    match flatcraft::ui::cut::send_gate(&app(h).ui.cut, &snap) {
+        Ok(()) => "ready".to_string(),
+        Err(why) => why.to_string(),
+    }
+}
+
+/// The step of a build's input.
+fn input_step(input: &flatcraft_engine::job::JobInput) -> u32 {
+    input.job.primary().id.0
+}
+
+#[test]
+fn estimates_plan_each_changed_step_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    two_steps(&s);
+    let mut h = prepare(&dir, &s);
+    to_cut(&mut h);
+    wait_for_workers(&mut h);
+    // Step 2 is active: the Cut workspace's own plan gives its time, so
+    // the estimates plan step 1 alone.
+    assert_eq!(app(&h).ui.cut.estimates.built(), 1);
+    let texts = painted_texts(&h);
+    assert!(!texts.iter().any(|t| t == "..."), "every time is there");
+    // A change of step 2 leaves step 1's input as it was: its time stays.
+    exec(&s, "job.set_overrides", json!({ "passes": 2, "step": 2 }));
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert_eq!(app(&h).ui.cut.estimates.built(), 1, "step 1 kept");
+    // A change of step 1 plans step 1 again, once.
+    exec(&s, "job.set_overrides", json!({ "passes": 2, "step": 1 }));
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert_eq!(app(&h).ui.cut.estimates.built(), 2);
+    let est = |step: u32| {
+        exec(&s, "job.preview", json!({ "step": step }))["estimate_s"]
+            .as_f64()
+            .unwrap()
+    };
+    let total = flatcraft::ui::simulate::time_text(est(1) + est(2));
+    assert!(painted_texts(&h).contains(&total), "{total}");
+}
+
+#[test]
+fn a_failed_step_stops_send_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    two_steps(&s);
+    let mut h = prepare(&dir, &s);
+    app_mut(&mut h).ui.cut.set_builder(|input| {
+        if input_step(input) == 1 {
+            Err(flatcraft_engine::job::BuildFailure::from(
+                flatcraft_engine::CommandError::Failed("broken".into()),
+            ))
+        } else {
+            flatcraft_engine::job::build_classified(input)
+        }
+    });
+    to_cut(&mut h);
+    wait_for_workers(&mut h);
+    // Step 2, shown, is fine; step 1's plan failed: no Ready.
+    assert_eq!(send_line(&mut h), flatcraft::ui::cut::STEP_PROBLEM);
+    assert!(painted_texts(&h).contains(&flatcraft::ui::cut::FAILED_TIME.to_string()));
+}
+
+#[test]
+fn an_empty_step_waits_for_the_others_before_it_says_nothing() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    s.lock().unwrap().prefs.panel_settings = PanelUser::Open;
+    exec(&s, "steps.add", json!({}));
+    exec(&s, "steps.show", json!({ "id": 2, "active": true }));
+    let mut h = prepare(&dir, &s);
+    let open = Arc::new(AtomicBool::new(false));
+    let gate = open.clone();
+    app_mut(&mut h).ui.cut.set_builder(move |input| {
+        while input_step(input) == 1 && !gate.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        flatcraft_engine::job::build_classified(input)
+    });
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    for _ in 0..3 {
+        h.step();
+    }
+    // Step 2 has nothing to cut, step 1 is still planned: wait, do not
+    // say there is nothing to send.
+    assert!(app(&h).ui.cut.estimating());
+    assert_eq!(send_line(&mut h), flatcraft::ui::cut::PLANNING_SEND);
+    open.store(true, Ordering::SeqCst);
+    wait_for_workers(&mut h);
+    assert_eq!(send_line(&mut h), "ready", "step 1 has something to cut");
 }

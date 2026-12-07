@@ -509,35 +509,49 @@ pub const MIRROR_TITLE: &str = "Mirror for iron-on";
 /// its own, so the two never read alike when both are open.
 pub const MIRROR_BUTTON: &str = "Mirror the layout";
 
-/// The Cut stage's reminder when iron-on material is picked and the
-/// design is not (all) mirrored: the troubleshooter's mirror item with
-/// its fix. It never blocks the send button.
-pub fn iron_on_reminder(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
-    let Some(Ok(input)) = &snap.job_input else {
+/// The Cut stage's reminder when the step shown is cut from iron-on
+/// material and its design is not (all) mirrored: the troubleshooter's
+/// mirror item with its fix, for the objects of that step only. It never
+/// blocks the send button. A pen step draws, so it never gets one.
+/// `planned` is the input of the Cut workspace's plan when it is the
+/// step's input now: the step's objects in its material, as a send cuts
+/// them, with the cut geometry its worker built.
+pub fn iron_on_reminder(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    planned: Option<&flatcraft_engine::job::JobInput>,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    let Some(Ok(now)) = &snap.step_input else {
         return;
     };
-    // Worked out once per document state, and only on the document's
-    // cached cut geometry: a frame never builds it. Until the plan's
-    // worker has filled the cache, the last answer for this document
+    let pen = snap.step().tool == flatcraft_core::document::Tool::Pen;
+    // Worked out once per document state and step, and only on the cut
+    // geometry the plan's worker built: a frame never builds it. Until
+    // the plan is there, the last answer for this document and step
     // stays, so the card does not blink.
     let id = egui::Id::unique("flatcraft-iron-on-reminder");
-    let key = (snap.doc_id, snap.doc_rev, snap.profiles_rev);
-    type Memo = ((u64, u64, u64), Option<Item>);
+    let active = snap.active_step.0;
+    let key = (snap.doc_id, snap.doc_rev, snap.profiles_rev, active);
+    type Memo = ((u64, u64, u64, u32), Option<Item>);
     let memo: Option<Memo> = ui.ctx().data(|d| d.get_temp(id));
+    let ready = planned.filter(|p| p.cut_geometry_if_ready().is_some());
     let item = match memo {
         Some((k, item)) if k == key => item,
         // Not iron-on: no reminder, and nothing to build for it.
-        _ if !flatcraft_engine::troubleshoot::iron_on(&input.material) => None,
+        _ if pen || !flatcraft_engine::troubleshoot::iron_on(&now.material) => None,
         old => {
-            if input.cut_geometry_if_ready().is_some() {
+            if let Some(input) = ready {
                 let item = flatcraft_engine::troubleshoot::iron_on_reminder(input);
                 ui.ctx()
                     .data_mut(|d| d.insert_temp(id, (key, item.clone())));
                 item
             } else {
-                // The last answer of this document, while every object it
-                // names (and its Mirror button would change) still exists.
-                old.filter(|(k, _)| k.0 == snap.doc_id)
+                // The last answer of this document and step, while every
+                // object it names (and its Mirror button would change)
+                // still exists.
+                old.filter(|(k, _)| k.0 == snap.doc_id && k.3 == active)
                     .and_then(|(_, item)| item)
                     .filter(|item| names_only_objects_of(item, snap))
             }

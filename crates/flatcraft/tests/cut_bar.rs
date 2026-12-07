@@ -1059,6 +1059,8 @@ fn cut_texts_have_no_em_dash() {
         cut::EXPORT_NO_PLAN,
         cut::EXPORT_TITLE,
         cut_bar::BLADE_CARD,
+        cut_bar::BLADE_STEP_CARD,
+        flatcraft::ui::inspector::job::PEN_NO_BLADE,
         cut_bar::PICK_FIRST,
         cut_bar::SENDS_TO_CARD,
         cut_bar::NO_PLAN,

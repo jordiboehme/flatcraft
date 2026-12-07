@@ -1225,17 +1225,18 @@ impl JobInput {
     /// The input of the step `step` of the active document, with its
     /// material: what `job.preview` and `job.simulate` build. Its cut
     /// geometry is the step's part of the document's (see
-    /// [`CutGeometry::part_for`]). For a document of one step this is
-    /// [`JobInput::of`]. Refused when the document has no step `step`.
+    /// [`CutGeometry::part_for`]). For a document of one blade step this
+    /// is [`JobInput::of`]; a pen step draws its lines as a send does.
+    /// Refused when the document has no step `step`.
     pub fn of_step(session: &Session, step: StepId) -> Result<Self, CommandError> {
         let st = session.doc();
         let doc = &st.document;
-        let material_id = &doc
+        let own = doc
             .job
             .step(step)
-            .ok_or_else(|| crate::steps::missing(step))?
-            .material_id;
-        if doc.job.steps.len() == 1 {
+            .ok_or_else(|| crate::steps::missing(step))?;
+        let material_id = &own.material_id;
+        if doc.job.steps.len() == 1 && own.tool == Tool::Blade {
             return Self::of(session);
         }
         let plotter = session

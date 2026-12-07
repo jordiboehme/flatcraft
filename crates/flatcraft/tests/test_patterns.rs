@@ -252,6 +252,54 @@ fn each_guide_line_links_its_setting() {
 }
 
 #[test]
+fn a_guide_material_link_opens_the_sheets_material() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = cut_with(&dir, |s| {
+        s.execute(
+            "tools.test_patterns",
+            json!({ "preset": "everything", "width_mm": 280 }),
+            Origin::User,
+        )
+        .unwrap();
+        s.execute("job.set_material", json!({ "id": "vinyl" }), Origin::User)
+            .unwrap();
+        // The sheet is in step 1; step 2, in another material, is shown.
+        s.execute("steps.add", json!({}), Origin::User).unwrap();
+        s.execute(
+            "job.set_material",
+            json!({ "id": "cardstock", "step": 2 }),
+            Origin::User,
+        )
+        .unwrap();
+        s.execute(
+            "steps.show",
+            json!({ "id": 2, "active": true }),
+            Origin::User,
+        )
+        .unwrap();
+    });
+    h.query_all_by_role_and_label(Role::Button, "Force...")
+        .next()
+        .expect("the guide shows")
+        .scroll_to_me();
+    h.run_plan();
+    h.query_all_by_role_and_label(Role::Button, "Force...")
+        .next()
+        .unwrap()
+        .click();
+    h.run_plan();
+    let a = app(&h);
+    assert!(a.ui.show_settings);
+    assert_eq!(a.ui.settings.page, Page::Materials);
+    let opened = a.ui.profiles.material.as_ref().map(|d| d.id.clone()).or(a
+        .ui
+        .profiles
+        .want_material
+        .clone());
+    assert_eq!(opened.as_deref(), Some("vinyl"), "the sheet's material");
+}
+
+#[test]
 fn the_snapshot_knows_a_pattern_and_its_page() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);

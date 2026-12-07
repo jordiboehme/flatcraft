@@ -658,17 +658,16 @@ fn mat_combo(ui: &mut Ui, snap: &Snapshot, w: f32) -> Option<String> {
     picked
 }
 
-/// The blade depth the Material group shows: the material's hint, only
-/// for a plotter whose blade depth is set by hand (no automatic blade).
+/// The blade depth the Material group shows: the step's own setting, else
+/// the material's hint, only for a plotter whose blade depth is set by
+/// hand (no automatic blade). A pen step shows it dimmed
+/// ([`blade_why`]).
 pub fn blade_text(snap: &Snapshot) -> Option<String> {
     let p = snap.plotter.as_ref()?;
     if p.capabilities.auto_blade {
         return None;
     }
     let step = snap.step();
-    if step.tool == flatcraft_core::document::Tool::Pen {
-        return None;
-    }
     if let Some(n) = step.blade_setting {
         return Some(n.to_string());
     }
@@ -688,12 +687,30 @@ pub fn blade_text(snap: &Snapshot) -> Option<String> {
 pub const PEN_NO_ORDER: &str = "This step draws with a pen: it draws every line once, as it is, so there is no cut order or weeding to set. Switch the step's tool to Blade in Prepare to use them.";
 
 /// [`PEN_NO_ORDER`] while the step being edited is a pen step.
-fn pen_why(snap: &Snapshot) -> Option<&'static str> {
+pub fn pen_why(snap: &Snapshot) -> Option<&'static str> {
     (snap.step().tool == flatcraft_core::document::Tool::Pen).then_some(PEN_NO_ORDER)
 }
 
-/// The card of the Blade line.
+/// The card of the Blade line while it shows the material's suggestion.
 pub const BLADE_CARD: &str = "How deep to set the blade by hand on this plotter, as the material suggests. Turn the blade's cap to this number before you cut. It comes from the material; change it in Settings, in the presets.";
+
+/// The card of the Blade line while it shows the step's own setting.
+pub const BLADE_STEP_CARD: &str = "How deep to set the blade by hand on this plotter for this step. Turn the blade's cap to this number before you cut. This step has its own blade setting; change it in Prepare, in the step's settings, or pick From the material there.";
+
+/// The card of the Blade line: whose number it shows.
+pub fn blade_card(snap: &Snapshot) -> &'static str {
+    if snap.step().blade_setting.is_some() {
+        BLADE_STEP_CARD
+    } else {
+        BLADE_CARD
+    }
+}
+
+/// Why the Blade line is dimmed: the step draws with a pen.
+pub fn blade_why(snap: &Snapshot) -> Option<&'static str> {
+    (snap.step().tool == flatcraft_core::document::Tool::Pen)
+        .then_some(super::inspector::job::PEN_NO_BLADE)
+}
 
 /// Why the cut values are dimmed.
 pub const PICK_FIRST: &str = "Pick a plotter and a material first: they give the cut values.";
@@ -729,9 +746,15 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
         picked = r.1.filter(|_| export.is_none());
         ui.end_row();
         if let Some(blade) = blade_text(snap) {
-            label(ui, "Blade", BLADE_CARD, None);
+            let card = blade_card(snap);
+            let why = blade_why(snap);
+            label(ui, "Blade", card, why);
             // A read-only value named "Blade", as in the panels.
-            let color = ui.visuals().text_color();
+            let color = if why.is_none() {
+                ui.visuals().text_color()
+            } else {
+                ui.visuals().weak_text_color()
+            };
             let font = egui::TextStyle::Body.resolve(ui.style());
             let galley = ui.painter().layout_no_wrap(blade.clone(), font, color);
             let (rect, r) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
@@ -742,8 +765,11 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
             ui.ctx().accesskit_node_builder(r.id, |node| {
                 node.set_read_only();
                 node.set_value(blade.as_str());
+                if why.is_some() {
+                    node.set_disabled();
+                }
             });
-            groups::card(&r, "Blade", BLADE_CARD, None, false);
+            groups::card(&r, "Blade", card, why, false);
             ui.end_row();
         }
     });
@@ -1335,7 +1361,10 @@ fn footer_list(ui: &mut Ui, g: BarGroup, cx: &mut BarCx) {
             }
         }
         BarGroup::Material => material_list(ui, cx, &t),
-        BarGroup::CutOrder => job::compare_link(ui, cx.actions),
+        BarGroup::CutOrder => {
+            let why = pen_why(cx.snap);
+            ui.add_enabled_ui(why.is_none(), |ui| job::compare_link(ui, why, cx.actions));
+        }
         BarGroup::Weeding => {
             job::weeding_values(ui, cx.snap, sheet_kept(cx), &t, cx.actions);
         }

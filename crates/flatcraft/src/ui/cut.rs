@@ -165,26 +165,79 @@ pub struct StepInputs {
     pub inputs: Vec<(u32, Result<JobInput, CommandError>)>,
 }
 
-/// The time of one step: `None` while it is worked out, `Some(None)` when
-/// the step has nothing to cut or cannot be planned, else its seconds.
-pub type StepTime = Option<Option<f64>>;
+/// The time of one step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StepTime {
+    /// It is worked out.
+    Working,
+    /// The step has nothing to cut.
+    Nothing,
+    /// Its plan cannot be built. `issues` when the build named reasons a
+    /// person can fix (objects outside the cutting area, say); without
+    /// them on an export machine the plan stops only because that
+    /// machine has no plotter commands.
+    Failed { issues: bool },
+    /// Its estimated time in seconds.
+    Seconds(f64),
+}
 
-/// What the estimate worker gives back for one step: its time and plan,
-/// `None` when it has nothing to cut or cannot be planned.
-type StepPlanned = (EstimateKey, u32, Option<(f64, Arc<JobResult>)>);
+impl StepTime {
+    /// The time of a build's result.
+    fn of(built: &Result<JobResult, BuildFailure>) -> Self {
+        match built {
+            Ok(r) => Self::Seconds(flatcraft_engine::jobs::freeze::estimate(r)),
+            Err(f) if f.nothing_to_cut => Self::Nothing,
+            Err(f) => Self::Failed {
+                issues: !f.issues.is_empty(),
+            },
+        }
+    }
 
-/// The estimated time of each step of a document of several steps, worked
-/// out on a worker of its own: each step is planned as the Cut workspace
-/// plans the active step, and its time is the one a job freezes
-/// (`flatcraft_engine::jobs::freeze::estimate`). The plans of the other
-/// steps are drawn under the active step's in the preview. A document of
-/// one step has none: its plan is the job.
+    /// True when the step stops a send of the job: its plan failed, other
+    /// than only for an export machine (`export`).
+    pub fn blocks(self, export: bool) -> bool {
+        match self {
+            Self::Failed { issues } => issues || !export,
+            _ => false,
+        }
+    }
+}
+
+/// The time and plan of one step, and the input they belong to.
+#[derive(Debug, Clone)]
+struct StepEstimate {
+    id: u32,
+    /// `None` when the step's input could not be made.
+    input: Option<JobInput>,
+    time: StepTime,
+    plan: Option<Arc<JobResult>>,
+}
+
+/// The step a worker plans, and where its result arrives.
+type EstimateRun = (
+    u32,
+    JobInput,
+    std::sync::mpsc::Receiver<Result<JobResult, BuildFailure>>,
+);
+
+/// The estimated time of each step of a document of several steps, and
+/// the plans of the steps other than the active one, drawn under the
+/// active step's in the preview. Each step is planned as a send cuts it
+/// (`JobInput::for_step`), and its time is the one a job freezes
+/// (`flatcraft_engine::jobs::freeze::estimate`). One worker plans one
+/// step at a time, the steps the newest document state asks for; a step
+/// whose input did not change keeps its time. The active step is never
+/// planned here: its time comes from the Cut workspace's own plan. A
+/// document of one step has none: its plan is the job.
 #[derive(Default)]
 pub struct Estimates {
     key: Option<EstimateKey>,
-    times: Vec<(u32, StepTime)>,
-    plans: Vec<(u32, Arc<JobResult>)>,
-    rx: Option<std::sync::mpsc::Receiver<StepPlanned>>,
+    steps: Vec<StepEstimate>,
+    /// The step the Cut workspace plans itself.
+    active: u32,
+    running: Option<EstimateRun>,
+    /// How many steps were planned here, for tests.
+    built: usize,
 }
 
 impl Clone for Estimates {
@@ -192,9 +245,10 @@ impl Clone for Estimates {
     fn clone(&self) -> Self {
         Self {
             key: self.key,
-            times: self.times.clone(),
-            plans: self.plans.clone(),
-            rx: None,
+            steps: self.steps.clone(),
+            active: self.active,
+            running: None,
+            built: self.built,
         }
     }
 }
@@ -203,8 +257,8 @@ impl std::fmt::Debug for Estimates {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Estimates")
             .field("key", &self.key)
-            .field("times", &self.times)
-            .field("running", &self.rx.is_some())
+            .field("steps", &self.steps)
+            .field("running", &self.running.as_ref().map(|r| r.0))
             .finish()
     }
 }
@@ -215,15 +269,25 @@ impl Estimates {
         self.key
     }
 
-    /// True while a step's time is still worked out.
+    /// True while the time of a step other than the active one is still
+    /// worked out (the active step's comes with the Cut workspace's plan).
     pub fn busy(&self) -> bool {
-        self.rx.is_some()
+        self.running.is_some()
+            || self
+                .steps
+                .iter()
+                .any(|e| e.id != self.active && e.time == StepTime::Working)
+    }
+
+    /// How many steps were planned for their time, for tests.
+    pub fn built(&self) -> usize {
+        self.built
     }
 
     /// The time of each step of the document state `key`, in cut order,
     /// `None` when they belong to another state.
-    pub fn of(&self, key: EstimateKey) -> Option<&[(u32, StepTime)]> {
-        (self.key == Some(key)).then_some(self.times.as_slice())
+    pub fn of(&self, key: EstimateKey) -> Option<Vec<(u32, StepTime)>> {
+        (self.key == Some(key)).then(|| self.steps.iter().map(|e| (e.id, e.time)).collect())
     }
 
     /// The plans of the steps of the document state `key` other than
@@ -232,91 +296,130 @@ impl Estimates {
         if self.key != Some(key) {
             return Vec::new();
         }
-        self.times
+        self.steps
             .iter()
-            .filter(|(id, _)| *id != active)
-            .filter_map(|(id, _)| self.plans.iter().find(|(i, _)| i == id))
-            .map(|(_, p)| p)
+            .filter(|e| e.id != active)
+            .filter_map(|e| e.plan.as_ref())
             .collect()
     }
 
-    /// Works out the times of `inputs` with `builder`, one step after the
-    /// other, off the UI thread. The times of an older state are dropped
-    /// (its worker stops at its next step).
-    fn ask(&mut self, ctx: &egui::Context, inputs: StepInputs, builder: PlanBuilder) {
-        let key = inputs.key;
-        self.key = Some(key);
-        self.plans.clear();
-        self.times = inputs
-            .inputs
-            .iter()
-            .map(|(id, input)| (*id, input.is_err().then_some(None)))
-            .collect();
-        let work: Vec<(u32, JobInput)> = inputs
+    /// Takes the inputs of a new document state: a step whose input is
+    /// the same as before keeps its time and plan, the others are worked
+    /// out again.
+    fn ask(&mut self, inputs: StepInputs) {
+        self.key = Some(inputs.key);
+        let old = std::mem::take(&mut self.steps);
+        self.steps = inputs
             .inputs
             .into_iter()
-            .filter_map(|(id, input)| Some((id, input.ok()?)))
+            .map(|(id, input)| {
+                let input = input.ok();
+                let kept = old
+                    .iter()
+                    .find(|e| e.id == id && e.input == input && e.time != StepTime::Working);
+                match (kept, input) {
+                    (Some(e), _) => e.clone(),
+                    (None, None) => StepEstimate {
+                        id,
+                        input: None,
+                        time: StepTime::Failed { issues: false },
+                        plan: None,
+                    },
+                    (None, Some(input)) => StepEstimate {
+                        id,
+                        input: Some(input),
+                        time: StepTime::Working,
+                        plan: None,
+                    },
+                }
+            })
             .collect();
-        self.rx = None;
-        if work.is_empty() {
+    }
+
+    /// Takes the time of the active step from the Cut workspace's plan of
+    /// `input`, when that is the step's input now (`nothing` and `issues`
+    /// as the plan's [`BuildFailure`] said).
+    fn take_active(&mut self, input: &JobInput, plan: &Plan, nothing: bool, issues: bool) {
+        let active = self.active;
+        let Some(e) = self
+            .steps
+            .iter_mut()
+            .find(|e| e.id == active && e.input.as_ref() == Some(input))
+        else {
+            return;
+        };
+        if e.time != StepTime::Working {
             return;
         }
+        match plan {
+            Ok(r) => {
+                e.time = StepTime::Seconds(flatcraft_engine::jobs::freeze::estimate(r));
+                e.plan = Some(r.clone());
+            }
+            Err(_) if nothing => e.time = StepTime::Nothing,
+            Err(_) => e.time = StepTime::Failed { issues },
+        }
+    }
+
+    /// Takes the step the worker finished, and starts the next step that
+    /// waits (never the active one) when the worker is free.
+    fn pump(&mut self, ctx: &egui::Context, builder: &PlanBuilder) {
+        if let Some((id, input, rx)) = &self.running {
+            let done = match rx.try_recv() {
+                Ok(built) => Some(Some(built)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                // The build panicked: the step has no time.
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
+            };
+            let Some(built) = done else {
+                return;
+            };
+            self.built += 1;
+            // A result for an input no step asks for any more is dropped.
+            if let Some(e) = self
+                .steps
+                .iter_mut()
+                .find(|e| e.id == *id && e.input.as_ref() == Some(input))
+            {
+                e.time = built
+                    .as_ref()
+                    .map_or(StepTime::Failed { issues: false }, StepTime::of);
+                e.plan = built.and_then(Result::ok).map(Arc::new);
+            }
+            self.running = None;
+        }
+        let active = self.active;
+        let Some(next) = self
+            .steps
+            .iter()
+            .find(|e| e.id != active && e.time == StepTime::Working)
+        else {
+            return;
+        };
+        let (id, Some(input)) = (next.id, next.input.clone()) else {
+            return;
+        };
         let (tx, rx) = std::sync::mpsc::channel();
+        let builder = builder.clone();
         let repaint = ctx.clone();
+        let work = input.clone();
         let spawned = std::thread::Builder::new()
             .name("flatcraft-estimates".into())
             .spawn(move || {
-                for (id, input) in work {
-                    let time = builder(&input).ok().map(|r| {
-                        let s = flatcraft_engine::jobs::freeze::estimate(&r);
-                        (s, Arc::new(r))
-                    });
-                    if tx.send((key, id, time)).is_err() {
-                        return;
-                    }
-                    repaint.request_repaint();
-                }
+                let built = builder(&work);
+                let _ = tx.send(built);
+                repaint.request_repaint();
             });
-        if spawned.is_ok() {
-            self.rx = Some(rx);
-        } else {
-            eprintln!("flatcraft: cannot start the estimate worker");
-            self.settle();
-        }
-    }
-
-    /// Takes the times the worker finished.
-    fn poll(&mut self) {
-        let Some(rx) = &self.rx else {
-            return;
-        };
-        loop {
-            match rx.try_recv() {
-                Ok((key, id, done)) => {
-                    if self.key == Some(key)
-                        && let Some((_, t)) = self.times.iter_mut().find(|(i, _)| *i == id)
-                    {
-                        *t = Some(done.as_ref().map(|(s, _)| *s));
-                        if let Some((_, plan)) = done {
-                            self.plans.push((id, plan));
-                        }
+        match spawned {
+            Ok(_) => self.running = Some((id, input, rx)),
+            Err(_) => {
+                eprintln!("flatcraft: cannot start the estimate worker");
+                for e in &mut self.steps {
+                    if e.time == StepTime::Working {
+                        e.time = StepTime::Failed { issues: false };
                     }
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => return,
-                // Done, or the worker died: a step without a time has none.
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.settle();
-                    return;
                 }
             }
-        }
-    }
-
-    /// Ends the work: a step still without a time gets none.
-    fn settle(&mut self) {
-        self.rx = None;
-        for (_, t) in &mut self.times {
-            t.get_or_insert(None);
         }
     }
 }
@@ -543,11 +646,10 @@ impl CutState {
         deadline: std::time::Instant,
     ) -> Option<(u64, u64, JobInput)> {
         self.transport = snap.plotter.as_ref().map(|p| p.transport.clone());
+        self.estimates.active = snap.active_step.0;
         if let Some(inputs) = &snap.step_inputs {
-            self.estimates
-                .ask(ctx, inputs.clone(), self.worker.builder.clone());
+            self.estimates.ask(inputs.clone());
         }
-        self.estimates.poll();
         match &snap.step_input {
             None => {}
             Some(Ok(input)) => {
@@ -584,14 +686,23 @@ impl CutState {
                 self.worker.queued = None;
             }
         }
-        self.pump(ctx, deadline)
+        let landed = self.pump(ctx, deadline);
+        // The active step's time is the one of the plan shown.
+        if let (Some((doc, input)), Some(plan)) = (&self.plan_key, &self.plan)
+            && *doc == snap.doc_id
+        {
+            self.estimates
+                .take_active(input, plan, self.nothing_to_cut, !self.issues.is_empty());
+        }
+        self.estimates.pump(ctx, &self.worker.builder);
+        landed
     }
 
     /// Takes a plan the worker finished (and starts a queued one) without
     /// a snapshot and without waiting: for frames that show no document
     /// (Home), so a plan never stays running there.
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<(u64, u64, JobInput)> {
-        self.estimates.poll();
+        self.estimates.pump(ctx, &self.worker.builder);
         self.pump(ctx, std::time::Instant::now())
     }
 
@@ -1202,19 +1313,33 @@ pub const STEP_PICK_CARD: &str = "Shows the plan of this step on the mat and in 
 /// The card of the total time row.
 pub const TOTAL_TIME_CARD: &str = "About how long the whole job takes on the plotter: every step, one after the other, without the pauses where you change something. It is an estimate from a rough speed model until the plotter is measured.";
 
-/// Why a step has no time: it has nothing to cut, or its plan has a
-/// problem.
-pub const NO_TIME_CARD: &str =
-    "This step has no time: it has nothing to cut, or its plan has a problem. Pick it to see why.";
+/// Why a step has no time: it has nothing to cut.
+pub const NOTHING_TIME_CARD: &str =
+    "This step has no time: it has nothing to cut. Pick it to see why.";
+
+/// Why a step has no time: its plan has a problem.
+pub const FAILED_TIME_CARD: &str = "This step's plan has a problem, so it has no time and the job cannot go out yet. Pick it: its cards say what to do.";
+
+/// The time of a step whose plan has a problem.
+pub const FAILED_TIME: &str = "Problem";
 
 /// The text of a step's time: "45 s", "..." while it is worked out, "-"
-/// when it has none.
-pub fn step_time_text(t: StepTime) -> String {
+/// when it has nothing to cut, [`FAILED_TIME`] when its plan has a
+/// problem that stops a send (`export` as in [`StepTime::blocks`]).
+pub fn step_time_text(t: StepTime, export: bool) -> String {
     match t {
-        None => "...".to_string(),
-        Some(None) => "-".to_string(),
-        Some(Some(s)) => super::simulate::time_text(s),
+        StepTime::Working => "...".to_string(),
+        t if t.blocks(export) => FAILED_TIME.to_string(),
+        StepTime::Nothing | StepTime::Failed { .. } => "-".to_string(),
+        StepTime::Seconds(s) => super::simulate::time_text(s),
     }
+}
+
+/// True when the snapshot's machine is an export machine.
+fn export_machine(snap: &Snapshot) -> bool {
+    snap.plotter
+        .as_ref()
+        .is_some_and(|p| matches!(p.protocol, flatcraft_device::Protocol::Export { .. }))
 }
 
 /// The step picker at the top of the Cut panel of a document of several
@@ -1226,9 +1351,11 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
     let times = st.estimates.of(key);
     let time_of = |id: u32| -> StepTime {
         times
+            .as_ref()
             .and_then(|ts| ts.iter().find(|(i, _)| *i == id))
-            .and_then(|(_, t)| *t)
+            .map_or(StepTime::Working, |(_, t)| *t)
     };
+    let export = export_machine(snap);
     let font = metrics::body();
     for step in &snap.steps {
         let colour = canvas::step_rgb(t, step.colour, snap.mat_colour);
@@ -1245,7 +1372,9 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
                 label.clone(),
             )
         });
-        let time = step_time_text(time_of(step.id));
+        let step_time = time_of(step.id);
+        let time = step_time_text(step_time, export);
+        let failed = step_time.blocks(export);
         if ui.is_rect_visible(rect) {
             let fill = if step.active {
                 colour.gamma_multiply(0.2)
@@ -1266,7 +1395,7 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
                 Align2::RIGHT_CENTER,
                 &time,
                 font.clone(),
-                t.text_dim,
+                if failed { t.warn_text } else { t.text_dim },
             );
             let left = dot.x + metrics::ICON_COMPACT / 2.0 + metrics::SPACE_4;
             blocks::one_line(
@@ -1280,8 +1409,10 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
             );
         }
         let row = row.on_hover_cursor(egui::CursorIcon::PointingHand);
-        let card = if time == "-" {
-            format!("{STEP_PICK_CARD} {NO_TIME_CARD}")
+        let card = if failed {
+            format!("{STEP_PICK_CARD} {FAILED_TIME_CARD}")
+        } else if time == "-" {
+            format!("{STEP_PICK_CARD} {NOTHING_TIME_CARD}")
         } else {
             STEP_PICK_CARD.to_string()
         };
@@ -1296,17 +1427,24 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
     }
     ui.add_space(metrics::SPACE_4);
     let all: Vec<StepTime> = snap.steps.iter().map(|s| time_of(s.id)).collect();
-    let total = if all.iter().any(Option::is_none) {
-        None
+    let total = if all.contains(&StepTime::Working) {
+        StepTime::Working
+    } else if let Some(f) = all.iter().find(|t| t.blocks(export)) {
+        *f
     } else {
-        Some(all.iter().flatten().flatten().copied().reduce(|a, b| a + b))
+        let secs = all.iter().filter_map(|t| match t {
+            StepTime::Seconds(s) => Some(*s),
+            _ => None,
+        });
+        secs.reduce(|a, b| a + b)
+            .map_or(StepTime::Nothing, StepTime::Seconds)
     };
     blocks::labels(ui, &[TOTAL_TIME]);
     blocks::data_row(
         ui,
         TOTAL_TIME,
         TOTAL_TIME_CARD,
-        &step_time_text(total),
+        &step_time_text(total, export),
         None,
     );
 }
@@ -1505,7 +1643,12 @@ fn cut_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
         Some(Ok(_)) | None => {}
     }
     quality_card(ui, st, snap, &t, actions);
-    super::materials::iron_on_reminder(ui, snap, &t, actions);
+    let planned = st
+        .plan_key
+        .as_ref()
+        .filter(|(d, i)| *d == snap.doc_id && matches!(&snap.step_input, Some(Ok(now)) if now == i))
+        .map(|(_, i)| i);
+    super::materials::iron_on_reminder(ui, snap, planned, &t, actions);
     // While nothing else is cut, the plan's own card says it (the issue
     // `cut_alone`, with the same title and button).
     let said = st
@@ -1555,9 +1698,13 @@ pub fn guide_link_card(setting: GuideSetting) -> String {
 }
 
 /// Why that button is dimmed: the job has no such preset.
-fn guide_link_why(setting: GuideSetting, snap: &Snapshot) -> Option<&'static str> {
+fn guide_link_why(
+    setting: GuideSetting,
+    snap: &Snapshot,
+    material: Option<&str>,
+) -> Option<&'static str> {
     if setting.in_material() {
-        snap.material.is_none().then_some(NO_MATERIAL)
+        material.is_none().then_some(NO_MATERIAL)
     } else {
         snap.plotter.is_none().then_some(NO_PLOTTER)
     }
@@ -1566,39 +1713,59 @@ fn guide_link_why(setting: GuideSetting, snap: &Snapshot) -> Option<&'static str
 /// The numbers of the test sheet's tests in the job, worked out once per
 /// document state from its visible objects (empty when it holds none).
 pub fn sheet_tests(ui: &Ui, snap: &Snapshot) -> Vec<u8> {
+    sheet_info(ui, snap).0
+}
+
+/// The test sheet's tests, and the step of the first object that holds
+/// one, worked out once per document state.
+fn sheet_info(ui: &Ui, snap: &Snapshot) -> (Vec<u8>, Option<u32>) {
     let id = egui::Id::unique("flatcraft-test-sheet-tests");
     let key = (snap.doc_id, snap.doc_rev);
-    type Memo = ((u64, u64), Vec<u8>);
-    if let Some((k, tests)) = ui.ctx().data(|d| d.get_temp::<Memo>(id))
+    type Memo = ((u64, u64), (Vec<u8>, Option<u32>));
+    if let Some((k, info)) = ui.ctx().data(|d| d.get_temp::<Memo>(id))
         && k == key
     {
-        return tests;
+        return info;
     }
     let Some(Ok(input)) = &snap.job_input else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
-    let tests: Vec<u8> = flatcraft_engine::patterns::sheet_tests(
-        input
-            .objects
-            .iter()
-            .filter(|o| o.visible)
-            .flat_map(|o| o.geometry.iter()),
-    )
-    .into_iter()
-    .collect();
+    let shown = || input.objects.iter().filter(|o| o.visible);
+    let tests: Vec<u8> =
+        flatcraft_engine::patterns::sheet_tests(shown().flat_map(|o| o.geometry.iter()))
+            .into_iter()
+            .collect();
+    let step = shown()
+        .find(|o| !flatcraft_engine::patterns::sheet_tests(o.geometry.iter()).is_empty())
+        .map(|o| o.step.0);
+    let info = (tests, step);
     ui.ctx()
-        .data_mut(|d| d.insert_temp::<Memo>(id, (key, tests.clone())));
-    tests
+        .data_mut(|d| d.insert_temp::<Memo>(id, (key, info.clone())));
+    info
+}
+
+/// The material the test sheet was cut in: the one of the step that
+/// holds it, else of the active step. `None` when that material is not
+/// there.
+fn sheet_material(snap: &Snapshot, step: Option<u32>) -> Option<String> {
+    let id = match step.and_then(|s| snap.job.step(flatcraft_core::document::StepId(s))) {
+        Some(s) => s.material_id.clone(),
+        None => return snap.material.as_ref().map(|m| m.id.clone()),
+    };
+    snap.materials.iter().any(|m| m.id == id).then_some(id)
 }
 
 /// "How to read this test": every test of the sheet in the job, with its
 /// lines and a button per line that opens the setting it names. Only when
 /// the job holds a test sheet.
 fn guide_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
-    let tests = sheet_tests(ui, snap);
+    let (tests, sheet_step) = sheet_info(ui, snap);
     if tests.is_empty() {
         return;
     }
+    // A link to a material setting opens the material the sheet is cut
+    // in, which need not be the active step's.
+    let material = sheet_material(snap, sheet_step);
     let summary = format!("{} tests", tests.len());
     blocks::section(
         ui,
@@ -1630,7 +1797,7 @@ fn guide_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
                         .wrap(),
                     );
                     let label = guide_link(line.setting);
-                    let why = guide_link_why(line.setting, snap);
+                    let why = guide_link_why(line.setting, snap, material.as_deref());
                     let r = ui
                         .push_id((test.number, i), |ui| {
                             ui.add_enabled(why.is_none(), egui::Button::new(&label).small())
@@ -1639,9 +1806,7 @@ fn guide_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
                     super::groups::card(&r, &label, &guide_link_card(line.setting), why, false);
                     if r.clicked() {
                         let target = if line.setting.in_material() {
-                            snap.material
-                                .as_ref()
-                                .map(|m| Action::EditMaterial(m.id.clone()))
+                            material.clone().map(Action::EditMaterial)
                         } else {
                             snap.plotter
                                 .as_ref()
@@ -1899,10 +2064,18 @@ pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
     if snap.material.is_none() {
         return Err(NO_MATERIAL);
     }
+    // With several steps, Send sends them all: every other step must have
+    // its plan, and none may have a problem.
+    let others = other_steps(st, snap);
+    match others {
+        Others::Unknown => return Err(PLANNING_SEND),
+        Others::Problem => return Err(STEP_PROBLEM),
+        Others::Cut | Others::Nothing => {}
+    }
     match &st.plan {
-        // With several steps, Send sends them all: an empty active step
-        // stops nothing while another step has something to cut.
-        Some(Err(_)) if st.nothing_to_cut && !other_steps_cut(st, snap) => {
+        // An empty active step stops nothing while another step has
+        // something to cut.
+        Some(Err(_)) if st.nothing_to_cut && others != Others::Cut => {
             return Err(NOTHING_TO_SEND);
         }
         Some(Err(_)) if st.nothing_to_cut => {}
@@ -1931,16 +2104,54 @@ pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// True when a step other than the active one has something to cut, by
-/// the times of the steps (only a document of several steps has them).
-fn other_steps_cut(st: &CutState, snap: &Snapshot) -> bool {
-    let key = (snap.doc_id, snap.doc_rev, snap.profiles_rev);
-    st.estimates.of(key).is_some_and(|times| {
-        times
-            .iter()
-            .any(|(id, t)| *id != snap.active_step.0 && matches!(t, Some(Some(_))))
-    })
+/// What the steps other than the active one hold, for Send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Others {
+    /// Their plans are not all there yet.
+    Unknown,
+    /// One of them has a plan with a problem.
+    Problem,
+    /// One of them has something to cut.
+    Cut,
+    /// None has anything to cut (or there are none: one step).
+    Nothing,
 }
+
+/// What the steps other than the active one hold, by their times (only a
+/// document of several steps has them).
+fn other_steps(st: &CutState, snap: &Snapshot) -> Others {
+    if !snap.several_steps() {
+        return Others::Nothing;
+    }
+    let key = (snap.doc_id, snap.doc_rev, snap.profiles_rev);
+    let Some(times) = st.estimates.of(key) else {
+        return Others::Unknown;
+    };
+    let export = export_machine(snap);
+    let others: Vec<StepTime> = times
+        .into_iter()
+        .filter(|(id, _)| *id != snap.active_step.0)
+        .map(|(_, t)| t)
+        .collect();
+    if others.iter().any(|t| t.blocks(export)) {
+        Others::Problem
+    } else if others.contains(&StepTime::Working) {
+        Others::Unknown
+    } else if others.iter().any(|t| match t {
+        StepTime::Seconds(_) => true,
+        // An export machine has no plotter plan: the step is written.
+        StepTime::Failed { issues: false } => export,
+        _ => false,
+    }) {
+        Others::Cut
+    } else {
+        Others::Nothing
+    }
+}
+
+/// Why Send is dimmed while another step's plan has a problem.
+pub const STEP_PROBLEM: &str =
+    "Another step's plan has a problem. Pick it in the list above: its cards say what to do.";
 
 /// The line under the Send button when it can be pressed, for a file, a
 /// simulator and a plotter.
@@ -1971,7 +2182,7 @@ pub fn written_to(dir: &std::path::Path) -> String {
 /// Every line the Send button's line can show, for its fixed height.
 /// (The lines with a number or a folder in them take the height of one
 /// of these; a long folder is shortened in the middle.)
-pub const SEND_LINES: [&str; 14] = [
+pub const SEND_LINES: [&str; 15] = [
     READY_FILE,
     READY_SIMULATOR,
     READY_PLOTTER,
@@ -1982,6 +2193,7 @@ pub const SEND_LINES: [&str; 14] = [
     NO_MATERIAL,
     FIX_FIRST,
     NOTHING_TO_SEND,
+    STEP_PROBLEM,
     PLANNING_SEND,
     SENDING,
     SENT_JUST_NOW,
