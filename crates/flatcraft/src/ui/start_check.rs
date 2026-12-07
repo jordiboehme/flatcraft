@@ -1,8 +1,9 @@
 //! The start check: before a knife (or pen) moves on a machine, the
 //! person checks that the machine is set up like the job needs: machine,
 //! mat, material and blade (or pen), each with an optional tick box, the
-//! mat drawn with the job's shapes where they will be cut, and what
-//! changes since the last job or step in one amber box.
+//! mat drawn with the job's shapes where they will be cut, what the
+//! person does by hand since the last job or step in one amber box (the
+//! step's note first), and what FlatCraft changes on its own.
 //!
 //! Shown for the first job on any machine that waits at its check
 //! (`JobState::Waiting` for a start, the next step, a resume or after a
@@ -27,7 +28,7 @@ use egui::{RichText, Ui};
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::JobRunner;
 use flatcraft_engine::jobs::runner::OTHER_CHECK;
-use flatcraft_engine::jobs::state::{Check, CheckReason, JobState, ToolLine};
+use flatcraft_engine::jobs::state::{Change, Check, CheckReason, JobState, ToolLine};
 use flatcraft_engine::session::CommandError;
 use flatcraft_engine::session::Origin;
 
@@ -41,8 +42,9 @@ use super::toasts::{Toast, ToastAction};
 
 /// The lead of a first start and of a resume.
 pub const LEAD: &str = "Check that the machine is set up like this before the knife moves.";
-/// The heading over the step's note.
-pub const NOTE_HEADING: &str = "Your note for this step:";
+/// The heading over what FlatCraft changes on its own (force, speed,
+/// passes, strategy).
+pub const MACHINE_CHANGES_HEADING: &str = "FlatCraft changes on its own:";
 /// Under the Mat line when the step before keeps the mat loaded.
 pub const MAT_STAYS: &str = "do not move the mat, or the steps will not line up";
 /// Under the Blade line.
@@ -347,24 +349,31 @@ pub fn show(
     let texture = open.texture(ctx);
     let ticked = &mut open.ticked;
     dialog.show(ctx, t, |ui| {
-        if !c.changes.is_empty() {
+        if !c.hand_actions.is_empty() {
             ui.add_space(metrics::SPACE_8);
             tone_card(
                 ui,
                 t,
                 None,
                 None,
-                &c.changes.join("\n"),
+                &c.hand_actions.join("\n"),
                 &[],
                 None,
                 Tone::Warn,
                 &[],
             );
         }
-        if !c.note.is_empty() {
+        if !c.machine_changes.is_empty() {
             ui.add_space(metrics::SPACE_8);
-            ui.label(RichText::new(NOTE_HEADING).color(t.text_dim));
-            ui.add(egui::Label::new(RichText::new(&c.note).color(t.text)).wrap());
+            ui.label(RichText::new(MACHINE_CHANGES_HEADING).color(t.text_dim));
+            ui.add(
+                egui::Label::new(RichText::new(Change::line(&c.machine_changes)).color(t.text))
+                    .wrap(),
+            );
+        }
+        for line in &c.info {
+            ui.add_space(metrics::SPACE_8);
+            ui.add(egui::Label::new(RichText::new(line).color(t.text_dim)).wrap());
         }
         ui.add_space(metrics::SPACE_8);
         ui.vertical(|ui| {

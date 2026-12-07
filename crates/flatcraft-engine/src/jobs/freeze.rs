@@ -94,6 +94,7 @@ pub fn freeze(
     // (for a one-off send, of the selection): a step that is empty, or
     // holds only bridges or hidden, skipped or greyed objects, is left
     // out.
+    let mut left_out = Vec::new();
     let run: Vec<Step> = if several {
         let left = crate::offset::links::left_out(&doc);
         let holds = |step: &Step| {
@@ -112,6 +113,17 @@ pub fn freeze(
             // Nothing anywhere: the first step says why.
             vec![doc.job.primary().clone()]
         } else {
+            // The start check names the steps left out. A one-off send
+            // leaves out the steps without a selected object: no news.
+            if only.is_none() {
+                left_out = doc
+                    .job
+                    .steps
+                    .iter()
+                    .filter(|st| !holds(st))
+                    .map(|st| st.name.clone())
+                    .collect();
+            }
             run
         }
     } else {
@@ -247,6 +259,7 @@ pub fn freeze(
             summary,
             estimate_s,
             result: built,
+            hidden: doc.step_view.hidden.contains(&step.id),
         });
     }
     if let (Protocol::Export { format, flavour }, Some(first)) =
@@ -284,6 +297,7 @@ pub fn freeze(
         keep_mode: job::keep_mode_of(&doc),
         previous,
         profile,
+        left_out,
     })
 }
 
@@ -312,6 +326,8 @@ fn previous_setup(s: &Session, machine: &Machine, profile: &PlotterProfile) -> S
                 .find(|m| &m.id == id)
                 .map_or_else(|| id.clone(), |m| m.name.clone())
         }),
+        // A machine remembers no settings: they are not compared.
+        ..Setup::default()
     }
 }
 
@@ -344,6 +360,7 @@ pub fn freeze_built(
     doc.job.plotter_id = profile.id.clone();
     let (media, _) = effective_media(&profile, &doc.job)?;
     let mut step = doc.job.primary().clone();
+    let hidden = doc.step_view.hidden.contains(&step.id);
     // The step cuts what the job was built with.
     step.strategy = result.strategy;
     let material = s
@@ -396,6 +413,7 @@ pub fn freeze_built(
             estimate_s: estimate(&result),
             summary,
             result: Some(result),
+            hidden,
         }],
         origin: Origin::User,
         folder: match &machine.saving() {
@@ -406,6 +424,7 @@ pub fn freeze_built(
         previous: previous_setup(s, machine, &profile),
         profile,
         tests_alone: Vec::new(),
+        left_out: Vec::new(),
     })
 }
 

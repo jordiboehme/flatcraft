@@ -4106,7 +4106,8 @@ fn jobs_get_returns_the_check_with_tool_mat_material_and_note() {
     assert!(c["material"].as_str().is_some_and(|m| !m.is_empty()), "{v}");
     assert_eq!(c["tool"]["kind"], "blade", "{v}");
     assert_eq!(c["note"], "Tape the corners.", "{v}");
-    assert!(c["changes"].is_array(), "{v}");
+    assert_eq!(c["hand_actions"], json!(["Tape the corners."]), "{v}");
+    assert!(c["machine_changes"].is_array(), "{v}");
     assert!(
         c["speed"].is_u64() && c["force"].is_u64() && c["passes"].is_u64(),
         "{v}"

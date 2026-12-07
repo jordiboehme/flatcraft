@@ -556,15 +556,18 @@ fn set_refuses_blade_setting_11() {
     let r = run(
         &mut s,
         "steps.set",
-        json!({ "id": 1, "blade_setting": 6, "name": "Kiss cut", "note": "Weed it.", "colour": 4, "pause_before": false, "mat_stays_loaded": false }),
+        json!({ "id": 1, "blade_setting": 6, "name": "Kiss cut", "colour": 4, "pause_before": false, "mat_stays_loaded": false }),
     );
     assert_eq!(r["blade_setting"], 6, "{r}");
     assert_eq!(r["name"], "Kiss cut", "{r}");
-    assert_eq!(r["note"], "Weed it.", "{r}");
     assert_eq!(r["colour"], 4, "{r}");
     assert_eq!(r["pause_before"], false, "{r}");
     assert_eq!(r["mat_stays_loaded"], false, "{r}");
     assert_eq!(s.doc().undo.undo_len(), undo + 1, "one undo step");
+    // A note is a hand action: it turns the pause back on.
+    let r = run(&mut s, "steps.set", json!({ "id": 1, "note": "Weed it." }));
+    assert_eq!(r["note"], "Weed it.", "{r}");
+    assert_eq!(r["pause_before"], true, "{r}");
     let r = run(
         &mut s,
         "steps.set",
@@ -646,4 +649,161 @@ fn document_state_lists_steps_and_object_steps() {
             .as_array()
             .unwrap()
     );
+}
+
+// ---------------------------------------------------------------- the pause
+
+#[test]
+fn a_note_forces_the_pause() {
+    let d = dirs();
+    let mut s = session(&d);
+    let two = add_step(&mut s);
+    // Same tool and material, the mat stays in: nothing to do by hand.
+    assert_eq!(row(&mut s, two)["hand_actions"], json!([]));
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": two, "pause_before": false }),
+    );
+    assert_eq!(row(&mut s, two)["pause_before"], false);
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": two, "pause_before": true }),
+    );
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": two, "note": "Weed the art." }),
+    );
+    assert_eq!(
+        row(&mut s, two)["hand_actions"],
+        json!(["Weed the art.", "Leave the mat in the machine."])
+    );
+    let why = "This step needs you to weed the art first, so FlatCraft has to pause.";
+    assert_eq!(
+        refused(
+            &mut s,
+            "steps.set",
+            json!({ "id": two, "pause_before": false })
+        ),
+        why
+    );
+    assert_eq!(row(&mut s, two)["pause_before"], true);
+    // A note and the pause off in one call: refused too, and nothing changes.
+    run(&mut s, "steps.set", json!({ "id": two, "note": "" }));
+    assert_eq!(
+        refused(
+            &mut s,
+            "steps.set",
+            json!({ "id": two, "note": "Weed the art.", "pause_before": false })
+        ),
+        why
+    );
+    assert_eq!(row(&mut s, two)["note"], "");
+    // document.state lists the hand actions too.
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": two, "note": "Weed the art." }),
+    );
+    let state = run(&mut s, "document.state", json!({}));
+    let listed = state["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == two)
+        .unwrap()
+        .clone();
+    assert_eq!(listed["hand_actions"][0], "Weed the art.", "{state}");
+}
+
+#[test]
+fn a_tool_change_forces_the_pause() {
+    let d = dirs();
+    let mut s = session(&d);
+    let two = run(&mut s, "steps.add", json!({ "tool": "pen" }))["id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        row(&mut s, two)["hand_actions"],
+        json!([
+            "Take out the blade and put in the pen.",
+            "Leave the mat in the machine."
+        ])
+    );
+    assert_eq!(
+        refused(
+            &mut s,
+            "steps.set",
+            json!({ "id": two, "pause_before": false })
+        ),
+        "This step needs you to take out the blade and put in the pen first, so FlatCraft has to pause."
+    );
+    // The blade cap: a blade step at 6 after one at 3.
+    let three = run(
+        &mut s,
+        "steps.add",
+        json!({ "after": two, "tool": "blade" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": two, "tool": "blade", "blade_setting": 3 }),
+    );
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": three, "blade_setting": 6 }),
+    );
+    assert_eq!(
+        row(&mut s, three)["hand_actions"],
+        json!([
+            "Turn the blade cap from 3 to 6.",
+            "Leave the mat in the machine."
+        ])
+    );
+    assert_eq!(
+        refused(
+            &mut s,
+            "steps.set",
+            json!({ "id": three, "pause_before": false })
+        ),
+        "This step needs you to turn the blade cap from 3 to 6 first, so FlatCraft has to pause."
+    );
+}
+
+#[test]
+fn adding_a_note_turns_the_pause_back_on() {
+    let d = dirs();
+    let mut s = session(&d);
+    let two = add_step(&mut s);
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": two, "pause_before": false }),
+    );
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": two, "note": "Put on transfer tape." }),
+    );
+    assert_eq!(row(&mut s, two)["pause_before"], true);
+    // A change of the step before that makes a hand action does too.
+    run(&mut s, "steps.set", json!({ "id": two, "note": "" }));
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": two, "pause_before": false }),
+    );
+    assert_eq!(row(&mut s, two)["pause_before"], false);
+    let one = order(&mut s)[0];
+    run(&mut s, "steps.set", json!({ "id": one, "tool": "pen" }));
+    assert_eq!(row(&mut s, two)["pause_before"], true);
+    // Undo takes both back in one step.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(row(&mut s, two)["pause_before"], false);
+    assert_eq!(row(&mut s, one)["tool"], "blade");
 }

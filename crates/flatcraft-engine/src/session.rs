@@ -1554,6 +1554,12 @@ impl Session {
             state.prune_selection();
             return Err(CommandError::Refused(why));
         }
+        // A step that asks a hand action of the person has a pause before
+        // it: a change that adds one (to the step, or to the step before
+        // it) turns the pause back on, in the same undo step.
+        if result.is_ok() && !no_user_change {
+            crate::steps::restore_pauses(&mut self.docs[index].document, &self.profiles);
+        }
         if result.is_ok() {
             // Objects with shape edits get their edited geometry, before
             // linked outlines follow their sources, so an outline follows

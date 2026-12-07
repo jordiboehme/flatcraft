@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use flatcraft_core::document::{
     Document, MAX_STEPS, ObjectId, STEP_COLOURS, StepColour, StepId, Tool,
 };
+use flatcraft_device::ProfileStore;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -23,7 +24,7 @@ const MAX_NOTE_CHARS: usize = 2000;
 
 /// The row of step `id` in `steps.list`, `steps.add`, `steps.set`,
 /// `steps.show` and `document.state`.
-pub(crate) fn step_json(doc: &Document, id: StepId) -> Value {
+pub(crate) fn step_json(doc: &Document, profiles: &ProfileStore, id: StepId) -> Value {
     let Some(step) = doc.job.step(id) else {
         return Value::Null;
     };
@@ -46,18 +47,25 @@ pub(crate) fn step_json(doc: &Document, id: StepId) -> Value {
         "objects": objects,
         "hidden": doc.step_view.hidden.contains(&id),
         "active": doc.active_step() == id,
+        "hand_actions": steps::hand_actions_of(doc, profiles, id),
     })
 }
 
 /// Every step of `doc` in cut order, as [`step_json`] rows.
-pub(crate) fn steps_json(doc: &Document) -> Value {
-    Value::Array(doc.job.steps.iter().map(|s| step_json(doc, s.id)).collect())
+pub(crate) fn steps_json(doc: &Document, profiles: &ProfileStore) -> Value {
+    Value::Array(
+        doc.job
+            .steps
+            .iter()
+            .map(|s| step_json(doc, profiles, s.id))
+            .collect(),
+    )
 }
 
 // ---------------------------------------------------------------- steps.list
 
 fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandError> {
-    Ok(json!({ "steps": steps_json(&s.doc().document) }))
+    Ok(json!({ "steps": steps_json(&s.doc().document, &s.profiles) }))
 }
 
 command!(
@@ -69,7 +77,7 @@ command!(
     run: run_list,
     description: concat!(
         "Lists the steps of the active document in cut order. A step is one run of the job with its own tool, material and settings, like a layer: every object is in exactly one step, and the job cuts the steps one after the other, with a pause between them where the person can change the blade, the pen or the material. Use it to see which steps there are and which one is active before you add objects (new objects go into the active step). Returns {steps: [",
-        "{id, name, colour (0 to 8: one of the 9 step colours), tool: blade|pen, material_id, speed, force, passes (null: the material's value), blade_setting (1 to 10, or null: the material's hint), note (what the person does before this step), pause_before (true: the job waits for the person before this step), mat_stays_loaded (true: the mat stays in the machine after this step), strategy, weed: {box, margin_mm, per_object, lines, spacing_mm}, objects (how many objects are in it), hidden (true: the window does not draw it, but it is still cut), active (true: the step being edited, where new objects go)}",
+        "{id, name, colour (0 to 8: one of the 9 step colours), tool: blade|pen, material_id, speed, force, passes (null: the material's value), blade_setting (1 to 10, or null: the material's hint), note (what the person does before this step), pause_before (true: the job waits for the person before this step), mat_stays_loaded (true: the mat stays in the machine after this step), strategy, weed: {box, margin_mm, per_object, lines, spacing_mm}, objects (how many objects are in it), hidden (true: the window does not draw it, but it is still cut), active (true: the step being edited, where new objects go), hand_actions: [text] (what the person does by hand before this step, against the step before it: the note, the tool swap, the blade cap, the material, the mat; the job's check says the same; a step with any cannot have its pause turned off)}",
         "]}."
     ),
 );
@@ -157,7 +165,7 @@ fn run_add(s: &mut Session, p: AddParams, _: Origin) -> Result<Value, CommandErr
     let job = &mut s.doc_mut().document.job;
     let at = job.index_of(after).map_or(job.steps.len(), |i| i + 1);
     job.steps.insert(at, step);
-    Ok(step_json(&s.doc().document, id))
+    Ok(step_json(&s.doc().document, &s.profiles, id))
 }
 
 command!(
@@ -169,7 +177,7 @@ command!(
     run: run_add,
     description: concat!(
         "Adds a step to the active document, in one undo step. Use it when part of the design needs another tool or material, or a pause: a pen drawing before the blade cuts around it, or a deeper cut through the backing after the person weeds and puts on transfer tape. The new step goes right after the step after (default: the active step) in the cut order and takes its material, speed, force, passes and blade setting. It gets the first step colour no other step uses, an empty note, a pause before it and the mat staying loaded after it. name defaults to \"Step N\" with the smallest free N; tool is blade (default) or pen (a pen step starts at force 10 and speed 5, with no passes override and no blade setting; a pen draws each line once); material_id picks another material, which clears the speed, force and passes it took over. The active step stays as it is: make the new one active with steps.show to put new objects into it. A project has at most 9 steps; a tenth is refused with \"A project has at most 9 steps.\" An after that names no step is refused with \"Step <id> does not exist.\" Returns the new step as steps.list lists it: ",
-        "{id, name, colour, tool, material_id, speed, force, passes, blade_setting, note, pause_before, mat_stays_loaded, strategy, weed, objects, hidden, active}",
+        "{id, name, colour, tool, material_id, speed, force, passes, blade_setting, note, pause_before, mat_stays_loaded, strategy, weed, objects, hidden, active, hand_actions}",
         "."
     ),
 );
@@ -309,7 +317,17 @@ fn run_set(s: &mut Session, p: SetParams, _: Origin) -> Result<Value, CommandErr
     if let Some(w) = &p.weed {
         put_weeding(&mut step.weed, w)?;
     }
-    Ok(step_json(&s.doc().document, id))
+    // A step that asks a hand action of the person has a pause before it:
+    // turning it off is refused, and a change that adds a hand action
+    // turns it back on. A refusal leaves the document as it was.
+    let actions = steps::hand_actions_of(&s.doc().document, &s.profiles, id);
+    if let Some(why) = steps::pause_refusal(&actions) {
+        if p.pause_before == Some(false) {
+            return Err(CommandError::Refused(why));
+        }
+        step_mut(s, id)?.pause_before = true;
+    }
+    Ok(step_json(&s.doc().document, &s.profiles, id))
 }
 
 command!(
@@ -319,7 +337,7 @@ command!(
     mutates: true,
     params: SetParams,
     run: run_set,
-    description: "Changes the settings of one step (id, see steps.list), in one undo step. Use it to give a step its own material, tool, force or blade setting, to tell the person what to do before it (note), or to rename or recolour it. Fields you leave out stay as they are. name: one line. colour: 0 to 8. tool: blade or pen; a blade step without speed and force overrides that becomes a pen starts at force 10 and speed 5, with no passes override and no blade setting; a pen draws each line once, whatever the passes. material_id: a material preset; a different material clears the step's speed, force and passes overrides first, as job.set_material does. speed, force and passes are checked against the plotter's ranges as job.set_overrides checks them (Cameo 2: speed 1-10, force 1-33, passes 1-20); null removes an override, so the material's value applies again. blade_setting: the blade cap setting for this step, 1 to 10, null for the material's hint; out of range is refused with \"Blade setting <n> is out of range. Use 1 to 10.\" note: what the person does before this step, in plain words (at most 2000 characters, empty for none). pause_before: true makes the job wait for the person before this step (the first step always waits). mat_stays_loaded: true keeps the mat in the machine after this step. strategy: quality, fast or outlines_last (see job.set_strategy). weed: {box, margin_mm, per_object, lines, spacing_mm} as job.set_weeding takes them. An id that names no step is refused with \"Step <id> does not exist.\" Returns the step as steps.list lists it.",
+    description: "Changes the settings of one step (id, see steps.list), in one undo step. Use it to give a step its own material, tool, force or blade setting, to tell the person what to do before it (note), or to rename or recolour it. Fields you leave out stay as they are. name: one line. colour: 0 to 8. tool: blade or pen; a blade step without speed and force overrides that becomes a pen starts at force 10 and speed 5, with no passes override and no blade setting; a pen draws each line once, whatever the passes. material_id: a material preset; a different material clears the step's speed, force and passes overrides first, as job.set_material does. speed, force and passes are checked against the plotter's ranges as job.set_overrides checks them (Cameo 2: speed 1-10, force 1-33, passes 1-20); null removes an override, so the material's value applies again. blade_setting: the blade cap setting for this step, 1 to 10, null for the material's hint; out of range is refused with \"Blade setting <n> is out of range. Use 1 to 10.\" note: what the person does before this step, in plain words (at most 2000 characters, empty for none). pause_before: true makes the job wait for the person before this step (the first step always waits); false lets the step start by itself right after the step before. A step that needs a hand action (its note, a tool swap, a blade cap or material change, or the mat coming out; see hand_actions in steps.list) always has its pause: false is refused with \"This step needs you to <first hand action> first, so FlatCraft has to pause.\", and any later change (of this step or the one before it) that adds a hand action turns the pause back on. mat_stays_loaded: true keeps the mat in the machine after this step. strategy: quality, fast or outlines_last (see job.set_strategy). weed: {box, margin_mm, per_object, lines, spacing_mm} as job.set_weeding takes them. An id that names no step is refused with \"Step <id> does not exist.\" Returns the step as steps.list lists it.",
 );
 
 // ---------------------------------------------------------------- steps.move
@@ -346,7 +364,9 @@ fn run_move(s: &mut Session, p: MoveParams, _: Origin) -> Result<Value, CommandE
     }
     let step = job.steps.remove(from);
     job.steps.insert(p.index, step);
-    Ok(json!({ "steps": steps_json(&s.doc().document) }))
+    // A step with a new step before it may need its pause now.
+    steps::restore_pauses(&mut s.docs[s.active].document, &s.profiles);
+    Ok(json!({ "steps": steps_json(&s.doc().document, &s.profiles) }))
 }
 
 command!(
@@ -419,11 +439,12 @@ fn run_remove(s: &mut Session, p: RemoveParams, _: Origin) -> Result<Value, Comm
     for o in &deleted {
         st.selection.remove(o);
     }
+    steps::restore_pauses(&mut s.docs[s.active].document, &s.profiles);
     Ok(json!({
         "moved_to": (p.objects == RemoveObjects::Move).then_some(into.0),
         "moved": ids_json(if p.objects == RemoveObjects::Move { &ids } else { &[] }),
         "deleted": ids_json(&deleted),
-        "steps": steps_json(&st.document),
+        "steps": steps_json(&s.doc().document, &s.profiles),
     }))
 }
 
@@ -471,7 +492,7 @@ fn run_show(s: &mut Session, p: ShowParams, _: Origin) -> Result<Value, CommandE
     if p.active == Some(true) {
         view.active = id;
     }
-    Ok(step_json(&s.doc().document, id))
+    Ok(step_json(&s.doc().document, &s.profiles, id))
 }
 
 command!(

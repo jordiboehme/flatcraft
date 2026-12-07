@@ -62,7 +62,15 @@ pub fn control(
             // A paused job goes on through its start check: on a knife
             // machine it asks again, since the mat may have been touched.
             if let JobState::Paused { .. } = job.state {
-                if origin == Origin::Agent && !allow_agent_cuts {
+                // The Simulator cuts nothing: an agent may play it on, as
+                // the runner lets it past a check.
+                let plays = runner.frozen(id).is_some_and(|j| {
+                    matches!(
+                        j.steps.first().map(|s| &s.payload),
+                        Some(crate::jobs::Payload::Simulate(_))
+                    )
+                });
+                if origin == Origin::Agent && !allow_agent_cuts && !plays {
                     return Err(CommandError::Refused(
                         crate::jobs::runner::AGENT_START_REFUSAL.into(),
                     ));
@@ -94,7 +102,7 @@ command!(
     mutates: false,
     params: JobParams,
     run: run_get,
-    description: "One job of this session's job runner, with everything the window shows. Returns {id, name, machine_id, machine (its name), state (preparing, queued, waiting, running, paused, done, failed, stopped or cancelled), steps: [{name, state (pending, running, done, failed or stopped), estimate_s (the step's estimated time in seconds)}], estimate_s (the whole job's, the sum of its steps'; estimates are left out while the job is prepared), files (written so far), and by state: check (waiting: the start check the person sees, see below), step (0-based), progress (0 to 1) and left_s (running; step and progress while paused), reason (failed), ended_at and cut_log_entry (a job that ran; see job.history)}. A job on a file or export machine with no usable folder waits with check.reason.kind folder and message \"Waiting for you: pick a folder\": the person picks the folder at the window, jobs.start does not answer it, jobs.cancel removes it. check is {reason: {kind: start, next_step, resume, after_failure (with reason: why the job before it on this machine failed) or folder}, job, machine, model, connected, step_index (0-based), step_count, step_name, mat, mat_stays_loaded (the mat is still in from the step before: do not move it), material, speed, force, passes, tool: {kind: blade (with setting, the number to turn the blade cap to, or null) or pen}, changes: [text] (what differs from the step before, or for the first step from the last job on this machine), note (the step's note)}. Read the check, and tell the person what it says, before you run jobs.start.",
+    description: "One job of this session's job runner, with everything the window shows. Returns {id, name, machine_id, machine (its name), state (preparing, queued, waiting, running, paused, done, failed, stopped or cancelled), steps: [{name, state (pending, running, done, failed or stopped), estimate_s (the step's estimated time in seconds)}], estimate_s (the whole job's, the sum of its steps'; estimates are left out while the job is prepared), files (written so far), and by state: check (waiting: the start check the person sees, see below), step (0-based), progress (0 to 1) and left_s (running; step and progress while paused), reason (failed), ended_at and cut_log_entry (a job that ran; see job.history)}. A job on a file or export machine with no usable folder waits with check.reason.kind folder and message \"Waiting for you: pick a folder\": the person picks the folder at the window, jobs.start does not answer it, jobs.cancel removes it. check is {reason: {kind: start, next_step, resume, after_failure (with reason: why the job before it on this machine failed) or folder}, job, machine, model, connected, step_index (0-based), step_count, step_name, mat, mat_stays_loaded (the mat is still in from the step before: do not move it), material, speed, force, passes, tool: {kind: blade (with setting, the number to turn the blade cap to, or null) or pen}, hand_actions: [text] (\"Do this now\": what the person does by hand before this step, in order: the step's note, the tool swap, the blade cap, the material, the mat; against the step before, or for the first step against what the machine held before), machine_changes: [{what: force, speed, passes or strategy, from, to}] (\"FlatCraft changes on its own\": only what differs, nothing for the person to do), note (the step's note), hidden (the step is hidden in the window; it is still cut), info: [text] (lines that ask nothing: a hidden step that is still cut, a step left out because it has nothing to cut)}. A later step whose pause is off (steps.set pause_before) and that has no hand actions starts by itself after the step before, with no check. Read the check, and tell the person what it says, before you run jobs.start.",
 );
 
 fn run_list(s: &mut Session, _: super::NoParams, _: Origin) -> Result<Value, CommandError> {

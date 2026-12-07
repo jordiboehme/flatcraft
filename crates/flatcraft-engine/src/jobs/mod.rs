@@ -11,6 +11,6 @@ pub mod state;
 pub use freeze::{freeze, snapshot_of};
 pub use runner::{JobRunner, TransportFactory};
 pub use state::{
-    Check, CheckReason, FrozenJob, FrozenStep, JobId, JobState, JobView, Payload, Setup, StepState,
-    ToolLine,
+    Change, ChangeKind, Check, CheckReason, FrozenJob, FrozenStep, JobId, JobState, JobView,
+    Payload, Setup, StepState, ToolLine,
 };

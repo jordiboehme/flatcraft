@@ -748,7 +748,9 @@ impl JobRunner {
                 let connected = machines::kind(&job.profile) == MachineKind::Test;
                 let mut c = check::build(CheckReason::Resume, &job, &name, connected, i, &before);
                 // A resume goes on with the same step: nothing changes.
-                c.changes.clear();
+                c.hand_actions.clear();
+                c.machine_changes.clear();
+                c.info.clear();
                 e.state = JobState::Waiting(c);
             } else {
                 e.pause = false;
@@ -1187,8 +1189,10 @@ impl JobRunner {
             }
             for i in 0..job.steps.len() {
                 // The Simulator plays a job of several steps with the
-                // check between its steps, as a knife machine shows it.
-                if knife || (plays && i > 0) {
+                // check between its steps, as a knife machine shows it. A
+                // later step whose pause is off and that asks nothing of
+                // the person starts by itself.
+                if (knife || (plays && i > 0)) && !check::starts_by_itself(job, i) {
                     match self.wait_for_start(id, job, i, false) {
                         Ok(true) => {}
                         Ok(false) => {

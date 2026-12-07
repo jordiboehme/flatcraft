@@ -16,8 +16,8 @@ use flatcraft_device::{
 use flatcraft_engine::cutlog::{self, JobEnd, Target, Verdict};
 use flatcraft_engine::jobs::runner::OutputFolder;
 use flatcraft_engine::jobs::{
-    CheckReason, FrozenJob, JobId, JobRunner, JobState, Payload, StepState, TransportFactory,
-    freeze, snapshot_of,
+    Change, ChangeKind, CheckReason, FrozenJob, JobId, JobRunner, JobState, Payload, StepState,
+    TransportFactory, freeze, snapshot_of,
 };
 use flatcraft_engine::machines::{Machine, Machines};
 use flatcraft_engine::prefs::Preferences;
@@ -287,6 +287,36 @@ impl Bench {
             .unwrap();
     }
 
+    /// Adds `step` at the end of the job, with a small square for it to
+    /// cut.
+    fn push_step(&mut self, step: Step) {
+        let id = step.id;
+        self.s.doc_mut().document.job.steps.push(step);
+        let object = self
+            .s
+            .execute(
+                "object.import_svg",
+                json!({ "svg": SMALL, "name": "small" }),
+                Origin::User,
+            )
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        self.s
+            .execute(
+                "object.set_step",
+                json!({ "ids": [object], "step": id.0 }),
+                Origin::User,
+            )
+            .unwrap();
+    }
+
+    /// A blade step `id` named `name` in the material of the first step.
+    fn blade_step(&self, id: u32, name: &str) -> Step {
+        let material = self.s.doc().document.job.primary().material_id.clone();
+        Step::new(StepId(id), name, material)
+    }
+
     fn state(&self, id: JobId) -> JobState {
         self.s.jobs.get(id).expect("job is listed").state
     }
@@ -492,11 +522,11 @@ fn the_check_names_the_pen_to_blade_change() {
         .expect("the blade has a setting")
         .to_string();
     assert!(
-        check.changes.contains(&format!(
-            "The pen comes out, the blade goes in (set to {setting})."
+        check.hand_actions.contains(&format!(
+            "Take out the pen and put in the blade (set to {setting})."
         )),
         "{:?}",
-        check.changes
+        check.hand_actions
     );
 }
 
@@ -755,21 +785,31 @@ fn the_first_check_compares_with_what_the_machine_remembers() {
     let paper = b.s.profiles.material("copy-paper").unwrap().name;
     let id = b.submit("Bench", "rocket");
     let check = b.wait_waiting(id);
-    let to = check.mat.clone();
+    // Before the first step no step left the mat in: the mat is loaded
+    // as the card's mat line says, with no hand action of its own.
     assert_eq!(
-        check.changes,
+        check.hand_actions,
         [
-            "The pen comes out, the blade goes in (set to 2).".to_string(),
-            format!("The material changes from {vinyl} to {paper}."),
-            format!("The mat changes from Mat 12x24 to {to}."),
+            "Take out the pen and put in the blade (set to 2).".to_string(),
+            format!("Load {paper} instead of {vinyl}."),
         ]
+    );
+    assert!(
+        check.machine_changes.is_empty(),
+        "the machine remembers no force"
     );
     // After the job, the machine remembers this one, and the next job
     // with the same setup has nothing to change.
     b.s.jobs.start(id, Origin::User, false).unwrap();
     b.wait_done(id);
     let next = b.submit("Bench", "again");
-    assert!(b.wait_waiting(next).changes.is_empty());
+    let again = b.wait_waiting(next);
+    assert!(again.hand_actions.is_empty(), "{:?}", again.hand_actions);
+    assert!(
+        again.machine_changes.is_empty(),
+        "{:?}",
+        again.machine_changes
+    );
     let r = Machines::read(b.config.path()).unwrap();
     let r = &r
         .list
@@ -795,8 +835,8 @@ fn a_blade_setting_change_is_named() {
     let id = b.submit("Bench", "rocket");
     let check = b.wait_waiting(id);
     assert_eq!(
-        check.changes,
-        ["The blade setting changes from 1 to 2.".to_string()]
+        check.hand_actions,
+        ["Turn the blade cap from 1 to 2.".to_string()]
     );
     let mut b2 = bench();
     b2.s.doc_mut().document.job.primary_mut().tool = Tool::Blade;
@@ -806,8 +846,12 @@ fn a_blade_setting_change_is_named() {
     b2.s.jobs.start(id, Origin::User, false).unwrap();
     let check = b2.wait_check(id, 1);
     assert_eq!(
-        check.changes,
-        ["The blade comes out, the pen goes in.".to_string()]
+        check.hand_actions,
+        [
+            "Leave the mat in.".to_string(),
+            "Take out the blade and put in the pen.".to_string(),
+            "Leave the mat in the machine.".to_string(),
+        ]
     );
     assert_eq!(check.tool, flatcraft_engine::jobs::ToolLine::Pen);
 }
@@ -1120,4 +1164,271 @@ fn a_job_for_a_removed_machine_sends_nothing() {
         *s == JobState::Failed(flatcraft_engine::jobs::runner::MACHINE_GONE.into())
     });
     assert!(std::fs::read_dir(b.out.path()).unwrap().next().is_none());
+}
+
+// ------------------------------------------------------------ the pause between steps
+
+/// Every state the job of `id` goes through from now on.
+fn record_states(b: &Bench, id: JobId) -> Arc<Mutex<Vec<JobState>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (r, s2) = (Arc::clone(&b.s.jobs), Arc::clone(&seen));
+    b.s.jobs.on_change(Box::new(move || {
+        if let Some(v) = r.get(id) {
+            s2.lock().unwrap().push(v.state);
+        }
+    }));
+    seen
+}
+
+#[test]
+fn pause_card_lists_hand_actions_in_order() {
+    let mut b = bench();
+    b.s.doc_mut().document.job.primary_mut().tool = Tool::Pen;
+    let vinyl = b.s.profiles.material("vinyl").unwrap().name;
+    let mut two = b.blade_step(2, "Cut");
+    two.material_id = "vinyl".into();
+    two.blade_setting = Some(3);
+    two.note = "Weed the art and put on transfer tape.".into();
+    b.push_step(two);
+    let mut three = b.blade_step(3, "Deep cut");
+    three.material_id = "vinyl".into();
+    three.blade_setting = Some(6);
+    b.push_step(three);
+    let id = b.submit("Bench", "sticker");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    let check = b.wait_check(id, 1);
+    assert_eq!(
+        check.hand_actions,
+        [
+            "Weed the art and put on transfer tape.".to_string(),
+            "Take out the pen and put in the blade (set to 3).".to_string(),
+            format!("The sheet is now {vinyl}."),
+            "Leave the mat in the machine.".to_string(),
+        ]
+    );
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    let check = b.wait_check(id, 2);
+    assert_eq!(
+        check.hand_actions,
+        [
+            "Turn the blade cap from 3 to 6.".to_string(),
+            "Leave the mat in the machine.".to_string(),
+        ]
+    );
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_done(id);
+}
+
+#[test]
+fn an_unloaded_mat_is_a_hand_action() {
+    let mut b = bench();
+    b.s.doc_mut().document.job.primary_mut().mat_stays_loaded = false;
+    let other = b.s.profiles.material("vinyl").unwrap().name;
+    let first =
+        b.s.profiles
+            .material(&b.s.doc().document.job.primary().material_id.clone())
+            .unwrap()
+            .name;
+    let mut two = b.blade_step(2, "Paper");
+    two.material_id = "vinyl".into();
+    two.blade_setting = Some(4);
+    b.push_step(two);
+    let id = b.submit("Bench", "swap");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    let check = b.wait_check(id, 1);
+    assert!(!check.mat_stays_loaded);
+    assert_eq!(
+        check.hand_actions,
+        [
+            "Turn the blade cap from 2 to 4.".to_string(),
+            format!("Load {other} instead of {first}."),
+            format!("Unload the mat, then load it again with {}.", check.mat),
+        ]
+    );
+    b.s.jobs.cancel(id);
+}
+
+#[test]
+fn machine_changes_list_only_what_differs() {
+    let mut b = bench();
+    {
+        let one = b.s.doc_mut().document.job.primary_mut();
+        one.force = Some(10);
+        one.speed = Some(5);
+        one.passes = Some(1);
+    }
+    let mut two = b.blade_step(2, "Deeper");
+    two.force = Some(22);
+    two.speed = Some(3);
+    two.passes = Some(1);
+    b.push_step(two);
+    let id = b.submit("Bench", "ladder");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    let check = b.wait_check(id, 1);
+    let what: Vec<(ChangeKind, &str, &str)> = check
+        .machine_changes
+        .iter()
+        .map(|c| (c.what, c.from.as_str(), c.to.as_str()))
+        .collect();
+    assert_eq!(
+        what,
+        [
+            (ChangeKind::Force, "10", "22"),
+            (ChangeKind::Speed, "5", "3")
+        ],
+        "passes stay 1: not listed"
+    );
+    assert_eq!(
+        Change::line(&check.machine_changes),
+        "Force 10 -> 22 · Speed 5 -> 3"
+    );
+    // Same tool, blade setting and material, no note, the mat stays in:
+    // nothing to do by hand.
+    assert!(check.hand_actions.is_empty(), "{:?}", check.hand_actions);
+    b.s.jobs.cancel(id);
+}
+
+#[test]
+fn a_step_without_pause_starts_by_itself() {
+    let mut b = bench();
+    let mut two = b.blade_step(2, "Second pass");
+    two.pause_before = false;
+    two.force = Some(20);
+    b.push_step(two);
+    let id = b.submit("Bench", "twice");
+    b.wait_waiting(id);
+    let seen = record_states(&b, id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_done(id);
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| matches!(s, JobState::Waiting(c) if c.step_index == 1)),
+        "step 2 started by itself"
+    );
+    assert_eq!(steps(&b.s.jobs, id), [StepState::Done, StepState::Done]);
+    assert_eq!(b.fake.sent().len(), 2);
+    let log = b.log();
+    assert_eq!(log.entries.len(), 1);
+    assert_eq!(
+        log.entries[0].steps.len(),
+        2,
+        "the cut log records each step"
+    );
+
+    // A step that needs a hand action waits, whatever its file says.
+    let mut b = bench();
+    let mut two = b.blade_step(2, "Pen");
+    two.pause_before = false;
+    two.tool = Tool::Pen;
+    b.push_step(two);
+    let id = b.submit("Bench", "draw");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    let check = b.wait_check(id, 1);
+    assert_eq!(check.reason, CheckReason::NextStep);
+    b.s.jobs.cancel(id);
+}
+
+#[test]
+fn jobs_get_returns_both_lists() {
+    let mut b = bench();
+    b.s.doc_mut().document.job.primary_mut().force = Some(10);
+    let mut two = b.blade_step(2, "Border");
+    two.force = Some(22);
+    two.note = "Put on transfer tape.".into();
+    b.push_step(two);
+    let id = b.submit("Bench", "sticker");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_check(id, 1);
+    let v =
+        b.s.execute("jobs.get", json!({ "id": id.0 }), Origin::Agent)
+            .unwrap();
+    let c = &v["check"];
+    assert_eq!(
+        c["hand_actions"],
+        json!(["Put on transfer tape.", "Leave the mat in the machine."]),
+        "{v}"
+    );
+    assert_eq!(
+        c["machine_changes"],
+        json!([{ "what": "force", "from": "10", "to": "22" }]),
+        "{v}"
+    );
+    assert!(c.get("changes").is_none(), "{v}");
+    assert_eq!(c["hidden"], false, "{v}");
+    b.s.jobs.cancel(id);
+}
+
+#[test]
+fn a_hidden_step_says_it_is_still_cut() {
+    let mut b = bench();
+    let two = b.blade_step(2, "Border");
+    b.push_step(two);
+    b.s.execute(
+        "steps.show",
+        json!({ "id": 2, "hidden": true }),
+        Origin::User,
+    )
+    .unwrap();
+    let line = "Border is hidden in the window, but it is still cut.".to_string();
+    let id = b.submit("Bench", "sticker");
+    let check = b.wait_waiting(id);
+    assert!(!check.hidden);
+    assert_eq!(
+        check.info,
+        std::slice::from_ref(&line),
+        "the start check names it"
+    );
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    let check = b.wait_check(id, 1);
+    assert!(check.hidden);
+    assert_eq!(check.info, [line]);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_done(id);
+    assert_eq!(b.fake.sent().len(), 2, "the hidden step is cut");
+}
+
+#[test]
+fn a_step_left_out_is_named_on_the_start_check() {
+    let mut b = bench();
+    let empty = b.blade_step(2, "Nothing here");
+    b.s.doc_mut().document.job.steps.push(empty);
+    let three = b.blade_step(3, "Border");
+    b.push_step(three);
+    let id = b.submit("Bench", "sticker");
+    let check = b.wait_waiting(id);
+    assert_eq!(check.step_count, 2, "only the steps that run are counted");
+    assert_eq!(
+        check.info,
+        ["Nothing here has nothing to cut, so it is left out.".to_string()]
+    );
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    let check = b.wait_check(id, 1);
+    assert_eq!(check.step_name, "Border");
+    assert!(check.info.is_empty(), "{:?}", check.info);
+    b.s.jobs.cancel(id);
+}
+
+#[test]
+fn an_agent_cannot_continue_a_test_machine_job_without_the_preference() {
+    let mut b = bench();
+    b.add_step("Draw", Tool::Blade);
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_check(id, 1);
+    assert_eq!(
+        b.s.execute("jobs.start", json!({ "id": id.0 }), Origin::Agent),
+        Err(CommandError::Refused(AGENT_REFUSAL.into()))
+    );
+    assert!(matches!(b.state(id), JobState::Waiting(_)));
+    assert_eq!(b.fake.sent().len(), 1);
+    b.s.jobs.cancel(id);
 }

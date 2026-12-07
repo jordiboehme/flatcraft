@@ -730,3 +730,32 @@ fn the_simulator_plays_every_step_with_the_check_between() {
         assert_eq!(st["state"], "done", "{v}");
     }
 }
+
+#[test]
+fn an_agent_plays_a_simulated_job_on_without_the_preference() {
+    let d = dirs();
+    let mut s = session(&d);
+    assert!(!s.prefs.allow_agent_cuts);
+    run(&mut s, "job.set_plotter", json!({ "id": SIM }));
+    place(&mut s, "a", SQUARE, 10.0, 10.0);
+    let b = place(&mut s, "b", SQUARE, 60.0, 10.0);
+    let two = add_step(&mut s, "pen");
+    set_step(&mut s, &[b], two);
+    let id = s.execute("job.send", json!({}), Origin::Agent).unwrap()["job_id"].clone();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let v = run(&mut s, "jobs.get", json!({ "id": id }));
+        match v["state"].as_str().unwrap() {
+            "waiting" => {
+                assert_eq!(v["check"]["step_index"], 1, "{v}");
+                s.execute("jobs.start", json!({ "id": id }), Origin::Agent)
+                    .unwrap_or_else(|e| panic!("nothing is cut: {e}"));
+            }
+            "done" => break,
+            "failed" | "stopped" | "cancelled" => panic!("{v}"),
+            _ => {}
+        }
+        assert!(std::time::Instant::now() < deadline, "{v}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}

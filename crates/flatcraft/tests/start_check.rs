@@ -20,7 +20,9 @@ use flatcraft::ui::start_check::{self, StartCheck};
 use flatcraft::ui::theme::Tokens;
 use flatcraft_device::PresetInfo;
 use flatcraft_engine::jobs::JobId;
-use flatcraft_engine::jobs::state::{Check, CheckReason, JobState, JobView, ToolLine};
+use flatcraft_engine::jobs::state::{
+    Change, ChangeKind, Check, CheckReason, JobState, JobView, ToolLine,
+};
 use flatcraft_engine::machines::{MachineId, Machines};
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
@@ -218,8 +220,11 @@ fn check(reason: CheckReason, tool: ToolLine) -> Check {
         force: 18,
         passes: 1,
         tool,
-        changes: Vec::new(),
+        hand_actions: Vec::new(),
+        machine_changes: Vec::new(),
         note: String::new(),
+        hidden: false,
+        info: Vec::new(),
     }
 }
 
@@ -258,7 +263,7 @@ fn a_pen_step_says_put_the_pen_in_and_start_drawing() {
 }
 
 #[test]
-fn between_steps_the_check_leads_with_the_changes_and_the_note() {
+fn between_steps_the_check_leads_with_the_hand_actions_and_the_machine_changes() {
     let mut c = check(
         CheckReason::NextStep,
         ToolLine::Blade {
@@ -269,8 +274,17 @@ fn between_steps_the_check_leads_with_the_changes_and_the_note() {
     c.step_count = 2;
     c.step_name = "Cut out".into();
     c.mat_stays_loaded = true;
-    c.changes = vec!["The pen comes out, the blade goes in (set to 3).".into()];
     c.note = "Cut slowly round the fins.".into();
+    c.hand_actions = vec![
+        "Cut slowly round the fins.".into(),
+        "Take out the pen and put in the blade (set to 3).".into(),
+        "Leave the mat in the machine.".into(),
+    ];
+    c.machine_changes = vec![Change {
+        what: ChangeKind::Force,
+        from: "10".into(),
+        to: "22".into(),
+    }];
     let mut h = dialog(c);
     let title = h
         .get_by_label("Step 2 of 2 on Workbench test: Cut out")
@@ -278,18 +292,20 @@ fn between_steps_the_check_leads_with_the_changes_and_the_note() {
     let lead = h
         .get_by_label("Step 1 is done. Change these before the next step starts.")
         .rect();
-    let change = h
-        .get_by_label_contains("The pen comes out, the blade goes in (set to 3).")
+    let hand = h
+        .get_by_label_contains("Take out the pen and put in the blade (set to 3).")
         .rect();
-    let note_head = h.get_by_label(start_check::NOTE_HEADING).rect();
-    let note = h.get_by_label("Cut slowly round the fins.").rect();
+    let head = h.get_by_label(start_check::MACHINE_CHANGES_HEADING).rect();
+    let changes = h.get_by_label("Force 10 -> 22").rect();
     let machine = h.get_by_role_and_label(Role::CheckBox, "Machine").rect();
-    // Title, lead, the changes, the note, then the usual lines.
+    // Title, lead, what to do by hand (the note first), what FlatCraft
+    // changes, then the usual lines.
     assert!(title.top() < lead.top());
-    assert!(lead.bottom() <= change.top());
-    assert!(change.bottom() <= note_head.top());
-    assert!(note_head.bottom() <= note.top());
-    assert!(note.bottom() <= machine.top());
+    assert!(lead.bottom() <= hand.top());
+    assert!(hand.bottom() <= head.top());
+    assert!(head.bottom() <= changes.top());
+    assert!(changes.bottom() <= machine.top());
+    h.get_by_label_contains("Cut slowly round the fins.");
     // The mat stays loaded from the step before.
     h.get_by_label(start_check::MAT_STAYS);
     // Not now, Stop the job and Start step 2.
@@ -754,7 +770,7 @@ fn a_check_is_rebuilt_quietly_for_the_next_step() {
     let open = app(&h).ui.start_check.open.as_ref().unwrap();
     assert_eq!(open.check.reason, CheckReason::NextStep);
     assert!(open.opened_by_itself.is_some());
-    h.get_by_label("Leave the mat in.");
+    h.get_by_label_contains("Leave the mat in.");
     // A click in its first moment does not start step 2.
     h.get_by_role_and_label(Role::Button, "Start step 2")
         .click();

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use flatcraft_core::document::{ObjectId, Step, Tool};
+use flatcraft_core::document::{CutStrategy, ObjectId, Step, Tool};
 use flatcraft_device::PlotterProfile;
 use flatcraft_device::gpgl::CheckedJob;
 use serde::Serialize;
@@ -115,10 +115,62 @@ pub struct Check {
     pub force: u8,
     pub passes: u32,
     pub tool: ToolLine,
-    /// What differs from the step before, or for the first step from the
-    /// last job on this machine, one sentence each.
-    pub changes: Vec<String>,
+    /// What the person does by hand before this step, in order, one
+    /// sentence each ("Do this now"): the step's note, the tool swap, the
+    /// blade cap, the material and the mat. Against the step before, or
+    /// for the first step against what the machine held before.
+    pub hand_actions: Vec<String>,
+    /// What FlatCraft changes on its own: force, speed, passes and
+    /// strategy, only those that differ ([`Change::line`]).
+    pub machine_changes: Vec<Change>,
     pub note: String,
+    /// The step is hidden in the window (it is still cut).
+    pub hidden: bool,
+    /// Lines that ask nothing of the person: a hidden step that is still
+    /// cut, a step left out because it has nothing to cut.
+    pub info: Vec<String>,
+}
+
+/// A setting FlatCraft changes on its own between steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    Force,
+    Speed,
+    Passes,
+    Strategy,
+}
+
+impl ChangeKind {
+    /// Its name in the line of changes.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Force => "Force",
+            Self::Speed => "Speed",
+            Self::Passes => "Passes",
+            Self::Strategy => "Strategy",
+        }
+    }
+}
+
+/// One setting FlatCraft changes on its own, from the value before to the
+/// value of the step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Change {
+    pub what: ChangeKind,
+    pub from: String,
+    pub to: String,
+}
+
+impl Change {
+    /// The changes in one line: "Force 10 -> 22 · Speed 5 -> 3".
+    pub fn line(changes: &[Change]) -> String {
+        changes
+            .iter()
+            .map(|c| format!("{} {} -> {}", c.what.label(), c.from, c.to))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
 }
 
 /// Where a job is.
@@ -206,10 +258,14 @@ pub struct FrozenStep {
     /// plotter, the Simulator): the document's last sent job, and the
     /// calibration a series tested.
     pub result: Option<Arc<JobResult>>,
+    /// The step was hidden in the window at the click (it is cut all the
+    /// same).
+    pub hidden: bool,
 }
 
 /// What was in a machine before a job: tool, blade setting, material and
-/// mat, with names, for the changes of the first step's check.
+/// mat, with names, and the settings it ran with, for the lists of the
+/// first step's check. `None` is not known.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Setup {
     pub tool: Option<Tool>,
@@ -218,6 +274,10 @@ pub struct Setup {
     pub material: Option<String>,
     pub mat_id: Option<String>,
     pub mat: Option<String>,
+    pub speed: Option<u8>,
+    pub force: Option<u8>,
+    pub passes: Option<u32>,
+    pub strategy: Option<CutStrategy>,
 }
 
 /// A job, frozen at the click: everything it sends and shows. A document
@@ -255,6 +315,9 @@ pub struct FrozenJob {
     /// job is done they are left out of the full job (`Object::cut_alone`).
     /// Empty for every other job.
     pub tests_alone: Vec<ObjectId>,
+    /// The names of the steps of the document left out of the job because
+    /// they have nothing to cut, in cut order.
+    pub left_out: Vec<String>,
 }
 
 /// A job as the window and agents see it.
