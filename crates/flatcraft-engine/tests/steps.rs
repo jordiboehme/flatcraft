@@ -857,3 +857,47 @@ fn the_refusal_names_the_kind_of_hand_action() {
         "This step needs you to reload the mat first, so FlatCraft has to pause."
     );
 }
+
+#[test]
+fn add_with_ids_moves_them_in_one_undo_step() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 20.0);
+    let undo = s.doc().undo.undo_len();
+    let r = run(&mut s, "steps.add", json!({ "ids": [a] }));
+    let two = r["id"].as_u64().unwrap();
+    assert_eq!(r["ids"], json!([a]));
+    assert_eq!(step_of(&s, a), two as u32);
+    assert_eq!(s.doc().undo.undo_len(), undo + 1);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(order(&mut s), vec![1]);
+    assert_eq!(step_of(&s, a), 1);
+}
+
+#[test]
+fn add_with_ids_and_project_projects_them() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 20.0);
+    let undo = s.doc().undo.undo_len();
+    let r = run(&mut s, "steps.add", json!({ "ids": [a], "project": true }));
+    let two = r["id"].as_u64().unwrap() as u32;
+    let p = r["projections"][0].as_u64().unwrap();
+    assert_eq!(step_of(&s, a), 1);
+    assert_eq!(step_of(&s, p), two);
+    assert_eq!(s.doc().undo.undo_len(), undo + 1);
+}
+
+#[test]
+fn a_refused_add_with_ids_adds_no_step() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 20.0);
+    let b = rect(&mut s, "b", 40.0, 10.0, 20.0, 20.0);
+    run(&mut s, "object.group", json!({ "ids": [a, b] }));
+    let undo = s.doc().undo.undo_len();
+    // One object of a group cannot go on its own.
+    refused(&mut s, "steps.add", json!({ "ids": [a] }));
+    assert_eq!(order(&mut s), vec![1]);
+    assert_eq!(s.doc().undo.undo_len(), undo);
+}

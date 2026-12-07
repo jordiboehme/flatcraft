@@ -851,6 +851,12 @@ fn draw(
                 .add_enabled_ui(why.is_none(), |ui| button.atom_ui(ui))
                 .inner;
             if let Some(at) = r.rect(dot) {
+                // A dimmed row dims its dot as egui dims the text.
+                let colour = if why.is_some() {
+                    colour.gamma_multiply(ui.visuals().disabled_alpha())
+                } else {
+                    colour
+                };
                 ui.painter()
                     .circle_filled(at.center(), super::metrics::MARKER_W / 2.0, colour);
             }

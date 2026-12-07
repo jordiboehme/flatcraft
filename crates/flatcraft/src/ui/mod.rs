@@ -346,9 +346,8 @@ pub enum Action {
         after: u32,
     },
     /// "New step" of the Step submenu: `steps.add` after the step
-    /// `after`, then the objects `ids` moved (`object.set_step`) or
-    /// projected (`object.project`) into it, then `steps.show` makes it
-    /// active. The ids are taken at the click: making the step active can
+    /// `after` with the objects `ids` moved or projected into it, in one
+    /// undo step, then `steps.show` makes it active. The ids are taken at the click: making the step active can
     /// change the selection.
     NewStepWith {
         doc_id: u64,
@@ -2632,14 +2631,13 @@ impl FlatCraftApp {
                 ids,
                 project,
             } => {
-                let added = self.run_on(doc_id, "steps.add", json!({ "after": after }));
+                // One undo step; a refusal adds no step.
+                let added = self.run_on(
+                    doc_id,
+                    "steps.add",
+                    json!({ "after": after, "ids": ids, "project": project }),
+                );
                 if let Some(id) = added.and_then(|v| v["id"].as_u64()) {
-                    let command = if project {
-                        "object.project"
-                    } else {
-                        "object.set_step"
-                    };
-                    self.run_on(doc_id, command, json!({ "ids": ids, "step": id }));
                     self.run_on(doc_id, "steps.show", json!({ "id": id, "active": true }));
                 }
             }

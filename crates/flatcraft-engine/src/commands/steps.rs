@@ -115,6 +115,12 @@ pub struct AddParams {
     pub tool: Option<ToolParam>,
     /// The material preset id (see profiles.list). Default: the material of the step it follows.
     pub material_id: Option<String>,
+    /// Object or group ids to move into the new step (as object.set_step), or with project to project into it (as object.project). Default: none.
+    #[serde(default)]
+    pub ids: Vec<u64>,
+    /// With ids: project them into the new step instead of moving them. Default false.
+    #[serde(default)]
+    pub project: bool,
 }
 
 /// The force a new pen step starts with: a pen only needs to touch.
@@ -131,7 +137,7 @@ fn start_pen(step: &mut flatcraft_core::document::Step) {
     step.blade_setting = None;
 }
 
-fn run_add(s: &mut Session, p: AddParams, _: Origin) -> Result<Value, CommandError> {
+fn run_add(s: &mut Session, p: AddParams, origin: Origin) -> Result<Value, CommandError> {
     let name = p.name.as_deref().map(clean_name).transpose()?;
     let material = p
         .material_id
@@ -166,7 +172,36 @@ fn run_add(s: &mut Session, p: AddParams, _: Origin) -> Result<Value, CommandErr
     let job = &mut s.doc_mut().document.job;
     let at = job.index_of(after).map_or(job.steps.len(), |i| i + 1);
     job.steps.insert(at, step);
-    Ok(step_json(&s.doc().document, &s.profiles, id))
+    // The objects go into it in the same undo step; a refusal refuses the
+    // whole command, so no step is left behind.
+    let moved = match (p.ids.is_empty(), p.project) {
+        (true, _) => None,
+        (false, false) => Some(run_set_step(
+            s,
+            SetStepParams {
+                ids: p.ids,
+                step: id.0,
+            },
+            origin,
+        )?),
+        (false, true) => Some(run_project(
+            s,
+            ProjectParams {
+                ids: p.ids,
+                step: id.0,
+            },
+            origin,
+        )?),
+    };
+    let mut reply = step_json(&s.doc().document, &s.profiles, id);
+    if let (Some(Value::Object(m)), Value::Object(r)) = (moved, &mut reply) {
+        for key in ["ids", "projections"] {
+            if let Some(v) = m.get(key) {
+                r.insert(key.into(), v.clone());
+            }
+        }
+    }
+    Ok(reply)
 }
 
 command!(
@@ -177,9 +212,9 @@ command!(
     params: AddParams,
     run: run_add,
     description: concat!(
-        "Adds a step to the active document, in one undo step. Use it when part of the design needs another tool or material, or a pause: a pen drawing before the blade cuts around it, or a deeper cut through the backing after the person weeds and puts on transfer tape. The new step goes right after the step after (default: the active step) in the cut order and takes its material, speed, force, passes and blade setting. It gets the first step colour no other step uses, an empty note, a pause before it and the mat staying loaded after it. name defaults to \"Step N\" with the smallest free N; tool is blade (default) or pen (a pen step starts at force 10 and speed 5, with no passes override and no blade setting; a pen draws each line once); material_id picks another material, which clears the speed, force and passes it took over. The active step stays as it is: make the new one active with steps.show to put new objects into it. A project has at most 9 steps; a tenth is refused with \"A project has at most 9 steps.\" An after that names no step is refused with \"Step <id> does not exist.\" Returns the new step as steps.list lists it: ",
+        "Adds a step to the active document, in one undo step. Use it when part of the design needs another tool or material, or a pause: a pen drawing before the blade cuts around it, or a deeper cut through the backing after the person weeds and puts on transfer tape. The new step goes right after the step after (default: the active step) in the cut order and takes its material, speed, force, passes and blade setting. It gets the first step colour no other step uses, an empty note, a pause before it and the mat staying loaded after it. name defaults to \"Step N\" with the smallest free N; tool is blade (default) or pen (a pen step starts at force 10 and speed 5, with no passes override and no blade setting; a pen draws each line once); material_id picks another material, which clears the speed, force and passes it took over. The active step stays as it is: make the new one active with steps.show to put new objects into it. ids moves those objects or groups into the new step in the same undo step, with the rules and refusals of object.set_step; with project: true they are projected into it instead, as object.project. A refusal there adds no step. A project has at most 9 steps; a tenth is refused with \"A project has at most 9 steps.\" An after that names no step is refused with \"Step <id> does not exist.\" Returns the new step as steps.list lists it: ",
         "{id, name, colour, tool, material_id, speed, force, passes, blade_setting, note, pause_before, mat_stays_loaded, strategy, weed, objects, hidden, active, hand_actions, hand_action_reason}",
-        "."
+        ", with ids: [id] (every object that moved) after a move or projections: [id] after a projection, and became_plain when that made projections plain."
     ),
 );
 

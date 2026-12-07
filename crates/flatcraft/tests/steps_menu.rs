@@ -215,7 +215,9 @@ fn step_submenu_moves_and_projects() {
     // New step: a third step after the active one, made active, with the
     // square in it.
     assert_eq!(active_step(&r.s), 1);
+    let undo = undo_len(&r.s);
     step_menu(&mut r.h, &r.view, 2, cm::MOVE_TO_STEP, cm::NEW_STEP);
+    assert_eq!(undo_len(&r.s), undo + 1, "one undo step");
     let steps = step_ids(&r.s);
     assert_eq!(steps.len(), 3, "{steps:?}");
     let new = *steps.iter().find(|id| ![1, 2].contains(*id)).unwrap();
@@ -568,4 +570,29 @@ fn project_into_is_dimmed_for_an_arranged_group() {
     assert_eq!(Item::MoveTo(2).why(&snap, st, &g), None);
     // A plain object still can.
     assert_eq!(Item::ProjectInto(2).why(&snap, st, &[r.ids[2]]), None);
+}
+
+/// A New step the engine refuses adds no step and keeps the active step:
+/// one object of a group cannot go on its own.
+#[test]
+fn a_refused_new_step_adds_no_step() {
+    let mut r = rig();
+    exec(&r.s, "object.group", json!({ "ids": [r.ids[0], r.ids[1]] }));
+    r.h.run_plan();
+    let doc_id = r.s.lock().unwrap().doc().id();
+    let undo = undo_len(&r.s);
+    let ctx = r.h.ctx.clone();
+    app_mut(&mut r.h).apply(
+        &ctx,
+        vec![Action::NewStepWith {
+            doc_id,
+            after: 1,
+            ids: vec![r.ids[0]],
+            project: false,
+        }],
+    );
+    r.h.run_plan();
+    assert_eq!(step_ids(&r.s), [1, 2]);
+    assert_eq!(active_step(&r.s), 1);
+    assert_eq!(undo_len(&r.s), undo);
 }
