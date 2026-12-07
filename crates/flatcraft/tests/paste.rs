@@ -1188,3 +1188,53 @@ fn every_paste_as_row_has_a_card() {
         assert!(!sysclip::kind_card(k).contains('\u{2014}'));
     }
 }
+
+#[test]
+fn paste_special_on_objects_has_paste_in_place_then_the_kinds() {
+    use flatcraft::ui::context_menu::{Item, PASTE_SPECIAL};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let sq = import_square(&s);
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(
+        &[(WRITE_NAMES.svg, SQUARE_20), (WRITE_NAMES.pdf, SQUARE_PDF)],
+        None,
+    );
+    let mut h = rig(&dir, &s, &fake, false);
+    let b = common::prepare::bounds(&s, sq);
+    let f = |k: &str| b[k].as_f64().unwrap();
+    let mid = kurbo::Point::new((f("x0") + f("x1")) / 2.0, (f("y0") + f("y1")) / 2.0);
+    let view = close_view(&mut h, mid);
+    mat_menu_at(&mut h, view.mm_to_screen(mid));
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    let row = h
+        .get_by_role(Role::Menu)
+        .get_by_role_and_label(Role::Button, PASTE_SPECIAL);
+    assert!(!row.accesskit_node().is_disabled());
+    row.click();
+    h.run_plan();
+    h.run_plan();
+    let sub = h
+        .query_all_by_role(Role::Menu)
+        .find(|m| {
+            !m.query_all_by_role(Role::Button)
+                .any(|b| b.accesskit_node().label().as_deref() == Some(PASTE_SPECIAL))
+        })
+        .expect("the Paste special submenu is open");
+    let rows: Vec<String> = sub
+        .query_all_by_role(Role::Button)
+        .filter_map(|b| b.accesskit_node().label())
+        .collect();
+    let in_place = format!(
+        "{} {}",
+        Item::PasteInPlace.label(),
+        Item::PasteInPlace.hint().unwrap()
+    );
+    assert_eq!(rows, [in_place.as_str(), "Shapes (SVG)", "Shapes (PDF)"]);
+    pick(&mut h, "Shapes (PDF)");
+    wait_for_paste(&mut h);
+    assert_eq!(ids(&s).len(), 2);
+    let (o, _) = newest(&s);
+    assert_eq!(o["kind"], "pdf", "{o}");
+}

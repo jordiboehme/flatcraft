@@ -122,7 +122,6 @@ except the two files below.
 | Cut to clipboard | scissors-line-dashed |
 | Copy to the clipboard | clipboard-copy |
 | Paste, Paste in place, Paste here | clipboard-paste |
-| Paste as... | clipboard-list |
 | Text | type |
 | Create group | square-plus |
 | Convert to paths | type-outline |

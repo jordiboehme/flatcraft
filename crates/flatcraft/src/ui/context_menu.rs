@@ -61,6 +61,8 @@ pub enum Item {
     AutoCopyGroup,
     /// Turns the auto group into a normal group.
     MakePlainGroup,
+    /// A submenu of the stacking order rows.
+    Order,
     BringToFront,
     BringForward,
     SendBackward,
@@ -93,6 +95,9 @@ pub enum Item {
     PasteHere,
     /// "Paste as...": a submenu of the kinds on the clipboard.
     PasteAs,
+    /// "Paste special": Paste in place and the kinds of "Paste as...",
+    /// in one submenu (the object menu).
+    PasteSpecial,
     /// A row of "Paste as...": pastes that kind only.
     PasteKind(Kind),
     Delete,
@@ -170,6 +175,8 @@ impl Item {
             Item::ExportSelected => "Export selected...",
             Item::PasteAs => super::sysclip::PASTE_AS,
             Item::PasteKind(k) => super::sysclip::kind_label(k),
+            Item::PasteSpecial => PASTE_SPECIAL,
+            Item::Order => ORDER,
             _ => unreachable!("the other items are ribbon actions"),
         }
     }
@@ -217,6 +224,8 @@ impl Item {
             Item::ExportSelected => super::export_dialog::SELECTED_HINT,
             Item::PasteAs => super::sysclip::PASTE_AS_CARD,
             Item::PasteKind(k) => super::sysclip::kind_card(k),
+            Item::PasteSpecial => PASTE_SPECIAL_CARD,
+            Item::Order => ORDER_CARD,
             _ => unreachable!("the other items are ribbon actions"),
         }
     }
@@ -297,6 +306,21 @@ impl Item {
             }
             Item::PasteAs => super::clipboard::paste_as_why(snap),
             Item::PasteKind(k) => super::clipboard::paste_kind_why(snap, k),
+            // Dimmed when none of its rows can run, with the reason of
+            // its first row. A format row runs whenever "Paste as..."
+            // does (it lists two kinds or more, and only the objects
+            // row has reasons of its own).
+            Item::PasteSpecial => Item::PasteInPlace
+                .why(snap, st, ids)
+                .filter(|_| super::clipboard::paste_as_why(snap).is_some()),
+            Item::Order => {
+                let whys: Vec<_> = ORDER_ROWS.iter().map(|i| i.why(snap, st, ids)).collect();
+                if whys.iter().all(Option::is_some) {
+                    whys[0]
+                } else {
+                    None
+                }
+            }
             _ => self.tool()?.blocked_for(snap, ids),
         }
     }
@@ -304,6 +328,24 @@ impl Item {
 
 /// The text of Cut in the menu.
 const CUT: &str = "Cut";
+
+/// The submenu of the object menu with Paste in place and the kinds of
+/// "Paste as...".
+pub const PASTE_SPECIAL: &str = "Paste special";
+pub const PASTE_SPECIAL_CARD: &str = "More ways to paste: exactly where the objects were, or as one kind of thing from the clipboard, like the PDF instead of the SVG, or the words without their font.";
+
+/// The submenu of the object menu with the stacking order rows.
+pub const ORDER: &str = "Order";
+pub const ORDER_CARD: &str =
+    "Move the objects in front of or behind the others, one step at a time or all the way.";
+
+/// The rows of [`Item::Order`], in order.
+pub const ORDER_ROWS: [Item; 4] = [
+    Item::BringToFront,
+    Item::BringForward,
+    Item::SendBackward,
+    Item::SendToBack,
+];
 
 /// The objects of `ids` that are linked to a file.
 pub fn linked_ids(snap: &Snapshot, ids: &[u64]) -> Vec<u64> {
@@ -449,12 +491,8 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
         Item::AutoCopyGroup,
         Item::MakePlainGroup,
     ]);
-    groups.push(vec![
-        Item::BringToFront,
-        Item::BringForward,
-        Item::SendBackward,
-        Item::SendToBack,
-    ]);
+    // In a submenu, so the menu fits a small window.
+    groups.push(vec![Item::Order]);
 
     let mut g = vec![if objs.iter().any(|o| o.visible) {
         Item::Hide
@@ -491,7 +529,7 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
         Item::CutToClipboard,
         Item::CopyToClipboard,
         Item::Paste,
-        Item::PasteAs,
+        Item::PasteSpecial,
     ]);
     groups.push(vec![Item::Delete]);
     groups.retain(|g| !g.is_empty());
@@ -572,6 +610,30 @@ fn draw(
             let r = ui.menu_button(item.label(), |ui| {
                 for k in kinds {
                     let row = Item::PasteKind(k);
+                    if draw(ui, row, snap, st, ids, actions) {
+                        ui.close();
+                    }
+                }
+            });
+            groups::card(&r.response, item.label(), item.description(), None, true);
+            return false;
+        }
+        // Paste in place, then the kinds on the clipboard; the stacking
+        // order rows. Each row keeps its card and its reason.
+        Item::PasteSpecial | Item::Order if why.is_none() => {
+            let r = ui.menu_button(item.label(), |ui| {
+                let rows: Vec<Item> = if item == Item::Order {
+                    ORDER_ROWS.to_vec()
+                } else {
+                    let kinds = snap.clip_offer.clone().unwrap_or_default();
+                    std::iter::once(Item::PasteInPlace)
+                        .chain(kinds.into_iter().map(Item::PasteKind))
+                        .collect()
+                };
+                for (i, row) in rows.into_iter().enumerate() {
+                    if item == Item::PasteSpecial && i == 1 {
+                        ui.separator();
+                    }
                     if draw(ui, row, snap, st, ids, actions) {
                         ui.close();
                     }
@@ -782,7 +844,9 @@ pub fn run_item(
         Item::ArrangeOnce => actions.push(tools::arrange_once_action(snap)),
         Item::ZoomToFit => st.fit_pending = true,
         // Dimmed submenus: a click does nothing.
-        Item::Align | Item::Distribute | Item::PasteAs => return false,
+        Item::Align | Item::Distribute | Item::PasteAs | Item::PasteSpecial | Item::Order => {
+            return false;
+        }
     }
     true
 }

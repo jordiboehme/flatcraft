@@ -493,7 +493,7 @@ pub fn kind_card(k: Kind) -> &'static str {
             "Pastes the copied PDF as lines at their true size. Its text arrives as outlines, so no font is needed."
         }
         Kind::Picture => {
-            "Pastes the copied picture and traces it into cut lines, like an imported picture. The trace card opens so you can tune it."
+            "Pastes the copied picture and traces it into cut lines, like an imported picture. It gets the same card as an imported picture."
         }
         Kind::RichText => {
             "Pastes the words as a text in the font and size they had, when that font is on this computer."

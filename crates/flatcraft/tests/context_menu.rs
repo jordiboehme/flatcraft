@@ -162,7 +162,7 @@ fn name(item: Item) -> String {
     }
 }
 
-const ALL: [Item; 47] = [
+const ALL: [Item; 49] = [
     Item::Duplicate,
     Item::Copies,
     Item::Offset,
@@ -182,6 +182,7 @@ const ALL: [Item; 47] = [
     Item::AutoArrangeGroup,
     Item::AutoCopyGroup,
     Item::MakePlainGroup,
+    Item::Order,
     Item::BringToFront,
     Item::BringForward,
     Item::SendBackward,
@@ -205,6 +206,7 @@ const ALL: [Item; 47] = [
     Item::PasteInPlace,
     Item::PasteHere,
     Item::PasteAs,
+    Item::PasteSpecial,
     Item::Delete,
     Item::Import,
     Item::SelectAll,
@@ -407,10 +409,7 @@ fn the_menu_of_one_object() {
             AutoArrangeGroup,
             AutoCopyGroup,
             MakePlainGroup,
-            BringToFront,
-            BringForward,
-            SendBackward,
-            SendToBack,
+            Order,
             Hide,
             SkipCutting,
             PickKeep,
@@ -419,7 +418,7 @@ fn the_menu_of_one_object() {
             CutToClipboard,
             CopyToClipboard,
             Paste,
-            PasteAs,
+            PasteSpecial,
             Delete
         ]
     );
@@ -434,12 +433,9 @@ fn the_menu_of_one_object() {
             Group,
             Ungroup,
             MakePlainGroup,
-            BringToFront,
-            BringForward,
-            SendBackward,
-            SendToBack,
+            Order,
             Paste,
-            PasteAs
+            PasteSpecial
         ]
     );
 }
@@ -508,10 +504,7 @@ fn the_menu_of_two_objects() {
             AutoArrangeGroup,
             AutoCopyGroup,
             MakePlainGroup,
-            BringToFront,
-            BringForward,
-            SendBackward,
-            SendToBack,
+            Order,
             Hide,
             SkipCutting,
             PickKeep,
@@ -520,7 +513,7 @@ fn the_menu_of_two_objects() {
             CutToClipboard,
             CopyToClipboard,
             Paste,
-            PasteAs,
+            PasteSpecial,
             Delete
         ]
     );
@@ -535,13 +528,10 @@ fn the_menu_of_two_objects() {
             Ungroup,
             AutoCopyGroup,
             MakePlainGroup,
-            BringToFront,
-            BringForward,
-            SendBackward,
-            SendToBack,
+            Order,
             Rename,
             Paste,
-            PasteAs
+            PasteSpecial
         ]
     );
 }
@@ -569,13 +559,10 @@ fn the_menu_of_three_objects_adds_distribute() {
             Ungroup,
             AutoCopyGroup,
             MakePlainGroup,
-            BringToFront,
-            BringForward,
-            SendBackward,
-            SendToBack,
+            Order,
             Rename,
             Paste,
-            PasteAs
+            PasteSpecial
         ]
     );
 }
@@ -784,12 +771,7 @@ fn duplicate_and_delete_run_the_ribbon_commands() {
         (b["y0"].as_f64().unwrap() + b["y1"].as_f64().unwrap()) / 2.0,
     );
     right_click(&mut r.h, p);
-    // The menu of an object is taller than the 900 pt harness window, so
-    // Delete lies below its bottom edge: clicked through accesskit.
-    r.h.get_by_role(Role::Menu)
-        .get_by_label(&name(Delete))
-        .click_accesskit();
-    r.h.run_plan();
+    click_item(&mut r.h, Delete);
     assert_eq!(object_count(&r.s), 1);
 }
 
@@ -1295,8 +1277,28 @@ fn bring_to_front_in_the_menu_moves_the_object_in_one_step() {
     let mut r = rig(2);
     r.right_click_object(0);
     let before = undo_len(&r.s);
-    assert!(!dimmed(&r.h, BringToFront) && dimmed(&r.h, SendToBack));
-    click_item(&mut r.h, BringToFront);
+    assert!(!dimmed(&r.h, Order));
+    click_item(&mut r.h, Order);
+    // The submenu is open: two menus now.
+    let off =
+        |h: &AppHarness, item: Item| h.get_by_label(&name(item)).accesskit_node().is_disabled();
+    assert!(!off(&r.h, BringToFront) && off(&r.h, SendToBack));
+    // A dimmed row of the submenu keeps its card and its reason.
+    let why = {
+        let snap = snapshot(&mut r.h);
+        SendToBack
+            .why(&snap, &app(&r.h).ui.prepare, &[r.ids[0]])
+            .expect("nothing is behind it")
+    };
+    r.h.ctx
+        .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    let at = r.h.get_by_label(&name(SendToBack)).rect().center();
+    r.h.hover_at(at);
+    r.h.run_plan();
+    r.h.run_plan();
+    r.h.get_by_label(why);
+    r.h.get_by_label(&name(BringToFront)).click();
+    r.h.run_plan();
     let order: Vec<u64> =
         r.s.lock()
             .unwrap()
@@ -1324,7 +1326,7 @@ fn the_object_menu_has_cut_copy_and_paste() {
     let groups = flatcraft::ui::context_menu::items(&snap, &app(&r.h).ui.prepare, &[r.ids[0]]);
     let at = groups
         .iter()
-        .position(|g| g == &vec![CutToClipboard, CopyToClipboard, Paste, PasteAs])
+        .position(|g| g == &vec![CutToClipboard, CopyToClipboard, Paste, PasteSpecial])
         .expect("the clipboard group");
     assert_eq!(groups[at + 1], vec![Delete]);
     assert_eq!(at + 2, groups.len());
@@ -1383,7 +1385,7 @@ fn the_empty_mat_menu_has_paste_as_after_the_pastes() {
     let mat = flatcraft::ui::context_menu::items(&snap, st, &[]);
     assert_eq!(mat[0], vec![Paste, PasteHere, PasteAs, PasteInPlace]);
     let objs = flatcraft::ui::context_menu::items(&snap, st, &[r.ids[0]]);
-    assert!(objs.contains(&vec![CutToClipboard, CopyToClipboard, Paste, PasteAs]));
+    assert!(objs.contains(&vec![CutToClipboard, CopyToClipboard, Paste, PasteSpecial]));
     assert_eq!(PasteAs.label(), sysclip::PASTE_AS);
     assert_eq!(PasteAs.description(), sysclip::PASTE_AS_CARD);
     assert_eq!(PasteAs.hint(), None);
@@ -1392,4 +1394,46 @@ fn the_empty_mat_menu_has_paste_as_after_the_pastes() {
         PasteAs.why(&snap, st, &[]),
         Some(flatcraft::ui::clipboard::NOTHING_ANYWHERE)
     );
+}
+
+#[test]
+fn the_object_menu_fits_a_900_pt_window_with_a_row_to_spare() {
+    let mut r = rig(1);
+    let window = r.h.ctx.content_rect();
+    assert_eq!(window.height(), 900.0);
+    r.right_click_object(0);
+    // Duplicate is the first row and Delete the last. egui moves a menu
+    // up to keep it in the window, so its height is what counts.
+    let first =
+        r.h.get_by_role(Role::Menu)
+            .get_by_label(&name(Duplicate))
+            .rect();
+    let delete =
+        r.h.get_by_role(Role::Menu)
+            .get_by_label(&name(Delete))
+            .rect();
+    let row = delete.height() + 6.0;
+    assert!(window.contains_rect(delete), "{delete:?} in {window:?}");
+    let height = delete.bottom() - first.top();
+    assert!(
+        // The menu's frame takes a few points above and below.
+        height + row <= window.height() - 20.0,
+        "the menu is {height} pt tall: no row to spare in {window:?}"
+    );
+    // The stacking order and the special pastes wait in submenus, each
+    // with its card; with nothing to paste Paste special is dimmed.
+    assert_eq!(Order.description(), flatcraft::ui::context_menu::ORDER_CARD);
+    assert_eq!(
+        PasteSpecial.description(),
+        flatcraft::ui::context_menu::PASTE_SPECIAL_CARD
+    );
+    assert!(dimmed(&r.h, PasteSpecial));
+    r.h.ctx
+        .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    let at = r.h.get_by_label(&name(PasteSpecial)).rect().center();
+    r.h.hover_at(at);
+    r.h.run_plan();
+    r.h.run_plan();
+    r.h.get_by_label(flatcraft::ui::clipboard::NOTHING_ANYWHERE);
+    r.h.get_by_label(flatcraft::ui::context_menu::PASTE_SPECIAL_CARD);
 }

@@ -2115,7 +2115,7 @@ fn every_dimmed_action_inside_says_why() {
         (Item::Distribute, inside::ALIGN_INSIDE),
         (Item::Group, inside::GROUP_INSIDE),
         (Item::Ungroup, inside::GROUP_INSIDE),
-        (Item::BringToFront, inside::GROUP_INSIDE),
+        (Item::Order, inside::GROUP_INSIDE),
         (Item::PickKeep, inside::KEEP_INSIDE),
     ] {
         assert!(menu_item_says(&mut h, &hint(item), text), "{item:?}");
@@ -2301,11 +2301,7 @@ fn right_click_inside_picks_the_shape_under_the_pointer_first() {
     right_click_at(&mut h, line);
     assert_eq!(picked(&mut h), vec![shape(3)]);
     let name = format!("{} {}", Item::Delete.label(), Item::Delete.hint().unwrap());
-    // The menu of an object is taller than the 900 pt harness window, so
-    // Delete lies below its bottom edge: clicked through accesskit.
-    h.get_by_role(Role::Menu)
-        .get_by_label(&name)
-        .click_accesskit();
+    h.get_by_role(Role::Menu).get_by_label(&name).click();
     h.run_plan();
     let reply = shapes_reply(&s, donkey);
     assert_eq!(reply["shapes"][0]["hidden"], false);
