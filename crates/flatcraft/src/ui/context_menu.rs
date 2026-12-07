@@ -355,14 +355,14 @@ impl Item {
             Item::PasteSpecial => Item::PasteInPlace
                 .why(snap, st, ids)
                 .filter(|_| super::clipboard::paste_as_why(snap).is_some()),
-            Item::MoveToNewStep | Item::ProjectIntoNewStep => (snap.steps.len()
-                >= flatcraft_core::document::MAX_STEPS)
+            Item::MoveToNewStep => (snap.steps.len() >= flatcraft_core::document::MAX_STEPS)
                 .then_some(super::objects::ADD_STEP_FULL),
-            Item::ProjectInto(_) => ids
-                .iter()
-                .filter_map(|id| snap.object(*id))
-                .any(|o| o.bridge.is_some())
-                .then_some(flatcraft_engine::projection::BRIDGE),
+            // The engine would refuse the projection after the step was
+            // added: dimmed for the same reasons as a step row.
+            Item::ProjectIntoNewStep => (snap.steps.len() >= flatcraft_core::document::MAX_STEPS)
+                .then_some(super::objects::ADD_STEP_FULL)
+                .or_else(|| project_why(snap, ids)),
+            Item::ProjectInto(_) => project_why(snap, ids),
             Item::MoveTo(_) => None,
             Item::Transform
             | Item::Order
@@ -433,6 +433,25 @@ pub const NEW_STEP_PROJECT_CARD: &str = "Adds a step after the active one, makes
 pub const MOVE_TO_CARD: &str = "Moves the objects into this step. They are cut with its tool, material and settings, in its turn.";
 /// The card of a step row of Project into step.
 pub const PROJECT_INTO_CARD: &str = "Puts a live copy of the objects into this step. The copy follows its original; its cut settings are its own.";
+
+/// Why the objects `ids` cannot be projected, as the engine refuses it:
+/// a unit that is or holds an Auto-arrange group, or one with a bridge.
+fn project_why(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
+    use flatcraft_engine::projection::{ARRANGED, BRIDGE};
+    let units = snap.units_of(ids);
+    if units
+        .iter()
+        .any(|u| snap.tree.holds_auto(flatcraft_core::document::ObjectId(*u)))
+    {
+        return Some(ARRANGED);
+    }
+    units
+        .iter()
+        .flat_map(|u| snap.leaves_of(*u))
+        .filter_map(|id| snap.object(id))
+        .any(|o| o.bridge.is_some())
+        .then_some(BRIDGE)
+}
 
 /// The name of step `id`, as the Objects list shows it.
 fn step_name(snap: &Snapshot, id: u32) -> String {

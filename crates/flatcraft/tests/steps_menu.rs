@@ -545,3 +545,27 @@ fn the_menu_bar_has_the_two_step_entries() {
     assert!(!sub_of(&object.entries, "step-move").enabled);
     assert!(!sub_of(&object.entries, "step-project").enabled);
 }
+
+/// An Auto-arrange group cannot be projected: Project into step and its
+/// New step are dimmed with the reason; Move to step stays.
+#[test]
+fn project_into_is_dimmed_for_an_arranged_group() {
+    let mut r = rig();
+    exec(
+        &r.s,
+        "group.auto_arrange",
+        json!({ "ids": [r.ids[0], r.ids[1]] }),
+    );
+    r.h.run_plan();
+    // Both members picked on the mat: the group goes as one.
+    let g = [r.ids[0], r.ids[1]];
+    let ctx = r.h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut r.h), &ctx);
+    let st = &app(&r.h).ui.prepare;
+    let why = flatcraft_engine::projection::ARRANGED;
+    assert_eq!(Item::ProjectInto(2).why(&snap, st, &g), Some(why));
+    assert_eq!(Item::ProjectIntoNewStep.why(&snap, st, &g), Some(why));
+    assert_eq!(Item::MoveTo(2).why(&snap, st, &g), None);
+    // A plain object still can.
+    assert_eq!(Item::ProjectInto(2).why(&snap, st, &[r.ids[2]]), None);
+}
