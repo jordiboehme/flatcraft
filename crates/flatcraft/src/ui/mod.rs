@@ -1691,6 +1691,11 @@ impl FlatCraftApp {
                 let (title, detail) = sysclip::nothing_usable_text(u);
                 self.toast(Toast::info(title).with_detail(detail));
             }
+            sysclip::Read::NoCutLines => {
+                self.toast(
+                    Toast::info(sysclip::NOTHING_USABLE).with_detail(sysclip::NO_CUT_LINES_CARD),
+                );
+            }
             sysclip::Read::Changed => {
                 self.toast(Toast::info(sysclip::CHANGED).with_detail(sysclip::CHANGED_CARD));
             }

@@ -303,6 +303,9 @@ pub enum Read {
     Files(Vec<PathBuf>),
     /// Nothing FlatCraft can paste.
     Nothing(Unusable),
+    /// Nothing FlatCraft can paste, and the shapes there (SVG or PDF)
+    /// have no lines to cut.
+    NoCutLines,
     /// The kind "Paste as..." asked for is no longer on the clipboard:
     /// another app copied since the menu looked.
     Changed,
@@ -375,11 +378,19 @@ pub fn read(clip: &mut dyn SystemClipboard, req: &PasteRequest, token: &[u8]) ->
     }
     // Another app copied last: a format that is listed but cannot be read
     // gives way to the next one, and never to FlatCraft's older objects.
-    let got = tries
-        .into_iter()
-        .find_map(|kind| read_kind(clip, &found, &mut cached, kind).ok());
+    // Shapes were read but had no cut lines: the card says so.
+    let mut no_lines = false;
+    let got = tries.into_iter().find_map(|kind| {
+        read_kind(clip, &found, &mut cached, kind)
+            .inspect_err(|e| no_lines |= e == NO_CUT_LINES)
+            .ok()
+    });
     let Some((kind, name, data, font)) = got else {
-        return Read::Nothing(Unusable::Unknown);
+        return if no_lines {
+            Read::NoCutLines
+        } else {
+            Read::Nothing(Unusable::Unknown)
+        };
     };
     let mut params = serde_json::json!({ "kind": name, "data": data });
     match (kind, &font) {
@@ -464,12 +475,44 @@ fn read_kind(
 /// The bytes of an SVG, or a PDF (`pdf`), that gives cut lines; an
 /// error for one that gives none, so the next kind is tried. This reads
 /// it once more than the paste does, here on the worker.
+/// A panic in that check (in hayro or usvg) is not "nothing": the bytes
+/// go on, and the paste says what is wrong with them. Never the older
+/// objects.
 fn cuts_something(pdf: bool, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-    if flatcraft_engine::paste::cuts_nothing(pdf, &bytes) {
-        Err("no cut lines".into())
+    let nothing =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shape_check()(pdf, &bytes)))
+            .unwrap_or_else(|_| {
+                eprintln!(
+                    "flatcraft: checking the pasted shapes failed; they are pasted as they are"
+                );
+                false
+            });
+    if nothing {
+        Err(NO_CUT_LINES.into())
     } else {
         Ok(bytes)
     }
+}
+
+/// The error of [`cuts_something`] for shapes with no cut lines.
+const NO_CUT_LINES: &str = "no cut lines";
+
+/// What decides that an SVG, or a PDF, gives no cut lines.
+type ShapeCheck = fn(bool, &[u8]) -> bool;
+
+#[cfg(test)]
+thread_local! {
+    /// A test's stand-in for [`flatcraft_engine::paste::cuts_nothing`].
+    static SHAPE_CHECK: std::cell::Cell<Option<ShapeCheck>> = const { std::cell::Cell::new(None) };
+}
+
+/// The check [`cuts_something`] runs.
+fn shape_check() -> ShapeCheck {
+    #[cfg(test)]
+    if let Some(check) = SHAPE_CHECK.with(std::cell::Cell::get) {
+        return check;
+    }
+    flatcraft_engine::paste::cuts_nothing
 }
 
 /// What [`offer::kinds`] asks about `found`: whether its text is an SVG
@@ -574,6 +617,10 @@ fn nothing_detail(found: &str) -> String {
         "The clipboard holds {found}. FlatCraft takes shapes (SVG or PDF), pictures and text. Copy one of those and try again. For a file, use Import or drop it on the mat."
     )
 }
+
+/// The card's detail when the shapes on the clipboard have no lines to
+/// cut and nothing else there can be pasted.
+pub const NO_CUT_LINES_CARD: &str = "The clipboard holds shapes (SVG or PDF) with no lines to cut. Often they only hold a picture, as when Keynote or Preview copies a photo. Copy the picture itself and paste again: FlatCraft turns it into cut lines.";
 
 /// The card's detail when the clipboard links only to files FlatCraft
 /// cannot import, or to files that are gone.
@@ -1246,17 +1293,41 @@ mod tests {
         clip.formats[0] = (offer::SVG[1], svg.into_bytes());
         let p = data(read(&mut clip, &req(Want::Paste), b"tok"));
         assert_eq!(kind_of(&p), Kind::Picture);
-        // Nothing left after it: the card, never an empty object.
+        // Nothing left after it: the card that says why, never an empty
+        // object.
         clip.formats.truncate(1);
         clip.formats[0] = (offer::PDF[0], pdf);
-        assert_eq!(
-            read(&mut clip, &req(Want::Paste), b"tok"),
-            Read::Nothing(Unusable::Unknown)
-        );
+        assert_eq!(read(&mut clip, &req(Want::Paste), b"tok"), Read::NoCutLines);
         assert_eq!(
             read(&mut clip, &req(Want::As(Kind::Pdf)), b"tok"),
-            Read::Nothing(Unusable::Unknown)
+            Read::NoCutLines
         );
+    }
+
+    /// A panic while checking the shapes passes them on, so the paste
+    /// says what is wrong with them: never the older objects.
+    #[test]
+    fn a_panic_in_the_shape_check_passes_the_shapes_on() {
+        SHAPE_CHECK.with(|c| c.set(Some(|_, _| panic!("a broken shape check"))));
+        let mut clip = Mem {
+            formats: vec![(offer::SVG[1], SQUARE.to_vec())],
+            ..Mem::default()
+        };
+        let mut r = req(Want::Paste);
+        r.has_objects = true;
+        let got = read(&mut clip, &r, b"tok");
+        SHAPE_CHECK.with(|c| c.set(None));
+        let p = data(got);
+        assert_eq!(kind_of(&p), Kind::Svg);
+        assert_eq!(p["data"], flatcraft_engine::paste::data_param(SQUARE));
+    }
+
+    #[test]
+    fn the_no_cut_lines_card_says_why_and_what_to_do() {
+        assert!(NO_CUT_LINES_CARD.contains("no lines to cut"));
+        assert!(NO_CUT_LINES_CARD.contains("Copy the picture itself"));
+        assert!(!NO_CUT_LINES_CARD.contains("cannot read"));
+        assert!(!NO_CUT_LINES_CARD.contains('\u{2014}'));
     }
 
     #[test]

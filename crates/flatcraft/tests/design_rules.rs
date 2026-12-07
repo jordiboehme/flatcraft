@@ -1111,6 +1111,7 @@ fn the_rules_name_tests_that_exist() {
         "svg_as_text_is_read_from_the_text",
         "an_unreadable_svg_gives_way_to_the_text",
         "shapes_with_no_cut_lines_give_way_to_the_picture",
+        "a_panic_in_the_shape_check_passes_the_shapes_on",
         "a_slow_clipboard_owner_gets_more_tries",
         "the_offer_follows_the_last_look",
         "paste_as_waits_for_two_kinds",

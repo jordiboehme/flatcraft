@@ -865,8 +865,9 @@ fn shapes_with_no_cut_lines_give_way_to_the_picture_next_to_them() {
     press(&mut h, Modifiers::COMMAND, Key::V);
     wait_for_paste(&mut h);
     assert_eq!(ids(&s).len(), 1);
-    let (title, _) = toast_texts(&h).last().cloned().expect("a card");
+    let (title, detail) = toast_texts(&h).last().cloned().expect("a card");
     assert_eq!(title, "Nothing FlatCraft can paste");
+    assert_eq!(detail.as_deref(), Some(sysclip::NO_CUT_LINES_CARD));
 }
 
 #[test]
