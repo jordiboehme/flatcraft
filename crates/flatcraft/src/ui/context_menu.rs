@@ -104,6 +104,24 @@ pub enum Item {
     PasteSpecial,
     /// A row of "Paste as...": pastes that kind only.
     PasteKind(Kind),
+    /// "Step": a submenu with [`Item::MoveToStep`] and
+    /// [`Item::ProjectIntoStep`].
+    Step,
+    /// "Move to step": a submenu of the other steps and New step.
+    MoveToStep,
+    /// "Project into step": a submenu of the other steps and New step.
+    ProjectIntoStep,
+    /// A row of Move to step: moves the objects into the step with this
+    /// id (`object.set_step`).
+    MoveTo(u32),
+    /// A row of Project into step: puts a live copy of the objects into
+    /// the step with this id (`object.project`).
+    ProjectInto(u32),
+    /// "New step" under Move to step: a new step after the active one,
+    /// made active, with the objects moved into it.
+    MoveToNewStep,
+    /// "New step" under Project into step: the same with projections.
+    ProjectIntoNewStep,
     Delete,
     // The empty mat.
     Import,
@@ -183,6 +201,12 @@ impl Item {
             Item::Order => ORDER,
             Item::Transform => TRANSFORM,
             Item::SourceFile => SOURCE_FILE,
+            Item::Step => STEP,
+            Item::MoveToStep => MOVE_TO_STEP,
+            Item::ProjectIntoStep => PROJECT_INTO_STEP,
+            Item::MoveToNewStep | Item::ProjectIntoNewStep => NEW_STEP,
+            // The step's name, see `Item::text`.
+            Item::MoveTo(_) | Item::ProjectInto(_) => STEP,
             _ => unreachable!("the other items are ribbon actions"),
         }
     }
@@ -234,6 +258,13 @@ impl Item {
             Item::Order => ORDER_CARD,
             Item::Transform => TRANSFORM_CARD,
             Item::SourceFile => SOURCE_FILE_CARD,
+            Item::Step => STEP_CARD,
+            Item::MoveToStep => MOVE_TO_STEP_CARD,
+            Item::ProjectIntoStep => PROJECT_INTO_STEP_CARD,
+            Item::MoveTo(_) => MOVE_TO_CARD,
+            Item::ProjectInto(_) => PROJECT_INTO_CARD,
+            Item::MoveToNewStep => NEW_STEP_MOVE_CARD,
+            Item::ProjectIntoNewStep => NEW_STEP_PROJECT_CARD,
             _ => unreachable!("the other items are ribbon actions"),
         }
     }
@@ -241,6 +272,9 @@ impl Item {
     /// Its text for the objects `ids`: Ungroup says what it will do
     /// ("Remove 2 objects from group").
     pub fn text(self, snap: &Snapshot, ids: &[u64]) -> String {
+        if let Item::MoveTo(id) | Item::ProjectInto(id) = self {
+            return step_name(snap, id);
+        }
         match self.tool() {
             Some(_) if self == Item::CutToClipboard => CUT.to_string(),
             Some(t) => t.live_title(snap, ids),
@@ -321,7 +355,21 @@ impl Item {
             Item::PasteSpecial => Item::PasteInPlace
                 .why(snap, st, ids)
                 .filter(|_| super::clipboard::paste_as_why(snap).is_some()),
-            Item::Transform | Item::Order | Item::SourceFile => {
+            Item::MoveToNewStep | Item::ProjectIntoNewStep => (snap.steps.len()
+                >= flatcraft_core::document::MAX_STEPS)
+                .then_some(super::objects::ADD_STEP_FULL),
+            Item::ProjectInto(_) => ids
+                .iter()
+                .filter_map(|id| snap.object(*id))
+                .any(|o| o.bridge.is_some())
+                .then_some(flatcraft_engine::projection::BRIDGE),
+            Item::MoveTo(_) => None,
+            Item::Transform
+            | Item::Order
+            | Item::SourceFile
+            | Item::Step
+            | Item::MoveToStep
+            | Item::ProjectIntoStep => {
                 let whys: Vec<_> = sub_rows(self, snap, st, ids)
                     .into_iter()
                     .map(|i| i.why(snap, st, ids))
@@ -366,6 +414,44 @@ pub const ORDER_CARD: &str =
 /// The submenu of the object menu with the rows about the linked file.
 pub const SOURCE_FILE: &str = "Source file";
 pub const SOURCE_FILE_CARD: &str = "The file these objects were imported from: read it again, find it when it moved, show it, copy its path or let it go.";
+
+/// The submenu of the object menu with Move to step and Project into
+/// step.
+pub const STEP: &str = "Step";
+pub const STEP_CARD: &str = "Steps are cut one after the other, each with its own tool, material and settings, like layers. Move the objects into another step, or put a live copy of them there.";
+/// The submenu of the other steps that moves the objects.
+pub const MOVE_TO_STEP: &str = "Move to step";
+pub const MOVE_TO_STEP_CARD: &str = "Moves the objects into another step, so they are cut with that step's tool, material and settings. Use it when a part needs the pen, or a deeper cut after a pause.";
+/// The submenu of the other steps that projects the objects.
+pub const PROJECT_INTO_STEP: &str = "Project into step";
+pub const PROJECT_INTO_STEP_CARD: &str = "Puts a live copy of the objects into another step. The copy follows its original when it moves, turns or changes shape. Use it when one shape is needed twice, like a sticker: kiss cut the art first, then cut around it deeper.";
+/// The row of both submenus that makes a new step.
+pub const NEW_STEP: &str = "New step";
+pub const NEW_STEP_MOVE_CARD: &str = "Adds a step after the active one, makes it active and moves the objects into it. The new step starts with the active step's material and settings.";
+pub const NEW_STEP_PROJECT_CARD: &str = "Adds a step after the active one, makes it active and puts a live copy of the objects into it. The originals stay where they are.";
+/// The card of a step row of Move to step.
+pub const MOVE_TO_CARD: &str = "Moves the objects into this step. They are cut with its tool, material and settings, in its turn.";
+/// The card of a step row of Project into step.
+pub const PROJECT_INTO_CARD: &str = "Puts a live copy of the objects into this step. The copy follows its original; its cut settings are its own.";
+
+/// The name of step `id`, as the Objects list shows it.
+fn step_name(snap: &Snapshot, id: u32) -> String {
+    snap.steps
+        .iter()
+        .find(|r| r.id == id)
+        .map_or_else(|| format!("Step {id}"), |r| r.name.clone())
+}
+
+/// The steps the objects `ids` can go to: every step but the one they
+/// are all in, in cut order.
+pub fn other_steps(snap: &Snapshot, ids: &[u64]) -> Vec<u32> {
+    let objs: Vec<_> = ids.iter().filter_map(|id| snap.object(*id)).collect();
+    snap.steps
+        .iter()
+        .map(|r| r.id)
+        .filter(|id| objs.is_empty() || objs.iter().any(|o| o.step != *id))
+        .collect()
+}
 
 /// The rows of [`Item::Order`], in order.
 pub const ORDER_ROWS: [Item; 4] = [
@@ -518,11 +604,16 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
     // In a submenu, so the menu fits a small window.
     groups.push(vec![Item::Order]);
 
-    let mut g = vec![if objs.iter().any(|o| o.visible) {
-        Item::Hide
-    } else {
-        Item::Show
-    }];
+    // Move to step and Project into step wait in a submenu, so the menu
+    // fits a small window.
+    let mut g = vec![
+        Item::Step,
+        if objs.iter().any(|o| o.visible) {
+            Item::Hide
+        } else {
+            Item::Show
+        },
+    ];
     g.push(if objs[0].cut_enabled {
         Item::SkipCutting
     } else {
@@ -578,6 +669,17 @@ pub fn sub_rows(item: Item, snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> 
         Item::Transform => TRANSFORM_ROWS.to_vec(),
         Item::Order => ORDER_ROWS.to_vec(),
         Item::SourceFile => source_rows(snap, st, ids),
+        Item::Step => vec![Item::MoveToStep, Item::ProjectIntoStep],
+        Item::MoveToStep => other_steps(snap, ids)
+            .into_iter()
+            .map(Item::MoveTo)
+            .chain([Item::MoveToNewStep])
+            .collect(),
+        Item::ProjectIntoStep => other_steps(snap, ids)
+            .into_iter()
+            .map(Item::ProjectInto)
+            .chain([Item::ProjectIntoNewStep])
+            .collect(),
         Item::PasteSpecial => std::iter::once(Item::PasteInPlace)
             .chain(
                 snap.clip_offer
@@ -598,11 +700,17 @@ pub fn sub_rows(item: Item, snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> 
 
 /// Every item of the menu for `ids`, the rows of its submenus too.
 pub fn all_items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Item> {
-    items(snap, st, ids)
-        .into_iter()
-        .flatten()
-        .flat_map(|i| std::iter::once(i).chain(sub_rows(i, snap, st, ids)))
-        .collect()
+    fn walk(i: Item, snap: &Snapshot, st: &PrepareState, ids: &[u64], out: &mut Vec<Item>) {
+        out.push(i);
+        for row in sub_rows(i, snap, st, ids) {
+            walk(row, snap, st, ids, out);
+        }
+    }
+    let mut out = Vec::new();
+    for i in items(snap, st, ids).into_iter().flatten() {
+        walk(i, snap, st, ids, &mut out);
+    }
+    out
 }
 
 /// Draws the menu for the objects in `st.context` into the popup `ui`.
@@ -676,13 +784,24 @@ fn draw(
         // The kinds on the clipboard now, in Paste's order; Paste in
         // place, then those kinds; the stacking order rows; the rows of
         // the linked file. Each row keeps its card and its reason.
-        Item::PasteAs | Item::PasteSpecial | Item::Transform | Item::Order | Item::SourceFile
+        Item::PasteAs
+        | Item::PasteSpecial
+        | Item::Transform
+        | Item::Order
+        | Item::SourceFile
+        | Item::Step
+        | Item::MoveToStep
+        | Item::ProjectIntoStep
             if why.is_none() =>
         {
             let rows = sub_rows(item, snap, st, ids);
+            let n = rows.len();
             let r = ui.menu_button(item.label(), |ui| {
                 for (i, row) in rows.into_iter().enumerate() {
-                    if item == Item::PasteSpecial && i == 1 {
+                    // A line before Paste special's kinds, and before New
+                    // step under the other steps.
+                    let new_step = matches!(row, Item::MoveToNewStep | Item::ProjectIntoNewStep);
+                    if (item == Item::PasteSpecial && i == 1) || (new_step && n > 1) {
                         ui.separator();
                     }
                     if draw(ui, row, snap, st, ids, actions) {
@@ -692,6 +811,32 @@ fn draw(
             });
             groups::card(&r.response, item.label(), item.description(), None, true);
             return false;
+        }
+        // A step row: the step's colour dot before its name.
+        Item::MoveTo(step) | Item::ProjectInto(step) => {
+            let t = super::theme::Tokens::of(ui.visuals());
+            let colour = snap
+                .steps
+                .iter()
+                .find(|r| r.id == step)
+                .map_or(t.text_dim, |r| {
+                    super::objects::step_colour(snap, &t, r.colour)
+                });
+            let dot = egui::IdSalt::new(("step-dot", step));
+            let text = item.text(snap, ids);
+            let button = egui::Button::new((
+                egui::Atom::custom(dot, egui::Vec2::splat(super::metrics::MARKER_W)),
+                text.as_str(),
+            ));
+            let r = ui
+                .add_enabled_ui(why.is_none(), |ui| button.atom_ui(ui))
+                .inner;
+            if let Some(at) = r.rect(dot) {
+                ui.painter()
+                    .circle_filled(at.center(), super::metrics::MARKER_W / 2.0, colour);
+            }
+            groups::card(&r.response, &text, item.card_text(snap, ids), why, true);
+            return r.response.clicked() && run_item(item, snap, st, ids, actions);
         }
         _ => {}
     }
@@ -880,6 +1025,29 @@ pub fn run_item(
             }
             actions.push(super::clipboard::paste_as_action(snap, st, k));
         }
+        // A whole group goes as one: projected, it becomes a projected
+        // group.
+        Item::MoveTo(step) => actions.push(Action::run(
+            doc_id,
+            "object.set_step",
+            json!({ "ids": snap.units_of(ids), "step": step }),
+        )),
+        Item::ProjectInto(step) => actions.push(Action::run(
+            doc_id,
+            "object.project",
+            json!({ "ids": snap.units_of(ids), "step": step }),
+        )),
+        Item::MoveToNewStep | Item::ProjectIntoNewStep => {
+            if item.why(snap, st, ids).is_some() {
+                return false;
+            }
+            actions.push(Action::NewStepWith {
+                doc_id,
+                after: snap.active_step.0,
+                ids: snap.units_of(ids),
+                project: item == Item::ProjectIntoNewStep,
+            });
+        }
         Item::Delete => actions.extend(ribbon::delete_action(snap, &named)),
         Item::Import => actions.push(Action::Import { doc_id }),
         Item::SelectAll => {
@@ -896,7 +1064,10 @@ pub fn run_item(
         | Item::PasteSpecial
         | Item::Transform
         | Item::Order
-        | Item::SourceFile => {
+        | Item::SourceFile
+        | Item::Step
+        | Item::MoveToStep
+        | Item::ProjectIntoStep => {
             return false;
         }
     }

@@ -191,8 +191,22 @@ struct HostCompare {
 /// A finished host run with the state it is of.
 type HostRun = (CompareKey, Result<SimRun, CommandError>);
 
+/// A step of a simulated job of several steps, played in Simulate: the
+/// run the step froze at the click (`FrozenStep::sim`).
+#[derive(Clone)]
+struct JobPlay {
+    job: flatcraft_engine::jobs::JobId,
+    /// 0-based.
+    step: usize,
+    doc_id: u64,
+    current: Result<Current, CommandError>,
+}
+
 /// Everything Simulate remembers between frames.
 pub struct SimState {
+    /// The step of a simulated job that plays now, or played last: shown
+    /// instead of the simulation of the document's state.
+    job_play: Option<JobPlay>,
     computer: SimComputer,
     /// The key of the newest request.
     wanted: Option<SimKey>,
@@ -223,6 +237,7 @@ pub struct SimState {
 impl Default for SimState {
     fn default() -> Self {
         Self {
+            job_play: None,
             computer: Arc::new(simulate::compute),
             wanted: None,
             current: None,
@@ -351,8 +366,56 @@ impl SimState {
         self.compare.running.is_some() || self.compare.requested
     }
 
-    /// The simulation of `snap`'s state, if it finished.
+    /// Plays `run`, the simulation step `step` (0-based) of the simulated
+    /// job `job` of the document `doc_id` froze at the click, from 0, in
+    /// place of the simulation of the document's state.
+    pub fn play_step(
+        &mut self,
+        job: flatcraft_engine::jobs::JobId,
+        step: usize,
+        doc_id: u64,
+        run: Arc<SimRun>,
+    ) {
+        self.clock.reset(total_mm(&run), run.estimate_s);
+        self.job_play = Some(JobPlay {
+            job,
+            step,
+            doc_id,
+            current: Ok(Current::new(run)),
+        });
+        self.clock.play_send();
+    }
+
+    /// The job and the step (0-based) whose run Simulate shows, while one
+    /// waits to play or plays.
+    pub fn playing_job(&self) -> Option<(flatcraft_engine::jobs::JobId, usize)> {
+        self.job_play
+            .as_ref()
+            .filter(|_| self.clock.sending())
+            .map(|p| (p.job, p.step))
+    }
+
+    /// The job and the step (0-based) of the run Simulate shows from a
+    /// simulated job, also once it played.
+    pub fn job_step(&self) -> Option<(flatcraft_engine::jobs::JobId, usize)> {
+        self.job_play.as_ref().map(|p| (p.job, p.step))
+    }
+
+    /// Shows the document's own simulation again instead of a job's step.
+    pub fn end_job_play(&mut self) {
+        if self.job_play.take().is_some() {
+            self.clock.drop_send();
+            self.current = None;
+        }
+    }
+
+    /// The simulation Simulate shows for `snap`: the step of a simulated
+    /// job that plays (or played last) in this document, else the
+    /// simulation of `snap`'s state, if it finished.
     pub fn current(&self, snap: &Snapshot) -> Option<&Result<Current, CommandError>> {
+        if let Some(p) = self.job_play.as_ref().filter(|p| p.doc_id == snap.doc_id) {
+            return Some(&p.current);
+        }
         let key = key_of(snap);
         self.current
             .as_ref()
@@ -407,7 +470,10 @@ impl SimState {
         let (total, estimate) = run
             .as_ref()
             .map_or((0.0, 0.0), |r| (total_mm(r), r.estimate_s));
-        self.clock.reset(total, estimate);
+        // A job's step that shows keeps the clock.
+        if self.job_play.is_none() {
+            self.clock.reset(total, estimate);
+        }
         // A queued copy of the same state would only run again for nothing.
         if self.queued.as_ref().is_some_and(|q| q.key == key) {
             self.queued = None;
@@ -453,6 +519,19 @@ impl SimState {
         active: bool,
         view: bool,
     ) {
+        // A job's step shows while Simulate is open on its document, and
+        // once it played until the document changes; it owns the clock,
+        // and nothing of the document is simulated meanwhile.
+        if let Some(p) = &self.job_play {
+            let unchanged = p
+                .current
+                .as_ref()
+                .is_ok_and(|c| c.run.key.doc_revision == snap.doc_rev);
+            if view && p.doc_id == snap.doc_id && (self.clock.sending() || unchanged) {
+                return;
+            }
+            self.end_job_play();
+        }
         let key = key_of(snap);
         // A run of an older state is never the current one.
         if self.current.as_ref().is_some_and(|(k, _)| *k != key) {

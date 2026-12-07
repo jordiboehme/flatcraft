@@ -231,6 +231,10 @@ fn check(reason: CheckReason, tool: ToolLine) -> Check {
 type DialogHarness = Harness<'static, (StartCheck, Vec<Answer>)>;
 
 fn dialog(c: Check) -> DialogHarness {
+    dialog_of(StartCheck::new(JobId(7), c, None))
+}
+
+fn dialog_of(check: StartCheck) -> DialogHarness {
     let mut h = Harness::builder()
         .with_size([900.0, 900.0])
         .with_context_setup(flatcraft::ui::fonts::install)
@@ -241,10 +245,135 @@ fn dialog(c: Check) -> DialogHarness {
                     st.1.push(a);
                 }
             },
-            (StartCheck::new(JobId(7), c, None), Vec::new()),
+            (check, Vec::new()),
         );
     h.run(); // run: the dialog alone, no workers to wait for
     h
+}
+
+/// The check before step 2 of 2, "Cut out", with the mat kept loaded.
+fn next_step(tool: ToolLine) -> Check {
+    let mut c = check(CheckReason::NextStep, tool);
+    c.step_index = 1;
+    c.step_count = 2;
+    c.step_name = "Cut out".into();
+    c.mat_stays_loaded = true;
+    c
+}
+
+/// The colour the last frame painted the text `text` in.
+fn text_colour(h: &DialogHarness, text: &str) -> Option<egui::Color32> {
+    fn walk(shape: &egui::Shape, text: &str, out: &mut Option<egui::Color32>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, text, out)),
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                *out = t.galley.job.sections.first().map(|s| s.format.color);
+            }
+            _ => {}
+        }
+    }
+    let mut out = None;
+    // output: what the last frame painted is the state to read
+    for c in &h.output().shapes {
+        walk(&c.shape, text, &mut out);
+    }
+    out
+}
+
+#[test]
+fn pause_card_shows_both_lists() {
+    let mut c = next_step(ToolLine::Blade {
+        setting: Some("3".into()),
+    });
+    c.hand_actions = vec![
+        "Peel off the pen lines.".into(),
+        "Take out the pen and put in the blade (set to 3).".into(),
+    ];
+    c.machine_changes = vec![
+        Change {
+            what: ChangeKind::Force,
+            from: "10".into(),
+            to: "22".into(),
+        },
+        Change {
+            what: ChangeKind::Speed,
+            from: "5".into(),
+            to: "3".into(),
+        },
+    ];
+    c.hidden = true;
+    c.info = vec![flatcraft_engine::jobs::check::hidden_line("Cut out")];
+    let h = dialog(c);
+    let head = h.get_by_label("Step 2 of 2 - Cut out").rect();
+    let todo = h.get_by_label(start_check::DO_THIS_NOW).rect();
+    let first = h.get_by_label_contains("1. Peel off the pen lines.").rect();
+    h.get_by_label_contains("2. Take out the pen and put in the blade (set to 3).");
+    let changes_head = h.get_by_label(start_check::MACHINE_CHANGES_HEADING).rect();
+    let changes = h.get_by_label("Force 10 -> 22 · Speed 5 -> 3").rect();
+    let material = h.get_by_role_and_label(Role::CheckBox, "Material").rect();
+    // Head, what to do, what FlatCraft changes, then material and tool.
+    assert!(head.bottom() <= todo.top());
+    assert!(todo.bottom() <= first.top());
+    assert!(first.bottom() <= changes_head.top());
+    assert!(changes_head.bottom() <= changes.top());
+    assert!(changes.bottom() <= material.top());
+    h.get_by_label("Cardstock");
+    h.get_by_role_and_label(Role::CheckBox, "Blade");
+    h.get_by_label("Cut out is hidden in the window, but it is still cut.");
+    // The exact headings, with no colon and no em-dash.
+    assert_eq!(start_check::DO_THIS_NOW, "Do this now");
+    assert_eq!(
+        start_check::MACHINE_CHANGES_HEADING,
+        "FlatCraft changes on its own"
+    );
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW);
+    h.get_by_role_and_label(Role::Button, start_check::STOP_JOB);
+    h.get_by_role_and_label(Role::Button, "Start step 2");
+    // A step that asks nothing and changes nothing shows neither heading.
+    let plain = dialog(next_step(ToolLine::Blade {
+        setting: Some("3".into()),
+    }));
+    plain.get_by_label("Step 2 of 2 - Cut out");
+    assert!(plain.query_by_label(start_check::DO_THIS_NOW).is_none());
+    assert!(
+        plain
+            .query_by_label(start_check::MACHINE_CHANGES_HEADING)
+            .is_none()
+    );
+}
+
+#[test]
+fn pause_card_head_uses_the_step_colour() {
+    let t = Tokens::dark();
+    for colour in [0u8, 3, 8] {
+        let h = dialog_of(
+            StartCheck::new(JobId(7), next_step(ToolLine::Pen), None).with_colour(Some(colour)),
+        );
+        assert_eq!(
+            text_colour(&h, "Step 2 of 2 - Cut out"),
+            Some(t.step_colours[usize::from(colour)]),
+            "step colour {colour}"
+        );
+    }
+    // A check of a job without step colours keeps the plain title.
+    let h = dialog(check(CheckReason::Start, ToolLine::Pen));
+    assert_eq!(
+        text_colour(&h, "Start \"Rocket tags\" on Workbench test?"),
+        Some(t.text)
+    );
+}
+
+#[test]
+fn pen_step_button_says_start_drawing() {
+    let h = dialog(next_step(ToolLine::Pen));
+    h.get_by_role_and_label(Role::Button, "Start drawing");
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Start step 2")
+            .is_none()
+    );
+    // A blade step names the step.
+    let h = dialog(next_step(ToolLine::Blade { setting: None }));
+    h.get_by_role_and_label(Role::Button, "Start step 2");
 }
 
 #[test]
@@ -286,9 +415,7 @@ fn between_steps_the_check_leads_with_the_hand_actions_and_the_machine_changes()
         to: "22".into(),
     }];
     let mut h = dialog(c);
-    let title = h
-        .get_by_label("Step 2 of 2 on Workbench test: Cut out")
-        .rect();
+    let title = h.get_by_label("Step 2 of 2 - Cut out").rect();
     let lead = h
         .get_by_label("Step 1 is done. Change these before the next step starts.")
         .rect();
@@ -742,6 +869,7 @@ fn a_check_is_rebuilt_quietly_for_the_next_step() {
             material,
         );
         step.note = "Leave the mat in.".into();
+        step.colour = flatcraft_core::document::StepColour(4);
         job.steps.push(step);
         common::square_in_step(&mut g, 2);
     }
@@ -763,13 +891,15 @@ fn a_check_is_rebuilt_quietly_for_the_next_step() {
         .click();
     // The first step runs at once; the check of the second opens by
     // itself.
-    let next = "Step 2 of 2 on Workbench test: Draw";
+    let next = "Step 2 of 2 - Draw";
     step_until(&mut h, "the next step's check", |h| {
         h.query_by_label(next).is_some()
     });
     let open = app(&h).ui.start_check.open.as_ref().unwrap();
     assert_eq!(open.check.reason, CheckReason::NextStep);
     assert!(open.opened_by_itself.is_some());
+    // The head takes the colour of the step it is about.
+    assert_eq!(open.colour, Some(4));
     h.get_by_label_contains("Leave the mat in.");
     // A click in its first moment does not start step 2.
     h.get_by_role_and_label(Role::Button, "Start step 2")

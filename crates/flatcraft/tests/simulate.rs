@@ -993,6 +993,123 @@ fn a_simulator_send_plays_the_cut_and_toasts_at_the_end() {
     assert_eq!(simulated_toasts(&h), 1, "once");
 }
 
+/// Steps frames until `done` holds; fails after 60 s.
+fn frames_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> bool) {
+    let start = Instant::now();
+    while !done(h) {
+        assert!(start.elapsed() < Duration::from_secs(60), "{what}");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Plays the step that plays now to its end at once.
+fn fast_forward(h: &mut AppHarness) {
+    app_mut(h).ui.cut.sim.clock.speed = 1.0e6;
+}
+
+/// Plays so slowly that a step's playback never ends by itself in a test.
+fn slow_motion(h: &mut AppHarness) {
+    app_mut(h).ui.cut.sim.clock.speed = 1.0e-9;
+}
+
+/// A project of two steps sent to the simulator plays the simulation each
+/// step froze at the click, one after the other in Simulate, with the
+/// pause card between them, like a plotter; the toast comes once, at the
+/// end.
+#[test]
+fn a_simulator_send_of_two_steps_plays_each_step_with_the_pause_card_between() {
+    use flatcraft_engine::jobs::state::{CheckReason, JobState};
+    let dir = tempfile::tempdir().unwrap();
+    let s = simulator_session(&dir, HOST);
+    common::import_square(&s);
+    run(&s, "steps.add", json!({}));
+    let b = common::import_square(&s);
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [b], "dx_mm": 80.0, "dy_mm": 0.0 }),
+    );
+    run(&s, "object.set_step", json!({ "ids": [b], "step": 2 }));
+    run(&s, "object.select", json!({ "ids": [] }));
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    slow_motion(&mut h);
+    h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
+    // The Simulator moves no knife: step 1 runs at once, and Simulate
+    // opens and plays what step 1 froze at the click.
+    frames_until(&mut h, "step 1 plays", |h| {
+        app(h).ui.cut.sim.playing_job().is_some_and(|(_, i)| i == 0)
+    });
+    let (id, _) = app(&h).ui.cut.sim.playing_job().unwrap();
+    let runner = s.lock().unwrap().jobs.clone();
+    assert!(app(&h).ui.cut.sim_view);
+    assert!(
+        !app(&h).ui.toasts.iter().any(|t| t.text.starts_with("Sent")),
+        "nothing was sent"
+    );
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let shown = |h: &AppHarness| {
+        app(h)
+            .ui
+            .cut
+            .sim
+            .current(&snap)
+            .cloned()
+            .unwrap()
+            .unwrap()
+            .run
+    };
+    let frozen = runner.frozen(id).unwrap();
+    let first = frozen.steps[0].sim.clone().expect("step 1 simulated");
+    assert!(Arc::ptr_eq(&shown(&h), &first.0));
+    // The pause card waits until step 1 played.
+    frames_until(&mut h, "step 2 waits at its check", |_| {
+        runner
+            .get(id)
+            .is_some_and(|j| matches!(j.state, JobState::Waiting(_)))
+    });
+    for _ in 0..3 {
+        h.step();
+        assert!(app(&h).ui.start_check.open.is_none(), "not while it plays");
+    }
+    assert_eq!(simulated_toasts(&h), 0);
+    fast_forward(&mut h);
+    frames_until(&mut h, "the pause card", |h| {
+        app(h)
+            .ui
+            .start_check
+            .open
+            .as_ref()
+            .is_some_and(|c| c.check.reason == CheckReason::NextStep)
+    });
+    h.run_plan();
+    h.get_by_label("Step 2 of 2 - Step 2");
+    assert_eq!(simulated_toasts(&h), 0, "not between the steps");
+    // The view keeps step 1's run while the card waits.
+    assert!(Arc::ptr_eq(&shown(&h), &first.0));
+    // Step 2 plays its own run.
+    slow_motion(&mut h);
+    runner.start(id, Origin::User, false).unwrap();
+    frames_until(&mut h, "step 2 plays", |h| {
+        app(h).ui.cut.sim.playing_job() == Some((id, 1))
+    });
+    let second = frozen.steps[1].sim.clone().expect("step 2 simulated");
+    assert!(Arc::ptr_eq(&shown(&h), &second.0));
+    assert_eq!(second.0.key.step, flatcraft_core::document::StepId(2));
+    fast_forward(&mut h);
+    frames_until(&mut h, "the job is done", |h| {
+        runner.get(id).is_some_and(|j| j.state == JobState::Done)
+            && !app(h).ui.cut.sim.clock.sending()
+    });
+    for _ in 0..3 {
+        h.step();
+    }
+    assert_eq!(simulated_toasts(&h), 1, "once, at the end");
+}
+
 /// Stop during a send's playback drops its toast quietly, also when the
 /// time goes on past the end and the person plays it again.
 #[test]

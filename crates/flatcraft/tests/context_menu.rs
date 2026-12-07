@@ -162,7 +162,7 @@ fn name(item: Item) -> String {
     }
 }
 
-const ALL: [Item; 51] = [
+const ALL: [Item; 52] = [
     Item::Duplicate,
     Item::Copies,
     Item::Offset,
@@ -184,6 +184,7 @@ const ALL: [Item; 51] = [
     Item::AutoCopyGroup,
     Item::MakePlainGroup,
     Item::Order,
+    Item::Step,
     Item::BringToFront,
     Item::BringForward,
     Item::SendBackward,
@@ -420,6 +421,7 @@ fn the_menu_of_one_object() {
             AutoCopyGroup,
             MakePlainGroup,
             Order,
+            Step,
             Hide,
             SkipCutting,
             PickKeep,
@@ -512,6 +514,7 @@ fn the_menu_of_two_objects() {
             AutoCopyGroup,
             MakePlainGroup,
             Order,
+            Step,
             Hide,
             SkipCutting,
             PickKeep,

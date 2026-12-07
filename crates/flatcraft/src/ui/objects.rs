@@ -233,7 +233,7 @@ fn step_folded(st: &PrepareState, snap: &Snapshot, id: u32) -> bool {
 }
 
 /// The colour of the step colour `colour`, as the mat draws its lines.
-fn step_colour(snap: &Snapshot, t: &Tokens, colour: u8) -> egui::Color32 {
+pub(crate) fn step_colour(snap: &Snapshot, t: &Tokens, colour: u8) -> egui::Color32 {
     super::canvas::step_rgb(t, colour, snap.mat_colour)
 }
 

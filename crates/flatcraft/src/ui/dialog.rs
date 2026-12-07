@@ -132,6 +132,9 @@ pub struct Dialog {
     /// button lets go of the focus. The person's choice
     /// ("Reach the start button with the keyboard").
     pub keyboard_primary: bool,
+    /// The colour of the title, `None` for the text colour: a step's pause
+    /// card takes the step's colour.
+    pub title_colour: Option<egui::Color32>,
 }
 
 /// The card of Cancel when the dialog says nothing else.
@@ -160,7 +163,14 @@ impl Dialog {
             safe_default: false,
             quiet: false,
             keyboard_primary: false,
+            title_colour: None,
         }
+    }
+
+    /// Draws the title in `colour` (see [`Dialog::title_colour`]).
+    pub fn title_colour(mut self, colour: Option<egui::Color32>) -> Self {
+        self.title_colour = colour;
+        self
     }
 
     /// The title a dialog of `kind` shows for `title`: an error in
@@ -338,7 +348,7 @@ impl Dialog {
                                         egui::Label::new(
                                             RichText::new(&self.title)
                                                 .font(metrics::title())
-                                                .color(t.text),
+                                                .color(self.title_colour.unwrap_or(t.text)),
                                         )
                                         .wrap(),
                                     );

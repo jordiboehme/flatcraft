@@ -44,7 +44,12 @@ use super::toasts::{Toast, ToastAction};
 pub const LEAD: &str = "Check that the machine is set up like this before the knife moves.";
 /// The heading over what FlatCraft changes on its own (force, speed,
 /// passes, strategy).
-pub const MACHINE_CHANGES_HEADING: &str = "FlatCraft changes on its own:";
+pub const MACHINE_CHANGES_HEADING: &str = "FlatCraft changes on its own";
+/// The heading over what the person does by hand before the step, in
+/// order.
+pub const DO_THIS_NOW: &str = "Do this now";
+/// The hover card of [`DO_THIS_NOW`].
+pub const DO_THIS_NOW_CARD: &str = "Do these at the machine before you start, top to bottom. The first one is the note the step was given, if it has one. Like a pit stop: everything done, then go.";
 /// Under the Mat line when the step before keeps the mat loaded.
 pub const MAT_STAYS: &str = "do not move the mat, or the steps will not line up";
 /// Under the Blade line.
@@ -86,10 +91,9 @@ pub const DRAWING: f32 = 160.0;
 pub fn title(c: &Check) -> String {
     match &c.reason {
         CheckReason::NextStep => format!(
-            "Step {} of {} on {}: {}",
+            "Step {} of {} - {}",
             c.step_index + 1,
             c.step_count,
-            c.machine,
             c.step_name
         ),
         CheckReason::Resume => format!("Resume \"{}\" on {}?", c.job, c.machine),
@@ -122,8 +126,8 @@ pub fn failure_line(c: &Check) -> Option<String> {
 /// The filled button of `c`.
 pub fn start_label(c: &Check) -> String {
     match (&c.reason, &c.tool) {
-        (CheckReason::NextStep, _) => format!("Start step {}", c.step_index + 1),
         (_, ToolLine::Pen) => "Start drawing".into(),
+        (CheckReason::NextStep, _) => format!("Start step {}", c.step_index + 1),
         _ => "Start cutting".into(),
     }
 }
@@ -182,10 +186,23 @@ fn key(id: JobId, c: &Check) -> Key {
     (id, c.step_index, kind)
 }
 
+/// The numbered lines of `actions`: "1. ...", one per line.
+pub fn numbered(actions: &[String]) -> String {
+    actions
+        .iter()
+        .enumerate()
+        .map(|(i, a)| format!("{}. {a}", i + 1))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The open start check.
 pub struct StartCheck {
     pub job: JobId,
     pub check: Check,
+    /// The colour of the step it is about (`Tokens::step_colours`), for
+    /// the head of the card between steps; `None` keeps the plain title.
+    pub colour: Option<u8>,
     /// The tick boxes: machine, mat, material, blade or pen.
     pub ticked: [bool; 4],
     /// When it opened by itself (not from a button), by the window's
@@ -211,11 +228,18 @@ impl StartCheck {
         Self {
             job,
             check,
+            colour: None,
             ticked: [false; 4],
             opened_by_itself: None,
             drawing: drawing.filter(|d| !d.is_empty()),
             texture: None,
         }
+    }
+
+    /// The head in the step colour `colour` (see [`StartCheck::colour`]).
+    pub fn with_colour(mut self, colour: Option<u8>) -> Self {
+        self.colour = colour;
+        self
     }
 
     /// The check opened by itself at `at` (see
@@ -328,7 +352,11 @@ pub fn show(
         ctx.request_repaint_after(left);
     }
     let c = open.check.clone();
+    let head = open
+        .colour
+        .and_then(|i| t.step_colours.get(usize::from(i)).copied());
     let mut dialog = Dialog::new("start-check", Kind::Warning, title(&c))
+        .title_colour(head)
         .about(open.job.0.wrapping_mul(1024) + c.step_index as u64)
         .primary(start_label(&c))
         .primary_hint(start_hint(&c))
@@ -355,8 +383,8 @@ pub fn show(
                 ui,
                 t,
                 None,
-                None,
-                &c.hand_actions.join("\n"),
+                Some((DO_THIS_NOW, DO_THIS_NOW_CARD)),
+                &numbered(&c.hand_actions),
                 &[],
                 None,
                 Tone::Warn,
@@ -440,6 +468,20 @@ pub fn show(
     })
 }
 
+/// The start check `c` of job `id`, with the job's drawing and, between
+/// steps, the colour of the step it is about (a run of the force ladder
+/// has the colour of the step that holds the pattern).
+fn check_of(runner: &JobRunner, id: JobId, c: Check) -> StartCheck {
+    let frozen = runner.frozen(id);
+    let drawing = frozen.as_ref().map(|j| Arc::clone(&j.thumbnail));
+    let colour = frozen
+        .as_ref()
+        .filter(|_| c.reason == CheckReason::NextStep)
+        .and_then(|j| j.steps.get(c.step_index))
+        .map(|s| s.step.colour.0);
+    StartCheck::new(id, c, drawing).with_colour(colour)
+}
+
 impl super::FlatCraftApp {
     /// Opens the start check of the first job that waits at one, keeps
     /// the open one current, and drops it when its job no longer waits.
@@ -475,10 +517,8 @@ impl super::FlatCraftApp {
                 match sc.waits.iter().find(|(id, _)| *id == open.job) {
                     Some((_, c)) if key(open.job, c) == key(open.job, &open.check) => {}
                     Some((id, c)) => {
-                        let drawing = runner.frozen(*id).map(|j| Arc::clone(&j.thumbnail));
                         sc.open = Some(
-                            StartCheck::new(*id, c.clone(), drawing)
-                                .opened_by_itself((self.clock)()),
+                            check_of(&runner, *id, c.clone()).opened_by_itself((self.clock)()),
                         );
                     }
                     None => sc.open = None,
@@ -490,6 +530,13 @@ impl super::FlatCraftApp {
                 _ => true,
             });
         }
+        // A simulated job's next check waits until Simulate played the
+        // step before (`pump_sim_jobs`): it steps aside meanwhile.
+        if let Some(open) = &self.ui.start_check.open
+            && self.sim_holds(open.job)
+        {
+            self.ui.start_check.open = None;
+        }
         if super::other_modal_open(&self.ui) {
             let sc = &mut self.ui.start_check;
             if let Some(open) = sc.open.take() {
@@ -500,22 +547,30 @@ impl super::FlatCraftApp {
         if self.ui.start_check.open.is_some() {
             return;
         }
+        let held: HashSet<JobId> = self
+            .ui
+            .start_check
+            .waits
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| self.sim_holds(*id))
+            .collect();
         let sc = &mut self.ui.start_check;
-        let asked = sc.asked.take();
+        let asked = sc.asked.take().filter(|a| !held.contains(a));
         let aside = sc.aside.take();
         let next = asked
             .or(aside)
             .and_then(|a| sc.waits.iter().find(|(id, _)| *id == a))
+            .filter(|(id, _)| !held.contains(id))
             .or_else(|| {
                 sc.waits
                     .iter()
-                    .find(|(id, c)| !sc.dismissed.contains(&key(*id, c)))
+                    .find(|(id, c)| !held.contains(id) && !sc.dismissed.contains(&key(*id, c)))
             })
             .cloned();
         if let Some((id, c)) = next {
             sc.dismissed.remove(&key(id, &c));
-            let drawing = runner.frozen(id).map(|j| Arc::clone(&j.thumbnail));
-            let check = StartCheck::new(id, c, drawing);
+            let check = check_of(&runner, id, c);
             sc.open = Some(if asked.is_some_and(|a| a == id) {
                 check
             } else {
@@ -555,9 +610,8 @@ impl super::FlatCraftApp {
                         if let Some(JobState::Waiting(c)) = runner.get(open.job).map(|j| j.state)
                             && is_start_check(&c)
                         {
-                            let drawing = runner.frozen(open.job).map(|j| Arc::clone(&j.thumbnail));
                             self.ui.start_check.open =
-                                Some(StartCheck::new(open.job, c, drawing).opened_by_itself(now));
+                                Some(check_of(&runner, open.job, c).opened_by_itself(now));
                         }
                     }
                     Err(e) => self.toast(Toast::error(super::person_text(&e))),

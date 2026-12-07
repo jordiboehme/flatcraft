@@ -262,6 +262,20 @@ pub fn snapshot_step(
     })
 }
 
+/// What a step of a job frozen for the Simulator simulates: its `input`
+/// as the job froze it, on the device grid, under `key` (the document's
+/// state at the click and the step).
+pub(crate) fn frozen_input(input: JobInput, key: SimKey, mat_light: [u8; 3]) -> SimInput {
+    SimInput {
+        mode: SimMode::of(&input.plotter),
+        strategy: key.strategy,
+        key,
+        input,
+        hook: None,
+        mat_light,
+    }
+}
+
 /// `input` as if FlatCraft corrected the knife (host compensation with
 /// the plotter's blade offset and the default pivot threshold of 0
 /// degrees, an arc at every corner) instead of the plotter's firmware: the

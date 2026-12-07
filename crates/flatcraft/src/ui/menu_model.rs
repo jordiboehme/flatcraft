@@ -116,6 +116,14 @@ pub enum Cmd {
     Reconnect,
     RevealSource,
     CopySourcePath,
+    /// Object > Move to step > a step, by its id.
+    MoveToStep(u32),
+    /// Object > Project into step > a step, by its id.
+    ProjectIntoStep(u32),
+    /// Object > Move to step > New step.
+    MoveToNewStep,
+    /// Object > Project into step > New step.
+    ProjectIntoNewStep,
     Workspace(Workspace),
     Help(HelpItem),
 }
@@ -152,6 +160,10 @@ impl Cmd {
             Cmd::Reconnect => "reconnect",
             Cmd::RevealSource => "reveal-source",
             Cmd::CopySourcePath => "copy-source-path",
+            Cmd::MoveToNewStep => "step-move-new",
+            Cmd::ProjectIntoNewStep => "step-project-new",
+            Cmd::MoveToStep(id) => return format!("flatcraft.step-move.{id}"),
+            Cmd::ProjectIntoStep(id) => return format!("flatcraft.step-project.{id}"),
             Cmd::PasteAs(k) => return format!("flatcraft.paste-as-{}", kind_slug(*k)),
             Cmd::OpenRecent(i) => return format!("flatcraft.recent.{i}"),
             Cmd::Tool(id) => return format!("flatcraft.tool.{id}"),
@@ -166,6 +178,12 @@ impl Cmd {
         let rest = id.strip_prefix("flatcraft.")?;
         if let Some(i) = rest.strip_prefix("recent.") {
             return i.parse().ok().map(Cmd::OpenRecent);
+        }
+        if let Some(id) = rest.strip_prefix("step-move.") {
+            return id.parse().ok().map(Cmd::MoveToStep);
+        }
+        if let Some(id) = rest.strip_prefix("step-project.") {
+            return id.parse().ok().map(Cmd::ProjectIntoStep);
         }
         if let Some(t) = rest.strip_prefix("tool.") {
             return tools::by_id(t).map(|t| Cmd::Tool(t.id));
@@ -217,6 +235,8 @@ impl Cmd {
             Cmd::Reconnect,
             Cmd::RevealSource,
             Cmd::CopySourcePath,
+            Cmd::MoveToNewStep,
+            Cmd::ProjectIntoNewStep,
         ]
         .into_iter()
         .find(|c| c.id() == id)
@@ -412,6 +432,10 @@ pub fn object_item(cmd: &Cmd, snap: &Snapshot, st: &PrepareState, ids: &[u64]) -
         Cmd::ToggleHide => hide_item(snap, ids),
         Cmd::ToggleCut => cut_item(snap, ids),
         Cmd::PickKeep => Obj::PickKeep,
+        Cmd::MoveToStep(id) => Obj::MoveTo(*id),
+        Cmd::ProjectIntoStep(id) => Obj::ProjectInto(*id),
+        Cmd::MoveToNewStep => Obj::MoveToNewStep,
+        Cmd::ProjectIntoNewStep => Obj::ProjectIntoNewStep,
         _ => return None,
     };
     let offered = context_menu::all_items(snap, st, ids).contains(&want);
@@ -933,6 +957,9 @@ fn object_menu(inp: &MenuInput) -> Sub {
         ),
         item(Cmd::Rename, Obj::Rename.label(), on(Cmd::Rename), None),
         Entry::Separator,
+        step_sub(inp, false),
+        step_sub(inp, true),
+        Entry::Separator,
         tool_item("trace", inp),
         tool_item("reload", inp),
         item(
@@ -960,6 +987,46 @@ fn object_menu(inp: &MenuInput) -> Sub {
         enabled: true,
         ..sub("object", "Object", entries)
     }
+}
+
+/// Object > Move to step (or Project into step with `project`): the
+/// steps the selection can go to, by name, then New step. Dimmed without
+/// a selection.
+fn step_sub(inp: &MenuInput, project: bool) -> Entry {
+    let ids = inp.selection();
+    let on = |cmd: &Cmd| match (inp.prepare_open(), inp.snap) {
+        (true, Some(snap)) => object_item(cmd, snap, inp.prepare, &ids).is_some(),
+        _ => false,
+    };
+    let mut rows: Vec<Entry> = match inp.snap {
+        Some(snap) if !ids.is_empty() => context_menu::other_steps(snap, &ids)
+            .into_iter()
+            .map(|id| {
+                let cmd = if project {
+                    Cmd::ProjectIntoStep(id)
+                } else {
+                    Cmd::MoveToStep(id)
+                };
+                let title = Obj::MoveTo(id).text(snap, &ids);
+                let enabled = on(&cmd);
+                item(cmd, title, enabled, None)
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let new = if project {
+        Cmd::ProjectIntoNewStep
+    } else {
+        Cmd::MoveToNewStep
+    };
+    let enabled = on(&new);
+    rows.push(item(new, context_menu::NEW_STEP, enabled, None));
+    let (id, title) = if project {
+        ("step-project", context_menu::PROJECT_INTO_STEP)
+    } else {
+        ("step-move", context_menu::MOVE_TO_STEP)
+    };
+    Entry::Sub(sub(id, title, rows))
 }
 
 fn view_menu(inp: &MenuInput) -> Sub {

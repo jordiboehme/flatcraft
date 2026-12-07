@@ -12,7 +12,7 @@ use flatcraft_device::{PlotterProfile, Protocol, TransportError, TransportSpec};
 use flatcraft_path::Toolpath;
 use flatcraft_sim::{TimeModel, estimate_seconds};
 
-use super::state::{FrozenJob, FrozenStep, Payload, Setup, ToolLine};
+use super::state::{FrozenJob, FrozenStep, Payload, Setup, SimPlay, ToolLine};
 use crate::commands::{effective_media, profile_error};
 use crate::export::{ExportLayer, collect, layer_colour, layer_name, write_layers};
 use crate::job::{self, JobInput, JobResult};
@@ -179,6 +179,7 @@ pub fn freeze(
             material.blade_depth_hint.as_deref(),
         );
         let mut built = None;
+        let mut sim = None;
         let (payload, summary, estimate_s) = match &profile.protocol {
             Protocol::Export { .. } => {
                 let export = collect(&input, None, false)?;
@@ -222,9 +223,34 @@ pub fn freeze(
                 (Payload::Export(Vec::new()), summary, 0.0)
             }
             Protocol::Gpgl { .. } => {
-                let result: Arc<JobResult> = match planned.take() {
-                    Some((p, r)) if p == input => r,
-                    _ => Arc::new(job::build_input(&input)?),
+                let planned = planned.take();
+                let result: Arc<JobResult> = if profile.transport == TransportSpec::Simulator {
+                    // Simulated now, off the session lock, so the window
+                    // plays exactly this step once it ran. A step that
+                    // cannot be simulated still runs, with nothing to play.
+                    let key = crate::simulate::SimKey {
+                        doc_id: st.id(),
+                        doc_revision: st.revision(),
+                        profiles_revision: s.profiles.revision(),
+                        strategy: input.job.primary().strategy,
+                        grid: crate::simulate::SimGrid::Device,
+                        step: step.id,
+                    };
+                    let frozen =
+                        crate::simulate::frozen_input(input.clone(), key, s.prefs.mat_color_light);
+                    match crate::simulate::compute(frozen) {
+                        Ok(run) => {
+                            let result = Arc::new(run.job.clone());
+                            sim = Some(SimPlay(Arc::new(run)));
+                            result
+                        }
+                        Err(_) => Arc::new(job::build_input(&input)?),
+                    }
+                } else {
+                    match planned {
+                        Some((p, r)) if p == input => r,
+                        _ => Arc::new(job::build_input(&input)?),
+                    }
                 };
                 if result.simulation_only {
                     return Err(CommandError::Failed(job::SIMULATION_ONLY.into()));
@@ -268,6 +294,7 @@ pub fn freeze(
             result: built,
             hidden: r.hidden,
             ladder: r.ladder,
+            sim,
         });
     }
     if let (Protocol::Export { format, flavour }, Some(first)) =
@@ -586,6 +613,7 @@ pub fn freeze_built(
             result: Some(result),
             hidden,
             ladder: None,
+            sim: None,
         }],
         origin: Origin::User,
         folder: match &machine.saving() {

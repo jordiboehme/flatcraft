@@ -52,6 +52,11 @@ pub const UNDO_MATERIAL_CARD: &str =
 /// The hover card of [`UNDO`] on the notice of a paste.
 pub const UNDO_PASTE_CARD: &str = "Takes the pasted objects away again.";
 
+/// The hover card of [`UNDO`] on the notice of projections that became
+/// plain objects.
+pub const UNDO_PLAIN_CARD: &str =
+    "Takes back what you just did, so the copies follow their originals again.";
+
 /// What the button of a toast does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToastAction {

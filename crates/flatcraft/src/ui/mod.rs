@@ -345,6 +345,17 @@ pub enum Action {
         doc_id: u64,
         after: u32,
     },
+    /// "New step" of the Step submenu: `steps.add` after the step
+    /// `after`, then the objects `ids` moved (`object.set_step`) or
+    /// projected (`object.project`) into it, then `steps.show` makes it
+    /// active. The ids are taken at the click: making the step active can
+    /// change the selection.
+    NewStepWith {
+        doc_id: u64,
+        after: u32,
+        ids: Vec<u64>,
+        project: bool,
+    },
     /// A registry command, as `Origin::User`, in the document it was made
     /// for even when another one became active meanwhile: a value typed
     /// into a Position and size field, which applies when the field is
@@ -643,6 +654,9 @@ pub struct FlatCraftApp {
     /// The count of the newest send to the simulator the window has seen
     /// (`Session::last_simulator_send`): a higher one is new.
     simulator_sends_seen: u64,
+    /// For each simulated job of several steps: how many of its steps
+    /// Simulate took to play (see [`FlatCraftApp::pump_sim_jobs`]).
+    sim_played: std::collections::HashMap<flatcraft_engine::jobs::JobId, usize>,
     /// The person's Documents folder, where the folder picker of a
     /// machine without a folder starts. Handed in by `main`
     /// ([`Self::with_documents_dir`]); `None` lets the system choose.
@@ -748,6 +762,7 @@ impl FlatCraftApp {
             long: long::LongJobs::new(ctx),
             sends: sends::Sends::default(),
             simulator_sends_seen: seen,
+            sim_played: std::collections::HashMap::new(),
             documents_dir: None,
             frame_deadline: None,
             rng: rng::XorShift::default(),
@@ -1107,7 +1122,11 @@ impl FlatCraftApp {
             | Cmd::Rename
             | Cmd::Reconnect
             | Cmd::RevealSource
-            | Cmd::CopySourcePath => {
+            | Cmd::CopySourcePath
+            | Cmd::MoveToStep(_)
+            | Cmd::ProjectIntoStep(_)
+            | Cmd::MoveToNewStep
+            | Cmd::ProjectIntoNewStep => {
                 // The menu is dimmed outside Prepare; a late click does
                 // nothing. A text field keeps the keys of Duplicate, Import
                 // and Delete.
@@ -1279,6 +1298,86 @@ impl FlatCraftApp {
                 self.toast(Toast::info(simulated_in(&name)));
             }
         }
+    }
+
+    /// Plays the steps of a simulated job of several steps in Simulate,
+    /// one after the other, each once it ran: the run the step froze at
+    /// the click. One step plays at a time; a job of another tab plays
+    /// nothing. While a job's step waits to play or plays, its next check
+    /// waits too ([`Self::sim_holds`]), so the pause card comes between
+    /// the steps as on a plotter.
+    fn pump_sim_jobs(&mut self) {
+        let (runner, active) = {
+            let s = lock(&self.session);
+            (std::sync::Arc::clone(&s.jobs), s.doc().id())
+        };
+        let jobs = runner.jobs();
+        self.sim_played
+            .retain(|id, _| jobs.iter().any(|j| j.id == *id));
+        if self.ui.cut.sim.playing_job().is_some() {
+            return;
+        }
+        for j in &jobs {
+            let Some(frozen) = runner.frozen(j.id) else {
+                continue;
+            };
+            if !frozen.steps.iter().any(|st| st.sim.is_some()) {
+                continue;
+            }
+            let done = j
+                .steps
+                .iter()
+                .take_while(|(_, st)| *st == flatcraft_engine::jobs::StepState::Done)
+                .count();
+            let played = self.sim_played.entry(j.id).or_insert(0);
+            if *played >= done {
+                continue;
+            }
+            let i = *played;
+            *played += 1;
+            if let Some(sim) = frozen.steps.get(i).and_then(|st| st.sim.as_ref())
+                && sim.0.key.doc_id == active
+            {
+                self.show_simulation();
+                self.ui
+                    .cut
+                    .sim
+                    .play_step(j.id, i, active, std::sync::Arc::clone(&sim.0));
+                return;
+            }
+        }
+    }
+
+    /// True while a step of the simulated job `id` waits to play or plays
+    /// in Simulate: its next check waits for it.
+    pub(crate) fn sim_holds(&self, id: flatcraft_engine::jobs::JobId) -> bool {
+        if self.ui.cut.sim.playing_job().is_some_and(|(j, _)| j == id) {
+            return true;
+        }
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        let Some(view) = runner.get(id) else {
+            return false;
+        };
+        let simulated = runner
+            .frozen(id)
+            .is_some_and(|f| f.steps.iter().any(|st| st.sim.is_some()));
+        let done = view
+            .steps
+            .iter()
+            .take_while(|(_, st)| *st == flatcraft_engine::jobs::StepState::Done)
+            .count();
+        simulated && self.sim_played.get(&id).copied().unwrap_or(0) < done
+    }
+
+    /// True when the step of a simulated job that played last was not
+    /// its last step: its end is no news yet.
+    fn sim_job_goes_on(&self) -> bool {
+        let Some((id, step)) = self.ui.cut.sim.job_step() else {
+            return false;
+        };
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        runner.frozen(id).is_some_and(|f| step + 1 < f.steps.len())
+            && runner.get(id).is_some_and(|j| j.state.is_active())
     }
 
     /// Folds the test cut cards of the materials whose send went through.
@@ -2092,6 +2191,7 @@ impl FlatCraftApp {
             .flatten()
             .filter_map(|w| w.as_str().map(str::to_string))
             .collect();
+        self.became_plain(doc_id, result);
         let p = &mut self.ui.prepare;
         match command {
             // The text the person started typing exists now.
@@ -2372,6 +2472,31 @@ impl FlatCraftApp {
         });
     }
 
+    /// A reply that lists projections that became plain objects (their
+    /// original was deleted, or moved into their step): one notice that
+    /// counts them, with an Undo while nothing else changed.
+    fn became_plain(&mut self, doc_id: u64, result: &Value) {
+        let n = result[flatcraft_engine::projection::BECAME_PLAIN_KEY]
+            .as_array()
+            .map_or(0, Vec::len);
+        if n == 0 {
+            return;
+        }
+        let revision = {
+            let s = lock(&self.session);
+            s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
+        };
+        let toast = Toast::info(flatcraft_engine::projection::became_plain_text(n));
+        self.toast(match revision {
+            Some(revision) => toast.with_action(toasts::ToastAction::Undo {
+                doc_id,
+                revision,
+                card: toasts::UNDO_PLAIN_CARD,
+            }),
+            None => toast,
+        });
+    }
+
     /// After a retrace, reload or relink of document `doc_id`: the notes
     /// of the objects it gave a new base go, and when it reset shape edits
     /// (`shape_edits_reset`), one notice for the command, which stays
@@ -2498,6 +2623,23 @@ impl FlatCraftApp {
             Action::AddStep { doc_id, after } => {
                 let added = self.run_on(doc_id, "steps.add", json!({ "after": after }));
                 if let Some(id) = added.and_then(|v| v["id"].as_u64()) {
+                    self.run_on(doc_id, "steps.show", json!({ "id": id, "active": true }));
+                }
+            }
+            Action::NewStepWith {
+                doc_id,
+                after,
+                ids,
+                project,
+            } => {
+                let added = self.run_on(doc_id, "steps.add", json!({ "after": after }));
+                if let Some(id) = added.and_then(|v| v["id"].as_u64()) {
+                    let command = if project {
+                        "object.project"
+                    } else {
+                        "object.set_step"
+                    };
+                    self.run_on(doc_id, command, json!({ "ids": ids, "step": id }));
                     self.run_on(doc_id, "steps.show", json!({ "id": id, "active": true }));
                 }
             }
@@ -3537,6 +3679,24 @@ impl FlatCraftApp {
         if let Some(m) = material {
             self.ui.sent_materials.push(m);
         }
+        // A project of several steps sent to the simulator waits at its
+        // start check: Simulate plays each step once it ran
+        // (`pump_sim_jobs`). Nothing went out yet.
+        if let Some(id) = result["job_id"].as_u64()
+            && result["simulated"].is_null()
+        {
+            let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+            let simulated = runner
+                .frozen(flatcraft_engine::jobs::JobId(id))
+                .is_some_and(|f| {
+                    f.steps.iter().any(|st| {
+                        matches!(st.payload, flatcraft_engine::jobs::Payload::Simulate(_))
+                    })
+                });
+            if simulated {
+                return;
+            }
+        }
         // A send to the simulator writes and cuts nothing: it opens the
         // simulation view, which plays the run the send stored from 0 at
         // the plotter's speed. The toast comes when it reaches the end.
@@ -3969,6 +4129,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         app.ui.outcome = app.ui.outcome_next.pop_front();
         ctx.request_repaint();
     }
+    app.pump_sim_jobs();
     app.pump_start_checks(&ctx);
     // A simulator send ends on a worker: its fold comes here.
     app.fold_sent(&ctx);
@@ -4139,7 +4300,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // A send's playback reached its end in the last frame: now it is done,
     // also when the person left the view right after (the end was watched;
     // leaving before the end drops it, see `keep_sim_view`).
-    if app.ui.cut.sim.clock.take_send_done() {
+    // A simulated job of several steps says so once, after its last step.
+    if app.ui.cut.sim.clock.take_send_done() && !app.sim_job_goes_on() {
         app.toast(Toast::info(SIMULATED));
     }
     if let Some(snap) = &snap {

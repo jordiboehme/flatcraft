@@ -264,6 +264,22 @@ pub struct FrozenStep {
     /// The force of a run of a test pattern's force ladder, added after
     /// the step that holds the pattern; `None` for a step of the document.
     pub ladder: Option<u8>,
+    /// For the Simulator: the step simulated at the click, which the
+    /// window plays in its Simulate view once the step ran. `None` for
+    /// every other machine, a job of one step the Simulator played
+    /// already, and a step that could not be simulated.
+    pub sim: Option<SimPlay>,
+}
+
+/// A step's simulation, frozen with the job. Two are equal only when
+/// they are the same run.
+#[derive(Debug, Clone)]
+pub struct SimPlay(pub Arc<crate::simulate::SimRun>);
+
+impl PartialEq for SimPlay {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// What was in a machine before a job: tool, blade setting, material and

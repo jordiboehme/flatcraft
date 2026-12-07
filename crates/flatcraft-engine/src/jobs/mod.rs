@@ -12,5 +12,5 @@ pub use freeze::{freeze, snapshot_of};
 pub use runner::{JobRunner, TransportFactory};
 pub use state::{
     Change, ChangeKind, Check, CheckReason, FrozenJob, FrozenStep, JobId, JobState, JobView,
-    Payload, Setup, StepState, ToolLine,
+    Payload, Setup, SimPlay, StepState, ToolLine,
 };
