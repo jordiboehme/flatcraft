@@ -1579,3 +1579,129 @@ fn a_change_forgets_a_running_compare() {
     );
     let _ = tx.send(());
 }
+
+/// A project of two steps, one square each, on the Simulator, sent from
+/// the Cut workspace in slow motion, until step 1 plays. Returns the job.
+fn two_step_send(
+    dir: &tempfile::TempDir,
+) -> (SharedSession, AppHarness, flatcraft_engine::jobs::JobId) {
+    let s = simulator_session(dir, HOST);
+    common::import_square(&s);
+    run(&s, "steps.add", json!({}));
+    let b = common::import_square(&s);
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [b], "dx_mm": 80.0, "dy_mm": 0.0 }),
+    );
+    run(&s, "object.set_step", json!({ "ids": [b], "step": 2 }));
+    run(&s, "object.select", json!({ "ids": [] }));
+    let mut h = harness(dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    slow_motion(&mut h);
+    h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
+    frames_until(&mut h, "step 1 plays", |h| {
+        app(h).ui.cut.sim.playing_job().is_some_and(|(_, i)| i == 0)
+    });
+    let (id, _) = app(&h).ui.cut.sim.playing_job().unwrap();
+    (s, h, id)
+}
+
+/// Plays step 1 to its end and waits for the card before step 2.
+fn to_the_pause_card(h: &mut AppHarness) {
+    fast_forward(h);
+    frames_until(h, "the pause card", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+}
+
+/// Once a simulated job of several steps played its last step, Simulate
+/// shows the document's own simulation again, so Compare works.
+#[test]
+fn after_a_simulated_job_compare_strategies_works() {
+    use flatcraft_engine::jobs::state::JobState;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = two_step_send(&dir);
+    let runner = s.lock().unwrap().jobs.clone();
+    to_the_pause_card(&mut h);
+    runner.start(id, Origin::User, false).unwrap();
+    frames_until(&mut h, "step 2 plays", |h| {
+        app(h).ui.cut.sim.playing_job() == Some((id, 1))
+    });
+    fast_forward(&mut h);
+    frames_until(&mut h, "the job's run is gone", |h| {
+        runner.get(id).is_some_and(|j| j.state == JobState::Done)
+            && app(h).ui.cut.sim.job_step().is_none()
+    });
+    assert_eq!(simulated_toasts(&h), 1);
+    h.run_plan();
+    h.get_by_label(sim::COMPARE).click();
+    h.run_plan();
+    assert!(h.query_by_label("Quality").is_some(), "the compare table");
+}
+
+/// A job stopped while a step plays ends the playback quietly: no
+/// holodeck toast.
+#[test]
+fn a_simulated_job_stopped_while_a_step_plays_says_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = two_step_send(&dir);
+    let runner = s.lock().unwrap().jobs.clone();
+    runner.stop(id);
+    frames_until(&mut h, "the playback ends", |h| {
+        app(h).ui.cut.sim.job_step().is_none()
+    });
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(simulated_toasts(&h), 0);
+}
+
+/// A person who left Simulate during the pause card is not pulled back
+/// for the next step.
+#[test]
+fn a_later_step_does_not_pull_the_person_back_into_simulate() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = two_step_send(&dir);
+    let runner = s.lock().unwrap().jobs.clone();
+    to_the_pause_card(&mut h);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    runner.start(id, Origin::User, false).unwrap();
+    for _ in 0..20 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+}
+
+/// A step that could not be simulated at the click still runs; the window
+/// says why it has nothing to play.
+#[test]
+fn a_step_that_could_not_be_simulated_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = two_step_send(&dir);
+    let runner = s.lock().unwrap().jobs.clone();
+    let mut job = (*runner.frozen(id).unwrap()).clone();
+    runner.cancel(id);
+    job.steps[0].sim = None;
+    job.steps[0].sim_error = Some("Too many samples.".into());
+    let again = runner.submit(job);
+    frames_until(&mut h, "the skip toast", |h| {
+        app(h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text == "Step 1 could not be simulated: Too many samples.")
+    });
+    // Nothing plays for it: the card before step 2 opens.
+    frames_until(&mut h, "the pause card", |h| {
+        app(h)
+            .ui
+            .start_check
+            .open
+            .as_ref()
+            .is_some_and(|c| c.job == again)
+    });
+}

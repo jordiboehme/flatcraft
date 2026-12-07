@@ -180,6 +180,7 @@ pub fn freeze(
         );
         let mut built = None;
         let mut sim = None;
+        let mut sim_error = None;
         let (payload, summary, estimate_s) = match &profile.protocol {
             Protocol::Export { .. } => {
                 let export = collect(&input, None, false)?;
@@ -244,7 +245,13 @@ pub fn freeze(
                             sim = Some(SimPlay(Arc::new(run)));
                             result
                         }
-                        Err(_) => Arc::new(job::build_input(&input)?),
+                        Err(e) => {
+                            sim_error = Some(match e {
+                                CommandError::Refused(m) | CommandError::NotFound(m) => m,
+                                other => other.to_string(),
+                            });
+                            Arc::new(job::build_input(&input)?)
+                        }
                     }
                 } else {
                     match planned {
@@ -295,6 +302,7 @@ pub fn freeze(
             hidden: r.hidden,
             ladder: r.ladder,
             sim,
+            sim_error,
         });
     }
     if let (Protocol::Export { format, flavour }, Some(first)) =
@@ -614,6 +622,7 @@ pub fn freeze_built(
             hidden,
             ladder: None,
             sim: None,
+            sim_error: None,
         }],
         origin: Origin::User,
         folder: match &machine.saving() {

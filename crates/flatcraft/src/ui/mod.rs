@@ -100,6 +100,21 @@ pub const QUEUED: &str = "Queued. The job waits its turn on its machine.";
 /// nothing was written or cut.
 pub const SIMULATED: &str = "Holodeck cut complete. No real material was harmed.";
 
+/// The toast for a step of a simulated job that has nothing to play: step
+/// `n` (1-based) could not be simulated at the click, for the reason
+/// `why`. The step itself ran.
+pub fn sim_skipped_text(n: usize, why: &str) -> String {
+    format!("Step {n} could not be simulated: {why}")
+}
+
+/// True for a job sent to the Simulator whose steps play one by one in
+/// Simulate (see `FlatCraftApp::pump_sim_jobs`).
+fn simulated(job: &flatcraft_engine::jobs::FrozenJob) -> bool {
+    job.steps
+        .iter()
+        .any(|st| st.sim.is_some() || st.sim_error.is_some())
+}
+
 /// [`SIMULATED`] for a send that finished while another tab was active.
 pub fn simulated_in(name: &str) -> String {
     format!("Holodeck cut of {name} complete. No real material was harmed.")
@@ -1306,6 +1321,7 @@ impl FlatCraftApp {
     /// waits too ([`Self::sim_holds`]), so the pause card comes between
     /// the steps as on a plotter.
     fn pump_sim_jobs(&mut self) {
+        use flatcraft_engine::jobs::state::JobState;
         let (runner, active) = {
             let s = lock(&self.session);
             (std::sync::Arc::clone(&s.jobs), s.doc().id())
@@ -1313,6 +1329,26 @@ impl FlatCraftApp {
         let jobs = runner.jobs();
         self.sim_played
             .retain(|id, _| jobs.iter().any(|j| j.id == *id));
+        // The run of a job that ended is handed back to the document's own
+        // simulation: at once for a job stopped, failed or cancelled, and
+        // once its last step played for a job that is done.
+        if let Some((id, _)) = self.ui.cut.sim.job_step() {
+            let state = jobs.iter().find(|j| j.id == id).map(|j| j.state.clone());
+            match state {
+                None | Some(JobState::Stopped | JobState::Failed(_) | JobState::Cancelled) => {
+                    // Quietly: its end is no news.
+                    self.ui.cut.sim.end_job_play();
+                    self.ui.cut.sim.clock.send = None;
+                }
+                // After the toast of its end (`take_send_done`).
+                Some(JobState::Done)
+                    if self.ui.cut.sim.clock.send.is_none() && !self.sim_holds(id) =>
+                {
+                    self.ui.cut.sim.end_job_play();
+                }
+                Some(_) => {}
+            }
+        }
         if self.ui.cut.sim.playing_job().is_some() {
             return;
         }
@@ -1320,7 +1356,7 @@ impl FlatCraftApp {
             let Some(frozen) = runner.frozen(j.id) else {
                 continue;
             };
-            if !frozen.steps.iter().any(|st| st.sim.is_some()) {
+            if !simulated(&frozen) {
                 continue;
             }
             let done = j
@@ -1334,16 +1370,28 @@ impl FlatCraftApp {
             }
             let i = *played;
             *played += 1;
-            if let Some(sim) = frozen.steps.get(i).and_then(|st| st.sim.as_ref())
-                && sim.0.key.doc_id == active
-            {
-                self.show_simulation();
-                self.ui
-                    .cut
-                    .sim
-                    .play_step(j.id, i, active, std::sync::Arc::clone(&sim.0));
-                return;
+            let Some(step) = frozen.steps.get(i) else {
+                continue;
+            };
+            if let Some(why) = &step.sim_error {
+                self.toast(Toast::info(sim_skipped_text(i + 1, why)));
+                continue;
             }
+            let Some(sim) = step.sim.as_ref().filter(|s| s.0.key.doc_id == active) else {
+                continue;
+            };
+            // The first step opens Simulate; a person who left it since
+            // is not pulled back for a later step.
+            let watching = self.ui.workspace == Workspace::Cut && self.ui.cut.sim_view;
+            if i > 0 && !watching {
+                continue;
+            }
+            self.show_simulation();
+            self.ui
+                .cut
+                .sim
+                .play_step(j.id, i, active, std::sync::Arc::clone(&sim.0));
+            return;
         }
     }
 
@@ -1357,26 +1405,28 @@ impl FlatCraftApp {
         let Some(view) = runner.get(id) else {
             return false;
         };
-        let simulated = runner
-            .frozen(id)
-            .is_some_and(|f| f.steps.iter().any(|st| st.sim.is_some()));
         let done = view
             .steps
             .iter()
             .take_while(|(_, st)| *st == flatcraft_engine::jobs::StepState::Done)
             .count();
-        simulated && self.sim_played.get(&id).copied().unwrap_or(0) < done
+        runner.frozen(id).is_some_and(|f| simulated(&f))
+            && self.sim_played.get(&id).copied().unwrap_or(0) < done
     }
 
-    /// True when the step of a simulated job that played last was not
-    /// its last step: its end is no news yet.
-    fn sim_job_goes_on(&self) -> bool {
+    /// True when the end of the playback that just ended is news: the
+    /// document's own simulation, or the last step of a simulated job
+    /// that is done. A job stopped meanwhile, or one with steps still to
+    /// come, says nothing.
+    fn sim_end_is_news(&self) -> bool {
         let Some((id, step)) = self.ui.cut.sim.job_step() else {
-            return false;
+            return true;
         };
         let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
-        runner.frozen(id).is_some_and(|f| step + 1 < f.steps.len())
-            && runner.get(id).is_some_and(|j| j.state.is_active())
+        runner.frozen(id).is_some_and(|f| step + 1 == f.steps.len())
+            && runner
+                .get(id)
+                .is_some_and(|j| j.state == flatcraft_engine::jobs::state::JobState::Done)
     }
 
     /// Folds the test cut cards of the materials whose send went through.
@@ -4299,7 +4349,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // also when the person left the view right after (the end was watched;
     // leaving before the end drops it, see `keep_sim_view`).
     // A simulated job of several steps says so once, after its last step.
-    if app.ui.cut.sim.clock.take_send_done() && !app.sim_job_goes_on() {
+    if app.ui.cut.sim.clock.take_send_done() && app.sim_end_is_news() {
         app.toast(Toast::info(SIMULATED));
     }
     if let Some(snap) = &snap {

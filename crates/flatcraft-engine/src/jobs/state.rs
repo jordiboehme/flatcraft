@@ -269,6 +269,10 @@ pub struct FrozenStep {
     /// every other machine, a job of one step the Simulator played
     /// already, and a step that could not be simulated.
     pub sim: Option<SimPlay>,
+    /// For the Simulator: why the step could not be simulated at the
+    /// click, in plain words. The step still runs; the window says why
+    /// it has nothing to play.
+    pub sim_error: Option<String>,
 }
 
 /// A step's simulation, frozen with the job. Two are equal only when
