@@ -10,6 +10,7 @@
 //! says why nothing was pasted.
 
 use egui::{Event, Key, Modifiers, ViewportCommand};
+use flatcraft_engine::paste::offer::Kind;
 use serde_json::{Map, Value, json};
 
 use super::Action;
@@ -82,14 +83,70 @@ pub fn paste_action(
     in_place: bool,
     at_mm: Option<[f64; 2]>,
 ) -> Action {
+    request(snap, st, sysclip::Want::Paste, in_place, at_mm)
+}
+
+/// A "Paste as..." of `kind`: [`paste_action`] for that kind only.
+pub fn paste_as_action(
+    snap: &Snapshot,
+    st: &PrepareState,
+    kind: Kind,
+    at_mm: Option<[f64; 2]>,
+) -> Action {
+    request(snap, st, sysclip::Want::As(kind), false, at_mm)
+}
+
+fn request(
+    snap: &Snapshot,
+    st: &PrepareState,
+    want: sysclip::Want,
+    in_place: bool,
+    at_mm: Option<[f64; 2]>,
+) -> Action {
     Action::PasteFromClipboard(sysclip::PasteRequest {
         doc_id: snap.doc_id,
-        want: sysclip::Want::Paste,
+        want,
         at_mm: at_mm.unwrap_or_else(|| view_centre(snap, st)),
         top_left: at_mm.is_some(),
         in_place,
         group_id: super::canvas::entered(snap, st),
         has_objects: snap.clipboard.is_some(),
+    })
+}
+
+/// Why FlatCraft's own objects cannot be pasted now: nothing copied, or
+/// the entered group does not take them (an Auto-copy group only holds
+/// its own copies, and no auto group goes into an Auto-arrange group).
+pub fn objects_why(snap: &Snapshot) -> Option<&'static str> {
+    match snap.clipboard {
+        None => Some(NOTHING_ANYWHERE),
+        Some(_) if super::auto_group::in_copy(snap, snap.entered) => {
+            Some(flatcraft_engine::auto_group::copies::ONLY_OWN)
+        }
+        Some(c) if c.holds_auto && super::auto_group::in_auto(snap, snap.entered) => Some(
+            flatcraft_engine::auto_group::nesting_text(false, c.holds_copy),
+        ),
+        Some(_) => None,
+    }
+}
+
+/// Why "Paste as..." cannot run now: inside an object the Pastes wait,
+/// else it needs two kinds on the clipboard
+/// ([`sysclip::paste_as_blocked`] with the last look).
+pub fn paste_as_why(snap: &Snapshot) -> Option<&'static str> {
+    if snap.inside.is_some() {
+        return Some(INSIDE);
+    }
+    sysclip::paste_as_blocked(snap.clip_offer.as_deref())
+}
+
+/// Why the row of `kind` in "Paste as..." cannot run: FlatCraft's own
+/// objects keep the object clipboard's reasons; another app's shapes,
+/// pictures and words go to the engine, which refuses where needed.
+pub fn paste_kind_why(snap: &Snapshot, kind: Kind) -> Option<&'static str> {
+    paste_as_why(snap).or_else(|| match kind {
+        Kind::Objects => objects_why(snap),
+        _ => None,
     })
 }
 

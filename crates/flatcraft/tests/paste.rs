@@ -967,3 +967,224 @@ fn a_paste_from_another_app_selects_what_came_in() {
     assert_eq!(common::prepare::selection(&s), vec![id]);
     assert_eq!(app(&h).ui.prepare.entered, None);
 }
+
+// ------------------------------------------------------------ paste as...
+
+const SQUARE_PDF: &[u8] = include_bytes!("../../flatcraft-import/tests/fixtures/square_20mm.pdf");
+const WORDS_RTF: &[u8] = include_bytes!("../../flatcraft-engine/tests/fixtures/words.rtf");
+
+/// Right-clicks the empty mat at `p` and waits for the menu's look at the
+/// clipboard.
+fn mat_menu_at(h: &mut AppHarness, p: egui::Pos2) {
+    right_click(h, p);
+    wait_for_clipboard(h);
+    h.run_plan();
+}
+
+/// Right-clicks the middle of the empty mat.
+fn mat_menu(h: &mut AppHarness) {
+    let p = app(h).ui.prepare.canvas_rect.center();
+    mat_menu_at(h, p);
+}
+
+/// The "Paste as..." row of the open right-click menu.
+fn paste_as_row(h: &AppHarness) -> egui_kittest::Node<'_> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable as _;
+    h.get_by_role(Role::Menu)
+        .get_by_role_and_label(Role::Button, sysclip::PASTE_AS)
+}
+
+/// Opens the "Paste as..." submenu and gives its rows.
+fn open_paste_as(h: &mut AppHarness) -> Vec<String> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    paste_as_row(h).click();
+    h.run_plan();
+    h.run_plan();
+    // The submenu sits inside the right-click menu: it is the menu
+    // without the "Paste as..." row.
+    let sub = h
+        .query_all_by_role(Role::Menu)
+        .find(|m| {
+            !m.query_all_by_role(Role::Button)
+                .any(|b| b.accesskit_node().label().as_deref() == Some(sysclip::PASTE_AS))
+        })
+        .expect("the Paste as... submenu is open");
+    sub.query_all_by_role(Role::Button)
+        .filter_map(|b| b.accesskit_node().label())
+        .collect()
+}
+
+/// Clicks the row `label` of the open "Paste as..." submenu.
+fn pick(h: &mut AppHarness, label: &str) {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable as _;
+    h.query_all_by_role(Role::Button)
+        .find(|b| {
+            use egui_kittest::kittest::NodeT as _;
+            b.accesskit_node().label().as_deref() == Some(label)
+        })
+        .unwrap_or_else(|| panic!("no row {label}"))
+        .click();
+    h.run_plan();
+}
+
+/// Hovers `rect` with the cards shown at once.
+fn hover(h: &mut AppHarness, rect: egui::Rect) {
+    h.ctx
+        .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    h.hover_at(rect.center());
+    h.run_plan();
+    h.run_plan();
+}
+
+fn rect_of(n: &egui_kittest::Node<'_>) -> egui::Rect {
+    n.rect()
+}
+
+#[test]
+fn paste_as_lists_only_the_kinds_on_the_clipboard_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(
+        &[(WRITE_NAMES.svg, SQUARE_20), (WRITE_NAMES.pdf, SQUARE_PDF)],
+        Some("Hello"),
+    );
+    let mut h = rig(&dir, &s, &fake, false);
+    mat_menu(&mut h);
+    use egui_kittest::kittest::NodeT as _;
+    assert!(!paste_as_row(&h).accesskit_node().is_disabled());
+    assert_eq!(
+        open_paste_as(&mut h),
+        ["Shapes (SVG)", "Shapes (PDF)", "Plain text"]
+    );
+}
+
+#[test]
+fn paste_as_is_dimmed_with_one_kind_or_nothing() {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    for (text, why) in [
+        (Some("Hello"), sysclip::ONE_KIND),
+        (None, flatcraft::ui::clipboard::NOTHING_ANYWHERE),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let fake = FakeClipboard::working();
+        fake.copy_in_other_app(&[], text);
+        let mut h = rig(&dir, &s, &fake, false);
+        mat_menu(&mut h);
+        let row = paste_as_row(&h);
+        assert!(row.accesskit_node().is_disabled(), "{why}");
+        let r = rect_of(&row);
+        hover(&mut h, r);
+        h.get_by_label(why);
+        h.get_by_label(sysclip::PASTE_AS_CARD);
+        // A click on the dimmed row pastes nothing.
+        paste_as_row(&h).click();
+        h.run_plan();
+        wait_for_paste(&mut h);
+        assert!(ids(&s).is_empty(), "{why}");
+    }
+}
+
+#[test]
+fn paste_as_pdf_when_svg_is_also_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(
+        &[(WRITE_NAMES.svg, SQUARE_20), (WRITE_NAMES.pdf, SQUARE_PDF)],
+        None,
+    );
+    let mut h = rig(&dir, &s, &fake, false);
+    let view = close_view(&mut h, kurbo::Point::new(100.0, 80.0));
+    mat_menu_at(&mut h, view.mm_to_screen(kurbo::Point::new(120.0, 90.0)));
+    let at = app(&h).ui.prepare.context_at_mm.expect("the point");
+    open_paste_as(&mut h);
+    pick(&mut h, "Shapes (PDF)");
+    wait_for_paste(&mut h);
+    assert_eq!(ids(&s).len(), 1);
+    let (o, b) = newest(&s);
+    assert_eq!(o["kind"], "pdf", "{o}");
+    assert_eq!(o["name"], "Pasted PDF", "{o}");
+    // From the empty mat: its top-left at the right-click, as Paste here.
+    assert!(
+        (b[0] - at[0]).abs() < 0.5 && (b[1] - at[1]).abs() < 0.5,
+        "{b:?} {at:?}"
+    );
+}
+
+#[test]
+fn paste_as_plain_text_ignores_the_font() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(&[("public.rtf", WORDS_RTF)], Some("Hello"));
+    let mut h = rig(&dir, &s, &fake, false);
+    mat_menu(&mut h);
+    assert_eq!(open_paste_as(&mut h), ["Text with its font", "Plain text"]);
+    pick(&mut h, "Plain text");
+    wait_for_paste(&mut h);
+    let (o, _) = newest(&s);
+    assert_eq!(o["kind"], "text", "{o}");
+    let plain = flatcraft_import::text::library::FontLibrary::default_font();
+    let font = &o["text"]["font"];
+    assert_eq!(font["family"], plain.family.as_str(), "{o}");
+    assert_eq!(
+        font["postscript_name"],
+        plain.postscript_name.as_str(),
+        "{o}"
+    );
+    assert_eq!(o["text"]["size_mm"], 10.0, "{o}");
+}
+
+#[test]
+fn every_paste_as_row_has_a_card() {
+    use flatcraft_engine::paste::offer::Kind;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let sq = import_square(&s);
+    select(&s, &[sq]);
+    let fake = FakeClipboard::working();
+    let mut h = rig(&dir, &s, &fake, false);
+    // FlatCraft's copy (objects, SVG, PDF, picture), then rich text next
+    // to it: every kind there is.
+    press(&mut h, Modifiers::COMMAND, Key::C);
+    wait_for_clipboard(&mut h);
+    {
+        let mut g = fake.state();
+        g.formats.insert("public.rtf".into(), WORDS_RTF.to_vec());
+        g.text = Some("Hello".into());
+    }
+    close_view(&mut h, kurbo::Point::new(150.0, 200.0));
+    mat_menu(&mut h);
+    let all = [
+        Kind::Objects,
+        Kind::Svg,
+        Kind::Pdf,
+        Kind::Picture,
+        Kind::RichText,
+        Kind::PlainText,
+    ];
+    // The card of the "Paste as..." row itself: see
+    // `paste_as_is_dimmed_with_one_kind_or_nothing` (egui hides a card
+    // while the submenu it opens on hover is open).
+    let rows = open_paste_as(&mut h);
+    assert_eq!(rows, all.map(sysclip::kind_label));
+    for k in all {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+        let r = {
+            let row = h
+                .query_all_by_role(Role::Button)
+                .find(|b| b.accesskit_node().label().as_deref() == Some(sysclip::kind_label(k)))
+                .unwrap_or_else(|| panic!("{k:?}"));
+            rect_of(&row)
+        };
+        hover(&mut h, r);
+        h.get_by_label(sysclip::kind_card(k));
+        assert!(!sysclip::kind_card(k).contains('\u{2014}'));
+    }
+}

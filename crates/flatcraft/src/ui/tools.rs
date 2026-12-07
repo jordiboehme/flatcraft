@@ -1030,7 +1030,7 @@ pub const TOOLS: [Tool; 61] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 72] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 73] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
@@ -1118,6 +1118,8 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 72] = [
     (Icon::CopyToClipboard, &[], &[3, 4]),
     // The arrow comes out of the clipboard.
     (Icon::Paste, &[], &[0, 2]),
+    // The lines of the list are the kinds to pick from.
+    (Icon::PasteAs, &[], &[2, 3, 4, 5]),
     // The letter itself: its stem and its top bar.
     (Icon::Text, &[], &[0, 1]),
     // The square is the new piece of paper, the plus makes it.
@@ -1449,19 +1451,8 @@ impl Tool {
             {
                 None
             }
-            Act::Paste | Act::PasteInPlace => match snap.clipboard {
-                None => Some(super::clipboard::NOTHING_ANYWHERE),
-                // The paste goes into the entered group: an Auto-copy
-                // group only holds its own copies, and no auto group goes
-                // into an Auto-arrange group.
-                Some(_) if super::auto_group::in_copy(snap, snap.entered) => {
-                    Some(flatcraft_engine::auto_group::copies::ONLY_OWN)
-                }
-                Some(c) if c.holds_auto && super::auto_group::in_auto(snap, snap.entered) => Some(
-                    flatcraft_engine::auto_group::nesting_text(false, c.holds_copy),
-                ),
-                Some(_) => None,
-            },
+            // The paste goes into the entered group.
+            Act::Paste | Act::PasteInPlace => super::clipboard::objects_why(snap),
             Act::Order(to) => {
                 if n == 0 {
                     Some(SELECT_FIRST)

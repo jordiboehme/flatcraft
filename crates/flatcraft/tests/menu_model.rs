@@ -147,6 +147,7 @@ fn the_menus_and_their_items_come_in_order() {
             "Cut",
             "Copy",
             "Paste",
+            "Paste as... >",
             "Paste in place",
             "Select All"
         ]
@@ -1381,4 +1382,122 @@ fn convert_to_paths_follows_break_apart_and_create_follows_import() {
     };
     assert!(!enabled("convert_to_paths"));
     assert!(enabled("text") && enabled("test_pattern"));
+}
+
+#[test]
+fn the_edit_menu_has_paste_as_under_paste() {
+    use common::FakeClipboard;
+    use flatcraft::ui::sysclip::{self, WRITE_NAMES};
+    use flatcraft_engine::paste::offer::Kind;
+    const SQUARE: &[u8] = include_bytes!("../../flatcraft-engine/tests/fixtures/square_20mm.svg");
+    const PDF: &[u8] = include_bytes!("../../flatcraft-import/tests/fixtures/square_20mm.pdf");
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(
+        &[(WRITE_NAMES.svg, SQUARE), (WRITE_NAMES.pdf, PDF)],
+        Some("Hello"),
+    );
+    let f = fake.clone();
+    let mut h = common::harness_with(&dir, s.clone(), move |app| app.with_system_clipboard(f));
+    to_prepare(&mut h);
+    h.run_plan();
+    common::prepare::focus_window(&mut h);
+    let m = model_of(&mut h, &[]);
+    let edit = &menu(&m, "edit").entries;
+    assert_eq!(
+        titles(edit),
+        [
+            "Undo",
+            "Redo",
+            "-",
+            "Cut",
+            "Copy",
+            "Paste",
+            "Paste as... >",
+            "Paste in place",
+            "Select All"
+        ]
+    );
+    let at = edit
+        .iter()
+        .position(|e| matches!(e, Entry::Item(l) if l.cmd == Cmd::Paste))
+        .unwrap();
+    let Entry::Sub(sub) = &edit[at + 1] else {
+        panic!("no submenu after Paste")
+    };
+    assert_eq!(sub.title, sysclip::PASTE_AS);
+    assert!(sub.enabled);
+    assert_eq!(
+        titles(&sub.entries),
+        ["Shapes (SVG)", "Shapes (PDF)", "Plain text"]
+    );
+    let cmds: Vec<Cmd> = sub
+        .entries
+        .iter()
+        .map(|e| match e {
+            Entry::Item(l) => {
+                assert!(l.enabled, "{:?}", l.cmd);
+                l.cmd.clone()
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        cmds,
+        [
+            Cmd::PasteAs(Kind::Svg),
+            Cmd::PasteAs(Kind::Pdf),
+            Cmd::PasteAs(Kind::PlainText)
+        ]
+    );
+    // Every kind has its own id.
+    let all = [
+        Kind::Objects,
+        Kind::Svg,
+        Kind::Pdf,
+        Kind::Picture,
+        Kind::RichText,
+        Kind::PlainText,
+    ];
+    let mut ids: Vec<String> = all.iter().map(|k| Cmd::PasteAs(*k).id()).collect();
+    for (k, id) in all.iter().zip(&ids) {
+        assert_eq!(Cmd::parse(id), Some(Cmd::PasteAs(*k)), "{id}");
+    }
+    assert_eq!(ids[0], "flatcraft.paste-as-objects");
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), all.len());
+    // A click pastes that kind.
+    let action = m.action(&Cmd::PasteAs(Kind::Pdf), 0).unwrap();
+    assert_eq!(action, Action::Menu(Cmd::PasteAs(Kind::Pdf)));
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![action]);
+    h.run_plan();
+    common::wait_for_clipboard(&mut h);
+    common::wait_for_long(&mut h);
+    let st = s
+        .lock()
+        .unwrap()
+        .execute("document.state", json!({}), Origin::User)
+        .unwrap();
+    let objects = st["objects"].as_array().unwrap();
+    assert_eq!(objects.len(), 1);
+    assert_eq!(objects[0]["kind"], "pdf");
+    // One kind: dimmed, and a late click does nothing.
+    fake.copy_in_other_app(&[], Some("Hello"));
+    common::prepare::focus_window(&mut h);
+    let m = model_of(&mut h, &[]);
+    let sub = m.subs().into_iter().find(|s| s.id == "paste-as").unwrap();
+    assert!(!sub.enabled);
+    app_mut(&mut h).apply(&ctx, vec![Action::Menu(Cmd::PasteAs(Kind::PlainText))]);
+    h.run_plan();
+    common::wait_for_clipboard(&mut h);
+    common::wait_for_long(&mut h);
+    let st = s
+        .lock()
+        .unwrap()
+        .execute("document.state", json!({}), Origin::User)
+        .unwrap();
+    assert_eq!(st["objects"].as_array().unwrap().len(), 1);
 }

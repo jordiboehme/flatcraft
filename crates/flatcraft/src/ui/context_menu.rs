@@ -27,6 +27,7 @@ use super::prepare::{PrepareState, RenameDialog, Snapshot};
 use super::tools::{self, Act, AlignTo, Tool};
 use super::{Action, arrange, objects, ribbon};
 use flatcraft_engine::commands::group::ReorderTo;
+use flatcraft_engine::paste::offer::Kind;
 
 /// One item of the menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +91,10 @@ pub enum Item {
     PasteInPlace,
     /// Pastes with the top-left at the point of the right-click.
     PasteHere,
+    /// "Paste as...": a submenu of the kinds on the clipboard.
+    PasteAs,
+    /// A row of "Paste as...": pastes that kind only.
+    PasteKind(Kind),
     Delete,
     // The empty mat.
     Import,
@@ -163,6 +168,8 @@ impl Item {
             Item::UnlinkFile => "Unlink file",
             Item::SelectAll => "Select all",
             Item::ExportSelected => "Export selected...",
+            Item::PasteAs => super::sysclip::PASTE_AS,
+            Item::PasteKind(k) => super::sysclip::kind_label(k),
             _ => unreachable!("the other items are ribbon actions"),
         }
     }
@@ -208,6 +215,8 @@ impl Item {
             }
             Item::SelectAll => "Select every visible object on the mat.",
             Item::ExportSelected => super::export_dialog::SELECTED_HINT,
+            Item::PasteAs => super::sysclip::PASTE_AS_CARD,
+            Item::PasteKind(k) => super::sysclip::kind_card(k),
             _ => unreachable!("the other items are ribbon actions"),
         }
     }
@@ -286,6 +295,8 @@ impl Item {
             Item::PasteHere if st.context_at_mm.is_some() => {
                 tools::by_act(Act::Paste).blocked_for(snap, ids)
             }
+            Item::PasteAs => super::clipboard::paste_as_why(snap),
+            Item::PasteKind(k) => super::clipboard::paste_kind_why(snap, k),
             _ => self.tool()?.blocked_for(snap, ids),
         }
     }
@@ -387,7 +398,12 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
     let mut groups: Vec<Vec<Item>> = Vec::new();
     if n == 0 {
         return vec![
-            vec![Item::Paste, Item::PasteHere, Item::PasteInPlace],
+            vec![
+                Item::Paste,
+                Item::PasteHere,
+                Item::PasteAs,
+                Item::PasteInPlace,
+            ],
             vec![
                 Item::Import,
                 Item::SelectAll,
@@ -475,6 +491,7 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
         Item::CutToClipboard,
         Item::CopyToClipboard,
         Item::Paste,
+        Item::PasteAs,
     ]);
     groups.push(vec![Item::Delete]);
     groups.retain(|g| !g.is_empty());
@@ -542,6 +559,20 @@ fn draw(
                             doc_id,
                             &super::auto_group::named_ids(snap, ids),
                         ));
+                        ui.close();
+                    }
+                }
+            });
+            groups::card(&r.response, item.label(), item.description(), None, true);
+            return false;
+        }
+        // The kinds on the clipboard now, in Paste's order.
+        Item::PasteAs if why.is_none() => {
+            let kinds = snap.clip_offer.clone().unwrap_or_default();
+            let r = ui.menu_button(item.label(), |ui| {
+                for k in kinds {
+                    let row = Item::PasteKind(k);
+                    if draw(ui, row, snap, st, ids, actions) {
                         ui.close();
                     }
                 }
@@ -727,6 +758,20 @@ pub fn run_item(
             };
             actions.push(super::clipboard::paste_action(snap, st, false, Some(at)));
         }
+        // On the empty mat at the point of the right-click, as Paste here;
+        // on objects where Paste puts it. A late click on a row that
+        // cannot run does nothing.
+        Item::PasteKind(k) => {
+            if super::clipboard::paste_kind_why(snap, k).is_some() {
+                return false;
+            }
+            let at = if ids.is_empty() {
+                st.context_at_mm
+            } else {
+                None
+            };
+            actions.push(super::clipboard::paste_as_action(snap, st, k, at));
+        }
         Item::Delete => actions.extend(ribbon::delete_action(snap, &named)),
         Item::Import => actions.push(Action::Import { doc_id }),
         Item::SelectAll => {
@@ -737,7 +782,7 @@ pub fn run_item(
         Item::ArrangeOnce => actions.push(tools::arrange_once_action(snap)),
         Item::ZoomToFit => st.fit_pending = true,
         // Dimmed submenus: a click does nothing.
-        Item::Align | Item::Distribute => return false,
+        Item::Align | Item::Distribute | Item::PasteAs => return false,
     }
     true
 }

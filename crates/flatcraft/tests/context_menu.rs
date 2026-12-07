@@ -162,7 +162,7 @@ fn name(item: Item) -> String {
     }
 }
 
-const ALL: [Item; 46] = [
+const ALL: [Item; 47] = [
     Item::Duplicate,
     Item::Copies,
     Item::Offset,
@@ -204,6 +204,7 @@ const ALL: [Item; 46] = [
     Item::Paste,
     Item::PasteInPlace,
     Item::PasteHere,
+    Item::PasteAs,
     Item::Delete,
     Item::Import,
     Item::SelectAll,
@@ -418,6 +419,7 @@ fn the_menu_of_one_object() {
             CutToClipboard,
             CopyToClipboard,
             Paste,
+            PasteAs,
             Delete
         ]
     );
@@ -436,7 +438,8 @@ fn the_menu_of_one_object() {
             BringForward,
             SendBackward,
             SendToBack,
-            Paste
+            Paste,
+            PasteAs
         ]
     );
 }
@@ -517,6 +520,7 @@ fn the_menu_of_two_objects() {
             CutToClipboard,
             CopyToClipboard,
             Paste,
+            PasteAs,
             Delete
         ]
     );
@@ -536,7 +540,8 @@ fn the_menu_of_two_objects() {
             SendBackward,
             SendToBack,
             Rename,
-            Paste
+            Paste,
+            PasteAs
         ]
     );
 }
@@ -569,7 +574,8 @@ fn the_menu_of_three_objects_adds_distribute() {
             SendBackward,
             SendToBack,
             Rename,
-            Paste
+            Paste,
+            PasteAs
         ]
     );
 }
@@ -667,7 +673,7 @@ fn link_copies_is_offered_for_copies_of_one_source() {
 fn the_menu_of_the_empty_mat() {
     let mut r = rig(2);
     right_click(&mut r.h, at_mm(&r.view, 200.0, 120.0));
-    let pastes = [Paste, PasteHere, PasteInPlace];
+    let pastes = [Paste, PasteHere, PasteAs, PasteInPlace];
     let rest = [Import, SelectAll, ArrangeOnce, ZoomToFit];
     assert_eq!(r.items(), [&pastes[..], &rest[..]].concat());
     // Nothing copied yet: the Pastes wait.
@@ -681,7 +687,14 @@ fn the_menu_of_the_empty_mat() {
     assert_eq!(shown(&h), [&pastes[..], &rest[..]].concat());
     assert_eq!(
         dimmed_items(&h),
-        vec![Paste, PasteHere, PasteInPlace, SelectAll, ArrangeOnce]
+        vec![
+            Paste,
+            PasteHere,
+            PasteAs,
+            PasteInPlace,
+            SelectAll,
+            ArrangeOnce
+        ]
     );
 }
 
@@ -771,7 +784,12 @@ fn duplicate_and_delete_run_the_ribbon_commands() {
         (b["y0"].as_f64().unwrap() + b["y1"].as_f64().unwrap()) / 2.0,
     );
     right_click(&mut r.h, p);
-    click_item(&mut r.h, Delete);
+    // The menu of an object is taller than the 900 pt harness window, so
+    // Delete lies below its bottom edge: clicked through accesskit.
+    r.h.get_by_role(Role::Menu)
+        .get_by_label(&name(Delete))
+        .click_accesskit();
+    r.h.run_plan();
     assert_eq!(object_count(&r.s), 1);
 }
 
@@ -1306,7 +1324,7 @@ fn the_object_menu_has_cut_copy_and_paste() {
     let groups = flatcraft::ui::context_menu::items(&snap, &app(&r.h).ui.prepare, &[r.ids[0]]);
     let at = groups
         .iter()
-        .position(|g| g == &vec![CutToClipboard, CopyToClipboard, Paste])
+        .position(|g| g == &vec![CutToClipboard, CopyToClipboard, Paste, PasteAs])
         .expect("the clipboard group");
     assert_eq!(groups[at + 1], vec![Delete]);
     assert_eq!(at + 2, groups.len());
@@ -1351,5 +1369,27 @@ fn the_empty_mat_menu_starts_with_the_pastes() {
     let mut r = rig(1);
     let snap = snapshot(&mut r.h);
     let groups = flatcraft::ui::context_menu::items(&snap, &app(&r.h).ui.prepare, &[]);
-    assert_eq!(groups[0], vec![Paste, PasteHere, PasteInPlace]);
+    assert_eq!(groups[0], vec![Paste, PasteHere, PasteAs, PasteInPlace]);
+}
+
+#[test]
+fn the_empty_mat_menu_has_paste_as_after_the_pastes() {
+    use flatcraft::ui::sysclip;
+    let mut r = rig(1);
+    let snap = snapshot(&mut r.h);
+    let st = &app(&r.h).ui.prepare;
+    // Under Paste and Paste here, before Paste in place, as in the Edit
+    // menu; on objects right after Paste.
+    let mat = flatcraft::ui::context_menu::items(&snap, st, &[]);
+    assert_eq!(mat[0], vec![Paste, PasteHere, PasteAs, PasteInPlace]);
+    let objs = flatcraft::ui::context_menu::items(&snap, st, &[r.ids[0]]);
+    assert!(objs.contains(&vec![CutToClipboard, CopyToClipboard, Paste, PasteAs]));
+    assert_eq!(PasteAs.label(), sysclip::PASTE_AS);
+    assert_eq!(PasteAs.description(), sysclip::PASTE_AS_CARD);
+    assert_eq!(PasteAs.hint(), None);
+    // The harness has no clipboard: nothing known, so it waits.
+    assert_eq!(
+        PasteAs.why(&snap, st, &[]),
+        Some(flatcraft::ui::clipboard::NOTHING_ANYWHERE)
+    );
 }

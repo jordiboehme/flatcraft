@@ -25,6 +25,8 @@ use std::path::PathBuf;
 
 use egui::Key;
 
+use flatcraft_engine::paste::offer::Kind;
+
 use super::context_menu::{self, Item as Obj};
 use super::help::{self, HelpItem, SHORTCUTS};
 use super::prepare::{PrepareState, Snapshot};
@@ -97,6 +99,8 @@ pub enum Cmd {
     Paste,
     /// Edit > Paste in place: objects only.
     PasteInPlace,
+    /// Edit > Paste as... > a kind on the clipboard: objects only.
+    PasteAs(Kind),
     SelectAll,
     /// A ribbon action, by [`Tool::id`].
     Tool(&'static str),
@@ -148,6 +152,7 @@ impl Cmd {
             Cmd::Reconnect => "reconnect",
             Cmd::RevealSource => "reveal-source",
             Cmd::CopySourcePath => "copy-source-path",
+            Cmd::PasteAs(k) => return format!("flatcraft.paste-as-{}", kind_slug(*k)),
             Cmd::OpenRecent(i) => return format!("flatcraft.recent.{i}"),
             Cmd::Tool(id) => return format!("flatcraft.tool.{id}"),
             Cmd::Workspace(w) => return format!("flatcraft.workspace.{}", w.name()),
@@ -170,6 +175,12 @@ impl Cmd {
                 .into_iter()
                 .find(|x| x.name() == w)
                 .map(Cmd::Workspace);
+        }
+        if let Some(k) = rest.strip_prefix("paste-as-") {
+            return KINDS
+                .into_iter()
+                .find(|x| kind_slug(*x) == k)
+                .map(Cmd::PasteAs);
         }
         if let Some(h) = rest.strip_prefix("help.") {
             return HelpItem::ALL
@@ -242,6 +253,28 @@ impl Cmd {
             Cmd::Help(item) => item.action(),
             other => Action::Menu(other.clone()),
         })
+    }
+}
+
+/// Every kind "Paste as..." can list, in Paste's order.
+const KINDS: [Kind; 6] = [
+    Kind::Objects,
+    Kind::Svg,
+    Kind::Pdf,
+    Kind::Picture,
+    Kind::RichText,
+    Kind::PlainText,
+];
+
+/// The part of a "Paste as..." item's id that names its kind.
+fn kind_slug(k: Kind) -> &'static str {
+    match k {
+        Kind::Objects => "objects",
+        Kind::Svg => "svg",
+        Kind::Pdf => "pdf",
+        Kind::Picture => "picture",
+        Kind::RichText => "rich-text",
+        Kind::PlainText => "plain-text",
     }
 }
 
@@ -717,6 +750,26 @@ fn edit_menu(inp: &MenuInput) -> Sub {
         inp.prepare.bridge_tool.as_ref().is_some_and(|d| {
             !d.points.is_empty() && inp.snap.is_some_and(|s| s.doc_id == d.doc_id)
         });
+    // The kinds on the clipboard now; dimmed with fewer than two, inside
+    // an object, outside Prepare and for a text field.
+    let paste_as = {
+        let snap = inp.snap.filter(|_| inp.prepare_open() && !text);
+        let kinds = inp
+            .snap
+            .and_then(|s| s.clip_offer.clone())
+            .unwrap_or_default();
+        let rows = kinds
+            .into_iter()
+            .map(|k| {
+                let on = snap.is_some_and(|s| super::clipboard::paste_kind_why(s, k).is_none());
+                item(Cmd::PasteAs(k), super::sysclip::kind_label(k), on, None)
+            })
+            .collect();
+        Sub {
+            enabled: snap.is_some_and(|s| super::clipboard::paste_as_why(s).is_none()),
+            ..sub("paste-as", super::sysclip::PASTE_AS, rows)
+        }
+    };
     Sub {
         enabled: true,
         ..sub(
@@ -760,6 +813,7 @@ fn edit_menu(inp: &MenuInput) -> Sub {
                     text || on(Act::Paste),
                     tool_accel(tools::by_act(Act::Paste)),
                 ),
+                Entry::Sub(paste_as),
                 item(
                     Cmd::PasteInPlace,
                     tools::by_act(Act::PasteInPlace).title,

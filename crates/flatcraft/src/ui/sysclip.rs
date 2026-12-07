@@ -461,6 +461,59 @@ pub fn nothing_usable_text(u: Unusable) -> (&'static str, String) {
     )
 }
 
+/// The title of the "Paste as..." submenu.
+pub const PASTE_AS: &str = "Paste as...";
+
+/// What "Paste as..." does, for its hover card.
+pub const PASTE_AS_CARD: &str = "Pick how to paste what is on the clipboard when it holds more than one kind of thing. Shapes from Inkscape can come as SVG or as PDF, words as text with their font or as plain text.";
+
+/// Why "Paste as..." is dimmed with one kind on the clipboard.
+pub const ONE_KIND: &str = "The clipboard holds one kind of thing, so Paste does it already.";
+
+/// The row of `k` in "Paste as...".
+pub fn kind_label(k: Kind) -> &'static str {
+    match k {
+        Kind::Objects => "Objects from FlatCraft",
+        Kind::Svg => "Shapes (SVG)",
+        Kind::Pdf => "Shapes (PDF)",
+        Kind::Picture => "Picture, traced",
+        Kind::RichText => "Text with its font",
+        Kind::PlainText => "Plain text",
+    }
+}
+
+/// What the row of `k` pastes, for its hover card.
+pub fn kind_card(k: Kind) -> &'static str {
+    match k {
+        Kind::Objects => {
+            "Pastes what you copied in FlatCraft, whole: groups, links and cut settings come along."
+        }
+        Kind::Svg => "Pastes the copied shapes as lines at their true size, like an imported SVG.",
+        Kind::Pdf => {
+            "Pastes the copied PDF as lines at their true size. Its text arrives as outlines, so no font is needed."
+        }
+        Kind::Picture => {
+            "Pastes the copied picture and traces it into cut lines, like an imported picture. The trace card opens so you can tune it."
+        }
+        Kind::RichText => {
+            "Pastes the words as a text in the font and size they had, when that font is on this computer."
+        }
+        Kind::PlainText => {
+            "Pastes just the words, in IBM Plex Sans at the default size. Handy when the copied font is too fancy for a blade."
+        }
+    }
+}
+
+/// Why "Paste as..." is dimmed with the kinds of the last look (`offer`):
+/// there is nothing to pick with fewer than two. `None` when it can run.
+pub fn paste_as_blocked(offer: Option<&[Kind]>) -> Option<&'static str> {
+    match offer.map_or(0, <[Kind]>::len) {
+        0 => Some(super::clipboard::NOTHING_ANYWHERE),
+        1 => Some(ONE_KIND),
+        _ => None,
+    }
+}
+
 /// What the worker answers.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
@@ -1211,6 +1264,41 @@ mod tests {
                 )
             );
             assert!(!detail.contains('\u{2014}'));
+        }
+    }
+
+    #[test]
+    fn paste_as_waits_for_two_kinds() {
+        use super::super::clipboard::NOTHING_ANYWHERE;
+        assert_eq!(paste_as_blocked(None), Some(NOTHING_ANYWHERE));
+        assert_eq!(paste_as_blocked(Some(&[])), Some(NOTHING_ANYWHERE));
+        assert_eq!(paste_as_blocked(Some(&[Kind::Svg])), Some(ONE_KIND));
+        assert_eq!(paste_as_blocked(Some(&[Kind::Svg, Kind::Pdf])), None);
+        let all = [
+            Kind::Objects,
+            Kind::Svg,
+            Kind::Pdf,
+            Kind::Picture,
+            Kind::RichText,
+            Kind::PlainText,
+        ];
+        assert_eq!(
+            all.map(kind_label),
+            [
+                "Objects from FlatCraft",
+                "Shapes (SVG)",
+                "Shapes (PDF)",
+                "Picture, traced",
+                "Text with its font",
+                "Plain text"
+            ]
+        );
+        for text in all
+            .map(kind_card)
+            .into_iter()
+            .chain([PASTE_AS, PASTE_AS_CARD, ONE_KIND])
+        {
+            assert!(!text.contains('\u{2014}'), "{text}");
         }
     }
 

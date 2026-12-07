@@ -1050,7 +1050,19 @@ impl FlatCraftApp {
             Cmd::Cut if text => ctx.send_viewport_cmd(egui::ViewportCommand::RequestCut),
             Cmd::Copy if text => ctx.send_viewport_cmd(egui::ViewportCommand::RequestCopy),
             Cmd::Paste if text => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
-            Cmd::PasteInPlace if text => {}
+            Cmd::PasteInPlace | Cmd::PasteAs(_) if text => {}
+            // Paste as...: that kind only, where Paste puts it (a late
+            // click on a row that cannot run does nothing).
+            Cmd::PasteAs(kind) => {
+                if self.ui.workspace != Workspace::Prepare {
+                    return;
+                }
+                let snap = prepare::snapshot(self, ctx);
+                if clipboard::paste_kind_why(&snap, kind).is_none() {
+                    let a = clipboard::paste_as_action(&snap, &self.ui.prepare, kind, None);
+                    self.apply_one(ctx, a);
+                }
+            }
             // Else the objects in Prepare, as their clipboard rows (a late
             // click on a row that cannot run does nothing).
             Cmd::Cut | Cmd::Copy | Cmd::Paste | Cmd::PasteInPlace => {
