@@ -491,10 +491,52 @@ fn step_heading(
             actions.push(activate_step(doc_id, step.id));
             st.all_steps_flipped_by = None;
         }
-        // The right panel shows the job, whatever is selected.
+        // The right panel shows the job, whatever is selected: with
+        // several steps it starts with the active step's own settings.
         st.inspector = super::inspector::InspectorView::Job;
     }
     row.context_menu(|ui| step_menu(ui, st, snap, i, step, t, actions));
+}
+
+/// The 9 step colours as swatches, named "<name> 1" to "<name> 9", the
+/// step's own colour `current` marked. Returns the colour clicked.
+pub fn colour_swatches(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    t: &Tokens,
+    name: &str,
+    current: u8,
+) -> Option<u8> {
+    let mut picked = None;
+    for c in 0..flatcraft_core::document::STEP_COLOURS as u8 {
+        let name = format!("{name} {}", c + 1);
+        let b = metrics::ICON_BUTTON;
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(b, b), egui::Sense::click());
+        let on = c == current;
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::accesskit::Role::Button, true, on, name.clone())
+        });
+        if ui.is_rect_visible(rect) {
+            if on || resp.hovered() {
+                ui.painter().rect_stroke(
+                    rect,
+                    t.radius,
+                    egui::Stroke::new(1.5, t.text),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            ui.painter().circle_filled(
+                rect.center(),
+                metrics::ICON_COMPACT / 2.0 - 1.0,
+                step_colour(snap, t, c),
+            );
+        }
+        super::groups::card(&resp, &name, STEP_COLOUR_CARD, None, false);
+        if resp.clicked() {
+            picked = Some(c);
+        }
+    }
+    picked
 }
 
 /// Starts renaming `step` in its heading.
@@ -566,38 +608,13 @@ fn step_menu(
     super::settings::painted_label(ui, "Colour");
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = metrics::SPACE_2;
-        for c in 0..flatcraft_core::document::STEP_COLOURS as u8 {
-            let name = format!("Colour {}", c + 1);
-            let b = metrics::ICON_BUTTON;
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(b, b), egui::Sense::click());
-            let on = c == step.colour;
-            resp.widget_info(|| {
-                egui::WidgetInfo::selected(egui::accesskit::Role::Button, true, on, name.clone())
-            });
-            if ui.is_rect_visible(rect) {
-                if on || resp.hovered() {
-                    ui.painter().rect_stroke(
-                        rect,
-                        t.radius,
-                        egui::Stroke::new(1.5, t.text),
-                        egui::StrokeKind::Inside,
-                    );
-                }
-                ui.painter().circle_filled(
-                    rect.center(),
-                    metrics::ICON_COMPACT / 2.0 - 1.0,
-                    step_colour(snap, t, c),
-                );
-            }
-            super::groups::card(&resp, &name, STEP_COLOUR_CARD, None, false);
-            if resp.clicked() {
-                actions.push(Action::run(
-                    doc_id,
-                    "steps.set",
-                    json!({ "id": step.id, "colour": c }),
-                ));
-                ui.close();
-            }
+        if let Some(c) = colour_swatches(ui, snap, t, "Colour", step.colour) {
+            actions.push(Action::run(
+                doc_id,
+                "steps.set",
+                json!({ "id": step.id, "colour": c }),
+            ));
+            ui.close();
         }
     });
     ui.separator();

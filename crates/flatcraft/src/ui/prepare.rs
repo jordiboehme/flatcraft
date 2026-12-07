@@ -682,15 +682,14 @@ impl Eleven {
     pub fn current(&self, snap: &Snapshot) -> bool {
         self.doc_id == snap.doc_id
             && self.plotter_id == snap.job.plotter_id
-            && self.material_id == snap.job.primary().material_id
+            && self.material_id == snap.step().material_id
             && effective_speed(snap) == Some(self.speed)
     }
 }
 
 /// The speed the job cuts at: the override, else the material's own.
 fn effective_speed(snap: &Snapshot) -> Option<u32> {
-    snap.job
-        .primary()
+    snap.step()
         .speed
         .or(snap.material.as_ref().map(|m| m.speed))
         .map(u32::from)
@@ -1572,6 +1571,10 @@ pub struct StepRow {
     /// The step being edited.
     pub active: bool,
     pub pause_before: bool,
+    /// Why its pause cannot be turned off ("This step needs you to ...
+    /// first, so FlatCraft has to pause."), `None` while it needs no hand
+    /// action (`flatcraft_engine::steps::hand_action_reason`).
+    pub hand_action_reason: Option<String>,
 }
 
 /// The active document as Prepare draws it.
@@ -1614,7 +1617,8 @@ pub struct Snapshot {
     /// state (`PrepareState::all_steps_shown`), not the document's.
     pub all_steps_shown: bool,
     pub plotter: Option<PlotterProfile>,
-    /// The material with the plotter's overrides applied.
+    /// The material of the active step with the plotter's overrides
+    /// applied.
     pub material: Option<MaterialProfile>,
     pub plotters: Vec<PresetInfo>,
     pub materials: Vec<PresetInfo>,
@@ -1658,6 +1662,17 @@ pub struct Snapshot {
     /// What a job build reads, when the snapshot was asked for it (Cut,
     /// Debug panel). An error says why there is no job (a missing profile).
     pub job_input: Option<Result<JobInput, flatcraft_engine::CommandError>>,
+    /// What the Cut workspace plans, when the snapshot was asked for a
+    /// job: the input of the active step alone (`JobInput::for_step`).
+    /// With one step it is `job_input` itself.
+    pub step_input: Option<Result<JobInput, flatcraft_engine::CommandError>>,
+    /// The input of every step in cut order, for the time of each step
+    /// (`cut::Estimates`): only with two or more steps, and only when the
+    /// estimates of this document state are not there yet.
+    pub step_inputs: Option<super::cut::StepInputs>,
+    /// Why Auto bridges cannot hold the selection (it is in another step
+    /// than the active one), `None` when it can.
+    pub bridge_refusal: Option<String>,
     /// The folder File Output writes into for the document's plotter: the
     /// folder of its machine. `None` when the machine asks where to save.
     pub output_dir: Option<PathBuf>,
@@ -1809,6 +1824,13 @@ impl OutlineLinks {
 }
 
 impl Snapshot {
+    /// The step being edited: the active step, else the first.
+    pub fn step(&self) -> &flatcraft_core::document::Step {
+        self.job
+            .step(self.active_step)
+            .unwrap_or_else(|| self.job.primary())
+    }
+
     /// The step object `id` belongs to.
     pub fn step_of(&self, id: u64) -> Option<&StepRow> {
         let step = self.object(id)?.step;
@@ -2316,6 +2338,10 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let wants_test_cut: bool;
     let cut_pending: Option<Result<Arc<CutGeometry>, JobInput>>;
     let want_scan = super::inspector::font_picker::wants_scan(ctx);
+    // The time of each step shows in Cut only.
+    let in_cut = app.ui.workspace == super::Workspace::Cut;
+    let estimates_key = app.ui.cut.estimates.key();
+    let estimates_known = |key| estimates_key == Some(key);
     let mut snap = {
         let mut s = lock(&app.session);
         open = s.docs.iter().map(|d| d.id()).collect();
@@ -2323,7 +2349,22 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         let doc_id = st.id();
         let job = st.document.job.clone();
         let plotter_result = s.profiles.plotter(&job.plotter_id);
-        let material_result = s.profiles.material(&job.primary().material_id);
+        // The step being edited: its material shows, its plan is cut.
+        let active = st.document.active_step();
+        let step_material_id = job
+            .step(active)
+            .unwrap_or_else(|| job.primary())
+            .material_id
+            .clone();
+        let material_result = s.profiles.material(&step_material_id);
+        // The document's cut geometry (the canvas, the checks) is built
+        // with the first step's material, as the engine builds it.
+        let whole_material = if step_material_id == job.primary().material_id {
+            material_result.as_ref().ok().cloned()
+        } else {
+            s.profiles.material(&job.primary().material_id).ok()
+        }
+        .map(|m| m.for_plotter(&job.plotter_id));
         // A preset with a bad value: say why and how to fix it.
         let profile_problem = [
             plotter_result.as_ref().err(),
@@ -2523,12 +2564,12 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             s.offer_cut_geometry(landed.0, landed.1, &landed.2);
         }
         cut_key = (doc_id, st.revision(), s.profiles.revision());
-        wants_test_cut = !cut_log.has_cut(&st.document.job.primary().material_id);
-        let cut_now = match (&plotter, &material) {
+        wants_test_cut = !cut_log.has_cut(&step_material_id);
+        let cut_now = match (&plotter, &whole_material) {
             (Some(_), Some(_)) => s.current_cut_geometry().map(Ok),
             _ => None,
         };
-        cut_pending = match (cut_now, &plotter, &material) {
+        cut_pending = match (cut_now, &plotter, &whole_material) {
             (Some(g), _, _) => Some(g),
             (None, Some(p), Some(m)) if ask_cut && !cut_view.asked(cut_key) => {
                 Some(Err(JobInput::from_parts(&st.document, p.clone(), m)
@@ -2553,6 +2594,60 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         };
         runner = Arc::clone(&s.jobs);
         let clipboard = s.clipboard_info();
+        let bridge_chosen = flatcraft_engine::commands::bridge::auto_chosen_in(
+            &st.document,
+            &st.selection.iter().map(|i| i.0).collect::<Vec<_>>(),
+        );
+        let job_input = want_job.then(|| match (&plotter, &whole_material) {
+            // The document's cached cut geometry seeds the build,
+            // which runs outside the lock (`CutState::update`).
+            // The canvas worker builds under the same key: one build
+            // serves both.
+            (Some(p), Some(m)) => Ok(JobInput::from_parts(&st.document, p.clone(), m)
+                .with_seed(st.cached_cut_geometry())
+                .shared(cut_key)),
+            _ => JobInput::of(&s),
+        });
+        // With several steps the Cut workspace plans the active step
+        // alone. Its objects are not the document's: it never shares the
+        // canvas's build, and its geometry never goes into the document's
+        // cache.
+        let several = st.document.job.steps.len() > 1;
+        let step_input = if several {
+            want_job.then(|| match (&plotter, &material) {
+                (Some(p), Some(m)) => Ok(JobInput::for_step(&st.document, active, p.clone(), m)
+                    .with_seed(st.cached_cut_geometry())),
+                _ => JobInput::of_step(&s, active),
+            })
+        } else {
+            job_input.clone()
+        };
+        let estimate_key = (doc_id, st.revision(), s.profiles.revision());
+        let step_inputs =
+            (several && want_job && in_cut && !estimates_known(estimate_key)).then(|| {
+                super::cut::StepInputs {
+                    key: estimate_key,
+                    inputs: st
+                        .document
+                        .job
+                        .steps
+                        .iter()
+                        .map(|step| {
+                            let input = match (&plotter, s.profiles.material(&step.material_id)) {
+                                (Some(p), Ok(m)) => Ok(JobInput::for_step(
+                                    &st.document,
+                                    step.id,
+                                    p.clone(),
+                                    &m.for_plotter(&p.id),
+                                )
+                                .with_seed(st.cached_cut_geometry())),
+                                _ => JobInput::of_step(&s, step.id),
+                            };
+                            (step.id.0, input)
+                        })
+                        .collect(),
+                }
+            });
         Snapshot {
             doc_id: st.id(),
             clip_offer: app.sysclip.offer(clipboard.is_some()),
@@ -2585,6 +2680,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                     hidden: st.document.step_view.hidden.contains(&step.id),
                     active: step.id == st.document.active_step(),
                     pause_before: step.pause_before,
+                    hand_action_reason: flatcraft_engine::steps::hand_action_reason(
+                        &st.document,
+                        &s.profiles,
+                        step.id,
+                    ),
                 })
                 .collect(),
             step_view: st.document.step_view.clone(),
@@ -2599,7 +2699,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 .diagnostics()
                 .iter()
                 .find(|d| {
-                    d.id.as_deref() == Some(st.document.job.primary().material_id.as_str())
+                    d.id.as_deref() == Some(step_material_id.as_str())
                         && d.path
                             .parent()
                             .and_then(|p| p.file_name())
@@ -2625,38 +2725,24 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 &s.prefs.tool_cards,
             )),
             bridge_width_mm: super::bridge_tool::width_from_prefs(&s.prefs.tool_cards),
-            bridge_chosen: flatcraft_engine::commands::bridge::auto_chosen_in(
-                &st.document,
-                &st.selection.iter().map(|i| i.0).collect::<Vec<_>>(),
-            )
-            .map(|ids| ids.into_iter().map(|i| i.0).collect())
-            .unwrap_or_default(),
+            bridge_chosen: bridge_chosen
+                .as_ref()
+                .map(|ids| ids.iter().map(|i| i.0).collect())
+                .unwrap_or_default(),
+            bridge_refusal: bridge_chosen.err().map(|e| e.to_string()),
             trace_source_changed,
-            job_input: want_job.then(|| match (&plotter, &material) {
-                // The document's cached cut geometry seeds the build,
-                // which runs outside the lock (`CutState::update`).
-                // The canvas worker builds under the same key: one build
-                // serves both.
-                (Some(p), Some(m)) => Ok(JobInput::from_parts(&st.document, p.clone(), m)
-                    .with_seed(st.cached_cut_geometry())
-                    .shared(cut_key)),
-                _ => JobInput::of(&s),
-            }),
+            job_input,
+            step_input,
+            step_inputs,
             output_dir: choice.folder(),
             choice,
             config_dir: s.config_dir.clone(),
             project: st.path.clone(),
             description: st.document.description.clone(),
             notes: st.document.notes.clone(),
-            last_time: cut_log
-                .last_time(&st.document.job.primary().material_id)
-                .cloned(),
-            to_rate: cut_log
-                .to_rate(&st.document.job.primary().material_id)
-                .cloned(),
-            last_good: cut_log
-                .last_good(&st.document.job.primary().material_id)
-                .cloned(),
+            last_time: cut_log.last_time(&step_material_id).cloned(),
+            to_rate: cut_log.to_rate(&step_material_id).cloned(),
+            last_good: cut_log.last_good(&step_material_id).cloned(),
             cut: None,
             nothing_cut: HashMap::new(),
             links,

@@ -357,6 +357,10 @@ impl BridgePreview {
         let Some((key, params)) = request(snap, panel) else {
             return (false, None);
         };
+        // The selection is in another step: nothing to plan, OK says why.
+        if let Some(why) = &snap.bridge_refusal {
+            return (false, Some(why.clone()));
+        }
         let input = match &snap.job_input {
             Some(Ok(input)) => input,
             Some(Err(e)) => return (false, Some(e.to_string())),

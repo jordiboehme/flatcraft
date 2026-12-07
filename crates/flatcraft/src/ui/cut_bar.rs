@@ -665,6 +665,13 @@ pub fn blade_text(snap: &Snapshot) -> Option<String> {
     if p.capabilities.auto_blade {
         return None;
     }
+    let step = snap.step();
+    if step.tool == flatcraft_core::document::Tool::Pen {
+        return None;
+    }
+    if let Some(n) = step.blade_setting {
+        return Some(n.to_string());
+    }
     let m = snap.material.as_ref()?;
     Some(
         m.blade_depth_hint
@@ -674,6 +681,15 @@ pub fn blade_text(snap: &Snapshot) -> Option<String> {
             .unwrap_or("no hint")
             .to_string(),
     )
+}
+
+/// Why the cut order and weeding are dimmed for a pen step: a pen draws
+/// every line once, as it is.
+pub const PEN_NO_ORDER: &str = "This step draws with a pen: it draws every line once, as it is, so there is no cut order or weeding to set. Switch the step's tool to Blade in Prepare to use them.";
+
+/// [`PEN_NO_ORDER`] while the step being edited is a pen step.
+fn pen_why(snap: &Snapshot) -> Option<&'static str> {
+    (snap.step().tool == flatcraft_core::document::Tool::Pen).then_some(PEN_NO_ORDER)
 }
 
 /// The card of the Blade line.
@@ -732,13 +748,16 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
         }
     });
     if let Some(id) = picked {
-        cx.run("job.set_material", json!({ "id": id }));
+        cx.run(
+            "job.set_material",
+            job::with_step(snap, json!({ "id": id })),
+        );
     }
     let values = match (&snap.plotter, &snap.material) {
         (Some(p), Some(m)) => Some((p.clone(), m.clone())),
         _ => None,
     };
-    let job = snap.job.clone();
+    let step = snap.step().clone();
     let mut set = Vec::new();
     let rows = |p: &flatcraft_device::PlotterProfile, m: &flatcraft_device::MaterialProfile| {
         [
@@ -746,7 +765,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                 "Speed",
                 "speed",
                 Setting::Speed,
-                job.primary().speed.map(f64::from),
+                step.speed.map(f64::from),
                 f64::from(m.speed),
                 (f64::from(p.speed_range[0]), f64::from(p.speed_range[1])),
             ),
@@ -754,7 +773,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                 "Force",
                 "force",
                 Setting::Force,
-                job.primary().force.map(f64::from),
+                step.force.map(f64::from),
                 f64::from(m.force),
                 (f64::from(p.force_range[0]), f64::from(p.force_range[1])),
             ),
@@ -762,7 +781,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                 "Passes",
                 "passes",
                 Setting::Passes,
-                job.primary().passes.map(f64::from),
+                step.passes.map(f64::from),
                 f64::from(m.passes),
                 (
                     f64::from(p.passes_range[0].max(1)),
@@ -823,7 +842,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
         cx.prepare.speed_eleven = o.then(|| super::prepare::Eleven {
             doc_id: snap.doc_id,
             plotter_id: snap.job.plotter_id.clone(),
-            material_id: snap.job.primary().material_id.clone(),
+            material_id: snap.step().material_id.clone(),
             speed: top as u32,
         });
     }
@@ -833,7 +852,10 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
             Some(n) => json!(n.round() as u32),
             None => serde_json::Value::Null,
         };
-        cx.run("job.set_overrides", json!({ key: value }));
+        cx.run(
+            "job.set_overrides",
+            job::with_step(snap, json!({ key: value })),
+        );
     }
 }
 
@@ -944,31 +966,39 @@ const STRATEGIES: [CutStrategy; 3] = [
 
 /// Cut order: the cut strategy.
 fn order(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
-    let current = cx.snap.job.primary().strategy;
+    let current = cx.snap.step().strategy;
+    let why = pen_why(cx.snap);
     let w = combo_w(ui, mode);
     let mut picked = None;
     block(ui, mode, 1, |ui| {
-        let r = egui::ComboBox::from_id_salt("flatcraft-cut-bar-strategy")
-            .selected_text(strategy_name(current))
-            .width(w)
-            .truncate()
-            .show_ui(ui, |ui| {
-                for (s, hint) in STRATEGIES.into_iter().zip(job::STRATEGY_HINTS) {
-                    let r = ui.selectable_label(s == current, strategy_name(s));
-                    groups::card(&r, strategy_name(s), hint, None, true);
-                    if r.clicked() && s != current {
-                        picked = Some(s);
-                    }
-                }
+        let r = ui
+            .add_enabled_ui(why.is_none(), |ui| {
+                egui::ComboBox::from_id_salt("flatcraft-cut-bar-strategy")
+                    .selected_text(strategy_name(current))
+                    .width(w)
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        for (s, hint) in STRATEGIES.into_iter().zip(job::STRATEGY_HINTS) {
+                            let r = ui.selectable_label(s == current, strategy_name(s));
+                            groups::card(&r, strategy_name(s), hint, None, true);
+                            if r.clicked() && s != current {
+                                picked = Some(s);
+                            }
+                        }
+                    })
+                    .response
             })
-            .response;
+            .inner;
         set_name(ui, &r, "Strategy");
-        groups::card(&r, "Strategy", job::STRATEGY_CARD, None, false);
+        groups::card(&r, "Strategy", job::STRATEGY_CARD, why, false);
     });
     if let Some(s) = picked {
         cx.run(
             "job.set_strategy",
-            json!({ "strategy": flatcraft_engine::simulate::strategy_name(s) }),
+            job::with_step(
+                cx.snap,
+                json!({ "strategy": flatcraft_engine::simulate::strategy_name(s) }),
+            ),
         );
     }
 }
@@ -1068,7 +1098,8 @@ fn weed_lines_width(ui: &Ui) -> f32 {
 /// stays narrow (the switch names itself, the combo says "Lines: ...").
 /// Every change is one `job.set_weeding` step.
 fn weeding(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
-    let w = cx.snap.job.primary().weed;
+    let w = cx.snap.step().weed;
+    let why = pen_why(cx.snap);
     let default = WeedSettings::default();
     let labelled = matches!(mode, Mode::Full | Mode::List);
     let lines_w = if mode == Mode::List {
@@ -1077,68 +1108,77 @@ fn weeding(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
         weed_lines_width(ui)
     };
     let mut set = None;
-    block(ui, mode, 2, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = metrics::SPACE_2;
-            let changed = w.weed_box != default.weed_box;
-            // Its width never changes with its state: no jump on a click.
-            let r =
-                groups::compact_switch(ui, WEED_BOX_ICON, "Weed box", labelled, true, w.weed_box);
-            let name = if changed {
-                "Weed box (modified)"
-            } else {
-                "Weed box"
-            };
-            set_name(ui, &r, name);
-            change_dot(ui, changed);
-            let reset = changed.then(|| Reset {
-                says: format!("{} is off", job::DEFAULT_SOURCE),
-                value: "off".into(),
+    // A pen step has no weeding: both stay in place, dimmed.
+    ui.add_enabled_ui(why.is_none(), |ui| {
+        block(ui, mode, 2, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = metrics::SPACE_2;
+                let changed = w.weed_box != default.weed_box;
+                // Its width never changes with its state: no jump on a click.
+                let r = groups::compact_switch(
+                    ui,
+                    WEED_BOX_ICON,
+                    "Weed box",
+                    labelled,
+                    true,
+                    w.weed_box,
+                );
+                let name = if changed {
+                    "Weed box (modified)"
+                } else {
+                    "Weed box"
+                };
+                set_name(ui, &r, name);
+                change_dot(ui, changed);
+                let reset = changed.then(|| Reset {
+                    says: format!("{} is off", job::DEFAULT_SOURCE),
+                    value: "off".into(),
+                });
+                if card_with_reset(&r, "Weed box", Setting::WeedBox.card(), why, reset) {
+                    set = Some(json!({ "box": default.weed_box }));
+                } else if r.clicked() {
+                    set = Some(json!({ "box": !w.weed_box }));
+                }
             });
-            if card_with_reset(&r, "Weed box", Setting::WeedBox.card(), None, reset) {
-                set = Some(json!({ "box": default.weed_box }));
-            } else if r.clicked() {
-                set = Some(json!({ "box": !w.weed_box }));
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = metrics::SPACE_2;
-            let changed = w.lines != default.lines;
-            let r = sized(ui, lines_w, |ui| {
-                egui::ComboBox::from_id_salt("flatcraft-cut-bar-weed-lines")
-                    .selected_text(weed_lines_text(w.lines))
-                    .width(lines_w)
-                    .truncate()
-                    .show_ui(ui, |ui| {
-                        for (l, hint) in WEED_LINES_HINTS {
-                            let r = ui.selectable_label(l == w.lines, weed_lines_name(l));
-                            groups::card(&r, weed_lines_name(l), hint, None, true);
-                            if r.clicked() && l != w.lines {
-                                set = Some(json!({ "lines": job::weed_lines_key(l) }));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = metrics::SPACE_2;
+                let changed = w.lines != default.lines;
+                let r = sized(ui, lines_w, |ui| {
+                    egui::ComboBox::from_id_salt("flatcraft-cut-bar-weed-lines")
+                        .selected_text(weed_lines_text(w.lines))
+                        .width(lines_w)
+                        .truncate()
+                        .show_ui(ui, |ui| {
+                            for (l, hint) in WEED_LINES_HINTS {
+                                let r = ui.selectable_label(l == w.lines, weed_lines_name(l));
+                                groups::card(&r, weed_lines_name(l), hint, None, true);
+                                if r.clicked() && l != w.lines {
+                                    set = Some(json!({ "lines": job::weed_lines_key(l) }));
+                                }
                             }
-                        }
-                    })
-                    .response
+                        })
+                        .response
+                });
+                let name = if changed {
+                    "Weed lines (modified)"
+                } else {
+                    "Weed lines"
+                };
+                set_name(ui, &r, name);
+                change_dot(ui, changed);
+                let off = weed_lines_name(default.lines);
+                let reset = changed.then(|| Reset {
+                    says: format!("{} is {}", job::DEFAULT_SOURCE, off.to_lowercase()),
+                    value: off.to_string(),
+                });
+                if card_with_reset(&r, "Weed lines", Setting::WeedLines.card(), why, reset) {
+                    set = Some(json!({ "lines": job::weed_lines_key(default.lines) }));
+                }
             });
-            let name = if changed {
-                "Weed lines (modified)"
-            } else {
-                "Weed lines"
-            };
-            set_name(ui, &r, name);
-            change_dot(ui, changed);
-            let off = weed_lines_name(default.lines);
-            let reset = changed.then(|| Reset {
-                says: format!("{} is {}", job::DEFAULT_SOURCE, off.to_lowercase()),
-                value: off.to_string(),
-            });
-            if card_with_reset(&r, "Weed lines", Setting::WeedLines.card(), None, reset) {
-                set = Some(json!({ "lines": job::weed_lines_key(default.lines) }));
-            }
-        });
+        })
     });
-    if let Some(params) = set {
-        cx.run("job.set_weeding", params);
+    if let Some(params) = set.filter(|_| why.is_none()) {
+        cx.run("job.set_weeding", job::with_step(cx.snap, params));
     }
 }
 

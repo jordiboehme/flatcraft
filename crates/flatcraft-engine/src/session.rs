@@ -1098,7 +1098,9 @@ impl Session {
     /// Stores the cut geometry a window built outside the session lock
     /// from `input`, an input of the open document `doc_id` taken at
     /// `doc_revision`. Nothing is stored when the document changed since,
-    /// is closed, or the geometry was not built. Returns true if stored.
+    /// is closed, or the geometry was not built, and never the geometry of
+    /// one step of a document of several steps (`JobInput::for_step`):
+    /// it lacks the other steps' objects. Returns true if stored.
     pub fn offer_cut_geometry(
         &self,
         doc_id: u64,
@@ -1110,6 +1112,9 @@ impl Session {
             return false;
         };
         let st = &self.docs[index];
+        if input.job.steps.len() != st.document.job.steps.len() {
+            return false;
+        }
         if st.revision() != doc_revision
             || st
                 .cached_cut_geometry()

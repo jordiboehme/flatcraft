@@ -1333,7 +1333,7 @@ impl FlatCraftApp {
             .docs
             .iter()
             .find(|d| d.id() == doc_id)
-            .map(|d| d.document.job.primary().material_id.clone());
+            .map(|d| active_material(&d.document));
         let then = long::Then::Command {
             doc_id: Some(doc_id),
         };
@@ -1396,7 +1396,7 @@ impl FlatCraftApp {
             .docs
             .iter()
             .find(|d| d.id() == doc_id)
-            .map(|d| d.document.job.primary().material_id.clone());
+            .map(|d| active_material(&d.document));
         let machine = self.ui.cut.machine_pick.get(&doc_id).map(|m| m.0.clone());
         let ids = ids
             .iter()
@@ -5073,4 +5073,14 @@ impl eframe::App for FlatCraftApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         shell(ui, self);
     }
+}
+
+/// The material of the step being edited in `doc`: the one its test cut
+/// card is about.
+fn active_material(doc: &flatcraft_core::document::Document) -> String {
+    doc.job
+        .step(doc.active_step())
+        .unwrap_or_else(|| doc.job.primary())
+        .material_id
+        .clone()
 }

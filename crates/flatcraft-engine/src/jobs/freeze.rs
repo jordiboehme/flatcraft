@@ -601,7 +601,7 @@ pub fn freeze_built(
 }
 
 /// The estimated time of `result` in seconds, as the Simulator says it.
-pub(crate) fn estimate(result: &JobResult) -> f64 {
+pub fn estimate(result: &JobResult) -> f64 {
     let cut: Vec<Toolpath> = job::cut_mask(result)
         .into_iter()
         .zip(&result.plan.toolpaths)

@@ -6,7 +6,7 @@
 //! shows the most used of its values and its lists the rest.
 
 use egui::{Response, RichText, Ui};
-use flatcraft_core::document::{CutStrategy, WeedLines};
+use flatcraft_core::document::{CutStrategy, Tool, WeedLines};
 use flatcraft_core::numexpr::{Field, Kind};
 use serde_json::{Value, json};
 
@@ -31,6 +31,31 @@ pub const ORDER: &str = "job.order";
 pub const WEEDING: &str = "job.weeding";
 pub const TIPS: &str = "job.tips";
 pub const ADVANCED: &str = "job.advanced";
+
+/// The id of the step section (two or more steps).
+pub const STEP: &str = "job.step";
+/// The accessible name of the step section's header; it shows the step's
+/// name.
+pub const STEP_TITLE: &str = "Step settings";
+/// The step's name field.
+pub const STEP_NAME: &str = "Name";
+/// The step's note field.
+pub const STEP_NOTE: &str = "Note";
+/// The note field's placeholder.
+pub const NOTE_HINT: &str = "What the person does before this step";
+/// The step's tool row.
+pub const TOOL: &str = "Tool";
+/// The step's blade setting row.
+pub const BLADE_SETTING: &str = "Blade setting";
+/// The step's pause switch.
+pub const PAUSE_BEFORE: &str = "Pause before this step";
+/// The step's mat switch.
+pub const MAT_STAYS: &str = "Mat stays loaded after this step";
+
+/// The entry of blade setting `n` in its list.
+pub fn blade_setting_choice(n: u8) -> String {
+    format!("Setting {n}")
+}
 
 /// The titles of the sections, in the panel's order, with their ids.
 pub const SECTIONS: [(&str, &str); 6] = [
@@ -76,12 +101,12 @@ pub fn summary(snap: &Snapshot, dot: Dot, open: bool) -> JobSummary {
         material: snap
             .material
             .as_ref()
-            .map_or(snap.job.primary().material_id.clone(), |m| m.name.clone()),
+            .map_or(snap.step().material_id.clone(), |m| m.name.clone()),
         mat: snap
             .mat
             .as_ref()
             .map_or(snap.job.media_id.clone(), |m| m.name.clone()),
-        strategy: strategy_name(snap.job.primary().strategy).to_string(),
+        strategy: strategy_name(snap.step().strategy).to_string(),
         dot,
         selection: !snap.selection.is_empty(),
         open,
@@ -224,16 +249,34 @@ pub fn panel(
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
+    if several(snap) {
+        step_section(ui, snap, t, actions);
+    }
     machine(ui, snap, t, actions);
     values(ui, st, snap, t, actions);
-    order(ui, snap, actions);
-    weeding(ui, snap, st.sheet_kept, t, actions);
+    // A pen draws every line as it is: no cut order, no weeding.
+    if snap.step().tool == Tool::Blade {
+        order(ui, snap, actions);
+        weeding(ui, snap, st.sheet_kept, t, actions);
+    }
     tips(ui, snap, t);
     advanced(ui, snap, t);
 }
 
 fn run(actions: &mut Vec<Action>, snap: &Snapshot, cmd: &'static str, params: Value) {
     actions.push(Action::run(snap.doc_id, cmd, params));
+}
+
+/// `params` of a `job.set_*` command for the step being edited: the
+/// active step, named so the command never lands on another one.
+pub fn with_step(snap: &Snapshot, mut params: Value) -> Value {
+    params["step"] = json!(snap.active_step.0);
+    params
+}
+
+/// True when the document has two or more steps: the step section shows.
+pub fn several(snap: &Snapshot) -> bool {
+    snap.steps.len() > 1
 }
 
 /// Machine and material: plotter, mat, material, the skipped preset note
@@ -246,7 +289,7 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
     let material = snap
         .material
         .as_ref()
-        .map_or(snap.job.primary().material_id.as_str(), |m| m.name.as_str());
+        .map_or(snap.step().material_id.as_str(), |m| m.name.as_str());
     // A mat the plotter no longer lists: its first mat is used and shown
     // as selected, marked "(fallback)"; picking it makes it the
     // document's own mat.
@@ -330,7 +373,12 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
                 r
             });
             if let Some(id) = picked {
-                run(actions, snap, "job.set_material", json!({ "id": id }));
+                run(
+                    actions,
+                    snap,
+                    "job.set_material",
+                    with_step(snap, json!({ "id": id })),
+                );
             }
             materials::skipped_note(ui, snap, t);
             materials::test_cut_hint(ui, snap, t, actions);
@@ -350,15 +398,15 @@ fn values(
 ) {
     let summary = match &snap.material {
         Some(m) => {
-            let job = &snap.job;
-            let changed = job.primary().speed.is_some_and(|v| v != m.speed)
-                || job.primary().force.is_some_and(|v| v != m.force)
-                || job.primary().passes.is_some_and(|v| v != m.passes);
+            let step = snap.step();
+            let changed = step.speed.is_some_and(|v| v != m.speed)
+                || step.force.is_some_and(|v| v != m.force)
+                || step.passes.is_some_and(|v| v != m.passes);
             let mut s = format!(
                 "Speed {} · Force {} · {}",
-                job.primary().speed.unwrap_or(m.speed),
-                job.primary().force.unwrap_or(m.force),
-                passes_word(job.primary().passes.unwrap_or(m.passes))
+                step.speed.unwrap_or(m.speed),
+                step.force.unwrap_or(m.force),
+                passes_word(step.passes.unwrap_or(m.passes))
             );
             if changed {
                 s.push_str(" · changed");
@@ -383,13 +431,18 @@ fn values(
                 );
                 return;
             };
-            let job = &snap.job;
-            blocks::labels(ui, &["Speed", "Force", "Passes"]);
+            let step = snap.step();
+            let blade_row = several(snap) && step.tool == Tool::Blade;
+            if blade_row {
+                blocks::labels(ui, &["Speed", "Force", "Passes", BLADE_SETTING]);
+            } else {
+                blocks::labels(ui, &["Speed", "Force", "Passes"]);
+            }
             let rows = [
                 (
                     Override::Speed,
                     "Speed",
-                    job.primary().speed.map(u32::from),
+                    step.speed.map(u32::from),
                     u32::from(material.speed),
                     [
                         u32::from(plotter.speed_range[0]),
@@ -399,7 +452,7 @@ fn values(
                 (
                     Override::Force,
                     "Force",
-                    job.primary().force.map(u32::from),
+                    step.force.map(u32::from),
                     u32::from(material.force),
                     [
                         u32::from(plotter.force_range[0]),
@@ -409,7 +462,7 @@ fn values(
                 (
                     Override::Passes,
                     "Passes",
-                    job.primary().passes,
+                    step.passes,
                     material.passes,
                     [plotter.passes_range[0].max(1), plotter.passes_range[1]],
                 ),
@@ -425,7 +478,7 @@ fn values(
                     reset: Action::run(
                         snap.doc_id,
                         "job.set_overrides",
-                        json!({ override_key(which): null }),
+                        with_step(snap, json!({ override_key(which): null })),
                     ),
                 };
                 let setting = match which {
@@ -482,7 +535,7 @@ fn values(
                     st.speed_eleven = over.then(|| Eleven {
                         doc_id: snap.doc_id,
                         plotter_id: snap.job.plotter_id.clone(),
-                        material_id: snap.job.primary().material_id.clone(),
+                        material_id: snap.step().material_id.clone(),
                         speed: range[1],
                     });
                 }
@@ -493,11 +546,14 @@ fn values(
                             actions,
                             snap,
                             "job.set_overrides",
-                            json!({ override_key(which): n }),
+                            with_step(snap, json!({ override_key(which): n })),
                         );
                     }
                 }
                 actions.extend(r.reset);
+            }
+            if blade_row {
+                blade_setting_row(ui, snap, material, actions);
             }
             if eleven_shown(st, snap) {
                 blocks::note(ui, ELEVEN, t.warn_text);
@@ -510,7 +566,7 @@ fn values(
 
 /// Order: the strategy of this document (`job.set_strategy`).
 fn order(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
-    let current = snap.job.primary().strategy;
+    let current = snap.step().strategy;
     blocks::section(
         ui,
         ORDER,
@@ -547,7 +603,10 @@ fn order(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                     actions,
                     snap,
                     "job.set_strategy",
-                    json!({ "strategy": flatcraft_engine::simulate::strategy_name(s) }),
+                    with_step(
+                        snap,
+                        json!({ "strategy": flatcraft_engine::simulate::strategy_name(s) }),
+                    ),
                 );
             }
             blocks::actions_row(ui, "", COMPARE_CARD, |ui| compare_link(ui, actions));
@@ -590,7 +649,7 @@ pub fn weed_lines_key(l: WeedLines) -> &'static str {
 
 /// The summary of the Weeding section.
 pub fn weeding_summary(snap: &Snapshot, sheet_kept: bool) -> String {
-    let w = snap.job.primary().weed;
+    let w = snap.step().weed;
     let mut parts = Vec::new();
     if w.weed_box {
         parts.push(if w.per_object {
@@ -695,7 +754,7 @@ pub fn weeding_rows(
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
-    let w = snap.job.primary().weed;
+    let w = snap.step().weed;
     let mut out = WeedOut::default();
     blocks::labels(
         ui,
@@ -771,7 +830,7 @@ enum WeedKey {
 /// dot and the reset arrow of its row.
 fn weed_source(snap: &Snapshot, key: WeedKey) -> SourceValue {
     use flatcraft_core::document::WeedSettings;
-    let w = snap.job.primary().weed;
+    let w = snap.step().weed;
     let d = WeedSettings::default();
     let mm = |v: f64| format!("{} mm", super::super::tools::trim_number(v));
     let on_off = |v: bool| if v { "on" } else { "off" }.to_string();
@@ -806,7 +865,7 @@ fn weed_source(snap: &Snapshot, key: WeedKey) -> SourceValue {
         label: DEFAULT_SOURCE.into(),
         value,
         changed,
-        reset: Action::run(snap.doc_id, "job.set_weeding", params),
+        reset: Action::run(snap.doc_id, "job.set_weeding", with_step(snap, params)),
     }
 }
 
@@ -826,7 +885,7 @@ impl WeedOut {
 
     fn push(self, actions: &mut Vec<Action>, snap: &Snapshot) {
         for params in self.set {
-            run(actions, snap, "job.set_weeding", params);
+            run(actions, snap, "job.set_weeding", with_step(snap, params));
         }
         actions.extend(self.resets);
     }
@@ -835,7 +894,7 @@ impl WeedOut {
 /// The Box margin row: dimmed while the box and the lines are off.
 fn weed_margin_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
     use flatcraft_core::limits::{MAX_WEED_MARGIN_MM, MIN_WEED_MARGIN_MM};
-    let w = snap.job.primary().weed;
+    let w = snap.step().weed;
     let (v, reset) = weed_mm(
         ui,
         "Box margin",
@@ -850,7 +909,7 @@ fn weed_margin_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
 
 /// The One box per object row: dimmed while the box is off.
 fn weed_per_object_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
-    let w = snap.job.primary().weed;
+    let w = snap.step().weed;
     let (v, reset) = weed_check(
         ui,
         "One box per object",
@@ -865,7 +924,7 @@ fn weed_per_object_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
 /// The Line spacing row: dimmed while the lines are off.
 fn weed_spacing_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
     use flatcraft_core::limits::{MAX_WEED_SPACING_MM, MIN_WEED_SPACING_MM};
-    let w = snap.job.primary().weed;
+    let w = snap.step().weed;
     let (v, reset) = weed_mm(
         ui,
         "Line spacing",
@@ -952,7 +1011,7 @@ fn tips(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
     let name = snap
         .material
         .as_ref()
-        .map_or(snap.job.primary().material_id.as_str(), |m| m.name.as_str());
+        .map_or(snap.step().material_id.as_str(), |m| m.name.as_str());
     let card = format!(
         "Tips that come with {name}: which side goes up and how to weed, and your own notes on the plotter and the material. Your notes go in Settings, in the presets."
     );
@@ -1143,6 +1202,275 @@ pub fn last_time(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
             actions.push(Action::AskOutcome(e.id.clone()));
         }
     }
+}
+
+// ---------------------------------------------------------------- step
+
+/// The card of the step section.
+pub const STEP_CARD: &str = "The settings of the step you work on: its name and colour, the tool in the holder, what you do before it, and whether the job waits. Its material and cut values follow below. Click another step's heading in the Objects list to edit that step.";
+/// The card of the Name row.
+pub const NAME_CARD: &str = "The step's name, as the Objects list, the job and the pause card show it. Name it after what it does, like \"Pen lines\" or \"Kiss cut\". Enter keeps it, Esc keeps the old one.";
+/// The card of the Tool row.
+pub const TOOL_CARD: &str = "What sits in the tool holder for this step. A blade cuts; a pen draws every line once, as it is. When the tool changes from the step before, the job pauses so you can swap it.";
+/// The cards of the tools, in the order Blade, Pen.
+pub const TOOL_CARDS: [&str; 2] = [
+    "Cuts the lines, with the material's overcut, the cut order and weeding.",
+    "Draws every line once, as it is: no overcut, no weeding, no blade tricks. A new pen step starts at force 10 and speed 5.",
+];
+/// The card of the Blade setting row.
+pub const BLADE_SETTING_CARD: &str = "The number to turn the blade cap to for this step, from 1 (shallow) to 10 (deep). FlatCraft does not turn it: the pause before the step reminds you. It starts at the material's blade hint, so set it only when this step cuts deeper or shallower, like a cut through the backing.";
+/// The card of the Note field.
+pub const NOTE_CARD: &str = "What you do by hand before this step, in plain words, like \"Put in the black pen\" or \"Weed, then put on transfer tape\". The job pauses before the step and shows it on the pause card. A note always means a pause.";
+/// The card of the pause switch.
+pub const PAUSE_CARD: &str = "The job waits for you before this step, so you can look at the mat or change something. Off, the step starts by itself right after the step before, as long as nothing needs your hands.";
+/// The card of the mat switch.
+pub const MAT_STAYS_CARD: &str = "The mat stays in the machine after this step, so the next step cuts in exactly the same place. Off, the mat comes out after this step and the pause asks you to load it again.";
+/// Why the mat switch is dimmed on the last step.
+pub const MAT_LAST: &str = "This is the last step: the job ends after it, so there is no next step to keep the mat for. Add a step after it to use this.";
+/// The card of the Colour row.
+pub const COLOUR_CARD: &str = super::super::objects::STEP_COLOUR_CARD;
+
+/// The name of a tool.
+pub fn tool_name(t: Tool) -> &'static str {
+    match t {
+        Tool::Blade => "Blade",
+        Tool::Pen => "Pen",
+    }
+}
+
+/// The step section: name, colour, tool, note, the pause before the step
+/// (not on the first step; dimmed and on while the step needs a hand
+/// action) and the mat after it. Only with two or more steps; its title
+/// is the step's name.
+fn step_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
+    let step = snap.step();
+    let index = snap.steps.iter().position(|r| r.id == step.id.0);
+    let first = index == Some(0);
+    let last = index == Some(snap.steps.len() - 1);
+    let reason = index.and_then(|i| snap.steps[i].hand_action_reason.clone());
+    let pauses = step.pause_before || reason.is_some();
+    let mut parts = vec![tool_name(step.tool).to_string()];
+    if !first {
+        parts.push(
+            if pauses {
+                "pauses before"
+            } else {
+                "starts by itself"
+            }
+            .to_string(),
+        );
+    }
+    if !step.note.trim().is_empty() {
+        parts.push("note".into());
+    }
+    let summary = parts.join(" · ");
+    let id = step.id.0;
+    let doc_id = snap.doc_id;
+    let set = move |params: Value| {
+        let mut p = params;
+        p["id"] = json!(id);
+        Action::run(doc_id, "steps.set", p)
+    };
+    blocks::section_named(
+        ui,
+        STEP,
+        &step.name,
+        STEP_TITLE,
+        STEP_CARD,
+        &summary,
+        true,
+        |ui| {
+            blocks::labels(ui, &[STEP_NAME, "Colour", TOOL]);
+            let mut renamed = None;
+            blocks::row(ui, STEP_NAME, NAME_CARD, None, |ui| {
+                let (r, done) = committed_text(
+                    ui,
+                    egui::Id::unique(("flatcraft-step-name", doc_id, id)),
+                    &step.name,
+                    false,
+                    "",
+                );
+                renamed = done.filter(|n| !n.trim().is_empty());
+                r
+            });
+            if let Some(name) = renamed {
+                actions.push(set(json!({ "name": name.trim() })));
+            }
+            blocks::actions_row(ui, "Colour", COLOUR_CARD, |ui| {
+                ui.spacing_mut().item_spacing.x = metrics::SPACE_2;
+                if let Some(c) = super::super::objects::colour_swatches(
+                    ui,
+                    snap,
+                    t,
+                    "Step colour",
+                    step.colour.0,
+                ) {
+                    actions.push(set(json!({ "colour": c })));
+                }
+            });
+            let tools = [Tool::Blade, Tool::Pen].map(|k| (k, tool_name(k).to_string()));
+            let mut picked = None;
+            blocks::row(ui, TOOL, TOOL_CARD, None, |ui| {
+                let (r, p) = combo(
+                    ui,
+                    TOOL,
+                    tool_name(step.tool),
+                    &tools,
+                    &TOOL_CARDS,
+                    Some(&step.tool),
+                    Some(&step.tool),
+                    true,
+                );
+                picked = p;
+                r
+            });
+            if let Some(k) = picked {
+                let key = match k {
+                    Tool::Blade => "blade",
+                    Tool::Pen => "pen",
+                };
+                actions.push(set(json!({ "tool": key })));
+            }
+            ui.add_space(metrics::SPACE_4);
+            // Painted, so only the field reads as "Note".
+            let galley =
+                ui.painter()
+                    .layout_no_wrap(STEP_NOTE.to_string(), metrics::body(), t.text_dim);
+            let (rect, r) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+            ui.painter().galley(rect.left_top(), galley, t.text_dim);
+            groups::card(&r, STEP_NOTE, NOTE_CARD, None, false);
+            ui.add_space(metrics::SPACE_2);
+            let (r, note) = committed_text(
+                ui,
+                egui::Id::unique(("flatcraft-step-note", doc_id, id)),
+                &step.note,
+                true,
+                NOTE_HINT,
+            );
+            set_name(ui, &r, STEP_NOTE);
+            groups::card(&r, STEP_NOTE, NOTE_CARD, None, false);
+            if let Some(note) = note {
+                actions.push(set(json!({ "note": note })));
+            }
+            ui.add_space(metrics::SPACE_4);
+            if !first {
+                let r = blocks::switch_row(ui, PAUSE_BEFORE, PAUSE_CARD, pauses, reason.as_deref());
+                if r.clicked() && reason.is_none() {
+                    actions.push(set(json!({ "pause_before": !pauses })));
+                }
+            }
+            let why = last.then_some(MAT_LAST);
+            let r = blocks::switch_row(ui, MAT_STAYS, MAT_STAYS_CARD, step.mat_stays_loaded, why);
+            if r.clicked() && why.is_none() {
+                actions.push(set(json!({ "mat_stays_loaded": !step.mat_stays_loaded })));
+            }
+        },
+        None,
+    );
+}
+
+/// A text field that sends its text once it is done: on Enter (one line)
+/// or when it loses the keyboard, and only when the text changed. Esc
+/// keeps the old text. While it has the keyboard it keeps what is typed;
+/// otherwise it shows `current`, so an undo or an agent's change shows at
+/// once. Returns the field and the text to send.
+fn committed_text(
+    ui: &mut Ui,
+    id: egui::Id,
+    current: &str,
+    multiline: bool,
+    hint: &str,
+) -> (Response, Option<String>) {
+    let mut text: String = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(id))
+        .unwrap_or_else(|| current.to_string());
+    let edit = if multiline {
+        egui::TextEdit::multiline(&mut text).desired_rows(3)
+    } else {
+        egui::TextEdit::singleline(&mut text)
+    };
+    let r = ui.add(
+        edit.id(id.with("field"))
+            .hint_text(hint)
+            .desired_width(ui.available_width()),
+    );
+    let mut done = None;
+    if r.lost_focus() {
+        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if !escaped && text != current {
+            done = Some(text);
+        }
+        ui.ctx().data_mut(|d| d.remove::<String>(id));
+    } else if r.has_focus() {
+        ui.ctx().data_mut(|d| d.insert_temp(id, text));
+    } else {
+        ui.ctx().data_mut(|d| d.remove::<String>(id));
+    }
+    (r, done)
+}
+
+/// The step's blade setting (blade steps of a document of several
+/// steps): a list of 1 to 10 and the material's hint, with the change dot
+/// and the reset arrow against the material.
+fn blade_setting_row(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    material: &flatcraft_device::MaterialProfile,
+    actions: &mut Vec<Action>,
+) {
+    let step = snap.step();
+    let hint = material
+        .blade_depth_hint
+        .as_deref()
+        .map(flatcraft_engine::jobs::state::blade_setting)
+        .filter(|h| !h.is_empty());
+    let from_material = match &hint {
+        Some(h) => format!("From the material ({h})"),
+        None => "From the material (none)".to_string(),
+    };
+    let mut choices: Vec<(Option<u8>, String)> = vec![(None, from_material.clone())];
+    choices.extend((1..=10u8).map(|n| (Some(n), blade_setting_choice(n))));
+    let shown = match step.blade_setting {
+        Some(n) => blade_setting_choice(n),
+        None => from_material,
+    };
+    let changed = step
+        .blade_setting
+        .is_some_and(|n| hint.as_deref() != Some(n.to_string().as_str()));
+    let source = SourceValue {
+        label: format!("the material {}", material.name),
+        value: hint.clone().unwrap_or_else(|| "no setting".into()),
+        changed,
+        reset: Action::run(
+            snap.doc_id,
+            "steps.set",
+            json!({ "id": step.id.0, "blade_setting": null }),
+        ),
+    };
+    let mut picked = None;
+    let r = blocks::row(ui, BLADE_SETTING, BLADE_SETTING_CARD, Some(source), |ui| {
+        let (r, p) = combo(
+            ui,
+            BLADE_SETTING,
+            &shown,
+            &choices,
+            &[],
+            Some(&step.blade_setting),
+            Some(&step.blade_setting),
+            true,
+        );
+        picked = p;
+        r
+    });
+    if let Some(v) = picked {
+        actions.push(Action::run(
+            snap.doc_id,
+            "steps.set",
+            json!({ "id": step.id.0, "blade_setting": v }),
+        ));
+    }
+    actions.extend(r.reset);
 }
 
 #[cfg(test)]

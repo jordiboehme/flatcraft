@@ -153,6 +153,174 @@ impl std::fmt::Debug for PlanWorker {
     }
 }
 
+/// The document, its revision and the profiles' revision the times of
+/// the steps are worked out for.
+pub type EstimateKey = (u64, u64, u64);
+
+/// The input of every step of one document state, in cut order, for the
+/// time of each step ([`Estimates`]).
+#[derive(Debug, Clone)]
+pub struct StepInputs {
+    pub key: EstimateKey,
+    pub inputs: Vec<(u32, Result<JobInput, CommandError>)>,
+}
+
+/// The time of one step: `None` while it is worked out, `Some(None)` when
+/// the step has nothing to cut or cannot be planned, else its seconds.
+pub type StepTime = Option<Option<f64>>;
+
+/// What the estimate worker gives back for one step: its time and plan,
+/// `None` when it has nothing to cut or cannot be planned.
+type StepPlanned = (EstimateKey, u32, Option<(f64, Arc<JobResult>)>);
+
+/// The estimated time of each step of a document of several steps, worked
+/// out on a worker of its own: each step is planned as the Cut workspace
+/// plans the active step, and its time is the one a job freezes
+/// (`flatcraft_engine::jobs::freeze::estimate`). The plans of the other
+/// steps are drawn under the active step's in the preview. A document of
+/// one step has none: its plan is the job.
+#[derive(Default)]
+pub struct Estimates {
+    key: Option<EstimateKey>,
+    times: Vec<(u32, StepTime)>,
+    plans: Vec<(u32, Arc<JobResult>)>,
+    rx: Option<std::sync::mpsc::Receiver<StepPlanned>>,
+}
+
+impl Clone for Estimates {
+    /// A copy keeps the times and starts idle.
+    fn clone(&self) -> Self {
+        Self {
+            key: self.key,
+            times: self.times.clone(),
+            plans: self.plans.clone(),
+            rx: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for Estimates {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Estimates")
+            .field("key", &self.key)
+            .field("times", &self.times)
+            .field("running", &self.rx.is_some())
+            .finish()
+    }
+}
+
+impl Estimates {
+    /// The document state the times belong to (or are worked out for).
+    pub fn key(&self) -> Option<EstimateKey> {
+        self.key
+    }
+
+    /// True while a step's time is still worked out.
+    pub fn busy(&self) -> bool {
+        self.rx.is_some()
+    }
+
+    /// The time of each step of the document state `key`, in cut order,
+    /// `None` when they belong to another state.
+    pub fn of(&self, key: EstimateKey) -> Option<&[(u32, StepTime)]> {
+        (self.key == Some(key)).then_some(self.times.as_slice())
+    }
+
+    /// The plans of the steps of the document state `key` other than
+    /// `active`, in cut order, as far as they are built.
+    pub fn other_plans(&self, key: EstimateKey, active: u32) -> Vec<&Arc<JobResult>> {
+        if self.key != Some(key) {
+            return Vec::new();
+        }
+        self.times
+            .iter()
+            .filter(|(id, _)| *id != active)
+            .filter_map(|(id, _)| self.plans.iter().find(|(i, _)| i == id))
+            .map(|(_, p)| p)
+            .collect()
+    }
+
+    /// Works out the times of `inputs` with `builder`, one step after the
+    /// other, off the UI thread. The times of an older state are dropped
+    /// (its worker stops at its next step).
+    fn ask(&mut self, ctx: &egui::Context, inputs: StepInputs, builder: PlanBuilder) {
+        let key = inputs.key;
+        self.key = Some(key);
+        self.plans.clear();
+        self.times = inputs
+            .inputs
+            .iter()
+            .map(|(id, input)| (*id, input.is_err().then_some(None)))
+            .collect();
+        let work: Vec<(u32, JobInput)> = inputs
+            .inputs
+            .into_iter()
+            .filter_map(|(id, input)| Some((id, input.ok()?)))
+            .collect();
+        self.rx = None;
+        if work.is_empty() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let repaint = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("flatcraft-estimates".into())
+            .spawn(move || {
+                for (id, input) in work {
+                    let time = builder(&input).ok().map(|r| {
+                        let s = flatcraft_engine::jobs::freeze::estimate(&r);
+                        (s, Arc::new(r))
+                    });
+                    if tx.send((key, id, time)).is_err() {
+                        return;
+                    }
+                    repaint.request_repaint();
+                }
+            });
+        if spawned.is_ok() {
+            self.rx = Some(rx);
+        } else {
+            eprintln!("flatcraft: cannot start the estimate worker");
+            self.settle();
+        }
+    }
+
+    /// Takes the times the worker finished.
+    fn poll(&mut self) {
+        let Some(rx) = &self.rx else {
+            return;
+        };
+        loop {
+            match rx.try_recv() {
+                Ok((key, id, done)) => {
+                    if self.key == Some(key)
+                        && let Some((_, t)) = self.times.iter_mut().find(|(i, _)| *i == id)
+                    {
+                        *t = Some(done.as_ref().map(|(s, _)| *s));
+                        if let Some((_, plan)) = done {
+                            self.plans.push((id, plan));
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                // Done, or the worker died: a step without a time has none.
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.settle();
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Ends the work: a step still without a time gets none.
+    fn settle(&mut self) {
+        self.rx = None;
+        for (_, t) in &mut self.times {
+            t.get_or_insert(None);
+        }
+    }
+}
+
 /// What the Cut canvas shows of the planned cut (the Cut bar's Show
 /// group). Session state, not preferences; the grid is Prepare's
 /// `show_grid`, shared by both workspaces.
@@ -247,6 +415,8 @@ pub struct CutState {
     /// Cut selected only's own gate, for its own document only
     /// (`take_pending_selected`).
     pub pending_selected: Option<(u64, Vec<u64>)>,
+    /// The time of each step of a document of several steps.
+    pub estimates: Estimates,
 }
 
 impl Default for CutState {
@@ -277,6 +447,7 @@ impl Default for CutState {
             machine_pick: HashMap::new(),
             machine_cache: None,
             pending_selected: None,
+            estimates: Estimates::default(),
         }
     }
 }
@@ -342,6 +513,11 @@ impl CutState {
         self.worker.running.is_some() || self.worker.queued.is_some()
     }
 
+    /// True while the time of the steps is worked out.
+    pub fn estimating(&self) -> bool {
+        self.estimates.busy()
+    }
+
     /// How many plans were built, for tests.
     pub fn plans_built(&self) -> usize {
         self.worker.built
@@ -367,7 +543,12 @@ impl CutState {
         deadline: std::time::Instant,
     ) -> Option<(u64, u64, JobInput)> {
         self.transport = snap.plotter.as_ref().map(|p| p.transport.clone());
-        match &snap.job_input {
+        if let Some(inputs) = &snap.step_inputs {
+            self.estimates
+                .ask(ctx, inputs.clone(), self.worker.builder.clone());
+        }
+        self.estimates.poll();
+        match &snap.step_input {
             None => {}
             Some(Ok(input)) => {
                 let current = |k: &Option<(u64, JobInput)>| {
@@ -410,6 +591,7 @@ impl CutState {
     /// a snapshot and without waiting: for frames that show no document
     /// (Home), so a plan never stays running there.
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<(u64, u64, JobInput)> {
+        self.estimates.poll();
         self.pump(ctx, std::time::Instant::now())
     }
 
@@ -1006,6 +1188,129 @@ pub const DETAILS: &str = "cut.details";
 /// The card of the Details section.
 pub const DETAILS_CARD: &str = "The numbers of the planned cut, what the lines on the mat mean, your project notes, and help when a cut went wrong.";
 
+/// The name of the step picker's row of the step `name`.
+pub fn step_pick_label(name: &str) -> String {
+    format!("Plan of {name}")
+}
+
+/// The name of the step picker's total time row.
+pub const TOTAL_TIME: &str = "Total time";
+
+/// The card of a row of the step picker.
+pub const STEP_PICK_CARD: &str = "Shows the plan of this step on the mat and in this panel, and makes it the step the Cut bar changes. Each step cuts only its own objects, with its own material and settings. The time is an estimate for this step alone.";
+
+/// The card of the total time row.
+pub const TOTAL_TIME_CARD: &str = "About how long the whole job takes on the plotter: every step, one after the other, without the pauses where you change something. It is an estimate from a rough speed model until the plotter is measured.";
+
+/// Why a step has no time: it has nothing to cut, or its plan has a
+/// problem.
+pub const NO_TIME_CARD: &str =
+    "This step has no time: it has nothing to cut, or its plan has a problem. Pick it to see why.";
+
+/// The text of a step's time: "45 s", "..." while it is worked out, "-"
+/// when it has none.
+pub fn step_time_text(t: StepTime) -> String {
+    match t {
+        None => "...".to_string(),
+        Some(None) => "-".to_string(),
+        Some(Some(s)) => super::simulate::time_text(s),
+    }
+}
+
+/// The step picker at the top of the Cut panel of a document of several
+/// steps: a row per step in cut order, in its colour, with its estimated
+/// time; a click makes that step active, so its plan shows. Under it the
+/// time of the whole job.
+fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
+    let key = (snap.doc_id, snap.doc_rev, snap.profiles_rev);
+    let times = st.estimates.of(key);
+    let time_of = |id: u32| -> StepTime {
+        times
+            .and_then(|ts| ts.iter().find(|(i, _)| *i == id))
+            .and_then(|(_, t)| *t)
+    };
+    let font = metrics::body();
+    for step in &snap.steps {
+        let colour = canvas::step_rgb(t, step.colour, snap.mat_colour);
+        let (rect, row) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), metrics::ROW),
+            Sense::click(),
+        );
+        let label = step_pick_label(&step.name);
+        row.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::accesskit::Role::Button,
+                true,
+                step.active,
+                label.clone(),
+            )
+        });
+        let time = step_time_text(time_of(step.id));
+        if ui.is_rect_visible(rect) {
+            let fill = if step.active {
+                colour.gamma_multiply(0.2)
+            } else if row.hovered() {
+                t.surface
+            } else {
+                Color32::TRANSPARENT
+            };
+            let p = ui.painter();
+            p.rect_filled(rect, t.radius, fill);
+            let dot = egui::pos2(
+                rect.left() + metrics::SPACE_8 + metrics::ICON_COMPACT / 2.0,
+                rect.center().y,
+            );
+            p.circle_filled(dot, metrics::ICON_COMPACT / 3.0, colour);
+            let right = p.text(
+                egui::pos2(rect.right() - metrics::SPACE_8, rect.center().y),
+                Align2::RIGHT_CENTER,
+                &time,
+                font.clone(),
+                t.text_dim,
+            );
+            let left = dot.x + metrics::ICON_COMPACT / 2.0 + metrics::SPACE_4;
+            blocks::one_line(
+                p,
+                &step.name,
+                font.clone(),
+                t.text,
+                egui::pos2(left, rect.center().y),
+                (right.left() - metrics::SPACE_8 - left).max(0.0),
+                egui::Align::Min,
+            );
+        }
+        let row = row.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let card = if time == "-" {
+            format!("{STEP_PICK_CARD} {NO_TIME_CARD}")
+        } else {
+            STEP_PICK_CARD.to_string()
+        };
+        super::groups::card(&row, &step.name, &card, None, false);
+        if row.clicked() && !step.active {
+            actions.push(Action::run(
+                snap.doc_id,
+                "steps.show",
+                serde_json::json!({ "id": step.id, "active": true }),
+            ));
+        }
+    }
+    ui.add_space(metrics::SPACE_4);
+    let all: Vec<StepTime> = snap.steps.iter().map(|s| time_of(s.id)).collect();
+    let total = if all.iter().any(Option::is_none) {
+        None
+    } else {
+        Some(all.iter().flatten().flatten().copied().reduce(|a, b| a + b))
+    };
+    blocks::labels(ui, &[TOTAL_TIME]);
+    blocks::data_row(
+        ui,
+        TOTAL_TIME,
+        TOTAL_TIME_CARD,
+        &step_time_text(total),
+        None,
+    );
+}
+
 /// The heading of the Cut panel, and of the simulation view in it.
 pub const PANEL_TITLE: &str = "Cut";
 pub const SIMULATION_TITLE: &str = "Simulation";
@@ -1093,6 +1398,10 @@ fn cut_panel(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut
     let note = planning.then_some((PLANNING, PLANNING_CARD));
     if rails::header_with_note(ui, SidePanel::Cut, Side::Right, PANEL_TITLE, note) {
         app.ui.prepare.panels.set_collapsed(SidePanel::Cut, true);
+    }
+    if snap.steps.len() > 1 {
+        step_picker(ui, &app.ui.cut, snap, &app.tokens, actions);
+        ui.add_space(metrics::SPACE_8);
     }
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
         send_block(ui, &app.ui.cut, snap, &app.tokens, actions);
@@ -1591,14 +1900,19 @@ pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
         return Err(NO_MATERIAL);
     }
     match &st.plan {
-        Some(Err(_)) if st.nothing_to_cut => return Err(NOTHING_TO_SEND),
+        // With several steps, Send sends them all: an empty active step
+        // stops nothing while another step has something to cut.
+        Some(Err(_)) if st.nothing_to_cut && !other_steps_cut(st, snap) => {
+            return Err(NOTHING_TO_SEND);
+        }
+        Some(Err(_)) if st.nothing_to_cut => {}
         // An export machine has no plotter plan: its file is written.
         Some(Err(_)) if st.export_only(snap) => {}
         Some(Err(_)) => return Err(FIX_FIRST),
         None => return Err(PLANNING_SEND),
         Some(Ok(_)) => {}
     }
-    let shown = match (&st.plan_key, &snap.job_input) {
+    let shown = match (&st.plan_key, &snap.step_input) {
         (Some((d, shown)), Some(Ok(now))) => *d == snap.doc_id && shown == now,
         _ => false,
     };
@@ -1615,6 +1929,17 @@ pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
         return Err(NO_MACHINE);
     }
     Ok(())
+}
+
+/// True when a step other than the active one has something to cut, by
+/// the times of the steps (only a document of several steps has them).
+fn other_steps_cut(st: &CutState, snap: &Snapshot) -> bool {
+    let key = (snap.doc_id, snap.doc_rev, snap.profiles_rev);
+    st.estimates.of(key).is_some_and(|times| {
+        times
+            .iter()
+            .any(|(id, t)| *id != snap.active_step.0 && matches!(t, Some(Some(_))))
+    })
 }
 
 /// The line under the Send button when it can be pressed, for a file, a
@@ -2169,7 +2494,7 @@ pub const WEEDING_OFF: &str = "Weeding is off. Turn it on in the Cut bar's Weedi
 /// with a closed cut): the plan's own rule when the plan is current for
 /// `snap`, else the document's guess ([`settings::sheet_kept`]).
 pub fn sheet_kept_now(cut: &CutState, snap: &Snapshot) -> bool {
-    match (&snap.job_input, cut.job()) {
+    match (&snap.step_input, cut.job()) {
         (Some(Ok(_)), Some(job)) => job.plan.kept.sheet_kept_besides(|_| false),
         _ => settings::sheet_kept(snap),
     }
@@ -2179,7 +2504,7 @@ pub fn sheet_kept_now(cut: &CutState, snap: &Snapshot) -> bool {
 /// weeding is off, or an object keeps the sheet so nothing is waste to
 /// weed.
 pub fn weed_why(snap: &Snapshot, sheet_kept: bool) -> Option<&'static str> {
-    if !snap.job.primary().weed.any() {
+    if !snap.step().weed.any() {
         Some(WEEDING_OFF)
     } else if sheet_kept {
         Some(settings::SHEET_KEPT_NO_WEEDING)
@@ -2346,6 +2671,31 @@ fn draw_previous(painter: &egui::Painter, view: &CanvasView, job: &JobResult, co
     }
 }
 
+/// The cut lines of another step's plan, under the active step's: each in
+/// its step's colour, without travel or order marks (those belong to the
+/// plan shown). Weed paths follow the Show group.
+fn draw_step_lines(
+    painter: &egui::Painter,
+    view: &CanvasView,
+    job: &JobResult,
+    (contrast, weed): (Color32, Color32),
+    steps: &HashMap<u64, (Color32, bool)>,
+    show: CutShow,
+) {
+    for tp in job.cut_toolpaths() {
+        if tp.kind == flatcraft_path::ToolpathKind::Weed && !show.weed {
+            continue;
+        }
+        let Some((ink, _)) = steps.get(&tp.source.object.0).copied() else {
+            continue;
+        };
+        let look = plan_look(flatcraft_engine::preview::plan_line(tp.kind));
+        let colour = plan_colour(look, (contrast, ink, weed));
+        let pts = screen_polyline(view, &tp.points);
+        plan_stroke(painter, &pts, look, colour, look.width);
+    }
+}
+
 fn cut_canvas(
     ui: &mut Ui,
     rect: Rect,
@@ -2423,6 +2773,20 @@ fn cut_canvas(
     // simulation, which shows only what the knife does.
     if !sim_view {
         canvas::draw_pattern_numbers(&painter, snap, &view, t, true, None, |_| None);
+    }
+    if !sim_view && snap.several_steps() {
+        let key = (snap.doc_id, snap.doc_rev, snap.profiles_rev);
+        let inks = step_inks(snap, t, mat_rgb);
+        for plan in st.estimates.other_plans(key, snap.active_step.0) {
+            draw_step_lines(
+                &painter,
+                &view,
+                plan,
+                (contrast, canvas::weed_rgb(mat_rgb, t)),
+                &inks,
+                st.show,
+            );
+        }
     }
     if sim_view {
         sim_canvas(ui, &painter, rect, snap, st, t, (mat_rgb, contrast));

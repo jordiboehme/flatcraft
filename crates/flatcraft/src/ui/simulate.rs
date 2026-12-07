@@ -87,8 +87,8 @@ type Compared = (CompareKey, Runs);
 type Simulated = (SimKey, Result<SimRun, CommandError>);
 
 /// The document state a strategy comparison is valid for: the document,
-/// its revision and the profiles' revision.
-type CompareKey = (u64, u64, u64);
+/// its revision, the profiles' revision and the step it simulates.
+type CompareKey = (u64, u64, u64, u32);
 
 /// A worst spot as the window shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -269,18 +269,19 @@ pub fn key_of(snap: &Snapshot) -> SimKey {
         doc_id: snap.doc_id,
         doc_revision: snap.doc_rev,
         profiles_revision: snap.profiles_rev,
-        strategy: snap
-            .job
-            .step(snap.active_step)
-            .unwrap_or_else(|| snap.job.primary())
-            .strategy,
+        strategy: snap.step().strategy,
         grid: SimGrid::Device,
         step: snap.active_step,
     }
 }
 
 fn compare_key(snap: &Snapshot) -> CompareKey {
-    (snap.doc_id, snap.doc_rev, snap.profiles_rev)
+    (
+        snap.doc_id,
+        snap.doc_rev,
+        snap.profiles_rev,
+        snap.active_step.0,
+    )
 }
 
 fn internal() -> CommandError {
@@ -2010,7 +2011,7 @@ fn compare(ui: &mut Ui, st: &mut SimState, snap: &Snapshot, t: &Tokens, actions:
         }
     };
     // One small block per strategy, so the panel keeps its width.
-    let own = snap.job.primary().strategy;
+    let own = snap.step().strategy;
     for run in &runs {
         let name = super::settings_window::strategy_name(run.strategy);
         let mine = run.strategy == own;
@@ -2057,9 +2058,12 @@ fn compare(ui: &mut Ui, st: &mut SimState, snap: &Snapshot, t: &Tokens, actions:
                             actions.push(Action::Run {
                                 doc_id: snap.doc_id,
                                 command: "job.set_strategy",
-                                params: serde_json::json!({
-                                    "strategy": simulate::strategy_name(run.strategy)
-                                }),
+                                params: super::inspector::job::with_step(
+                                    snap,
+                                    serde_json::json!({
+                                        "strategy": simulate::strategy_name(run.strategy)
+                                    }),
+                                ),
                             });
                         }
                     });

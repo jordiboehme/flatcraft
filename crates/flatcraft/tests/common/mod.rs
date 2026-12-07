@@ -191,6 +191,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("source check", app.source_check_job.is_some()),
         ("shapes", app.ui.prepare.cache.building() > 0),
         ("plan", app.ui.cut.planning()),
+        ("step estimates", app.ui.cut.estimating()),
         ("simulation", app.ui.cut.sim.busy()),
         ("kept", app.ui.cut.kept.pending()),
         ("long command", app.long.busy()),
@@ -208,13 +209,14 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
     .collect()
 }
 
-/// The workers whose results land in the window (the plan, the
-/// simulation, the kept mask, a long command, the hints, the canvas's cut
+/// The workers whose results land in the window (the plan, the step
+/// estimates, the simulation, the kept mask, a long command, the hints, the canvas's cut
 /// geometry, the stencil check, the Offset card's preview, the bridge
 /// preview, the clipboard worker): a test waits for them before it reads
 /// what they change.
 pub fn landing(app: &FlatCraftApp) -> bool {
     app.ui.cut.planning()
+        || app.ui.cut.estimating()
         || app.ui.cut.sim.busy()
         || app.ui.cut.kept.pending()
         || app.long.busy()
