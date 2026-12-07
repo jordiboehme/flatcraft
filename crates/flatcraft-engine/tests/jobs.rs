@@ -785,13 +785,15 @@ fn the_first_check_compares_with_what_the_machine_remembers() {
     let paper = b.s.profiles.material("copy-paper").unwrap().name;
     let id = b.submit("Bench", "rocket");
     let check = b.wait_waiting(id);
-    // Before the first step no step left the mat in: the mat is loaded
-    // as the card's mat line says, with no hand action of its own.
+    // The machine remembers another mat: it comes out for this one.
+    let to = check.mat.clone();
+    assert_ne!(to, "Mat 12x24");
     assert_eq!(
         check.hand_actions,
         [
             "Take out the pen and put in the blade (set to 2).".to_string(),
             format!("Load {paper} instead of {vinyl}."),
+            format!("Unload the mat, then load it again with {to}."),
         ]
     );
     assert!(
@@ -804,6 +806,7 @@ fn the_first_check_compares_with_what_the_machine_remembers() {
     b.wait_done(id);
     let next = b.submit("Bench", "again");
     let again = b.wait_waiting(next);
+    // The same mat as remembered: no mat line.
     assert!(again.hand_actions.is_empty(), "{:?}", again.hand_actions);
     assert!(
         again.machine_changes.is_empty(),

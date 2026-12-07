@@ -33,6 +33,7 @@ pub(crate) struct Next<'a> {
     pub material_id: &'a str,
     /// The material's name.
     pub material: &'a str,
+    pub mat_id: &'a str,
     /// The mat's name.
     pub mat: &'a str,
     /// Whether the step before keeps the mat loaded; `None` for the first
@@ -40,19 +41,62 @@ pub(crate) struct Next<'a> {
     pub mat_kept: Option<bool>,
 }
 
-/// The hand actions of `next` after `before`, in order: the note as
-/// written, the tool swap, the blade cap, the material and the mat. Only
-/// those that apply; nothing is said about what `before` does not know.
-pub(crate) fn actions(before: &Setup, next: &Next<'_>) -> Vec<String> {
+/// What kind of thing a hand action asks of the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionKind {
+    /// The step's note.
+    Note,
+    /// The pen and the blade swap places.
+    Tool,
+    /// The blade cap turns to another setting.
+    BladeCap,
+    /// Another material, or the sheet changed on the mat.
+    Material,
+    /// The mat comes out and goes in again.
+    ReloadMat,
+    /// The mat stays in (said only along with another action).
+    LeaveMat,
+}
+
+impl ActionKind {
+    /// The short phrase of the refusal to turn the pause off
+    /// ([`pause_reason`]).
+    pub fn phrase(self) -> &'static str {
+        match self {
+            Self::Note => "do what the step's note says",
+            Self::Tool => "swap the tool",
+            Self::BladeCap => "turn the blade cap",
+            Self::Material => "change the material",
+            Self::ReloadMat => "reload the mat",
+            Self::LeaveMat => "leave the mat in the machine",
+        }
+    }
+}
+
+/// "This step needs you to {phrase of the first hand action} first, so
+/// FlatCraft has to pause.", or `None` without hand actions.
+pub fn pause_reason(actions: &[(ActionKind, String)]) -> Option<String> {
+    let (kind, _) = actions.first()?;
+    Some(format!(
+        "This step needs you to {} first, so FlatCraft has to pause.",
+        kind.phrase()
+    ))
+}
+
+/// The hand actions of `next` after `before`, in order, each with its
+/// kind: the note as written, the tool swap, the blade cap, the material
+/// and the mat. Only those that apply; nothing is said about what
+/// `before` does not know.
+pub(crate) fn actions(before: &Setup, next: &Next<'_>) -> Vec<(ActionKind, String)> {
     let mut out = Vec::new();
     let note = next.note.trim();
     if !note.is_empty() {
-        out.push(note.to_string());
+        out.push((ActionKind::Note, note.to_string()));
     }
     let tool = next.tool.tool();
     let tool_changed = before.tool.is_some_and(|t| t != tool);
     if tool_changed {
-        out.push(match next.tool {
+        let text = match next.tool {
             ToolLine::Blade { setting: Some(n) } => {
                 format!("Take out the pen and put in the blade (set to {n}).")
             }
@@ -60,39 +104,57 @@ pub(crate) fn actions(before: &Setup, next: &Next<'_>) -> Vec<String> {
                 "Take out the pen and put in the blade.".to_string()
             }
             ToolLine::Pen => "Take out the blade and put in the pen.".to_string(),
-        });
+        };
+        out.push((ActionKind::Tool, text));
     }
     if !tool_changed
         && tool == Tool::Blade
         && let (Some(a), Some(b)) = (before.blade.as_deref(), next.tool.setting())
         && a != b
     {
-        out.push(format!("Turn the blade cap from {a} to {b}."));
+        out.push((
+            ActionKind::BladeCap,
+            format!("Turn the blade cap from {a} to {b}."),
+        ));
     }
     if let Some(a) = &before.material_id
         && a != next.material_id
     {
-        if next.mat_kept == Some(true) {
-            out.push(format!("The sheet is now {}.", next.material));
+        let text = if next.mat_kept == Some(true) {
+            format!("The sheet is now {}.", next.material)
         } else {
             let a = before.material.as_deref().unwrap_or(a);
-            out.push(format!("Load {} instead of {a}.", next.material));
-        }
+            format!("Load {} instead of {a}.", next.material)
+        };
+        out.push((ActionKind::Material, text));
     }
+    let reload = || {
+        (
+            ActionKind::ReloadMat,
+            format!("Unload the mat, then load it again with {}.", next.mat),
+        )
+    };
     match next.mat_kept {
-        Some(true) if !out.is_empty() => out.push(LEAVE_MAT.to_string()),
-        Some(false) => out.push(format!(
-            "Unload the mat, then load it again with {}.",
-            next.mat
-        )),
+        Some(true) if !out.is_empty() => {
+            out.push((ActionKind::LeaveMat, LEAVE_MAT.to_string()));
+        }
+        Some(false) => out.push(reload()),
+        // The first step: another mat than the machine remembers.
+        None if before.mat_id.as_deref().is_some_and(|m| m != next.mat_id) => {
+            out.push(reload());
+        }
         _ => {}
     }
     out
 }
 
-/// What the person does by hand before step `i` of `job`, with `before`
-/// what the machine holds then ([`actions`]).
-pub fn hand_actions(before: &Setup, job: &FrozenJob, i: usize) -> Vec<String> {
+/// The sentences of `actions`.
+pub(crate) fn sentences(actions: Vec<(ActionKind, String)>) -> Vec<String> {
+    actions.into_iter().map(|(_, t)| t).collect()
+}
+
+/// The hand actions of step `i` of `job` with their kinds.
+fn kinds(before: &Setup, job: &FrozenJob, i: usize) -> Vec<(ActionKind, String)> {
     let step = &job.steps[i];
     actions(
         before,
@@ -101,10 +163,17 @@ pub fn hand_actions(before: &Setup, job: &FrozenJob, i: usize) -> Vec<String> {
             tool: &step.tool,
             material_id: &step.step.material_id,
             material: &step.material,
+            mat_id: &job.mat_id,
             mat: &job.mat,
             mat_kept: (i > 0).then(|| job.steps[i - 1].step.mat_stays_loaded),
         },
     )
+}
+
+/// What the person does by hand before step `i` of `job`, with `before`
+/// what the machine holds then ([`actions`]).
+pub fn hand_actions(before: &Setup, job: &FrozenJob, i: usize) -> Vec<String> {
+    sentences(kinds(before, job, i))
 }
 
 /// What FlatCraft changes on its own from `before` to step `i` of `job`:

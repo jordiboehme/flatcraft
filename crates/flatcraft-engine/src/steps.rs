@@ -9,7 +9,7 @@ use flatcraft_core::document::{Document, ObjectId, Step, StepId};
 use flatcraft_device::ProfileStore;
 
 use crate::jobs::ToolLine;
-use crate::jobs::check::{Next, actions};
+use crate::jobs::check::{ActionKind, Next, actions, pause_reason, sentences};
 use crate::jobs::state::Setup;
 use crate::session::CommandError;
 
@@ -213,6 +213,19 @@ fn tool_and_material(profiles: &ProfileStore, step: &Step) -> (ToolLine, String)
 /// the machine holds before a job is not known here. Empty for a step
 /// that does not exist.
 pub fn hand_actions_of(doc: &Document, profiles: &ProfileStore, id: StepId) -> Vec<String> {
+    sentences(kinds_of(doc, profiles, id))
+}
+
+/// Why the pause before step `id` of `doc` cannot be turned off: "This
+/// step needs you to {what} first, so FlatCraft has to pause.", or `None`
+/// when the step needs no hand action. `steps.set` refuses with it, and
+/// `steps.list` lists it as `hand_action_reason`.
+pub fn hand_action_reason(doc: &Document, profiles: &ProfileStore, id: StepId) -> Option<String> {
+    pause_reason(&kinds_of(doc, profiles, id))
+}
+
+/// [`hand_actions_of`] with the kind of each action.
+fn kinds_of(doc: &Document, profiles: &ProfileStore, id: StepId) -> Vec<(ActionKind, String)> {
     let Some(i) = doc.job.index_of(id) else {
         return Vec::new();
     };
@@ -253,26 +266,11 @@ pub fn hand_actions_of(doc: &Document, profiles: &ProfileStore, id: StepId) -> V
             tool: &tool,
             material_id: &step.material_id,
             material: &material,
+            mat_id: &doc.job.media_id,
             mat: &mat,
             mat_kept,
         },
     )
-}
-
-/// The refusal of turning the pause off before a step with the hand
-/// actions `actions`, or `None` when it has none: "This step needs you to
-/// {the first hand action} first, so FlatCraft has to pause."
-pub fn pause_refusal(actions: &[String]) -> Option<String> {
-    let first = actions.first()?;
-    let text = first.trim_end().trim_end_matches('.');
-    let mut chars = text.chars();
-    let lowered: String = match chars.next() {
-        Some(c) => c.to_lowercase().chain(chars).collect(),
-        None => String::new(),
-    };
-    Some(format!(
-        "This step needs you to {lowered} first, so FlatCraft has to pause."
-    ))
 }
 
 /// Turns the pause back on before every step of `doc` that asks a hand
