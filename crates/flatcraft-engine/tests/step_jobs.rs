@@ -529,3 +529,204 @@ fn a_pen_step_on_a_host_plotter_draws_the_tip_path() {
     let sim = run(&mut s, "job.simulate", json!({ "step": pen }));
     assert_eq!(sim["step"], pen, "{sim}");
 }
+
+#[test]
+fn a_step_with_nothing_to_cut_is_left_out() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = place(&mut s, "a", SQUARE, 10.0, 10.0);
+    let hidden = place(&mut s, "hidden", SQUARE, 60.0, 10.0);
+    let two = add_step(&mut s, "blade");
+    set_step(&mut s, &[hidden], two);
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [hidden], "visible": false }),
+    );
+    let o = place(&mut s, "o", O_RING, 50.0, 50.0);
+    let bridge = run(
+        &mut s,
+        "object.add_bridge",
+        json!({ "points_mm": [[45.0, 60.0], [75.0, 60.0]], "width_mm": 2.0 }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let three = add_step(&mut s, "blade");
+    set_step(&mut s, &[bridge], three);
+    let job = frozen(&s, None);
+    let names: Vec<&str> = job.steps.iter().map(|f| f.step.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Step 1"],
+        "only hidden objects or a bridge: nothing to cut"
+    );
+    assert_eq!(objects_of(&job.steps[0]), BTreeSet::from([a, o]));
+}
+
+#[test]
+fn a_pen_draws_each_line_once_whatever_the_passes() {
+    let d = dirs();
+    let materials = d.config.path().join("materials");
+    std::fs::create_dir_all(&materials).unwrap();
+    std::fs::write(
+        materials.join("twice.toml"),
+        "id = \"twice\"\nname = \"Twice\"\ninherits = \"copy-paper\"\npasses = 2\nreverse_alternate_passes = true\n",
+    )
+    .unwrap();
+    let mut s = session(&d);
+    run(&mut s, "job.set_material", json!({ "id": "twice" }));
+    let first = s.doc().document.job.steps[0].id.0;
+    run(&mut s, "steps.set", json!({ "id": first, "passes": 2 }));
+    place(&mut s, "a", SQUARE, 10.0, 10.0);
+    let b = place(&mut s, "b", SQUARE, 60.0, 10.0);
+    let row = run(&mut s, "steps.add", json!({ "tool": "pen" }));
+    assert_eq!(
+        row["passes"],
+        Value::Null,
+        "the passes override is not taken over: {row}"
+    );
+    let pen = row["id"].as_u64().unwrap();
+    set_step(&mut s, &[b], pen);
+    let blade = run(&mut s, "job.preview", json!({ "step": first }));
+    assert_eq!(blade["settings"]["passes"], 2, "{blade}");
+    let drawn = run(&mut s, "job.preview", json!({ "step": pen }));
+    assert_eq!(drawn["settings"]["passes"], 1, "{drawn}");
+    assert!(
+        (drawn["cut_mm"].as_f64().unwrap() - 80.0).abs() < 0.05,
+        "{drawn}"
+    );
+    // Even with its own passes override.
+    run(&mut s, "steps.set", json!({ "id": pen, "passes": 3 }));
+    let drawn = run(&mut s, "job.preview", json!({ "step": pen }));
+    assert!(
+        (drawn["cut_mm"].as_f64().unwrap() - 80.0).abs() < 0.05,
+        "{drawn}"
+    );
+    let job = frozen(&s, None);
+    assert_eq!(job.steps[1].passes, 1);
+}
+
+/// One non-zero path whose inner ring runs the same way: painted solid,
+/// so its outline is the outer ring only.
+const SAME_WAY: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><path d="M0 0H20V20H0Z M5 5H15V15H5Z"/></svg>"#;
+
+#[test]
+fn a_pen_ignores_cut_modes_and_bridges() {
+    let d = dirs();
+    let mut s = session(&d);
+    // Something for the first step.
+    place(&mut s, "a", SQUARE, 200.0, 200.0);
+    let pen = add_step(&mut s, "pen");
+    run(&mut s, "steps.show", json!({ "id": pen, "active": true }));
+    // A solid shape whose outline leaves out its inner ring.
+    let solid = place(&mut s, "solid", SAME_WAY, 10.0, 10.0);
+    // A shape in Visible outline under a bigger one.
+    let back = place(&mut s, "back", SQUARE, 60.0, 10.0);
+    run(
+        &mut s,
+        "object.set_cut_options",
+        json!({ "ids": [back], "mode": "visible_outline" }),
+    );
+    let front = place(&mut s, "front", BIG, 55.0, 5.0);
+    // An O with a bridge across it.
+    let o = place(&mut s, "o", O_RING, 50.0, 50.0);
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [o], "keep": "stencil" }),
+    );
+    run(
+        &mut s,
+        "object.add_bridge",
+        json!({ "points_mm": [[45.0, 60.0], [75.0, 60.0]], "width_mm": 2.0 }),
+    );
+    for id in [solid, back, front, o] {
+        assert_eq!(
+            s.doc().document.get(ObjectId(id)).unwrap().step,
+            StepId(pen as u32)
+        );
+    }
+    let drawn = run(&mut s, "job.preview", json!({ "step": pen }));
+    let paths = |id: u64| {
+        drawn["listing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|l| {
+                l["command"].as_str().unwrap_or("").starts_with('M')
+                    && l["note"]
+                        .as_str()
+                        .unwrap_or("")
+                        .starts_with(&format!("object {id} "))
+            })
+            .count()
+    };
+    assert_eq!(paths(solid), 2, "both rings of the solid shape: {drawn}");
+    assert_eq!(paths(back), 1, "the covered square is drawn: {drawn}");
+    assert_eq!(paths(front), 1, "{drawn}");
+    assert_eq!(paths(o), 2, "the O keeps both whole rings: {drawn}");
+    // 80 + 40 + 80 + 120 mm of squares and the O's two circles.
+    let circles = std::f64::consts::PI * (20.0 + 12.0);
+    let want = 80.0 + 40.0 + 80.0 + 120.0 + circles;
+    assert!(
+        (drawn["cut_mm"].as_f64().unwrap() - want).abs() < 0.5,
+        "{want}: {drawn}"
+    );
+}
+
+const SIM: &str = "simulator:silhouette-cameo-2";
+
+#[test]
+fn the_simulator_plays_every_step_with_the_check_between() {
+    let d = dirs();
+    let mut s = session(&d);
+    run(&mut s, "job.set_plotter", json!({ "id": SIM }));
+    place(&mut s, "a", SQUARE, 10.0, 10.0);
+    let b = place(&mut s, "b", SQUARE, 60.0, 10.0);
+    let two = add_step(&mut s, "pen");
+    set_step(&mut s, &[b], two);
+    let reply = run(&mut s, "job.send", json!({}));
+    let id = reply["job_id"].clone();
+    assert!(id.is_u64(), "{reply}");
+    let view = |s: &mut Session| run(s, "jobs.get", json!({ "id": id }));
+    let names: Vec<String> = view(&mut s)["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|st| st["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, ["Step 1", "Step 2"]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut seen_check = false;
+    loop {
+        let v = view(&mut s);
+        match v["state"].as_str().unwrap() {
+            "waiting" => {
+                let check = &v["check"];
+                if check["step_index"] == 1 {
+                    assert_eq!(check["reason"]["kind"], "next_step", "{v}");
+                    assert_eq!(check["step_name"], "Step 2", "{v}");
+                    assert_eq!(check["tool"]["kind"], "pen", "{v}");
+                    seen_check = true;
+                }
+                s.jobs
+                    .start(
+                        flatcraft_engine::jobs::JobId(id.as_u64().unwrap()),
+                        Origin::User,
+                        false,
+                    )
+                    .unwrap();
+            }
+            "done" => break,
+            "failed" | "stopped" | "cancelled" => panic!("{v}"),
+            _ => {}
+        }
+        assert!(std::time::Instant::now() < deadline, "{v}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(seen_check, "the pause card comes before step 2");
+    let v = view(&mut s);
+    for st in v["steps"].as_array().unwrap() {
+        assert_eq!(st["state"], "done", "{v}");
+    }
+}

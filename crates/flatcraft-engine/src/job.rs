@@ -1255,7 +1255,9 @@ impl JobInput {
     /// document narrowed to the objects of the step, with the step as its
     /// only step, so the keep modes, bridges, outlines and weeds of one
     /// step never see another step's objects. A pen step draws (see
-    /// [`JobInput::pen`]): it has no weed box or weed lines. For a
+    /// [`JobInput::pen`]): every path of its objects as it is (their cut
+    /// mode taken as All lines, its bridges left out), with no weed box
+    /// or weed lines. For a
     /// document of one step that holds every object this is
     /// [`JobInput::from_parts`]; a step `doc` does not have gives the
     /// input of the whole document.
@@ -1274,13 +1276,26 @@ impl JobInput {
         }
         let mut one = doc.clone();
         one.job.steps = vec![own.clone()];
-        if one.job.primary().tool == Tool::Pen {
-            one.job.primary_mut().weed = WeedSettings::default();
-        }
-        if !all_in_step {
-            one.objects.retain(|o| o.step == step);
+        let pen = own.tool == Tool::Pen;
+        let has_bridge = pen
+            && one
+                .objects
+                .iter()
+                .any(|o| o.step == step && o.bridge.is_some());
+        if !all_in_step || has_bridge {
+            // A pen draws every line as it is: a bridge changes nothing.
+            one.objects
+                .retain(|o| o.step == step && !(pen && o.bridge.is_some()));
             one.normalize_groups();
             one.prune_ignored_pairs();
+        }
+        if pen {
+            // Every path of every object is drawn as it is (All lines):
+            // no fill outline, weld or cover leaves a line out.
+            one.job.primary_mut().weed = WeedSettings::default();
+            for o in &mut one.objects {
+                o.cut.mode = flatcraft_core::document::CutMode::AllLines;
+            }
         }
         Self::from_parts(&one, plotter, material)
     }
@@ -1437,9 +1452,14 @@ pub(crate) fn pipeline_settings(
         material,
         ..
     } = input;
-    let passes = job.primary().passes.unwrap_or(material.passes);
+    // A pen draws each line once, whatever the passes say.
+    let passes = if input.pen() {
+        1
+    } else {
+        job.primary().passes.unwrap_or(material.passes)
+    };
     let [lo, hi] = plotter.passes_range;
-    if passes < lo.max(1) || passes > hi {
+    if !input.pen() && (passes < lo.max(1) || passes > hi) {
         let from = if job.primary().passes.is_some() {
             "The pass override"
         } else {
@@ -1474,13 +1494,14 @@ pub(crate) fn pipeline_settings(
         ..PipelineSettings::with_defaults(area, plotter.home_mm(media))
     };
     if input.pen() {
-        // A pen draws each line once as it is: the tip path, no overcut,
-        // no keep order and no weeding.
+        // A pen draws each line once as it is: one pass of the tip path,
+        // no overcut, no keep order and no weeding.
         settings.compensation = Compensation::Tip;
         settings.overcut_mm = 0.0;
         settings.overcuts.clear();
         settings.keep_modes.clear();
         settings.weed = WeedSettings::default();
+        settings.reverse_alternate_passes = false;
     }
     Ok(settings)
 }
@@ -2108,7 +2129,9 @@ pub(crate) fn send(
 ) -> Result<Value, CommandError> {
     let doc_id = s.doc().id();
     let click = crate::jobs::send::click(s, doc_id, machine_id.as_deref(), name, only, origin)?;
-    if click.simulates() {
+    // A job of several steps goes through the runner, which plays the
+    // steps one after another with the checks between them.
+    if click.simulates() && s.doc().document.job.steps.len() == 1 {
         let plotter = s
             .profiles
             .plotter(&click.machine().profile_id)

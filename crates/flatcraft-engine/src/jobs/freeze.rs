@@ -32,11 +32,11 @@ pub fn snapshot_of(s: &Session, doc_id: u64) -> Result<Session, CommandError> {
 }
 
 /// The open document `doc_id` of `s` frozen as a job for `machine`: one
-/// [`FrozenStep`] per step of its job settings that holds an object, in
-/// cut order, each planned and checked on its own from the objects of
+/// [`FrozenStep`] per step of its job settings that holds an object that
+/// is cut, in cut order, each planned and checked on its own from the objects of
 /// that step alone ([`JobInput::for_step`]), with the payload the
-/// machine's kind takes. A document whose steps are all empty gets its
-/// first step, which says there is nothing to cut. `planned`, the plan the
+/// machine's kind takes. A document with nothing to cut in any step gets
+/// its first step, which says why. `planned`, the plan the
 /// Cut panel shows, is used when it is the plan of the document as it is
 /// in `s` (one step, same input); otherwise the job is planned here, so
 /// call it on a snapshot ([`snapshot_of`]) off the session lock.
@@ -90,16 +90,15 @@ pub fn freeze(
     };
     let several = doc.job.steps.len() > 1;
     let mut planned = planned.filter(|_| !several && only.is_none());
-    // A job of several steps runs the steps that hold something to cut:
-    // for a one-off send the steps of the selection, else every step
-    // with an object (an empty step has nothing to cut).
+    // A job of several steps runs the steps that hold something to cut
+    // (for a one-off send, of the selection): a step that is empty, or
+    // holds only bridges or hidden, skipped or greyed objects, is left
+    // out.
     let run: Vec<Step> = if several {
         let left = crate::offset::links::left_out(&doc);
         let holds = |step: &Step| {
             doc.objects.iter().any(|o| {
-                o.step == step.id
-                    && (only.is_none()
-                        || (o.bridge.is_none() && crate::offset::links::is_cut(o, &left)))
+                o.step == step.id && o.bridge.is_none() && crate::offset::links::is_cut(o, &left)
             })
         };
         let run: Vec<Step> = doc
@@ -188,7 +187,11 @@ pub fn freeze(
                     warnings: Vec::new(),
                     speed: step.speed.unwrap_or(material.speed),
                     force: step.force.unwrap_or(material.force),
-                    passes: step.passes.unwrap_or(material.passes),
+                    passes: if input.pen() {
+                        1
+                    } else {
+                        step.passes.unwrap_or(material.passes)
+                    },
                 };
                 layers.push(ExportLayer {
                     name: layer_name(i + 1, &step.name),

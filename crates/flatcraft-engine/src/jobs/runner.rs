@@ -629,7 +629,14 @@ impl JobRunner {
             if check.reason == CheckReason::Folder {
                 return Err(CommandError::Refused(FOLDER_WAIT_START.into()));
             }
-            if origin == Origin::Agent && !allow_agent_cuts {
+            // The Simulator cuts nothing: an agent may play it on.
+            let plays = e.job.as_ref().is_some_and(|j| {
+                matches!(
+                    j.steps.first().map(|s| &s.payload),
+                    Some(Payload::Simulate(_))
+                )
+            });
+            if origin == Origin::Agent && !allow_agent_cuts && !plays {
                 return Err(CommandError::Refused(AGENT_START_REFUSAL.into()));
             }
             if check.reason == CheckReason::Resume {
@@ -870,8 +877,8 @@ impl JobRunner {
         }
     }
 
-    /// Waits until job `id` has ended, waits for the person to pick a
-    /// folder, or is queued behind a job of its machine that waits for
+    /// Waits until job `id` has ended, waits for the person (a folder to
+    /// pick, the check between the steps the Simulator plays), or is queued behind a job of its machine that waits for
     /// the person (which can take forever), and returns it; `None` for an
     /// unknown job. Never call it while holding the session lock.
     pub fn wait_settled(&self, id: JobId) -> Option<JobView> {
@@ -879,9 +886,10 @@ impl JobRunner {
         loop {
             let at = g.jobs.iter().position(|e| e.id == id)?;
             let e = &g.jobs[at];
-            let folder =
-                matches!(&e.state, JobState::Waiting(c) if c.reason == CheckReason::Folder);
-            if !e.state.is_active() || folder || behind_person(&g.jobs, at) {
+            // A folder to pick, or the check between the steps the
+            // Simulator plays: the person acts next.
+            let waits = matches!(&e.state, JobState::Waiting(_));
+            if !e.state.is_active() || waits || behind_person(&g.jobs, at) {
                 return Some(e.view());
             }
             g = self.wait(g);
@@ -1178,7 +1186,9 @@ impl JobRunner {
                 return;
             }
             for i in 0..job.steps.len() {
-                if knife {
+                // The Simulator plays a job of several steps with the
+                // check between its steps, as a knife machine shows it.
+                if knife || (plays && i > 0) {
                     match self.wait_for_start(id, job, i, false) {
                         Ok(true) => {}
                         Ok(false) => {

@@ -26,7 +26,7 @@ use flatcraft_device::{PlotterProfile, TransportSpec};
 use serde_json::{Value, json};
 
 use super::runner::JobRunner;
-use super::state::{CheckReason, FrozenJob, JobId, JobState, JobView, Payload};
+use super::state::{FrozenJob, JobId, JobState, JobView, Payload};
 use crate::commands::profile_error;
 use crate::gate::{self, GateDecision};
 use crate::job::{self, JobResult};
@@ -482,8 +482,8 @@ pub fn prepared_reply(
         (_, None) => return Some(Err(CommandError::Failed(NOT_FINISHED.into()))),
     };
     let instant = instant(&job.profile);
-    let folder = matches!(&view.state, JobState::Waiting(c) if c.reason == CheckReason::Folder);
-    if instant && view.state.is_active() && !folder && !runner.waits_behind_person(id) {
+    let waits = matches!(&view.state, JobState::Waiting(_));
+    if instant && view.state.is_active() && !waits && !runner.waits_behind_person(id) {
         return None;
     }
     Some(reply(

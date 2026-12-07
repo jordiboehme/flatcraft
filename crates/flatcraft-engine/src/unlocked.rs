@@ -369,6 +369,11 @@ fn send(
                 .ok()
                 .filter(|p| p.transport == flatcraft_device::TransportSpec::Simulator)
                 .filter(|_| !to_machine);
+            // A job of several steps is played by the runner, step by
+            // step with the checks between them.
+            if plotter.is_some() && s.docs[index].document.job.steps.len() > 1 {
+                return queue_send(session, s, index, params, origin);
+            }
             let Some(plotter) = plotter else {
                 if simulator_only.is_some() {
                     return Err(CommandError::Refused(PLOTTER_CHANGED.into()));
