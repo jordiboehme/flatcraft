@@ -1,6 +1,0 @@
-id = "fixture-no-force"
-name = "Fixture Export Box"
-brand = "Fixture"
-profiles = ["fixture-no-force"]
-blades = ["silhouette-ratchet"]
-mapping = "2026-12-01"

@@ -1,6 +1,5 @@
-use flatcraft_materials::facts::CutIntent;
 use flatcraft_materials::record::{
-    BladeAge, CutResult, Local, OwnRecord, RecordCut, RecordOrigin, ResultRecord,
+    BladeAge, CutResult, Local, OwnRecord, RecordOrigin, ResultRecord,
 };
 
 const REPORT: &str = r#"
@@ -138,7 +137,6 @@ fn the_record_keeps_every_fact_a_later_export_needs() {
     assert_eq!(v["blade_age"], "10-50");
     assert_eq!(v["cut"][1]["through"], "yes");
     assert_eq!(v["cut"][1]["backing"], "no");
-    let _: (CutIntent, RecordCut) = (CutIntent::Kiss, own().record.cut[0].clone());
 }
 
 #[test]

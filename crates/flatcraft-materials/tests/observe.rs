@@ -430,8 +430,32 @@ fn an_own_cut_outside_the_anchors_counts_at_half_weight() {
 
 #[test]
 fn a_machine_without_mapping_is_never_translated() {
+    // The fixture tree plus a machine with no [force], in a copy.
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            let target = to.join(e.file_name());
+            if e.path().is_dir() {
+                copy(&e.path(), &target);
+            } else {
+                std::fs::copy(e.path(), target).unwrap();
+            }
+        }
+    }
+    let tree = tempfile::tempdir().unwrap();
+    copy(&fixture(), tree.path());
+    std::fs::write(
+        tree.path().join("machines/fixture-no-force.toml"),
+        "id = \"fixture-no-force\"\nname = \"Fixture Export Box\"\nbrand = \"Fixture\"\nprofiles = [\"fixture-no-force\"]\nblades = [\"silhouette-ratchet\"]\nmapping = \"2026-12-01\"\n",
+    )
+    .unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let m = materials(dir.path());
+    let m = Materials::new(
+        vec![Arc::new(Database::from_dir(tree.path()).unwrap())],
+        OwnLayer::load(dir.path()),
+    );
+    assert!(m.machine("fixture-no-force").unwrap().force.is_none());
     let mk = |id: &str, machine: &str| {
         own(
             id,
