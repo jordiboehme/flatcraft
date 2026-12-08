@@ -50,8 +50,9 @@ pub enum Code {
     ClipIgnored,
     /// Embedded images were skipped; only vector paths are cut.
     ImagesSkipped,
-    /// Dashed strokes are cut as solid lines.
-    DashesIgnored,
+    /// Dashed strokes whose pattern cannot be cut, so they are cut as
+    /// whole lines.
+    DashesUnusable,
     /// The object has no visible paths.
     NoPaths,
     /// Tracing found no shape.
@@ -139,7 +140,7 @@ impl Code {
         Code::MissingFont,
         Code::ClipIgnored,
         Code::ImagesSkipped,
-        Code::DashesIgnored,
+        Code::DashesUnusable,
         Code::NoPaths,
         Code::NothingTraced,
         Code::TraceDownscaled,
@@ -180,7 +181,7 @@ impl Code {
             Code::MissingFont => "missing_font",
             Code::ClipIgnored => "clip_ignored",
             Code::ImagesSkipped => "images_skipped",
-            Code::DashesIgnored => "dashes_ignored",
+            Code::DashesUnusable => "dashes_unusable",
             Code::NoPaths => "no_paths",
             Code::NothingTraced => "nothing_traced",
             Code::TraceDownscaled => "trace_downscaled",
@@ -222,7 +223,7 @@ impl Code {
             Code::MissingFont => "Missing font",
             Code::ClipIgnored => "Clip or mask ignored",
             Code::ImagesSkipped => "Pictures skipped",
-            Code::DashesIgnored => "Dashes cut solid",
+            Code::DashesUnusable => "Dashes too short to cut",
             Code::NoPaths => "No paths",
             Code::NothingTraced => "Nothing traced",
             Code::TraceDownscaled => "Traced at a lower resolution",
@@ -259,7 +260,7 @@ impl Code {
             Code::MissingFont
                 | Code::ClipIgnored
                 | Code::ImagesSkipped
-                | Code::DashesIgnored
+                | Code::DashesUnusable
                 | Code::NoPaths
                 | Code::NothingTraced
                 | Code::TraceDownscaled
@@ -467,11 +468,15 @@ fn ids_value(ids: &[u64]) -> Value {
 
 /// The issues an SVG import found in the file itself. Their messages are
 /// the import warnings (`warning_text`), as sentences.
-pub fn svg_issues(id: ObjectId, warnings: &[ImportWarning]) -> Vec<Issue> {
+pub fn svg_issues(id: ObjectId, name: &str, warnings: &[ImportWarning]) -> Vec<Issue> {
     warnings
         .iter()
         .map(|w| {
-            let message = sentence(&crate::commands::object::warning_text(w));
+            let text = sentence(&crate::commands::object::warning_text(w));
+            let message = match w {
+                ImportWarning::DashesUnusable { .. } => format!("{}: {text}", quoted(name)),
+                _ => text,
+            };
             let (code, severity, paths, hint) = match w {
                 ImportWarning::TextSkipped => (
                     Code::MissingFont,
@@ -491,11 +496,11 @@ pub fn svg_issues(id: ObjectId, warnings: &[ImportWarning]) -> Vec<Issue> {
                     *count,
                     "Pictures inside an SVG are not traced. Import the picture file on its own to trace it into outlines.",
                 ),
-                ImportWarning::DashesIgnored { count } => (
-                    Code::DashesIgnored,
-                    Severity::Info,
+                ImportWarning::DashesUnusable { count } => (
+                    Code::DashesUnusable,
+                    Severity::Warning,
                     *count,
-                    "A knife cannot skip along a dash pattern yet. Turn the dashes into separate paths in your drawing app if you want a perforated line.",
+                    "Give the dashes a length in your drawing app, or pick a line style here.",
                 ),
                 ImportWarning::NoPaths => (
                     Code::NoPaths,
@@ -3640,7 +3645,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_missing_font_is_reported_with_a_hint_and_no_fix() {
-        let issues = svg_issues(ObjectId(7), &[ImportWarning::TextSkipped]);
+        let issues = svg_issues(ObjectId(7), "o", &[ImportWarning::TextSkipped]);
         assert_eq!(issues.len(), 1);
         let i = &issues[0];
         assert_eq!(i.code, Code::MissingFont);
@@ -3677,10 +3682,10 @@ pub(crate) mod tests {
             ImportWarning::ClipOrMaskIgnored { count: 2 },
             ImportWarning::ImagesSkipped { count: 1 },
             ImportWarning::NoPaths,
-            ImportWarning::DashesIgnored { count: 3 },
+            ImportWarning::DashesUnusable { count: 3 },
             ImportWarning::TextSkipped,
         ];
-        let codes: Vec<Code> = svg_issues(ObjectId(1), &all)
+        let codes: Vec<Code> = svg_issues(ObjectId(1), "o", &all)
             .iter()
             .map(|i| i.code)
             .collect();
@@ -3690,11 +3695,11 @@ pub(crate) mod tests {
                 Code::ClipIgnored,
                 Code::ImagesSkipped,
                 Code::NoPaths,
-                Code::DashesIgnored,
+                Code::DashesUnusable,
                 Code::MissingFont
             ]
         );
-        for i in svg_issues(ObjectId(1), &all) {
+        for i in svg_issues(ObjectId(1), "o", &all) {
             assert!(i.code.import_only());
             assert!(!i.message.contains('\u{2014}') && !i.hint.contains('\u{2014}'));
         }

@@ -366,6 +366,7 @@ fn instructions_name_the_report_codes() {
     for code in flatcraft_engine::report::Code::ALL {
         assert!(text.contains(code.as_str()), "{} missing", code.as_str());
     }
+    assert!(!text.contains("dashes_ignored"), "{text}");
     assert!(text.contains("fixes"), "{text}");
     assert!(text.contains("document.check"), "{text}");
 }

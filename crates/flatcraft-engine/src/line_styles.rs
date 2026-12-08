@@ -21,6 +21,7 @@ use flatcraft_core::document::{Document, Object, ObjectId, StepId};
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::line_style::{LineException, LineStyle, LineStyles, RingId, StyleBasis};
 use flatcraft_core::shapes::{RingKey, ShapeIndex};
+use flatcraft_import::svg::FileDash;
 
 use crate::session::CommandError;
 use crate::shapes::Reset;
@@ -410,6 +411,35 @@ pub(crate) fn for_projection(src: &Object) -> LineStyles {
         list,
         basis: StyleBasis(Some(src.geometry.clone())),
     }
+}
+
+/// Sets the styles of a new object `o` from the dashes of its file, one
+/// per path of its geometry (`dashes`): when every line has the same
+/// pattern, that is the object's style; else each dashed line gets an
+/// exception and the others stay as they are.
+pub fn from_file(o: &mut Object, dashes: &[Option<FileDash>]) {
+    if dashes.iter().all(Option::is_none) {
+        return;
+    }
+    let index = index_now(o);
+    let styles: Vec<Option<LineStyle>> = index
+        .rings
+        .iter()
+        .map(|r| dashes.get(r.path).cloned().flatten().map(|d| d.style()))
+        .collect();
+    if let Some(Some(first)) = styles.first()
+        && styles.iter().all(|s| s.as_ref() == Some(first))
+    {
+        o.line_style = first.clone();
+        return;
+    }
+    let object = o.line_style.clone();
+    for (ring, style) in index.rings.iter().zip(styles) {
+        if style.is_some() {
+            o.line_styles.set(RingId::Ring(ring.key), style, &object);
+        }
+    }
+    o.line_styles.basis = StyleBasis(Some(base_now(o)));
 }
 
 /// Turns the exceptions of `o` by place ([`RingId::Index`]) into

@@ -946,3 +946,145 @@ fn object_shapes_names_each_rings_style() {
         json!({ "kind": "tear_off", "cut_mm": 2.0, "gap_mm": 0.5 })
     );
 }
+
+/// Two open lines 60 mm long, each a path of its own; `a` and `b` are
+/// their dash attributes.
+fn two_lines(a: &str, b: &str) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="80mm" height="40mm" viewBox="0 0 80 40"><path d="M10 10H70" fill="none" stroke="#000" stroke-width="0.2" {a}/><path d="M10 30H70" fill="none" stroke="#000" stroke-width="0.2" {b}/></svg>"##
+    )
+}
+
+const FILE_DASH: &str = r#"stroke-dasharray="3 2" stroke-dashoffset="1""#;
+
+/// `got` is Dashed with `pattern` and `offset` within 1e-6 mm.
+fn assert_dashed(got: &LineStyle, pattern: &[f64], offset: f64) {
+    let LineStyle::Dashed {
+        pattern_mm,
+        offset_mm,
+    } = got
+    else {
+        panic!("not dashed: {got:?}");
+    };
+    assert_eq!(pattern_mm.len(), pattern.len(), "{got:?}");
+    for (g, w) in pattern_mm.iter().zip(pattern) {
+        assert!((g - w).abs() < 1e-6, "{got:?}");
+    }
+    assert!((offset_mm - offset).abs() < 1e-6, "{got:?}");
+}
+
+#[test]
+fn an_all_dashed_file_dashes_the_object() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "lines", &two_lines(FILE_DASH, FILE_DASH));
+    let o = obj(&s, id);
+    assert_dashed(&o.line_style, &[3.0, 2.0], 1.0);
+    assert!(o.line_styles.is_empty(), "{:?}", o.line_styles);
+}
+
+#[test]
+fn one_dashed_path_gets_an_exception() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "lines", &two_lines("", FILE_DASH));
+    let o = obj(&s, id);
+    assert_eq!(o.line_style, LineStyle::Cut);
+    assert_eq!(o.line_styles.list.len(), 1);
+    assert_eq!(style_of_ring(o, 0), LineStyle::Cut);
+    assert_dashed(&style_of_ring(o, 1), &[3.0, 2.0], 1.0);
+}
+
+/// The lengths of the dashes of `id`'s cut.
+fn dash_lengths(s: &Session, id: u64) -> Vec<f64> {
+    use kurbo::ParamCurveArclen;
+    s.cut_geometry()
+        .unwrap()
+        .pieces(ObjectId(id))
+        .iter()
+        .filter(|p| p.dash)
+        .map(|p| p.path.segments().map(|g| g.arclen(1e-9)).sum())
+        .collect()
+}
+
+#[test]
+fn a_scaled_object_scales_file_dashes() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(
+        &mut s,
+        "lines",
+        &two_lines(r#"stroke-dasharray="3 2""#, r#"stroke-dasharray="3 2""#),
+    );
+    // 60 mm of 3 mm dashes and 2 mm gaps: 12 dashes per line.
+    let before = dash_lengths(&s, id);
+    assert_eq!(before.len(), 24, "{before:?}");
+    assert!(before.iter().all(|l| (l - 3.0).abs() < 1e-6), "{before:?}");
+    run(&mut s, "object.scale", json!({ "ids": [id], "factor": 2 }));
+    let after = dash_lengths(&s, id);
+    assert_eq!(after.len(), 24, "{after:?}");
+    assert!(after.iter().all(|l| (l - 6.0).abs() < 1e-6), "{after:?}");
+}
+
+#[test]
+fn a_project_with_file_dashes_reopens() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "lines", &two_lines("", FILE_DASH));
+    let styles = obj(&s, id).line_styles.list.clone();
+    let path = d.out.path().join("p.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+
+    let mut s = session(&d);
+    run(&mut s, "project.open", json!({ "path": path }));
+    let o = obj(&s, id);
+    assert_eq!(o.line_style, LineStyle::Cut);
+    assert_eq!(o.line_styles.list, styles);
+    assert_dashed(&style_of_ring(o, 1), &[3.0, 2.0], 1.0);
+}
+
+#[test]
+fn a_pdf_with_dashes_keeps_them() {
+    let d = dirs();
+    let mut s = session(&d);
+    let pdf = flatcraft_import::pdf::testing::pdf("<< >>", b"[6 4] 0 d 10 10 m 90 10 l S", &[]);
+    let path = d.out.path().join("dashed.pdf");
+    std::fs::write(&path, pdf).unwrap();
+    let id = run(&mut s, "object.import", json!({ "path": path }))["id"]
+        .as_u64()
+        .unwrap();
+    let pt = 25.4 / 72.0;
+    assert_dashed(&obj(&s, id).line_style, &[6.0 * pt, 4.0 * pt], 0.0);
+}
+
+#[test]
+fn an_unusable_file_dash_is_cut_with_a_warning() {
+    let d = dirs();
+    let mut s = session(&d);
+    let svg = two_lines(r#"stroke-dasharray="0 2""#, r#"stroke-dasharray="0.05 1""#);
+    let r = run(
+        &mut s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "lines" }),
+    );
+    let id = r["id"].as_u64().unwrap();
+    assert_eq!(obj(&s, id).line_style, LineStyle::Cut);
+    assert!(obj(&s, id).line_styles.is_empty());
+    let issue = r["report"]["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["code"] == "dashes_unusable")
+        .unwrap_or_else(|| panic!("{r}"))
+        .clone();
+    assert_eq!(issue["severity"], "warning");
+    assert_eq!(issue["paths"], 2);
+    assert_eq!(
+        issue["message"],
+        "'lines': 2 dashed lines have a dash FlatCraft cannot cut (zero or shorter than 0.1 mm), so they are cut as whole lines."
+    );
+    assert_eq!(
+        issue["hint"],
+        "Give the dashes a length in your drawing app, or pick a line style here."
+    );
+}

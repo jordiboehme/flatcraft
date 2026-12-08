@@ -54,8 +54,9 @@ pub enum ImportWarning {
         count: usize,
     },
     NoPaths,
-    /// Dashed strokes; the dashes are cut as a solid line.
-    DashesIgnored {
+    /// Dashed strokes whose pattern cannot be cut (a zero or a length
+    /// below 0.1 mm, or too many lengths); they are cut as whole lines.
+    DashesUnusable {
         count: usize,
     },
     /// Text whose font is not installed: it is not drawn, so not cut.

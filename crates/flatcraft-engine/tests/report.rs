@@ -838,12 +838,12 @@ fn reload_relink_and_retrace_return_the_report() {
     outline_strokes(&mut t.s, id);
     // The file changes: now it has a dashed line and a hairline frame.
     let dashed = format!(
-        r#"<path d="M10 10 H90" fill="none" stroke="black" stroke-width="0.2" stroke-dasharray="2 1"/>{FRAME}"#
+        r#"<path d="M10 10 H90" fill="none" stroke="black" stroke-width="0.2" stroke-dasharray="0 1"/>{FRAME}"#
     );
     std::fs::write(&file, svg(&dashed)).unwrap();
     let r = run(&mut t.s, "object.reload", json!({ "ids": [id] }));
     well_formed(&r["report"]);
-    assert_eq!(codes(&r["report"]), ["dashes_ignored", "hairline"], "{r}");
+    assert_eq!(codes(&r["report"]), ["dashes_unusable", "hairline"], "{r}");
     // Relink to another copy of the file.
     let other = dir.path().join("moved.svg");
     std::fs::write(&other, svg(RECT)).unwrap();

@@ -602,7 +602,13 @@ fn reload_one(
         warnings.push(format!("{who}: {w}"));
     }
     let members = s.doc().document.members(id);
-    found.extend(rebuilt.found.issues(id, &members));
+    let name = s
+        .doc()
+        .document
+        .get(id)
+        .map(|o| o.name.clone())
+        .unwrap_or_default();
+    found.extend(rebuilt.found.issues(id, &name, &members));
     let Some(o) = s.doc_mut().document.get_mut(id) else {
         return Outcome::Failed;
     };

@@ -180,15 +180,15 @@ fn a_problem_that_the_file_has_stays_until_dismissed() {
         &dir,
         "dashed",
         &page(
-            r#"<path d="M10 10 H90" fill="none" stroke="black" stroke-width="0.2" stroke-dasharray="2 1"/>"#,
+            r#"<path d="M10 10 H90" fill="none" stroke="black" stroke-width="0.2" stroke-dasharray="0 1"/><path d="M10 20 H90" fill="none" stroke="black" stroke-width="0.2" stroke-dasharray="0.05 1"/>"#,
         ),
     );
-    let text = "1 stroke is dashed; its dashes are cut as a solid line.";
+    let text = "'dashed': 2 dashed lines have a dash FlatCraft cannot cut (zero or shorter than 0.1 mm), so they are cut as whole lines.";
     assert!(h.query_by_label(text).is_some());
     // No automatic fix: the hint says what to do.
     assert!(
         h.query_by_label(
-            "A knife cannot skip along a dash pattern yet. Turn the dashes into separate paths in your drawing app if you want a perforated line."
+            "Give the dashes a length in your drawing app, or pick a line style here."
         )
         .is_some()
     );
@@ -282,28 +282,29 @@ fn an_object_off_the_mat_moves_back_from_cut() {
     assert!(matches!(app(&h).ui.cut.plan, Some(Ok(_))));
 }
 
-const DASHED: &str = r#"<path d="M10 80 H90" fill="none" stroke="black" stroke-width="0.2" stroke-dasharray="2 1"/>"#;
-const DASH_TEXT: &str = "1 stroke is dashed; its dashes are cut as a solid line.";
+/// A line with a round clip: the file has it, the import says so (info).
+const CLIPPED: &str = r#"<clipPath id="c"><circle cx="50" cy="80" r="5"/></clipPath><path d="M10 80 H90" fill="none" stroke="black" stroke-width="0.2" clip-path="url(#c)"/>"#;
+const CLIP_TEXT: &str = "1 clip path or mask was ignored; the full shape will be cut.";
 
 #[test]
 fn the_most_severe_line_comes_first() {
     let dir = tempfile::tempdir().unwrap();
     let (_, mut h) = start(&dir);
-    // A dashed line (info, found in the file) and a tiny shape (warning).
-    drop_svg(&mut h, &dir, "frame", &page(&format!("{DASHED}{TINY}")));
+    // A clipped line (info, found in the file) and a tiny shape (warning).
+    drop_svg(&mut h, &dir, "frame", &page(&format!("{CLIPPED}{TINY}")));
     let card = app(&h).ui.prepare.report.clone().unwrap();
     let order: Vec<&str> = card.all().iter().map(|i| i.code.as_str()).collect();
-    assert_eq!(order, ["below_min_feature", "dashes_ignored"]);
+    assert_eq!(order, ["below_min_feature", "clip_ignored"]);
     let top = |label: &str| h.get_by_label(label).rect().min.y;
-    assert!(top(TINY_TEXT) < top(DASH_TEXT));
+    assert!(top(TINY_TEXT) < top(CLIP_TEXT));
 }
 
 #[test]
 fn a_reload_forgets_what_the_old_file_had() {
     let dir = tempfile::tempdir().unwrap();
     let (s, mut h) = start(&dir);
-    drop_svg(&mut h, &dir, "frame", &page(&format!("{DASHED}{TINY}")));
-    assert!(h.query_by_label(DASH_TEXT).is_some());
+    drop_svg(&mut h, &dir, "frame", &page(&format!("{CLIPPED}{TINY}")));
+    assert!(h.query_by_label(CLIP_TEXT).is_some());
     // The person fixes the file in their drawing app and reloads it.
     std::fs::write(
         dir.path().join("frame.svg"),
@@ -316,7 +317,7 @@ fn a_reload_forgets_what_the_old_file_had() {
     let ctx = h.ctx.clone();
     app_mut(&mut h).apply(&ctx, vec![Action::run(doc_id, "object.reload", json!({}))]);
     wait_for_workers(&mut h);
-    assert!(h.query_by_label(DASH_TEXT).is_none());
+    assert!(h.query_by_label(CLIP_TEXT).is_none());
     // The tiny shape is still there: the reload did not fix it.
     assert!(h.query_by_label(TINY_TEXT).is_some());
 }
@@ -326,17 +327,17 @@ fn a_reload_adds_what_the_new_file_has() {
     let dir = tempfile::tempdir().unwrap();
     let (s, mut h) = start(&dir);
     drop_svg(&mut h, &dir, "frame", &page(TINY));
-    assert!(h.query_by_label(DASH_TEXT).is_none());
+    assert!(h.query_by_label(CLIP_TEXT).is_none());
     std::fs::write(
         dir.path().join("frame.svg"),
-        page(&format!("{DASHED}{TINY}")),
+        page(&format!("{CLIPPED}{TINY}")),
     )
     .unwrap();
     let doc_id = s.lock().unwrap().doc().id();
     let ctx = h.ctx.clone();
     app_mut(&mut h).apply(&ctx, vec![Action::run(doc_id, "object.reload", json!({}))]);
     wait_for_workers(&mut h);
-    assert!(h.query_by_label(DASH_TEXT).is_some());
+    assert!(h.query_by_label(CLIP_TEXT).is_some());
     assert!(h.query_by_label(TINY_TEXT).is_some());
 }
 
@@ -399,7 +400,7 @@ fn hidden_lines_are_counted_and_one_click_scrolls_to_them() {
     let mut h = common::harness_sized(&dir, s, [1400.0, 450.0], 8, |a| a);
     to_prepare(&mut h);
     let many = page(&format!(
-        r#"<rect x="10" y="90" width="50" height="0.1"/><path d="M60 10 H90 V40 H60 V10.4" fill="none" stroke="black" stroke-width="0.2"/><circle cx="70" cy="70" r="0.4"/><path d="M10 80 L50 80"/>{DASHED}"#
+        r#"<rect x="10" y="90" width="50" height="0.1"/><path d="M60 10 H90 V40 H60 V10.4" fill="none" stroke="black" stroke-width="0.2"/><circle cx="70" cy="70" r="0.4"/><path d="M10 80 L50 80"/>{CLIPPED}"#
     ));
     drop_svg(&mut h, &dir, "many", &many);
     let more = |h: &AppHarness| {

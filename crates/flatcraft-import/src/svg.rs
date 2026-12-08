@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use flatcraft_core::geometry::{Cap, CutPath, FillRule, Join, Paint, StrokeInfo};
+use flatcraft_core::line_style::LineStyle;
 use flatcraft_core::units::px_to_mm;
 use kurbo::{BezPath, Point, Rect};
 use usvg::tiny_skia_path::{PathSegment, Transform};
@@ -16,6 +17,10 @@ pub(crate) const MAX_INPUT_BYTES: usize = 50 * 1024 * 1024;
 #[derive(Debug, Clone)]
 pub struct SvgImport {
     pub paths: Vec<CutPath>,
+    /// The dash pattern of each path, in the same order as `paths`:
+    /// `None` for a solid stroke, no stroke, or a pattern FlatCraft cannot
+    /// cut (counted in `DashesUnusable`).
+    pub dashes: Vec<Option<FileDash>>,
     /// `ClipOrMaskIgnored` counts groups with a mask or with a clip path that
     /// cuts something, not shapes. A clip that holds its whole group is not
     /// counted.
@@ -47,12 +52,33 @@ fn plain_bytes(bytes: &[u8], cap: usize) -> Result<std::borrow::Cow<'_, [u8]>, I
     Ok(out.into())
 }
 
+/// The dash pattern of a stroke in the file, in mm of the imported paths:
+/// dash, gap, dash, gap, ... (an even number of lengths) and where along
+/// the pattern the line starts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileDash {
+    pub pattern_mm: Vec<f64>,
+    pub offset_mm: f64,
+}
+
+impl FileDash {
+    /// The line style that cuts this pattern.
+    pub fn style(&self) -> LineStyle {
+        LineStyle::Dashed {
+            pattern_mm: self.pattern_mm.clone(),
+            offset_mm: self.offset_mm,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Walk {
     paths: Vec<CutPath>,
+    dashes: Vec<Option<FileDash>>,
     clips: usize,
     images: usize,
-    dashes: usize,
+    /// Dashed paths whose pattern cannot be cut.
+    unusable: usize,
 }
 
 /// Imports an SVG. Every visible path (fill and stroke alike) becomes a
@@ -102,8 +128,10 @@ pub(crate) fn import_svg_capped(
     if walk.images > 0 {
         warnings.push(ImportWarning::ImagesSkipped { count: walk.images });
     }
-    if walk.dashes > 0 {
-        warnings.push(ImportWarning::DashesIgnored { count: walk.dashes });
+    if walk.unusable > 0 {
+        warnings.push(ImportWarning::DashesUnusable {
+            count: walk.unusable,
+        });
     }
     if missing_font.load(std::sync::atomic::Ordering::Relaxed) {
         warnings.push(ImportWarning::TextSkipped);
@@ -120,6 +148,7 @@ pub(crate) fn import_svg_capped(
     );
     Ok(SvgImport {
         paths: walk.paths,
+        dashes: walk.dashes,
         warnings,
         page_frame_mm,
     })
@@ -154,11 +183,15 @@ fn walk_group(group: &usvg::Group, label: Option<&str>, walk: &mut Walk) {
                 if paint.fill.is_none() && paint.stroke.is_none() {
                     continue;
                 }
-                if p.stroke().is_some_and(|s| s.dasharray().is_some()) {
-                    walk.dashes += 1;
-                }
                 let path = to_bez(p.data(), p.abs_transform());
                 if !path.elements().is_empty() {
+                    let dash = file_dash(p);
+                    let dashed = dash.is_some();
+                    let usable = dash.filter(|d| d.style().check().is_ok());
+                    if dashed && usable.is_none() {
+                        walk.unusable += 1;
+                    }
+                    walk.dashes.push(usable);
                     walk.paths.push(CutPath {
                         path,
                         color,
@@ -298,6 +331,25 @@ fn paint(p: &usvg::Path) -> Paint {
         }
     });
     Paint { fill, stroke }
+}
+
+/// The dash pattern of `p`'s stroke in mm, scaled like its width; an odd
+/// list is repeated to an even one, as SVG draws it. `None` for a solid
+/// stroke or none.
+fn file_dash(p: &usvg::Path) -> Option<FileDash> {
+    let s = p.stroke()?;
+    let list = s.dasharray()?;
+    let ts = p.abs_transform();
+    let det = f64::from(ts.sx) * f64::from(ts.sy) - f64::from(ts.kx) * f64::from(ts.ky);
+    let mm = |v: f32| px_to_mm(f64::from(v) * det.abs().sqrt());
+    let mut pattern_mm: Vec<f64> = list.iter().map(|&v| mm(v)).collect();
+    if !pattern_mm.len().is_multiple_of(2) {
+        pattern_mm.extend_from_within(..);
+    }
+    Some(FileDash {
+        pattern_mm,
+        offset_mm: mm(s.dashoffset()),
+    })
 }
 
 fn to_bez(path: &usvg::tiny_skia_path::Path, ts: Transform) -> BezPath {

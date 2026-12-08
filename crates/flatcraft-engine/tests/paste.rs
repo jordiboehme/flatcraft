@@ -441,6 +441,26 @@ fn a_pasted_pdf_has_the_shapes_of_its_svg_at_true_size() {
 }
 
 #[test]
+fn a_pasted_dashed_svg_keeps_its_dashes() {
+    let d = dirs();
+    let mut s = session(&d);
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="80mm" height="20mm" viewBox="0 0 80 20"><path d="M10 10H70" fill="none" stroke="#000" stroke-dasharray="3 2"/></svg>"##;
+    let id = id_of(&paste(&mut s, "svg", svg, json!({})));
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    let flatcraft_core::line_style::LineStyle::Dashed {
+        pattern_mm,
+        offset_mm,
+    } = &o.line_style
+    else {
+        panic!("not dashed: {:?}", o.line_style);
+    };
+    assert_eq!(pattern_mm.len(), 2);
+    assert!((pattern_mm[0] - 3.0).abs() < 1e-6, "{pattern_mm:?}");
+    assert!((pattern_mm[1] - 2.0).abs() < 1e-6, "{pattern_mm:?}");
+    assert!(offset_mm.abs() < 1e-6, "{offset_mm}");
+}
+
+#[test]
 fn pasted_objects_join_the_group_named() {
     let d = dirs();
     let mut s = session(&d);

@@ -49,12 +49,9 @@ pub(crate) fn warning_text(w: &ImportWarning) -> String {
             format!("{count} embedded images were skipped; only vector paths are cut")
         }
         ImportWarning::NoPaths => "the file has no visible paths, so nothing will be cut".into(),
-        ImportWarning::DashesIgnored { count: 1 } => {
-            "1 stroke is dashed; its dashes are cut as a solid line".into()
-        }
-        ImportWarning::DashesIgnored { count } => {
-            format!("{count} strokes are dashed; dashes are cut as a solid line")
-        }
+        ImportWarning::DashesUnusable { count } => format!(
+            "{count} dashed lines have a dash FlatCraft cannot cut (zero or shorter than 0.1 mm), so they are cut as whole lines"
+        ),
         ImportWarning::TextSkipped => {
             "text uses a font that isn't installed, so it was skipped".into()
         }
@@ -218,9 +215,10 @@ fn add_vector(
     let (import, paths) = import;
     let mut warnings: Vec<String> = import.warnings.iter().map(warning_text).collect();
     warnings.extend(extra_warnings);
-    let id = add_object(s, name, source, paths, import.page_frame_mm)?;
+    let id = add_object(s, name.clone(), source, paths, import.page_frame_mm)?;
+    crate::line_styles::from_file(object_mut(&mut s.doc_mut().document, id)?, &import.dashes);
     warnings.extend(larger_than_area(s, id));
-    let found = report::svg_issues(id, &import.warnings);
+    let found = report::svg_issues(id, &name, &import.warnings);
     let out = json!({
         "id": id.0,
         "bounds_mm": bounds_json(s, id),
@@ -257,11 +255,11 @@ pub(crate) enum Found {
 }
 
 impl Found {
-    /// The issues of object `id`, naming `members` (it and its linked
-    /// copies, which share the source).
-    pub(crate) fn issues(&self, id: ObjectId, members: &[ObjectId]) -> Vec<Issue> {
+    /// The issues of object `id` named `name`, naming `members` (it and
+    /// its linked copies, which share the source).
+    pub(crate) fn issues(&self, id: ObjectId, name: &str, members: &[ObjectId]) -> Vec<Issue> {
         let mut out = match self {
-            Found::Svg(w) => report::svg_issues(id, w),
+            Found::Svg(w) => report::svg_issues(id, name, w),
             Found::Trace(f) => f
                 .iter()
                 .map(|(code, n, text)| report::trace_issue(id, *code, *n, text))
@@ -799,7 +797,13 @@ fn run_retrace_here(s: &mut Session, p: RetraceParams, _: Origin) -> Result<Valu
         warnings.extend(larger_than_area(s, id));
     }
     let members = s.doc().document.members(id);
-    let report = report_of(s, &members, found.issues(id, &members));
+    let name = s
+        .doc()
+        .document
+        .get(id)
+        .map(|o| o.name.clone())
+        .unwrap_or_default();
+    let report = report_of(s, &members, found.issues(id, &name, &members));
     let mut out = json!({
         "id": id.0,
         "bounds_mm": bounds_json(s, id),
@@ -3596,14 +3600,13 @@ mod tests {
             "1 embedded image was skipped; only vector paths are cut"
         );
         assert_eq!(
-            one(ImportWarning::DashesIgnored { count: 1 }),
-            "1 stroke is dashed; its dashes are cut as a solid line"
+            one(ImportWarning::DashesUnusable { count: 2 }),
+            "2 dashed lines have a dash FlatCraft cannot cut (zero or shorter than 0.1 mm), so they are cut as whole lines"
         );
         assert_eq!(
             one(ImportWarning::TextSkipped),
             "text uses a font that isn't installed, so it was skipped"
         );
-        assert!(one(ImportWarning::DashesIgnored { count: 2 }).starts_with("2 strokes are dashed"));
         let t = TraceResult {
             paths: Vec::new(),
             dropped_small: 1,

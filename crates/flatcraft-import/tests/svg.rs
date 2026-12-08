@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use flatcraft_core::geometry::{CutPath, bounds};
-use flatcraft_import::svg::{SvgImport, import_svg};
+use flatcraft_import::svg::{FileDash, SvgImport, import_svg};
 use flatcraft_import::{ImportError, ImportWarning};
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -348,18 +348,59 @@ fn path_without_fill_and_stroke_is_skipped() {
     assert_eq!(r.paths.len(), 1);
 }
 
+/// A page where one unit is one mm.
+fn mm_page(body: &str) -> SvgImport {
+    import_text(&format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">{body}</svg>"#
+    ))
+}
+
+/// `got` is `want` within 1e-6 mm.
+fn assert_dash(got: &Option<FileDash>, pattern: &[f64], offset: f64) {
+    let d = got.as_ref().expect("a dash");
+    assert_eq!(d.pattern_mm.len(), pattern.len(), "{d:?}");
+    for (g, w) in d.pattern_mm.iter().zip(pattern) {
+        assert!((g - w).abs() < 1e-6, "{d:?}");
+    }
+    assert!((d.offset_mm - offset).abs() < 1e-6, "{d:?}");
+}
+
 #[test]
-fn dashes_warn() {
-    let r = import_text(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><path d="M10 10 H90" fill="none" stroke="black" stroke-width="2" stroke-dasharray="4 2"/><path d="M10 20 H90" fill="none" stroke="black"/></svg>"#,
+fn dashed_strokes_keep_their_pattern() {
+    let r = mm_page(
+        r#"<path d="M10 10 H90" fill="none" stroke="black" stroke-dasharray="3 2" stroke-dashoffset="1"/><path d="M10 20 H90" fill="none" stroke="black"/>"#,
     );
     assert_eq!(r.paths.len(), 2);
-    assert!(
-        r.warnings
-            .contains(&ImportWarning::DashesIgnored { count: 1 }),
-        "{:?}",
-        r.warnings
+    assert_eq!(r.dashes.len(), 2);
+    assert_dash(&r.dashes[0], &[3.0, 2.0], 1.0);
+    assert_eq!(r.dashes[1], None);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+}
+
+#[test]
+fn an_odd_dash_list_is_doubled() {
+    let r =
+        mm_page(r#"<path d="M10 10 H90" fill="none" stroke="black" stroke-dasharray="3 2 1"/>"#);
+    assert_dash(&r.dashes[0], &[3.0, 2.0, 1.0, 3.0, 2.0, 1.0], 0.0);
+}
+
+#[test]
+fn a_scaled_group_scales_the_pattern() {
+    let r = mm_page(
+        r#"<g transform="scale(2)"><path d="M10 10 H40" fill="none" stroke="black" stroke-dasharray="3 2" stroke-dashoffset="1"/></g>"#,
     );
+    assert_dash(&r.dashes[0], &[6.0, 4.0], 2.0);
+}
+
+#[test]
+fn an_unusable_pattern_stays_cut_with_a_warning() {
+    let r = mm_page(
+        r#"<path d="M10 10 H90" fill="none" stroke="black" stroke-dasharray="0 2"/><path d="M10 20 H90" fill="none" stroke="black" stroke-dasharray="1 1 1 1 1 1 1 1 1"/><path d="M10 30 H90" fill="none" stroke="black" stroke-dasharray="3 2"/>"#,
+    );
+    assert_eq!(r.dashes[0], None);
+    assert_eq!(r.dashes[1], None);
+    assert_dash(&r.dashes[2], &[3.0, 2.0], 0.0);
+    assert_eq!(r.warnings, [ImportWarning::DashesUnusable { count: 2 }]);
 }
 
 // ---------------------------------------------------------------- page frame
