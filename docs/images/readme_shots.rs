@@ -1999,6 +1999,80 @@ fn text_card(theme: Theme, out: Out) {
     put(&mut h, out, theme);
 }
 
+/// Steps: a sticker sheet in two steps on vinyl. Step 1 "Kiss cut"
+/// holds the planet and the rocket at blade setting 3; step 2 "Cut through"
+/// holds their projections with a 3 mm outline around them, at blade
+/// setting 6, with a note. Step 2 is active, so its borders lie on top and
+/// step 1 is dimmed; nothing is selected, so the right panel shows the
+/// step's settings. The view is zoomed in on the two stickers.
+fn steps_card(theme: Theme, out: Out) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    run(&s, "job.set_material", json!({ "id": "vinyl" }));
+    let planet = run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": PLANET_SVG, "name": "Planet" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [planet], "center_mm": [110.0, 120.0] }),
+    );
+    let rocket = add_rocket(&dir, &s, 175.0, 80.0);
+    let first = run(&s, "steps.list", json!({}))["steps"][0]["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &s,
+        "steps.set",
+        json!({ "id": first, "name": "Kiss cut", "blade_setting": 3 }),
+    );
+    let second = run(
+        &s,
+        "steps.add",
+        json!({ "name": "Cut through", "ids": [planet, rocket], "project": true }),
+    );
+    let step = second["id"].as_u64().unwrap();
+    let projections: Vec<u64> = second["projections"]
+        .as_array()
+        .expect("the projections")
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    run(
+        &s,
+        "steps.set",
+        json!({
+            "id": step,
+            "blade_setting": 6,
+            "note": "Weed the stickers and put on transfer tape.",
+        }),
+    );
+    run(&s, "steps.show", json!({ "id": step, "active": true }));
+    run(
+        &s,
+        "object.offset",
+        json!({ "ids": projections, "distance_mm": 3 }),
+    );
+    let both = bounds_of(&s, planet).union(bounds_of(&s, rocket));
+    run(&s, "object.select", json!({ "ids": [] }));
+    let path = dir.path().join("Space stickers.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
+    let mut h = harness(&dir, s);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    settle(&mut h);
+    // Zoomed in on the two stickers, so their borders and the dimmed
+    // kiss cut lines read.
+    let canvas = app(&h).ui.prepare.canvas_rect;
+    let px = (canvas.width() / (both.width() as f32 * 1.5))
+        .min(canvas.height() / (both.height() as f32 * 1.5));
+    view_on(&mut h, both.center(), canvas.center(), px);
+    put(&mut h, out, theme);
+}
+
 #[test]
 #[ignore = "renders the README screenshots: cargo xtask readme-shots"]
 fn readme_shots() {
@@ -2011,9 +2085,8 @@ fn readme_shots() {
     start_check_shot(Theme::Light, Out::Readme("start-check"));
 }
 
-/// The website's slots, light and dark. The slot of a feature that is
-/// not built yet (steps) keeps its placeholder SVG; see
-/// `docs/images/README.md`. The animated slots are in [`site_animations`].
+/// The website's slots, light and dark; see `docs/images/README.md`. The
+/// animated slots are in [`site_animations`].
 #[test]
 #[ignore = "renders the website screenshots: cargo xtask readme-shots"]
 fn site_shots() {
@@ -2027,6 +2100,7 @@ fn site_shots() {
         sample(theme, "iron-on-shirt", Out::Site("sample-iron-on-shirt"));
         sample(theme, "stencil", Out::Site("sample-stencil"));
         text_card(theme, Out::Site("text"));
+        steps_card(theme, Out::Site("steps"));
     }
 }
 

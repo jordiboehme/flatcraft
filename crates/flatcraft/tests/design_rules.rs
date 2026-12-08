@@ -1135,6 +1135,20 @@ fn the_rules_name_tests_that_exist() {
         "source_file_is_dimmed_with_a_reason_when_none_of_its_rows_applies",
         "the_edit_menu_has_paste_as_under_paste",
         "the_paste_row_names_other_apps",
+        // Steps.
+        "one_step_draws_as_before",
+        "one_step_job_panel_looks_as_before",
+        "one_step_cut_panel_looks_as_before",
+        "step_colours_read_on_mat_and_paper",
+        "step_colours_match_design_md",
+        "active_step_draws_on_top",
+        "other_steps_are_dimmed",
+        "hidden_steps_are_not_drawn_or_picked",
+        "click_prefers_the_active_step",
+        "click_on_another_step_makes_it_active",
+        "cut_preview_draws_each_step_in_its_colour",
+        "pause_is_dimmed_with_a_note",
+        "pen_dims_blade_only_settings",
     ] {
         assert!(rules.contains(name), "ui-rules.md does not name {name}");
         assert!(all.contains(&format!("fn {name}(")), "no test {name}");
