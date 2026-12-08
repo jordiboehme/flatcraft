@@ -14,7 +14,7 @@ pub const SIZE_MM: RangeInclusive<f64> = 0.5..=3000.0;
 pub const SIDES: RangeInclusive<u8> = 3..=12;
 /// Points of a star.
 pub const POINTS: RangeInclusive<u8> = 3..=20;
-/// How far a star's valleys sink: 0.2 is shallow, 0.9 is spiky.
+/// The inner radius of a star as a share of the outer: 0.2 is spiky, 0.9 almost round.
 pub const DEPTH: RangeInclusive<f64> = 0.2..=0.9;
 pub const DEFAULT_SIDES: u8 = 6;
 pub const DEFAULT_POINTS: u8 = 5;
@@ -336,12 +336,12 @@ fn natural_polygon(n: u8) -> Vec<Point> {
 }
 
 /// The natural vertices of a star: outer and inner points alternate, the
-/// inner ones at `1 - depth` of the outer radius.
+/// inner ones at `depth` of the outer radius.
 fn natural_star(n: u8, depth: f64) -> Vec<Point> {
     (0..2 * u32::from(n))
         .map(|k| {
             let angle = PI * f64::from(k) / f64::from(n);
-            on_circle(angle, if k % 2 == 0 { 1.0 } else { 1.0 - depth })
+            on_circle(angle, if k % 2 == 0 { 1.0 } else { depth })
         })
         .collect()
 }

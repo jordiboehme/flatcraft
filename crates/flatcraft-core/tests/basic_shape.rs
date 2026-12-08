@@ -174,3 +174,19 @@ fn shapes_round_trip_and_skip_when_absent() {
     assert_eq!(loaded.get(a).unwrap().basic_shape, Some(star));
     assert_eq!(loaded.get(b).unwrap().basic_shape, None);
 }
+
+#[test]
+fn a_stars_depth_is_its_inner_radius_share() {
+    // Four points on a square box are not stretched, so the distances are exact.
+    for depth in [0.2, 0.5, 0.9] {
+        let v = star_vertices(4, depth, 50.0, 50.0);
+        let outer = v[0].to_vec2().hypot();
+        let inner = v[1].to_vec2().hypot();
+        assert!(
+            (inner / outer - depth).abs() < 1e-9,
+            "{depth}: {}",
+            inner / outer
+        );
+    }
+    assert!(regular_aspect(BasicKind::Star, 5, 0.2) > 0.0);
+}
