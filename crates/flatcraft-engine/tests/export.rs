@@ -758,3 +758,67 @@ mod layers {
         assert_eq!(t.matches("<path ").count(), 2);
     }
 }
+
+/// The boxes (x0, y0, x1, y1) of the paths in the weed group of an SVG
+/// export.
+fn weed_boxes(svg: &str) -> Vec<[f64; 4]> {
+    let Some(start) = svg.find("<g id=\"weed\"") else {
+        return Vec::new();
+    };
+    let group = &svg[start..];
+    let group = &group[..group.find("</g>").unwrap()];
+    group
+        .split("<path d=\"")
+        .skip(1)
+        .map(|p| {
+            let d = &p[..p.find('"').unwrap()];
+            let n: Vec<f64> = d
+                .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+                .filter(|t| !t.is_empty())
+                .map(|t| t.parse().unwrap())
+                .collect();
+            let xs = n.iter().step_by(2);
+            let ys = n.iter().skip(1).step_by(2);
+            [
+                xs.clone().copied().fold(f64::INFINITY, f64::min),
+                ys.clone().copied().fold(f64::INFINITY, f64::min),
+                xs.copied().fold(f64::NEG_INFINITY, f64::max),
+                ys.copied().fold(f64::NEG_INFINITY, f64::max),
+            ]
+        })
+        .collect()
+}
+
+#[test]
+fn each_step_exports_with_its_own_weeding() {
+    const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><path d="M0 0H20V20H0Z"/></svg>"#;
+    let d = dirs();
+    let mut s = session(&d);
+    let a = import(&mut s, SQUARE, "a");
+    let b = import(&mut s, SQUARE, "b");
+    run(&mut s, "object.move", json!({ "ids": [a], "x_mm": 10.0, "y_mm": 10.0 }));
+    run(&mut s, "object.move", json!({ "ids": [b], "x_mm": 100.0, "y_mm": 10.0 }));
+    let two = run(&mut s, "steps.add", json!({ "ids": [b] }))["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "job.set_weeding",
+        json!({ "box": true, "margin_mm": 5.0, "step": 1 }),
+    );
+    run(
+        &mut s,
+        "job.set_weeding",
+        json!({ "box": true, "margin_mm": 2.0, "step": two }),
+    );
+    let path = d.out.path().join("steps.svg");
+    let r = export_to(&mut s, &path, "svg", json!({ "scope": "all" }));
+    assert_eq!(r["objects"], 2, "{r}");
+    let svg = std::fs::read_to_string(&path).unwrap();
+    let mut boxes = weed_boxes(&svg);
+    boxes.sort_by(|p, q| p[0].total_cmp(&q[0]));
+    assert_eq!(boxes.len(), 2, "one box per step: {boxes:?}\n{svg}");
+    let close = |got: [f64; 4], want: [f64; 4]| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.05);
+    assert!(close(boxes[0], [5.0, 5.0, 35.0, 35.0]), "{boxes:?}");
+    assert!(close(boxes[1], [98.0, 8.0, 122.0, 32.0]), "{boxes:?}");
+}

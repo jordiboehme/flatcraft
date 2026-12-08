@@ -343,55 +343,80 @@ pub fn collect(
     ids: Option<&[ObjectId]>,
     include_skipped: bool,
 ) -> Result<ExportDoc, CommandError> {
-    let (media, _) = crate::commands::effective_media(&input.plotter, &input.job)?;
-    let (tolerance, min_cut) = tolerances(input);
-    let cut = input.cut_geometry();
+    collect_steps(std::slice::from_ref(input), ids, include_skipped)
+}
+
+/// [`collect`] of a document of several steps: one input per step (see
+/// [`JobInput::for_step`]), so the objects of each step are exported with
+/// that step's cut modes and weed box and weed lines. The objects come in
+/// step order. Refused only when no step has anything to export.
+pub fn collect_steps(
+    inputs: &[JobInput],
+    ids: Option<&[ObjectId]>,
+    include_skipped: bool,
+) -> Result<ExportDoc, CommandError> {
+    let first = inputs
+        .first()
+        .ok_or_else(|| CommandError::Failed("the job has no steps".into()))?;
+    let (media, _) = crate::commands::effective_media(&first.plotter, &first.job)?;
+    let area = first.plotter.cutting_area(&media.id);
+    let no_area = || CommandError::Failed("the mat has no cutting area".into());
     let mut objects = Vec::new();
-    let mut design = Vec::new();
+    let mut weeds = Vec::new();
     let (mut hidden, mut skipped) = (0, 0);
     let mut overflow = Vec::new();
-    for o in input.objects.iter().filter(|o| is_wanted(&cut, ids, o)) {
-        match why_not_exported(o, include_skipped) {
-            Some(NotExported::Bridge | NotExported::Greyed) => continue,
-            Some(NotExported::Hidden) => {
-                hidden += 1;
-                continue;
+    for input in inputs {
+        let (tolerance, min_cut) = tolerances(input);
+        let cut = input.cut_geometry();
+        let mut design = Vec::new();
+        let before = objects.len();
+        for o in input.objects.iter().filter(|o| is_wanted(&cut, ids, o)) {
+            match why_not_exported(o, include_skipped) {
+                Some(NotExported::Bridge | NotExported::Greyed) => continue,
+                Some(NotExported::Hidden) => {
+                    hidden += 1;
+                    continue;
+                }
+                Some(NotExported::Skipped) => {
+                    skipped += 1;
+                    continue;
+                }
+                Some(NotExported::Overflow(kind)) => {
+                    overflow.push(kind);
+                    continue;
+                }
+                None => {}
             }
-            Some(NotExported::Skipped) => {
-                skipped += 1;
-                continue;
+            let shapes = object_shapes(&cut, o, tolerance, min_cut);
+            // The weeds read the shapes as the plan does: a closed ring ends
+            // on its first point.
+            design.extend(shapes.iter().map(|shape| {
+                let mut points = shape.points.clone();
+                if shape.closed
+                    && let Some(first) = points.first().copied()
+                {
+                    points.push(first);
+                }
+                flatcraft_path::Toolpath::new(
+                    points,
+                    shape.closed,
+                    flatcraft_path::PathRef {
+                        object: o.id,
+                        path_index: 0,
+                    },
+                )
+            }));
+            if !shapes.is_empty() {
+                objects.push(ExportObject {
+                    id: o.id,
+                    name: o.name.clone(),
+                    shapes,
+                });
             }
-            Some(NotExported::Overflow(kind)) => {
-                overflow.push(kind);
-                continue;
-            }
-            None => {}
         }
-        let shapes = object_shapes(&cut, o, tolerance, min_cut);
-        // The weeds read the shapes as the plan does: a closed ring ends
-        // on its first point.
-        design.extend(shapes.iter().map(|shape| {
-            let mut points = shape.points.clone();
-            if shape.closed
-                && let Some(first) = points.first().copied()
-            {
-                points.push(first);
-            }
-            flatcraft_path::Toolpath::new(
-                points,
-                shape.closed,
-                flatcraft_path::PathRef {
-                    object: o.id,
-                    path_index: 0,
-                },
-            )
-        }));
-        if !shapes.is_empty() {
-            objects.push(ExportObject {
-                id: o.id,
-                name: o.name.clone(),
-                shapes,
-            });
+        // A step with nothing to export adds no weeds.
+        if objects.len() > before {
+            weeds.extend(weed_shapes(&design, input, area.ok_or_else(no_area)?));
         }
     }
     if objects.is_empty() {
@@ -414,15 +439,11 @@ pub fn collect(
         }
         return Err(CommandError::Refused(text));
     }
-    let area = input
-        .plotter
-        .cutting_area(&media.id)
-        .ok_or_else(|| CommandError::Failed("the mat has no cutting area".into()))?;
     Ok(ExportDoc {
         width_mm: media.grid.width_mm,
         height_mm: media.grid.height_mm,
         objects,
-        weeds: weed_shapes(&design, input, area),
+        weeds,
     })
 }
 

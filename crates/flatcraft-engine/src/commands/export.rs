@@ -33,6 +33,36 @@ pub fn off_page_warning(name: &str) -> String {
     )
 }
 
+/// What an export of the active document reads: the whole document for
+/// one step, else one input per step in cut order, so each object is
+/// exported with its own step's cut modes and weeding. Never flipped:
+/// an export is the design the right way round.
+fn step_inputs(s: &Session) -> Result<Vec<JobInput>, CommandError> {
+    let doc = &s.doc().document;
+    if doc.job.steps.len() == 1 {
+        return Ok(vec![JobInput::of(s)?]);
+    }
+    let plotter = s
+        .profiles
+        .plotter(&doc.job.plotter_id)
+        .map_err(super::profile_error)?;
+    let whole = JobInput::of(s)?.cut_geometry();
+    doc.job
+        .steps
+        .iter()
+        .map(|step| {
+            let material = s
+                .profiles
+                .material(&step.material_id)
+                .map_err(super::profile_error)?;
+            Ok(
+                JobInput::for_step(doc, step.id, plotter.clone(), &material)
+                    .with_seed(Some(whole.clone())),
+            )
+        })
+        .collect()
+}
+
 fn run_export(s: &mut Session, p: ExportParams, origin: Origin) -> Result<Value, CommandError> {
     prepare_export(s, p, origin)?.write()
 }
@@ -67,8 +97,7 @@ pub(crate) fn prepare_export(
         }
         ExportScope::Selected => Some(selection.as_slice()),
     };
-    let input = JobInput::of(s)?;
-    let doc = export::collect(&input, ids, p.include_skipped)?;
+    let doc = export::collect_steps(&step_inputs(s)?, ids, p.include_skipped)?;
     let target = write_target(&p.path, &s.config_dir, origin)?;
     let bytes = export::write(&doc, p.format);
     let warnings: Vec<String> = doc.off_page().into_iter().map(off_page_warning).collect();
@@ -107,5 +136,5 @@ command!(
     mutates: false,
     params: ExportParams,
     run: run_export,
-    description: "Writes what will be cut as an SVG, DXF or PDF file: the cut shapes of the objects as placed on the mat (after tracing, scale, rotation and mirror), as closed and open polylines in mm, flattened with the plotter's flatten tolerance. The weed box and weed lines of the job settings (job.set_weeding) are cut, so they are exported too, made for the exported objects (SVG group id \"weed\", DXF layer WEED). Overcut, passes, knife compensation and travel are not included. Coordinates: the mat grid's 0,0 is 0,0 and the page is the size of the grid. SVG keeps y down (width and height in mm, one group per object); DXF is ASCII R12 in mm with one layer per object and y up (flipped, so the layout reads the right way round); PDF is one page at 1:1. Hidden objects are never exported; skipped objects only with include_skipped. This is not a project save: the document keeps its path and unsaved state. Agents may not write inside the FlatCraft config directory. Returns {path, format, objects, shapes (weed shapes included), width_mm, height_mm, warnings: [text] (an object that reaches past the grid is still exported, but that part is off the page)}.",
+    description: "Writes what will be cut as an SVG, DXF or PDF file: the cut shapes of the objects as placed on the mat (after tracing, scale, rotation and mirror), as closed and open polylines in mm, flattened with the plotter's flatten tolerance. Each object is exported as its own step cuts it (a pen step draws every line). The weed box and weed lines of each step (job.set_weeding) are cut, so they are exported too, made for the exported objects of that step (SVG group id \"weed\", DXF layer WEED). Overcut, passes, knife compensation and travel are not included. Coordinates: the mat grid's 0,0 is 0,0 and the page is the size of the grid. SVG keeps y down (width and height in mm, one group per object); DXF is ASCII R12 in mm with one layer per object and y up (flipped, so the layout reads the right way round); PDF is one page at 1:1. Hidden objects are never exported; skipped objects only with include_skipped. This is not a project save: the document keeps its path and unsaved state. Agents may not write inside the FlatCraft config directory. Returns {path, format, objects, shapes (weed shapes included), width_mm, height_mm, warnings: [text] (an object that reaches past the grid is still exported, but that part is off the page)}.",
 );
