@@ -162,14 +162,42 @@ pub(super) fn apply(objects: &[JobObject], out: &mut CutGeometry, _tol: f64, min
             })
             .clone();
         if !dashes.is_empty() {
-            let mut pieces = out.pieces(o.id).to_vec();
-            pieces.extend(dashes.iter().cloned());
-            out.per_object.insert(o.id, Arc::new(pieces));
+            // An object welded into another (a bridge or a merged outline
+            // joined them) has its pieces cut with the object that holds
+            // them, so its dashes go there too, with no source of the
+            // holder's own.
+            let holder = holder_of(out, o.id);
+            let mut pieces = out.pieces(holder).to_vec();
+            if holder == o.id {
+                pieces.extend(dashes.iter().cloned());
+            } else {
+                pieces.extend(dashes.iter().map(|d| CutPiece {
+                    source: None,
+                    label: None,
+                    ..d.clone()
+                }));
+            }
+            out.per_object.insert(holder, Arc::new(pieces));
         }
+        // None lines stay with their own object, which the canvas draws.
         if !none.is_empty() {
             out.uncut.insert(o.id, Arc::new(none));
         }
     }
+}
+
+/// The object that holds the pieces of `id`: the end of its
+/// `merged_into` chain, or itself.
+fn holder_of(out: &CutGeometry, id: super::ObjectId) -> super::ObjectId {
+    let mut at = id;
+    // A chain never loops; the bound only guards against a broken map.
+    for _ in 0..=out.merged_into.len() {
+        match out.merged_into.get(&at) {
+            Some(next) if *next != at => at = *next,
+            _ => break,
+        }
+    }
+    at
 }
 
 /// The dashes of `lines` as cut pieces, in line order; a dash pattern is

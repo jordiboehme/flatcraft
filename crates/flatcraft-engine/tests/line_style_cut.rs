@@ -376,3 +376,103 @@ fn add_pattern(s: &mut Session) -> u64 {
         flatcraft_engine::patterns::object::new_object(id, p, Point::new(100.0, 100.0));
     id.0
 }
+
+/// A square frame, 60 mm wide, with a 10 mm stroke.
+const FRAME: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="60mm" viewBox="0 0 60 60"><path fill-rule="evenodd" d="M0 0H60V60H0Z M10 10V50H50V10Z"/></svg>"#;
+
+/// An open line from 10,10 to 70,10 stroked 0.7 mm wide: thinner than
+/// the blade's smallest shape, wider than a hairline.
+const THIN_STROKE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="80mm" height="20mm" viewBox="0 0 80 20"><path d="M10 10H70" fill="none" stroke="#000" stroke-width="0.7"/></svg>"##;
+
+#[test]
+fn the_dashes_of_an_object_welded_by_a_bridge_are_cut() {
+    let d = dirs();
+    let mut s = session(&d);
+    let back = place(&mut s, FRAME, 40.0, 40.0);
+    let front = place(&mut s, LETTER_O, 110.0, 60.0);
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [back, front], "keep": "pieces" }),
+    );
+    set_ring(&mut s, front, O_HOLE, LineStyle::fold());
+    run(
+        &mut s,
+        "object.add_bridge",
+        json!({ "points_mm": [[95.0, 62.0], [112.0, 62.0]], "width_mm": 2.0 }),
+    );
+    let g = cut(&s);
+    assert_eq!(g.merged_into.get(&ObjectId(front)), Some(&ObjectId(back)));
+    assert!(g.pieces(ObjectId(front)).is_empty());
+    let dashes: Vec<CutPiece> = g
+        .pieces(ObjectId(back))
+        .iter()
+        .filter(|p| p.dash)
+        .cloned()
+        .collect();
+    assert!(dashes.len() > 2, "{} dashes", dashes.len());
+    // After every solid piece of the holder.
+    let first_dash = g
+        .pieces(ObjectId(back))
+        .iter()
+        .position(|p| p.dash)
+        .unwrap();
+    assert!(
+        g.pieces(ObjectId(back))[first_dash..]
+            .iter()
+            .all(|p| p.dash)
+    );
+    let hole = &placed_rings(&s, front)[O_HOLE];
+    for d in &dashes {
+        assert_eq!(d.source, None);
+        assert!(points(&d.path).iter().all(|q| to_ring(*q, hole) < 1e-6));
+    }
+    // The job cuts them.
+    let on_hole = |pts: &[Point]| pts.iter().all(|q| to_ring(*q, hole) < 1e-3);
+    let built = flatcraft_engine::job::build(&s).unwrap();
+    let cut_dashes = built
+        .plan
+        .toolpaths
+        .iter()
+        .filter(|t| t.kind == flatcraft_path::ToolpathKind::Cut && !t.closed)
+        .filter(|t| on_hole(&t.points))
+        .count();
+    assert_eq!(cut_dashes, dashes.len());
+    // And the export writes them.
+    let input = JobInput::of(&s).unwrap();
+    let doc = flatcraft_engine::export::collect(&input, None, false).unwrap();
+    let written = doc
+        .objects
+        .iter()
+        .flat_map(|o| &o.shapes)
+        .filter(|sh| !sh.closed && on_hole(&sh.points))
+        .count();
+    assert_eq!(written, dashes.len());
+}
+
+#[test]
+fn a_stroke_not_cut_solid_has_no_stroke_hints() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = place(&mut s, THIN_STROKE, 20.0, 20.0);
+    let has = |s: &mut Session, code: &str| codes(s).iter().any(|c| c == code);
+    for strokes in ["outline", "auto"] {
+        run(
+            &mut s,
+            "object.set_cut_options",
+            json!({ "ids": [id], "strokes": strokes }),
+        );
+        let code = if strokes == "outline" {
+            "hairline"
+        } else {
+            "strokes_cut_once"
+        };
+        set_style(&mut s, id, LineStyle::Cut);
+        assert!(has(&mut s, code), "solid, {strokes}: {code}");
+        for style in [LineStyle::None, LineStyle::fold()] {
+            set_style(&mut s, id, style.clone());
+            assert!(!has(&mut s, "hairline"), "{style:?}, {strokes}");
+            assert!(!has(&mut s, "strokes_cut_once"), "{style:?}, {strokes}");
+        }
+    }
+}
