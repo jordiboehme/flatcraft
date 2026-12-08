@@ -79,7 +79,7 @@ impl MatTack {
 
 /// How far a material is cut: through the material but not its backing, or
 /// all the way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CutIntent {
     /// Through the material, not the backing.

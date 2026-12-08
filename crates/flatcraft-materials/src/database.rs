@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::SCHEMA;
 use crate::model::{Blade, MachineFile, Manifest, ProductFile, Start, TypeFile};
+use crate::record::ResultRecord;
 use crate::validate::{DataError, check_axis, check_facts, check_id, check_text};
 
 /// The keys a product file may have: its own and the facts it can set again.
@@ -34,6 +35,18 @@ const PRODUCT_KEYS: &[&str] = &[
     "tips",
 ];
 
+/// A report: the cuts somebody rated, from `reports/<product>/<name>.toml`
+/// or `reports/_type/<type>/<name>.toml`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ReportFile {
+    /// The path below `reports/` without `.toml`: what hidden points name.
+    pub file_id: String,
+    pub product: Option<String>,
+    /// Counted for the type only (no product known).
+    pub type_only: bool,
+    pub record: ResultRecord,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Database {
     pub manifest: Manifest,
@@ -41,6 +54,7 @@ pub struct Database {
     pub machines: BTreeMap<String, MachineFile>,
     pub types: BTreeMap<String, TypeFile>,
     pub products: BTreeMap<String, ProductFile>,
+    pub reports: Vec<ReportFile>,
 }
 
 fn collect(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) -> Result<(), DataError> {
@@ -146,13 +160,17 @@ impl Database {
             machines: BTreeMap::new(),
             types: BTreeMap::new(),
             products: BTreeMap::new(),
+            reports: Vec::new(),
         };
+        let mut report_files: Vec<(&str, &str)> = Vec::new();
         for (path, text) in files {
             let parts: Vec<&str> = path.split('/').collect();
             match parts.as_slice() {
                 ["manifest.toml"] => {}
-                // Reports come with a later task.
-                ["reports", ..] => {}
+                // Reports refer to products, types and machines: read last.
+                ["reports", rest @ ..] if matches!(rest.len(), 2 | 3) => {
+                    report_files.push((path, text));
+                }
                 ["blades", _] => {
                     let b: Blade = parse(path, text)?;
                     check_id(path, "blade", &b.id)?;
@@ -238,7 +256,141 @@ impl Database {
             }
         }
         db.check_references()?;
+        for (path, text) in report_files {
+            db.add_report(path, text)?;
+        }
         Ok(db)
+    }
+
+    fn add_report(&mut self, path: &str, text: &str) -> Result<(), DataError> {
+        let parts: Vec<&str> = path.split('/').collect();
+        let (product, type_dir) = match parts.as_slice() {
+            ["reports", "_type", t, _] => (None, Some(*t)),
+            ["reports", p, _] if *p != "_type" => (Some(*p), None),
+            _ => {
+                return Err(DataError::new(
+                    path,
+                    "this file does not belong in the material tree",
+                ));
+            }
+        };
+        let record: ResultRecord = parse(path, text)?;
+        if record.schema > SCHEMA {
+            return Err(DataError::new(
+                path,
+                format!(
+                    "the report is schema {}, but this FlatCraft reads {SCHEMA}",
+                    record.schema
+                ),
+            ));
+        }
+        let ymd = record.date.split_once('-');
+        if !ymd.is_some_and(|(y, m)| {
+            y.len() == 4
+                && m.len() == 2
+                && y.bytes().all(|b| b.is_ascii_digit())
+                && m.bytes().all(|b| b.is_ascii_digit())
+        }) {
+            return Err(DataError::new(path, "date must be a month, \"YYYY-MM\""));
+        }
+        match (product, type_dir) {
+            (Some(p), _) => {
+                let known = self.products.get(p).ok_or_else(|| {
+                    DataError::new(path, format!("the product \"{p}\" does not exist"))
+                })?;
+                if record.product != p {
+                    return Err(DataError::new(
+                        path,
+                        format!("product must be \"{p}\", the folder of the report"),
+                    ));
+                }
+                if record.type_id != known.type_id {
+                    return Err(DataError::new(
+                        path,
+                        format!(
+                            "type must be \"{}\", the type of the product",
+                            known.type_id
+                        ),
+                    ));
+                }
+            }
+            (None, Some(t)) => {
+                if !self.types.contains_key(t) {
+                    return Err(DataError::new(
+                        path,
+                        format!("the type \"{t}\" does not exist"),
+                    ));
+                }
+                if record.type_id != t || !record.product.is_empty() {
+                    return Err(DataError::new(
+                        path,
+                        format!("a type report has type \"{t}\" and no product"),
+                    ));
+                }
+            }
+            (None, None) => unreachable!(),
+        }
+        let m = self.machines.get(&record.machine).ok_or_else(|| {
+            DataError::new(
+                path,
+                format!("the machine \"{}\" does not exist", record.machine),
+            )
+        })?;
+        if !m.blades.contains(&record.blade) {
+            return Err(DataError::new(
+                path,
+                format!(
+                    "the blade \"{}\" is not a blade of the machine \"{}\"",
+                    record.blade, record.machine
+                ),
+            ));
+        }
+        if record.cut.is_empty() {
+            return Err(DataError::new(path, "a report needs at least one cut"));
+        }
+        for (i, c) in record.cut.iter().enumerate() {
+            for (name, axis, v) in [("speed", &m.speed, c.speed), ("force", &m.force, c.force)] {
+                if let Some(a) = axis
+                    && !(a.range[0]..=a.range[1]).contains(&v)
+                {
+                    return Err(DataError::new(
+                        path,
+                        format!(
+                            "cut {}: {name} {v} is outside the range {:?} of \"{}\"",
+                            i + 1,
+                            a.range,
+                            record.machine
+                        ),
+                    ));
+                }
+            }
+            if c.passes == 0 {
+                return Err(DataError::new(
+                    path,
+                    format!("cut {}: passes must be at least 1", i + 1),
+                ));
+            }
+        }
+        let name = record.reported_as.trim();
+        if let Some(p) = product
+            && !name.is_empty()
+            && let Some(prod) = self.products.get_mut(p)
+            && !prod.aliases.iter().any(|a| a.eq_ignore_ascii_case(name))
+        {
+            prod.aliases.push(name.to_string());
+        }
+        let file_id = path
+            .strip_prefix("reports/")
+            .unwrap_or(path)
+            .trim_end_matches(".toml")
+            .to_string();
+        self.reports.push(ReportFile {
+            file_id,
+            product: product.map(str::to_string),
+            type_only: product.is_none(),
+            record,
+        });
+        Ok(())
     }
 
     fn check_start(&self, path: &str, s: &Start) -> Result<(), DataError> {

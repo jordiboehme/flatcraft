@@ -1,0 +1,37 @@
+schema = 1
+app = "0.1.0"
+product = "orafol-oracal-651-eu"
+type = "adhesive-vinyl-permanent"
+reported_as = "Oracal 651 gloss black, EU roll"
+machine = "silhouette-cameo-2"
+mapping = "2026-11-30"
+blade = "silhouette-ratchet"
+blade_depth = 1
+blade_age = "10-50"
+cut_intent = "kiss"
+date = "2026-11"
+origin = "ladder"
+
+[[cut]]
+speed = 5
+force = 6
+passes = 1
+result = "too_shallow"
+through = "no"
+backing = ""
+
+[[cut]]
+speed = 5
+force = 9
+passes = 1
+result = "worked"
+through = "yes"
+backing = "no"
+
+[[cut]]
+speed = 5
+force = 14
+passes = 1
+result = "too_deep"
+through = "yes"
+backing = "yes"

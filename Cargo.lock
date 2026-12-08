@@ -1555,8 +1555,10 @@ name = "flatcraft-materials"
 version = "0.1.0"
 dependencies = [
  "flatcraft-core",
+ "jiff",
  "proptest",
  "serde",
+ "serde_json",
  "tempfile",
  "toml",
 ]

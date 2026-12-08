@@ -1,0 +1,16 @@
+schema = 1
+app = "0.1.0"
+type = "adhesive-vinyl-permanent"
+reported_as = "some cheap sign vinyl"
+machine = "fixture-plotter"
+mapping = "2026-12-01"
+blade = "silhouette-ratchet"
+cut_intent = "kiss"
+date = "2026-11"
+origin = "saved"
+
+[[cut]]
+speed = 3
+force = 20
+passes = 1
+result = "worked"
