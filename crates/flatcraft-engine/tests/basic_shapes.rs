@@ -543,3 +543,92 @@ fn object_scale_refuses_a_line_height() {
     }
     assert_eq!(shape_of(&s, id), BasicShape::Line { length_mm: 30.0 });
 }
+
+/// The two ends of the line `id` on the mat.
+fn ends_of(s: &Session, id: u64) -> [Point; 2] {
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    let Some(BasicShape::Line { length_mm }) = o.basic_shape else {
+        panic!("not a line");
+    };
+    let placed = o.transform.affine(o.local_bounds);
+    [
+        placed * Point::new(-length_mm / 2.0, 0.0),
+        placed * Point::new(length_mm / 2.0, 0.0),
+    ]
+}
+
+/// True if `got` and `want` are the same two ends, in either order.
+fn same_ends(got: [Point; 2], want: [Point; 2]) -> bool {
+    let near = |a: Point, b: Point| a.distance(b) < 0.01;
+    (near(got[0], want[0]) && near(got[1], want[1]))
+        || (near(got[0], want[1]) && near(got[1], want[0]))
+}
+
+#[test]
+fn a_group_height_scale_moves_a_flat_line() {
+    let d = dirs();
+    let mut s = session(&d);
+    // A rectangle from 40,40 to 80,80 and a line at y 100 from 40 to 70.
+    let rect = id_of(&add(
+        &mut s,
+        json!({ "kind": "rectangle", "center_mm": [60, 60],
+                "settings": { "width_mm": 40, "height_mm": 40 } }),
+    ));
+    let line = id_of(&add(
+        &mut s,
+        json!({ "kind": "line", "center_mm": [55, 100], "settings": { "length_mm": 30 } }),
+    ));
+    // The group box is 40,40 to 80,100: 60 high, made 120 about its top.
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [rect, line], "group": true, "height_mm": 120,
+                "keep_aspect": false, "anchor": "top" }),
+    );
+    assert_eq!(shape_of(&s, line), BasicShape::Line { length_mm: 30.0 });
+    assert!(same_ends(
+        ends_of(&s, line),
+        [Point::new(40.0, 160.0), Point::new(70.0, 160.0)]
+    ));
+    assert_eq!(shape_of(&s, rect).size(), (40.0, 80.0));
+}
+
+#[test]
+fn a_group_scale_stretches_a_turned_line() {
+    let d = dirs();
+    let mut s = session(&d);
+    let rect = id_of(&add(
+        &mut s,
+        json!({ "kind": "rectangle", "center_mm": [60, 60],
+                "settings": { "width_mm": 40, "height_mm": 40 } }),
+    ));
+    let line = id_of(&add(
+        &mut s,
+        json!({ "kind": "line", "center_mm": [60, 60], "rotation_deg": 45,
+                "settings": { "length_mm": 20 } }),
+    ));
+    let before = ends_of(&s, line);
+    // The group box is the rectangle's, 40,40 to 80,80; width x2 about its left.
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [rect, line], "group": true, "width_mm": 80,
+                "keep_aspect": false, "anchor": "left" }),
+    );
+    let want = before.map(|e| Point::new(40.0 + (e.x - 40.0) * 2.0, e.y));
+    assert!(
+        same_ends(ends_of(&s, line), want),
+        "{:?} vs {want:?}",
+        ends_of(&s, line)
+    );
+    assert!((shape_of(&s, line).size().0 - want[0].distance(want[1])).abs() < 0.01);
+    assert_eq!(
+        s.doc()
+            .document
+            .get(ObjectId(line))
+            .unwrap()
+            .transform
+            .scale_x,
+        1.0
+    );
+}

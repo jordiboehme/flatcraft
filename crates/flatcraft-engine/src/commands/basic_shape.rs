@@ -6,7 +6,7 @@ use flatcraft_core::basic_shape::{
     BasicKind, BasicShape, DEFAULT_DEPTH, DEFAULT_POINTS, DEFAULT_SIDES, DEFAULT_SIZE_MM,
     regular_aspect,
 };
-use flatcraft_core::document::{Document, ObjectId, StepId};
+use flatcraft_core::document::{Document, Object, ObjectId, StepId};
 use kurbo::{Point, Vec2};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -363,6 +363,36 @@ fn set_settings(
     Ok(json!({ "ids": ids_json(named) }))
 }
 
+/// The two ends of the line `o` on the mat, `None` for any other object.
+pub(crate) fn line_ends(o: &Object) -> Option<[Point; 2]> {
+    let Some(BasicShape::Line { length_mm }) = o.basic_shape else {
+        return None;
+    };
+    let placed = o.transform.affine(o.local_bounds);
+    let half = length_mm / 2.0;
+    Some([
+        placed * Point::new(-half, 0.0),
+        placed * Point::new(half, 0.0),
+    ])
+}
+
+/// Makes the line `o` run between `a` and `b` on the mat: its length,
+/// turn and centre change together. A length out of range is refused and
+/// changes nothing.
+pub(crate) fn line_between(o: &mut Object, a: Point, b: Point) -> Result<(), CommandError> {
+    let new = BasicShape::Line {
+        length_mm: a.distance(b),
+    };
+    new.check().map_err(CommandError::Refused)?;
+    let d = b - a;
+    o.basic_shape = Some(new);
+    shape::build(o);
+    // y points down, so atan2 gives the clockwise turn on screen.
+    o.transform.rotation_deg = normalize_deg(d.y.atan2(d.x).to_degrees());
+    o.transform.center_mm = a.midpoint(b);
+    Ok(())
+}
+
 /// Makes the one line of `named` run between the two points `ends`.
 fn set_ends(
     s: &mut Session,
@@ -378,17 +408,7 @@ fn set_ends(
         return Err(CommandError::Refused(ENDS_FOR_ONE_LINE.into()));
     }
     let (a, b) = (Point::new(a[0], a[1]), Point::new(b[0], b[1]));
-    let new = BasicShape::Line {
-        length_mm: a.distance(b),
-    };
-    new.check().map_err(CommandError::Refused)?;
-    let d = b - a;
-    let o = doc.get_mut(*id).expect("a basic shape");
-    o.basic_shape = Some(new);
-    shape::build(o);
-    // y points down, so atan2 gives the clockwise turn on screen.
-    o.transform.rotation_deg = normalize_deg(d.y.atan2(d.x).to_degrees());
-    o.transform.center_mm = a.midpoint(b);
+    line_between(doc.get_mut(*id).expect("a basic shape"), a, b)?;
     super::bridge::spread(doc, *id);
     Ok(json!({ "ids": ids_json(named) }))
 }
