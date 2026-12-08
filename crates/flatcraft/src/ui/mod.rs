@@ -5046,10 +5046,10 @@ fn prepare_keys(
             return;
         }
     }
-    // Escape with a shape tool on leaves it: the canvas goes back to
-    // selecting, the selection stays.
+    // Escape with a shape tool on drops the shape being drawn, or leaves
+    // the tool: the canvas goes back to selecting, the selection stays.
     if st.shape_tool.is_some() && help::pressed(ctx, help::PrepareKey::ClearSelection) {
-        st.shape_tool = None;
+        shape_tool::escape(st);
         return;
     }
     // Escape during a frame resize cancels it: the release commits
@@ -5094,11 +5094,12 @@ fn prepare_keys(
         return;
     }
     // The Select/Lasso toggle; Escape takes the Lasso tool back to Select.
-    // Either key also leaves the Text and Bridge tools.
+    // Either key also leaves the Text, Bridge and shape tools.
     if help::pressed(ctx, help::PrepareKey::LassoTool) {
         st.select_tool = prepare::SelectTool::Lasso;
         text_edit::end_tool(st);
         bridge_tool::end(st);
+        shape_tool::end(st);
         return;
     }
     if help::pressed(ctx, help::PrepareKey::SelectTool)
@@ -5108,6 +5109,7 @@ fn prepare_keys(
         st.select_tool = prepare::SelectTool::Select;
         text_edit::end_tool(st);
         bridge_tool::end(st);
+        shape_tool::end(st);
         return;
     }
     // B starts the Bridge tool, as T the Text tool.

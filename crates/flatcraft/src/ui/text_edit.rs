@@ -515,12 +515,13 @@ impl Typing {
 }
 
 /// Starts the Text tool: the next click on the mat places a text. A
-/// waiting frame tool, the Bridge tool or the keep picker ends, so only
-/// one tool owns the pointer.
+/// waiting frame tool, the Bridge tool, a shape tool or the keep picker
+/// ends, so only one tool owns the pointer.
 pub fn start_tool(st: &mut PrepareState) {
     st.frame_tool = None;
     st.keep_pick = None;
     st.bridge_tool = None;
+    st.shape_tool = None;
     st.text_tool = true;
 }
 

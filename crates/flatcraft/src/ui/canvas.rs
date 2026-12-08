@@ -154,6 +154,8 @@ enum Hit {
     Rotate(usize),
     /// Point `i` of the one bridge selected on its own.
     Point(usize),
+    /// End `i` (0 or 1) of the one line selected on its own.
+    End(usize),
     Object(u64),
     Nothing,
 }
@@ -175,7 +177,7 @@ fn look(hit: Hit, mods: egui::Modifiers) -> Look {
         Hit::Handle(i) if i < 4 && help::held(mods, PrepareKey::RotateOnCorner) => Look::Rotate,
         Hit::Handle(i) => Look::Resize(i),
         Hit::Rotate(_) => Look::Rotate,
-        Hit::Point(_) | Hit::Object(_) | Hit::Nothing => Look::Plain,
+        Hit::Point(_) | Hit::End(_) | Hit::Object(_) | Hit::Nothing => Look::Plain,
     }
 }
 
@@ -438,8 +440,9 @@ pub fn grips(snap: &Snapshot) -> Grips {
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     if inside::picks(snap).is_some() {
         Grips::All
-    } else if snap.lone_bridge().is_some() {
-        // Its points have handles of their own; it turns as usual.
+    } else if snap.lone_bridge().is_some() || snap.lone_line().is_some() {
+        // Its points (a line's ends) have handles of their own; it turns
+        // as usual.
         Grips::RotateOnly
     } else if auto_group::whole_alone(snap, &ids).is_some() {
         Grips::Frame
@@ -509,6 +512,10 @@ pub fn live_box(snap: &Snapshot, st: &PrepareState) -> Option<kurbo::Rect> {
             .unwrap_or(b),
         Some(d @ Drag::PatternSize { .. }) => pattern_drag_layout(snap, d).map_or(b, |(p, _)| p),
         Some(d @ Drag::FrameSize { .. }) => auto_group::live_frame(d).map_or(b, |(_, f)| f),
+        Some(d @ Drag::LineEnd { id, .. }) => snap.object(*id).map_or(b, |o| {
+            let [p, q] = super::shape_tool::ends_now(o, Some(d));
+            kurbo::Rect::from_points(p, q)
+        }),
         _ => b,
     })
 }
@@ -1081,6 +1088,14 @@ fn hit_test(snap: &Snapshot, view: &CanvasView, at: Pos2) -> Hit {
         {
             return Hit::Point(i);
         }
+        // So do the ends of a line selected on its own.
+        if let Some(o) = snap.lone_line()
+            && let Some(i) = super::shape_tool::line_ends(o)
+                .iter()
+                .position(|p| view.mm_to_screen(*p).distance(at) <= HANDLE_PICK)
+        {
+            return Hit::End(i);
+        }
         // The corners first: they win where handles overlap.
         for (i, c) in handle_points(b).into_iter().enumerate() {
             if grip_picked(grips, i, screen) && view.mm_to_screen(c).distance(at) <= HANDLE_PICK {
@@ -1410,6 +1425,7 @@ pub fn drag_preview(drag: Option<&Drag>, snap: &Snapshot, id: u64) -> Option<kur
         }
         // Linked copies keep their own rotation: only the turned objects.
         d @ Drag::Rotate { ids, .. } if moves(ids) => drag_turn(d),
+        Drag::LineEnd { .. } => super::shape_tool::end_affine(snap.object(id)?, Some(drag)),
         _ => None,
     }
 }
@@ -1509,7 +1525,7 @@ pub fn show(
     }
     // Only a move or a resize snaps: anything else (a drop, a cancel, a
     // turn, the keep picker) leaves no lines and no targets behind.
-    if !canvas_snap::snaps(st.drag.as_ref()) {
+    if !canvas_snap::snaps(st.drag.as_ref()) && !super::shape_tool::drawing(st) {
         canvas_snap::forget(st);
     }
     if st.fit_pending {
@@ -1551,6 +1567,7 @@ pub fn show(
     if st.frame_tool.is_some() || st.keep_pick.is_some() {
         super::text_edit::end_tool(st);
         super::bridge_tool::end(st);
+        super::shape_tool::end(st);
     }
     // The Text tool (its button while typing) starts afresh: the typing
     // ends first.
@@ -1560,8 +1577,22 @@ pub fn show(
     let framing = st.frame_tool.is_some();
     let typing_tool = st.text_tool;
     let bridging = st.bridge_tool.is_some();
-    let picking = st.keep_pick.is_some() || framing || typing_tool || bridging;
-    if bridging {
+    let shaping = st.shape_tool.is_some();
+    let picking = st.keep_pick.is_some() || framing || typing_tool || bridging || shaping;
+    if shaping {
+        // A shape tool owns the pointer: a drag draws the shape, a click
+        // drops one; the view still pans and zooms.
+        let (wheels, zoom, hover) = ui.input(|i| {
+            (
+                wheel_events(&i.raw.events),
+                i.zoom_delta(),
+                i.pointer.hover_pos(),
+            )
+        });
+        scroll(&resp, &mut st.view, wheels, zoom, hover);
+        let v = st.view;
+        super::shape_tool::tool_pointer(ui, &resp, snap, st, &v, actions);
+    } else if bridging {
         // The Bridge tool owns the pointer: a drag or clicks draw the
         // bridge; the view still pans and zooms.
         let (wheels, zoom, hover) = ui.input(|i| {
@@ -1652,7 +1683,10 @@ pub fn show(
         let mut hit = hit_test_memo(snap, &st.view, &st.hit_memo, p);
         let mut on_shape = false;
         // A handle of the picked shapes keeps them, as a click does.
-        let on_handle = matches!(hit, Hit::Handle(_) | Hit::Rotate(_) | Hit::Point(_));
+        let on_handle = matches!(
+            hit,
+            Hit::Handle(_) | Hit::Rotate(_) | Hit::Point(_) | Hit::End(_)
+        );
         match under_inside(snap, st, p).filter(|_| !on_handle) {
             Some(inside::Under::Shape(r)) => {
                 if !snap.inside.as_ref().is_some_and(|v| v.picked.contains(&r)) {
@@ -1685,7 +1719,7 @@ pub fn show(
                 activate_step_of(snap, id, actions);
                 context_menu::target(snap, Some(ids), actions)
             }
-            Hit::Handle(_) | Hit::Rotate(_) | Hit::Point(_) => {
+            Hit::Handle(_) | Hit::Rotate(_) | Hit::Point(_) | Hit::End(_) => {
                 snap.selection.iter().copied().collect()
             }
             Hit::Nothing => context_menu::target(snap, None, actions),
@@ -1898,6 +1932,17 @@ pub fn show(
             let waste = st.bridge_preview.waste(snap.doc_id, snap.doc_rev);
             super::bridge_tool::draw(&painter, snap, &view, d, hover, waste.as_deref(), t);
             super::bridge_tool::draw_hint(&painter, rect, d, t);
+        }
+    } else if st.shape_tool.is_some() {
+        let end = super::shape_tool::pointer_end(ui, snap, st, &view);
+        let mods = ui.input(|i| i.modifiers);
+        if let Some(d) = &st.shape_tool {
+            if let Some(end) = end {
+                super::shape_tool::draw(
+                    &painter, snap, st, &view, d, end, mods, mat_rgb, contrast, t,
+                );
+            }
+            super::shape_tool::draw_hint(&painter, rect, d.kind, t);
         }
     }
     // The words being typed: caret, selection and composition, over the
@@ -2781,6 +2826,15 @@ fn draw_handles(
             painter.circle_filled(st.view.mm_to_screen(p), HANDLE, fill);
         }
     }
+    // A line selected on its own: a round handle on each end, where a
+    // drag has it.
+    if let Some(o) = snap.lone_line() {
+        let moved = drag_preview(st.drag.as_ref(), snap, o.id);
+        for p in super::shape_tool::line_ends(o) {
+            let p = moved.map_or(p, |a| a * p);
+            painter.circle_filled(st.view.mm_to_screen(p), HANDLE, fill);
+        }
+    }
 }
 
 /// A rectangle drawn dashed, side by side, each side starting with a
@@ -2910,6 +2964,14 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
             (
                 super::bridge_tool::POINT_TITLE,
                 super::bridge_tool::POINT_CARD,
+                None,
+            )
+        }
+        Hit::End(_) => {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            (
+                super::shape_tool::END_TITLE,
+                super::shape_tool::END_CARD,
                 None,
             )
         }
@@ -3353,6 +3415,16 @@ fn pointer(
                         current: p,
                     })
                 }),
+                Hit::End(which) => snap.lone_line().and_then(|o| {
+                    let p = *super::shape_tool::line_ends(o).get(which)?;
+                    Some(Drag::LineEnd {
+                        doc_id,
+                        id: o.id,
+                        which,
+                        start: p,
+                        current: p,
+                    })
+                }),
                 // Dimmed handles: their card says why.
                 Hit::Handle(_) if grips(snap) == Grips::Refused => None,
                 Hit::Handle(i) if grips(snap) == Grips::Frame => {
@@ -3471,6 +3543,18 @@ fn pointer(
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     }
+    // A line's end follows the pointer, snapped as a drawn line's end.
+    if matches!(st.drag, Some(Drag::LineEnd { .. }))
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        let raw = st.view.screen_to_mm(p);
+        if let Some(at) = super::shape_tool::drag_end(snap, st, raw, mods)
+            && let Some(Drag::LineEnd { current, .. }) = &mut st.drag
+        {
+            *current = at;
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
     // Before the drop below, so the drop sends what the preview shows.
     canvas_snap::snap_move_drag(snap, st, mods);
     // Shift and Option count while the handle is dragged, up to the drop.
@@ -3551,6 +3635,19 @@ fn pointer(
             Some(d @ Drag::BridgePoint { .. }) => {
                 if let Some(a) = super::bridge_tool::point_action(snap, &d) {
                     actions.push(a);
+                }
+            }
+            Some(Drag::LineEnd {
+                doc_id,
+                id,
+                which,
+                start,
+                current,
+            }) => {
+                if doc_id == snap.doc_id && start.distance(current) > 1e-9 {
+                    actions.push(super::shape_tool::end_drag_action(
+                        snap, id, which, current, mods,
+                    ));
                 }
             }
             Some(Drag::Frame {
@@ -3748,7 +3845,7 @@ fn click_at(
                 picked
             }
         }
-        Hit::Handle(_) | Hit::Rotate(_) | Hit::Point(_) => return,
+        Hit::Handle(_) | Hit::Rotate(_) | Hit::Point(_) | Hit::End(_) => return,
         Hit::Nothing if toggle => return,
         Hit::Nothing => {
             st.entered = None;

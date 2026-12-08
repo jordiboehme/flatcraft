@@ -184,6 +184,19 @@ pub enum Drag {
         start: kurbo::Point,
         current: kurbo::Point,
     },
+    /// An end handle of one line selected on its own: end `which` (0 or
+    /// 1, as `ends_mm` takes them) follows the pointer (snapped as a drawn
+    /// line's end), the other stays, and the release sends one
+    /// `object.set_basic_shape` with the new ends.
+    LineEnd {
+        doc_id: u64,
+        id: u64,
+        which: usize,
+        /// The end on the mat (mm) when the drag began, and where it is
+        /// now.
+        start: kurbo::Point,
+        current: kurbo::Point,
+    },
     /// A selection box or lasso drawn from the empty canvas (see
     /// `flatcraft_engine::lasso`). On release the box selects the shown
     /// objects fully inside it, the lasso every one its line touches or
@@ -1445,6 +1458,8 @@ pub struct ObjView {
     /// The bridge when it is one: it cuts nothing of its own, and
     /// Arrange once never packs it.
     pub bridge: Option<flatcraft_core::bridge::Bridge>,
+    /// The settings when it is a basic shape (a line, rectangle, ...).
+    pub basic_shape: Option<flatcraft_core::basic_shape::BasicShape>,
     /// The id of the step it belongs to.
     pub step: u32,
     /// The object it follows into its step when it is a projection.
@@ -1909,6 +1924,25 @@ impl Snapshot {
         self.object(*id).filter(|o| o.is_bridge() && o.visible)
     }
 
+    /// The one line selected on its own, shown and not inside an
+    /// object: its ends have handles.
+    pub fn lone_line(&self) -> Option<&ObjView> {
+        if self.inside.is_some() {
+            return None;
+        }
+        let mut ids = self.selection.iter();
+        let (Some(id), None) = (ids.next(), ids.next()) else {
+            return None;
+        };
+        self.object(*id).filter(|o| {
+            o.visible
+                && matches!(
+                    o.basic_shape,
+                    Some(flatcraft_core::basic_shape::BasicShape::Line { .. })
+                )
+        })
+    }
+
     /// Whether `ids` hold objects and every one of them (each leaf of a
     /// group) is a bridge.
     pub fn all_bridges(&self, ids: &[u64]) -> bool {
@@ -2344,10 +2378,12 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     // Only Prepare asks for the canvas's cut geometry; Cut's plan builds
     // it anyway and fills the same cache.
     let ask_cut = app.ui.workspace == super::Workspace::Prepare;
-    // The frame tool belongs to Prepare: another workspace ends it.
+    // The frame, Text and shape tools belong to Prepare: another
+    // workspace ends them.
     if !ask_cut {
         app.ui.prepare.frame_tool = None;
         app.ui.prepare.text_tool = false;
+        app.ui.prepare.shape_tool = None;
     }
     let cut_view = &mut app.ui.prepare.cut_view;
     let landed = cut_view.poll(ctx);
@@ -2483,6 +2519,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 shape_edits: o.shapes.is_some(),
                 text: o.text.clone(),
                 bridge: o.bridge.clone(),
+                basic_shape: o.basic_shape.clone(),
                 step: o.step.0,
                 projection: o.projection.map(|p| p.source.0),
                 step_hidden: st.document.step_view.hidden.contains(&o.step),

@@ -84,10 +84,11 @@ impl Drawing {
     }
 }
 
-/// Starts the Bridge tool. The Text tool, a waiting frame tool and the
-/// keep picker end, so only one tool owns the pointer.
+/// Starts the Bridge tool. The Text tool, a shape tool, a waiting frame
+/// tool and the keep picker end, so only one tool owns the pointer.
 pub fn start(st: &mut PrepareState) {
     super::text_edit::end_tool(st);
+    super::shape_tool::end(st);
     st.frame_tool = None;
     st.keep_pick = None;
     if st.bridge_tool.is_none() {

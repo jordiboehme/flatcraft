@@ -253,6 +253,7 @@ pub fn snaps(drag: Option<&Drag>) -> bool {
                 | Drag::Scale { .. }
                 | Drag::PatternSize { .. }
                 | Drag::BridgePoint { .. }
+                | Drag::LineEnd { .. }
         )
     )
 }
@@ -443,6 +444,48 @@ pub fn snap_pattern_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Mod
     st.snap_matches = result.map_or_else(Vec::new, |s| one_per_line(s.matches.iter()));
 }
 
+/// Snaps a free point a drag places (the end of a line), the objects of
+/// `dragged` no targets: where it lands, and this frame's lines. While
+/// snapping is not active, `raw` and no lines.
+pub fn snap_free_point(
+    snap: &Snapshot,
+    st: &mut PrepareState,
+    raw: kurbo::Point,
+    dragged: &[u64],
+    mods: egui::Modifiers,
+) -> kurbo::Point {
+    if !active(st, mods) {
+        st.snap_matches.clear();
+        return raw;
+    }
+    let cache = index(snap, st, dragged, false);
+    let snapped = snapping::snap_point(raw, &frame_scene(snap, st, &cache.index));
+    st.snap_matches = one_per_line(snapped.matches());
+    raw + snapped.offset()
+}
+
+/// Snaps the free `corner` of a box being drawn from `anchor` (its centre
+/// with `centre`): where it lands, and this frame's lines. While snapping
+/// is not active, `corner` and no lines.
+pub fn snap_free_corner(
+    snap: &Snapshot,
+    st: &mut PrepareState,
+    anchor: kurbo::Point,
+    corner: kurbo::Point,
+    centre: bool,
+    mods: egui::Modifiers,
+) -> kurbo::Point {
+    if !active(st, mods) {
+        st.snap_matches.clear();
+        return corner;
+    }
+    let cache = index(snap, st, &[], false);
+    let scene = frame_scene(snap, st, &cache.index);
+    let snapped = snapping::snap_corner(anchor, corner, centre, &scene);
+    st.snap_matches = one_per_line(snapped.matches());
+    corner + snapped.offset()
+}
+
 /// The matches with each line once: a box of no width or height has its
 /// start, centre and end on one place, and each would match the same line.
 fn one_per_line<'a>(matches: impl Iterator<Item = &'a Match>) -> Vec<Match> {
@@ -607,13 +650,31 @@ pub fn draw(
     mat_rgb: [u8; 3],
     contrast: Color32,
 ) {
-    if st.snap_matches.is_empty() {
+    // A shape being drawn draws its own, against the box it draws.
+    if st.snap_matches.is_empty() || super::shape_tool::drawing(st) {
         return;
     }
     let cache = st.snap_cache.as_deref();
     let Some(moving) = snapped_box(st, cache).or_else(|| canvas::live_box(snap, st)) else {
         return;
     };
+    draw_for(painter, view, snap, st, moving, mat_rgb, contrast);
+}
+
+/// [`draw`] for the box `moving` (mm): what lines up with it this frame.
+pub fn draw_for(
+    painter: &egui::Painter,
+    view: &CanvasView,
+    snap: &Snapshot,
+    st: &PrepareState,
+    moving: kurbo::Rect,
+    mat_rgb: [u8; 3],
+    contrast: Color32,
+) {
+    if st.snap_matches.is_empty() {
+        return;
+    }
+    let cache = st.snap_cache.as_deref();
     let pick = canvas::rgb(canvas::selection_colour(mat_rgb));
     let stroke = Stroke::new(metrics::HAIRLINE, pick);
     let target = |id: u64| cache.and_then(|c| c.boxes.get(&id).copied());
