@@ -184,6 +184,7 @@ fn the_menus_and_their_items_come_in_order() {
             "-",
             "Move to step >",
             "Project into step >",
+            "Detach from original",
             "-",
             "Trace...",
             "Reload",

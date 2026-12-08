@@ -596,3 +596,76 @@ fn a_refused_new_step_adds_no_step() {
     assert_eq!(active_step(&r.s), 1);
     assert_eq!(undo_len(&r.s), undo);
 }
+
+#[test]
+fn detach_makes_a_projection_plain() {
+    let mut r = rig();
+    let p = exec(
+        &r.s,
+        "object.project",
+        json!({ "ids": [r.ids[1]], "step": 2 }),
+    )["projections"][0]
+        .as_u64()
+        .unwrap();
+    exec(&r.s, "object.select", json!({ "ids": [] }));
+    r.h.run_plan();
+    // A plain object: the row is there, dimmed.
+    right_click_square(&mut r.h, &r.view, 0);
+    click_in_menus(&mut r.h, cm::STEP);
+    let rows = innermost_rows(&r.h);
+    assert!(
+        rows.iter().any(|l| l == cm::DETACH_PROJECTION),
+        "{rows:?}"
+    );
+    let menu = r.h.query_all_by_role(Role::Menu).last().unwrap();
+    assert!(
+        menu.get_by_label(cm::DETACH_PROJECTION)
+            .accesskit_node()
+            .is_disabled(),
+        "dimmed without a projection"
+    );
+    r.h.event(Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    r.h.run_plan();
+    // The menu bar's row follows the selection.
+    let detach_on = |h: &mut AppHarness| {
+        let m = model_of(h);
+        let object = m.menus.iter().find(|s| s.id == "object").unwrap();
+        object
+            .entries
+            .iter()
+            .find_map(|e| match e {
+                Entry::Item(l) if l.cmd == Cmd::DetachProjection => Some(l.enabled),
+                _ => None,
+            })
+            .expect("Object > Detach from original")
+    };
+    exec(&r.s, "object.select", json!({ "ids": [r.ids[0]] }));
+    r.h.run_plan();
+    assert!(!detach_on(&mut r.h));
+    exec(&r.s, "object.select", json!({ "ids": [p] }));
+    r.h.run_plan();
+    assert!(detach_on(&mut r.h));
+    assert_eq!(
+        Cmd::parse(&Cmd::DetachProjection.id()),
+        Some(Cmd::DetachProjection)
+    );
+    // The projection in step 2: Step > Detach from original makes it a
+    // plain object in its step, in one undo step.
+    exec(&r.s, "object.select", json!({ "ids": [] }));
+    exec(&r.s, "steps.show", json!({ "id": 2, "active": true }));
+    r.h.run_plan();
+    let undo = undo_len(&r.s);
+    right_click_square(&mut r.h, &r.view, 1);
+    click_in_menus(&mut r.h, cm::STEP);
+    click_in_menus(&mut r.h, cm::DETACH_PROJECTION);
+    assert_eq!(undo_len(&r.s), undo + 1, "one undo step");
+    assert!(projections_of(&r.s, r.ids[1]).is_empty());
+    assert_eq!(step_of(&r.s, p), 2);
+    assert_eq!(step_of(&r.s, r.ids[1]), 1);
+}

@@ -188,7 +188,7 @@ pub fn projection_mark(from: Option<&str>) -> String {
 /// The hover card of a projection's link mark: what a projection is.
 pub fn projection_card(from: Option<&str>) -> String {
     format!(
-        "{}: a live copy of an object of another step. Its shape, place, turn and size follow the original, so moving either one moves both. Its cut settings and shape edits are its own, and it can have an outline of its own, like a sticker border.",
+        "{}: a live copy of an object of another step. Its shape, place, turn and size follow the original, so moving either one moves both. Its cut settings and shape edits are its own, and it can have an outline of its own, like a sticker border. Step > Detach from original in its right-click menu makes it a plain object.",
         projection_mark(from)
     )
 }

@@ -124,6 +124,9 @@ pub enum Cmd {
     MoveToNewStep,
     /// Object > Project into step > New step.
     ProjectIntoNewStep,
+    /// Object > Detach from original: the selected projections become
+    /// plain objects.
+    DetachProjection,
     Workspace(Workspace),
     Help(HelpItem),
 }
@@ -162,6 +165,7 @@ impl Cmd {
             Cmd::CopySourcePath => "copy-source-path",
             Cmd::MoveToNewStep => "step-move-new",
             Cmd::ProjectIntoNewStep => "step-project-new",
+            Cmd::DetachProjection => "detach-projection",
             Cmd::MoveToStep(id) => return format!("flatcraft.step-move.{id}"),
             Cmd::ProjectIntoStep(id) => return format!("flatcraft.step-project.{id}"),
             Cmd::PasteAs(k) => return format!("flatcraft.paste-as-{}", kind_slug(*k)),
@@ -237,6 +241,7 @@ impl Cmd {
             Cmd::CopySourcePath,
             Cmd::MoveToNewStep,
             Cmd::ProjectIntoNewStep,
+            Cmd::DetachProjection,
         ]
         .into_iter()
         .find(|c| c.id() == id)
@@ -436,6 +441,7 @@ pub fn object_item(cmd: &Cmd, snap: &Snapshot, st: &PrepareState, ids: &[u64]) -
         Cmd::ProjectIntoStep(id) => Obj::ProjectInto(*id),
         Cmd::MoveToNewStep => Obj::MoveToNewStep,
         Cmd::ProjectIntoNewStep => Obj::ProjectIntoNewStep,
+        Cmd::DetachProjection => Obj::DetachProjection,
         _ => return None,
     };
     let offered = context_menu::all_items(snap, st, ids).contains(&want);
@@ -959,6 +965,12 @@ fn object_menu(inp: &MenuInput) -> Sub {
         Entry::Separator,
         step_sub(inp, false),
         step_sub(inp, true),
+        item(
+            Cmd::DetachProjection,
+            Obj::DetachProjection.label(),
+            on(Cmd::DetachProjection),
+            None,
+        ),
         Entry::Separator,
         tool_item("trace", inp),
         tool_item("reload", inp),

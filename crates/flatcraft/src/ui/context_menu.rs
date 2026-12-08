@@ -122,6 +122,9 @@ pub enum Item {
     MoveToNewStep,
     /// "New step" under Project into step: the same with projections.
     ProjectIntoNewStep,
+    /// "Detach from original" under Step: the selected projections
+    /// become plain objects (`object.detach`).
+    DetachProjection,
     Delete,
     // The empty mat.
     Import,
@@ -205,6 +208,7 @@ impl Item {
             Item::MoveToStep => MOVE_TO_STEP,
             Item::ProjectIntoStep => PROJECT_INTO_STEP,
             Item::MoveToNewStep | Item::ProjectIntoNewStep => NEW_STEP,
+            Item::DetachProjection => DETACH_PROJECTION,
             // The step's name, see `Item::text`.
             Item::MoveTo(_) | Item::ProjectInto(_) => STEP,
             _ => unreachable!("the other items are ribbon actions"),
@@ -265,6 +269,7 @@ impl Item {
             Item::ProjectInto(_) => PROJECT_INTO_CARD,
             Item::MoveToNewStep => NEW_STEP_MOVE_CARD,
             Item::ProjectIntoNewStep => NEW_STEP_PROJECT_CARD,
+            Item::DetachProjection => DETACH_PROJECTION_CARD,
             _ => unreachable!("the other items are ribbon actions"),
         }
     }
@@ -364,6 +369,9 @@ impl Item {
                 .or_else(|| project_why(snap, ids)),
             Item::ProjectInto(_) => project_why(snap, ids),
             Item::MoveTo(_) => None,
+            Item::DetachProjection => projection_ids(snap, ids)
+                .is_empty()
+                .then_some(NO_PROJECTION),
             Item::Transform
             | Item::Order
             | Item::SourceFile
@@ -433,6 +441,21 @@ pub const NEW_STEP_PROJECT_CARD: &str = "Adds a step after the active one, makes
 pub const MOVE_TO_CARD: &str = "Moves the objects into this step. They are cut with its tool, material and settings, in its turn.";
 /// The card of a step row of Project into step.
 pub const PROJECT_INTO_CARD: &str = "Puts a live copy of the objects into this step. The copy follows its original; its cut settings are its own.";
+/// The row of the Step submenu that makes projections plain objects.
+pub const DETACH_PROJECTION: &str = "Detach from original";
+pub const DETACH_PROJECTION_CARD: &str = "Makes the selected projections plain objects. They keep their shape, place and settings, but no longer follow their original. Use it when the copy in this step should go its own way. One step to undo.";
+/// Why Detach from original is dimmed.
+pub const NO_PROJECTION: &str = "None of the selected objects is a projection. Select a projection (the one with the link mark in the Objects list) first.";
+
+/// The projections among the objects `ids` (and the objects in the
+/// groups among them), in document order of their units.
+pub fn projection_ids(snap: &Snapshot, ids: &[u64]) -> Vec<u64> {
+    snap.units_of(ids)
+        .into_iter()
+        .flat_map(|u| snap.leaves_of(u))
+        .filter(|id| snap.object(*id).is_some_and(|o| o.projection.is_some()))
+        .collect()
+}
 
 /// Why the objects `ids` cannot be projected, as the engine refuses it:
 /// a unit that is or holds an Auto-arrange group, or one with a bridge.
@@ -688,7 +711,11 @@ pub fn sub_rows(item: Item, snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> 
         Item::Transform => TRANSFORM_ROWS.to_vec(),
         Item::Order => ORDER_ROWS.to_vec(),
         Item::SourceFile => source_rows(snap, st, ids),
-        Item::Step => vec![Item::MoveToStep, Item::ProjectIntoStep],
+        Item::Step => vec![
+            Item::MoveToStep,
+            Item::ProjectIntoStep,
+            Item::DetachProjection,
+        ],
         Item::MoveToStep => other_steps(snap, ids)
             .into_iter()
             .map(Item::MoveTo)
@@ -820,7 +847,8 @@ fn draw(
                     // A line before Paste special's kinds, and before New
                     // step under the other steps.
                     let new_step = matches!(row, Item::MoveToNewStep | Item::ProjectIntoNewStep);
-                    if (item == Item::PasteSpecial && i == 1) || (new_step && n > 1) {
+                    let detach = row == Item::DetachProjection;
+                    if (item == Item::PasteSpecial && i == 1) || (new_step && n > 1) || detach {
                         ui.separator();
                     }
                     if draw(ui, row, snap, st, ids, actions) {
@@ -1062,6 +1090,13 @@ pub fn run_item(
             "object.project",
             json!({ "ids": snap.units_of(ids), "step": step }),
         )),
+        Item::DetachProjection => {
+            let ids = projection_ids(snap, ids);
+            if ids.is_empty() {
+                return false;
+            }
+            actions.push(Action::run(doc_id, "object.detach", json!({ "ids": ids })));
+        }
         Item::MoveToNewStep | Item::ProjectIntoNewStep => {
             if item.why(snap, st, ids).is_some() {
                 return false;

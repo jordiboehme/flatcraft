@@ -1140,7 +1140,8 @@ impl FlatCraftApp {
             | Cmd::MoveToStep(_)
             | Cmd::ProjectIntoStep(_)
             | Cmd::MoveToNewStep
-            | Cmd::ProjectIntoNewStep => {
+            | Cmd::ProjectIntoNewStep
+            | Cmd::DetachProjection => {
                 // The menu is dimmed outside Prepare; a late click does
                 // nothing. A text field keeps the keys of Duplicate, Import
                 // and Delete.
