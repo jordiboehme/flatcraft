@@ -29,6 +29,9 @@ pub const EMPTY_WORDS: &str = "Type at least one character.";
 pub const NO_GLYPHS: &str = "None of these characters is in {font}.";
 pub const TOO_MANY_CHARS: &str = "A text holds at most 2000 characters.";
 pub const NOT_A_TEXT: &str = "{id} is not a text";
+/// Why Convert to paths refuses objects that are neither texts nor basic
+/// shapes.
+pub const NOT_A_TEXT_OR_SHAPE: &str = "{id} is not a text or a shape";
 pub const NO_SUCH_FONT: &str =
     "No installed font is called {name}. fonts.list names the fonts on this computer.";
 pub const STILL_LOOKING: &str =

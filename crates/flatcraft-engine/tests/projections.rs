@@ -883,3 +883,34 @@ fn an_outline_of_a_projection_of_an_outline_follows_in_one_command() {
     let b = placed_box(&s, o2);
     assert!((b.x0 - now.x0).abs() < 1e-3, "{b:?} {now:?}");
 }
+
+#[test]
+fn a_projection_follows_new_settings() {
+    let d = dirs();
+    let mut s = session(&d);
+    let star = run(
+        &mut s,
+        "object.add_basic_shape",
+        json!({ "kind": "star", "center_mm": [60, 60] }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let two = add_step(&mut s);
+    let p = project(&mut s, &[star], two)[0];
+    run(
+        &mut s,
+        "object.set_basic_shape",
+        json!({ "id": star, "settings": { "points": 7 } }),
+    );
+    let points = |o: &Object| match o.basic_shape {
+        Some(flatcraft_core::basic_shape::BasicShape::Star { points, .. }) => points,
+        ref other => panic!("not a star: {other:?}"),
+    };
+    assert_eq!(points(obj(&s, star)), 7);
+    assert_eq!(points(obj(&s, p)), 7);
+    assert!(Arc::ptr_eq(&obj(&s, p).geometry, &obj(&s, star).geometry));
+    // Open builds the projection's original again; the projection shares it.
+    save_and_open(&mut s, &d);
+    assert_eq!(points(obj(&s, p)), 7);
+    assert!(Arc::ptr_eq(&obj(&s, p).geometry, &obj(&s, star).geometry));
+}

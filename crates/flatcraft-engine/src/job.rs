@@ -606,6 +606,11 @@ pub struct JobObject {
     /// True for a text ([`flatcraft_core::document::Object::text`]): its
     /// shapes are not edited, so the hints do not offer Edit shapes.
     pub text: bool,
+    /// True for a basic shape
+    /// ([`flatcraft_core::document::Object::basic_shape`]): its shapes are
+    /// not edited before it is converted to paths, so the hints do not
+    /// offer Edit shapes.
+    pub basic_shape: bool,
     /// The line, width and hosts of a bridge
     /// ([`flatcraft_core::document::Object::bridge`]); `None` for any
     /// other object.
@@ -704,6 +709,7 @@ impl PartialEq for JobObject {
             && self.outline == other.outline
             && self.shapes == other.shapes
             && self.text == other.text
+            && self.basic_shape == other.basic_shape
             && self.bridge == other.bridge
     }
 }
@@ -1146,6 +1152,7 @@ impl JobInput {
                 outline: OutlineFacts::of(doc, o),
                 shapes: ShapeFacts::of(o),
                 text: o.text.is_some(),
+                basic_shape: o.basic_shape.is_some(),
                 bridge: o.bridge.as_ref().map(crate::bridge::BridgeFacts::of),
             })
             .collect()

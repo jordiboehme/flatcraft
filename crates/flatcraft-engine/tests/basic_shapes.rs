@@ -632,3 +632,375 @@ fn a_group_scale_stretches_a_turned_line() {
         1.0
     );
 }
+
+// ---------------------------------------------------------------- with the rest of the app
+
+use flatcraft_core::document::{CutMode, Object, Source};
+use flatcraft_engine::basic_shape::CONVERT_FIRST;
+
+fn obj(s: &Session, id: u64) -> &Object {
+    s.doc().document.get(ObjectId(id)).unwrap()
+}
+
+/// The paths of `o` placed on the mat.
+fn placed(o: &Object) -> Vec<kurbo::BezPath> {
+    let a = o.transform.affine(o.local_bounds);
+    o.geometry.iter().map(|p| a * p.path.clone()).collect()
+}
+
+fn same_paths(a: &[kurbo::BezPath], b: &[kurbo::BezPath]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            let (a, b) = (a.elements(), b.elements());
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(x, y)| {
+                    let pts = |e: &kurbo::PathEl| match *e {
+                        kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => vec![p],
+                        kurbo::PathEl::QuadTo(p, q) => vec![p, q],
+                        kurbo::PathEl::CurveTo(p, q, r) => vec![p, q, r],
+                        kurbo::PathEl::ClosePath => vec![],
+                    };
+                    let (px, py) = (pts(x), pts(y));
+                    px.len() == py.len() && px.iter().zip(&py).all(|(p, q)| p.distance(*q) < 1e-6)
+                })
+        })
+}
+
+fn save_and_open(s: &mut Session, d: &common::Dirs) {
+    let path = d.out.path().join("shapes.flatcraft");
+    run(s, "project.save", json!({ "path": path }));
+    run(s, "project.open", json!({ "path": path }));
+}
+
+#[test]
+fn shapes_reopen_from_their_settings() {
+    let d = dirs();
+    let mut s = session(&d);
+    let star = id_of(&add(
+        &mut s,
+        json!({ "kind": "star", "center_mm": [40, 40],
+                "settings": { "width_mm": 30, "height_mm": 30, "points": 7 } }),
+    ));
+    let heart = id_of(&add(
+        &mut s,
+        json!({ "kind": "heart", "center_mm": [90, 40] }),
+    ));
+    let line = id_of(&add(
+        &mut s,
+        json!({ "kind": "line", "center_mm": [60, 100], "rotation_deg": 30,
+                "settings": { "length_mm": 40 } }),
+    ));
+    let before: Vec<Object> = [star, heart, line]
+        .iter()
+        .map(|id| obj(&s, *id).clone())
+        .collect();
+    save_and_open(&mut s, &d);
+    for b in &before {
+        let o = obj(&s, b.id.0);
+        assert_eq!(*o.geometry, *b.geometry, "{}", o.name);
+        assert_eq!(o.basic_shape, b.basic_shape, "{}", o.name);
+        assert!(same_paths(&placed(o), &placed(b)), "{}", o.name);
+    }
+    assert_eq!(obj(&s, line).cut.mode, CutMode::AllLines);
+    // The cache SVG is never read: a source that says something else
+    // still opens as the star.
+    s.doc_mut().document.get_mut(ObjectId(star)).unwrap().source = Source::Svg {
+        name: "shape.svg".into(),
+        bytes: std::sync::Arc::from(SQUARE.as_bytes().to_vec()),
+    };
+    save_and_open(&mut s, &d);
+    let o = obj(&s, star);
+    assert_eq!(*o.geometry, *before[0].geometry);
+    assert!(same_paths(&placed(o), &placed(&before[0])));
+}
+
+#[test]
+fn linked_copies_share_the_settings() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = id_of(&add(
+        &mut s,
+        json!({ "kind": "polygon", "center_mm": [60, 60] }),
+    ));
+    let r = run(
+        &mut s,
+        "object.copies",
+        json!({ "id": id, "count": 1, "linked": true }),
+    );
+    let copy = r["ids"][0].as_u64().unwrap();
+    run(
+        &mut s,
+        "object.set_basic_shape",
+        json!({ "id": copy, "settings": { "sides": 8 } }),
+    );
+    for o in [id, copy] {
+        assert!(matches!(
+            shape_of(&s, o),
+            BasicShape::Polygon { sides: 8, .. }
+        ));
+    }
+    assert!(std::sync::Arc::ptr_eq(
+        &obj(&s, id).geometry,
+        &obj(&s, copy).geometry
+    ));
+    // Open keeps them linked, sharing one built geometry.
+    save_and_open(&mut s, &d);
+    assert!(std::sync::Arc::ptr_eq(
+        &obj(&s, id).geometry,
+        &obj(&s, copy).geometry
+    ));
+    assert!(obj(&s, id).link_group.is_some());
+    assert_eq!(obj(&s, id).link_group, obj(&s, copy).link_group);
+}
+
+#[test]
+fn convert_to_paths_makes_a_plain_object() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = rectangle(&mut s, 40.0, 20.0, 5.0);
+    let before = obj(&s, id).clone();
+    let r = run(&mut s, "object.text_to_paths", json!({ "ids": [id] }));
+    assert_eq!(r["ids"], json!([id]));
+    let o = obj(&s, id);
+    assert_eq!(o.basic_shape, None);
+    assert_eq!(*o.geometry, *before.geometry);
+    assert_eq!(o.transform, before.transform);
+    assert!(same_paths(&placed(o), &placed(&before)));
+    let Source::Svg { name, .. } = &o.source else {
+        panic!("not an SVG: {:?}", o.source)
+    };
+    assert_eq!(name, "Rectangle 1.svg");
+    assert_eq!(row(&mut s, id)["kind"], "svg");
+    // Reopened from its source, it stays where it was.
+    save_and_open(&mut s, &d);
+    let o = obj(&s, id);
+    assert_eq!(o.basic_shape, None);
+    let (a, b) = (placed(o), placed(&before));
+    let bounds = |p: &[kurbo::BezPath]| {
+        use kurbo::Shape as _;
+        p.iter()
+            .map(|p| p.bounding_box())
+            .reduce(|a, b| a.union(b))
+            .unwrap()
+    };
+    let (a, b) = (bounds(&a), bounds(&b));
+    assert!(
+        (a.x0 - b.x0).abs() < 1e-3
+            && (a.y0 - b.y0).abs() < 1e-3
+            && (a.x1 - b.x1).abs() < 1e-3
+            && (a.y1 - b.y1).abs() < 1e-3,
+        "{a:?} vs {b:?}"
+    );
+}
+
+#[test]
+fn a_converted_line_reopens_in_its_place() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = id_of(&add(
+        &mut s,
+        json!({ "kind": "line", "center_mm": [60, 60], "settings": { "length_mm": 30 } }),
+    ));
+    let before = placed(obj(&s, id));
+    run(&mut s, "object.text_to_paths", json!({ "ids": [id] }));
+    save_and_open(&mut s, &d);
+    let after = placed(obj(&s, id));
+    assert!(same_paths(&after, &before), "{after:?} vs {before:?}");
+}
+
+#[test]
+fn convert_to_paths_names_a_text_or_a_shape() {
+    let d = dirs();
+    let mut s = session(&d);
+    let square = import_svg(&mut s, "square", SQUARE);
+    match s.execute(
+        "object.text_to_paths",
+        json!({ "ids": [square] }),
+        Origin::User,
+    ) {
+        Err(CommandError::InvalidParams(why)) => {
+            assert_eq!(why, format!("{square} is not a text or a shape"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn shape_commands_refuse_a_shape() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = id_of(&add(
+        &mut s,
+        json!({ "kind": "star", "center_mm": [60, 60] }),
+    ));
+    assert_eq!(
+        refused(
+            &mut s,
+            "shape.hide",
+            json!({ "id": id, "shapes": [{ "shape": 1 }] })
+        ),
+        CONVERT_FIRST
+    );
+    assert_eq!(
+        refused(&mut s, "object.shapes", json!({ "id": id })),
+        CONVERT_FIRST
+    );
+}
+
+#[test]
+fn a_line_cuts_once_whatever_the_cut_options() {
+    use kurbo::ParamCurveArclen as _;
+    let d = dirs();
+    let mut s = session(&d);
+    let id = id_of(&add(
+        &mut s,
+        json!({ "kind": "line", "center_mm": [60, 60], "settings": { "length_mm": 30 } }),
+    ));
+    run(
+        &mut s,
+        "object.set_cut_options",
+        json!({ "ids": [id], "mode": "merged_outline", "strokes": "outline", "overcut_mm": 1 }),
+    );
+    let o = obj(&s, id);
+    assert_eq!(o.cut.mode, CutMode::AllLines);
+    assert_eq!(
+        o.cut.strokes,
+        flatcraft_core::document::StrokeMode::CentreLine
+    );
+    // Other cut options still work.
+    assert_eq!(o.cut.overcut_mm, Some(1.0));
+    let geo = flatcraft_engine::cutgeom::document_cut_geometry(&s.doc().document, 0.01, 0.125);
+    let pieces = geo.pieces(ObjectId(id));
+    assert_eq!(pieces.len(), 1, "{pieces:?}");
+    let path = &pieces[0].path;
+    assert!(
+        !path.elements().contains(&kurbo::PathEl::ClosePath),
+        "an open piece"
+    );
+    let length: f64 = path.segments().map(|seg| seg.arclen(1e-6)).sum();
+    assert!((length - 30.0).abs() < 0.01, "{length}");
+}
+
+#[test]
+fn shapes_work_with_offsets_and_copies() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = id_of(&add(
+        &mut s,
+        json!({ "kind": "ellipse", "center_mm": [60, 60],
+                "settings": { "width_mm": 20, "height_mm": 20 } }),
+    ));
+    let r = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [id], "distance_mm": 2.0, "side": "outside" }),
+    );
+    let b = &r["outlines"][0]["bounds_mm"];
+    let (w, h) = (
+        b["x1"].as_f64().unwrap() - b["x0"].as_f64().unwrap(),
+        b["y1"].as_f64().unwrap() - b["y0"].as_f64().unwrap(),
+    );
+    assert!(
+        (w - 24.0).abs() < 0.1 && (h - 24.0).abs() < 0.1,
+        "{w} x {h}"
+    );
+    let dup = run(&mut s, "object.duplicate", json!({ "ids": [id] }))["ids"][0]
+        .as_u64()
+        .unwrap();
+    assert_eq!(shape_of(&s, dup), shape_of(&s, id));
+    assert_eq!(row(&mut s, dup)["kind"], "basic_shape");
+}
+
+/// Two separate 10 mm squares in one drawing.
+const TWO_SQUARES: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="10mm" viewBox="0 0 40 10"><path d="M0 0H10V10H0Z M30 0H40V10H30Z"/></svg>"#;
+
+#[test]
+fn break_apart_passes_a_shape_by() {
+    let d = dirs();
+    let mut s = session(&d);
+    let star = id_of(&add(
+        &mut s,
+        json!({ "kind": "star", "center_mm": [60, 60] }),
+    ));
+    let two = import_svg(&mut s, "two", TWO_SQUARES);
+    let before = obj(&s, star).clone();
+    let r = run(&mut s, "object.break_apart", json!({ "ids": [star, two] }));
+    assert_eq!(r["broken"].as_array().unwrap().len(), 1);
+    assert_eq!(r["broken"][0]["from"], two);
+    assert_eq!(r["skipped"], json!([{ "id": star, "why": CONVERT_FIRST }]));
+    let o = obj(&s, star);
+    assert_eq!(o.basic_shape, before.basic_shape);
+    assert!(std::sync::Arc::ptr_eq(&o.geometry, &before.geometry));
+    assert_eq!(
+        refused(&mut s, "object.break_apart", json!({ "ids": [star] })),
+        CONVERT_FIRST
+    );
+}
+
+#[test]
+fn copy_and_paste_keeps_a_shape() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = id_of(&add(
+        &mut s,
+        json!({ "kind": "polygon", "center_mm": [60, 60],
+                "settings": { "sides": 5, "corner_radius_mm": 2 } }),
+    ));
+    run(&mut s, "object.copy", json!({ "ids": [id] }));
+    let pasted = run(&mut s, "object.paste", json!({}))["ids"][0]
+        .as_u64()
+        .unwrap();
+    assert_ne!(pasted, id);
+    assert_eq!(shape_of(&s, pasted), shape_of(&s, id));
+}
+
+#[test]
+fn broken_shape_settings_refuse_the_open() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = id_of(&add(
+        &mut s,
+        json!({ "kind": "polygon", "center_mm": [60, 60] }),
+    ));
+    s.doc_mut()
+        .document
+        .get_mut(ObjectId(id))
+        .unwrap()
+        .basic_shape = Some(BasicShape::Polygon {
+        width_mm: 50.0,
+        height_mm: 50.0,
+        sides: 2,
+        corner_radius_mm: 1.0,
+    });
+    let path = d.out.path().join("broken.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    match s.execute("project.open", json!({ "path": path }), Origin::User) {
+        Err(CommandError::Failed(why)) => {
+            assert!(why.contains("Polygon 1"), "{why}");
+            assert!(why.contains("A polygon has 3 to 12 sides."), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_job_knows_a_shape() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = id_of(&add(
+        &mut s,
+        json!({ "kind": "heart", "center_mm": [60, 60] }),
+    ));
+    let square = import_svg(&mut s, "square", SQUARE);
+    let input = flatcraft_engine::job::JobInput::of(&s).unwrap();
+    let of = |id: u64| {
+        input
+            .objects
+            .iter()
+            .find(|o| o.id == ObjectId(id))
+            .unwrap()
+            .basic_shape
+    };
+    assert!(of(id));
+    assert!(!of(square));
+}

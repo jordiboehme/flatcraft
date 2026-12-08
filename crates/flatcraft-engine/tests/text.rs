@@ -2163,7 +2163,10 @@ fn convert_to_paths_takes_the_selection_and_refuses_a_drawing() {
     let square = import_svg(&mut s, "square", SQUARE);
     match refused_by(&mut s, "object.text_to_paths", json!({ "ids": [square] })) {
         CommandError::InvalidParams(why) => {
-            assert_eq!(why, text::NOT_A_TEXT.replace("{id}", &square.to_string()));
+            assert_eq!(
+                why,
+                text::NOT_A_TEXT_OR_SHAPE.replace("{id}", &square.to_string())
+            );
         }
         other => panic!("{other:?}"),
     }
@@ -2174,7 +2177,10 @@ fn convert_to_paths_takes_the_selection_and_refuses_a_drawing() {
         .unwrap();
     match refused_by(&mut s, "object.text_to_paths", json!({ "ids": [g] })) {
         CommandError::InvalidParams(why) => {
-            assert_eq!(why, text::NOT_A_TEXT.replace("{id}", &g.to_string()));
+            assert_eq!(
+                why,
+                text::NOT_A_TEXT_OR_SHAPE.replace("{id}", &g.to_string())
+            );
         }
         other => panic!("{other:?}"),
     }

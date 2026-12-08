@@ -548,6 +548,9 @@ fn update(o: &mut Object, src: &Object, fonts: Option<&FontLibrary>) -> Option<R
     if o.text != src.text {
         o.text = src.text.clone();
     }
+    if o.basic_shape != src.basic_shape {
+        o.basic_shape = src.basic_shape.clone();
+    }
     if o.test_pattern != src.test_pattern {
         o.test_pattern = src.test_pattern.clone();
     }

@@ -1049,6 +1049,13 @@ fn rebuild_loaded(
                 o.name
             )));
         }
+        // A shape is built from its settings: broken ones cannot be.
+        if let Some(Err(why)) = o.basic_shape.as_ref().map(|b| b.check()) {
+            return Err(CommandError::Failed(format!(
+                "cannot open {what}: the shape settings of '{}' are broken: {why} Fix or remove that object in the project file.",
+                o.name
+            )));
+        }
     }
     let mut warnings: Vec<String> = unlinked
         .iter()
@@ -1068,6 +1075,7 @@ fn rebuild_loaded(
     let mut leads: Vec<Object> = Vec::new();
     let mut resets: Vec<(ObjectId, Reset)> = Vec::new();
     let mut bridge_leads: Vec<Object> = Vec::new();
+    let mut shape_leads: Vec<Object> = Vec::new();
     for o in &mut document.objects {
         // A test pattern is always made from its own tests, never from a
         // group's geometry.
@@ -1099,6 +1107,28 @@ fn rebuild_loaded(
         }
         if o.offset.is_some() {
             // Built from its sources below, never from its cache SVG.
+            continue;
+        }
+        if let Some(shape) = &o.basic_shape {
+            // A line is cut once along its length, whatever the file says.
+            if matches!(shape, flatcraft_core::basic_shape::BasicShape::Line { .. }) {
+                o.cut.mode = flatcraft_core::document::CutMode::AllLines;
+                o.cut.strokes = StrokeMode::CentreLine;
+            }
+            // Built from its settings, never from its cache SVG. Linked
+            // copies take the first one's, so they stay linked.
+            match o
+                .link_group
+                .and_then(|g| shape_leads.iter().find(|l| l.link_group == Some(g)))
+            {
+                Some(lead) => o.take_shared(lead),
+                None => {
+                    crate::basic_shape::build(o);
+                    if o.link_group.is_some() {
+                        shape_leads.push(o.clone());
+                    }
+                }
+            }
             continue;
         }
         if o.bridge.is_some() {

@@ -17,8 +17,8 @@ use super::{command, ids_json, object_mut, resolve_ids};
 use crate::session::{CommandError, Origin, Session};
 use crate::text::{
     self, Built, EMPTY_WORDS, FONT_MISSING, NO_GLYPHS, NO_SUCH_FONT, NOT_A_TEXT,
-    SINGLE_LINE_OUTLINE, STILL_LOOKING, TOO_MANY_CHARS, TextDefaults, font_name, snap_size,
-    snap_spacing,
+    NOT_A_TEXT_OR_SHAPE, SINGLE_LINE_OUTLINE, STILL_LOOKING, TOO_MANY_CHARS, TextDefaults,
+    font_name, snap_size, snap_spacing,
 };
 
 // ---------------------------------------------------------------- params
@@ -740,11 +740,15 @@ fn run_text_to_paths(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, 
     let given = resolve_ids(s, &p.ids)?;
     let doc = &mut s.doc_mut().document;
     // Drawings among them (a selection or a group may hold some) are
-    // passed by; only when there is no text at all is it refused.
+    // passed by; only when there is no text or basic shape at all is it
+    // refused.
     let texts: Vec<ObjectId> = given
         .iter()
         .copied()
-        .filter(|id| doc.get(*id).is_some_and(|o| o.text.is_some()))
+        .filter(|id| {
+            doc.get(*id)
+                .is_some_and(|o| o.text.is_some() || o.basic_shape.is_some())
+        })
         .collect();
     if given
         .iter()
@@ -762,7 +766,7 @@ fn run_text_to_paths(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, 
             .or_else(|| given.first().map(|id| id.0));
         let first = first.unwrap_or_default();
         return Err(CommandError::InvalidParams(
-            NOT_A_TEXT.replace("{id}", &first.to_string()),
+            NOT_A_TEXT_OR_SHAPE.replace("{id}", &first.to_string()),
         ));
     }
     for id in &texts {
@@ -772,11 +776,17 @@ fn run_text_to_paths(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, 
         // their middle (strokes centre_line), now as a plain choice that
         // object.set_cut_options can change.
         o.text = None;
-        // Its linked copies stay texts.
+        // The source of a basic shape is its path on a page; an open
+        // anchors a plain object by that page, so the frame becomes it
+        // (a line's page is as high as its stroke). The place stays.
+        if let Some(shape) = o.basic_shape.take() {
+            o.frame = crate::basic_shape::page(&shape);
+        }
+        // Its linked copies stay texts or shapes.
         o.link_group = None;
         let Source::Svg { name, .. } = &mut o.source else {
             return Err(CommandError::Failed(format!(
-                "internal: the text {} has no SVG source",
+                "internal: the object {} has no SVG source",
                 id.0
             )));
         };
@@ -792,7 +802,7 @@ command!(
     mutates: true,
     params: IdsParams,
     run: run_text_to_paths,
-    description: "Makes text objects (see object.text) plain SVG objects, in one undo step (the window's Convert to paths): each keeps its geometry, place, size and cut options, so it cuts the same lines as before, but its words, font and settings can no longer change. Its source keeps the letters' outlines and is named \"<name>.svg\". From then on it is an object like any imported drawing: the shape commands (object.shapes, shape.*) work on it, and object.set_cut_options can change its strokes and cut mode (its paths stay cut once along their middle, strokes centre_line, until that changes). Nothing is shaped, so the font need not be installed and FlatCraft need not have found the fonts of this computer yet. ids: objects or groups (a group stands for every object in it); an empty list means the current selection. Objects that are not texts are passed by; refused with \"{id} is not a text\" when none of them is a text. A linked copy (see object.copies) leaves its set of linked copies: the others stay texts and stay linked to each other. A text in an Auto-copy group (see group.auto_copy) is refused with \"The copies of an Auto-copy group stay linked. Turn it into a normal group or ungroup it first to unlink them.\". Returns {ids: [the objects converted]}.",
+    description: "Makes text objects (see object.text) and basic shapes (see object.add_basic_shape) plain SVG objects, in one undo step (the window's Convert to paths): each keeps its geometry, place, size and cut options, so it cuts the same lines as before, but its words, font and settings (a shape's width, height, corners, sides, points or depth) can no longer change. Its source keeps the letters' outlines or the shape's path and is named \"<name>.svg\". From then on it is an object like any imported drawing: the shape commands (object.shapes, shape.*) and object.break_apart work on it, a resize changes its scale, and object.set_cut_options can change its strokes and cut mode (a text's paths stay cut once along their middle, strokes centre_line, and a line stays in all_lines with strokes centre_line, until that changes). Nothing is shaped, so the font need not be installed and FlatCraft need not have found the fonts of this computer yet. ids: objects or groups (a group stands for every object in it); an empty list means the current selection. Objects that are neither texts nor basic shapes are passed by; refused with \"{id} is not a text or a shape\" when none of them is one. A linked copy (see object.copies) leaves its set of linked copies: the others stay texts or shapes and stay linked to each other. A text or shape in an Auto-copy group (see group.auto_copy) is refused with \"The copies of an Auto-copy group stay linked. Turn it into a normal group or ungroup it first to unlink them.\". Returns {ids: [the objects converted]}.",
 );
 
 // ---------------------------------------------------------------- fonts.list

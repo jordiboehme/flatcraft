@@ -1456,9 +1456,9 @@ pub const THIN_TEXT_STRIPS_HINT: &str = "Both edges of such a strip are cut, but
 
 /// Whether the window can go inside `o` to edit its shapes, as
 /// `commands::shapes::target` allows: not a test pattern, not a linked
-/// outline, not a text.
+/// outline, not a text, not a basic shape.
 fn can_edit_shapes(o: &JobObject) -> bool {
-    o.test_pattern.is_none() && o.outline.is_none() && !o.text
+    o.test_pattern.is_none() && o.outline.is_none() && !o.text && !o.basic_shape
 }
 
 /// The thin strips between two shapes of `o` ([`thin_strips`]), on the

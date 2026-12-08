@@ -20,6 +20,15 @@ use kurbo::{BezPath, Ellipse, Point, Rect, RoundedRect, Shape as _, Vec2};
 
 use crate::offset::num;
 
+/// Why the shape commands, Break apart and entering the object do not work
+/// on a basic shape: its paths are made from its settings.
+pub const CONVERT_FIRST: &str = "Convert to paths to move parts of a shape.";
+
+/// Why a line's cut mode and strokes stay as they are: it is cut once
+/// along its length.
+pub const LINE_CUT_FIXED: &str =
+    "A line is cut once along its length, so its cut mode and strokes stay as they are.";
+
 /// The refusal for a scale that changes only the height of a line.
 pub const LINE_NO_HEIGHT: &str = "A line has no height. Change its length, or turn it.";
 
@@ -174,17 +183,22 @@ pub fn build(o: &mut Object) {
     o.geometry = Arc::new(geometry);
 }
 
-/// The source bytes of a basic shape: its path on a page of its box. The
-/// same shape gives the same bytes.
-pub fn cache_svg(shape: &BasicShape) -> String {
+/// The page of the source of `shape` ([`cache_svg`]) in its local mm: its
+/// box, and a line's as high as its stroke, since a line has no height.
+pub fn page(shape: &BasicShape) -> Rect {
     let rect = shape_box(shape);
-    let is_line = matches!(shape, BasicShape::Line { .. });
-    // A line has no height: its page is as high as its stroke.
-    let rect = if is_line {
+    if matches!(shape, BasicShape::Line { .. }) {
         rect.inflate(0.0, LINE_WIDTH_MM / 2.0)
     } else {
         rect
-    };
+    }
+}
+
+/// The source bytes of a basic shape: its path on a page of its box. The
+/// same shape gives the same bytes.
+pub fn cache_svg(shape: &BasicShape) -> String {
+    let rect = page(shape);
+    let is_line = matches!(shape, BasicShape::Line { .. });
     let (x0, y0, w, h) = (
         num(rect.x0),
         num(rect.y0),
