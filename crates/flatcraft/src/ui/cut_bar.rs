@@ -7,6 +7,8 @@
 //! - Material: the material, its speed, force and passes (with the change
 //!   dot against the material and a reset in the field's card), and the
 //!   blade depth for plotters whose blade is set by hand.
+//! - Mirror: how the cut is mirrored for material cut from the back
+//!   (Off, the whole layout, each group in place).
 //! - Cut order: the cut strategy.
 //! - Weeding: the weed box and the weed lines (with the change dot against
 //!   the defaults).
@@ -20,7 +22,7 @@
 //! registry commands as Prepare's Job panel, one undo step each.
 
 use egui::{Id, Response, RichText, Ui};
-use flatcraft_core::document::{CutStrategy, WeedLines, WeedSettings};
+use flatcraft_core::document::{CutStrategy, Mirror, WeedLines, WeedSettings};
 use flatcraft_core::numexpr::{Field, Kind};
 use flatcraft_device::{PlotterProfile, PresetInfo, Protocol, TransportSpec};
 use flatcraft_engine::jobs::JobRunner;
@@ -75,15 +77,17 @@ impl BarCx<'_> {
 pub enum BarGroup {
     Machine,
     Material,
+    Mirror,
     CutOrder,
     Weeding,
     Show,
 }
 
 /// The groups in the bar's order.
-pub const GROUPS: [BarGroup; 5] = [
+pub const GROUPS: [BarGroup; 6] = [
     BarGroup::Machine,
     BarGroup::Material,
+    BarGroup::Mirror,
     BarGroup::CutOrder,
     BarGroup::Weeding,
     BarGroup::Show,
@@ -94,6 +98,7 @@ impl BarGroup {
         match self {
             BarGroup::Machine => "Machine",
             BarGroup::Material => "Material",
+            BarGroup::Mirror => "Mirror",
             BarGroup::CutOrder => "Cut order",
             BarGroup::Weeding => "Weeding",
             BarGroup::Show => "Show",
@@ -104,6 +109,7 @@ impl BarGroup {
         match self {
             BarGroup::Machine => Icon::Plotter,
             BarGroup::Material => Icon::Layers,
+            BarGroup::Mirror => Icon::Mirror,
             BarGroup::CutOrder => Icon::RouteTravel,
             BarGroup::Weeding => WEED_BOX_ICON,
             BarGroup::Show => Icon::Eye,
@@ -119,6 +125,7 @@ impl BarGroup {
             BarGroup::Material => {
                 "What you cut and how hard: the material, its speed, force and passes. Click for the material's other values (blade depth, overcut, track enhancing, corner mode), its tips and your last cut with it."
             }
+            BarGroup::Mirror => MIRROR_CARD,
             BarGroup::CutOrder => {
                 "In which order the shapes are cut. Click to compare the orders side by side in the simulation."
             }
@@ -132,8 +139,8 @@ impl BarGroup {
     }
 
     /// Its place in the bar's fold order: Show folds first, then Weeding,
-    /// then Cut order, then Material; Machine is the last to go
-    /// icon-only and never becomes a tile.
+    /// then Cut order, then Mirror, then Material; Machine is the last to
+    /// go icon-only and never becomes a tile.
     fn fold(self) -> Fold {
         match self {
             BarGroup::Show => Fold {
@@ -148,12 +155,16 @@ impl BarGroup {
                 icons: 5,
                 tile: Some(6),
             },
-            BarGroup::Material => Fold {
+            BarGroup::Mirror => Fold {
                 icons: 7,
-                tile: Some(9),
+                tile: Some(8),
+            },
+            BarGroup::Material => Fold {
+                icons: 9,
+                tile: Some(11),
             },
             BarGroup::Machine => Fold {
-                icons: 8,
+                icons: 10,
                 tile: None,
             },
         }
@@ -167,6 +178,7 @@ impl BarGroup {
         match self {
             BarGroup::Machine => |ui, m, cx| group(ui, m, BarGroup::Machine, cx),
             BarGroup::Material => |ui, m, cx| group(ui, m, BarGroup::Material, cx),
+            BarGroup::Mirror => |ui, m, cx| group(ui, m, BarGroup::Mirror, cx),
             BarGroup::CutOrder => |ui, m, cx| group(ui, m, BarGroup::CutOrder, cx),
             BarGroup::Weeding => |ui, m, cx| group(ui, m, BarGroup::Weeding, cx),
             BarGroup::Show => |ui, m, cx| group(ui, m, BarGroup::Show, cx),
@@ -289,11 +301,21 @@ fn group(ui: &mut Ui, mode: Mode, g: BarGroup, cx: &mut BarCx) {
             )
             .response
             .rect;
-        let resp = groups::footer_button(ui, g.id(), g.title(), top.width());
+        let resp = groups::footer_button(ui, g.id(), footer_title(g, cx.snap), top.width());
         set_name(ui, &resp, &footer_name(g));
         groups::card(&resp, g.title(), g.card(), None, false);
         list_popup(&resp, |ui| footer_list(ui, g, cx));
     });
+}
+
+/// What a group's footer says: its title, or for Mirror while the
+/// question is open, [`CHOOSE_ONE`].
+fn footer_title(g: BarGroup, snap: &Snapshot) -> &'static str {
+    if g == BarGroup::Mirror && snap.mirror.asks() {
+        CHOOSE_ONE
+    } else {
+        g.title()
+    }
 }
 
 /// The list a footer or a tile opens: it stays open while its values are
@@ -359,6 +381,7 @@ fn fields(ui: &mut Ui, mode: Mode, g: BarGroup, cx: &mut BarCx) {
     match g {
         BarGroup::Machine => machine(ui, mode, cx),
         BarGroup::Material => material(ui, mode, cx),
+        BarGroup::Mirror => mirror_choices(ui, mode, cx),
         BarGroup::CutOrder => order(ui, mode, cx),
         BarGroup::Weeding => weeding(ui, mode, cx),
         BarGroup::Show => show_switches(ui, mode, cx),
@@ -983,6 +1006,167 @@ pub fn bar_number(
     }
 }
 
+// ---------------------------------------------------------------- mirror
+
+/// The Mirror group's card.
+pub const MIRROR_CARD: &str = "How the cut is mirrored (flipped left to right) for material cut from the back, like iron-on vinyl, which lies face down on the mat. The Prepare canvas stays the right way round: only the cut is flipped, as you see in the cut preview here. Click for what the job's materials need.";
+
+/// The footer of the Mirror group while nobody chose yet.
+pub const CHOOSE_ONE: &str = "Choose one";
+
+/// The Off button.
+pub const MIRROR_OFF: &str = "Off";
+/// The Whole layout button.
+pub const MIRROR_LAYOUT: &str = "Whole layout";
+/// The Each group in place button.
+pub const MIRROR_EACH_GROUP: &str = "Each group in place";
+/// The question card's Whole layout button: the usual choice.
+pub const MIRROR_USUAL: &str = "Whole layout (usual)";
+
+/// The card of Off.
+pub const MIRROR_OFF_CARD: &str = "Cuts the design as you see it on the Prepare canvas. Use it for material cut face up, or when you mirrored the design by hand.";
+/// The card of Whole layout.
+pub const MIRROR_LAYOUT_CARD: &str = "Flips the whole cut left to right across its middle, so it reads right once ironed on. Layers of several steps keep their places to each other. The usual choice.";
+/// The card of Each group in place.
+pub const MIRROR_EACH_GROUP_CARD: &str = "Flips each group, and each object in no group, across its own middle, so each stays where it is. Use it when the pieces go on separate scraps of material.";
+
+/// One choice of the Mirror group: the answer, the button, its icon and
+/// its card.
+pub type MirrorChoice = (Mirror, &'static str, Icon, &'static str);
+
+/// The choices of the Mirror group, in its order: the answer, the
+/// button, its icon and its card.
+pub const MIRROR_CHOICES: [MirrorChoice; 3] = [
+    (Mirror::Off, MIRROR_OFF, Icon::MirrorOff, MIRROR_OFF_CARD),
+    (
+        Mirror::Layout,
+        MIRROR_LAYOUT,
+        Icon::MirrorLayout,
+        MIRROR_LAYOUT_CARD,
+    ),
+    (
+        Mirror::EachGroup,
+        MIRROR_EACH_GROUP,
+        Icon::MirrorEachGroup,
+        MIRROR_EACH_GROUP_CARD,
+    ),
+];
+
+/// The accessible name of a Mirror button of the bar (`label` is what it
+/// shows): "Mirror off", "Mirror whole layout", "Mirror each group in
+/// place", so it never reads like another "Off".
+pub fn mirror_name(label: &str) -> String {
+    format!("Mirror {}", label.to_lowercase())
+}
+
+/// The action that answers the mirror question with `m` in `snap`'s
+/// document (`job.set_mirror`, one undo step).
+pub fn set_mirror(snap: &Snapshot, m: Mirror) -> Action {
+    Action::run(snap.doc_id, "job.set_mirror", json!({ "mirror": m.key() }))
+}
+
+/// What the Mirror group says under its buttons while nobody chose yet.
+pub const NOT_CHOSEN: &str = "Not chosen yet";
+
+/// Mirror: three toggle buttons, one pressed at a time (none while the
+/// question is open), as compact switches. Full, they sit icon-only in a
+/// row with the name of the pressed one under them (each name is in its
+/// card), so the bar keeps its room; icon-only without the name; one
+/// under the other with their names in a tile's list.
+fn mirror_choices(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
+    let pressed = cx.snap.mirror.pressed();
+    let mut picked = None;
+    let mut one = |ui: &mut Ui, (m, name, icon, card): MirrorChoice| {
+        let on = pressed == Some(m);
+        let r = groups::compact_switch(ui, icon, name, mode == Mode::List, true, on);
+        set_name(ui, &r, &mirror_name(name));
+        groups::card(&r, name, card, None, false);
+        if r.clicked() && !on {
+            picked = Some(m);
+        }
+    };
+    let row = |ui: &mut Ui, one: &mut dyn FnMut(&mut Ui, MirrorChoice)| {
+        ui.horizontal(|ui| {
+            for c in MIRROR_CHOICES {
+                one(ui, c);
+            }
+        });
+    };
+    match mode {
+        Mode::List => {
+            ui.vertical(|ui| {
+                for c in MIRROR_CHOICES {
+                    one(ui, c);
+                }
+            });
+        }
+        Mode::Full => {
+            let (text, dim) = match MIRROR_CHOICES.iter().find(|c| Some(c.0) == pressed) {
+                Some(c) => (c.1, false),
+                None => (NOT_CHOSEN, true),
+            };
+            block(ui, mode, 2, |ui| {
+                row(ui, &mut one);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(0.0, COMPACT_HEIGHT),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| value_label(ui, text, dim),
+                );
+            });
+        }
+        Mode::Icons | Mode::Collapsed => {
+            block(ui, mode, 1, |ui| row(ui, &mut one));
+        }
+    }
+    if let Some(m) = picked {
+        cx.actions.push(set_mirror(cx.snap, m));
+    }
+}
+
+/// A value shown under a group's buttons, in the small text: only
+/// painted, so it never takes a button's name. `dim` while nothing is
+/// chosen.
+fn value_label(ui: &mut Ui, text: &str, dim: bool) {
+    let color = if dim {
+        ui.visuals().weak_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, color);
+    let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+    ui.painter().galley(rect.left_top(), galley, color);
+}
+
+/// The Mirror list: which steps are cut from the back, and what the
+/// answer does to them.
+fn mirror_list(ui: &mut Ui, cx: &mut BarCx, t: &Tokens) {
+    blocks::note(ui, &mirror_note(cx.snap), t.text_dim);
+}
+
+/// What the Mirror list says about the job.
+pub fn mirror_note(snap: &Snapshot) -> String {
+    let f = &snap.mirror;
+    let back = snap
+        .steps
+        .iter()
+        .filter(|r| f.back.contains(&flatcraft_core::document::StepId(r.id)))
+        .map(|r| r.name.as_str())
+        .collect::<Vec<_>>();
+    let how = match f.choice {
+        Some(Mirror::Layout) => Some(flatcraft_engine::mirror::LINE_LAYOUT),
+        Some(Mirror::EachGroup) => Some(flatcraft_engine::mirror::LINE_EACH_GROUP),
+        _ => None,
+    };
+    match (back.as_slice(), how) {
+        ([], None) => "No material of this job is cut from the back, so nothing needs mirroring.".to_string(),
+        ([], Some(_)) => "No material of this job is cut from the back, but you chose to mirror, so every step is cut mirrored.".to_string(),
+        (_, _) if f.asks() => format!("Cut from the back: {}. Choose how to mirror the cut before you send it.", back.join(", ")),
+        (_, None) => format!("Cut from the back: {}. Mirror is off, so these steps are cut as the Prepare canvas shows them.", back.join(", ")),
+        (_, Some(how)) => format!("Cut from the back: {}. {how}", back.join(", ")),
+    }
+}
+
 /// The cut strategies, in the order the combo lists them.
 const STRATEGIES: [CutStrategy; 3] = [
     CutStrategy::Quality,
@@ -1361,6 +1545,7 @@ fn footer_list(ui: &mut Ui, g: BarGroup, cx: &mut BarCx) {
             }
         }
         BarGroup::Material => material_list(ui, cx, &t),
+        BarGroup::Mirror => mirror_list(ui, cx, &t),
         BarGroup::CutOrder => {
             let why = pen_why(cx.snap);
             ui.add_enabled_ui(why.is_none(), |ui| job::compare_link(ui, why, cx.actions));

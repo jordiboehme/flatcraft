@@ -32,6 +32,17 @@ fn step_or_active(s: &Session, step: Option<u32>) -> Result<StepId, CommandError
     }
 }
 
+/// How `job.preview` reports the mirror of step `step`: off, layout or
+/// each_group as it is cut, or null while the question is open for a step
+/// cut from the back.
+fn preview_mirror(s: &Session, step: StepId) -> Value {
+    let facts = crate::mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
+    if facts.asks() && facts.back.contains(&step) {
+        return Value::Null;
+    }
+    json!(facts.applied(step).map_or("off", |m| m.key()))
+}
+
 fn run_preview(s: &mut Session, p: PreviewParams, _: Origin) -> Result<Value, CommandError> {
     let step = step_or_active(s, p.step)?;
     let input = crate::job::JobInput::of_step(s, step)?;
@@ -47,6 +58,7 @@ fn run_preview(s: &mut Session, p: PreviewParams, _: Origin) -> Result<Value, Co
             return Ok(json!({
                 "ready": false,
                 "step": step.0,
+                "mirror": preview_mirror(s, step),
                 "nothing_to_cut": f.nothing_to_cut,
                 "reason": reason,
                 "toolpaths": 0,
@@ -67,6 +79,7 @@ fn run_preview(s: &mut Session, p: PreviewParams, _: Origin) -> Result<Value, Co
     let value = json!({
         "ready": true,
         "step": step.0,
+        "mirror": preview_mirror(s, step),
         "estimate_s": crate::jobs::freeze::estimate(&result),
         "nothing_to_cut": false,
         "issues": crate::report::issues_json(&result.issues),
@@ -95,7 +108,7 @@ command!(
     mutates: false,
     params: PreviewParams,
     run: run_preview,
-    description: "Plans the cut of one step of the active document (step, default the active step; a project of one step has one) and builds the GPGL bytes without sending anything. Each step is its own job part: it cuts only the objects of that step, with that step's material and settings; a pen step draws every line as it is, with FC0, no overcut and no weeding. Read the project notes (document.notes or document.state) before a cut. Only visible objects are cut; they must lie inside the cutting area. Speed, force and passes come from the material for this plotter, then the job overrides. When the job cannot be cut for a reason you can fix (nothing to cut, or objects outside the cutting area) it does not fail: it returns {ready: false, nothing_to_cut (true when no object gives anything to cut), reason (the refusal job.send would give), toolpaths: 0, warnings: [text], issues: [issue]} with every reason that applies, each with fixes to run (codes empty_document, hidden, skipped, cut_alone, auto_arrange_overflow, auto_copy_overflow, fill_ignored, thin_slivers, no_paths, too_small, outside_area, larger_than_area; see document.check for the issue format and the codes). Other problems (a broken profile, passes out of range) are still errors. Both replies hold step (the step id). A job that can be cut returns {ready: true, step, estimate_s (an estimated time of the step in seconds, from a provisional speed model), nothing_to_cut: false, issues (problems that do not stop the cut, like fill_ignored or thin_slivers), toolpaths (how many paths are cut, passes counted, without the ones too small for one plotter step), cut_mm (blade-down length incl. overcut and passes), travel_mm, warnings: [text], settings: {speed, force, passes, track_enhancing}, bytes (job size), listing_total, listing: [{command, note}] (the first 200 commands; notes read \"object <id> '<name>', path <i> [<label>], pass <p>\", or \"..., passes 1-<n>\" for a closed path cut <n> times in a row without lifting the blade; weed paths read \"weed line <n>, pass <p>\", \"weed box <n>, pass <p>\" or, without a mat, \"weed box <n> piece, pass <p>\" for the band pieces of a box; with host knife compensation a path the blade lifts inside is cut as several runs, and each of their notes ends in \" run <k>\", counted from 1)}. Warnings also name objects that are not cut (hidden, skipped, greyed by a linked outline, not fitting the frame of their Auto-arrange or Auto-copy group: \"'<name>' does not fit its group's frame, so it is not cut.\", a linked outline is built without its originals that do not fit, and one whose originals all do not fit is not cut: \"'<name>' outlines only objects that don't fit their group's frame, so it is not cut.\", or a test pattern a job.send with ids cut on its own already: \"'<name>' was cut on its own already, so it is left out. Put it back to cut it again.\"), paths too small for the plotter, curves tighter than the material's minimum radius, and a host compensation offset that differs from the blade offset.",
+    description: "Plans the cut of one step of the active document (step, default the active step; a project of one step has one) and builds the GPGL bytes without sending anything. Each step is its own job part: it cuts only the objects of that step, with that step's material and settings; a pen step draws every line as it is, with FC0, no overcut and no weeding. Read the project notes (document.notes or document.state) before a cut. Only visible objects are cut; they must lie inside the cutting area. Speed, force and passes come from the material for this plotter, then the job overrides. When the job cannot be cut for a reason you can fix (nothing to cut, or objects outside the cutting area) it does not fail: it returns {ready: false, nothing_to_cut (true when no object gives anything to cut), reason (the refusal job.send would give), toolpaths: 0, warnings: [text], issues: [issue]} with every reason that applies, each with fixes to run (codes empty_document, hidden, skipped, cut_alone, auto_arrange_overflow, auto_copy_overflow, fill_ignored, thin_slivers, no_paths, too_small, outside_area, larger_than_area; see document.check for the issue format and the codes). Other problems (a broken profile, passes out of range) are still errors. Both replies hold step (the step id) and mirror: how the step is cut (off, layout or each_group, see job.set_mirror; the listing is of the flipped cut), or null while its material is cut from the back and the job has no mirror answer yet (job.send is then refused with \"Choose how to mirror first.\"). A job that can be cut returns {ready: true, step, estimate_s (an estimated time of the step in seconds, from a provisional speed model), nothing_to_cut: false, issues (problems that do not stop the cut, like fill_ignored or thin_slivers), toolpaths (how many paths are cut, passes counted, without the ones too small for one plotter step), cut_mm (blade-down length incl. overcut and passes), travel_mm, warnings: [text], settings: {speed, force, passes, track_enhancing}, bytes (job size), listing_total, listing: [{command, note}] (the first 200 commands; notes read \"object <id> '<name>', path <i> [<label>], pass <p>\", or \"..., passes 1-<n>\" for a closed path cut <n> times in a row without lifting the blade; weed paths read \"weed line <n>, pass <p>\", \"weed box <n>, pass <p>\" or, without a mat, \"weed box <n> piece, pass <p>\" for the band pieces of a box; with host knife compensation a path the blade lifts inside is cut as several runs, and each of their notes ends in \" run <k>\", counted from 1)}. Warnings also name objects that are not cut (hidden, skipped, greyed by a linked outline, not fitting the frame of their Auto-arrange or Auto-copy group: \"'<name>' does not fit its group's frame, so it is not cut.\", a linked outline is built without its originals that do not fit, and one whose originals all do not fit is not cut: \"'<name>' outlines only objects that don't fit their group's frame, so it is not cut.\", or a test pattern a job.send with ids cut on its own already: \"'<name>' was cut on its own already, so it is left out. Put it back to cut it again.\"), paths too small for the plotter, curves tighter than the material's minimum radius, and a host compensation offset that differs from the blade offset.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -210,7 +223,63 @@ command!(
     session: true,
     params: SendParams,
     run: run_send,
-    description: "Builds the job of the active document (as job.preview) and sends it to a machine: machine_id (see machines.list), else the document's machine (the one of its plotter preset used last). Read the project notes (document.notes or document.state) before a cut. The job is planned on the document as it is now and queued on the machine (see jobs.list); a change made later never reaches it. File Output and export machines (and the simulator) are waited for: File Output writes <name>.<ext> (the exact bytes), <name>.<ext>.txt (a readable listing) and <name>.bytelog.jsonl into the machine's folder, an export machine one file; a taken name gets -2, -3 and so on. They return {files: [path], bytes_sent, toolpaths, cut_mm, travel_mm, warnings: [text], cut_log_entry (the id of its cut log entry, see job.history) or cut_log_error (the log could not be written; the job was still sent), job_id, state: done}. File Output and export machines save into the machine's folder (see machines.list); job.send names only the machine, and FlatCraft never makes that folder at a send. A machine with no usable folder (set to ask on every send, no folder yet, or its folder is gone) still takes the job: it is queued and returns {job_id, state: waiting, check, message: \"Waiting for you: pick a folder\"} until the person picks a folder at the window. jobs.start does not answer that wait; jobs.cancel removes the job. Without a window nobody can pick, so such a send is refused. To avoid the wait, set a folder the person gave you with machines.set_folder before the send (not possible for a machine set to ask on every send: that is the person's choice). Agents may not write into the FlatCraft config directory (checked again when the job writes), and a folder with a '..' after a folder that does not exist is refused. A plotter or the developer's test machine returns at once with {job_id, state (queued, or waiting: then check holds the start check, see jobs.get)}: the knife moves only after the start check is confirmed, by the person at the FlatCraft window, or by an agent with jobs.start while the person turned on 'Allow agents to start cuts'. Without a window an agent's send to such a machine is refused unless that preference is on. Cutting over USB is coming soon: a send to a USB plotter is refused for now. A simulator plotter (simulator:<plotter id>, see profiles.list) writes, cuts and logs nothing: it plans and simulates exactly what the imitated plotter would get, is always allowed and follows the same checks as a real send (material, mat, a job that can be cut); it returns {simulated: true, imitates (the plotter id), toolpaths, cut_mm, travel_mm, warnings: [text], simulation (the report of job.simulate), job_id}. A project of several steps sent to a simulator plotter is played step by step instead: it returns {job_id, state (waiting at the check before the next step, or done), check} like a plotter, every step is planned with its own settings, the check between the steps waits for jobs.start (an agent may play on without 'Allow agents to start cuts', since nothing is cut), and job.simulate with step reports each step. With ids it is a one-off send of just those objects (or the members of those groups; an empty list means the current selection, refused when nothing is selected) and the outlines and originals linked to them, planned as if they were alone on the mat, named <project>-selection; Skip cutting stays as it is on every object, each kept object still follows its own Hidden and Skip cutting, an object outside the cutting area that is not in ids does not stop it, and the simulator refuses it. A test pattern in such a send that ends done is left out of every later full send (the document then has changes to save, but no undo step) (job.preview warns, and nothing else to cut gives the issue cut_alone) until job.put_back puts it back.",
+    description: "Builds the job of the active document (as job.preview) and sends it to a machine: machine_id (see machines.list), else the document's machine (the one of its plotter preset used last). Read the project notes (document.notes or document.state) before a cut. While a step's material is cut from the back (iron-on) and the job has no mirror answer, it is refused with \"Choose how to mirror first.\": answer with job.set_mirror. The job is planned on the document as it is now and queued on the machine (see jobs.list); a change made later never reaches it. File Output and export machines (and the simulator) are waited for: File Output writes <name>.<ext> (the exact bytes), <name>.<ext>.txt (a readable listing) and <name>.bytelog.jsonl into the machine's folder, an export machine one file; a taken name gets -2, -3 and so on. They return {files: [path], bytes_sent, toolpaths, cut_mm, travel_mm, warnings: [text], cut_log_entry (the id of its cut log entry, see job.history) or cut_log_error (the log could not be written; the job was still sent), job_id, state: done}. File Output and export machines save into the machine's folder (see machines.list); job.send names only the machine, and FlatCraft never makes that folder at a send. A machine with no usable folder (set to ask on every send, no folder yet, or its folder is gone) still takes the job: it is queued and returns {job_id, state: waiting, check, message: \"Waiting for you: pick a folder\"} until the person picks a folder at the window. jobs.start does not answer that wait; jobs.cancel removes the job. Without a window nobody can pick, so such a send is refused. To avoid the wait, set a folder the person gave you with machines.set_folder before the send (not possible for a machine set to ask on every send: that is the person's choice). Agents may not write into the FlatCraft config directory (checked again when the job writes), and a folder with a '..' after a folder that does not exist is refused. A plotter or the developer's test machine returns at once with {job_id, state (queued, or waiting: then check holds the start check, see jobs.get)}: the knife moves only after the start check is confirmed, by the person at the FlatCraft window, or by an agent with jobs.start while the person turned on 'Allow agents to start cuts'. Without a window an agent's send to such a machine is refused unless that preference is on. Cutting over USB is coming soon: a send to a USB plotter is refused for now. A simulator plotter (simulator:<plotter id>, see profiles.list) writes, cuts and logs nothing: it plans and simulates exactly what the imitated plotter would get, is always allowed and follows the same checks as a real send (material, mat, a job that can be cut); it returns {simulated: true, imitates (the plotter id), toolpaths, cut_mm, travel_mm, warnings: [text], simulation (the report of job.simulate), job_id}. A project of several steps sent to a simulator plotter is played step by step instead: it returns {job_id, state (waiting at the check before the next step, or done), check} like a plotter, every step is planned with its own settings, the check between the steps waits for jobs.start (an agent may play on without 'Allow agents to start cuts', since nothing is cut), and job.simulate with step reports each step. With ids it is a one-off send of just those objects (or the members of those groups; an empty list means the current selection, refused when nothing is selected) and the outlines and originals linked to them, planned as if they were alone on the mat, named <project>-selection; Skip cutting stays as it is on every object, each kept object still follows its own Hidden and Skip cutting, an object outside the cutting area that is not in ids does not stop it, and the simulator refuses it. A test pattern in such a send that ends done is left out of every later full send (the document then has changes to save, but no undo step) (job.preview warns, and nothing else to cut gives the issue cut_alone) until job.put_back puts it back.",
+);
+
+/// How the cut is mirrored, as agents name it.
+#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorParam {
+    /// Cut the right way round.
+    Off,
+    /// Whole layout: every mirrored step flips across one common line, the middle of their combined cut box.
+    Layout,
+    /// Each group in place: each top-level group, and each object in no group, flips across its own middle.
+    EachGroup,
+}
+
+impl From<MirrorParam> for flatcraft_core::document::Mirror {
+    fn from(p: MirrorParam) -> Self {
+        use flatcraft_core::document::Mirror;
+        match p {
+            MirrorParam::Off => Mirror::Off,
+            MirrorParam::Layout => Mirror::Layout,
+            MirrorParam::EachGroup => Mirror::EachGroup,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetMirrorParams {
+    /// off, layout or each_group; null means not chosen yet.
+    pub mirror: Option<MirrorParam>,
+}
+
+/// The job's mirror as agents read it: off, layout, each_group or null.
+pub fn mirror_json(m: Option<flatcraft_core::document::Mirror>) -> Value {
+    m.map_or(Value::Null, |m| json!(m.key()))
+}
+
+fn run_set_mirror(s: &mut Session, p: SetMirrorParams, _: Origin) -> Result<Value, CommandError> {
+    let mirror = p.mirror.map(Into::into);
+    s.doc_mut().document.job.mirror = mirror;
+    let facts = crate::mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
+    Ok(json!({
+        "mirror": mirror_json(mirror),
+        "steps": facts.mirrored().iter().map(|id| id.0).collect::<Vec<_>>(),
+        "asks": facts.asks(),
+    }))
+}
+
+command!(
+    JobSetMirror,
+    id: "job.set_mirror",
+    title: "Set mirror",
+    mutates: true,
+    params: SetMirrorParams,
+    run: run_set_mirror,
+    description: "Sets how the cut of the active document is mirrored left to right, in one undo step: one answer for the whole job, not per step. Use it for material cut from the back, face down on the mat, like iron-on (heat transfer) vinyl: its preset has cut_from_back true (see profiles.get). mirror: off (cut the right way round), layout (Whole layout: every mirrored step flips across one common vertical line, the middle of the combined cut box of all mirrored steps, so layered iron-on keeps its layers in register and the layout stays on the same part of the mat; the usual choice), each_group (Each group in place: each top-level group, and each object in no group, flips across the middle of its own cut box and keeps its place; for designs on separate scraps), or null (not chosen yet). Which steps it flips: the job's mirror applies to every blade step whose material is cut from the back, and to every step when it is set while no step is cut from the back (a job with no cut-from-back material). If a job mixes cut-from-back and plain materials, only the cut-from-back steps are mirrored. A test pattern is never flipped and counts in no box. The document and the Prepare canvas stay the right way round: only the cut is flipped, at the last moment (job.preview, job.simulate, job.send, and File Output files). Exports for other cutter apps (the export machines) are written the right way round, and the start check says to turn on Mirror in that app. While a step is cut from the back and the mirror is null, job.send is refused with \"Choose how to mirror first.\": answer it here. Objects mirrored by hand (object.mirror) in a step the cut mirrors come out mirrored twice: the start check and job.troubleshoot say so. Saved with the project. Returns {mirror, steps (the ids of the steps the cut flips), asks (true while the question is open)}.",
 );
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]

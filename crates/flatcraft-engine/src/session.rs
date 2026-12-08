@@ -1102,7 +1102,9 @@ impl Session {
     /// one step as a send cuts it (`JobInput::for_step`): one step of a
     /// document of several steps lacks the other steps' objects, and a pen
     /// step's objects are drawn as they are, not as the document shows
-    /// them. Returns true if stored.
+    /// them, and an input flipped for a cut that mirrors
+    /// ([`crate::job::JobInput::flipped`]) is the cut's, not the canvas's.
+    /// Returns true if stored.
     pub fn offer_cut_geometry(
         &self,
         doc_id: u64,
@@ -1114,7 +1116,11 @@ impl Session {
             return false;
         };
         let st = &self.docs[index];
-        if input.job.steps.len() != st.document.job.steps.len() || input.pen() {
+        // A flipped input is the cut's, never the document's.
+        if input.job.steps.len() != st.document.job.steps.len()
+            || input.pen()
+            || input.cut_mirror.is_some()
+        {
             return false;
         }
         if st.revision() != doc_revision

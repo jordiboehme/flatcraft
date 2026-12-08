@@ -173,12 +173,14 @@ fn send_line_says_what_is_ready_or_missing() {
     assert!(b.accesskit_node().is_disabled());
 }
 
-/// Where the Cut bar's groups are, left to right (their footers).
+/// Where the Cut bar's groups are, left to right (their footers, or
+/// their tiles where the bar folded them).
 fn group_rects(h: &AppHarness) -> Vec<egui::Rect> {
     flatcraft::ui::cut_bar::GROUPS
         .iter()
         .map(|g| {
-            h.get_by_label(&flatcraft::ui::cut_bar::footer_name(*g))
+            h.query_by_label(&flatcraft::ui::cut_bar::footer_name(*g))
+                .unwrap_or_else(|| h.get_by_role_and_label(Role::Button, g.title()))
                 .rect()
         })
         .collect()

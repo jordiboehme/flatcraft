@@ -127,8 +127,13 @@ pub struct Check {
     /// The step is hidden in the window (it is still cut).
     pub hidden: bool,
     /// Lines that ask nothing of the person: a hidden step that is still
-    /// cut, a step left out because it has nothing to cut.
+    /// cut, a step left out because it has nothing to cut, objects
+    /// mirrored by hand in a cut that mirrors them again.
     pub info: Vec<String>,
+    /// How the step is cut mirrored: layout or each_group; `None` (null)
+    /// for the right way round. The material line says it
+    /// ([`crate::mirror::line`]).
+    pub mirror: Option<flatcraft_core::document::Mirror>,
 }
 
 /// A setting FlatCraft changes on its own between steps.
@@ -273,6 +278,10 @@ pub struct FrozenStep {
     /// click, in plain words. The step still runs; the window says why
     /// it has nothing to play.
     pub sim_error: Option<String>,
+    /// How the step is cut mirrored (material cut from the back), `None`
+    /// for the right way round. On an export machine it says how the
+    /// person mirrors it in the other app: the file is not flipped.
+    pub mirror: Option<flatcraft_core::document::Mirror>,
 }
 
 /// A step's simulation, frozen with the job. Two are equal only when
@@ -341,6 +350,9 @@ pub struct FrozenJob {
     /// The names of the steps of the document left out of the job because
     /// they have nothing to cut, in cut order.
     pub left_out: Vec<String>,
+    /// How many cut objects are mirrored by hand in steps the cut mirrors
+    /// too ([`crate::mirror::mirrored_twice`]).
+    pub mirrored_twice: usize,
 }
 
 /// A job as the window and agents see it.
@@ -356,6 +368,9 @@ pub struct JobView {
     /// Each step's estimated time in seconds, in the order of `steps`;
     /// empty while the job is prepared.
     pub estimates_s: Vec<f64>,
+    /// How each step is cut mirrored, in the order of `steps`; empty
+    /// while the job is prepared.
+    pub mirrors: Vec<Option<flatcraft_core::document::Mirror>>,
     pub files: Vec<PathBuf>,
     /// Who asked for the job.
     #[serde(skip)]

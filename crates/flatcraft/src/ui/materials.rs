@@ -1,12 +1,11 @@
 //! The material picker: presets in groups, a hover card per material with
 //! its tips and values, the "Start with a test cut" hint for a material
-//! never cut, and the Cut stage's mirror reminder for iron-on material.
+//! never cut.
 
 use crate::ui::metrics;
 use egui::{RichText, Ui};
 use flatcraft_device::{MatTack, MaterialGroup, MaterialProfile, ProfileStore, presets};
 use flatcraft_engine::cutlog::CutLog;
-use flatcraft_engine::troubleshoot::Item;
 
 use super::Action;
 use super::inspector::blocks::HintButton;
@@ -114,8 +113,8 @@ pub fn backing_text(backing: bool) -> &'static str {
     }
 }
 
-/// The sentence on mirroring iron-on material.
-pub const MIRROR_TEXT: &str = "Iron-on is cut from the back, so the design is cut mirrored (flipped left to right) and reads right once it is ironed on.";
+/// The sentence on mirroring material cut from the back.
+pub const MIRROR_TEXT: &str = "This material is cut from the back, so the cut is mirrored (flipped left to right) and reads right once it is ironed on. The Cut workspace asks how to mirror it.";
 
 /// The hint for a material never cut.
 pub const NEVER_CUT_TEXT: &str = "You have not cut it on this computer yet: start with a test cut.";
@@ -501,125 +500,6 @@ impl TestCutCache {
 pub struct TestCut {
     /// The mat has a free spot for the peel test's page.
     pub room: bool,
-}
-
-/// The reminder's heading.
-pub const MIRROR_TITLE: &str = "Mirror for iron-on";
-/// The reminder's button: the troubleshooter's mirror fix under a name of
-/// its own, so the two never read alike when both are open.
-pub const MIRROR_BUTTON: &str = "Mirror the layout";
-
-/// The Cut stage's reminder when the step shown is cut from iron-on
-/// material and its design is not (all) mirrored: the troubleshooter's
-/// mirror item with its fix, for the objects of that step only. It never
-/// blocks the send button. A pen step draws, so it never gets one.
-/// `planned` is the input of the Cut workspace's plan when it is the
-/// step's input now: the step's objects in its material, as a send cuts
-/// them, with the cut geometry its worker built.
-pub fn iron_on_reminder(
-    ui: &mut Ui,
-    snap: &Snapshot,
-    planned: Option<&flatcraft_engine::job::JobInput>,
-    t: &Tokens,
-    actions: &mut Vec<Action>,
-) {
-    let Some(Ok(now)) = &snap.step_input else {
-        return;
-    };
-    let pen = snap.step().tool == flatcraft_core::document::Tool::Pen;
-    // Worked out once per document state and step, and only on the cut
-    // geometry the plan's worker built: a frame never builds it. Until
-    // the plan is there, the last answer for this document and step
-    // stays, so the card does not blink.
-    let id = egui::Id::unique("flatcraft-iron-on-reminder");
-    let active = snap.active_step.0;
-    let key = (snap.doc_id, snap.doc_rev, snap.profiles_rev, active);
-    type Memo = ((u64, u64, u64, u32), Option<Item>);
-    let memo: Option<Memo> = ui.ctx().data(|d| d.get_temp(id));
-    let ready = planned.filter(|p| p.cut_geometry_if_ready().is_some());
-    let item = match memo {
-        Some((k, item)) if k == key => item,
-        // Not iron-on: no reminder, and nothing to build for it.
-        _ if pen || !flatcraft_engine::troubleshoot::iron_on(&now.material) => None,
-        old => {
-            if let Some(input) = ready {
-                let item = flatcraft_engine::troubleshoot::iron_on_reminder(input);
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(id, (key, item.clone())));
-                item
-            } else {
-                // The last answer of this document and step, while every
-                // object it names (and its Mirror button would change)
-                // still exists.
-                old.filter(|(k, _)| k.0 == snap.doc_id && k.3 == active)
-                    .and_then(|(_, item)| item)
-                    .filter(|item| names_only_objects_of(item, snap))
-            }
-        }
-    };
-    let Some(item) = item else {
-        return;
-    };
-    show_reminder(ui, &item, snap.doc_id, t, actions);
-}
-
-/// True if every object `item` names, in "Show me" and in its fixes'
-/// `ids`, is in the snapshot's document.
-fn names_only_objects_of(item: &Item, snap: &Snapshot) -> bool {
-    let exists = |id: u64| snap.objects.iter().any(|o| o.id == id);
-    let in_args = item.fixes.iter().flat_map(|f| {
-        f.args
-            .get("ids")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(serde_json::Value::as_u64)
-            .collect::<Vec<_>>()
-    });
-    item.object_ids.iter().copied().chain(in_args).all(exists)
-}
-
-/// The reminder as a hint card: its title, the message, the mirror
-/// button, and the same button dimmed with its reason where the fix is
-/// blocked.
-fn show_reminder(ui: &mut Ui, item: &Item, doc_id: u64, t: &Tokens, actions: &mut Vec<Action>) {
-    // The registry's own id: a fix names a real command.
-    let fixes: Vec<Action> = item
-        .fixes
-        .iter()
-        .filter_map(|fix| {
-            let command = flatcraft_engine::registry::get(&fix.command)?;
-            Some(Action::run(doc_id, command.id(), fix.args.clone()))
-        })
-        .collect();
-    let mut buttons: Vec<HintButton> = item
-        .fixes
-        .iter()
-        .filter(|fix| flatcraft_engine::registry::get(&fix.command).is_some())
-        .map(|fix| HintButton {
-            label: MIRROR_BUTTON,
-            card: &fix.description,
-            why: None,
-        })
-        .collect();
-    buttons.extend(item.blocked.iter().map(|bl| HintButton {
-        label: MIRROR_BUTTON,
-        card: &item.hint,
-        why: Some(&bl.reason),
-    }));
-    ui.add_space(metrics::SPACE_4);
-    if let Some(i) = super::inspector::blocks::hint_card(
-        ui,
-        t,
-        None,
-        Some((MIRROR_TITLE, &item.hint)),
-        &item.message,
-        &buttons,
-    ) && let Some(action) = fixes.get(i)
-    {
-        actions.push(action.clone());
-    }
-    ui.add_space(metrics::SPACE_4);
 }
 
 /// The left-out card's heading.

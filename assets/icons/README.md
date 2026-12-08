@@ -24,7 +24,7 @@ except the two files below.
 | Delete | trash |
 | Scale | scaling |
 | Rotate | rotate-cw |
-| Mirror | square-axis-dashed-vertical (formerly flip-horizontal) |
+| Mirror, Mirror (Cut bar group) | square-axis-dashed-vertical (formerly flip-horizontal) |
 | Align, Align middle | align-center-horizontal |
 | Arrange | layout-grid |
 | Undo | undo-2 |
@@ -127,6 +127,9 @@ except the two files below.
 | Convert to paths | type-outline |
 | Bridge, Bridge layers row | bridge |
 | Auto bridges... | waypoints |
+| Mirror Off (Cut bar) | ban |
+| Mirror the whole layout (Cut bar) | arrows-from-axis-dashed-vertical |
+| Mirror each group in place (Cut bar) | carets-from-axis-dashed-vertical |
 
 The Align directions "to the cutting area" use the Align icons above. The app draws
 them smaller inside a dashed frame at render time; the files are not changed.

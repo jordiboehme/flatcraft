@@ -473,28 +473,38 @@ fn iron_on_that_is_not_mirrored_is_the_likely_cause() {
         "job.set_material",
         json!({ "id": "heat-transfer-vinyl" }),
     );
-    run(
-        &mut s,
-        "object.mirror",
-        json!({ "ids": [a], "axis": "horizontal" }),
-    );
+    // Not answered yet: the likely cause comes first, and its fix answers
+    // the Cut workspace's question.
     let c = list(&mut s, Symptom::WrongPlaceOrSize);
     let it = item(&c, Check::Mirror);
     assert!(it.likely, "{it:?}");
-    assert_eq!(it.object_ids, [b]);
-    assert!(
-        it.message
-            .contains("1 of 2 is not mirrored, so it comes out backwards"),
-        "{it:?}"
-    );
-    // A mixed layout gets the hint, not a button: the whole layout must
-    // flip together.
-    assert!(it.fixes.is_empty(), "{it:?}");
-    assert!(it.message.contains(troubleshoot::MIXED_MIRROR), "{it:?}");
+    assert_eq!(c.items[0].check, Check::Mirror, "{c:?}");
+    assert_eq!(it.object_ids, [a, b]);
+    assert_eq!(it.fixes[0].command, "job.set_mirror");
+    apply(&mut s, &c, Check::Mirror, "Mirror the whole layout");
+    let c = list(&mut s, Symptom::WrongPlaceOrSize);
+    let it = item(&c, Check::Mirror);
+    assert!(!it.likely, "{it:?}");
     assert_eq!(
-        blocked_reason(&c, Check::Mirror, "Mirror for iron-on"),
-        troubleshoot::MIXED_MIRROR
+        it.message,
+        "The cut is mirrored (whole layout), as material cut from the back needs."
     );
+    // One object mirrored by hand as well: mirrored twice.
+    run(
+        &mut s,
+        "object.mirror",
+        json!({ "ids": [a], "axis": "horizontal" }),
+    );
+    let c = list(&mut s, Symptom::WrongPlaceOrSize);
+    let it = item(&c, Check::Mirror);
+    assert!(it.likely && it.object_ids == [a], "{it:?}");
+    assert_eq!(c.items[0].check, Check::Mirror, "{c:?}");
+    // On its own, it goes back in its own place.
+    assert_eq!(it.fixes[0].label, "Turn them back");
+    assert_eq!(it.fixes[0].args["about"], "each");
+    assert_eq!(it.fixes[0].args["ids"], json!([a]));
+    // Off on iron-on: the design comes out backwards.
+    run(&mut s, "job.set_mirror", json!({ "mirror": "off" }));
     run(
         &mut s,
         "object.mirror",
@@ -504,34 +514,27 @@ fn iron_on_that_is_not_mirrored_is_the_likely_cause() {
     let it = item(&c, Check::Mirror);
     assert!(
         it.message
-            .contains("2 of 2 are not mirrored, so they come out"),
-        "{c:?}"
+            .contains("is cut from the back, but Mirror is Off, so 2 objects come out backwards"),
+        "{it:?}"
     );
-    // The likely cause comes first, with an absolute fix for the whole
-    // layout.
-    assert_eq!(c.items[0].check, Check::Mirror, "{c:?}");
-    assert_eq!(it.fixes[0].label, "Mirror for iron-on");
-    assert_eq!(it.fixes[0].args["ids"], json!([a, b]));
+    // Mirrored by hand on paper is the mistake the other way round.
     run(
         &mut s,
         "object.mirror",
         json!({ "ids": [a, b], "axis": "horizontal" }),
     );
-    let c = list(&mut s, Symptom::WrongPlaceOrSize);
-    assert!(!item(&c, Check::Mirror).likely);
-    // Mirrored on paper is the mistake the other way round.
     run(&mut s, "job.set_material", json!({ "id": "copy-paper" }));
     let c = list(&mut s, Symptom::WrongPlaceOrSize);
     let it = item(&c, Check::Mirror);
     assert!(it.likely && it.object_ids == [a, b], "{it:?}");
     assert_eq!(it.fixes[0].label, "Mirror back");
     assert_eq!(it.fixes[0].args["ids"], json!([a, b]));
-    // Not iron-on: the mirror check keeps its place.
+    // Not cut from the back: the mirror check keeps its place.
     assert_eq!(c.items[0].check, Check::Scale, "{c:?}");
 }
 
 #[test]
-fn mirror_for_iron_on_twice_changes_nothing_the_second_time() {
+fn turn_them_back_twice_changes_nothing_the_second_time() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     let a = square_at(&mut s, "a", 20.0, 10.0, 10.0);
@@ -541,14 +544,22 @@ fn mirror_for_iron_on_twice_changes_nothing_the_second_time() {
         "job.set_material",
         json!({ "id": "heat-transfer-vinyl" }),
     );
+    run(&mut s, "job.set_mirror", json!({ "mirror": "layout" }));
+    // The whole layout mirrored by hand: it goes back as one group.
+    run(
+        &mut s,
+        "object.mirror",
+        json!({ "ids": [a, b], "axis": "horizontal" }),
+    );
     let c = list(&mut s, Symptom::WrongPlaceOrSize);
+    assert_eq!(item(&c, Check::Mirror).fixes[0].args["ids"], json!([a, b]));
     let before = s.doc().undo.undo_len();
-    apply(&mut s, &c, Check::Mirror, "Mirror for iron-on");
+    apply(&mut s, &c, Check::Mirror, "Turn them back");
     assert_eq!(s.doc().undo.undo_len(), before + 1);
     let doc = s.doc().document.clone();
-    assert!(doc.objects.iter().all(|o| o.transform.mirror));
+    assert!(doc.objects.iter().all(|o| !o.transform.mirror));
     // The same (now stale) fix again: nothing flips, no undo step.
-    let out = apply(&mut s, &c, Check::Mirror, "Mirror for iron-on");
+    let out = apply(&mut s, &c, Check::Mirror, "Turn them back");
     assert_eq!(out["ids"], json!([]));
     assert_eq!(s.doc().undo.undo_len(), before + 1);
     let again = &s.doc().document;
@@ -556,12 +567,10 @@ fn mirror_for_iron_on_twice_changes_nothing_the_second_time() {
         assert_eq!(x.transform, y.transform);
     }
     let c = list(&mut s, Symptom::WrongPlaceOrSize);
-    let why = blocked_reason(&c, Check::Mirror, "Mirror for iron-on");
-    assert!(why.contains("mirrored already"), "{why}");
+    assert!(!item(&c, Check::Mirror).likely);
     assert_eq!(c.items[0].check, Check::Scale);
     run(&mut s, "edit.undo", json!({}));
-    assert!(s.doc().document.objects.iter().all(|o| !o.transform.mirror));
-    let _ = (a, b);
+    assert!(s.doc().document.objects.iter().all(|o| o.transform.mirror));
 }
 
 #[test]
@@ -755,23 +764,23 @@ fn same_box(a: Rect, b: Rect) -> bool {
 }
 
 #[test]
-fn mirror_for_iron_on_keeps_an_uneven_design_in_place() {
+fn mirror_back_keeps_an_uneven_design_in_place() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     let (big, small) = uneven_pair(&mut s, 10.0, 20.0);
     run(
         &mut s,
-        "job.set_material",
-        json!({ "id": "heat-transfer-vinyl" }),
+        "object.mirror",
+        json!({ "ids": [big, small], "axis": "horizontal" }),
     );
     let before = union(&mut s, &[big, small]);
     let c = list(&mut s, Symptom::WrongPlaceOrSize);
-    apply(&mut s, &c, Check::Mirror, "Mirror for iron-on");
+    apply(&mut s, &c, Check::Mirror, "Mirror back");
     let after = union(&mut s, &[big, small]);
     assert!(same_box(before, after), "{before:?} vs {after:?}");
     // The small square swapped sides inside the box.
     let dot = bounds(&mut s, small);
-    assert!((dot.x0 - before.x0).abs() < 1e-6, "{dot:?}");
+    assert!((dot.x1 - before.x1).abs() < 1e-6, "{dot:?}");
     let p = run(&mut s, "job.preview", json!({}));
     assert_eq!(p["ready"], true, "{p}");
 }
@@ -783,6 +792,11 @@ fn a_test_pattern_never_counts_for_the_mirror() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     let (big, small) = uneven_pair(&mut s, 10.0, 20.0);
+    run(
+        &mut s,
+        "object.mirror",
+        json!({ "ids": [big, small], "axis": "horizontal" }),
+    );
     let pattern = run(
         &mut s,
         "tools.test_patterns",
@@ -795,17 +809,12 @@ fn a_test_pattern_never_counts_for_the_mirror() {
         "object.move",
         json!({ "ids": [pattern], "x_mm": 10, "y_mm": 200 }),
     );
-    run(
-        &mut s,
-        "job.set_material",
-        json!({ "id": "heat-transfer-vinyl" }),
-    );
     let c = list(&mut s, Symptom::WrongPlaceOrSize);
     let it = item(&c, Check::Mirror);
-    assert!(it.message.contains("2 are not mirrored"), "{it:?}");
+    assert!(it.message.contains("2 of 2 are mirrored"), "{it:?}");
     assert!(!it.object_ids.contains(&pattern));
     assert_eq!(it.fixes[0].args["ids"], json!([big, small]));
-    apply(&mut s, &c, Check::Mirror, "Mirror for iron-on");
+    apply(&mut s, &c, Check::Mirror, "Mirror back");
     let o = s.doc().document.get(ObjectId(pattern)).unwrap();
     assert!(!o.transform.mirror);
     assert_no_overlap(&mut s);
@@ -846,11 +855,12 @@ fn assert_no_overlap(s: &mut Session) {
     }
 }
 
-/// The reviewer's layout: a wide panel and a small square, with the peel
-/// test on the first free spot, in the gap between them. Flipping the
-/// design would put the panel on the peel test, which may be cut already:
-/// the fix waits and Show me points at the pattern. Moved out of the way,
-/// the fix flips the layout and nothing overlaps.
+/// The reviewer's layout: a wide panel and a small square mirrored by
+/// hand on paper, with the peel test on the first free spot, in the gap
+/// between them. Flipping the design back would put the panel on the peel
+/// test, which may be cut already: the fix waits and Show me points at the
+/// pattern. Moved out of the way, the fix flips the layout and nothing
+/// overlaps.
 #[test]
 fn the_mirror_fix_waits_for_a_test_pattern_in_the_way() {
     let dir = tempfile::tempdir().unwrap();
@@ -867,6 +877,11 @@ fn the_mirror_fix_waits_for_a_test_pattern_in_the_way() {
         json!({ "ids": [big], "x_mm": 10.0, "y_mm": 20.0 }),
     );
     let small = square_at(&mut s, "dot", 20.0, 275.0, 20.0);
+    run(
+        &mut s,
+        "object.mirror",
+        json!({ "ids": [big, small], "axis": "horizontal", "about": "each" }),
+    );
     let peel = run(
         &mut s,
         "tools.test_patterns",
@@ -879,16 +894,11 @@ fn the_mirror_fix_waits_for_a_test_pattern_in_the_way() {
         t.x0 > 210.0 && t.x1 < 275.0,
         "the peel test is in the gap: {t:?}"
     );
-    run(
-        &mut s,
-        "job.set_material",
-        json!({ "id": "heat-transfer-vinyl" }),
-    );
     let c = list(&mut s, Symptom::WrongPlaceOrSize);
     let it = item(&c, Check::Mirror);
     assert!(it.likely, "{it:?}");
     assert_eq!(
-        blocked_reason(&c, Check::Mirror, "Mirror for iron-on"),
+        blocked_reason(&c, Check::Mirror, "Mirror back"),
         troubleshoot::PATTERN_IN_THE_WAY
     );
     assert_eq!(it.object_ids, [peel], "Show me points at the pattern");
@@ -900,12 +910,12 @@ fn the_mirror_fix_waits_for_a_test_pattern_in_the_way() {
         json!({ "ids": [peel], "x_mm": 10.0, "y_mm": 200.0 }),
     );
     let c = list(&mut s, Symptom::WrongPlaceOrSize);
-    apply(&mut s, &c, Check::Mirror, "Mirror for iron-on");
+    apply(&mut s, &c, Check::Mirror, "Mirror back");
     assert_no_overlap(&mut s);
     assert_eq!(run(&mut s, "job.preview", json!({}))["ready"], true);
     let doc = &s.doc().document;
-    assert!(doc.get(ObjectId(big)).unwrap().transform.mirror);
-    assert!(doc.get(ObjectId(small)).unwrap().transform.mirror);
+    assert!(!doc.get(ObjectId(big)).unwrap().transform.mirror);
+    assert!(!doc.get(ObjectId(small)).unwrap().transform.mirror);
     assert!(!doc.get(ObjectId(peel)).unwrap().transform.mirror);
 }
 
@@ -927,7 +937,12 @@ fn the_mirror_fix_waits_for_a_test_cut_already_in_the_way() {
         "object.move",
         json!({ "ids": [big], "x_mm": 10.0, "y_mm": 20.0 }),
     );
-    square_at(&mut s, "dot", 20.0, 275.0, 20.0);
+    let small = square_at(&mut s, "dot", 20.0, 275.0, 20.0);
+    run(
+        &mut s,
+        "object.mirror",
+        json!({ "ids": [big, small], "axis": "horizontal", "about": "each" }),
+    );
     let peel = run(
         &mut s,
         "tools.test_patterns",
@@ -935,23 +950,19 @@ fn the_mirror_fix_waits_for_a_test_cut_already_in_the_way() {
     )["id"]
         .as_u64()
         .unwrap();
-    run(
-        &mut s,
-        "job.set_material",
-        json!({ "id": "heat-transfer-vinyl" }),
-    );
     let sent = run(&mut s, "job.send", json!({ "ids": [peel] }));
     assert_eq!(sent["state"], "done", "{sent}");
     assert!(s.doc().document.get(ObjectId(peel)).unwrap().cut_alone);
     let c = list(&mut s, Symptom::WrongPlaceOrSize);
-    let why = blocked_reason(&c, Check::Mirror, "Mirror for iron-on");
+    let why = blocked_reason(&c, Check::Mirror, "Mirror back");
     assert_eq!(why, troubleshoot::CUT_TEST_IN_THE_WAY);
     assert!(!why.contains("Move the test pattern"), "{why}");
     assert!(!why.contains('\u{2014}'));
     assert_eq!(item(&c, Check::Mirror).object_ids, [peel]);
 }
 
-/// A plain, B mirrored, C plain: no button, the hint says what to do.
+/// A plain, B mirrored, C plain on paper: no button, the hint says what
+/// to do.
 #[test]
 fn a_mixed_layout_gets_the_hint_and_no_button() {
     let dir = tempfile::tempdir().unwrap();
@@ -964,26 +975,23 @@ fn a_mixed_layout_gets_the_hint_and_no_button() {
         "object.mirror",
         json!({ "ids": [b], "axis": "horizontal" }),
     );
-    // One wording per material: iron-on advice only on iron-on.
-    for (material, hint) in [
-        ("heat-transfer-vinyl", troubleshoot::MIXED_MIRROR),
-        ("copy-paper", troubleshoot::MIXED_MIRROR_PLAIN),
-    ] {
-        run(&mut s, "job.set_material", json!({ "id": material }));
-        let c = list(&mut s, Symptom::WrongPlaceOrSize);
-        let it = item(&c, Check::Mirror);
-        assert!(it.likely, "{material}: {it:?}");
-        assert!(it.fixes.is_empty(), "{material}: {it:?}");
-        assert!(it.message.ends_with(hint), "{it:?}");
-        assert_eq!(it.blocked[0].reason, hint);
-    }
+    run(&mut s, "job.set_material", json!({ "id": "copy-paper" }));
+    let c = list(&mut s, Symptom::WrongPlaceOrSize);
+    let it = item(&c, Check::Mirror);
+    assert!(it.likely, "{it:?}");
+    assert!(it.fixes.is_empty(), "{it:?}");
+    assert!(
+        it.message.ends_with(troubleshoot::MIXED_MIRROR_PLAIN),
+        "{it:?}"
+    );
+    assert_eq!(it.blocked[0].reason, troubleshoot::MIXED_MIRROR_PLAIN);
     assert!(!troubleshoot::MIXED_MIRROR_PLAIN.contains("iron-on"));
 }
 
 /// Property check: random layouts (sizes, places, mirror states, skipped
-/// objects, a peel test on a free spot or not, iron-on or not). Whenever a mirror fix is
-/// offered, running it leaves no two cut objects overlapping and the job
-/// ready.
+/// objects, a peel test on a free spot or not, iron-on or not). Whenever a
+/// mirror fix is offered, running it leaves no two cut objects overlapping
+/// and the job ready, and the fixes come to an end.
 #[test]
 fn any_offered_mirror_fix_keeps_the_layout_clear() {
     let mut seed: u64 = 0x5eed_f1a7;
@@ -1046,9 +1054,18 @@ fn any_offered_mirror_fix_keeps_the_layout_clear() {
         };
         run(&mut s, "job.set_material", json!({ "id": material }));
         assert_no_overlap(&mut s);
-        let c = list(&mut s, Symptom::WrongPlaceOrSize);
-        let it = item(&c, Check::Mirror).clone();
-        for fix in &it.fixes {
+        // On iron-on, answering the question can bring the next fix (an
+        // object mirrored by hand is then mirrored twice); the fixes come
+        // to an end.
+        let mut rounds = 0;
+        loop {
+            let c = list(&mut s, Symptom::WrongPlaceOrSize);
+            let it = item(&c, Check::Mirror).clone();
+            let Some(fix) = it.fixes.first() else {
+                break;
+            };
+            rounds += 1;
+            assert!(rounds <= 3, "case {case}: the fixes never end");
             offered += 1;
             s.execute(&fix.command, fix.args.clone(), Origin::Agent)
                 .unwrap_or_else(|e| panic!("case {case}: {e}"));
@@ -1058,9 +1075,6 @@ fn any_offered_mirror_fix_keeps_the_layout_clear() {
                 true,
                 "case {case}"
             );
-            // Afterwards the item no longer offers a fix.
-            let again = list(&mut s, Symptom::WrongPlaceOrSize);
-            assert!(item(&again, Check::Mirror).fixes.is_empty(), "case {case}");
         }
     }
     assert!(offered >= 5, "the cases offered a fix {offered} times");
@@ -1073,17 +1087,17 @@ fn the_mirror_fix_waits_for_a_design_on_the_mat() {
     let a = square_at(&mut s, "a", 20.0, 10.0, 10.0);
     run(
         &mut s,
-        "object.move",
-        json!({ "ids": [a], "x_mm": -15.0, "y_mm": 10.0 }),
+        "object.mirror",
+        json!({ "ids": [a], "axis": "horizontal" }),
     );
     run(
         &mut s,
-        "job.set_material",
-        json!({ "id": "heat-transfer-vinyl" }),
+        "object.move",
+        json!({ "ids": [a], "x_mm": -15.0, "y_mm": 10.0 }),
     );
     let c = list(&mut s, Symptom::WrongPlaceOrSize);
     assert!(item(&c, Check::Mirror).likely);
-    let why = blocked_reason(&c, Check::Mirror, "Mirror for iron-on");
+    let why = blocked_reason(&c, Check::Mirror, "Mirror back");
     assert!(why.contains("outside the cutting area"), "{why}");
 }
 
@@ -1097,6 +1111,7 @@ fn one_mirrored_object_reads_well() {
         "job.set_material",
         json!({ "id": "heat-transfer-vinyl" }),
     );
+    run(&mut s, "job.set_mirror", json!({ "mirror": "off" }));
     run(
         &mut s,
         "object.mirror",
@@ -1105,7 +1120,14 @@ fn one_mirrored_object_reads_well() {
     let c = list(&mut s, Symptom::WrongPlaceOrSize);
     assert_eq!(
         item(&c, Check::Mirror).message,
-        "The object is mirrored, as heat transfer vinyl needs."
+        "Every object is mirrored by hand, as material cut from the back needs."
+    );
+    run(&mut s, "job.set_mirror", json!({ "mirror": "layout" }));
+    let c = list(&mut s, Symptom::WrongPlaceOrSize);
+    assert!(
+        item(&c, Check::Mirror)
+            .message
+            .starts_with("1 object is mirrored by hand, and the cut mirrors it again")
     );
 }
 
@@ -1152,6 +1174,11 @@ fn skipped_objects_flip_with_the_sheet() {
     let hidden = square_at(&mut s, "hidden", 20.0, 120.0, 10.0);
     run(
         &mut s,
+        "object.mirror",
+        json!({ "ids": [a, b, hidden], "axis": "horizontal", "about": "each" }),
+    );
+    run(
+        &mut s,
         "object.set_cut",
         json!({ "ids": [b], "cut": false }),
     );
@@ -1160,18 +1187,13 @@ fn skipped_objects_flip_with_the_sheet() {
         "object.set_visible",
         json!({ "ids": [hidden], "visible": false }),
     );
-    run(
-        &mut s,
-        "job.set_material",
-        json!({ "id": "heat-transfer-vinyl" }),
-    );
     let c = list(&mut s, Symptom::WrongPlaceOrSize);
     let it = item(&c, Check::Mirror);
     // The message counts what is cut; the flip takes the whole sheet.
-    assert!(it.message.contains("the object is not mirrored"), "{it:?}");
+    assert!(it.message.starts_with("1 of 1 is mirrored"), "{it:?}");
     assert_eq!(it.object_ids, [a]);
     assert_eq!(it.fixes[0].args["ids"], json!([a, b]));
-    apply(&mut s, &c, Check::Mirror, "Mirror for iron-on");
+    apply(&mut s, &c, Check::Mirror, "Mirror back");
     let doc = &s.doc().document;
     let flag = |id: u64| {
         doc.get(flatcraft_core::document::ObjectId(id))
@@ -1179,7 +1201,7 @@ fn skipped_objects_flip_with_the_sheet() {
             .transform
             .mirror
     };
-    assert!(flag(a) && flag(b) && !flag(hidden));
+    assert!(!flag(a) && !flag(b) && flag(hidden));
     assert_no_overlap(&mut s);
 }
 
@@ -1191,6 +1213,11 @@ fn a_skipped_object_off_the_mat_blocks_the_flip_and_show_me_finds_it() {
     let off = square_at(&mut s, "off", 20.0, 50.0, 10.0);
     run(
         &mut s,
+        "object.mirror",
+        json!({ "ids": [a, off], "axis": "horizontal", "about": "each" }),
+    );
+    run(
+        &mut s,
         "object.move",
         json!({ "ids": [off], "x_mm": -15.0, "y_mm": 10.0 }),
     );
@@ -1199,16 +1226,11 @@ fn a_skipped_object_off_the_mat_blocks_the_flip_and_show_me_finds_it() {
         "object.set_cut",
         json!({ "ids": [off], "cut": false }),
     );
-    run(
-        &mut s,
-        "job.set_material",
-        json!({ "id": "heat-transfer-vinyl" }),
-    );
     let c = list(&mut s, Symptom::WrongPlaceOrSize);
     let it = item(&c, Check::Mirror);
     assert!(it.likely && it.fixes.is_empty(), "{it:?}");
     assert_eq!(
-        blocked_reason(&c, Check::Mirror, "Mirror for iron-on"),
+        blocked_reason(&c, Check::Mirror, "Mirror back"),
         troubleshoot::OFF_MAT_MIRROR
     );
     assert_eq!(it.object_ids, [off], "Show me points at the object to move");
@@ -1220,8 +1242,13 @@ fn the_mirror_fix_card_names_only_what_is_there() {
     let card = |skip: bool| {
         let dir = tempfile::tempdir().unwrap();
         let mut s = session(&dir);
-        square_at(&mut s, "a", 20.0, 10.0, 10.0);
+        let a = square_at(&mut s, "a", 20.0, 10.0, 10.0);
         let b = square_at(&mut s, "b", 20.0, 50.0, 10.0);
+        run(
+            &mut s,
+            "object.mirror",
+            json!({ "ids": [a, b], "axis": "horizontal" }),
+        );
         if skip {
             run(
                 &mut s,
@@ -1229,17 +1256,12 @@ fn the_mirror_fix_card_names_only_what_is_there() {
                 json!({ "ids": [b], "cut": false }),
             );
         }
-        run(
-            &mut s,
-            "job.set_material",
-            json!({ "id": "heat-transfer-vinyl" }),
-        );
         let c = list(&mut s, Symptom::WrongPlaceOrSize);
         item(&c, Check::Mirror).fixes[0].description.clone()
     };
     let plain = card(false);
     assert!(
-        plain.starts_with("Mirrors the whole layout (2 objects) left"),
+        plain.starts_with("Mirrors the whole layout (2 objects) back"),
         "{plain}"
     );
     let skipped = card(true);
@@ -1284,31 +1306,6 @@ fn every_iron_on_preset_and_its_children_count_as_iron_on() {
 }
 
 #[test]
-fn the_iron_on_reminder_shows_until_everything_is_mirrored() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = session(&dir);
-    let a = square_at(&mut s, "a", 20.0, 10.0, 10.0);
-    // Vinyl: never a reminder.
-    run(&mut s, "job.set_material", json!({ "id": "vinyl" }));
-    assert!(troubleshoot::iron_on_reminder(&JobInput::of(&s).unwrap()).is_none());
-    // Glitter iron-on, nothing mirrored: the reminder with its fix.
-    run(
-        &mut s,
-        "job.set_material",
-        json!({ "id": "heat-transfer-vinyl-glitter" }),
-    );
-    let it = troubleshoot::iron_on_reminder(&JobInput::of(&s).unwrap()).unwrap();
-    assert_eq!(it.check, Check::Mirror);
-    assert_eq!(it.fixes.len(), 1);
-    assert_eq!(it.fixes[0].command, "object.mirror");
-    assert_eq!(it.fixes[0].args["ids"], json!([a]));
-    // It never blocks: the job still goes out.
-    run(&mut s, "job.send", json!({}));
-    run(&mut s, "object.mirror", it.fixes[0].args.clone());
-    assert!(troubleshoot::iron_on_reminder(&JobInput::of(&s).unwrap()).is_none());
-}
-
-#[test]
 fn agents_see_groups_tips_and_mat_tack() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
@@ -1336,7 +1333,7 @@ fn agents_see_groups_tips_and_mat_tack() {
         m["tips"]
             .as_str()
             .unwrap()
-            .starts_with("Mirror the design and cut with the shiny carrier side down")
+            .starts_with("Cut with the shiny carrier side down")
     );
     let paper = s
         .execute("profiles.get", json!({ "id": "copy-paper" }), Origin::Agent)

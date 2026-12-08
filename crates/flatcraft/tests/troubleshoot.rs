@@ -422,7 +422,7 @@ fn no_em_dash_in_the_helper_texts() {
 }
 
 #[test]
-fn mirror_for_iron_on_comes_first_and_a_second_click_does_nothing() {
+fn mirror_comes_first_and_its_fix_answers_the_question() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
@@ -437,24 +437,27 @@ fn mirror_for_iron_on_comes_first_and_a_second_click_does_nothing() {
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
     open_from_send(&mut h);
     pick(&mut h, Symptom::WrongPlaceOrSize);
-    h.get_by_label("1. Mirror for iron-on");
+    h.get_by_label("1. Mirror");
     let before = undo_len(&s);
-    h.get_by_role_and_label(Role::Button, "Mirror for iron-on")
+    h.get_by_role_and_label(Role::Button, "Mirror the whole layout")
         .click();
     h.run_plan();
     assert_eq!(undo_len(&s), before + 1);
-    assert!(
-        s.lock()
-            .unwrap()
-            .doc()
-            .document
-            .objects
-            .iter()
-            .all(|o| o.transform.mirror)
+    let g = s.lock().unwrap();
+    let doc = &g.doc().document;
+    assert_eq!(
+        doc.job.mirror,
+        Some(flatcraft_core::document::Mirror::Layout)
     );
-    // Now it is dimmed and says why; the list order is back to normal.
-    let b = h.get_by_role_and_label(Role::Button, "Mirror for iron-on");
-    assert!(b.accesskit_node().is_disabled());
+    // Only the cut flips: the design stays the right way round.
+    assert!(doc.objects.iter().all(|o| !o.transform.mirror));
+    drop(g);
+    // Answered: no fix is left, and the list order is back to normal.
+    h.run_plan();
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Mirror the whole layout")
+            .is_none()
+    );
     h.get_by_label("1. Size");
     assert_eq!(undo_len(&s), before + 1);
 }
@@ -491,7 +494,7 @@ fn the_list_is_made_again_only_when_something_changed() {
 }
 
 #[test]
-fn mirror_for_iron_on_keeps_an_uneven_design_in_place_in_the_window() {
+fn mirror_keeps_an_uneven_design_in_place_in_the_window() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let (big, small) = {
@@ -562,7 +565,7 @@ fn mirror_for_iron_on_keeps_an_uneven_design_in_place_in_the_window() {
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
     open_from_send(&mut h);
     pick(&mut h, Symptom::WrongPlaceOrSize);
-    h.get_by_role_and_label(Role::Button, "Mirror for iron-on")
+    h.get_by_role_and_label(Role::Button, "Mirror the whole layout")
         .click();
     h.run_plan();
     let after = union(&s);
@@ -577,5 +580,6 @@ fn mirror_for_iron_on_keeps_an_uneven_design_in_place_in_the_window() {
         .execute("job.preview", json!({}), Origin::User)
         .unwrap();
     assert_eq!(p["ready"], true, "{p}");
+    assert_eq!(p["mirror"], "layout", "{p}");
     let _ = (big, small);
 }

@@ -563,8 +563,9 @@ fn mirrored(s: &SharedSession, id: u64) -> bool {
 }
 
 #[test]
-fn iron_on_in_one_step_reminds_for_that_step_only() {
-    use flatcraft::ui::materials::{MIRROR_BUTTON, MIRROR_TITLE};
+fn iron_on_in_one_step_asks_once_and_flips_that_step_only() {
+    use flatcraft_core::document::Mirror;
+    use flatcraft_engine::mirror::QUESTION;
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let (a, b) = two_steps(&s);
@@ -573,34 +574,36 @@ fn iron_on_in_one_step_reminds_for_that_step_only() {
         "job.set_material",
         json!({ "id": "heat-transfer-vinyl", "step": 2 }),
     );
-    // Step 1 shown: its material is not iron-on.
+    // One question for the job, whichever step is shown.
     exec(&s, "steps.show", json!({ "id": 1, "active": true }));
     let mut h = prepare(&dir, &s);
     to_cut(&mut h);
     wait_for_workers(&mut h);
-    assert!(!has(&h, MIRROR_TITLE), "step 1 is not iron-on");
-    // Step 2 shown: the reminder, and its fix mirrors step 2 alone.
+    assert!(has(&h, QUESTION), "the job holds a step cut from the back");
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::cut_bar::MIRROR_USUAL)
+        .click();
+    h.run_plan();
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.mirror,
+        Some(Mirror::Layout)
+    );
+    assert!(!has(&h, QUESTION), "asked once");
+    // Step 1 is cut as it is; step 2 is flipped. The document is not.
+    let plan = |h: &mut AppHarness| {
+        wait_for_workers(h);
+        app(h).ui.cut.job().unwrap().cut_mirror
+    };
+    assert_eq!(plan(&mut h), None, "step 1 is not cut from the back");
     exec(&s, "steps.show", json!({ "id": 2, "active": true }));
     h.run_plan();
-    wait_for_workers(&mut h);
-    assert!(has(&h, MIRROR_TITLE), "step 2 is iron-on");
-    h.get_by_role_and_label(Role::Button, MIRROR_BUTTON).click();
-    h.run_plan();
-    assert!(mirrored(&s, b));
-    assert!(!mirrored(&s, a), "step 1 stays as it is");
-    wait_for_workers(&mut h);
-    assert!(!has(&h, MIRROR_TITLE), "step 2 is mirrored now");
-    // A pen step in iron-on draws: no reminder.
-    exec(
-        &s,
-        "object.mirror",
-        json!({ "ids": [b], "axis": "horizontal" }),
-    );
+    assert_eq!(plan(&mut h), Some(Mirror::Layout));
+    assert!(!mirrored(&s, a) && !mirrored(&s, b));
+    // A pen step draws: it is never cut from the back.
+    exec(&s, "job.set_mirror", json!({ "mirror": null }));
     exec(&s, "steps.set", json!({ "id": 2, "tool": "pen" }));
     h.run_plan();
     wait_for_workers(&mut h);
-    assert!(!mirrored(&s, b));
-    assert!(!has(&h, MIRROR_TITLE), "a pen draws");
+    assert!(!has(&h, QUESTION), "a pen draws");
 }
 
 /// The Send line as the Cut workspace shows it.

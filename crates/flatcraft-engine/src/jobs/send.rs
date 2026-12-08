@@ -235,6 +235,10 @@ pub fn click(
         ));
     }
     let machine = refusals(s, machine, &profile, origin)?;
+    // Material cut from the back waits for the job's mirror answer.
+    if crate::mirror::MirrorFacts::from_profiles(&s.docs[index].document, &s.profiles).asks() {
+        return Err(CommandError::Refused(crate::mirror::CHOOSE_FIRST.into()));
+    }
     if let Some(ids) = &only {
         let knife = crate::commands::knife_for(&s.profiles, &plotter_id);
         let seed = s.docs[index].cached_cut_geometry();
@@ -636,6 +640,9 @@ pub fn job_json(view: &JobView) -> Value {
                 let mut step = json!({ "name": name, "state": state });
                 if let Some(e) = view.estimates_s.get(i) {
                     step["estimate_s"] = json!(e);
+                }
+                if let Some(m) = view.mirrors.get(i) {
+                    step["mirror"] = json!(m.map_or("off", |m| m.key()));
                 }
                 step
             })

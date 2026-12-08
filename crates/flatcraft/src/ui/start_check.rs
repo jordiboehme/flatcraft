@@ -435,7 +435,12 @@ pub fn show(
                         ui.add(image);
                     }
                 });
-                let numbers = format!("speed {}, force {}, {}", c.speed, c.force, passes(c.passes));
+                let mut numbers =
+                    format!("speed {}, force {}, {}", c.speed, c.force, passes(c.passes));
+                // A mirrored cut says so, for material cut from the back.
+                if let Some(how) = flatcraft_engine::mirror::line(c.mirror) {
+                    numbers = format!("{numbers}. {how}");
+                }
                 line(
                     ui,
                     t,

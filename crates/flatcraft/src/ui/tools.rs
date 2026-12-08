@@ -1030,7 +1030,7 @@ pub const TOOLS: [Tool; 61] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 72] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 75] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
@@ -1128,6 +1128,11 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 72] = [
     (Icon::Bridge, &[], &[4]),
     // The points are the parts, the lines the bridges that join them.
     (Icon::AutoBridges, &[3, 4, 5, 6], &[0, 1, 2]),
+    // The Cut bar's Mirror choices: the bar of the ban sign, the arrows
+    // that go apart, and the line the two shapes flip across.
+    (Icon::MirrorOff, &[], &[1]),
+    (Icon::MirrorLayout, &[], &[4, 5, 6, 7]),
+    (Icon::MirrorEachGroup, &[4, 5], &[0, 1, 2, 3]),
 ];
 
 /// The paper and accent children of `icon` (see [`ICON_ROLES`]); `None`
@@ -1925,6 +1930,7 @@ pub enum Setting {
     HiddenMat,
     TrackEnhancing,
     Backing,
+    CutFromBack,
     OverrideSet,
     PresetName,
     Vendor,
@@ -1986,7 +1992,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 99] = [
+    pub const ALL: [Setting; 100] = [
         Setting::PositionX,
         Setting::PositionY,
         Setting::Width,
@@ -2028,6 +2034,7 @@ impl Setting {
         Setting::HiddenMat,
         Setting::TrackEnhancing,
         Setting::Backing,
+        Setting::CutFromBack,
         Setting::OverrideSet,
         Setting::PresetName,
         Setting::Vendor,
@@ -2221,6 +2228,9 @@ impl Setting {
             }
             Setting::Backing => {
                 "The material sits on a backing sheet, like vinyl. Small loose parts stay on it until you lift them with transfer tape. Vinyl, sticker paper and masking film sit on a backing sheet; copy paper and cardstock do not, so there the middle of a stencil's O falls out."
+            }
+            Setting::CutFromBack => {
+                "The material is cut from the back: it lies face down on the mat, like iron-on vinyl with its shiny carrier side down. Its cut must be mirrored (flipped left to right) so the design reads right once it is ironed on. With this on, the Cut workspace asks how to mirror the cut. It mirrors nothing by itself, and the Prepare canvas stays the right way round."
             }
             Setting::PresetName => {
                 "The name this preset shows in the lists, so you can find it again. It does not change the cut."

@@ -420,6 +420,40 @@ fn material_override_saves_only_the_override() {
 }
 
 #[test]
+fn cut_from_the_back_is_a_material_setting_with_a_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Materials");
+    // A built-in iron-on preset has it on, read-only.
+    click(&mut h, "Heat transfer vinyl (smooth)");
+    let b = h.get_by_label("Cut from the back");
+    assert_eq!(b.accesskit_node().toggled(), Some(Toggled::True));
+    assert!(b.accesskit_node().is_disabled());
+    // A preset made from it inherits it, and turning it off saves only
+    // that field.
+    click(&mut h, "Save as user preset...");
+    type_into(&mut h, "Preset name", "My HTV");
+    let b = h.get_by_label("Cut from the back");
+    assert_eq!(b.accesskit_node().toggled(), Some(Toggled::True));
+    click(&mut h, "Cut from the back");
+    click(&mut h, "Save preset");
+    let st = store(&s);
+    assert_eq!(
+        st.modified_material_fields("user-my-htv"),
+        ["cut_from_back"]
+    );
+    assert!(!st.material("user-my-htv").unwrap().cut_from_back);
+    // Its card says what it does, in plain words.
+    let card = flatcraft::ui::tools::Setting::CutFromBack.card();
+    assert!(
+        card.contains("face down") && card.contains("mirror"),
+        "{card}"
+    );
+    assert!(!card.contains('\u{2014}'));
+}
+
+#[test]
 fn theme_switch_applies_and_persists() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);

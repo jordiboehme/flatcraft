@@ -1670,6 +1670,17 @@ pub struct Snapshot {
     /// (`cut::Estimates`): only with two or more steps, and only when the
     /// estimates of this document state are not there yet.
     pub step_inputs: Option<super::cut::StepInputs>,
+    /// What the job knows about mirroring material cut from the back:
+    /// the answer, and which steps are cut from the back.
+    pub mirror: flatcraft_engine::mirror::MirrorFacts,
+    /// The flip of the cut the Cut workspace plans and draws, `None`
+    /// outside Cut, on an export machine (its file is written the right
+    /// way round) or when nothing flips. The objects under the toolpaths
+    /// flip with it; the Prepare canvas never does.
+    pub cut_flip: Option<flatcraft_engine::mirror::CutFlip>,
+    /// How many cut objects are mirrored by hand in a cut that mirrors
+    /// them again (`flatcraft_engine::mirror::mirrored_twice`).
+    pub mirrored_twice: usize,
     /// Why Auto bridges cannot hold the selection (it is in another step
     /// than the active one), `None` when it can.
     pub bridge_refusal: Option<String>,
@@ -2598,6 +2609,31 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             &st.document,
             &st.selection.iter().map(|i| i.0).collect::<Vec<_>>(),
         );
+        // Mirror for iron-on: the answer and the steps cut from the back.
+        // Only the Cut workspace's plan is flipped (and the objects under
+        // its toolpaths); the canvas's input stays as the document is.
+        let mirror =
+            flatcraft_engine::mirror::MirrorFacts::from_profiles(&st.document, &s.profiles);
+        let exports = plotter
+            .as_ref()
+            .is_some_and(|p| matches!(p.protocol, flatcraft_device::Protocol::Export { .. }));
+        let cut_flip = match &plotter {
+            Some(p) if want_job && in_cut && !exports => flatcraft_engine::mirror::cut_flip(
+                &st.document,
+                &mirror,
+                flatcraft_engine::commands::knife_for(&s.profiles, &p.id),
+            ),
+            _ => None,
+        };
+        let mirrored_twice = if in_cut && !exports {
+            flatcraft_engine::mirror::mirrored_twice(&st.document, &mirror).len()
+        } else {
+            0
+        };
+        let for_cut = |input: JobInput| match &cut_flip {
+            Some(f) => input.with_mirror(mirror.clone()).flipped(f),
+            None => input.with_mirror(mirror.clone()),
+        };
         let job_input = want_job.then(|| match (&plotter, &whole_material) {
             // The document's cached cut geometry seeds the build,
             // which runs outside the lock (`CutState::update`).
@@ -2605,7 +2641,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             // serves both.
             (Some(p), Some(m)) => Ok(JobInput::from_parts(&st.document, p.clone(), m)
                 .with_seed(st.cached_cut_geometry())
-                .shared(cut_key)),
+                .shared(cut_key)
+                .with_mirror(mirror.clone())),
             _ => JobInput::of(&s),
         });
         // With several steps, or a pen step, the Cut workspace plans the
@@ -2619,10 +2656,13 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             .job
             .step(active)
             .is_some_and(|s| s.tool == flatcraft_core::document::Tool::Pen);
-        let step_input = if several || pen {
+        // A flipped cut is not the document's either.
+        let step_input = if several || pen || cut_flip.is_some() {
             want_job.then(|| match (&plotter, &material) {
-                (Some(p), Some(m)) => Ok(JobInput::for_step(&st.document, active, p.clone(), m)
-                    .with_seed(st.cached_cut_geometry())),
+                (Some(p), Some(m)) => Ok(for_cut(
+                    JobInput::for_step(&st.document, active, p.clone(), m)
+                        .with_seed(st.cached_cut_geometry()),
+                )),
                 _ => JobInput::of_step(&s, active),
             })
         } else {
@@ -2640,13 +2680,15 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                         .iter()
                         .map(|step| {
                             let input = match (&plotter, s.profiles.material(&step.material_id)) {
-                                (Some(p), Ok(m)) => Ok(JobInput::for_step(
-                                    &st.document,
-                                    step.id,
-                                    p.clone(),
-                                    &m.for_plotter(&p.id),
-                                )
-                                .with_seed(st.cached_cut_geometry())),
+                                (Some(p), Ok(m)) => Ok(for_cut(
+                                    JobInput::for_step(
+                                        &st.document,
+                                        step.id,
+                                        p.clone(),
+                                        &m.for_plotter(&p.id),
+                                    )
+                                    .with_seed(st.cached_cut_geometry()),
+                                )),
                                 _ => JobInput::of_step(&s, step.id),
                             };
                             (step.id.0, input)
@@ -2740,6 +2782,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             job_input,
             step_input,
             step_inputs,
+            mirror,
+            cut_flip,
+            mirrored_twice,
             output_dir: choice.folder(),
             choice,
             config_dir: s.config_dir.clone(),

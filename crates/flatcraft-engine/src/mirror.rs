@@ -1,0 +1,251 @@
+//! Mirror for iron-on: material cut from the back lies face down on the
+//! mat, so its cut is flipped left to right. The material only hints
+//! ([`flatcraft_device::MaterialProfile::cut_from_back`]); the job holds
+//! one answer for every step ([`flatcraft_core::document::JobSettings::mirror`]).
+//!
+//! The flip happens at the last moment, on the input of a cut (freeze,
+//! the Cut workspace's preview, the Simulator, `job.preview`), never on
+//! the document: the Prepare canvas stays the right way round. Each object
+//! is reflected as a whole (its placement), so the cut geometry, the keep
+//! modes, the weeding, blade compensation and the cut order are all worked
+//! out on the flipped design, exactly as for a design mirrored by hand.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use flatcraft_core::document::{Document, Mirror, Object, ObjectId, StepId, Tool};
+use flatcraft_core::transform::Transform;
+use flatcraft_device::ProfileStore;
+use kurbo::Rect;
+
+use crate::cutgeom::Knife;
+
+/// Why a job with an unanswered mirror question is not sent: Send's
+/// dimmed reason and the refusal agents read.
+pub const CHOOSE_FIRST: &str = "Choose how to mirror first.";
+
+/// The question of the Cut workspace's card.
+pub const QUESTION: &str = "This material is cut from the back. How should FlatCraft mirror it?";
+
+/// The material line of a step cut with the whole layout mirrored.
+pub const LINE_LAYOUT: &str = "Cut mirrored (whole layout).";
+
+/// The material line of a step cut with each group mirrored in place.
+pub const LINE_EACH_GROUP: &str = "Cut mirrored (each group in place).";
+
+/// The start check's line on an export machine for a mirrored job: the
+/// file is written the right way round.
+pub const EXPORT_LINE: &str = "The file is written the right way round. Turn on Mirror in the other app before you cut this material from the back.";
+
+/// The material line of a step cut with `mirror`, `None` for a step cut
+/// the right way round.
+pub fn line(mirror: Option<Mirror>) -> Option<&'static str> {
+    match mirror? {
+        Mirror::Off => None,
+        Mirror::Layout => Some(LINE_LAYOUT),
+        Mirror::EachGroup => Some(LINE_EACH_GROUP),
+    }
+}
+
+/// What a job knows about mirroring: the answer, and which steps are cut
+/// from the back.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MirrorFacts {
+    /// The job's answer; `None` is not chosen yet.
+    pub choice: Option<Mirror>,
+    /// The blade steps whose material is cut from the back.
+    pub back: BTreeSet<StepId>,
+    /// Every step of the job, in cut order.
+    pub steps: Vec<StepId>,
+}
+
+impl MirrorFacts {
+    /// The facts of `doc`'s job, with `cut_from_back` telling for a
+    /// material id whether it is cut from the back.
+    pub fn of(doc: &Document, cut_from_back: impl Fn(&str) -> bool) -> Self {
+        Self {
+            choice: doc.job.mirror,
+            back: doc
+                .job
+                .steps
+                .iter()
+                .filter(|s| s.tool == Tool::Blade && cut_from_back(&s.material_id))
+                .map(|s| s.id)
+                .collect(),
+            steps: doc.job.steps.iter().map(|s| s.id).collect(),
+        }
+    }
+
+    /// [`MirrorFacts::of`] with the materials of `profiles`.
+    pub fn from_profiles(doc: &Document, profiles: &ProfileStore) -> Self {
+        Self::of(doc, |id| {
+            profiles.material(id).is_ok_and(|m| m.cut_from_back)
+        })
+    }
+
+    /// True while the question is open: a step is cut from the back and
+    /// the job has no answer yet.
+    pub fn asks(&self) -> bool {
+        self.choice.is_none() && !self.back.is_empty()
+    }
+
+    /// The steps the cut flips. The answer applies to every blade step
+    /// whose material is cut from the back; when no step is, it applies
+    /// to every step (the person chose it for a plain material).
+    pub fn mirrored(&self) -> BTreeSet<StepId> {
+        match self.choice {
+            Some(m) if m.flips() => {
+                if self.back.is_empty() {
+                    self.steps.iter().copied().collect()
+                } else {
+                    self.back.clone()
+                }
+            }
+            _ => BTreeSet::new(),
+        }
+    }
+
+    /// How step `step` is cut: the answer for a mirrored step, else
+    /// `None` (the right way round).
+    pub fn applied(&self, step: StepId) -> Option<Mirror> {
+        self.mirrored()
+            .contains(&step)
+            .then_some(self.choice)
+            .flatten()
+    }
+
+    /// The Mirror group's pressed button: `None` while the question is
+    /// open, else the answer (Off when there is none).
+    pub fn pressed(&self) -> Option<Mirror> {
+        if self.asks() {
+            None
+        } else {
+            Some(self.choice.unwrap_or(Mirror::Off))
+        }
+    }
+}
+
+/// The flip of a cut: the line each flipped object is reflected across.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CutFlip {
+    pub mirror: Mirror,
+    /// The steps it flips.
+    pub steps: BTreeSet<StepId>,
+    /// The x of the vertical line, mm, per flipped object.
+    pub axes: BTreeMap<ObjectId, f64>,
+}
+
+/// `t` reflected left to right across the vertical line at `x`: the
+/// placement of the object as a mirror across that line would put it.
+pub fn reflect(t: &mut Transform, x: f64) {
+    t.center_mm.x = 2.0 * x - t.center_mm.x;
+    t.mirror = !t.mirror;
+    t.rotation_deg = crate::commands::normalize_deg(-t.rotation_deg);
+}
+
+/// The flip of `doc`'s cut, `None` when nothing flips. Test patterns
+/// never flip and count in no box. The box of an object is the box of
+/// what is cut of it ([`crate::cutgeom::cut_bounds`]); objects that are
+/// not cut flip along but count in no box.
+///
+/// - Whole layout: every object of the mirrored steps flips across the
+///   middle of their combined box, so layers keep their places to each
+///   other and the layout stays on the same part of the mat.
+/// - Each group in place: each top-level group, and each object in no
+///   group, flips across the middle of its own box. A bridge goes with
+///   the object it holds, a linked outline with its originals.
+pub fn cut_flip(doc: &Document, facts: &MirrorFacts, knife: Knife) -> Option<CutFlip> {
+    let mirror = facts.choice.filter(|m| m.flips())?;
+    let steps = facts.mirrored();
+    if steps.is_empty() {
+        return None;
+    }
+    let left = crate::offset::links::left_out(doc);
+    let flips = |o: &Object| steps.contains(&o.step) && o.test_pattern.is_none();
+    let boxed = |o: &Object| -> Option<Rect> {
+        (o.bridge.is_none() && crate::offset::links::is_cut(o, &left))
+            .then(|| crate::cutgeom::cut_bounds(o, knife))
+            .flatten()
+    };
+    let mut axes = BTreeMap::new();
+    match mirror {
+        Mirror::Off => return None,
+        Mirror::Layout => {
+            let b = doc
+                .objects
+                .iter()
+                .filter(|o| flips(o))
+                .filter_map(boxed)
+                .reduce(|a, b| a.union(b))?;
+            let x = b.center().x;
+            for o in doc.objects.iter().filter(|o| flips(o)) {
+                axes.insert(o.id, x);
+            }
+        }
+        Mirror::EachGroup => {
+            let tops = doc.tree().top_of_each();
+            let top = |id: ObjectId| tops.get(&id).copied().unwrap_or(id);
+            let unit = |o: &Object| -> ObjectId {
+                if let Some(host) = o.bridge.as_ref().and_then(|b| b.hosts.first()) {
+                    return top(*host);
+                }
+                if let Some(source) = crate::offset::links::sources_of(doc, o).first() {
+                    return top(source.id);
+                }
+                top(o.id)
+            };
+            let mut boxes: BTreeMap<ObjectId, Rect> = BTreeMap::new();
+            for o in doc.objects.iter().filter(|o| flips(o)) {
+                if let Some(b) = boxed(o) {
+                    boxes
+                        .entry(unit(o))
+                        .and_modify(|u| *u = u.union(b))
+                        .or_insert(b);
+                }
+            }
+            for o in doc.objects.iter().filter(|o| flips(o)) {
+                if let Some(b) = boxes.get(&unit(o)) {
+                    axes.insert(o.id, b.center().x);
+                }
+            }
+        }
+    }
+    (!axes.is_empty()).then_some(CutFlip {
+        mirror,
+        steps,
+        axes,
+    })
+}
+
+/// How many objects of the mirrored steps are mirrored by hand
+/// (`object.mirror`) and cut: with a cut that mirrors too, they come out
+/// mirrored twice. Their ids, in document order.
+pub fn mirrored_twice(doc: &Document, facts: &MirrorFacts) -> Vec<ObjectId> {
+    let steps = facts.mirrored();
+    if steps.is_empty() {
+        return Vec::new();
+    }
+    let left = crate::offset::links::left_out(doc);
+    doc.objects
+        .iter()
+        .filter(|o| {
+            steps.contains(&o.step)
+                && o.test_pattern.is_none()
+                && o.bridge.is_none()
+                && o.transform.mirror
+                && crate::offset::links::is_cut(o, &left)
+        })
+        .map(|o| o.id)
+        .collect()
+}
+
+/// The info line for objects mirrored by hand in a cut that mirrors: `n`
+/// of them.
+pub fn twice_line(n: usize) -> String {
+    if n == 1 {
+        "1 object is mirrored by hand, and the cut mirrors it again, so it comes out backwards. Turn it back with Mirror horizontally in Prepare.".to_string()
+    } else {
+        format!(
+            "{n} objects are mirrored by hand, and the cut mirrors them again, so they come out backwards. Turn them back with Mirror horizontally in Prepare."
+        )
+    }
+}

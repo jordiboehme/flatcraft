@@ -67,7 +67,7 @@ fn the_list_has_a_heading_rows_a_badge_and_a_footer() {
         "Import, place and size your designs.",
         "Layout \u{b7} View",
         "Choose plotter and material, see the cut and send it.",
-        "Machine \u{b7} Material \u{b7} Cut order \u{b7} Weeding \u{b7} Show",
+        "Machine \u{b7} Material \u{b7} Mirror \u{b7} Cut order \u{b7} Weeding \u{b7} Show",
     ] {
         assert!(t.iter().any(|s| s == want), "missing {want:?} in {t:?}");
     }

@@ -255,6 +255,10 @@ pub fn build(
     } else {
         setup_after(job, i - 1)
     };
+    let export = matches!(
+        job.profile.protocol,
+        flatcraft_device::Protocol::Export { .. }
+    );
     // The start check names every hidden step and every step left out;
     // a later check its own step when it is hidden.
     let info = if i == 0 {
@@ -264,11 +268,17 @@ pub fn build(
             .map(|s| hidden_line(&s.step.name))
             .chain(job.left_out.iter().map(|n| left_out_line(n)))
             .chain(
-                (matches!(
-                    job.profile.protocol,
-                    flatcraft_device::Protocol::Export { .. }
-                ) && job.steps.iter().any(|s| s.ladder.is_some()))
-                .then(|| LADDER_EXPORT_LINE.to_string()),
+                (export && job.steps.iter().any(|s| s.ladder.is_some()))
+                    .then(|| LADDER_EXPORT_LINE.to_string()),
+            )
+            .chain((job.mirrored_twice > 0).then(|| crate::mirror::twice_line(job.mirrored_twice)))
+            .chain(
+                (export
+                    && job
+                        .steps
+                        .iter()
+                        .any(|s| s.mirror.is_some_and(|m| m.flips())))
+                .then(|| crate::mirror::EXPORT_LINE.to_string()),
             )
             .collect()
     } else if step.hidden {
@@ -298,5 +308,8 @@ pub fn build(
         note: step.step.note.clone(),
         hidden: step.hidden,
         info,
+        // An export is written the right way round: its line says how to
+        // mirror it in the other app instead.
+        mirror: step.mirror.filter(|m| m.flips() && !export),
     }
 }

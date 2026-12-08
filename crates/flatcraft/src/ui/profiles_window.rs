@@ -2170,6 +2170,13 @@ fn material_form(
                     Setting::Backing,
                     &mut m.backing,
                 );
+                f.check(
+                    ui,
+                    "Cut from the back",
+                    "cut_from_back",
+                    Setting::CutFromBack,
+                    &mut m.cut_from_back,
+                );
                 f.row(
                     ui,
                     "Blade depth hint",

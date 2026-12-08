@@ -585,6 +585,13 @@ pub struct MaterialProfile {
     /// of a preset without a backing sheet can set it back to true.
     #[serde(default = "backing_default")]
     pub backing: bool,
+    /// The material is cut from the back, face down on the mat, like
+    /// iron-on vinyl: the Cut workspace asks how to mirror the cut. It
+    /// mirrors nothing by itself. Files without the key get false. It is
+    /// always written, so a child of an iron-on preset can set it back to
+    /// false.
+    #[serde(default)]
+    pub cut_from_back: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blade_depth_hint: Option<String>,
     /// Where the material picker lists it. Files without the key get
@@ -620,7 +627,7 @@ fn backing_default() -> bool {
 pub enum MaterialGroup {
     /// Adhesive vinyl on a backing sheet.
     Vinyl,
-    /// Heat transfer vinyl: cut from the back, so the design is mirrored.
+    /// Heat transfer vinyl, cut from the back.
     IronOn,
     /// Paper, cardstock, kraft, vellum and sticker paper.
     PaperAndCard,

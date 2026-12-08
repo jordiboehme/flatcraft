@@ -640,8 +640,9 @@ fn the_cut_bar_fits_at_every_width() {
 fn the_cut_bar_folds_to_tiles_and_every_group_still_opens() {
     use ui::cut_bar::{self, BarGroup};
     // Narrower than a window can be (900 pt), to walk the whole fold
-    // ladder: 600 pt folds every group that can fold.
-    for width in [600.0] {
+    // ladder: 660 pt folds every group that can fold (six groups need
+    // that much with every tile).
+    for width in [660.0] {
         let dir = tempfile::tempdir().unwrap();
         let s = session(&dir);
         import_square(&s);
@@ -657,7 +658,7 @@ fn the_cut_bar_folds_to_tiles_and_every_group_still_opens() {
         assert_eq!(collapse::level(&h.ctx, cut_bar::bar_id()), level, "{width}");
         // Every group still fits left of the Debug switch.
         let debug = h.get_by_label("Debug panel").rect();
-        for g in ["Material", "Cut order", "Weeding", "Show"] {
+        for g in ["Material", "Mirror", "Cut order", "Weeding", "Show"] {
             let r = h.get_by_role_and_label(Role::Button, g).rect();
             assert!(
                 r.max.x <= debug.min.x,

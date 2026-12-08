@@ -16,7 +16,7 @@
 //! `job.troubleshoot` returns the same checklist to agents.
 
 use flatcraft_core::document::CutStrategy;
-use flatcraft_device::{MaterialGroup, MaterialProfile, MediaKind};
+use flatcraft_device::{MaterialProfile, MediaKind};
 use kurbo::{Rect, Vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -127,7 +127,7 @@ pub enum Check {
     TinyDetails,
     /// The cut order: holes and inner pieces before their outline.
     CutOrder,
-    /// Mirror for iron-on.
+    /// Mirror for material cut from the back (iron-on).
     Mirror,
     /// The size of the design and the plotter's scale.
     Scale,
@@ -177,8 +177,8 @@ pub struct Item {
     pub message: String,
     /// Why it matters and any term explained, for the hover card.
     pub hint: String,
-    /// True when FlatCraft sees that this is probably the cause (iron-on
-    /// vinyl that is not mirrored, tiny shapes in the design).
+    /// True when FlatCraft sees that this is probably the cause (material
+    /// cut from the back that is not mirrored, tiny shapes in the design).
     pub likely: bool,
     /// The objects it is about, for "Show me" (empty for the job).
     pub object_ids: Vec<u64>,
@@ -257,11 +257,8 @@ pub struct Checklist {
     pub items: Vec<Item>,
 }
 
-/// The mirror item's hint when some objects are mirrored and some not.
-pub const MIXED_MIRROR: &str = "Some objects are mirrored and some are not. Turn the mirrored ones back (Mirror horizontally on them), then use Mirror for iron-on so the whole layout flips together.";
-
 /// The mirror item's hint for a mixed layout on material that is not
-/// iron-on.
+/// cut from the back.
 pub const MIXED_MIRROR_PLAIN: &str = "Some objects are mirrored and some are not. Turn the mirrored ones back with Mirror horizontally.";
 /// Why the mirror fix waits while the flipped design would land on a
 /// test pattern: a test pattern never flips, and it may be cut already.
@@ -347,28 +344,12 @@ pub fn settings(input: &JobInput) -> Settings {
     }
 }
 
-/// True for heat transfer (iron-on) vinyl, which is cut from the back and
-/// so mirrored: a preset in the Iron-on group (the built-in ones and every
-/// preset made from them inherit it), or a name that says so.
+/// True for material cut from the back, face down on the mat, like
+/// heat transfer (iron-on) vinyl: its preset says so
+/// ([`MaterialProfile::cut_from_back`]), and presets made from it inherit
+/// it.
 pub fn iron_on(m: &MaterialProfile) -> bool {
-    let name = m.name.to_lowercase();
-    m.group == MaterialGroup::IronOn
-        || ["heat transfer", "iron-on", "iron on", "htv"]
-            .iter()
-            .any(|w| name.contains(w))
-}
-
-/// The Cut stage's reminder for iron-on material: the checklist's mirror
-/// item when the material is iron-on and some object that is cut is not
-/// mirrored (nothing mirrored, or a mixed layout). `None` otherwise. It
-/// never blocks a cut: heat transfer vinyl cut the right way round is a
-/// mistake only on the shirt.
-pub fn iron_on_reminder(input: &JobInput) -> Option<Item> {
-    if !iron_on(&input.material) {
-        return None;
-    }
-    let it = mirror(input);
-    it.likely.then_some(it)
+    m.cut_from_back
 }
 
 /// The refusal when there is no free spot for `what` (like "the peel
@@ -463,10 +444,11 @@ pub fn checklist(input: &JobInput, symptom: Symptom, last_good: Option<&CutEntry
         .iter()
         .filter_map(|c| make(*c, symptom, input, &set, last_good.as_ref()))
         .collect();
-    // Iron-on that is not mirrored is the most likely cause of a design
-    // that comes out backwards: it goes first.
+    // A cut from the back that is not mirrored, or mirrored twice, is the
+    // most likely cause of a design that comes out backwards: it goes
+    // first.
     if symptom == Symptom::WrongPlaceOrSize
-        && iron_on(&input.material)
+        && (!input.mirror.back.is_empty() || !input.mirror.mirrored().is_empty())
         && let Some(i) = items
             .iter()
             .position(|it| it.check == Check::Mirror && it.likely)
@@ -840,25 +822,28 @@ fn cut_order(input: &JobInput) -> Item {
 }
 
 fn mirror(input: &JobInput) -> Item {
+    use flatcraft_core::document::Mirror;
+    let facts = &input.mirror;
+    let flipped = facts.mirrored();
     // A test pattern is always cut the right way round: it never counts.
-    let cut: Vec<_> = input
+    let cut: Vec<&JobObject> = input
         .objects
         .iter()
-        .filter(|o| o.visible && o.cut_enabled && o.test_pattern.is_none())
+        .filter(|o| o.visible && o.cut_enabled && o.test_pattern.is_none() && o.bridge.is_none())
         .collect();
     let n = cut.len();
-    let mirrored: Vec<u64> = cut
-        .iter()
-        .filter(|o| o.transform.mirror)
-        .map(|o| o.id.0)
-        .collect();
-    let plain: Vec<u64> = cut
-        .iter()
-        .filter(|o| !o.transform.mirror)
-        .map(|o| o.id.0)
-        .collect();
-    let m = mirrored.len();
-    let hot = iron_on(&input.material);
+    let hot = !facts.back.is_empty();
+    let ids = |f: &dyn Fn(&JobObject) -> bool| -> Vec<u64> {
+        cut.iter().filter(|o| f(o)).map(|o| o.id.0).collect()
+    };
+    // Mirrored by hand where the cut mirrors again.
+    let twice = ids(&|o| flipped.contains(&o.step) && o.transform.mirror);
+    // Cut from the back, but neither the cut nor the person mirrors it.
+    let plain_back =
+        ids(&|o| facts.back.contains(&o.step) && !flipped.contains(&o.step) && !o.transform.mirror);
+    // Mirrored by hand on a material that is not cut from the back.
+    let by_hand =
+        ids(&|o| !facts.back.contains(&o.step) && !flipped.contains(&o.step) && o.transform.mirror);
     let objects = |k: usize| {
         if k == 1 {
             "1 object".to_string()
@@ -866,113 +851,152 @@ fn mirror(input: &JobInput) -> Item {
             format!("{k} objects")
         }
     };
-    let (message, likely, ids) = if n == 0 {
-        (
-            "Nothing is set to cut yet. Heat transfer vinyl (iron-on) is cut mirrored, because you cut it from the back; everything else is not.".to_string(),
-            false,
-            Vec::new(),
-        )
-    } else if hot && !plain.is_empty() {
-        (
-            format!(
-                "{} is cut from the back, but {}, so {} backwards when you iron {} on. Mirror {} with the button, or in Prepare with Mirror horizontally.",
-                input.material.name,
-                if plain.len() == 1 && n == 1 {
-                    "the object is not mirrored".to_string()
-                } else if plain.len() == 1 {
-                    format!("1 of {n} is not mirrored")
-                } else {
-                    format!("{} of {n} are not mirrored", plain.len())
-                },
-                if plain.len() == 1 {
-                    "it comes out"
-                } else {
-                    "they come out"
-                },
-                if plain.len() == 1 { "it" } else { "them" },
-                if plain.len() == 1 { "it" } else { "them" },
-            ),
-            true,
-            plain,
-        )
-    } else if hot {
-        (
-            if n == 1 {
-                "The object is mirrored, as heat transfer vinyl needs.".to_string()
-            } else {
-                format!(
-                    "All {} are mirrored, as heat transfer vinyl needs.",
-                    objects(n)
-                )
-            },
-            false,
-            Vec::new(),
-        )
-    } else if m > 0 {
-        (
-            format!(
-                "{} of {n} {} mirrored. Only heat transfer vinyl (iron-on) is cut mirrored; on {} a mirrored design comes out backwards.",
-                m,
-                if m == 1 { "is" } else { "are" },
-                input.material.name
-            ),
-            true,
-            mirrored,
-        )
-    } else {
-        (
-            "Nothing is mirrored. Only heat transfer vinyl (iron-on) is cut mirrored, because you cut it from the back.".to_string(),
-            false,
-            Vec::new(),
-        )
+    let how = match facts.choice {
+        Some(Mirror::EachGroup) => "each group in place",
+        _ => "whole layout",
     };
     let mut it = item(
         Check::Mirror,
-        "Mirror for iron-on",
-        message,
-        "Mirror flips a design left and right. Iron-on vinyl lies face down on the mat, so its design must be cut mirrored to read right on the shirt.",
+        "Mirror",
+        String::new(),
+        "Mirror flips a design left and right. Material cut from the back, like iron-on vinyl, lies face down on the mat, so its cut must be mirrored to read right once it is ironed on. FlatCraft mirrors it when it cuts, and the Prepare canvas stays the right way round: the Cut bar's Mirror group says how.",
     );
-    it.likely = likely;
-    // Iron-on vinyl is turned over as a whole sheet, so the whole layout
-    // flips as one rigid group: every visible object, skipped ones too
-    // (they are cut once Skip is off). The group's box stays
-    // where it was, so nothing lands outside it. The state (none, all or
-    // mixed) counts the visible design objects only; a mixed layout gets a
-    // hint instead of a button. A test pattern never mirrors
-    // (object.mirror refuses it): it stays out of the group and in place,
-    // so the fix waits while the flipped design would land on a shown one
-    // (Cut the test puts the peel test in a gap of the design, and it may
-    // be cut there already).
+    let set_mirror = |label: &str, mirror: Mirror, what: &str| Fix {
+        label: label.into(),
+        description: format!(
+            "Cuts {what} mirrored ({}). Only the cut is flipped: the design in Prepare stays the right way round. Undo takes it back.",
+            if mirror == Mirror::EachGroup {
+                "each group in place"
+            } else {
+                "whole layout"
+            }
+        ),
+        command: "job.set_mirror".into(),
+        args: json!({ "mirror": mirror.key() }),
+    };
+    if n == 0 {
+        it.message = "Nothing is set to cut yet. Material cut from the back, like iron-on vinyl, is cut mirrored; everything else is not.".into();
+        it.blocked.push(blocked(
+            "Mirror the whole layout",
+            "Nothing is set to cut yet.".into(),
+        ));
+        return it;
+    }
+    if facts.asks() {
+        it.likely = true;
+        it.message = format!(
+            "{} is cut from the back, and FlatCraft does not know yet how to mirror it. Pick Whole layout in the Cut bar's Mirror group, or Each group in place for designs on separate scraps.",
+            input.material.name
+        );
+        it.object_ids = ids(&|o| facts.back.contains(&o.step));
+        it.fixes.push(set_mirror(
+            "Mirror the whole layout",
+            Mirror::Layout,
+            "the material cut from the back",
+        ));
+        return it;
+    }
+    if !twice.is_empty() {
+        it.likely = true;
+        it.message = crate::mirror::twice_line(twice.len());
+        it.object_ids = twice.clone();
+        let label = "Turn them back";
+        // A layout mirrored by hand as a whole goes back as a whole, in
+        // place (else a word of separate letters would keep its letters
+        // swapped); a few objects mirrored on their own go back each in
+        // its own place.
+        let design: Vec<&JobObject> = input
+            .objects
+            .iter()
+            .filter(|o| o.visible && o.test_pattern.is_none() && flipped.contains(&o.step))
+            .collect();
+        if design.iter().all(|o| o.transform.mirror) {
+            let ids: Vec<u64> = design.iter().map(|o| o.id.0).collect();
+            let description = format!(
+                "Mirrors the whole layout ({}) back as one group, in place, so only the cut flips it. A second click changes nothing. Undo takes it back.",
+                objects(ids.len())
+            );
+            group_back(input, &mut it, &design, label, description);
+        } else {
+            it.fixes.push(Fix {
+                label: label.into(),
+                description: format!(
+                    "Mirrors {} back, each in its own place, so only the cut flips {}. A second click changes nothing. Undo takes it back.",
+                    objects(twice.len()),
+                    if twice.len() == 1 { "it" } else { "them" }
+                ),
+                command: "object.mirror".into(),
+                args: json!({
+                    "ids": twice,
+                    "axis": "horizontal",
+                    "about": "each",
+                    "mirrored": false,
+                }),
+            });
+        }
+        return it;
+    }
+    if !plain_back.is_empty() {
+        let k = plain_back.len();
+        it.likely = true;
+        it.message = format!(
+            "{} is cut from the back, but Mirror is Off, so {} {} backwards when you iron {} on. Pick Whole layout in the Cut bar's Mirror group.",
+            input.material.name,
+            if k == n && n == 1 {
+                "the object".to_string()
+            } else {
+                objects(k)
+            },
+            if k == 1 { "comes out" } else { "come out" },
+            if k == 1 { "it" } else { "them" },
+        );
+        it.fixes.push(set_mirror(
+            "Mirror the whole layout",
+            Mirror::Layout,
+            "the material cut from the back",
+        ));
+        it.object_ids = plain_back;
+        return it;
+    }
+    if by_hand.is_empty() {
+        it.message = if !flipped.is_empty() && hot {
+            format!("The cut is mirrored ({how}), as material cut from the back needs.")
+        } else if !flipped.is_empty() {
+            format!("The cut is mirrored ({how}), as you chose in the Cut bar's Mirror group.")
+        } else if hot {
+            "Every object is mirrored by hand, as material cut from the back needs.".into()
+        } else {
+            "Nothing is mirrored. Only material cut from the back, like iron-on vinyl, is cut mirrored.".into()
+        };
+        return it;
+    }
+    // Mirrored by hand on a material that is cut the right way round:
+    // the whole layout goes back as one group, in place.
+    let m = by_hand.len();
+    it.likely = true;
+    it.message = format!(
+        "{m} of {n} {} mirrored. {} is not cut from the back, so a mirrored design comes out backwards.",
+        if m == 1 { "is" } else { "are" },
+        input.material.name
+    );
     let design: Vec<&JobObject> = input
         .objects
         .iter()
-        .filter(|o| o.visible && o.test_pattern.is_none())
-        .collect();
-    let design_ids: Vec<u64> = design.iter().map(|o| o.id.0).collect();
-    let none_mirrored = design.iter().all(|o| !o.transform.mirror);
-    let all_mirrored = design.iter().all(|o| o.transform.mirror);
-    let label = "Mirror for iron-on";
-    let back = "Mirror back";
-    let shown = if hot { label } else { back };
-    let sheet = design_ids.len();
-    // The group mirrors in place (its box stays), so the result is inside
-    // the cutting area exactly when the objects are now.
-    let off_ids: Vec<u64> = cutting_area(&input.plotter, &input.job)
-        .map(|area| {
-            design
-                .iter()
-                .filter(|o| {
-                    report::object_bounds(input, o)
-                        .is_some_and(|b| !crate::commands::inside(b, area))
-                })
-                .map(|o| o.id.0)
-                .collect()
+        .filter(|o| {
+            o.visible
+                && o.test_pattern.is_none()
+                && !facts.back.contains(&o.step)
+                && !flipped.contains(&o.step)
         })
-        .unwrap_or_default();
-    let off_area = !off_ids.is_empty();
-    let in_the_way = patterns_in_the_way(input, &design);
-    // What the whole layout holds besides the cut design, for the fix's
-    // card: only what is there.
+        .collect();
+    it.object_ids = by_hand;
+    if !design.iter().all(|o| o.transform.mirror) {
+        it.message.push(' ');
+        it.message.push_str(MIXED_MIRROR_PLAIN);
+        it.blocked
+            .push(blocked("Mirror back", MIXED_MIRROR_PLAIN.into()));
+        return it;
+    }
     // Only the person's skips: a greyed original goes with its outline,
     // an object that does not fit its Auto-arrange group waits for it, a
     // test cut on its own is left out, not skipped.
@@ -987,19 +1011,45 @@ fn mirror(input: &JobInput) -> Item {
     } else {
         ""
     };
-    let mixed = !none_mirrored && !all_mirrored;
-    if likely && mixed {
-        let hint = if hot {
-            MIXED_MIRROR
-        } else {
-            MIXED_MIRROR_PLAIN
-        };
-        it.message.push(' ');
-        it.message.push_str(hint);
-        it.blocked.push(blocked(shown, hint.into()));
-    } else if likely && off_area {
-        it.blocked.push(blocked(shown, OFF_MAT_MIRROR.into()));
-    } else if likely && !in_the_way.is_empty() {
+    let description = format!(
+        "Mirrors the whole layout ({}{extra}) back as one group, in place, so the design reads right on {}. A second click changes nothing. Undo takes it back.",
+        objects(design.len()),
+        input.material.name
+    );
+    group_back(input, &mut it, &design, "Mirror back", description);
+    it
+}
+
+/// Offers the fix `label` that mirrors `design` (every one mirrored)
+/// back as one group, in place, or says why it waits: part of it is off
+/// the mat, or the flipped design would land on a test pattern, which
+/// never flips. Show me then points at what has to move.
+fn group_back(
+    input: &JobInput,
+    it: &mut Item,
+    design: &[&JobObject],
+    label: &str,
+    description: String,
+) {
+    // The group mirrors in place (its box stays), so the result is inside
+    // the cutting area exactly when the objects are now.
+    let off_ids: Vec<u64> = cutting_area(&input.plotter, &input.job)
+        .map(|area| {
+            design
+                .iter()
+                .filter(|o| {
+                    report::object_bounds(input, o)
+                        .is_some_and(|b| !crate::commands::inside(b, area))
+                })
+                .map(|o| o.id.0)
+                .collect()
+        })
+        .unwrap_or_default();
+    let in_the_way = patterns_in_the_way(input, design);
+    if !off_ids.is_empty() {
+        it.blocked.push(blocked(label, OFF_MAT_MIRROR.into()));
+        it.object_ids = off_ids;
+    } else if !in_the_way.is_empty() {
         let cut_already = input
             .objects
             .iter()
@@ -1009,58 +1059,19 @@ fn mirror(input: &JobInput) -> Item {
         } else {
             PATTERN_IN_THE_WAY
         };
-        it.blocked.push(blocked(shown, why.into()));
-    } else if likely && hot {
+        it.blocked.push(blocked(label, why.into()));
+        it.object_ids = in_the_way;
+    } else {
+        let ids: Vec<u64> = design.iter().map(|o| o.id.0).collect();
         it.fixes.push(Fix {
             label: label.into(),
-            description: format!(
-                "Mirrors the whole layout ({}{extra}) left and right as one group, in place, so the design reads right once it is ironed on. A second click changes nothing. Undo takes it back.",
-                objects(sheet)
-            ),
+            description,
             command: "object.mirror".into(),
-            args: json!({ "ids": design_ids, "axis": "horizontal", "mirrored": true }),
+            args: json!({ "ids": ids, "axis": "horizontal", "mirrored": false }),
         });
-    } else if likely {
-        it.fixes.push(Fix {
-            label: back.into(),
-            description: format!(
-                "Mirrors the whole layout ({}{extra}) back as one group, in place, so the design reads right on {}. A second click changes nothing. Undo takes it back.",
-                objects(sheet),
-                input.material.name
-            ),
-            command: "object.mirror".into(),
-            args: json!({ "ids": design_ids, "axis": "horizontal", "mirrored": false }),
-        });
-    } else if n == 0 {
-        it.blocked
-            .push(blocked(label, "Nothing is set to cut yet.".into()));
-    } else if hot {
-        it.blocked
-            .push(blocked(label, "Every object is mirrored already.".into()));
-    } else {
-        it.blocked.push(blocked(
-            label,
-            format!(
-                "{} is not iron-on vinyl, so it is cut the right way round. If you cut iron-on, pick a material from the Iron-on group.",
-                input.material.name
-            ),
-        ));
     }
-    // Off the mat, or a test pattern in the way: Show me points at what
-    // has to move.
-    it.object_ids = if likely && off_area && !mixed {
-        off_ids
-    } else if likely && !mixed && !in_the_way.is_empty() {
-        in_the_way
-    } else {
-        ids
-    };
-    it
 }
 
-/// The shown test patterns the design would land on when it flips left
-/// and right as one group across the middle of its combined box, which
-/// stays in place (the mirror fix). Touching is fine.
 fn patterns_in_the_way(input: &JobInput, design: &[&JobObject]) -> Vec<u64> {
     let boxes: Vec<Rect> = design
         .iter()

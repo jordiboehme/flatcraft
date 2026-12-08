@@ -14,6 +14,7 @@ track_enhancing = false
 # fresh (docs/materials.md, corner mode).
 corner_mode = { LiftOvershoot = { overshoot_mm = 0.1 } }
 # No backing sheet: small loose parts fall out.
+cut_from_back = false
 backing = false
 mat_tack = "strong"
 blade_depth_hint = "blade 7"

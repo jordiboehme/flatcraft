@@ -17,6 +17,7 @@ pub mod jobs;
 pub mod lasso;
 pub mod machines;
 mod memo;
+pub mod mirror;
 pub mod offset;
 pub mod paste;
 pub mod patterns;

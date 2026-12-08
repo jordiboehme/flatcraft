@@ -687,6 +687,37 @@ impl Step {
     }
 }
 
+/// How a job is mirrored at cut time, for material cut from the back
+/// (iron-on). The Prepare canvas is never flipped: only the cut is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mirror {
+    /// Cut the right way round.
+    Off,
+    /// "Whole layout": every mirrored step flips left to right across one
+    /// common line, the middle of their combined cut box.
+    Layout,
+    /// "Each group in place": each top-level group, and each object in no
+    /// group, flips across its own middle.
+    EachGroup,
+}
+
+impl Mirror {
+    /// The name agents use.
+    pub fn key(self) -> &'static str {
+        match self {
+            Mirror::Off => "off",
+            Mirror::Layout => "layout",
+            Mirror::EachGroup => "each_group",
+        }
+    }
+
+    /// True when it flips the cut.
+    pub fn flips(self) -> bool {
+        self != Mirror::Off
+    }
+}
+
 /// Job settings: the machine and the mat, and the steps run on them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobSettings {
@@ -694,6 +725,10 @@ pub struct JobSettings {
     pub media_id: String,
     /// At least one.
     pub steps: Vec<Step>,
+    /// How the cut is mirrored: one answer for the whole job. `None` is
+    /// not chosen yet. Not written while unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<Mirror>,
 }
 
 impl JobSettings {
@@ -707,6 +742,7 @@ impl JobSettings {
             plotter_id: plotter_id.into(),
             media_id: media_id.into(),
             steps: vec![Step::new(StepId(1), FIRST_STEP_NAME, material_id)],
+            mirror: None,
         }
     }
 

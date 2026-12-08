@@ -1,0 +1,696 @@
+//! Mirror for iron-on: the material only hints (cut from the back), the
+//! job holds one answer, and only the cut is flipped, at the last moment.
+
+mod common;
+
+use common::{dirs, import_svg, run, session};
+use flatcraft_core::document::{Mirror, ObjectId};
+use flatcraft_device::{PresetInfo, ProfileStore};
+use flatcraft_engine::jobs::{CheckReason, FrozenJob, FrozenStep, Payload, Setup, check, freeze};
+use flatcraft_engine::machines::{Machine, Machines, SaveTo};
+use flatcraft_engine::mirror;
+use flatcraft_engine::prefs::Preferences;
+use flatcraft_engine::session::{CommandError, Origin, Session};
+use flatcraft_engine::troubleshoot;
+use flatcraft_path::ToolpathKind;
+use kurbo::{Point, Rect};
+use serde_json::{Value, json};
+
+/// An L, 30 x 20 mm: not the same when flipped.
+const ELL: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="30mm" height="20mm" viewBox="0 0 30 20"><path d="M0 0H10V10H30V20H0Z"/></svg>"#;
+
+const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><path d="M0 0H10V10H0Z"/></svg>"#;
+
+const BIG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="30mm" viewBox="0 0 50 30"><path d="M0 0H50V30H0Z"/></svg>"#;
+
+const HTV: &str = "heat-transfer-vinyl";
+
+fn place(s: &mut Session, name: &str, svg: &str, x: f64, y: f64) -> u64 {
+    let id = import_svg(s, name, svg);
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+    );
+    id
+}
+
+fn material(s: &mut Session, id: &str) {
+    run(s, "job.set_material", json!({ "id": id }));
+}
+
+fn set_mirror(s: &mut Session, m: Value) -> Value {
+    run(s, "job.set_mirror", json!({ "mirror": m }))
+}
+
+fn add_step(s: &mut Session, ids: &[u64]) -> u64 {
+    run(s, "steps.add", json!({ "ids": ids }))["id"]
+        .as_u64()
+        .unwrap()
+}
+
+fn machine(s: &Session, name: &str) -> Machine {
+    s.machines
+        .list
+        .iter()
+        .find(|m| m.name == name)
+        .unwrap_or_else(|| panic!("no machine {name}"))
+        .clone()
+}
+
+fn frozen(s: &Session) -> FrozenJob {
+    freeze(s, s.doc().id(), &machine(s, "File Output"), None, None)
+        .unwrap_or_else(|e| panic!("freeze failed: {e}"))
+}
+
+fn bytes(step: &FrozenStep) -> Vec<u8> {
+    step.result.as_ref().unwrap().job.bytes.clone()
+}
+
+/// The cut toolpaths of a frozen step, as point lists.
+fn cuts(step: &FrozenStep) -> Vec<Vec<Point>> {
+    step.result
+        .as_ref()
+        .unwrap()
+        .plan
+        .toolpaths
+        .iter()
+        .filter(|t| t.kind == ToolpathKind::Cut)
+        .map(|t| t.points.clone())
+        .collect()
+}
+
+/// The cut toolpaths of object `id` in a frozen step.
+fn cuts_of(step: &FrozenStep, id: u64) -> Vec<Vec<Point>> {
+    step.result
+        .as_ref()
+        .unwrap()
+        .plan
+        .toolpaths
+        .iter()
+        .filter(|t| t.kind == ToolpathKind::Cut && t.source.object == ObjectId(id))
+        .map(|t| t.points.clone())
+        .collect()
+}
+
+fn bbox(paths: &[Vec<Point>]) -> Rect {
+    paths
+        .iter()
+        .flatten()
+        .map(|p| Rect::from_points(*p, *p))
+        .reduce(|a, b| a.union(b))
+        .unwrap()
+}
+
+fn near(a: Rect, b: Rect, tol: f64) -> bool {
+    (a.x0 - b.x0).abs() <= tol
+        && (a.x1 - b.x1).abs() <= tol
+        && (a.y0 - b.y0).abs() <= tol
+        && (a.y1 - b.y1).abs() <= tol
+}
+
+/// Twice the signed area of a closed point list.
+fn signed_area(p: &[Point]) -> f64 {
+    p.windows(2)
+        .map(|w| w[0].x * w[1].y - w[1].x * w[0].y)
+        .sum()
+}
+
+fn refusal(s: &mut Session, id: &str, params: Value) -> String {
+    match s.execute(id, params, Origin::Agent) {
+        Err(CommandError::Refused(m)) => m,
+        other => panic!("{id}: {other:?}"),
+    }
+}
+
+#[test]
+fn iron_on_presets_are_cut_from_the_back() {
+    let d = dirs();
+    let s = session(&d);
+    for id in [
+        "heat-transfer-vinyl",
+        "heat-transfer-vinyl-glitter",
+        "heat-transfer-vinyl-flock",
+    ] {
+        let m = s.profiles.material(id).unwrap();
+        assert!(m.cut_from_back && troubleshoot::iron_on(&m), "{id}");
+    }
+    for id in ["vinyl", "copy-paper", "stencil-film", "window-cling"] {
+        assert!(!s.profiles.material(id).unwrap().cut_from_back, "{id}");
+    }
+    // Agents read it in profiles.get.
+    let mut s = s;
+    let got = run(&mut s, "profiles.get", json!({ "id": HTV }));
+    assert_eq!(got["cut_from_back"], true, "{got}");
+}
+
+#[test]
+fn custom_preset_inherits_cut_from_back() {
+    let d = dirs();
+    let mut s = session(&d);
+    let mut m = s.profiles.material("heat-transfer-vinyl-glitter").unwrap();
+    m.id = "sparkle".into();
+    m.name = "My sparkle".into();
+    s.profiles
+        .save_user_material(&m, "heat-transfer-vinyl-glitter")
+        .unwrap();
+    // The name says nothing: the field is the truth.
+    assert!(s.profiles.material("sparkle").unwrap().cut_from_back);
+    let id = place(&mut s, "a", ELL, 10.0, 10.0);
+    material(&mut s, "sparkle");
+    assert_eq!(refusal(&mut s, "job.send", json!({})), mirror::CHOOSE_FIRST);
+    // A name that sounds like iron-on is nothing without the field.
+    let mut plain = s.profiles.material("vinyl").unwrap();
+    plain.id = "htv-look".into();
+    plain.name = "Heat transfer look (HTV)".into();
+    s.profiles.save_user_material(&plain, "vinyl").unwrap();
+    material(&mut s, "htv-look");
+    assert!(!troubleshoot::iron_on(
+        &s.profiles.material("htv-look").unwrap()
+    ));
+    run(&mut s, "job.send", json!({}));
+    let _ = id;
+}
+
+#[test]
+fn unanswered_mirror_blocks_send_and_start_check() {
+    let d = dirs();
+    let mut s = session(&d);
+    place(&mut s, "a", ELL, 10.0, 10.0);
+    material(&mut s, HTV);
+    assert_eq!(s.doc().document.job.mirror, None);
+    // The agent reads the refusal and the open question.
+    assert_eq!(
+        refusal(&mut s, "job.send", json!({})),
+        "Choose how to mirror first."
+    );
+    let p = run(&mut s, "job.preview", json!({}));
+    assert_eq!(p["mirror"], Value::Null, "{p}");
+    // Cut selected only waits too.
+    let id = s.doc().document.objects[0].id.0;
+    assert_eq!(
+        refusal(&mut s, "job.send", json!({ "ids": [id] })),
+        mirror::CHOOSE_FIRST
+    );
+    // The answer, in one undo step.
+    let before = s.doc().undo.undo_len();
+    let r = set_mirror(&mut s, json!("layout"));
+    assert_eq!(r["mirror"], "layout", "{r}");
+    assert_eq!(r["asks"], false, "{r}");
+    assert_eq!(s.doc().undo.undo_len(), before + 1);
+    assert_eq!(s.doc().document.job.mirror, Some(Mirror::Layout));
+    let p = run(&mut s, "job.preview", json!({}));
+    assert_eq!(p["mirror"], "layout", "{p}");
+    let sent = run(&mut s, "job.send", json!({}));
+    assert_eq!(sent["state"], "done", "{sent}");
+    let job = run(
+        &mut s,
+        "jobs.get",
+        json!({ "id": sent["job_id"].as_u64().unwrap() }),
+    );
+    assert_eq!(job["steps"][0]["mirror"], "layout", "{job}");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.doc().document.job.mirror, None);
+    // null takes the answer back.
+    set_mirror(&mut s, json!("each_group"));
+    let r = set_mirror(&mut s, Value::Null);
+    assert_eq!(r["mirror"], Value::Null);
+    assert_eq!(r["asks"], true);
+}
+
+#[test]
+fn other_materials_never_ask() {
+    let d = dirs();
+    let mut s = session(&d);
+    place(&mut s, "a", ELL, 10.0, 10.0);
+    material(&mut s, "vinyl");
+    let p = run(&mut s, "job.preview", json!({}));
+    assert_eq!(p["mirror"], "off", "{p}");
+    let job = frozen(&s);
+    assert_eq!(job.steps[0].mirror, None);
+    let sent = run(&mut s, "job.send", json!({}));
+    assert_eq!(sent["state"], "done", "{sent}");
+    // Chosen for vinyl all the same: it flips every step.
+    let plain = bytes(&frozen(&s).steps[0]);
+    let r = set_mirror(&mut s, json!("layout"));
+    assert_eq!(r["steps"], json!([1]), "{r}");
+    let flipped = frozen(&s);
+    assert_eq!(flipped.steps[0].mirror, Some(Mirror::Layout));
+    assert_ne!(bytes(&flipped.steps[0]), plain);
+}
+
+/// The cut of `mirror` and the cut of the same design mirrored by hand
+/// with `about`: the same bytes, so blade compensation, the ring
+/// direction and the cut order all follow the flipped geometry.
+fn same_as_by_hand(build: impl Fn(&mut Session) -> Vec<u64>, mirror: &str, about: &str) {
+    let d = dirs();
+    let mut s = session(&d);
+    build(&mut s);
+    material(&mut s, HTV);
+    set_mirror(&mut s, json!(mirror));
+    let cut = frozen(&s);
+
+    let d2 = dirs();
+    let mut hand = session(&d2);
+    let ids = build(&mut hand);
+    material(&mut hand, HTV);
+    set_mirror(&mut hand, json!("off"));
+    run(
+        &mut hand,
+        "object.mirror",
+        json!({ "ids": ids, "axis": "horizontal", "about": about }),
+    );
+    let by_hand = frozen(&hand);
+    assert_eq!(
+        cut.steps[0].mirror,
+        Some(if mirror == "layout" {
+            Mirror::Layout
+        } else {
+            Mirror::EachGroup
+        })
+    );
+    assert_eq!(by_hand.steps[0].mirror, None);
+    assert_eq!(
+        String::from_utf8_lossy(&bytes(&cut.steps[0])),
+        String::from_utf8_lossy(&bytes(&by_hand.steps[0]))
+    );
+}
+
+#[test]
+fn layout_flips_across_the_box_and_stays_in_place() {
+    let build = |s: &mut Session| {
+        let a = place(s, "ell", ELL, 10.0, 10.0);
+        let b = place(s, "dot", SQUARE, 60.0, 15.0);
+        vec![a, b]
+    };
+    let d = dirs();
+    let mut s = session(&d);
+    let ids = build(&mut s);
+    material(&mut s, HTV);
+    set_mirror(&mut s, json!("off"));
+    let off = frozen(&s);
+    set_mirror(&mut s, json!("layout"));
+    let on = frozen(&s);
+    // The layout stays on the same part of the mat.
+    let (b_off, b_on) = (bbox(&cuts(&off.steps[0])), bbox(&cuts(&on.steps[0])));
+    assert!(near(b_off, b_on, 1e-6), "{b_off:?} vs {b_on:?}");
+    // The dot swapped sides: x reversed across the middle of the box.
+    let mid = b_off.center().x;
+    let (d_off, d_on) = (
+        bbox(&cuts_of(&off.steps[0], ids[1])),
+        bbox(&cuts_of(&on.steps[0], ids[1])),
+    );
+    let want = Rect::new(
+        2.0 * mid - d_off.x1,
+        d_off.y0,
+        2.0 * mid - d_off.x0,
+        d_off.y1,
+    );
+    assert!(near(d_on, want, 1e-6), "{d_on:?} vs {want:?}");
+    assert!(d_on.x0 < 20.0, "{d_on:?}");
+    // Closed rings keep the plotter's direction after the flip.
+    for (a, b) in cuts(&off.steps[0]).iter().zip(cuts(&on.steps[0]).iter()) {
+        assert_eq!(signed_area(a) > 0.0, signed_area(b) > 0.0);
+    }
+    // And the bytes are those of the same layout mirrored by hand.
+    same_as_by_hand(build, "layout", "group");
+    // The document and its canvas stay the right way round.
+    assert!(s.doc().document.objects.iter().all(|o| !o.transform.mirror));
+}
+
+#[test]
+fn each_group_flips_in_place() {
+    let build = |s: &mut Session| {
+        let a = place(s, "ell", ELL, 10.0, 10.0);
+        let b = place(s, "dot", SQUARE, 45.0, 15.0);
+        let g = run(s, "object.group", json!({ "ids": [a, b] }))["group_id"]
+            .as_u64()
+            .unwrap();
+        let c = place(s, "ell 2", ELL, 120.0, 10.0);
+        vec![g, c]
+    };
+    let d = dirs();
+    let mut s = session(&d);
+    let units = build(&mut s);
+    material(&mut s, HTV);
+    set_mirror(&mut s, json!("off"));
+    let off = frozen(&s);
+    set_mirror(&mut s, json!("each_group"));
+    let on = frozen(&s);
+    let doc = &s.doc().document;
+    let members = |unit: u64| -> Vec<u64> {
+        doc.tree()
+            .expand(&[ObjectId(unit)])
+            .into_iter()
+            .map(|i| i.0)
+            .collect()
+    };
+    // Each group and each loose object keeps its box.
+    for unit in &units {
+        let box_of = |step: &FrozenStep| {
+            let paths: Vec<Vec<Point>> = members(*unit)
+                .iter()
+                .flat_map(|id| cuts_of(step, *id))
+                .collect();
+            bbox(&paths)
+        };
+        let (a, b) = (box_of(&off.steps[0]), box_of(&on.steps[0]));
+        assert!(near(a, b, 1e-6), "{unit}: {a:?} vs {b:?}");
+    }
+    same_as_by_hand(build, "each_group", "each");
+}
+
+#[test]
+fn one_answer_for_every_step_cut_from_the_back() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = place(&mut s, "base", ELL, 10.0, 10.0);
+    let b = place(&mut s, "vinyl", SQUARE, 60.0, 60.0);
+    let c = place(&mut s, "glitter", ELL, 100.0, 10.0);
+    material(&mut s, HTV);
+    let two = add_step(&mut s, &[b]);
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "vinyl", "step": two }),
+    );
+    let three = run(&mut s, "steps.add", json!({ "ids": [c], "after": two }))["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "heat-transfer-vinyl-glitter", "step": three }),
+    );
+    assert_eq!(refusal(&mut s, "job.send", json!({})), mirror::CHOOSE_FIRST);
+    let r = set_mirror(&mut s, json!("layout"));
+    assert_eq!(r["steps"], json!([1, three]), "{r}");
+    set_mirror(&mut s, json!("off"));
+    let off = frozen(&s);
+    set_mirror(&mut s, json!("layout"));
+    let on = frozen(&s);
+    let got: Vec<Option<Mirror>> = on.steps.iter().map(|st| st.mirror).collect();
+    assert_eq!(got, [Some(Mirror::Layout), None, Some(Mirror::Layout)]);
+    // The vinyl step is cut the right way round.
+    assert_eq!(bytes(&off.steps[1]), bytes(&on.steps[1]));
+    assert_ne!(bytes(&off.steps[0]), bytes(&on.steps[0]));
+    assert_ne!(bytes(&off.steps[2]), bytes(&on.steps[2]));
+    let _ = a;
+}
+
+#[test]
+fn layered_steps_flip_across_one_common_line() {
+    let d = dirs();
+    let mut s = session(&d);
+    // A base colour 10..60 and letters on top at 20..30.
+    place(&mut s, "base", BIG, 10.0, 10.0);
+    let top = place(&mut s, "letter", SQUARE, 20.0, 20.0);
+    material(&mut s, HTV);
+    add_step(&mut s, &[top]);
+    set_mirror(&mut s, json!("layout"));
+    let job = frozen(&s);
+    let base = bbox(&cuts(&job.steps[0]));
+    let letter = bbox(&cuts(&job.steps[1]));
+    assert!(
+        near(base, Rect::new(10.0, 10.0, 60.0, 40.0), 1e-3),
+        "{base:?}"
+    );
+    // Across the middle of both (35), not of its own step: 20..30 -> 40..50.
+    assert!(
+        near(letter, Rect::new(40.0, 20.0, 50.0, 30.0), 1e-3),
+        "{letter:?}"
+    );
+}
+
+#[test]
+fn test_pattern_is_never_flipped() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = place(&mut s, "ell", ELL, 10.0, 10.0);
+    let pattern = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "tests": ["peel"], "width_mm": 60 }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [pattern], "x_mm": 100, "y_mm": 100 }),
+    );
+    material(&mut s, HTV);
+    set_mirror(&mut s, json!("off"));
+    let off = frozen(&s);
+    set_mirror(&mut s, json!("layout"));
+    let on = frozen(&s);
+    assert_eq!(
+        cuts_of(&off.steps[0], pattern),
+        cuts_of(&on.steps[0], pattern)
+    );
+    // Not part of the box: the L flips in its own place.
+    let (l_off, l_on) = (
+        bbox(&cuts_of(&off.steps[0], a)),
+        bbox(&cuts_of(&on.steps[0], a)),
+    );
+    assert!(near(l_off, l_on, 1e-6), "{l_off:?} vs {l_on:?}");
+    assert_ne!(cuts_of(&off.steps[0], a), cuts_of(&on.steps[0], a));
+}
+
+#[test]
+fn mirrored_twice_is_an_info_line() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = place(&mut s, "a", ELL, 10.0, 10.0);
+    place(&mut s, "b", ELL, 60.0, 10.0);
+    material(&mut s, HTV);
+    set_mirror(&mut s, json!("layout"));
+    run(
+        &mut s,
+        "object.mirror",
+        json!({ "ids": [a], "axis": "horizontal" }),
+    );
+    let job = frozen(&s);
+    assert_eq!(job.mirrored_twice, 1);
+    let c = check::build(
+        CheckReason::Start,
+        &job,
+        "File Output",
+        true,
+        0,
+        &Setup::default(),
+    );
+    assert!(c.info.contains(&mirror::twice_line(1)), "{:?}", c.info);
+    // An info line, not a block: the job is sent.
+    assert_eq!(run(&mut s, "job.send", json!({}))["state"], "done");
+    // The troubleshooter says the same, and its fix turns it back.
+    let list: troubleshoot::Checklist = serde_json::from_value(run(
+        &mut s,
+        "job.troubleshoot",
+        json!({ "symptom": "wrong_place_or_size" }),
+    ))
+    .unwrap();
+    let it = list
+        .items
+        .iter()
+        .find(|i| i.check == troubleshoot::Check::Mirror)
+        .unwrap();
+    assert!(it.likely && it.message == mirror::twice_line(1), "{it:?}");
+    assert_eq!(list.items[0].check, troubleshoot::Check::Mirror);
+    assert_eq!(it.object_ids, [a]);
+    let fix = &it.fixes[0];
+    s.execute(&fix.command, fix.args.clone(), Origin::Agent)
+        .unwrap();
+    assert!(s.doc().document.objects.iter().all(|o| !o.transform.mirror));
+    assert_eq!(frozen(&s).mirrored_twice, 0);
+}
+
+#[test]
+fn pause_card_says_cut_mirrored() {
+    let d = dirs();
+    let mut s = session(&d);
+    place(&mut s, "base", BIG, 10.0, 10.0);
+    let top = place(&mut s, "letter", SQUARE, 20.0, 20.0);
+    material(&mut s, HTV);
+    add_step(&mut s, &[top]);
+    for (m, line) in [
+        ("layout", "Cut mirrored (whole layout)."),
+        ("each_group", "Cut mirrored (each group in place)."),
+    ] {
+        set_mirror(&mut s, json!(m));
+        let job = frozen(&s);
+        for i in 0..2 {
+            let c = check::build(
+                CheckReason::NextStep,
+                &job,
+                "File Output",
+                true,
+                i,
+                &Setup::default(),
+            );
+            assert_eq!(mirror::line(c.mirror), Some(line), "{m} {i}");
+        }
+    }
+    set_mirror(&mut s, json!("off"));
+    let job = frozen(&s);
+    let c = check::build(
+        CheckReason::Start,
+        &job,
+        "File Output",
+        true,
+        0,
+        &Setup::default(),
+    );
+    assert_eq!(c.mirror, None);
+}
+
+fn export_session(d: &common::Dirs) -> Session {
+    let mut m = Machines::seeded(Some(d.out.path().to_path_buf()));
+    let cricut = m.add(
+        &PresetInfo {
+            id: "cricut-design-space-svg".into(),
+            name: "Cricut".into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: false,
+            import_hint: None,
+        },
+        true,
+    );
+    m.list.iter_mut().find(|m| m.id == cricut).unwrap().save_to =
+        Some(SaveTo::Remember(Some(d.out.path().to_path_buf())));
+    m.save(d.config.path()).unwrap();
+    let profiles = ProfileStore::load(d.config.path()).unwrap();
+    Session::new(
+        profiles,
+        Preferences::default(),
+        false,
+        d.config.path().to_path_buf(),
+    )
+}
+
+#[test]
+fn export_is_written_the_right_way_round_with_a_note() {
+    let d = dirs();
+    let mut s = export_session(&d);
+    place(&mut s, "ell", ELL, 10.0, 10.0);
+    material(&mut s, HTV);
+    let file = |s: &Session| {
+        let job = freeze(s, s.doc().id(), &machine(s, "Cricut"), None, None).unwrap();
+        let Payload::Export(svg) = &job.steps[0].payload else {
+            panic!("not an export");
+        };
+        (svg.clone(), job)
+    };
+    set_mirror(&mut s, json!("off"));
+    let (plain, job) = file(&s);
+    let c = check::build(
+        CheckReason::Start,
+        &job,
+        "Cricut",
+        true,
+        0,
+        &Setup::default(),
+    );
+    assert!(!c.info.contains(&mirror::EXPORT_LINE.to_string()));
+    set_mirror(&mut s, json!("layout"));
+    let (svg, job) = file(&s);
+    assert_eq!(svg, plain, "the export is not flipped");
+    let c = check::build(
+        CheckReason::Start,
+        &job,
+        "Cricut",
+        true,
+        0,
+        &Setup::default(),
+    );
+    assert!(
+        c.info.contains(&mirror::EXPORT_LINE.to_string()),
+        "{:?}",
+        c.info
+    );
+    assert!(!mirror::EXPORT_LINE.contains('\u{2014}'));
+}
+
+#[test]
+fn file_output_is_flipped() {
+    let d = dirs();
+    let mut s = session(&d);
+    place(&mut s, "ell", ELL, 10.0, 10.0);
+    material(&mut s, HTV);
+    let written = |s: &mut Session, name: &str| -> Vec<u8> {
+        let sent = run(s, "job.send", json!({ "name": name }));
+        let f = sent["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f.as_str().unwrap().to_string())
+            .find(|f| f.ends_with(".gpgl") || (!f.ends_with(".txt") && !f.ends_with(".jsonl")))
+            .unwrap();
+        std::fs::read(f).unwrap()
+    };
+    set_mirror(&mut s, json!("off"));
+    let plain = written(&mut s, "plain");
+    set_mirror(&mut s, json!("layout"));
+    let flipped = written(&mut s, "flipped");
+    assert_ne!(plain, flipped);
+    assert_eq!(flipped, bytes(&frozen(&s).steps[0]));
+}
+
+#[test]
+fn old_reminder_is_gone() {
+    let d = dirs();
+    let mut s = session(&d);
+    place(&mut s, "a", ELL, 10.0, 10.0);
+    material(&mut s, HTV);
+    let mirror_item = |s: &mut Session| {
+        let list: troubleshoot::Checklist = serde_json::from_value(run(
+            s,
+            "job.troubleshoot",
+            json!({ "symptom": "wrong_place_or_size" }),
+        ))
+        .unwrap();
+        list.items
+            .into_iter()
+            .find(|i| i.check == troubleshoot::Check::Mirror)
+            .unwrap()
+    };
+    // Unanswered: the fix answers the question, it never flips the design.
+    let it = mirror_item(&mut s);
+    assert!(it.likely, "{it:?}");
+    assert_eq!(it.fixes[0].command, "job.set_mirror");
+    assert_eq!(it.fixes[0].args, json!({ "mirror": "layout" }));
+    assert!(it.fixes.iter().all(|f| f.command != "object.mirror"));
+    s.execute(
+        &it.fixes[0].command,
+        it.fixes[0].args.clone(),
+        Origin::Agent,
+    )
+    .unwrap();
+    // Answered, nothing mirrored by hand: nothing to remind.
+    let it = mirror_item(&mut s);
+    assert!(!it.likely && it.fixes.is_empty(), "{it:?}");
+    assert!(s.doc().document.objects.iter().all(|o| !o.transform.mirror));
+    // Off on iron-on: it comes out backwards.
+    set_mirror(&mut s, json!("off"));
+    let it = mirror_item(&mut s);
+    assert!(
+        it.likely && it.fixes[0].command == "job.set_mirror",
+        "{it:?}"
+    );
+}
+
+#[test]
+fn the_answer_is_saved_with_the_project() {
+    let d = dirs();
+    let mut s = session(&d);
+    place(&mut s, "a", ELL, 10.0, 10.0);
+    let path = d.out.path().join("shirt.flatcraft");
+    let job = serde_json::to_value(&s.doc().document.job).unwrap();
+    assert!(job.get("mirror").is_none(), "no key while unset: {job}");
+    set_mirror(&mut s, json!("each_group"));
+    run(&mut s, "project.save", json!({ "path": path }));
+    run(&mut s, "project.open", json!({ "path": path }));
+    assert_eq!(s.doc().document.job.mirror, Some(Mirror::EachGroup));
+}

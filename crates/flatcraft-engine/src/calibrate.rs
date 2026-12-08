@@ -419,6 +419,7 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
             }),
             strategy: job_input.job.primary().strategy,
             simulation_only: false,
+            cut_mirror: None,
         },
         tiles,
     })

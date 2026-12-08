@@ -242,7 +242,12 @@ pub fn snapshot_step(
         // The step's part of the document's cut geometry, when the cache
         // holds the geometry of the document as it is.
         JobInput::for_step(doc, step, plotter, &material).with_seed(st.cached_cut_geometry())
-    };
+    }
+    // The Simulator plays the cut: flipped as a send flips it.
+    .for_cut(
+        doc,
+        &crate::mirror::MirrorFacts::from_profiles(doc, &s.profiles),
+    );
     let strategy = strategy.unwrap_or(input.job.primary().strategy);
     input.job.primary_mut().strategy = strategy;
     Ok(SimInput {

@@ -225,6 +225,7 @@ fn check(reason: CheckReason, tool: ToolLine) -> Check {
         note: String::new(),
         hidden: false,
         info: Vec::new(),
+        mirror: None,
     }
 }
 
@@ -278,6 +279,25 @@ fn text_colour(h: &DialogHarness, text: &str) -> Option<egui::Color32> {
         walk(&c.shape, text, &mut out);
     }
     out
+}
+
+#[test]
+fn pause_card_says_the_cut_is_mirrored() {
+    use flatcraft_core::document::Mirror;
+    for (m, line) in [
+        (Mirror::Layout, flatcraft_engine::mirror::LINE_LAYOUT),
+        (Mirror::EachGroup, flatcraft_engine::mirror::LINE_EACH_GROUP),
+    ] {
+        let mut c = next_step(ToolLine::Blade { setting: None });
+        c.mirror = Some(m);
+        let h = dialog(c);
+        assert!(
+            h.query_by_label_contains(line).is_some(),
+            "{line} on the material line"
+        );
+    }
+    let h = dialog(next_step(ToolLine::Blade { setting: None }));
+    assert!(h.query_by_label_contains("Cut mirrored").is_none());
 }
 
 #[test]

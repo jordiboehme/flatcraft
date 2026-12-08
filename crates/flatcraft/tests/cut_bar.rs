@@ -68,7 +68,7 @@ fn cut_with_square() -> (tempfile::TempDir, SharedSession, AppHarness) {
 }
 
 #[test]
-fn cut_bar_has_machine_material_cut_order_weeding_show() {
+fn cut_bar_has_machine_material_mirror_cut_order_weeding_show() {
     let (_d, _s, h) = cut_with_square();
     for g in cut_bar::GROUPS {
         let r = h.get_by_label(&cut_bar::footer_name(g)).rect();
@@ -77,7 +77,14 @@ fn cut_bar_has_machine_material_cut_order_weeding_show() {
     let names: Vec<&str> = cut_bar::GROUPS.iter().map(|g| g.title()).collect();
     assert_eq!(
         names,
-        ["Machine", "Material", "Cut order", "Weeding", "Show"]
+        [
+            "Machine",
+            "Material",
+            "Mirror",
+            "Cut order",
+            "Weeding",
+            "Show"
+        ]
     );
     for name in [
         "Machine",
@@ -429,7 +436,7 @@ fn no_hint_cards_when_nothing_to_say() {
             .is_none()
     );
     assert!(
-        h.query_by_label(flatcraft::ui::materials::MIRROR_TITLE)
+        h.query_by_label_contains(flatcraft_engine::mirror::QUESTION)
             .is_none()
     );
     let gap = details_gap(&h);
@@ -1066,6 +1073,16 @@ fn cut_texts_have_no_em_dash() {
         cut_bar::NO_PLAN,
         cut_bar::IN_SIMULATION,
         cut_bar::EDIT_MATERIAL,
+        cut_bar::MIRROR_CARD,
+        cut_bar::MIRROR_OFF_CARD,
+        cut_bar::MIRROR_LAYOUT_CARD,
+        cut_bar::MIRROR_EACH_GROUP_CARD,
+        cut_bar::MIRROR_USUAL,
+        cut_bar::CHOOSE_ONE,
+        cut::MIRROR_TITLE_CARD,
+        flatcraft_engine::mirror::QUESTION,
+        flatcraft_engine::mirror::CHOOSE_FIRST,
+        flatcraft_engine::mirror::EXPORT_LINE,
         cut::DETAILS_CARD,
         cut::SIMULATION_CARD,
         cut::SEND_CARD,

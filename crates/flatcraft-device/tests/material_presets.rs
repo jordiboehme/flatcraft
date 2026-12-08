@@ -8,8 +8,9 @@ use std::path::PathBuf;
 use flatcraft_device::*;
 use tempfile::tempdir;
 
-/// The exact HTV sentence the brief asks for.
-const MIRROR_TIP: &str = "Mirror the design and cut with the shiny carrier side down";
+/// The HTV tip: FlatCraft mirrors at cut time, so the tip never asks the
+/// person to mirror the design by hand (that would mirror it twice).
+const CARRIER_TIP: &str = "Cut with the shiny carrier side down";
 
 /// The presets without a backing sheet: small loose parts fall out.
 const NO_BACKING: &[&str] = &[
@@ -131,6 +132,7 @@ fn every_preset_parses_and_keeps_its_id() {
             "force",
             "passes",
             "backing",
+            "cut_from_back",
             "mat_tack",
             "corner_mode",
             "blade_depth_hint",
@@ -182,19 +184,75 @@ fn only_paper_and_card_have_no_backing_sheet() {
 }
 
 #[test]
-fn iron_on_presets_say_mirror_and_carrier_side_down() {
+fn iron_on_presets_say_carrier_side_down_and_never_mirror_by_hand() {
     let (_d, s) = store();
     for id in ids() {
         let m = s.material(id).unwrap();
         let tips = m.tips.as_deref().unwrap();
         if IRON_ON.contains(&id) {
             assert_eq!(m.group, MaterialGroup::IronOn, "{id}");
-            assert!(tips.starts_with(MIRROR_TIP), "{id}: {tips}");
+            assert!(tips.starts_with(CARRIER_TIP), "{id}: {tips}");
+            assert!(!tips.contains("Mirror the design"), "{id}: {tips}");
         } else {
             assert_ne!(m.group, MaterialGroup::IronOn, "{id}");
             assert!(!tips.to_lowercase().contains("mirror"), "{id}: {tips}");
         }
     }
+}
+
+#[test]
+fn iron_on_presets_are_cut_from_the_back() {
+    let (_d, s) = store();
+    for (id, src) in presets::MATERIALS {
+        let m = s.material(id).unwrap();
+        assert_eq!(m.cut_from_back, IRON_ON.contains(id), "{id}");
+        // Every built-in preset says it in its file.
+        let table: toml::Table = src.parse().unwrap();
+        assert!(table.contains_key("cut_from_back"), "{id}");
+    }
+}
+
+#[test]
+fn custom_preset_inherits_cut_from_back() {
+    let (d, mut s) = store();
+    // A child of an iron-on preset with a name that says nothing about
+    // iron-on is still cut from the back: the field is the truth.
+    let mut m = s.material("heat-transfer-vinyl").unwrap();
+    m.id = "my-shirt-stuff".into();
+    m.name = "Shirt stuff".into();
+    m.force = 6;
+    s.save_user_material(&m, "heat-transfer-vinyl").unwrap();
+    let back = ProfileStore::load(d.path())
+        .unwrap()
+        .material("my-shirt-stuff")
+        .unwrap();
+    assert!(back.cut_from_back);
+    // A child can turn it off, and it stays off after save and load.
+    let mut off = back.clone();
+    off.id = "my-flat-stuff".into();
+    off.cut_from_back = false;
+    s.save_user_material(&off, "my-shirt-stuff").unwrap();
+    assert_eq!(
+        s.modified_material_fields("my-flat-stuff"),
+        vec!["cut_from_back"]
+    );
+    let again = ProfileStore::load(d.path())
+        .unwrap()
+        .material("my-flat-stuff")
+        .unwrap();
+    assert!(!again.cut_from_back);
+    // A child of plain vinyl can turn it on.
+    let mut on = s.material("vinyl").unwrap();
+    on.id = "my-back-vinyl".into();
+    on.cut_from_back = true;
+    s.save_user_material(&on, "vinyl").unwrap();
+    assert!(
+        ProfileStore::load(d.path())
+            .unwrap()
+            .material("my-back-vinyl")
+            .unwrap()
+            .cut_from_back
+    );
 }
 
 /// The thick or dense presets without a backing sheet: they lift and
@@ -283,6 +341,7 @@ fn an_older_material_file_gets_the_defaults() {
     assert_eq!(m.group, MaterialGroup::Other);
     assert_eq!(m.mat_tack, MatTack::Standard);
     assert!(m.backing);
+    assert!(!m.cut_from_back);
     assert_eq!(m.tips, None);
 }
 

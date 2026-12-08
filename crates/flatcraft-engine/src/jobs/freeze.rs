@@ -149,6 +149,21 @@ pub fn freeze(
         None
     };
     let step_seed = whole.clone().or_else(|| seed.clone());
+    // Mirror for iron-on: one flip for the whole job, worked out on the
+    // document (of the selection, for a one-off send) the right way
+    // round. An export is written the right way round: the other app
+    // mirrors it.
+    let facts = crate::mirror::MirrorFacts::from_profiles(&doc, &s.profiles);
+    let export = matches!(profile.protocol, Protocol::Export { .. });
+    let flip = if export {
+        None
+    } else {
+        crate::mirror::cut_flip(
+            &doc,
+            &facts,
+            crate::commands::knife_for(&s.profiles, &profile.id),
+        )
+    };
     let run = with_ladder(&doc, run, profile.force_range)?;
     let mut steps = Vec::with_capacity(run.len());
     let mut layers = Vec::new();
@@ -170,8 +185,16 @@ pub fn freeze(
             .profiles
             .material(&step.material_id)
             .map_err(profile_error)?;
-        let input = JobInput::for_step(doc, step.id, profile.clone(), &material)
-            .with_seed(step_seed.clone());
+        let plain = JobInput::for_step(doc, step.id, profile.clone(), &material)
+            .with_seed(step_seed.clone())
+            .with_mirror(facts.clone());
+        let mirror = facts.applied(step.id);
+        // The start check's drawing shows the design as Prepare does.
+        let drawing = thumbnail.is_none().then(|| plain.clone());
+        let input = match &flip {
+            Some(f) => plain.flipped(f),
+            None => plain,
+        };
         let material = input.material.clone();
         let tool = ToolLine::of(
             step.tool,
@@ -276,13 +299,13 @@ pub fn freeze(
                 (payload, summary, estimate_s)
             }
         };
-        if thumbnail.is_none() {
+        if let Some(drawing) = drawing {
             let mut one = doc.clone();
             one.job.steps = vec![step.clone()];
             thumbnail = crate::preview::render_document_png_cut(
                 &profile,
                 &one,
-                &input.cut_geometry(),
+                &drawing.cut_geometry(),
                 THUMBNAIL_PX,
                 s.prefs.mat_color_light,
             )
@@ -303,6 +326,7 @@ pub fn freeze(
             ladder: r.ladder,
             sim,
             sim_error,
+            mirror,
         });
     }
     if let (Protocol::Export { format, flavour }, Some(first)) =
@@ -341,6 +365,11 @@ pub fn freeze(
         previous,
         profile,
         left_out,
+        mirrored_twice: if export {
+            0
+        } else {
+            crate::mirror::mirrored_twice(&doc, &facts).len()
+        },
     })
 }
 
@@ -574,6 +603,7 @@ pub fn freeze_built(
         .material(&step.material_id)
         .map_err(profile_error)?;
     let summary = job::summary(&result);
+    let mirror = result.cut_mirror;
     let payload = if profile.transport == TransportSpec::Simulator {
         Payload::Simulate(Arc::clone(&result))
     } else {
@@ -623,6 +653,9 @@ pub fn freeze_built(
             ladder: None,
             sim: None,
             sim_error: None,
+            // A job built already (an offset series, a played
+            // simulation) was built with its own flip.
+            mirror,
         }],
         origin: Origin::User,
         folder: match &machine.saving() {
@@ -634,6 +667,7 @@ pub fn freeze_built(
         profile,
         tests_alone: Vec::new(),
         left_out: Vec::new(),
+        mirrored_twice: 0,
     })
 }
 

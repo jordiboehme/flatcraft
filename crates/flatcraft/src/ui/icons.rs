@@ -175,6 +175,13 @@ pub enum Icon {
     Bridge,
     /// "Auto bridges...": points joined by a path.
     AutoBridges,
+    /// The Cut bar's Mirror group: Off (a ban sign).
+    MirrorOff,
+    /// Mirror the whole layout: arrows away from one dashed line.
+    MirrorLayout,
+    /// Mirror each group in place: two shapes on both sides of a dashed
+    /// line.
+    MirrorEachGroup,
 }
 
 macro_rules! svg {
@@ -184,7 +191,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 113] = [
+    pub const ALL: [Icon; 116] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -298,6 +305,9 @@ impl Icon {
         Icon::ConvertToPaths,
         Icon::Bridge,
         Icon::AutoBridges,
+        Icon::MirrorOff,
+        Icon::MirrorLayout,
+        Icon::MirrorEachGroup,
     ];
 
     /// The plain icon a framed "to the cutting area" icon is made from.
@@ -377,6 +387,9 @@ impl Icon {
             Icon::ConvertToPaths => svg!("type-outline"),
             Icon::Bridge => svg!("bridge"),
             Icon::AutoBridges => svg!("waypoints"),
+            Icon::MirrorOff => svg!("ban"),
+            Icon::MirrorLayout => svg!("arrows-from-axis-dashed-vertical"),
+            Icon::MirrorEachGroup => svg!("carets-from-axis-dashed-vertical"),
             Icon::RotateLeft => svg!("rotate-ccw"),
             Icon::ZoomActual => svg!("percent"),
             Icon::Copies => svg!("copy-plus"),

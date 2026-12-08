@@ -1597,6 +1597,72 @@ pub fn export_text(snap: &Snapshot) -> String {
     )
 }
 
+/// The title of the mirror question card.
+pub const MIRROR_TITLE: &str = "Mirror";
+/// The card of that title.
+pub const MIRROR_TITLE_CARD: &str = "Material cut from the back, like iron-on vinyl, lies face down on the mat, so its cut must be flipped left to right to read right once ironed on. The Prepare canvas stays the right way round: only the cut is flipped. The Cut bar's Mirror group changes the answer any time.";
+
+/// The mirror question while it is open: the three choices, the usual one
+/// first and marked, each with its card; a pick sets `job.set_mirror` and
+/// the preview flips at once. Then the info line when objects mirrored by
+/// hand would be mirrored again (it never stops the cut).
+fn mirror_cards(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
+    use flatcraft_core::document::Mirror;
+    use flatcraft_engine::mirror;
+    if snap.mirror.asks() {
+        let choices = [
+            (
+                Mirror::Layout,
+                super::cut_bar::MIRROR_USUAL,
+                super::cut_bar::MIRROR_LAYOUT_CARD,
+            ),
+            (
+                Mirror::EachGroup,
+                super::cut_bar::MIRROR_EACH_GROUP,
+                super::cut_bar::MIRROR_EACH_GROUP_CARD,
+            ),
+            (
+                Mirror::Off,
+                super::cut_bar::MIRROR_OFF,
+                super::cut_bar::MIRROR_OFF_CARD,
+            ),
+        ];
+        let buttons: Vec<blocks::HintButton> = choices
+            .iter()
+            .map(|(_, label, card)| blocks::HintButton {
+                label,
+                card,
+                why: None,
+            })
+            .collect();
+        if let Some(i) = blocks::hint_card(
+            ui,
+            t,
+            None,
+            Some((MIRROR_TITLE, MIRROR_TITLE_CARD)),
+            mirror::QUESTION,
+            &buttons,
+        ) {
+            actions.push(super::cut_bar::set_mirror(snap, choices[i].0));
+        }
+        ui.add_space(metrics::SPACE_8);
+    }
+    if snap.mirrored_twice > 0 {
+        blocks::tone_card(
+            ui,
+            t,
+            None,
+            Some((MIRROR_TITLE, MIRROR_TITLE_CARD)),
+            &mirror::twice_line(snap.mirrored_twice),
+            &[],
+            None,
+            blocks::Tone::Info,
+            &[],
+        );
+        ui.add_space(metrics::SPACE_8);
+    }
+}
+
 /// The card for an export machine, in place of a plan.
 fn export_card(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
     blocks::tone_card(
@@ -1623,11 +1689,12 @@ pub fn shown_plan(st: &CutState) -> Option<&Plan> {
 }
 
 /// The Cut panel's body: hint cards only when there is something to say
-/// (what stops the cut, the plan's hints, the iron-on reminder, the test
-/// cut), then the folded Details.
+/// (how to mirror material cut from the back, what stops the cut, the
+/// plan's hints, the test cut), then the folded Details.
 fn cut_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
     let t = app.tokens;
     let st = &app.ui.cut;
+    mirror_cards(ui, snap, &t, actions);
     match shown_plan(st) {
         Some(Err(_)) if st.export_only(snap) => {
             export_card(ui, snap, &t);
@@ -1643,12 +1710,6 @@ fn cut_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
         Some(Ok(_)) | None => {}
     }
     quality_card(ui, st, snap, &t, actions);
-    let planned = st
-        .plan_key
-        .as_ref()
-        .filter(|(d, i)| *d == snap.doc_id && matches!(&snap.step_input, Some(Ok(now)) if now == i))
-        .map(|(_, i)| i);
-    super::materials::iron_on_reminder(ui, snap, planned, &t, actions);
     // While nothing else is cut, the plan's own card says it (the issue
     // `cut_alone`, with the same title and button).
     let said = st
@@ -2064,6 +2125,9 @@ pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
     if snap.material.is_none() {
         return Err(NO_MATERIAL);
     }
+    if snap.mirror.asks() {
+        return Err(flatcraft_engine::mirror::CHOOSE_FIRST);
+    }
     // With several steps, Send sends them all: every other step must have
     // its plan, and none may have a problem.
     let others = other_steps(st, snap);
@@ -2182,7 +2246,7 @@ pub fn written_to(dir: &std::path::Path) -> String {
 /// Every line the Send button's line can show, for its fixed height.
 /// (The lines with a number or a folder in them take the height of one
 /// of these; a long folder is shortened in the middle.)
-pub const SEND_LINES: [&str; 15] = [
+pub const SEND_LINES: [&str; 16] = [
     READY_FILE,
     READY_SIMULATOR,
     READY_PLOTTER,
@@ -2191,6 +2255,7 @@ pub const SEND_LINES: [&str; 15] = [
     NO_PLOTTER,
     NO_MAT,
     NO_MATERIAL,
+    flatcraft_engine::mirror::CHOOSE_FIRST,
     FIX_FIRST,
     NOTHING_TO_SEND,
     STEP_PROBLEM,
@@ -2432,6 +2497,9 @@ pub fn selected_gate(_st: &CutState, snap: &Snapshot) -> Result<(), &'static str
     }
     if snap.material.is_none() {
         return Err(NO_MATERIAL);
+    }
+    if snap.mirror.asks() {
+        return Err(flatcraft_engine::mirror::CHOOSE_FIRST);
     }
     if p.transport == TransportSpec::Simulator {
         return Err(SIMULATOR_WHOLE);
@@ -2908,6 +2976,17 @@ fn draw_step_lines(
     }
 }
 
+/// Where the cut puts object `id` when it is mirrored: the reflection
+/// across its line ([`Snapshot::cut_flip`]), `None` when it is not.
+fn flipped_at(snap: &Snapshot, id: u64) -> Option<kurbo::Affine> {
+    let x = *snap
+        .cut_flip
+        .as_ref()?
+        .axes
+        .get(&flatcraft_core::document::ObjectId(id))?;
+    Some(kurbo::Affine::new([-1.0, 0.0, 0.0, 1.0, 2.0 * x, 0.0]))
+}
+
 fn cut_canvas(
     ui: &mut Ui,
     rect: Rect,
@@ -2967,7 +3046,7 @@ fn cut_canvas(
     }
     let faded = if job.is_some() { 0.3 } else { 1.0 };
     // The toolpaths on top are the cut; under them the objects show as
-    // drawn, so the two read apart.
+    // drawn, so the two read apart. A mirrored cut flips them with it.
     canvas::draw_objects(
         &painter,
         snap,
@@ -2978,7 +3057,7 @@ fn cut_canvas(
         canvas::ObjectLayer::UnderToolpaths,
         None,
         &[],
-        |_| None,
+        |id| flipped_at(snap, id),
         None,
     );
     // The test numbers, to read the guide against; never in the

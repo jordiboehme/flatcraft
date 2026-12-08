@@ -77,6 +77,9 @@ pub struct JobResult {
     /// ([`PlanUnits::Float`]): not a real job. Its `job.bytes` are empty
     /// and [`send_built`] refuses it.
     pub simulation_only: bool,
+    /// How the job is cut mirrored (the input's
+    /// [`JobInput::cut_mirror`]), `None` for the right way round.
+    pub cut_mirror: Option<flatcraft_core::document::Mirror>,
 }
 
 /// The failure when a job planned only for the float simulation is sent.
@@ -733,6 +736,12 @@ pub struct JobInput {
     pub auto_frames: Vec<kurbo::Rect>,
     /// The cut geometry of `objects` (see [`JobInput::cut_geometry`]).
     pub cut: CutSeed,
+    /// The job's mirror answer and the steps cut from the back.
+    pub mirror: crate::mirror::MirrorFacts,
+    /// How this input is cut: `Some` once [`JobInput::flipped`] flipped
+    /// its step. A flipped input is never the document's: its geometry
+    /// never goes into the document's cache.
+    pub cut_mirror: Option<flatcraft_core::document::Mirror>,
 }
 
 /// The cut geometry of a [`JobInput`]: a cached build to start from (the
@@ -1219,7 +1228,12 @@ impl JobInput {
             .profiles
             .material(&job.primary().material_id)
             .map_err(profile_error)?;
-        Ok(Self::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry()))
+        Ok(Self::from_parts(doc, plotter, &material)
+            .with_seed(st.cached_cut_geometry())
+            .with_mirror(crate::mirror::MirrorFacts::from_profiles(
+                doc,
+                &session.profiles,
+            )))
     }
 
     /// The input of the step `step` of the active document, with its
@@ -1227,6 +1241,7 @@ impl JobInput {
     /// geometry is the step's part of the document's (see
     /// [`CutGeometry::part_for`]). For a document of one blade step this
     /// is [`JobInput::of`]; a pen step draws its lines as a send does.
+    /// It is flipped as the cut flips it ([`JobInput::for_cut`]).
     /// Refused when the document has no step `step`.
     pub fn of_step(session: &Session, step: StepId) -> Result<Self, CommandError> {
         let st = session.doc();
@@ -1236,8 +1251,9 @@ impl JobInput {
             .step(step)
             .ok_or_else(|| crate::steps::missing(step))?;
         let material_id = &own.material_id;
+        let facts = crate::mirror::MirrorFacts::from_profiles(doc, &session.profiles);
         if doc.job.steps.len() == 1 && own.tool == Tool::Blade {
-            return Self::of(session);
+            return Ok(Self::of(session)?.for_cut(doc, &facts));
         }
         let plotter = session
             .profiles
@@ -1248,7 +1264,9 @@ impl JobInput {
             .material(material_id)
             .map_err(profile_error)?;
         let whole = Self::of(session)?.cut_geometry();
-        Ok(Self::for_step(doc, step, plotter, &material).with_seed(Some(whole)))
+        Ok(Self::for_step(doc, step, plotter, &material)
+            .with_seed(Some(whole))
+            .for_cut(doc, &facts))
     }
 
     /// The input of the step `step` of `doc` (the plotter of `doc.job`
@@ -1319,6 +1337,8 @@ impl JobInput {
     /// step from [`JobInput::for_step`].
     pub fn from_parts(doc: &Document, plotter: PlotterProfile, material: &MaterialProfile) -> Self {
         let material = material.for_plotter(&plotter.id);
+        let mirror =
+            crate::mirror::MirrorFacts::of(doc, |id| id == material.id && material.cut_from_back);
         let auto_layouts: std::collections::BTreeMap<_, _> = doc
             .groups
             .iter()
@@ -1346,6 +1366,54 @@ impl JobInput {
             auto_waiting,
             auto_frames,
             cut: CutSeed::default(),
+            mirror,
+            cut_mirror: None,
+        }
+    }
+
+    /// The input with the job's mirror facts (a window passes the ones of
+    /// its snapshot, worked out with every step's material).
+    pub fn with_mirror(mut self, facts: crate::mirror::MirrorFacts) -> Self {
+        self.mirror = facts;
+        self
+    }
+
+    /// The input as the cut flips it ([`crate::mirror::cut_flip`]): every
+    /// object `flip` names reflected across its line, and the input marked
+    /// as cut with the flip's mirror when its step is one it flips. The
+    /// cut geometry is built again (seeded) and never shared with the
+    /// document's build.
+    pub fn flipped(mut self, flip: &crate::mirror::CutFlip) -> Self {
+        let mut any = false;
+        for o in &mut self.objects {
+            if let Some(x) = flip.axes.get(&o.id) {
+                crate::mirror::reflect(&mut o.transform, *x);
+                any = true;
+            }
+        }
+        if flip.steps.contains(&self.job.primary().id) {
+            self.cut_mirror = Some(flip.mirror);
+        }
+        if any {
+            self.cut = CutSeed::new(self.seed_geometry());
+        }
+        self
+    }
+
+    /// The input of `doc` flipped for its cut with `facts`
+    /// ([`crate::mirror::cut_flip`] of the whole document). An export
+    /// machine writes its file the right way round: nothing flips there.
+    pub fn for_cut(self, doc: &Document, facts: &crate::mirror::MirrorFacts) -> Self {
+        let input = self.with_mirror(facts.clone());
+        if matches!(
+            input.plotter.protocol,
+            flatcraft_device::Protocol::Export { .. }
+        ) {
+            return input;
+        }
+        match crate::mirror::cut_flip(doc, facts, input.knife()) {
+            Some(flip) => input.flipped(&flip),
+            None => input,
         }
     }
 
@@ -1835,6 +1903,7 @@ pub(crate) fn build_planned_with(
         calibration: None,
         strategy: job.primary().strategy,
         simulation_only,
+        cut_mirror: input.cut_mirror,
     })
 }
 
