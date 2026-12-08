@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use crate::fit::{NormalPair, Posterior, Prior};
+use crate::fit::{FREE_STEP, NormalPair, Posterior, Prior, result_rank};
 use crate::mapping::{Clip, Mapping};
 use crate::model::Start;
 use crate::observe::{Observation, Pool, PoolKey};
@@ -47,7 +47,9 @@ pub struct Suggestion {
     pub force: u8,
     pub passes: u32,
     pub blade_depth: Option<u8>,
-    /// The working range in machine units, both ends included.
+    /// The working range in machine units, both ends included. When the cuts
+    /// disagree so much that no force has an even chance of working, there is
+    /// no range: it is the suggestion alone and `wide` is set.
     pub range: (u8, u8),
     pub grams: f64,
     pub speed_mm_s: Option<f64>,
@@ -90,13 +92,14 @@ fn argmin(post: &Posterior, xs: &[f64]) -> usize {
     best.0
 }
 
-/// The connected run around `best` where the chance of working is high enough.
-fn walk(post: &Posterior, xs: &[f64], best: usize) -> (usize, usize) {
+/// The connected run around `best` where the chance of working is high
+/// enough; none when even `best` is below `RANGE_ABS` (the cuts disagree).
+fn walk(post: &Posterior, xs: &[f64], best: usize) -> Option<(usize, usize)> {
     let at = post.p_w(xs[best]);
-    let floor = RANGE_ABS.max(RANGE_REL * at);
-    if at < floor {
-        return (best, best);
+    if at < RANGE_ABS {
+        return None;
     }
+    let floor = RANGE_ABS.max(RANGE_REL * at);
     let (mut a, mut b) = (best, best);
     while a > 0 && post.p_w(xs[a - 1]) >= floor {
         a -= 1;
@@ -104,7 +107,7 @@ fn walk(post: &Posterior, xs: &[f64], best: usize) -> (usize, usize) {
     while b + 1 < xs.len() && post.p_w(xs[b + 1]) >= floor {
         b += 1;
     }
-    (a, b)
+    Some((a, b))
 }
 
 /// The value with half the weight at or below it.
@@ -179,17 +182,20 @@ pub fn suggest(input: &SuggestInput) -> Option<Suggestion> {
                 Some(s) => usize::from(s.force.clamp(lo, hi) - lo),
                 None => argmin(&post, &xs),
             };
-            let (a, b) = walk(&post, &xs, best);
+            let run = walk(&post, &xs, best);
+            let (a, b) = run.unwrap_or((best, best));
             let unit = |i: usize| lo + i as u8;
             let u = unit(best);
             let range = (unit(a), unit(b));
             let half = T_UNITS / 2;
             let t = (T_REL * g(u))
                 .max(g(u.saturating_add(half).min(hi)) - g(u.saturating_sub(half).max(lo)));
+            // Only beyond the free search's own resolution: no clip from float noise.
             let wants = post.free_argmin().exp();
-            let clip = if wants > g(hi) {
+            let step = FREE_STEP.exp();
+            let clip = if wants > g(hi) * step {
                 Some(Clip::Above { wants, top: g(hi) })
-            } else if wants < g(lo) {
+            } else if wants < g(lo) / step {
                 Some(Clip::Below {
                     wants,
                     bottom: g(lo),
@@ -197,12 +203,16 @@ pub fn suggest(input: &SuggestInput) -> Option<Suggestion> {
             } else {
                 None
             };
-            let unit_of = move |x: f64| Some(m.inverse(x.exp()).unit);
+            // A cut beyond the machine range never counts as near a range end.
+            let unit_of = move |x: f64| {
+                let inv = m.inverse(x.exp());
+                inv.clip.is_none().then_some(inv.unit)
+            };
             (
                 u,
                 range,
                 g(u),
-                g(range.1) - g(range.0),
+                run.map_or(f64::INFINITY, |_| g(range.1) - g(range.0)),
                 t,
                 clip,
                 Box::new(unit_of) as Box<dyn Fn(f64) -> Option<u8>>,
@@ -212,17 +222,17 @@ pub fn suggest(input: &SuggestInput) -> Option<Suggestion> {
             // The grams view: a fixed 0.01 grid in ln grams.
             let axis = post.axis();
             let (lo, hi) = (axis[0], axis[axis.len() - 1]);
-            let steps = ((hi - lo) / 0.01).floor() as usize;
-            let xs: Vec<f64> = (0..=steps).map(|s| lo + s as f64 * 0.01).collect();
+            let steps = ((hi - lo) / FREE_STEP).floor() as usize;
+            let xs: Vec<f64> = (0..=steps).map(|s| lo + s as f64 * FREE_STEP).collect();
             let best = argmin(&post, &xs);
-            let (a, b) = walk(&post, &xs, best);
+            let run = walk(&post, &xs, best);
             let force = input.start.map_or(0, |s| s.force);
             let grams = xs[best].exp();
             (
                 force,
                 (force, force),
                 grams,
-                xs[b].exp() - xs[a].exp(),
+                run.map_or(f64::INFINITY, |(a, b)| xs[b].exp() - xs[a].exp()),
                 T_REL * grams,
                 None,
                 Box::new(|_: f64| None) as Box<dyn Fn(f64) -> Option<u8>>,
@@ -235,18 +245,36 @@ pub fn suggest(input: &SuggestInput) -> Option<Suggestion> {
     } else {
         let own_w: f64 = rated_cuts.iter().filter(|o| o.own).map(|o| o.weight).sum();
         let total_w: f64 = rated_cuts.iter().map(|o| o.weight).sum();
-        let near = |o: &&Observation, end: u8, results: [CutResult; 2]| {
-            o.own
-                && results.contains(&o.result)
-                && unit_of(o.x).is_some_and(|u| u.abs_diff(end) <= DIALLED_UNITS)
+        // The own cuts in this machine's units, each distinct force once.
+        let mut own_cuts: Vec<(f64, CutResult)> = rated_cuts
+            .iter()
+            .filter(|o| o.own)
+            .map(|o| (o.x, o.result))
+            .collect();
+        own_cuts.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then(result_rank(a.1).cmp(&result_rank(b.1)))
+        });
+        own_cuts.dedup_by(|a, b| a.0.to_bits() == b.0.to_bits() && a.1 == b.1);
+        let own_units: Vec<(u8, CutResult)> = own_cuts
+            .iter()
+            .filter_map(|&(x, r)| unit_of(x).map(|u| (u, r)))
+            .collect();
+        let near = |end: u8, results: [CutResult; 2]| {
+            own_units
+                .iter()
+                .any(|(u, r)| results.contains(r) && u.abs_diff(end) <= DIALLED_UNITS)
         };
-        let low = rated_cuts
-            .iter()
-            .any(|o| near(o, range.0, [CutResult::TooShallow, CutResult::Worked]));
-        let high = rated_cuts
-            .iter()
-            .any(|o| near(o, range.1, [CutResult::TooDeep, CutResult::Worked]));
-        if own_w >= WELL_TESTED_WEIGHT - 1e-9 && low && high {
+        let low = near(range.0, [CutResult::TooShallow, CutResult::Worked]);
+        let high = near(range.1, [CutResult::TooDeep, CutResult::Worked]);
+        // Evidence on both edges: a worked cut, or a too shallow and a too deep.
+        let has = |r: CutResult| rated_cuts.iter().any(|o| o.result == r);
+        let both_edges =
+            has(CutResult::Worked) || (has(CutResult::TooShallow) && has(CutResult::TooDeep));
+        let has_range = width.is_finite();
+        if !both_edges || !has_range {
+            Confidence::AFewCuts
+        } else if own_w >= WELL_TESTED_WEIGHT - 1e-9 && low && high {
             Confidence::DialledIn
         } else if total_w >= WELL_TESTED_WEIGHT - 1e-9 && width <= t + 1e-9 {
             Confidence::WellTested

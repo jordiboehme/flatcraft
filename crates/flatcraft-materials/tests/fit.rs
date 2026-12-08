@@ -311,6 +311,80 @@ fn dialled_in_needs_both_edges_found_by_own_cuts() {
     let cuts: Vec<Observation> = (0..3).map(|_| obs(7, CutResult::TooDeep, 1.0)).collect();
     let s = run(&pool(cuts), &prior_at(4), Some(&start(4))).unwrap();
     assert_ne!(s.confidence, Confidence::DialledIn);
+    // Too deep cuts alone find one edge only: never better than a few cuts.
+    assert_eq!(s.confidence, Confidence::AFewCuts);
+}
+
+#[test]
+fn cuts_that_disagree_have_no_range_and_are_never_dialled_in() {
+    let cuts = vec![
+        obs(8, CutResult::Worked, 1.0),
+        obs(8, CutResult::TooDeep, 1.0),
+        obs(8, CutResult::TooShallow, 1.0),
+    ];
+    let s = run(&pool(cuts), &prior_at(8), Some(&start(8))).unwrap();
+    assert_eq!(s.range, (s.force, s.force));
+    assert!(s.wide);
+    assert_eq!(s.confidence, Confidence::AFewCuts);
+}
+
+#[test]
+fn no_clip_at_either_end_of_the_machine_range() {
+    for f in [1u8, 33] {
+        let s = run(&pool(Vec::new()), &prior_at(f), Some(&start(f))).unwrap();
+        assert_eq!((s.force, s.clip), (f, None), "start {f}");
+        let s = run(
+            &pool(vec![obs(f, CutResult::Worked, 1.0)]),
+            &prior_at(f),
+            Some(&start(f)),
+        )
+        .unwrap();
+        assert_eq!((s.force, s.clip), (f, None), "start {f}, one worked cut");
+    }
+}
+
+#[test]
+fn a_product_of_a_well_measured_type_stays_near_it_with_two_cuts() {
+    // 44 report cuts around 8: shallow up to 5, worked 6 to 10, deep from 11.
+    let type_cuts: Vec<Observation> = (0..4)
+        .flat_map(|k| {
+            (3u8..=13).map(move |f| {
+                let r = match f {
+                    ..=5 => CutResult::TooShallow,
+                    6..=10 => CutResult::Worked,
+                    _ => CutResult::TooDeep,
+                };
+                report(f, r, 0.5, &format!("t/{k}-{f}"))
+            })
+        })
+        .collect();
+    let type_fit = Posterior::compute(&type_cuts, &prior_at(8));
+    let type_force = (1u8..=33)
+        .min_by(|a, b| cost_at(&type_fit, *a).total_cmp(&cost_at(&type_fit, *b)))
+        .unwrap();
+    let pp = product_prior(&type_fit);
+    assert!(pp.s_l < 0.25 && pp.s_u < 0.25, "{pp:?}");
+    let prior = Prior { normals: vec![pp] };
+    let cycle = [
+        (11, CutResult::TooShallow),
+        (14, CutResult::Worked),
+        (17, CutResult::TooDeep),
+    ];
+    let with = |n: usize| {
+        let cuts: Vec<Observation> = cycle
+            .iter()
+            .cycle()
+            .take(n)
+            .map(|&(f, r)| obs(f, r, 1.0))
+            .collect();
+        force_of(&pool(cuts), &prior, None)
+    };
+    let (f2, f20) = (with(2), with(20));
+    assert!(
+        f2.abs_diff(type_force) < f20.abs_diff(type_force) && f2 < f20,
+        "type {type_force}, f2 {f2}, f20 {f20}"
+    );
+    assert!(f2.abs_diff(type_force) <= 2, "type {type_force}, f2 {f2}");
 }
 
 #[test]

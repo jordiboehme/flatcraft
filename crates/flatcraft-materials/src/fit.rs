@@ -12,6 +12,9 @@ use crate::observe::{ObsContext, Observation, PoolKey, observations_except};
 use crate::record::CutResult;
 use crate::tuning::*;
 
+/// The step of the free search in ln grams (grams view and clip).
+pub const FREE_STEP: f64 = 0.01;
+
 /// Two independent normals, one for each edge, in ln grams.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct NormalPair {
@@ -100,7 +103,7 @@ struct Merged {
     weight: f64,
 }
 
-fn result_rank(r: CutResult) -> u8 {
+pub(crate) fn result_rank(r: CutResult) -> u8 {
     match r {
         CutResult::TooShallow => 0,
         CutResult::Worked => 1,
@@ -292,11 +295,19 @@ impl Posterior {
     /// The lowest-cost x on a 0.01 grid over the fit grid; ties go lower.
     pub fn free_argmin(&self) -> f64 {
         let (lo, hi) = (self.axis[0], self.axis[self.axis.len() - 1]);
-        let steps = ((hi - lo) / 0.01).floor() as usize;
+        let steps = ((hi - lo) / FREE_STEP).floor() as usize;
+        // sig((a - x) / s) = 1 / (1 + e^(x/s) e^(-a/s)), and the same for too
+        // deep: one exp per x instead of one per grid point.
+        let e_l: Vec<f64> = self.axis.iter().map(|a| (-a / SLOPE).exp()).collect();
+        let e_u: Vec<f64> = self.axis.iter().map(|a| (a / SLOPE).exp()).collect();
         let mut best = (lo, f64::INFINITY);
         for s in 0..=steps {
-            let x = lo + s as f64 * 0.01;
-            let c = self.cost(x);
+            let x = lo + s as f64 * FREE_STEP;
+            let (ex, enx) = ((x / SLOPE).exp(), (-x / SLOPE).exp());
+            let mut c = 0.0;
+            for k in 0..self.axis.len() {
+                c += self.p_l[k] / (1.0 + ex * e_l[k]) + KAPPA * self.p_u[k] / (1.0 + enx * e_u[k]);
+            }
             if c < best.1 - 1e-12 {
                 best = (x, c);
             }
