@@ -578,12 +578,14 @@ fn compact(file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
         Some(Line::Result { local, .. }) => !removed_ids.contains(local.id.as_str()),
         _ => true,
     });
-    // Results of a newer FlatCraft are not read here, but they stay, and
-    // so do the removals that name them.
-    let foreign_ids: std::collections::HashSet<&str> = lines
+    // A removal goes only with a result this version read and dropped; any
+    // other removal (it may name a line only a newer FlatCraft reads) stays.
+    let read_ids: std::collections::HashSet<&str> = lines
         .iter()
         .filter_map(|(_, l)| match l {
-            Some(Line::Result { record, local }) if record.schema > flatcraft_materials::SCHEMA => {
+            Some(Line::Result { record, local })
+                if record.schema <= flatcraft_materials::SCHEMA =>
+            {
                 Some(local.id.as_str())
             }
             _ => None,
@@ -647,7 +649,7 @@ fn compact(file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
             Some(Line::Result { record, .. }) => {
                 record.schema > flatcraft_materials::SCHEMA || live.contains(&i)
             }
-            Some(Line::ResultRemoved { id }) => foreign_ids.contains(id.as_str()),
+            Some(Line::ResultRemoved { id }) => !read_ids.contains(id.as_str()),
             // A line this version cannot read may be a newer FlatCraft's
             // own record: it stays as it is.
             None => !raw.trim().is_empty(),
@@ -1269,5 +1271,14 @@ mod tests {
         assert!(file.lines().any(|l| l == foreign));
         assert!(file.lines().any(|l| l == removal("f")));
         assert_eq!(after.len(), 1);
+    }
+
+    #[test]
+    fn a_removal_naming_an_unreadable_result_stays_after_it() {
+        let odd = r#"{"kind":"result","record":{"schema":7},"local":{"id":"n"},"x":1}"#;
+        let (_, _, file) = compacted(&[odd.to_string(), removal("n"), result_json("a", None, 1)]);
+        let lines: Vec<&str> = file.lines().collect();
+        let at = |t: &str| lines.iter().position(|l| *l == t).unwrap();
+        assert!(at(odd) < at(&removal("n")));
     }
 }
