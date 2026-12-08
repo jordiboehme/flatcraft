@@ -13,7 +13,9 @@
 //!
 //! Everything depends on the order of the points only, never on the
 //! direction a shape faces on the mat, so a mirrored line gets mirrored
-//! dashes. Dashes are listed in path order and direction.
+//! dashes. Dashes are listed in path order and direction; the job cuts
+//! the dashes of a run one after another, from whichever end of the line
+//! the planner reaches first.
 
 use std::sync::Arc;
 

@@ -479,6 +479,9 @@ fn a_stroke_not_cut_solid_has_no_stroke_hints() {
 
 // ------------------------------------------------------------ welds, bridges and every output
 
+/// An open line from 125,5 to 5,5: drawn away from the home corner.
+const BACKWARDS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="130mm" height="10mm" viewBox="0 0 130 10"><path d="M125 5H5" fill="none" stroke="#000" stroke-width="0.2"/></svg>"##;
+
 /// An open vertical line 50 mm long, at x = 5.
 const UPRIGHT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="50mm" viewBox="0 0 10 50"><path d="M5 0V50" fill="none" stroke="#000" stroke-width="0.2"/></svg>"##;
 
@@ -722,6 +725,56 @@ fn a_perforated_outline_is_no_closed_cut() {
             "a perforated sticker is not cut out"
         );
     }
+}
+
+#[test]
+fn the_dashes_of_a_run_are_cut_in_order() {
+    let d = dirs();
+    let mut s = session(&d);
+    place(&mut s, SQUARE, 20.0, 40.0);
+    let id = place(&mut s, BACKWARDS, 10.0, 10.0);
+    set_style(&mut s, id, LineStyle::fold());
+    let dashes = pieces(&s, id);
+    assert!(dashes.len() > 20);
+    // Listed in path order, from the far end back toward the home.
+    assert!(ends(&dashes[0].path).0.x > ends(&dashes[1].path).0.x);
+    let built = flatcraft_engine::job::build(&s).unwrap();
+    let all: Vec<&flatcraft_path::Toolpath> = built
+        .plan
+        .toolpaths
+        .iter()
+        .filter(|t| t.kind == flatcraft_path::ToolpathKind::Cut)
+        .collect();
+    let at: Vec<usize> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.source.object.0 == id)
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(at.len(), dashes.len());
+    // One after the other: nothing else is cut between them.
+    assert!(
+        at.windows(2).all(|w| w[1] == w[0] + 1),
+        "one after the other"
+    );
+    // Each toolpath is one whole dash, from either of its ends.
+    let dash_of = |t: &flatcraft_path::Toolpath| -> usize {
+        let (first, last) = (t.points[0], *t.points.last().unwrap());
+        dashes
+            .iter()
+            .position(|d| {
+                let (a, b) = ends(&d.path);
+                ((a.distance(first) < 1e-6 && b.distance(last) < 1e-6)
+                    || (b.distance(first) < 1e-6 && a.distance(last) < 1e-6))
+                    && (poly_len(&t.points) - length(&d.path)).abs() < 1e-6
+            })
+            .unwrap_or_else(|| panic!("{:?} is no whole dash", t.points))
+    };
+    let order: Vec<usize> = at.iter().map(|&i| dash_of(all[i])).collect();
+    // Along the line, from whichever end the planner reaches first.
+    let forward: Vec<usize> = (0..dashes.len()).collect();
+    let backward: Vec<usize> = (0..dashes.len()).rev().collect();
+    assert!(order == forward || order == backward, "{order:?}");
 }
 
 #[test]
