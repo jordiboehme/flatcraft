@@ -1886,10 +1886,7 @@ fn panel_with(
 /// so no section header moves when the run lands.
 pub fn running_panel(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
     use super::inspector::blocks;
-    let firmware = snap
-        .plotter
-        .as_ref()
-        .is_some_and(|p| SimMode::of(p) == SimMode::Firmware);
+    let firmware = mode_of(snap) == Some(SimMode::Firmware);
     if firmware {
         ui.scope(|ui| {
             ui.disable();
@@ -2180,8 +2177,12 @@ fn compare(ui: &mut Ui, st: &mut SimState, snap: &Snapshot, t: &Tokens, actions:
     }
 }
 
-/// The mode the plotter of `snap` simulates in, if there is one.
+/// The mode the step the Cut workspace shows simulates in, if there is
+/// a plotter: a pen step is drawn by a pen, else the plotter's mode.
 pub fn mode_of(snap: &Snapshot) -> Option<SimMode> {
+    if let Some(Ok(input)) = &snap.step_input {
+        return Some(SimMode::of_input(input));
+    }
     snap.plotter.as_ref().map(SimMode::of)
 }
 

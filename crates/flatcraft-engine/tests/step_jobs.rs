@@ -531,6 +531,41 @@ fn a_pen_step_on_a_host_plotter_draws_the_tip_path() {
 }
 
 #[test]
+fn a_pen_step_is_simulated_as_a_pen() {
+    for host in [true, false] {
+        let d = dirs();
+        if host {
+            let plotters = d.config.path().join("plotters");
+            std::fs::create_dir_all(&plotters).unwrap();
+            std::fs::write(
+                plotters.join("host.toml"),
+                "id = \"host\"\nname = \"host\"\ninherits = \"file-output-gpgl-cameo2\"\nblade_offset_mm = 0.3\nknife_compensation = { Host = { offset_mm = 0.3, pivot_threshold_deg = 0.0 } }\n",
+            )
+            .unwrap();
+        }
+        let mut s = session(&d);
+        if host {
+            run(&mut s, "job.set_plotter", json!({ "id": "host" }));
+        }
+        place(&mut s, "a", SQUARE, 10.0, 10.0);
+        let b = place(&mut s, "b", SQUARE, 60.0, 10.0);
+        let pen = add_step(&mut s, "pen");
+        set_step(&mut s, &[b], pen);
+        let sim = run(&mut s, "job.simulate", json!({ "step": pen }));
+        // A pen draws where the head is: no blade trails behind it.
+        assert_eq!(sim["mode"], "pen", "host {host}: {sim}");
+        assert_eq!(sim["simulated"], true, "host {host}: {sim}");
+        assert_eq!(sim["grade"], "good", "host {host}: {sim}");
+        let corner = sim["metrics"]["max_corner_deviation_mm"].as_f64().unwrap();
+        assert!(corner < 0.05, "host {host}: {sim}");
+        assert!(
+            !sim["warnings"].to_string().contains("no knife compensation"),
+            "host {host}: {sim}"
+        );
+    }
+}
+
+#[test]
 fn a_step_with_nothing_to_cut_is_left_out() {
     let d = dirs();
     let mut s = session(&d);

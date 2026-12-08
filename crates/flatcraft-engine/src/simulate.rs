@@ -65,6 +65,16 @@ impl SimMode {
         }
     }
 
+    /// The mode of a cut of `input`: a pen step is drawn by a pen, whatever
+    /// the plotter does for a blade.
+    pub fn of_input(input: &JobInput) -> Self {
+        if input.pen() {
+            Self::Pen
+        } else {
+            Self::of(&input.plotter)
+        }
+    }
+
     /// The name agents read.
     pub fn name(self) -> &'static str {
         match self {
@@ -251,7 +261,7 @@ pub fn snapshot_step(
     let strategy = strategy.unwrap_or(input.job.primary().strategy);
     input.job.primary_mut().strategy = strategy;
     Ok(SimInput {
-        mode: SimMode::of(&input.plotter),
+        mode: SimMode::of_input(&input),
         strategy,
         key: SimKey {
             doc_id: st.id(),
@@ -272,7 +282,7 @@ pub fn snapshot_step(
 /// state at the click and the step).
 pub(crate) fn frozen_input(input: JobInput, key: SimKey, mat_light: [u8; 3]) -> SimInput {
     SimInput {
-        mode: SimMode::of(&input.plotter),
+        mode: SimMode::of_input(&input),
         strategy: key.strategy,
         key,
         input,
@@ -408,7 +418,11 @@ pub(crate) fn compute_with(
     let estimate_s = estimate_seconds(&cut, home, job.settings.speed, &TimeModel::PROVISIONAL);
     let notes = job::toolpath_notes(&job.plan, &input.objects, &input.cut_geometry());
     let mut warnings = job.warnings.clone();
-    warnings.extend(sim_warnings(mode, plotter));
+    // A pen step's tip is the pen itself: nothing trails behind the head.
+    let pen = input.pen();
+    if !pen {
+        warnings.extend(sim_warnings(mode, plotter));
+    }
     if mode != SimMode::Firmware
         && !flatcraft_core::colour::deviation_colours_read(media.color_or(mat_light))
     {
@@ -417,7 +431,7 @@ pub(crate) fn compute_with(
     let (result, display) = match mode {
         SimMode::Firmware => (None, Vec::new()),
         SimMode::Host | SimMode::Pen => {
-            let d = plotter.blade_offset_mm;
+            let d = if pen { 0.0 } else { plotter.blade_offset_mm };
             let settings = match key.grid {
                 SimGrid::Device => SimSettings::device(d, device_grid(plotter, media)),
                 SimGrid::Float => SimSettings::float(d),
