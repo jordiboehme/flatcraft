@@ -260,7 +260,23 @@ fn a_tear_off_line_is_no_neighbour() {
     set_style(&mut s, line, LineStyle::tear_off());
     let c = codes(&mut s);
     assert!(!pair(&c), "{c:?}");
-    assert!(pieces(&s, line).iter().all(|p| p.dash));
+    let dashes = pieces(&s, line);
+    assert!(dashes.iter().all(|p| p.dash));
+    // The job cuts each dash as it is: no overcut closes a gap.
+    let built = flatcraft_engine::job::build(&s).unwrap();
+    let cuts: Vec<f64> = built
+        .plan
+        .toolpaths
+        .iter()
+        .filter(|t| t.kind == flatcraft_path::ToolpathKind::Cut && t.source.object.0 == line)
+        .map(|t| t.points.windows(2).map(|w| w[0].distance(w[1])).sum())
+        .collect();
+    let want: Vec<f64> = dashes.iter().map(|d| length(&d.path)).collect();
+    assert_eq!(cuts.len(), want.len());
+    for (cut, want) in cuts.iter().zip(&want) {
+        assert!((cut - want).abs() < 1e-6, "{cut} for a {want} mm dash");
+    }
+    assert!(built.warnings.is_empty(), "{:?}", built.warnings);
 }
 
 #[test]
