@@ -2370,11 +2370,20 @@ fn scale_one(
         return scale_bridge(o, (factor, width, height), keep_aspect, alone);
     }
     let is_text = o.text.is_some();
+    // A line's box has no extent across it: a size asked there is its
+    // missing height, whichever way it is turned.
+    let is_line = matches!(
+        o.basic_shape,
+        Some(flatcraft_core::basic_shape::BasicShape::Line { .. })
+    );
     {
         let ratio =
             |target: Option<f64>, have: f64, what: &str| -> Result<Option<f64>, CommandError> {
                 match target {
                     None => Ok(None),
+                    Some(_) if have <= 1e-12 && is_line => Err(CommandError::Refused(
+                        crate::basic_shape::LINE_NO_HEIGHT.into(),
+                    )),
                     Some(_) if have <= 1e-12 => Err(CommandError::InvalidParams(format!(
                         "object {} has no {what}, so its {what} cannot be set",
                         id.0

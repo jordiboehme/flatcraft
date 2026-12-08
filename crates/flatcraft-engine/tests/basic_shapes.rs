@@ -524,3 +524,22 @@ fn linked_copies_keep_their_centres() {
     assert_eq!(shape_of(&s, copy).size(), (140.0, 20.0));
     assert!(centre(&s, copy).distance(at) < 1e-9);
 }
+
+#[test]
+fn object_scale_refuses_a_line_height() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = id_of(&add(
+        &mut s,
+        json!({ "kind": "line", "center_mm": [50, 50], "settings": { "length_mm": 30 } }),
+    ));
+    for keep in [true, false] {
+        let why = refused(
+            &mut s,
+            "object.scale",
+            json!({ "ids": [id], "height_mm": 10, "keep_aspect": keep }),
+        );
+        assert_eq!(why, LINE_NO_HEIGHT);
+    }
+    assert_eq!(shape_of(&s, id), BasicShape::Line { length_mm: 30.0 });
+}
