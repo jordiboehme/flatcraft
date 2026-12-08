@@ -715,6 +715,50 @@ fn a_projection_in_its_sources_step_is_refused() {
 }
 
 #[test]
+fn a_projected_group_in_its_sources_step_is_refused() {
+    use flatcraft_core::document::{Projection, Step, StepId};
+    let mut doc = Document::new(job());
+    doc.job
+        .steps
+        .push(Step::new(StepId(2), "Step 2", "cardstock"));
+    let mut add = |doc: &mut Document, name: &str| {
+        doc.add(
+            name.into(),
+            Source::Svg {
+                name: "a.svg".into(),
+                bytes: b"<svg/>".to_vec().into(),
+            },
+            vec![square(10.0)],
+        )
+    };
+    let a = add(&mut doc, "a");
+    let a2 = add(&mut doc, "a2");
+    let c = add(&mut doc, "c");
+    let c2 = add(&mut doc, "c2");
+    let source = doc.group(&[a, a2], "Letters".into());
+    let copy = doc.group(&[c, c2], "Copy".into());
+    // Its members are plain objects in step 2: only the group is wrong.
+    for id in [c, c2] {
+        doc.get_mut(id).unwrap().step = StepId(2);
+    }
+    doc.groups
+        .iter_mut()
+        .find(|g| g.id == copy)
+        .unwrap()
+        .projection = Some(Projection { source });
+    project::load_archive(project::to_archive(&doc, None).unwrap()).unwrap();
+    // The same group in its source's step is refused.
+    for id in [c, c2] {
+        doc.get_mut(id).unwrap().step = StepId(1);
+    }
+    let e = project::load_archive(project::to_archive(&doc, None).unwrap()).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "The project file is not valid: 'Copy' is a projection in the same step as its original."
+    );
+}
+
+#[test]
 fn a_projection_of_a_missing_object_is_refused() {
     let (mut archive, _, _) = two_step_archive();
     object_json(&mut archive, 1)["projection"]["source"] = serde_json::json!(99);

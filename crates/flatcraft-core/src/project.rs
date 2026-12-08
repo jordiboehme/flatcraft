@@ -861,11 +861,27 @@ fn check_steps(doc: &Document) -> Result<(), ProjectError> {
             }
         }
     }
+    // The step of a group is the step of its first object.
+    let tree = doc.tree();
+    let step_of = |group| {
+        tree.leaves_of(group)
+            .first()
+            .and_then(|id| doc.get(*id))
+            .map(|o| o.step)
+    };
     for g in &doc.groups {
-        if let Some(p) = &g.projection
-            && !doc.groups.iter().any(|other| other.id == p.source)
-        {
+        let Some(p) = &g.projection else {
+            continue;
+        };
+        if !doc.groups.iter().any(|other| other.id == p.source) {
             return Err(ProjectError::MissingProjectionSource {
+                name: g.name.clone(),
+            });
+        }
+        if let (Some(step), Some(source)) = (step_of(g.id), step_of(p.source))
+            && step == source
+        {
+            return Err(ProjectError::ProjectionInSourceStep {
                 name: g.name.clone(),
             });
         }
