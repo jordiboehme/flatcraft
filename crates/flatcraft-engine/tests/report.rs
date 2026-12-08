@@ -2131,3 +2131,60 @@ fn a_pen_draws_dashes_down_to_0_2_mm() {
     let c = check(&mut s);
     assert!(!has(&c, "dash_too_short"), "{c}");
 }
+
+#[test]
+fn a_step_holding_only_the_projection_shows_lines_cut_nowhere() {
+    let mut t = t();
+    let (id, _) = import(&mut t.s, "o", &square_o(10.0));
+    let (step, member) = hole_to_new_step(&mut t.s, id);
+    run(
+        &mut t.s,
+        "shape.set_line_style",
+        json!({ "id": member, "shapes": hole_ref(), "style": "none" }),
+    );
+    assert_eq!(nowhere(&t.s, id), [HOLE]);
+    let input = flatcraft_engine::job::JobInput::of_step(
+        &t.s,
+        flatcraft_core::document::StepId(u32::try_from(step).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(input.objects.len(), 1, "the step holds the projection only");
+    assert_eq!(input.cut_nowhere.len(), 1, "{:?}", input.cut_nowhere);
+    assert_eq!(input.cut_nowhere[0].issue.object_ids, vec![id]);
+}
+
+#[test]
+fn line_styles_unused_offers_object_outlines_with_a_projection() {
+    let mut t = t();
+    let (id, _) = import(&mut t.s, "o", &square_o(10.0));
+    run(
+        &mut t.s,
+        "shape.set_line_style",
+        json!({ "id": id, "shapes": hole_ref(), "style": "fold" }),
+    );
+    run(
+        &mut t.s,
+        "object.set_cut_options",
+        json!({ "ids": [id], "mode": "merged_outline" }),
+    );
+    let step = run(&mut t.s, "steps.add", json!({}))["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut t.s,
+        "object.project",
+        json!({ "ids": [id], "step": step }),
+    );
+    let c = check(&mut t.s);
+    let i = c["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["code"] == "line_styles_unused" && i["object_ids"] == json!([id]))
+        .unwrap_or_else(|| panic!("{c}"))
+        .clone();
+    assert_eq!(
+        i["fixes"][0]["label"], "Use object outlines",
+        "its own projection does not count as another object: {i}"
+    );
+}

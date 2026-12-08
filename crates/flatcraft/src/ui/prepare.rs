@@ -579,6 +579,10 @@ pub struct PrepareState {
     /// group and revision: each frame of the drag only lays the members
     /// out again (see `Snapshot::frame_preview`).
     pub frame_prepared: Option<(u64, u64, u64, FramePrepared)>,
+    /// The None lines cut in another step of every object that has any
+    /// ([`flatcraft_engine::line_styles::cut_elsewhere_all`]), for a
+    /// document and revision: read once per change, not every frame.
+    pub elsewhere: Option<(u64, u64, Arc<Elsewhere>)>,
     /// What the frame tool of an Auto-copy group prepared for its source
     /// when its drag began, for its document, source and revision: each
     /// frame of the drag only counts the copies again (see
@@ -801,6 +805,7 @@ impl Default for PrepareState {
             text_preview: Default::default(),
             words_edit: None,
             frame_prepared: None,
+            elsewhere: None,
             copy_prepared: None,
         }
     }
@@ -913,16 +918,12 @@ impl ShapeKey {
     }
 }
 
-/// Whether a line of these styles is None (not cut in its step).
-fn has_none(rs: &flatcraft_engine::line_styles::RingStyles) -> bool {
-    use flatcraft_core::line_style::LineStyle;
-    rs.object == LineStyle::None
-        || rs
-            .per_path
-            .iter()
-            .flatten()
-            .any(|(_, s)| *s == LineStyle::None)
-}
+/// Per object, its base rings that are None and cut in another step,
+/// each with that step.
+pub type Elsewhere = std::collections::HashMap<
+    flatcraft_core::document::ObjectId,
+    Vec<(usize, flatcraft_core::document::StepId)>,
+>;
 
 /// Whether `o` can have shapes to edit: not a test pattern, not a linked
 /// outline and not a picture that was never traced (as
@@ -2377,6 +2378,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         .drag
         .as_ref()
         .and_then(super::auto_group::live_frame);
+    let elsewhere_cache = &mut app.ui.prepare.elsewhere;
     let frame_prepared = &mut app.ui.prepare.frame_prepared;
     if frame_live.is_none() {
         *frame_prepared = None;
@@ -2497,14 +2499,17 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         let min_width = flatcraft_engine::commands::knife_of(&s);
         let left = flatcraft_engine::offset::links::left_out(&st.document);
         let links = OutlineLinks::of(&st.document);
-        // The objects that have a projection: only their families can cut
-        // a line in another step.
-        let projected: std::collections::HashSet<flatcraft_core::document::ObjectId> = st
-            .document
-            .objects
-            .iter()
-            .filter_map(|o| o.projection.as_ref().map(|p| p.source))
-            .collect();
+        // Read once per change of the document.
+        let elsewhere = match elsewhere_cache {
+            Some((d, rev, found)) if *d == doc_id && *rev == st.revision() => found.clone(),
+            _ => {
+                let found = Arc::new(flatcraft_engine::line_styles::cut_elsewhere_all(
+                    &st.document,
+                ));
+                *elsewhere_cache = Some((doc_id, st.revision(), found.clone()));
+                found
+            }
+        };
         for (i, o) in st.document.objects.iter().enumerate() {
             let styles = flatcraft_engine::line_styles::resolve(o);
             let (shape, shapes_pending) =
@@ -2561,18 +2566,12 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 step: o.step.0,
                 projection: o.projection.map(|p| p.source.0),
                 step_hidden: st.document.step_view.hidden.contains(&o.step),
-                line_styles: styles.clone(),
+                line_styles: styles,
                 line_style: o.line_style.clone(),
-                cut_elsewhere: if styles.as_ref().is_some_and(|rs| has_none(rs))
-                    && (o.projection.is_some() || projected.contains(&o.id))
-                {
-                    flatcraft_engine::line_styles::cut_elsewhere(&st.document, o.id)
-                        .into_iter()
-                        .map(|(r, step)| (r, step.0))
-                        .collect()
-                } else {
-                    Vec::new()
-                },
+                cut_elsewhere: elsewhere
+                    .get(&o.id)
+                    .map(|found| found.iter().map(|(r, step)| (*r, step.0)).collect())
+                    .unwrap_or_default(),
                 shape,
             });
         }

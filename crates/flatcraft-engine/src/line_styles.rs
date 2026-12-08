@@ -17,7 +17,8 @@
 //! stays None everywhere: `lines_cut_nowhere` reports it. A command that
 //! changes nothing writes nothing here.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, Weak};
 
 use flatcraft_core::document::{Document, Object, ObjectId, StepId};
 use flatcraft_core::geometry::CutPath;
@@ -158,28 +159,270 @@ fn styles_of(o: &Object, index: &ShapeIndex) -> Vec<LineStyle> {
 }
 
 /// The style of each written line of `o`; `None` when it is all Cut with
-/// no exceptions.
+/// no exceptions. Read from [`facts`], so an object that did not change
+/// is never read again.
 pub fn resolve(o: &Object) -> Option<Arc<RingStyles>> {
     if o.line_style.is_cut() && !has_own(o) {
         return None;
     }
+    facts(o).resolved.clone()
+}
+
+/// What the line styles read of one object, worked out once per state of
+/// the object ([`facts`]).
+#[derive(Debug)]
+struct Facts {
+    /// Per base ring: its path and subpath in the base.
+    rings: Vec<(usize, usize)>,
+    /// Per base ring: where it is written, its path and subpath in
+    /// `o.geometry`; `None` for a hidden ring.
+    at: Vec<Option<(usize, usize)>>,
+    /// Per base ring: its style.
+    styles: Vec<LineStyle>,
+    /// What [`resolve`] gives: `None` when it is all Cut with no
+    /// exceptions.
+    resolved: Option<Arc<RingStyles>>,
+}
+
+/// The last build's index and ring map, by address.
+type BuiltKey = (Weak<ShapeIndex>, Weak<Vec<Vec<usize>>>);
+
+/// The facts kept, by the address of the geometry they were read from.
+type FactsCache = HashMap<usize, Vec<(FactsKey, Arc<Facts>)>>;
+
+/// What [`Facts`] depend on. The `Weak`s keep the addresses of the
+/// geometry and of the last build's index and ring map from being reused
+/// while an entry names them, without keeping their contents alive.
+struct FactsKey {
+    geometry: Weak<Vec<CutPath>>,
+    /// The last build's index and ring map while the geometry is what it
+    /// wrote.
+    built: Option<BuiltKey>,
+    own: bool,
+    style: LineStyle,
+    list: Vec<LineException>,
+}
+
+impl FactsKey {
+    fn of(o: &Object) -> Self {
+        let built = o
+            .shapes
+            .as_ref()
+            .and_then(|s| s.basis.0.as_ref())
+            .filter(|b| Arc::ptr_eq(&b.written, &o.geometry))
+            .map(|b| (Arc::downgrade(&b.index), Arc::downgrade(&b.ring_map)));
+        Self {
+            geometry: Arc::downgrade(&o.geometry),
+            built,
+            own: has_own(o),
+            style: o.line_style.clone(),
+            list: o.line_styles.list.clone(),
+        }
+    }
+
+    /// True when `o` is in the state this key was made of.
+    fn fits(&self, o: &Object) -> bool {
+        let built = o
+            .shapes
+            .as_ref()
+            .and_then(|s| s.basis.0.as_ref())
+            .filter(|b| Arc::ptr_eq(&b.written, &o.geometry));
+        let same_built = match (&self.built, built) {
+            (None, None) => true,
+            (Some((index, map)), Some(b)) => {
+                std::ptr::eq(index.as_ptr(), Arc::as_ptr(&b.index))
+                    && std::ptr::eq(map.as_ptr(), Arc::as_ptr(&b.ring_map))
+            }
+            _ => false,
+        };
+        std::ptr::eq(self.geometry.as_ptr(), Arc::as_ptr(&o.geometry))
+            && same_built
+            && self.own == has_own(o)
+            && self.style == o.line_style
+            && self.list == o.line_styles.list
+    }
+}
+
+/// How many objects' facts [`FACTS`] keeps before it starts afresh.
+const FACTS_LEN: usize = 4096;
+
+/// The facts of the objects read lately, by the address of their
+/// geometry. Shared by every session in the process.
+static FACTS: Mutex<Option<FactsCache>> = Mutex::new(None);
+
+#[cfg(feature = "build-counters")]
+thread_local! {
+    static FACTS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static FAMILY_PASSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many objects' line style facts were worked out on this thread (not
+/// taken from the cache). Test instrumentation: only with the
+/// `build-counters` feature.
+#[cfg(feature = "build-counters")]
+pub fn facts_read_here() -> u64 {
+    FACTS_READ.with(std::cell::Cell::get)
+}
+
+/// How many times a family's members were read on this thread. Test
+/// instrumentation: only with the `build-counters` feature.
+#[cfg(feature = "build-counters")]
+pub fn family_passes_here() -> u64 {
+    FAMILY_PASSES.with(std::cell::Cell::get)
+}
+
+/// The facts of `o`: from the cache while it is in the same state (the
+/// same geometry, last build, styles and exceptions), else worked out and
+/// kept. The lock is not held while working them out.
+fn facts(o: &Object) -> Arc<Facts> {
+    let key = Arc::as_ptr(&o.geometry) as usize;
+    {
+        let cache = FACTS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = cache
+            .as_ref()
+            .and_then(|c| c.get(&key))
+            .and_then(|list| list.iter().find(|(k, _)| k.fits(o)))
+        {
+            return found.1.clone();
+        }
+    }
+    let made = Arc::new(work_out(o));
+    #[cfg(feature = "build-counters")]
+    FACTS_READ.with(|n| n.set(n.get() + 1));
+    let mut cache = FACTS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = cache.get_or_insert_with(HashMap::new);
+    if map.values().map(Vec::len).sum::<usize>() >= FACTS_LEN {
+        map.clear();
+    }
+    let list = map.entry(key).or_default();
+    // Another thread may have worked them out meanwhile.
+    if let Some((_, found)) = list.iter().find(|(k, _)| k.fits(o)) {
+        return found.clone();
+    }
+    list.push((FactsKey::of(o), made.clone()));
+    made
+}
+
+/// What the `lines_cut_nowhere` issues read of one object
+/// ([`nowhere_memo`]).
+struct NowhereKey {
+    id: ObjectId,
+    projection: Option<ObjectId>,
+    link: Option<flatcraft_core::document::GroupId>,
+    name: String,
+    /// Bridge, text, linked outline, test pattern.
+    kinds: [bool; 4],
+    /// Its base, which a projection is compared with its original by.
+    base: Weak<Vec<CutPath>>,
+    facts: FactsKey,
+}
+
+impl NowhereKey {
+    fn kinds(o: &Object) -> [bool; 4] {
+        [
+            o.bridge.is_some(),
+            o.text.is_some(),
+            o.offset.is_some(),
+            o.test_pattern.is_some(),
+        ]
+    }
+
+    fn of(o: &Object) -> Self {
+        Self {
+            id: o.id,
+            projection: o.projection.map(|p| p.source),
+            link: o.link_group,
+            name: o.name.clone(),
+            kinds: Self::kinds(o),
+            base: Arc::downgrade(&base_now(o)),
+            facts: FactsKey::of(o),
+        }
+    }
+
+    fn fits(&self, o: &Object) -> bool {
+        self.id == o.id
+            && self.projection == o.projection.map(|p| p.source)
+            && self.link == o.link_group
+            && self.name == o.name
+            && self.kinds == Self::kinds(o)
+            && std::ptr::eq(self.base.as_ptr(), Arc::as_ptr(&base_now(o)))
+            && self.facts.fits(o)
+    }
+}
+
+/// How many documents' issues [`NOWHERE`] keeps.
+const NOWHERE_LEN: usize = 16;
+
+/// The last `lines_cut_nowhere` issues worked out, the newest first, with
+/// what they were read from.
+type NowhereCache = Vec<(Vec<NowhereKey>, Vec<crate::report::NowhereIssue>)>;
+static NOWHERE: Mutex<NowhereCache> = Mutex::new(Vec::new());
+
+/// The `lines_cut_nowhere` issues of `doc` as `find` works them out:
+/// taken from the cache while every object is in the state they were read
+/// from (the same objects in the same order, with the same names, kinds,
+/// links, projections, geometry, styles and exceptions), so a document
+/// that did not change is not read again.
+pub(crate) fn nowhere_memo(
+    doc: &Document,
+    find: fn(&Document) -> Vec<crate::report::NowhereIssue>,
+) -> Vec<crate::report::NowhereIssue> {
+    let fits = |keys: &[NowhereKey]| {
+        keys.len() == doc.objects.len() && keys.iter().zip(&doc.objects).all(|(k, o)| k.fits(o))
+    };
+    {
+        let mut cache = NOWHERE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(k) = cache.iter().position(|(keys, _)| fits(keys)) {
+            let hit = cache.remove(k);
+            let found = hit.1.clone();
+            cache.insert(0, hit);
+            return found;
+        }
+    }
+    let found = find(doc);
+    let keys = doc.objects.iter().map(NowhereKey::of).collect();
+    let mut cache = NOWHERE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.insert(0, (keys, found.clone()));
+    cache.truncate(NOWHERE_LEN);
+    found
+}
+
+/// [`Facts`] of `o`, worked out.
+fn work_out(o: &Object) -> Facts {
     let index = index_now(o);
     let styles = styles_of(o, &index);
-    let per_path = written_rings(o, &index)
-        .into_iter()
-        .map(|subs| {
-            subs.into_iter()
-                .map(|r| {
-                    let style = styles.get(r).unwrap_or(&o.line_style).clone();
-                    (r, style)
-                })
-                .collect()
+    let written = written_rings(o, &index);
+    let mut at = vec![None; index.rings.len()];
+    for (p, subs) in written.iter().enumerate() {
+        for (sub, &r) in subs.iter().enumerate() {
+            if let Some(slot) = at.get_mut(r) {
+                *slot = Some((p, sub));
+            }
+        }
+    }
+    let resolved = (!(o.line_style.is_cut() && !has_own(o))).then(|| {
+        let per_path = written
+            .iter()
+            .map(|subs| {
+                subs.iter()
+                    .map(|&r| {
+                        let style = styles.get(r).unwrap_or(&o.line_style).clone();
+                        (r, style)
+                    })
+                    .collect()
+            })
+            .collect();
+        Arc::new(RingStyles {
+            object: o.line_style.clone(),
+            per_path,
         })
-        .collect();
-    Some(Arc::new(RingStyles {
-        object: o.line_style.clone(),
-        per_path,
-    }))
+    });
+    Facts {
+        rings: index.rings.iter().map(|r| (r.path, r.sub)).collect(),
+        at,
+        styles,
+        resolved,
+    }
 }
 
 /// The style of base ring `ring` of `o` (an index into
@@ -517,18 +760,95 @@ pub(crate) fn index_to_ring(o: &mut Object) {
 /// The family of `id`: its original first, then the original's
 /// projections in document order. Empty when `id` is not there.
 pub fn family(doc: &Document, id: ObjectId) -> Vec<ObjectId> {
-    let Some(original) = crate::projection::original(doc, id) else {
-        return doc.get(id).map(|o| vec![o.id]).unwrap_or_default();
-    };
-    let mut out = vec![original];
-    out.extend(
-        doc.objects
+    Families::of(doc).family(id)
+}
+
+/// The families of a document, read once: where each object is, its
+/// original, and the projections of each original in document order. A
+/// pass over many objects reads them with one of these instead of a
+/// search of the document per object.
+pub struct Families {
+    /// Each object's place in the document.
+    at: HashMap<ObjectId, usize>,
+    /// Per original that has any, its projections in document order.
+    projections: HashMap<ObjectId, Vec<ObjectId>>,
+    /// Per projection, its original; `None` when its chain is broken.
+    originals: HashMap<ObjectId, Option<ObjectId>>,
+}
+
+impl Families {
+    pub fn of(doc: &Document) -> Self {
+        let at: HashMap<ObjectId, usize> = doc
+            .objects
             .iter()
-            .filter(|o| o.id != original && o.projection.is_some())
-            .filter(|o| crate::projection::original(doc, o.id) == Some(original))
-            .map(|o| o.id),
-    );
-    out
+            .enumerate()
+            .map(|(i, o)| (o.id, i))
+            .collect();
+        let mut originals = HashMap::new();
+        let mut projections: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+        for o in doc.objects.iter().filter(|o| o.projection.is_some()) {
+            // As `projection::original`: a chain through objects that are
+            // there, at most as long as the document.
+            let mut now = o;
+            let mut original = None;
+            for _ in 0..=doc.objects.len() {
+                match now.projection {
+                    Some(p) => match at.get(&p.source) {
+                        Some(&i) => now = &doc.objects[i],
+                        None => break,
+                    },
+                    None => {
+                        original = Some(now.id);
+                        break;
+                    }
+                }
+            }
+            originals.insert(o.id, original);
+            if let Some(original) = original
+                && original != o.id
+            {
+                projections.entry(original).or_default().push(o.id);
+            }
+        }
+        Self {
+            at,
+            projections,
+            originals,
+        }
+    }
+
+    /// The object `id` of `doc` (the document these were read from).
+    pub fn get<'a>(&self, doc: &'a Document, id: ObjectId) -> Option<&'a Object> {
+        doc.objects.get(*self.at.get(&id)?)
+    }
+
+    /// The original of `id`: itself when it is no projection. `None` when
+    /// it is not there or its chain is broken.
+    pub fn original(&self, id: ObjectId) -> Option<ObjectId> {
+        if !self.at.contains_key(&id) {
+            return None;
+        }
+        match self.originals.get(&id) {
+            Some(original) => *original,
+            None => Some(id),
+        }
+    }
+
+    /// As [`family`].
+    pub fn family(&self, id: ObjectId) -> Vec<ObjectId> {
+        let Some(original) = self.original(id) else {
+            return if self.at.contains_key(&id) {
+                vec![id]
+            } else {
+                Vec::new()
+            };
+        };
+        let mut out = vec![original];
+        if let Some(p) = self.projections.get(&original) {
+            out.extend(p.iter().copied());
+        }
+        out
+    }
 }
 
 /// One member of a family, read once.
@@ -547,34 +867,49 @@ struct Member {
 /// The members of the family of `id`, the original first. `None` when
 /// `id` is not there.
 fn members(doc: &Document, id: ObjectId) -> Option<Vec<Member>> {
-    let ids = family(doc, id);
-    let original = doc.get(*ids.first()?)?;
-    let o_index = index_now(original);
-    let o_at = written_at(original, &o_index);
+    members_in(doc, &Families::of(doc), id)
+}
+
+/// [`members`] with the families `fam` of `doc` read already.
+fn members_in(doc: &Document, fam: &Families, id: ObjectId) -> Option<Vec<Member>> {
+    #[cfg(feature = "build-counters")]
+    FAMILY_PASSES.with(|n| n.set(n.get() + 1));
+    let ids = fam.family(id);
+    let original = fam.get(doc, *ids.first()?)?;
+    let o_facts = facts(original);
     let mut out = Vec::with_capacity(ids.len());
     for m in ids {
-        let Some(o) = doc.get(m) else { continue };
-        let index = index_now(o);
-        let at = written_at(o, &index);
-        let shown = at.iter().map(Option::is_some).collect();
+        let Some(o) = fam.get(doc, m) else { continue };
+        let f = if m == original.id {
+            o_facts.clone()
+        } else {
+            facts(o)
+        };
+        let shown = f.at.iter().map(Option::is_some).collect();
         let of_original = if m == original.id {
-            (0..o_index.rings.len()).map(Some).collect()
+            (0..f.rings.len()).map(Some).collect()
         } else if Arc::ptr_eq(&base_now(o), &original.geometry) {
-            o_at.iter()
-                .map(|w| {
-                    let (p, s) = (*w)?;
-                    index.rings.iter().position(|r| r.path == p && r.sub == s)
-                })
+            let place: HashMap<(usize, usize), usize> = f
+                .rings
+                .iter()
+                .enumerate()
+                .map(|(r, &ps)| (ps, r))
+                .rev()
+                .collect();
+            o_facts
+                .at
+                .iter()
+                .map(|w| place.get(&(*w)?).copied())
                 .collect()
         } else {
             // Not up to date with its original: no line is known there.
-            vec![None; o_index.rings.len()]
+            vec![None; o_facts.rings.len()]
         };
         out.push(Member {
             id: m,
             step: o.step,
             of_original,
-            styles: styles_of(o, &index),
+            styles: f.styles.clone(),
             shown,
         });
     }
@@ -599,7 +934,12 @@ pub fn ring_in(doc: &Document, from: ObjectId, ring: usize, to: ObjectId) -> Opt
 /// family in another step, each with the first such step. Hidden rings
 /// are left out.
 pub fn cut_elsewhere(doc: &Document, id: ObjectId) -> Vec<(usize, StepId)> {
-    let Some(members) = members(doc, id) else {
+    cut_elsewhere_in(doc, &Families::of(doc), id)
+}
+
+/// [`cut_elsewhere`] with the families `fam` of `doc` read already.
+pub fn cut_elsewhere_in(doc: &Document, fam: &Families, id: ObjectId) -> Vec<(usize, StepId)> {
+    let Some(members) = members_in(doc, fam, id) else {
         return Vec::new();
     };
     let Some(me) = members.iter().find(|m| m.id == id) else {
@@ -628,10 +968,38 @@ pub fn cut_elsewhere(doc: &Document, id: ObjectId) -> Vec<(usize, StepId)> {
     out
 }
 
+/// [`cut_elsewhere`] of every object of `doc` that has any, read with one
+/// pass over the families: only an object with a None line in a family of
+/// more than one member can have a line cut in another step.
+pub fn cut_elsewhere_all(doc: &Document) -> HashMap<ObjectId, Vec<(usize, StepId)>> {
+    let fam = Families::of(doc);
+    doc.objects
+        .iter()
+        .filter(|o| {
+            o.line_style == LineStyle::None
+                || (has_own(o)
+                    && o.line_styles
+                        .list
+                        .iter()
+                        .any(|e| e.style == LineStyle::None))
+        })
+        .filter(|o| fam.family(o.id).len() > 1)
+        .filter_map(|o| {
+            let found = cut_elsewhere_in(doc, &fam, o.id);
+            (!found.is_empty()).then_some((o.id, found))
+        })
+        .collect()
+}
+
 /// The rings of the original of `original` (hidden ones left out) that are
 /// None in every member of its family.
 pub fn cut_nowhere(doc: &Document, original: ObjectId) -> Vec<usize> {
-    let Some(members) = members(doc, original) else {
+    cut_nowhere_in(doc, &Families::of(doc), original)
+}
+
+/// [`cut_nowhere`] with the families `fam` of `doc` read already.
+pub fn cut_nowhere_in(doc: &Document, fam: &Families, original: ObjectId) -> Vec<usize> {
+    let Some(members) = members_in(doc, fam, original) else {
         return Vec::new();
     };
     let Some(first) = members.first() else {

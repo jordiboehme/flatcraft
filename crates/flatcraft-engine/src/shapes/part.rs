@@ -17,6 +17,10 @@ use super::apply::{RingEdits, bounds_of, lines_cross};
 use super::index::subpaths;
 use super::view::{base_now, index_now};
 
+/// One part: its paths, and its base rings, sorted (the order its
+/// subpaths are written in, path by path).
+pub type Part = (Vec<CutPath>, Vec<usize>);
+
 /// The most parts one object breaks into.
 pub const MAX_PARTS: usize = 500;
 
@@ -49,10 +53,8 @@ pub fn parts(o: &Object) -> Vec<Vec<CutPath>> {
 /// [`parts`], or the number of shown shapes when they make more than `max`
 /// parts. Shapes of different base paths are never one part, so with more
 /// such paths than `max` it says so before pairing any shapes.
-///
-/// Each part comes with its base rings, sorted: the order its subpaths
-/// are written in, path by path.
-pub fn parts_at_most(o: &Object, max: usize) -> Result<Vec<(Vec<CutPath>, Vec<usize>)>, usize> {
+/// Each part comes with its base rings ([`Part`]).
+pub fn parts_at_most(o: &Object, max: usize) -> Result<Vec<Part>, usize> {
     let base = base_now(o);
     let index = index_now(o);
     let edits = o.shapes.as_ref().map_or(&[][..], |s| &s.edits[..]);

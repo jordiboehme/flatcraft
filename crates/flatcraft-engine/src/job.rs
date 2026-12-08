@@ -618,6 +618,9 @@ pub struct JobObject {
     /// The style of each of its lines ([`crate::line_styles::resolve`]);
     /// `None` when every line is cut solid.
     pub line_styles: Option<Arc<crate::line_styles::RingStyles>>,
+    /// The original it projects (see `object.project`), itself when it is
+    /// no projection: the objects of one family share it.
+    pub original: ObjectId,
 }
 
 /// The shape edits of an object as the hints read them.
@@ -1130,6 +1133,7 @@ impl JobInput {
     pub(crate) fn objects_of(doc: &Document) -> Vec<JobObject> {
         let tops = doc.tree().top_of_each();
         let left = crate::offset::links::left_out(doc);
+        let families = crate::line_styles::Families::of(doc);
         doc.objects
             .iter()
             .map(|o| JobObject {
@@ -1163,6 +1167,7 @@ impl JobInput {
                 basic_shape: o.basic_shape.is_some(),
                 bridge: o.bridge.as_ref().map(crate::bridge::BridgeFacts::of),
                 line_styles: crate::line_styles::resolve(o),
+                original: families.original(o.id).unwrap_or(o.id),
             })
             .collect()
     }
@@ -1333,18 +1338,16 @@ impl JobInput {
                 o.cut.mode = flatcraft_core::document::CutMode::AllLines;
             }
         }
-        let mut input = Self::from_parts(&one, plotter, material);
-        // The step alone cannot tell which lines another step cuts.
-        input.cut_nowhere = report::cut_nowhere_issues(doc)
+        // The step alone cannot tell which lines another step cuts: the
+        // issues are read from the whole document, each shown in the step
+        // of any member of its family.
+        let in_step: std::collections::HashSet<ObjectId> =
+            one.objects.iter().map(|o| o.id).collect();
+        let nowhere = report::cut_nowhere_issues(doc)
             .into_iter()
-            .filter(|n| {
-                n.issue
-                    .object_ids
-                    .iter()
-                    .any(|id| input.objects.iter().any(|o| o.id.0 == *id))
-            })
+            .filter(|n| n.family.iter().any(|m| in_step.contains(m)))
             .collect();
-        input
+        Self::with_nowhere(&one, plotter, material, nowhere)
     }
 
     /// True if the input's step is a pen step: it draws every visible
@@ -1364,6 +1367,17 @@ impl JobInput {
     /// takes it. A job of a document of several steps is built step by
     /// step from [`JobInput::for_step`].
     pub fn from_parts(doc: &Document, plotter: PlotterProfile, material: &MaterialProfile) -> Self {
+        Self::with_nowhere(doc, plotter, material, report::cut_nowhere_issues(doc))
+    }
+
+    /// [`JobInput::from_parts`] with the `lines_cut_nowhere` issues
+    /// `cut_nowhere` read already.
+    fn with_nowhere(
+        doc: &Document,
+        plotter: PlotterProfile,
+        material: &MaterialProfile,
+        cut_nowhere: Vec<report::NowhereIssue>,
+    ) -> Self {
         let material = material.for_plotter(&plotter.id);
         let mut mirror =
             crate::mirror::MirrorFacts::of(doc, |id| id == material.id && material.cut_from_back);
@@ -1403,7 +1417,7 @@ impl JobInput {
             cut: CutSeed::default(),
             mirror,
             cut_mirror: None,
-            cut_nowhere: report::cut_nowhere_issues(doc),
+            cut_nowhere,
         }
     }
 

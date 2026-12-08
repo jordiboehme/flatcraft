@@ -810,7 +810,7 @@ pub struct BreakApartParams {
 
 /// The parts of `o`, or why it cannot be broken apart: the checks of
 /// [`target`], then one part only or more than [`MAX_PARTS`].
-fn breakable(o: &Object) -> Result<Vec<(Vec<CutPath>, Vec<usize>)>, String> {
+fn breakable(o: &Object) -> Result<Vec<crate::shapes::part::Part>, String> {
     if o.test_pattern.is_some() {
         return Err(PATTERN.into());
     }
@@ -863,7 +863,7 @@ struct Breaking {
 /// The parts of `o` built and imported, numbered in reading order: by the
 /// placed box of each part's paths (stroke not counted), its top-left
 /// rounded to 0.01 mm, top first, then left.
-fn plan(o: &Object, parts: Vec<(Vec<CutPath>, Vec<usize>)>) -> Result<Breaking, CommandError> {
+fn plan(o: &Object, parts: Vec<crate::shapes::part::Part>) -> Result<Breaking, CommandError> {
     let placement = o.transform.affine(o.local_bounds);
     let mut out = Vec::with_capacity(parts.len());
     let mut corners = Vec::with_capacity(parts.len());

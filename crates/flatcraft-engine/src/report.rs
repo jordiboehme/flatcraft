@@ -1430,8 +1430,8 @@ fn dash_too_short(input: &JobInput, o: &JobObject, shared: &[u64]) -> Option<Iss
 /// `line_styles_unused`: per-line styles of an object in Merged or Visible
 /// outline, which cut only the object's own style. "Use object outlines"
 /// is offered only when the object is alone: its box meets the box of no
-/// other shown, cut object (bridges and its own linked outlines left
-/// out). Then it welds with nothing, and after the fix it overlaps
+/// other shown, cut object (bridges, its own linked outlines and the
+/// members of its own family, its original and projections, left out). Then it welds with nothing, and after the fix it overlaps
 /// nothing, so no `objects_overlap` asks to merge it again.
 fn line_styles_unused(
     input: &JobInput,
@@ -1452,6 +1452,7 @@ fn line_styles_unused(
         let b = b.inflate(tol, tol);
         !input.objects.iter().any(|x| {
             x.id != o.id
+                && x.original != o.original
                 && x.visible
                 && x.cut_enabled
                 && !crate::bridge::is_bridge(x)
@@ -1524,33 +1525,54 @@ pub fn nowhere_for(found: &[NowhereIssue], ids: Option<&[ObjectId]>) -> Vec<Issu
 ///   as a cut).
 pub fn cut_nowhere_issues(doc: &flatcraft_core::document::Document) -> Vec<NowhereIssue> {
     use flatcraft_core::line_style::LineStyle;
-    use std::collections::BTreeMap;
-    // The originals of the objects with a None line: no other can have
-    // one cut nowhere.
-    let mut originals: Vec<ObjectId> = Vec::new();
-    for o in &doc.objects {
-        let none = o.line_style == LineStyle::None
+    // Only a None line can be cut nowhere.
+    let none = doc.objects.iter().any(|o| {
+        o.line_style == LineStyle::None
             || o.line_styles
                 .list
                 .iter()
-                .any(|e| e.style == LineStyle::None);
-        if !none {
-            continue;
-        }
-        if let Some(original) = crate::projection::original(doc, o.id)
-            && !originals.contains(&original)
-        {
-            originals.push(original);
-        }
-    }
-    if originals.is_empty() {
+                .any(|e| e.style == LineStyle::None)
+    });
+    if !none {
         return Vec::new();
+    }
+    crate::line_styles::nowhere_memo(doc, find_cut_nowhere)
+}
+
+/// [`cut_nowhere_issues`], worked out.
+fn find_cut_nowhere(doc: &flatcraft_core::document::Document) -> Vec<NowhereIssue> {
+    use flatcraft_core::line_style::LineStyle;
+    use std::collections::BTreeMap;
+    // The originals of the objects with a None line: no other can have
+    // one cut nowhere.
+    let none = |o: &flatcraft_core::document::Object| {
+        o.line_style == LineStyle::None
+            || o.line_styles
+                .list
+                .iter()
+                .any(|e| e.style == LineStyle::None)
+    };
+    if !doc.objects.iter().any(none) {
+        return Vec::new();
+    }
+    let fam = crate::line_styles::Families::of(doc);
+    let originals: std::collections::BTreeSet<ObjectId> = doc
+        .objects
+        .iter()
+        .filter(|o| none(o))
+        .filter_map(|o| fam.original(o.id))
+        .collect();
+    let mut linked: BTreeMap<flatcraft_core::document::GroupId, Vec<ObjectId>> = BTreeMap::new();
+    for o in &doc.objects {
+        if let Some(g) = o.link_group {
+            linked.entry(g).or_default().push(o.id);
+        }
     }
     let mut nowhere: BTreeMap<ObjectId, Vec<usize>> = BTreeMap::new();
     let mut rings_of = |id: ObjectId| {
         nowhere
             .entry(id)
-            .or_insert_with(|| crate::line_styles::cut_nowhere(doc, id))
+            .or_insert_with(|| crate::line_styles::cut_nowhere_in(doc, &fam, id))
             .clone()
     };
     let mut out: Vec<(
@@ -1566,7 +1588,7 @@ pub fn cut_nowhere_issues(doc: &flatcraft_core::document::Document) -> Vec<Nowhe
         if rings.is_empty() {
             continue;
         }
-        let family = crate::line_styles::family(doc, o.id);
+        let family = fam.family(o.id);
         if let Some(g) = o.link_group
             && let Some((_, _, n)) = out
                 .iter_mut()
@@ -1576,7 +1598,10 @@ pub fn cut_nowhere_issues(doc: &flatcraft_core::document::Document) -> Vec<Nowhe
             n.family.extend(family);
             continue;
         }
-        let members = doc.members(o.id);
+        let members = match o.link_group {
+            Some(g) => linked.get(&g).cloned().unwrap_or_default(),
+            None => vec![o.id],
+        };
         let shared: Vec<u64> = members.iter().map(|m| m.0).collect();
         // A linked copy cuts one of these lines in a step of its own.
         let elsewhere = members.iter().filter(|&&m| m != o.id).any(|&m| {
@@ -1584,7 +1609,7 @@ pub fn cut_nowhere_issues(doc: &flatcraft_core::document::Document) -> Vec<Nowhe
             rings.iter().any(|r| !theirs.contains(r))
         });
         let whole = family.iter().all(|&m| {
-            doc.get(m).is_none_or(|x| {
+            fam.get(doc, m).is_none_or(|x| {
                 x.line_style == LineStyle::None
                     && (x.text.is_some() || x.line_styles.list.is_empty())
             })
