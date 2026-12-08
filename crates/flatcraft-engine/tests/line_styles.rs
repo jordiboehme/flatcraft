@@ -1087,4 +1087,23 @@ fn an_unusable_file_dash_is_cut_with_a_warning() {
         issue["hint"],
         "Give the dashes a length in your drawing app, or pick a line style here."
     );
+    // One such line has a message of its own.
+    let svg = two_lines(r#"stroke-dasharray="0 2""#, "");
+    let r = run(
+        &mut s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "line" }),
+    );
+    let issue = r["report"]["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["code"] == "dashes_unusable")
+        .unwrap_or_else(|| panic!("{r}"))
+        .clone();
+    assert_eq!(issue["paths"], 1);
+    assert_eq!(
+        issue["message"],
+        "'line': 1 dashed line has a dash FlatCraft cannot cut (zero or shorter than 0.1 mm), so it is cut as a whole line."
+    );
 }

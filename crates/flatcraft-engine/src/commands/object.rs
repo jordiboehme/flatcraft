@@ -49,6 +49,7 @@ pub(crate) fn warning_text(w: &ImportWarning) -> String {
             format!("{count} embedded images were skipped; only vector paths are cut")
         }
         ImportWarning::NoPaths => "the file has no visible paths, so nothing will be cut".into(),
+        ImportWarning::DashesUnusable { count: 1 } => "1 dashed line has a dash FlatCraft cannot cut (zero or shorter than 0.1 mm), so it is cut as a whole line".into(),
         ImportWarning::DashesUnusable { count } => format!(
             "{count} dashed lines have a dash FlatCraft cannot cut (zero or shorter than 0.1 mm), so they are cut as whole lines"
         ),
@@ -3598,6 +3599,10 @@ mod tests {
         assert_eq!(
             one(ImportWarning::ImagesSkipped { count: 1 }),
             "1 embedded image was skipped; only vector paths are cut"
+        );
+        assert_eq!(
+            one(ImportWarning::DashesUnusable { count: 1 }),
+            "1 dashed line has a dash FlatCraft cannot cut (zero or shorter than 0.1 mm), so it is cut as a whole line"
         );
         assert_eq!(
             one(ImportWarning::DashesUnusable { count: 2 }),

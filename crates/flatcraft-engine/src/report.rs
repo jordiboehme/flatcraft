@@ -223,7 +223,7 @@ impl Code {
             Code::MissingFont => "Missing font",
             Code::ClipIgnored => "Clip or mask ignored",
             Code::ImagesSkipped => "Pictures skipped",
-            Code::DashesUnusable => "Dashes too short to cut",
+            Code::DashesUnusable => "Dashes FlatCraft cannot cut",
             Code::NoPaths => "No paths",
             Code::NothingTraced => "Nothing traced",
             Code::TraceDownscaled => "Traced at a lower resolution",
