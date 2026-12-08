@@ -767,6 +767,34 @@ pub fn snap_point(p: Point, scene: &Scene) -> Snapped {
     snap_move(Rect::from_points(p, p), scene)
 }
 
+/// Snaps the free corner of a box being drawn from `anchor`: the box edge
+/// the corner is on goes to object edges and centres, the mat edges and the
+/// grid, and its size to the sizes of other objects (half sizes when the
+/// box grows from its centre). Each axis on its own.
+pub fn snap_corner(anchor: Point, corner: Point, centre: bool, scene: &Scene) -> Snapped {
+    let axis = |a: Axis| {
+        let (at, from) = match a {
+            Axis::X => (corner.x, anchor.x),
+            Axis::Y => (corner.y, anchor.y),
+        };
+        let feature = if at < from {
+            Feature::Start
+        } else {
+            Feature::End
+        };
+        let extra: Vec<(Feature, Line)> =
+            size_lines(a, at, from, centre, scene.tolerance_mm, scene.index)
+                .into_iter()
+                .map(|l| (feature, l))
+                .collect();
+        snap_axis(a, &[Moving { feature, at }], &extra, scene)
+    };
+    Snapped {
+        x: axis(Axis::X),
+        y: axis(Axis::Y),
+    }
+}
+
 /// A handle drag as `canvas::stretch` gives it, before the snap: the box at
 /// the press, the fixed point, the raw factors, and which axes the handle
 /// changes.

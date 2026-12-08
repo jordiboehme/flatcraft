@@ -822,3 +822,59 @@ fn the_row_of_a_box_is_the_one_equal_spacing_reads() {
         vec![Rect::new(0.0, 0.0, 20.0, 10.0)]
     );
 }
+
+#[test]
+fn a_drawn_corner_snaps_to_an_object_edge() {
+    let idx = TargetIndex::new(vec![cand(1, Rect::new(40.0, 200.0, 70.0, 230.0))], None);
+    let s = snap_corner(
+        Point::new(0.0, 0.0),
+        Point::new(39.8, 10.0),
+        false,
+        &scene(&idx, None),
+    );
+    let x = s.x.unwrap();
+    assert!(close(x.offset, 0.2));
+    assert_eq!(x.matches[0].line.kind, Kind::ObjectEdge);
+    assert_eq!(x.matches[0].moving, Feature::End);
+    assert!(s.y.is_none());
+}
+
+#[test]
+fn a_drawn_box_matches_a_size() {
+    let idx = TargetIndex::new(vec![cand(1, Rect::new(500.0, 500.0, 530.0, 560.0))], None);
+    let s = snap_corner(
+        Point::new(100.0, 100.0),
+        Point::new(129.9, 120.0),
+        false,
+        &scene(&idx, None),
+    );
+    let x = s.x.unwrap();
+    assert!(close(x.offset, 0.1));
+    assert!(x.matches.iter().any(|m| m.line.kind == Kind::MatchingSize));
+}
+
+#[test]
+fn from_the_centre_matches_half_sizes() {
+    let idx = TargetIndex::new(vec![cand(1, Rect::new(500.0, 500.0, 530.0, 560.0))], None);
+    let s = snap_corner(
+        Point::new(100.0, 100.0),
+        Point::new(114.9, 120.0),
+        true,
+        &scene(&idx, None),
+    );
+    let x = s.x.unwrap();
+    assert!(close(x.offset, 0.1));
+    assert!(x.matches.iter().any(|m| m.line.kind == Kind::MatchingSize));
+}
+
+#[test]
+fn nothing_in_reach_does_not_snap() {
+    let idx = TargetIndex::new(vec![cand(1, Rect::new(500.0, 500.0, 530.0, 560.0))], None);
+    let s = snap_corner(
+        Point::new(100.0, 100.0),
+        Point::new(150.0, 140.0),
+        false,
+        &scene(&idx, None),
+    );
+    assert!(s.x.is_none() && s.y.is_none());
+}
