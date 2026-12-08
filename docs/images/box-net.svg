@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="150mm" height="90mm" viewBox="0 0 150 90">
+<!-- A small gift box, flat: four sides, a glue flap, a flap above and below each side.
+     The outline is cut, every other line is a line of its own (shape 1 and on). -->
+<path d="M10 20L13 5H42L45 20L48 5H77L80 20L83 5H112L115 20L118 5H147L150 20V70L147 85H118L115 70L112 85H83L80 70L77 85H48L45 70L42 85H13L10 70L0 64V26Z" fill="#000"/>
+<g fill="none" stroke="#000" stroke-width="0.3">
+<!-- The folds between the sides and the glue flap. -->
+<path d="M10 20V70"/>
+<path d="M45 20V70"/>
+<path d="M80 20V70"/>
+<path d="M115 20V70"/>
+<!-- The folds of the top flaps. -->
+<path d="M10 20H45"/>
+<path d="M45 20H80"/>
+<path d="M80 20H115"/>
+<path d="M115 20H150"/>
+<!-- The folds of the bottom flaps. -->
+<path d="M10 70H45"/>
+<path d="M45 70H80"/>
+<path d="M80 70H115"/>
+<path d="M115 70H150"/>
+<!-- A tear strip all round the box. -->
+<path d="M10 42H150"/>
+<path d="M10 48H150"/>
+<!-- Where the glue goes: a guide only, not cut. -->
+<path d="M5 30V60"/>
+</g>
+</svg>

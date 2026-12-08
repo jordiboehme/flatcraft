@@ -1,8 +1,8 @@
 # Website screenshots
 
 The website shows app screenshots in the visitor's theme. Every slot has a light and a dark file.
-Until the real screenshots exist, each slot holds a labelled SVG placeholder in `site/assets/shots/`.
-This page lists every slot, so a capture recipe only has to fill them.
+Each slot holds the screenshots in `site/assets/shots/`. This page lists every slot and what it
+shows.
 
 ## How a slot works
 
@@ -44,7 +44,7 @@ of the window, or the window made that small. Light means the app's Light theme,
 | `mat` | `mat-light`, `mat-dark` | 800 x 500 / 1600 x 1000 | Tools card 04 "Snap to what matters." | A drag in progress snapping to an object edge or centre, with the guide lines showing, the mat grid behind. |
 | `weeding` | `weeding-light`, `weeding-dark` | 800 x 500 / 1600 x 1000 | Tools card 05 "Weeding planned." | Canvas close-up with the weed box and weed lines on (the `window-star` or `pantry-labels` sample). |
 | `materials` | `materials-light`, `materials-dark` | 800 x 500 / 1600 x 1000 | Tools card 06 "A material database." | The material database: materials with their cut resistance (0 to 1), the force and speed for the active machine, and the share button. |
-| `line-styles` | `line-styles-light`, `line-styles-dark` | 800 x 500 / 1600 x 1000 | Tools card "Fold here, tear there." | A box net with a fold line and a perforation, the line style set in the inspector. |
+| `line-styles` | `line-styles-light`, `line-styles-dark` | 800 x 500 / 1600 x 1000 | Tools card "Fold here, tear there." | A small gift box net (`docs/images/box-net.svg`) imported as one object: the outline Cut, the folds Fold, the two edges of a tear strip Tear-off and a glue guide None (dotted). Inside the object the fold lines of two top flaps are picked, and the inspector's Line style row says Fold. A crop of the right of the window. Made by `site_shots`, see `docs/images/README.md`. |
 | `test-toggle` | `test-toggle-light`, `test-toggle-dark` (`.webp`, `.png` still) | 960 x 600 | Test patterns, left picture | Animated: a Quick check selected in Prepare, clicks on its switches and presets in the inspector, the tests re-packing on the mat after each click. Made by `site_animations`, see `docs/images/README.md`. |
 | `test-resize` | `test-resize-light`, `test-resize-dark` (`.webp`, `.png` still) | 960 x 600 | Test patterns, right picture | Animated: a tall test pattern whose bottom handle is dragged up, the tests re-packing into a thin strip across the mat. Made by `site_animations`. |
 | `sample-gift-tags` | `sample-gift-tags-light`, `-dark` | 800 x 500 / 1600 x 1000 | Samples, "Gift tags." | The `gift-tags` sample opened from Home, canvas only. |

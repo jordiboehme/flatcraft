@@ -95,6 +95,7 @@ README and to this table.
 | `sample-gift-tags`, `sample-iron-on-shirt`, `sample-stencil` | The samples in Prepare |
 | `text` | "Hello" in IBM Plex Sans SemiBold at 30 mm, cut as an Outline, and below it the same word drawn as a Centre line, selected, so its letters show faint and the Text section is open. The shots use the shipped fonts and one test font only, never this computer's |
 | `steps` | A sticker sheet in two steps on vinyl: step 1 "Kiss cut" (blade setting 3) holds the planet (drawn by the test) and the traced rocket, step 2 "Cut through" (blade setting 6, with a note) holds their projections with a 3 mm outline around them. Step 2 is active, so its borders lie on top and step 1 is dimmed. Nothing is selected, so the right panel shows the step's settings |
+| `line-styles` | A crop of 800 x 500 of the right of the window. A small gift box net, read from `box-net.svg` in this folder, as one object: the outline Cut, the folds between the sides and of the flaps Fold, the two edges of a tear strip Tear-off and a glue guide None, drawn dotted. Inside the object the fold lines of two top flaps are picked, so the inspector's Line style row says Fold |
 
 `site_animations` writes the animated slots: `site/assets/shots/<slot>-light.webp` and
 `<slot>-dark.webp`, each with its still `<slot>-light.png` and `<slot>-dark.png` (the last frame),

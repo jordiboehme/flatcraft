@@ -1349,6 +1349,13 @@ fn inspector_field(h: &AppHarness, label: &str) -> egui::Rect {
 /// Returns the crop.
 fn canvas_at_crop(h: &mut AppHarness) -> egui::Rect {
     let crop = film_crop();
+    canvas_from(h, crop);
+    crop
+}
+
+/// A real drag of the Objects panel's edge makes the canvas start at the
+/// left edge of `crop`.
+fn canvas_from(h: &mut AppHarness, crop: egui::Rect) {
     let edge = app(h).ui.prepare.canvas_rect.min.x - 2.0;
     let y = app(h).ui.prepare.canvas_rect.center().y;
     let to = crop.min.x - 1.0;
@@ -1367,7 +1374,6 @@ fn canvas_at_crop(h: &mut AppHarness) -> egui::Rect {
         (left - to).abs() <= 2.0,
         "the canvas starts at {left}, not at {to}"
     );
-    crop
 }
 
 /// The Auto-copy group: one small gift tag, selected. Auto-copy group in
@@ -2073,6 +2079,136 @@ fn steps_card(theme: Theme, out: Out) {
     put(&mut h, out, theme);
 }
 
+/// The size of the cropped website cards, in points.
+const CARD: [f32; 2] = [800.0, 500.0];
+
+/// Renders `crop` of the window (screen points, the harness margin
+/// included) to `site/assets/shots/<name>-<theme>.png`.
+fn save_site_crop(h: &mut AppHarness, name: &str, theme: Theme, crop: egui::Rect) {
+    let theme = match theme {
+        Theme::Dark => "dark",
+        _ => "light",
+    };
+    let (w, ht, raw) = steady(h);
+    let x0 = crop.min.x as u32;
+    let y0 = crop.min.y as u32;
+    let (cw, ch) = (crop.width() as u32, crop.height() as u32);
+    assert!(
+        x0 >= MARGIN && y0 >= MARGIN && x0 + cw <= w - MARGIN && y0 + ch <= ht - MARGIN,
+        "the crop {crop:?} leaves the window"
+    );
+    let mut data = Vec::with_capacity((cw * ch * 4) as usize);
+    for y in y0..y0 + ch {
+        let start = ((y * w + x0) * 4) as usize;
+        data.extend_from_slice(&raw[start..start + (cw * 4) as usize]);
+    }
+    let size = tiny_skia::IntSize::from_wh(cw, ch).unwrap();
+    let pixmap = tiny_skia::Pixmap::from_vec(data, size).unwrap();
+    let dir = site_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    pixmap
+        .save_png(dir.join(format!("{name}-{theme}.png")))
+        .unwrap();
+}
+
+/// Line styles: a gift box net (`docs/images/box-net.svg`) imported as
+/// one object. Its outline is cut, the folds between the sides and of the
+/// flaps are Fold, the two edges of the tear strip are Tear-off and the
+/// glue guide is None, so it shows dotted. Inside the object the fold
+/// lines of two top flaps are picked, so the inspector's Line style row
+/// says Fold. An 800 x 500 crop of the right of the window, the row in it.
+fn line_styles_card(theme: Theme) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    let svg = std::fs::read_to_string(out_dir().join("box-net.svg")).unwrap();
+    let id = run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "Gift box" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [id], "center_mm": [130.0, 110.0] }),
+    );
+    // The outline and 15 lines, in the order of the file.
+    let shapes = run(&s, "object.shapes", json!({ "id": id }));
+    assert_eq!(shapes["shapes"].as_array().unwrap().len(), 16, "{shapes}");
+    let lines = |r: std::ops::RangeInclusive<usize>| -> Vec<Value> {
+        r.map(|n| json!({ "shape": n })).collect()
+    };
+    let style = |shapes: Vec<Value>, style: &str| {
+        run(
+            &s,
+            "shape.set_line_style",
+            json!({ "id": id, "shapes": shapes, "style": style }),
+        );
+    };
+    // object.shapes counts from 1: the outline is shape 1.
+    style(lines(2..=13), "fold");
+    // A bit longer than the preset, so the gaps show at this zoom.
+    run(
+        &s,
+        "shape.set_line_style",
+        json!({
+            "id": id,
+            "shapes": lines(14..=15),
+            "style": "tear_off",
+            "cut_mm": 3,
+            "gap_mm": 1,
+        }),
+    );
+    style(lines(16..=16), "none");
+    run(&s, "object.select", json!({ "ids": [id] }));
+    // Hints folded, so the Cut section sits higher.
+    s.lock()
+        .unwrap()
+        .prefs
+        .panel_sections
+        .insert(flatcraft::ui::inspector::object::HINTS.into(), false);
+    let net = bounds_of(&s, id);
+    let path = dir.path().join("Gift box.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
+    let mut h = harness(&dir, s);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    settle(&mut h);
+    // Inside the object, with the fold lines of two top flaps picked.
+    let ctx = h.ctx.clone();
+    let doc_id = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx).doc_id;
+    flatcraft::ui::inside::enter(&mut app_mut(&mut h).ui.prepare, doc_id, id, Vec::new());
+    settle(&mut h);
+    for (n, toggle) in [(7, false), (8, true)] {
+        let ctx = h.ctx.clone();
+        let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+        let r = flatcraft_core::shapes::ShapeRef {
+            shape: n,
+            hole: None,
+        };
+        flatcraft::ui::inside::click_shape(&mut app_mut(&mut h).ui.prepare, &snap, r, toggle);
+        settle(&mut h);
+    }
+    let row = inspector_field(&h, flatcraft::ui::line_style::ROW);
+    let x0 = MARGIN as f32 + WINDOW[0] - CARD[0];
+    // From the canvas's top, so the banner of the inside shows whole.
+    let y0 = app(&h).ui.prepare.canvas_rect.min.y.round();
+    let crop = egui::Rect::from_min_size(egui::pos2(x0, y0), egui::vec2(CARD[0], CARD[1]));
+    assert!(
+        crop.contains_rect(row),
+        "the Line style row {row:?} in {crop:?}"
+    );
+    // The canvas starts at the crop, so the banner of the inside shows whole.
+    canvas_from(&mut h, crop);
+    // The net fills the part of the canvas in the crop.
+    let canvas = app(&h).ui.prepare.canvas_rect;
+    let seen = canvas.intersect(crop);
+    let px = (seen.width() / (net.width() as f32 * 1.15))
+        .min(seen.height() / (net.height() as f32 * 1.4));
+    view_on(&mut h, net.center(), seen.center(), px);
+    save_site_crop(&mut h, "line-styles", theme, crop);
+}
+
 #[test]
 #[ignore = "renders the README screenshots: cargo xtask readme-shots"]
 fn readme_shots() {
@@ -2101,6 +2237,7 @@ fn site_shots() {
         sample(theme, "stencil", Out::Site("sample-stencil"));
         text_card(theme, Out::Site("text"));
         steps_card(theme, Out::Site("steps"));
+        line_styles_card(theme);
     }
 }
 
