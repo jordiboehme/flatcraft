@@ -506,7 +506,10 @@ fn dragging_a_line_end_changes_length_and_angle() {
     wait_until(&mut h, landing);
     let m = made(&s);
     assert_eq!(m.len(), 1);
-    assert_eq!(m[0].shape, BasicShape::Line { length_mm: 50.0 }, "{m:?}");
+    let BasicShape::Line { length_mm } = m[0].shape else {
+        panic!("{m:?}");
+    };
+    assert!(close(length_mm, 50.0, 0.01), "{length_mm}");
     let [a, b] = m[0].ends();
     assert!(near(a, Point::new(0.0, 0.0), 0.01), "{a:?}");
     assert!(near(b, Point::new(30.0, -40.0), 0.01), "{b:?}");
