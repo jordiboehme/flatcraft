@@ -104,8 +104,11 @@ impl Mapping {
         let n = p.len();
         if v < p[0].0 {
             let d = (p[1].1 - p[0].1) / (p[1].0 - p[0].0);
+            // The outer slope, but never below the straight line to the origin:
+            // still rising, always above zero (the fit takes ln of it).
+            let linear = p[0].1 + d * (v - p[0].0);
             return Translated {
-                value: p[0].1 + d * (v - p[0].0),
+                value: linear.max(p[0].1 * v / p[0].0),
                 extrapolated: true,
             };
         }

@@ -175,3 +175,36 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn extrapolation_below_the_first_anchor_stays_positive_and_rising() {
+    // The outer slope (15.3 g per unit) would reach below zero at unit 1.
+    let m = Mapping::force(&force_axis(
+        &[(10, 20.0), (16, 112.0), (33, 231.0)],
+        [1, 33],
+    ))
+    .unwrap();
+    let mut prev = 0.0;
+    for i in 10..=100 {
+        let t = m.forward(f64::from(i) / 10.0);
+        assert!(t.value > prev, "not rising at {i}");
+        assert!(i >= 100 || t.extrapolated);
+        prev = t.value;
+    }
+    assert!(m.forward(1.0).value > 0.0);
+    for u in 1..=33 {
+        let inv = m.inverse(m.forward(f64::from(u)).value);
+        assert_eq!(
+            inv,
+            Inverse {
+                unit: u,
+                clip: None
+            },
+            "unit {u}"
+        );
+    }
+    let Clip::Below { bottom, .. } = m.inverse(0.5).clip.unwrap() else {
+        panic!("expected a Below clip")
+    };
+    assert!(bottom > 0.0);
+}
