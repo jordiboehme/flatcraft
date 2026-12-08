@@ -145,12 +145,15 @@ fn check_tab(h: &mut AppHarness, tab: &str, width: f32) -> usize {
                 h.get_by_label(option).click();
                 h.run_plan();
             }
+            // The chevron of the Shapes split button has no row: the six
+            // shapes are its rows.
             let want: Vec<&Tool> = g
                 .tools()
                 .filter(|t| match t.option() {
                     Some(o) => o == tools::AlignTo::of(to_area),
                     None => true,
                 })
+                .filter(|t| t.act != tools::Act::ShapesMenu)
                 .collect();
             for t in want {
                 assert!(
@@ -228,6 +231,8 @@ fn the_default_pins_are_the_buttons_the_ribbon_had() {
                 "Import",
                 "Trace",
                 "Text",
+                // The chevron part of the Shapes split button.
+                "Shapes",
                 "Test pattern",
                 "Bridge",
                 // The chevron part of the Bridge split button.
@@ -406,9 +411,10 @@ fn resizing_settles_without_flipping() {
         seen.push((w, level));
     }
     assert_eq!(seen.last().unwrap().1, wide, "{seen:?}");
-    // With every action pinned, Arrange is its tile at 1920 pt: the
-    // Create group, with its Bridge split button, took its room.
-    assert_eq!(seen[0].1, Some(Level::Folded(2)), "{seen:?}");
+    // With every action pinned, Create shows its icons and Arrange is its
+    // tile at 1920 pt: the Create group, with its Bridge and Shapes split
+    // buttons and the six shapes, took its room.
+    assert_eq!(seen[0].1, Some(Level::Folded(3)), "{seen:?}");
     assert_ne!(seen[5].1, Some(Level::Full), "{seen:?}");
 }
 
@@ -459,9 +465,9 @@ fn a_field_that_shrinks_back_lets_the_ribbon_grow_again() {
     let s = session(&dir);
     let a = import_square(&s);
     select(&s, &[a]);
-    let mut h = sized(&dir, s.clone(), 1400.0);
+    let mut h = sized(&dir, s.clone(), 1500.0);
     show_tab(&mut h, "Layout");
-    let mut w = 1400.0;
+    let mut w = 1500.0;
     while w > 600.0 {
         h.set_size(egui::vec2(w - 10.0, 900.0));
         h.run_plan();

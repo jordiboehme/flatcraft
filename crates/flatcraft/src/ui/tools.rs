@@ -21,6 +21,7 @@ use super::icons::Icon;
 use super::prepare::{ObjView, PrepareState, RibbonTab, Snapshot};
 use super::rails::SidePanel;
 use super::{Action, ribbon};
+use flatcraft_core::basic_shape::BasicKind;
 use flatcraft_engine::commands::group::ReorderTo;
 
 /// A group of the ribbon.
@@ -63,7 +64,7 @@ pub const GROUPS: [GroupDef; 9] = [
         title: "Files",
         icon: Icon::FolderOpen,
         description: "Bring designs onto the mat: SVG files (the drawing format most design apps save), PDF files, pictures to trace. An imported object stays linked to its file: change the file in another app, then Reload reads it again. Export saves your design as a file.",
-        fold: fold(6, Some(9)),
+        fold: fold(7, Some(10)),
     },
     GroupDef {
         id: GroupId::Create,
@@ -71,7 +72,7 @@ pub const GROUPS: [GroupDef; 9] = [
         title: "Create",
         icon: Icon::Create,
         description: super::text_edit::CREATE_CARD,
-        fold: fold(10, Some(11)),
+        fold: fold(1, Some(11)),
     },
     GroupDef {
         id: GroupId::Edit,
@@ -79,7 +80,7 @@ pub const GROUPS: [GroupDef; 9] = [
         title: "Edit",
         icon: Icon::Pencil,
         description: "Pick what to work on, then copy, outline or remove it: one copy, many copies, copies in rows or around a centre, or an offset outline. Edit shapes goes inside a design to work on one shape. Break apart splits designs into separate objects, one per shape. Cut, Copy and Paste carry objects through the clipboard, also to another project tab. The Select and Lasso switches decide what a drag on the empty mat draws: a box or a free shape. Undo takes back any step.",
-        fold: fold(5, Some(7)),
+        fold: fold(6, Some(8)),
     },
     GroupDef {
         id: GroupId::Size,
@@ -87,7 +88,7 @@ pub const GROUPS: [GroupDef; 9] = [
         title: "Position and size",
         icon: Icon::Scale,
         description: "Where the selection sits on the mat and how big it is, in millimetres, or its scale in percent. Type a number, then press Tab or Enter or click elsewhere. Esc puts the old value back.",
-        fold: fold(4, None),
+        fold: fold(5, None),
     },
     GroupDef {
         id: GroupId::Transform,
@@ -95,7 +96,7 @@ pub const GROUPS: [GroupDef; 9] = [
         title: "Transform",
         icon: Icon::Transform,
         description: "Move, turn and flip the selection by exact amounts; scale it in the Position and size fields. The Each object switch decides how scale, rotate and mirror work on several objects: each on its own (scale from its own top-left corner, rotate and mirror about its own centre), or the selection as one piece. Moving always moves the selection as one piece. Pin the ones you use most to the ribbon.",
-        fold: fold(3, Some(8)),
+        fold: fold(4, Some(9)),
     },
     GroupDef {
         id: GroupId::Arrange,
@@ -103,7 +104,7 @@ pub const GROUPS: [GroupDef; 9] = [
         title: "Arrange",
         icon: Icon::Arrange,
         description: "Line objects up, space them evenly, pack them onto the cutting area, or group them so they act as one. Pin the ones you use most to the ribbon.",
-        fold: fold(1, Some(2)),
+        fold: fold(2, Some(3)),
     },
     GroupDef {
         id: GroupId::Zoom,
@@ -225,6 +226,14 @@ pub enum Act {
     Export,
     /// Starts the Text tool: a click on the mat places a text.
     Text,
+    /// The main part of the Shapes split button: starts the shape tool
+    /// used last.
+    Shapes,
+    /// The chevron of the Shapes split button: on the ribbon it lists the
+    /// six shapes; from search it opens the Create list, which has them.
+    ShapesMenu,
+    /// Starts the tool of one shape: a drag on the mat draws it.
+    Shape(BasicKind),
     /// Adds the quick-check test pattern at the first free spot.
     TestPattern,
     /// Starts the Bridge tool: a drag or clicks on the mat draw a bridge.
@@ -407,6 +416,25 @@ const fn align(
     )
 }
 
+/// The row of one shape tool, drawn as its kind and titled with its name
+/// (`BasicKind::name`, which a test holds it to).
+const fn shape(
+    id: &'static str,
+    kind: BasicKind,
+    title: &'static str,
+    description: &'static str,
+) -> Tool {
+    tool(
+        id,
+        Act::Shape(kind),
+        title,
+        super::shape_tool::icon(kind),
+        GroupId::Create,
+        Style::Big,
+        description,
+    )
+}
+
 use AlignMode as M;
 use AlignTo::{Area, Selection};
 use GroupId as G;
@@ -414,7 +442,7 @@ use Style::{Big, Small};
 
 /// Every action, in the order of the ribbon and of the lists. The ids are
 /// `flatcraft_engine::prefs::RIBBON_PIN_IDS`, in the same order.
-pub const TOOLS: [Tool; 61] = [
+pub const TOOLS: [Tool; 69] = [
     tool(
         "import",
         Act::Import,
@@ -459,6 +487,65 @@ pub const TOOLS: [Tool; 61] = [
         G::Create,
         Big,
         super::text_edit::TEXT_CARD,
+    ),
+    tool(
+        "shapes",
+        Act::Shapes,
+        "Shapes",
+        Icon::Shapes,
+        G::Create,
+        Big,
+        super::shape_tool::SHAPES_CARD,
+    ),
+    labelled(
+        tool(
+            "shapes.menu",
+            Act::ShapesMenu,
+            "All shapes",
+            Icon::Shapes,
+            G::Create,
+            Big,
+            super::shape_tool::SHAPES_MENU_CARD,
+        ),
+        // No button of its own: it is the chevron part of the Shapes
+        // split button (`groups::split_menu_button`), named "Shapes".
+        "",
+    ),
+    shape(
+        "shape.line",
+        BasicKind::Line,
+        "Line",
+        super::shape_tool::LINE_CARD,
+    ),
+    shape(
+        "shape.rectangle",
+        BasicKind::Rectangle,
+        "Rectangle",
+        super::shape_tool::RECTANGLE_CARD,
+    ),
+    shape(
+        "shape.ellipse",
+        BasicKind::Ellipse,
+        "Ellipse",
+        super::shape_tool::ELLIPSE_CARD,
+    ),
+    shape(
+        "shape.polygon",
+        BasicKind::Polygon,
+        "Polygon",
+        super::shape_tool::POLYGON_CARD,
+    ),
+    shape(
+        "shape.star",
+        BasicKind::Star,
+        "Star",
+        super::shape_tool::STAR_CARD,
+    ),
+    shape(
+        "shape.heart",
+        BasicKind::Heart,
+        "Heart",
+        super::shape_tool::HEART_CARD,
     ),
     tool(
         "test_pattern",
@@ -1030,7 +1117,7 @@ pub const TOOLS: [Tool; 61] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 75] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 82] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
@@ -1120,6 +1207,15 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 75] = [
     (Icon::Paste, &[], &[0, 2]),
     // The letter itself: its stem and its top bar.
     (Icon::Text, &[], &[0, 1]),
+    // The shape tools: the shape is what is drawn. Shapes: the triangle
+    // in front of the square and the circle.
+    (Icon::Shapes, &[1, 2], &[0]),
+    (Icon::Line, &[], &[0]),
+    (Icon::Rectangle, &[], &[0]),
+    (Icon::Ellipse, &[], &[0]),
+    (Icon::Polygon, &[], &[0]),
+    (Icon::Star, &[], &[0]),
+    (Icon::Heart, &[], &[0]),
     // The square is the new piece of paper, the plus makes it.
     (Icon::Create, &[0], &[1, 2]),
     // One closed outline: the letter as the shape it becomes.
@@ -1277,6 +1373,7 @@ impl Tool {
             Act::ArrangeOncePanel | Act::ArrangeOnce => "arrange.auto",
             Act::Bridge => "object.add_bridge",
             Act::AutoBridges => "object.auto_bridges",
+            Act::Shape(_) => "object.add_basic_shape",
             _ => return None,
         })
     }
@@ -1383,9 +1480,11 @@ impl Tool {
             Act::Export => super::export_dialog::menu_why(Some(snap)),
             // Only one long command at a time; a missing free spot is the
             // engine's refusal, shown as a toast.
-            Act::Text | Act::TestPattern | Act::Bridge => {
+            Act::Text | Act::TestPattern | Act::Bridge | Act::Shapes | Act::Shape(_) => {
                 snap.busy.then_some(super::long::BUSY_CARD)
             }
+            // It only shows the shapes; each says why it waits.
+            Act::ShapesMenu => None,
             Act::AutoBridges if snap.busy => Some(super::long::BUSY_CARD),
             Act::AutoBridges => {
                 (!super::bridge_tool::has_bridgeable(snap, ids)).then_some(NOTHING_TO_BRIDGE)
@@ -1558,6 +1657,11 @@ impl Tool {
             Act::Export => push(actions, Action::ExportDialog { doc_id }),
             Act::Text => super::text_edit::start_tool(st),
             Act::Bridge => super::bridge_tool::start(st),
+            Act::Shapes => super::shape_tool::start(st, snap, snap.shapes_last, actions),
+            Act::Shape(kind) => super::shape_tool::start(st, snap, kind, actions),
+            // On the ribbon the chevron opens its own menu
+            // (`groups::split_menu_button`); search opens the list.
+            Act::ShapesMenu => ribbon::reveal(st, GroupId::Create),
             Act::AutoBridges => arrange::open(st, snap, PanelKind::AutoBridges),
             Act::TestPattern => push(
                 actions,
@@ -2757,6 +2861,17 @@ mod tests {
             "Arrange once..."
         );
         assert_eq!(by_act(Act::ArrangeOnce).button_name(), "Arrange once");
+    }
+
+    #[test]
+    fn the_shape_rows_are_titled_and_drawn_as_their_kinds() {
+        for k in BasicKind::ALL {
+            let t = by_act(Act::Shape(k));
+            assert_eq!(t.title, k.name());
+            assert_eq!(t.id, format!("shape.{}", k.key()));
+            assert_eq!(t.icon, super::super::shape_tool::icon(k));
+            assert_eq!(t.command(), Some("object.add_basic_shape"));
+        }
     }
 
     #[test]

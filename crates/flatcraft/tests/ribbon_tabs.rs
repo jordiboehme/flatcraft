@@ -155,10 +155,11 @@ fn every_pinned_action_of_the_files_create_and_edit_groups_is_a_big_button() {
             }
         }
         // At 900 pt groups may be tiles; at 1400 pt and wider every pin
-        // shows: Import, Trace and Reload, Text, Test pattern and the
-        // Bridge split button (its two parts), and the five Edit pins.
+        // shows: Import, Trace and Reload, Text, the Shapes chevron, Test
+        // pattern and the Bridge split button (its two parts), and the
+        // five Edit pins.
         if width >= 1400.0 {
-            assert_eq!(seen, 12, "{width}");
+            assert_eq!(seen, 13, "{width}");
         }
     }
 }
@@ -463,6 +464,11 @@ fn long_titles_have_short_ribbon_labels() {
         let l = layout(&h);
         let texts = texts_in(&h, l.panel);
         for t in big().filter(|t| t.group.def().tab == tab) {
+            // The Shapes split button paints the last shape's name, not
+            // its title (tests/layout_tab.rs checks it).
+            if matches!(t.act, tools::Act::Shapes | tools::Act::ShapesMenu) {
+                continue;
+            }
             let label = t.ribbon_label();
             // An empty label: icon only, nothing painted.
             assert!(

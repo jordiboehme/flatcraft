@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2};
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::context_menu::Item;
 use flatcraft::ui::inside;
 use flatcraft::ui::menu_model::Cmd;
@@ -1443,8 +1443,19 @@ fn field_text(h: &AppHarness, f: fn(&flatcraft::ui::prepare::Fields) -> &String)
 }
 
 /// Whether a hover card holding `text` shows over the node named `label`.
+/// The inspector's Shapes line shares its name with the chevron of the
+/// ribbon's Shapes button: a line, not a button, is the one meant then.
 fn card_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
-    h.get_by_label(label).hover();
+    let nodes: Vec<_> = h.query_all_by_label(label).collect();
+    let node = if nodes.len() > 1 {
+        nodes
+            .into_iter()
+            .find(|n| n.accesskit_node().role() != Role::Button)
+            .expect("one node that is not a button")
+    } else {
+        h.get_by_label(label)
+    };
+    node.hover();
     h.run_plan();
     h.run_plan();
     let found = h.query_all_by_label_contains(text).next().is_some();

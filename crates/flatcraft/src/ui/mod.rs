@@ -52,6 +52,7 @@ pub mod rng;
 pub mod sends;
 pub mod settings;
 pub mod settings_window;
+pub mod shape_tool;
 pub mod simulate;
 pub mod start_check;
 pub mod stencil_check;
@@ -5045,6 +5046,12 @@ fn prepare_keys(
             return;
         }
     }
+    // Escape with a shape tool on leaves it: the canvas goes back to
+    // selecting, the selection stays.
+    if st.shape_tool.is_some() && help::pressed(ctx, help::PrepareKey::ClearSelection) {
+        st.shape_tool = None;
+        return;
+    }
     // Escape during a frame resize cancels it: the release commits
     // nothing, the selection stays.
     if matches!(st.drag, Some(prepare::Drag::FrameSize { .. }))
@@ -5119,6 +5126,18 @@ fn prepare_keys(
             text_edit::start_tool(st);
         }
         return;
+    }
+    // N, R, E, P, S and H start the shape tools, as T the Text tool.
+    for kind in flatcraft_core::basic_shape::BasicKind::ALL {
+        if help::pressed(ctx, help::PrepareKey::ShapeTool(kind)) {
+            if tools::by_act(tools::Act::Shape(kind))
+                .blocked(snap)
+                .is_none()
+            {
+                shape_tool::start(st, snap, kind, actions);
+            }
+            return;
+        }
     }
     // Escape inside an object leaves it at once; the object stays
     // selected, and the next Escape leaves its group.

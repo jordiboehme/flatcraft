@@ -842,6 +842,18 @@ pub const SEARCH_WORDS: &[(&str, &[&str])] = &[
         "break_apart",
         &["release", "separate", "ungroup", "split", "contour"],
     ),
+    (
+        "shape.line",
+        &["line", "score line", "fold line", "straight"],
+    ),
+    ("shape.rectangle", &["square", "rounded rectangle", "box"]),
+    ("shape.ellipse", &["circle", "oval", "round"]),
+    (
+        "shape.polygon",
+        &["triangle", "pentagon", "hexagon", "octagon"],
+    ),
+    ("shape.star", &["star", "sparkle"]),
+    ("shape.heart", &["heart", "love"]),
 ];
 
 /// How well `query` matches one of the other words of `hit`

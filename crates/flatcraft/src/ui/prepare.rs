@@ -543,6 +543,9 @@ pub struct PrepareState {
     /// The Bridge tool and the line it draws; `None` while it is off
     /// (`super::bridge_tool`).
     pub bridge_tool: Option<super::bridge_tool::Drawing>,
+    /// The shape tool that is on and the shape it draws; `None` while
+    /// none is (`super::shape_tool`).
+    pub shape_tool: Option<super::shape_tool::Drawing>,
     /// The waste the Bridge tool previews against, and its worker.
     pub bridge_preview: super::bridge_preview::BridgePreview,
     /// The words typed on the canvas, while a text is being typed
@@ -773,6 +776,7 @@ impl Default for PrepareState {
             frame_tool: None,
             text_tool: false,
             bridge_tool: None,
+            shape_tool: None,
             bridge_preview: Default::default(),
             typing: None,
             text_preview: Default::default(),
@@ -1652,6 +1656,9 @@ pub struct Snapshot {
     pub auto_turning: bool,
     /// The width new bridges get, in mm (preferences, default 2).
     pub bridge_width_mm: f64,
+    /// The shape the Shapes button starts: the one used last
+    /// (preferences, a rectangle at first).
+    pub shapes_last: flatcraft_core::basic_shape::BasicKind,
     /// The objects Auto bridges works on for the selection (all visible
     /// ones with nothing selected), as `object.auto_bridges` picks them
     /// (`commands::bridge::auto_chosen_in`).
@@ -2784,6 +2791,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 &s.prefs.tool_cards,
             )),
             bridge_width_mm: super::bridge_tool::width_from_prefs(&s.prefs.tool_cards),
+            shapes_last: super::shape_tool::last_kind(&s.prefs.tool_cards),
             bridge_chosen: bridge_chosen
                 .as_ref()
                 .map(|ids| ids.iter().map(|i| i.0).collect())

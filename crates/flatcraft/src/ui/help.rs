@@ -3,6 +3,7 @@
 //! Shortcuts page of Settings, and the "Report a problem" link.
 
 use egui::{Key, KeyboardShortcut, Modifiers};
+use flatcraft_core::basic_shape::BasicKind;
 
 use super::about::BUILD;
 use super::{Action, Workspace};
@@ -189,6 +190,13 @@ pub enum PrepareKey {
     TextTool,
     /// The Bridge tool: a drag or clicks on the mat draw a bridge.
     BridgeTool,
+    /// The tool of one shape: a drag on the mat draws it.
+    ShapeTool(BasicKind),
+    /// Held while drawing a shape: a square, a circle, a regular polygon
+    /// or star, or a line in 45 degree steps.
+    DrawRegular,
+    /// Held while drawing a shape: it grows from the centre.
+    DrawFromCentre,
     /// Dragging on the empty canvas draws a selection box (no key).
     SelectBox,
     /// Held when a drag on the empty canvas starts: it draws a lasso.
@@ -246,12 +254,19 @@ impl Os {
 /// Silhouette Studio lasso); Shift flips what is clicked or framed in or
 /// out of the selection (Illustrator, Figma, Inkscape). The Lasso tool is
 /// L (Photoshop), the Select tool V (Illustrator, Figma).
+///
+/// Drawing a shape works as in Illustrator and Figma: Shift draws a
+/// square, a circle or a regular shape, Option or Alt draws from the
+/// centre.
 pub const fn drag_modifiers(os: Os, action: PrepareKey) -> Modifiers {
     match action {
-        PrepareKey::FlipKeepAspect | PrepareKey::SnapAngle | PrepareKey::ToggleInSelection => {
-            Modifiers::SHIFT
+        PrepareKey::FlipKeepAspect
+        | PrepareKey::SnapAngle
+        | PrepareKey::ToggleInSelection
+        | PrepareKey::DrawRegular => Modifiers::SHIFT,
+        PrepareKey::ScaleFromCentre | PrepareKey::Lasso | PrepareKey::DrawFromCentre => {
+            Modifiers::ALT
         }
-        PrepareKey::ScaleFromCentre | PrepareKey::Lasso => Modifiers::ALT,
         PrepareKey::RotateOnCorner => match os {
             Os::MacOs => Modifiers::MAC_CMD,
             Os::Windows | Os::Linux => Modifiers::CTRL,
@@ -597,7 +612,7 @@ const fn on_double_click(what: &'static str, action: PrepareKey) -> Shortcut {
 /// Every shortcut the app has. The key handler runs the entries with a
 /// `run`, in this order (a Shift variant before its plain key), and the
 /// Shortcuts page of Settings lists all of them.
-pub const SHORTCUTS: [Shortcut; 68] = [
+pub const SHORTCUTS: [Shortcut; 76] = [
     global(
         CMD_SHIFT,
         Key::S,
@@ -777,7 +792,7 @@ pub const SHORTCUTS: [Shortcut; 68] = [
     prepare(
         Modifiers::NONE,
         Key::Escape,
-        "Close the panel, cancel the lasso, stop typing a text, drop the bridge line you are drawing, then leave the Bridge tool, go back to the Select tool from the Lasso or Text tool, leave the object, leave the group, or clear the selection",
+        "Close the panel, cancel the lasso, stop typing a text, drop the bridge line you are drawing, then leave the Bridge tool, leave a shape tool, go back to the Select tool from the Lasso or Text tool, leave the object, leave the group, or clear the selection",
         PrepareKey::ClearSelection,
     ),
     // Enter before the double-click: the menus show the first row's key.
@@ -818,6 +833,50 @@ pub const SHORTCUTS: [Shortcut; 68] = [
         PrepareKey::BridgeTool,
     )
     .for_tool("bridge"),
+    // The shape tools, each by a letter of its name; L is the Lasso, so
+    // the Line takes N.
+    prepare(
+        Modifiers::NONE,
+        Key::N,
+        "Line tool: drag to draw a straight line",
+        PrepareKey::ShapeTool(BasicKind::Line),
+    )
+    .for_tool("shape.line"),
+    prepare(
+        Modifiers::NONE,
+        Key::R,
+        "Rectangle tool: drag to draw a rectangle",
+        PrepareKey::ShapeTool(BasicKind::Rectangle),
+    )
+    .for_tool("shape.rectangle"),
+    prepare(
+        Modifiers::NONE,
+        Key::E,
+        "Ellipse tool: drag to draw an ellipse or a circle",
+        PrepareKey::ShapeTool(BasicKind::Ellipse),
+    )
+    .for_tool("shape.ellipse"),
+    prepare(
+        Modifiers::NONE,
+        Key::P,
+        "Polygon tool: drag to draw a polygon",
+        PrepareKey::ShapeTool(BasicKind::Polygon),
+    )
+    .for_tool("shape.polygon"),
+    prepare(
+        Modifiers::NONE,
+        Key::S,
+        "Star tool: drag to draw a star",
+        PrepareKey::ShapeTool(BasicKind::Star),
+    )
+    .for_tool("shape.star"),
+    prepare(
+        Modifiers::NONE,
+        Key::H,
+        "Heart tool: drag to draw a heart",
+        PrepareKey::ShapeTool(BasicKind::Heart),
+    )
+    .for_tool("shape.heart"),
     // The steps: Alt (Option) and a digit, a key no other row uses.
     prepare(
         Modifiers::ALT,
@@ -953,6 +1012,14 @@ pub const SHORTCUTS: [Shortcut; 68] = [
     while_dragging(
         "While clicking, or drawing a box or lasso: flip objects in or out of the selection",
         PrepareKey::ToggleInSelection,
+    ),
+    while_dragging(
+        "While drawing a shape: a square, a circle, a regular polygon or star, or a line in 45 degree steps",
+        PrepareKey::DrawRegular,
+    ),
+    while_dragging(
+        "While drawing a shape: draw it from the centre",
+        PrepareKey::DrawFromCentre,
     ),
     cut(
         Key::Escape,

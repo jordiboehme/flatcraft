@@ -15,6 +15,7 @@
 //! visible but dimmed; its card starts with the reason.
 
 use egui::{Id, RectAlign, Response, RichText, Ui};
+use flatcraft_core::basic_shape::BasicKind;
 
 use super::collapse::Mode;
 use super::help;
@@ -585,8 +586,10 @@ fn pinned_buttons(ui: &mut Ui, mode: Mode, pins: &[&'static Tool], cx: &mut Cx) 
     for t in pins.iter().filter(|t| t.style == Style::Big) {
         if let Some(i) = split_of(t.act) {
             if !split_drawn[i] {
-                let (main, more) = SPLITS[i];
-                split_button(ui, mode, cx, main, more);
+                match SPLITS[i] {
+                    (Act::Shapes, _) => split_menu_button(ui, mode, cx),
+                    (main, more) => split_button(ui, mode, cx, main, more),
+                }
                 split_drawn[i] = true;
             }
             continue;
@@ -637,10 +640,13 @@ fn pinned_buttons(ui: &mut Ui, mode: Mode, pins: &[&'static Tool], cx: &mut Cx) 
 /// The split buttons: a main action, and the action of the chevron on its
 /// right, which opens its card. Arrange once runs at once with the stored
 /// gap, and its chevron opens the Arrange once card; Bridge starts the
-/// Bridge tool, and its chevron opens Auto bridges.
-pub const SPLITS: [(Act, Act); 2] = [
+/// Bridge tool, and its chevron opens Auto bridges. Shapes starts the
+/// shape used last, and its chevron lists the six shapes
+/// ([`split_menu_button`]).
+pub const SPLITS: [(Act, Act); 3] = [
     (Act::ArrangeOnce, Act::ArrangeOncePanel),
     (Act::Bridge, Act::AutoBridges),
+    (Act::Shapes, Act::ShapesMenu),
 ];
 
 /// The place in [`SPLITS`] of the split button `act` is a part of.
@@ -677,8 +683,16 @@ fn split_button(ui: &mut Ui, mode: Mode, cx: &mut Cx, main: Act, more: Act) {
     }
     let on = more.blocked(cx.snap).is_none();
     let r = chevron_part(ui, &more.button_name(), on);
-    // A hairline between the two parts, so they read as one button with
-    // two halves.
+    split_line(ui, &r);
+    tool_card(&r, more, cx.snap, false);
+    if r.clicked() {
+        more.run(cx.snap, cx.st, cx.show_debug, cx.actions);
+    }
+}
+
+/// A hairline between the two parts of a split button, on the left of
+/// its chevron part `r`, so they read as one button with two halves.
+fn split_line(ui: &Ui, r: &Response) {
     let line = r.rect.shrink2(egui::vec2(0.0, metrics::SPACE_8));
     let border = super::theme::Tokens::of(ui.visuals()).border;
     ui.painter().vline(
@@ -686,10 +700,55 @@ fn split_button(ui: &mut Ui, mode: Mode, cx: &mut Cx, main: Act, more: Act) {
         line.y_range(),
         egui::Stroke::new(metrics::HAIRLINE, border),
     );
-    tool_card(&r, more, cx.snap, false);
+}
+
+/// The Shapes split button. The main part shows the shape used last, with
+/// its icon and name, and starts its tool; its accessible name is
+/// [`super::shape_tool::main_name`] ("Shapes: Rectangle"), so it never
+/// clashes with that shape pinned on its own. The chevron, named "Shapes",
+/// lists the six shapes with their icons and keys; picking one starts its
+/// tool and makes it the main part.
+fn split_menu_button(ui: &mut Ui, mode: Mode, cx: &mut Cx) {
+    let main = super::tools::by_act(Act::Shapes);
+    let more = super::tools::by_act(Act::ShapesMenu);
+    let last = cx.snap.shapes_last;
+    let gap = ui.spacing().item_spacing.x;
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let on = main.blocked(cx.snap).is_none();
+    let r = big_button(
+        ui,
+        super::shape_tool::icon(last),
+        last.name(),
+        &super::shape_tool::main_name(last),
+        mode == Mode::Full,
+        on,
+        None,
+    );
+    ui.spacing_mut().item_spacing.x = gap;
+    tool_card(&r, main, cx.snap, false);
     if r.clicked() {
-        more.run(cx.snap, cx.st, cx.show_debug, cx.actions);
+        main.run(cx.snap, cx.st, cx.show_debug, cx.actions);
     }
+    let r = chevron_part(ui, main.title, more.blocked(cx.snap).is_none());
+    split_line(ui, &r);
+    card(&r, main.title, more.description, None, false);
+    egui::Popup::menu(&r)
+        .style(super::theme::tight_menu)
+        .show(|ui| {
+            for kind in BasicKind::ALL {
+                let t = super::tools::by_act(Act::Shape(kind));
+                let key = t.shortcut().map(help::hint).unwrap_or_default();
+                let b = egui::Button::image_and_text(image(ui, t.icon, ICON_SIZE), t.title)
+                    .shortcut_text(key);
+                let r = ui.add_enabled(t.blocked(cx.snap).is_none(), b);
+                set_name(ui, &r, &t.row_name());
+                tool_card(&r, t, cx.snap, true);
+                if r.clicked() {
+                    t.run(cx.snap, cx.st, cx.show_debug, cx.actions);
+                    ui.close();
+                }
+            }
+        });
 }
 
 /// A narrow chevron part beside a compact switch (Snap's "Snap to"),
@@ -831,9 +890,11 @@ const COLUMN: f32 = 270.0;
 pub fn list(ui: &mut Ui, group: GroupId, cx: &mut Cx) {
     let to = AlignTo::of(cx.st.fields.align_to_area);
     // Rows with an option show the ones of the option picked above.
+    // The chevron of the Shapes split button has no row: the six shapes
+    // are its rows.
     let rows: Vec<&'static Tool> = group
         .tools()
-        .filter(|t| t.option().is_none_or(|o| o == to))
+        .filter(|t| t.option().is_none_or(|o| o == to) && t.act != Act::ShapesMenu)
         .collect();
     // Align and Distribute, the longest sections, take a column of their
     // own, first as in the table; the other rows go into the second.

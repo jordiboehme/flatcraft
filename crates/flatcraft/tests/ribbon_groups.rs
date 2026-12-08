@@ -182,9 +182,20 @@ fn the_create_group_has_big_buttons_with_their_cards() {
     // Big buttons of the same height as Import's. On an empty mat Auto
     // bridges (the chevron of Bridge) has nothing to bridge: dimmed.
     let import = h.get_by_role_and_label(Role::Button, "Import").rect();
+    let pins = flatcraft_engine::prefs::default_ribbon_pins();
     for t in tools::GroupId::Create.tools() {
         assert_eq!(t.style, tools::Style::Big, "{}", t.id);
-        let name = t.button_name();
+        // The six shapes wait in the list; the Shapes split button shows
+        // the last one (a rectangle) and its chevron.
+        let name = match t.act {
+            Act::Shape(_) => {
+                assert!(!pins.iter().any(|p| p == t.id), "{}", t.id);
+                continue;
+            }
+            Act::Shapes => "Shapes: Rectangle".to_string(),
+            Act::ShapesMenu => "Shapes".to_string(),
+            _ => t.button_name(),
+        };
         let b = h.get_by_role_and_label(Role::Button, &name);
         assert_eq!(b.rect().height(), import.height(), "{}", t.id);
         assert_eq!(
@@ -205,12 +216,50 @@ fn the_create_group_has_big_buttons_with_their_cards() {
     let group = tools::GroupId::Create.def();
     hover_button(&mut h, group.title);
     h.get_by_label(group.description);
-    // Its list has both rows.
+    hover_button(&mut h, "Shapes: Rectangle");
+    h.get_by_label(tools::by_act(Act::Shapes).description);
+    hover_button(&mut h, "Shapes");
+    h.get_by_label(tools::by_act(Act::ShapesMenu).description);
+    // Its list has a row for each action, but the chevron of the Shapes
+    // split button: the six shapes are its rows.
     h.get_by_role_and_label(Role::Button, "Create").click();
     h.run_plan();
     for t in tools::GroupId::Create.tools() {
+        if t.act == Act::ShapesMenu {
+            assert!(h.query_by_label(&t.row_name()).is_none());
+            continue;
+        }
         h.get_by_label(&t.row_name());
     }
+}
+
+#[test]
+fn search_finds_shapes_by_their_other_words() {
+    use flatcraft::ui::ribbon::{self, Hit};
+    use flatcraft_core::basic_shape::BasicKind;
+    let first = |q: &str| match ribbon::search(q, 1).first() {
+        Some(Hit::Tool(t)) => Some(t.act),
+        _ => None,
+    };
+    assert_eq!(first("circle"), Some(Act::Shape(BasicKind::Ellipse)));
+    assert_eq!(first("hexagon"), Some(Act::Shape(BasicKind::Polygon)));
+    assert_eq!(first("fold line"), Some(Act::Shape(BasicKind::Line)));
+    assert_eq!(first("square"), Some(Act::Shape(BasicKind::Rectangle)));
+    assert_eq!(first("oval"), Some(Act::Shape(BasicKind::Ellipse)));
+    assert_eq!(first("love"), Some(Act::Shape(BasicKind::Heart)));
+    assert_eq!(first("sparkle"), Some(Act::Shape(BasicKind::Star)));
+    // Picking one starts its tool, as its row does.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = rig(&dir, s);
+    h.get_by_label("Search commands").click();
+    h.run_plan();
+    h.get_by_label("Search commands").type_text("hexagon");
+    h.run_plan();
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    let tool = app(&h).ui.prepare.shape_tool.clone().expect("a shape tool");
+    assert_eq!(tool.kind, BasicKind::Polygon);
 }
 
 #[test]

@@ -64,7 +64,7 @@ except the two files below.
 | Distribute horizontally | align-horizontal-distribute-center |
 | Distribute vertically | align-vertical-distribute-center |
 | Linked copy | link |
-| Heart (About dialog) | heart |
+| Heart (About dialog), Heart shape | heart |
 | Move / Copy | move |
 | Rectangular pattern | grid-2x2-plus |
 | Circular pattern | circle-dot |
@@ -130,6 +130,12 @@ except the two files below.
 | Mirror Off (Cut bar) | ban |
 | Mirror the whole layout (Cut bar) | arrows-from-axis-dashed-vertical |
 | Mirror each group in place (Cut bar) | carets-from-axis-dashed-vertical |
+| Shapes (its row in the Create list) | shapes |
+| Line | slash |
+| Rectangle | square |
+| Ellipse | circle |
+| Polygon | hexagon |
+| Star | star |
 
 The Align directions "to the cutting area" use the Align icons above. The app draws
 them smaller inside a dashed frame at render time; the files are not changed.

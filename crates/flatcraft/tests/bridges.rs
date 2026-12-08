@@ -150,7 +150,23 @@ fn undo(h: &mut AppHarness) {
 #[test]
 fn the_create_group_has_the_bridge_split_button() {
     let ids: Vec<&str> = GroupId::Create.tools().map(|t| t.id).collect();
-    assert_eq!(ids, ["text", "test_pattern", "bridge", "bridge.auto"]);
+    assert_eq!(
+        ids,
+        [
+            "text",
+            "shapes",
+            "shapes.menu",
+            "shape.line",
+            "shape.rectangle",
+            "shape.ellipse",
+            "shape.polygon",
+            "shape.star",
+            "shape.heart",
+            "test_pattern",
+            "bridge",
+            "bridge.auto"
+        ]
+    );
     let pins = flatcraft_engine::prefs::default_ribbon_pins();
     assert!(pins.iter().any(|p| p == "bridge"));
     assert!(!pins.iter().any(|p| p == "bridge.auto"));

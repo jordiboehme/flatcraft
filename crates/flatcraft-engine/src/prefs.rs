@@ -238,12 +238,20 @@ impl Preferences {
 /// Every id `ribbon_pins` can hold, in the order of the ribbon's table
 /// (`flatcraft::ui::tools::TOOLS`). An Align id carries what it lines up
 /// with: `align.left.selection` and `align.left.area` are two pins.
-pub const RIBBON_PIN_IDS: [&str; 61] = [
+pub const RIBBON_PIN_IDS: [&str; 69] = [
     "import",
     "trace",
     "reload",
     "export",
     "text",
+    "shapes",
+    "shapes.menu",
+    "shape.line",
+    "shape.rectangle",
+    "shape.ellipse",
+    "shape.polygon",
+    "shape.star",
+    "shape.heart",
     "test_pattern",
     "bridge",
     "bridge.auto",
@@ -306,13 +314,14 @@ pub const RIBBON_PIN_IDS: [&str; 61] = [
 /// showed before pins were there for every group (nothing a person used
 /// disappears), plus Offset for the Edit group and Arrange once and Group
 /// for the Arrange group. The Files group shows Import, Trace and Reload;
-/// Export waits in its list. The Create group shows Text, Test
-/// pattern and Bridge.
-const DEFAULT_PINS: [&str; 26] = [
+/// Export waits in its list. The Create group shows Text, the Shapes
+/// split button, Test pattern and Bridge; the six shapes wait in its list.
+const DEFAULT_PINS: [&str; 27] = [
     "import",
     "trace",
     "reload",
     "text",
+    "shapes",
     "test_pattern",
     "bridge",
     "duplicate",

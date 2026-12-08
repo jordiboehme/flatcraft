@@ -8,9 +8,13 @@ use common::*;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::collapse::{self, Level, Mode};
+use flatcraft::ui::help;
 use flatcraft::ui::prepare::RibbonTab;
 use flatcraft::ui::ribbon::{self, SearchTarget};
-use flatcraft::ui::tools::{self, GroupId};
+use flatcraft::ui::shape_tool;
+use flatcraft::ui::tools::{self, Act, GroupId};
+use flatcraft_core::basic_shape::BasicKind;
+use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::json;
@@ -92,7 +96,20 @@ fn each_action_is_in_its_group_in_order() {
     assert_eq!(ids(GroupId::Files), ["import", "trace", "reload", "export"]);
     assert_eq!(
         ids(GroupId::Create),
-        ["text", "test_pattern", "bridge", "bridge.auto"]
+        [
+            "text",
+            "shapes",
+            "shapes.menu",
+            "shape.line",
+            "shape.rectangle",
+            "shape.ellipse",
+            "shape.polygon",
+            "shape.star",
+            "shape.heart",
+            "test_pattern",
+            "bridge",
+            "bridge.auto"
+        ]
     );
     assert_eq!(
         ids(GroupId::Edit),
@@ -162,10 +179,11 @@ fn each_action_is_in_its_group_in_order() {
 
 #[test]
 fn the_layout_fold_order_is_the_table() {
-    // Arrange goes first (one-click helpers, also on the context menu and
-    // the keys), so Transform, the fields and the labels of Edit and
-    // Files stay longest. Edit (Duplicate and Delete have keys) becomes a
-    // tile before Transform. Create, with its few big buttons, goes last.
+    // Create gives up its labels first (its buttons keep their icons and
+    // cards), then Arrange goes (one-click helpers, also on the context
+    // menu and the keys), so Transform, the fields and the labels of Edit
+    // and Files stay longest. Edit (Duplicate and Delete have keys)
+    // becomes a tile before Transform. Create's tile comes last.
     let names: Vec<&str> = tools::groups_of(RibbonTab::Layout)
         .map(|g| g.title)
         .collect();
@@ -176,6 +194,7 @@ fn the_layout_fold_order_is_the_table() {
     assert_eq!(
         order,
         [
+            "Create Icons",
             "Arrange Icons",
             "Arrange Collapsed",
             "Transform Icons",
@@ -185,7 +204,6 @@ fn the_layout_fold_order_is_the_table() {
             "Edit Collapsed",
             "Transform Collapsed",
             "Files Collapsed",
-            "Create Icons",
             "Create Collapsed",
         ]
     );
@@ -212,9 +230,25 @@ fn the_layout_fold_order_is_the_table() {
 
 #[test]
 fn at_1400_pt_no_group_of_layout_is_folded() {
+    // Only Create gives up its labels to make room for the Shapes button:
+    // every other group stays full.
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness_sized(&dir, s, [1400.0, 900.0], 8, |app| app);
+    to_prepare(&mut h);
+    h.run_plan();
+    for g in tools::groups_of(RibbonTab::Layout) {
+        let want = if g.id == GroupId::Create {
+            Mode::Icons
+        } else {
+            Mode::Full
+        };
+        assert_eq!(layout_mode(&h, g.id), want, "{}", g.title);
+    }
+    // At 1500 pt Create keeps its labels too.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness_sized(&dir, s, [1500.0, 900.0], 8, |app| app);
     to_prepare(&mut h);
     h.run_plan();
     assert_eq!(collapse::level(&h.ctx, ribbon::bar_id()), Some(Level::Full));
@@ -222,8 +256,8 @@ fn at_1400_pt_no_group_of_layout_is_folded() {
 
 #[test]
 fn arrange_folds_first() {
-    // The whole Layout tab, Create with its Text, Test pattern and Bridge
-    // buttons included, fits at 1400 pt; at 1100 pt Arrange is its tile.
+    // The whole Layout tab fits at 1400 pt, Create without its labels; at
+    // 1100 pt Arrange is its tile.
     for (width, height) in [(900.0, 600.0), (1100.0, 900.0)] {
         let dir = tempfile::tempdir().unwrap();
         let s = session(&dir);
@@ -244,15 +278,15 @@ fn arrange_folds_first() {
             "{width}: Size is never a tile"
         );
         if width == 1100.0 {
-            // Create keeps its labels, Files shows its icons; Edit keeps
-            // its buttons; Transform is one of the most used groups: it
-            // stays on the bar.
+            // Create and Files show their icons; Edit keeps its buttons;
+            // Transform is one of the most used groups: it stays on the
+            // bar.
             assert_eq!(mode(GroupId::Files), Mode::Icons, "{width}: Files");
-            assert_eq!(mode(GroupId::Create), Mode::Full, "{width}: Create");
+            assert_eq!(mode(GroupId::Create), Mode::Icons, "{width}: Create");
             assert_ne!(mode(GroupId::Edit), Mode::Collapsed, "{width}: Edit");
             assert_ne!(mode(GroupId::Transform), Mode::Collapsed, "{width}");
             let level = collapse::level(&h.ctx, ribbon::bar_id());
-            assert_eq!(level, Some(Level::Folded(6)), "{level:?}");
+            assert_eq!(level, Some(Level::Folded(7)), "{level:?}");
         }
     }
 }
@@ -379,4 +413,106 @@ fn snap_is_reachable_at_every_fold_level() {
         h.get_by_role_and_label(Role::CheckBox, "Matching sizes");
     }
     assert!(tile, "the tile's list was checked at least once");
+}
+
+/// The row names of the six shapes in the Shapes menu, with their keys.
+const SHAPE_KEYS: [(BasicKind, &str); 6] = [
+    (BasicKind::Line, "N"),
+    (BasicKind::Rectangle, "R"),
+    (BasicKind::Ellipse, "E"),
+    (BasicKind::Polygon, "P"),
+    (BasicKind::Star, "S"),
+    (BasicKind::Heart, "H"),
+];
+
+fn shapes_rig(dir: &tempfile::TempDir) -> AppHarness {
+    let s = session(dir);
+    let mut h = harness_sized(dir, s, [1500.0, 900.0], 8, |app| app);
+    to_prepare(&mut h);
+    h.run_plan();
+    h
+}
+
+#[test]
+fn create_has_the_shapes_split_button() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = shapes_rig(&dir);
+    // A new install starts with the rectangle.
+    let text = h.get_by_role_and_label(Role::Button, "Text").rect();
+    let main = h
+        .get_by_role_and_label(Role::Button, "Shapes: Rectangle")
+        .rect();
+    let chevron = h.get_by_role_and_label(Role::Button, "Shapes").rect();
+    let test = h.get_by_role_and_label(Role::Button, "Test pattern").rect();
+    assert!(main.left() >= text.right(), "{main:?} {text:?}");
+    // The two parts touch, like Bridge and its chevron.
+    assert!((chevron.left() - main.right()).abs() < 0.5, "{chevron:?}");
+    assert_eq!(chevron.height(), main.height());
+    assert!(test.left() >= chevron.right(), "{test:?}");
+    let shapes = tools::by_act(Act::Shapes);
+    assert_eq!(
+        shapes.description,
+        tools::by_id("shapes").unwrap().description
+    );
+    assert!(
+        shapes
+            .description
+            .starts_with("Draw a shape: a line, rectangle")
+    );
+}
+
+#[test]
+fn the_chevron_lists_six_shapes_with_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = shapes_rig(&dir);
+    // Some letters show elsewhere ("H" in Position and size): the menu
+    // adds one of each.
+    let count = |texts: &[String], key: &str| texts.iter().filter(|t| *t == key).count();
+    let before = painted_texts(&h);
+    h.get_by_role_and_label(Role::Button, "Shapes").click();
+    h.run_plan();
+    let texts = painted_texts(&h);
+    for (kind, key) in SHAPE_KEYS {
+        let t = tools::by_act(Act::Shape(kind));
+        h.get_by_label(&t.row_name());
+        assert!(texts.iter().any(|x| x == kind.name()), "{texts:?}");
+        assert_eq!(
+            count(&texts, key),
+            count(&before, key) + 1,
+            "{key}: {texts:?}"
+        );
+        assert_eq!(t.shortcut().map(help::hint).as_deref(), Some(key));
+    }
+}
+
+#[test]
+fn picking_a_shape_makes_it_the_main_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = shapes_rig(&dir);
+    h.get_by_role_and_label(Role::Button, "Shapes").click();
+    h.run_plan();
+    h.get_by_label(&tools::by_act(Act::Shape(BasicKind::Star)).row_name())
+        .click();
+    h.run_plan();
+    h.run_plan();
+    // The Star tool is on, and the main part is now the star.
+    let tool = app(&h).ui.prepare.shape_tool.clone().expect("a shape tool");
+    assert_eq!(tool.kind, BasicKind::Star);
+    h.get_by_role_and_label(Role::Button, "Shapes: Star");
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Shapes: Rectangle")
+            .is_none()
+    );
+    assert!(painted_texts(&h).iter().any(|t| t == "Star"));
+    let cards = Preferences::load(&app(&h).config_dir).tool_cards;
+    assert_eq!(shape_tool::last_kind(&cards), BasicKind::Star);
+    // Stored as the card values are: JSON text.
+    assert_eq!(cards[shape_tool::LAST_KEY], "\"star\"");
+    // A click on the main part starts the star again.
+    app_mut(&mut h).ui.prepare.shape_tool = None;
+    h.get_by_role_and_label(Role::Button, "Shapes: Star")
+        .click();
+    h.run_plan();
+    let tool = app(&h).ui.prepare.shape_tool.clone().expect("a shape tool");
+    assert_eq!(tool.kind, BasicKind::Star);
 }

@@ -182,6 +182,19 @@ pub enum Icon {
     /// Mirror each group in place: two shapes on both sides of a dashed
     /// line.
     MirrorEachGroup,
+    /// The Shapes split button's row in the Create list: a triangle, a
+    /// square and a circle.
+    Shapes,
+    /// The Line tool and a line: a slash.
+    Line,
+    /// The Rectangle tool and a rectangle: a rounded square.
+    Rectangle,
+    /// The Ellipse tool and an ellipse: a circle.
+    Ellipse,
+    /// The Polygon tool and a polygon: a hexagon.
+    Polygon,
+    /// The Star tool and a star.
+    Star,
 }
 
 macro_rules! svg {
@@ -191,7 +204,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 116] = [
+    pub const ALL: [Icon; 122] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -308,6 +321,12 @@ impl Icon {
         Icon::MirrorOff,
         Icon::MirrorLayout,
         Icon::MirrorEachGroup,
+        Icon::Shapes,
+        Icon::Line,
+        Icon::Rectangle,
+        Icon::Ellipse,
+        Icon::Polygon,
+        Icon::Star,
     ];
 
     /// The plain icon a framed "to the cutting area" icon is made from.
@@ -397,6 +416,12 @@ impl Icon {
             Icon::DistributeVertical => svg!("align-vertical-distribute-center"),
             Icon::Linked => svg!("link"),
             Icon::Heart => svg!("heart"),
+            Icon::Shapes => svg!("shapes"),
+            Icon::Line => svg!("slash"),
+            Icon::Rectangle => svg!("square"),
+            Icon::Ellipse => svg!("circle"),
+            Icon::Polygon => svg!("hexagon"),
+            Icon::Star => svg!("star"),
             Icon::Move => svg!("move"),
             Icon::RectangularPattern => svg!("grid-2x2-plus"),
             Icon::CircularPattern => svg!("circle-dot"),

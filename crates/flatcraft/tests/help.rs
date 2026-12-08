@@ -301,6 +301,14 @@ fn every_prepare_key_does_what_the_shortcuts_page_says() {
             Key::L => assert_eq!(app(&h).ui.prepare.select_tool, SelectTool::Lasso, "{who}"),
             Key::T => assert!(app(&h).ui.prepare.text_tool, "{who}"),
             Key::B => assert!(app(&h).ui.prepare.bridge_tool.is_some(), "{who}"),
+            // A shape tool starts, of the shape of its key.
+            Key::N | Key::R | Key::E | Key::P | Key::S | Key::H => {
+                let Some(help::PrepareKey::ShapeTool(kind)) = s.prepare else {
+                    panic!("{who}")
+                };
+                let tool = app(&h).ui.prepare.shape_tool.clone();
+                assert_eq!(tool.map(|t| t.kind), Some(kind), "{who}");
+            }
             // From the Lasso tool back to Select.
             Key::V => {
                 app_mut(&mut h).ui.prepare.select_tool = SelectTool::Lasso;
@@ -454,11 +462,11 @@ fn space_drag_pans_the_canvas() {
 fn the_shortcuts_page_lists_the_handle_modifiers() {
     use help::Os;
     use help::PrepareKey::{
-        FlipKeepAspect, Lasso, RotateOnCorner, RotateZone, ScaleFromCentre, SelectBox, SnapAngle,
-        SuspendSnap, ToggleInSelection,
+        DrawFromCentre, DrawRegular, FlipKeepAspect, Lasso, RotateOnCorner, RotateZone,
+        ScaleFromCentre, SelectBox, SnapAngle, SuspendSnap, ToggleInSelection,
     };
     let drags: Vec<_> = SHORTCUTS.iter().filter(|s| s.is_drag()).collect();
-    assert_eq!(drags.len(), 9);
+    assert_eq!(drags.len(), 11);
     let (option, cmd, suspend_keys) = if cfg!(target_os = "macos") {
         ("Option+drag", "Cmd+drag", "Control+drag")
     } else {
@@ -476,7 +484,9 @@ fn the_shortcuts_page_lists_the_handle_modifiers() {
             suspend_keys,
             "drag",
             option,
-            "Shift+drag"
+            "Shift+drag",
+            "Shift+drag",
+            option
         ]
         .map(String::from)
     );
@@ -507,14 +517,18 @@ fn the_shortcuts_page_lists_the_handle_modifiers() {
     assert!(help::held(Modifiers::ALT, Lasso));
     assert!(!help::held(Modifiers::SHIFT, Lasso));
     assert!(help::held(Modifiers::SHIFT, ToggleInSelection));
+    assert!(help::held(Modifiers::SHIFT, DrawRegular));
+    assert!(!help::held(Modifiers::ALT, DrawRegular));
+    assert!(help::held(Modifiers::ALT, DrawFromCentre));
+    assert!(!help::held(Modifiers::SHIFT, DrawFromCentre));
     // A drag row is never taken for a key press.
     assert!(drags.iter().all(|s| s.run.is_none()));
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
     open_shortcuts(&mut h);
-    assert_eq!(h.get_all_by_label("Shift+drag").count(), 3);
+    assert_eq!(h.get_all_by_label("Shift+drag").count(), 4);
     assert_eq!(h.get_all_by_label("drag").count(), 2);
-    assert_eq!(h.get_all_by_label(option).count(), 2);
+    assert_eq!(h.get_all_by_label(option).count(), 3);
     h.get_by_label("Drag on the empty mat: select what lies fully inside the box");
     h.get_by_label(
         "While clicking, or drawing a box or lasso: flip objects in or out of the selection",
@@ -821,7 +835,7 @@ fn the_shortcuts_page_lists_going_inside_and_out() {
         .unwrap();
     assert_eq!(
         esc.what,
-        "Close the panel, cancel the lasso, stop typing a text, drop the bridge line you are drawing, then leave the Bridge tool, go back to the Select tool from the Lasso or Text tool, leave the object, leave the group, or clear the selection"
+        "Close the panel, cancel the lasso, stop typing a text, drop the bridge line you are drawing, then leave the Bridge tool, leave a shape tool, go back to the Select tool from the Lasso or Text tool, leave the object, leave the group, or clear the selection"
     );
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
@@ -856,4 +870,89 @@ fn control_skips_snapping_on_macos() {
     );
     assert!(!mac.contains("Cmd") && !mac.contains('\u{2014}'));
     assert!(suspend_sentence(Os::Linux).contains("start the drag and then press Ctrl"));
+}
+
+/// N, R, E, P, S and H start the six shape tools; Shift and Alt (Option)
+/// change the shape while it is drawn.
+#[test]
+fn shape_keys_are_listed() {
+    use flatcraft_core::basic_shape::BasicKind;
+    use help::PrepareKey::{DrawFromCentre, DrawRegular, ShapeTool};
+    let rows = [
+        (
+            BasicKind::Line,
+            Key::N,
+            "Line tool: drag to draw a straight line",
+            "shape.line",
+        ),
+        (
+            BasicKind::Rectangle,
+            Key::R,
+            "Rectangle tool: drag to draw a rectangle",
+            "shape.rectangle",
+        ),
+        (
+            BasicKind::Ellipse,
+            Key::E,
+            "Ellipse tool: drag to draw an ellipse or a circle",
+            "shape.ellipse",
+        ),
+        (
+            BasicKind::Polygon,
+            Key::P,
+            "Polygon tool: drag to draw a polygon",
+            "shape.polygon",
+        ),
+        (
+            BasicKind::Star,
+            Key::S,
+            "Star tool: drag to draw a star",
+            "shape.star",
+        ),
+        (
+            BasicKind::Heart,
+            Key::H,
+            "Heart tool: drag to draw a heart",
+            "shape.heart",
+        ),
+    ];
+    for (kind, key, what, tool) in rows {
+        let found: Vec<_> = SHORTCUTS
+            .iter()
+            .filter(|s| s.prepare == Some(ShapeTool(kind)))
+            .collect();
+        assert_eq!(found.len(), 1, "{what}");
+        let s = found[0];
+        assert_eq!(s.key(), Some(key), "{what}");
+        assert_eq!(s.modifiers, Modifiers::NONE, "{what}");
+        assert_eq!(s.what, what);
+        assert_eq!(s.tool, Some(tool));
+    }
+    let held = |k| {
+        let found: Vec<_> = SHORTCUTS.iter().filter(|s| s.prepare == Some(k)).collect();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].is_drag());
+        found[0].what
+    };
+    assert_eq!(
+        held(DrawRegular),
+        "While drawing a shape: a square, a circle, a regular polygon or star, or a line in 45 degree steps"
+    );
+    assert_eq!(
+        held(DrawFromCentre),
+        "While drawing a shape: draw it from the centre"
+    );
+    for os in help::Os::ALL {
+        assert_eq!(help::drag_modifiers(os, DrawRegular), Modifiers::SHIFT);
+        assert_eq!(help::drag_modifiers(os, DrawFromCentre), Modifiers::ALT);
+    }
+    // The Shortcuts page lists them.
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, session(&dir), false);
+    open_shortcuts(&mut h);
+    for (_, _, what, _) in rows {
+        h.get_by_label(what);
+    }
+    h.get_by_label(held(DrawRegular));
+    h.get_by_label(held(DrawFromCentre));
 }

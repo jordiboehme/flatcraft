@@ -16,12 +16,14 @@ fn write(dir: &tempfile::TempDir, text: &str) {
 /// The pins of a new install, in table order: the buttons the ribbon
 /// showed (Rectangular pattern now in Edit; Move / Copy, the quarter
 /// turns and both mirrors in Transform), Offset in Edit, Arrange once and
-/// Group for Arrange. The Files group shows Import, Trace and Reload.
-const NEW_INSTALL: [&str; 26] = [
+/// Group for Arrange. The Files group shows Import, Trace and Reload; the
+/// Create group Text, Shapes, Test pattern and Bridge.
+const NEW_INSTALL: [&str; 27] = [
     "import",
     "trace",
     "reload",
     "text",
+    "shapes",
     "test_pattern",
     "bridge",
     "duplicate",
@@ -190,7 +192,7 @@ fn the_auto_copy_and_normal_group_rows_follow_auto_arrange_and_are_not_pinned() 
 #[test]
 fn convert_to_paths_follows_break_apart_and_is_not_pinned() {
     let at = |id: &str| RIBBON_PIN_IDS.iter().position(|p| *p == id).unwrap();
-    assert_eq!(RIBBON_PIN_IDS.len(), 61);
+    assert_eq!(RIBBON_PIN_IDS.len(), 69);
     assert_eq!(at("convert_to_paths"), at("break_apart") + 1);
     assert!(
         !default_ribbon_pins()
@@ -199,4 +201,45 @@ fn convert_to_paths_follows_break_apart_and_is_not_pinned() {
     );
     let kept = clean_ribbon_pins(&strings(&["convert_to_paths"]));
     assert_eq!(kept, strings(&["convert_to_paths"]));
+}
+
+#[test]
+fn pin_ids_follow_the_table() {
+    assert_eq!(RIBBON_PIN_IDS.len(), 69);
+    let at = |id: &str| RIBBON_PIN_IDS.iter().position(|p| *p == id).unwrap();
+    // The Shapes split button and its six shapes come right after Text.
+    let shapes = [
+        "shapes",
+        "shapes.menu",
+        "shape.line",
+        "shape.rectangle",
+        "shape.ellipse",
+        "shape.polygon",
+        "shape.star",
+        "shape.heart",
+    ];
+    for (i, id) in shapes.iter().enumerate() {
+        assert_eq!(at(id), at("text") + 1 + i, "{id}");
+    }
+    assert_eq!(at("test_pattern"), at("shape.heart") + 1);
+}
+
+#[test]
+fn new_installs_pin_shapes() {
+    let pins = default_ribbon_pins();
+    let at = |id: &str| pins.iter().position(|p| p == id).unwrap();
+    assert_eq!(at("shapes"), at("text") + 1);
+    // Only the split button: the chevron and the six shapes wait in the
+    // list.
+    for id in [
+        "shapes.menu",
+        "shape.line",
+        "shape.rectangle",
+        "shape.ellipse",
+        "shape.polygon",
+        "shape.star",
+        "shape.heart",
+    ] {
+        assert!(!pins.iter().any(|p| p == id), "{id}");
+    }
 }

@@ -619,8 +619,9 @@ fn the_keyboard_page_lists_the_drag_modifiers() {
     } else {
         ("Alt+drag", "Ctrl+drag")
     };
-    // Option (Alt) scales from the centre and starts a lasso.
-    assert_eq!(h.get_all_by_label(option).count(), 2);
+    // Option (Alt) scales from the centre, starts a lasso and draws a
+    // shape from its centre.
+    assert_eq!(h.get_all_by_label(option).count(), 3);
     // Cmd (Ctrl) rotates on a corner; Control (Ctrl) suspends snapping.
     if cfg!(target_os = "macos") {
         assert_eq!(h.get_all_by_label(cmd).count(), 1);

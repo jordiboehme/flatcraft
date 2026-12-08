@@ -60,17 +60,35 @@ fn the_create_group_follows_files() {
     assert_eq!(create.title, "Create");
     assert_eq!(create.description, flatcraft::ui::text_edit::CREATE_CARD);
     let ids: Vec<&str> = GroupId::Create.tools().map(|t| t.id).collect();
-    assert_eq!(ids, ["text", "test_pattern", "bridge", "bridge.auto"]);
+    assert_eq!(
+        ids,
+        [
+            "text",
+            "shapes",
+            "shapes.menu",
+            "shape.line",
+            "shape.rectangle",
+            "shape.ellipse",
+            "shape.polygon",
+            "shape.star",
+            "shape.heart",
+            "test_pattern",
+            "bridge",
+            "bridge.auto"
+        ]
+    );
     let pins = flatcraft_engine::prefs::default_ribbon_pins();
-    // Auto bridges is the chevron of the Bridge button: not pinned alone.
+    // Auto bridges is the chevron of the Bridge button, and the Shapes
+    // chevron and the six shapes wait in the list: not pinned alone.
     for t in GroupId::Create.tools() {
         assert_eq!(t.style, Style::Big, "{}", t.id);
-        assert_eq!(
-            pins.iter().any(|p| p == t.id),
-            t.id != "bridge.auto",
-            "{} is pinned",
-            t.id
+        let alone = !matches!(
+            t.act,
+            flatcraft::ui::tools::Act::AutoBridges
+                | flatcraft::ui::tools::Act::ShapesMenu
+                | flatcraft::ui::tools::Act::Shape(_)
         );
+        assert_eq!(pins.iter().any(|p| p == t.id), alone, "{} is pinned", t.id);
     }
     // Both show on the ribbon of a new install, right of Files.
     let dir = tempfile::tempdir().unwrap();
@@ -165,12 +183,13 @@ fn the_test_pattern_button_adds_one() {
 
 #[test]
 fn the_layout_tab_still_fits() {
-    // At 1440 pt the whole Layout tab, Create included, shows in full.
+    // At 1500 pt the whole Layout tab, Create and its Shapes button
+    // included, shows in full (narrower, Create drops its labels first).
     let dir = tempfile::tempdir().unwrap();
     let s = text_session(&dir);
     let a = import_square(&s);
     select(&s, &[a]);
-    let mut h = harness_sized(&dir, s, [1440.0, 900.0], 8, |app| app);
+    let mut h = harness_sized(&dir, s, [1500.0, 900.0], 8, |app| app);
     to_prepare(&mut h);
     h.run_plan();
     assert_eq!(
