@@ -3,6 +3,7 @@
 
 pub mod database;
 pub mod facts;
+pub mod mapping;
 pub mod model;
 pub mod tuning;
 pub mod validate;
