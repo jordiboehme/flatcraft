@@ -243,8 +243,12 @@ impl FactsKey {
     }
 }
 
-/// How many objects' facts [`FACTS`] keeps before it starts afresh.
+/// How many geometries [`FACTS`] keeps facts of before it starts afresh.
 const FACTS_LEN: usize = 4096;
+
+/// How many states of one geometry (its styles, exceptions and builds)
+/// [`FACTS`] keeps, the oldest going first.
+const FACTS_PER_GEOMETRY: usize = 8;
 
 /// The facts of the objects read lately, by the address of their
 /// geometry. Shared by every session in the process.
@@ -291,13 +295,16 @@ fn facts(o: &Object) -> Arc<Facts> {
     FACTS_READ.with(|n| n.set(n.get() + 1));
     let mut cache = FACTS.lock().unwrap_or_else(|e| e.into_inner());
     let map = cache.get_or_insert_with(HashMap::new);
-    if map.values().map(Vec::len).sum::<usize>() >= FACTS_LEN {
+    if map.len() >= FACTS_LEN {
         map.clear();
     }
     let list = map.entry(key).or_default();
     // Another thread may have worked them out meanwhile.
     if let Some((_, found)) = list.iter().find(|(k, _)| k.fits(o)) {
         return found.clone();
+    }
+    if list.len() >= FACTS_PER_GEOMETRY {
+        list.remove(0);
     }
     list.push((FactsKey::of(o), made.clone()));
     made
