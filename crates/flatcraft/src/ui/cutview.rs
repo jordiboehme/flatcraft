@@ -131,13 +131,15 @@ pub struct PieceLine {
 /// alone (the pieces marked `dash`).
 type Flat = (Arc<Vec<CutPiece>>, Arc<Vec<PieceLine>>, Arc<Vec<PieceLine>>);
 
-/// One None line as drawn (not cut in its step): a polyline in mat mm
-/// and the base ring it is (`None` for a line the cross-object modes
-/// made).
+/// One line not cut in its step, as drawn: a polyline in mat mm and the
+/// base ring it is (`None` for a line the cross-object modes made). A
+/// None line, or a fold, tear-off or dashed line too short for one dash
+/// (`short`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct NoneLine {
     pub ring: Option<usize>,
     pub line: PieceLine,
+    pub short: bool,
 }
 
 /// The None lines of one object, flattened once.
@@ -161,8 +163,9 @@ pub struct Shown {
 pub enum Look {
     /// Its cut pieces as polylines, placed by the affine from where they
     /// were built to where the object is now, how many pieces they are,
-    /// and its None lines (drawn faint and dotted). An object whose every
-    /// line is None has no piece, only None lines.
+    /// and its lines not cut (drawn faint and dotted). An object whose
+    /// every line is None or too short for one dash has no piece, only
+    /// those lines.
     Pieces(
         kurbo::Affine,
         Arc<Vec<PieceLine>>,
@@ -251,9 +254,11 @@ impl Shown {
                     (Some((pieces, lines, _)), none) if !lines.is_empty() => {
                         Look::Pieces(d, lines.clone(), pieces.len(), none.map(|(_, l)| l.clone()))
                     }
-                    // Nothing cut here, but its None lines are drawn: it
-                    // is not an object with nothing to cut.
-                    (_, Some((_, none))) => Look::Pieces(d, Arc::default(), 0, Some(none.clone())),
+                    // Nothing cut here, but every line of it is drawn as
+                    // not cut: it is not an object with nothing to cut.
+                    (_, Some((_, none))) if all_uncut(o, none) => {
+                        Look::Pieces(d, Arc::default(), 0, Some(none.clone()))
+                    }
                     _ if self
                         .geometry
                         .merged_into
@@ -428,6 +433,20 @@ pub fn greyed_reasons(objects: &[ObjView]) -> HashMap<u64, String> {
         .collect()
 }
 
+/// Whether every line of `o` is among its lines not cut, `none`: then
+/// they are what it shows. A line of a cross-object mode names no ring,
+/// and there the object's own style holds for every line.
+fn all_uncut(o: &ObjView, none: &[NoneLine]) -> bool {
+    if none.iter().any(|l| l.ring.is_none()) {
+        return true;
+    }
+    let Some(rs) = o.line_styles.as_deref() else {
+        return false;
+    };
+    let rings: std::collections::HashSet<usize> = none.iter().filter_map(|l| l.ring).collect();
+    rs.per_path.iter().flatten().all(|(r, _)| rings.contains(r))
+}
+
 /// The pieces as polylines.
 fn flatten(pieces: &[CutPiece]) -> Vec<PieceLine> {
     let mut out = Vec::new();
@@ -437,13 +456,19 @@ fn flatten(pieces: &[CutPiece]) -> Vec<PieceLine> {
     out
 }
 
-/// The None lines as polylines, each with its ring.
+/// The lines not cut as polylines, each with its ring; one that is not
+/// None is too short for one dash.
 fn flatten_none(lines: &[StyledLine]) -> Vec<NoneLine> {
     let mut out = Vec::new();
     let mut flat = Vec::new();
     for l in lines {
         flatten_path(&l.path, &mut flat);
-        out.extend(flat.drain(..).map(|line| NoneLine { ring: l.ring, line }));
+        let short = l.style != flatcraft_core::line_style::LineStyle::None;
+        out.extend(flat.drain(..).map(|line| NoneLine {
+            ring: l.ring,
+            line,
+            short,
+        }));
     }
     out
 }

@@ -879,7 +879,13 @@ fn line_style_lengths(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             _ => None,
         })
         .collect();
-    let mixed = pattern_why.is_none() && patterns.iter().any(|p| Some(p) != patterns.first());
+    // Compared as the field shows them, so two scales whose floats differ
+    // a little are not Mixed.
+    let texts: Vec<String> = patterns
+        .iter()
+        .map(|p| line_style::pattern_text(p))
+        .collect();
+    let mixed = pattern_why.is_none() && texts.iter().any(|p| Some(p) != texts.first());
     let current = match patterns.first() {
         Some(p) if pattern_why.is_none() && !mixed => line_style::pattern_text(p),
         _ => String::new(),

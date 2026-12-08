@@ -1067,3 +1067,38 @@ fn a_given_length_keeps_each_lines_other_length() {
         }
     );
 }
+
+/// Two open lines, each a path of its own: ring 0 is 30 mm long, ring 1
+/// only 1.5 mm.
+const LONG_AND_SHORT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20"><path d="M0 5H30" fill="none" stroke="#000" stroke-width="0.3"/><path d="M0 15H1.5" fill="none" stroke="#000" stroke-width="0.3"/></svg>"##;
+
+#[test]
+fn a_styled_line_too_short_for_one_dash_is_listed_uncut() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = place(&mut s, LONG_AND_SHORT, 20.0, 20.0);
+    set_style(&mut s, id, LineStyle::fold());
+    let g = cut(&s);
+    let p = g.pieces(ObjectId(id));
+    assert!(!p.is_empty(), "the long line is cut as dashes");
+    assert!(p.iter().all(|d| d.dash));
+    let uncut = &g.uncut[&ObjectId(id)];
+    assert_eq!(uncut.len(), 1, "{uncut:?}");
+    assert_eq!(uncut[0].ring, Some(1), "the short line");
+    assert_eq!(
+        uncut[0].style,
+        LineStyle::fold(),
+        "too short, not None: it keeps its style"
+    );
+
+    // As the object's only line: nothing is cut, the line is listed.
+    run(
+        &mut s,
+        "shape.hide",
+        json!({ "id": id, "shapes": [{ "shape": 1 }] }),
+    );
+    let g = cut(&s);
+    assert!(g.pieces(ObjectId(id)).is_empty());
+    assert_eq!(g.uncut[&ObjectId(id)].len(), 1);
+    assert_eq!(g.uncut[&ObjectId(id)][0].style, LineStyle::fold());
+}

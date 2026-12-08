@@ -72,6 +72,12 @@ pub const NONE_LINE_TITLE: &str = "Line style: None";
 /// What that card says of a None line no step cuts.
 pub const CUT_NOWHERE: &str = "Not cut in any step. Pick a line style to cut it.";
 
+/// The title of the hover card over a fold, tear-off or dashed line too
+/// short for one dash (drawn dotted, as it is not cut).
+pub const TOO_SHORT_TITLE: &str = "Too short for one dash";
+/// What that card says.
+pub const TOO_SHORT_CARD: &str = "This line is shorter than one dash, so it is not cut. Make it longer, pick shorter dashes, or set it to Cut.";
+
 /// What that card says of a None line that a step cuts: `n` is the
 /// step's place in the cut order, `name` its name.
 pub fn cut_in_step(n: usize, name: &str) -> String {

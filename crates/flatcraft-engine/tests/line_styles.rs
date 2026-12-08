@@ -1135,7 +1135,11 @@ fn a_line_given_the_objects_pattern_at_90_percent_keeps_no_exception() {
     let d = dirs();
     let mut s = session(&d);
     let id = import_svg(&mut s, "o", LETTER_O);
-    run(&mut s, "object.scale", json!({ "ids": [id], "factor": 0.9 }));
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [id], "factor": 0.9 }),
+    );
     let pattern = json!([3, 2]);
     run(
         &mut s,

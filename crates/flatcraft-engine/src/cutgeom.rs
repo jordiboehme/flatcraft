@@ -243,7 +243,7 @@ pub(crate) struct Solo {
     pub(crate) styled: Arc<Vec<StyledLine>>,
     /// The dashes of `styled`, laid out the first time the dash layer asks
     /// (shared by every build that keeps this solo).
-    pub(crate) dashes: Arc<std::sync::OnceLock<Arc<Vec<CutPiece>>>>,
+    pub(crate) dashes: Arc<std::sync::OnceLock<Arc<dashes::Laid>>>,
 }
 
 impl Solo {
@@ -342,8 +342,10 @@ pub struct CutGeometry {
     /// shape: its mean width (mm) and its box. The report warns about seen
     /// strips too thin to cut cleanly.
     pub seen_shapes: BTreeMap<ObjectId, Vec<(f64, Option<Rect>)>>,
-    /// The None lines of each object that has any: drawn faint, never cut
-    /// or exported.
+    /// The lines of each object that has any that are not cut: its None
+    /// lines, and its fold, tear-off and dashed lines too short for one
+    /// dash (those keep their own style, so they are told from None
+    /// lines). Drawn faint and dotted, never cut or exported.
     pub uncut: BTreeMap<ObjectId, Arc<Vec<StyledLine>>>,
     /// The final pieces of each object in a cross-object mode whose own
     /// style is not Cut, as its styled lines ([`dashes::take_wholes`]):

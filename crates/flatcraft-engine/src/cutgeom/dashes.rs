@@ -140,7 +140,8 @@ pub fn layout(line: &[Point], closed: bool, d: &Dashing, min_dash: f64) -> Vec<V
 /// pieces, after every solid piece, so the index of a solid piece never
 /// moves; each dash is marked `dash`. A used bridge span is never cut
 /// through: the dashes are clipped against the spans, and a piece of a
-/// dash left shorter than the shortest dash is dropped. None lines go to
+/// dash left shorter than the shortest dash is dropped. None lines, and
+/// lines of a dashed style too short for one dash, go to
 /// [`CutGeometry::uncut`]. A dash pattern scales with the object.
 /// `min_width_mm` is the one the geometry is built with; the lines were
 /// flattened within its tolerance when they were split out.
@@ -156,24 +157,27 @@ pub(super) fn apply(objects: &[JobObject], out: &mut CutGeometry, tol: f64, min_
         // The lines of a cross-object mode depend on the other objects:
         // they are laid out afresh. An object's own lines are laid out once
         // and kept with its solo.
-        let (styled, dashes) = match wholes.remove(&o.id) {
+        let (styled, laid) = match wholes.remove(&o.id) {
             Some(lines) => {
-                let dashes = Arc::new(dashes_of(&lines, scale, min_dash));
-                (lines, dashes)
+                let laid = Arc::new(dashes_of(&lines, scale, min_dash));
+                (lines, laid)
             }
             None if solo.styled.is_empty() => continue,
             None => {
-                let dashes = solo
+                let laid = solo
                     .dashes
                     .get_or_init(|| Arc::new(dashes_of(&solo.styled, scale, min_dash)))
                     .clone();
-                (solo.styled.clone(), dashes)
+                (solo.styled.clone(), laid)
             }
         };
+        let dashes = &laid.pieces;
+        // Not cut: the None lines, and the lines too short for one dash.
         let none: Vec<StyledLine> = styled
             .iter()
-            .filter(|l| l.style == LineStyle::None)
-            .cloned()
+            .enumerate()
+            .filter(|(i, l)| l.style == LineStyle::None || laid.short.contains(i))
+            .map(|(_, l)| l.clone())
             .collect();
         let zones = zones.get_or_insert_with(|| {
             out.bridges
@@ -186,7 +190,7 @@ pub(super) fn apply(objects: &[JobObject], out: &mut CutGeometry, tol: f64, min_
             && o.test_pattern.is_none()
             && o.cut.mode != flatcraft_core::document::CutMode::VisibleOutline;
         let dashes: Vec<CutPiece> = if bridged && !zones.is_empty() {
-            clip_to_zones(&dashes, zones, tol, min_dash)
+            clip_to_zones(dashes, zones, tol, min_dash)
         } else {
             dashes.to_vec()
         };
@@ -208,7 +212,7 @@ pub(super) fn apply(objects: &[JobObject], out: &mut CutGeometry, tol: f64, min_
             }
             out.per_object.insert(holder, Arc::new(pieces));
         }
-        // None lines stay with their own object, which the canvas draws.
+        // Lines not cut stay with their own object, which the canvas draws.
         if !none.is_empty() {
             out.uncut.insert(o.id, Arc::new(none));
         }
@@ -358,14 +362,26 @@ fn holder_of(out: &CutGeometry, id: super::ObjectId) -> super::ObjectId {
     at
 }
 
+/// The dashes of the styled lines of one object, laid out.
+#[derive(Debug, Default)]
+pub(crate) struct Laid {
+    /// The dashes as cut pieces, in line order.
+    pub pieces: Vec<CutPiece>,
+    /// The lines (indices into the lines laid out) of a dashed style that
+    /// got no dash: too short for one, so they are not cut at all.
+    pub short: Vec<usize>,
+}
+
 /// The dashes of `lines` as cut pieces, in line order; a dash pattern is
 /// scaled by `scale`. A dash shorter than `min_dash` is never cut.
-fn dashes_of(lines: &[StyledLine], scale: f64, min_dash: f64) -> Vec<CutPiece> {
+fn dashes_of(lines: &[StyledLine], scale: f64, min_dash: f64) -> Laid {
     let mut out = Vec::new();
-    for l in lines {
+    let mut short = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
         let Some(d) = dashing(&l.style, scale) else {
             continue;
         };
+        let before = out.len();
         let (points, closed) = polyline(&l.path);
         for dash in layout(&points, closed, &d, min_dash) {
             if length(&dash) < min_dash - EPS {
@@ -386,8 +402,11 @@ fn dashes_of(lines: &[StyledLine], scale: f64, min_dash: f64) -> Vec<CutPiece> {
                 dash: true,
             });
         }
+        if out.len() == before {
+            short.push(i);
+        }
     }
-    out
+    Laid { pieces: out, short }
 }
 
 /// The points of a flattened line and whether it is closed.

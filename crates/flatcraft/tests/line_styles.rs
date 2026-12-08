@@ -771,6 +771,28 @@ fn the_dash_pattern_says_mixed_when_it_differs_on_the_mat() {
     assert_eq!(field(&mut h).0, "4, 1");
 }
 
+/// A pattern that is the same on the mat after the rounding the field
+/// shows is not Mixed, though the floats of two scales differ a little.
+#[test]
+fn the_dash_pattern_is_not_mixed_at_100_and_70_percent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, a) = window(&dir, import_square);
+    let b = import_square(&s);
+    run(&s, "object.scale", json!({ "ids": [b], "factor": 0.7 }));
+    run(
+        &s,
+        "object.set_line_style",
+        json!({ "ids": [a, b], "style": "dashed", "pattern_mm": [3, 2] }),
+    );
+    run(&s, "object.select", json!({ "ids": [a, b] }));
+    wait_for_workers(&mut h);
+    open_advanced(&mut h);
+    let n = panel_node(&mut h, line_style::DASH_PATTERN);
+    let n = n.accesskit_node();
+    assert_eq!(n.value().unwrap_or_default(), "3, 2");
+    assert_ne!(n.placeholder().unwrap_or_default(), line_style::MIXED);
+}
+
 // ------------------------------------------------------------ the canvas
 
 /// The screen rectangle of the object's own box `x0, y0` - `x1, y1`.
@@ -968,6 +990,129 @@ fn hovering_a_moved_line_says_where_it_is_cut() {
     ));
 }
 
+/// A view of `zoom` points per mm with the mat point `mm` in the middle
+/// of the canvas.
+fn zoomed_view(
+    h: &mut AppHarness,
+    mm: kurbo::Point,
+    zoom: f32,
+) -> flatcraft::ui::canvas::CanvasView {
+    let rect = app(h).ui.prepare.canvas_rect;
+    let view = flatcraft::ui::canvas::CanvasView {
+        offset: rect.center().to_vec2() - egui::Vec2::new(mm.x as f32, mm.y as f32) * zoom,
+        px_per_mm: zoom,
+    };
+    let p = &mut app_mut(h).ui.prepare;
+    p.view = view;
+    p.fit_pending = false;
+    h.run_plan();
+    view
+}
+
+/// Two open lines, each a path of its own: shape 1 is 30 mm long, shape 2
+/// only 1.5 mm, too short for one fold dash.
+const LONG_AND_SHORT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20"><path d="M0 5H30" fill="none" stroke="#000" stroke-width="0.3"/><path d="M0 15H1.5" fill="none" stroke="#000" stroke-width="0.3"/></svg>"##;
+
+/// Only the short line of [`LONG_AND_SHORT`].
+const SHORT_LINE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20"><path d="M0 15H1.5" fill="none" stroke="#000" stroke-width="0.3"/></svg>"##;
+
+fn import_fold(s: &SharedSession, svg: &str) -> u64 {
+    let id = run(
+        s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "lines" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "fold" }),
+    );
+    id
+}
+
+#[test]
+fn a_line_too_short_for_one_dash_is_drawn_dotted_with_its_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = window(&dir, |s| import_fold(s, SHORT_LINE));
+    select_none(&s);
+    wait_for_workers(&mut h);
+    let view = zoomed_view(&mut h, on_mat(&s, id, 0.75, 15.0), 20.0);
+    wait_for_workers(&mut h);
+    let drawn = app(&h).ui.prepare.canvas_drawn;
+    assert_eq!((drawn.uncut, drawn.faint), (1, 0), "{drawn:?}");
+    let r = screen_rect(&h, &s, id, (0.0, 15.0), (1.5, 15.0));
+    assert!(paths_in(&h, r).is_empty(), "no line of its own");
+    assert!(dots_in(&h, r).len() > 4, "{} dots", dots_in(&h, r).len());
+    assert!(!snap(&mut h).nothing_cut.contains_key(&id));
+    let on_line = view.mm_to_screen(on_mat(&s, id, 0.75, 15.0));
+    assert!(canvas_hover_says(
+        &mut h,
+        on_line,
+        line_style::TOO_SHORT_TITLE
+    ));
+    assert!(canvas_hover_says(
+        &mut h,
+        on_line,
+        line_style::TOO_SHORT_CARD
+    ));
+    assert_eq!(line_style::TOO_SHORT_TITLE, "Too short for one dash");
+    assert_eq!(
+        line_style::TOO_SHORT_CARD,
+        "This line is shorter than one dash, so it is not cut. Make it longer, pick shorter dashes, or set it to Cut."
+    );
+}
+
+#[test]
+fn inside_an_object_a_line_too_short_for_one_dash_is_dotted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = window(&dir, |s| import_fold(s, LONG_AND_SHORT));
+    zoomed_view(&mut h, on_mat(&s, id, 0.75, 15.0), 20.0);
+    wait_for_workers(&mut h);
+    inside_with(&mut h, id, 1);
+    wait_for_workers(&mut h);
+    let r = screen_rect(&h, &s, id, (0.0, 15.0), (1.5, 15.0));
+    assert!(dots_in(&h, r).len() > 4, "{} dots", dots_in(&h, r).len());
+    let cut = app(&h).ui.prepare.canvas_drawn.cut_colour;
+    assert_eq!(paths_in_colour(&h, r, cut), 0, "no solid line");
+}
+
+/// A sliver too thin to cut (shape 1) and a line across (shape 2).
+const SLIVER_AND_LINE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20"><path d="M0 0H20V0.05H0Z" fill="#000"/><path d="M0 10H20" fill="none" stroke="#000" stroke-width="0.3"/></svg>"##;
+
+/// An object with a None line whose other lines give nothing to cut is
+/// drawn faint with the reason, not as its None lines alone.
+#[test]
+fn a_partly_none_object_with_nothing_else_cut_stays_faint() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = window(&dir, |s| {
+        let id = run(
+            s,
+            "object.import_svg",
+            json!({ "svg": SLIVER_AND_LINE, "name": "sliver" }),
+        )["id"]
+            .as_u64()
+            .unwrap();
+        run(
+            s,
+            "shape.set_line_style",
+            json!({ "id": id, "shapes": [{ "shape": 2 }], "style": "none" }),
+        );
+        id
+    });
+    select_none(&s);
+    wait_for_workers(&mut h);
+    known_view(&mut h, on_mat(&s, id, 10.0, 5.0));
+    wait_for_workers(&mut h);
+    let why = snap(&mut h).nothing_cut.get(&id).cloned();
+    assert!(
+        why.as_deref().is_some_and(|w| w.contains("thinner than")),
+        "{why:?}"
+    );
+    assert_eq!(app(&h).ui.prepare.canvas_drawn.faint, 1);
+}
+
 // ------------------------------------------------------- the reset note
 
 #[test]
@@ -1138,4 +1283,74 @@ fn inside_an_object_lines_are_drawn_in_their_style_at_once() {
     assert!(dashes > 8);
     assert_eq!(paths_in_colour(&h, first, cut), dashes, "one line per dash");
     assert!(dots_in(&h, second).len() > 20, "the None ring stays dotted");
+}
+
+/// A filled sheet `w` mm wide with a line across it, each a path of its
+/// own: shape 1 and the line, shape 2.
+fn sheet(w: f64) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="20mm" viewBox="0 0 {w} 20"><path d="M0 0H{w}V20H0Z" fill="#000"/><path d="M0 10H{w}" fill="none" stroke="#000" stroke-width="0.5"/></svg>"##
+    )
+}
+
+#[test]
+fn a_second_snapshot_of_an_unchanged_document_reads_no_line_styles() {
+    use flatcraft_engine::line_styles::family_passes_here;
+    use flatcraft_engine::shapes::index::computed_here;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, _) = window(&dir, |s| {
+        let step = run(s, "steps.add", json!({}))["id"].as_u64().unwrap();
+        let mut ids = Vec::new();
+        // More objects of their own geometry than the index cache holds.
+        for k in 0..24 {
+            let svg = sheet(20.0 + k as f64);
+            let id = run(
+                s,
+                "object.import_svg",
+                json!({ "svg": svg, "name": format!("s{k}") }),
+            )["id"]
+                .as_u64()
+                .unwrap();
+            ids.push(id);
+        }
+        run(
+            s,
+            "object.set_line_style",
+            json!({ "ids": ids[..12], "style": "tear_off" }),
+        );
+        for &id in &ids[12..] {
+            run(
+                s,
+                "shape.move_to_step",
+                json!({ "id": id, "shapes": [{ "shape": 2 }], "step": step }),
+            );
+        }
+        ids[0]
+    });
+    let first = snap(&mut h);
+    assert_eq!(
+        first
+            .objects
+            .iter()
+            .filter(|o| !o.cut_elsewhere.is_empty())
+            .count(),
+        24,
+        "12 lines cut in step 2, 12 sheets cut in step 1"
+    );
+    // With the job inputs too: the document's and every step's.
+    let ctx = h.ctx.clone();
+    let with_job = prepare::snapshot_with(app_mut(&mut h), &ctx, true);
+    assert!(with_job.job_input.is_some());
+    let (index, families) = (computed_here(), family_passes_here());
+    let again = snap(&mut h);
+    let again_with_job = prepare::snapshot_with(app_mut(&mut h), &ctx, true);
+    assert_eq!(computed_here() - index, 0, "no index is read again");
+    assert_eq!(
+        family_passes_here() - families,
+        0,
+        "no family is read again"
+    );
+    assert_eq!(again.objects.len(), first.objects.len());
+    assert!(again_with_job.job_input.is_some());
+    drop(s);
 }
