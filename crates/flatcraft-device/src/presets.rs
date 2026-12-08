@@ -70,3 +70,18 @@ pub const MATERIALS: &[(&str, &str)] = &[
 pub fn is_system(id: &str) -> bool {
     PLOTTERS.iter().chain(MATERIALS).any(|(p, _)| *p == id)
 }
+
+/// Every system plotter preset with its `material_machine` as written in
+/// its own file (not inherited), for the materials data check.
+pub fn own_material_machines() -> Vec<(String, Option<String>)> {
+    PLOTTERS
+        .iter()
+        .map(|(id, src)| {
+            let own = src
+                .parse::<toml::Table>()
+                .ok()
+                .and_then(|t| t.get("material_machine")?.as_str().map(str::to_string));
+            (id.to_string(), own)
+        })
+        .collect()
+}

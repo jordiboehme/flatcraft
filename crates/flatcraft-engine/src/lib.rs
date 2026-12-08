@@ -18,6 +18,7 @@ pub mod jobs;
 pub mod lasso;
 pub mod line_styles;
 pub mod machines;
+pub mod materials;
 mod memo;
 pub mod mirror;
 pub mod offset;

@@ -421,6 +421,11 @@ pub struct PlotterProfile {
     /// shown after an export. Export machines only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_hint: Option<String>,
+    /// The id of the machine file in `materials/machines/` whose force and
+    /// speed mapping this plotter uses. Inherited like every field; an
+    /// export-only preset leaves it out and has no mapping.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_machine: Option<String>,
     /// The person's notes on this plotter. Never inherited. A system
     /// preset gets them from the user-side annotation file
     /// ([`crate::store::PRESET_NOTES_FILE`]).

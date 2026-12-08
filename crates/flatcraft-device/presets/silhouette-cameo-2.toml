@@ -11,6 +11,7 @@ knife_compensation = { Firmware = { fc = 18 } }
 # Closed shapes are cut counter-clockwise, as seen on the canvas.
 ring_direction = "ccw"
 blade_offset_mm = 0.25
+material_machine = "silhouette-cameo-2"
 speed_range = [1, 10]
 force_range = [1, 33]
 passes_range = [1, 20]

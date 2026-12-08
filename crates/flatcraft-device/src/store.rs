@@ -563,6 +563,33 @@ impl ProfileStore {
                 });
             }
         }
+        store.insert_system()?;
+        for kind in [Kind::Plotter, Kind::Material] {
+            store.load_user_dir(kind)?;
+        }
+        Ok(store)
+    }
+
+    /// The built-in presets only: no user folder is read, and nothing is
+    /// ever saved from this store. For the xtask and the tests.
+    pub fn system() -> Self {
+        let mut store = ProfileStore {
+            user_dir: PathBuf::new(),
+            plotters: BTreeMap::new(),
+            materials: BTreeMap::new(),
+            diagnostics: Vec::new(),
+            system_notes: SystemNotes::default(),
+            revision: 0,
+            cache: Mutex::default(),
+        };
+        store
+            .insert_system()
+            .expect("the built-in presets parse (a test guards it)");
+        store
+    }
+
+    fn insert_system(&mut self) -> Result<(), ProfileError> {
+        let store = self;
         for (id, src) in presets::PLOTTERS {
             store.plotters.insert(
                 id.to_string(),
@@ -581,10 +608,7 @@ impl ProfileStore {
                 },
             );
         }
-        for kind in [Kind::Plotter, Kind::Material] {
-            store.load_user_dir(kind)?;
-        }
-        Ok(store)
+        Ok(())
     }
 
     fn resolved(&self) -> std::sync::MutexGuard<'_, Resolved> {
