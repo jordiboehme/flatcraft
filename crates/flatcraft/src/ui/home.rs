@@ -1251,7 +1251,7 @@ pub const SAMPLES: [Sample; 7] = [
     Sample {
         id: "iron-on-shirt",
         title: "Iron-on shirt motif",
-        sentence: "Your design reads right on the canvas, and FlatCraft mirrors the cut, so the iron-on lands the right way round. No more backwards shirts.",
+        sentence: "Your design reads right on the canvas, and FlatCraft mirrors the cut for you. No more backwards shirts.",
         hint: "Opens a copy of a shirt motif for heat transfer vinyl (HTV, the iron-on kind). HTV lies shiny side down on the mat and is cut from the back, so the cut must be mirrored: it reads backwards on the mat and right on the shirt. Forgetting to mirror is the classic first iron-on mistake. Here the canvas shows the design the right way round, and the job's Mirror is set to Whole layout, so FlatCraft flips only the cut. Weed it (peel away the vinyl you don't want), iron it on and wear it.",
         bytes: sample_bytes!("iron-on-shirt"),
     },
