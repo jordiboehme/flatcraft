@@ -677,13 +677,27 @@ fn pieces_as(
         }
     }
     let affine = o.transform.affine(o.local_bounds);
-    let (pieces, facts, _) = cutgeom::object_pieces(
-        &o.geometry,
-        options,
-        affine,
-        input.tolerance_mm(),
-        input.min_width_mm(),
-    );
+    // The lines that are not cut solid stay out, as in the shared cut,
+    // unless the object's own mode cuts across objects.
+    let (pieces, facts) = if o.cut.mode.is_cross_object() {
+        let (pieces, facts, _) = cutgeom::object_pieces(
+            &o.geometry,
+            options,
+            affine,
+            input.tolerance_mm(),
+            input.min_width_mm(),
+        );
+        (pieces, facts)
+    } else {
+        let (pieces, facts, ..) = cutgeom::styled_pieces(
+            o,
+            options,
+            affine,
+            input.tolerance_mm(),
+            input.min_width_mm(),
+        );
+        (pieces, facts)
+    };
     (Arc::new(pieces), facts)
 }
 
@@ -723,14 +737,16 @@ fn measure(input: &JobInput, o: &JobObject, options: &CutOptions, min_feature: f
         pieces_as(input, o, &outlines)
             .0
             .iter()
+            .filter(|p| !p.dash)
             .filter_map(|p| p.source)
             .collect()
     } else {
         Default::default()
     };
-    // The pieces of each source path, sorted once.
+    // The pieces of each source path, sorted once. A dash is no shape: it
+    // holds the material together.
     let mut by_source: Vec<Vec<&BezPath>> = vec![Vec::new(); o.geometry.len()];
-    for c in pieces.iter() {
+    for c in pieces.iter().filter(|c| !c.dash) {
         if let Some(list) = c.source.and_then(|i| by_source.get_mut(i)) {
             list.push(&c.path);
         }
@@ -770,7 +786,7 @@ fn measure(input: &JobInput, o: &JobObject, options: &CutOptions, min_feature: f
     // Pieces of several source paths (welded outlines) count too.
     for s in pieces
         .iter()
-        .filter(|c| c.source.is_none())
+        .filter(|c| c.source.is_none() && !c.dash)
         .flat_map(|c| subs(&c.path))
     {
         m.total += 1;
@@ -2426,9 +2442,11 @@ struct Lines {
 }
 
 impl Lines {
+    /// The lines of `pieces`, flattened; dashes are left out, since they
+    /// hold the material together.
     fn of(pieces: &[CutPiece], tolerance: f64) -> Option<Self> {
         let mut lines: Vec<(Vec<Point>, bool)> = Vec::new();
-        for piece in pieces {
+        for piece in pieces.iter().filter(|p| !p.dash) {
             let mut cur: Vec<Point> = Vec::new();
             let finish =
                 |cur: &mut Vec<Point>, closed: bool, lines: &mut Vec<(Vec<Point>, bool)>| {
@@ -2700,7 +2718,9 @@ fn pair_issues(
         .iter()
         .filter(|o| o.visible && o.cut_enabled)
         .filter(|o| !crate::bridge::is_bridge(o))
-        .filter(|o| !cut.pieces(o.id).is_empty())
+        // A dash holds the material together: an object of dashes only
+        // is no neighbour.
+        .filter(|o| cut.pieces(o.id).iter().any(|p| !p.dash))
         .filter_map(|o| Some((o, cut.bounds(o.id)?)))
         .collect();
     let grown: Vec<Rect> = cuttable

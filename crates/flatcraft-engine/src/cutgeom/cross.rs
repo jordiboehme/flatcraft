@@ -348,12 +348,14 @@ pub(crate) fn weld(
             source,
             label: label.clone(),
             path: ring(c),
+            dash: false,
         })
         .collect();
     pieces.extend(once.into_iter().map(|path| CutPiece {
         source,
         label: label.clone(),
         path,
+        dash: false,
     }));
     let union_box = contours_box(&kept);
     for (m, (geometry, painted)) in members.iter().enumerate() {
@@ -367,6 +369,7 @@ pub(crate) fn weld(
                         None
                     },
                     path: line.clone(),
+                    dash: false,
                 };
                 let cover = match union_box {
                     Some(b) if boxes_meet(b, line.bounding_box()) => kept.as_slice(),
@@ -805,6 +808,7 @@ pub(super) fn clip_piece(piece: &CutPiece, cover: &[Contour], tol: f64) -> (Vec<
                 source: piece.source,
                 label: piece.label.clone(),
                 path,
+                dash: false,
             }
         })
         .collect();
@@ -1181,6 +1185,7 @@ pub(super) fn apply(
                                     .and_then(|i| o.geometry.get(i))
                                     .and_then(|p| p.label.clone()),
                                 path,
+                                dash: false,
                             }),
                             None => facts.slivers += 1,
                         }

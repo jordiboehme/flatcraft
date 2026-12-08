@@ -615,6 +615,9 @@ pub struct JobObject {
     /// ([`flatcraft_core::document::Object::bridge`]); `None` for any
     /// other object.
     pub bridge: Option<crate::bridge::BridgeFacts>,
+    /// The style of each of its lines ([`crate::line_styles::resolve`]);
+    /// `None` when every line is cut solid.
+    pub line_styles: Option<Arc<crate::line_styles::RingStyles>>,
 }
 
 /// The shape edits of an object as the hints read them.
@@ -711,6 +714,7 @@ impl PartialEq for JobObject {
             && self.text == other.text
             && self.basic_shape == other.basic_shape
             && self.bridge == other.bridge
+            && crate::cutgeom::same_styles(self.line_styles.as_ref(), other.line_styles.as_ref())
     }
 }
 
@@ -1154,6 +1158,7 @@ impl JobInput {
                 text: o.text.is_some(),
                 basic_shape: o.basic_shape.is_some(),
                 bridge: o.bridge.as_ref().map(crate::bridge::BridgeFacts::of),
+                line_styles: crate::line_styles::resolve(o),
             })
             .collect()
     }
@@ -1202,7 +1207,8 @@ impl JobInput {
             let Some(pieces) = cut.per_object.get(&o.id) else {
                 continue;
             };
-            for (i, p) in pieces.iter().enumerate() {
+            // A dash is an open line: no overcut to take away.
+            for (i, p) in pieces.iter().enumerate().filter(|(_, p)| !p.dash) {
                 if p.label.as_deref() == Some(crate::patterns::NO_OVERCUT_LABEL) {
                     out.insert((o.id, i), 0.0);
                 }

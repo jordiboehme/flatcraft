@@ -41,7 +41,9 @@ use i_overlay::float::overlay::{FloatOverlay, OverlayOptions};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, StrokeOpts};
 
 use crate::job::{JobInput, JobObject};
+use crate::line_styles::RingStyles;
 use flatcraft_core::document::Document;
+use flatcraft_core::line_style::LineStyle;
 
 /// Smallest tolerance used for stroking and flattening, mm. Guards the
 /// stroker against a zero or broken profile value; the pipeline refuses
@@ -107,10 +109,27 @@ pub(crate) use cross::{painted, would_weld};
 /// source path it came from (`None` for a path made of several source
 /// paths, such as a welded outline), `label` that path's label. Listing
 /// notes and labels come from here, never from a piece's index.
+/// `dash` marks one dash of a fold, tear-off or dashed line: it is cut, but
+/// it holds the material together, so the checks that look for what
+/// comes apart read it as no cut.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CutPiece {
     pub source: Option<usize>,
     pub label: Option<String>,
+    pub path: BezPath,
+    pub dash: bool,
+}
+
+/// One line of an object that is not cut solid, in mat mm: the edge of a
+/// filled subpath, or the centre line of a stroked one, flattened. `source`
+/// and `label` are as for [`CutPiece`]; `ring` is the base ring it is
+/// (`None` for a line the cross-object modes made).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StyledLine {
+    pub source: Option<usize>,
+    pub label: Option<String>,
+    pub ring: Option<usize>,
+    pub style: LineStyle,
     pub path: BezPath,
 }
 
@@ -144,6 +163,8 @@ struct PieceKey {
     /// The points and width of a bridge: a change of the width alone
     /// changes its cut.
     bridge: Option<crate::bridge::BridgeKey>,
+    /// The style of each line: a change of a style alone changes its cut.
+    styles: Option<Arc<RingStyles>>,
 }
 
 impl PieceKey {
@@ -155,6 +176,7 @@ impl PieceKey {
             cut: o.cut,
             name: o.name.clone(),
             bridge: o.bridge.as_ref().map(|b| b.key.clone()),
+            styles: o.line_styles.clone(),
         }
     }
 
@@ -165,6 +187,16 @@ impl PieceKey {
             && self.cut == o.cut
             && self.name == o.name
             && self.bridge.as_ref() == o.bridge.as_ref().map(|b| &b.key)
+            && same_styles(self.styles.as_ref(), o.line_styles.as_ref())
+    }
+}
+
+/// True if two resolved styles are the same: the same `Arc`, or equal.
+pub(crate) fn same_styles(a: Option<&Arc<RingStyles>>, b: Option<&Arc<RingStyles>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        _ => false,
     }
 }
 
@@ -206,6 +238,12 @@ pub(crate) struct Solo {
     /// The painted parts of each source path, worked out the first time a
     /// cross-object mode asks (shared by every build that keeps this solo).
     painted: Arc<std::sync::OnceLock<Vec<cross::Painted>>>,
+    /// The lines that are not cut solid, left out of `pieces`: the dash
+    /// layer ([`dashes::apply`]) cuts them.
+    pub(crate) styled: Arc<Vec<StyledLine>>,
+    /// The dashes of `styled`, laid out the first time the dash layer asks
+    /// (shared by every build that keeps this solo).
+    pub(crate) dashes: Arc<std::sync::OnceLock<Arc<Vec<CutPiece>>>>,
 }
 
 impl Solo {
@@ -225,11 +263,21 @@ impl Solo {
                 ),
                 clipped: false,
                 painted: Default::default(),
+                styled: Arc::default(),
+                dashes: Default::default(),
             };
         }
         let affine = o.transform.affine(o.local_bounds);
-        let (pieces, facts, bounds, clipped) =
-            object_pieces_clipped(&o.geometry, &o.cut, affine, tol, min_width_mm);
+        let (pieces, facts, mut bounds, clipped, styled) =
+            styled_pieces(o, &o.cut, affine, tol, min_width_mm);
+        // A line that is cut at all counts for the box; a None line does
+        // not.
+        for l in styled.iter().filter(|l| l.style != LineStyle::None) {
+            if flatcraft_core::geometry::has_segments(&l.path) {
+                let b = l.path.bounding_box();
+                bounds = Some(bounds.map_or(b, |a| a.union(b)));
+            }
+        }
         Self {
             key: PieceKey::of(o),
             pieces: Arc::new(pieces),
@@ -237,6 +285,8 @@ impl Solo {
             bounds,
             clipped,
             painted: Default::default(),
+            styled: Arc::new(styled),
+            dashes: Default::default(),
         }
     }
 
@@ -292,6 +342,9 @@ pub struct CutGeometry {
     /// shape: its mean width (mm) and its box. The report warns about seen
     /// strips too thin to cut cleanly.
     pub seen_shapes: BTreeMap<ObjectId, Vec<(f64, Option<Rect>)>>,
+    /// The None lines of each object that has any: drawn faint, never cut
+    /// or exported.
+    pub uncut: BTreeMap<ObjectId, Arc<Vec<StyledLine>>>,
     solo: BTreeMap<ObjectId, Solo>,
     /// Object ids in document order, with what the cross-object modes
     /// read of them.
@@ -536,6 +589,8 @@ fn union_of(
             .extend(p.regions.iter().map(|(k, v)| (*k, v.clone())));
         out.seen_shapes
             .extend(p.seen_shapes.iter().map(|(k, v)| (*k, v.clone())));
+        out.uncut
+            .extend(p.uncut.iter().map(|(k, v)| (*k, v.clone())));
         out.solo.extend(p.solo.iter().map(|(k, v)| (*k, v.clone())));
         out.cross |= p.cross;
         out.bridged |= p.bridged;
@@ -603,6 +658,7 @@ fn one_step_cut_geometry(
     if out.bridged && !bridges::apply(objects, &mut out, tol, min_width_mm, stop) {
         return None;
     }
+    dashes::apply(objects, &mut out, tol, min_width_mm);
     for o in objects {
         let slivers = out.facts(o.id).slivers;
         if slivers > 0 {
@@ -648,6 +704,141 @@ pub fn sliver_warning(name: &str, n: usize, width_mm: f64) -> String {
         (format!("{n} filled slivers are"), "are")
     };
     format!("'{name}': {what} thinner than {width_mm} mm and {verb} not cut.")
+}
+
+/// The pieces of `o` cut with `options` (placed with `affine`), as
+/// [`object_pieces_clipped`] gives them, with the lines that are not cut
+/// solid split out first: in all lines and object outlines only the Cut
+/// subpaths of each path go through the cut, and the others come back as
+/// [`StyledLine`]s. A path whose every subpath is styled gives no piece.
+/// The cross-object modes cut the whole object as it is.
+#[allow(
+    clippy::type_complexity,
+    reason = "the five results of one cut, named where they are used"
+)]
+pub(crate) fn styled_pieces(
+    o: &JobObject,
+    options: &CutOptions,
+    affine: Affine,
+    tol: f64,
+    min_width_mm: f64,
+) -> (
+    Vec<CutPiece>,
+    PieceFacts,
+    Option<Rect>,
+    bool,
+    Vec<StyledLine>,
+) {
+    let split = o
+        .line_styles
+        .as_deref()
+        .filter(|_| !options.mode.is_cross_object())
+        .and_then(|styles| split_styled(&o.geometry, styles, options, affine, tol));
+    let Some((geometry, gone, styled)) = split else {
+        let (pieces, facts, bounds, clipped) =
+            object_pieces_clipped(&o.geometry, options, affine, tol, min_width_mm);
+        return (pieces, facts, bounds, clipped, Vec::new());
+    };
+    let (mut pieces, facts, bounds, clipped) =
+        object_pieces_clipped(&geometry, options, affine, tol, min_width_mm);
+    pieces.retain(|p| !p.source.is_some_and(|i| gone.get(i) == Some(&true)));
+    (pieces, facts, bounds, clipped, styled)
+}
+
+/// `geometry` with every subpath that is not cut solid taken out, by the
+/// styles `styles`: the Cut part of each path (in its place, so sources
+/// keep their index), which paths lost every subpath, and the lines taken
+/// out, placed with `affine` and flattened within `tol`. `None` when every
+/// subpath is cut solid.
+#[allow(
+    clippy::type_complexity,
+    reason = "the three parts of one split, named where they are used"
+)]
+fn split_styled(
+    geometry: &[CutPath],
+    styles: &RingStyles,
+    options: &CutOptions,
+    affine: Affine,
+    tol: f64,
+) -> Option<(Vec<CutPath>, Vec<bool>, Vec<StyledLine>)> {
+    let tolerance = if tol.is_finite() {
+        tol.max(MIN_TOLERANCE_MM)
+    } else {
+        MIN_TOLERANCE_MM
+    };
+    let mut any = false;
+    let mut out = Vec::with_capacity(geometry.len());
+    let mut gone = vec![false; geometry.len()];
+    let mut styled = Vec::new();
+    for (i, p) in geometry.iter().enumerate() {
+        let rings = styles.per_path.get(i);
+        let style_of = |s: usize| {
+            rings
+                .and_then(|r| r.get(s))
+                .map_or((None, &styles.object), |(ring, style)| (Some(*ring), style))
+        };
+        let parts = crate::shapes::index::subpaths(&p.path);
+        if parts
+            .iter()
+            .enumerate()
+            .all(|(s, _)| style_of(s).1.is_cut())
+        {
+            out.push(p.clone());
+            continue;
+        }
+        any = true;
+        let mut kept = BezPath::new();
+        for (s, (part, closed)) in parts.into_iter().enumerate() {
+            let (ring, style) = style_of(s);
+            if style.is_cut() {
+                kept.extend(part.elements().iter().copied());
+                continue;
+            }
+            // A fill is cut along its edge, which a fill closes; else the
+            // line is closed only if it is drawn closed.
+            let filled = p.paint.fill.is_some() && options.mode.cuts_outlines();
+            styled.push(StyledLine {
+                source: Some(i),
+                label: p.label.clone(),
+                ring,
+                style: style.clone(),
+                path: flat_line(&(affine * part), closed || filled, tolerance),
+            });
+        }
+        gone[i] = kept.elements().is_empty();
+        out.push(CutPath {
+            path: kept,
+            ..p.clone()
+        });
+    }
+    any.then_some((out, gone, styled))
+}
+
+/// `part` (one subpath) flattened within `tolerance` as a polyline, closed
+/// when `closed` says so or when its ends meet.
+fn flat_line(part: &BezPath, closed: bool, tolerance: f64) -> BezPath {
+    let mut points: Vec<Point> = Vec::new();
+    kurbo::flatten(part.iter(), tolerance, |el| match el {
+        PathEl::MoveTo(p) | PathEl::LineTo(p) => points.push(p),
+        // `flatten` only emits moves, lines and closes.
+        _ => {}
+    });
+    let mut out = BezPath::new();
+    let Some((first, rest)) = points.split_first() else {
+        return out;
+    };
+    let closed = closed
+        || rest
+            .last()
+            .is_some_and(|l| l.distance(*first) < CLOSE_TOLERANCE_MM);
+    out.move_to(*first);
+    for q in rest {
+        out.line_to(*q);
+    }
+    if closed {
+        out.close_path();
+    }
+    out
 }
 
 /// The pieces of one object's source paths placed with `affine`, what the
@@ -748,6 +939,7 @@ fn outline_pieces(
             source: Some(i),
             label: p.label.clone(),
             path,
+            dash: false,
         }));
     }
     (pieces, facts, bounds)

@@ -1473,6 +1473,11 @@ pub struct ObjView {
     /// Its step is hidden in the window: the canvas neither draws nor
     /// picks it, but it is still cut (see [`ObjView::shown`]).
     pub step_hidden: bool,
+    /// The style of each of its lines
+    /// ([`flatcraft_engine::line_styles::resolve`]); `None` when every
+    /// line is cut solid. The canvas tells by it whether its cut geometry
+    /// still fits (`cutview`).
+    pub line_styles: Option<Arc<flatcraft_engine::line_styles::RingStyles>>,
 }
 
 impl ObjView {
@@ -2529,6 +2534,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 step: o.step.0,
                 projection: o.projection.map(|p| p.source.0),
                 step_hidden: st.document.step_view.hidden.contains(&o.step),
+                line_styles: flatcraft_engine::line_styles::resolve(o),
                 shape,
             });
         }

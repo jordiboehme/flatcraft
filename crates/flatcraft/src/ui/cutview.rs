@@ -21,6 +21,7 @@ use flatcraft_core::geometry::CutPath;
 use flatcraft_core::transform::Transform;
 use flatcraft_engine::cutgeom::{CutGeometry, CutPiece};
 use flatcraft_engine::job::{JobInput, JobObject};
+use flatcraft_engine::line_styles::RingStyles;
 use flatcraft_engine::offset::links::{self, OutlineCut};
 
 use super::prepare::ObjView;
@@ -50,6 +51,7 @@ struct Placed {
     /// Whether it is cut (`ObjView::is_cut`, the job's derived value).
     is_cut: bool,
     keep: KeepMode,
+    line_styles: Option<Arc<RingStyles>>,
 }
 
 impl Placed {
@@ -62,6 +64,7 @@ impl Placed {
             visible: o.visible,
             is_cut: o.is_cut(),
             keep: o.keep,
+            line_styles: o.line_styles.clone(),
         }
     }
 
@@ -74,6 +77,7 @@ impl Placed {
             visible: o.visible,
             is_cut: o.cut_enabled,
             keep: o.keep,
+            line_styles: o.line_styles.clone(),
         }
     }
 
@@ -87,7 +91,8 @@ impl Placed {
             && self.cut == o.cut
             && self.visible == o.visible
             && self.is_cut == o.is_cut()
-            && self.keep == o.keep;
+            && self.keep == o.keep
+            && self.line_styles == o.line_styles;
         if !same {
             return None;
         }

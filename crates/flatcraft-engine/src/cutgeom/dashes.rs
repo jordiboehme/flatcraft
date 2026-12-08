@@ -15,9 +15,13 @@
 //! direction a shape faces on the mat, so a mirrored line gets mirrored
 //! dashes. Dashes are listed in path order and direction.
 
-use flatcraft_core::line_style::LineStyle;
-use kurbo::Point;
+use std::sync::Arc;
 
+use flatcraft_core::line_style::LineStyle;
+use kurbo::{BezPath, PathEl, Point};
+
+use super::{CutGeometry, CutPiece, StyledLine};
+use crate::job::JobObject;
 use crate::report::PEN_MIN_WIDTH_MM;
 
 /// A corner turns the direction by more than this, degrees, summed over
@@ -123,6 +127,100 @@ pub fn layout(line: &[Point], closed: bool, d: &Dashing, min_dash: f64) -> Vec<V
         }
         Dashing::Dashed { pattern, offset } => dash(&pts, closed, pattern, *offset, min_dash),
     }
+}
+
+// ---------------------------------------------------------------- the layer
+
+/// The last layer of the cut: the lines of each object that are not cut
+/// solid ([`super::Solo`] split them out). Fold, tear-off and dashed lines
+/// are laid out ([`layout`]) and their dashes appended to the object's
+/// pieces, after every solid piece, so the index of a solid piece never
+/// moves; each dash is marked `dash`. None lines go to
+/// [`CutGeometry::uncut`]. A dash pattern scales with the object.
+/// `min_width_mm` is the one the geometry is built with; the lines were
+/// flattened within its tolerance when they were split out.
+pub(super) fn apply(objects: &[JobObject], out: &mut CutGeometry, _tol: f64, min_width_mm: f64) {
+    let min_dash = min_dash_mm(min_width_mm);
+    for o in objects {
+        let Some(solo) = out.solo.get(&o.id) else {
+            continue;
+        };
+        if solo.styled.is_empty() {
+            continue;
+        }
+        let none: Vec<StyledLine> = solo
+            .styled
+            .iter()
+            .filter(|l| l.style == LineStyle::None)
+            .cloned()
+            .collect();
+        let dashes = solo
+            .dashes
+            .get_or_init(|| {
+                let scale = (o.transform.scale_x * o.transform.scale_y).abs().sqrt();
+                Arc::new(dashes_of(&solo.styled, scale, min_dash))
+            })
+            .clone();
+        if !dashes.is_empty() {
+            let mut pieces = out.pieces(o.id).to_vec();
+            pieces.extend(dashes.iter().cloned());
+            out.per_object.insert(o.id, Arc::new(pieces));
+        }
+        if !none.is_empty() {
+            out.uncut.insert(o.id, Arc::new(none));
+        }
+    }
+}
+
+/// The dashes of `lines` as cut pieces, in line order; a dash pattern is
+/// scaled by `scale`. A dash shorter than `min_dash` is never cut.
+fn dashes_of(lines: &[StyledLine], scale: f64, min_dash: f64) -> Vec<CutPiece> {
+    let mut out = Vec::new();
+    for l in lines {
+        let Some(d) = dashing(&l.style, scale) else {
+            continue;
+        };
+        let (points, closed) = polyline(&l.path);
+        for dash in layout(&points, closed, &d, min_dash) {
+            if length(&dash) < min_dash - EPS {
+                continue;
+            }
+            let mut path = BezPath::new();
+            let Some((first, rest)) = dash.split_first() else {
+                continue;
+            };
+            path.move_to(*first);
+            for q in rest {
+                path.line_to(*q);
+            }
+            out.push(CutPiece {
+                source: l.source,
+                label: l.label.clone(),
+                path,
+                dash: true,
+            });
+        }
+    }
+    out
+}
+
+/// The points of a flattened line and whether it is closed.
+fn polyline(path: &BezPath) -> (Vec<Point>, bool) {
+    let mut points = Vec::new();
+    let mut closed = false;
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) => points.push(p),
+            PathEl::ClosePath => closed = true,
+            // A styled line is flattened when it is split out.
+            PathEl::QuadTo(..) | PathEl::CurveTo(..) => {}
+        }
+    }
+    (points, closed)
+}
+
+fn length(line: &[Point]) -> f64 {
+    line.windows(2).map(|w| w[0].distance(w[1])).sum()
 }
 
 // ---------------------------------------------------------------- polyline

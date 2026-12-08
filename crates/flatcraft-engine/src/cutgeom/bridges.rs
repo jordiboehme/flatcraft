@@ -447,12 +447,14 @@ fn write(
                     source,
                     label: label.clone(),
                     path: ring(c),
+                    dash: false,
                 }),
         );
         pieces.extend(w.lines.into_iter().map(|p| CutPiece {
             source: None,
             label: None,
             path: p.path,
+            dash: false,
         }));
         out.per_object.insert(id, Arc::new(pieces));
     }
