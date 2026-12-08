@@ -43,13 +43,14 @@ const SOURCES_DIR: &str = "sources/";
 
 /// Keys of an object that linked copies share; the project file keeps them
 /// once per group, in `link_groups`.
-const SHARED_KEYS: [&str; 6] = [
+const SHARED_KEYS: [&str; 7] = [
     "source",
     "cut",
     "link",
     "local_bounds_mm",
     "frame_mm",
     "text",
+    "basic_shape",
 ];
 
 /// Keys of an object's transform that linked copies share.

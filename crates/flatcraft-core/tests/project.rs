@@ -836,3 +836,51 @@ fn a_group_projection_of_a_missing_group_is_refused() {
         "The project file is not valid: 'Pair' is a projection of an object that is missing."
     );
 }
+
+#[test]
+fn linked_copies_store_the_basic_shape_once() {
+    use flatcraft_core::basic_shape::BasicShape;
+    use flatcraft_core::document::GroupId;
+    let mut doc = Document::new(job());
+    let shape = BasicShape::Rectangle {
+        width_mm: 40.0,
+        height_mm: 20.0,
+        corner_radius_mm: 5.0,
+    };
+    let mut ids = Vec::new();
+    for name in ["Rect", "Rect 2"] {
+        let id = doc.add(
+            name.into(),
+            Source::Svg {
+                name: "shape.svg".into(),
+                bytes: b"<svg/>".to_vec().into(),
+            },
+            vec![square(10.0)],
+        );
+        ids.push(id);
+    }
+    let source = doc.get(ids[0]).unwrap().source.clone();
+    for id in &ids {
+        let o = doc.get_mut(*id).unwrap();
+        o.source = source.clone();
+        o.basic_shape = Some(shape.clone());
+        o.link_group = Some(GroupId(1));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("linked.flatcraft");
+    project::save(&doc, &path).unwrap();
+
+    let json = Archive::read(&path).unwrap().project;
+    let objects = json["objects"].as_array().unwrap();
+    assert!(
+        objects.iter().all(|o| o.get("basic_shape").is_none()),
+        "{json}"
+    );
+    assert_eq!(json["link_groups"][0]["basic_shape"]["kind"], "rectangle");
+    assert_eq!(project_text(&path).matches("\"basic_shape\":").count(), 1);
+
+    let loaded = project::load(&path).unwrap();
+    for id in ids {
+        assert_eq!(loaded.get(id).unwrap().basic_shape, Some(shape.clone()));
+    }
+}

@@ -352,6 +352,10 @@ pub struct Object {
     /// when no shape is edited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shapes: Option<crate::shapes::ShapeEdits>,
+    /// The kind and settings when this object is a basic shape; linked
+    /// copies share it. Its source and geometry are made again from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basic_shape: Option<crate::basic_shape::BasicShape>,
 }
 
 /// Two bridges agree on the shared fields; two plain objects agree; a
@@ -400,6 +404,7 @@ impl Object {
             text: None,
             bridge: None,
             shapes: None,
+            basic_shape: None,
         }
     }
 
@@ -465,6 +470,7 @@ impl Object {
             && self.link == other.link
             && self.test_pattern == other.test_pattern
             && self.text == other.text
+            && self.basic_shape == other.basic_shape
             && same_bridge(&self.bridge, &other.bridge)
             && self.shapes == other.shapes
             && self.local_bounds == other.local_bounds
@@ -489,6 +495,7 @@ impl Object {
             && self.link == other.link
             && self.test_pattern == other.test_pattern
             && self.text == other.text
+            && self.basic_shape == other.basic_shape
             && same_bridge(&self.bridge, &other.bridge)
             && same_shapes
             && self.local_bounds == other.local_bounds
@@ -516,6 +523,7 @@ impl Object {
         self.link = from.link.clone();
         self.test_pattern = from.test_pattern.clone();
         self.text = from.text.clone();
+        self.basic_shape = from.basic_shape.clone();
         // A link between a bridge and a plain object is refused, so only
         // two bridges take each other's points and width.
         if let (Some(mine), Some(theirs)) = (&mut self.bridge, &from.bridge) {
@@ -1040,6 +1048,7 @@ impl Document {
             text: None,
             bridge: None,
             shapes: None,
+            basic_shape: None,
         };
         object.local_bounds = bounds(&geometry).unwrap_or(Rect::ZERO);
         object.geometry = geometry;

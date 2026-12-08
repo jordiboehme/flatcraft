@@ -282,6 +282,7 @@ pub(crate) fn empty_object(id: ObjectId, name: String, at: Point) -> Object {
         text: None,
         bridge: None,
         shapes: None,
+        basic_shape: None,
     }
 }
 

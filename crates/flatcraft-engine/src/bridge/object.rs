@@ -124,6 +124,7 @@ pub fn new_object(id: ObjectId, name: String, points_mat: &[[f64; 2]], width_mm:
         text: None,
         bridge: Some(Bridge::new(points_mat.to_vec(), width_mm)),
         shapes: None,
+        basic_shape: None,
     };
     build(&mut o);
     o

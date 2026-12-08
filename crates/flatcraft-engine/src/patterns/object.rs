@@ -78,6 +78,7 @@ pub fn new_object(id: ObjectId, p: TestPattern, top_left: Point) -> Object {
         text: None,
         bridge: None,
         shapes: None,
+        basic_shape: None,
     };
     build(&mut o, p);
     o
