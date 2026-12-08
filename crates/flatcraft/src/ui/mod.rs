@@ -2560,82 +2560,108 @@ impl FlatCraftApp {
 
     /// After a retrace, reload or relink of document `doc_id`: the notes
     /// of the objects it gave a new base go, and when it reset shape edits
-    /// (`shape_edits_reset`), one notice for the command, which stays
-    /// until closed, with an Undo while nothing else changed, and a note
-    /// for the Hints of each object. Linked copies share their edits, so
-    /// the reply lists each member with the same reset: the notice counts
-    /// a group once.
+    /// (`shape_edits_reset`), a note for the Hints of each object. After
+    /// any command that reset shape edits or line styles
+    /// (`line_styles_reset`): one notice for the command, which says both
+    /// and stays until closed, with an Undo while nothing else changed.
+    /// Linked copies share their edits and styles, so the reply lists each
+    /// member with the same reset: the notice counts a group once.
     fn shape_resets(&mut self, command: &str, doc_id: u64, result: &Value) {
         let from_file = match command {
-            "object.retrace" => false,
-            "object.reload" | "object.relink" => true,
-            _ => return,
+            "object.retrace" => Some(false),
+            "object.reload" | "object.relink" => Some(true),
+            _ => None,
         };
-        let entries: Vec<(u64, usize)> = result[flatcraft_engine::shapes::RESET_KEY]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|e| {
-                Some((
-                    e["id"].as_u64()?,
-                    usize::try_from(e["reset"].as_u64()?).ok()?,
-                ))
-            })
-            .collect();
-        let touched: Vec<u64> = [&result["reloaded"], &result["unchanged"]]
-            .into_iter()
-            .filter_map(Value::as_array)
-            .flatten()
-            .chain(std::iter::once(&result["id"]))
-            .filter_map(Value::as_u64)
-            .chain(entries.iter().map(|(id, _)| *id))
-            .collect();
-        self.ui
-            .prepare
-            .resets
-            .retain(|n| n.doc_id != doc_id || !touched.contains(&n.id));
-        if entries.is_empty() {
+        let entries = |key: &str| -> Vec<(u64, usize)> {
+            result[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| {
+                    Some((
+                        e["id"].as_u64()?,
+                        usize::try_from(e["reset"].as_u64()?).ok()?,
+                    ))
+                })
+                .collect()
+        };
+        let shapes = match from_file {
+            Some(_) => entries(flatcraft_engine::shapes::RESET_KEY),
+            None => Vec::new(),
+        };
+        let lines = entries(flatcraft_engine::line_styles::LINE_RESET_KEY);
+        if from_file.is_some() {
+            let touched: Vec<u64> = [&result["reloaded"], &result["unchanged"]]
+                .into_iter()
+                .filter_map(Value::as_array)
+                .flatten()
+                .chain(std::iter::once(&result["id"]))
+                .filter_map(Value::as_u64)
+                .chain(shapes.iter().map(|(id, _)| *id))
+                .collect();
+            self.ui
+                .prepare
+                .resets
+                .retain(|n| n.doc_id != doc_id || !touched.contains(&n.id));
+        }
+        if shapes.is_empty() && lines.is_empty() {
             return;
         }
-        let (revision, notes, n) = {
+        let (revision, notes, n_shapes, n_lines) = {
             let s = lock(&self.session);
             let Ok(i) = s.doc_index(doc_id) else {
                 return;
             };
             let st = &s.docs[i];
-            let revision = st.revision();
-            let mut counted = std::collections::HashSet::new();
-            let mut n = 0;
-            let mut notes = Vec::new();
-            for (id, reset) in entries {
-                let o = st.document.get(flatcraft_core::document::ObjectId(id));
-                let unit = match o.and_then(|o| o.link_group) {
-                    Some(g) => (true, g.0),
-                    None => (false, id),
-                };
-                if counted.insert(unit) {
-                    n += reset;
+            // A group of linked copies counts once.
+            let count = |entries: &[(u64, usize)]| {
+                let mut counted = std::collections::HashSet::new();
+                let mut n = 0;
+                for (id, reset) in entries {
+                    let o = st.document.get(flatcraft_core::document::ObjectId(*id));
+                    let unit = match o.and_then(|o| o.link_group) {
+                        Some(g) => (true, g.0),
+                        None => (false, *id),
+                    };
+                    if counted.insert(unit) {
+                        n += reset;
+                    }
                 }
-                if let Some(o) = o {
-                    notes.push(prepare::ResetNote {
+                n
+            };
+            let notes: Vec<prepare::ResetNote> = shapes
+                .iter()
+                .filter_map(|(id, reset)| {
+                    let o = st.document.get(flatcraft_core::document::ObjectId(*id))?;
+                    Some(prepare::ResetNote {
                         doc_id,
-                        id,
-                        n: reset,
-                        from_file,
+                        id: *id,
+                        n: *reset,
+                        from_file: from_file.unwrap_or_default(),
                         geometry: o.geometry.clone(),
-                    });
-                }
-            }
-            (revision, notes, n)
+                    })
+                })
+                .collect();
+            (st.revision(), notes, count(&shapes), count(&lines))
         };
         self.ui.prepare.resets.extend(notes);
+        let shape_text = from_file
+            .filter(|_| n_shapes > 0)
+            .map(|f| inside::reset_notice(n_shapes, f));
+        let line_text = (n_lines > 0).then(|| inside::line_reset_notice(n_lines));
+        let (text, card) = match (shape_text, line_text) {
+            (Some(a), Some(b)) => (format!("{a} {b}"), toasts::UNDO_BOTH_RESET_CARD),
+            (Some(a), None) => (a, toasts::UNDO_RESET_CARD),
+            (None, Some(b)) => (b, toasts::UNDO_LINE_RESET_CARD),
+            (None, None) => return,
+        };
         self.toast(
-            Toast::warning(inside::reset_notice(n, from_file))
+            Toast::warning(text)
                 .sticky()
                 .with_action(toasts::ToastAction::Undo {
                     doc_id,
                     revision,
-                    card: toasts::UNDO_RESET_CARD,
+                    card,
                 }),
         );
     }

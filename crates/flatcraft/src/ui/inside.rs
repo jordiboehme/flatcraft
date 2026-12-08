@@ -525,6 +525,16 @@ pub fn reset_notice(n: usize, from_file: bool) -> String {
     }
 }
 
+/// The notice after a command that reset `n` line styles: their lines
+/// could not be found again, so they take the object's style.
+pub fn line_reset_notice(n: usize) -> String {
+    if n == 1 {
+        "1 line style was reset; Undo brings it back.".into()
+    } else {
+        format!("{n} line styles were reset; Undo brings them back.")
+    }
+}
+
 /// The info line in the Hints of an object whose `n` shape edits the last
 /// retrace (`from_file` false), reload or relink reset.
 pub fn reset_hint(n: usize, from_file: bool) -> String {

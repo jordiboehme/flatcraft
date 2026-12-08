@@ -4,7 +4,9 @@
 
 mod common;
 use common::RunPlan;
-use common::prepare::{drag, focus_window, known_view, on_mat, press};
+use common::prepare::{
+    drag, focus_window, import_file, known_view, object_centre, on_mat, press, screen_bounds,
+};
 use common::*;
 
 use egui::accesskit::Role;
@@ -767,4 +769,319 @@ fn the_dash_pattern_says_mixed_when_it_differs_on_the_mat() {
     assert_eq!(pattern(a), vec![4.0, 1.0]);
     assert_eq!(pattern(b), vec![1.0, 0.25], "4, 1 on the mat at 400 %");
     assert_eq!(field(&mut h).0, "4, 1");
+}
+
+// ------------------------------------------------------------ the canvas
+
+/// The screen rectangle of the object's own box `x0, y0` - `x1, y1`.
+fn screen_rect(
+    h: &AppHarness,
+    s: &SharedSession,
+    id: u64,
+    a: (f64, f64),
+    b: (f64, f64),
+) -> egui::Rect {
+    let view = app(h).ui.prepare.view;
+    egui::Rect::from_two_pos(
+        view.mm_to_screen(on_mat(s, id, a.0, a.1)),
+        view.mm_to_screen(on_mat(s, id, b.0, b.1)),
+    )
+}
+
+/// The painted lines whose points all lie in `r` (grown by 2 points).
+fn paths_in(h: &AppHarness, r: egui::Rect) -> Vec<egui::epaint::PathShape> {
+    let r = r.expand(2.0);
+    painted(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Path(p) => Some(p),
+            _ => None,
+        })
+        .filter(|p| !p.points.is_empty() && p.points.iter().all(|q| r.contains(*q)))
+        .collect()
+}
+
+/// The painted dots whose centres lie in `r` (grown by 2 points).
+fn dots_in(h: &AppHarness, r: egui::Rect) -> Vec<egui::epaint::CircleShape> {
+    let r = r.expand(2.0);
+    painted(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Circle(c) => Some(c),
+            _ => None,
+        })
+        .filter(|c| r.contains(c.center))
+        .collect()
+}
+
+/// Two squares in a window, the second one with style None; nothing
+/// selected, the view on the pair.
+fn second_square_none(dir: &tempfile::TempDir) -> (SharedSession, AppHarness, u64) {
+    let (s, mut h, id) = window(dir, |s| {
+        let id = two_squares(s);
+        run(
+            s,
+            "shape.set_line_style",
+            json!({ "id": id, "shapes": [{ "shape": 2 }], "style": "none" }),
+        );
+        id
+    });
+    select_none(&s);
+    wait_for_workers(&mut h);
+    known_view(&mut h, on_mat(&s, id, 60.0, 35.0));
+    wait_for_workers(&mut h);
+    (s, h, id)
+}
+
+#[test]
+fn a_none_line_is_drawn_faint_and_dotted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, h, id) = second_square_none(&dir);
+    let first = screen_rect(&h, &s, id, (20.0, 20.0), (50.0, 50.0));
+    let second = screen_rect(&h, &s, id, (70.0, 20.0), (100.0, 50.0));
+    // The first square is cut: its solid line.
+    assert_eq!(paths_in(&h, first).len(), 1, "the cut square");
+    // The second is not: dots along its ring, none of its solid line.
+    assert!(paths_in(&h, second).is_empty(), "no solid line");
+    let dots = dots_in(&h, second);
+    assert!(dots.len() > 20, "{} dots", dots.len());
+    let inner = second.shrink(4.0);
+    assert!(
+        dots.iter().all(|d| !inner.contains(d.center)),
+        "the dots lie on the ring"
+    );
+    // In the step's colour, at the strength of the other steps.
+    let faint = app(&h)
+        .ui
+        .prepare
+        .canvas_drawn
+        .cut_colour
+        .gamma_multiply(app(&h).tokens.other_step_alpha);
+    assert!(dots.iter().all(|d| d.fill == faint), "{:?}", dots[0].fill);
+    assert_eq!(app(&h).ui.prepare.canvas_drawn.uncut, 1);
+}
+
+#[test]
+fn an_object_with_only_none_lines_is_drawn_dotted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = window(&dir, two_squares);
+    run(
+        &s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "none" }),
+    );
+    select_none(&s);
+    wait_for_workers(&mut h);
+    known_view(&mut h, on_mat(&s, id, 60.0, 35.0));
+    wait_for_workers(&mut h);
+    let drawn = app(&h).ui.prepare.canvas_drawn;
+    assert_eq!((drawn.uncut, drawn.faint), (2, 0), "{drawn:?}");
+    for (a, b) in [((20.0, 20.0), (50.0, 50.0)), ((70.0, 20.0), (100.0, 50.0))] {
+        let r = screen_rect(&h, &s, id, a, b);
+        assert!(paths_in(&h, r).is_empty(), "no line of its own");
+        assert!(dots_in(&h, r).len() > 20);
+    }
+    // Not the card of an object with nothing to cut around: its lines
+    // say it themselves.
+    assert!(!snap(&mut h).nothing_cut.contains_key(&id));
+}
+
+#[test]
+fn fold_lines_are_drawn_as_their_dashes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = window(&dir, import_square);
+    run(
+        &s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "fold" }),
+    );
+    select_none(&s);
+    wait_for_workers(&mut h);
+    let centre = object_centre(&s, id);
+    known_view(&mut h, centre);
+    wait_for_workers(&mut h);
+    let shown = app(&h).ui.prepare.cut_view.shown().cloned().unwrap();
+    let pieces = shown.geometry.per_object[&ObjectId(id)].clone();
+    let dashes = pieces.iter().filter(|p| p.dash).count();
+    assert!(dashes > 8, "{dashes} dashes");
+    assert_eq!(dashes, pieces.len(), "only dashes");
+    let box_ = screen_bounds(&h, &s, id);
+    let colour = app(&h).ui.prepare.canvas_drawn.cut_colour;
+    let lines: Vec<_> = paths_in(&h, box_)
+        .into_iter()
+        .filter(|p| p.stroke.color == egui::epaint::ColorMode::Solid(colour))
+        .collect();
+    assert_eq!(lines.len(), dashes, "one line per dash");
+    assert!(lines.iter().all(|p| !p.closed));
+    assert_eq!(app(&h).ui.prepare.canvas_drawn.pieces, dashes);
+}
+
+/// Whether hovering the canvas at `p` shows a card that says `text`.
+fn canvas_hover_says(h: &mut AppHarness, p: Pos2, text: &str) -> bool {
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    let before = h.query_all_by_label_contains(text).count();
+    h.hover_at(p);
+    h.run_plan();
+    h.run_plan();
+    let shown = h.query_all_by_label_contains(text).count() > before;
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    shown
+}
+
+#[test]
+fn hovering_a_moved_line_says_where_it_is_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = window(&dir, two_squares);
+    let step = run(&s, "steps.add", json!({ "name": "Score" }))["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &s,
+        "shape.move_to_step",
+        json!({ "id": id, "shapes": [{ "shape": 2 }], "step": step }),
+    );
+    // The original's step is active, so the pointer finds the original.
+    let first = s.lock().unwrap().doc().document.job.steps[0].id.0;
+    run(&s, "steps.show", json!({ "id": first, "active": true }));
+    select_none(&s);
+    wait_for_workers(&mut h);
+    let view = known_view(&mut h, on_mat(&s, id, 60.0, 35.0));
+    wait_for_workers(&mut h);
+    assert_eq!(snap(&mut h).object(id).unwrap().cut_elsewhere.len(), 1);
+    let on_line = view.mm_to_screen(on_mat(&s, id, 70.0, 35.0));
+    assert!(canvas_hover_says(&mut h, on_line, "Cut in step 2 (Score)"));
+    // The cut square's line says nothing of the kind.
+    let cut_line = view.mm_to_screen(on_mat(&s, id, 20.0, 35.0));
+    assert!(!canvas_hover_says(&mut h, cut_line, "Cut in step"));
+
+    // A None line no step cuts says so, and what to do.
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = second_square_none(&dir);
+    let view = app(&h).ui.prepare.view;
+    let on_line = view.mm_to_screen(on_mat(&s, id, 70.0, 35.0));
+    assert!(canvas_hover_says(
+        &mut h,
+        on_line,
+        "Not cut in any step. Pick a line style to cut it."
+    ));
+}
+
+// ------------------------------------------------------- the reset note
+
+#[test]
+fn the_line_reset_notice_has_a_singular_form() {
+    assert_eq!(
+        inside::line_reset_notice(1),
+        "1 line style was reset; Undo brings it back."
+    );
+    assert_eq!(
+        inside::line_reset_notice(3),
+        "3 line styles were reset; Undo brings them back."
+    );
+}
+
+#[test]
+fn a_reload_that_loses_styles_shows_the_note() {
+    use flatcraft::ui::menu_model::Cmd;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pair.svg");
+    std::fs::write(&file, TWO_SQUARES).unwrap();
+    let (s, mut h, id) = window(&dir, |s| {
+        let id = import_file(s, &file);
+        run(
+            s,
+            "shape.set_line_style",
+            json!({ "id": id, "shapes": [{ "shape": 2 }], "style": "fold" }),
+        );
+        id
+    });
+    assert_eq!(exceptions(&s, id).len(), 1);
+    // The file loses its second square, and with it the folded line.
+    std::fs::write(
+        &file,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><path d="M20 20 H50 V50 H20 Z"/></svg>"#,
+    )
+    .unwrap();
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::Menu(Cmd::Tool("reload"))]);
+    h.run_plan();
+    wait_for_long(&mut h);
+    assert!(exceptions(&s, id).is_empty(), "the style was reset");
+    let text = inside::line_reset_notice(1);
+    let notes: Vec<_> = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .filter(|t| t.text == text)
+        .collect();
+    assert_eq!(notes.len(), 1, "{:?}", app(&h).ui.toasts);
+    assert_eq!(notes[0].kind, flatcraft::ui::toasts::ToastKind::Warning);
+    assert!(matches!(
+        notes[0].action,
+        Some(flatcraft::ui::toasts::ToastAction::Undo { .. })
+    ));
+    // Its Undo brings the style back.
+    let steps = undo_len(&s);
+    let at = h
+        .query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.y.total_cmp(&b.min.y))
+        .expect("the notice's Undo")
+        .center();
+    h.hover_at(at);
+    h.run_plan();
+    press_at(&mut h, at, PointerButton::Primary);
+    assert_eq!(undo_len(&s), steps - 1);
+    assert_eq!(exceptions(&s, id).len(), 1);
+}
+
+#[test]
+fn a_reload_that_loses_shapes_and_styles_says_both_in_one_notice() {
+    use flatcraft::ui::menu_model::Cmd;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pair.svg");
+    std::fs::write(&file, TWO_SQUARES).unwrap();
+    let (s, mut h, id) = window(&dir, |s| {
+        let id = import_file(s, &file);
+        // The second square is moved and folded.
+        run(
+            s,
+            "shape.move",
+            json!({ "id": id, "shapes": [{ "shape": 2 }], "dy_mm": 5.0 }),
+        );
+        run(
+            s,
+            "shape.set_line_style",
+            json!({ "id": id, "shapes": [{ "shape": 2 }], "style": "fold" }),
+        );
+        id
+    });
+    std::fs::write(
+        &file,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><path d="M20 20 H50 V50 H20 Z"/></svg>"#,
+    )
+    .unwrap();
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::Menu(Cmd::Tool("reload"))]);
+    h.run_plan();
+    // It has a shape edit, so it asks first.
+    assert!(app(&h).ui.prepare.reload_ask.is_some());
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    wait_for_long(&mut h);
+    assert!(exceptions(&s, id).is_empty());
+    let text = format!(
+        "{} {}",
+        inside::reset_notice(1, true),
+        inside::line_reset_notice(1)
+    );
+    let notes: Vec<_> = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .filter(|t| t.text.contains("reset") || t.text.contains("could not find"))
+        .map(|t| t.text.clone())
+        .collect();
+    assert_eq!(notes, vec![text]);
 }

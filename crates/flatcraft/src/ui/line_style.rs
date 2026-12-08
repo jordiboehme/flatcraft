@@ -67,6 +67,17 @@ pub const NEW_STEP_CARD: &str = "A new step after this one with the same tool an
 /// The card of a step row of Move lines to step.
 pub const MOVE_TO_CARD: &str = "Sends the picked lines to this step: they are cut there, in its turn, with its tool and settings, and set to None here. One step to undo.";
 
+/// The title of the hover card over a None line on the canvas.
+pub const NONE_LINE_TITLE: &str = "Line style: None";
+/// What that card says of a None line no step cuts.
+pub const CUT_NOWHERE: &str = "Not cut in any step. Pick a line style to cut it.";
+
+/// What that card says of a None line that a step cuts: `n` is the
+/// step's place in the cut order, `name` its name.
+pub fn cut_in_step(n: usize, name: &str) -> String {
+    format!("Cut in step {n} ({name})")
+}
+
 /// A choice of the row and of the submenu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Choice {

@@ -2150,7 +2150,7 @@ pub(crate) fn draw_objects(
             && (matches!(look, Some(Look::Faint)) || o.is_greyed() || will_be_uncut || waits);
         match look {
             Some(Look::Nothing) => continue,
-            Some(Look::Pieces(moved, lines, n)) => {
+            Some(Look::Pieces(moved, lines, n, none)) => {
                 drawn.pieces += n;
                 let place = drag.unwrap_or(kurbo::Affine::IDENTITY) * *moved;
                 let stroke = Stroke::new(1.25, cut_rgb.gamma_multiply(alpha));
@@ -2165,6 +2165,29 @@ pub(crate) fn draw_objects(
                     } else {
                         painter.add(egui::Shape::line(pts, stroke));
                     }
+                }
+                // Its None lines: in the step's colour, as faint as the
+                // other steps, and dotted, so they read as "not cut here".
+                let faint = cut_rgb.gamma_multiply(alpha * t.other_step_alpha);
+                for l in none.iter().flat_map(|n| n.iter()) {
+                    drawn.uncut += 1;
+                    let mut pts: Vec<Pos2> = l
+                        .line
+                        .points
+                        .iter()
+                        .map(|p| view.mm_to_screen(place * *p))
+                        .collect();
+                    if l.line.closed
+                        && let Some(first) = pts.first().copied()
+                    {
+                        pts.push(first);
+                    }
+                    painter.extend(egui::Shape::dotted_line(
+                        &pts,
+                        faint,
+                        NONE_DOT_SPACING,
+                        NONE_DOT_RADIUS,
+                    ));
                 }
                 continue;
             }
@@ -2229,6 +2252,11 @@ pub(crate) fn draw_objects(
     }
     drawn
 }
+
+/// The distance between two dots of a None line, in points.
+const NONE_DOT_SPACING: f32 = 4.0;
+/// The radius of a dot of a None line, in points.
+const NONE_DOT_RADIUS: f32 = 0.9;
 
 /// The colour cut lines of the step colour `colour` are drawn in on the
 /// mat `mat_rgb`: colour 0 is the cut colour that reads on the mat
@@ -2993,6 +3021,14 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
                     Some(why),
                     false,
                 );
+            } else if let Some(why) = none_line_why(snap, &st.view, id, at) {
+                super::groups::card_at_pointer(
+                    resp,
+                    super::line_style::NONE_LINE_TITLE,
+                    super::line_style::NONE_CARD,
+                    Some(&why),
+                    false,
+                );
             }
             return;
         }
@@ -3011,6 +3047,43 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
     // selection.
     let above = matches!(hit, Hit::Rotate(0 | 1) | Hit::Handle(0 | 1 | 4));
     super::groups::card_at_pointer(resp, title, card, why, above);
+}
+
+/// Over a None line of object `id` (one drawn faint and dotted, not cut
+/// in its step): where it is cut, from `ObjView::cut_elsewhere`, or that
+/// no step cuts it. `None` away from its None lines.
+fn none_line_why(snap: &Snapshot, view: &CanvasView, id: u64, at: Pos2) -> Option<String> {
+    if snap.inside.is_some() {
+        return None;
+    }
+    let o = snap.object(id)?;
+    let (moved, lines) = snap.cut.as_ref()?.none_lines(o)?;
+    let mm = view.screen_to_mm(at);
+    let reach = f64::from(LINE_PICK / view.px_per_mm);
+    let distance = |l: &super::cutview::NoneLine| {
+        let pts: Vec<kurbo::Point> = l.line.points.iter().map(|p| moved * *p).collect();
+        let closing = (l.line.closed && pts.len() > 2).then(|| (pts[pts.len() - 1], pts[0]));
+        pts.windows(2)
+            .map(|w| (w[0], w[1]))
+            .chain(closing)
+            .map(|(a, b)| segment_distance(mm, a, b))
+            .fold(f64::INFINITY, f64::min)
+    };
+    let (d, line) = lines
+        .iter()
+        .map(|l| (distance(l), l))
+        .min_by(|a, b| a.0.total_cmp(&b.0))?;
+    if d > reach {
+        return None;
+    }
+    let elsewhere = line
+        .ring
+        .and_then(|r| o.cut_elsewhere.iter().find(|(c, _)| *c == r))
+        .and_then(|(_, step)| snap.steps.iter().enumerate().find(|(_, s)| s.id == *step));
+    Some(match elsewhere {
+        Some((i, step)) => super::line_style::cut_in_step(i + 1, &step.name),
+        None => super::line_style::CUT_NOWHERE.to_string(),
+    })
 }
 
 /// Why the selection does not turn with the rotate zone: an auto group

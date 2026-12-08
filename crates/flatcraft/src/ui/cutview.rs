@@ -19,7 +19,7 @@ use std::sync::{Arc, mpsc};
 use flatcraft_core::document::{CutOptions, KeepMode};
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::transform::Transform;
-use flatcraft_engine::cutgeom::{CutGeometry, CutPiece};
+use flatcraft_engine::cutgeom::{CutGeometry, CutPiece, StyledLine};
 use flatcraft_engine::job::{JobInput, JobObject};
 use flatcraft_engine::line_styles::RingStyles;
 use flatcraft_engine::offset::links::{self, OutlineCut};
@@ -130,6 +130,18 @@ pub struct PieceLine {
 /// The pieces of one object, flattened once.
 type Flat = (Arc<Vec<CutPiece>>, Arc<Vec<PieceLine>>);
 
+/// One None line as drawn (not cut in its step): a polyline in mat mm
+/// and the base ring it is (`None` for a line the cross-object modes
+/// made).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoneLine {
+    pub ring: Option<usize>,
+    pub line: PieceLine,
+}
+
+/// The None lines of one object, flattened once.
+type FlatNone = (Arc<Vec<StyledLine>>, Arc<Vec<NoneLine>>);
+
 /// The cut geometry the canvas shows, with what each object was when it
 /// was built.
 #[derive(Debug)]
@@ -140,15 +152,22 @@ pub struct Shown {
     pub geometry: Arc<CutGeometry>,
     placed: HashMap<u64, Placed>,
     lines: HashMap<u64, Flat>,
+    none: HashMap<u64, FlatNone>,
 }
 
 /// How the canvas draws one shown object.
 #[derive(Debug, Clone)]
 pub enum Look {
     /// Its cut pieces as polylines, placed by the affine from where they
-    /// were built to where the object is now, and how many pieces they
-    /// are.
-    Pieces(kurbo::Affine, Arc<Vec<PieceLine>>, usize),
+    /// were built to where the object is now, how many pieces they are,
+    /// and its None lines (drawn faint and dotted). An object whose every
+    /// line is None has no piece, only None lines.
+    Pieces(
+        kurbo::Affine,
+        Arc<Vec<PieceLine>>,
+        usize,
+        Option<Arc<Vec<NoneLine>>>,
+    ),
     /// Its own shape: it changed since the build, or it is being dragged
     /// in a mode where its cut depends on the others.
     Plain,
@@ -182,12 +201,27 @@ impl Shown {
                 (id.0, (pieces.clone(), flat))
             })
             .collect();
+        let none = geometry
+            .uncut
+            .iter()
+            .map(|(id, styled)| {
+                let old = before
+                    .and_then(|b| b.none.get(&id.0))
+                    .filter(|(l, _)| Arc::ptr_eq(l, styled));
+                let flat = match old {
+                    Some((_, lines)) => lines.clone(),
+                    None => Arc::new(flatten_none(styled)),
+                };
+                (id.0, (styled.clone(), flat))
+            })
+            .collect();
         Self {
             doc_id,
             key,
             geometry,
             placed,
             lines,
+            none,
         }
     }
 
@@ -208,10 +242,13 @@ impl Shown {
             let look = match moved(o.id) {
                 None => Look::Plain,
                 Some(_) if dragged(o.id) && o.cut.mode.is_cross_object() => Look::Plain,
-                Some(d) => match self.lines.get(&o.id) {
-                    Some((pieces, lines)) if !lines.is_empty() => {
-                        Look::Pieces(d, lines.clone(), pieces.len())
+                Some(d) => match (self.lines.get(&o.id), self.none.get(&o.id)) {
+                    (Some((pieces, lines)), none) if !lines.is_empty() => {
+                        Look::Pieces(d, lines.clone(), pieces.len(), none.map(|(_, l)| l.clone()))
                     }
+                    // Nothing cut here, but its None lines are drawn: it
+                    // is not an object with nothing to cut.
+                    (_, Some((_, none))) => Look::Pieces(d, Arc::default(), 0, Some(none.clone())),
                     _ if self
                         .geometry
                         .merged_into
@@ -295,6 +332,14 @@ impl Shown {
         Some((moved, spans))
     }
 
+    /// The None lines of `o` with the affine from where they were built to
+    /// where it is now, when nothing else of it changed since. `None` for
+    /// an object without None lines, or one that changed.
+    pub fn none_lines(&self, o: &ObjView) -> Option<(kurbo::Affine, &Arc<Vec<NoneLine>>)> {
+        let moved = self.placed.get(&o.id)?.moved(o)?;
+        Some((moved, &self.none.get(&o.id)?.1))
+    }
+
     /// Whether it was built for the document as it is now.
     pub fn is_current(&self, doc_id: u64, doc_rev: u64, profiles_rev: u64) -> bool {
         self.key == (doc_id, doc_rev, profiles_rev)
@@ -373,52 +418,68 @@ pub fn greyed_reasons(objects: &[ObjView]) -> HashMap<u64, String> {
 fn flatten(pieces: &[CutPiece]) -> Vec<PieceLine> {
     let mut out = Vec::new();
     for piece in pieces {
-        let mut current: Option<PieceLine> = None;
-        let push = |l: Option<PieceLine>, out: &mut Vec<PieceLine>| {
-            if let Some(l) = l
-                && l.points.len() > 1
-            {
-                out.push(l);
+        flatten_path(&piece.path, &mut out);
+    }
+    out
+}
+
+/// The None lines as polylines, each with its ring.
+fn flatten_none(lines: &[StyledLine]) -> Vec<NoneLine> {
+    let mut out = Vec::new();
+    let mut flat = Vec::new();
+    for l in lines {
+        flatten_path(&l.path, &mut flat);
+        out.extend(flat.drain(..).map(|line| NoneLine { ring: l.ring, line }));
+    }
+    out
+}
+
+/// The polylines of `path`, added to `out`.
+fn flatten_path(path: &kurbo::BezPath, out: &mut Vec<PieceLine>) {
+    let mut current: Option<PieceLine> = None;
+    let push = |l: Option<PieceLine>, out: &mut Vec<PieceLine>| {
+        if let Some(l) = l
+            && l.points.len() > 1
+        {
+            out.push(l);
+        }
+    };
+    kurbo::flatten(
+        path.elements().iter().copied(),
+        DRAW_TOLERANCE_MM,
+        |el| match el {
+            kurbo::PathEl::MoveTo(p) => {
+                push(current.take(), out);
+                current = Some(PieceLine {
+                    points: vec![p],
+                    closed: false,
+                });
             }
-        };
-        kurbo::flatten(
-            piece.path.elements().iter().copied(),
-            DRAW_TOLERANCE_MM,
-            |el| match el {
-                kurbo::PathEl::MoveTo(p) => {
-                    push(current.take(), &mut out);
+            kurbo::PathEl::LineTo(p) => {
+                if let Some(l) = &mut current
+                    && l.points.last() != Some(&p)
+                {
+                    l.points.push(p);
+                }
+            }
+            kurbo::PathEl::ClosePath => {
+                if let Some(mut l) = current.take() {
+                    let start = l.points[0];
+                    while l.points.len() > 1 && l.points.last() == Some(&start) {
+                        l.points.pop();
+                    }
+                    l.closed = true;
+                    push(Some(l), out);
                     current = Some(PieceLine {
-                        points: vec![p],
+                        points: vec![start],
                         closed: false,
                     });
                 }
-                kurbo::PathEl::LineTo(p) => {
-                    if let Some(l) = &mut current
-                        && l.points.last() != Some(&p)
-                    {
-                        l.points.push(p);
-                    }
-                }
-                kurbo::PathEl::ClosePath => {
-                    if let Some(mut l) = current.take() {
-                        let start = l.points[0];
-                        while l.points.len() > 1 && l.points.last() == Some(&start) {
-                            l.points.pop();
-                        }
-                        l.closed = true;
-                        push(Some(l), &mut out);
-                        current = Some(PieceLine {
-                            points: vec![start],
-                            closed: false,
-                        });
-                    }
-                }
-                _ => {}
-            },
-        );
-        push(current, &mut out);
-    }
-    out
+            }
+            _ => {}
+        },
+    );
+    push(current, out);
 }
 
 /// A build on the worker: its key, where its input and geometry arrive
@@ -679,6 +740,8 @@ pub struct Drawn {
     pub plain: usize,
     /// Objects of which nothing is cut, drawn faint.
     pub faint: usize,
+    /// None lines (not cut in their step), drawn faint and dotted.
+    pub uncut: usize,
     /// The colour cut lines are drawn in.
     pub cut_colour: egui::Color32,
 }

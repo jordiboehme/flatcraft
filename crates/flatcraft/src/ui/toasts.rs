@@ -45,6 +45,13 @@ pub const PICK_FOLDER_CARD: &str = "Opens the folder picker. The job saves its f
 pub const UNDO: &str = "Undo";
 /// The hover card of [`UNDO`].
 pub const UNDO_RESET_CARD: &str = "Takes back this step, with the shape changes it reset.";
+/// The hover card of [`UNDO`] on the notice of a step that reset line
+/// styles.
+pub const UNDO_LINE_RESET_CARD: &str = "Takes back this step, with the line styles it reset.";
+/// The hover card of [`UNDO`] on the notice of a step that reset shape
+/// changes and line styles.
+pub const UNDO_BOTH_RESET_CARD: &str =
+    "Takes back this step, with the shape changes and the line styles it reset.";
 /// The hover card of [`UNDO`] on the notice of a material change.
 pub const UNDO_MATERIAL_CARD: &str =
     "Takes back the material change, with the values you set by hand.";
