@@ -15,7 +15,7 @@ use egui::Ui;
 use flatcraft_engine::commands::shapes::last_shape;
 use serde_json::json;
 
-use super::super::inside::{self, EDIT_SHAPES, EDIT_SHAPES_CARD};
+use super::super::inside::{self, EDIT_SHAPES};
 use super::super::prepare::{InsideView, ObjView, PrepareState, ShapeCounts, Snapshot};
 use super::super::settings::set_name;
 use super::super::tools::Setting;
@@ -220,7 +220,7 @@ pub fn shapes_row(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: 
     let mut enter = false;
     let mut reset = false;
     blocks::buttons_line(ui, |ui| {
-        enter = button(ui, EDIT_SHAPES, EDIT_SHAPES_CARD, why).clicked();
+        enter = button(ui, EDIT_SHAPES, inside::edit_shapes_card(snap, &ids), why).clicked();
         if changed {
             reset = button(ui, RESET_ALL, RESET_ALL_CARD, None).clicked();
         }

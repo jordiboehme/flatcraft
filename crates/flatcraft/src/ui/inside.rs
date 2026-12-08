@@ -29,7 +29,19 @@ use super::{Action, metrics};
 /// The name of the action that goes inside an object.
 pub const EDIT_SHAPES: &str = "Edit shapes";
 
-/// Its card.
+/// Its card for a basic shape.
+pub const EDIT_SHAPES_BASIC_CARD: &str = "Go inside this shape and work on its lines one by one: set a line style, or move lines to another step. Its lines stay where its settings put them; Convert to paths unlocks moving, resizing, turning and hiding single lines. Esc brings you back out. Also: double-click the shape, or press Enter.";
+
+/// The card of Edit shapes for `ids`: [`EDIT_SHAPES_BASIC_CARD`] for one
+/// basic shape, else [`EDIT_SHAPES_CARD`].
+pub fn edit_shapes_card(snap: &Snapshot, ids: &[u64]) -> &'static str {
+    match ids {
+        [id] if snap.object(*id).is_some_and(|o| o.basic_shape.is_some()) => EDIT_SHAPES_BASIC_CARD,
+        _ => EDIT_SHAPES_CARD,
+    }
+}
+
+/// The card of Edit shapes for an object that is not a basic shape.
 pub const EDIT_SHAPES_CARD: &str = "Go inside this object and work on its shapes one by one: move, resize, turn or hide a shape, or a single hole. The object stays one object, with its settings and linked copies. Esc brings you back out. Also: double-click the object, or press Enter.";
 
 /// Why Edit shapes waits: not exactly one object selected.

@@ -660,3 +660,65 @@ fn the_line_tool_draws_a_fold_line() {
     wait_for_workers(&mut h);
     assert_eq!(value(&mut h, line_style::ROW), "Fold");
 }
+
+/// Inside a basic shape the Ribbon's Rotate buttons, the rotate card and
+/// Delete wait with the engine's reason, which names Convert to paths;
+/// Edit shapes says what can be done in there.
+#[test]
+fn ribbon_rotate_is_dimmed_inside_a_basic_shape() {
+    use flatcraft::ui::tools::{self, Act};
+    use flatcraft_engine::basic_shape::CONVERT_FIRST;
+    assert!(CONVERT_FIRST.contains("Convert"), "{CONVERT_FIRST}");
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, id) = window(&dir, |s| {
+        run(
+            s,
+            "object.add_basic_shape",
+            json!({ "kind": "star", "center_mm": [60.0, 40.0] }),
+        )["id"]
+            .as_u64()
+            .unwrap()
+    });
+    let sn = snap(&mut h);
+    let card = tools::by_act(Act::EditShapes).live_description(&sn, &[id]);
+    assert_eq!(card, inside::EDIT_SHAPES_BASIC_CARD);
+    assert!(card.contains("line style") && card.contains("Convert to paths"));
+    h.get_by_role_and_label(Role::Tab, "Layout").click();
+    h.run_plan();
+    inside_with(&mut h, id, 1);
+    let sn = snap(&mut h);
+    for act in [Act::RotateLeft, Act::RotateRight, Act::Rotate, Act::Delete] {
+        assert_eq!(
+            tools::by_act(act).blocked_for(&sn, &[id]),
+            Some(CONVERT_FIRST),
+            "{act:?}"
+        );
+    }
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    for label in ["Rotate -90", "Rotate +90"] {
+        let b = h.get_by_role_and_label(Role::Button, label);
+        assert!(b.accesskit_node().is_disabled(), "{label}");
+        let at = b.rect().center();
+        let before = h.query_all_by_label_contains(CONVERT_FIRST).count();
+        h.hover_at(at);
+        h.run_plan();
+        h.run_plan();
+        assert!(
+            h.query_all_by_label_contains(CONVERT_FIRST).count() > before,
+            "{label} says why"
+        );
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.run_plan();
+    }
+    // A shape that is not basic turns as usual inside.
+    let pair = two_squares(&_s);
+    run(&_s, "object.select", json!({ "ids": [pair] }));
+    wait_for_workers(&mut h);
+    inside_with(&mut h, pair, 1);
+    let sn = snap(&mut h);
+    assert_eq!(
+        tools::by_act(Act::RotateLeft).blocked_for(&sn, &[pair]),
+        None
+    );
+}

@@ -1416,6 +1416,8 @@ impl Tool {
             Act::Delete if snap.inside.is_some() => super::inside::DELETE_INSIDE,
             Act::RotateLeft if snap.inside.is_some() => super::inside::ROTATE_LEFT_INSIDE,
             Act::RotateRight if snap.inside.is_some() => super::inside::ROTATE_RIGHT_INSIDE,
+            // A basic shape opens for its line styles only.
+            Act::EditShapes => super::inside::edit_shapes_card(snap, ids),
             _ => self.description,
         }
     }
@@ -1426,6 +1428,15 @@ impl Tool {
         // Inside an object the actions on whole objects wait.
         if snap.inside.is_some()
             && let Some(why) = super::inside::inside_blocked(self.act)
+        {
+            return Some(why);
+        }
+        // Inside a basic shape its lines are not moved, resized, turned
+        // or hidden: Convert to paths first.
+        if matches!(
+            self.act,
+            Act::Rotate | Act::RotateLeft | Act::RotateRight | Act::Delete
+        ) && let Some(why) = super::inside::fixed_why(snap)
         {
             return Some(why);
         }
