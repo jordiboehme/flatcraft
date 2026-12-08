@@ -613,10 +613,7 @@ fn detach_makes_a_projection_plain() {
     right_click_square(&mut r.h, &r.view, 0);
     click_in_menus(&mut r.h, cm::STEP);
     let rows = innermost_rows(&r.h);
-    assert!(
-        rows.iter().any(|l| l == cm::DETACH_PROJECTION),
-        "{rows:?}"
-    );
+    assert!(rows.iter().any(|l| l == cm::DETACH_PROJECTION), "{rows:?}");
     let menu = r.h.query_all_by_role(Role::Menu).last().unwrap();
     assert!(
         menu.get_by_label(cm::DETACH_PROJECTION)
