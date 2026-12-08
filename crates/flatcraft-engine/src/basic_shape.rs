@@ -24,10 +24,9 @@ use crate::offset::num;
 /// on a basic shape: its paths are made from its settings.
 pub const CONVERT_FIRST: &str = "Convert to paths to move parts of a shape.";
 
-/// Why a line's cut mode and strokes stay as they are: it is cut once
-/// along its length.
-pub const LINE_CUT_FIXED: &str =
-    "A line is cut once along its length, so its cut mode and strokes stay as they are.";
+/// Why a line's cut mode and strokes stay as they are: it has no inside,
+/// and its line style sets how it is cut.
+pub const LINE_CUT_FIXED: &str = "A line has no inside, so its cut mode and strokes stay as they are. It starts as a fold line; Line style sets how it is cut.";
 
 /// The refusal for a scale that changes only the height of a line.
 pub const LINE_NO_HEIGHT: &str = "A line has no height. Change its length, or turn it.";

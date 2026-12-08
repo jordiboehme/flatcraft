@@ -152,7 +152,7 @@ pub(super) fn apply(objects: &[JobObject], out: &mut CutGeometry, tol: f64, min_
         let Some(solo) = out.solo.get(&o.id) else {
             continue;
         };
-        let scale = (o.transform.scale_x * o.transform.scale_y).abs().sqrt();
+        let scale = crate::line_styles::pattern_scale(&o.transform);
         // The lines of a cross-object mode depend on the other objects:
         // they are laid out afresh. An object's own lines are laid out once
         // and kept with its solo.

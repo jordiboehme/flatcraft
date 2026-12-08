@@ -60,7 +60,7 @@ fn object_json(
         "group": o.parent.map(|g| g.0),
         "step": o.step.0,
         "projection": o.projection.map(|p| p.source.0),
-        "line_style": super::line_styles::style_json(&o.line_style),
+        "line_style": super::line_styles::mat_json(o, &o.line_style),
         "line_styles": super::line_styles::exceptions_json(o),
     });
     if let Some(b) = &o.bridge {
@@ -1112,7 +1112,7 @@ fn rebuild_loaded(
             continue;
         }
         if let Some(shape) = &o.basic_shape {
-            // A line is cut once along its length, whatever the file says.
+            // A line is cut along itself, whatever the file says.
             if matches!(shape, flatcraft_core::basic_shape::BasicShape::Line { .. }) {
                 o.cut.mode = flatcraft_core::document::CutMode::AllLines;
                 o.cut.strokes = StrokeMode::CentreLine;

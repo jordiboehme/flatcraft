@@ -926,3 +926,144 @@ fn the_simulator_and_file_output_cut_every_dash() {
     let sim = run(&mut s, "job.simulate", json!({}));
     assert_eq!(sim["metrics"]["lifts"], json!(dashes), "{sim}");
 }
+
+/// A dash pattern set by the command is mm on the mat: objects at 100 %
+/// and 200 % both cut 3 mm dashes, each keeping it in its own units. The
+/// range is checked on the pattern as given.
+#[test]
+fn a_set_dash_pattern_is_mat_mm_at_any_scale() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = place(&mut s, WIDE_STROKE, 0.0, 0.0);
+    let b = place(&mut s, WIDE_STROKE, 0.0, 40.0);
+    run(&mut s, "object.scale", json!({ "ids": [b], "factor": 2 }));
+    run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [a, b], "style": "dashed", "pattern_mm": [3, 2] }),
+    );
+    let local = |s: &mut Session, id: u64| obj_mut(s, id).line_style.clone();
+    assert_eq!(
+        local(&mut s, a),
+        LineStyle::Dashed {
+            pattern_mm: vec![3.0, 2.0],
+            offset_mm: 0.0
+        }
+    );
+    assert_eq!(
+        local(&mut s, b),
+        LineStyle::Dashed {
+            pattern_mm: vec![1.5, 1.0],
+            offset_mm: 0.0
+        }
+    );
+    for id in [a, b] {
+        let p = pieces(&s, id);
+        assert!(p.len() > 2, "{id}: {} pieces", p.len());
+        // Every dash but the last, which the line may end early, is 3 mm.
+        for d in &p[..p.len() - 1] {
+            assert!(d.dash);
+            assert!(
+                (length(&d.path) - 3.0).abs() < 1e-6,
+                "{id}: {}",
+                length(&d.path)
+            );
+        }
+    }
+    // The replies and the state give the pattern as it was given.
+    let state = run(&mut s, "document.state", json!({}));
+    let objects = state["objects"].as_array().unwrap();
+    let of_b = objects.iter().find(|o| o["id"] == json!(b)).unwrap();
+    assert_eq!(of_b["line_style"]["pattern_mm"], json!([3.0, 2.0]));
+    // 0.1 mm on the mat is fine at 200 %, though it is 0.05 in b's units.
+    run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [b], "style": "dashed", "pattern_mm": [0.1, 2] }),
+    );
+    assert_eq!(
+        local(&mut s, b),
+        LineStyle::Dashed {
+            pattern_mm: vec![0.05, 1.0],
+            offset_mm: 0.0
+        }
+    );
+    // A length left out keeps the one the line has: the pattern stays.
+    run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [a, b], "style": "dashed", "offset_mm": 1.0 }),
+    );
+    assert_eq!(
+        local(&mut s, b),
+        LineStyle::Dashed {
+            pattern_mm: vec![0.05, 1.0],
+            offset_mm: 0.5
+        }
+    );
+    assert_eq!(
+        local(&mut s, a),
+        LineStyle::Dashed {
+            pattern_mm: vec![3.0, 2.0],
+            offset_mm: 1.0
+        }
+    );
+}
+
+/// Lines of one style with different lengths: a length given changes only
+/// that length on each, the other stays.
+#[test]
+fn a_given_length_keeps_each_lines_other_length() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = place(&mut s, SQUARE, 0.0, 0.0);
+    let b = place(&mut s, SQUARE, 40.0, 0.0);
+    set_style(
+        &mut s,
+        a,
+        LineStyle::Fold {
+            cut_mm: 1.0,
+            gap_mm: 2.0,
+        },
+    );
+    set_style(
+        &mut s,
+        b,
+        LineStyle::Fold {
+            cut_mm: 1.0,
+            gap_mm: 4.0,
+        },
+    );
+    run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [a, b], "style": "fold", "cut_mm": 3.0 }),
+    );
+    assert_eq!(
+        obj_mut(&mut s, a).line_style,
+        LineStyle::Fold {
+            cut_mm: 3.0,
+            gap_mm: 2.0
+        }
+    );
+    assert_eq!(
+        obj_mut(&mut s, b).line_style,
+        LineStyle::Fold {
+            cut_mm: 3.0,
+            gap_mm: 4.0
+        }
+    );
+    // Another style takes the presets for what is left out.
+    run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [a], "style": "tear_off", "cut_mm": 3.0 }),
+    );
+    assert_eq!(
+        obj_mut(&mut s, a).line_style,
+        LineStyle::TearOff {
+            cut_mm: 3.0,
+            gap_mm: 0.5
+        }
+    );
+}

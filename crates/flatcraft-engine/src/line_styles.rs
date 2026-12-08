@@ -30,6 +30,31 @@ use crate::shapes::matching::{RingFinder, rematch_keys};
 use crate::shapes::rebuild::for_members;
 use crate::shapes::view::{base_now, index_now};
 
+/// How much a dash pattern of an object with `transform` is scaled on the
+/// mat: the square root of its area scale (1 for a broken scale). A dash
+/// pattern is kept in the object's own units, as a file gives it; fold and
+/// tear-off lengths are mat mm.
+pub fn pattern_scale(transform: &flatcraft_core::transform::Transform) -> f64 {
+    let s = (transform.scale_x * transform.scale_y).abs().sqrt();
+    if s.is_finite() && s > 0.0 { s } else { 1.0 }
+}
+
+/// `style` with its dash pattern and offset times `by`: `by` is
+/// [`pattern_scale`] from the object's units to mat mm, its inverse back.
+/// Other styles stay as they are.
+pub fn scaled(style: &LineStyle, by: f64) -> LineStyle {
+    match style {
+        LineStyle::Dashed {
+            pattern_mm,
+            offset_mm,
+        } => LineStyle::Dashed {
+            pattern_mm: pattern_mm.iter().map(|v| v * by).collect(),
+            offset_mm: offset_mm * by,
+        },
+        other => other.clone(),
+    }
+}
+
 /// The reply key that lists the objects whose line styles were reset.
 pub const LINE_RESET_KEY: &str = "line_styles_reset";
 
