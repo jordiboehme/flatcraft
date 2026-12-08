@@ -1101,3 +1101,28 @@ fn convert_to_paths_is_dimmed_for_a_projection() {
     );
     assert_eq!(convert.blocked_for(&sn, &[id]), None);
 }
+
+#[test]
+fn reload_says_a_shape_has_no_file() {
+    use flatcraft::ui::inspector::object::item_why;
+    use flatcraft::ui::tools::{self, Act};
+    use flatcraft_engine::commands::basic_shape::SHAPES_HAVE_NO_FILE;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = a_shape(&s, "heart", json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let sn = snap(&mut h);
+    assert_eq!(
+        tools::by_act(Act::Reload).blocked_for(&sn, &[id]),
+        Some(SHAPES_HAVE_NO_FILE)
+    );
+    let st = &app(&h).ui.prepare;
+    for item in [Item::Reload, Item::Reconnect, Item::TraceAgain] {
+        assert_eq!(
+            item_why(item, &sn, st, &[id]),
+            Some(SHAPES_HAVE_NO_FILE),
+            "{item:?}"
+        );
+    }
+}

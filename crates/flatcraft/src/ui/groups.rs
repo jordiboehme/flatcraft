@@ -702,8 +702,9 @@ fn split_line(ui: &Ui, r: &Response) {
     );
 }
 
-/// The Shapes split button. The main part shows the shape used last, with
-/// its icon and name, and starts its tool; its accessible name is
+/// The Shapes split button. The main part shows the icon of the shape used
+/// last, at every width (the icon is the shape, so it needs no label), and
+/// starts its tool; its accessible name is
 /// [`super::shape_tool::main_name`] ("Shapes: Rectangle"), so it never
 /// clashes with that shape pinned on its own. The chevron, named "Shapes",
 /// lists the six shapes with their icons and keys; picking one starts its
@@ -720,7 +721,7 @@ fn split_menu_button(ui: &mut Ui, mode: Mode, cx: &mut Cx) {
         super::shape_tool::icon(last),
         last.name(),
         &super::shape_tool::main_name(last),
-        mode == Mode::Full,
+        false,
         on,
         None,
     );

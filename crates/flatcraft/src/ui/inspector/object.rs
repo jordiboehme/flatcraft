@@ -1065,9 +1065,14 @@ pub fn item_why(
     let menu = || item.why(snap, st, ids);
     // A text has no file to read again, reconnect or trace.
     let texts = !objs.is_empty() && objs.iter().all(|o| o.text.is_some());
+    let shapes = !objs.is_empty() && objs.iter().all(|o| o.basic_shape.is_some());
     match item {
         Item::Reload | Item::Reconnect | Item::TraceAgain if texts => {
             Some(flatcraft_engine::text::TEXT_NO_FILE)
+        }
+        // Nor has a basic shape.
+        Item::Reload | Item::Reconnect | Item::TraceAgain if shapes => {
+            Some(flatcraft_engine::commands::basic_shape::SHAPES_HAVE_NO_FILE)
         }
         // Nor has a bridge.
         Item::Reload | Item::Reconnect | Item::TraceAgain if snap.all_bridges(ids) => {

@@ -64,7 +64,7 @@ pub const GROUPS: [GroupDef; 9] = [
         title: "Files",
         icon: Icon::FolderOpen,
         description: "Bring designs onto the mat: SVG files (the drawing format most design apps save), PDF files, pictures to trace. An imported object stays linked to its file: change the file in another app, then Reload reads it again. Export saves your design as a file.",
-        fold: fold(7, Some(10)),
+        fold: fold(6, Some(10)),
     },
     GroupDef {
         id: GroupId::Create,
@@ -72,7 +72,7 @@ pub const GROUPS: [GroupDef; 9] = [
         title: "Create",
         icon: Icon::Create,
         description: super::text_edit::CREATE_CARD,
-        fold: fold(1, Some(11)),
+        fold: fold(9, Some(11)),
     },
     GroupDef {
         id: GroupId::Edit,
@@ -80,7 +80,7 @@ pub const GROUPS: [GroupDef; 9] = [
         title: "Edit",
         icon: Icon::Pencil,
         description: "Pick what to work on, then copy, outline or remove it: one copy, many copies, copies in rows or around a centre, or an offset outline. Edit shapes goes inside a design to work on one shape. Break apart splits designs into separate objects, one per shape. Cut, Copy and Paste carry objects through the clipboard, also to another project tab. The Select and Lasso switches decide what a drag on the empty mat draws: a box or a free shape. Undo takes back any step.",
-        fold: fold(6, Some(8)),
+        fold: fold(5, Some(7)),
     },
     GroupDef {
         id: GroupId::Size,
@@ -88,7 +88,7 @@ pub const GROUPS: [GroupDef; 9] = [
         title: "Position and size",
         icon: Icon::Scale,
         description: "Where the selection sits on the mat and how big it is, in millimetres, or its scale in percent. Type a number, then press Tab or Enter or click elsewhere. Esc puts the old value back.",
-        fold: fold(5, None),
+        fold: fold(4, None),
     },
     GroupDef {
         id: GroupId::Transform,
@@ -96,7 +96,7 @@ pub const GROUPS: [GroupDef; 9] = [
         title: "Transform",
         icon: Icon::Transform,
         description: "Move, turn and flip the selection by exact amounts; scale it in the Position and size fields. The Each object switch decides how scale, rotate and mirror work on several objects: each on its own (scale from its own top-left corner, rotate and mirror about its own centre), or the selection as one piece. Moving always moves the selection as one piece. Pin the ones you use most to the ribbon.",
-        fold: fold(4, Some(9)),
+        fold: fold(3, Some(8)),
     },
     GroupDef {
         id: GroupId::Arrange,
@@ -104,7 +104,7 @@ pub const GROUPS: [GroupDef; 9] = [
         title: "Arrange",
         icon: Icon::Arrange,
         description: "Line objects up, space them evenly, pack them onto the cutting area, or group them so they act as one. Pin the ones you use most to the ribbon.",
-        fold: fold(2, Some(3)),
+        fold: fold(1, Some(2)),
     },
     GroupDef {
         id: GroupId::Zoom,
@@ -1505,6 +1505,10 @@ impl Tool {
             Act::Reload if ribbon::reload_ids(snap).is_none() && all_texts(snap, ids) => {
                 Some(flatcraft_engine::text::TEXT_NO_FILE)
             }
+            // Nor has a selection of basic shapes only.
+            Act::Reload if ribbon::reload_ids(snap).is_none() && all_shapes(snap, ids) => {
+                Some(flatcraft_engine::commands::basic_shape::SHAPES_HAVE_NO_FILE)
+            }
             Act::Reload => ribbon::reload_ids(snap)
                 .is_none()
                 .then_some("Select an object imported from a file first. Only those have a file to read again."),
@@ -1914,6 +1918,14 @@ fn projected_convertible(snap: &Snapshot, ids: &[u64]) -> bool {
             o.projection.is_some() && (o.text.is_some() || o.basic_shape.is_some())
         })
     })
+}
+
+/// Whether `ids` holds objects and every one of them (in groups too) is
+/// a basic shape.
+pub fn all_shapes(snap: &Snapshot, ids: &[u64]) -> bool {
+    let mut leaves = ids.iter().flat_map(|id| snap.leaves_of(*id)).peekable();
+    leaves.peek().is_some()
+        && leaves.all(|l| snap.object(l).is_some_and(|o| o.basic_shape.is_some()))
 }
 
 /// Whether `ids` holds objects and every one of them (in groups too) is

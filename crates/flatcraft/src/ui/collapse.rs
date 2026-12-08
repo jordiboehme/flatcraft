@@ -30,14 +30,18 @@
 //! | 3    | Transform | Icons |
 //! | 4    | Position and size | Icons |
 //! | 5, 6 | Edit, Files | Icons |
-//! | 7..9 | Edit, Transform, Files | Tile |
-//! | 10, 11 | Create | Icons, Tile |
+//! | 7, 8 | Edit, Transform | Tile |
+//! | 9    | Create | Icons |
+//! | 10   | Files | Tile |
+//! | 11   | Create | Tile |
 //!
 //! So the group that is the least used folds first (Arrange's one-click
 //! helpers are also on the context menu and the keys, Edit's Duplicate
 //! and Delete have keys), Transform with its Each object switch stays on
 //! the bar longest, and a group at the left keeps its labels longest.
-//! Create, with its few big buttons, folds last. The View tab folds like
+//! Create, with its few big buttons, folds late, and Files becomes its
+//! tile only after Create is icon-only, so Import stays on the bar at the
+//! smallest window. The View tab folds like
 //! [`steps`].
 //!
 //! The widths are measured from what was drawn, never guessed, and a

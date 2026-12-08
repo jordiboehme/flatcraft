@@ -24,6 +24,9 @@ pub const NOT_A_SHAPE: &str = "Select a shape first: only shapes have these sett
 /// `{name}` is its name.
 pub const SHAPE_NO_FILE: &str =
     "{name} is a shape drawn in FlatCraft. It has no file to reload or relink.";
+/// Why the window dims Reload, Reconnect source and Trace again for basic
+/// shapes.
+pub const SHAPES_HAVE_NO_FILE: &str = "A shape drawn in FlatCraft has no file, so there is nothing to reload, reconnect or trace again.";
 /// Why `ends_mm` is refused for anything but one line on its own.
 pub const ENDS_FOR_ONE_LINE: &str = "ends_mm moves the two ends of one line.";
 

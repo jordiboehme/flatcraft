@@ -179,11 +179,13 @@ fn each_action_is_in_its_group_in_order() {
 
 #[test]
 fn the_layout_fold_order_is_the_table() {
-    // Create gives up its labels first (its buttons keep their icons and
-    // cards), then Arrange goes (one-click helpers, also on the context
-    // menu and the keys), so Transform, the fields and the labels of Edit
-    // and Files stay longest. Edit (Duplicate and Delete have keys)
-    // becomes a tile before Transform. Create's tile comes last.
+    // Arrange goes first (one-click helpers, also on the context menu
+    // and the keys), so Transform, the fields and the labels of Edit and
+    // Files stay long. Edit (Duplicate and Delete have keys) becomes a
+    // tile before Transform. Create, with its few big buttons, gives up
+    // its labels late, and Files becomes its tile only after that, so
+    // Import stays on the ribbon at the smallest window. Create's tile
+    // comes last.
     let names: Vec<&str> = tools::groups_of(RibbonTab::Layout)
         .map(|g| g.title)
         .collect();
@@ -194,7 +196,6 @@ fn the_layout_fold_order_is_the_table() {
     assert_eq!(
         order,
         [
-            "Create Icons",
             "Arrange Icons",
             "Arrange Collapsed",
             "Transform Icons",
@@ -203,6 +204,7 @@ fn the_layout_fold_order_is_the_table() {
             "Files Icons",
             "Edit Collapsed",
             "Transform Collapsed",
+            "Create Icons",
             "Files Collapsed",
             "Create Collapsed",
         ]
@@ -229,23 +231,23 @@ fn the_layout_fold_order_is_the_table() {
 }
 
 #[test]
-fn at_1400_pt_no_group_of_layout_is_folded() {
-    // Only Create gives up its labels to make room for the Shapes button:
-    // every other group stays full.
+fn at_1400_pt_only_arrange_is_icon_only() {
+    // The Shapes button costs one fold step: Arrange shows its icons,
+    // every other group stays full, Create with its labels.
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness_sized(&dir, s, [1400.0, 900.0], 8, |app| app);
     to_prepare(&mut h);
     h.run_plan();
     for g in tools::groups_of(RibbonTab::Layout) {
-        let want = if g.id == GroupId::Create {
+        let want = if g.id == GroupId::Arrange {
             Mode::Icons
         } else {
             Mode::Full
         };
         assert_eq!(layout_mode(&h, g.id), want, "{}", g.title);
     }
-    // At 1500 pt Create keeps its labels too.
+    // At 1500 pt everything is full.
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness_sized(&dir, s, [1500.0, 900.0], 8, |app| app);
@@ -255,9 +257,10 @@ fn at_1400_pt_no_group_of_layout_is_folded() {
 }
 
 #[test]
-fn arrange_folds_first() {
-    // The whole Layout tab fits at 1400 pt, Create without its labels; at
-    // 1100 pt Arrange is its tile.
+fn arrange_is_a_tile_and_import_stays_at_small_widths() {
+    // At 1100 pt Arrange and Edit are tiles and Create keeps its labels;
+    // at the smallest window Create is icon-only and Files still shows
+    // Import.
     for (width, height) in [(900.0, 600.0), (1100.0, 900.0)] {
         let dir = tempfile::tempdir().unwrap();
         let s = session(&dir);
@@ -277,16 +280,19 @@ fn arrange_folds_first() {
             Mode::Collapsed,
             "{width}: Size is never a tile"
         );
+        assert_eq!(mode(GroupId::Files), Mode::Icons, "{width}: Files");
+        h.get_by_role_and_label(Role::Button, "Import");
+        let level = collapse::level(&h.ctx, ribbon::bar_id());
         if width == 1100.0 {
-            // Create and Files show their icons; Edit keeps its buttons;
             // Transform is one of the most used groups: it stays on the
             // bar.
-            assert_eq!(mode(GroupId::Files), Mode::Icons, "{width}: Files");
-            assert_eq!(mode(GroupId::Create), Mode::Icons, "{width}: Create");
-            assert_ne!(mode(GroupId::Edit), Mode::Collapsed, "{width}: Edit");
-            assert_ne!(mode(GroupId::Transform), Mode::Collapsed, "{width}");
-            let level = collapse::level(&h.ctx, ribbon::bar_id());
+            assert_eq!(mode(GroupId::Create), Mode::Full, "{width}: Create");
+            assert_eq!(mode(GroupId::Edit), Mode::Collapsed, "{width}: Edit");
+            assert_eq!(mode(GroupId::Transform), Mode::Icons, "{width}");
             assert_eq!(level, Some(Level::Folded(7)), "{level:?}");
+        } else {
+            assert_eq!(mode(GroupId::Create), Mode::Icons, "{width}: Create");
+            assert_eq!(level, Some(Level::Folded(9)), "{level:?}");
         }
     }
 }
@@ -449,6 +455,14 @@ fn create_has_the_shapes_split_button() {
     assert!((chevron.left() - main.right()).abs() < 0.5, "{chevron:?}");
     assert_eq!(chevron.height(), main.height());
     assert!(test.left() >= chevron.right(), "{test:?}");
+    // Full width: the main part is its icon only; Text, Test pattern and
+    // Bridge keep their labels.
+    assert_eq!(collapse::level(&h.ctx, ribbon::bar_id()), Some(Level::Full));
+    let texts = painted_texts(&h);
+    assert!(!texts.iter().any(|t| t == "Rectangle"), "{texts:?}");
+    for label in ["Text", "Test pattern", "Bridge"] {
+        assert!(texts.iter().any(|t| t == label), "{label}: {texts:?}");
+    }
     let shapes = tools::by_act(Act::Shapes);
     assert_eq!(
         shapes.description,
@@ -503,7 +517,8 @@ fn picking_a_shape_makes_it_the_main_part() {
         h.query_by_role_and_label(Role::Button, "Shapes: Rectangle")
             .is_none()
     );
-    assert!(painted_texts(&h).iter().any(|t| t == "Star"));
+    // The main part shows the star's icon, never a label, at every width.
+    assert!(!painted_texts(&h).iter().any(|t| t == "Star"));
     let cards = Preferences::load(&app(&h).config_dir).tool_cards;
     assert_eq!(shape_tool::last_kind(&cards), BasicKind::Star);
     // Stored as the card values are: JSON text.
