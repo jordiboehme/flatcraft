@@ -1081,11 +1081,11 @@ fn an_unusable_file_dash_is_cut_with_a_warning() {
     assert_eq!(issue["paths"], 2);
     assert_eq!(
         issue["message"],
-        "'lines': 2 dashed lines have a dash FlatCraft cannot cut (zero or shorter than 0.1 mm), so they are cut as whole lines."
+        "'lines': 2 dashed lines have a dash pattern FlatCraft cannot cut (a length of zero, under 0.1 mm or over 100 mm, or more than 16 lengths), so they are cut as whole lines."
     );
     assert_eq!(
         issue["hint"],
-        "Give the dashes a length in your drawing app, or pick a line style here."
+        "Give each dash and gap 0.1 to 100 mm, with at most 16 lengths, in your drawing app, or pick a line style here."
     );
     // One such line has a message of its own.
     let svg = two_lines(r#"stroke-dasharray="0 2""#, "");
@@ -1104,6 +1104,59 @@ fn an_unusable_file_dash_is_cut_with_a_warning() {
     assert_eq!(issue["paths"], 1);
     assert_eq!(
         issue["message"],
-        "'line': 1 dashed line has a dash FlatCraft cannot cut (zero or shorter than 0.1 mm), so it is cut as a whole line."
+        "'line': 1 dashed line has a dash pattern FlatCraft cannot cut (a length of zero, under 0.1 mm or over 100 mm, or more than 16 lengths), so it is cut as a whole line."
+    );
+}
+
+#[test]
+fn a_dash_over_100_mm_is_unusable_too() {
+    let d = dirs();
+    let mut s = session(&d);
+    let svg = two_lines(r#"stroke-dasharray="150 2""#, "");
+    let r = run(
+        &mut s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "long" }),
+    );
+    let id = r["id"].as_u64().unwrap();
+    assert_eq!(obj(&s, id).line_style, LineStyle::Cut);
+    assert!(
+        r["report"]["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["code"] == "dashes_unusable" && i["paths"] == 1),
+        "{r}"
+    );
+}
+
+#[test]
+fn a_line_given_the_objects_pattern_at_90_percent_keeps_no_exception() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "o", LETTER_O);
+    run(&mut s, "object.scale", json!({ "ids": [id], "factor": 0.9 }));
+    let pattern = json!([3, 2]);
+    run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "dashed", "pattern_mm": pattern }),
+    );
+    run(
+        &mut s,
+        "shape.set_line_style",
+        json!({
+            "id": id,
+            "shapes": [{ "shape": 1, "hole": 1 }],
+            "style": "dashed",
+            "pattern_mm": pattern,
+        }),
+    );
+    let o = obj(&s, id);
+    assert!(
+        o.line_styles.is_empty(),
+        "the hole has the object's style: {:?} vs {:?}",
+        o.line_styles.list,
+        o.line_style
     );
 }

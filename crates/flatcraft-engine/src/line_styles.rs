@@ -11,9 +11,11 @@
 //! that changed since they were last matched (`basis`) and drops the ones
 //! it cannot find. A line moved to another step is None in one member and
 //! cut in another; when a projection loses such an exception, the family
-//! guard turns the line back on in the original, so a lost exception never
-//! leaves a line cut in no step. A command that changes nothing writes
-//! nothing here.
+//! guard turns the line back on in the original, while the original's
+//! lines keep their shape (the same subpaths as when the line was last
+//! matched). When they changed too, the line can no longer be told and
+//! stays None everywhere: `lines_cut_nowhere` reports it. A command that
+//! changes nothing writes nothing here.
 
 use std::sync::Arc;
 
@@ -40,8 +42,8 @@ pub fn pattern_scale(transform: &flatcraft_core::transform::Transform) -> f64 {
 }
 
 /// `style` with its dash pattern and offset times `by`: `by` is
-/// [`pattern_scale`] from the object's units to mat mm, its inverse back.
-/// Other styles stay as they are.
+/// [`pattern_scale`] from the object's units to mat mm ([`unscaled`] is
+/// the way back). Other styles stay as they are.
 pub fn scaled(style: &LineStyle, by: f64) -> LineStyle {
     match style {
         LineStyle::Dashed {
@@ -50,6 +52,24 @@ pub fn scaled(style: &LineStyle, by: f64) -> LineStyle {
         } => LineStyle::Dashed {
             pattern_mm: pattern_mm.iter().map(|v| v * by).collect(),
             offset_mm: offset_mm * by,
+        },
+        other => other.clone(),
+    }
+}
+
+/// `style` in mat mm as its object with [`pattern_scale`] `by` keeps it:
+/// its dash pattern and offset divided by `by`, the one way every command
+/// takes a typed pattern into the object's units, so a line given the
+/// object's own pattern gets a bitwise equal style. Other styles stay as
+/// they are.
+pub fn unscaled(style: &LineStyle, by: f64) -> LineStyle {
+    match style {
+        LineStyle::Dashed {
+            pattern_mm,
+            offset_mm,
+        } => LineStyle::Dashed {
+            pattern_mm: pattern_mm.iter().map(|v| v / by).collect(),
+            offset_mm: offset_mm / by,
         },
         other => other.clone(),
     }
