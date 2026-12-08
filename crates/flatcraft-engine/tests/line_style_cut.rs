@@ -238,6 +238,25 @@ fn fold_rings_hold_the_material() {
 }
 
 #[test]
+fn a_folded_counter_stays_joined_to_the_band() {
+    let d = dirs();
+    let mut s = session(&d);
+    run(&mut s, "job.set_material", json!({ "id": "copy-paper" }));
+    let id = place(&mut s, LETTER_O, 20.0, 20.0);
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [id], "keep": "stencil" }),
+    );
+    assert!(codes(&mut s).contains(&"floating_islands".to_string()));
+    // The counter folded: it is not cut free of the band, so nothing
+    // floats on its own.
+    set_ring(&mut s, id, O_HOLE, LineStyle::fold());
+    let c = codes(&mut s);
+    assert!(!c.contains(&"floating_islands".to_string()), "{c:?}");
+}
+
+#[test]
 fn a_tear_off_line_is_no_neighbour() {
     let d = dirs();
     let mut s = session(&d);
