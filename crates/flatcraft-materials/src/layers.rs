@@ -1,0 +1,295 @@
+//! The layers put together: read-only trees (the shipped one first), then
+//! the own layer on top. Later layers win over earlier ones, own wins over all.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use serde::Serialize;
+
+use crate::database::Database;
+use crate::facts::{Band, CornerModeSpec, CutIntent, MatTack};
+use crate::model::{Blade, FactsOverride, MachineFile, ProductFile, Start, TypeFile};
+use crate::own::{OwnLayer, slug};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Kind {
+    Type,
+    Product,
+}
+
+/// The physical facts of a material: a product's own values over its type's.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MaterialFacts {
+    pub cut_intent: CutIntent,
+    pub thickness_um: Option<Band>,
+    pub grammage_gsm: Option<Band>,
+    pub backing: bool,
+    pub cut_from_back: bool,
+    pub mat_tack: MatTack,
+    pub overcut_mm: f64,
+    pub corner_mode: CornerModeSpec,
+    pub min_radius_mm: Option<f64>,
+    pub track_enhancing: bool,
+    pub reverse_alternate_passes: bool,
+    pub tips: String,
+}
+
+impl MaterialFacts {
+    fn of_type(t: &TypeFile) -> MaterialFacts {
+        MaterialFacts {
+            cut_intent: t.cut_intent,
+            thickness_um: t.thickness_um,
+            grammage_gsm: t.grammage_gsm,
+            backing: t.backing,
+            cut_from_back: t.cut_from_back,
+            mat_tack: t.mat_tack,
+            overcut_mm: t.overcut_mm,
+            corner_mode: t.corner_mode,
+            min_radius_mm: t.min_radius_mm,
+            track_enhancing: t.track_enhancing,
+            reverse_alternate_passes: t.reverse_alternate_passes,
+            tips: t.tips.clone(),
+        }
+    }
+
+    fn overlay(&mut self, o: &FactsOverride) {
+        self.cut_intent = o.cut_intent.unwrap_or(self.cut_intent);
+        self.thickness_um = o.thickness_um.or(self.thickness_um);
+        self.grammage_gsm = o.grammage_gsm.or(self.grammage_gsm);
+        self.backing = o.backing.unwrap_or(self.backing);
+        self.cut_from_back = o.cut_from_back.unwrap_or(self.cut_from_back);
+        self.mat_tack = o.mat_tack.unwrap_or(self.mat_tack);
+        self.overcut_mm = o.overcut_mm.unwrap_or(self.overcut_mm);
+        self.corner_mode = o.corner_mode.unwrap_or(self.corner_mode);
+        self.min_radius_mm = o.min_radius_mm.or(self.min_radius_mm);
+        self.track_enhancing = o.track_enhancing.unwrap_or(self.track_enhancing);
+        self.reverse_alternate_passes = o
+            .reverse_alternate_passes
+            .unwrap_or(self.reverse_alternate_passes);
+        if let Some(t) = &o.tips {
+            self.tips = t.clone();
+        }
+    }
+}
+
+/// A type or a product as the rest of the app sees it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MaterialRef {
+    pub id: String,
+    pub kind: Kind,
+    /// Made by the person (own layer), not shipped.
+    pub own: bool,
+    pub name: String,
+    pub brand: Option<String>,
+    /// The type id; for a type, its own id.
+    pub type_id: String,
+    pub facts: MaterialFacts,
+    pub start: Vec<Start>,
+    /// A product's type, or the product it is based on. A type has none.
+    pub parent: Option<String>,
+}
+
+/// What an id of a project or a record resolves to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdResolution {
+    pub id: String,
+    /// The line for the Job card when the id was not found.
+    pub missing: Option<String>,
+}
+
+/// All layers. `read_only[0]` is the shipped tree.
+#[derive(Debug, Clone)]
+pub struct Materials {
+    pub read_only: Vec<Arc<Database>>,
+    pub own: OwnLayer,
+}
+
+/// The longest `based_on` chain that is followed.
+const MAX_BASED_ON: usize = 8;
+
+fn normalise(text: &str) -> String {
+    slug(text, ' ')
+}
+
+impl Materials {
+    pub fn new(read_only: Vec<Arc<Database>>, own: OwnLayer) -> Materials {
+        Materials { read_only, own }
+    }
+
+    fn find_type(&self, id: &str) -> Option<(&TypeFile, bool)> {
+        self.own.types.get(id).map(|t| (t, true)).or_else(|| {
+            self.read_only
+                .iter()
+                .rev()
+                .find_map(|d| d.types.get(id))
+                .map(|t| (t, false))
+        })
+    }
+
+    fn find_product(&self, id: &str) -> Option<(&ProductFile, bool)> {
+        self.own.products.get(id).map(|p| (p, true)).or_else(|| {
+            self.read_only
+                .iter()
+                .rev()
+                .find_map(|d| d.products.get(id))
+                .map(|p| (p, false))
+        })
+    }
+
+    /// A type or a product by id. A product whose type is gone is not found.
+    pub fn material(&self, id: &str) -> Option<MaterialRef> {
+        if let Some((p, own)) = self.find_product(id) {
+            return self.product_ref(p, own);
+        }
+        let (t, own) = self.find_type(id)?;
+        Some(MaterialRef {
+            id: t.id.clone(),
+            kind: Kind::Type,
+            own,
+            name: t.name.clone(),
+            brand: None,
+            type_id: t.id.clone(),
+            facts: MaterialFacts::of_type(t),
+            start: t.start.clone(),
+            parent: None,
+        })
+    }
+
+    fn product_ref(&self, p: &ProductFile, own: bool) -> Option<MaterialRef> {
+        let (t, _) = self.find_type(&p.type_id)?;
+        // The chain of products this one starts from, farthest first.
+        let mut chain = vec![p];
+        while let Some(next) = chain
+            .last()
+            .and_then(|c| c.based_on.as_deref())
+            .and_then(|b| self.find_product(b))
+            .map(|(b, _)| b)
+        {
+            if chain.len() >= MAX_BASED_ON || chain.iter().any(|c| c.id == next.id) {
+                break;
+            }
+            chain.push(next);
+        }
+        let mut facts = MaterialFacts::of_type(t);
+        for c in chain.iter().rev() {
+            facts.overlay(&c.facts);
+        }
+        let start = chain
+            .iter()
+            .find(|c| !c.start.is_empty())
+            .map_or_else(|| t.start.clone(), |c| c.start.clone());
+        Some(MaterialRef {
+            id: p.id.clone(),
+            kind: Kind::Product,
+            own,
+            name: p.product.clone(),
+            brand: Some(p.brand.clone()),
+            type_id: p.type_id.clone(),
+            facts,
+            start,
+            parent: Some(p.based_on.clone().unwrap_or_else(|| p.type_id.clone())),
+        })
+    }
+
+    /// Every type, ordered by id; an own type of the same id wins.
+    pub fn types(&self) -> Vec<MaterialRef> {
+        let mut ids: BTreeMap<&str, ()> = BTreeMap::new();
+        for d in &self.read_only {
+            ids.extend(d.types.keys().map(|k| (k.as_str(), ())));
+        }
+        ids.extend(self.own.types.keys().map(|k| (k.as_str(), ())));
+        ids.keys().filter_map(|id| self.material(id)).collect()
+    }
+
+    /// Every product whose type is known, ordered by id.
+    pub fn products(&self) -> Vec<MaterialRef> {
+        let mut ids: BTreeMap<&str, ()> = BTreeMap::new();
+        for d in &self.read_only {
+            ids.extend(d.products.keys().map(|k| (k.as_str(), ())));
+        }
+        ids.extend(self.own.products.keys().map(|k| (k.as_str(), ())));
+        ids.keys()
+            .filter_map(|id| self.find_product(id))
+            .filter_map(|(p, own)| self.product_ref(p, own))
+            .collect()
+    }
+
+    pub fn machine(&self, id: &str) -> Option<&MachineFile> {
+        self.read_only.iter().rev().find_map(|d| d.machines.get(id))
+    }
+
+    pub fn blade(&self, id: &str) -> Option<&Blade> {
+        self.read_only.iter().rev().find_map(|d| d.blades.get(id))
+    }
+
+    /// The id cuts and projects count for: the shipped id of a linked own
+    /// product, else the id itself.
+    pub fn canonical<'a>(&'a self, id: &'a str) -> &'a str {
+        self.own.links.get(id).map_or(id, String::as_str)
+    }
+
+    /// What an id from a project or a record means on this computer: the
+    /// material itself, else its type (`type_hint`), else `default`.
+    pub fn resolve_id(
+        &self,
+        id: &str,
+        type_hint: Option<&str>,
+        name: &str,
+        default: &str,
+    ) -> IdResolution {
+        let canonical = self.canonical(id);
+        if self.material(canonical).is_some() {
+            return IdResolution {
+                id: canonical.to_string(),
+                missing: None,
+            };
+        }
+        let fallback = type_hint
+            .filter(|t| self.material(t).is_some_and(|m| m.kind == Kind::Type))
+            .unwrap_or(default);
+        let fallback_name = self
+            .material(fallback)
+            .map_or_else(|| fallback.to_string(), |m| m.name);
+        let who = if name.trim().is_empty() { id } else { name };
+        IdResolution {
+            id: fallback.to_string(),
+            missing: Some(format!(
+                "{who} is not on this computer. Using {fallback_name} instead."
+            )),
+        }
+    }
+
+    /// The shipped product an own product could be linked to: same brand,
+    /// product name (or an alias) and region, after folding case, accents
+    /// and punctuation. Nothing when it is already linked.
+    pub fn link_offer(&self, own_id: &str) -> Option<String> {
+        if self.own.links.contains_key(own_id) {
+            return None;
+        }
+        let mine = self.own.products.get(own_id)?;
+        let names = |p: &ProductFile| -> Vec<String> {
+            let mut v = vec![
+                normalise(&p.product),
+                normalise(&format!("{} {}", p.brand, p.product)),
+            ];
+            v.extend(p.aliases.iter().map(|a| normalise(a)));
+            v
+        };
+        let region = |p: &ProductFile| p.region.as_deref().map(normalise).unwrap_or_default();
+        let my_names = names(mine);
+        let my_brand = normalise(&mine.brand);
+        for d in &self.read_only {
+            for p in d.products.values() {
+                if region(p) != region(mine) {
+                    continue;
+                }
+                let same_name = normalise(&p.brand) == my_brand
+                    && normalise(&p.product) == normalise(&mine.product);
+                if same_name || names(p).iter().any(|n| my_names.contains(n)) {
+                    return Some(p.id.clone());
+                }
+            }
+        }
+        None
+    }
+}

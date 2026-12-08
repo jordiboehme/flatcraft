@@ -69,16 +69,31 @@ fn collect(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) -> Result<(
     Ok(())
 }
 
-fn parse<T: serde::de::DeserializeOwned>(path: &str, text: &str) -> Result<T, DataError> {
+pub(crate) fn parse<T: serde::de::DeserializeOwned>(
+    path: &str,
+    text: &str,
+) -> Result<T, DataError> {
     let value: toml::Value =
         toml::from_str(text).map_err(|e| DataError::new(path, e.message().to_string()))?;
     check_text(path, &value)?;
     toml::from_str(text).map_err(|e| DataError::new(path, e.message().to_string()))
 }
 
-fn stem(path: &str) -> &str {
+pub(crate) fn stem(path: &str) -> &str {
     let file = path.rsplit('/').next().unwrap_or(path);
     file.strip_suffix(".toml").unwrap_or(file)
+}
+
+/// Parses a product file, refusing a key a product does not have.
+pub(crate) fn parse_product(path: &str, text: &str) -> Result<ProductFile, DataError> {
+    let value: toml::Value =
+        toml::from_str(text).map_err(|e| DataError::new(path, e.message().to_string()))?;
+    if let Some(table) = value.as_table()
+        && let Some(key) = table.keys().find(|k| !PRODUCT_KEYS.contains(&k.as_str()))
+    {
+        return Err(DataError::new(path, format!("unknown field `{key}`")));
+    }
+    parse(path, text)
 }
 
 fn same_as_file(path: &str, id: &str) -> Result<(), DataError> {
@@ -182,15 +197,7 @@ impl Database {
                     db.types.insert(t.id.clone(), t);
                 }
                 ["products", rest @ ..] if matches!(rest.len(), 1 | 2) => {
-                    let value: toml::Value = toml::from_str(text)
-                        .map_err(|e| DataError::new(path, e.message().to_string()))?;
-                    if let Some(table) = value.as_table()
-                        && let Some(key) =
-                            table.keys().find(|k| !PRODUCT_KEYS.contains(&k.as_str()))
-                    {
-                        return Err(DataError::new(path, format!("unknown field `{key}`")));
-                    }
-                    let p: ProductFile = parse(path, text)?;
+                    let p = parse_product(path, text)?;
                     check_id(path, "product", &p.id)?;
                     let expected = if rest.len() == 2 {
                         format!("{}-{}", rest[0], stem(path))
