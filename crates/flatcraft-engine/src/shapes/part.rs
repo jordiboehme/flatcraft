@@ -39,13 +39,20 @@ const HAIRLINE_MM: f64 = 0.1;
 /// hidden hole is left out (it fills). Shown outer rings of the same base
 /// path whose placed lines cross are one part, with all their holes.
 pub fn parts(o: &Object) -> Vec<Vec<CutPath>> {
-    parts_at_most(o, usize::MAX).unwrap_or_default()
+    parts_at_most(o, usize::MAX)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(paths, _)| paths)
+        .collect()
 }
 
 /// [`parts`], or the number of shown shapes when they make more than `max`
 /// parts. Shapes of different base paths are never one part, so with more
 /// such paths than `max` it says so before pairing any shapes.
-pub fn parts_at_most(o: &Object, max: usize) -> Result<Vec<Vec<CutPath>>, usize> {
+///
+/// Each part comes with its base rings, sorted: the order its subpaths
+/// are written in, path by path.
+pub fn parts_at_most(o: &Object, max: usize) -> Result<Vec<(Vec<CutPath>, Vec<usize>)>, usize> {
     let base = base_now(o);
     let index = index_now(o);
     let edits = o.shapes.as_ref().map_or(&[][..], |s| &s.edits[..]);
@@ -125,7 +132,7 @@ pub fn parts_at_most(o: &Object, max: usize) -> Result<Vec<Vec<CutPath>>, usize>
             rings.sort_unstable();
             let mut out: Vec<CutPath> = Vec::new();
             let mut last_path = None;
-            for r in rings {
+            for &r in &rings {
                 let ring = &index.rings[r];
                 let part = placed[r] * subs[ring.path][ring.sub].0.clone();
                 if last_path == Some(ring.path) {
@@ -144,7 +151,7 @@ pub fn parts_at_most(o: &Object, max: usize) -> Result<Vec<Vec<CutPath>>, usize>
                     last_path = Some(ring.path);
                 }
             }
-            out
+            (out, rings)
         })
         .collect())
 }

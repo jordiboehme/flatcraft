@@ -740,3 +740,111 @@ fn a_part_svg_imports_to_its_paths_and_paint() {
     let flat = kurbo::Rect::new(60.0, 10.0, 75.0, 10.0);
     assert_eq!(page_of(flat), kurbo::Rect::new(60.0, 10.0, 75.0, 11.0));
 }
+
+/// A box net: a filled 80 x 40 mm sheet with a fold line across each way,
+/// each line a path of its own (rings 1 and 2).
+const NET: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="80mm" height="40mm" viewBox="0 0 80 40"><path d="M0 0H80V40H0Z" fill="#000"/><path d="M40 0V40" fill="none" stroke="#000" stroke-width="0.5"/><path d="M0 20H80" fill="none" stroke="#000" stroke-width="0.5"/></svg>"##;
+
+/// An O (an outer ring and its hole) and a square apart, in one path.
+const O_AND_SQUARE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20"><path fill-rule="evenodd" d="M0 0H20V20H0Z M5 5V15H15V5Z M30 0H40V10H30Z" fill="#000"/></svg>"##;
+
+/// The net with both fold lines set to Fold.
+fn folded_net(s: &mut Session) -> u64 {
+    let id = import_svg(s, "net", NET);
+    run(
+        s,
+        "shape.set_line_style",
+        json!({ "id": id, "shapes": [{ "shape": 2 }, { "shape": 3 }], "style": "fold" }),
+    );
+    id
+}
+
+#[test]
+fn the_parts_keep_their_fold_lines() {
+    use flatcraft_core::line_style::LineStyle;
+    let d = dirs();
+    let mut s = session(&d);
+    let id = folded_net(&mut s);
+    let parts = parts_of(&break_apart(&mut s, &[id]));
+    assert_eq!(parts.len(), 3);
+    let mut styles: Vec<LineStyle> = parts
+        .iter()
+        .map(|p| {
+            let o = object(&s, *p);
+            assert!(o.line_styles.is_empty(), "{:?}", o.line_styles.list);
+            o.line_style.clone()
+        })
+        .collect();
+    styles.sort_by_key(|s| s.key().to_string());
+    assert_eq!(
+        styles,
+        vec![LineStyle::Cut, LineStyle::fold(), LineStyle::fold()]
+    );
+}
+
+#[test]
+fn a_part_with_lines_of_two_styles_keeps_an_exception() {
+    use flatcraft_core::line_style::LineStyle;
+    use flatcraft_engine::line_styles::style_of_ring;
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "o", O_AND_SQUARE);
+    run(
+        &mut s,
+        "shape.set_line_style",
+        json!({ "id": id, "shapes": [{ "shape": 1, "hole": 1 }], "style": "fold" }),
+    );
+    let parts = parts_of(&break_apart(&mut s, &[id]));
+    assert_eq!(parts.len(), 2);
+    let o = object(&s, parts[0]);
+    assert_eq!(o.line_style, LineStyle::Cut);
+    assert_eq!(o.line_styles.list.len(), 1, "{:?}", o.line_styles.list);
+    assert_eq!(style_of_ring(o, 0), LineStyle::Cut);
+    assert_eq!(style_of_ring(o, 1), LineStyle::fold());
+    let square = object(&s, parts[1]);
+    assert_eq!(square.line_style, LineStyle::Cut);
+    assert!(square.line_styles.is_empty());
+}
+
+#[test]
+fn a_whole_object_style_is_kept_by_every_part() {
+    use flatcraft_core::line_style::LineStyle;
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "net", NET);
+    run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "tear_off" }),
+    );
+    let parts = parts_of(&break_apart(&mut s, &[id]));
+    assert_eq!(parts.len(), 3);
+    for p in parts {
+        let o = object(&s, p);
+        assert_eq!(o.line_style, LineStyle::tear_off(), "part {p}");
+        assert!(o.line_styles.is_empty());
+    }
+}
+
+#[test]
+fn an_object_with_lines_in_another_step_is_not_broken() {
+    use flatcraft_engine::commands::shapes::BREAK_PROJECTED;
+    let d = dirs();
+    let mut s = session(&d);
+    let id = folded_net(&mut s);
+    let step = run(&mut s, "steps.add", json!({}))["id"].as_u64().unwrap();
+    let r = run(
+        &mut s,
+        "shape.move_to_step",
+        json!({ "id": id, "shapes": [{ "shape": 2 }], "step": step }),
+    );
+    let member = r["member"].as_u64().unwrap();
+    let before = s.doc().document.objects.len();
+    assert_eq!(refused(&mut s, &[id]), BREAK_PROJECTED);
+    assert_eq!(refused(&mut s, &[member]), BREAK_PROJECTED);
+    assert_eq!(
+        BREAK_PROJECTED,
+        "Some lines of this object are cut in another step. Move them back first, then break it apart."
+    );
+    assert_eq!(s.doc().document.objects.len(), before);
+}

@@ -3339,3 +3339,24 @@ fn the_break_notice_counts_what_could_not_be_split() {
         format!("{first} 2 could not be split and stay as they are.")
     );
 }
+
+#[test]
+fn break_apart_is_dimmed_for_an_object_with_a_projection() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, _square) = donkey_and_square(&dir);
+    let mut h = rig(&dir, &s, donkey);
+    let step = run(&s, "steps.add", json!({}))["id"].as_u64().unwrap();
+    let projection = run(
+        &s,
+        "object.project",
+        json!({ "ids": [donkey], "step": step }),
+    )["projections"][0]
+        .as_u64()
+        .unwrap();
+    let why = flatcraft_engine::commands::shapes::BREAK_PROJECTED;
+    for id in [donkey, projection] {
+        select(&s, &[id]);
+        h.run_plan();
+        assert_eq!(break_why(&mut h, &s).as_deref(), Some(why), "{id}");
+    }
+}

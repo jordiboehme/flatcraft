@@ -487,6 +487,11 @@ pub fn break_apart_why(snap: &Snapshot, ids: &[u64]) -> Option<String> {
                 BREAK_OUTLINE.to_string()
             } else if o.raster() && o.geometry.is_empty() {
                 NOT_TRACED.to_string()
+            } else if o.projection.is_some()
+                || snap.objects.iter().any(|x| x.projection == Some(o.id))
+            {
+                // The parts could not follow a projection.
+                flatcraft_engine::commands::shapes::BREAK_PROJECTED.to_string()
             } else if o.shapes_pending {
                 return None;
             } else {
