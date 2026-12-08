@@ -587,7 +587,10 @@ pub const MOVE_NOTHING: &str = "These lines are not cut in this step, so there i
 pub struct Moved {
     /// The member of the family in the target step that cuts the lines.
     pub member: ObjectId,
-    /// True when that member is a projection made for them.
+    /// The member in the target step of every linked copy whose lines
+    /// moved, `member` among them, in the order of the copies.
+    pub members: Vec<ObjectId>,
+    /// True when `member` is a projection made for them.
     pub created: bool,
     /// The projections removed because no line of theirs is cut any more.
     pub removed: Vec<ObjectId>,
@@ -617,9 +620,11 @@ fn cuts_nothing(o: &Object) -> bool {
 /// Moves the base rings `rings` of object `id` into step `target`: each
 /// takes its style here onto the member of its family in `target` (a new
 /// projection of the original, cutting nothing else, when there is none)
-/// and becomes None here. A ring that is None or hidden here is passed
-/// by. A projection left with no line to cut is removed, unless it is a
-/// member of a projected group, which would only make it again.
+/// and becomes None here. Linked copies share their styles, so the lines
+/// move for every linked copy of the original alike, each in its own
+/// family. A ring that is None or hidden here is passed by. A projection
+/// left with no line to cut is removed, unless it is a member of a
+/// projected group, which would only make it again.
 pub fn move_to_step(
     doc: &mut Document,
     id: ObjectId,
@@ -638,68 +643,117 @@ pub fn move_to_step(
     if o.step == target {
         return Err(CommandError::Refused(MOVE_SAME_STEP.into()));
     }
+    let here = o.step;
     let nothing = || CommandError::Refused(MOVE_NOTHING.into());
     let family = members(doc, id).ok_or_else(nothing)?;
     let me = family.iter().find(|m| m.id == id).ok_or_else(nothing)?;
+    // The picked lines, as rings of the original.
     let mut lines: Vec<usize> = rings
         .iter()
         .copied()
         .filter(|&r| me.shown.get(r) == Some(&true) && me.styles[r] != LineStyle::None)
+        .filter_map(|r| me.of_original.iter().position(|x| *x == Some(r)))
         .collect();
     lines.sort_unstable();
     lines.dedup();
     if lines.is_empty() {
         return Err(nothing());
     }
-    let (member, created) = match family.iter().find(|m| m.step == target) {
-        Some(m) => (m.id, false),
-        None => {
-            let original = family[0].id;
-            let made = crate::projection::add(doc, original, target, None).ok_or_else(nothing)?;
-            if let Some(p) = doc.get_mut(made) {
-                p.line_style = LineStyle::None;
-                p.line_styles = LineStyles::default();
-            }
-            (made, true)
-        }
-    };
-    // Each line, its ring there and its style here, read before any change.
-    let family = members(doc, id).ok_or_else(nothing)?;
-    let (Some(me), Some(there)) = (
-        family.iter().find(|m| m.id == id),
-        family.iter().find(|m| m.id == member),
-    ) else {
-        return Err(nothing());
-    };
-    let moves: Vec<(usize, usize, LineStyle)> = lines
-        .iter()
-        .filter_map(|&r| {
-            let original = me.of_original.iter().position(|x| *x == Some(r))?;
-            let to = there.of_original[original]?;
-            Some((r, to, me.styles[r].clone()))
+    let original = family[0].id;
+    // Every linked copy of the original, with its member here.
+    let copies: Vec<(ObjectId, ObjectId)> = doc
+        .members(original)
+        .into_iter()
+        .filter_map(|c| {
+            let mine = if c == original {
+                id
+            } else {
+                members(doc, c)?.into_iter().find(|m| m.step == here)?.id
+            };
+            Some((c, mine))
         })
         .collect();
-    if moves.is_empty() {
+    // The member of each in `target`, made where there is none.
+    let mut created = Vec::new();
+    let mut targets = Vec::with_capacity(copies.len());
+    for &(c, _) in &copies {
+        let found = members(doc, c).and_then(|f| f.into_iter().find(|m| m.step == target));
+        let member = match found {
+            Some(m) => m.id,
+            None => {
+                let made = crate::projection::add(doc, c, target, None).ok_or_else(nothing)?;
+                if let Some(p) = doc.get_mut(made) {
+                    p.line_style = LineStyle::None;
+                    p.line_styles = LineStyles::default();
+                }
+                created.push(made);
+                made
+            }
+        };
+        targets.push(member);
+    }
+    // Each line: its ring there, its ring here and its style here, all
+    // read before any change.
+    let mut writes: Vec<(ObjectId, usize, LineStyle)> = Vec::new();
+    let mut used: Vec<ObjectId> = Vec::new();
+    for (&(c, mine), &member) in copies.iter().zip(&targets) {
+        let Some(f) = members(doc, c) else { continue };
+        let (Some(src), Some(dst)) = (
+            f.iter().find(|m| m.id == mine),
+            f.iter().find(|m| m.id == member),
+        ) else {
+            continue;
+        };
+        for &line in &lines {
+            let (Some(r), Some(to)) = (src.of_original[line], dst.of_original[line]) else {
+                continue;
+            };
+            if !src.shown[r] || src.styles[r] == LineStyle::None {
+                continue;
+            }
+            writes.push((member, to, src.styles[r].clone()));
+            writes.push((mine, r, LineStyle::None));
+            if !used.contains(&member) {
+                used.push(member);
+            }
+        }
+    }
+    let member = copies
+        .iter()
+        .zip(&targets)
+        .find(|((_, mine), _)| *mine == id)
+        .map(|(_, m)| *m)
+        .ok_or_else(nothing)?;
+    if !used.contains(&member) {
         return Err(nothing());
     }
-    for (r, to, style) in moves {
-        set_ring(doc, member, to, style);
-        set_ring(doc, id, r, LineStyle::None);
+    for (m, ring, style) in writes {
+        set_ring(doc, m, ring, style);
+    }
+    // A projection made for a copy whose lines could not be read there
+    // cuts nothing: it goes again.
+    for made in &created {
+        if !used.contains(made) {
+            doc.remove(*made);
+        }
     }
     let mut removed = Vec::new();
-    if let Some(o) = doc.get(id)
-        && o.projection.is_some()
-        && o.parent
-            .and_then(|g| doc.group_node(g))
-            .is_none_or(|g| g.projection.is_none())
-        && cuts_nothing(o)
-    {
-        doc.remove(id);
-        removed.push(id);
+    for &(_, mine) in &copies {
+        if let Some(o) = doc.get(mine)
+            && o.projection.is_some()
+            && o.parent
+                .and_then(|g| doc.group_node(g))
+                .is_none_or(|g| g.projection.is_none())
+            && cuts_nothing(o)
+        {
+            doc.remove(mine);
+            removed.push(mine);
+        }
     }
     Ok(Moved {
         member,
-        created,
+        members: targets.into_iter().filter(|t| used.contains(t)).collect(),
+        created: created.contains(&member),
         removed,
     })
 }

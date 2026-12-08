@@ -458,3 +458,60 @@ fn a_member_of_a_projected_group_stays_when_it_cuts_nothing() {
     assert_eq!(members, 1);
     assert!(cut_nowhere(&s.doc().document, ObjectId(id)).is_empty());
 }
+
+/// The member of the family of `id` in `step`.
+fn member_in(s: &Session, id: u64, step: u64) -> Option<u64> {
+    flatcraft_engine::line_styles::family(&s.doc().document, ObjectId(id))
+        .into_iter()
+        .find(|m| obj(s, m.0).step == StepId(step as u32))
+        .map(|m| m.0)
+}
+
+#[test]
+fn moving_lines_of_a_linked_copy_moves_them_for_every_copy() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = folded_net(&mut s);
+    let copy = run(
+        &mut s,
+        "object.copies",
+        json!({ "id": id, "count": 1, "linked": true }),
+    )["ids"][0]
+        .as_u64()
+        .unwrap();
+    let step = add_step(&mut s);
+    let objects = s.doc().document.objects.len();
+    let before = undo_len(&s);
+    let r = move_to(&mut s, id, &FOLDS[..1], step);
+    assert_eq!(undo_len(&s), before + 1, "one undo step");
+    let (p_id, p_copy) = (
+        member_in(&s, id, step).unwrap(),
+        member_in(&s, copy, step).unwrap(),
+    );
+    assert_eq!(member(&r), p_id, "{r}");
+    assert_eq!(r["members"], json!([p_id, p_copy]), "{r}");
+    for (o, p) in [(id, p_id), (copy, p_copy)] {
+        assert_eq!(obj(&s, p).projection.map(|x| x.source), Some(ObjectId(o)));
+        assert_eq!(style_of_ring(obj(&s, p), FOLDS[0]), LineStyle::fold());
+        assert_eq!(style_of_ring(obj(&s, p), FOLDS[1]), LineStyle::None);
+        assert_eq!(style_of_ring(obj(&s, o), FOLDS[0]), LineStyle::None);
+        assert!(cut_nowhere(&s.doc().document, ObjectId(o)).is_empty());
+    }
+
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.doc().document.objects.len(), objects, "undo restores all");
+    for o in [id, copy] {
+        assert_eq!(style_of_ring(obj(&s, o), FOLDS[0]), LineStyle::fold());
+    }
+    run(&mut s, "edit.redo", json!({}));
+
+    // Back from one projection: both go.
+    let r = move_to(&mut s, p_copy, &FOLDS[..1], 1);
+    assert_eq!(member(&r), copy, "{r}");
+    assert_eq!(r["members"], json!([id, copy]), "{r}");
+    assert_eq!(r["removed"], json!([p_id, p_copy]), "{r}");
+    assert!(!exists(&s, p_id) && !exists(&s, p_copy));
+    for o in [id, copy] {
+        assert_eq!(style_of_ring(obj(&s, o), FOLDS[0]), LineStyle::fold());
+    }
+}
