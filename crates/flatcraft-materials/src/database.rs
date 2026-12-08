@@ -192,15 +192,17 @@ impl Database {
                     }
                     let p: ProductFile = parse(path, text)?;
                     check_id(path, "product", &p.id)?;
-                    let folder_form =
-                        (rest.len() == 2).then(|| format!("{}-{}", rest[0], stem(path)));
-                    if stem(path) != p.id && folder_form.as_deref() != Some(p.id.as_str()) {
+                    let expected = if rest.len() == 2 {
+                        format!("{}-{}", rest[0], stem(path))
+                    } else {
+                        stem(path).to_string()
+                    };
+                    if p.id != expected {
                         return Err(DataError::new(
                             path,
                             format!(
-                                "the id \"{}\" must be the file name \"{}\" (or the folder and file name joined with \"-\")",
-                                p.id,
-                                stem(path)
+                                "the id \"{}\" must be \"{expected}\" (the file name, with the brand folder in front for a nested file)",
+                                p.id
                             ),
                         ));
                     }

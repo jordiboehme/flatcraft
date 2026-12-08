@@ -209,3 +209,24 @@ fn short_name_keeps_a_name_without_the_brand() {
     let db = load(&[MANIFEST, BLADE, ("machines/m.toml", m)]).unwrap();
     assert_eq!(db.machines["m"].short_name(), "Cricut Maker");
 }
+
+#[test]
+fn a_nested_product_must_carry_the_folder_in_its_id() {
+    let t = ty("a", "");
+    let body = |id: &str| format!("id = \"{id}\"\ntype = \"a\"\nbrand = \"X\"\nproduct = \"Y\"\n");
+    let bare = body("y");
+    let e = load(&[MANIFEST, ("types/a.toml", &t), ("products/x/y.toml", &bare)]).unwrap_err();
+    assert!(e.message.contains("\"x-y\""), "{e}");
+    let joined = body("x-y");
+    assert!(
+        load(&[
+            MANIFEST,
+            ("types/a.toml", &t),
+            ("products/x/y.toml", &joined)
+        ])
+        .is_ok()
+    );
+    // A flat file must be the bare stem.
+    assert!(load(&[MANIFEST, ("types/a.toml", &t), ("products/y.toml", &joined)]).is_err());
+    assert!(load(&[MANIFEST, ("types/a.toml", &t), ("products/y.toml", &bare)]).is_ok());
+}
