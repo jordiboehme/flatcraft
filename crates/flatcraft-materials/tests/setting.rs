@@ -111,6 +111,14 @@ fn active(records: &[OwnRecord]) -> Setting {
     }
 }
 
+/// The reason of an ended setting.
+fn reason(records: &[OwnRecord]) -> String {
+    match state(records) {
+        SettingState::Ended { reason, .. } => reason,
+        other => panic!("expected an ended setting, got {other:?}"),
+    }
+}
+
 fn key(depth: Option<u8>, passes: u32) -> PoolKey {
     PoolKey {
         blade: BLADE.into(),
@@ -210,10 +218,8 @@ fn too_shallow_at_the_same_force_ends_it_and_the_suggestion_moves_up() {
         rec("r-2", Send, &at(2, 10), &[(5, 24, 1, TooShallow)], Some(2)),
     ];
     assert_eq!(
-        state(&r),
-        SettingState::Ended {
-            reason: "Force 24 was too shallow last time, so FlatCraft suggests a new value.".into()
-        }
+        reason(&r),
+        "Force 24 was too shallow last time, so FlatCraft suggests a new value."
     );
     let f = suggestion(&r, 24).force;
     assert!(f > 24, "suggestion {f}");
@@ -236,10 +242,8 @@ fn too_shallow_above_ends_it() {
     ];
     // The reason names the force that failed, not the setting's.
     assert_eq!(
-        state(&r),
-        SettingState::Ended {
-            reason: "Force 12 was too shallow last time, so FlatCraft suggests a new value.".into()
-        }
+        reason(&r),
+        "Force 12 was too shallow last time, so FlatCraft suggests a new value."
     );
 }
 
@@ -250,10 +254,8 @@ fn too_deep_below_ends_it() {
         rec("r-2", Send, &at(2, 10), &[(5, 9, 1, TooDeep)], Some(1)),
     ];
     assert_eq!(
-        state(&r),
-        SettingState::Ended {
-            reason: "Force 9 was too deep last time, so FlatCraft suggests a new value.".into()
-        }
+        reason(&r),
+        "Force 9 was too deep last time, so FlatCraft suggests a new value."
     );
     // Too deep above the setting says nothing about it.
     let r = vec![
@@ -342,6 +344,36 @@ fn reports_never_move_it() {
         |st: &SettingState| choose_pool(&q(), st, &pools, Some(&start_key), BLADE, CutIntent::Kiss);
     assert_eq!(pick(&more), key(Some(2), 1));
     assert_eq!(pick(&SettingState::None), key(Some(1), 1));
+}
+
+#[test]
+fn an_ended_setting_keeps_its_pool_against_heavier_reports() {
+    let tree = tree_with_reports();
+    let with_reports = Materials::new(
+        vec![Arc::new(Database::from_dir(tree.path()).unwrap())],
+        OwnLayer::default(),
+    );
+    let r = vec![
+        rec("r-1", Send, &at(1, 10), &[(5, 20, 1, Worked)], Some(2)),
+        rec("r-2", Send, &at(2, 10), &[(5, 20, 1, TooShallow)], Some(2)),
+    ];
+    let st = your_setting(&with_reports, &r, &q());
+    assert_eq!(
+        st,
+        SettingState::Ended {
+            reason: "Force 20 was too shallow last time, so FlatCraft suggests a new value.".into(),
+            pool: key(Some(2), 1),
+        }
+    );
+    let w1 = worked_weight(&pool_of(&with_reports, &r, &key(Some(1), 1)));
+    let w2 = worked_weight(&pool_of(&with_reports, &r, &key(Some(2), 1)));
+    assert!(w1 > w2, "blade 1 {w1}, blade 2 {w2}");
+    let pools = [(key(Some(1), 1), w1), (key(Some(2), 1), w2)];
+    let start_key = key(Some(1), 1);
+    let k = choose_pool(&q(), &st, &pools, Some(&start_key), BLADE, CutIntent::Kiss);
+    assert_eq!(k, key(Some(2), 1));
+    // The suggestion comes from the blade 2 pool and moves up from 20.
+    assert!(suggestion(&r, 20).force > 20);
 }
 
 #[test]
@@ -673,14 +705,41 @@ fn the_pool_follows_the_setting_then_the_most_worked_weight() {
         choose_pool(&q(), &active_state, &pools, Some(&start_key), BLADE, kiss),
         key(Some(2), 1)
     );
-    // No setting, or an ended one: the most worked weight.
-    let ended = SettingState::Ended { reason: "x".into() };
-    for st in [SettingState::None, ended] {
-        assert_eq!(
-            choose_pool(&q(), &st, &pools, Some(&start_key), BLADE, kiss),
-            key(Some(1), 1)
-        );
-    }
+    // No setting: the most worked weight.
+    assert_eq!(
+        choose_pool(
+            &q(),
+            &SettingState::None,
+            &pools,
+            Some(&start_key),
+            BLADE,
+            kiss
+        ),
+        key(Some(1), 1)
+    );
+    // An ended setting keeps its pool while its blade and intent are in use.
+    let ended = SettingState::Ended {
+        reason: "x".into(),
+        pool: key(Some(2), 1),
+    };
+    assert_eq!(
+        choose_pool(&q(), &ended, &pools, Some(&start_key), BLADE, kiss),
+        key(Some(2), 1)
+    );
+    assert_eq!(
+        choose_pool(
+            &q(),
+            &ended,
+            &pools,
+            Some(&start_key),
+            BLADE,
+            CutIntent::Through
+        ),
+        PoolKey {
+            intent: CutIntent::Through,
+            ..start_key.clone()
+        }
+    );
     // A tie: fewer passes, then lower depth.
     let tie = [
         (key(Some(3), 2), 2.0),
