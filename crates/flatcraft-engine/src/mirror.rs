@@ -52,8 +52,12 @@ pub fn line(mirror: Option<Mirror>) -> Option<&'static str> {
 pub struct MirrorFacts {
     /// The job's answer; `None` is not chosen yet.
     pub choice: Option<Mirror>,
-    /// The blade steps whose material is cut from the back.
+    /// The blade steps whose material is cut from the back: the steps the
+    /// answer flips, whatever they hold.
     pub back: BTreeSet<StepId>,
+    /// The steps of `back` that hold something to cut that a mirror flips:
+    /// the steps the question is asked for.
+    pub asking: BTreeSet<StepId>,
     /// Every step of the job, in cut order.
     pub steps: Vec<StepId>,
     /// The name of each step's material, where it is known.
@@ -62,8 +66,10 @@ pub struct MirrorFacts {
 
 impl MirrorFacts {
     /// The facts of `doc`'s job, with `cut_from_back` telling for a
-    /// material id whether it is cut from the back. A step counts as cut
-    /// from the back only when it has something to cut that a mirror
+    /// material id whether it is cut from the back. Which steps are cut
+    /// from the back is decided by their material alone, so skipping or
+    /// hiding objects never changes which steps are flipped. The question
+    /// is asked only for a step that has something to cut that a mirror
     /// flips: a shown, cut object that is no test pattern and no bridge.
     /// An empty step, or one with only test patterns, never asks.
     pub fn of(doc: &Document, cut_from_back: impl Fn(&str) -> bool) -> Self {
@@ -76,15 +82,17 @@ impl MirrorFacts {
                     && crate::offset::links::is_cut(o, &left)
             })
         };
+        let back: BTreeSet<StepId> = doc
+            .job
+            .steps
+            .iter()
+            .filter(|s| s.tool == Tool::Blade && cut_from_back(&s.material_id))
+            .map(|s| s.id)
+            .collect();
         Self {
             choice: doc.job.mirror,
-            back: doc
-                .job
-                .steps
-                .iter()
-                .filter(|s| s.tool == Tool::Blade && cut_from_back(&s.material_id) && holds(s.id))
-                .map(|s| s.id)
-                .collect(),
+            asking: back.iter().copied().filter(|id| holds(*id)).collect(),
+            back,
             steps: doc.job.steps.iter().map(|s| s.id).collect(),
             materials: BTreeMap::new(),
         }
@@ -127,10 +135,10 @@ impl MirrorFacts {
         }
     }
 
-    /// True while the question is open: a step is cut from the back and
-    /// the job has no answer yet.
+    /// True while the question is open: a step cut from the back has
+    /// something to cut and the job has no answer yet.
     pub fn asks(&self) -> bool {
-        self.choice.is_none() && !self.back.is_empty()
+        self.choice.is_none() && !self.asking.is_empty()
     }
 
     /// The steps the cut flips. The answer applies to every blade step

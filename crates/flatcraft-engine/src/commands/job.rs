@@ -37,7 +37,7 @@ fn step_or_active(s: &Session, step: Option<u32>) -> Result<StepId, CommandError
 /// cut from the back.
 fn preview_mirror(s: &Session, step: StepId) -> Value {
     let facts = crate::mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
-    if facts.asks() && facts.back.contains(&step) {
+    if facts.asks() && facts.asking.contains(&step) {
         return Value::Null;
     }
     json!(facts.applied(step).map_or("off", |m| m.key()))

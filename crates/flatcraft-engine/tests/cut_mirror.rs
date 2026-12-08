@@ -816,7 +816,8 @@ fn a_step_cut_from_the_back_with_nothing_to_cut_never_asks() {
     );
     let facts = mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
     assert!(!facts.asks());
-    assert!(facts.back.is_empty());
+    // Step 2 is cut from the back by its material, but holds nothing to ask for.
+    assert!(facts.asking.is_empty());
     let sent = run(&mut s, "job.send", json!({}));
     assert_eq!(sent["state"], "done", "{sent}");
 }
@@ -863,4 +864,39 @@ fn test_patterns_alone_never_ask_or_say_mirrored() {
         );
         assert_eq!(c.mirror.is_some(), st.ladder.is_none(), "{}", st.step.name);
     }
+}
+
+#[test]
+fn a_plain_step_stays_unflipped_when_the_iron_on_step_is_skipped() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = place(&mut s, "iron-on", ELL, 10.0, 10.0);
+    let b = place(&mut s, "vinyl", ELL, 80.0, 10.0);
+    material(&mut s, HTV);
+    let two = add_step(&mut s, &[b]);
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "vinyl", "step": two }),
+    );
+    let step_two = |job: &FrozenJob| -> (Option<Mirror>, Vec<u8>) {
+        let st = job
+            .steps
+            .iter()
+            .find(|st| u64::from(st.step.id.0) == two)
+            .expect("step 2 is cut");
+        (st.mirror, bytes(st))
+    };
+    set_mirror(&mut s, json!("off"));
+    let (_, plain) = step_two(&frozen(&s));
+    set_mirror(&mut s, json!("layout"));
+    // Only the vinyl is cut: the iron-on step holds nothing to cut now.
+    run(&mut s, "object.set_cut", json!({ "ids": [a], "cut": false }));
+    let facts = mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
+    assert!(!facts.mirrored().contains(&flatcraft_core::document::StepId(two as u32)));
+    let (flip, cut) = step_two(&frozen(&s));
+    assert_eq!(flip, None);
+    assert_eq!(cut, plain, "the vinyl is cut the right way round");
+    let r = run(&mut s, "job.preview", json!({ "step": two }));
+    assert_eq!(r["mirror"], "off", "{r}");
 }
