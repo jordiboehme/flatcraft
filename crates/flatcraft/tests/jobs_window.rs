@@ -247,6 +247,10 @@ fn entry(id: &str, document: &str, target: Target, end: JobEnd, date: &str) -> C
         end: Some(end),
         steps: Vec::new(),
         thumbnail: None,
+        blade: None,
+        blade_depth: None,
+        cut_intent: None,
+        blade_cut_m: None,
         outcome: None,
     }
 }

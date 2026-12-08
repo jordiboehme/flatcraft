@@ -104,6 +104,8 @@ fn simulator_machine(profile: &PlotterProfile) -> Machine {
         profile_id: profile.id.clone(),
         save_to: None,
         remembered: Default::default(),
+        blade: None,
+        new_blade_at: None,
     }
 }
 

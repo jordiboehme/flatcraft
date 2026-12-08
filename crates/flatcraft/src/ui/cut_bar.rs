@@ -525,7 +525,7 @@ fn machine(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
 
 /// What the person picked in the machine list.
 enum Picked {
-    Machine(Machine),
+    Machine(Box<Machine>),
     /// A simulator's plotter id.
     Simulator(String),
     /// A plotter preset to add a machine of.
@@ -594,7 +594,7 @@ fn machine_combo(ui: &mut Ui, snap: &Snapshot, w: f32) -> Option<Picked> {
                 let r = ui.selectable_label(on, &m.name);
                 groups::card(&r, &m.name, &machine_card(m, snap), None, true);
                 if r.clicked() && !on {
-                    picked = Some(Picked::Machine(m.clone()));
+                    picked = Some(Picked::Machine(Box::new(m.clone())));
                 }
             }
             if !choice.simulators.is_empty() {

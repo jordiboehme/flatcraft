@@ -21,6 +21,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flatcraft_core::document::CutStrategy;
+use flatcraft_core::test_pattern::Ladder;
+use flatcraft_materials::facts::CutIntent;
+use flatcraft_materials::record::{Local, OwnRecord, ResultRecord};
 use serde::{Deserialize, Serialize};
 
 /// The log's file name in the config dir.
@@ -108,6 +111,16 @@ pub struct LoggedStep {
     pub force: u8,
     pub passes: u32,
     pub state: crate::jobs::StepState,
+    /// The blade id this step cut with; steps differ in `blade_setting`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blade: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blade_depth: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_intent: Option<CutIntent>,
+    /// Set on every run of a force ladder; that run's `force` is the square.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ladder: Option<Ladder>,
 }
 
 /// What a calibration cut tested. Such a cut is not a cut of a design:
@@ -188,6 +201,16 @@ pub struct CutEntry {
     pub thumbnail: Option<String>,
     /// How it went: merged in from the outcome lines when the log is read,
     /// never written in this line.
+    /// The blade id of the first step, as resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blade: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blade_depth: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_intent: Option<CutIntent>,
+    /// Metres the machine had cut since its new-blade mark, before this cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blade_cut_m: Option<f64>,
     #[serde(skip)]
     pub outcome: Option<Outcome>,
 }
@@ -202,6 +225,15 @@ enum Line {
         #[serde(flatten)]
         outcome: Outcome,
     },
+    /// An own result: the record and its local envelope.
+    Result {
+        record: Box<ResultRecord>,
+        local: Box<Local>,
+    },
+    /// The person removed the result with this `local.id`.
+    ResultRemoved {
+        id: String,
+    },
 }
 
 /// The log as read: the cuts, oldest first, with their outcomes, and the
@@ -209,6 +241,9 @@ enum Line {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CutLog {
     pub entries: Vec<CutEntry>,
+    /// The own results: removed ones dropped, a re-rating of the same
+    /// `(entry, step)` replaced by the later line.
+    pub records: Vec<OwnRecord>,
     /// One text per skipped line, like "cut-log.jsonl line 3: ...", with
     /// the reason in detail, for the window.
     pub diagnostics: Vec<String>,
@@ -237,6 +272,11 @@ impl CutEntry {
 }
 
 impl CutLog {
+    /// The own results, oldest first.
+    pub fn records(&self) -> &[OwnRecord] {
+        &self.records
+    }
+
     /// The entry with this id.
     pub fn get(&self, id: &str) -> Option<&CutEntry> {
         self.entries.iter().find(|e| e.id == id)
@@ -384,6 +424,7 @@ pub fn read(config_dir: &Path) -> CutLog {
         }
     };
     let mut outcomes: Vec<(usize, String, Outcome)> = Vec::new();
+    let mut removed: std::collections::HashSet<String> = Default::default();
     for (i, line) in text.lines().enumerate() {
         let n = i + 1;
         if line.trim().is_empty() {
@@ -392,6 +433,31 @@ pub fn read(config_dir: &Path) -> CutLog {
         match serde_json::from_str::<Line>(line) {
             Ok(Line::Cut(e)) => log.entries.push(*e),
             Ok(Line::Outcome { entry, outcome }) => outcomes.push((n, entry, outcome)),
+            Ok(Line::Result { record, local }) => {
+                if record.schema > flatcraft_materials::SCHEMA {
+                    log.diagnostics.push(format!(
+                        "{FILE} line {n} was skipped: the result is schema {}, but this FlatCraft reads {}",
+                        record.schema,
+                        flatcraft_materials::SCHEMA
+                    ));
+                    log.plain_diagnostics.push(damaged(n));
+                } else {
+                    let own = OwnRecord {
+                        record: *record,
+                        local: *local,
+                    };
+                    // A re-rating of the same step replaces the earlier one.
+                    if let (Some(entry), Some(step)) = (&own.local.entry, own.local.step) {
+                        log.records.retain(|r| {
+                            !(r.local.entry.as_ref() == Some(entry) && r.local.step == Some(step))
+                        });
+                    }
+                    log.records.push(own);
+                }
+            }
+            Ok(Line::ResultRemoved { id }) => {
+                removed.insert(id);
+            }
             Err(e) => {
                 log.diagnostics
                     .push(format!("{FILE} line {n} was skipped: {e}"));
@@ -399,6 +465,7 @@ pub fn read(config_dir: &Path) -> CutLog {
             }
         }
     }
+    log.records.retain(|r| !removed.contains(&r.local.id));
     for (n, entry, outcome) in outcomes {
         match log.entries.iter_mut().find(|e| e.id == entry) {
             Some(e) => e.outcome = Some(outcome),
@@ -480,6 +547,24 @@ fn compact(file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
             last_outcome.insert(entry.as_str(), i);
         }
     }
+    // Results that were removed: both lines go. A removal line stays only
+    // while its result line is in the file.
+    let result_ids: std::collections::HashSet<&str> = lines
+        .iter()
+        .filter_map(|(_, l)| match l {
+            Some(Line::Result { local, .. }) => Some(local.id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let removed_ids: std::collections::HashSet<&str> = lines
+        .iter()
+        .filter_map(|(_, l)| match l {
+            Some(Line::ResultRemoved { id }) if result_ids.contains(id.as_str()) => {
+                Some(id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
     // The cuts, oldest first: id, bytes (with the kept outcome line),
     // rated, and whether it is one of the newest of its material.
     struct Cut<'a> {
@@ -535,6 +620,8 @@ fn compact(file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
                     && last_outcome.get(entry.as_str()) == Some(&i)
                     && ids.contains(entry.as_str())
             }
+            Some(Line::Result { local, .. }) => !removed_ids.contains(local.id.as_str()),
+            Some(Line::ResultRemoved { .. }) => false,
             None => false,
         };
         if kept {
@@ -703,6 +790,26 @@ pub(crate) fn append_outcome(
     )
 }
 
+/// Appends an own result line.
+// Only `Session` methods call it, and those come with the rating dialog.
+#[allow(dead_code)]
+pub(crate) fn append_result(config_dir: &Path, rec: &OwnRecord) -> std::io::Result<()> {
+    append_line(
+        config_dir,
+        &Line::Result {
+            record: Box::new(rec.record.clone()),
+            local: Box::new(rec.local.clone()),
+        },
+    )
+}
+
+/// Appends the removal of the own result with this `local.id`.
+// Only `Session` methods call it, and those come with the rating dialog.
+#[allow(dead_code)]
+pub(crate) fn append_result_removed(config_dir: &Path, id: &str) -> std::io::Result<()> {
+    append_line(config_dir, &Line::ResultRemoved { id: id.to_string() })
+}
+
 /// Whether the window asks "How did it go?" right after a send to
 /// `target`. Only a cut on a plotter: File Output cut nothing yet, and the
 /// test machine cuts nothing at all.
@@ -762,6 +869,10 @@ mod tests {
             end: None,
             steps: Vec::new(),
             thumbnail: None,
+            blade: None,
+            blade_depth: None,
+            cut_intent: None,
+            blade_cut_m: None,
             outcome: None,
         }
     }
@@ -973,5 +1084,54 @@ mod tests {
         );
         assert!(log.get("u0").is_none());
         assert!(log.get("u4499").is_some() && log.get("now").is_some());
+    }
+
+    #[test]
+    fn compaction_keeps_result_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = |id: &str| flatcraft_materials::record::Local {
+            id: id.into(),
+            machine_id: "m".into(),
+            material: "vinyl".into(),
+            entry: None,
+            step: None,
+            at: "2026-12-01T10:00:00Z".into(),
+            note: String::new(),
+        };
+        let record = || -> Box<ResultRecord> {
+            Box::new(
+                serde_json::from_value(serde_json::json!({
+                    "schema": 1, "app": "0.1.0", "type": "t", "machine": "m",
+                    "blade": "b", "cut_intent": "kiss", "date": "2026-12",
+                    "origin": "saved",
+                    "cut": [{ "speed": 5, "force": 10, "passes": 1, "result": "worked" }],
+                }))
+                .unwrap(),
+            )
+        };
+        let mut text = String::new();
+        let mut push = |line: &Line| {
+            text.push_str(&serde_json::to_string(line).unwrap());
+            text.push('\n');
+        };
+        for id in ["keep", "gone"] {
+            push(&Line::Result {
+                record: record(),
+                local: Box::new(local(id)),
+            });
+        }
+        push(&Line::ResultRemoved { id: "gone".into() });
+        for i in 0..4500 {
+            push(&Line::Cut(Box::new(entry(&format!("u{i}"), "vinyl", 2000))));
+        }
+        std::fs::write(path(dir.path()), text).unwrap();
+        append(dir.path(), &entry("now", "vinyl", 10)).unwrap();
+        let file = std::fs::read_to_string(path(dir.path())).unwrap();
+        assert!(file.len() as u64 <= COMPACT_TO_BYTES + 4096);
+        let log = read(dir.path());
+        let ids: Vec<_> = log.records().iter().map(|r| r.local.id.as_str()).collect();
+        assert_eq!(ids, ["keep"]);
+        assert!(!file.contains("result_removed") && !file.contains("\"gone\""));
+        assert!(log.get("u0").is_none() && log.get("now").is_some());
     }
 }

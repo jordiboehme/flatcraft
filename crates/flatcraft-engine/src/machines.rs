@@ -127,6 +127,14 @@ pub struct Machine {
     pub save_to: Option<SaveTo>,
     #[serde(default)]
     pub remembered: Remembered,
+    /// The blade in the machine, by blade id; `None` means the machine
+    /// file's first blade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blade: Option<String>,
+    /// When the person put in a new blade, RFC 3339 (UTC, as the cut log
+    /// writes its dates, so the two compare as text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_blade_at: Option<String>,
 }
 
 /// True if a machine of `profile` saves files (File Output, an export).
@@ -135,11 +143,38 @@ pub fn saves_files(profile: &PlotterProfile) -> bool {
 }
 
 impl Machine {
+    /// The blade id in the machine: the one set, else the machine file's
+    /// first blade.
+    pub fn blade_of(&self, machine_file: &flatcraft_materials::model::MachineFile) -> String {
+        self.blade
+            .clone()
+            .or_else(|| machine_file.blades.first().cloned())
+            .unwrap_or_default()
+    }
+
     /// Where the machine saves: a file machine whose file holds nothing
     /// (or a machine that saves no files) remembers, with no folder yet.
     pub fn saving(&self) -> SaveTo {
         self.save_to.clone().unwrap_or(SaveTo::Remember(None))
     }
+}
+
+/// Metres this machine has cut since its new-blade mark: the sum of
+/// `size.cut_mm / 1000` of its sends that are not test runs and are not older
+/// than the mark. `None` without a mark.
+pub fn blade_cut_m(log: &crate::cutlog::CutLog, machine: &Machine) -> Option<f64> {
+    let since = machine.new_blade_at.as_deref()?;
+    Some(
+        log.entries
+            .iter()
+            .filter(|e| {
+                e.machine_id.as_ref() == Some(&machine.id)
+                    && !e.is_test()
+                    && e.date.as_str() >= since
+            })
+            .map(|e| e.size.cut_mm / 1000.0)
+            .sum(),
+    )
 }
 
 /// What a machine is, by the profile it points at.
@@ -248,6 +283,8 @@ impl Machines {
             profile_id: SEED_PROFILE.into(),
             save_to: Some(SaveTo::Remember(folder)),
             remembered: Remembered::default(),
+            blade: None,
+            new_blade_at: None,
         });
         m
     }
@@ -358,6 +395,8 @@ impl Machines {
             profile_id: profile.id.clone(),
             save_to: saves_files.then_some(SaveTo::Remember(None)),
             remembered: Remembered::default(),
+            blade: None,
+            new_blade_at: None,
         });
         id
     }

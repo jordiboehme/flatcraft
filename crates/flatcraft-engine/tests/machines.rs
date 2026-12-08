@@ -275,3 +275,62 @@ fn only_file_machines_store_where_they_save() {
         Some(SaveTo::Remember(None))
     );
 }
+
+#[test]
+fn blade_defaults_to_the_first_blade_of_the_machine_file() {
+    use flatcraft_materials::model::MachineFile;
+    let dir = tempfile::tempdir().unwrap();
+    let mut machine = Machines::load(dir.path()).list[0].clone();
+    let file = MachineFile {
+        id: "silhouette-cameo-2".into(),
+        name: "Silhouette Cameo 2".into(),
+        brand: "Silhouette".into(),
+        profiles: vec![],
+        blades: vec!["silhouette-ratchet".into(), "silhouette-premium".into()],
+        mapping: "m1".into(),
+        force: None,
+        speed: None,
+    };
+    assert_eq!(machine.blade_of(&file), "silhouette-ratchet");
+    machine.blade = Some("silhouette-premium".into());
+    assert_eq!(machine.blade_of(&file), "silhouette-premium");
+}
+
+#[test]
+fn blade_cut_m_sums_sends_since_the_new_blade_mark() {
+    use flatcraft_engine::cutlog;
+    use flatcraft_materials::record::BladeAge;
+    let dir = tempfile::tempdir().unwrap();
+    let mut machine = Machines::load(dir.path()).list[0].clone();
+    let strategy = serde_json::to_value(flatcraft_core::document::CutStrategy::default()).unwrap();
+    let line = |id: &str, date: &str, machine_id: &str, target: &str| {
+        serde_json::json!({
+            "kind": "cut", "id": id, "date": date, "document": "d",
+            "plotter_id": "p", "plotter": "P", "material_id": "vinyl", "material": "V",
+            "mat_id": "m", "mat": "M", "speed": 5, "force": 5, "passes": 1,
+            "strategy": strategy, "machine_id": machine_id,
+            "size": { "bytes": 1, "toolpaths": 1, "cut_mm": 4000.0, "travel_mm": 1.0 },
+            "target": { "kind": target },
+        })
+    };
+    let me = machine.id.0.clone();
+    let lines = [
+        line("a", "2026-12-01T10:00:00Z", &me, "usb"),
+        line("b", "2026-12-03T10:00:00Z", &me, "usb"),
+        line("c", "2026-12-04T10:00:00Z", &me, "usb"),
+        line("t", "2026-12-04T11:00:00Z", &me, "test"),
+        line("o", "2026-12-04T12:00:00Z", "m-other", "usb"),
+    ];
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(dir.path().join(cutlog::FILE), text).unwrap();
+    let log = cutlog::read(dir.path());
+    assert_eq!(log.diagnostics, Vec::<String>::new());
+    assert_eq!(
+        flatcraft_engine::machines::blade_cut_m(&log, &machine),
+        None
+    );
+    machine.new_blade_at = Some("2026-12-02T00:00:00Z".into());
+    let m = flatcraft_engine::machines::blade_cut_m(&log, &machine);
+    assert_eq!(m, Some(8.0));
+    assert_eq!(BladeAge::from_metres(m), BladeAge::Under10);
+}

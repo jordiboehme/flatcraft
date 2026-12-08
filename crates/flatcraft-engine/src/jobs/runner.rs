@@ -1489,9 +1489,17 @@ impl JobRunner {
                     force: s.force,
                     passes: s.passes,
                     state: *state,
+                    blade: None,
+                    blade_depth: None,
+                    cut_intent: None,
+                    ladder: None,
                 })
                 .collect(),
             thumbnail: None,
+            blade: None,
+            blade_depth: None,
+            cut_intent: None,
+            blade_cut_m: None,
             outcome: None,
         };
         let mut entry = entry;

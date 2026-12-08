@@ -398,3 +398,151 @@ fn a_large_log_is_compacted_and_keeps_rated_and_recent_cuts() {
         "job.history counts the rated old cut"
     );
 }
+
+// Result lines (own records).
+
+fn result_line(id: &str, entry: Option<&str>, step: Option<u32>, force: u8) -> Value {
+    let mut local = json!({
+        "id": id, "machine_id": "m-1", "material": "vinyl",
+        "at": "2026-12-01T10:00:00Z",
+    });
+    if let Some(entry) = entry {
+        local["entry"] = json!(entry);
+    }
+    if let Some(step) = step {
+        local["step"] = json!(step);
+    }
+    json!({
+        "kind": "result",
+        "record": {
+            "schema": 1, "app": "0.1.0", "type": "adhesive-vinyl-permanent",
+            "machine": "silhouette-cameo-2", "blade": "silhouette-ratchet",
+            "cut_intent": "kiss", "date": "2026-12", "origin": "send",
+            "cut": [{ "speed": 5, "force": force, "passes": 1, "result": "worked" }],
+        },
+        "local": local,
+    })
+}
+
+fn write_lines(dir: &tempfile::TempDir, lines: &[Value]) {
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(dir.path().join(cutlog::FILE), text).unwrap();
+}
+
+#[test]
+fn result_lines_are_read_as_own_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let line = result_line("r1", Some("e1"), Some(0), 12);
+    assert_eq!(line["kind"], "result");
+    write_lines(&dir, &[line]);
+    let log = cutlog::read(dir.path());
+    assert_eq!(log.diagnostics, Vec::<String>::new());
+    assert_eq!(log.records().len(), 1);
+    let r = &log.records()[0];
+    assert_eq!(r.local.id, "r1");
+    assert_eq!(r.local.entry.as_deref(), Some("e1"));
+    assert_eq!(r.record.cut[0].force, 12);
+    assert_eq!(r.record.type_id, "adhesive-vinyl-permanent");
+}
+
+#[test]
+fn re_rating_replaces_the_earlier_result() {
+    let dir = tempfile::tempdir().unwrap();
+    write_lines(
+        &dir,
+        &[
+            result_line("r1", Some("e"), Some(0), 10),
+            result_line("other", Some("e"), Some(1), 9),
+            result_line("r2", Some("e"), Some(0), 14),
+        ],
+    );
+    let log = cutlog::read(dir.path());
+    assert_eq!(log.records().len(), 2);
+    let step0: Vec<_> = log
+        .records()
+        .iter()
+        .filter(|r| r.local.step == Some(0))
+        .collect();
+    assert_eq!(step0.len(), 1);
+    assert_eq!(step0[0].local.id, "r2");
+    assert_eq!(step0[0].record.cut[0].force, 14);
+}
+
+#[test]
+fn a_removed_result_is_dropped_with_its_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    write_lines(
+        &dir,
+        &[
+            result_line("r1", None, None, 10),
+            result_line("r2", None, None, 11),
+            json!({ "kind": "result_removed", "id": "r1" }),
+        ],
+    );
+    let log = cutlog::read(dir.path());
+    assert_eq!(log.diagnostics, Vec::<String>::new());
+    let ids: Vec<_> = log.records().iter().map(|r| r.local.id.as_str()).collect();
+    assert_eq!(ids, ["r2"]);
+}
+
+#[test]
+fn a_damaged_result_line_is_skipped_and_the_rest_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut foreign = result_line("r2", None, None, 11);
+    foreign["record"]["schema"] = json!(2);
+    let good = result_line("r1", None, None, 10).to_string();
+    let text = format!(
+        "{good}\n{{\"kind\":\"result\",\"record\":{{\"sch\n{foreign}\n{}\n",
+        result_line("r3", None, None, 12)
+    );
+    std::fs::write(dir.path().join(cutlog::FILE), text).unwrap();
+    let log = cutlog::read(dir.path());
+    let ids: Vec<_> = log.records().iter().map(|r| r.local.id.as_str()).collect();
+    assert_eq!(ids, ["r1", "r3"]);
+    assert_eq!(log.diagnostics.len(), 2, "{:?}", log.diagnostics);
+    assert!(log.diagnostics[0].contains("line 2"));
+    assert!(log.diagnostics[1].contains("line 3"));
+}
+
+#[test]
+fn ladder_squares_are_found_through_logged_step_ladder() {
+    let dir = tempfile::tempdir().unwrap();
+    let strategy = serde_json::to_value(flatcraft_core::document::CutStrategy::default()).unwrap();
+    let steps: Vec<Value> = (0..7)
+        .map(|i| {
+            json!({
+                "name": "Square", "tool": "blade", "material_id": "vinyl", "material": "Vinyl",
+                "speed": 5, "force": 5 + i, "passes": 1, "state": "done",
+                "blade": "silhouette-ratchet", "blade_depth": 2, "cut_intent": "kiss",
+                "ladder": { "start_force": 5, "step": 1, "count": 7 },
+            })
+        })
+        .collect();
+    let entry = json!({
+        "kind": "cut", "id": "e1", "date": "2026-12-01T10:00:00Z", "document": "d",
+        "plotter_id": "p", "plotter": "P", "material_id": "vinyl", "material": "Vinyl",
+        "mat_id": "m", "mat": "M", "speed": 5, "force": 5, "passes": 1,
+        "strategy": strategy,
+        "size": { "bytes": 1, "toolpaths": 1, "cut_mm": 1.0, "travel_mm": 1.0 },
+        "target": { "kind": "usb" }, "steps": steps,
+        "blade": "silhouette-ratchet", "blade_depth": 2, "cut_intent": "kiss",
+    });
+    write_lines(&dir, &[entry]);
+    let log = cutlog::read(dir.path());
+    assert_eq!(log.diagnostics, Vec::<String>::new());
+    let e = log.get("e1").unwrap();
+    assert_eq!(e.blade.as_deref(), Some("silhouette-ratchet"));
+    let squares: Vec<(usize, u8)> = e
+        .steps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| s.ladder.map(|_| (i, s.force)))
+        .collect();
+    assert_eq!(squares.len(), 7);
+    let ladder = e.steps[0].ladder.unwrap();
+    assert_eq!(ladder.forces(), (5..=11).collect::<Vec<u8>>());
+    for (i, force) in squares {
+        assert_eq!(ladder.forces()[i], force);
+        assert_eq!(e.steps[i].blade_depth, Some(2));
+    }
+}
