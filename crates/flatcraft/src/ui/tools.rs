@@ -1509,7 +1509,10 @@ impl Tool {
                 .is_none()
                 .then_some("Select an object imported from a file first. Only those have a file to read again."),
             // Drawings among the texts are passed by.
-            Act::ConvertToPaths => (!any_convertible(snap, ids)).then_some(SELECT_A_TEXT),
+            Act::ConvertToPaths if !any_convertible(snap, ids) => Some(SELECT_A_TEXT),
+            // A projection takes its original's text or shape back.
+            Act::ConvertToPaths => projected_convertible(snap, ids)
+                .then_some(flatcraft_engine::projection::TO_PATHS),
             // An original and its outline are copied as one.
             Act::Copies | Act::RectangularPattern => {
                 if snap.copy_unit(ids).is_some() {
@@ -1900,6 +1903,16 @@ pub fn any_convertible(snap: &Snapshot, ids: &[u64]) -> bool {
     ids.iter().flat_map(|id| snap.leaves_of(*id)).any(|l| {
         snap.object(l)
             .is_some_and(|o| o.text.is_some() || o.basic_shape.is_some())
+    })
+}
+
+/// Whether a text or basic shape among `ids` (in groups too) is a
+/// projection, which `object.text_to_paths` refuses.
+fn projected_convertible(snap: &Snapshot, ids: &[u64]) -> bool {
+    ids.iter().flat_map(|id| snap.leaves_of(*id)).any(|l| {
+        snap.object(l).is_some_and(|o| {
+            o.projection.is_some() && (o.text.is_some() || o.basic_shape.is_some())
+        })
     })
 }
 

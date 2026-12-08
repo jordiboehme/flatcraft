@@ -582,6 +582,44 @@ fn an_end_handle_has_its_card() {
     );
 }
 
+#[test]
+fn the_h_of_a_flat_line_is_dimmed() {
+    use flatcraft::ui::prepare::SizeField;
+    use flatcraft::ui::ribbon::field_why;
+    use flatcraft_engine::basic_shape::LINE_NO_HEIGHT;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = a_line(&s);
+    let (mut h, _) = rig(&dir, s.clone());
+    wait_until(&mut h, landing);
+    let sn = snap(&mut h);
+    assert_eq!(field_why(SizeField::Height, &sn), Some(LINE_NO_HEIGHT));
+    assert_eq!(field_why(SizeField::Width, &sn), None);
+    assert!(disabled(&h, "Height (mm)"));
+    let before = h.query_all_by_label_contains(LINE_NO_HEIGHT).count();
+    h.get_by_label("Height (mm)").hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(LINE_NO_HEIGHT).count() > before,
+        "the card says why"
+    );
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    // Standing up, it has no width.
+    run(&s, "object.rotate", json!({ "ids": [id], "degrees": 90 }));
+    wait_until(&mut h, landing);
+    let sn = snap(&mut h);
+    assert_eq!(field_why(SizeField::Width, &sn), Some(LINE_NO_HEIGHT));
+    assert_eq!(field_why(SizeField::Height, &sn), None);
+    // A slanted line takes both.
+    run(&s, "object.rotate", json!({ "ids": [id], "degrees": 30 }));
+    wait_until(&mut h, landing);
+    let sn = snap(&mut h);
+    assert_eq!(field_why(SizeField::Width, &sn), None);
+    assert_eq!(field_why(SizeField::Height, &sn), None);
+}
+
 // ---------------------------------------------------------------- inspector
 
 use flatcraft::ui::context_menu::{self, Item};
@@ -763,7 +801,7 @@ fn keep_regular_sets_the_height() {
     let id = a_shape(&s, "polygon", json!({}));
     let (mut h, _) = rig(&dir, s.clone());
     settle(&mut h);
-    assert!(app(&h).ui.prepare.keep_regular, "on at first");
+    assert!(keep_regular_on(&h), "on at first");
     let before = undo_len(&s);
     type_in_panel(&mut h, "Width", "60");
     settle(&mut h);
@@ -788,7 +826,7 @@ fn keep_regular_sets_the_height() {
     // Off: the width changes alone.
     panel_node(&mut h, section::KEEP_REGULAR).click();
     settle(&mut h);
-    assert!(!app(&h).ui.prepare.keep_regular);
+    assert!(!keep_regular_on(&h));
     type_in_panel(&mut h, "Width", "50");
     settle(&mut h);
     let Some(BasicShape::Polygon {
@@ -801,6 +839,94 @@ fn keep_regular_sets_the_height() {
     };
     assert!(close(width_mm, 50.0, 1e-9), "{width_mm}");
     assert!(close(height_mm, 34.641, 1e-3), "{height_mm}");
+}
+
+/// Whether the inspector's Keep regular switch is on.
+fn keep_regular_on(h: &AppHarness) -> bool {
+    app(h)
+        .ui
+        .prepare
+        .keep_regular
+        .as_ref()
+        .is_some_and(|k| k.on)
+}
+
+#[test]
+fn keep_regular_fits_the_height_to_new_sides() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = a_shape(
+        &s,
+        "polygon",
+        json!({ "width_mm": 50.0, "height_mm": 57.735 }),
+    );
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    assert!(keep_regular_on(&h), "a regular hexagon: on");
+    let before = undo_len(&s);
+    type_in_panel(&mut h, "Sides", "3");
+    settle(&mut h);
+    let Some(BasicShape::Polygon {
+        width_mm,
+        height_mm,
+        sides,
+        ..
+    }) = shape_of(&s, id)
+    else {
+        panic!("{:?}", shape_of(&s, id));
+    };
+    assert_eq!(sides, 3);
+    assert!(close(width_mm, 50.0, 1e-9), "{width_mm}");
+    assert!(close(height_mm, 43.301, 0.01), "{height_mm}");
+    assert_eq!(undo_len(&s), before + 1);
+    // A star's depth too.
+    let star = a_shape(&s, "star", json!({}));
+    settle(&mut h);
+    assert!(keep_regular_on(&h));
+    type_in_panel(&mut h, "Depth", "30");
+    settle(&mut h);
+    let Some(BasicShape::Star {
+        width_mm,
+        height_mm,
+        points,
+        depth,
+    }) = shape_of(&s, star)
+    else {
+        panic!();
+    };
+    let a = flatcraft_core::basic_shape::regular_aspect(BasicKind::Star, points, depth);
+    assert!(close(depth, 0.3, 1e-9), "{depth}");
+    assert!(
+        close(height_mm, width_mm / a, 1e-6),
+        "{width_mm} x {height_mm}"
+    );
+}
+
+#[test]
+fn keep_regular_starts_on_only_for_regular_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let stretched = a_shape(
+        &s,
+        "polygon",
+        json!({ "width_mm": 50.0, "height_mm": 30.0 }),
+    );
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    assert!(!keep_regular_on(&h), "a stretched polygon: off");
+    // Off: the width changes alone.
+    type_in_panel(&mut h, "Width", "60");
+    settle(&mut h);
+    assert_eq!(shape_of(&s, stretched).unwrap().size(), (60.0, 30.0));
+    // A regular one and the stretched one together: off.
+    let regular = a_shape(&s, "polygon", json!({}));
+    select(&s, &[regular, stretched]);
+    settle(&mut h);
+    assert!(!keep_regular_on(&h), "one of them is stretched: off");
+    // The regular one alone: on.
+    select(&s, &[regular]);
+    settle(&mut h);
+    assert!(keep_regular_on(&h), "a regular polygon: on");
 }
 
 #[test]
@@ -932,4 +1058,46 @@ fn edit_shapes_is_dimmed_for_a_shape() {
         flatcraft::ui::inside::can_enter(&sn, &[id]),
         Err(CONVERT_FIRST)
     );
+}
+
+#[test]
+fn the_objects_list_names_a_shape_by_its_kind() {
+    use flatcraft::ui::icons::Icon;
+    use flatcraft::ui::objects::kind_of;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let star = a_shape(&s, "star", json!({}));
+    let line = a_line(&s);
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let sn = snap(&mut h);
+    let kind = |id: u64| kind_of(sn.object(id).unwrap());
+    assert_eq!(kind(star), (shape_tool::icon(BasicKind::Star), "Star"));
+    assert_eq!(kind(line), (shape_tool::icon(BasicKind::Line), "Line"));
+    // Converted to paths, it is a drawing like any other.
+    run(&s, "object.text_to_paths", json!({ "ids": [star] }));
+    settle(&mut h);
+    let sn = snap(&mut h);
+    assert_eq!(kind_of(sn.object(star).unwrap()), (Icon::SvgFile, "SVG"));
+}
+
+#[test]
+fn convert_to_paths_is_dimmed_for_a_projection() {
+    use flatcraft::ui::tools::{self, Act};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = a_shape(&s, "star", json!({}));
+    let step = run(&s, "steps.add", json!({}))["id"].as_u64().unwrap();
+    let p = run(&s, "object.project", json!({ "ids": [id], "step": step }))["projections"][0]
+        .as_u64()
+        .unwrap();
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let sn = snap(&mut h);
+    let convert = tools::by_act(Act::ConvertToPaths);
+    assert_eq!(
+        convert.blocked_for(&sn, &[p]),
+        Some(flatcraft_engine::projection::TO_PATHS)
+    );
+    assert_eq!(convert.blocked_for(&sn, &[id]), None);
 }

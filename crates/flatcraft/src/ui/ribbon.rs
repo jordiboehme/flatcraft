@@ -264,7 +264,7 @@ pub fn field_why(field: SizeField, snap: &Snapshot) -> Option<&'static str> {
             SizeField::Percent | SizeField::Angle => Some(why),
         };
     }
-    if let Some(why) = straight_bridge_why(field, snap) {
+    if let Some(why) = straight_bridge_why(field, snap).or_else(|| straight_line_why(field, snap)) {
         return Some(why);
     }
     match field {
@@ -293,6 +293,26 @@ fn straight_bridge_why(field: SizeField, snap: &Snapshot) -> Option<&'static str
         _ => false,
     };
     flat.then_some(flatcraft_engine::commands::bridge::NO_HEIGHT)
+}
+
+/// Why W or H of a line selected on its own cannot be typed: lying
+/// across, it has no height; standing up, no width (the engine refuses
+/// it, `object.scale`). A slanted line takes both.
+fn straight_line_why(field: SizeField, snap: &Snapshot) -> Option<&'static str> {
+    let line = snap.lone_line()?;
+    // Its turn in quarter turns: even lies across, odd stands up.
+    let quarter = line.transform.rotation_deg / 90.0;
+    let k = quarter.round();
+    if (quarter - k).abs() > 1e-9 {
+        return None;
+    }
+    let standing = (k as i64).rem_euclid(2) == 1;
+    let flat = match field {
+        SizeField::Height => !standing,
+        SizeField::Width => standing,
+        _ => false,
+    };
+    flat.then_some(flatcraft_engine::basic_shape::LINE_NO_HEIGHT)
 }
 
 /// Why the selection's size cannot be typed or locked: a linked outline

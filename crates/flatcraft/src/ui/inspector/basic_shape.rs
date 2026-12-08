@@ -6,8 +6,10 @@
 //! undo, and a value one of them refuses changes none.
 //!
 //! Keep regular is window state: while it is on, a typed width of a
-//! polygon or star sets its height so it keeps its regular shape, and a
-//! typed height sets its width.
+//! polygon or star sets its height so it keeps its regular shape, a typed
+//! height sets its width, and new sides, points or depth set the height
+//! that keeps each shape regular at its width. It starts on for shapes
+//! that are all regular, off for any other.
 
 use egui::Ui;
 use egui::emath::Numeric;
@@ -56,7 +58,19 @@ pub const SIDES_CARD: &str =
 pub const POINTS_CARD: &str = "How many points the star has: 3 to 20.";
 pub const DEPTH_CARD: &str =
     "Where the inner corners sit, as a share of the outer ones: 20 % is spiky, 90 % almost round.";
-pub const KEEP_REGULAR_CARD: &str = "Keeps width and height in step, so the polygon or star stays regular. Off, it stretches to any box.";
+pub const KEEP_REGULAR_CARD: &str = "Keeps the polygon or star regular: width and height change in step, and new sides, points or depth fit the height to the width. Off, it stretches to any box. It starts on when the shape is regular.";
+
+/// How far a height may be off the regular one for a shape to count as
+/// regular, mm.
+const REGULAR_TOLERANCE_MM: f64 = 0.01;
+
+/// The Keep regular switch and the shapes it is for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeepRegular {
+    pub doc_id: u64,
+    pub ids: Vec<u64>,
+    pub on: bool,
+}
 pub const CONVERT_CARD: &str = "Turns the shape into plain lines. Its settings are gone then, but you can edit its shapes one by one.";
 
 /// The accessible name of the section's header for `kind`: the ribbon's
@@ -171,11 +185,26 @@ fn shared_aspect(shapes: &[(u64, &BasicShape)]) -> Option<f64> {
     .filter(|a| a.is_finite() && *a > 0.0)
 }
 
+/// True when every shape of `shapes` is a regular polygon or star: its
+/// height is its width over its regular aspect.
+pub fn all_regular(shapes: &[(u64, &BasicShape)]) -> bool {
+    !shapes.is_empty()
+        && shapes.iter().all(|(_, s)| {
+            let a = regular_aspect(s.kind(), count(s), depth(s));
+            let (w, h) = s.size();
+            matches!(s.kind(), BasicKind::Polygon | BasicKind::Star)
+                && a.is_finite()
+                && a > 0.0
+                && (h - w / a).abs() <= REGULAR_TOLERANCE_MM
+        })
+}
+
 /// The section, for the shapes `ids` (the selection, all basic shapes of
-/// one kind). `keep_regular` is the Keep regular switch.
+/// one kind). `keep` is the Keep regular switch; for other shapes than
+/// the ones it was for, it starts again.
 pub fn section(
     ui: &mut Ui,
-    keep_regular: &mut bool,
+    keep: &mut Option<KeepRegular>,
     snap: &Snapshot,
     ids: &[u64],
     actions: &mut Vec<Action>,
@@ -185,6 +214,15 @@ pub fn section(
         return;
     };
     let kind = first.kind();
+    let state = match keep.take() {
+        Some(k) if k.doc_id == snap.doc_id && k.ids == ids => k,
+        _ => KeepRegular {
+            doc_id: snap.doc_id,
+            ids: ids.to_vec(),
+            on: all_regular(&shapes),
+        },
+    };
+    let keep_regular = &mut keep.insert(state).on;
     blocks::section_named(
         ui,
         SECTION,
@@ -222,6 +260,16 @@ fn body(
             doc_id,
             "object.set_basic_shape",
             json!({ "ids": ids, "settings": settings }),
+        ));
+    };
+    // A new count or depth keeps each polygon or star regular at its own
+    // width, while Keep regular is on.
+    let refit = *keep_regular && matches!(kind, BasicKind::Polygon | BasicKind::Star);
+    let send_count = |settings: Value, actions: &mut Vec<Action>| {
+        actions.push(Action::run(
+            doc_id,
+            "object.set_basic_shape",
+            json!({ "ids": ids, "settings": settings, "keep_regular": refit }),
         ));
     };
     let size = Field::length().range(*SIZE_MM.start(), *SIZE_MM.end());
@@ -282,7 +330,7 @@ fn body(
                     .integer()
                     .range(f64::from(*range.start()), f64::from(*range.end()));
                 if let Some(n) = field_row(ui, label, card, salt, (first, mixed), field, "") {
-                    send(json!({ key: n }), actions);
+                    send_count(json!({ key: n }), actions);
                 }
             }
             DEPTH_LABEL => {
@@ -292,7 +340,7 @@ fn body(
                 if let Some(d) =
                     field_row(ui, DEPTH_LABEL, DEPTH_CARD, salt, (v, mixed), field, "%")
                 {
-                    send(json!({ "depth": d / 100.0 }), actions);
+                    send_count(json!({ "depth": d / 100.0 }), actions);
                 }
             }
             KEEP_REGULAR => {
