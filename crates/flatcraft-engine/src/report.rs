@@ -701,6 +701,21 @@ fn pieces_as(
     (Arc::new(pieces), facts)
 }
 
+/// True if source path `i` of `o` has a line that is cut solid. The
+/// cross-object modes cut every line of the object as it is.
+fn cuts_solid(o: &JobObject, i: usize) -> bool {
+    let Some(styles) = o.line_styles.as_deref() else {
+        return true;
+    };
+    if o.cut.mode.is_cross_object() {
+        return true;
+    }
+    match styles.per_path.get(i) {
+        Some(subs) if !subs.is_empty() => subs.iter().any(|(_, style)| style.is_cut()),
+        _ => styles.object.is_cut(),
+    }
+}
+
 fn measure(input: &JobInput, o: &JobObject, options: &CutOptions, min_feature: f64) -> Shapes {
     let affine = o.transform.affine(o.local_bounds);
     // Auto follows the blade unless the object has its own threshold.
@@ -769,6 +784,11 @@ fn measure(input: &JobInput, o: &JobObject, options: &CutOptions, min_feature: f
                     m.small += 1;
                 }
             }
+        }
+        // A path with no line cut solid has no stroke to cut once or
+        // around: its lines are dashed along their middle, or not cut.
+        if !cuts_solid(o, i) {
+            continue;
         }
         if cutgeom::auto_centre_line_width(p.paint, options, affine, input.min_width_mm())
             .is_some_and(|w| w >= WIDE_STROKE_MM)
