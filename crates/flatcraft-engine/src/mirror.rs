@@ -82,13 +82,7 @@ impl MirrorFacts {
                     && crate::offset::links::is_cut(o, &left)
             })
         };
-        let back: BTreeSet<StepId> = doc
-            .job
-            .steps
-            .iter()
-            .filter(|s| s.tool == Tool::Blade && cut_from_back(&s.material_id))
-            .map(|s| s.id)
-            .collect();
+        let back = back_steps(doc, cut_from_back);
         Self {
             choice: doc.job.mirror,
             asking: back.iter().copied().filter(|id| holds(*id)).collect(),
@@ -174,6 +168,33 @@ impl MirrorFacts {
         } else {
             Some(self.choice.unwrap_or(Mirror::Off))
         }
+    }
+}
+
+/// The blade steps of `doc` whose material is cut from the back, with
+/// `cut_from_back` telling it for a material id.
+fn back_steps(doc: &Document, cut_from_back: impl Fn(&str) -> bool) -> BTreeSet<StepId> {
+    doc.job
+        .steps
+        .iter()
+        .filter(|s| s.tool == Tool::Blade && cut_from_back(&s.material_id))
+        .map(|s| s.id)
+        .collect()
+}
+
+/// Forgets the job's answer when a change from `before` to `after` alters
+/// which steps are cut from the back (a step's material or tool, a step
+/// added or removed): the answer was given for other material. A job with
+/// nothing cut from the back is then cut the right way round, and one
+/// with iron-on asks again. A change that leaves the set as it is keeps
+/// the answer, so a mirror chosen for plain material stays.
+pub(crate) fn forget_on_change(before: &Document, after: &mut Document, profiles: &ProfileStore) {
+    if after.job.mirror.is_none() {
+        return;
+    }
+    let back = |id: &str| profiles.material(id).is_ok_and(|m| m.cut_from_back);
+    if back_steps(before, back) != back_steps(after, back) {
+        after.job.mirror = None;
     }
 }
 

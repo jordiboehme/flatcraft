@@ -900,3 +900,70 @@ fn a_plain_step_stays_unflipped_when_the_iron_on_step_is_skipped() {
     let r = run(&mut s, "job.preview", json!({ "step": two }));
     assert_eq!(r["mirror"], "off", "{r}");
 }
+
+#[test]
+fn the_answer_is_forgotten_when_the_steps_cut_from_the_back_change() {
+    let d = dirs();
+    let mut s = session(&d);
+    place(&mut s, "a", ELL, 10.0, 10.0);
+    material(&mut s, HTV);
+    set_mirror(&mut s, json!("layout"));
+    // Vinyl now: nothing is cut from the back, so nothing is mirrored and
+    // nothing is asked.
+    material(&mut s, "vinyl");
+    assert_eq!(s.doc().document.job.mirror, None);
+    let facts = mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
+    assert!(!facts.asks());
+    assert!(facts.mirrored().is_empty());
+    assert_eq!(frozen(&s).steps[0].mirror, None);
+    let p = run(&mut s, "job.preview", json!({}));
+    assert_eq!(p["mirror"], "off", "{p}");
+    // The material and the answer come back in one undo step.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.doc().document.job.mirror, Some(Mirror::Layout));
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(s.doc().document.job.mirror, None);
+    // Back to iron-on: the question comes again.
+    material(&mut s, HTV);
+    assert_eq!(refusal(&mut s, "job.send", json!({})), mirror::CHOOSE_FIRST);
+}
+
+#[test]
+fn a_new_or_changed_step_cut_from_the_back_asks_again() {
+    let d = dirs();
+    let mut s = session(&d);
+    place(&mut s, "a", ELL, 10.0, 10.0);
+    let b = place(&mut s, "b", SQUARE, 80.0, 10.0);
+    material(&mut s, HTV);
+    set_mirror(&mut s, json!("layout"));
+    // A step that takes over the iron-on material is one more step cut
+    // from the back.
+    let two = add_step(&mut s, &[b]);
+    assert_eq!(s.doc().document.job.mirror, None);
+    set_mirror(&mut s, json!("layout"));
+    // A pen draws: the step is no longer cut from the back.
+    run(&mut s, "steps.set", json!({ "id": two, "tool": "pen" }));
+    assert_eq!(s.doc().document.job.mirror, None);
+    set_mirror(&mut s, json!("layout"));
+    // A change that leaves the set as it is keeps the answer.
+    run(&mut s, "steps.set", json!({ "id": two, "name": "Ink" }));
+    assert_eq!(s.doc().document.job.mirror, Some(Mirror::Layout));
+    run(
+        &mut s,
+        "steps.remove",
+        json!({ "id": two, "objects": "move" }),
+    );
+    assert_eq!(s.doc().document.job.mirror, Some(Mirror::Layout));
+}
+
+#[test]
+fn a_mirror_chosen_for_plain_material_stays_between_plain_materials() {
+    let d = dirs();
+    let mut s = session(&d);
+    place(&mut s, "a", ELL, 10.0, 10.0);
+    material(&mut s, "vinyl");
+    set_mirror(&mut s, json!("layout"));
+    material(&mut s, "copy-paper");
+    assert_eq!(s.doc().document.job.mirror, Some(Mirror::Layout));
+    assert_eq!(frozen(&s).steps[0].mirror, Some(Mirror::Layout));
+}

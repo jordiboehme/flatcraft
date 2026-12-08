@@ -1574,6 +1574,16 @@ impl Session {
         if result.is_ok() && !no_user_change {
             crate::steps::restore_pauses(&mut self.docs[index].document, &self.profiles);
         }
+        // The mirror answer was given for the steps cut from the back as
+        // they were: a change to which steps they are forgets it, in the
+        // same undo step, so the question comes again when it matters.
+        if result.is_ok() {
+            crate::mirror::forget_on_change(
+                &before,
+                &mut self.docs[index].document,
+                &self.profiles,
+            );
+        }
         if result.is_ok() {
             // Objects with shape edits get their edited geometry, before
             // linked outlines follow their sources, so an outline follows
