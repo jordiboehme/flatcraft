@@ -289,6 +289,8 @@ pub fn new_object(
         bridge: None,
         shapes: None,
         basic_shape: Some(shape),
+        line_style: flatcraft_core::line_style::LineStyle::Cut,
+        line_styles: Default::default(),
     };
     build(&mut o);
     o

@@ -356,6 +356,15 @@ pub struct Object {
     /// copies share it. Its source and geometry are made again from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub basic_shape: Option<crate::basic_shape::BasicShape>,
+    /// How the lines are cut; linked copies share it.
+    #[serde(default, skip_serializing_if = "crate::line_style::LineStyle::is_cut")]
+    pub line_style: crate::line_style::LineStyle,
+    /// The lines that differ from `line_style`; linked copies share them.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::line_style::LineStyles::is_empty"
+    )]
+    pub line_styles: crate::line_style::LineStyles,
 }
 
 /// Two bridges agree on the shared fields; two plain objects agree; a
@@ -405,6 +414,8 @@ impl Object {
             bridge: None,
             shapes: None,
             basic_shape: None,
+            line_style: Default::default(),
+            line_styles: Default::default(),
         }
     }
 
@@ -471,6 +482,8 @@ impl Object {
             && self.test_pattern == other.test_pattern
             && self.text == other.text
             && self.basic_shape == other.basic_shape
+            && self.line_style == other.line_style
+            && self.line_styles == other.line_styles
             && same_bridge(&self.bridge, &other.bridge)
             && self.shapes == other.shapes
             && self.local_bounds == other.local_bounds
@@ -496,6 +509,8 @@ impl Object {
             && self.test_pattern == other.test_pattern
             && self.text == other.text
             && self.basic_shape == other.basic_shape
+            && self.line_style == other.line_style
+            && self.line_styles == other.line_styles
             && same_bridge(&self.bridge, &other.bridge)
             && same_shapes
             && self.local_bounds == other.local_bounds
@@ -524,6 +539,8 @@ impl Object {
         self.test_pattern = from.test_pattern.clone();
         self.text = from.text.clone();
         self.basic_shape = from.basic_shape.clone();
+        self.line_style = from.line_style.clone();
+        self.line_styles = from.line_styles.clone();
         // A link between a bridge and a plain object is refused, so only
         // two bridges take each other's points and width.
         if let (Some(mine), Some(theirs)) = (&mut self.bridge, &from.bridge) {
@@ -1049,6 +1066,8 @@ impl Document {
             bridge: None,
             shapes: None,
             basic_shape: None,
+            line_style: Default::default(),
+            line_styles: Default::default(),
         };
         object.local_bounds = bounds(&geometry).unwrap_or(Rect::ZERO);
         object.geometry = geometry;

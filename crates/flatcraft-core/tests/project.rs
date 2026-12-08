@@ -884,3 +884,79 @@ fn linked_copies_store_the_basic_shape_once() {
         assert_eq!(loaded.get(id).unwrap().basic_shape, Some(shape.clone()));
     }
 }
+
+#[test]
+fn linked_copies_share_line_styles() {
+    use flatcraft_core::document::GroupId;
+    use flatcraft_core::line_style::{LineStyle, RingId};
+    let mut doc = Document::new(job());
+    let mut ids = Vec::new();
+    for name in ["Box", "Box 2"] {
+        ids.push(doc.add(
+            name.into(),
+            Source::Svg {
+                name: "box.svg".into(),
+                bytes: b"<svg/>".to_vec().into(),
+            },
+            vec![square(10.0)],
+        ));
+    }
+    let source = doc.get(ids[0]).unwrap().source.clone();
+    for id in &ids {
+        let o = doc.get_mut(*id).unwrap();
+        o.source = source.clone();
+        o.line_style = LineStyle::fold();
+        o.line_styles
+            .set(RingId::Index(1), Some(LineStyle::None), &LineStyle::fold());
+        o.link_group = Some(GroupId(1));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("linked.flatcraft");
+    project::save(&doc, &path).unwrap();
+
+    let json = Archive::read(&path).unwrap().project;
+    let objects = json["objects"].as_array().unwrap();
+    assert!(
+        objects
+            .iter()
+            .all(|o| o.get("line_style").is_none() && o.get("line_styles").is_none()),
+        "{json}"
+    );
+    assert_eq!(json["link_groups"][0]["line_style"]["kind"], "fold");
+    assert_eq!(project_text(&path).matches("\"line_style\":").count(), 1);
+    assert_eq!(project_text(&path).matches("\"line_styles\":").count(), 1);
+
+    let loaded = project::load(&path).unwrap();
+    for id in ids {
+        let o = loaded.get(id).unwrap();
+        assert_eq!(o.line_style, LineStyle::fold());
+        assert_eq!(o.line_styles.list.len(), 1);
+    }
+}
+
+#[test]
+fn a_line_style_out_of_range_is_refused() {
+    use flatcraft_core::line_style::LineStyle;
+    let mut doc = Document::new(job());
+    let id = doc.add(
+        "Box".into(),
+        Source::Svg {
+            name: "box.svg".into(),
+            bytes: b"<svg/>".to_vec().into(),
+        },
+        vec![square(10.0)],
+    );
+    doc.get_mut(id).unwrap().line_style = LineStyle::Fold {
+        cut_mm: 0.05,
+        gap_mm: 2.0,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bad.flatcraft");
+    project::save(&doc, &path).unwrap();
+    let err = project::load(&path).unwrap_err();
+    assert!(matches!(err, ProjectError::BadLineStyle { .. }), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        "The project file is not valid: 'Box' has a line style that is out of range."
+    );
+}

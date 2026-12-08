@@ -43,7 +43,7 @@ const SOURCES_DIR: &str = "sources/";
 
 /// Keys of an object that linked copies share; the project file keeps them
 /// once per group, in `link_groups`.
-const SHARED_KEYS: [&str; 7] = [
+const SHARED_KEYS: [&str; 9] = [
     "source",
     "cut",
     "link",
@@ -51,6 +51,8 @@ const SHARED_KEYS: [&str; 7] = [
     "frame_mm",
     "text",
     "basic_shape",
+    "line_style",
+    "line_styles",
 ];
 
 /// Keys of an object's transform that linked copies share.
@@ -112,6 +114,8 @@ pub enum ProjectError {
     BadPattern { name: String, why: String },
     #[error("The project file is not valid: the text '{name}' {why}")]
     BadText { name: String, why: String },
+    #[error("The project file is not valid: '{name}' has a line style that is out of range.")]
+    BadLineStyle { name: String },
 }
 
 /// A zip error while reading an archive is a damaged file, never a disk
@@ -814,6 +818,15 @@ pub fn load_archive(archive: Archive) -> Result<(Document, Vec<ObjectId>), Proje
                 name: o.name.clone(),
                 why,
             })?;
+        }
+    }
+    for o in &doc.objects {
+        let ok = o.line_style.check().is_ok()
+            && o.line_styles.list.iter().all(|e| e.style.check().is_ok());
+        if !ok {
+            return Err(ProjectError::BadLineStyle {
+                name: o.name.clone(),
+            });
         }
     }
     check_steps(&doc)?;

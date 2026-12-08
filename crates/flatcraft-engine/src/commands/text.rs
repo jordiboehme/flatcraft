@@ -283,6 +283,8 @@ pub(crate) fn empty_object(id: ObjectId, name: String, at: Point) -> Object {
         bridge: None,
         shapes: None,
         basic_shape: None,
+        line_style: flatcraft_core::line_style::LineStyle::Cut,
+        line_styles: Default::default(),
     }
 }
 
