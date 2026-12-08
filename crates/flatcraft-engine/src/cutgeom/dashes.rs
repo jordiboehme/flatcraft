@@ -26,7 +26,9 @@ pub const CORNER_DEG: f64 = 25.0;
 /// The length of line over which turns add up to a corner, mm. One corner
 /// at most per window.
 pub const CORNER_WINDOW_MM: f64 = 0.5;
-/// The shortest gap fitting leaves, mm. A gap typed shorter stays as typed.
+/// The shortest gap, mm: a gap is never shorter, so the cuts on both sides
+/// never weld. Fitting shrinks a gap at most down to it, and a shorter gap
+/// (a scaled file pattern) is raised to it.
 pub const MIN_GAP_MM: f64 = 0.1;
 /// How far a run may shrink and stretch its periods: a whole number of
 /// periods with a factor from `FIT.0` up is taken, the one nearest 1 wins.
@@ -234,12 +236,15 @@ fn corners_of(pts: &[Point], closed: bool) -> Vec<usize> {
         })
         .collect();
 
-    // Turns summed over the window centred on each point. A closed line is
-    // laid out three times round so a window can cross its start.
-    let half = if closed {
-        (CORNER_WINDOW_MM / 2.0).min(total / 2.0 * (1.0 - 1e-6))
+    // Turns summed over the windows that start, end or are centred at each
+    // point, so a bend spread over the window is found wherever its turns
+    // lie. A closed line is laid out three times round so a window can
+    // cross its start; on a line shorter than the window, a window covers
+    // a little less than the whole line.
+    let width = if closed {
+        CORNER_WINDOW_MM.min(total * (1.0 - 1e-6))
     } else {
-        CORNER_WINDOW_MM / 2.0
+        CORNER_WINDOW_MM
     };
     let shifts: &[f64] = if closed { &[-1.0, 0.0, 1.0] } else { &[0.0] };
     let mut row: Vec<(f64, f64)> = Vec::with_capacity(turns.len() * shifts.len());
@@ -255,9 +260,18 @@ fn corners_of(pts: &[Point], closed: bool) -> Vec<usize> {
     let mut candidates: Vec<(usize, f64, f64, f64)> = turns
         .iter()
         .filter_map(|&(j, s, t)| {
-            let lo = row.partition_point(|&(r, _)| r < s - half - EPS);
-            let hi = row.partition_point(|&(r, _)| r <= s + half + EPS);
-            let window = sums[hi] - sums[lo];
+            let sum = |from: f64, to: f64| {
+                let lo = row.partition_point(|&(r, _)| r < from - EPS);
+                let hi = row.partition_point(|&(r, _)| r <= to + EPS);
+                sums[hi] - sums[lo]
+            };
+            let window = [
+                sum(s - width / 2.0, s + width / 2.0),
+                sum(s, s + width),
+                sum(s - width, s),
+            ]
+            .into_iter()
+            .fold(0.0_f64, |a, w| a.max(w.abs()));
             (t.abs() > EPS && (t.abs() > limit || window.abs() > limit)).then_some((
                 j,
                 s,
@@ -483,10 +497,11 @@ fn run(
             let (h0, h1) = (end(e0), end(e1));
             let Some((n, factor, g)) = fit(len, gap, |n| h0 + h1 + (n - 1) as f64 * cut) else {
                 // Too short: one cut in the middle, with material kept at
-                // a corner.
+                // a corner: half a gap, and never less than the shortest
+                // gap from the half-cut of the next run.
                 let margin = |e: End| match e {
                     End::Open => 0.0,
-                    End::Corner => gap / 2.0,
+                    End::Corner => (gap / 2.0).max(MIN_GAP_MM),
                 };
                 let (m0, m1) = (margin(e0), margin(e1));
                 let room = len - m0 - m1;
@@ -521,7 +536,9 @@ fn run(
 /// starts `offset` into the pattern, a negative offset counts back from its
 /// end. A pattern dash shorter than `min_dash` is raised to it with its gap
 /// kept; a dash cut short by an end of the path and left below `min_dash`
-/// is dropped. An odd pattern repeats twice, an empty one is a solid line.
+/// is dropped. On a closed line a dash that runs into the end of the path
+/// and one that starts at its start are one dash across the seam. An odd
+/// pattern repeats twice, an empty one is a solid line.
 fn dash(
     pts: &[Point],
     closed: bool,
@@ -530,11 +547,12 @@ fn dash(
     min_dash: f64,
 ) -> Vec<Vec<Point>> {
     let path = if closed {
-        Path::round(pts, 1)
+        // Twice round, so a dash can cross the seam.
+        Path::round(pts, 2)
     } else {
         Path::new(pts.to_vec())
     };
-    let len = path.len();
+    let len = if closed { path.len() / 2.0 } else { path.len() };
     if len <= EPS {
         return Vec::new();
     }
@@ -567,16 +585,29 @@ fn dash(
         i = (i + 1) % lengths.len();
     }
     let mut rest = lengths[i] - phase;
-    let mut out = Vec::new();
+    let mut spans: Vec<(f64, f64)> = Vec::new();
     let mut u = 0.0;
     while u < len - EPS {
         let end = (u + rest).min(len);
-        if i % 2 == 0 && end - u >= min_dash - EPS && end - u > EPS {
-            out.push(path.slice(u, end));
+        if i % 2 == 0 && end - u > EPS {
+            spans.push((u, end));
         }
         u += rest;
         i = (i + 1) % lengths.len();
         rest = lengths[i];
     }
-    out
+    if closed && spans.len() > 1 {
+        let first = spans[0];
+        let last = spans[spans.len() - 1];
+        if first.0 <= EPS && (last.1 - len).abs() <= EPS {
+            let n = spans.len();
+            spans[n - 1].1 = len + first.1;
+            spans.remove(0);
+        }
+    }
+    spans
+        .into_iter()
+        .filter(|&(a, b)| b - a >= min_dash - EPS)
+        .map(|(a, b)| path.slice(a, b))
+        .collect()
 }

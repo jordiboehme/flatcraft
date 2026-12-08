@@ -371,6 +371,110 @@ fn a_gap_never_closes_below_the_minimum_gap() {
     }
 }
 
+/// The gaps between consecutive dashes along `line` (closed: also the one
+/// across the seam), from each dash's start and its length.
+fn gaps_along(line: &[Point], closed: bool, dashes: &[Vec<Point>]) -> Vec<f64> {
+    let mut path = line.to_vec();
+    if closed {
+        path.push(line[0]);
+    }
+    let total = length(&path);
+    let mut at: Vec<[f64; 2]> = dashes
+        .iter()
+        .map(|d| {
+            let a = position(&path, d[0]);
+            [a, a + length(d)]
+        })
+        .collect();
+    at.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut gaps: Vec<f64> = at.windows(2).map(|w| w[1][0] - w[0][1]).collect();
+    if closed && !at.is_empty() {
+        gaps.push(at[0][0] + total - at[at.len() - 1][1]);
+    }
+    gaps
+}
+
+#[test]
+fn a_gap_never_closes_below_the_minimum_gap_round_corners() {
+    let styles = [
+        tear(2.0, 0.1),
+        tear(2.0, 0.5),
+        fold(1.0, 0.1),
+        fold(1.0, 2.0),
+    ];
+    // A Z whose middle run grows.
+    for i in 10..=100 {
+        let mid = i as f64 / 20.0;
+        let z = vec![
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 0.0),
+            Point::new(10.0, mid),
+            Point::new(20.0, mid),
+        ];
+        for d in &styles {
+            let got = layout(&z, false, d, MIN);
+            for g in gaps_along(&z, false, &got) {
+                assert!(g >= MIN_GAP_MM - 1e-9, "{d:?} on a Z of {mid}: gap {g}");
+            }
+        }
+    }
+    // Closed squares and rectangles.
+    for i in 10..=120 {
+        let side = i as f64 / 10.0;
+        let rect = vec![
+            Point::new(0.0, 0.0),
+            Point::new(side, 0.0),
+            Point::new(side, 1.2),
+            Point::new(0.0, 1.2),
+        ];
+        for ring in [square(side), rect] {
+            for d in &styles {
+                let got = layout(&ring, true, d, MIN);
+                for g in gaps_along(&ring, true, &got) {
+                    assert!(g >= MIN_GAP_MM - 1e-9, "{d:?} on {ring:?}: gap {g}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_chamfered_bend_is_one_corner() {
+    // Two 20 degree turns 0.4 mm apart: a 40 degree bend.
+    let a = 20f64.to_radians();
+    let b = 40f64.to_radians();
+    let p1 = Point::new(10.0, 0.0);
+    let p2 = p1 + kurbo::Vec2::new(a.cos(), a.sin()) * 0.4;
+    let p3 = p2 + kurbo::Vec2::new(b.cos(), b.sin()) * 10.0;
+    let line = vec![Point::new(0.0, 0.0), p1, p2, p3];
+    assert_eq!(corners(&line, false).len(), 1);
+}
+
+#[test]
+fn a_closed_dashed_ring_joins_its_dashes_at_the_seam() {
+    let touching = |sq: &[Point], got: &[Vec<Point>]| {
+        got.iter().any(|d| d[0].distance(sq[0]) < EPS)
+            && got.iter().any(|d| d.last().unwrap().distance(sq[0]) < EPS)
+    };
+    // 164 mm round: the pattern ends in a gap, nothing touches at the seam.
+    let sq = square(41.0);
+    let got = layout(&sq, true, &dashed(&[3.0, 2.0], 0.0), MIN);
+    assert!(!touching(&sq, &got), "{got:?}");
+    // 163 mm round: the last dash ends where the first begins; 166 mm
+    // round: a 1 mm stub at the end. Both join the first dash.
+    for (side, joined) in [(40.75, 6.0), (41.5, 4.0)] {
+        let sq = square(side);
+        let got = layout(&sq, true, &dashed(&[3.0, 2.0], 0.0), MIN);
+        assert!(!touching(&sq, &got), "{side}: {got:?}");
+        let seam: Vec<&Vec<Point>> = got
+            .iter()
+            .filter(|d| d[1..d.len() - 1].iter().any(|p| p.distance(sq[0]) < EPS))
+            .collect();
+        assert_eq!(seam.len(), 1, "{side}: {got:?}");
+        assert!((length(seam[0]) - joined).abs() < EPS, "{side}: {got:?}");
+    }
+}
+
 #[test]
 fn the_dashing_of_a_style() {
     assert!(dashing(&LineStyle::Cut, 1.0).is_none());
