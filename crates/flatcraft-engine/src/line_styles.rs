@@ -582,6 +582,12 @@ pub const MOVE_SAME_STEP: &str = "These lines are in this step already. Pick ano
 /// Refused: every line named is None or hidden here.
 pub const MOVE_NOTHING: &str = "These lines are not cut in this step, so there is nothing to move.";
 
+/// Refused: the linked copies of the object are not all in one step.
+pub const MOVE_COPIES_SPLIT: &str = "Linked copies of this object sit in other steps. Move lines works when they are all in one step.";
+/// Refused: a moved line would be cut in no step for a linked copy.
+pub const MOVE_NOT_PLACED: &str =
+    "These lines could not be placed in that step for every linked copy, so nothing was moved.";
+
 /// What [`move_to_step`] did.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Moved {
@@ -624,8 +630,23 @@ fn cuts_nothing(o: &Object) -> bool {
 /// move for every linked copy of the original alike, each in its own
 /// family. A ring that is None or hidden here is passed by. A projection
 /// left with no line to cut is removed, unless it is a member of a
-/// projected group, which would only make it again.
+/// projected group, which would only make it again. Refused when the
+/// linked copies are not all in one step, and when a moved line would be
+/// cut in no step for some copy. On any error `doc` is left as it was.
 pub fn move_to_step(
+    doc: &mut Document,
+    id: ObjectId,
+    rings: &[usize],
+    target: StepId,
+) -> Result<Moved, CommandError> {
+    let mut work = doc.clone();
+    let moved = move_in(&mut work, id, rings, target)?;
+    *doc = work;
+    Ok(moved)
+}
+
+/// [`move_to_step`] on `doc`, which an error may leave half changed.
+fn move_in(
     doc: &mut Document,
     id: ObjectId,
     rings: &[usize],
@@ -660,6 +681,15 @@ pub fn move_to_step(
         return Err(nothing());
     }
     let original = family[0].id;
+    // Linked copies share their styles but not their step.
+    let step_of = |c: ObjectId| doc.get(c).map(|o| o.step);
+    if doc
+        .members(original)
+        .iter()
+        .any(|&c| step_of(c) != step_of(original))
+    {
+        return Err(CommandError::Refused(MOVE_COPIES_SPLIT.into()));
+    }
     // Every linked copy of the original, with its member here.
     let copies: Vec<(ObjectId, ObjectId)> = doc
         .members(original)
@@ -730,11 +760,12 @@ pub fn move_to_step(
     for (m, ring, style) in writes {
         set_ring(doc, m, ring, style);
     }
-    // A projection made for a copy whose lines could not be read there
-    // cuts nothing: it goes again.
-    for made in &created {
-        if !used.contains(made) {
-            doc.remove(*made);
+    // The None reaches every linked copy: each must cut the lines in some
+    // step, or nothing moves.
+    for c in doc.members(original) {
+        let nowhere = cut_nowhere(doc, c);
+        if lines.iter().any(|l| nowhere.contains(l)) {
+            return Err(CommandError::Refused(MOVE_NOT_PLACED.into()));
         }
     }
     let mut removed = Vec::new();

@@ -515,3 +515,92 @@ fn moving_lines_of_a_linked_copy_moves_them_for_every_copy() {
         assert_eq!(style_of_ring(obj(&s, o), FOLDS[0]), LineStyle::fold());
     }
 }
+
+/// A folded net with one linked copy; the copy.
+fn linked_pair(s: &mut Session, id: u64) -> u64 {
+    run(
+        s,
+        "object.copies",
+        json!({ "id": id, "count": 1, "linked": true }),
+    )["ids"][0]
+        .as_u64()
+        .unwrap()
+}
+
+/// What a refused move must leave as it was.
+fn snapshot(s: &Session) -> (usize, usize, String) {
+    let doc = &s.doc().document;
+    (
+        undo_len(s),
+        doc.job.steps.len(),
+        format!("{:?}", doc.objects),
+    )
+}
+
+#[test]
+fn linked_copies_in_other_steps_are_refused() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = folded_net(&mut s);
+    let copy = linked_pair(&mut s, id);
+    let step = add_step(&mut s);
+    let three = add_step(&mut s);
+    run(
+        &mut s,
+        "object.set_step",
+        json!({ "ids": [copy], "step": three }),
+    );
+    let before = snapshot(&s);
+    let shapes = refs(&s, id, &FOLDS[..1]);
+    for params in [
+        json!({ "id": id, "shapes": shapes, "step": step }),
+        json!({ "id": id, "shapes": shapes, "new_step": true }),
+        json!({ "id": copy, "shapes": shapes, "step": step }),
+    ] {
+        assert_eq!(
+            refusal(&mut s, params),
+            "Linked copies of this object sit in other steps. Move lines works when they are all in one step."
+        );
+    }
+    assert_eq!(snapshot(&s), before, "nothing changed");
+}
+
+#[test]
+fn a_copy_that_cannot_take_the_lines_refuses_the_move() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = folded_net(&mut s);
+    let copy = linked_pair(&mut s, id);
+    let step = add_step(&mut s);
+    let stale = run(
+        &mut s,
+        "object.project",
+        json!({ "ids": [copy], "step": step }),
+    )["projections"][0]
+        .as_u64()
+        .unwrap();
+    // Its base is no longer its original's geometry: no line is known there.
+    let o = s.doc_mut().document.get_mut(ObjectId(stale)).unwrap();
+    o.geometry = std::sync::Arc::new((*o.geometry).clone());
+    let before = snapshot(&s);
+    let shapes = refs(&s, id, &FOLDS[..1]);
+    assert_eq!(
+        refusal(&mut s, json!({ "id": id, "shapes": shapes, "step": step })),
+        "These lines could not be placed in that step for every linked copy, so nothing was moved."
+    );
+    assert_eq!(snapshot(&s), before, "nothing changed");
+
+    // The engine leaves the document as it was too.
+    let mut doc = s.doc().document.clone();
+    let err = flatcraft_engine::line_styles::move_to_step(
+        &mut doc,
+        ObjectId(id),
+        &FOLDS[..1],
+        StepId(step as u32),
+    );
+    assert!(err.is_err());
+    assert_eq!(
+        format!("{:?}", doc.objects),
+        format!("{:?}", s.doc().document.objects)
+    );
+}
