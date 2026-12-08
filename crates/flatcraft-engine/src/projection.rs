@@ -44,6 +44,10 @@ use crate::shapes::Reset;
 pub const ARRANGED: &str =
     "A projection follows its original's place, so it cannot be arranged. Detach it first.";
 
+/// Refused: a projection given to `object.text_to_paths`. It takes its
+/// shape from its original, so it would be a text or shape again at once.
+pub const TO_PATHS: &str = "A projection follows its original's shape, so it cannot be converted to paths. Convert the original, or detach the projection from it first.";
+
 /// Refused: a bridge given to `object.project`.
 pub const BRIDGE: &str = "A bridge holds the objects of its own step, so it cannot be projected. Add a bridge in the other step instead.";
 

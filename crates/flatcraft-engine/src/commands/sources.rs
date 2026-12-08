@@ -671,6 +671,22 @@ fn refuse_text_file(s: &Session, ids: &[ObjectId]) -> Result<(), CommandError> {
     Ok(())
 }
 
+/// Refuses a basic shape among `ids`: it is drawn from its settings,
+/// never from a file.
+fn refuse_shape_file(s: &Session, ids: &[ObjectId]) -> Result<(), CommandError> {
+    let doc = &s.doc().document;
+    match ids
+        .iter()
+        .filter_map(|id| doc.get(*id))
+        .find(|o| o.basic_shape.is_some())
+    {
+        Some(o) => Err(CommandError::Refused(
+            super::basic_shape::SHAPE_NO_FILE.replace("{name}", &o.name),
+        )),
+        None => Ok(()),
+    }
+}
+
 fn run_reload(s: &mut Session, p: ReloadParams, origin: Origin) -> Result<Value, CommandError> {
     run_reload_here(s, p, origin).map(|v| super::landed(s, v))
 }
@@ -696,6 +712,7 @@ fn run_reload_here(s: &mut Session, p: ReloadParams, _: Origin) -> Result<Value,
         let named: Vec<ObjectId> = p.ids.iter().map(|i| ObjectId(*i)).collect();
         refuse_outline_file(s, &named)?;
         refuse_text_file(s, &named)?;
+        refuse_shape_file(s, &named)?;
         refuse_bridge_file(s, &named)?;
         let ids = expand_ids(&s.doc().document, &p.ids)?;
         refuse_pattern_file(s, &ids)?;
@@ -703,9 +720,9 @@ fn run_reload_here(s: &mut Session, p: ReloadParams, _: Origin) -> Result<Value,
         ids.into_iter()
             .filter(|id| {
                 !linked(doc, *id)
-                    && doc
-                        .get(*id)
-                        .is_none_or(|o| o.text.is_none() && o.bridge.is_none())
+                    && doc.get(*id).is_none_or(|o| {
+                        o.text.is_none() && o.bridge.is_none() && o.basic_shape.is_none()
+                    })
             })
             .collect()
     };
@@ -763,7 +780,7 @@ command!(
     mutates: true,
     params: ReloadParams,
     run: run_reload,
-    description: "Reads linked files again after they were changed in another app and rebuilds the objects (SVG import, a PDF's first page, or a trace with the object's stored trace settings). Position, scale, rotation, mirror, cut options, name and visibility stay; the object stays anchored to the file's page (SVG page, image frame), so unchanged shapes keep their place on the mat. A PDF is read through its first page; with more pages warnings has the page line of object.import. A file is looked for relative to the project file first (while the project is in the folder that path was made for), then at its absolute path; only files of the object's type (.svg/.svgz, .pdf or an image type) count. ids: objects to reload; empty (default) means every linked object. A linked outline (see object.offset) is made from its original, never from a file: an outline in ids is refused (the whole call), one in a group in ids or an empty ids passes it by. A text (see object.text) is made from its words, never from a file: a text in ids is refused (the whole call) with \"Text has no file to reload.\", one in a group in ids or an empty ids passes it by. Linked copies (see object.copies) share one source: reloading one reloads all members of its group, and all of them are listed. One undo step for the whole call; a call that changed nothing (all unchanged, missing or failed) records no undo step and does not mark the document as changed. The call never fails because of a file: a file that is gone is listed in missing, a file that cannot be read or is broken is listed in failed with a warning, and those objects keep their embedded copy unchanged. Shape edits stay on the shapes the new file still has, which may be numbered differently now; an edit whose shape is gone or changed too much is reset. Returns {reloaded: [id], unchanged: [id] (same content), missing: [id], failed: [id], warnings: [text], report: {shapes, issues}, shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included; undo brings the edits back)}; the report is the import report of the reloaded objects (what the new files have, and the geometry checks), see document.check for the codes. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
+    description: "Reads linked files again after they were changed in another app and rebuilds the objects (SVG import, a PDF's first page, or a trace with the object's stored trace settings). Position, scale, rotation, mirror, cut options, name and visibility stay; the object stays anchored to the file's page (SVG page, image frame), so unchanged shapes keep their place on the mat. A PDF is read through its first page; with more pages warnings has the page line of object.import. A file is looked for relative to the project file first (while the project is in the folder that path was made for), then at its absolute path; only files of the object's type (.svg/.svgz, .pdf or an image type) count. ids: objects to reload; empty (default) means every linked object. A linked outline (see object.offset) is made from its original, never from a file: an outline in ids is refused (the whole call), one in a group in ids or an empty ids passes it by. A text (see object.text) is made from its words, never from a file: a text in ids is refused (the whole call) with \"Text has no file to reload.\", one in a group in ids or an empty ids passes it by. A basic shape (see object.add_basic_shape) is drawn from its settings, never from a file: one in ids is refused (the whole call) with \"{name} is a shape drawn in FlatCraft. It has no file to reload or relink.\", one in a group in ids or an empty ids passes it by. Linked copies (see object.copies) share one source: reloading one reloads all members of its group, and all of them are listed. One undo step for the whole call; a call that changed nothing (all unchanged, missing or failed) records no undo step and does not mark the document as changed. The call never fails because of a file: a file that is gone is listed in missing, a file that cannot be read or is broken is listed in failed with a warning, and those objects keep their embedded copy unchanged. Shape edits stay on the shapes the new file still has, which may be numbered differently now; an edit whose shape is gone or changed too much is reset. Returns {reloaded: [id], unchanged: [id] (same content), missing: [id], failed: [id], warnings: [text], report: {shapes, issues}, shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included; undo brings the edits back)}; the report is the import report of the reloaded objects (what the new files have, and the geometry checks), see document.check for the codes. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
 );
 
 // ---------------------------------------------------------------- relink
@@ -804,6 +821,7 @@ fn relink_one(
     refuse_pattern_file(s, &[id])?;
     refuse_outline_file(s, &[id])?;
     refuse_text_file(s, &[id])?;
+    refuse_shape_file(s, &[id])?;
     refuse_bridge_file(s, &[id])?;
     let kind = file_kind(path)?;
     let path = absolute(path);
@@ -973,7 +991,7 @@ command!(
     mutates: true,
     params: RelinkParams,
     run: run_relink,
-    description: "Points an object's link to a file at a new location (after it was moved or renamed) and reloads it from there, keeping position, scale, rotation, mirror, cut options, name and visibility. An unlinked object gets a link. A linked outline (see object.offset) is refused: it is made from its original, never from a file (with items it is listed in failed). A text (see object.text) is refused the same way with \"Text has no file to reload.\": it is made from its words. Linked copies (see object.copies) share the link, so relinking one relinks all members of its group, and all of them are listed; with items, a later item for another member of a group relinked earlier in the call is listed in failed. The file must exist and match the object's kind (.svg/.svgz for SVG objects, .pdf for PDF objects, .png/.jpg/.jpeg/.webp/.gif for traced images); a file that cannot be read or parsed fails the call and changes nothing. Shape edits stay on the shapes the new file still has, which may be numbered differently now; an edit whose shape is gone or changed too much is reset. One undo step. items: [{id, path}] instead of id and path relinks several objects in one undo step (for example the also_found list); an item that fails changes nothing and is listed in failed: [{id, path, reason}], the others are still relinked, and the call never fails because of an item (with one item too). Returns {reloaded: [id] (the content changed), unchanged: [id] (same content, only the link moved), also_found: [{id, path}] (other objects whose file is missing but whose file name exists in the new folder; relink them too, in one call with items), warnings: [text], report: {shapes, issues} (the import report of the reloaded objects, see document.check), shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included; undo brings the edits back)}, plus failed with items. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
+    description: "Points an object's link to a file at a new location (after it was moved or renamed) and reloads it from there, keeping position, scale, rotation, mirror, cut options, name and visibility. An unlinked object gets a link. A linked outline (see object.offset) is refused: it is made from its original, never from a file (with items it is listed in failed). A text (see object.text) is refused the same way with \"Text has no file to reload.\": it is made from its words. A basic shape (see object.add_basic_shape) is refused with \"{name} is a shape drawn in FlatCraft. It has no file to reload or relink.\": it is drawn from its settings. Linked copies (see object.copies) share the link, so relinking one relinks all members of its group, and all of them are listed; with items, a later item for another member of a group relinked earlier in the call is listed in failed. The file must exist and match the object's kind (.svg/.svgz for SVG objects, .pdf for PDF objects, .png/.jpg/.jpeg/.webp/.gif for traced images); a file that cannot be read or parsed fails the call and changes nothing. Shape edits stay on the shapes the new file still has, which may be numbered differently now; an edit whose shape is gone or changed too much is reset. One undo step. items: [{id, path}] instead of id and path relinks several objects in one undo step (for example the also_found list); an item that fails changes nothing and is listed in failed: [{id, path, reason}], the others are still relinked, and the call never fails because of an item (with one item too). Returns {reloaded: [id] (the content changed), unchanged: [id] (same content, only the link moved), also_found: [{id, path}] (other objects whose file is missing but whose file name exists in the new folder; relink them too, in one call with items), warnings: [text], report: {shapes, issues} (the import report of the reloaded objects, see document.check), shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included; undo brings the edits back)}, plus failed with items. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
 );
 
 // ---------------------------------------------------------------- unlink

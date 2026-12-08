@@ -769,6 +769,13 @@ fn run_text_to_paths(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, 
             NOT_A_TEXT_OR_SHAPE.replace("{id}", &first.to_string()),
         ));
     }
+    // A projection would take its original's text or shape back at once.
+    if texts
+        .iter()
+        .any(|id| doc.get(*id).is_some_and(|o| o.projection.is_some()))
+    {
+        return Err(CommandError::Refused(crate::projection::TO_PATHS.into()));
+    }
     for id in &texts {
         let o = object_mut(doc, *id)?;
         // Nothing is shaped: the geometry, its place and the cut options
@@ -802,7 +809,7 @@ command!(
     mutates: true,
     params: IdsParams,
     run: run_text_to_paths,
-    description: "Makes text objects (see object.text) and basic shapes (see object.add_basic_shape) plain SVG objects, in one undo step (the window's Convert to paths): each keeps its geometry, place, size and cut options, so it cuts the same lines as before, but its words, font and settings (a shape's width, height, corners, sides, points or depth) can no longer change. Its source keeps the letters' outlines or the shape's path and is named \"<name>.svg\". From then on it is an object like any imported drawing: the shape commands (object.shapes, shape.*) and object.break_apart work on it, a resize changes its scale, and object.set_cut_options can change its strokes and cut mode (a text's paths stay cut once along their middle, strokes centre_line, and a line stays in all_lines with strokes centre_line, until that changes). Nothing is shaped, so the font need not be installed and FlatCraft need not have found the fonts of this computer yet. ids: objects or groups (a group stands for every object in it); an empty list means the current selection. Objects that are neither texts nor basic shapes are passed by; refused with \"{id} is not a text or a shape\" when none of them is one. A linked copy (see object.copies) leaves its set of linked copies: the others stay texts or shapes and stay linked to each other. A text or shape in an Auto-copy group (see group.auto_copy) is refused with \"The copies of an Auto-copy group stay linked. Turn it into a normal group or ungroup it first to unlink them.\". Returns {ids: [the objects converted]}.",
+    description: "Makes text objects (see object.text) and basic shapes (see object.add_basic_shape) plain SVG objects, in one undo step (the window's Convert to paths): each keeps its geometry, place, size and cut options, so it cuts the same lines as before, but its words, font and settings (a shape's width, height, corners, sides, points or depth) can no longer change. Its source keeps the letters' outlines or the shape's path and is named \"<name>.svg\". From then on it is an object like any imported drawing: the shape commands (object.shapes, shape.*) and object.break_apart work on it, a resize changes its scale, and object.set_cut_options can change its strokes and cut mode (a text's paths stay cut once along their middle, strokes centre_line, and a line stays in all_lines with strokes centre_line, until that changes). Nothing is shaped, so the font need not be installed and FlatCraft need not have found the fonts of this computer yet. ids: objects or groups (a group stands for every object in it); an empty list means the current selection. Objects that are neither texts nor basic shapes are passed by; refused with \"{id} is not a text or a shape\" when none of them is one. A linked copy (see object.copies) leaves its set of linked copies: the others stay texts or shapes and stay linked to each other. A projection (see object.project) follows its original's shape, so one among them is refused with \"A projection follows its original's shape, so it cannot be converted to paths. Convert the original, or detach the projection from it first.\". A text or shape in an Auto-copy group (see group.auto_copy) is refused with \"The copies of an Auto-copy group stay linked. Turn it into a normal group or ungroup it first to unlink them.\". Returns {ids: [the objects converted]}.",
 );
 
 // ---------------------------------------------------------------- fonts.list

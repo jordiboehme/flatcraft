@@ -20,6 +20,10 @@ use crate::session::{CommandError, Origin, Session};
 
 /// Why `object.set_basic_shape` refuses objects that are no basic shapes.
 pub const NOT_A_SHAPE: &str = "Select a shape first: only shapes have these settings.";
+/// Why `object.reload` and `object.relink` refuse a basic shape;
+/// `{name}` is its name.
+pub const SHAPE_NO_FILE: &str =
+    "{name} is a shape drawn in FlatCraft. It has no file to reload or relink.";
 /// Why `ends_mm` is refused for anything but one line on its own.
 pub const ENDS_FOR_ONE_LINE: &str = "ends_mm moves the two ends of one line.";
 
@@ -290,16 +294,21 @@ pub struct SetBasicShapeParams {
     pub settings: Option<SettingsParam>,
     /// The two ends of one line on the mat, [[x, y], [x, y]] in mm: the line then runs between them. Not with settings.
     pub ends_mm: Option<[[f64; 2]; 2]>,
+    /// true: every polygon or star named stays regular. After the settings are taken, its height becomes its width divided by the width-to-height ratio of its regular shape (with its new sides, points or depth); its width stays. Other kinds pass it by. With settings only.
+    pub keep_regular: Option<bool>,
 }
 
 /// The basic shapes among `given`, refused with [`NOT_A_SHAPE`] when there
-/// are none.
+/// are none. A projection stands for its original, which it follows: the
+/// settings change there, each original once.
 fn shapes_among(doc: &Document, given: &[ObjectId]) -> Result<Vec<ObjectId>, CommandError> {
-    let named: Vec<ObjectId> = given
-        .iter()
-        .copied()
-        .filter(|id| doc.get(*id).is_some_and(|o| o.basic_shape.is_some()))
-        .collect();
+    let mut named: Vec<ObjectId> = Vec::new();
+    for id in given {
+        let id = crate::projection::redirect_one(doc, *id);
+        if doc.get(id).is_some_and(|o| o.basic_shape.is_some()) && !named.contains(&id) {
+            named.push(id);
+        }
+    }
     if named.is_empty() {
         return Err(CommandError::Refused(NOT_A_SHAPE.into()));
     }
@@ -325,7 +334,9 @@ fn run_set(s: &mut Session, p: SetBasicShapeParams, _: Origin) -> Result<Value, 
     match (&p.settings, p.ends_mm) {
         (Some(_), Some(_)) => Err(CommandError::Refused(ENDS_FOR_ONE_LINE.into())),
         (None, Some(ends)) => set_ends(s, &named, ends),
-        (Some(settings), None) => set_settings(s, &named, settings),
+        (Some(settings), None) => {
+            set_settings(s, &named, settings, p.keep_regular.unwrap_or(false))
+        }
         (None, None) => Err(CommandError::InvalidParams(
             "give settings or ends_mm".into(),
         )),
@@ -333,10 +344,13 @@ fn run_set(s: &mut Session, p: SetBasicShapeParams, _: Origin) -> Result<Value, 
 }
 
 /// Gives every shape of `named` the settings `p`, all or nothing.
+/// With `keep_regular`, every polygon or star also gets the height that
+/// keeps it regular at its width.
 fn set_settings(
     s: &mut Session,
     named: &[ObjectId],
     p: &SettingsParam,
+    keep_regular: bool,
 ) -> Result<Value, CommandError> {
     let doc = &mut s.doc_mut().document;
     // Every shape is checked before any changes.
@@ -347,7 +361,12 @@ fn set_settings(
             .and_then(|o| o.basic_shape.as_ref())
             .expect("a basic shape");
         check_keys(old.kind(), p)?;
-        next.push(with_settings(old, p)?);
+        let new = with_settings(old, p)?;
+        next.push(if keep_regular {
+            made_regular(new)?
+        } else {
+            new
+        });
     }
     for (id, new) in named.iter().zip(next) {
         let Some(o) = doc.get_mut(*id) else { continue };
@@ -361,6 +380,35 @@ fn set_settings(
         super::bridge::spread(doc, *id);
     }
     Ok(json!({ "ids": ids_json(named) }))
+}
+
+/// `shape` as high as its regular shape at its width, when it is a polygon
+/// or star; any other kind as it is. Checked against its limits again.
+fn made_regular(mut shape: BasicShape) -> Result<BasicShape, CommandError> {
+    let kind = shape.kind();
+    let (n, depth) = match shape {
+        BasicShape::Polygon { sides, .. } => (sides, 0.0),
+        BasicShape::Star { points, depth, .. } => (points, depth),
+        _ => return Ok(shape),
+    };
+    let aspect = regular_aspect(kind, n, depth);
+    if let BasicShape::Polygon {
+        width_mm,
+        height_mm,
+        ..
+    }
+    | BasicShape::Star {
+        width_mm,
+        height_mm,
+        ..
+    } = &mut shape
+        && aspect.is_finite()
+        && aspect > 0.0
+    {
+        *height_mm = *width_mm / aspect;
+    }
+    shape.check().map_err(CommandError::Refused)?;
+    Ok(shape)
 }
 
 /// The two ends of the line `o` on the mat, `None` for any other object.
@@ -420,5 +468,5 @@ command!(
     mutates: true,
     params: SetBasicShapeParams,
     run: run_set,
-    description: "Changes basic shapes made with object.add_basic_shape, in one undo step. Parameters: id (one shape) or ids (several shapes or groups; a group stands for every object in it), not both; neither means the current selection. Objects among them that are not basic shapes are passed by. Then either settings ({width_mm, height_mm, length_mm, corner_radius_mm, sides, points, depth}, with the meanings, ranges and refusals of object.add_basic_shape; what is left out stays) for every shape named, all or nothing, each keeping its centre on the mat; or ends_mm ([[x, y], [x, y]] in mm, on the mat) for one line on its own: its length, angle and place change together so it runs between the two points (the window's end handles send this). A resize changes the settings, never the scale, which stays 100 %. Linked copies (see object.copies) share the settings and change too, each keeping its own centre, turn and mirror. Every setting given must belong to the kind of every shape named. Refused: no basic shape among the objects (\"Select a shape first: only shapes have these settings.\"), a setting a shape's kind does not have (\"A {kind} has no {key}.\", for example \"A rectangle has no sides.\"), a value out of range (the texts of object.add_basic_shape; a corner radius: \"The corner radius is 0 to {max} mm for this shape.\"), ends_mm with settings, for more than one shape or for a shape that is not a line (\"ends_mm moves the two ends of one line.\"), two ends closer than 0.5 mm or farther than 3000 mm apart (\"A line stays between 0.5 and 3000 mm long.\"), and neither settings nor ends_mm given. Returns {ids: [the shapes named]}.",
+    description: "Changes basic shapes made with object.add_basic_shape, in one undo step. Parameters: id (one shape) or ids (several shapes or groups; a group stands for every object in it), not both; neither means the current selection. Objects among them that are not basic shapes are passed by. Then either settings ({width_mm, height_mm, length_mm, corner_radius_mm, sides, points, depth}, with the meanings, ranges and refusals of object.add_basic_shape; what is left out stays) for every shape named, all or nothing, each keeping its centre on the mat; or ends_mm ([[x, y], [x, y]] in mm, on the mat) for one line on its own: its length, angle and place change together so it runs between the two points (the window's end handles send this). A resize changes the settings, never the scale, which stays 100 %. Linked copies (see object.copies) share the settings and change too, each keeping its own centre, turn and mirror. A projection (see object.project) stands for its original: settings and ends_mm change the original, each once, and the projection follows it. keep_regular (with settings): true keeps every polygon or star named regular: after the settings are taken, its height becomes its width divided by the width-to-height ratio of its regular shape with its new sides, points or depth, each shape at its own width (the window's Keep regular sends it with Sides, Points and Depth); other kinds pass it by. Every setting given must belong to the kind of every shape named. Refused: no basic shape among the objects (\"Select a shape first: only shapes have these settings.\"), a setting a shape's kind does not have (\"A {kind} has no {key}.\", for example \"A rectangle has no sides.\"), a value out of range (the texts of object.add_basic_shape; a corner radius: \"The corner radius is 0 to {max} mm for this shape.\"), ends_mm with settings, for more than one shape or for a shape that is not a line (\"ends_mm moves the two ends of one line.\"), two ends closer than 0.5 mm or farther than 3000 mm apart (\"A line stays between 0.5 and 3000 mm long.\"), and neither settings nor ends_mm given. Returns {ids: [the shapes named]}.",
 );

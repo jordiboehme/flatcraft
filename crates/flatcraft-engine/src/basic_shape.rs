@@ -295,7 +295,8 @@ pub fn new_object(
 }
 
 /// Scales the settings of the basic shape `o`: width by `fx`, height by
-/// `fy`, a corner radius by the smaller of both, a line's length by `fx`.
+/// `fy`, a corner radius by the smaller of both (and at most the largest
+/// the new shape takes), a line's length by `fx`.
 /// The scale stays 1, so the size stays true millimetres; the geometry is
 /// built again. A scale outside the limits is refused and changes nothing.
 pub fn rescale(o: &mut Object, fx: f64, fy: f64) -> Result<(), String> {
@@ -343,6 +344,21 @@ pub fn rescale(o: &mut Object, fx: f64, fy: f64) -> Result<(), String> {
             *width_mm *= fx;
             *height_mm *= fy;
         }
+    }
+    // The largest radius of a polygon does not shrink in step with its
+    // shorter side, so a radius at the largest is cut down to the new one.
+    let max = next.max_corner_radius();
+    if let (
+        BasicShape::Rectangle {
+            corner_radius_mm, ..
+        }
+        | BasicShape::Polygon {
+            corner_radius_mm, ..
+        },
+        Some(max),
+    ) = (&mut next, max)
+    {
+        *corner_radius_mm = corner_radius_mm.min(max);
     }
     next.check()?;
     o.basic_shape = Some(next);

@@ -1004,3 +1004,202 @@ fn the_job_knows_a_shape() {
     assert!(of(id));
     assert!(!of(square));
 }
+
+// ---------------------------------------------------------------- projections, keep regular, files
+
+/// Projects the shape `id` into a new step; the projection.
+fn projected(s: &mut Session, id: u64) -> u64 {
+    let step = run(s, "steps.add", json!({}))["id"].as_u64().unwrap();
+    run(s, "object.project", json!({ "ids": [id], "step": step }))["projections"][0]
+        .as_u64()
+        .unwrap()
+}
+
+#[test]
+fn settings_on_a_projection_change_its_original() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = rectangle(&mut s, 40.0, 20.0, 0.0);
+    let p = projected(&mut s, id);
+    let before = undo_len(&s);
+    let r = run(
+        &mut s,
+        "object.set_basic_shape",
+        json!({ "ids": [p, id], "settings": { "width_mm": 70 } }),
+    );
+    assert_eq!(r["ids"], json!([id]), "the original, once");
+    assert_eq!(shape_of(&s, id).size(), (70.0, 20.0));
+    assert_eq!(
+        shape_of(&s, p).size(),
+        (70.0, 20.0),
+        "the projection follows"
+    );
+    assert_eq!(undo_len(&s), before + 1);
+}
+
+#[test]
+fn ends_of_a_projected_line_move_its_original() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = id_of(&add(
+        &mut s,
+        json!({ "kind": "line", "center_mm": [15, 0], "settings": { "length_mm": 30 } }),
+    ));
+    let p = projected(&mut s, id);
+    run(
+        &mut s,
+        "object.set_basic_shape",
+        json!({ "id": p, "ends_mm": [[0, 0], [0, 40]] }),
+    );
+    for at in [id, p] {
+        assert_eq!(
+            shape_of(&s, at),
+            BasicShape::Line { length_mm: 40.0 },
+            "{at}"
+        );
+        let o = s.doc().document.get(ObjectId(at)).unwrap();
+        assert!((o.transform.rotation_deg - 90.0).abs() < 1e-9, "{at}");
+        assert!(o.transform.center_mm.distance(Point::new(0.0, 20.0)) < 1e-9);
+    }
+}
+
+#[test]
+fn convert_to_paths_refuses_a_projection() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = rectangle(&mut s, 40.0, 20.0, 0.0);
+    let p = projected(&mut s, id);
+    let before = undo_len(&s);
+    let why = refused(&mut s, "object.text_to_paths", json!({ "ids": [p] }));
+    assert_eq!(why, flatcraft_engine::projection::TO_PATHS);
+    assert_eq!(
+        why,
+        "A projection follows its original's shape, so it cannot be converted to paths. Convert the original, or detach the projection from it first."
+    );
+    assert_eq!(undo_len(&s), before);
+    assert!(
+        s.doc()
+            .document
+            .get(ObjectId(p))
+            .unwrap()
+            .basic_shape
+            .is_some()
+    );
+}
+
+#[test]
+fn keep_regular_refits_each_shape_to_its_new_sides() {
+    let d = dirs();
+    let mut s = session(&d);
+    // A regular hexagon 50 mm wide and one 80 mm wide.
+    let a = id_of(&add(
+        &mut s,
+        json!({ "kind": "polygon", "center_mm": [60, 60],
+                "settings": { "width_mm": 50, "height_mm": 57.735 } }),
+    ));
+    let b = id_of(&add(
+        &mut s,
+        json!({ "kind": "polygon", "center_mm": [160, 60],
+                "settings": { "width_mm": 80, "height_mm": 92.376 } }),
+    ));
+    let before = undo_len(&s);
+    run(
+        &mut s,
+        "object.set_basic_shape",
+        json!({ "ids": [a, b], "settings": { "sides": 3 }, "keep_regular": true }),
+    );
+    assert_eq!(undo_len(&s), before + 1);
+    let (w, h) = shape_of(&s, a).size();
+    assert!(
+        (w - 50.0).abs() < 1e-9 && (h - 43.301).abs() < 0.01,
+        "{w} x {h}"
+    );
+    let (w, h) = shape_of(&s, b).size();
+    assert!(
+        (w - 80.0).abs() < 1e-9 && (h - 69.282).abs() < 0.01,
+        "{w} x {h}"
+    );
+    // A star keeps its regular shape when its depth changes.
+    let star = id_of(&add(
+        &mut s,
+        json!({ "kind": "star", "center_mm": [60, 160] }),
+    ));
+    run(
+        &mut s,
+        "object.set_basic_shape",
+        json!({ "id": star, "settings": { "points": 6, "depth": 0.3 }, "keep_regular": true }),
+    );
+    let (w, h) = shape_of(&s, star).size();
+    let a6 = flatcraft_core::basic_shape::regular_aspect(BasicKind::Star, 6, 0.3);
+    assert!((w / h - a6).abs() < 1e-9, "{w} x {h}");
+    // Without it the height stays.
+    run(
+        &mut s,
+        "object.set_basic_shape",
+        json!({ "id": a, "settings": { "sides": 6 } }),
+    );
+    assert!((shape_of(&s, a).size().1 - 43.301).abs() < 0.01);
+}
+
+#[test]
+fn object_scale_keeps_a_polygon_radius_at_most_the_largest() {
+    let d = dirs();
+    let mut s = session(&d);
+    let hex = BasicShape::Polygon {
+        width_mm: 50.0,
+        height_mm: 57.735,
+        sides: 6,
+        corner_radius_mm: 0.0,
+    };
+    let max = hex.max_corner_radius().unwrap();
+    let id = id_of(&add(
+        &mut s,
+        json!({ "kind": "polygon", "center_mm": [80, 80],
+                "settings": { "width_mm": 50, "height_mm": 57.735, "corner_radius_mm": max } }),
+    ));
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [id], "width_mm": 100, "keep_aspect": false }),
+    );
+    let shape = shape_of(&s, id);
+    let BasicShape::Polygon {
+        width_mm,
+        corner_radius_mm,
+        ..
+    } = shape
+    else {
+        panic!("not a polygon");
+    };
+    assert!((width_mm - 100.0).abs() < 1e-6, "{width_mm}");
+    let new_max = shape.max_corner_radius().unwrap();
+    assert!(
+        corner_radius_mm <= new_max + 1e-9,
+        "{corner_radius_mm} > {new_max}"
+    );
+    assert!(corner_radius_mm > 0.0);
+}
+
+#[test]
+fn reload_and_relink_refuse_a_shape() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = rectangle(&mut s, 40.0, 20.0, 0.0);
+    let file = d.out.path().join("square.svg");
+    std::fs::write(&file, SQUARE).unwrap();
+    let want = "Rectangle 1 is a shape drawn in FlatCraft. It has no file to reload or relink.";
+    assert_eq!(
+        refused(&mut s, "object.reload", json!({ "ids": [id] })),
+        want
+    );
+    assert_eq!(
+        refused(&mut s, "object.relink", json!({ "id": id, "path": file })),
+        want
+    );
+    // In a group, it is passed by.
+    let sq = import_svg(&mut s, "square", SQUARE);
+    let g = run(&mut s, "object.group", json!({ "ids": [id, sq] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    run(&mut s, "object.reload", json!({ "ids": [g] }));
+}
