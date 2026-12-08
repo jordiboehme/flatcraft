@@ -15,10 +15,10 @@ use egui::{Color32, Response, RichText, Sense, Ui, vec2};
 use flatcraft_core::numexpr::{Field, Kind as NumKind};
 use flatcraft_device::profile::MAX_SIZE_MM;
 use flatcraft_device::{
-    CornerModeSpec, GpglDialect, Grid, KnifeCompensation, MatTack, MaterialGroup, MaterialOverride,
-    MaterialProfile, Media, MediaField, MediaKind, PlotterProfile, PresetInfo, Protocol,
-    RingDirection, TransportSpec,
+    GpglDialect, Grid, KnifeCompensation, MaterialOverride, MaterialProfile, Media, MediaField,
+    MediaKind, PlotterProfile, PresetInfo, Protocol, RingDirection, TransportSpec,
 };
+use flatcraft_materials::facts::{CornerModeSpec, MatTack, MaterialGroup};
 
 use super::calc::{self, Number};
 use super::settings::set_name;

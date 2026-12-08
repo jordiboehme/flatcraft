@@ -14,9 +14,9 @@ use flatcraft_device::gpgl::{
     CheckedJob, CutSettings, EmitError, EmitPath, EmittedJob, GeometryKind, emit_job,
 };
 use flatcraft_device::{
-    CornerModeSpec, KnifeCompensation, MaterialProfile, MediaKind, PlotterProfile, SendReport,
-    TransportError,
+    KnifeCompensation, MaterialProfile, MediaKind, PlotterProfile, SendReport, TransportError,
 };
+use flatcraft_materials::facts::CornerModeSpec;
 use flatcraft_path::{
     AppliedCompensation, Compensation, CornerMode, CutPlan, HostSettings, PathRef,
     PipelineSettings, PlacedPath, PlanError, StrategySettings, Toolpath, ToolpathKind, knife,

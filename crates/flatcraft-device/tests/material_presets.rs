@@ -6,6 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use flatcraft_device::*;
+use flatcraft_materials::facts::{CornerModeSpec, MatTack, MaterialGroup};
 use tempfile::tempdir;
 
 /// The HTV tip: FlatCraft mirrors at cut time, so the tip never asks the

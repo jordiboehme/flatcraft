@@ -5,6 +5,7 @@ members = [
     "crates/flatcraft-import",
     "crates/flatcraft-path",
     "crates/flatcraft-sim",
+    "crates/flatcraft-materials",
     "crates/flatcraft-device",
     "crates/flatcraft-engine",
     "crates/flatcraft-mcp",

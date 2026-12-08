@@ -1364,7 +1364,7 @@ fn corner_mode_saves_to_user_material() {
     let m = st.material("user-my-paper").unwrap();
     assert_eq!(
         m.corner_mode,
-        flatcraft_device::CornerModeSpec::LiftOvershoot { overshoot_mm: 0.2 }
+        flatcraft_materials::facts::CornerModeSpec::LiftOvershoot { overshoot_mm: 0.2 }
     );
     let text =
         std::fs::read_to_string(dir.path().join("profiles/materials/user-my-paper.toml")).unwrap();
@@ -1509,16 +1509,19 @@ fn corner_mode_and_min_radius_override_per_plotter() {
         ]
     );
     let m = st.material("user-my-paper").unwrap();
-    assert_eq!(m.corner_mode, flatcraft_device::CornerModeSpec::Arc);
+    assert_eq!(
+        m.corner_mode,
+        flatcraft_materials::facts::CornerModeSpec::Arc
+    );
     let c = m.for_plotter("silhouette-cameo-2");
     assert_eq!(
         c.corner_mode,
-        flatcraft_device::CornerModeSpec::LiftOvershoot { overshoot_mm: 0.15 }
+        flatcraft_materials::facts::CornerModeSpec::LiftOvershoot { overshoot_mm: 0.15 }
     );
     assert_eq!(c.min_radius_mm, Some(0.7));
     assert_eq!(
         m.for_plotter("file-output-gpgl-cameo2").corner_mode,
-        flatcraft_device::CornerModeSpec::Arc
+        flatcraft_materials::facts::CornerModeSpec::Arc
     );
 }
 

@@ -1,0 +1,6 @@
+id = "fixture-heavy-card"
+type = "cardstock-heavy"
+brand = "Fixture"
+product = "Heavy Card"
+grammage_gsm = [250, 300]
+tips = "Stiffer than the usual heavy card."

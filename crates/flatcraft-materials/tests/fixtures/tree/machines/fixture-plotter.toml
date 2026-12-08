@@ -1,0 +1,26 @@
+id = "fixture-plotter"
+name = "Fixture Cutter 9000"
+brand = "Fixture"
+profiles = ["fixture-plotter"]
+blades = ["silhouette-ratchet"]
+mapping = "2026-12-01"
+
+[force]
+word = "force"
+range = [1, 40]
+anchors = [
+  { value = 5, grams = 30.0 },
+  { value = 20, grams = 140.0 },
+  { value = 40, grams = 300.0 },
+]
+source = "Made up for the tests"
+
+[speed]
+word = "speed"
+range = [1, 10]
+anchors = [
+  { value = 1, mm_s = 12.0 },
+  { value = 5, mm_s = 60.0 },
+  { value = 10, mm_s = 120.0 },
+]
+source = "Made up for the tests"

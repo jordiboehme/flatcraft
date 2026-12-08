@@ -1,0 +1,1 @@
+schema = 1     # the data schema this app reads; a higher value is refused with a clear message

@@ -1,0 +1,23 @@
+id = "adhesive-vinyl-permanent"
+name = "Adhesive vinyl (permanent)"
+group = "vinyl"
+aliases = ["permanent vinyl", "outdoor vinyl", "sign vinyl"]
+cut_intent = "kiss"
+thickness_um = [50, 110]
+backing = true
+cut_from_back = false
+mat_tack = "standard"
+overcut_mm = 0.5
+corner_mode = "Arc"
+track_enhancing = false
+reverse_alternate_passes = false
+tips = "Put it on the mat with the coloured side up and the paper backing down. Weed soon after the cut, while the lines are fresh, and lift the design with transfer tape."
+
+[[start]]
+machine = "silhouette-cameo-2"
+blade = "silhouette-ratchet"
+blade_depth = 1
+speed = 5
+force = 8
+passes = 1
+source = "Fixture value"

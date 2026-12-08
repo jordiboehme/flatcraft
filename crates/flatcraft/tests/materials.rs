@@ -442,7 +442,7 @@ fn the_new_texts_have_no_em_dash() {
     for t in texts {
         assert!(!t.contains('\u{2014}'), "{t}");
     }
-    for t in flatcraft_device::MatTack::ALL {
+    for t in flatcraft_materials::facts::MatTack::ALL {
         assert!(!materials::tack_text(t).contains('\u{2014}'));
     }
 }
@@ -505,7 +505,7 @@ fn every_group_heading_has_a_card() {
     let mut h = tall(&dir, &s);
     to_cut(&mut h);
     open_picker(&mut h);
-    for g in flatcraft_device::MaterialGroup::ALL {
+    for g in flatcraft_materials::facts::MaterialGroup::ALL {
         // The last heading sits below the popup's fold.
         h.get_by_label(g.label()).scroll_to_me();
         h.run_plan();
@@ -513,7 +513,10 @@ fn every_group_heading_has_a_card() {
         h.run_plan();
         assert!(shows(&h, materials::group_hint(g)), "{g:?}");
     }
-    assert!(materials::group_hint(flatcraft_device::MaterialGroup::IronOn).contains("mirrored"));
+    assert!(
+        materials::group_hint(flatcraft_materials::facts::MaterialGroup::IronOn)
+            .contains("mirrored")
+    );
 }
 
 #[test]
@@ -619,11 +622,11 @@ fn the_new_texts_name_no_brand() {
         Setting::PresetTips.card().into(),
         flatcraft::ui::settings::TIPS_HEADING.into(),
     ];
-    for g in flatcraft_device::MaterialGroup::ALL {
+    for g in flatcraft_materials::facts::MaterialGroup::ALL {
         texts.push(g.label().into());
         texts.push(materials::group_hint(g).into());
     }
-    for t in flatcraft_device::MatTack::ALL {
+    for t in flatcraft_materials::facts::MatTack::ALL {
         texts.push(materials::tack_text(t).into());
     }
     for text in &texts {

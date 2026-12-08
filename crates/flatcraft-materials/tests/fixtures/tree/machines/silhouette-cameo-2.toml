@@ -1,0 +1,26 @@
+id = "silhouette-cameo-2"
+name = "Silhouette Cameo 2"
+brand = "Silhouette"
+profiles = ["silhouette-cameo-2"]   # the plotter profiles that are this machine
+blades = ["silhouette-ratchet"]     # the first one is the default blade
+mapping = "2026-11-30"              # mapping id, changed by hand whenever the anchors change
+
+[force]
+word = "force"
+range = [1, 33]
+anchors = [
+  { value = 1, grams = 7.0 },
+  { value = 16, grams = 112.0 },
+  { value = 33, grams = 231.0 },
+]
+source = "About 7 g per unit from public sources, 2026-11-30"
+
+[speed]
+word = "speed"
+range = [1, 10]
+anchors = [
+  { value = 1, mm_s = 10.0 },
+  { value = 5, mm_s = 50.0 },
+  { value = 10, mm_s = 100.0 },
+]
+source = "Same as TimeModel::PROVISIONAL (docs/protocol/gpgl.md, open question 20) until timed"

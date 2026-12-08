@@ -1,0 +1,19 @@
+//! The material database: the data model, the embedded tree and the checks
+//! that keep it sound.
+
+pub mod database;
+pub mod facts;
+pub mod model;
+pub mod tuning;
+pub mod validate;
+
+pub use database::Database;
+pub use validate::DataError;
+
+/// The data schema this build reads. A tree with a higher schema is refused.
+pub const SCHEMA: u32 = 1;
+
+/// The shipped `materials/` tree, embedded by `build.rs`: relative path and text.
+pub(crate) mod shipped {
+    include!(concat!(env!("OUT_DIR"), "/shipped.rs"));
+}

@@ -19,6 +19,7 @@ bench = []
 
 [dependencies]
 flatcraft-core = { path = "../flatcraft-core" }
+flatcraft-materials = { path = "../flatcraft-materials" }
 flatcraft-device = { path = "../flatcraft-device" }
 flatcraft-import = { path = "../flatcraft-import" }
 flatcraft-path = { path = "../flatcraft-path" }

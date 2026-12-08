@@ -1,6 +1,7 @@
 use std::fs;
 
 use flatcraft_device::*;
+use flatcraft_materials::facts::CornerModeSpec;
 use kurbo::Rect;
 use tempfile::tempdir;
 

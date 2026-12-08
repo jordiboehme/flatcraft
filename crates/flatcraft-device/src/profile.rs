@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use flatcraft_core::geometry::RingDirection;
+use flatcraft_materials::facts::{CornerModeSpec, MatTack, MaterialGroup};
 use kurbo::{Point, Rect};
 use serde::{Deserialize, Serialize};
 
@@ -543,20 +544,6 @@ pub struct MaterialOverride {
     pub min_radius_mm: Option<f64>,
 }
 
-/// What host knife compensation does at a sharp corner of this material.
-/// In files: `corner_mode = "Arc"` or
-/// `corner_mode = { LiftOvershoot = { overshoot_mm = 0.1 } }`.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-pub enum CornerModeSpec {
-    /// The blade swivels around the corner point while it stays down.
-    #[default]
-    Arc,
-    /// The blade cuts `overshoot_mm` past the corner, lifts, and starts the
-    /// next line fresh. Only where the overshoot lands in waste; every other
-    /// corner gets the arc.
-    LiftOvershoot { overshoot_mm: f64 },
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MaterialProfile {
     pub id: String,
@@ -619,66 +606,6 @@ pub struct MaterialProfile {
 
 fn backing_default() -> bool {
     true
-}
-
-/// The groups of the material picker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MaterialGroup {
-    /// Adhesive vinyl on a backing sheet.
-    Vinyl,
-    /// Heat transfer vinyl, cut from the back.
-    IronOn,
-    /// Paper, cardstock, kraft, vellum and sticker paper.
-    PaperAndCard,
-    /// Films, clings, magnet sheets and every material without a group.
-    #[default]
-    Other,
-}
-
-impl MaterialGroup {
-    /// The picker order.
-    pub const ALL: [MaterialGroup; 4] = [
-        MaterialGroup::Vinyl,
-        MaterialGroup::IronOn,
-        MaterialGroup::PaperAndCard,
-        MaterialGroup::Other,
-    ];
-
-    /// The heading in the material picker.
-    pub fn label(self) -> &'static str {
-        match self {
-            MaterialGroup::Vinyl => "Vinyl",
-            MaterialGroup::IronOn => "Iron-on",
-            MaterialGroup::PaperAndCard => "Paper and card",
-            MaterialGroup::Other => "Film and other",
-        }
-    }
-}
-
-/// How sticky a cutting mat a material wants. A recommendation only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MatTack {
-    /// A light grip: thin paper and vellum come off without tearing.
-    Light,
-    /// The everyday grip for vinyl, iron-on and most card.
-    #[default]
-    Standard,
-    /// A strong grip for heavy card and stiff sheets that would shift.
-    Strong,
-}
-
-impl MatTack {
-    pub const ALL: [MatTack; 3] = [MatTack::Light, MatTack::Standard, MatTack::Strong];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            MatTack::Light => "Light",
-            MatTack::Standard => "Standard",
-            MatTack::Strong => "Strong",
-        }
-    }
 }
 
 impl MaterialProfile {

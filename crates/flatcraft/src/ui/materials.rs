@@ -4,8 +4,9 @@
 
 use crate::ui::metrics;
 use egui::{RichText, Ui};
-use flatcraft_device::{MatTack, MaterialGroup, MaterialProfile, ProfileStore, presets};
+use flatcraft_device::{MaterialProfile, ProfileStore, presets};
 use flatcraft_engine::cutlog::CutLog;
+use flatcraft_materials::facts::{MatTack, MaterialGroup};
 
 use super::Action;
 use super::inspector::blocks::HintButton;

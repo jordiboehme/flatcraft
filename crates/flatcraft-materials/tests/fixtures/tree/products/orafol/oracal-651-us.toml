@@ -1,0 +1,8 @@
+id = "orafol-oracal-651-us"
+type = "adhesive-vinyl-permanent"
+brand = "ORAFOL"
+product = "ORACAL 651"
+region = "us"
+aliases = ["oracal 651"]
+thickness_um = 63.5
+based_on = "orafol-oracal-651-eu"

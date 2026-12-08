@@ -1,0 +1,31 @@
+id = "cardstock-heavy"
+name = "Cardstock (heavy)"
+group = "paper_and_card"
+aliases = ["heavy cardstock"]
+cut_intent = "through"
+grammage_gsm = 270
+backing = false
+cut_from_back = false
+mat_tack = "strong"
+overcut_mm = 0.0
+corner_mode = "Arc"
+track_enhancing = false
+reverse_alternate_passes = false
+tips = "Use a strong grip mat and a fresh blade."
+
+[[start]]
+machine = "silhouette-cameo-2"
+blade = "silhouette-ratchet"
+blade_depth = 4
+speed = 3
+force = 20
+passes = 2
+source = "Fixture value"
+
+[[start]]
+machine = "fixture-plotter"
+blade = "silhouette-ratchet"
+speed = 3
+force = 25
+passes = 1
+source = "Fixture value"

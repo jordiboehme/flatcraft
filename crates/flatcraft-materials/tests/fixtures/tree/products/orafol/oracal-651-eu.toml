@@ -1,0 +1,17 @@
+id = "orafol-oracal-651-eu"
+type = "adhesive-vinyl-permanent"
+brand = "ORAFOL"
+product = "ORACAL 651"
+region = "eu"
+datasheet = "id3534"
+aliases = ["oracal 651", "orafol 651", "651 vinyl"]
+thickness_um = 70
+
+[[start]]
+machine = "silhouette-cameo-2"
+blade = "silhouette-ratchet"
+blade_depth = 1
+speed = 5
+force = 9
+passes = 1
+source = "Fixture value"

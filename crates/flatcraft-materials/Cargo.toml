@@ -1,0 +1,17 @@
+[package]
+name = "flatcraft-materials"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+build = "build.rs"
+
+[dependencies]
+flatcraft-core = { path = "../flatcraft-core" }
+serde = { workspace = true, features = ["derive"] }
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

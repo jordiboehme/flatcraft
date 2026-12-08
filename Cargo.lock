@@ -1448,6 +1448,7 @@ dependencies = [
  "flatcraft-device",
  "flatcraft-engine",
  "flatcraft-import",
+ "flatcraft-materials",
  "flatcraft-mcp",
  "flatcraft-path",
  "flatcraft-sim",
@@ -1488,6 +1489,7 @@ name = "flatcraft-device"
 version = "0.1.0"
 dependencies = [
  "flatcraft-core",
+ "flatcraft-materials",
  "kurbo",
  "proptest",
  "serde",
@@ -1507,6 +1509,7 @@ dependencies = [
  "flatcraft-device",
  "flatcraft-engine",
  "flatcraft-import",
+ "flatcraft-materials",
  "flatcraft-path",
  "flatcraft-sim",
  "flate2",
@@ -1545,6 +1548,16 @@ dependencies = [
  "unicode-bidi",
  "usvg",
  "visioncortex",
+]
+
+[[package]]
+name = "flatcraft-materials"
+version = "0.1.0"
+dependencies = [
+ "flatcraft-core",
+ "serde",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]
