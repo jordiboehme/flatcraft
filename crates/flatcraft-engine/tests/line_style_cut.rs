@@ -272,6 +272,8 @@ fn a_tear_off_line_is_no_neighbour() {
         c.iter()
             .any(|c| c == "objects_close" || c == "objects_overlap")
     };
+    // A new line starts as Fold: cut through first.
+    set_style(&mut s, line, LineStyle::Cut);
     assert!(
         codes(&mut s).contains(&"objects_overlap".to_string()),
         "a solid line across the square cuts into it"

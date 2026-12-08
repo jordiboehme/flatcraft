@@ -104,6 +104,20 @@ pub fn out_of_range(name: &str, r: ShapeRef, index: &ShapeIndex) -> String {
 /// basic shape, a picture not traced yet and an object without lines; `NotFound` when there is no
 /// such object.
 pub fn target(s: &Session, id: u64) -> Result<(ObjectId, ShapesView), CommandError> {
+    target_with(s, id, false)
+}
+
+/// [`target`] for the commands that list the lines or set their styles: a
+/// basic shape passes, since only its line styles change.
+pub fn target_for_styles(s: &Session, id: u64) -> Result<(ObjectId, ShapesView), CommandError> {
+    target_with(s, id, true)
+}
+
+fn target_with(
+    s: &Session,
+    id: u64,
+    basic_shape: bool,
+) -> Result<(ObjectId, ShapesView), CommandError> {
     let doc = &s.doc().document;
     let oid = ObjectId(id);
     if doc.group_node(oid).is_some() {
@@ -124,7 +138,7 @@ pub fn target(s: &Session, id: u64) -> Result<(ObjectId, ShapesView), CommandErr
     if o.text.is_some() {
         return Err(CommandError::Refused(crate::text::TEXT_NO_SHAPES.into()));
     }
-    if o.basic_shape.is_some() {
+    if o.basic_shape.is_some() && !basic_shape {
         return Err(CommandError::Refused(
             crate::basic_shape::CONVERT_FIRST.into(),
         ));
@@ -197,17 +211,17 @@ pub struct ShapesParams {
 }
 
 fn run_shapes(s: &mut Session, p: ShapesParams, _: Origin) -> Result<Value, CommandError> {
-    let (id, view) = target(s, p.id)?;
+    let (id, view) = target_for_styles(s, p.id)?;
     let o = s.doc().document.get(id).expect("target found it");
     let edits = o.shapes.as_ref().map_or(&[][..], |e| &e.edits[..]);
     let looked = RingEdits::new(&view.index, edits);
     let shapes: Vec<Value> = match p.at_mm {
         None => (1..=view.index.shapes.len())
-            .map(|n| shape_json(&view, &looked, n, None))
+            .map(|n| shape_json(o, &view, &looked, n, None))
             .collect(),
         Some([x, y]) => view
             .pick_at(Point::new(x, y), PICK_REACH_MM)
-            .map(|r| shape_json(&view, &looked, r.shape, r.hole))
+            .map(|r| shape_json(o, &view, &looked, r.shape, r.hole))
             .into_iter()
             .collect(),
     };
@@ -219,8 +233,15 @@ fn run_shapes(s: &mut Session, p: ShapesParams, _: Origin) -> Result<Value, Comm
     }))
 }
 
-/// Shape `n` (1-based) of `view` with its holes, or with only hole `only`.
-fn shape_json(view: &ShapesView, edits: &RingEdits, n: usize, only: Option<usize>) -> Value {
+/// Shape `n` (1-based) of `view` (the view of `o`) with its holes, or with
+/// only hole `only`.
+fn shape_json(
+    o: &Object,
+    view: &ShapesView,
+    edits: &RingEdits,
+    n: usize,
+    only: Option<usize>,
+) -> Value {
     let index = &view.index;
     let shape = &index.shapes[n - 1];
     let ring = |r: usize| &view.rings[r];
@@ -231,6 +252,7 @@ fn shape_json(view: &ShapesView, edits: &RingEdits, n: usize, only: Option<usize
             view.box_of(&[ring(r).at]).map(box_json),
         )
     };
+    let style = |r: usize| super::line_styles::ring_style_json(o, index, r);
     let holes: Vec<Value> = shape
         .holes
         .iter()
@@ -238,7 +260,13 @@ fn shape_json(view: &ShapesView, edits: &RingEdits, n: usize, only: Option<usize
         .filter(|(h, _)| only.is_none_or(|o| o == h + 1))
         .map(|(h, &r)| {
             let (edited, hidden, bounds) = flags(r);
-            json!({ "hole": h + 1, "bounds_mm": bounds, "edited": edited, "hidden": hidden })
+            json!({
+                "hole": h + 1,
+                "bounds_mm": bounds,
+                "edited": edited,
+                "hidden": hidden,
+                "line_style": style(r),
+            })
         })
         .collect();
     let outer = ring(shape.outer);
@@ -255,6 +283,7 @@ fn shape_json(view: &ShapesView, edits: &RingEdits, n: usize, only: Option<usize
         "area_mm2": round3(area),
         "edited": edited,
         "hidden": hidden,
+        "line_style": style(shape.outer),
         "holes": holes,
     })
 }
@@ -276,7 +305,7 @@ command!(
     mutates: false,
     params: ShapesParams,
     run: run_shapes,
-    description: "Lists the shapes inside one object (reads only). A shape is one closed outer line with its holes, or an open line; an island inside a hole is a shape of its own. Shapes are numbered from 1 in the order of the file or trace, holes from 1 in their shape; the shape commands take these numbers, and a retrace or reload can renumber them. With at_mm ([x, y] on the mat) only what a click there would pick is listed: on a line within 0.5 mm, the shape of that line, or the hole alone when it is a hole's line; else the shape whose fill holds the point, or the hole alone when the point is inside a hole; hidden shapes are picked too; nothing there gives shapes: []. Refused, and nothing changes, for a group id, a test pattern, a linked outline, a text (\"Text is edited as words. Convert it to paths first, then edit its shapes.\": object.text_to_paths), a basic shape (see object.add_basic_shape; \"Convert to paths to move parts of a shape.\": object.text_to_paths), a picture not traced yet and an object without lines. Returns {id, shapes: [{shape, kind: shape|line, bounds_mm: {x0,y0,x1,y1} (on the mat, where it is now, of its outer line; rounded to 0.001 mm), area_mm2 (inside its outer line, holes not taken off; 0 for a line; rounded to 0.001), edited (it has a change of its own: moved, resized, turned or hidden), hidden (not cut: hidden itself or with the shape or hole that holds it), holes: [{hole, bounds_mm, edited, hidden}] (with at_mm on a hole: only that hole)}], edited (how many shapes and holes have a change of their own), hidden (how many of them are hidden themselves)}.",
+    description: "Lists the shapes inside one object (reads only). A shape is one closed outer line with its holes, or an open line; an island inside a hole is a shape of its own. Shapes are numbered from 1 in the order of the file or trace, holes from 1 in their shape; the shape commands take these numbers, and a retrace or reload can renumber them. With at_mm ([x, y] on the mat) only what a click there would pick is listed: on a line within 0.5 mm, the shape of that line, or the hole alone when it is a hole's line; else the shape whose fill holds the point, or the hole alone when the point is inside a hole; hidden shapes are picked too; nothing there gives shapes: []. Refused, and nothing changes, for a group id, a test pattern, a linked outline, a text (\"Text is edited as words. Convert it to paths first, then edit its shapes.\": object.text_to_paths), a picture not traced yet and an object without lines. A basic shape (see object.add_basic_shape) is listed too, so its lines can get a style of their own (shape.set_line_style); moving, resizing, turning or hiding its shapes stays refused (\"Convert to paths to move parts of a shape.\": object.text_to_paths). Returns {id, shapes: [{shape, kind: shape|line, bounds_mm: {x0,y0,x1,y1} (on the mat, where it is now, of its outer line; rounded to 0.001 mm), area_mm2 (inside its outer line, holes not taken off; 0 for a line; rounded to 0.001), edited (it has a change of its own: moved, resized, turned or hidden), hidden (not cut: hidden itself or with the shape or hole that holds it), line_style (the style of its outer line: \"object\" when it has the object's style, else its own {kind, ...} with its lengths, see shape.set_line_style), holes: [{hole, bounds_mm, edited, hidden, line_style}] (with at_mm on a hole: only that hole)}], edited (how many shapes and holes have a change of their own), hidden (how many of them are hidden themselves)}.",
 );
 
 // ---------------------------------------------------------------- shape edits

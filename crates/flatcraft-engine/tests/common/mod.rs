@@ -263,6 +263,7 @@ pub fn id_call(cmd: &str, id: u64) -> Option<Value> {
         }
         "object.set_cut_options" => serde_json::json!({ "ids": [id], "mode": "all_lines" }),
         "object.set_keep" => serde_json::json!({ "ids": [id], "keep": "stencil" }),
+        "object.set_line_style" => serde_json::json!({ "ids": [id], "style": "fold" }),
         // A point on the sheet, away from every object of the test.
         "object.keep_at" => {
             serde_json::json!({ "ids": [id], "points": [{ "x_mm": 150.0, "y_mm": 150.0 }] })

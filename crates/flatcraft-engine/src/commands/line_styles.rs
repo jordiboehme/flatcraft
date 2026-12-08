@@ -1,0 +1,351 @@
+//! Line style commands: `object.set_line_style` sets how the lines of whole
+//! objects are cut, `shape.set_line_style` sets it for single lines inside
+//! one object (see [`flatcraft_core::line_style`] and
+//! [`crate::line_styles`]).
+
+use flatcraft_core::document::{Object, ObjectId};
+use flatcraft_core::line_style::{LineStyle, RingId};
+use flatcraft_core::shapes::{ShapeIndex, ShapeRef};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::shapes::{ShapeRefParam, out_of_range, target_for_styles};
+use super::{command, ids_json, resolve_ids};
+use crate::session::{CommandError, Origin, Session};
+use crate::shapes::view::index_now;
+
+/// Why `object.set_line_style` refuses a test pattern named alone.
+pub const PATTERN_STYLE: &str = "A test pattern is cut as it is, so its lines stay Cut.";
+
+/// A line style by its key.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StyleParam {
+    Cut,
+    Fold,
+    TearOff,
+    Dashed,
+    None,
+}
+
+/// A line style by its key, or `object` for the style of the object.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LineStyleParam {
+    Object,
+    Cut,
+    Fold,
+    TearOff,
+    Dashed,
+    None,
+}
+
+/// The lengths a command may give with a style.
+struct Lengths<'a> {
+    cut_mm: Option<f64>,
+    gap_mm: Option<f64>,
+    pattern_mm: Option<&'a [f64]>,
+    offset_mm: Option<f64>,
+}
+
+impl Lengths<'_> {
+    /// The names of the lengths given, in a fixed order.
+    fn given(&self) -> Vec<&'static str> {
+        [
+            ("cut_mm", self.cut_mm.is_some()),
+            ("gap_mm", self.gap_mm.is_some()),
+            ("pattern_mm", self.pattern_mm.is_some()),
+            ("offset_mm", self.offset_mm.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(name, set)| set.then_some(name))
+        .collect()
+    }
+}
+
+/// Refused: `name` (a style's name, or "The object's style") has no
+/// `length`.
+fn no_length(name: &str, length: &str) -> CommandError {
+    CommandError::Refused(format!(
+        "{name} has no {length}. cut_mm and gap_mm go with fold and tear_off, pattern_mm and offset_mm with dashed."
+    ))
+}
+
+/// The style `key` with the lengths given, the preset's where one is left
+/// out. Refused for a length the style does not have and for a value out
+/// of range.
+fn style_of(key: StyleParam, l: &Lengths) -> Result<LineStyle, CommandError> {
+    let mut style = match key {
+        StyleParam::Cut => LineStyle::Cut,
+        StyleParam::Fold => LineStyle::fold(),
+        StyleParam::TearOff => LineStyle::tear_off(),
+        StyleParam::Dashed => LineStyle::dashed(),
+        StyleParam::None => LineStyle::None,
+    };
+    let own: &[&str] = match key {
+        StyleParam::Cut | StyleParam::None => &[],
+        StyleParam::Fold | StyleParam::TearOff => &["cut_mm", "gap_mm"],
+        StyleParam::Dashed => &["pattern_mm", "offset_mm"],
+    };
+    if let Some(length) = l.given().into_iter().find(|g| !own.contains(g)) {
+        return Err(no_length(style.name(), length));
+    }
+    match &mut style {
+        LineStyle::Fold { cut_mm, gap_mm } | LineStyle::TearOff { cut_mm, gap_mm } => {
+            *cut_mm = l.cut_mm.unwrap_or(*cut_mm);
+            *gap_mm = l.gap_mm.unwrap_or(*gap_mm);
+        }
+        LineStyle::Dashed {
+            pattern_mm,
+            offset_mm,
+        } => {
+            if let Some(p) = l.pattern_mm {
+                *pattern_mm = p.to_vec();
+            }
+            *offset_mm = l.offset_mm.unwrap_or(*offset_mm);
+        }
+        LineStyle::Cut | LineStyle::None => {}
+    }
+    style.check().map_err(CommandError::Refused)?;
+    Ok(style)
+}
+
+/// How an exception names ring `ring` of `o` (whose base rings `index`
+/// holds): by its place in a basic shape, else by its key.
+pub(crate) fn ring_id(o: &Object, index: &ShapeIndex, ring: usize) -> RingId {
+    if o.basic_shape.is_some() {
+        RingId::Index(ring)
+    } else {
+        RingId::Ring(index.rings[ring].key)
+    }
+}
+
+/// The style of ring `ring` of `o` as replies give it: its exception's
+/// `{kind, ...}`, or `"object"` when it has the object's style. A text has
+/// the object's style only.
+pub(crate) fn ring_style_json(o: &Object, index: &ShapeIndex, ring: usize) -> Value {
+    if o.text.is_some() {
+        return json!("object");
+    }
+    o.line_styles
+        .get(&ring_id(o, index, ring))
+        .map_or_else(|| json!("object"), style_json)
+}
+
+/// A style as replies give it: `{kind, ...}` with its lengths.
+pub(crate) fn style_json(style: &LineStyle) -> Value {
+    serde_json::to_value(style).unwrap_or(Value::Null)
+}
+
+/// The exceptions of `o` for `document.state`: `[{shape: {shape, hole?},
+/// style}]`, in the order they were set. One whose ring is not there is
+/// left out; a text has none.
+pub(crate) fn exceptions_json(o: &Object) -> Value {
+    if o.line_styles.is_empty() || o.text.is_some() {
+        return json!([]);
+    }
+    let index = index_now(o);
+    let rows: Vec<Value> = o
+        .line_styles
+        .list
+        .iter()
+        .filter_map(|e| {
+            let ring = match e.at {
+                RingId::Index(i) => (i < index.rings.len()).then_some(i)?,
+                RingId::Ring(k) => index.rings.iter().position(|r| r.key == k)?,
+            };
+            Some(json!({ "shape": index.ref_of(ring), "style": style_json(&e.style) }))
+        })
+        .collect();
+    Value::Array(rows)
+}
+
+/// What every line style command says about the styles.
+macro_rules! styles_text {
+    () => {
+        "The styles: cut (the default: the whole line is cut through), fold (short cuts with gaps of material, to fold along; cut_mm 1 and gap_mm 2 unless given), tear_off (a perforation to tear along; cut_mm 2 and gap_mm 0.5 unless given), dashed (a pattern of dash, gap, dash, gap repeated along the line, for looks or as a file says; pattern_mm [3, 2] and offset_mm 0 unless given) and none (the line is not cut in this step; the canvas draws it faintly). Fold and tear_off fit a whole number of cuts and gaps between corners, stretching or shrinking them a little so each run ends cleanly: fold ends with material at both ends of a run, tear_off with a cut, and its two runs meet in one L-shaped cut through a corner. dashed is not fitted: the pattern runs from the start of the line round every corner, starting offset_mm into the pattern. Lengths are mm on the mat: cut_mm and gap_mm 0.1 to 100; pattern_mm 2 to 16 lengths, an even number, each 0.1 to 100; offset_mm any number. A cut shorter than the minimum dash (4 times the blade offset, 1 mm at the usual 0.25 mm) is made that long when it is cut, and document.check says so (dash_too_short). Merged outline and Visible outline make new outlines across objects, so only the object's own style applies there; the per-line styles stay saved and work again in Object outlines and All lines. Only lines that are cut through (cut) separate material: fold, tear_off, dashed and none lines hold it together, so weeding, floating islands and Auto bridges treat them as not cut. A pen step draws the styles too (a dashed guide line, none to leave a line out). Linked copies (see object.copies) share their styles and change in the same step; a projection (see object.project) keeps its own styles, apart from its original."
+    };
+}
+
+/// What every line style command refuses.
+macro_rules! refusals_text {
+    () => {
+        "a length the style does not have (\"{Style} has no {length}. cut_mm and gap_mm go with fold and tear_off, pattern_mm and offset_mm with dashed.\", for example \"Cut has no gap_mm. ...\"), a length out of range (\"A dash or gap is 0.1 to 100 mm long.\"), a pattern of the wrong size (\"A dash pattern has 2 to 16 lengths, an even number: dash, gap, dash, gap.\") and a length that is not a number (\"A line style length is not a number.\")"
+    };
+}
+
+// ---------------------------------------------------------------- object.set_line_style
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetLineStyleParams {
+    /// The objects (or groups) to change; empty means the current selection.
+    #[serde(default)]
+    pub ids: Vec<u64>,
+    /// cut, fold, tear_off, dashed or none.
+    pub style: StyleParam,
+    /// The length of each cut in mm, 0.1 to 100 (fold and tear_off; default 1 for fold, 2 for tear_off).
+    #[schemars(range(min = 0.1, max = 100))]
+    pub cut_mm: Option<f64>,
+    /// The length of each gap in mm, 0.1 to 100 (fold and tear_off; default 2 for fold, 0.5 for tear_off).
+    #[schemars(range(min = 0.1, max = 100))]
+    pub gap_mm: Option<f64>,
+    /// The dash pattern in mm, dash, gap, dash, gap: 2 to 16 lengths, an even number, each 0.1 to 100 (dashed; default [3, 2]).
+    #[schemars(inner(range(min = 0.1, max = 100)))]
+    pub pattern_mm: Option<Vec<f64>>,
+    /// How far into the pattern the line starts, in mm; a negative one counts back from its end (dashed; default 0).
+    pub offset_mm: Option<f64>,
+}
+
+fn run_set(s: &mut Session, p: SetLineStyleParams, _: Origin) -> Result<Value, CommandError> {
+    let style = style_of(
+        p.style,
+        &Lengths {
+            cut_mm: p.cut_mm,
+            gap_mm: p.gap_mm,
+            pattern_mm: p.pattern_mm.as_deref(),
+            offset_mm: p.offset_mm,
+        },
+    )?;
+    let given = resolve_ids(s, &p.ids)?;
+    let doc = &mut s.doc_mut().document;
+    let rest = super::bridge::without_bridges(doc, &given, super::bridge::NO_CUT)?;
+    let named: Vec<ObjectId> = rest
+        .into_iter()
+        .filter(|id| doc.get(*id).is_none_or(|o| o.test_pattern.is_none()))
+        .collect();
+    if named.is_empty() {
+        return Err(CommandError::Refused(PATTERN_STYLE.into()));
+    }
+    let mut done: Vec<ObjectId> = Vec::new();
+    for id in &named {
+        if done.contains(id) {
+            continue;
+        }
+        let o = super::object_mut(doc, *id)?;
+        o.line_style = style.clone();
+        o.line_styles.drop_equal_to(&style);
+        // Linked copies share the styles.
+        doc.spread_shared(*id);
+        for m in doc.members(*id) {
+            if !done.contains(&m) {
+                done.push(m);
+            }
+        }
+    }
+    Ok(json!({ "ids": ids_json(&done) }))
+}
+
+command!(
+    ObjectSetLineStyle,
+    id: "object.set_line_style",
+    title: "Line style",
+    mutates: true,
+    params: SetLineStyleParams,
+    run: run_set,
+    description: concat!(
+        "Sets the line style of whole objects: how their lines are cut, in one undo step. Parameters: ids (objects or groups; a group stands for every object in it; an empty list means the current selection), style (cut, fold, tear_off, dashed or none), and the lengths of the style: cut_mm and gap_mm (fold and tear_off), pattern_mm and offset_mm (dashed); a length left out takes the style's preset. ",
+        styles_text!(),
+        " Every line of the object gets the style, except the lines that have a style of their own (see shape.set_line_style); one of those that now equals the new style is dropped, so it follows the object from then on. A text takes a style for the whole text only. Bridges and test patterns are passed by (a bridge cuts nothing of its own, and a test pattern is cut as it is). Refused, and nothing changes: only bridges named (\"A bridge has no cut of its own. It changes the cuts of the shapes under it.\"), only test patterns, or test patterns and bridges, named (\"A test pattern is cut as it is, so its lines stay Cut.\"), ",
+        refusals_text!(),
+        ". Returns {ids: [the objects changed, their linked copies included]}."
+    ),
+);
+
+// ---------------------------------------------------------------- shape.set_line_style
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShapeSetLineStyleParams {
+    /// The object.
+    pub id: u64,
+    /// The lines to change, as object.shapes lists them: {shape} for a shape's outer line (or an open line), {shape, hole} for a hole.
+    pub shapes: Vec<ShapeRefParam>,
+    /// cut, fold, tear_off, dashed or none; object takes the lines back to the object's style.
+    pub style: LineStyleParam,
+    /// The length of each cut in mm, 0.1 to 100 (fold and tear_off; default 1 for fold, 2 for tear_off).
+    #[schemars(range(min = 0.1, max = 100))]
+    pub cut_mm: Option<f64>,
+    /// The length of each gap in mm, 0.1 to 100 (fold and tear_off; default 2 for fold, 0.5 for tear_off).
+    #[schemars(range(min = 0.1, max = 100))]
+    pub gap_mm: Option<f64>,
+    /// The dash pattern in mm, dash, gap, dash, gap: 2 to 16 lengths, an even number, each 0.1 to 100 (dashed; default [3, 2]).
+    #[schemars(inner(range(min = 0.1, max = 100)))]
+    pub pattern_mm: Option<Vec<f64>>,
+    /// How far into the pattern the line starts, in mm; a negative one counts back from its end (dashed; default 0).
+    pub offset_mm: Option<f64>,
+}
+
+fn run_shape_set(
+    s: &mut Session,
+    p: ShapeSetLineStyleParams,
+    _: Origin,
+) -> Result<Value, CommandError> {
+    let lengths = Lengths {
+        cut_mm: p.cut_mm,
+        gap_mm: p.gap_mm,
+        pattern_mm: p.pattern_mm.as_deref(),
+        offset_mm: p.offset_mm,
+    };
+    let key = match p.style {
+        LineStyleParam::Object => None,
+        LineStyleParam::Cut => Some(StyleParam::Cut),
+        LineStyleParam::Fold => Some(StyleParam::Fold),
+        LineStyleParam::TearOff => Some(StyleParam::TearOff),
+        LineStyleParam::Dashed => Some(StyleParam::Dashed),
+        LineStyleParam::None => Some(StyleParam::None),
+    };
+    let style = match key {
+        Some(k) => Some(style_of(k, &lengths)?),
+        None => match lengths.given().first() {
+            Some(length) => return Err(no_length("The object's style", length)),
+            None => None,
+        },
+    };
+    let (id, view) = target_for_styles(s, p.id)?;
+    if p.shapes.is_empty() {
+        return Err(CommandError::InvalidParams(
+            "give at least one shape in shapes; object.shapes lists them".into(),
+        ));
+    }
+    // Every named line on its own: an outer ring does not stand for its
+    // holes, and naming both sets both.
+    let mut rings: Vec<(ShapeRef, usize)> = Vec::with_capacity(p.shapes.len());
+    for r in &p.shapes {
+        let r = ShapeRef::from(*r);
+        let ring = view
+            .index
+            .ring_of(r)
+            .ok_or_else(|| CommandError::Refused(out_of_range(&view.name, r, &view.index)))?;
+        rings.push((r, ring));
+    }
+    rings.sort_unstable();
+    rings.dedup();
+    let doc = &mut s.doc_mut().document;
+    let o = super::object_mut(doc, id)?;
+    let object = o.line_style.clone();
+    for (_, ring) in &rings {
+        let at = ring_id(o, &view.index, *ring);
+        o.line_styles.set(at, style.clone(), &object);
+    }
+    doc.spread_shared(id);
+    let shapes: Vec<ShapeRef> = rings.into_iter().map(|(r, _)| r).collect();
+    let style = style.as_ref().map_or_else(|| json!("object"), style_json);
+    Ok(json!({ "id": id.0, "shapes": shapes, "style": style }))
+}
+
+command!(
+    ShapeSetLineStyle,
+    id: "shape.set_line_style",
+    title: "Line style of lines",
+    mutates: true,
+    params: ShapeSetLineStyleParams,
+    run: run_shape_set,
+    description: concat!(
+        "Sets the line style of single lines inside one object, in one undo step: they get a style of their own, apart from the object's (see object.set_line_style for the object's). Parameters: id (the object), shapes (the lines, as object.shapes numbers them: {shape} is the shape's outer line, or an open line, and only that line; {shape, hole} is one hole; naming a shape and its hole sets both), style (cut, fold, tear_off, dashed or none, or object: the lines take the object's style again and lose their own) and the lengths of the style: cut_mm and gap_mm (fold and tear_off), pattern_mm and offset_mm (dashed); a length left out takes the style's preset. A style equal to the object's is the same as object: the line keeps no style of its own. object.shapes and document.state list the styles of the lines. ",
+        styles_text!(),
+        " A line keeps its style through shape edits, Trace again and Reload while it can be found again; when it cannot, its style is reset to the object's and the reply of that command says so (line_styles_reset). Works inside a basic shape too (see object.add_basic_shape; its lines are found by their place, so a resize never loses a style). Refused, and nothing changes, for a group id, a test pattern, a bridge, a linked outline, a text (\"Text is edited as words. Convert it to paths first, then edit its shapes.\": object.text_to_paths; a text takes a style for the whole text with object.set_line_style), a picture not traced yet, an object without lines, an empty shapes list, a shape or hole that does not exist (\"There is no shape {n} in '{name}'. ...\"), ",
+        refusals_text!(),
+        ", and lengths with object (\"The object's style has no {length}. ...\"). Returns {id, shapes: [{shape, hole?}] (the lines set, sorted, each once), style ({kind, ...} with its lengths, or \"object\")}."
+    ),
+);

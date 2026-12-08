@@ -664,6 +664,8 @@ fn same_except_links_and(a: &Document, b: &Document, burst_end: bool) -> bool {
                 && x.bridge == y.bridge
                 && x.basic_shape == y.basic_shape
                 && x.shapes == y.shapes
+                && x.line_style == y.line_style
+                && x.line_styles == y.line_styles
         })
         && pairs().all(|(x, y)| {
             std::sync::Arc::ptr_eq(&x.geometry, &y.geometry) || x.geometry == y.geometry

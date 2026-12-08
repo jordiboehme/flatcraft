@@ -59,3 +59,4 @@ flatcraft-engine/src/bridge/follow.rs | || objects.iter().any(|x| x.id == *h && 
 flatcraft-engine/src/bridge/follow.rs | && a.cut_enabled == b.cut_enabled | 1 | Tells whether an object changed between two documents, so a bridge over it finds its hosts again; whether it is cut is then read from the derived JobObject.
 flatcraft-engine/src/bridge/follow.rs | if !objects.iter().any(|x| x.id == o.id && x.cut_enabled) { | 1 | A hidden or skipped bridge holds nothing when its hosts are found again: reads the derived JobObject value.
 flatcraft-engine/src/report.rs | if o.cut_enabled && status == crate::bridge::Status::NoWaste { | 1 | A hidden or skipped bridge is no unused bridge: reads the derived JobObject value.
+flatcraft-engine/src/cutgeom/dashes.rs | let bridged = o.cut_enabled | 1 | A JobObject (object_is_cut already): only a cut object has its dashes clipped to bridges, as for its other open cuts.

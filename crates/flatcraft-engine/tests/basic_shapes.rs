@@ -841,10 +841,9 @@ fn shape_commands_refuse_a_shape() {
         ),
         CONVERT_FIRST
     );
-    assert_eq!(
-        refused(&mut s, "object.shapes", json!({ "id": id })),
-        CONVERT_FIRST
-    );
+    // Listed, so its lines can get a style of their own.
+    let r = run(&mut s, "object.shapes", json!({ "id": id }));
+    assert_eq!(r["shapes"].as_array().unwrap().len(), 1, "{r}");
 }
 
 #[test]
@@ -856,6 +855,12 @@ fn a_line_cuts_once_whatever_the_cut_options() {
         &mut s,
         json!({ "kind": "line", "center_mm": [60, 60], "settings": { "length_mm": 30 } }),
     ));
+    // Cut through: a new line starts as Fold.
+    run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "cut" }),
+    );
     run(
         &mut s,
         "object.set_cut_options",

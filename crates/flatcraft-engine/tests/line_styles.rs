@@ -541,3 +541,408 @@ fn the_guard_leaves_a_line_it_cannot_tell() {
     assert_eq!(style_of_ring(obj(&s, id), O_HOLE), LineStyle::None);
     assert_eq!(cut_nowhere(&s.doc().document, ObjectId(id)), [O_HOLE]);
 }
+
+// ---------------------------------------------------------------- commands
+
+fn undo_len(s: &Session) -> usize {
+    s.doc().undo.undo_len()
+}
+
+/// The text of a refusal of `id`; panics when it runs or fails otherwise.
+fn refusal(s: &mut Session, id: &str, params: Value) -> String {
+    match s.execute(id, params, flatcraft_engine::session::Origin::User) {
+        Ok(v) => panic!("{id} was not refused: {v}"),
+        Err(flatcraft_engine::session::CommandError::Refused(why)) => why,
+        Err(e) => panic!("{id}: not a refusal: {e:?}"),
+    }
+}
+
+fn shape_style(s: &mut Session, id: u64, shapes: Value, style: &str) -> Value {
+    run(
+        s,
+        "shape.set_line_style",
+        json!({ "id": id, "shapes": shapes, "style": style }),
+    )
+}
+
+fn add_basic(s: &mut Session, kind: &str) -> u64 {
+    run(
+        s,
+        "object.add_basic_shape",
+        json!({ "kind": kind, "center_mm": [60, 60] }),
+    )["id"]
+        .as_u64()
+        .unwrap()
+}
+
+#[test]
+fn set_line_style_sets_and_keeps_presets() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "o", LETTER_O);
+    let before = undo_len(&s);
+    let r = run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "fold" }),
+    );
+    assert_eq!(r["ids"], json!([id]));
+    assert_eq!(obj(&s, id).line_style, LineStyle::fold());
+    assert_eq!(undo_len(&s), before + 1, "one undo step");
+
+    run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "tear_off", "gap_mm": 1.0 }),
+    );
+    assert_eq!(
+        obj(&s, id).line_style,
+        LineStyle::TearOff {
+            cut_mm: 2.0,
+            gap_mm: 1.0
+        },
+        "a missing length takes the preset"
+    );
+    run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "dashed", "pattern_mm": [4, 1, 1, 1], "offset_mm": 0.5 }),
+    );
+    assert_eq!(
+        obj(&s, id).line_style,
+        LineStyle::Dashed {
+            pattern_mm: vec![4.0, 1.0, 1.0, 1.0],
+            offset_mm: 0.5
+        }
+    );
+    run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "cut" }),
+    );
+    assert_eq!(obj(&s, id).line_style, LineStyle::Cut);
+
+    // A length the style does not have, and one out of range.
+    let why = refusal(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "cut", "gap_mm": 1.0 }),
+    );
+    assert!(why.contains("gap_mm"), "{why}");
+    let why = refusal(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "dashed", "pattern_mm": [1, 2, 3] }),
+    );
+    assert_eq!(why, flatcraft_core::line_style::PATTERN_RANGE);
+}
+
+#[test]
+fn set_line_style_drops_equal_exceptions() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "o", LETTER_O);
+    set_ring(&mut s, id, O_HOLE, LineStyle::fold());
+    set_ring(&mut s, id, 0, LineStyle::dashed());
+    run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "fold" }),
+    );
+    let o = obj(&s, id);
+    assert_eq!(o.line_style, LineStyle::fold());
+    assert_eq!(
+        o.line_styles.list.len(),
+        1,
+        "the Fold hole is the object now"
+    );
+    assert_eq!(style_of_ring(o, 0), LineStyle::dashed());
+    assert_eq!(style_of_ring(o, O_HOLE), LineStyle::fold());
+}
+
+#[test]
+fn set_line_style_is_shared_by_linked_copies() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "o", LETTER_O);
+    let r = run(
+        &mut s,
+        "object.copies",
+        json!({ "id": id, "count": 1, "linked": true }),
+    );
+    let copy = r["ids"][0].as_u64().unwrap();
+    let r = run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "none" }),
+    );
+    let mut ids: Vec<u64> = r["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [id, copy]);
+    assert_eq!(obj(&s, copy).line_style, LineStyle::None);
+
+    let before = undo_len(&s);
+    shape_style(&mut s, copy, json!([{ "shape": 1, "hole": 1 }]), "fold");
+    assert_eq!(undo_len(&s), before + 1, "one undo step");
+    assert_eq!(style_of_ring(obj(&s, id), O_HOLE), LineStyle::fold());
+}
+
+#[test]
+fn set_line_style_refuses_a_lone_pattern() {
+    let d = dirs();
+    let mut s = session(&d);
+    let pattern = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let why = refusal(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [pattern], "style": "fold" }),
+    );
+    assert_eq!(why, flatcraft_engine::commands::line_styles::PATTERN_STYLE);
+    let b = run(
+        &mut s,
+        "object.add_bridge",
+        json!({ "points_mm": [[10, 10], [20, 10]] }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let why = refusal(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [b], "style": "fold" }),
+    );
+    assert_eq!(why, flatcraft_engine::commands::bridge::NO_CUT);
+    // Named with something else, both are passed by.
+    let id = import_svg(&mut s, "o", LETTER_O);
+    let r = run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [pattern, b, id], "style": "fold" }),
+    );
+    assert_eq!(r["ids"], json!([id]));
+    assert_eq!(obj(&s, pattern).line_style, LineStyle::Cut);
+    assert_eq!(obj(&s, b).line_style, LineStyle::Cut);
+}
+
+#[test]
+fn shape_set_line_style_sets_one_hole() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "o", LETTER_O);
+    let before = undo_len(&s);
+    let r = shape_style(&mut s, id, json!([{ "shape": 1, "hole": 1 }]), "tear_off");
+    assert_eq!(r["id"], json!(id));
+    assert_eq!(r["shapes"], json!([{ "shape": 1, "hole": 1 }]));
+    assert_eq!(r["style"]["kind"], "tear_off");
+    assert_eq!(undo_len(&s), before + 1, "one undo step");
+    let o = obj(&s, id);
+    assert_eq!(style_of_ring(o, O_HOLE), LineStyle::tear_off());
+    assert_eq!(style_of_ring(o, 0), LineStyle::Cut);
+    let key = flatcraft_engine::shapes::view::index_now(o).rings[O_HOLE].key;
+    assert_eq!(o.line_styles.list[0].at, RingId::Ring(key));
+
+    let why = refusal(
+        &mut s,
+        "shape.set_line_style",
+        json!({ "id": id, "shapes": [{ "shape": 1, "hole": 2 }], "style": "fold" }),
+    );
+    assert!(why.starts_with("There is no hole 2"), "{why}");
+}
+
+#[test]
+fn shape_set_line_style_sets_an_outer_ring_and_its_hole() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "o", LETTER_O);
+    let r = shape_style(
+        &mut s,
+        id,
+        json!([{ "shape": 1 }, { "shape": 1, "hole": 1 }]),
+        "dashed",
+    );
+    assert_eq!(
+        r["shapes"],
+        json!([{ "shape": 1 }, { "shape": 1, "hole": 1 }])
+    );
+    let o = obj(&s, id);
+    assert_eq!(style_of_ring(o, 0), LineStyle::dashed());
+    assert_eq!(style_of_ring(o, O_HOLE), LineStyle::dashed());
+    // The outer ring alone leaves its hole as it is.
+    shape_style(&mut s, id, json!([{ "shape": 1 }]), "fold");
+    let o = obj(&s, id);
+    assert_eq!(style_of_ring(o, 0), LineStyle::fold());
+    assert_eq!(style_of_ring(o, O_HOLE), LineStyle::dashed());
+}
+
+#[test]
+fn shape_set_line_style_object_removes_the_exception() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "o", LETTER_O);
+    shape_style(&mut s, id, json!([{ "shape": 1, "hole": 1 }]), "fold");
+    assert_eq!(obj(&s, id).line_styles.list.len(), 1);
+    let before = undo_len(&s);
+    let r = shape_style(&mut s, id, json!([{ "shape": 1, "hole": 1 }]), "object");
+    assert_eq!(r["style"], "object");
+    assert!(obj(&s, id).line_styles.is_empty());
+    assert_eq!(undo_len(&s), before + 1, "one undo step");
+    // A style equal to the object's keeps no exception either.
+    shape_style(&mut s, id, json!([{ "shape": 1, "hole": 1 }]), "cut");
+    assert!(obj(&s, id).line_styles.is_empty());
+}
+
+#[test]
+fn shape_set_line_style_works_inside_a_basic_shape() {
+    let d = dirs();
+    let mut s = session(&d);
+    let star = add_basic(&mut s, "star");
+    shape_style(&mut s, star, json!([{ "shape": 1 }]), "none");
+    let o = obj(&s, star);
+    assert_eq!(o.line_styles.list[0].at, RingId::Index(0));
+    assert_eq!(style_of_ring(o, 0), LineStyle::None);
+    // A text still has no lines of its own to style.
+    let mut s = text_session(&d);
+    let t = run(
+        &mut s,
+        "object.text",
+        json!({ "text": "O", "at": { "x": 20.0, "y": 30.0 } }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let why = refusal(
+        &mut s,
+        "shape.set_line_style",
+        json!({ "id": t, "shapes": [{ "shape": 1 }], "style": "fold" }),
+    );
+    assert_eq!(why, flatcraft_engine::text::TEXT_NO_SHAPES);
+}
+
+#[test]
+fn object_shapes_lists_a_basic_shapes_rings() {
+    let d = dirs();
+    let mut s = session(&d);
+    let rect = add_basic(&mut s, "rectangle");
+    let r = run(&mut s, "object.shapes", json!({ "id": rect }));
+    let shapes = r["shapes"].as_array().unwrap();
+    assert_eq!(shapes.len(), 1, "{r}");
+    assert_eq!(shapes[0]["kind"], "shape");
+    let line = add_basic(&mut s, "line");
+    let r = run(&mut s, "object.shapes", json!({ "id": line }));
+    assert_eq!(r["shapes"][0]["kind"], "line");
+}
+
+#[test]
+fn shape_move_still_refuses_a_basic_shape() {
+    let d = dirs();
+    let mut s = session(&d);
+    let star = add_basic(&mut s, "star");
+    for (cmd, extra) in [
+        ("shape.move", json!({ "dx_mm": 1.0 })),
+        ("shape.scale", json!({ "factor": 2.0 })),
+        ("shape.rotate", json!({ "degrees": 10.0 })),
+        ("shape.hide", json!({})),
+    ] {
+        let mut p = json!({ "id": star, "shapes": [{ "shape": 1 }] });
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        assert_eq!(
+            refusal(&mut s, cmd, p),
+            flatcraft_engine::basic_shape::CONVERT_FIRST,
+            "{cmd}"
+        );
+    }
+}
+
+#[test]
+fn a_new_line_starts_as_fold() {
+    let d = dirs();
+    let mut s = session(&d);
+    let line = add_basic(&mut s, "line");
+    assert_eq!(obj(&s, line).line_style, LineStyle::fold());
+    let rect = add_basic(&mut s, "rectangle");
+    assert_eq!(obj(&s, rect).line_style, LineStyle::Cut);
+}
+
+#[test]
+fn document_state_lists_the_styles() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "o", LETTER_O);
+    let row = |s: &mut Session| {
+        run(s, "document.state", json!({}))["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["id"] == json!(id))
+            .unwrap()
+            .clone()
+    };
+    let o = row(&mut s);
+    assert_eq!(o["line_style"], json!({ "kind": "cut" }));
+    assert_eq!(o["line_styles"], json!([]));
+    run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "fold" }),
+    );
+    shape_style(&mut s, id, json!([{ "shape": 1, "hole": 1 }]), "none");
+    let o = row(&mut s);
+    assert_eq!(
+        o["line_style"],
+        json!({ "kind": "fold", "cut_mm": 1.0, "gap_mm": 2.0 })
+    );
+    assert_eq!(
+        o["line_styles"],
+        json!([{ "shape": { "shape": 1, "hole": 1 }, "style": { "kind": "none" } }])
+    );
+    // A basic shape's exception names its ring too.
+    let star = add_basic(&mut s, "star");
+    shape_style(&mut s, star, json!([{ "shape": 1 }]), "dashed");
+    let st = run(&mut s, "document.state", json!({}));
+    let row = st["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == json!(star))
+        .unwrap();
+    assert_eq!(row["line_styles"][0]["shape"], json!({ "shape": 1 }));
+    assert_eq!(row["line_styles"][0]["style"]["kind"], "dashed");
+}
+
+#[test]
+fn object_shapes_names_each_rings_style() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "fold" }),
+    );
+    shape_style(&mut s, id, json!([{ "shape": 1, "hole": 2 }]), "none");
+    shape_style(&mut s, id, json!([{ "shape": 3 }]), "tear_off");
+    let r = run(&mut s, "object.shapes", json!({ "id": id }));
+    let shapes = &r["shapes"];
+    assert_eq!(shapes[0]["line_style"], "object");
+    assert_eq!(shapes[0]["holes"][0]["line_style"], "object");
+    assert_eq!(
+        shapes[0]["holes"][1]["line_style"],
+        json!({ "kind": "none" })
+    );
+    assert_eq!(shapes[1]["line_style"], "object");
+    assert_eq!(
+        shapes[2]["line_style"],
+        json!({ "kind": "tear_off", "cut_mm": 2.0, "gap_mm": 0.5 })
+    );
+}
