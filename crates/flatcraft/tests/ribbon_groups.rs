@@ -115,7 +115,11 @@ fn pinning_two_actions_in_a_row_keeps_the_list_open() {
     let s = session(&dir);
     let a = import_square(&s);
     select(&s, &[a]);
-    let mut h = rig(&dir, s);
+    // Wide enough that Arrange keeps its buttons with two more pins.
+    let mut h = harness_sized(&dir, s, [1700.0, 900.0], 4, |app| app);
+    to_prepare(&mut h);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     show_tab(&mut h, "Layout");
     h.get_by_role_and_label(Role::Button, "Arrange").click();
     h.run_plan();

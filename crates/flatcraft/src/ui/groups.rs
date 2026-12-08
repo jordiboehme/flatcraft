@@ -587,7 +587,7 @@ fn pinned_buttons(ui: &mut Ui, mode: Mode, pins: &[&'static Tool], cx: &mut Cx) 
         if let Some(i) = split_of(t.act) {
             if !split_drawn[i] {
                 match SPLITS[i] {
-                    (Act::Shapes, _) => split_menu_button(ui, mode, cx),
+                    (Act::Shapes, _) => split_menu_button(ui, cx),
                     (main, more) => split_button(ui, mode, cx, main, more),
                 }
                 split_drawn[i] = true;
@@ -709,7 +709,7 @@ fn split_line(ui: &Ui, r: &Response) {
 /// clashes with that shape pinned on its own. The chevron, named "Shapes",
 /// lists the six shapes with their icons and keys; picking one starts its
 /// tool and makes it the main part.
-fn split_menu_button(ui: &mut Ui, mode: Mode, cx: &mut Cx) {
+fn split_menu_button(ui: &mut Ui, cx: &mut Cx) {
     let main = super::tools::by_act(Act::Shapes);
     let more = super::tools::by_act(Act::ShapesMenu);
     let last = cx.snap.shapes_last;
