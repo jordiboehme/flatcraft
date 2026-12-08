@@ -252,15 +252,21 @@ fn refuse_on_a_copy(doc: &Document, hosts: &[ObjectId]) -> Result<(), CommandErr
     }
 }
 
-/// [`Document::spread_shared`] of `id` that keeps every linked bridge in
-/// its place: a bridge's frame is its band, so a new width or new points
-/// change it, and each copy keeps its own placement of its local mm.
+/// [`Document::spread_shared`] of `id` that keeps every linked bridge and
+/// basic shape in its place: a bridge's frame is its band, so a new width
+/// or new points change it, and a basic shape's frame is its size; each
+/// copy keeps its own placement of its local mm.
 pub(crate) fn spread(doc: &mut Document, id: ObjectId) {
     let group = doc.get(id).and_then(|o| o.link_group);
     let placed: Vec<(ObjectId, kurbo::Affine)> = doc
         .objects
         .iter()
-        .filter(|o| o.id != id && o.bridge.is_some() && group.is_some() && o.link_group == group)
+        .filter(|o| {
+            o.id != id
+                && (o.bridge.is_some() || o.basic_shape.is_some())
+                && group.is_some()
+                && o.link_group == group
+        })
         .map(|o| (o.id, o.transform.affine(o.local_bounds)))
         .collect();
     doc.spread_shared(id);

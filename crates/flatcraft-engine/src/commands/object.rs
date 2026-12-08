@@ -2398,6 +2398,9 @@ fn scale_one(
                 (rw.unwrap_or(1.0), rh.unwrap_or(1.0))
             }
         };
+        if o.basic_shape.is_some() {
+            return scale_basic_shape(o, fx, fy);
+        }
         if fx == fy && is_text {
             return rescale_text(doc, id, fx, lib);
         } else if fx == fy {
@@ -2421,6 +2424,28 @@ fn scale_one(
         }
     }
     Ok(())
+}
+
+/// Scales the basic shape `o` by `fx` across and `fy` down the mat: its
+/// settings change (see [`crate::basic_shape::rescale`]) and its scale
+/// stays 1. Width and height apart need a turn by a multiple of 90
+/// degrees, as for any object.
+fn scale_basic_shape(o: &mut Object, fx: f64, fy: f64) -> Result<(), CommandError> {
+    let (lx, ly) = if fx == fy {
+        (fx, fy)
+    } else {
+        match odd_quarter(o.transform.rotation_deg) {
+            Some(true) => (fy, fx),
+            Some(false) => (fx, fy),
+            None => {
+                return Err(CommandError::InvalidParams(format!(
+                    "object {} is rotated by {} degrees; width and height can only be set separately at multiples of 90 degrees. Use keep_aspect or a factor",
+                    o.id.0, o.transform.rotation_deg
+                )));
+            }
+        }
+    };
+    crate::basic_shape::rescale(o, lx, ly).map_err(CommandError::Refused)
 }
 
 /// Scales the points of the bridge `o` (its scale stays 1, so its width
@@ -2667,6 +2692,9 @@ fn scale_group(
             if o.bridge.is_some() {
                 // Its points scale about their centre; its scale stays 1.
                 crate::bridge::object::rescale(o, sx, sy);
+            } else if o.basic_shape.is_some() {
+                // Its settings scale; its scale stays 1.
+                crate::basic_shape::rescale(o, sx, sy).map_err(CommandError::Refused)?;
             } else {
                 o.transform.scale_x *= sx;
                 o.transform.scale_y *= sy;
@@ -2722,7 +2750,7 @@ command!(
     mutates: true,
     params: ScaleParams,
     run: run_scale,
-    description: "Scales each object on its own (one undo step for all; a whole group counts as one object and scales as one piece about its own box), or with group true all of them as one group about one anchor of their common bounding box, so their layout stays (the canvas does this for a multi-selection). Either a uniform factor, or width_mm and/or height_mm for the placed bounding box in mm. keep_aspect (default true) scales uniformly: with one size given it follows that size, with both it fits inside them. With keep_aspect false only the given sides change; this needs a rotation that is a multiple of 90 degrees (with group, for every object, and linked copies in ids turned the same way). anchor (center, top_left, top_right, bottom_left, bottom_right, or the middle of one edge: top, bottom, left, right; default center) is the point of each bounding box that stays fixed. Origin the 0,0 of the grid printed on the mat, y down. With strokes on auto (see object.set_cut_options), scaling can move a stroke across the auto threshold (by default the blade's minimum feature size, 1.5 mm for a 0.25 mm blade) and change how it is cut. Linked copies (see object.copies) share the scale: scaling one scales all members of its group in the same undo step, and each other member keeps its own centre, rotation and mirror; a group with several members in ids scales once, by its first member there. A linked outline (see object.offset) scales through its sources: they scale as one piece, as a group does, and the outline is made again around them at its distance. factor, width_mm, height_mm and anchor apply to the box shown with the outline, so that box gets the size asked for (with a factor, it fits inside the factor times its size). An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. A whole Auto-arrange group (see group.auto_arrange) given alone resizes its frame by factor, width_mm or height_mm (keep_aspect and anchor as for a box); its objects keep their size and the group arranges them again. A group that holds an Auto-arrange or Auto-copy group, or ids with one and other things, is refused with \"An Auto-arrange group can only be scaled on its own. Select just the group, or the objects inside it.\" (an Auto-copy group: \"An Auto-copy group can only be scaled on its own. Select just the group, or one copy inside it.\") An object inside an Auto-arrange group scales on its own, and the group arranges again. Returns {ids}. A text (see object.text) scaled the same both ways (a factor, or keep_aspect) changes its size_mm instead of its scale: its letter spacing scales with it, its scale stays, and it is set again at the new size so its curves stay smooth (with its font missing, its saved outlines are scaled); a size outside 1 to 500 mm is refused with \"A text's size must stay between 1 and 500 mm.\", and a text whose font FlatCraft is still looking for with \"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\" (try again). Width and height changed apart stretch a text as any object. In an Auto-copy group (see group.auto_copy), scaling one object scales its linked copies in every copy too, and the group makes or removes copies to fit. Scaling a whole copy that is a group is refused, and so is a scale of one object of a group copy that moves its centre against the other objects (an anchor other than center, or a cut box not centred on the object), with \"The objects inside a copy keep their places. Change one object about its own centre, and every copy follows. To change a whole copy, turn the group into a normal group first.\" Scaling the whole Auto-copy group resizes its frame.",
+    description: "Scales each object on its own (one undo step for all; a whole group counts as one object and scales as one piece about its own box), or with group true all of them as one group about one anchor of their common bounding box, so their layout stays (the canvas does this for a multi-selection). Either a uniform factor, or width_mm and/or height_mm for the placed bounding box in mm. keep_aspect (default true) scales uniformly: with one size given it follows that size, with both it fits inside them. With keep_aspect false only the given sides change; this needs a rotation that is a multiple of 90 degrees (with group, for every object, and linked copies in ids turned the same way). anchor (center, top_left, top_right, bottom_left, bottom_right, or the middle of one edge: top, bottom, left, right; default center) is the point of each bounding box that stays fixed. Origin the 0,0 of the grid printed on the mat, y down. With strokes on auto (see object.set_cut_options), scaling can move a stroke across the auto threshold (by default the blade's minimum feature size, 1.5 mm for a 0.25 mm blade) and change how it is cut. Linked copies (see object.copies) share the scale: scaling one scales all members of its group in the same undo step, and each other member keeps its own centre, rotation and mirror; a group with several members in ids scales once, by its first member there. A linked outline (see object.offset) scales through its sources: they scale as one piece, as a group does, and the outline is made again around them at its distance. factor, width_mm, height_mm and anchor apply to the box shown with the outline, so that box gets the size asked for (with a factor, it fits inside the factor times its size). An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. A whole Auto-arrange group (see group.auto_arrange) given alone resizes its frame by factor, width_mm or height_mm (keep_aspect and anchor as for a box); its objects keep their size and the group arranges them again. A group that holds an Auto-arrange or Auto-copy group, or ids with one and other things, is refused with \"An Auto-arrange group can only be scaled on its own. Select just the group, or the objects inside it.\" (an Auto-copy group: \"An Auto-copy group can only be scaled on its own. Select just the group, or one copy inside it.\") An object inside an Auto-arrange group scales on its own, and the group arranges again. Returns {ids}. A text (see object.text) scaled the same both ways (a factor, or keep_aspect) changes its size_mm instead of its scale: its letter spacing scales with it, its scale stays, and it is set again at the new size so its curves stay smooth (with its font missing, its saved outlines are scaled); a size outside 1 to 500 mm is refused with \"A text's size must stay between 1 and 500 mm.\", and a text whose font FlatCraft is still looking for with \"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\" (try again). Width and height changed apart stretch a text as any object. A basic shape (see object.add_basic_shape) changes its settings instead of its scale, which stays 100 %: its width and height (a line its length) scale, and a corner radius scales by the smaller of the two factors, so it always still fits; a size outside 0.5 to 3000 mm is refused with \"A shape's width and height stay between 0.5 and 3000 mm.\" (a line: \"A line stays between 0.5 and 3000 mm long.\"), and a scale that changes only the height of a line with \"A line has no height. Change its length, or turn it.\" In an Auto-copy group (see group.auto_copy), scaling one object scales its linked copies in every copy too, and the group makes or removes copies to fit. Scaling a whole copy that is a group is refused, and so is a scale of one object of a group copy that moves its centre against the other objects (an anchor other than center, or a cut box not centred on the object), with \"The objects inside a copy keep their places. Change one object about its own centre, and every copy follows. To change a whole copy, turn the group into a normal group first.\" Scaling the whole Auto-copy group resizes its frame.",
 );
 
 // ---------------------------------------------------------------- rotate

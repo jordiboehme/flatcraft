@@ -2,6 +2,7 @@
 
 pub mod arrange;
 pub mod auto_group;
+pub mod basic_shape;
 pub mod bridge;
 pub mod check;
 pub mod clipboard;
