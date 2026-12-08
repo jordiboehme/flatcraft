@@ -25,7 +25,7 @@ pub struct Translated {
 }
 
 /// What a wanted physical value cannot reach.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub enum Clip {
     /// The machine tops out below what is wanted.
     Above { wants: f64, top: f64 },

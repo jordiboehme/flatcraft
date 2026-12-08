@@ -3,12 +3,14 @@
 
 pub mod database;
 pub mod facts;
+pub mod fit;
 pub mod layers;
 pub mod mapping;
 pub mod model;
 pub mod observe;
 pub mod own;
 pub mod record;
+pub mod suggest;
 pub mod tuning;
 pub mod validate;
 

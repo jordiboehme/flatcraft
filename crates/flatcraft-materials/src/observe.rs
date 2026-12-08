@@ -246,6 +246,17 @@ fn matches_key(record: &ResultRecord, cut: &RecordCut, key: &PoolKey) -> bool {
 /// The rated cuts of `material` (a product, or a type with all its products
 /// and the type-only reports), split by `key`.
 pub fn observations(ctx: &ObsContext, material: &MaterialRef, key: &PoolKey) -> Pool {
+    observations_except(ctx, material, key, None)
+}
+
+/// As [`observations`], but without the cuts of `exclude_product` (own cuts
+/// count for their canonical id). They are left out before the caps.
+pub fn observations_except(
+    ctx: &ObsContext,
+    material: &MaterialRef,
+    key: &PoolKey,
+    exclude_product: Option<&str>,
+) -> Pool {
     let reference = Measures::of(material);
     let has_reference = reference.thickness.is_some() || reference.grammage.is_some();
     let is_type = material.kind == Kind::Type;
@@ -266,6 +277,9 @@ pub fn observations(ctx: &ObsContext, material: &MaterialRef, key: &PoolKey) -> 
 
     for rec in ctx.own {
         let picked = ctx.materials.canonical(&rec.local.material);
+        if exclude_product == Some(picked) {
+            continue;
+        }
         let cut_material = ctx
             .materials
             .material(picked)
@@ -307,7 +321,7 @@ pub fn observations(ctx: &ObsContext, material: &MaterialRef, key: &PoolKey) -> 
             } else {
                 r.product.as_deref() == Some(material.id.as_str())
             };
-            if !belongs {
+            if !belongs || (exclude_product.is_some() && r.product.as_deref() == exclude_product) {
                 continue;
             }
             let cut_material = match &r.product {
