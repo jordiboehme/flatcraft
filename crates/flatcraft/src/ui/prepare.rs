@@ -559,6 +559,10 @@ pub struct PrepareState {
     /// The shape tool that is on and the shape it draws; `None` while
     /// none is (`super::shape_tool`).
     pub shape_tool: Option<super::shape_tool::Drawing>,
+    /// The Keep regular switch of the inspector's shape section: a typed
+    /// width of a polygon or star sets its height so it stays regular,
+    /// and back. On at first; never saved.
+    pub keep_regular: bool,
     /// The waste the Bridge tool previews against, and its worker.
     pub bridge_preview: super::bridge_preview::BridgePreview,
     /// The words typed on the canvas, while a text is being typed
@@ -790,6 +794,7 @@ impl Default for PrepareState {
             text_tool: false,
             bridge_tool: None,
             shape_tool: None,
+            keep_regular: true,
             bridge_preview: Default::default(),
             typing: None,
             text_preview: Default::default(),

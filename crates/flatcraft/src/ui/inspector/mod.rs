@@ -11,6 +11,7 @@
 //! selection changes, so the panel never jumps.
 
 pub mod auto_group;
+pub mod basic_shape;
 pub mod blocks;
 pub mod bridge;
 pub mod font_picker;

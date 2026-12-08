@@ -1509,7 +1509,7 @@ impl Tool {
                 .is_none()
                 .then_some("Select an object imported from a file first. Only those have a file to read again."),
             // Drawings among the texts are passed by.
-            Act::ConvertToPaths => (!any_text(snap, ids)).then_some(SELECT_A_TEXT),
+            Act::ConvertToPaths => (!any_convertible(snap, ids)).then_some(SELECT_A_TEXT),
             // An original and its outline are copied as one.
             Act::Copies | Act::RectangularPattern => {
                 if snap.copy_unit(ids).is_some() {
@@ -1882,20 +1882,22 @@ pub fn ungroup_plan(
 pub const RELEASE_CARD: &str = "Take the picked members out of their group: they stay where they are and act on their own again. The rest of the group stays together. A group left with one member is no group.";
 
 /// The `object.text_to_paths` of Convert to paths on `ids` (the
-/// ribbon, the context menu, the Object menu and the Text section).
+/// ribbon, the context menu, the Object menu, the Text section and the
+/// section of a basic shape).
 pub fn convert_to_paths_action(doc_id: u64, ids: &[u64]) -> Action {
     Action::run(doc_id, "object.text_to_paths", json!({ "ids": ids }))
 }
 
-/// Why Convert to paths is dimmed without a text.
-pub const SELECT_A_TEXT: &str = "Select a text first.";
+/// Why Convert to paths is dimmed without a text or a basic shape.
+pub const SELECT_A_TEXT: &str = "Select a text or a shape first.";
 
 /// Whether one of the objects `ids` (a group for all the objects in it)
-/// is a text.
-pub fn any_text(snap: &Snapshot, ids: &[u64]) -> bool {
-    ids.iter()
-        .flat_map(|id| snap.leaves_of(*id))
-        .any(|l| snap.object(l).is_some_and(|o| o.text.is_some()))
+/// is a text or a basic shape, which Convert to paths makes plain.
+pub fn any_convertible(snap: &Snapshot, ids: &[u64]) -> bool {
+    ids.iter().flat_map(|id| snap.leaves_of(*id)).any(|l| {
+        snap.object(l)
+            .is_some_and(|o| o.text.is_some() || o.basic_shape.is_some())
+    })
 }
 
 /// Whether `ids` holds objects and every one of them (in groups too) is

@@ -9,7 +9,7 @@ use common::*;
 
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, Pos2};
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::canvas::{CanvasView, HANDLE};
 use flatcraft::ui::prepare::SelectTool;
 use flatcraft::ui::shape_tool::{self, box_of, hint, line_of};
@@ -579,5 +579,316 @@ fn an_end_handle_has_its_card() {
             .next()
             .is_some(),
         "no card over the end handle"
+    );
+}
+
+// ---------------------------------------------------------------- inspector
+
+use flatcraft::ui::context_menu::{self, Item};
+use flatcraft::ui::inspector::basic_shape as section;
+use flatcraft_core::basic_shape::radius_range;
+use flatcraft_engine::basic_shape::{CONVERT_FIRST, LINE_CUT_FIXED};
+
+fn snap(h: &mut AppHarness) -> flatcraft::ui::prepare::Snapshot {
+    let ctx = h.ctx.clone();
+    flatcraft::ui::prepare::snapshot(app_mut(h), &ctx)
+}
+
+fn toasts(h: &AppHarness) -> Vec<String> {
+    app(h).ui.toasts.iter().map(|t| t.text.clone()).collect()
+}
+
+/// The nodes named `label` in the inspector (right of the canvas, below
+/// the ribbon).
+fn in_panel<'a>(h: &'a AppHarness, label: &'a str) -> Vec<egui_kittest::Node<'a>> {
+    let left = app(h).ui.prepare.canvas_rect.right();
+    let top = app(h).ui.prepare.canvas_rect.top();
+    h.query_all_by_label(label)
+        .filter(|n| n.rect().left() >= left && n.rect().top() >= top)
+        .collect()
+}
+
+/// The one node named `label` in the inspector, scrolled into view.
+fn panel_node<'a>(h: &'a mut AppHarness, label: &'a str) -> egui_kittest::Node<'a> {
+    {
+        let found = in_panel(h, label);
+        assert_eq!(found.len(), 1, "{label} in the panel");
+        found[0].scroll_to_me();
+    }
+    h.run_plan();
+    let mut found = in_panel(h, label);
+    assert_eq!(found.len(), 1, "{label} in the panel");
+    found.remove(0)
+}
+
+fn panel_disabled(h: &mut AppHarness, label: &str) -> bool {
+    panel_node(h, label).accesskit_node().is_disabled()
+}
+
+/// Whether hovering the row `label` of the inspector shows `text`.
+fn hover_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let before = h.query_all_by_label_contains(text).count();
+    panel_node(h, label).hover();
+    h.run_plan();
+    h.run_plan();
+    let shown = h.query_all_by_label_contains(text).count() > before;
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    shown
+}
+
+/// Types `value` into the inspector field `label` and presses Enter.
+fn type_in_panel(h: &mut AppHarness, label: &str, value: &str) {
+    panel_node(h, label).click();
+    h.run_plan();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_plan();
+    h.event(Event::Text(value.into()));
+    h.run_plan();
+    h.key_press(Key::Enter);
+    h.run_plan();
+}
+
+/// A basic shape of `kind` with `settings`, selected.
+fn a_shape(s: &SharedSession, kind: &str, settings: Value) -> u64 {
+    let r = run(
+        s,
+        "object.add_basic_shape",
+        json!({ "kind": kind, "center_mm": [60.0, 40.0], "settings": settings }),
+    );
+    let id = r["id"].as_u64().unwrap();
+    select(s, &[id]);
+    id
+}
+
+fn shape_of(s: &SharedSession, id: u64) -> Option<BasicShape> {
+    let g = s.lock().unwrap();
+    g.doc()
+        .document
+        .get(flatcraft_core::document::ObjectId(id))
+        .and_then(|o| o.basic_shape.clone())
+}
+
+#[test]
+fn the_section_shows_the_kinds_rows() {
+    assert_eq!(
+        section::rows(BasicKind::Line),
+        ["Length", "Convert to paths"]
+    );
+    assert_eq!(
+        section::rows(BasicKind::Rectangle),
+        ["Width", "Height", "Corner radius", "Convert to paths"]
+    );
+    assert_eq!(
+        section::rows(BasicKind::Star),
+        [
+            "Width",
+            "Height",
+            "Keep regular",
+            "Points",
+            "Depth",
+            "Convert to paths"
+        ]
+    );
+    for k in BasicKind::ALL {
+        assert_eq!(section::name(k), format!("{} section", k.name()));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let rect = a_shape(&s, "rectangle", json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let rect_of = |h: &AppHarness, label: &str| {
+        let found = in_panel(h, label);
+        assert_eq!(found.len(), 1, "{label} in the panel");
+        found[0].rect()
+    };
+    // The title is the kind's name, right before Cut.
+    let head = rect_of(&h, section::name(BasicKind::Rectangle));
+    let mut last = head.bottom() - 0.5;
+    for label in section::rows(BasicKind::Rectangle) {
+        let r = rect_of(&h, label);
+        assert!(r.top() >= last, "{label} follows: {r:?} after {last}");
+        last = r.top();
+    }
+    assert!(rect_of(&h, "Cut").top() > last);
+    assert!(in_panel(&h, "Points").is_empty());
+    // A star: its points and depth.
+    let star = a_shape(&s, "star", json!({}));
+    settle(&mut h);
+    assert!(in_panel(&h, section::name(BasicKind::Rectangle)).is_empty());
+    for label in ["Points", "Depth", "Keep regular"] {
+        assert_eq!(in_panel(&h, label).len(), 1, "{label}");
+    }
+    assert!(in_panel(&h, "Corner radius").is_empty());
+    // Two kinds at once: no section.
+    select(&s, &[rect, star]);
+    settle(&mut h);
+    for k in BasicKind::ALL {
+        assert!(in_panel(&h, section::name(k)).is_empty(), "{k:?}");
+    }
+}
+
+#[test]
+fn typing_sides_changes_the_polygon() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = a_shape(&s, "polygon", json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let before = undo_len(&s);
+    type_in_panel(&mut h, "Sides", "8");
+    settle(&mut h);
+    let Some(BasicShape::Polygon { sides, .. }) = shape_of(&s, id) else {
+        panic!("{:?}", shape_of(&s, id));
+    };
+    assert_eq!(sides, 8);
+    assert_eq!(undo_len(&s), before + 1);
+    // 13 sides are refused by the field: nothing changes.
+    type_in_panel(&mut h, "Sides", "13");
+    settle(&mut h);
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    let Some(BasicShape::Polygon { sides, .. }) = shape_of(&s, id) else {
+        panic!();
+    };
+    assert_eq!(sides, 8);
+    assert_eq!(undo_len(&s), before + 1);
+}
+
+#[test]
+fn keep_regular_sets_the_height() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = a_shape(&s, "polygon", json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    assert!(app(&h).ui.prepare.keep_regular, "on at first");
+    let before = undo_len(&s);
+    type_in_panel(&mut h, "Width", "60");
+    settle(&mut h);
+    let Some(BasicShape::Polygon {
+        width_mm,
+        height_mm,
+        ..
+    }) = shape_of(&s, id)
+    else {
+        panic!();
+    };
+    assert!(close(width_mm, 60.0, 1e-9), "{width_mm}");
+    assert!(close(height_mm, 69.282, 1e-3), "{height_mm}");
+    assert_eq!(undo_len(&s), before + 1);
+    // Back: the height sets the width.
+    type_in_panel(&mut h, "Height", "34.641");
+    settle(&mut h);
+    let Some(BasicShape::Polygon { width_mm, .. }) = shape_of(&s, id) else {
+        panic!();
+    };
+    assert!(close(width_mm, 30.0, 1e-3), "{width_mm}");
+    // Off: the width changes alone.
+    panel_node(&mut h, section::KEEP_REGULAR).click();
+    settle(&mut h);
+    assert!(!app(&h).ui.prepare.keep_regular);
+    type_in_panel(&mut h, "Width", "50");
+    settle(&mut h);
+    let Some(BasicShape::Polygon {
+        width_mm,
+        height_mm,
+        ..
+    }) = shape_of(&s, id)
+    else {
+        panic!();
+    };
+    assert!(close(width_mm, 50.0, 1e-9), "{width_mm}");
+    assert!(close(height_mm, 34.641, 1e-3), "{height_mm}");
+}
+
+#[test]
+fn a_too_big_radius_shows_the_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = a_shape(
+        &s,
+        "rectangle",
+        json!({ "width_mm": 40.0, "height_mm": 20.0 }),
+    );
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let before = undo_len(&s);
+    type_in_panel(&mut h, "Corner radius", "15");
+    settle(&mut h);
+    assert!(toasts(&h).contains(&radius_range(10.0)), "{:?}", toasts(&h));
+    assert_eq!(undo_len(&s), before);
+    type_in_panel(&mut h, "Corner radius", "4");
+    settle(&mut h);
+    let Some(BasicShape::Rectangle {
+        corner_radius_mm, ..
+    }) = shape_of(&s, id)
+    else {
+        panic!();
+    };
+    assert_eq!(corner_radius_mm, 4.0);
+}
+
+#[test]
+fn a_line_dims_cut_mode_and_strokes() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    a_line(&s);
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    for label in ["Cut mode", "Strokes"] {
+        assert!(panel_disabled(&mut h, label), "{label}");
+        assert!(hover_says(&mut h, label, LINE_CUT_FIXED), "{label}");
+    }
+    // A rectangle chooses them.
+    a_shape(&s, "rectangle", json!({}));
+    settle(&mut h);
+    assert!(!panel_disabled(&mut h, "Cut mode"));
+}
+
+#[test]
+fn convert_to_paths_works_on_a_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = a_shape(&s, "star", json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let sn = snap(&mut h);
+    let st = &app(&h).ui.prepare;
+    let all: Vec<Item> = context_menu::items(&sn, st, &[id])
+        .into_iter()
+        .flatten()
+        .collect();
+    assert!(all.contains(&Item::ConvertToPaths));
+    assert_eq!(Item::ConvertToPaths.why(&sn, st, &[id]), None);
+    assert!(hover_says(&mut h, section::CONVERT, section::CONVERT_CARD));
+    panel_node(&mut h, section::CONVERT).click();
+    settle(&mut h);
+    let info = run(&s, "document.state", json!({}));
+    let o = info["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == id)
+        .unwrap()
+        .clone();
+    assert_eq!(o["kind"], "svg", "{o}");
+    assert!(in_panel(&h, section::name(BasicKind::Star)).is_empty());
+}
+
+#[test]
+fn edit_shapes_is_dimmed_for_a_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = a_shape(&s, "heart", json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let sn = snap(&mut h);
+    let st = &app(&h).ui.prepare;
+    assert_eq!(Item::EditShapes.why(&sn, st, &[id]), Some(CONVERT_FIRST));
+    assert_eq!(
+        flatcraft::ui::inside::can_enter(&sn, &[id]),
+        Err(CONVERT_FIRST)
     );
 }

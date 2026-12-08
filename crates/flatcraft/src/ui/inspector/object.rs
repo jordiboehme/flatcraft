@@ -8,6 +8,9 @@
 //! - Shape, inside an object with shapes picked: Hidden and Reset shape
 //!   ([`shape`]). Inside, the heading reads "Object: <name>" and Position
 //!   and size is titled "Shape position and size".
+//! - The shape's settings, while only basic shapes of one kind are
+//!   selected: its size, corners, sides or points, and Convert to paths
+//!   ([`basic_shape`]).
 //! - Outline, for one linked outline on its own: its settings, Select
 //!   original and Detach ([`offset`]).
 //! - Cut: for one object with shapes, the Shapes line first (how many,
@@ -41,12 +44,15 @@ use super::super::theme::Tokens;
 use super::super::tools::{self, Act, AlignMode, AlignTo, Setting};
 use super::super::{Action, canvas, groups, keep_pick, metrics, report, ribbon};
 use super::auto_group;
+use super::basic_shape;
 use super::blocks::{self, HintButton, SourceValue};
 use super::job;
 use super::offset;
 use super::pattern;
 use super::shape;
 use super::text;
+use flatcraft_core::basic_shape::BasicKind;
+use flatcraft_engine::basic_shape::LINE_CUT_FIXED;
 use flatcraft_engine::commands::group::ReorderTo;
 use flatcraft_engine::commands::object::PATTERN_CUT_FIXED;
 use flatcraft_engine::text::CENTRE_CUT_FIXED;
@@ -99,6 +105,82 @@ pub const TEXT_SETTINGS: [(&str, &str); 11] = [
     (text::SECTION, text::ROWS[9]),
     (text::SECTION, text::ROWS[10]),
 ];
+
+/// The section of a basic shape, shown while the selection is only
+/// basic shapes of one kind: (kind, section id, accessible name of its
+/// header, which names the kind).
+pub const BASIC_SECTIONS: [(BasicKind, &str, &str); 6] = [
+    (
+        BasicKind::Line,
+        basic_shape::SECTION,
+        basic_shape::name(BasicKind::Line),
+    ),
+    (
+        BasicKind::Rectangle,
+        basic_shape::SECTION,
+        basic_shape::name(BasicKind::Rectangle),
+    ),
+    (
+        BasicKind::Ellipse,
+        basic_shape::SECTION,
+        basic_shape::name(BasicKind::Ellipse),
+    ),
+    (
+        BasicKind::Polygon,
+        basic_shape::SECTION,
+        basic_shape::name(BasicKind::Polygon),
+    ),
+    (
+        BasicKind::Star,
+        basic_shape::SECTION,
+        basic_shape::name(BasicKind::Star),
+    ),
+    (
+        BasicKind::Heart,
+        basic_shape::SECTION,
+        basic_shape::name(BasicKind::Heart),
+    ),
+];
+
+/// The rows of the section of a basic shape, by kind, for the
+/// reachability test.
+pub const BASIC_SETTINGS: [(BasicKind, &[(&str, &str)]); 6] = {
+    use basic_shape::{
+        CONVERT, CORNER_RADIUS, DEPTH_LABEL, HEIGHT, KEEP_REGULAR, LENGTH, POINTS_LABEL,
+        SECTION as S, SIDES_LABEL, WIDTH,
+    };
+    [
+        (BasicKind::Line, &[(S, LENGTH), (S, CONVERT)]),
+        (
+            BasicKind::Rectangle,
+            &[(S, WIDTH), (S, HEIGHT), (S, CORNER_RADIUS), (S, CONVERT)],
+        ),
+        (BasicKind::Ellipse, &[(S, WIDTH), (S, HEIGHT), (S, CONVERT)]),
+        (
+            BasicKind::Polygon,
+            &[
+                (S, WIDTH),
+                (S, HEIGHT),
+                (S, KEEP_REGULAR),
+                (S, SIDES_LABEL),
+                (S, CORNER_RADIUS),
+                (S, CONVERT),
+            ],
+        ),
+        (
+            BasicKind::Star,
+            &[
+                (S, WIDTH),
+                (S, HEIGHT),
+                (S, KEEP_REGULAR),
+                (S, POINTS_LABEL),
+                (S, DEPTH_LABEL),
+                (S, CONVERT),
+            ],
+        ),
+        (BasicKind::Heart, &[(S, WIDTH), (S, HEIGHT), (S, CONVERT)]),
+    ]
+};
 
 /// The title of Position and size inside an object: it shows the picked
 /// shapes.
@@ -365,6 +447,10 @@ pub fn panel(
     if text::shows(snap, &ids) {
         text::section(ui, &mut st.words_edit, snap, &ids, actions);
     }
+    // Only basic shapes of one kind: their settings come right before Cut.
+    if basic_shape::shows(snap, &ids) {
+        basic_shape::section(ui, &mut st.keep_regular, snap, &ids, actions);
+    }
     cut(ui, st, snap, actions);
     position(ui, st, snap, actions);
     arrange(ui, st, snap, show_debug, actions);
@@ -453,9 +539,20 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
         .all_bridges(&ids)
         .then_some(flatcraft_engine::commands::bridge::NO_CUT);
 
-    // A test pattern is always cut with All lines, and a linked outline
-    // along its line: their cut mode and strokes stay as they are.
+    // A test pattern is always cut with All lines, a line once along its
+    // length and a linked outline along its line: their cut mode and
+    // strokes stay as they are.
     let fixed = bridges_only
+        .or_else(|| {
+            snap.selected()
+                .any(|o| {
+                    matches!(
+                        o.basic_shape,
+                        Some(flatcraft_core::basic_shape::BasicShape::Line { .. })
+                    )
+                })
+                .then_some(LINE_CUT_FIXED)
+        })
         .or_else(|| {
             snap.selected()
                 .any(|o| o.test_pattern.is_some())

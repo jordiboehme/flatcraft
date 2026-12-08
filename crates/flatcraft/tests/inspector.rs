@@ -957,10 +957,17 @@ fn hint_card_fix_runs_existing_command() {
 /// most one fold away, can be scrolled into view in the inspector's
 /// column, and shows its card on hover.
 fn reachable_objects(h: &mut AppHarness, settings: &[(&str, &str)]) {
+    reachable_in(h, settings, &[]);
+}
+
+/// [`reachable_objects`], with the header names of `sections` looked up
+/// first (a section whose header is named by what it shows).
+fn reachable_in(h: &mut AppHarness, settings: &[(&str, &str)], sections: &[(&str, &str)]) {
     let window = h.ctx.content_rect();
     for &(section, label) in settings {
-        let title = object::SECTIONS
+        let title = sections
             .iter()
+            .chain(&object::SECTIONS)
             .chain(&object::INSIDE_SECTIONS)
             .chain(&object::TEXT_SECTIONS)
             .find(|(id, _)| *id == section)
@@ -1092,6 +1099,28 @@ fn every_text_setting_is_reachable() {
         open_right_panel(&mut h);
         reachable_objects(&mut h, &object::TEXT_SETTINGS);
         drop(s);
+    }
+}
+
+#[test]
+fn every_basic_shape_setting_is_reachable() {
+    for w in [900.0, 1920.0] {
+        for (kind, rows) in object::BASIC_SETTINGS {
+            let dir = tempfile::tempdir().unwrap();
+            let (s, mut h) = window(&dir, w, |s| {
+                s.lock().unwrap().prefs.panel_settings = PanelUser::None;
+                run(s, "object.add_basic_shape", json!({ "kind": kind.key() }));
+            });
+            wait_for_workers(&mut h);
+            open_right_panel(&mut h);
+            let header = object::BASIC_SECTIONS
+                .iter()
+                .find(|(k, _, _)| *k == kind)
+                .map(|(_, id, name)| (*id, *name))
+                .unwrap();
+            reachable_in(&mut h, rows, &[header]);
+            drop(s);
+        }
     }
 }
 
