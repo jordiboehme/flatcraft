@@ -167,6 +167,11 @@ pub const PLEX_CAP_HEIGHT: f32 = 0.698;
 pub const CANVAS_LABEL_MIN: f32 = 6.0;
 /// The largest font size a zoomed canvas label is drawn at, zoomed far in.
 pub const CANVAS_LABEL_MAX: f32 = 96.0;
+/// The distance between two dots of a None line on the canvas (a line
+/// not cut in its step).
+pub const NONE_DOT_SPACING: f32 = SPACE_4;
+/// The radius of a dot of a None line on the canvas.
+pub const NONE_DOT_RADIUS: f32 = 0.9;
 
 pub fn small() -> FontId {
     FontId::proportional(TEXT_SMALL)

@@ -16,6 +16,7 @@ use super::theme::Tokens;
 use super::{Action, fonts};
 use super::{auto_group, canvas_snap, context_menu, inside};
 use flatcraft_core::document::ObjectId;
+use flatcraft_core::line_style::LineStyle;
 use flatcraft_core::test_pattern::PatternSize;
 use flatcraft_engine::lasso::{self, Lasso, Outlines};
 
@@ -2185,8 +2186,8 @@ pub(crate) fn draw_objects(
                     painter.extend(egui::Shape::dotted_line(
                         &pts,
                         faint,
-                        NONE_DOT_SPACING,
-                        NONE_DOT_RADIUS,
+                        metrics::NONE_DOT_SPACING,
+                        metrics::NONE_DOT_RADIUS,
                     ));
                 }
                 continue;
@@ -2209,6 +2210,26 @@ pub(crate) fn draw_objects(
         let shapes = shape_drag
             .filter(|_| snap.inside.as_ref().is_some_and(|v| v.id == o.id))
             .zip(o.shape.ring_map.as_ref());
+        // Inside an object, its lines are drawn in their styles as soon as
+        // they change: a None line dotted, a fold, tear-off or dashed line
+        // as its dashes from the cut geometry once that is built for its
+        // style (till then, and while shapes are dragged, as drawn).
+        let styles = (as_cut && o.is_cut() && !faint)
+            .then_some(())
+            .filter(|()| snap.inside.as_ref().is_some_and(|v| v.id == o.id))
+            .and(o.line_styles.as_deref());
+        let style_of = |line: &super::prepare::Line| {
+            let rs = styles?;
+            Some(
+                rs.per_path
+                    .get(line.path)
+                    .and_then(|p| p.get(line.ring))
+                    .map_or(&rs.object, |(_, style)| style),
+            )
+        };
+        let dashes = cut
+            .filter(|_| styles.is_some() && shapes.is_none())
+            .and_then(|c| c.dash_lines(o));
         for line in &o.shape.lines {
             let place = match shapes {
                 Some(((rings, a), map))
@@ -2234,6 +2255,30 @@ pub(crate) fn draw_objects(
                 .iter()
                 .map(|p| view.mm_to_screen(place * *p))
                 .collect();
+            match style_of(line) {
+                Some(LineStyle::None) => {
+                    drawn.uncut += 1;
+                    let mut pts = pts;
+                    if line.closed
+                        && let Some(first) = pts.first().copied()
+                    {
+                        pts.push(first);
+                    }
+                    painter.extend(egui::Shape::dotted_line(
+                        &pts,
+                        cut_rgb.gamma_multiply(alpha * t.other_step_alpha),
+                        metrics::NONE_DOT_SPACING,
+                        metrics::NONE_DOT_RADIUS,
+                    ));
+                    continue;
+                }
+                Some(
+                    LineStyle::Fold { .. } | LineStyle::TearOff { .. } | LineStyle::Dashed { .. },
+                ) if dashes.is_some() => {
+                    continue;
+                }
+                _ => {}
+            }
             let stroke = Stroke::new(1.25, colour);
             if !o.is_cut() || faint {
                 let mut pts = pts;
@@ -2249,14 +2294,22 @@ pub(crate) fn draw_objects(
                 painter.add(egui::Shape::line(pts, stroke));
             }
         }
+        // The dashes of the lines left out above.
+        if let Some((moved, lines)) = dashes {
+            let place = drag.unwrap_or(kurbo::Affine::IDENTITY) * moved;
+            let stroke = Stroke::new(1.25, cut_rgb.gamma_multiply(alpha));
+            for line in lines.iter() {
+                let pts: Vec<Pos2> = line
+                    .points
+                    .iter()
+                    .map(|p| view.mm_to_screen(place * *p))
+                    .collect();
+                painter.add(egui::Shape::line(pts, stroke));
+            }
+        }
     }
     drawn
 }
-
-/// The distance between two dots of a None line, in points.
-const NONE_DOT_SPACING: f32 = 4.0;
-/// The radius of a dot of a None line, in points.
-const NONE_DOT_RADIUS: f32 = 0.9;
 
 /// The colour cut lines of the step colour `colour` are drawn in on the
 /// mat `mat_rgb`: colour 0 is the cut colour that reads on the mat

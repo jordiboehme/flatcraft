@@ -1085,3 +1085,57 @@ fn a_reload_that_loses_shapes_and_styles_says_both_in_one_notice() {
         .collect();
     assert_eq!(notes, vec![text]);
 }
+
+/// The painted lines in `r` in the colour `c`.
+fn paths_in_colour(h: &AppHarness, r: egui::Rect, c: egui::Color32) -> usize {
+    paths_in(h, r)
+        .iter()
+        .filter(|p| p.stroke.color == egui::epaint::ColorMode::Solid(c))
+        .count()
+}
+
+#[test]
+fn inside_an_object_lines_are_drawn_in_their_style_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = window(&dir, two_squares);
+    let view = known_view(&mut h, on_mat(&s, id, 60.0, 35.0));
+    wait_for_workers(&mut h);
+    inside_with(&mut h, id, 2);
+    let first = screen_rect(&h, &s, id, (20.0, 20.0), (50.0, 50.0));
+    let second = screen_rect(&h, &s, id, (70.0, 20.0), (100.0, 50.0));
+    let cut = app(&h).ui.prepare.canvas_drawn.cut_colour;
+    assert_eq!(paths_in_colour(&h, first, cut), 1);
+    assert_eq!(paths_in_colour(&h, second, cut), 1);
+    assert!(dots_in(&h, second).is_empty());
+
+    // The line menu sets the picked ring to None: dotted at once, still
+    // inside, the other ring as it was.
+    press_at(
+        &mut h,
+        view.mm_to_screen(on_mat(&s, id, 85.0, 35.0)),
+        PointerButton::Secondary,
+    );
+    click_sub(&mut h, line_style::ROW, Choice::None.name());
+    wait_for_workers(&mut h);
+    assert_eq!(snap(&mut h).inside.map(|v| v.id), Some(id), "still inside");
+    assert_eq!(paths_in_colour(&h, second, cut), 0, "no solid line");
+    assert!(dots_in(&h, second).len() > 20);
+    assert_eq!(paths_in_colour(&h, first, cut), 1, "the other ring");
+    assert!(dots_in(&h, first).is_empty());
+
+    // A fold shows its dashes, as outside.
+    run(
+        &s,
+        "shape.set_line_style",
+        json!({ "id": id, "shapes": [{ "shape": 1 }], "style": "fold" }),
+    );
+    wait_for_workers(&mut h);
+    let shown = app(&h).ui.prepare.cut_view.shown().cloned().unwrap();
+    let dashes = shown.geometry.per_object[&ObjectId(id)]
+        .iter()
+        .filter(|p| p.dash)
+        .count();
+    assert!(dashes > 8);
+    assert_eq!(paths_in_colour(&h, first, cut), dashes, "one line per dash");
+    assert!(dots_in(&h, second).len() > 20, "the None ring stays dotted");
+}

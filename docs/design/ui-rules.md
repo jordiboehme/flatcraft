@@ -48,6 +48,7 @@ shape of the lock or a caret) may keep a local constant next to its drawing.
 | Ribbon (`TAB_ROW`, `RIBBON_PAD`, `BIG_HEIGHT`, `GROUP_FOOTER`, `CUT_ROW`, ...) | as tuned | The ribbon and the Cut bar; see below. |
 | `PLEX_CAP_HEIGHT` | 0.698 | IBM Plex's cap height per point of font size: turns a label's height in mm on the canvas into a font size. |
 | `CANVAS_LABEL_MIN` / `CANVAS_LABEL_MAX` | 6 / 96 pt | The smallest and largest font size of a label drawn on the canvas; below the smallest it is left out. |
+| `NONE_DOT_SPACING` / `NONE_DOT_RADIUS` | 4 / 0.9 pt | The dots of a None line on the canvas (a line not cut in its step): their distance / their radius. |
 
 ### Off-grid values, on purpose
 

@@ -127,8 +127,9 @@ pub struct PieceLine {
     pub closed: bool,
 }
 
-/// The pieces of one object, flattened once.
-type Flat = (Arc<Vec<CutPiece>>, Arc<Vec<PieceLine>>);
+/// The pieces of one object, flattened once: all of them, and its dashes
+/// alone (the pieces marked `dash`).
+type Flat = (Arc<Vec<CutPiece>>, Arc<Vec<PieceLine>>, Arc<Vec<PieceLine>>);
 
 /// One None line as drawn (not cut in its step): a polyline in mat mm
 /// and the base ring it is (`None` for a line the cross-object modes
@@ -193,12 +194,16 @@ impl Shown {
             .map(|(id, pieces)| {
                 let old = before
                     .and_then(|b| b.lines.get(&id.0))
-                    .filter(|(p, _)| Arc::ptr_eq(p, pieces));
-                let flat = match old {
-                    Some((_, lines)) => lines.clone(),
-                    None => Arc::new(flatten(pieces)),
+                    .filter(|(p, _, _)| Arc::ptr_eq(p, pieces));
+                let (flat, dashes) = match old {
+                    Some((_, lines, dashes)) => (lines.clone(), dashes.clone()),
+                    None => {
+                        let dashes: Vec<CutPiece> =
+                            pieces.iter().filter(|p| p.dash).cloned().collect();
+                        (Arc::new(flatten(pieces)), Arc::new(flatten(&dashes)))
+                    }
                 };
-                (id.0, (pieces.clone(), flat))
+                (id.0, (pieces.clone(), flat, dashes))
             })
             .collect();
         let none = geometry
@@ -243,7 +248,7 @@ impl Shown {
                 None => Look::Plain,
                 Some(_) if dragged(o.id) && o.cut.mode.is_cross_object() => Look::Plain,
                 Some(d) => match (self.lines.get(&o.id), self.none.get(&o.id)) {
-                    (Some((pieces, lines)), none) if !lines.is_empty() => {
+                    (Some((pieces, lines, _)), none) if !lines.is_empty() => {
                         Look::Pieces(d, lines.clone(), pieces.len(), none.map(|(_, l)| l.clone()))
                     }
                     // Nothing cut here, but its None lines are drawn: it
@@ -338,6 +343,15 @@ impl Shown {
     pub fn none_lines(&self, o: &ObjView) -> Option<(kurbo::Affine, &Arc<Vec<NoneLine>>)> {
         let moved = self.placed.get(&o.id)?.moved(o)?;
         Some((moved, &self.none.get(&o.id)?.1))
+    }
+
+    /// The dashes of `o` (its pieces marked `dash`) with the affine from
+    /// where they were built to where it is now, when nothing else of it
+    /// changed since. `None` for an object that changed, or one this build
+    /// has no pieces of its own for.
+    pub fn dash_lines(&self, o: &ObjView) -> Option<(kurbo::Affine, &Arc<Vec<PieceLine>>)> {
+        let moved = self.placed.get(&o.id)?.moved(o)?;
+        Some((moved, &self.lines.get(&o.id)?.2))
     }
 
     /// Whether it was built for the document as it is now.
