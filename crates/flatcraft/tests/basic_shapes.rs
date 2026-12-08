@@ -834,17 +834,58 @@ fn a_too_big_radius_shows_the_message() {
 fn a_line_dims_cut_mode_and_strokes() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
-    a_line(&s);
+    let line = a_line(&s);
     let (mut h, _) = rig(&dir, s.clone());
     settle(&mut h);
     for label in ["Cut mode", "Strokes"] {
         assert!(panel_disabled(&mut h, label), "{label}");
         assert!(hover_says(&mut h, label, LINE_CUT_FIXED), "{label}");
     }
-    // A rectangle chooses them.
-    a_shape(&s, "rectangle", json!({}));
+    // With a rectangle the line is passed by: the rectangle chooses them.
+    let rect = a_shape(&s, "rectangle", json!({}));
+    select(&s, &[line, rect]);
     settle(&mut h);
     assert!(!panel_disabled(&mut h, "Cut mode"));
+    assert!(!hover_says(&mut h, "Cut mode", LINE_CUT_FIXED));
+    // The line alone again: dimmed.
+    select(&s, &[line]);
+    settle(&mut h);
+    assert!(panel_disabled(&mut h, "Cut mode"));
+    assert!(hover_says(&mut h, "Cut mode", LINE_CUT_FIXED));
+}
+
+#[test]
+fn break_apart_is_dimmed_for_a_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = a_shape(&s, "star", json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let sn = snap(&mut h);
+    assert_eq!(
+        flatcraft::ui::inside::break_apart_why(&sn, &[id]).as_deref(),
+        Some(CONVERT_FIRST)
+    );
+    let st = &app(&h).ui.prepare;
+    assert!(Item::BreakApart.why(&sn, st, &[id]).is_some());
+}
+
+#[test]
+fn convert_waits_for_a_shape_in_an_auto_copy_group() {
+    use flatcraft_engine::auto_group::copies::LINKS_STAY;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let star = a_shape(&s, "star", json!({}));
+    run(
+        &s,
+        "group.auto_copy",
+        json!({ "id": star, "frame": { "x": 0.0, "y": 0.0, "w": 150.0, "h": 80.0 }, "count": 2 }),
+    );
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let sn = snap(&mut h);
+    let st = &app(&h).ui.prepare;
+    assert_eq!(Item::ConvertToPaths.why(&sn, st, &[star]), Some(LINKS_STAY));
 }
 
 #[test]

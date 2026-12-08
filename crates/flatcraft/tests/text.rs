@@ -2371,7 +2371,7 @@ fn convert_to_paths_is_in_both_menus() {
     assert_eq!(first.get(at + 1), Some(&Item::ConvertToPaths));
     assert_eq!(Item::ConvertToPaths.why(&snap, st, &[text]), None);
     assert_eq!(Item::ConvertToPaths.label(), section::CONVERT);
-    assert_eq!(Item::ConvertToPaths.description(), section::CONVERT_CARD);
+    assert_eq!(Item::ConvertToPaths.description(), tools::CONVERT_CARD);
     let menu = h.get_by_role(Role::Menu);
     let item = menu.get_by_label(section::CONVERT);
     assert!(!item.accesskit_node().is_disabled());

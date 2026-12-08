@@ -544,8 +544,10 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
     // strokes stay as they are.
     let fixed = bridges_only
         .or_else(|| {
+            // With other objects the engine passes the lines by and the
+            // others take the values.
             snap.selected()
-                .any(|o| {
+                .all(|o| {
                     matches!(
                         o.basic_shape,
                         Some(flatcraft_core::basic_shape::BasicShape::Line { .. })

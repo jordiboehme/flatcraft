@@ -454,7 +454,10 @@ pub fn break_apart_why(snap: &Snapshot, ids: &[u64]) -> Option<String> {
         for leaf in snap.leaves_of(*id) {
             let Some(o) = snap.object(leaf) else { continue };
             any = true;
-            let why = if o.is_pattern() {
+            let why = if o.basic_shape.is_some() {
+                // Its paths are made from its settings.
+                flatcraft_engine::basic_shape::CONVERT_FIRST.to_string()
+            } else if o.is_pattern() {
                 PATTERN.to_string()
             } else if o.is_outline() {
                 BREAK_OUTLINE.to_string()

@@ -658,7 +658,7 @@ pub const TOOLS: [Tool; 69] = [
         Icon::ConvertToPaths,
         G::Edit,
         Small,
-        super::inspector::text::CONVERT_CARD,
+        CONVERT_CARD,
     ),
     tool(
         "cut",
@@ -1887,6 +1887,9 @@ pub const RELEASE_CARD: &str = "Take the picked members out of their group: they
 pub fn convert_to_paths_action(doc_id: u64, ids: &[u64]) -> Action {
     Action::run(doc_id, "object.text_to_paths", json!({ "ids": ids }))
 }
+
+/// The card of Convert to paths in the ribbon and the menus.
+pub const CONVERT_CARD: &str = "Turns a text or a shape into plain shapes. You can then edit them one by one, but no longer change the words or the shape's settings. Undo brings them back.";
 
 /// Why Convert to paths is dimmed without a text or a basic shape.
 pub const SELECT_A_TEXT: &str = "Select a text or a shape first.";
