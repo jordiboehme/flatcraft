@@ -748,6 +748,22 @@ impl Layer {
             .get(&id)
             .map_or(0, |b| b.spans.iter().filter(|s| s.used).count())
     }
+
+    /// The used spans of every bridge, each grown by [`TOUCH_MM`]: the
+    /// places no open cut runs through, as the bridge layer left them out
+    /// (a span that meets nothing of its band changes nothing).
+    pub fn used_zones(&self) -> Vec<Contour> {
+        let mut out = Vec::new();
+        for b in self.per_bridge.values() {
+            for s in b.spans.iter().filter(|s| s.used) {
+                let grown = grow(&s.area, TOUCH_MM);
+                if !flat(&overlay(&b.band, &grown, OverlayRule::Intersect)).is_empty() {
+                    out.extend(grown);
+                }
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]

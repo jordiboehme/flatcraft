@@ -476,3 +476,398 @@ fn a_stroke_not_cut_solid_has_no_stroke_hints() {
         }
     }
 }
+
+// ------------------------------------------------------------ welds, bridges and every output
+
+/// An open vertical line 50 mm long, at x = 5.
+const UPRIGHT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="50mm" viewBox="0 0 10 50"><path d="M5 0V50" fill="none" stroke="#000" stroke-width="0.2"/></svg>"##;
+
+/// An L, 30 x 20 mm: not the same when flipped.
+const ELL: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="30mm" height="20mm" viewBox="0 0 30 20"><path d="M0 0H10V10H30V20H0Z"/></svg>"#;
+
+fn set_mode(s: &mut Session, ids: &[u64], mode: &str) {
+    run(
+        s,
+        "object.set_cut_options",
+        json!({ "ids": ids, "mode": mode }),
+    );
+}
+
+/// The cut toolpaths of object `id` in a plan, in cut order.
+fn cuts_of(plan: &flatcraft_path::CutPlan, id: u64) -> Vec<&flatcraft_path::Toolpath> {
+    plan.toolpaths
+        .iter()
+        .filter(|t| t.kind == flatcraft_path::ToolpathKind::Cut && t.source.object.0 == id)
+        .collect()
+}
+
+fn poly_len(pts: &[Point]) -> f64 {
+    pts.windows(2).map(|w| w[0].distance(w[1])).sum()
+}
+
+/// The ends of a piece.
+fn ends(p: &BezPath) -> (Point, Point) {
+    let q = points(p);
+    (q[0], *q.last().unwrap())
+}
+
+/// The square ring with corners `(x0, y0)` and `(x1, y1)`.
+fn square_ring(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Point> {
+    vec![
+        Point::new(x0, y0),
+        Point::new(x1, y0),
+        Point::new(x1, y1),
+        Point::new(x0, y1),
+    ]
+}
+
+fn strictly_inside(q: Point, x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
+    q.x > x0 + 1e-6 && q.x < x1 - 1e-6 && q.y > y0 + 1e-6 && q.y < y1 - 1e-6
+}
+
+/// A session that steers the blade on the host (an arc at every corner).
+fn host_session(d: &Dirs) -> Session {
+    let plotters = d.config.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("host-steer.toml"),
+        "id = \"host-steer\"\nname = \"Host steer\"\ninherits = \"file-output-gpgl-cameo2\"\nknife_compensation = { Host = { offset_mm = 0.25, pivot_threshold_deg = 0.0 } }\n",
+    )
+    .unwrap();
+    let mut s = session(d);
+    run(&mut s, "job.set_plotter", json!({ "id": "host-steer" }));
+    s
+}
+
+fn machine(s: &Session, name: &str) -> flatcraft_engine::machines::Machine {
+    s.machines
+        .list
+        .iter()
+        .find(|m| m.name == name)
+        .unwrap_or_else(|| panic!("no machine {name}"))
+        .clone()
+}
+
+fn frozen(s: &Session) -> flatcraft_engine::jobs::FrozenJob {
+    flatcraft_engine::jobs::freeze(s, s.doc().id(), &machine(s, "File Output"), None, None)
+        .unwrap_or_else(|e| panic!("freeze failed: {e}"))
+}
+
+#[test]
+fn merged_outline_dashes_the_weld_with_the_backmost_style() {
+    let d = dirs();
+    let mut s = session(&d);
+    let back = place(&mut s, SQUARE, 20.0, 20.0);
+    let front = place(&mut s, SQUARE, 35.0, 35.0);
+    set_mode(&mut s, &[back, front], "merged_outline");
+    let inside = Point::new(40.0, 40.0);
+    let kept = |s: &Session| {
+        flatcraft_engine::job::build(s)
+            .unwrap()
+            .plan
+            .kept
+            .is_kept(inside)
+    };
+    // The front folded only: the weld is its backmost object's, cut solid.
+    set_style(&mut s, front, LineStyle::fold());
+    let g = cut(&s);
+    assert_eq!(g.merged_into.get(&ObjectId(front)), Some(&ObjectId(back)));
+    let p = g.pieces(ObjectId(back));
+    assert!(!p.is_empty() && p.iter().all(|p| !p.dash), "{p:?}");
+    assert!(kept(&s), "a solid weld is a piece");
+
+    // The back folded: the whole weld outline is dashed.
+    set_style(&mut s, front, LineStyle::Cut);
+    set_style(&mut s, back, LineStyle::fold());
+    let g = cut(&s);
+    assert_eq!(g.merged_into.get(&ObjectId(front)), Some(&ObjectId(back)));
+    assert!(g.pieces(ObjectId(front)).is_empty());
+    let p = g.pieces(ObjectId(back));
+    // 180 mm of outline in 1 mm cuts and 2 mm gaps.
+    assert!(p.len() > 40, "{} dashes", p.len());
+    let a = square_ring(20.0, 20.0, 50.0, 50.0);
+    let b = square_ring(35.0, 35.0, 65.0, 65.0);
+    for d in p {
+        assert!(d.dash && !is_closed(&d.path), "{d:?}");
+        for q in points(&d.path) {
+            let on_a = to_ring(q, &a) < 1e-6 && !strictly_inside(q, 35.0, 35.0, 65.0, 65.0);
+            let on_b = to_ring(q, &b) < 1e-6 && !strictly_inside(q, 20.0, 20.0, 50.0, 50.0);
+            assert!(on_a || on_b, "{q:?} is off the weld's outline");
+        }
+    }
+    let cut_len: f64 = p.iter().map(|d| length(&d.path)).sum();
+    assert!(cut_len > 50.0 && cut_len < 70.0, "{cut_len}");
+    assert!(!g.regions.contains_key(&ObjectId(back)));
+    assert!(!g.seen_shapes.contains_key(&ObjectId(back)));
+    assert!(!kept(&s), "a dashed weld keeps no material");
+}
+
+#[test]
+fn per_line_styles_are_unused_in_visible_outline() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = place(&mut s, LETTER_O, 20.0, 20.0);
+    set_mode(&mut s, &[id], "visible_outline");
+    set_style(&mut s, id, LineStyle::fold());
+    // An exception on the hole: Visible outline reads the object's style.
+    set_ring(&mut s, id, O_HOLE, LineStyle::Cut);
+    let rings = placed_rings(&s, id);
+    let p = pieces(&s, id);
+    assert!(p.len() > 8, "{p:?}");
+    assert!(p.iter().all(|p| p.dash && !is_closed(&p.path)), "{p:?}");
+    let on = |ring: &[Point]| {
+        p.iter()
+            .filter(|d| points(&d.path).iter().all(|q| to_ring(*q, ring) < 1e-6))
+            .count()
+    };
+    assert!(on(&rings[O_HOLE]) > 2, "the hole is folded too");
+    assert!(on(&rings[O_EDGE]) > 2);
+    assert_eq!(on(&rings[O_HOLE]) + on(&rings[O_EDGE]), p.len());
+    let g = cut(&s);
+    assert!(!g.regions.contains_key(&ObjectId(id)));
+    assert!(!g.uncut.contains_key(&ObjectId(id)));
+}
+
+#[test]
+fn a_bridge_never_leaves_a_dash_stub() {
+    let d = dirs();
+    let mut s = session(&d);
+    let back = place(&mut s, FRAME, 40.0, 40.0);
+    let front = place(&mut s, LETTER_O, 110.0, 60.0);
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [back, front], "keep": "pieces" }),
+    );
+    let bridge = run(
+        &mut s,
+        "object.add_bridge",
+        json!({ "points_mm": [[95.0, 62.0], [112.0, 62.0]], "width_mm": 2.0 }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    // A fold line straight across the bridge, in the waste between them.
+    let line = place(&mut s, UPRIGHT, 105.0, 38.0);
+    set_style(&mut s, line, LineStyle::fold());
+    let g = cut(&s);
+    let layer = g.bridges.as_ref().unwrap();
+    assert_eq!(layer.spans_used(ObjectId(bridge)), 1);
+    let x = placed_rings(&s, line)[0][0].x;
+    assert!(x > 101.0 && x < 109.0, "{x}");
+    let p = g.pieces(ObjectId(line));
+    assert!(p.len() > 8, "{p:?}");
+    for d in p {
+        assert!(d.dash);
+        assert!(
+            length(&d.path) >= 1.0 - 1e-6,
+            "a {} mm stub",
+            length(&d.path)
+        );
+        let (a, b) = ends(&d.path);
+        let (lo, hi) = (a.y.min(b.y), a.y.max(b.y));
+        // The band runs from y 61 to 63.
+        assert!(
+            hi <= 61.0 || lo >= 63.0,
+            "a dash at y {lo}..{hi} in the bridge"
+        );
+    }
+    assert!(p.iter().any(|d| ends(&d.path).0.y < 61.0));
+    assert!(p.iter().any(|d| ends(&d.path).0.y > 63.0));
+}
+
+#[test]
+fn a_perforated_outline_is_no_closed_cut() {
+    for host in [false, true] {
+        let d = dirs();
+        let mut s = if host { host_session(&d) } else { session(&d) };
+        let id = place(&mut s, SQUARE, 20.0, 20.0);
+        run(
+            &mut s,
+            "object.set_keep",
+            json!({ "ids": [id], "keep": "pieces" }),
+        );
+        run(
+            &mut s,
+            "object.set_cut_options",
+            json!({ "ids": [id], "overcut_mm": 1.0 }),
+        );
+        set_style(&mut s, id, LineStyle::tear_off());
+        let dashes = pieces(&s, id);
+        assert!(dashes.len() > 4 && dashes.iter().all(|p| p.dash));
+        let built = flatcraft_engine::job::build(&s).unwrap();
+        let cuts = cuts_of(&built.plan, id);
+        assert_eq!(cuts.len(), dashes.len(), "host {host}");
+        for t in &cuts {
+            assert!(!t.closed, "host {host}: a closed toolpath");
+            assert_eq!(t.laps, 1);
+            // Each toolpath is one dash as it is: no overcut past its end
+            // and no lead-in into the piece.
+            let len = poly_len(&t.points);
+            let (first, last) = (t.points[0], *t.points.last().unwrap());
+            let dash = dashes
+                .iter()
+                .find(|d| {
+                    let (a, b) = ends(&d.path);
+                    (a.distance(first) < 1e-6 && b.distance(last) < 1e-6)
+                        || (b.distance(first) < 1e-6 && a.distance(last) < 1e-6)
+                })
+                .unwrap_or_else(|| panic!("host {host}: {:?} is no dash", t.points));
+            assert!(
+                (len - length(&dash.path)).abs() < 1e-6,
+                "host {host}: {len}"
+            );
+        }
+        assert!(
+            !built.plan.kept.is_kept(Point::new(35.0, 35.0)),
+            "a perforated sticker is not cut out"
+        );
+    }
+}
+
+#[test]
+fn a_pen_step_draws_dashes_and_leaves_none_out() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = place(&mut s, LETTER_O, 20.0, 20.0);
+    set_ring(&mut s, id, O_EDGE, LineStyle::fold());
+    set_ring(&mut s, id, O_HOLE, LineStyle::None);
+    let pen = run(&mut s, "steps.add", json!({ "tool": "pen" }))["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "object.set_step",
+        json!({ "ids": [id], "step": pen }),
+    );
+    let rings = placed_rings(&s, id);
+    let job = frozen(&s);
+    let step = job
+        .steps
+        .iter()
+        .find(|st| st.tool == flatcraft_engine::jobs::ToolLine::Pen)
+        .expect("a pen step");
+    let result = step.result.as_ref().unwrap();
+    let cuts = cuts_of(&result.plan, id);
+    assert!(cuts.len() > 20, "{} paths", cuts.len());
+    let mut drawn = 0.0;
+    for t in &cuts {
+        assert!(!t.closed);
+        assert!(t.points.iter().all(|q| to_ring(*q, &rings[O_EDGE]) < 1e-6));
+        drawn += poly_len(&t.points);
+    }
+    // 80 mm of edge in 1 mm dashes and 2 mm gaps.
+    assert!(drawn > 22.0 && drawn < 32.0, "{drawn}");
+    assert!(
+        result
+            .plan
+            .toolpaths
+            .iter()
+            .all(|t| t.points.iter().all(|q| to_ring(*q, &rings[O_HOLE]) > 1.0)),
+        "the None hole is drawn"
+    );
+}
+
+#[test]
+fn the_cut_from_the_back_has_the_same_dashes() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = place(&mut s, ELL, 10.0, 10.0);
+    set_style(&mut s, id, LineStyle::fold());
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "heat-transfer-vinyl" }),
+    );
+    let dashes_of = |s: &mut Session, mirror: &str| -> Vec<Vec<Point>> {
+        run(s, "job.set_mirror", json!({ "mirror": mirror }));
+        let job = frozen(s);
+        let r = job.steps[0].result.as_ref().unwrap();
+        cuts_of(&r.plan, id)
+            .into_iter()
+            .map(|t| t.points.clone())
+            .collect()
+    };
+    let off = dashes_of(&mut s, "off");
+    let on = dashes_of(&mut s, "layout");
+    assert!(off.len() > 20);
+    assert_eq!(off.len(), on.len());
+    let (x0, x1) = off
+        .iter()
+        .flatten()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| {
+            (a.min(q.x), b.max(q.x))
+        });
+    let mid = (x0 + x1) / 2.0;
+    let mut want: Vec<Vec<Point>> = off
+        .iter()
+        .map(|d| d.iter().map(|q| Point::new(2.0 * mid - q.x, q.y)).collect())
+        .collect();
+    for d in &on {
+        // The planner may cut an open line from either end.
+        let same = |w: &Vec<Point>| {
+            w.len() == d.len()
+                && (w.iter().zip(d).all(|(a, b)| a.distance(*b) < 1e-6)
+                    || w.iter().rev().zip(d).all(|(a, b)| a.distance(*b) < 1e-6))
+        };
+        let k = want
+            .iter()
+            .position(same)
+            .unwrap_or_else(|| panic!("{d:?} is no reflected dash"));
+        want.remove(k);
+    }
+}
+
+#[test]
+fn export_writes_dashes_as_lines_and_leaves_none_out() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = place(&mut s, LETTER_O, 20.0, 20.0);
+    set_ring(&mut s, id, O_EDGE, LineStyle::dashed());
+    set_ring(&mut s, id, O_HOLE, LineStyle::None);
+    let rings = placed_rings(&s, id);
+    let dashes = pieces(&s, id);
+    assert!(dashes.len() > 8 && dashes.iter().all(|p| p.dash));
+    let input = JobInput::of(&s).unwrap();
+    let doc = flatcraft_engine::export::collect(&input, None, false).unwrap();
+    let shapes: Vec<_> = doc.objects.iter().flat_map(|o| &o.shapes).collect();
+    assert_eq!(shapes.len(), dashes.len());
+    for sh in &shapes {
+        assert!(!sh.closed);
+        assert!(sh.points.iter().all(|q| to_ring(*q, &rings[O_EDGE]) < 1e-6));
+    }
+    let svg = flatcraft_engine::export::svg::write(&doc);
+    assert_eq!(svg.matches("<path ").count(), dashes.len(), "{svg}");
+    assert!(!svg.contains('Z'), "a dash is written open: {svg}");
+}
+
+#[test]
+fn the_simulator_and_file_output_cut_every_dash() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = place(&mut s, SQUARE, 20.0, 20.0);
+    set_style(&mut s, id, LineStyle::fold());
+    let dashes = pieces(&s, id).len();
+    assert!(dashes > 20);
+    let preview = run(&mut s, "job.preview", json!({}));
+    let listing = preview["listing"].as_array().unwrap();
+    let commands: Vec<&str> = listing
+        .iter()
+        .map(|l| l["command"].as_str().unwrap())
+        .collect();
+    assert!(!commands.iter().any(|c| c.starts_with("FB") || *c == "TB72"));
+    assert_eq!(commands.last(), Some(&"H"));
+    // One blade-down run per dash: a move to its start, then its cut.
+    let runs = listing
+        .windows(2)
+        .filter(|w| {
+            let (a, b) = (
+                w[0]["command"].as_str().unwrap(),
+                w[1]["command"].as_str().unwrap(),
+            );
+            a.starts_with('M') && b.starts_with('D')
+        })
+        .count();
+    assert_eq!(runs, dashes, "{listing:?}");
+    let sim = run(&mut s, "job.simulate", json!({}));
+    assert_eq!(sim["metrics"]["lifts"], json!(dashes), "{sim}");
+}

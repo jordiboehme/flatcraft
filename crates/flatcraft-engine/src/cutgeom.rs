@@ -345,6 +345,11 @@ pub struct CutGeometry {
     /// The None lines of each object that has any: drawn faint, never cut
     /// or exported.
     pub uncut: BTreeMap<ObjectId, Arc<Vec<StyledLine>>>,
+    /// The final pieces of each object in a cross-object mode whose own
+    /// style is not Cut, as its styled lines ([`dashes::take_wholes`]):
+    /// they depend on the other objects, so the dash layer lays them out
+    /// on every build and takes them from here.
+    wholes: BTreeMap<ObjectId, Arc<Vec<StyledLine>>>,
     solo: BTreeMap<ObjectId, Solo>,
     /// Object ids in document order, with what the cross-object modes
     /// read of them.
@@ -652,8 +657,11 @@ fn one_step_cut_geometry(
         out.cross |= o.cut.mode.is_cross_object();
         out.bridged |= o.bridge.is_some();
     }
-    if out.cross && !cross::apply(objects, &mut out, tol, min_width_mm, stop) {
-        return None;
+    if out.cross {
+        if !cross::apply(objects, &mut out, tol, min_width_mm, stop) {
+            return None;
+        }
+        dashes::take_wholes(objects, &mut out, tol);
     }
     if out.bridged && !bridges::apply(objects, &mut out, tol, min_width_mm, stop) {
         return None;

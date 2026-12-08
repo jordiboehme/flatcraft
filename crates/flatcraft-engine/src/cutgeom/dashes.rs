@@ -18,9 +18,9 @@
 use std::sync::Arc;
 
 use flatcraft_core::line_style::LineStyle;
-use kurbo::{BezPath, PathEl, Point};
+use kurbo::{BezPath, PathEl, Point, Shape as _};
 
-use super::{CutGeometry, CutPiece, StyledLine};
+use super::{Contour, CutGeometry, CutPiece, StyledLine};
 use crate::job::JobObject;
 use crate::report::PEN_MIN_WIDTH_MM;
 
@@ -132,35 +132,62 @@ pub fn layout(line: &[Point], closed: bool, d: &Dashing, min_dash: f64) -> Vec<V
 // ---------------------------------------------------------------- the layer
 
 /// The last layer of the cut: the lines of each object that are not cut
-/// solid ([`super::Solo`] split them out). Fold, tear-off and dashed lines
+/// solid ([`super::Solo`] split them out, or [`take_wholes`] took the
+/// final pieces of a cross-object mode). Fold, tear-off and dashed lines
 /// are laid out ([`layout`]) and their dashes appended to the object's
 /// pieces, after every solid piece, so the index of a solid piece never
-/// moves; each dash is marked `dash`. None lines go to
+/// moves; each dash is marked `dash`. A used bridge span is never cut
+/// through: the dashes are clipped against the spans, and a piece of a
+/// dash left shorter than the shortest dash is dropped. None lines go to
 /// [`CutGeometry::uncut`]. A dash pattern scales with the object.
 /// `min_width_mm` is the one the geometry is built with; the lines were
 /// flattened within its tolerance when they were split out.
-pub(super) fn apply(objects: &[JobObject], out: &mut CutGeometry, _tol: f64, min_width_mm: f64) {
+pub(super) fn apply(objects: &[JobObject], out: &mut CutGeometry, tol: f64, min_width_mm: f64) {
     let min_dash = min_dash_mm(min_width_mm);
+    let mut wholes = std::mem::take(&mut out.wholes);
+    let mut zones: Option<Vec<Contour>> = None;
     for o in objects {
         let Some(solo) = out.solo.get(&o.id) else {
             continue;
         };
-        if solo.styled.is_empty() {
-            continue;
-        }
-        let none: Vec<StyledLine> = solo
-            .styled
+        let scale = (o.transform.scale_x * o.transform.scale_y).abs().sqrt();
+        // The lines of a cross-object mode depend on the other objects:
+        // they are laid out afresh. An object's own lines are laid out once
+        // and kept with its solo.
+        let (styled, dashes) = match wholes.remove(&o.id) {
+            Some(lines) => {
+                let dashes = Arc::new(dashes_of(&lines, scale, min_dash));
+                (lines, dashes)
+            }
+            None if solo.styled.is_empty() => continue,
+            None => {
+                let dashes = solo
+                    .dashes
+                    .get_or_init(|| Arc::new(dashes_of(&solo.styled, scale, min_dash)))
+                    .clone();
+                (solo.styled.clone(), dashes)
+            }
+        };
+        let none: Vec<StyledLine> = styled
             .iter()
             .filter(|l| l.style == LineStyle::None)
             .cloned()
             .collect();
-        let dashes = solo
-            .dashes
-            .get_or_init(|| {
-                let scale = (o.transform.scale_x * o.transform.scale_y).abs().sqrt();
-                Arc::new(dashes_of(&solo.styled, scale, min_dash))
-            })
-            .clone();
+        let zones = zones.get_or_insert_with(|| {
+            out.bridges
+                .as_ref()
+                .map_or_else(Vec::new, |b| b.used_zones())
+        });
+        // Test patterns and Visible outline objects are never bridged, so
+        // their cuts are not clipped either (as for any open cut).
+        let bridged = o.cut_enabled
+            && o.test_pattern.is_none()
+            && o.cut.mode != flatcraft_core::document::CutMode::VisibleOutline;
+        let dashes: Vec<CutPiece> = if bridged && !zones.is_empty() {
+            clip_to_zones(&dashes, zones, tol, min_dash)
+        } else {
+            dashes.to_vec()
+        };
         if !dashes.is_empty() {
             // An object welded into another (a bridge or a merged outline
             // joined them) has its pieces cut with the object that holds
@@ -169,12 +196,12 @@ pub(super) fn apply(objects: &[JobObject], out: &mut CutGeometry, _tol: f64, min
             let holder = holder_of(out, o.id);
             let mut pieces = out.pieces(holder).to_vec();
             if holder == o.id {
-                pieces.extend(dashes.iter().cloned());
+                pieces.extend(dashes);
             } else {
-                pieces.extend(dashes.iter().map(|d| CutPiece {
+                pieces.extend(dashes.into_iter().map(|d| CutPiece {
                     source: None,
                     label: None,
-                    ..d.clone()
+                    ..d
                 }));
             }
             out.per_object.insert(holder, Arc::new(pieces));
@@ -183,6 +210,135 @@ pub(super) fn apply(objects: &[JobObject], out: &mut CutGeometry, _tol: f64, min
         if !none.is_empty() {
             out.uncut.insert(o.id, Arc::new(none));
         }
+    }
+}
+
+/// The cross-object modes read only the object's own style: the final
+/// pieces of each object in merged or visible outline whose style is not
+/// Cut become its styled lines, which [`apply`] lays out, and the object
+/// keeps no piece, no region and no seen shape (a dashed weld keeps no
+/// material). A weld's pieces belong to its backmost object, so that
+/// object's style counts; the others hold no piece. A None object has
+/// nothing cut, so no box either.
+pub(super) fn take_wholes(objects: &[JobObject], out: &mut CutGeometry, tol: f64) {
+    let tolerance = if tol.is_finite() {
+        tol.max(super::MIN_TOLERANCE_MM)
+    } else {
+        super::MIN_TOLERANCE_MM
+    };
+    for o in objects {
+        if !o.cut.mode.is_cross_object()
+            || o.bridge.is_some()
+            || out.merged_into.contains_key(&o.id)
+        {
+            continue;
+        }
+        let Some(style) = o
+            .line_styles
+            .as_deref()
+            .map(|s| &s.object)
+            .filter(|s| !s.is_cut())
+        else {
+            continue;
+        };
+        let pieces = out
+            .per_object
+            .insert(o.id, Arc::default())
+            .unwrap_or_default();
+        let mut lines = Vec::new();
+        for p in pieces.iter() {
+            for (part, closed) in crate::shapes::index::subpaths(&p.path) {
+                let path = super::flat_line(&part, closed, tolerance);
+                if !flatcraft_core::geometry::has_segments(&path) {
+                    continue;
+                }
+                lines.push(StyledLine {
+                    source: p.source,
+                    label: p.label.clone(),
+                    ring: None,
+                    style: style.clone(),
+                    path,
+                });
+            }
+        }
+        out.regions.remove(&o.id);
+        out.seen_shapes.remove(&o.id);
+        if *style == LineStyle::None {
+            out.bounds.insert(o.id, None);
+        }
+        if !lines.is_empty() {
+            out.wholes.insert(o.id, Arc::new(lines));
+        }
+    }
+}
+
+/// `dashes` without what lies in `zones` (the used bridge spans, grown),
+/// each part in the dash's own direction and in order along it; a part
+/// shorter than `min_dash` is dropped.
+fn clip_to_zones(dashes: &[CutPiece], zones: &[Contour], tol: f64, min_dash: f64) -> Vec<CutPiece> {
+    let Some(zb) = crate::bridge::span::contours_box(zones) else {
+        return dashes.to_vec();
+    };
+    let mut out = Vec::with_capacity(dashes.len());
+    for d in dashes {
+        let b = d.path.bounding_box();
+        let cover: Vec<Contour> = zones
+            .iter()
+            .filter(|c| {
+                crate::bridge::span::contours_box(std::slice::from_ref(c))
+                    .is_some_and(|cb| meets(cb, b))
+            })
+            .cloned()
+            .collect();
+        if !meets(b, zb) || cover.is_empty() {
+            out.push(d.clone());
+            continue;
+        }
+        let (parts, clipped) = super::cross::clip_piece(d, &cover, tol);
+        if !clipped {
+            out.push(d.clone());
+            continue;
+        }
+        let (line, _) = polyline(&d.path);
+        let along = Path::new(line);
+        let mut kept: Vec<(f64, CutPiece)> = parts
+            .into_iter()
+            .filter_map(|p| {
+                let (mut pts, _) = polyline(&p.path);
+                if pts.len() < 2 || length(&pts) < min_dash - EPS {
+                    return None;
+                }
+                let (a, b) = (along.at_point(pts[0]), along.at_point(pts[pts.len() - 1]));
+                if b < a {
+                    pts.reverse();
+                }
+                Some((a.min(b), dash_piece(d, &pts)))
+            })
+            .collect();
+        kept.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.extend(kept.into_iter().map(|(_, p)| p));
+    }
+    out
+}
+
+fn meets(a: kurbo::Rect, b: kurbo::Rect) -> bool {
+    a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1
+}
+
+/// A dash of `of` (its source and label) along `pts`.
+fn dash_piece(of: &CutPiece, pts: &[Point]) -> CutPiece {
+    let mut path = BezPath::new();
+    if let Some((first, rest)) = pts.split_first() {
+        path.move_to(*first);
+        for q in rest {
+            path.line_to(*q);
+        }
+    }
+    CutPiece {
+        source: of.source,
+        label: of.label.clone(),
+        path,
+        dash: true,
     }
 }
 
@@ -319,6 +475,22 @@ impl Path {
             0.0
         };
         self.pts[i].lerp(self.pts[i + 1], t)
+    }
+
+    /// The distance along the line of the point on it nearest `p`.
+    fn at_point(&self, p: Point) -> f64 {
+        let mut best = (f64::INFINITY, 0.0);
+        for (i, w) in self.pts.windows(2).enumerate() {
+            let seg = kurbo::Line::new(w[0], w[1]);
+            let near = kurbo::ParamCurveNearest::nearest(&seg, p, 1e-9);
+            if near.distance_sq < best.0 {
+                best = (
+                    near.distance_sq,
+                    self.at[i] + near.t * (self.at[i + 1] - self.at[i]),
+                );
+            }
+        }
+        best.1
     }
 
     /// The part between the distances `a` and `b`, with every point of the
