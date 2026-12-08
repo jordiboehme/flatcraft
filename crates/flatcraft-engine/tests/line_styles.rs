@@ -307,23 +307,37 @@ fn a_moved_line_is_cut_somewhere_after_a_shape_move() {
     assert!(cut_nowhere(&s.doc().document, ObjectId(id)).is_empty());
 }
 
+/// Makes the exceptions of `proj` on its rings `rings` lost: their keys
+/// and its `basis` name a copy of its base 900 mm away, as if that copy
+/// were the base they were last matched on. The other exceptions keep
+/// keys of the base it has.
+fn lose_rings(s: &mut Session, proj: u64, rings: &[usize]) {
+    let p = obj_mut(s, proj);
+    let index = flatcraft_engine::shapes::view::index_now(p);
+    let mut far = (*p.geometry).clone();
+    for c in &mut far {
+        c.path.apply_affine(Affine::translate((900.0, 900.0)));
+    }
+    let far = Arc::new(far);
+    let far_index = flatcraft_engine::shapes::index_of(&far);
+    for &r in rings {
+        let e = p
+            .line_styles
+            .list
+            .iter_mut()
+            .find(|e| e.at == RingId::Ring(index.rings[r].key))
+            .expect("an exception on that ring");
+        e.at = RingId::Ring(far_index.rings[r].key);
+    }
+    p.line_styles.basis = StyleBasis(Some(far));
+}
+
 #[test]
 fn the_guard_resets_the_original_when_the_projection_loses_a_ring() {
     let d = dirs();
     let mut s = session(&d);
     let (id, proj) = hole_moved_to_projection(&mut s);
-    {
-        let p = obj_mut(&mut s, proj);
-        let lost = RingKey {
-            hole: true,
-            closed: true,
-            centre_mm: [900.0, 900.0],
-            size_mm: [1.0, 1.0],
-            measure: 1.0,
-        };
-        p.line_styles.list[0].at = RingId::Ring(lost);
-        p.line_styles.basis = StyleBasis(Some(Arc::new(Vec::new())));
-    }
+    lose_rings(&mut s, proj, &[O_HOLE]);
     let r = touch(&mut s, id);
     assert_eq!(
         r[LINE_RESET_KEY],
@@ -462,4 +476,68 @@ fn cut_nowhere_lists_rings_none_everywhere() {
     let step = obj(&s, proj).step;
     assert_ne!(step, StepId(1));
     assert_eq!(cut_elsewhere(doc, ObjectId(id)), [(LINE, step)]);
+}
+
+#[test]
+fn the_guard_resets_only_the_lines_the_projection_lost() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "o", LETTER_O);
+    let proj = project(&mut s, id);
+    // The hole was moved to the projection (Fold there, None in the
+    // original); the outer line is None in both, on purpose.
+    obj_mut(&mut s, proj).line_style = LineStyle::None;
+    set_ring(&mut s, proj, O_HOLE, LineStyle::fold());
+    set_ring(&mut s, id, O_HOLE, LineStyle::None);
+    set_ring(&mut s, id, 0, LineStyle::None);
+    let r = touch(&mut s, id);
+    assert!(r.get(LINE_RESET_KEY).is_none(), "{r}");
+    assert_eq!(cut_nowhere(&s.doc().document, ObjectId(id)), [0]);
+
+    lose_rings(&mut s, proj, &[O_HOLE]);
+    let r = touch(&mut s, id);
+    assert_eq!(
+        r[LINE_RESET_KEY],
+        json!([
+            { "id": proj, "reset": 1, "kept": 0 },
+            { "id": id, "reset": 1, "kept": 1 },
+        ]),
+        "{r}"
+    );
+    assert_eq!(style_of_ring(obj(&s, id), O_HOLE), LineStyle::Cut, "reset");
+    assert_eq!(style_of_ring(obj(&s, id), 0), LineStyle::None, "on purpose");
+    assert_eq!(
+        style_of_ring(obj(&s, proj), 0),
+        LineStyle::None,
+        "on purpose"
+    );
+    assert_eq!(cut_nowhere(&s.doc().document, ObjectId(id)), [0]);
+}
+
+#[test]
+fn the_guard_leaves_a_line_it_cannot_tell() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (id, proj) = hole_moved_to_projection(&mut s);
+    {
+        let p = obj_mut(&mut s, proj);
+        let lost = RingKey {
+            hole: true,
+            closed: true,
+            centre_mm: [900.0, 900.0],
+            size_mm: [1.0, 1.0],
+            measure: 1.0,
+        };
+        p.line_styles.list[0].at = RingId::Ring(lost);
+        // A base it was never on: which ring it was cannot be told.
+        p.line_styles.basis = StyleBasis(Some(Arc::new(Vec::new())));
+    }
+    let r = touch(&mut s, id);
+    assert_eq!(
+        r[LINE_RESET_KEY],
+        json!([{ "id": proj, "reset": 1, "kept": 0 }]),
+        "{r}"
+    );
+    assert_eq!(style_of_ring(obj(&s, id), O_HOLE), LineStyle::None);
+    assert_eq!(cut_nowhere(&s.doc().document, ObjectId(id)), [O_HOLE]);
 }

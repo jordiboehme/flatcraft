@@ -153,8 +153,8 @@ pub fn style_of_ring(o: &Object, ring: usize) -> LineStyle {
 
 /// The exceptions `list` found again on the base `index`: a key takes its
 /// ring's key, a place past the last ring is dropped. Returns the new list
-/// and how many were dropped.
-fn rematched(list: &[LineException], index: &ShapeIndex) -> (Vec<LineException>, usize) {
+/// and the lines of the dropped ones.
+fn rematched(list: &[LineException], index: &ShapeIndex) -> (Vec<LineException>, Vec<RingId>) {
     let keys: Vec<RingKey> = list
         .iter()
         .filter_map(|e| match e.at {
@@ -163,26 +163,65 @@ fn rematched(list: &[LineException], index: &ShapeIndex) -> (Vec<LineException>,
         })
         .collect();
     let mut found = rematch_keys(&keys, index).into_iter();
-    let out: Vec<LineException> = list
-        .iter()
-        .filter_map(|e| {
-            let at = match e.at {
-                RingId::Ring(_) => RingId::Ring(index.rings[found.next().flatten()?].key),
-                RingId::Index(i) => {
-                    if i >= index.rings.len() {
-                        return None;
-                    }
-                    RingId::Index(i)
-                }
-            };
-            Some(LineException {
+    let mut dropped = Vec::new();
+    let mut out = Vec::with_capacity(list.len());
+    for e in list {
+        let at = match e.at {
+            RingId::Ring(_) => found
+                .next()
+                .flatten()
+                .map(|r| RingId::Ring(index.rings[r].key)),
+            RingId::Index(i) => (i < index.rings.len()).then_some(RingId::Index(i)),
+        };
+        match at {
+            Some(at) => out.push(LineException {
                 at,
                 style: e.style.clone(),
-            })
-        })
-        .collect();
-    let dropped = list.len() - out.len();
+            }),
+            None => dropped.push(e.at),
+        }
+    }
     (out, dropped)
+}
+
+/// The rings of `original` that the dropped lines `dropped` of its
+/// projection were on, read on the projection's old base `old` (the
+/// original's written geometry when they were last matched): the dropped
+/// line's ring there, then the original's ring written at the same path
+/// and subpath now. Only while the original is written with the same
+/// subpaths as that old base; a line not found on it is left out: it can
+/// no longer be told which ring it was, so the guard leaves it alone.
+fn rings_of_dropped(
+    original: &Object,
+    old: Option<&Arc<Vec<CutPath>>>,
+    dropped: &[RingId],
+) -> Vec<usize> {
+    let Some(old) = old else {
+        return Vec::new();
+    };
+    let old = index_of(old);
+    let now = index_of(&original.geometry);
+    let same = old.rings.len() == now.rings.len()
+        && old
+            .rings
+            .iter()
+            .zip(&now.rings)
+            .all(|(a, b)| a.path == b.path && a.sub == b.sub && a.closed == b.closed);
+    if !same {
+        return Vec::new();
+    }
+    let written = written_rings(original, &index_now(original));
+    dropped
+        .iter()
+        .filter_map(|at| {
+            let ring = match *at {
+                RingId::Ring(k) => old.rings.iter().position(|r| r.key == k)?,
+                RingId::Index(i) => (i < old.rings.len()).then_some(i)?,
+            };
+            let (p, s) = (old.rings[ring].path, old.rings[ring].sub);
+            written.get(p)?.get(s).copied()
+        })
+        .collect()
 }
 
 /// Adds `reset` of `id` to `resets`, to an entry it has already.
@@ -199,9 +238,10 @@ fn merge(resets: &mut Vec<(ObjectId, Reset)>, id: ObjectId, reset: Reset) {
 /// Finds the exceptions of every object again whose base is not the one
 /// they were last matched on (`basis`), each against that object's own
 /// base: found keys take their ring's key, the others are dropped and
-/// counted. Then the family guard: in a family where a projection lost an
-/// exception, a line of the original that is None in every member gets
-/// the original's None exception dropped, so it is cut again. Writes
+/// counted. Then the family guard: each line of an original whose
+/// exception a projection lost, and that is None in every member now, gets
+/// the original's None exception dropped, so it is cut again. Other lines
+/// that are None everywhere were set so on purpose and stay. Writes
 /// nothing when every base is the one in `basis`; only `basis` when every
 /// exception is found as it was. Of a group of linked copies the first
 /// member that needs it is matched and the others take its result
@@ -209,7 +249,8 @@ fn merge(resets: &mut Vec<(ObjectId, Reset)>, id: ObjectId, reset: Reset) {
 /// of linked copies once for every member.
 pub fn rematch_all(doc: &mut Document) -> Vec<(ObjectId, Reset)> {
     let mut resets = Vec::new();
-    let mut guarded: Vec<ObjectId> = Vec::new();
+    // Per original: its rings whose exception a projection lost.
+    let mut guarded: Vec<(ObjectId, Vec<usize>)> = Vec::new();
     for i in 0..doc.objects.len() {
         let o = &doc.objects[i];
         if o.line_styles.is_empty() {
@@ -225,7 +266,18 @@ pub fn rematch_all(doc: &mut Document) -> Vec<(ObjectId, Reset)> {
             continue;
         }
         let (list, dropped) = rematched(&o.line_styles.list, &index_now(o));
-        let (id, projected) = (o.id, o.projection.is_some());
+        let id = o.id;
+        if o.projection.is_some()
+            && !dropped.is_empty()
+            && let Some(original) = crate::projection::original(doc, id)
+            && let Some(src) = doc.get(original)
+        {
+            let rings = rings_of_dropped(src, o.line_styles.basis.0.as_ref(), &dropped);
+            match guarded.iter_mut().find(|(g, _)| *g == original) {
+                Some((_, all)) => all.extend(rings),
+                None => guarded.push((original, rings)),
+            }
+        }
         let o = &mut doc.objects[i];
         o.line_styles.basis = StyleBasis(Some(base));
         if list == o.line_styles.list {
@@ -236,27 +288,22 @@ pub fn rematch_all(doc: &mut Document) -> Vec<(ObjectId, Reset)> {
         if o.link_group.is_some() {
             doc.spread_shared(id);
         }
-        if dropped > 0 {
-            for (m, r) in for_members(
-                doc,
-                id,
-                Reset {
-                    reset: dropped,
-                    kept,
-                },
-            ) {
+        if !dropped.is_empty() {
+            let reset = Reset {
+                reset: dropped.len(),
+                kept,
+            };
+            for (m, r) in for_members(doc, id, reset) {
                 merge(&mut resets, m, r);
-            }
-            if projected
-                && let Some(original) = crate::projection::original(doc, id)
-                && !guarded.contains(&original)
-            {
-                guarded.push(original);
             }
         }
     }
-    for original in guarded {
-        let lines = cut_nowhere(doc, original);
+    for (original, rings) in guarded {
+        let nowhere = cut_nowhere(doc, original);
+        let lines: Vec<usize> = rings.into_iter().filter(|r| nowhere.contains(r)).collect();
+        if lines.is_empty() {
+            continue;
+        }
         let Some(o) = doc.get_mut(original) else {
             continue;
         };
@@ -266,7 +313,7 @@ pub fn rematch_all(doc: &mut Document) -> Vec<(ObjectId, Reset)> {
             e.style != LineStyle::None
                 || !lines.iter().any(|&r| match e.at {
                     RingId::Index(i) => i == r,
-                    RingId::Ring(k) => k == index.rings[r].key,
+                    RingId::Ring(k) => index.rings.get(r).is_some_and(|ring| k == ring.key),
                 })
         });
         let reset = before - o.line_styles.list.len();
