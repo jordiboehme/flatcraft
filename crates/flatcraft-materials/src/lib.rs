@@ -10,6 +10,7 @@ pub mod model;
 pub mod observe;
 pub mod own;
 pub mod record;
+pub mod setting;
 pub mod suggest;
 pub mod tuning;
 pub mod validate;
