@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use flatcraft_materials::facts::CutIntent;
-use flatcraft_materials::fit::{Prior, start_prior};
+use flatcraft_materials::fit::{Prior, start_in_key, start_prior};
 use flatcraft_materials::layers::Materials;
 use flatcraft_materials::mapping::Mapping;
 use flatcraft_materials::model::Start;
@@ -145,11 +145,14 @@ fn x0(force: u8) -> f64 {
 }
 
 fn pool_of(m: &Materials, records: &[OwnRecord], k: &PoolKey) -> Pool {
-    let hidden = Hidden::default();
+    pool_hidden(m, records, k, &Hidden::default())
+}
+
+fn pool_hidden(m: &Materials, records: &[OwnRecord], k: &PoolKey, hidden: &Hidden) -> Pool {
     let ctx = ObsContext {
         materials: m,
         own: records,
-        hidden: &hidden,
+        hidden,
         this_machine_id: "m-1",
         this_model: CAMEO,
         now: NOW.parse::<Timestamp>().unwrap(),
@@ -274,29 +277,30 @@ fn other_keeps_it() {
     assert_eq!(active(&r).force, 24);
 }
 
-/// The fixture tree in a tempdir with three more reports, all worked at
-/// force 9 with blade 1.
-fn tree_with_reports() -> tempfile::TempDir {
-    fn copy(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for e in std::fs::read_dir(from).unwrap() {
-            let e = e.unwrap();
-            let target = to.join(e.file_name());
-            if e.path().is_dir() {
-                copy(&e.path(), &target);
-            } else {
-                std::fs::copy(e.path(), target).unwrap();
-            }
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let target = to.join(e.file_name());
+        if e.path().is_dir() {
+            copy(&e.path(), &target);
+        } else {
+            std::fs::copy(e.path(), target).unwrap();
         }
     }
+}
+
+/// The fixture tree in a tempdir with three more reports on the product,
+/// each one cut at `force` with blade 1 and `result` ("worked", ...).
+fn tree_with(force: u8, result: &str) -> tempfile::TempDir {
     let tree = tempfile::tempdir().unwrap();
     copy(&fixture(), tree.path());
     for name in ["c", "d", "e"] {
         let text = format!(
             "schema = 1\napp = \"0.1.0\"\nproduct = \"{PRODUCT}\"\ntype = \"{TYPE}\"\n\
              machine = \"{CAMEO}\"\nblade = \"{BLADE}\"\nblade_depth = 1\ncut_intent = \"kiss\"\n\
-             date = \"2026-11\"\norigin = \"send\"\n\n[[cut]]\nspeed = 5\nforce = 9\npasses = 1\n\
-             result = \"worked\"\n"
+             date = \"2026-11\"\norigin = \"send\"\n\n[[cut]]\nspeed = 5\nforce = {force}\npasses = 1\n\
+             result = \"{result}\"\n"
         );
         std::fs::write(
             tree.path()
@@ -306,6 +310,99 @@ fn tree_with_reports() -> tempfile::TempDir {
         .unwrap();
     }
     tree
+}
+
+/// The fixture tree with three more reports, all worked at force 9 with
+/// blade 1.
+fn tree_with_reports() -> tempfile::TempDir {
+    tree_with(9, "worked")
+}
+
+fn materials_of(tree: &Path) -> Materials {
+    Materials::new(
+        vec![Arc::new(Database::from_dir(tree).unwrap())],
+        OwnLayer::default(),
+    )
+}
+
+/// The suggestion for the product at blade 1, one pass, with the product's
+/// start value in `m` as the prior.
+fn suggestion_in(m: &Materials, records: &[OwnRecord], hidden: &Hidden) -> Suggestion {
+    let k = key(Some(1), 1);
+    let p = pool_hidden(m, records, &k, hidden);
+    let product = m.material(PRODUCT).unwrap();
+    let s = product
+        .start
+        .iter()
+        .find(|s| s.machine == CAMEO && start_in_key(s, &k))
+        .unwrap()
+        .clone();
+    let machine = m.machine(CAMEO).unwrap();
+    let fm = Mapping::force(machine.force.as_ref().unwrap()).unwrap();
+    let sm = Mapping::speed(machine.speed.as_ref().unwrap()).unwrap();
+    suggest(&SuggestInput {
+        pool: &p,
+        prior: &Prior {
+            normals: vec![start_prior(x0(s.force))],
+        },
+        start: Some(&s),
+        force: Some(&fm),
+        speed: Some(&sm),
+        key: &k,
+        machine_name: "Cameo 2",
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_new_app_version_never_changes_an_active_setting() {
+    // The next version ships another start value and three reports that call
+    // force 12 too deep.
+    let tree = tree_with(12, "too_deep");
+    let product = tree.path().join("products/orafol/oracal-651-eu.toml");
+    let text = std::fs::read_to_string(&product).unwrap();
+    assert!(text.contains("force = 9\n"));
+    std::fs::write(&product, text.replace("force = 9\n", "force = 6\n")).unwrap();
+    let old = mats();
+    let new = materials_of(tree.path());
+    assert_eq!(new.material(PRODUCT).unwrap().start[0].force, 6);
+
+    let r = vec![rec("r-1", Send, &at(1, 10), &[(5, 12, 1, Worked)], Some(1))];
+    let before = your_setting(&old, &r, &q());
+    let after = your_setting(&new, &r, &q());
+    assert_eq!(before, after);
+    let SettingState::Active(s) = &after else {
+        panic!("expected a setting, got {after:?}");
+    };
+    assert_eq!(
+        (s.force, s.blade_depth, s.record_id.as_str()),
+        (12, Some(1), "r-1")
+    );
+
+    // The update does move the suggestion, so the setting is what holds.
+    let hidden = Hidden::default();
+    let f_old = suggestion_in(&old, &r, &hidden).force;
+    let f_new = suggestion_in(&new, &r, &hidden).force;
+    assert!(f_new < f_old, "old {f_old}, new {f_new}");
+    assert_ne!(f_new, 12);
+}
+
+#[test]
+fn leaving_the_setting_record_out_of_the_fit_keeps_the_setting() {
+    let m = mats();
+    let r = vec![rec("r-1", Send, &at(1, 10), &[(5, 14, 1, Worked)], Some(1))];
+    let mut hidden = Hidden::default();
+    hidden.own.insert(("r-1".to_string(), 0));
+
+    // The cut is out of the fit ...
+    let shown = suggestion_in(&m, &r, &Hidden::default());
+    let left_out = suggestion_in(&m, &r, &hidden);
+    assert_eq!((shown.counts.own, shown.counts.hidden), (1, 0));
+    assert_eq!(left_out.counts.hidden, 1);
+    assert_ne!(left_out.force, 14);
+    // ... and still the setting.
+    let s = active(&r);
+    assert_eq!((s.force, s.record_id.as_str()), (14, "r-1"));
 }
 
 #[test]

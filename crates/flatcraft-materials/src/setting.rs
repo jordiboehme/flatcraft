@@ -41,9 +41,12 @@ pub struct Setting {
 pub enum SettingState {
     Active(Setting),
     /// A newer own cut with the same values failed. The reason is shown until
-    /// the next own record for this material and machine.
+    /// the next own record for this material and machine. `pool` is the
+    /// ended setting's pool (blade, depth, passes, intent): the blade is still
+    /// set there, so the suggestion stays in it.
     Ended {
         reason: String,
+        pool: PoolKey,
     },
     None,
 }
@@ -160,6 +163,12 @@ fn setting_with(
     } else {
         SettingState::Ended {
             reason: format!("{why}, so FlatCraft suggests a new value."),
+            pool: PoolKey {
+                blade: rec.record.blade.clone(),
+                depth: setting.blade_depth,
+                passes: setting.passes,
+                intent: rec.record.cut_intent,
+            },
         }
     }
 }
@@ -202,7 +211,7 @@ pub fn type_setting_hint(
 }
 
 /// The pool key of a job step. The step's own depth and passes win; then
-/// "Your setting"; then the pool with the most worked weight on this blade
+/// "Your setting", or the pool of a setting that just ended; then the pool with the most worked weight on this blade
 /// (ties: fewer passes, then lower depth, no depth first); with no cuts, the
 /// start value's pool. With no start either: the step's values, no depth and
 /// one pass.
@@ -220,8 +229,14 @@ pub fn choose_pool(
         passes: q.step_passes.unwrap_or(passes),
         intent,
     };
-    if let SettingState::Active(s) = setting {
-        return key(s.blade_depth, s.passes);
+    match setting {
+        SettingState::Active(s) => return key(s.blade_depth, s.passes),
+        // The blade is still at the ended setting's depth: stay in its pool,
+        // unless the blade or the intent in use is another one now.
+        SettingState::Ended { pool, .. } if pool.blade == blade && pool.intent == intent => {
+            return key(pool.depth, pool.passes);
+        }
+        _ => {}
     }
     let fits = |k: &PoolKey| {
         k.blade == blade
