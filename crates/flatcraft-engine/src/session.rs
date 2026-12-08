@@ -1658,6 +1658,15 @@ impl Session {
                     crate::auto_group::pass::run(document, &before, knife, knife != knife_before);
                     chain(document, &mut projected, &mut detached);
                 }
+                // Linked copies this command made get the projections of
+                // their siblings, so a line moved to another step is cut
+                // there for them too; then those follow their originals.
+                if crate::line_styles::project_new_copies(document, &before) {
+                    let more =
+                        crate::projection::follow_with(document, Some(&before), Some(&fonts));
+                    projected.merge(more);
+                    chain(document, &mut projected, &mut detached);
+                }
                 // Line styles find their rings again, on the shapes and
                 // projections the passes above made.
                 let line_resets = crate::line_styles::rematch_all(document);

@@ -326,6 +326,16 @@ pub fn follow_with(
                 out.changed = true;
                 continue;
             }
+            // A member that cuts only lines moved out of its original
+            // (object style None) goes with its original: as a plain
+            // object it would cut those lines of an object that is gone.
+            if original(doc, p.source).is_none()
+                && doc.objects[i].line_style == flatcraft_core::line_style::LineStyle::None
+            {
+                folded.push(id);
+                out.changed = true;
+                continue;
+            }
             make_plain(doc, id);
             out.plain.push(id);
             out.changed = true;

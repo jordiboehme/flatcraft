@@ -604,3 +604,176 @@ fn a_copy_that_cannot_take_the_lines_refuses_the_move() {
         format!("{:?}", s.doc().document.objects)
     );
 }
+
+// ---------------------------------------------------------------- new linked copies
+
+/// A folded net whose first fold line is moved to a new step; the step.
+fn moved_net(s: &mut Session) -> (u64, u64) {
+    let id = folded_net(s);
+    let step = add_step(s);
+    move_to(s, id, &FOLDS[..1], step);
+    (id, step)
+}
+
+/// `copy` has its own member in `step` that cuts the moved fold line, and
+/// no line of it is cut nowhere.
+fn projected_like_its_sibling(s: &Session, copy: u64, step: u64) {
+    let p = member_in(s, copy, step).expect("a member in the step");
+    assert_ne!(p, copy);
+    let o = obj(s, p);
+    assert_eq!(o.projection.map(|x| x.source), Some(ObjectId(copy)));
+    assert_eq!(o.line_style, LineStyle::None);
+    assert_eq!(style_of_ring(o, FOLDS[0]), LineStyle::fold());
+    assert_eq!(style_of_ring(o, FOLDS[1]), LineStyle::None);
+    assert_eq!(style_of_ring(obj(s, copy), FOLDS[0]), LineStyle::None);
+    assert!(cut_nowhere(&s.doc().document, ObjectId(copy)).is_empty());
+}
+
+#[test]
+fn a_linked_copy_made_after_a_move_gets_its_member() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (id, step) = moved_net(&mut s);
+    let copy = linked_pair(&mut s, id);
+    projected_like_its_sibling(&s, copy, step);
+    // The original keeps its one member.
+    assert!(cut_nowhere(&s.doc().document, ObjectId(id)).is_empty());
+}
+
+#[test]
+fn a_duplicate_of_a_linked_copy_gets_its_member_and_undo_takes_both() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = folded_net(&mut s);
+    let copy = linked_pair(&mut s, id);
+    let step = add_step(&mut s);
+    move_to(&mut s, id, &FOLDS[..1], step);
+    let objects = s.doc().document.objects.len();
+    let before = undo_len(&s);
+    let r = run(&mut s, "object.duplicate", json!({ "ids": [copy] }));
+    let dup = r["ids"][0].as_u64().unwrap_or_else(|| panic!("{r}"));
+    assert_eq!(obj(&s, dup).link_group, obj(&s, id).link_group, "linked");
+    projected_like_its_sibling(&s, dup, step);
+    assert_eq!(s.doc().document.objects.len(), objects + 2);
+    assert_eq!(undo_len(&s), before + 1, "one undo step");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.doc().document.objects.len(), objects);
+    assert!(!exists(&s, dup));
+}
+
+/// A linked copy pasted into its document joins its set again: it gets
+/// its member too.
+#[test]
+fn a_pasted_linked_copy_gets_its_member() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = folded_net(&mut s);
+    let copy = linked_pair(&mut s, id);
+    let step = add_step(&mut s);
+    move_to(&mut s, id, &FOLDS[..1], step);
+    run(&mut s, "object.copy", json!({ "ids": [copy] }));
+    let r = run(&mut s, "object.paste", json!({}));
+    let new = r["objects"][0].as_u64().unwrap_or_else(|| panic!("{r}"));
+    assert_eq!(obj(&s, new).link_group, obj(&s, id).link_group, "{r}");
+    projected_like_its_sibling(&s, new, step);
+}
+
+#[test]
+fn a_member_deleted_by_hand_is_not_made_again() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (id, step) = moved_net(&mut s);
+    let copy = linked_pair(&mut s, id);
+    let p = member_in(&s, copy, step).unwrap();
+    run(&mut s, "object.delete", json!({ "ids": [p] }));
+    let name = obj(&s, copy).name.clone();
+    run(
+        &mut s,
+        "object.rename",
+        json!({ "id": copy, "name": format!("{name} again") }),
+    );
+    assert_eq!(member_in(&s, copy, step), None, "not made again");
+    assert_eq!(
+        cut_nowhere(&s.doc().document, ObjectId(copy)),
+        [FOLDS[0]],
+        "it is cut nowhere now, which the check reports"
+    );
+}
+
+#[test]
+fn auto_copies_get_members_and_a_rebuild_does_not_pile_them_up() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (id, step) = moved_net(&mut s);
+    let r = run(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": id, "frame": { "x": 0.0, "y": 0.0, "w": 280.0, "h": 280.0 }, "count": 3 }),
+    );
+    let g = r["group_id"].as_u64().unwrap();
+    let copies: Vec<u64> = r["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .filter(|&m| m != id)
+        .collect();
+    assert_eq!(copies.len(), 2, "{r}");
+    for &c in &copies {
+        projected_like_its_sibling(&s, c, step);
+    }
+    let in_step = |s: &Session| {
+        s.doc()
+            .document
+            .objects
+            .iter()
+            .filter(|o| o.step == StepId(step as u32))
+            .count()
+    };
+    assert_eq!(in_step(&s), 3);
+    run(
+        &mut s,
+        "group.set_auto_copy",
+        json!({ "group_id": g, "count": 4 }),
+    );
+    assert_eq!(in_step(&s), 4, "one more copy, one more member");
+    run(
+        &mut s,
+        "group.set_auto_copy",
+        json!({ "group_id": g, "count": 2 }),
+    );
+    run(
+        &mut s,
+        "group.set_auto_copy",
+        json!({ "group_id": g, "count": 3 }),
+    );
+    let doc = &s.doc().document;
+    let originals: Vec<ObjectId> = doc
+        .objects
+        .iter()
+        .filter(|o| o.step == StepId(1) && o.projection.is_none())
+        .map(|o| o.id)
+        .collect();
+    for o in &originals {
+        assert!(cut_nowhere(doc, *o).is_empty(), "{o:?}");
+    }
+    assert_eq!(in_step(&s), originals.len(), "one member per copy, no pile");
+}
+
+/// A member that cuts only moved lines goes when its original is deleted,
+/// in the same undo step, instead of staying as a plain object that cuts
+/// the lines of an object that is gone.
+#[test]
+fn deleting_the_original_takes_its_member_along() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (id, step) = moved_net(&mut s);
+    let p = member_in(&s, id, step).unwrap();
+    let objects = s.doc().document.objects.len();
+    run(&mut s, "object.delete", json!({ "ids": [id] }));
+    assert!(!exists(&s, id) && !exists(&s, p));
+    assert_eq!(s.doc().document.objects.len(), objects - 2);
+    run(&mut s, "edit.undo", json!({}));
+    assert!(exists(&s, id) && exists(&s, p));
+    assert_eq!(obj(&s, p).projection.map(|x| x.source), Some(ObjectId(id)));
+}

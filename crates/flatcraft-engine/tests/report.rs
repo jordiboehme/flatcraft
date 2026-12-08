@@ -1972,22 +1972,31 @@ fn an_outline_cut_nowhere_is_cut_as_a_whole() {
     assert!(!has(&c, "lines_cut_nowhere"), "{c}");
 }
 
-/// A linked copy made after a line moved to another step has no member
-/// there: the line is None in the copy and cut nowhere for it. The copy
-/// gets the issue, but no fix: linked copies share their styles, so
-/// cutting the line in the copy's step would cut it through in the
-/// original's step too, besides its member in step 2.
+/// A linked copy whose member in step 2 was deleted by hand has the moved
+/// line None and cut nowhere. The copy gets the issue, but no fix: linked
+/// copies share their styles, so cutting the line in the copy's step
+/// would cut it through in the original's step too, besides the
+/// original's member in step 2.
 #[test]
-fn a_linked_copy_made_after_a_move_is_cut_nowhere() {
+fn a_linked_copy_without_its_member_is_cut_nowhere() {
     let mut t = t();
     let (id, _) = import(&mut t.s, "o", &square_o(10.0));
-    hole_to_new_step(&mut t.s, id);
+    let (step, _) = hole_to_new_step(&mut t.s, id);
     let r = run(
         &mut t.s,
         "object.copies",
         json!({ "id": id, "count": 1, "linked": true }),
     );
     let copy = r["ids"][0].as_u64().unwrap();
+    let member = flatcraft_engine::line_styles::family(
+        &t.s.doc().document,
+        flatcraft_core::document::ObjectId(copy),
+    )
+    .into_iter()
+    .find(|m| obj(&t.s, m.0).step.0 as u64 == step)
+    .expect("a new linked copy gets its member")
+    .0;
+    run(&mut t.s, "object.delete", json!({ "ids": [member] }));
     assert!(nowhere(&t.s, id).is_empty());
     assert_eq!(nowhere(&t.s, copy), [HOLE]);
     let name = obj(&t.s, copy).name.clone();

@@ -819,6 +819,77 @@ fn move_in(
     })
 }
 
+/// Gives every linked copy this command made (its id is not in `before`)
+/// a projection in each step where a linked copy that was there before
+/// has one, with that projection's styles: linked copies share their
+/// styles, so a line moved to another step would else be None in the new
+/// copy and cut in no step. The copies share their geometry, so the
+/// rings map by index. A projection inside a projected group is left to
+/// the follow pass, and a step where the new copy has a member already is
+/// passed by. Objects that were there before are never touched, so a
+/// projection the person deleted is not made again. True when it made
+/// any; the caller lets them follow their originals.
+pub fn project_new_copies(doc: &mut Document, before: &Document) -> bool {
+    let new: Vec<ObjectId> = doc
+        .objects
+        .iter()
+        .filter(|o| o.link_group.is_some() && o.projection.is_none())
+        .filter(|o| before.get(o.id).is_none())
+        .map(|o| o.id)
+        .collect();
+    let mut made_any = false;
+    for n in new {
+        let Some(sibling) = doc
+            .members(n)
+            .into_iter()
+            .find(|&m| m != n && before.get(m).is_some() && family(doc, m).len() > 1)
+        else {
+            continue;
+        };
+        let Some(theirs) = members(doc, sibling) else {
+            continue;
+        };
+        let Some(step) = doc.get(n).map(|o| o.step) else {
+            continue;
+        };
+        for p in theirs.iter().skip(1) {
+            let Some(po) = doc.get(p.id) else { continue };
+            let in_projected_group = po
+                .parent
+                .and_then(|g| doc.group_node(g))
+                .is_some_and(|g| g.projection.is_some());
+            if in_projected_group || p.step == step {
+                continue;
+            }
+            if members(doc, n).is_some_and(|f| f.iter().any(|m| m.step == p.step)) {
+                continue;
+            }
+            let object = po.line_style.clone();
+            let Some(made) = crate::projection::add(doc, n, p.step, None) else {
+                continue;
+            };
+            if let Some(o) = doc.get_mut(made) {
+                o.line_style = object.clone();
+                o.line_styles = LineStyles::default();
+            }
+            made_any = true;
+            let Some(mine) = members(doc, n).and_then(|f| f.into_iter().find(|m| m.id == made))
+            else {
+                continue;
+            };
+            for (k, r) in p.of_original.iter().enumerate() {
+                let (Some(r), Some(to)) = (*r, mine.of_original.get(k).copied().flatten()) else {
+                    continue;
+                };
+                if p.styles[r] != object {
+                    set_ring(doc, made, to, p.styles[r].clone());
+                }
+            }
+        }
+    }
+    made_any
+}
+
 /// Gives the lines that projection `proj` cuts back to its original
 /// `original`, for a projection that lands in its original's step (the
 /// step it was in was removed, or the original moved there): a member
