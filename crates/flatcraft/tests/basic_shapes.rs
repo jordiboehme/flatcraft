@@ -112,18 +112,32 @@ fn shift_turns_a_line_in_45_degree_steps() {
 
 #[test]
 fn the_hints_name_each_shape() {
-    assert_eq!(
-        hint(BasicKind::Rectangle),
-        "Drag to draw a rectangle. Shift: a square. Alt: from the centre. A click drops a 50 mm one. Esc: back to selecting."
-    );
-    assert_eq!(
-        hint(BasicKind::Star),
-        "Drag to draw a star. Shift: regular. Alt: from the centre. A click drops a 50 mm one. Esc: back to selecting."
-    );
+    let tail = "Alt: from the centre. A click drops a 50 mm one. Esc: back to selecting.";
     assert_eq!(
         hint(BasicKind::Line),
         "Drag to draw a line. Shift: 45 degree steps. A click drops a 50 mm one. Esc: back to selecting."
     );
+    for (kind, start) in [
+        (
+            BasicKind::Rectangle,
+            "Drag to draw a rectangle. Shift: a square.",
+        ),
+        (
+            BasicKind::Ellipse,
+            "Drag to draw an ellipse. Shift: a circle.",
+        ),
+        (
+            BasicKind::Polygon,
+            "Drag to draw a polygon. Shift: regular.",
+        ),
+        (BasicKind::Star, "Drag to draw a star. Shift: regular."),
+        (
+            BasicKind::Heart,
+            "Drag to draw a heart. Shift: a square box.",
+        ),
+    ] {
+        assert_eq!(hint(kind), format!("{start} {tail}"), "{kind:?}");
+    }
     for k in BasicKind::ALL {
         assert!(!hint(k).contains('\u{2014}'));
     }

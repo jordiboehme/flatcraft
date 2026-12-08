@@ -88,6 +88,19 @@ pub struct Drawing {
     pub press: Option<Point>,
 }
 
+/// The name of a shape of `kind` in a sentence, with its article: "a
+/// rectangle", "an ellipse".
+fn a_name(kind: BasicKind) -> &'static str {
+    match kind {
+        BasicKind::Line => "a line",
+        BasicKind::Rectangle => "a rectangle",
+        BasicKind::Ellipse => "an ellipse",
+        BasicKind::Polygon => "a polygon",
+        BasicKind::Star => "a star",
+        BasicKind::Heart => "a heart",
+    }
+}
+
 /// The one line the canvas shows while the tool of `kind` is on.
 pub fn hint(kind: BasicKind) -> String {
     if kind == BasicKind::Line {
@@ -100,8 +113,8 @@ pub fn hint(kind: BasicKind) -> String {
         _ => "regular",
     };
     format!(
-        "Drag to draw a {}. Shift: {regular}. Alt: from the centre. A click drops a 50 mm one. Esc: back to selecting.",
-        kind.key()
+        "Drag to draw {}. Shift: {regular}. Alt: from the centre. A click drops a 50 mm one. Esc: back to selecting.",
+        a_name(kind)
     )
 }
 
