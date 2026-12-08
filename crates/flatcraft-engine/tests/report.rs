@@ -1828,8 +1828,45 @@ fn lines_cut_nowhere_after_deleting_the_step() {
     fix_cut_nowhere(&mut t.s, id, "o");
 }
 
-/// When the object's own style is None too, "object" would leave the
-/// lines None: the fix cuts them.
+/// An object that is None as a whole, with no line of a style of its own,
+/// is set back to Cut as a whole.
+#[test]
+fn a_none_object_is_cut_as_a_whole() {
+    let mut t = t();
+    let (id, _) = import(&mut t.s, "o", &square_o(10.0));
+    run(
+        &mut t.s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "none" }),
+    );
+    let c = check(&mut t.s);
+    well_formed(&c);
+    let i = issue(&c, "lines_cut_nowhere");
+    assert_eq!(
+        i["message"],
+        "'o': 2 of its lines are set to None in every step, so the blade never meets them."
+    );
+    let fixes = i["fixes"].as_array().unwrap();
+    assert_eq!(fixes.len(), 1, "{i}");
+    let fix = &fixes[0];
+    assert_eq!(fix["label"], "Cut it here");
+    assert_eq!(fix["command"], "object.set_line_style");
+    assert_eq!(fix["args"], json!({ "ids": [id], "style": "cut" }));
+    assert_eq!(
+        fix["description"],
+        "Sets 'o' back to Cut, so it is cut in its own step."
+    );
+    apply(&mut t.s, fix);
+    assert_eq!(
+        obj(&t.s, id).line_style,
+        flatcraft_core::line_style::LineStyle::Cut
+    );
+    let c = check(&mut t.s);
+    assert!(!has(&c, "lines_cut_nowhere"), "{c}");
+}
+
+/// When the object's own style is None and a line has a style of its
+/// own, "object" would leave the other lines None: the fix cuts them.
 #[test]
 fn lines_cut_nowhere_in_a_none_object_are_cut() {
     let mut t = t();
@@ -1839,20 +1876,30 @@ fn lines_cut_nowhere_in_a_none_object_are_cut() {
         "object.set_line_style",
         json!({ "ids": [id], "style": "none" }),
     );
+    run(
+        &mut t.s,
+        "shape.set_line_style",
+        json!({ "id": id, "shapes": [{ "shape": 1 }], "style": "fold" }),
+    );
     let c = check(&mut t.s);
     let i = issue(&c, "lines_cut_nowhere");
     assert_eq!(
         i["message"],
-        "'o': 2 of its lines are set to None in every step, so the blade never meets them."
+        "'o': 1 of its lines is set to None in every step, so the blade never meets them."
     );
     let fix = &i["fixes"][0];
+    assert_eq!(fix["label"], "Cut them here");
     assert_eq!(
         fix["args"],
-        json!({ "id": id, "shapes": [{ "shape": 1 }, { "shape": 1, "hole": 1 }], "style": "cut" })
+        json!({ "id": id, "shapes": hole_ref(), "style": "cut" })
     );
     apply(&mut t.s, fix);
     let c = check(&mut t.s);
     assert!(!has(&c, "lines_cut_nowhere"), "{c}");
+    assert_eq!(
+        ring_style(&t.s, id, HOLE),
+        flatcraft_core::line_style::LineStyle::Cut
+    );
 }
 
 /// A hidden ring is not cut anyway: it is no line cut nowhere. Shown
@@ -1893,11 +1940,11 @@ fn a_moved_line_hidden_and_shown_again_is_reported() {
     fix_cut_nowhere(&mut t.s, id, "o");
 }
 
-/// A linked outline set to None has its lines cut nowhere too, but
-/// shape.set_line_style does not work on it: no fix, the hint says what
-/// to do.
+/// A linked outline set to None as a whole has its lines cut nowhere
+/// too. shape.set_line_style does not work on it, so its fix sets the
+/// whole outline back to Cut.
 #[test]
-fn an_outline_cut_nowhere_has_no_fix() {
+fn an_outline_cut_nowhere_is_cut_as_a_whole() {
     let mut t = t();
     let (id, _) = import(&mut t.s, "sq", RECT);
     let outline = run(
@@ -1916,12 +1963,20 @@ fn an_outline_cut_nowhere_has_no_fix() {
     well_formed(&c);
     let i = issue(&c, "lines_cut_nowhere");
     assert_eq!(i["object_ids"], json!([outline]), "{c}");
-    assert_eq!(i["fixes"], json!([]), "{i}");
+    let fix = &i["fixes"][0];
+    assert_eq!(fix["label"], "Cut it here");
+    assert_eq!(fix["command"], "object.set_line_style");
+    assert_eq!(fix["args"], json!({ "ids": [outline], "style": "cut" }));
+    apply(&mut t.s, fix);
+    let c = check(&mut t.s);
+    assert!(!has(&c, "lines_cut_nowhere"), "{c}");
 }
 
 /// A linked copy made after a line moved to another step has no member
 /// there: the line is None in the copy and cut nowhere for it. The copy
-/// gets the issue, and its fix cuts the line there.
+/// gets the issue, but no fix: linked copies share their styles, so
+/// cutting the line in the copy's step would cut it through in the
+/// original's step too, besides its member in step 2.
 #[test]
 fn a_linked_copy_made_after_a_move_is_cut_nowhere() {
     let mut t = t();
@@ -1937,33 +1992,133 @@ fn a_linked_copy_made_after_a_move_is_cut_nowhere() {
     assert_eq!(nowhere(&t.s, copy), [HOLE]);
     let name = obj(&t.s, copy).name.clone();
     let c = check(&mut t.s);
+    well_formed(&c);
     let i = issue(&c, "lines_cut_nowhere");
     assert_eq!(i["object_ids"], json!([copy]), "{c}");
-    assert!(
-        i["message"]
-            .as_str()
-            .unwrap()
-            .starts_with(&format!("'{name}': 1 of its lines is set to None")),
-        "{i}"
+    assert_eq!(
+        i["message"],
+        format!(
+            "'{name}': 1 of its lines is set to None in every step, so the blade never meets them."
+        )
     );
+    assert_eq!(i["fixes"], json!([]), "{i}");
+}
+
+/// Two linked copies that both lost the member that cut a line come as
+/// one issue, and the fix cuts the line in both.
+#[test]
+fn linked_copies_cut_nowhere_come_as_one_issue() {
+    let mut t = t();
+    let (id, _) = import(&mut t.s, "o", &square_o(10.0));
+    let copy = run(
+        &mut t.s,
+        "object.copies",
+        json!({ "id": id, "count": 1, "linked": true }),
+    )["ids"][0]
+        .as_u64()
+        .unwrap();
+    let (step, _) = hole_to_new_step(&mut t.s, id);
+    run(
+        &mut t.s,
+        "steps.remove",
+        json!({ "id": step, "objects": "delete" }),
+    );
+    let c = check(&mut t.s);
+    let found: Vec<Value> = issues(&c)
+        .into_iter()
+        .filter(|i| i["code"] == "lines_cut_nowhere")
+        .collect();
+    assert_eq!(found.len(), 1, "{c}");
+    assert_eq!(found[0]["object_ids"], json!([id, copy]), "{c}");
+    let fix = found[0]["fixes"][0].clone();
     assert!(
-        i["fixes"][0]["description"]
+        fix["description"]
             .as_str()
             .unwrap()
             .ends_with(" This object and its linked copies change together."),
-        "{i}"
+        "{fix}"
     );
-    let fix = i["fixes"][0].clone();
-    assert_eq!(fix["args"]["id"], json!(copy));
     apply(&mut t.s, &fix);
-    assert!(nowhere(&t.s, copy).is_empty());
     assert!(nowhere(&t.s, id).is_empty());
-    // Linked copies share their styles: the original cuts the line in its
-    // own step again too, besides its member in step 2.
+    assert!(nowhere(&t.s, copy).is_empty());
+}
+
+/// Removing the step with the default objects "move" puts the member
+/// that cut the line into the original's step: it gives the line back to
+/// the original and goes, so the line is cut once, in the original, with
+/// no warning and no overlap. Undo brings the step and the member back.
+#[test]
+fn removing_a_step_and_moving_its_objects_cuts_the_line_still() {
+    let mut t = t();
+    let (id, _) = import(&mut t.s, "o", &square_o(10.0));
+    run(
+        &mut t.s,
+        "shape.set_line_style",
+        json!({ "id": id, "shapes": hole_ref(), "style": "fold" }),
+    );
+    let (step, member) = hole_to_new_step(&mut t.s, id);
+    let r = run(&mut t.s, "steps.remove", json!({ "id": step }));
+    assert!(
+        t.s.doc()
+            .document
+            .get(flatcraft_core::document::ObjectId(member))
+            .is_none(),
+        "{r}"
+    );
     assert_eq!(
         ring_style(&t.s, id, HOLE),
-        flatcraft_core::line_style::LineStyle::Cut
+        flatcraft_core::line_style::LineStyle::fold()
     );
+    assert!(nowhere(&t.s, id).is_empty());
     let c = check(&mut t.s);
     assert!(!has(&c, "lines_cut_nowhere"), "{c}");
+    assert!(!has(&c, "objects_overlap"), "{c}");
+    run(&mut t.s, "edit.undo", json!({}));
+    assert_eq!(
+        ring_style(&t.s, member, HOLE),
+        flatcraft_core::line_style::LineStyle::fold()
+    );
+    assert_eq!(
+        ring_style(&t.s, id, HOLE),
+        flatcraft_core::line_style::LineStyle::None
+    );
+}
+
+/// With no blade (a pen, blade offset 0) the shortest dash is 0.2 mm, and
+/// the fix says so.
+#[test]
+fn a_pen_draws_dashes_down_to_0_2_mm() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("pen.toml"),
+        "id = \"pen\"\nname = \"Pen\"\ninherits = \"silhouette-cameo-2\"\nblade_offset_mm = 0.0\n",
+    )
+    .unwrap();
+    let mut s = session(&dir, &out);
+    run(&mut s, "job.set_plotter", json!({ "id": "pen" }));
+    let (id, _) = import(&mut s, "sq", RECT);
+    run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "fold", "cut_mm": 0.1, "gap_mm": 2.0 }),
+    );
+    let c = check(&mut s);
+    well_formed(&c);
+    let i = issue(&c, "dash_too_short");
+    assert_eq!(
+        i["message"],
+        "'sq': some of its dashes are 0.1 mm long, shorter than the 0.2 mm the blade cuts cleanly. They are cut 0.2 mm long."
+    );
+    let fix = &i["fixes"][0];
+    assert_eq!(
+        fix["description"],
+        "Sets the cut length to 0.2 mm, the shortest dash a pen draws."
+    );
+    assert_eq!(fix["args"]["cut_mm"], json!(0.2));
+    apply(&mut s, fix);
+    let c = check(&mut s);
+    assert!(!has(&c, "dash_too_short"), "{c}");
 }

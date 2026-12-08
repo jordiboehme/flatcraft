@@ -303,6 +303,9 @@ pub fn follow_with(
     groups(doc, before);
     out.changed |= groups_before.0 != doc.groups || groups_before.1 != doc.objects.len();
     let mut seen: BTreeSet<(ObjectId, StepId)> = BTreeSet::new();
+    // Members of Move lines that landed in their original's step and gave
+    // their lines back to it.
+    let mut folded: Vec<ObjectId> = Vec::new();
     for i in 0..doc.objects.len() {
         let Some(p) = doc.objects[i].projection else {
             continue;
@@ -315,6 +318,14 @@ pub fn follow_with(
             .filter(|s| s.step != step)
             .map(|s| s.id);
         let Some(source) = source.filter(|s| seen.insert((*s, step))) else {
+            if let Some(o) = original(doc, p.source).filter(|s| *s != id)
+                && doc.get(o).is_some_and(|o| o.step == step)
+                && crate::line_styles::fold_back(doc, id, o)
+            {
+                folded.push(id);
+                out.changed = true;
+                continue;
+            }
             make_plain(doc, id);
             out.plain.push(id);
             out.changed = true;
@@ -342,6 +353,9 @@ pub fn follow_with(
         if let Some(reset) = reset {
             out.resets.push((id, reset));
         }
+    }
+    for id in folded {
+        doc.remove(id);
     }
     out
 }

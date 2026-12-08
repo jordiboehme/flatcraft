@@ -752,6 +752,10 @@ pub struct JobInput {
     /// its step. A flipped input is never the document's: its geometry
     /// never goes into the document's cache.
     pub cut_mirror: Option<flatcraft_core::document::Mirror>,
+    /// The lines of the document that no step cuts
+    /// ([`report::cut_nowhere_issues`]), read from the whole document
+    /// even for the input of one step, as every step counts.
+    pub cut_nowhere: Vec<report::NowhereIssue>,
 }
 
 /// The cut geometry of a [`JobInput`]: a cached build to start from (the
@@ -1329,7 +1333,18 @@ impl JobInput {
                 o.cut.mode = flatcraft_core::document::CutMode::AllLines;
             }
         }
-        Self::from_parts(&one, plotter, material)
+        let mut input = Self::from_parts(&one, plotter, material);
+        // The step alone cannot tell which lines another step cuts.
+        input.cut_nowhere = report::cut_nowhere_issues(doc)
+            .into_iter()
+            .filter(|n| {
+                n.issue
+                    .object_ids
+                    .iter()
+                    .any(|id| input.objects.iter().any(|o| o.id.0 == *id))
+            })
+            .collect();
+        input
     }
 
     /// True if the input's step is a pen step: it draws every visible
@@ -1388,6 +1403,7 @@ impl JobInput {
             cut: CutSeed::default(),
             mirror,
             cut_mirror: None,
+            cut_nowhere: report::cut_nowhere_issues(doc),
         }
     }
 

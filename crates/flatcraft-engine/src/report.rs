@@ -959,6 +959,7 @@ fn check_light_until(
     report
         .issues
         .extend(pair_issues(input, ids, &limits, stop)?);
+    report.issues.extend(nowhere_for(&input.cut_nowhere, ids));
     Some(report)
 }
 
@@ -1389,8 +1390,13 @@ fn dash_too_short(input: &JobInput, o: &JobObject, shared: &[u64]) -> Option<Iss
             Some(Fix {
                 label: "Make the dashes longer".into(),
                 description: format!(
-                    "Sets the cut length to {}, 4 times the blade offset.{}",
+                    "Sets the cut length to {}, {}.{}",
                     mm(min),
+                    if input.plotter.blade_offset_mm == 0.0 {
+                        "the shortest dash a pen draws"
+                    } else {
+                        "4 times the blade offset"
+                    },
                     shared_note(shared)
                 ),
                 command: "object.set_line_style".into(),
@@ -1477,20 +1483,48 @@ fn line_styles_unused(
     })
 }
 
-/// `lines_cut_nowhere`: per original (an object that is no projection;
-/// each linked copy is an original of its own) whose lines are None in it
-/// and in every projection of it ([`crate::line_styles::cut_nowhere`]),
-/// for the originals among `ids` or with a projection among them (every
-/// original when `None`). Linked copies share their styles: copies with
-/// the same lines cut nowhere come as one issue. The fix sets the lines
-/// back to the object's style (Cut when the object's style is None too);
-/// withheld for an object whose single lines cannot be styled (a text, a
-/// linked outline), whose hint says what to do.
-pub fn lines_cut_nowhere(
-    doc: &flatcraft_core::document::Document,
-    ids: Option<&[ObjectId]>,
-) -> Vec<Issue> {
+/// A `lines_cut_nowhere` issue with the objects whose check shows it:
+/// the objects it names and every projection of them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NowhereIssue {
+    pub family: Vec<ObjectId>,
+    pub issue: Issue,
+}
+
+/// The `lines_cut_nowhere` issues among `found` that a check of `ids`
+/// shows (every one when `None`): those with an object of `ids` in their
+/// family.
+pub fn nowhere_for(found: &[NowhereIssue], ids: Option<&[ObjectId]>) -> Vec<Issue> {
+    found
+        .iter()
+        .filter(|n| ids.is_none_or(|ids| n.family.iter().any(|m| ids.contains(m))))
+        .map(|n| n.issue.clone())
+        .collect()
+}
+
+/// `lines_cut_nowhere` of the document: per original (an object that is
+/// no projection; each linked copy is an original of its own) whose lines
+/// are None in it and in every projection of it
+/// ([`crate::line_styles::cut_nowhere`]). Hidden lines are left out.
+/// Linked copies share their styles: copies with the same lines cut
+/// nowhere come as one issue. Read from the whole document, as every step
+/// counts; [`crate::job::JobInput`] carries the result to the checks.
+///
+/// The fixes:
+/// - when the object and its projections are None as whole objects, with
+///   no line of a style of its own, "Cut it here" sets the object back to
+///   Cut (`object.set_line_style`), also for a text or a linked outline;
+/// - else "Cut them here" sets the lines back to the object's style (Cut
+///   when the object's style is None) with `shape.set_line_style`, which
+///   does not work on a text, a linked outline or a test pattern: no fix
+///   there;
+/// - no fix when a linked copy of the object cuts one of the lines in a
+///   step of its own: linked copies share their styles, so cutting them
+///   here would cut them through in that copy's step too (a fold line cut
+///   as a cut).
+pub fn cut_nowhere_issues(doc: &flatcraft_core::document::Document) -> Vec<NowhereIssue> {
     use flatcraft_core::line_style::LineStyle;
+    use std::collections::BTreeMap;
     // The originals of the objects with a None line: no other can have
     // one cut nowhere.
     let mut originals: Vec<ObjectId> = Vec::new();
@@ -1509,42 +1543,66 @@ pub fn lines_cut_nowhere(
             originals.push(original);
         }
     }
-    let wanted = |original: ObjectId| {
-        ids.is_none_or(|ids| {
-            crate::line_styles::family(doc, original)
-                .iter()
-                .any(|m| ids.contains(m))
-        })
+    if originals.is_empty() {
+        return Vec::new();
+    }
+    let mut nowhere: BTreeMap<ObjectId, Vec<usize>> = BTreeMap::new();
+    let mut rings_of = |id: ObjectId| {
+        nowhere
+            .entry(id)
+            .or_insert_with(|| crate::line_styles::cut_nowhere(doc, id))
+            .clone()
     };
-    let mut out: Vec<(Option<flatcraft_core::document::GroupId>, Vec<usize>, Issue)> = Vec::new();
+    let mut out: Vec<(
+        Option<flatcraft_core::document::GroupId>,
+        Vec<usize>,
+        NowhereIssue,
+    )> = Vec::new();
     for o in &doc.objects {
         if o.projection.is_some() || o.bridge.is_some() || !originals.contains(&o.id) {
             continue;
         }
-        if !wanted(o.id) {
-            continue;
-        }
-        let rings = crate::line_styles::cut_nowhere(doc, o.id);
+        let rings = rings_of(o.id);
         if rings.is_empty() {
             continue;
         }
+        let family = crate::line_styles::family(doc, o.id);
         if let Some(g) = o.link_group
-            && let Some((_, _, issue)) = out
+            && let Some((_, _, n)) = out
                 .iter_mut()
                 .find(|(lg, r, _)| *lg == Some(g) && *r == rings)
         {
-            issue.object_ids.push(o.id.0);
+            n.issue.object_ids.push(o.id.0);
+            n.family.extend(family);
             continue;
         }
-        let n = rings.len();
-        let what = if n == 1 {
-            "1 of its lines is".to_string()
-        } else {
-            format!("{n} of its lines are")
-        };
+        let members = doc.members(o.id);
+        let shared: Vec<u64> = members.iter().map(|m| m.0).collect();
+        // A linked copy cuts one of these lines in a step of its own.
+        let elsewhere = members.iter().filter(|&&m| m != o.id).any(|&m| {
+            let theirs = rings_of(m);
+            rings.iter().any(|r| !theirs.contains(r))
+        });
+        let whole = family.iter().all(|&m| {
+            doc.get(m).is_none_or(|x| {
+                x.line_style == LineStyle::None
+                    && (x.text.is_some() || x.line_styles.list.is_empty())
+            })
+        });
         let name = quoted(&o.name);
-        let styled = o.text.is_none() && o.offset.is_none() && o.test_pattern.is_none();
-        let fix = styled.then(|| {
+        let fix = if elsewhere {
+            None
+        } else if whole {
+            Some(Fix {
+                label: "Cut it here".into(),
+                description: format!(
+                    "Sets {name} back to Cut, so it is cut in its own step.{}",
+                    shared_note(&shared)
+                ),
+                command: "object.set_line_style".into(),
+                args: json!({ "ids": [o.id.0], "style": "cut" }),
+            })
+        } else if o.text.is_none() && o.offset.is_none() && o.test_pattern.is_none() {
             let index = crate::shapes::view::index_now(o);
             let shapes: Vec<_> = rings.iter().map(|&r| index.ref_of(r)).collect();
             let style = if o.line_style == LineStyle::None {
@@ -1552,33 +1610,44 @@ pub fn lines_cut_nowhere(
             } else {
                 "object"
             };
-            Fix {
+            Some(Fix {
                 label: "Cut them here".into(),
                 description: format!(
                     "Sets these lines back to the object's style in {name}, so they are cut there.{}",
-                    shared_note(&doc.members(o.id).iter().map(|m| m.0).collect::<Vec<_>>())
+                    shared_note(&shared)
                 ),
                 command: "shape.set_line_style".into(),
                 args: json!({ "id": o.id.0, "shapes": shapes, "style": style }),
-            }
-        });
+            })
+        } else {
+            None
+        };
+        let n = rings.len();
+        let what = if n == 1 {
+            "1 of its lines is".to_string()
+        } else {
+            format!("{n} of its lines are")
+        };
         out.push((
             o.link_group,
             rings,
-            Issue {
-                code: Code::LinesCutNowhere,
-                severity: Severity::Warning,
-                object_ids: vec![o.id.0],
-                paths: n,
-                message: format!(
-                    "{name}: {what} set to None in every step, so the blade never meets them."
-                ),
-                hint: "Cut them here, or move them to a step that cuts them.".into(),
-                fixes: fix.into_iter().collect(),
+            NowhereIssue {
+                family,
+                issue: Issue {
+                    code: Code::LinesCutNowhere,
+                    severity: Severity::Warning,
+                    object_ids: vec![o.id.0],
+                    paths: n,
+                    message: format!(
+                        "{name}: {what} set to None in every step, so the blade never meets them."
+                    ),
+                    hint: "Cut them here, or move them to a step that cuts them.".into(),
+                    fixes: fix.into_iter().collect(),
+                },
             },
         ));
     }
-    out.into_iter().map(|(_, _, i)| i).collect()
+    out.into_iter().map(|(_, _, n)| n).collect()
 }
 
 /// Gives every `floating_islands` issue among `issues` the fix "Add

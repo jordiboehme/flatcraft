@@ -819,6 +819,58 @@ fn move_in(
     })
 }
 
+/// Gives the lines that projection `proj` cuts back to its original
+/// `original`, for a projection that lands in its original's step (the
+/// step it was in was removed, or the original moved there): a member
+/// made by Move lines (object style None) would else become a plain
+/// object that cuts its lines over the original and leaves the
+/// original's lines None. Each line `proj` cuts takes its style there in
+/// the original, where the original has it None. True when that was
+/// done; the caller then removes `proj`. False, and nothing changes, when
+/// `proj` is no such member, is not up to date with its original, or
+/// cuts a line the original cuts in another style or hides.
+pub(crate) fn fold_back(doc: &mut Document, proj: ObjectId, original: ObjectId) -> bool {
+    if doc
+        .get(proj)
+        .is_none_or(|p| p.line_style != LineStyle::None)
+    {
+        return false;
+    }
+    let Some(family) = members(doc, original) else {
+        return false;
+    };
+    let (Some(first), Some(member)) = (family.first(), family.iter().find(|m| m.id == proj)) else {
+        return false;
+    };
+    if first.id != original {
+        return false;
+    }
+    let mut writes: Vec<(usize, LineStyle)> = Vec::new();
+    for (k, mine) in member.of_original.iter().enumerate() {
+        let Some(r) = *mine else { continue };
+        if !member.shown[r] || member.styles[r] == LineStyle::None {
+            continue;
+        }
+        if !first.shown[k] {
+            return false;
+        }
+        let here = &first.styles[k];
+        if *here == LineStyle::None {
+            writes.push((k, member.styles[r].clone()));
+        } else if *here != member.styles[r] {
+            return false;
+        }
+    }
+    // A member not up to date with its original knows no line.
+    if writes.is_empty() && member.of_original.iter().all(Option::is_none) {
+        return false;
+    }
+    for (k, style) in writes {
+        set_ring(doc, original, k, style);
+    }
+    true
+}
+
 /// Adds `resets` to the reply `reply` under [`LINE_RESET_KEY`], as
 /// [`crate::shapes::rebuild::add_to_reply`] does under its own key.
 pub fn add_to_reply(reply: &mut serde_json::Value, resets: &[(ObjectId, Reset)]) {

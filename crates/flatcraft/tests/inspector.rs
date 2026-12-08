@@ -2119,3 +2119,35 @@ fn job_weed_lines_choices_have_cards_like_the_cut_bar() {
         assert!(h.query_by_label_contains(card).is_some(), "{name}: {card}");
     }
 }
+
+/// Lines that no step cuts show in the Hints of the object, with the same
+/// fix as document.check, and the fix runs from there.
+#[test]
+fn lines_cut_nowhere_show_in_the_hints() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = window(&dir, 1400.0, |s| {
+        let id = selection_all(s)[0];
+        run(
+            s,
+            "object.set_line_style",
+            json!({ "ids": [id], "style": "none" }),
+        );
+    });
+    let id = selection_all(&s)[0];
+    run(&s, "object.select", json!({ "ids": [id] }));
+    h.run_plan();
+    the(&h, "Cut it here");
+    in_inspector(&h, "Cut it here")[0].click();
+    h.run_plan();
+    let style = s
+        .lock()
+        .unwrap()
+        .doc()
+        .document
+        .get(flatcraft_core::document::ObjectId(id))
+        .unwrap()
+        .line_style
+        .clone();
+    assert_eq!(style, flatcraft_core::line_style::LineStyle::Cut);
+    assert!(in_inspector(&h, "Cut it here").is_empty());
+}
