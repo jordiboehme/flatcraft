@@ -2560,8 +2560,9 @@ impl FlatCraftApp {
 
     /// After a retrace, reload or relink of document `doc_id`: the notes
     /// of the objects it gave a new base go, and when it reset shape edits
-    /// (`shape_edits_reset`), a note for the Hints of each object. After
-    /// any command that reset shape edits or line styles
+    /// (`shape_edits_reset`), a note for the Hints of each object. The
+    /// Hints notes are for shape resets only: a reset line style gets
+    /// none. After any command that reset shape edits or line styles
     /// (`line_styles_reset`): one notice for the command, which says both
     /// and stays until closed, with an Undo while nothing else changed.
     /// Linked copies share their edits and styles, so the reply lists each

@@ -10,8 +10,8 @@ Each slot is a `<picture>` in `site/index.html` (paths in it are relative to `si
 
 ```html
 <picture>
-  <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/hero-dark.svg">
-  <img src="assets/shots/hero-light.svg" width="1440" height="900" alt="...">
+  <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/hero-dark.png">
+  <img src="assets/shots/hero-light.png" width="1440" height="900" alt="...">
 </picture>
 ```
 
@@ -21,10 +21,11 @@ Each slot is a `<picture>` in `site/index.html` (paths in it are relative to `si
   layout from jumping while the image loads. Keep them when the file changes.
 - Capture at 2x (the pixel size in the table), so the pictures are sharp on high density screens.
 
-To fill a slot, write `<slot>-light.png` and `<slot>-dark.png` into `site/assets/shots/`, change the two
-file names in `site/index.html` from `.svg` to `.png`, delete the two placeholders and drop
-"(placeholder ...)" from the alt text. PNG is fine; keep each file under about 400 KB
-(`oxipng -o 4` or `pngquant` help with the app's flat colours).
+Every slot has its real screenshots. To refresh one, write new `<slot>-light.png` and
+`<slot>-dark.png` (an animated slot also has a `.webp` film and a `-start.png` first frame per theme) into
+`site/assets/shots/` under the same names, and update the alt text in `site/index.html` when the
+picture shows something new. Keep each PNG under about 400 KB (`oxipng -o 4` or `pngquant` help
+with the app's flat colours).
 
 ## The slots
 
