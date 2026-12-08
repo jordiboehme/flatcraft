@@ -307,3 +307,17 @@ fn saved_own_files_load_back_and_delete_cleans_up() {
     bad.id = "../evil".into();
     assert!(own::save_type(c, &bad).is_err());
 }
+
+#[test]
+fn a_link_to_a_vanished_shipped_id_keeps_the_own_product() {
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), "products/own-oracal-1a2b.toml", OWN_ORACAL);
+    put(
+        dir.path(),
+        "links.toml",
+        "own-oracal-1a2b = \"gone-from-shipped\"\n",
+    );
+    let m = materials(dir.path());
+    let r = m.resolve_id("own-oracal-1a2b", None, "Oracal", "cardstock-heavy");
+    assert_eq!((r.id.as_str(), r.missing), ("own-oracal-1a2b", None));
+}

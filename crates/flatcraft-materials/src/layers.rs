@@ -237,12 +237,14 @@ impl Materials {
         name: &str,
         default: &str,
     ) -> IdResolution {
-        let canonical = self.canonical(id);
-        if self.material(canonical).is_some() {
-            return IdResolution {
-                id: canonical.to_string(),
-                missing: None,
-            };
+        // A link to a shipped id that is gone leaves the own material alone.
+        for candidate in [self.canonical(id), id] {
+            if self.material(candidate).is_some() {
+                return IdResolution {
+                    id: candidate.to_string(),
+                    missing: None,
+                };
+            }
         }
         let fallback = type_hint
             .filter(|t| self.material(t).is_some_and(|m| m.kind == Kind::Type))
@@ -268,24 +270,18 @@ impl Materials {
         }
         let mine = self.own.products.get(own_id)?;
         let names = |p: &ProductFile| -> Vec<String> {
-            let mut v = vec![
-                normalise(&p.product),
-                normalise(&format!("{} {}", p.brand, p.product)),
-            ];
+            let mut v = vec![normalise(&format!("{} {}", p.brand, p.product))];
             v.extend(p.aliases.iter().map(|a| normalise(a)));
             v
         };
         let region = |p: &ProductFile| p.region.as_deref().map(normalise).unwrap_or_default();
         let my_names = names(mine);
-        let my_brand = normalise(&mine.brand);
         for d in &self.read_only {
             for p in d.products.values() {
                 if region(p) != region(mine) {
                     continue;
                 }
-                let same_name = normalise(&p.brand) == my_brand
-                    && normalise(&p.product) == normalise(&mine.product);
-                if same_name || names(p).iter().any(|n| my_names.contains(n)) {
+                if names(p).iter().any(|n| my_names.contains(n)) {
                     return Some(p.id.clone());
                 }
             }
