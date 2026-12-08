@@ -1279,8 +1279,8 @@ pub const SAMPLES: [Sample; 7] = [
     Sample {
         id: "maker-quotes",
         title: "Maker quotes",
-        sentence: "Maker wisdom to stick on your toolbox, laptop or shirt - mirror it first for iron-on.",
-        hint: "Opens a copy of seven vinyl stickers with maker quotes: solid letters inside a frame. Every line and gap is at least 1 mm wide and the background inside each frame comes out in one piece, so it is easy to weed (to peel away the vinyl you don't want). Each name is its own object: use Skip cutting on it to cut only the quote. For a shirt, select all, mirror it and pick heat transfer vinyl.",
+        sentence: "Maker wisdom to stick on your toolbox, laptop or shirt. For iron-on, FlatCraft mirrors the cut for you.",
+        hint: "Opens a copy of seven vinyl stickers with maker quotes: solid letters inside a frame. Every line and gap is at least 1 mm wide and the background inside each frame comes out in one piece, so it is easy to weed (to peel away the vinyl you don't want). Each name is its own object: use Skip cutting on it to cut only the quote. For a shirt, pick heat transfer vinyl and choose Whole layout under Mirror in Cut. Leave the design on the canvas as it is: only the cut is flipped.",
         bytes: sample_bytes!("maker-quotes"),
     },
 ];

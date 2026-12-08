@@ -295,8 +295,11 @@ fn blocked_card(check: Check, label: &str) -> String {
         Check::Mirror if label == "Mirror back" => {
             "Mirrors the whole layout back as one group, so it reads right on material that is not iron-on.".into()
         }
+        Check::Mirror if label == "Mirror the whole layout" => {
+            "Sets the cut's Mirror to Whole layout, so the cut is flipped for material cut from the back. The design on the canvas stays as it is.".into()
+        }
         Check::Mirror => {
-            "Mirrors the whole layout left and right as one group, for iron-on vinyl.".into()
+            "Mirrors the objects you mirrored by hand back, so only the cut flips them.".into()
         }
         Check::CutOrder => {
             "Sets the strategy of this document to Outlines last, so every outline is cut after its holes and inner pieces.".into()

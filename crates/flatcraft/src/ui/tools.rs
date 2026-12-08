@@ -2379,7 +2379,7 @@ impl Setting {
             Setting::ShapeReset => super::inspector::shape::RESET_CARD,
             Setting::ShapesEdited => super::inspector::shape::SHAPES_EDITED_CARD,
             Setting::MaterialGroup => {
-                "Where this material shows in the material picker: Vinyl, Iron-on, Paper and card, or Film and other. Iron-on materials are cut mirrored, so the Cut panel reminds you to mirror the design when nothing is mirrored."
+                "Where this material shows in the material picker: Vinyl, Iron-on, Paper and card, or Film and other. Whether the cut is mirrored comes from Cut from the back, not from the group."
             }
             Setting::MatTack => {
                 "The mat this material likes. Tack is how sticky the cutting mat is: light for thin paper and vellum, so it comes off without tearing; standard for vinyl and most card; strong for heavy card and stiff sheets that would shift. Only a recommendation: FlatCraft shows it and never sends it."

@@ -969,7 +969,7 @@ fn mirror(input: &JobInput) -> Item {
         } else if !flipped.is_empty() {
             format!("The cut is mirrored ({how}), as you chose in the Cut bar's Mirror group.")
         } else if hot {
-            "Every object is mirrored by hand, as material cut from the back needs.".into()
+            "Every object is mirrored by hand and Mirror is Off, so the cut reads right once ironed on. Easier next time: leave the design as it is and pick Whole layout in the Cut bar's Mirror group.".into()
         } else {
             "Nothing is mirrored. Only material cut from the back, like iron-on vinyl, is cut mirrored.".into()
         };
