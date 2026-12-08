@@ -547,20 +547,44 @@ fn compact(file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
             last_outcome.insert(entry.as_str(), i);
         }
     }
-    // Results that were removed: both lines go. A removal line stays only
-    // while its result line is in the file.
-    let result_ids: std::collections::HashSet<&str> = lines
-        .iter()
-        .filter_map(|(_, l)| match l {
-            Some(Line::Result { local, .. }) => Some(local.id.as_str()),
-            _ => None,
-        })
-        .collect();
+    // Which result lines `read` still counts, by the same rules: a later
+    // rating of the same (entry, step) replaces an earlier one, and a
+    // removal drops its result. Only those lines stay, so what `read`
+    // returns is the same before and after.
     let removed_ids: std::collections::HashSet<&str> = lines
         .iter()
         .filter_map(|(_, l)| match l {
-            Some(Line::ResultRemoved { id }) if result_ids.contains(id.as_str()) => {
-                Some(id.as_str())
+            Some(Line::ResultRemoved { id }) => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut live: Vec<usize> = Vec::new();
+    for (i, (_, line)) in lines.iter().enumerate() {
+        if let Some(Line::Result { record, local }) = line
+            && record.schema <= flatcraft_materials::SCHEMA
+        {
+            if let (Some(entry), Some(step)) = (&local.entry, local.step) {
+                live.retain(|&j| match &lines[j].1 {
+                    Some(Line::Result { local: other, .. }) => {
+                        !(other.entry.as_ref() == Some(entry) && other.step == Some(step))
+                    }
+                    _ => true,
+                });
+            }
+            live.push(i);
+        }
+    }
+    live.retain(|&j| match &lines[j].1 {
+        Some(Line::Result { local, .. }) => !removed_ids.contains(local.id.as_str()),
+        _ => true,
+    });
+    // Results of a newer FlatCraft are not read here, but they stay, and
+    // so do the removals that name them.
+    let foreign_ids: std::collections::HashSet<&str> = lines
+        .iter()
+        .filter_map(|(_, l)| match l {
+            Some(Line::Result { record, local }) if record.schema > flatcraft_materials::SCHEMA => {
+                Some(local.id.as_str())
             }
             _ => None,
         })
@@ -620,9 +644,13 @@ fn compact(file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
                     && last_outcome.get(entry.as_str()) == Some(&i)
                     && ids.contains(entry.as_str())
             }
-            Some(Line::Result { local, .. }) => !removed_ids.contains(local.id.as_str()),
-            Some(Line::ResultRemoved { .. }) => false,
-            None => false,
+            Some(Line::Result { record, .. }) => {
+                record.schema > flatcraft_materials::SCHEMA || live.contains(&i)
+            }
+            Some(Line::ResultRemoved { id }) => foreign_ids.contains(id.as_str()),
+            // A line this version cannot read may be a newer FlatCraft's
+            // own record: it stays as it is.
+            None => !raw.trim().is_empty(),
         };
         if kept {
             out.push_str(raw);
@@ -1133,5 +1161,113 @@ mod tests {
         assert_eq!(ids, ["keep"]);
         assert!(!file.contains("result_removed") && !file.contains("\"gone\""));
         assert!(log.get("u0").is_none() && log.get("now").is_some());
+    }
+
+    fn result_json(id: &str, entry: Option<(&str, u32)>, schema: u32) -> String {
+        let mut local = serde_json::json!({
+            "id": id, "machine_id": "m", "material": "vinyl",
+            "at": "2026-12-01T10:00:00Z",
+        });
+        if let Some((e, step)) = entry {
+            local["entry"] = e.into();
+            local["step"] = step.into();
+        }
+        serde_json::json!({
+            "kind": "result",
+            "record": {
+                "schema": schema, "app": "0.1.0", "type": "t", "machine": "m",
+                "blade": "b", "cut_intent": "kiss", "date": "2026-12", "origin": "send",
+                "cut": [{ "speed": 5, "force": 10, "passes": 1, "result": "worked" }],
+            },
+            "local": local,
+        })
+        .to_string()
+    }
+
+    /// Writes `lines` with 9 MB of old cuts in front, appends once (which
+    /// compacts) and returns what `read` gave before and after, and the file.
+    fn compacted(lines: &[String]) -> (Vec<OwnRecord>, Vec<OwnRecord>, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut text = String::new();
+        for l in lines {
+            text.push_str(l);
+            text.push('\n');
+        }
+        for i in 0..4500 {
+            let cut = Line::Cut(Box::new(entry(&format!("u{i}"), "vinyl", 2000)));
+            text.push_str(&serde_json::to_string(&cut).unwrap());
+            text.push('\n');
+        }
+        std::fs::write(path(dir.path()), text).unwrap();
+        let before = read(dir.path()).records;
+        append(dir.path(), &entry("now", "vinyl", 10)).unwrap();
+        let file = std::fs::read_to_string(path(dir.path())).unwrap();
+        assert!(file.len() as u64 <= COMPACT_TO_BYTES + 4096, "compacted");
+        (before, read(dir.path()).records, file)
+    }
+
+    fn removal(id: &str) -> String {
+        format!(r#"{{"kind":"result_removed","id":"{id}"}}"#)
+    }
+
+    #[test]
+    fn compaction_does_not_bring_back_a_removed_result() {
+        let (before, after, _) = compacted(&[
+            result_json("a", Some(("e", 0)), 1),
+            result_json("b", Some(("e", 0)), 1),
+            removal("b"),
+        ]);
+        assert!(before.is_empty());
+        assert!(after.is_empty());
+    }
+
+    #[test]
+    fn compaction_leaves_what_read_returns_unchanged() {
+        let sequences: Vec<Vec<String>> = vec![
+            vec![
+                result_json("a", None, 1),
+                result_json("b", None, 1),
+                removal("a"),
+            ],
+            vec![
+                result_json("a", Some(("e", 0)), 1),
+                result_json("b", Some(("e", 1)), 1),
+                result_json("c", Some(("e", 0)), 1),
+                removal("b"),
+                result_json("d", Some(("e", 1)), 1),
+            ],
+            vec![
+                result_json("a", Some(("e", 0)), 1),
+                result_json("b", Some(("e", 0)), 1),
+                result_json("c", Some(("e", 0)), 1),
+                removal("c"),
+                removal("zzz"),
+            ],
+            vec![
+                result_json("a", Some(("e", 0)), 1),
+                result_json("x", None, 2),
+                removal("x"),
+            ],
+        ];
+        for (n, lines) in sequences.iter().enumerate() {
+            let (before, after, _) = compacted(lines);
+            assert_eq!(before, after, "sequence {n}");
+        }
+    }
+
+    #[test]
+    fn a_line_of_unknown_shape_survives_compaction_byte_for_byte() {
+        let odd = r#"{"kind":"result","record":{"schema":7,"shape":"new"},"extra":[1,2]}"#;
+        let foreign = result_json("f", None, 2);
+        let (_, after, file) = compacted(&[
+            odd.to_string(),
+            foreign.clone(),
+            removal("f"),
+            result_json("a", None, 1),
+        ]);
+        assert!(file.lines().any(|l| l == odd));
+        assert!(file.lines().any(|l| l == foreign));
+        assert!(file.lines().any(|l| l == removal("f")));
+        assert_eq!(after.len(), 1);
     }
 }
