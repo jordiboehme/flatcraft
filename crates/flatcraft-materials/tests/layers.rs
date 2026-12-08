@@ -145,6 +145,19 @@ fn a_link_is_offered_when_brand_product_and_region_match() {
         "products/own-alias-0005.toml",
         "id = \"own-alias-0005\"\ntype = \"adhesive-vinyl-permanent\"\nbrand = \"Mine\"\nproduct = \"Black vinyl\"\nregion = \"eu\"\naliases = [\"Oracal 651\"]\n",
     );
+    // Same product name and region, another brand: no offer.
+    for (id, product) in [
+        ("own-brand-0006", "Oracal 651"),
+        ("own-brand-0007", "oracal-651"),
+    ] {
+        put(
+            dir.path(),
+            &format!("products/{id}.toml"),
+            &format!(
+                "id = \"{id}\"\ntype = \"adhesive-vinyl-permanent\"\nbrand = \"Mine\"\nproduct = \"{product}\"\nregion = \"eu\"\n"
+            ),
+        );
+    }
     let m = materials(dir.path());
     assert_eq!(
         m.link_offer("own-oracal-1a2b").as_deref(),
@@ -159,6 +172,8 @@ fn a_link_is_offered_when_brand_product_and_region_match() {
         Some("orafol-oracal-651-eu")
     );
     assert_eq!(m.link_offer("own-other-0004"), None);
+    assert_eq!(m.link_offer("own-brand-0006"), None);
+    assert_eq!(m.link_offer("own-brand-0007"), None);
     assert_eq!(m.link_offer("orafol-oracal-651-eu"), None);
 }
 
