@@ -23,6 +23,7 @@ use serde_json::json;
 
 use super::groups;
 use super::help::{self, PrepareKey};
+use super::line_style;
 use super::prepare::{PrepareState, RenameDialog, Snapshot};
 use super::tools::{self, Act, AlignTo, Tool};
 use super::{Action, arrange, objects, ribbon};
@@ -125,6 +126,21 @@ pub enum Item {
     /// "Detach from original" under Step: the selected projections
     /// become plain objects (`object.detach`).
     DetachProjection,
+    /// "Line style": a submenu of the styles, for the objects or, inside
+    /// an object, for the picked lines.
+    LineStyle,
+    /// A row of Line style: sets that style (`object.set_line_style`, or
+    /// `shape.set_line_style` on the picked lines).
+    SetLineStyle(line_style::Choice),
+    /// "Move lines to step", inside an object with lines picked: a
+    /// submenu of the other steps and New step.
+    MoveLines,
+    /// A row of Move lines to step: sends the picked lines to the step
+    /// with this id (`shape.move_to_step`).
+    MoveLinesTo(u32),
+    /// "New step..." under Move lines to step: a new step after the
+    /// object's, made active, with the picked lines in it.
+    MoveLinesToNewStep,
     Delete,
     // The empty mat.
     Import,
@@ -209,8 +225,12 @@ impl Item {
             Item::ProjectIntoStep => PROJECT_INTO_STEP,
             Item::MoveToNewStep | Item::ProjectIntoNewStep => NEW_STEP,
             Item::DetachProjection => DETACH_PROJECTION,
+            Item::LineStyle => line_style::ROW,
+            Item::SetLineStyle(c) => c.name(),
+            Item::MoveLines => line_style::MOVE_LINES,
+            Item::MoveLinesToNewStep => line_style::NEW_STEP,
             // The step's name, see `Item::text`.
-            Item::MoveTo(_) | Item::ProjectInto(_) => STEP,
+            Item::MoveTo(_) | Item::ProjectInto(_) | Item::MoveLinesTo(_) => STEP,
             _ => unreachable!("the other items are ribbon actions"),
         }
     }
@@ -270,6 +290,11 @@ impl Item {
             Item::MoveToNewStep => NEW_STEP_MOVE_CARD,
             Item::ProjectIntoNewStep => NEW_STEP_PROJECT_CARD,
             Item::DetachProjection => DETACH_PROJECTION_CARD,
+            Item::LineStyle => line_style::MENU_CARD,
+            Item::SetLineStyle(c) => c.card(),
+            Item::MoveLines => line_style::MOVE_LINES_CARD,
+            Item::MoveLinesTo(_) => line_style::MOVE_TO_CARD,
+            Item::MoveLinesToNewStep => line_style::NEW_STEP_CARD,
             _ => unreachable!("the other items are ribbon actions"),
         }
     }
@@ -277,7 +302,7 @@ impl Item {
     /// Its text for the objects `ids`: Ungroup says what it will do
     /// ("Remove 2 objects from group").
     pub fn text(self, snap: &Snapshot, ids: &[u64]) -> String {
-        if let Item::MoveTo(id) | Item::ProjectInto(id) = self {
+        if let Item::MoveTo(id) | Item::ProjectInto(id) | Item::MoveLinesTo(id) = self {
             return step_name(snap, id);
         }
         match self.tool() {
@@ -368,7 +393,12 @@ impl Item {
                 .then_some(super::objects::ADD_STEP_FULL)
                 .or_else(|| project_why(snap, ids)),
             Item::ProjectInto(_) => project_why(snap, ids),
-            Item::MoveTo(_) => None,
+            Item::MoveTo(_) | Item::MoveLinesTo(_) => None,
+            Item::LineStyle | Item::SetLineStyle(_) => {
+                line_style::why(snap, &line_style::target(snap, ids))
+            }
+            Item::MoveLinesToNewStep => (snap.steps.len() >= flatcraft_core::document::MAX_STEPS)
+                .then_some(super::objects::ADD_STEP_FULL),
             Item::DetachProjection => projection_ids(snap, ids)
                 .is_empty()
                 .then_some(NO_PROJECTION),
@@ -377,7 +407,8 @@ impl Item {
             | Item::SourceFile
             | Item::Step
             | Item::MoveToStep
-            | Item::ProjectIntoStep => {
+            | Item::ProjectIntoStep
+            | Item::MoveLines => {
                 let whys: Vec<_> = sub_rows(self, snap, st, ids)
                     .into_iter()
                     .map(|i| i.why(snap, st, ids))
@@ -632,19 +663,19 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
     }
     groups.push(g);
 
-    // In a submenu, so the menu fits a small window.
-    groups.push(vec![Item::Transform]);
-
-    groups.push(vec![Item::Align, Item::Distribute]);
+    // In a submenu, with Align and Distribute and no line of its own, so
+    // the menu fits a small window.
+    groups.push(vec![Item::Transform, Item::Align, Item::Distribute]);
     groups.push(vec![
         Item::Group,
         Item::Ungroup,
         Item::AutoArrangeGroup,
         Item::AutoCopyGroup,
         Item::MakePlainGroup,
+        // In a submenu, with the groups and no line of its own, so the
+        // menu fits a small window.
+        Item::Order,
     ]);
-    // In a submenu, so the menu fits a small window.
-    groups.push(vec![Item::Order]);
 
     // Move to step and Project into step wait in a submenu, so the menu
     // fits a small window.
@@ -662,6 +693,11 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
         Item::CutAgain
     });
     g.push(Item::PickKeep);
+    g.push(Item::LineStyle);
+    // Inside an object with lines picked: they can go to another step.
+    if super::inside::picks(snap).is_some() {
+        g.insert(1, Item::MoveLines);
+    }
     g.push(Item::Rename);
     // Only pictures can be traced; with several objects it is dimmed.
     if objs.iter().any(|o| o.raster()) {
@@ -726,6 +762,18 @@ pub fn sub_rows(item: Item, snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> 
             .map(Item::ProjectInto)
             .chain([Item::ProjectIntoNewStep])
             .collect(),
+        Item::LineStyle => line_style::choices(snap, &line_style::target(snap, ids))
+            .into_iter()
+            .map(Item::SetLineStyle)
+            .collect(),
+        Item::MoveLines => match super::inside::picks(snap) {
+            Some((v, _)) => other_steps(snap, &[v.id])
+                .into_iter()
+                .map(Item::MoveLinesTo)
+                .chain([Item::MoveLinesToNewStep])
+                .collect(),
+            None => Vec::new(),
+        },
         Item::PasteSpecial => std::iter::once(Item::PasteInPlace)
             .chain(
                 snap.clip_offer
@@ -838,6 +886,8 @@ fn draw(
         | Item::Step
         | Item::MoveToStep
         | Item::ProjectIntoStep
+        | Item::LineStyle
+        | Item::MoveLines
             if why.is_none() =>
         {
             let rows = sub_rows(item, snap, st, ids);
@@ -846,7 +896,10 @@ fn draw(
                 for (i, row) in rows.into_iter().enumerate() {
                     // A line before Paste special's kinds, and before New
                     // step under the other steps.
-                    let new_step = matches!(row, Item::MoveToNewStep | Item::ProjectIntoNewStep);
+                    let new_step = matches!(
+                        row,
+                        Item::MoveToNewStep | Item::ProjectIntoNewStep | Item::MoveLinesToNewStep
+                    );
                     let detach = row == Item::DetachProjection;
                     if (item == Item::PasteSpecial && i == 1) || (new_step && n > 1) || detach {
                         ui.separator();
@@ -860,7 +913,7 @@ fn draw(
             return false;
         }
         // A step row: the step's colour dot before its name.
-        Item::MoveTo(step) | Item::ProjectInto(step) => {
+        Item::MoveTo(step) | Item::ProjectInto(step) | Item::MoveLinesTo(step) => {
             let t = super::theme::Tokens::of(ui.visuals());
             let colour = snap
                 .steps
@@ -1108,6 +1161,36 @@ pub fn run_item(
                 project: item == Item::ProjectIntoNewStep,
             });
         }
+        Item::SetLineStyle(c) => {
+            let target = line_style::target(snap, ids);
+            if line_style::why(snap, &target).is_some() {
+                return false;
+            }
+            actions.push(line_style::pick_action(snap, &target, c));
+        }
+        Item::MoveLinesTo(step) => {
+            let Some((v, refs)) = super::inside::picks(snap) else {
+                return false;
+            };
+            actions.push(Action::run(
+                doc_id,
+                "shape.move_to_step",
+                super::inside::shape_params(v.id, refs, json!({ "step": step })),
+            ));
+        }
+        Item::MoveLinesToNewStep => {
+            let Some((v, refs)) = super::inside::picks(snap) else {
+                return false;
+            };
+            if item.why(snap, st, ids).is_some() {
+                return false;
+            }
+            actions.push(Action::MoveLinesToNewStep {
+                doc_id,
+                id: v.id,
+                shapes: refs.to_vec(),
+            });
+        }
         Item::Delete => actions.extend(ribbon::delete_action(snap, &named)),
         Item::Import => actions.push(Action::Import { doc_id }),
         Item::SelectAll => {
@@ -1127,7 +1210,9 @@ pub fn run_item(
         | Item::SourceFile
         | Item::Step
         | Item::MoveToStep
-        | Item::ProjectIntoStep => {
+        | Item::ProjectIntoStep
+        | Item::LineStyle
+        | Item::MoveLines => {
             return false;
         }
     }

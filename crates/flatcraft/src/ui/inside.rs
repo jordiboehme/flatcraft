@@ -373,11 +373,11 @@ pub fn can_enter(snap: &Snapshot, ids: &[u64]) -> Result<u64, &'static str> {
         return Err(EDIT_SEVERAL);
     };
     let o = snap.object(*id).ok_or(EDIT_SEVERAL)?;
+    // A basic shape lets you in for the line styles of its lines; its
+    // paths are made from its settings, so they stay where they are
+    // ([`fixed_why`]).
     if o.text.is_some() {
         Err(flatcraft_engine::text::TEXT_NO_SHAPES)
-    } else if o.basic_shape.is_some() {
-        // Its paths are made from its settings.
-        Err(flatcraft_engine::basic_shape::CONVERT_FIRST)
     } else if o.is_bridge() {
         Err(flatcraft_engine::commands::bridge::NO_CUT)
     } else if o.is_pattern() {
@@ -394,6 +394,18 @@ pub fn can_enter(snap: &Snapshot, ids: &[u64]) -> Result<u64, &'static str> {
     } else {
         Ok(*id)
     }
+}
+
+/// Why the picked lines inside an object cannot be moved, resized, turned
+/// or hidden: the object is a basic shape, whose paths are made from its
+/// settings (its lines take line styles only). `None` inside any other
+/// object, and outside.
+pub fn fixed_why(snap: &Snapshot) -> Option<&'static str> {
+    let v = snap.inside.as_ref()?;
+    snap.object(v.id)?
+        .basic_shape
+        .is_some()
+        .then_some(flatcraft_engine::basic_shape::CONVERT_FIRST)
 }
 
 /// Why the action `act` waits inside an object, as the person reads it:
@@ -931,6 +943,9 @@ pub fn picks_now(snap: &Snapshot) -> Option<Vec<ShapeRef>> {
 /// scale from. `None` when it takes a value.
 pub fn field_why(field: SizeField, snap: &Snapshot) -> Option<&'static str> {
     let (v, refs) = picks(snap)?;
+    if let Some(why) = fixed_why(snap) {
+        return Some(why);
+    }
     let b = v.view.box_of(refs)?;
     match field {
         SizeField::Height if b.height() <= FLAT_MM => Some(FLAT_HEIGHT),
@@ -1092,9 +1107,12 @@ pub fn rotate_action(snap: &Snapshot, degrees: f64, each: bool) -> Option<Action
 }
 
 /// Delete inside an object: hides the picked shapes (`shape.hide`).
-/// `None` with nothing picked.
+/// `None` with nothing picked; inside a basic shape it says why not.
 pub fn hide_action(snap: &Snapshot) -> Option<Action> {
     let (v, refs) = picks(snap)?;
+    if let Some(why) = fixed_why(snap) {
+        return Some(Action::Error(why.into()));
+    }
     Some(Action::run(
         snap.doc_id,
         "shape.hide",

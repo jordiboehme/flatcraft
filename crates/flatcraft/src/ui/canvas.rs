@@ -439,7 +439,12 @@ pub enum Grips {
 pub fn grips(snap: &Snapshot) -> Grips {
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     if inside::picks(snap).is_some() {
-        Grips::All
+        // The lines of a basic shape stay where its settings put them.
+        if inside::fixed_why(snap).is_some() {
+            Grips::Refused
+        } else {
+            Grips::All
+        }
     } else if snap.lone_bridge().is_some() || snap.lone_line().is_some() {
         // Its points (a line's ends) have handles of their own; it turns
         // as usual.
@@ -2893,7 +2898,7 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
         }
         return;
     }
-    let no_turn = auto_group::auto_refusal(snap, super::tools::Act::Rotate);
+    let no_turn = turn_refusal(snap);
     let looks = match (look(hit, ui.input(|i| i.modifiers)), hit) {
         // A group that does not turn shows no rotate cursor.
         (Look::Rotate, Hit::Handle(i)) if no_turn.is_some() => Look::Resize(i),
@@ -2937,7 +2942,7 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
         Hit::Handle(i) if grips(snap) == Grips::Refused => (
             corner(i),
             super::tools::Setting::ScaleHandle.card(),
-            auto_group::scale_refusal(snap),
+            inside::fixed_why(snap).or_else(|| auto_group::scale_refusal(snap)),
         ),
         Hit::Rotate(_) if no_turn.is_some() => {
             ("Rotate", super::tools::Setting::RotateZone.card(), no_turn)
@@ -3006,6 +3011,12 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
     // selection.
     let above = matches!(hit, Hit::Rotate(0 | 1) | Hit::Handle(0 | 1 | 4));
     super::groups::card_at_pointer(resp, title, card, why, above);
+}
+
+/// Why the selection does not turn with the rotate zone: an auto group
+/// refuses it, or the picked lines are of a basic shape.
+fn turn_refusal(snap: &Snapshot) -> Option<&'static str> {
+    inside::fixed_why(snap).or_else(|| auto_group::auto_refusal(snap, super::tools::Act::Rotate))
 }
 
 /// The group of object `id` of an auto group and what its hover card
@@ -3178,6 +3189,15 @@ pub(crate) fn nudge_keys(
     };
     let shapes = inside::picks(snap);
     if snap.inside.is_some() && shapes.is_none() {
+        return;
+    }
+    // The lines of a basic shape stay put: a press says why.
+    if shapes.is_some()
+        && let Some(why) = inside::fixed_why(snap)
+    {
+        if !repeat {
+            actions.push(Action::Error(why.into()));
+        }
         return;
     }
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
@@ -3380,7 +3400,7 @@ fn pointer(
             }
         }
         let lasso_tool = st.select_tool == SelectTool::Lasso;
-        let no_turn = auto_group::auto_refusal(snap, super::tools::Act::Rotate).is_some();
+        let no_turn = turn_refusal(snap).is_some();
         // The box or lasso: Option (Alt) at the start draws a lasso; Shift
         // flips what it picks.
         let frame = |lasso: bool| {
@@ -3722,6 +3742,10 @@ fn shape_move_drag(
             vec![r]
         }
     };
+    // The lines of a basic shape are picked, never moved.
+    if inside::fixed_why(snap).is_some() {
+        return None;
+    }
     Some(Drag::Move {
         doc_id: snap.doc_id,
         ids: vec![v.id],

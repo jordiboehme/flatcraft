@@ -142,7 +142,9 @@ pub fn section(ui: &mut Ui, snap: &Snapshot, v: &InsideView, actions: &mut Vec<A
 fn body(ui: &mut Ui, snap: &Snapshot, v: &InsideView, actions: &mut Vec<Action>) {
     let doc_id = snap.doc_id;
     let on = picks_hidden(v);
-    let why = hidden_why(v);
+    // The lines of a basic shape take line styles only.
+    let fixed = inside::fixed_why(snap);
+    let why = fixed.map(str::to_string).or_else(|| hidden_why(v));
     if blocks::switch_row(ui, HIDDEN, Setting::ShapeHidden.card(), on, why.as_deref()).clicked()
         && why.is_none()
     {
@@ -153,7 +155,7 @@ fn body(ui: &mut Ui, snap: &Snapshot, v: &InsideView, actions: &mut Vec<Action>)
             inside::shape_params(v.id, &v.picked, json!({})),
         ));
     }
-    let why = reset_why(v);
+    let why = fixed.or_else(|| reset_why(v));
     blocks::buttons_line(ui, |ui| {
         if button(ui, RESET, Setting::ShapeReset.card(), why).clicked() && why.is_none() {
             actions.push(Action::run(

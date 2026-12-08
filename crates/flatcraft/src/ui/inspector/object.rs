@@ -36,6 +36,7 @@ use serde_json::json;
 
 use super::super::context_menu::{self, Item};
 use super::super::icons::Icon;
+use super::super::line_style::{self, Choice};
 use super::super::prepare::{FieldPlace, ObjView, PrepareState, SizeField, Snapshot};
 use super::super::settings::{
     CUT_MODES, keep_hint, keep_name, mode_hint, mode_name, set_name, strokes_name,
@@ -212,11 +213,12 @@ pub const FIELDS: [(SizeField, &str); 6] = [
 /// accessible name), for the reachability test: each one is in its
 /// section, at most one fold away. The Source actions depend on the
 /// object (a file, a picture): they are [`SOURCE_ITEMS`], always shown.
-pub const SETTINGS: [(&str, &str); 27] = [
+pub const SETTINGS: [(&str, &str); 28] = [
     (CUT, "Cut mode"),
     (CUT, "Keep"),
     (CUT, keep_pick::BUTTON),
     (CUT, "Strokes"),
+    (CUT, line_style::ROW),
     (CUT, "Overcut"),
     (POSITION, "X"),
     (POSITION, "Y"),
@@ -240,6 +242,15 @@ pub const SETTINGS: [(&str, &str); 27] = [
     (ARRANGE, "Send to back"),
     (ARRANGE, "Group"),
     (SOURCE, "File"),
+];
+
+/// The rows of the Cut section's Advanced part, for the reachability test:
+/// the lengths of the line style, always shown (dimmed when the style has
+/// no such length).
+pub const LINE_STYLE_ROWS: [&str; 3] = [
+    line_style::CUT_LENGTH,
+    line_style::GAP_LENGTH,
+    line_style::DASH_PATTERN,
 ];
 
 /// The rows of the Bridges part of Cut, for the reachability test: shown
@@ -511,6 +522,8 @@ fn cut(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Ac
             why.join(" ")
         );
     }
+    // The lengths of the line style wait under Advanced.
+    let mut more = Vec::new();
     blocks::section(
         ui,
         CUT,
@@ -519,8 +532,9 @@ fn cut(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Ac
         &cut_summary(snap),
         true,
         |ui| cut_body(ui, st, snap, actions),
-        None,
+        Some(&mut |ui: &mut Ui| line_style_lengths(ui, snap, &mut more)),
     );
+    actions.extend(more);
 }
 
 /// Why Cut mode and Strokes are dimmed for a linked outline.
@@ -532,7 +546,10 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
     let h = metrics::CONTROL;
     // One object with shapes: how many, and what changed inside it.
     shape::shapes_row(ui, st, snap, actions);
-    blocks::labels(ui, &["Cut mode", "Keep", "Strokes", "Overcut"]);
+    blocks::labels(
+        ui,
+        &["Cut mode", "Keep", "Strokes", line_style::ROW, "Overcut"],
+    );
     // Bridges alone have no cut of their own: every row waits. With
     // other objects, the rows change those (the engine passes bridges by).
     let bridges_only = snap
@@ -700,8 +717,244 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
         ));
     }
 
+    line_style_row(ui, snap, actions);
     overcut_row(ui, snap, bridges_only, actions);
     super::bridge::rows(ui, snap, actions);
+}
+
+/// The Line style row: the style of the selected objects, or inside an
+/// object of the picked lines ("Mixed" when they differ).
+fn line_style_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let ids: Vec<u64> = snap.selection.iter().copied().collect();
+    let target = line_style::target(snap, &ids);
+    let shown = line_style::common(&line_style::styles(snap, &target));
+    let choices = line_style::choices(snap, &target);
+    let items: Vec<(Choice, String)> = choices.iter().map(|c| (*c, c.name().into())).collect();
+    let cards: Vec<&str> = choices.iter().map(|c| c.card()).collect();
+    let why = line_style::why(snap, &target);
+    let mut picked = None;
+    blocks::row_dimmed(ui, line_style::ROW, line_style::ROW_CARD, why, None, |ui| {
+        let (r, p) = job::combo(
+            ui,
+            "object-line-style",
+            shown.map_or(line_style::MIXED, Choice::name),
+            &items,
+            &cards,
+            shown.as_ref(),
+            shown.as_ref(),
+            why.is_none(),
+        );
+        picked = p;
+        r
+    });
+    if let Some(c) = picked {
+        actions.push(line_style::pick_action(snap, &target, c));
+    }
+}
+
+/// The lengths of the line style, in the Cut section's Advanced part: Cut
+/// length and Gap length for Fold and Tear-off, the Dash pattern for
+/// Dashed (in mm on the mat). A row the style does not have waits, and
+/// says why. A typed value sends the style with all its lengths, so the
+/// others stay as they are.
+fn line_style_lengths(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    use super::super::calc::{self, Number};
+    use flatcraft_core::line_style::LineStyle;
+    use flatcraft_core::numexpr::{Field, Kind};
+    let ids: Vec<u64> = snap.selection.iter().copied().collect();
+    let target = line_style::target(snap, &ids);
+    let now = line_style::styles(snap, &target);
+    let shown = line_style::common(&now);
+    let first = now.first().cloned().unwrap_or_default();
+    let row_why = line_style::why(snap, &target);
+    let (length_why, pattern_why) = match shown {
+        None => (
+            Some(line_style::MIXED_LENGTHS),
+            Some(line_style::MIXED_LENGTHS),
+        ),
+        Some(Choice::Fold | Choice::TearOff) => (None, Some(line_style::OTHER_LENGTHS)),
+        Some(Choice::Dashed) => (Some(line_style::OTHER_LENGTHS), None),
+        Some(Choice::Cut | Choice::None | Choice::Object) => {
+            (Some(line_style::NO_LENGTHS), Some(line_style::NO_LENGTHS))
+        }
+    };
+    let length_why = row_why.or(length_why);
+    let pattern_why = row_why.or(pattern_why);
+    blocks::labels(
+        ui,
+        &[
+            line_style::CUT_LENGTH,
+            line_style::GAP_LENGTH,
+            line_style::DASH_PATTERN,
+        ],
+    );
+    let (cut, gap) = match &first {
+        LineStyle::Fold { cut_mm, gap_mm } | LineStyle::TearOff { cut_mm, gap_mm } => {
+            (*cut_mm, *gap_mm)
+        }
+        _ => (0.0, 0.0),
+    };
+    // A style without a cut and a gap shows empty fields. Lines of one
+    // style with different lengths say Mixed, and a typed value sets it
+    // for all of them.
+    let has = matches!(shown, Some(Choice::Fold | Choice::TearOff));
+    let differ = now.iter().any(|s| *s != first);
+    let mut typed = None;
+    for (n, (label, card, value)) in [
+        (line_style::CUT_LENGTH, line_style::CUT_LENGTH_CARD, cut),
+        (line_style::GAP_LENGTH, line_style::GAP_LENGTH_CARD, gap),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let card = format!("{card} {}", calc::hint(Kind::Length));
+        let mut v = value;
+        blocks::row_dimmed(ui, label, &card, length_why, None, |ui| {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let unit = ui
+                .painter()
+                .layout_no_wrap("mm".into(), font, egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+                .ceil();
+            let w = ui.available_width() - unit - ui.spacing().item_spacing.x;
+            if !has {
+                let mut empty = String::new();
+                let r = ui.add_enabled(
+                    false,
+                    egui::TextEdit::singleline(&mut empty)
+                        .margin(egui::Margin::symmetric(
+                            metrics::FIELD_MARGIN.x as i8,
+                            metrics::FIELD_MARGIN.y as i8,
+                        ))
+                        .desired_width(w)
+                        .min_size(vec2(w, 0.0)),
+                );
+                ui.label(egui::RichText::new("mm").weak());
+                return r;
+            }
+            let spec = Number::new(Field::new(Kind::Length).range(0.1, 100.0))
+                .decimals(0, 2)
+                .unit("mm")
+                .mixed(differ)
+                .width(w);
+            let (r, t) = calc::number(
+                ui,
+                ("flatcraft-object", label),
+                length_why.is_none(),
+                &mut v,
+                &spec,
+            );
+            if t && length_why.is_none() {
+                typed = Some((n, v));
+            }
+            r
+        });
+    }
+    if let (
+        Some((n, v)),
+        LineStyle::Fold { cut_mm, gap_mm } | LineStyle::TearOff { cut_mm, gap_mm },
+    ) = (typed, &first)
+    {
+        let mut style = first.clone();
+        if let LineStyle::Fold {
+            cut_mm: c,
+            gap_mm: g,
+        }
+        | LineStyle::TearOff {
+            cut_mm: c,
+            gap_mm: g,
+        } = &mut style
+        {
+            (*c, *g) = if n == 0 { (v, *gap_mm) } else { (*cut_mm, v) };
+        }
+        if style != first || differ {
+            actions.push(line_style::action(
+                snap,
+                &target,
+                Choice::of(&style),
+                Some(&style),
+            ));
+        }
+    }
+    // The pattern shows and takes mm on the mat: the object's own pattern
+    // times its scale.
+    let scale = line_style::pattern_scale(snap, &target);
+    let current = match &first {
+        LineStyle::Dashed { pattern_mm, .. } if pattern_why.is_none() => {
+            line_style::pattern_text(pattern_mm, scale)
+        }
+        _ => String::new(),
+    };
+    let mut done = None;
+    blocks::row_dimmed(
+        ui,
+        line_style::DASH_PATTERN,
+        line_style::DASH_PATTERN_CARD,
+        pattern_why,
+        None,
+        |ui| {
+            let (r, d) = pattern_field(ui, snap.doc_id, pattern_why.is_none(), &current);
+            done = d;
+            r
+        },
+    );
+    if let (Some(text), LineStyle::Dashed { offset_mm, .. }) = (done, &first) {
+        match line_style::read_pattern(&text, scale) {
+            Some(pattern_mm) => {
+                let style = LineStyle::Dashed {
+                    pattern_mm,
+                    offset_mm: *offset_mm,
+                };
+                actions.push(line_style::action(
+                    snap,
+                    &target,
+                    Choice::Dashed,
+                    Some(&style),
+                ));
+            }
+            None => actions.push(Action::Error(
+                flatcraft_core::line_style::NOT_A_NUMBER.into(),
+            )),
+        }
+    }
+}
+
+/// The Dash pattern field: it keeps what is typed while it has the
+/// keyboard and hands it over on Enter or when it loses the keyboard, and
+/// only when it changed. Esc keeps the old pattern. Otherwise it shows
+/// `current`, so an undo or an agent's change shows at once.
+fn pattern_field(
+    ui: &mut Ui,
+    doc_id: u64,
+    enabled: bool,
+    current: &str,
+) -> (Response, Option<String>) {
+    let id = egui::Id::unique(("flatcraft-object-dash-pattern", doc_id));
+    let typed: Option<String> = ui.ctx().data(|d| d.get_temp(id));
+    let mut text = typed.clone().unwrap_or_else(|| current.to_string());
+    let r = ui.add_enabled(
+        enabled,
+        egui::TextEdit::singleline(&mut text)
+            .id(id.with("field"))
+            .margin(egui::Margin::symmetric(
+                metrics::FIELD_MARGIN.x as i8,
+                metrics::FIELD_MARGIN.y as i8,
+            ))
+            .hint_text("3, 2")
+            .desired_width(ui.available_width()),
+    );
+    let mut done = None;
+    if r.has_focus() {
+        ui.ctx().data_mut(|d| d.insert_temp(id, text));
+    } else if typed.is_some() {
+        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if !escaped && text != current {
+            done = Some(text);
+        }
+        ui.ctx().data_mut(|d| d.remove::<String>(id));
+    }
+    (r, done)
 }
 
 /// The Overcut row: the material's overcut, or the objects' own. A typed

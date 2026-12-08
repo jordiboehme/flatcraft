@@ -162,7 +162,7 @@ fn name(item: Item) -> String {
     }
 }
 
-const ALL: [Item; 52] = [
+const ALL: [Item; 54] = [
     Item::Duplicate,
     Item::Copies,
     Item::Offset,
@@ -194,6 +194,8 @@ const ALL: [Item; 52] = [
     Item::SkipCutting,
     Item::CutAgain,
     Item::PickKeep,
+    Item::LineStyle,
+    Item::MoveLines,
     Item::Rename,
     Item::TraceAgain,
     Item::SourceFile,
@@ -425,6 +427,7 @@ fn the_menu_of_one_object() {
             Hide,
             SkipCutting,
             PickKeep,
+            LineStyle,
             Rename,
             ExportSelected,
             CutToClipboard,
@@ -518,6 +521,7 @@ fn the_menu_of_two_objects() {
             Hide,
             SkipCutting,
             PickKeep,
+            LineStyle,
             Rename,
             ExportSelected,
             CutToClipboard,

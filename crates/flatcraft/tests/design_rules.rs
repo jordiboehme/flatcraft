@@ -74,12 +74,26 @@ fn assert_rows(h: &AppHarness, labels: &[&str]) {
 fn inspector_rows_share_one_height() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = window(&dir, &["object.position"], |_, _| {});
-    assert_rows(&h, &["Cut mode", "Keep", "Strokes", "Overcut"]);
+    assert_rows(
+        &h,
+        &["Cut mode", "Keep", "Strokes", "Line style", "Overcut"],
+    );
     assert_rows(&h, &["X", "Y", "Width", "Height", "Scale", "Angle"]);
     // Headers are one height too.
     for l in ["Cut", "Position and size", "Hints"] {
         assert!(near(rect(&h, l).height(), metrics::SECTION_HEADER), "{l}");
     }
+    // The header of Cut's Advanced part follows its last row at once.
+    let advanced = rect(&h, "Advanced");
+    assert!(near(advanced.height(), metrics::SUB_HEADER), "{advanced:?}");
+    let overcut = rect(&h, "Overcut");
+    assert!(
+        near(
+            advanced.top() - overcut.bottom(),
+            (metrics::ROW - metrics::CONTROL) / 2.0
+        ),
+        "{advanced:?} {overcut:?}"
+    );
     // The Job panel's rows, through the same blocks.
     run_select(&mut h, &[]);
     assert_rows(&h, &["Plotter", "Mat", "Material"]);
@@ -108,7 +122,7 @@ fn value_widgets_fill_the_value_column() {
             assert!(near(r.right(), end), "{l} fills the column: {r:?} {end}");
         }
     };
-    check(&h, &["Cut mode", "Strokes"]);
+    check(&h, &["Cut mode", "Strokes", "Line style"]);
     // Overcut starts with the column; its unit "mm" ends it.
     assert!(near(
         rect(&h, "Overcut").left(),
@@ -144,14 +158,12 @@ fn no_reserved_empty_slot_in_cut() {
         run(s, "object.link", json!({ "ids": [a, copy] }));
         run(s, "object.select", json!({ "ids": [a] }));
     });
-    // The next header follows the last row of Cut at once, also for a
-    // linked copy (its note is in the heading and the card).
-    let gap = |h: &AppHarness| rect(h, "Position and size").top() - rect(h, "Overcut").bottom();
+    // The next header follows Cut's last line, the header of its folded
+    // Advanced part, at once, also for a linked copy (its note is in the
+    // heading and the card).
+    let gap = |h: &AppHarness| rect(h, "Position and size").top() - rect(h, "Advanced").bottom();
     let linked = gap(&h);
-    assert!(
-        near(linked, (metrics::ROW - metrics::CONTROL) / 2.0),
-        "{linked}"
-    );
+    assert!(near(linked, 0.0), "{linked}");
     let s = app(&h).session.clone();
     let lone = import_square(&s);
     run_select(&mut h, &[lone]);

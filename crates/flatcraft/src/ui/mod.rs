@@ -32,6 +32,7 @@ pub mod inspector;
 pub mod jobs_window;
 pub mod keep_pick;
 pub mod kept;
+pub mod line_style;
 pub mod long;
 pub mod machines_panel;
 pub mod manage_machines;
@@ -370,6 +371,15 @@ pub enum Action {
         after: u32,
         ids: Vec<u64>,
         project: bool,
+    },
+    /// "New step..." of Move lines to step: `shape.move_to_step` with a
+    /// new step for the lines `shapes` of object `id`, in one undo step,
+    /// then `steps.show` makes the new step active. An agent's move leaves
+    /// the active step alone.
+    MoveLinesToNewStep {
+        doc_id: u64,
+        id: u64,
+        shapes: Vec<flatcraft_core::shapes::ShapeRef>,
     },
     /// A registry command, as `Origin::User`, in the document it was made
     /// for even when another one became active meanwhile: a value typed
@@ -2691,6 +2701,17 @@ impl FlatCraftApp {
                 );
                 if let Some(id) = added.and_then(|v| v["id"].as_u64()) {
                     self.run_on(doc_id, "steps.show", json!({ "id": id, "active": true }));
+                }
+            }
+            Action::MoveLinesToNewStep { doc_id, id, shapes } => {
+                // One undo step; a refusal adds no step.
+                let moved = self.run_on(
+                    doc_id,
+                    "shape.move_to_step",
+                    json!({ "id": id, "shapes": shapes, "new_step": true }),
+                );
+                if let Some(step) = moved.and_then(|v| v["step"].as_u64()) {
+                    self.run_on(doc_id, "steps.show", json!({ "id": step, "active": true }));
                 }
             }
             Action::CopyOut { doc_id, ids, cut } => self.copy_out(doc_id, ids, cut),

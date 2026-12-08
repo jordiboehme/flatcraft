@@ -1041,6 +1041,14 @@ fn every_object_setting_is_reachable() {
             h.run_plan();
         }
         reachable_objects(&mut h, &object::SETTINGS);
+        // The lengths of the line style, in the Cut section's Advanced
+        // part.
+        let advanced = blocks::advanced_id(object::CUT);
+        let rows: Vec<(&str, &str)> = object::LINE_STYLE_ROWS
+            .iter()
+            .map(|l| (advanced.as_str(), *l))
+            .collect();
+        reachable_in(&mut h, &rows, &[(advanced.as_str(), "Advanced")]);
         // The Source actions, always all of them.
         let sn = snap(&mut h);
         let ids: Vec<u64> = sn.selection.iter().copied().collect();

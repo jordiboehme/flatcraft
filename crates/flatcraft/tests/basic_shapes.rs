@@ -1044,8 +1044,10 @@ fn convert_to_paths_works_on_a_shape() {
     assert!(in_panel(&h, section::name(BasicKind::Star)).is_empty());
 }
 
+/// Edit shapes goes inside a shape, for the line styles of its lines;
+/// its parts stay where its settings put them.
 #[test]
-fn edit_shapes_is_dimmed_for_a_shape() {
+fn edit_shapes_goes_inside_a_shape_for_its_line_styles() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let id = a_shape(&s, "heart", json!({}));
@@ -1053,10 +1055,12 @@ fn edit_shapes_is_dimmed_for_a_shape() {
     settle(&mut h);
     let sn = snap(&mut h);
     let st = &app(&h).ui.prepare;
-    assert_eq!(Item::EditShapes.why(&sn, st, &[id]), Some(CONVERT_FIRST));
+    assert_eq!(Item::EditShapes.why(&sn, st, &[id]), None);
+    assert_eq!(flatcraft::ui::inside::can_enter(&sn, &[id]), Ok(id));
     assert_eq!(
-        flatcraft::ui::inside::can_enter(&sn, &[id]),
-        Err(CONVERT_FIRST)
+        flatcraft::ui::inside::fixed_why(&sn),
+        None,
+        "not inside yet"
     );
 }
 

@@ -916,6 +916,17 @@ impl ShapeKey {
 /// Whether `o` can have shapes to edit: not a test pattern, not a linked
 /// outline and not a picture that was never traced (as
 /// `shapes::view::view_of` decides).
+/// Whether a line of these styles is None (not cut in its step).
+fn has_none(rs: &flatcraft_engine::line_styles::RingStyles) -> bool {
+    use flatcraft_core::line_style::LineStyle;
+    rs.object == LineStyle::None
+        || rs
+            .per_path
+            .iter()
+            .flatten()
+            .any(|(_, s)| *s == LineStyle::None)
+}
+
 fn has_shapes(o: &Object) -> bool {
     o.test_pattern.is_none()
         && o.offset.is_none()
@@ -1478,6 +1489,13 @@ pub struct ObjView {
     /// line is cut solid. The canvas tells by it whether its cut geometry
     /// still fits (`cutview`).
     pub line_styles: Option<Arc<flatcraft_engine::line_styles::RingStyles>>,
+    /// The object's own line style (a picked line without a style of its
+    /// own has it).
+    pub line_style: flatcraft_core::line_style::LineStyle,
+    /// Its base rings that are None here and cut in another step by a
+    /// projection of its family, each with the id of that step. Empty for
+    /// an object with no None line or no projection.
+    pub cut_elsewhere: Vec<(usize, u32)>,
 }
 
 impl ObjView {
@@ -2479,7 +2497,16 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         let min_width = flatcraft_engine::commands::knife_of(&s);
         let left = flatcraft_engine::offset::links::left_out(&st.document);
         let links = OutlineLinks::of(&st.document);
+        // The objects that have a projection: only their families can cut
+        // a line in another step.
+        let projected: std::collections::HashSet<flatcraft_core::document::ObjectId> = st
+            .document
+            .objects
+            .iter()
+            .filter_map(|o| o.projection.as_ref().map(|p| p.source))
+            .collect();
         for (i, o) in st.document.objects.iter().enumerate() {
+            let styles = flatcraft_engine::line_styles::resolve(o);
             let (shape, shapes_pending) =
                 match cache.current(doc_id, o.id.0, &ShapeKey::of(o, min_width)) {
                     Some(shape) => (shape, false),
@@ -2534,7 +2561,18 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 step: o.step.0,
                 projection: o.projection.map(|p| p.source.0),
                 step_hidden: st.document.step_view.hidden.contains(&o.step),
-                line_styles: flatcraft_engine::line_styles::resolve(o),
+                line_styles: styles.clone(),
+                line_style: o.line_style.clone(),
+                cut_elsewhere: if styles.as_ref().is_some_and(|rs| has_none(rs))
+                    && (o.projection.is_some() || projected.contains(&o.id))
+                {
+                    flatcraft_engine::line_styles::cut_elsewhere(&st.document, o.id)
+                        .into_iter()
+                        .map(|(r, step)| (r, step.0))
+                        .collect()
+                } else {
+                    Vec::new()
+                },
                 shape,
             });
         }

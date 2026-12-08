@@ -1,0 +1,662 @@
+//! Line styles in the window: the inspector's Line style row and its
+//! lengths, the context menu's Line style and Move lines to step, the
+//! inside of a basic shape, and the Line tool's fold line.
+
+mod common;
+use common::RunPlan;
+use common::prepare::{drag, focus_window, known_view, on_mat, press};
+use common::*;
+
+use egui::accesskit::Role;
+use egui::{Event, Key, Modifiers, PointerButton, Pos2};
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use flatcraft::ui::line_style::{self, Choice};
+use flatcraft::ui::{inside, prepare};
+use flatcraft_core::document::ObjectId;
+use flatcraft_core::line_style::{LineStyle, RingId};
+use flatcraft_core::shapes::ShapeRef;
+use flatcraft_engine::prefs::PanelUser;
+use flatcraft_engine::session::Origin;
+use flatcraft_mcp::SharedSession;
+use serde_json::{Value, json};
+
+fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
+    s.lock()
+        .unwrap()
+        .execute(cmd, params, Origin::User)
+        .unwrap_or_else(|e| panic!("{cmd}: {e:?}"))
+}
+
+/// Two 30 mm squares side by side in one file: one object, two shapes.
+const TWO_SQUARES: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><path d="M20 20 H50 V50 H20 Z M70 20 H100 V50 H70 Z"/></svg>"#;
+
+fn two_squares(s: &SharedSession) -> u64 {
+    run(
+        s,
+        "object.import_svg",
+        json!({ "svg": TWO_SQUARES, "name": "pair" }),
+    )["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// Prepare 1400 x 900 pt with the right panel open; `setup` runs on the
+/// session first and returns the object the test works on, which ends up
+/// selected alone.
+fn window(
+    dir: &tempfile::TempDir,
+    setup: impl FnOnce(&SharedSession) -> u64,
+) -> (SharedSession, AppHarness, u64) {
+    let s = session(dir);
+    s.lock().unwrap().prefs.panel_settings = PanelUser::Open;
+    let id = setup(&s);
+    run(&s, "object.select", json!({ "ids": [id] }));
+    let mut h = harness_sized(dir, s.clone(), [1400.0, 900.0], 8, |a| a);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    (s, h, id)
+}
+
+fn snap(h: &mut AppHarness) -> prepare::Snapshot {
+    let ctx = h.ctx.clone();
+    prepare::snapshot(app_mut(h), &ctx)
+}
+
+/// The object `id` as the document has it now.
+fn object(s: &SharedSession, id: u64) -> flatcraft_core::document::Object {
+    s.lock()
+        .unwrap()
+        .doc()
+        .document
+        .get(ObjectId(id))
+        .unwrap()
+        .clone()
+}
+
+fn shape(n: usize) -> ShapeRef {
+    ShapeRef {
+        shape: n,
+        hole: None,
+    }
+}
+
+/// Goes inside object `id` with shape `n` picked.
+fn inside_with(h: &mut AppHarness, id: u64, n: usize) {
+    let doc = snap(h).doc_id;
+    inside::enter(&mut app_mut(h).ui.prepare, doc, id, Vec::new());
+    h.run_plan();
+    let sn = snap(h);
+    inside::click_shape(&mut app_mut(h).ui.prepare, &sn, shape(n), false);
+    h.run_plan();
+    h.run_plan();
+    assert_eq!(snap(h).inside.map(|v| v.picked), Some(vec![shape(n)]));
+}
+
+/// The nodes named `label` in the inspector (right of the canvas, below
+/// the ribbon).
+fn in_panel<'a>(h: &'a AppHarness, label: &'a str) -> Vec<egui_kittest::Node<'a>> {
+    let left = app(h).ui.prepare.canvas_rect.right();
+    let top = app(h).ui.prepare.canvas_rect.top();
+    h.query_all_by_label(label)
+        .filter(|n| n.rect().left() >= left && n.rect().top() >= top)
+        .collect()
+}
+
+/// The one node named `label` in the inspector, scrolled into view.
+fn panel_node<'a>(h: &'a mut AppHarness, label: &'a str) -> egui_kittest::Node<'a> {
+    {
+        let found = in_panel(h, label);
+        assert_eq!(found.len(), 1, "{label} in the panel");
+        found[0].scroll_to_me();
+    }
+    h.run_plan();
+    let mut found = in_panel(h, label);
+    assert_eq!(found.len(), 1, "{label} in the panel");
+    found.remove(0)
+}
+
+fn disabled(h: &mut AppHarness, label: &str) -> bool {
+    panel_node(h, label).accesskit_node().is_disabled()
+}
+
+/// The shown value of the combo named `label`.
+fn value(h: &mut AppHarness, label: &str) -> String {
+    panel_node(h, label)
+        .accesskit_node()
+        .value()
+        .unwrap_or_default()
+}
+
+/// Whether hovering the row `label` of the inspector shows `text`.
+fn hover_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    let before = h.query_all_by_label_contains(text).count();
+    panel_node(h, label).hover();
+    h.run_plan();
+    h.run_plan();
+    let shown = h.query_all_by_label_contains(text).count() > before;
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    shown
+}
+
+/// Opens the Line style list and picks `choice`.
+fn pick(h: &mut AppHarness, choice: Choice) {
+    panel_node(h, line_style::ROW).click();
+    h.run_plan();
+    h.get_by_label(choice.name()).click();
+    h.run_plan();
+}
+
+/// Types `value` into the inspector field `label` and presses Enter.
+fn type_in_panel(h: &mut AppHarness, label: &str, value: &str) {
+    panel_node(h, label).click();
+    h.run_plan();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_plan();
+    h.event(Event::Text(value.into()));
+    h.run_plan();
+    h.key_press(Key::Enter);
+    h.run_plan();
+}
+
+/// Opens the Cut section's Advanced part.
+fn open_advanced(h: &mut AppHarness) {
+    if in_panel(h, line_style::CUT_LENGTH).is_empty() {
+        panel_node(h, "Advanced").click();
+        h.run_plan();
+    }
+}
+
+/// The exceptions of object `id`: each line's place and style.
+fn exceptions(s: &SharedSession, id: u64) -> Vec<(RingId, LineStyle)> {
+    object(s, id)
+        .line_styles
+        .list
+        .iter()
+        .map(|e| (e.at, e.style.clone()))
+        .collect()
+}
+
+// ------------------------------------------------------------- the row
+
+#[test]
+fn the_row_sets_the_objects_style() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = window(&dir, import_square);
+    assert_eq!(value(&mut h, line_style::ROW), "Cut");
+    assert!(hover_says(&mut h, line_style::ROW, line_style::ROW_CARD));
+    let undo = undo_len(&s);
+    pick(&mut h, Choice::Fold);
+    assert_eq!(object(&s, id).line_style, LineStyle::fold());
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    assert_eq!(value(&mut h, line_style::ROW), "Fold");
+    // The same style again changes nothing.
+    pick(&mut h, Choice::Fold);
+    assert_eq!(undo_len(&s), undo + 1);
+}
+
+#[test]
+fn inside_the_row_sets_the_picked_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = window(&dir, two_squares);
+    inside_with(&mut h, id, 1);
+    assert_eq!(value(&mut h, line_style::ROW), "Cut");
+    let undo = undo_len(&s);
+    pick(&mut h, Choice::TearOff);
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    let o = object(&s, id);
+    assert_eq!(o.line_style, LineStyle::Cut, "the object keeps its style");
+    let ex = exceptions(&s, id);
+    assert_eq!(ex.len(), 1, "{ex:?}");
+    assert_eq!(ex[0].1, LineStyle::tear_off());
+    assert_eq!(value(&mut h, line_style::ROW), "Tear-off");
+}
+
+#[test]
+fn use_the_objects_style_removes_the_exception() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = window(&dir, |s| {
+        let id = two_squares(s);
+        run(
+            s,
+            "shape.set_line_style",
+            json!({ "id": id, "shapes": [{ "shape": 2 }], "style": "none" }),
+        );
+        id
+    });
+    // The other line has no style of its own: no sixth choice.
+    inside_with(&mut h, id, 1);
+    let sn = snap(&mut h);
+    let target = line_style::target(&sn, &[id]);
+    assert!(!line_style::choices(&sn, &target).contains(&Choice::Object));
+    inside_with(&mut h, id, 2);
+    assert_eq!(value(&mut h, line_style::ROW), "None");
+    let sn = snap(&mut h);
+    let target = line_style::target(&sn, &[id]);
+    assert_eq!(
+        line_style::choices(&sn, &target).last(),
+        Some(&Choice::Object)
+    );
+    let undo = undo_len(&s);
+    pick(&mut h, Choice::Object);
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    assert!(exceptions(&s, id).is_empty());
+    assert_eq!(value(&mut h, line_style::ROW), "Cut");
+}
+
+#[test]
+fn mixed_shows_mixed() {
+    let dir = tempfile::tempdir().unwrap();
+    let pair = std::cell::Cell::new(0);
+    let (s, mut h, a) = window(&dir, |s| {
+        let a = import_square(s);
+        let b = import_square(s);
+        run(
+            s,
+            "object.set_line_style",
+            json!({ "ids": [b], "style": "dashed" }),
+        );
+        pair.set(b);
+        a
+    });
+    let b = pair.get();
+    run(&s, "object.select", json!({ "ids": [a, b] }));
+    h.run_plan();
+    assert_eq!(value(&mut h, line_style::ROW), line_style::MIXED);
+    // The lengths wait until one style is picked.
+    open_advanced(&mut h);
+    assert!(disabled(&mut h, line_style::CUT_LENGTH));
+    assert!(hover_says(
+        &mut h,
+        line_style::CUT_LENGTH,
+        line_style::MIXED_LENGTHS
+    ));
+    // A pick sets both, in one step.
+    let undo = undo_len(&s);
+    pick(&mut h, Choice::Fold);
+    assert_eq!(undo_len(&s), undo + 1);
+    assert_eq!(object(&s, a).line_style, LineStyle::fold());
+    assert_eq!(object(&s, b).line_style, LineStyle::fold());
+    // Inside, picked lines of different styles show Mixed too.
+    let pair = two_squares(&s);
+    run(
+        &s,
+        "shape.set_line_style",
+        json!({ "id": pair, "shapes": [{ "shape": 2 }], "style": "fold" }),
+    );
+    run(&s, "object.select", json!({ "ids": [pair] }));
+    wait_for_workers(&mut h);
+    inside_with(&mut h, pair, 1);
+    let sn = snap(&mut h);
+    inside::click_shape(&mut app_mut(&mut h).ui.prepare, &sn, shape(2), true);
+    h.run_plan();
+    h.run_plan();
+    assert_eq!(value(&mut h, line_style::ROW), line_style::MIXED);
+}
+
+#[test]
+fn the_lengths_send_one_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = window(&dir, |s| {
+        let id = import_square(s);
+        run(
+            s,
+            "object.set_line_style",
+            json!({ "ids": [id], "style": "fold", "gap_mm": 3.0 }),
+        );
+        id
+    });
+    open_advanced(&mut h);
+    // Fold: a cut and a gap, no pattern.
+    assert!(!disabled(&mut h, line_style::CUT_LENGTH));
+    assert!(!disabled(&mut h, line_style::GAP_LENGTH));
+    assert!(disabled(&mut h, line_style::DASH_PATTERN));
+    assert!(hover_says(
+        &mut h,
+        line_style::DASH_PATTERN,
+        line_style::OTHER_LENGTHS
+    ));
+    for label in object_rows() {
+        assert!(hover_says(&mut h, label, card_of(label)), "{label}");
+    }
+    let undo = undo_len(&s);
+    type_in_panel(&mut h, line_style::CUT_LENGTH, "1.5");
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    // The gap stays as it was.
+    assert_eq!(
+        object(&s, id).line_style,
+        LineStyle::Fold {
+            cut_mm: 1.5,
+            gap_mm: 3.0
+        }
+    );
+    // Dashed: a pattern in mm on the mat, the object scaled to 200 %.
+    run(
+        &s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "dashed", "offset_mm": 0.5 }),
+    );
+    run(&s, "object.scale", json!({ "ids": [id], "factor": 2.0 }));
+    h.run_plan();
+    assert!(disabled(&mut h, line_style::CUT_LENGTH));
+    assert!(!disabled(&mut h, line_style::DASH_PATTERN));
+    assert_eq!(
+        panel_node(&mut h, line_style::DASH_PATTERN)
+            .accesskit_node()
+            .value()
+            .as_deref(),
+        Some("6, 4")
+    );
+    let undo = undo_len(&s);
+    type_in_panel(&mut h, line_style::DASH_PATTERN, "8, 2, 2, 2");
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    assert_eq!(
+        object(&s, id).line_style,
+        LineStyle::Dashed {
+            pattern_mm: vec![4.0, 1.0, 1.0, 1.0],
+            offset_mm: 0.5
+        }
+    );
+    // Cut: no lengths at all.
+    run(
+        &s,
+        "object.set_line_style",
+        json!({ "ids": [id], "style": "cut" }),
+    );
+    h.run_plan();
+    for label in object_rows() {
+        assert!(disabled(&mut h, label), "{label}");
+    }
+    assert!(hover_says(
+        &mut h,
+        line_style::GAP_LENGTH,
+        line_style::NO_LENGTHS
+    ));
+}
+
+fn object_rows() -> [&'static str; 3] {
+    flatcraft::ui::inspector::object::LINE_STYLE_ROWS
+}
+
+fn card_of(label: &str) -> &'static str {
+    match label {
+        line_style::CUT_LENGTH => line_style::CUT_LENGTH_CARD,
+        line_style::GAP_LENGTH => line_style::GAP_LENGTH_CARD,
+        _ => line_style::DASH_PATTERN_CARD,
+    }
+}
+
+#[test]
+fn per_line_rows_are_dimmed_in_merged_outline() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = window(&dir, |s| {
+        let id = two_squares(s);
+        run(
+            s,
+            "object.set_cut_options",
+            json!({ "ids": [id], "mode": "merged_outline" }),
+        );
+        id
+    });
+    // The whole object takes a style in Merged outline.
+    assert!(!disabled(&mut h, line_style::ROW));
+    inside_with(&mut h, id, 1);
+    assert!(disabled(&mut h, line_style::ROW));
+    assert!(hover_says(
+        &mut h,
+        line_style::ROW,
+        line_style::PER_LINE_UNUSED
+    ));
+    open_advanced(&mut h);
+    assert!(disabled(&mut h, line_style::CUT_LENGTH));
+    let undo = undo_len(&s);
+    panel_node(&mut h, line_style::ROW).click();
+    h.run_plan();
+    assert!(
+        h.query_by_label(Choice::Fold.name()).is_none(),
+        "no list opens"
+    );
+    assert_eq!(undo_len(&s), undo);
+}
+
+/// A bridge or a test pattern alone has no line style: the row says why.
+#[test]
+fn bridges_and_patterns_alone_dim_the_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _) = window(&dir, |s| {
+        run(s, "tools.test_patterns", json!({}))["id"]
+            .as_u64()
+            .unwrap()
+    });
+    assert!(disabled(&mut h, line_style::ROW));
+    assert!(hover_says(
+        &mut h,
+        line_style::ROW,
+        flatcraft_engine::commands::line_styles::PATTERN_STYLE
+    ));
+}
+
+// ------------------------------------------------------------- the menu
+
+/// Presses `button` at `p` on the canvas.
+fn press_at(h: &mut AppHarness, p: Pos2, button: PointerButton) {
+    wait_for_workers(h);
+    h.event(Event::PointerMoved(p));
+    h.run_plan();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: p,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_plan();
+    h.run_plan();
+}
+
+/// Opens the submenu `item` of the open menu and clicks its row `entry`.
+fn click_sub(h: &mut AppHarness, item: &str, entry: &str) {
+    h.get_by_role(Role::Menu).get_by_label(item).click();
+    h.run_plan();
+    let sub = h
+        .query_all_by_role(Role::Menu)
+        .find(|m| m.query_by_label(entry).is_some())
+        .expect("the submenu is open");
+    sub.get_by_label(entry).click();
+    h.run_plan();
+}
+
+#[test]
+fn right_click_line_style_sets_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = window(&dir, import_square);
+    let view = known_view(&mut h, on_mat(&s, id, 45.0, 45.0));
+    press_at(
+        &mut h,
+        view.mm_to_screen(on_mat(&s, id, 45.0, 45.0)),
+        PointerButton::Secondary,
+    );
+    assert!(h.query_by_role(Role::Menu).is_some(), "the menu is open");
+    let undo = undo_len(&s);
+    click_sub(&mut h, line_style::ROW, Choice::Dashed.name());
+    assert_eq!(object(&s, id).line_style, LineStyle::dashed());
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    // Its rows have their cards.
+    use flatcraft::ui::context_menu::Item;
+    assert_eq!(Item::LineStyle.description(), line_style::MENU_CARD);
+    for c in line_style::STYLES {
+        assert_eq!(Item::SetLineStyle(c).description(), c.card());
+    }
+}
+
+#[test]
+fn move_lines_to_new_step_makes_it_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = window(&dir, two_squares);
+    let view = known_view(&mut h, on_mat(&s, id, 35.0, 35.0));
+    let at = view.mm_to_screen(on_mat(&s, id, 35.0, 35.0));
+    inside_with(&mut h, id, 1);
+    let steps = object(&s, id).step;
+    press_at(&mut h, at, PointerButton::Secondary);
+    assert!(h.query_by_role(Role::Menu).is_some(), "the menu is open");
+    use flatcraft::ui::context_menu::Item;
+    assert_eq!(Item::MoveLines.description(), line_style::MOVE_LINES_CARD);
+    assert_eq!(
+        Item::MoveLinesToNewStep.description(),
+        line_style::NEW_STEP_CARD
+    );
+    let undo = undo_len(&s);
+    click_sub(&mut h, line_style::MOVE_LINES, line_style::NEW_STEP);
+    h.run_plan();
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    let g = s.lock().unwrap();
+    let doc = &g.doc().document;
+    assert_eq!(doc.job.steps.len(), 2);
+    let new = doc.job.steps[1].id;
+    assert_ne!(new, steps);
+    assert_eq!(doc.active_step(), new, "the new step is active");
+    // The line is None here and cut there, by a projection.
+    let o = doc.get(ObjectId(id)).unwrap();
+    assert_eq!(o.line_styles.list.len(), 1);
+    assert_eq!(o.line_styles.list[0].style, LineStyle::None);
+    assert!(
+        doc.objects
+            .iter()
+            .any(|p| p.step == new && p.projection.is_some_and(|pr| pr.source == ObjectId(id)))
+    );
+}
+
+#[test]
+fn move_lines_is_only_offered_for_picked_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = window(&dir, two_squares);
+    run(&s, "steps.add", json!({}));
+    h.run_plan();
+    let sn = snap(&mut h);
+    let st = app(&h).ui.prepare.clone();
+    use flatcraft::ui::context_menu::{self, Item};
+    let all = context_menu::all_items(&sn, &st, &[id]);
+    assert!(all.contains(&Item::LineStyle));
+    assert!(!all.contains(&Item::MoveLines));
+    inside_with(&mut h, id, 1);
+    let sn = snap(&mut h);
+    let st = app(&h).ui.prepare.clone();
+    let all = context_menu::all_items(&sn, &st, &[id]);
+    let step = sn.steps[1].id;
+    assert!(all.contains(&Item::MoveLines));
+    assert!(all.contains(&Item::MoveLinesTo(step)));
+    assert!(
+        !all.contains(&Item::MoveLinesTo(sn.steps[0].id)),
+        "its own step"
+    );
+    assert!(all.contains(&Item::MoveLinesToNewStep));
+    // A step row sends the picked lines there.
+    let mut actions = Vec::new();
+    let mut st = st;
+    assert!(context_menu::run_item(
+        Item::MoveLinesTo(step),
+        &sn,
+        &mut st,
+        &[id],
+        &mut actions
+    ));
+    assert_eq!(
+        actions,
+        vec![flatcraft::ui::Action::run(
+            sn.doc_id,
+            "shape.move_to_step",
+            json!({ "id": id, "shapes": [{ "shape": 1 }], "step": step }),
+        )]
+    );
+}
+
+// ------------------------------------------------------- a basic shape
+
+#[test]
+fn a_basic_shape_opens_for_line_styles_only() {
+    use flatcraft_engine::basic_shape::CONVERT_FIRST;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = window(&dir, |s| {
+        run(
+            s,
+            "object.add_basic_shape",
+            json!({ "kind": "rectangle", "center_mm": [60.0, 40.0] }),
+        )["id"]
+            .as_u64()
+            .unwrap()
+    });
+    let sn = snap(&mut h);
+    assert_eq!(inside::can_enter(&sn, &[id]), Ok(id));
+    inside_with(&mut h, id, 1);
+    let sn = snap(&mut h);
+    assert_eq!(inside::fixed_why(&sn), Some(CONVERT_FIRST));
+    // Its handles wait, and say why.
+    assert_eq!(
+        flatcraft::ui::canvas::grips(&sn),
+        flatcraft::ui::canvas::Grips::Refused
+    );
+    // Hidden and Reset shape wait too; the line style does not.
+    assert!(disabled(&mut h, flatcraft::ui::inspector::shape::HIDDEN));
+    assert!(hover_says(
+        &mut h,
+        flatcraft::ui::inspector::shape::HIDDEN,
+        CONVERT_FIRST
+    ));
+    assert!(!disabled(&mut h, line_style::ROW));
+    pick(&mut h, Choice::Fold);
+    assert_eq!(
+        exceptions(&s, id),
+        vec![(RingId::Index(0), LineStyle::fold())]
+    );
+    // The arrow keys move nothing, and say why.
+    let before = object(&s, id).transform;
+    let undo = undo_len(&s);
+    focus_window(&mut h);
+    press(&mut h, Modifiers::NONE, Key::ArrowRight);
+    assert_eq!(object(&s, id).transform, before);
+    assert_eq!(undo_len(&s), undo);
+}
+
+// ----------------------------------------------------------- the Line tool
+
+#[test]
+fn the_line_tool_draws_a_fold_line() {
+    use flatcraft::ui::shape_tool::LINE_CARD;
+    assert!(LINE_CARD.contains("fold"), "{LINE_CARD}");
+    assert!(LINE_CARD.contains("Line style"), "{LINE_CARD}");
+    assert!(!LINE_CARD.contains("cut once"), "{LINE_CARD}");
+    assert!(!LINE_CARD.contains('\u{2014}'));
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    s.lock().unwrap().prefs.panel_settings = PanelUser::Open;
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 900.0], 8, |a| a);
+    to_prepare(&mut h);
+    h.get_by_role_and_label(Role::Tab, "Layout").click();
+    h.run_plan();
+    let v = known_view(&mut h, kurbo::Point::new(60.0, 40.0));
+    h.hover_at(v.mm_to_screen(kurbo::Point::new(60.0, 40.0)));
+    h.run_plan();
+    press(&mut h, Modifiers::NONE, Key::N);
+    drag(
+        &mut h,
+        v.mm_to_screen(kurbo::Point::new(40.0, 30.0)),
+        v.mm_to_screen(kurbo::Point::new(80.0, 30.0)),
+    );
+    wait_until(&mut h, landing);
+    let g = s.lock().unwrap();
+    let lines: Vec<_> = g
+        .doc()
+        .document
+        .objects
+        .iter()
+        .filter(|o| o.basic_shape.is_some())
+        .map(|o| o.line_style.clone())
+        .collect();
+    drop(g);
+    assert_eq!(lines, vec![LineStyle::fold()]);
+    wait_for_workers(&mut h);
+    assert_eq!(value(&mut h, line_style::ROW), "Fold");
+}
