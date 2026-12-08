@@ -2,6 +2,7 @@
 //! GUI, the MCP server and tests share.
 
 pub mod auto_group;
+pub mod basic_shape;
 #[cfg(feature = "bench")]
 pub mod bench;
 pub mod bridge;
