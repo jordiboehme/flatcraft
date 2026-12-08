@@ -796,8 +796,16 @@ fn each_step_exports_with_its_own_weeding() {
     let mut s = session(&d);
     let a = import(&mut s, SQUARE, "a");
     let b = import(&mut s, SQUARE, "b");
-    run(&mut s, "object.move", json!({ "ids": [a], "x_mm": 10.0, "y_mm": 10.0 }));
-    run(&mut s, "object.move", json!({ "ids": [b], "x_mm": 100.0, "y_mm": 10.0 }));
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [a], "x_mm": 10.0, "y_mm": 10.0 }),
+    );
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [b], "x_mm": 100.0, "y_mm": 10.0 }),
+    );
     let two = run(&mut s, "steps.add", json!({ "ids": [b] }))["id"]
         .as_u64()
         .unwrap();
@@ -818,7 +826,8 @@ fn each_step_exports_with_its_own_weeding() {
     let mut boxes = weed_boxes(&svg);
     boxes.sort_by(|p, q| p[0].total_cmp(&q[0]));
     assert_eq!(boxes.len(), 2, "one box per step: {boxes:?}\n{svg}");
-    let close = |got: [f64; 4], want: [f64; 4]| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.05);
+    let close =
+        |got: [f64; 4], want: [f64; 4]| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.05);
     assert!(close(boxes[0], [5.0, 5.0, 35.0, 35.0]), "{boxes:?}");
     assert!(close(boxes[1], [98.0, 8.0, 122.0, 32.0]), "{boxes:?}");
 }

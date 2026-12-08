@@ -721,7 +721,7 @@ fn a_projected_group_in_its_sources_step_is_refused() {
     doc.job
         .steps
         .push(Step::new(StepId(2), "Step 2", "cardstock"));
-    let mut add = |doc: &mut Document, name: &str| {
+    let add = |doc: &mut Document, name: &str| {
         doc.add(
             name.into(),
             Source::Svg {

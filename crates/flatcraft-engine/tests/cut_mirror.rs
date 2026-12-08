@@ -891,9 +891,17 @@ fn a_plain_step_stays_unflipped_when_the_iron_on_step_is_skipped() {
     let (_, plain) = step_two(&frozen(&s));
     set_mirror(&mut s, json!("layout"));
     // Only the vinyl is cut: the iron-on step holds nothing to cut now.
-    run(&mut s, "object.set_cut", json!({ "ids": [a], "cut": false }));
+    run(
+        &mut s,
+        "object.set_cut",
+        json!({ "ids": [a], "cut": false }),
+    );
     let facts = mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
-    assert!(!facts.mirrored().contains(&flatcraft_core::document::StepId(two as u32)));
+    assert!(
+        !facts
+            .mirrored()
+            .contains(&flatcraft_core::document::StepId(two as u32))
+    );
     let (flip, cut) = step_two(&frozen(&s));
     assert_eq!(flip, None);
     assert_eq!(cut, plain, "the vinyl is cut the right way round");

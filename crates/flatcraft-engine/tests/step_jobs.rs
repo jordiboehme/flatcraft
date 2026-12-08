@@ -559,7 +559,9 @@ fn a_pen_step_is_simulated_as_a_pen() {
         let corner = sim["metrics"]["max_corner_deviation_mm"].as_f64().unwrap();
         assert!(corner < 0.05, "host {host}: {sim}");
         assert!(
-            !sim["warnings"].to_string().contains("no knife compensation"),
+            !sim["warnings"]
+                .to_string()
+                .contains("no knife compensation"),
             "host {host}: {sim}"
         );
     }
