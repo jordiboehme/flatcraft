@@ -962,6 +962,18 @@ impl Document {
         }
     }
 
+    /// Forgets the steps of the view that the job does not have: hidden
+    /// ids of steps that are gone, and an active step that is gone (the
+    /// first step becomes active). Step ids are used again, so a step that
+    /// comes later with such an id must not inherit the view of the old one.
+    pub fn prune_step_view(&mut self) {
+        let job = &self.job;
+        self.step_view.hidden.retain(|id| job.step(*id).is_some());
+        if job.step(self.step_view.active).is_none() {
+            self.step_view.active = self.first_step();
+        }
+    }
+
     /// Forgets the ignored pairs with an object that is gone, and the
     /// ignored groups that are gone.
     pub fn prune_ignored_pairs(&mut self) {

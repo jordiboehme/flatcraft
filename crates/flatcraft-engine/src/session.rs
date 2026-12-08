@@ -525,10 +525,11 @@ impl DocState {
                 recorded = true;
             }
             // Which step is active or hidden is no edit: the view as it
-            // is here stays.
+            // is here stays, but for steps the new document does not have.
             let view = self.document.step_view.clone();
             self.document = twin.document;
             self.document.step_view = view;
+            self.document.prune_step_view();
             self.revision = twin.revision;
         }
         // A recorded change always leaves the document dirty, even when a
@@ -1772,6 +1773,7 @@ impl Session {
                         let mut start = start.clone();
                         start.next_id = state.document.next_id;
                         start.step_view = state.document.step_view.clone();
+                        start.prune_step_view();
                         state.restore_document(start);
                     }
                     state.undo.discard_last();

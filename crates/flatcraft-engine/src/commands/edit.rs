@@ -44,10 +44,12 @@ pub(crate) fn carry_cut_alone(before: &Document, after: &mut Document) {
 /// Carries the step view (the active and the hidden steps) from
 /// `before`, the document as it is, into `after`, the one undo or redo
 /// brings back: showing a step is no undo step, so undo never changes
-/// which step the person works on. A step `after` does not have falls
-/// back to the first step when it is read ([`Document::active_step`]).
+/// which step the person works on. Steps `after` does not have are
+/// dropped from the view ([`Document::prune_step_view`]): step ids are
+/// used again, and a step added later must not start hidden or active.
 pub(crate) fn carry_step_view(before: &Document, after: &mut Document) {
     after.step_view = before.step_view.clone();
+    after.prune_step_view();
 }
 
 fn run_undo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, CommandError> {

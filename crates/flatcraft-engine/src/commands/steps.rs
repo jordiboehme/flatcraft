@@ -169,9 +169,15 @@ fn run_add(s: &mut Session, p: AddParams, origin: Origin) -> Result<Value, Comma
         }
     }
     let id = step.id;
-    let job = &mut s.doc_mut().document.job;
+    let active = doc.active_step();
+    let document = &mut s.doc_mut().document;
+    let job = &mut document.job;
     let at = job.index_of(after).map_or(job.steps.len(), |i| i + 1);
     job.steps.insert(at, step);
+    // Step ids are used again: the new step starts shown, and the active
+    // step stays the one that was active.
+    document.step_view.hidden.remove(&id);
+    document.step_view.active = active;
     // The objects go into it in the same undo step; a refusal refuses the
     // whole command, so no step is left behind.
     let moved = match (p.ids.is_empty(), p.project) {

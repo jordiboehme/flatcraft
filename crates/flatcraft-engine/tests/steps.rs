@@ -901,3 +901,44 @@ fn a_refused_add_with_ids_adds_no_step() {
     assert_eq!(order(&mut s), vec![1]);
     assert_eq!(s.doc().undo.undo_len(), undo);
 }
+
+#[test]
+fn a_step_added_after_an_undo_starts_shown() {
+    let d = dirs();
+    let mut s = session(&d);
+    rect(&mut s, "a", 10.0, 10.0, 20.0, 20.0);
+    let two = add_step(&mut s);
+    make_active(&mut s, two);
+    run(&mut s, "steps.show", json!({ "id": two, "hidden": true }));
+    // Undo until step 2 is gone: the view keeps no trace of it.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(order(&mut s), vec![1]);
+    let view = &s.doc().document.step_view;
+    assert!(view.hidden.is_empty(), "{view:?}");
+    assert_eq!(view.active, StepId(1), "{view:?}");
+    // The new step gets id 2 again and is shown, and step 1 stays active.
+    let again = add_step(&mut s);
+    assert_eq!(again, two);
+    assert_eq!(row(&mut s, again)["hidden"], false);
+    assert_eq!(row(&mut s, again)["active"], false);
+    // Redo after an undo of the new step keeps the view clean too.
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.redo", json!({}));
+    assert!(s.doc().document.step_view.hidden.is_empty());
+}
+
+#[test]
+fn a_new_step_clears_a_stale_view_of_its_id() {
+    let d = dirs();
+    let mut s = session(&d);
+    rect(&mut s, "a", 10.0, 10.0, 20.0, 20.0);
+    // A view that names a step the job does not have (as a file or an
+    // older state may leave it).
+    let view = &mut s.doc_mut().document.step_view;
+    view.hidden.insert(StepId(2));
+    view.active = StepId(2);
+    let two = add_step(&mut s);
+    assert_eq!(two, 2);
+    assert_eq!(row(&mut s, two)["hidden"], false);
+    assert_eq!(row(&mut s, two)["active"], false);
+}
