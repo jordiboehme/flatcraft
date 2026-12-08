@@ -556,8 +556,8 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
         .all_bridges(&ids)
         .then_some(flatcraft_engine::commands::bridge::NO_CUT);
 
-    // A test pattern is always cut with All lines, a line once along its
-    // length and a linked outline along its line: their cut mode and
+    // A test pattern is always cut with All lines, a line (it has no
+    // inside) and a linked outline along their line: their cut mode and
     // strokes stay as they are.
     let fixed = bridges_only
         .or_else(|| {
@@ -795,10 +795,20 @@ fn line_style_lengths(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         _ => (0.0, 0.0),
     };
     // A style without a cut and a gap shows empty fields. Lines of one
-    // style with different lengths say Mixed, and a typed value sets it
-    // for all of them.
+    // style with different lengths say Mixed in that field, and a typed
+    // value sets only that length on each of them.
     let has = matches!(shown, Some(Choice::Fold | Choice::TearOff));
-    let differ = now.iter().any(|s| *s != first);
+    let fold_lengths = |s: &LineStyle| match s {
+        LineStyle::Fold { cut_mm, gap_mm } | LineStyle::TearOff { cut_mm, gap_mm } => {
+            Some((*cut_mm, *gap_mm))
+        }
+        _ => None,
+    };
+    let lengths: Vec<(f64, f64)> = now.iter().filter_map(fold_lengths).collect();
+    let differs = [
+        lengths.iter().any(|l| l.0 != cut),
+        lengths.iter().any(|l| l.1 != gap),
+    ];
     let mut typed = None;
     for (n, (label, card, value)) in [
         (line_style::CUT_LENGTH, line_style::CUT_LENGTH_CARD, cut),
@@ -836,7 +846,7 @@ fn line_style_lengths(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             let spec = Number::new(Field::new(Kind::Length).range(0.1, 100.0))
                 .decimals(0, 2)
                 .unit("mm")
-                .mixed(differ)
+                .mixed(differs[n])
                 .width(w);
             let (r, t) = calc::number(
                 ui,
@@ -845,45 +855,33 @@ fn line_style_lengths(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 &mut v,
                 &spec,
             );
-            if t && length_why.is_none() {
+            if t && length_why.is_none() && (v != value || differs[n]) {
                 typed = Some((n, v));
             }
             r
         });
     }
-    if let (
-        Some((n, v)),
-        LineStyle::Fold { cut_mm, gap_mm } | LineStyle::TearOff { cut_mm, gap_mm },
-    ) = (typed, &first)
-    {
-        let mut style = first.clone();
-        if let LineStyle::Fold {
-            cut_mm: c,
-            gap_mm: g,
-        }
-        | LineStyle::TearOff {
-            cut_mm: c,
-            gap_mm: g,
-        } = &mut style
-        {
-            (*c, *g) = if n == 0 { (v, *gap_mm) } else { (*cut_mm, v) };
-        }
-        if style != first || differ {
-            actions.push(line_style::action(
-                snap,
-                &target,
-                Choice::of(&style),
-                Some(&style),
-            ));
-        }
+    if let (Some((n, v)), Some(choice)) = (typed, shown) {
+        let key = if n == 0 { "cut_mm" } else { "gap_mm" };
+        actions.push(line_style::action(
+            snap,
+            &target,
+            choice,
+            serde_json::json!({ key: v }),
+        ));
     }
-    // The pattern shows and takes mm on the mat: the object's own pattern
-    // times its scale.
-    let scale = line_style::pattern_scale(snap, &target);
-    let current = match &first {
-        LineStyle::Dashed { pattern_mm, .. } if pattern_why.is_none() => {
-            line_style::pattern_text(pattern_mm, scale)
-        }
+    // The pattern shows and takes mm on the mat; patterns that differ say
+    // Mixed, and a typed one keeps each line's offset.
+    let patterns: Vec<&[f64]> = now
+        .iter()
+        .filter_map(|s| match s {
+            LineStyle::Dashed { pattern_mm, .. } => Some(pattern_mm.as_slice()),
+            _ => None,
+        })
+        .collect();
+    let mixed = pattern_why.is_none() && patterns.iter().any(|p| Some(p) != patterns.first());
+    let current = match patterns.first() {
+        Some(p) if pattern_why.is_none() && !mixed => line_style::pattern_text(p),
         _ => String::new(),
     };
     let mut done = None;
@@ -894,23 +892,19 @@ fn line_style_lengths(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         pattern_why,
         None,
         |ui| {
-            let (r, d) = pattern_field(ui, snap.doc_id, pattern_why.is_none(), &current);
+            let (r, d) = pattern_field(ui, snap.doc_id, pattern_why.is_none(), &current, mixed);
             done = d;
             r
         },
     );
-    if let (Some(text), LineStyle::Dashed { offset_mm, .. }) = (done, &first) {
-        match line_style::read_pattern(&text, scale) {
+    if let Some(text) = done.filter(|_| pattern_why.is_none()) {
+        match line_style::read_pattern(&text) {
             Some(pattern_mm) => {
-                let style = LineStyle::Dashed {
-                    pattern_mm,
-                    offset_mm: *offset_mm,
-                };
                 actions.push(line_style::action(
                     snap,
                     &target,
                     Choice::Dashed,
-                    Some(&style),
+                    serde_json::json!({ "pattern_mm": pattern_mm }),
                 ));
             }
             None => actions.push(Action::Error(
@@ -923,12 +917,14 @@ fn line_style_lengths(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 /// The Dash pattern field: it keeps what is typed while it has the
 /// keyboard and hands it over on Enter or when it loses the keyboard, and
 /// only when it changed. Esc keeps the old pattern. Otherwise it shows
-/// `current`, so an undo or an agent's change shows at once.
+/// `current`, so an undo or an agent's change shows at once; `mixed`
+/// shows an empty field that says Mixed.
 fn pattern_field(
     ui: &mut Ui,
     doc_id: u64,
     enabled: bool,
     current: &str,
+    mixed: bool,
 ) -> (Response, Option<String>) {
     let id = egui::Id::unique(("flatcraft-object-dash-pattern", doc_id));
     let typed: Option<String> = ui.ctx().data(|d| d.get_temp(id));
@@ -941,7 +937,7 @@ fn pattern_field(
                 metrics::FIELD_MARGIN.x as i8,
                 metrics::FIELD_MARGIN.y as i8,
             ))
-            .hint_text("3, 2")
+            .hint_text(if mixed { line_style::MIXED } else { "3, 2" })
             .desired_width(ui.available_width()),
     );
     let mut done = None;

@@ -184,12 +184,20 @@ pub fn ring_style(o: &ObjView, ring: usize) -> LineStyle {
         .unwrap_or_else(|| o.line_style.clone())
 }
 
-/// The styles the target has now: one per object, or one per picked line.
+/// `style` of `o` in mm on the mat: a dash pattern is kept in the
+/// object's own units.
+fn on_mat(o: &ObjView, style: &LineStyle) -> LineStyle {
+    use flatcraft_engine::line_styles::{pattern_scale, scaled};
+    scaled(style, pattern_scale(&o.transform))
+}
+
+/// The styles the target has now, in mm on the mat: one per object, or
+/// one per picked line.
 pub fn styles(snap: &Snapshot, target: &Target) -> Vec<LineStyle> {
     match target {
         Target::Objects(ids) => styled(snap, ids)
             .into_iter()
-            .map(|o| o.line_style.clone())
+            .map(|o| on_mat(o, &o.line_style))
             .collect(),
         Target::Lines { id, refs } => {
             let (Some(o), Some(v)) = (snap.object(*id), snap.inside.as_ref()) else {
@@ -197,7 +205,7 @@ pub fn styles(snap: &Snapshot, target: &Target) -> Vec<LineStyle> {
             };
             refs.iter()
                 .filter_map(|r| v.view.index.ring_of(*r))
-                .map(|ring| ring_style(o, ring))
+                .map(|ring| on_mat(o, &ring_style(o, ring)))
                 .collect()
         }
     }
@@ -221,7 +229,8 @@ pub fn has_own(snap: &Snapshot, target: &Target) -> bool {
     let Some(o) = snap.object(*id) else {
         return false;
     };
-    styles(snap, target).iter().any(|s| *s != o.line_style)
+    let object = on_mat(o, &o.line_style);
+    styles(snap, target).iter().any(|s| *s != object)
 }
 
 /// The choices of the row and of the submenu for `target`: the five, and
@@ -257,31 +266,16 @@ pub fn why(snap: &Snapshot, target: &Target) -> Option<&'static str> {
     }
 }
 
-/// The lengths of `style` as command parameters.
-fn lengths(style: &LineStyle) -> Value {
-    match style {
-        LineStyle::Fold { cut_mm, gap_mm } | LineStyle::TearOff { cut_mm, gap_mm } => {
-            json!({ "cut_mm": cut_mm, "gap_mm": gap_mm })
-        }
-        LineStyle::Dashed {
-            pattern_mm,
-            offset_mm,
-        } => json!({ "pattern_mm": pattern_mm, "offset_mm": offset_mm }),
-        LineStyle::Cut | LineStyle::None => json!({}),
-    }
-}
-
-/// The command that gives `target` the style `choice`. `style`, when it is
-/// of that choice, gives the lengths; else the style's presets apply.
-pub fn action(
-    snap: &Snapshot,
-    target: &Target,
-    choice: Choice,
-    style: Option<&LineStyle>,
-) -> Action {
-    let mut params = style
-        .filter(|s| Choice::of(s) == choice)
-        .map_or_else(|| json!({}), lengths);
+/// The command that gives `target` the style `choice` with the lengths
+/// `lengths` (`{cut_mm: 2}` and so on, mm on the mat). A line that has
+/// the style already keeps the lengths left out; another takes the
+/// style's presets for them.
+pub fn action(snap: &Snapshot, target: &Target, choice: Choice, lengths: Value) -> Action {
+    let mut params = if lengths.is_object() {
+        lengths
+    } else {
+        json!({})
+    };
     params["style"] = json!(choice.key());
     match target {
         Target::Objects(ids) => {
@@ -296,41 +290,26 @@ pub fn action(
     }
 }
 
-/// The command a pick of `choice` sends for `target`: a pick of the style
-/// the lines have keeps their lengths.
+/// The command a pick of `choice` sends for `target`: lines that have the
+/// style already keep their lengths, the others take the presets.
 pub fn pick_action(snap: &Snapshot, target: &Target, choice: Choice) -> Action {
-    let now = styles(snap, target);
-    let same = now.first().filter(|_| common(&now) == Some(choice));
-    action(snap, target, choice, same)
-}
-
-/// How much a dash pattern of `target` is scaled on the mat: the square
-/// root of its (first) object's area scale.
-pub fn pattern_scale(snap: &Snapshot, target: &Target) -> f64 {
-    let o = match target {
-        Target::Objects(ids) => styled(snap, ids).into_iter().next(),
-        Target::Lines { id, .. } => snap.object(*id),
-    };
-    o.map_or(1.0, |o| {
-        (o.transform.scale_x * o.transform.scale_y).abs().sqrt()
-    })
-    .max(f64::MIN_POSITIVE)
+    action(snap, target, choice, json!({}))
 }
 
 /// "3, 2": a dash pattern in mm on the mat.
-pub fn pattern_text(pattern_mm: &[f64], scale: f64) -> String {
+pub fn pattern_text(pattern_mm: &[f64]) -> String {
     pattern_mm
         .iter()
-        .map(|v| super::tools::trim_number((v * scale * 1000.0).round() / 1000.0))
+        .map(|v| super::tools::trim_number((v * 1000.0).round() / 1000.0))
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-/// Reads a typed dash pattern ("3, 2", "3 2" or "3; 2") in mm on the mat
-/// as the object's own lengths; `None` when a part is not a number.
-pub fn read_pattern(text: &str, scale: f64) -> Option<Vec<f64>> {
+/// Reads a typed dash pattern ("3, 2", "3 2" or "3; 2") in mm on the mat;
+/// `None` when a part is not a number.
+pub fn read_pattern(text: &str) -> Option<Vec<f64>> {
     text.split([',', ';', ' '])
         .filter(|p| !p.trim().is_empty())
-        .map(|p| p.trim().parse::<f64>().ok().map(|v| v / scale))
+        .map(|p| p.trim().parse::<f64>().ok())
         .collect()
 }

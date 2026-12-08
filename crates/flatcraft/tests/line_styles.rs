@@ -722,3 +722,49 @@ fn ribbon_rotate_is_dimmed_inside_a_basic_shape() {
         None
     );
 }
+
+/// Dash patterns are shown in mm on the mat: two objects at different
+/// scales with the same pattern on the mat show it, ones whose patterns
+/// differ on the mat say Mixed, and a typed pattern is the same on the mat
+/// for each, every object keeping it in its own units.
+#[test]
+fn the_dash_pattern_says_mixed_when_it_differs_on_the_mat() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, a) = window(&dir, import_square);
+    let b = import_square(&s);
+    run(&s, "object.scale", json!({ "ids": [b], "factor": 2.0 }));
+    run(
+        &s,
+        "object.set_line_style",
+        json!({ "ids": [a, b], "style": "dashed", "pattern_mm": [3, 2] }),
+    );
+    run(&s, "object.select", json!({ "ids": [a, b] }));
+    wait_for_workers(&mut h);
+    open_advanced(&mut h);
+    let field = |h: &mut AppHarness| {
+        let n = panel_node(h, line_style::DASH_PATTERN);
+        let n = n.accesskit_node();
+        (
+            n.value().unwrap_or_default(),
+            n.placeholder().unwrap_or_default().to_string(),
+        )
+    };
+    // The same on the mat, though b keeps 1.5, 1 in its own units.
+    assert_eq!(field(&mut h).0, "3, 2");
+    // b grows: its dashes too, so the two differ on the mat.
+    run(&s, "object.scale", json!({ "ids": [b], "factor": 2.0 }));
+    h.run_plan();
+    let (text, hint) = field(&mut h);
+    assert_eq!(text, "");
+    assert_eq!(hint, line_style::MIXED);
+    let undo = undo_len(&s);
+    type_in_panel(&mut h, line_style::DASH_PATTERN, "4, 1");
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    let pattern = |id: u64| match object(&s, id).line_style {
+        LineStyle::Dashed { pattern_mm, .. } => pattern_mm,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(pattern(a), vec![4.0, 1.0]);
+    assert_eq!(pattern(b), vec![1.0, 0.25], "4, 1 on the mat at 400 %");
+    assert_eq!(field(&mut h).0, "4, 1");
+}

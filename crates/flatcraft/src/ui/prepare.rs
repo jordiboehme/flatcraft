@@ -913,9 +913,6 @@ impl ShapeKey {
     }
 }
 
-/// Whether `o` can have shapes to edit: not a test pattern, not a linked
-/// outline and not a picture that was never traced (as
-/// `shapes::view::view_of` decides).
 /// Whether a line of these styles is None (not cut in its step).
 fn has_none(rs: &flatcraft_engine::line_styles::RingStyles) -> bool {
     use flatcraft_core::line_style::LineStyle;
@@ -927,6 +924,9 @@ fn has_none(rs: &flatcraft_engine::line_styles::RingStyles) -> bool {
             .any(|(_, s)| *s == LineStyle::None)
 }
 
+/// Whether `o` can have shapes to edit: not a test pattern, not a linked
+/// outline and not a picture that was never traced (as
+/// `shapes::view::view_of` decides).
 fn has_shapes(o: &Object) -> bool {
     o.test_pattern.is_none()
         && o.offset.is_none()

@@ -963,6 +963,8 @@ fn a_line_dims_cut_mode_and_strokes() {
     let line = a_line(&s);
     let (mut h, _) = rig(&dir, s.clone());
     settle(&mut h);
+    // The reason sends you to the Line style row, which says Fold.
+    assert!(LINE_CUT_FIXED.contains("fold line") && LINE_CUT_FIXED.contains("Line style"));
     for label in ["Cut mode", "Strokes"] {
         assert!(panel_disabled(&mut h, label), "{label}");
         assert!(hover_says(&mut h, label, LINE_CUT_FIXED), "{label}");
