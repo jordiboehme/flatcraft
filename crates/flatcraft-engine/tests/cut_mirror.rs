@@ -937,24 +937,20 @@ fn the_answer_is_forgotten_when_the_steps_cut_from_the_back_change() {
 }
 
 #[test]
-fn a_new_or_changed_step_cut_from_the_back_asks_again() {
+fn a_layered_job_keeps_its_answer_while_a_step_is_cut_from_the_back() {
     let d = dirs();
     let mut s = session(&d);
     place(&mut s, "a", ELL, 10.0, 10.0);
     let b = place(&mut s, "b", SQUARE, 80.0, 10.0);
     material(&mut s, HTV);
     set_mirror(&mut s, json!("layout"));
-    // A step that takes over the iron-on material is one more step cut
-    // from the back.
+    // A second iron-on step: still a job cut from the back, the answer stays.
     let two = add_step(&mut s, &[b]);
-    assert_eq!(s.doc().document.job.mirror, None);
-    set_mirror(&mut s, json!("layout"));
-    // A pen draws: the step is no longer cut from the back.
+    assert_eq!(s.doc().document.job.mirror, Some(Mirror::Layout));
+    let facts = mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
+    assert_eq!(facts.mirrored().len(), 2);
+    // A pen in step 2: step 1 is still cut from the back.
     run(&mut s, "steps.set", json!({ "id": two, "tool": "pen" }));
-    assert_eq!(s.doc().document.job.mirror, None);
-    set_mirror(&mut s, json!("layout"));
-    // A change that leaves the set as it is keeps the answer.
-    run(&mut s, "steps.set", json!({ "id": two, "name": "Ink" }));
     assert_eq!(s.doc().document.job.mirror, Some(Mirror::Layout));
     run(
         &mut s,
@@ -962,6 +958,34 @@ fn a_new_or_changed_step_cut_from_the_back_asks_again() {
         json!({ "id": two, "objects": "move" }),
     );
     assert_eq!(s.doc().document.job.mirror, Some(Mirror::Layout));
+    // The last step cut from the back turns plain: the answer goes.
+    run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    assert_eq!(s.doc().document.job.mirror, None);
+}
+
+#[test]
+fn an_answer_for_iron_on_never_mirrors_a_preset_turned_plain() {
+    let d = dirs();
+    let mut s = session(&d);
+    let mut m = s.profiles.material(HTV).unwrap();
+    m.id = "my-htv".into();
+    m.name = "My iron-on".into();
+    s.profiles.save_user_material(&m, HTV).unwrap();
+    place(&mut s, "a", ELL, 10.0, 10.0);
+    material(&mut s, "my-htv");
+    set_mirror(&mut s, json!("layout"));
+    assert_eq!(frozen(&s).steps[0].mirror, Some(Mirror::Layout));
+    // Turned plain in Manage materials: no document change, but the answer
+    // was given for material cut from the back.
+    m.cut_from_back = false;
+    s.profiles.save_user_material(&m, HTV).unwrap();
+    assert!(!s.profiles.material("my-htv").unwrap().cut_from_back);
+    let facts = mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
+    assert!(facts.mirrored().is_empty());
+    assert_eq!(facts.pressed(), Some(Mirror::Off));
+    assert_eq!(frozen(&s).steps[0].mirror, None);
+    let p = run(&mut s, "job.preview", json!({}));
+    assert_eq!(p["mirror"], "off", "{p}");
 }
 
 #[test]

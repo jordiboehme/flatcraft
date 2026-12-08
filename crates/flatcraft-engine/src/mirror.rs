@@ -52,6 +52,9 @@ pub fn line(mirror: Option<Mirror>) -> Option<&'static str> {
 pub struct MirrorFacts {
     /// The job's answer; `None` is not chosen yet.
     pub choice: Option<Mirror>,
+    /// The answer was chosen while no step was cut from the back, so it
+    /// applies to every step while none is.
+    pub for_plain: bool,
     /// The blade steps whose material is cut from the back: the steps the
     /// answer flips, whatever they hold.
     pub back: BTreeSet<StepId>,
@@ -85,6 +88,7 @@ impl MirrorFacts {
         let back = back_steps(doc, cut_from_back);
         Self {
             choice: doc.job.mirror,
+            for_plain: doc.job.mirror_for_plain,
             asking: back.iter().copied().filter(|id| holds(*id)).collect(),
             back,
             steps: doc.job.steps.iter().map(|s| s.id).collect(),
@@ -136,18 +140,32 @@ impl MirrorFacts {
     }
 
     /// The steps the cut flips. The answer applies to every blade step
-    /// whose material is cut from the back; when no step is, it applies
-    /// to every step (the person chose it for a plain material).
+    /// whose material is cut from the back. When no step is, an answer
+    /// chosen for a plain job applies to every step, and an answer given
+    /// for material cut from the back (a preset turned plain since)
+    /// flips nothing.
     pub fn mirrored(&self) -> BTreeSet<StepId> {
         match self.choice {
             Some(m) if m.flips() => {
-                if self.back.is_empty() {
+                if !self.back.is_empty() {
+                    self.back.clone()
+                } else if self.for_plain {
                     self.steps.iter().copied().collect()
                 } else {
-                    self.back.clone()
+                    BTreeSet::new()
                 }
             }
             _ => BTreeSet::new(),
+        }
+    }
+
+    /// The answer as the cut follows it: Off for an answer that flips
+    /// nothing now (given for material cut from the back, in a job with
+    /// no such step).
+    pub fn effective(&self) -> Option<Mirror> {
+        match self.choice {
+            Some(m) if m.flips() && self.mirrored().is_empty() => Some(Mirror::Off),
+            other => other,
         }
     }
 
@@ -166,7 +184,7 @@ impl MirrorFacts {
         if self.asks() {
             None
         } else {
-            Some(self.choice.unwrap_or(Mirror::Off))
+            Some(self.effective().unwrap_or(Mirror::Off))
         }
     }
 }
@@ -182,19 +200,21 @@ fn back_steps(doc: &Document, cut_from_back: impl Fn(&str) -> bool) -> BTreeSet<
         .collect()
 }
 
-/// Forgets the job's answer when a change from `before` to `after` alters
-/// which steps are cut from the back (a step's material or tool, a step
-/// added or removed): the answer was given for other material. A job with
-/// nothing cut from the back is then cut the right way round, and one
-/// with iron-on asks again. A change that leaves the set as it is keeps
-/// the answer, so a mirror chosen for plain material stays.
+/// Forgets the job's answer when a change from `before` to `after`
+/// turns a job with no step cut from the back into one with such a step,
+/// or the other way round (a material or tool changed, a step added or
+/// removed): the answer was given for other material. A job with nothing
+/// cut from the back is then cut the right way round, and one with
+/// iron-on asks again. A change that keeps a step cut from the back (a
+/// second iron-on layer) or keeps none keeps the answer.
 pub(crate) fn forget_on_change(before: &Document, after: &mut Document, profiles: &ProfileStore) {
     if after.job.mirror.is_none() {
         return;
     }
     let back = |id: &str| profiles.material(id).is_ok_and(|m| m.cut_from_back);
-    if back_steps(before, back) != back_steps(after, back) {
+    if back_steps(before, back).is_empty() != back_steps(after, back).is_empty() {
         after.job.mirror = None;
+        after.job.mirror_for_plain = false;
     }
 }
 

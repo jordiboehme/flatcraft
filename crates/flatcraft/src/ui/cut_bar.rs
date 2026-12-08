@@ -1174,7 +1174,7 @@ pub fn mirror_note(snap: &Snapshot) -> String {
         .filter(|r| f.back.contains(&flatcraft_core::document::StepId(r.id)))
         .map(|r| r.name.as_str())
         .collect::<Vec<_>>();
-    let how = match f.choice {
+    let how = match f.effective() {
         Some(Mirror::Layout) => Some(flatcraft_engine::mirror::LINE_LAYOUT),
         Some(Mirror::EachGroup) => Some(flatcraft_engine::mirror::LINE_EACH_GROUP),
         _ => None,

@@ -70,7 +70,7 @@ The source numbers (S1 and so on) point to the list at the end.
 
 - Found: blade 2 (all sources), force 2 to 6, speed 4 to 8 (S1, S2, S4). One maker's chart gives force 2 for its thinnest film; most give 4 to 6.
 - Picked: blade 2, force 4, speed 5.
-- Mirror: iron-on is cut from the back with the clear, shiny carrier down, so the design is cut mirrored (S3, S11). The iron-on presets have "Cut from the back" on. FlatCraft mirrors the cut itself: the Cut workspace asks once per job how to mirror it (Whole layout, Each group in place or Off), and Send waits for the answer. A change to which steps are cut from the back (another material or tool, a step added or removed) clears the answer: a job with no iron-on left is cut the right way round, and one with iron-on asks again. The design stays the right way round in Prepare, so the tip says "Cut with the shiny carrier side down" and never asks you to mirror the design by hand.
+- Mirror: iron-on is cut from the back with the clear, shiny carrier down, so the design is cut mirrored (S3, S11). The iron-on presets have "Cut from the back" on. FlatCraft mirrors the cut itself: the Cut workspace asks once per job how to mirror it (Whole layout, Each group in place or Off), and Send waits for the answer. When a job gets its first iron-on step, or loses its last one, the answer is cleared: a job with no iron-on left is cut the right way round, and one with iron-on asks again. A second iron-on layer keeps the answer. The design stays the right way round in Prepare, so the tip says "Cut with the shiny carrier side down" and never asks you to mirror the design by hand.
 
 ### `heat-transfer-vinyl-glitter` - Heat transfer vinyl (glitter)
 

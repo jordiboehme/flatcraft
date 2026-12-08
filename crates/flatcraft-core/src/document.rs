@@ -729,6 +729,12 @@ pub struct JobSettings {
     /// not chosen yet. Not written while unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror: Option<Mirror>,
+    /// True when `mirror` was chosen while no step was cut from the back:
+    /// it then applies to every step. An answer given for material cut
+    /// from the back (false) never mirrors a job with no such step. Not
+    /// written while false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirror_for_plain: bool,
 }
 
 impl JobSettings {
@@ -743,6 +749,7 @@ impl JobSettings {
             media_id: media_id.into(),
             steps: vec![Step::new(StepId(1), FIRST_STEP_NAME, material_id)],
             mirror: None,
+            mirror_for_plain: false,
         }
     }
 
