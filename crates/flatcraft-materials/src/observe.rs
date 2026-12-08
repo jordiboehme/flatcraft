@@ -15,7 +15,7 @@ use crate::record::{CutResult, OwnRecord, RecordCut, ResultRecord};
 use crate::tuning::*;
 
 /// What makes two cuts comparable apart from the material.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PoolKey {
     pub blade: String,
     pub depth: Option<u8>,

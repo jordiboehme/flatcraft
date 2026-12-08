@@ -13,9 +13,10 @@ use serde_json::{Value, json};
 
 use super::group::clean_name;
 use super::profiles::{
-    Overrides, StrategyParam, WeedingParams, put_material, put_weeding, step_mut, weed_json,
+    Overrides, StrategyParam, WeedingParams, material_label, put_material, put_weeding, step_mut,
+    weed_json,
 };
-use super::{NoParams, command, ids_json, profile_error, resolve_ids};
+use super::{NoParams, command, ids_json, resolve_ids};
 use crate::session::{CommandError, Origin, Session};
 use crate::steps::{self, LAST, TOO_MANY, missing};
 
@@ -142,7 +143,7 @@ fn run_add(s: &mut Session, p: AddParams, origin: Origin) -> Result<Value, Comma
     let material = p
         .material_id
         .as_deref()
-        .map(|id| s.profiles.material(id).map_err(profile_error))
+        .map(|id| material_label(s, id))
         .transpose()?;
     let doc = &s.doc().document;
     if doc.job.steps.len() >= MAX_STEPS {
@@ -160,7 +161,7 @@ fn run_add(s: &mut Session, p: AddParams, origin: Origin) -> Result<Value, Comma
         step.name = name;
     }
     if let Some(m) = material {
-        put_material(&mut step, &m.id);
+        put_material(&mut step, &m);
     }
     if let Some(tool) = p.tool {
         step.tool = tool.into();
@@ -311,7 +312,7 @@ fn run_set(s: &mut Session, p: SetParams, _: Origin) -> Result<Value, CommandErr
     let material = p
         .material_id
         .as_deref()
-        .map(|m| s.profiles.material(m).map_err(profile_error))
+        .map(|m| material_label(s, m))
         .transpose()?;
     let overrides = Overrides::checked(s, p.speed, p.force, p.passes)?;
     if p.weed.as_ref().is_some_and(|w| w.step.is_some()) {
@@ -327,7 +328,7 @@ fn run_set(s: &mut Session, p: SetParams, _: Origin) -> Result<Value, CommandErr
         step.colour = c;
     }
     if let Some(m) = material {
-        put_material(step, &m.id);
+        put_material(step, &m);
     }
     if let Some(t) = p.tool {
         let was = step.tool;

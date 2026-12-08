@@ -82,7 +82,7 @@ pub struct JobSummary {
 
 /// What the cached cut log was read at: this session's revision, and the
 /// file's length and modification time.
-type CutLogKey = (u64, Option<u64>, Option<std::time::SystemTime>);
+pub(crate) type CutLogKey = (u64, Option<u64>, Option<std::time::SystemTime>);
 
 /// Media new documents start on when the plotter lists it (see
 /// [`Session::default_media`]).
@@ -766,6 +766,9 @@ pub struct Session {
     /// The cut log as read at a revision and file stamp (see
     /// [`Session::cut_log`]).
     cut_log_cache: Mutex<Option<(CutLogKey, Arc<crate::cutlog::CutLog>)>>,
+    /// The material database: the shipped tree and the own layer, with the
+    /// suggestions asked for so far.
+    pub materials: crate::materials::MaterialsState,
     /// The object clipboard (`object.copy`, `object.cut`): one for all
     /// open documents, never saved and not part of undo.
     pub(crate) clipboard: Option<crate::clipboard::Clipboard>,
@@ -864,6 +867,7 @@ impl Session {
         config_dir: PathBuf,
     ) -> Self {
         let arranged_profiles = profiles.revision();
+        let materials = crate::materials::MaterialsState::load(&config_dir);
         let mut s = Self {
             docs: Vec::new(),
             active: 0,
@@ -888,6 +892,7 @@ impl Session {
             arranged_profiles,
             simulator_sends: std::collections::VecDeque::new(),
             cut_log_cache: Mutex::default(),
+            materials,
             clipboard: None,
             fonts: Fonts(FontLibrary::shipped()),
             font_scan: None,
@@ -926,6 +931,7 @@ impl Session {
             arranged_profiles: self.profiles.revision(),
             simulator_sends: self.simulator_sends.clone(),
             cut_log_cache: Mutex::default(),
+            materials: self.materials.clone(),
             clipboard: None,
             fonts: self.fonts.clone(),
             font_scan: self.font_scan.clone(),
@@ -1257,6 +1263,11 @@ impl Session {
     /// to it and when the file's length or modification time changed (a
     /// send from another FlatCraft), so the window can ask every frame.
     pub fn cut_log(&self) -> Arc<crate::cutlog::CutLog> {
+        self.cut_log_keyed().1
+    }
+
+    /// [`Session::cut_log`] with the key it was read at.
+    pub(crate) fn cut_log_keyed(&self) -> (CutLogKey, Arc<crate::cutlog::CutLog>) {
         let meta = std::fs::metadata(crate::cutlog::path(&self.config_dir)).ok();
         let key: CutLogKey = (
             self.cut_log_rev,
@@ -1270,11 +1281,11 @@ impl Session {
         if let Some((k, log)) = cache.as_ref()
             && *k == key
         {
-            return log.clone();
+            return (key, log.clone());
         }
         let log = Arc::new(crate::cutlog::read(&self.config_dir));
         *cache = Some((key, log.clone()));
-        log
+        (key, log)
     }
 
     /// The person said how the cut `entry` went: appends it to the cut

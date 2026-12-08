@@ -688,6 +688,14 @@ pub struct Step {
     /// before it starts. Not written while unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blade_setting: Option<u8>,
+    /// The type id of `material_id`: what the step cuts with on a computer
+    /// that does not know the material. Not written while empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub material_type: String,
+    /// The name of `material_id`, for the line that says it is missing.
+    /// Not written while empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub material_name: String,
 }
 
 impl Step {
@@ -708,6 +716,8 @@ impl Step {
             colour: StepColour::default(),
             pause_before: true,
             blade_setting: None,
+            material_type: String::new(),
+            material_name: String::new(),
         }
     }
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::database::Database;
-use crate::facts::{Band, CornerModeSpec, CutIntent, MatTack};
+use crate::facts::{Band, CornerModeSpec, CutIntent, MatTack, MaterialGroup};
 use crate::model::{Blade, FactsOverride, MachineFile, ProductFile, Start, TypeFile};
 use crate::own::{OwnLayer, slug};
 
@@ -83,10 +83,28 @@ pub struct MaterialRef {
     pub brand: Option<String>,
     /// The type id; for a type, its own id.
     pub type_id: String,
+    /// Where the picker lists it: the type's group.
+    pub group: MaterialGroup,
+    /// A product's region ("eu"), as written.
+    pub region: Option<String>,
     pub facts: MaterialFacts,
     pub start: Vec<Start>,
+    /// The start values are the material's own (or those of the product it
+    /// is based on), not borrowed from its type.
+    pub start_own: bool,
     /// A product's type, or the product it is based on. A type has none.
     pub parent: Option<String>,
+}
+
+impl MaterialRef {
+    /// The name for people: "ORACAL 651 (EU)" for a product with a region,
+    /// else the name.
+    pub fn display_name(&self) -> String {
+        match self.region.as_deref().map(str::trim) {
+            Some(r) if !r.is_empty() => format!("{} ({})", self.name, r.to_uppercase()),
+            _ => self.name.clone(),
+        }
+    }
 }
 
 /// What an id of a project or a record resolves to.
@@ -149,8 +167,11 @@ impl Materials {
             name: t.name.clone(),
             brand: None,
             type_id: t.id.clone(),
+            group: t.group,
+            region: None,
             facts: MaterialFacts::of_type(t),
             start: t.start.clone(),
+            start_own: true,
             parent: None,
         })
     }
@@ -174,10 +195,8 @@ impl Materials {
         for c in chain.iter().rev() {
             facts.overlay(&c.facts);
         }
-        let start = chain
-            .iter()
-            .find(|c| !c.start.is_empty())
-            .map_or_else(|| t.start.clone(), |c| c.start.clone());
+        let own_start = chain.iter().find(|c| !c.start.is_empty());
+        let start = own_start.map_or_else(|| t.start.clone(), |c| c.start.clone());
         Some(MaterialRef {
             id: p.id.clone(),
             kind: Kind::Product,
@@ -185,8 +204,11 @@ impl Materials {
             name: p.product.clone(),
             brand: Some(p.brand.clone()),
             type_id: p.type_id.clone(),
+            group: t.group,
+            region: p.region.clone(),
             facts,
             start,
+            start_own: own_start.is_some(),
             parent: Some(p.based_on.clone().unwrap_or_else(|| p.type_id.clone())),
         })
     }

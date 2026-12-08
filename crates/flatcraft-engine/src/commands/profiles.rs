@@ -156,16 +156,45 @@ pub(crate) fn step_mut(s: &mut Session, id: StepId) -> Result<&mut Step, Command
         .ok_or_else(|| steps::missing(id))
 }
 
-/// Gives `step` the material `material_id` and clears its speed, force
-/// and passes overrides, which were meant for the old one. Returns the
-/// names of the overrides it cleared, in the order speed, force, passes.
-/// The same material again changes nothing.
-pub(crate) fn put_material(step: &mut Step, material_id: &str) -> Vec<&'static str> {
+/// What a step stores about its material: the id, the type id and the
+/// name, so another computer can fall back to the type.
+#[derive(Debug, Clone)]
+pub(crate) struct MaterialLabel {
+    pub id: String,
+    pub type_id: String,
+    pub name: String,
+}
+
+/// The label of the material `id`: from the material database, else an
+/// old material preset (no type).
+pub(crate) fn material_label(s: &Session, id: &str) -> Result<MaterialLabel, CommandError> {
+    if let Some(m) = s.materials.data.material(id) {
+        return Ok(MaterialLabel {
+            name: m.display_name(),
+            id: m.id,
+            type_id: m.type_id,
+        });
+    }
+    let old = s.profiles.material(id).map_err(profile_error)?;
+    Ok(MaterialLabel {
+        id: old.id,
+        type_id: String::new(),
+        name: old.name,
+    })
+}
+
+/// Gives `step` the material `m` and clears its speed, force and passes
+/// overrides, which were meant for the old one. Returns the names of the
+/// overrides it cleared, in the order speed, force, passes. The same
+/// material again changes nothing.
+pub(crate) fn put_material(step: &mut Step, m: &MaterialLabel) -> Vec<&'static str> {
     let mut cleared = Vec::new();
-    if step.material_id == material_id {
+    if step.material_id == m.id {
         return cleared;
     }
-    step.material_id = material_id.to_string();
+    step.material_id = m.id.clone();
+    step.material_type = m.type_id.clone();
+    step.material_name = m.name.clone();
     if step.speed.take().is_some() {
         cleared.push("speed");
     }
@@ -188,11 +217,11 @@ pub struct MaterialParams {
 }
 
 fn run_set_material(s: &mut Session, p: MaterialParams, _: Origin) -> Result<Value, CommandError> {
-    let material = s.profiles.material(&p.id).map_err(profile_error)?;
+    let material = material_label(s, &p.id)?;
     let id = target_step(s, p.step)?;
     // The same material again changes nothing, so the session records no
     // undo step and leaves the revision alone.
-    let cleared = put_material(step_mut(s, id)?, &material.id);
+    let cleared = put_material(step_mut(s, id)?, &material);
     Ok(json!({ "material_id": material.id, "cleared_overrides": cleared }))
 }
 

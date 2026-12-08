@@ -11,6 +11,7 @@ pub mod model;
 pub mod observe;
 pub mod own;
 pub mod record;
+pub mod resolved;
 pub mod setting;
 pub mod suggest;
 pub mod tuning;
@@ -20,6 +21,7 @@ pub use database::Database;
 pub use jiff::Timestamp;
 pub use layers::Materials;
 pub use own::OwnLayer;
+pub use resolved::{MaterialProfile, ValueSource};
 pub use validate::DataError;
 
 /// The data schema this build reads. A tree with a higher schema is refused.
