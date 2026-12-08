@@ -89,6 +89,7 @@ static ALL: &[&dyn Command] = &[
     &shapes::ShapeShow,
     &shapes::ShapeReset,
     &line_styles::ShapeSetLineStyle,
+    &line_styles::ShapeMoveToStep,
     &shapes::ObjectBreakApart,
     &steps::StepsList,
     &steps::StepsAdd,

@@ -787,6 +787,7 @@ fn every_command_that_takes_object_ids_takes_a_group_id() {
         "shape.show",
         "shape.reset",
         "shape.set_line_style",
+        "shape.move_to_step",
     ];
     let d = dirs();
     for c in flatcraft_engine::registry::all() {

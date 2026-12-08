@@ -22,6 +22,7 @@ use flatcraft_core::geometry::CutPath;
 use flatcraft_core::line_style::{LineException, LineStyle, LineStyles, RingId, StyleBasis};
 use flatcraft_core::shapes::{RingKey, ShapeIndex};
 
+use crate::session::CommandError;
 use crate::shapes::Reset;
 use crate::shapes::index::index_of;
 use crate::shapes::matching::{RingFinder, rematch_keys};
@@ -569,6 +570,138 @@ pub fn cut_nowhere(doc: &Document, original: ObjectId) -> Vec<usize> {
             })
         })
         .collect()
+}
+
+/// Refused: lines of a group were named.
+pub const MOVE_GROUP: &str =
+    "Lines move one object at a time. Go inside one object and pick its lines.";
+/// Refused: no lines were named.
+pub const MOVE_NO_LINES: &str = "Pick lines inside the object first.";
+/// Refused: the lines would move into their own step.
+pub const MOVE_SAME_STEP: &str = "These lines are in this step already. Pick another step.";
+/// Refused: every line named is None or hidden here.
+pub const MOVE_NOTHING: &str = "These lines are not cut in this step, so there is nothing to move.";
+
+/// What [`move_to_step`] did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Moved {
+    /// The member of the family in the target step that cuts the lines.
+    pub member: ObjectId,
+    /// True when that member is a projection made for them.
+    pub created: bool,
+    /// The projections removed because no line of theirs is cut any more.
+    pub removed: Vec<ObjectId>,
+}
+
+/// Sets the style of base ring `ring` of `id` to `style`, against the
+/// object's own style, and gives its linked copies the same styles.
+fn set_ring(doc: &mut Document, id: ObjectId, ring: usize, style: LineStyle) {
+    let Some(o) = doc.get_mut(id) else { return };
+    let index = index_now(o);
+    let at = crate::commands::line_styles::ring_id(o, &index, ring);
+    let object = o.line_style.clone();
+    o.line_styles.set(at, Some(style), &object);
+    doc.spread_shared(id);
+}
+
+/// True when every shown base ring of `o` is None.
+fn cuts_nothing(o: &Object) -> bool {
+    let index = index_now(o);
+    let at = written_at(o, &index);
+    styles_of(o, &index)
+        .iter()
+        .zip(&at)
+        .all(|(style, at)| at.is_none() || *style == LineStyle::None)
+}
+
+/// Moves the base rings `rings` of object `id` into step `target`: each
+/// takes its style here onto the member of its family in `target` (a new
+/// projection of the original, cutting nothing else, when there is none)
+/// and becomes None here. A ring that is None or hidden here is passed
+/// by. A projection left with no line to cut is removed, unless it is a
+/// member of a projected group, which would only make it again.
+pub fn move_to_step(
+    doc: &mut Document,
+    id: ObjectId,
+    rings: &[usize],
+    target: StepId,
+) -> Result<Moved, CommandError> {
+    if doc.group_node(id).is_some() {
+        return Err(CommandError::Refused(MOVE_GROUP.into()));
+    }
+    if rings.is_empty() {
+        return Err(CommandError::Refused(MOVE_NO_LINES.into()));
+    }
+    let o = doc
+        .get(id)
+        .ok_or_else(|| CommandError::NotFound(format!("no object with id {}", id.0)))?;
+    if o.step == target {
+        return Err(CommandError::Refused(MOVE_SAME_STEP.into()));
+    }
+    let nothing = || CommandError::Refused(MOVE_NOTHING.into());
+    let family = members(doc, id).ok_or_else(nothing)?;
+    let me = family.iter().find(|m| m.id == id).ok_or_else(nothing)?;
+    let mut lines: Vec<usize> = rings
+        .iter()
+        .copied()
+        .filter(|&r| me.shown.get(r) == Some(&true) && me.styles[r] != LineStyle::None)
+        .collect();
+    lines.sort_unstable();
+    lines.dedup();
+    if lines.is_empty() {
+        return Err(nothing());
+    }
+    let (member, created) = match family.iter().find(|m| m.step == target) {
+        Some(m) => (m.id, false),
+        None => {
+            let original = family[0].id;
+            let made = crate::projection::add(doc, original, target, None).ok_or_else(nothing)?;
+            if let Some(p) = doc.get_mut(made) {
+                p.line_style = LineStyle::None;
+                p.line_styles = LineStyles::default();
+            }
+            (made, true)
+        }
+    };
+    // Each line, its ring there and its style here, read before any change.
+    let family = members(doc, id).ok_or_else(nothing)?;
+    let (Some(me), Some(there)) = (
+        family.iter().find(|m| m.id == id),
+        family.iter().find(|m| m.id == member),
+    ) else {
+        return Err(nothing());
+    };
+    let moves: Vec<(usize, usize, LineStyle)> = lines
+        .iter()
+        .filter_map(|&r| {
+            let original = me.of_original.iter().position(|x| *x == Some(r))?;
+            let to = there.of_original[original]?;
+            Some((r, to, me.styles[r].clone()))
+        })
+        .collect();
+    if moves.is_empty() {
+        return Err(nothing());
+    }
+    for (r, to, style) in moves {
+        set_ring(doc, member, to, style);
+        set_ring(doc, id, r, LineStyle::None);
+    }
+    let mut removed = Vec::new();
+    if let Some(o) = doc.get(id)
+        && o.projection.is_some()
+        && o.parent
+            .and_then(|g| doc.group_node(g))
+            .is_none_or(|g| g.projection.is_none())
+        && cuts_nothing(o)
+    {
+        doc.remove(id);
+        removed.push(id);
+    }
+    Ok(Moved {
+        member,
+        created,
+        removed,
+    })
 }
 
 /// Adds `resets` to the reply `reply` under [`LINE_RESET_KEY`], as

@@ -3,7 +3,7 @@
 //! one object (see [`flatcraft_core::line_style`] and
 //! [`crate::line_styles`]).
 
-use flatcraft_core::document::{Object, ObjectId};
+use flatcraft_core::document::{Document, MAX_STEPS, Object, ObjectId, StepId, Tool};
 use flatcraft_core::line_style::{LineStyle, RingId};
 use flatcraft_core::shapes::{ShapeIndex, ShapeRef};
 use serde::Deserialize;
@@ -348,4 +348,112 @@ command!(
         refusals_text!(),
         ", and lengths with object (\"The object's style has no {length}. ...\"). Returns {id, shapes: [{shape, hole?}] (the lines set, sorted, each once), style ({kind, ...} with its lengths, or \"object\")}."
     ),
+);
+
+// ---------------------------------------------------------------- shape.move_to_step
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShapeMoveToStepParams {
+    /// The object, or a projection of it.
+    pub id: u64,
+    /// The lines to move, as object.shapes lists them: {shape} for a shape's outer line (or an open line), {shape, hole} for a hole.
+    pub shapes: Vec<ShapeRefParam>,
+    /// The step to move them to (see steps.list). Give this or new_step.
+    pub step: Option<u32>,
+    /// True: move them to a new step right after the object's step, with its tool and settings. Give this or step.
+    #[serde(default)]
+    pub new_step: bool,
+}
+
+fn run_move_to_step(
+    s: &mut Session,
+    p: ShapeMoveToStepParams,
+    _: Origin,
+) -> Result<Value, CommandError> {
+    use crate::line_styles::{MOVE_GROUP, MOVE_NO_LINES, move_to_step};
+    if s.doc().document.group_node(ObjectId(p.id)).is_some() {
+        return Err(CommandError::Refused(MOVE_GROUP.into()));
+    }
+    if p.shapes.is_empty() {
+        return Err(CommandError::Refused(MOVE_NO_LINES.into()));
+    }
+    match (p.step, p.new_step) {
+        (Some(_), true) => {
+            return Err(CommandError::InvalidParams(
+                "give step or new_step: true, not both".into(),
+            ));
+        }
+        (None, false) => {
+            return Err(CommandError::InvalidParams(
+                "give step (see steps.list) or new_step: true".into(),
+            ));
+        }
+        (Some(step), false) => crate::steps::exists(&s.doc().document, StepId(step))?,
+        (None, true) => {}
+    }
+    let (id, view) = target_for_styles(s, p.id)?;
+    let mut rings: Vec<usize> = Vec::with_capacity(p.shapes.len());
+    for r in &p.shapes {
+        let r = ShapeRef::from(*r);
+        let ring = view
+            .index
+            .ring_of(r)
+            .ok_or_else(|| CommandError::Refused(out_of_range(&view.name, r, &view.index)))?;
+        rings.push(ring);
+    }
+    let document = &mut s.doc_mut().document;
+    let target = match p.step {
+        Some(step) => StepId(step),
+        None => new_step_after(document, id)?,
+    };
+    let moved = move_to_step(document, id, &rings, target)?;
+    let st = s.doc_mut();
+    for r in &moved.removed {
+        st.selection.remove(r);
+    }
+    Ok(json!({
+        "step": target.0,
+        "member": moved.member.0,
+        "created": moved.created,
+        "removed": ids_json(&moved.removed),
+    }))
+}
+
+/// Adds a step right after the step of object `id`, with that step's
+/// material, speed, force, passes, blade setting and tool (a pen step
+/// starts as steps.add starts one). The active step stays as it is.
+fn new_step_after(doc: &mut Document, id: ObjectId) -> Result<StepId, CommandError> {
+    if doc.job.steps.len() >= MAX_STEPS {
+        return Err(CommandError::Refused(crate::steps::TOO_MANY.into()));
+    }
+    let after = super::object_mut(doc, id)?.step;
+    let mut step = doc.job.new_step(after);
+    if let Some(from) = doc.job.step(after) {
+        step.tool = from.tool;
+        if step.tool == Tool::Pen {
+            super::steps::start_pen(&mut step);
+        }
+    }
+    let new = step.id;
+    let active = doc.active_step();
+    let at = doc
+        .job
+        .index_of(after)
+        .map_or(doc.job.steps.len(), |i| i + 1);
+    doc.job.steps.insert(at, step);
+    // Step ids are used again: the new step starts shown.
+    doc.step_view.hidden.remove(&new);
+    doc.step_view.active = active;
+    Ok(new)
+}
+
+command!(
+    ShapeMoveToStep,
+    id: "shape.move_to_step",
+    title: "Move lines to step",
+    mutates: true,
+    params: ShapeMoveToStepParams,
+    run: run_move_to_step,
+    description: "Moves single lines of one object into another step, in one undo step: there they are cut with the style they have here, and here they become none (not cut). Use it when some lines need another tool, material or setting, for example the fold lines of a box net scored in a step of their own, or lines drawn with a pen. Parameters: id (the object, or a projection of it), shapes (the lines, as object.shapes numbers them: {shape} is the shape's outer line, or an open line, and only that line; {shape, hole} is one hole), and one of step (the step to move them to, see steps.list) or new_step: true (a new step right after the object's step, with its tool, material, speed, force, passes and blade setting; a new pen step starts at force 10 and speed 5 as in steps.add; the active step stays as it is: make it active with steps.show). The lines go to the object's live copy in that step: its original, or its projection (see object.project). When it has none, a projection is made there that cuts only these lines (its own style is none, and the moved lines have a style of their own). To move lines back, give the projection and the step of the original. A projection with no line left to cut is removed. A line that is none or hidden here is passed by. A projection keeps its own styles, so the moved lines can get another style there (shape.set_line_style on the projection). When a retrace or reload cannot find a moved line in the projection again, the line is cut in the original again and the reply of that command says so (line_styles_reset). Refused, and nothing changes, for a group id (\"Lines move one object at a time. Go inside one object and pick its lines.\"), an empty shapes list (\"Pick lines inside the object first.\"), the object's own step (\"These lines are in this step already. Pick another step.\"), lines that are all none or hidden here (\"These lines are not cut in this step, so there is nothing to move.\"), a test pattern, a bridge, a linked outline, a text, a picture not traced yet, an object without lines, a shape or hole that does not exist (\"There is no shape {n} in '{name}'. ...\"), a step that does not exist (\"Step <id> does not exist.\"), new_step when the project has 9 steps (\"A project has at most 9 steps.\"), and both or neither of step and new_step. Returns {step (the step the lines went to), member (the object there that cuts them), created (true: that projection was made now), removed: [id] (projections removed because they had no line left to cut)}.",
 );
