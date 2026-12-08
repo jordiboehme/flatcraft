@@ -49,9 +49,9 @@ pub(crate) fn warning_text(w: &ImportWarning) -> String {
             format!("{count} embedded images were skipped; only vector paths are cut")
         }
         ImportWarning::NoPaths => "the file has no visible paths, so nothing will be cut".into(),
-        ImportWarning::DashesUnusable { count: 1 } => "1 dashed line has a dash FlatCraft cannot cut (zero or shorter than 0.1 mm), so it is cut as a whole line".into(),
+        ImportWarning::DashesUnusable { count: 1 } => "1 dashed line has a dash pattern FlatCraft cannot cut (a length of zero, under 0.1 mm or over 100 mm, or more than 16 lengths), so it is cut as a whole line".into(),
         ImportWarning::DashesUnusable { count } => format!(
-            "{count} dashed lines have a dash FlatCraft cannot cut (zero or shorter than 0.1 mm), so they are cut as whole lines"
+            "{count} dashed lines have a dash pattern FlatCraft cannot cut (a length of zero, under 0.1 mm or over 100 mm, or more than 16 lengths), so they are cut as whole lines"
         ),
         ImportWarning::TextSkipped => {
             "text uses a font that isn't installed, so it was skipped".into()
@@ -3602,11 +3602,11 @@ mod tests {
         );
         assert_eq!(
             one(ImportWarning::DashesUnusable { count: 1 }),
-            "1 dashed line has a dash FlatCraft cannot cut (zero or shorter than 0.1 mm), so it is cut as a whole line"
+            "1 dashed line has a dash pattern FlatCraft cannot cut (a length of zero, under 0.1 mm or over 100 mm, or more than 16 lengths), so it is cut as a whole line"
         );
         assert_eq!(
             one(ImportWarning::DashesUnusable { count: 2 }),
-            "2 dashed lines have a dash FlatCraft cannot cut (zero or shorter than 0.1 mm), so they are cut as whole lines"
+            "2 dashed lines have a dash pattern FlatCraft cannot cut (a length of zero, under 0.1 mm or over 100 mm, or more than 16 lengths), so they are cut as whole lines"
         );
         assert_eq!(
             one(ImportWarning::TextSkipped),

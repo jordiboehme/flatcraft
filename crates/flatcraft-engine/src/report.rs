@@ -525,7 +525,7 @@ pub fn svg_issues(id: ObjectId, name: &str, warnings: &[ImportWarning]) -> Vec<I
                     Code::DashesUnusable,
                     Severity::Warning,
                     *count,
-                    "Give the dashes a length in your drawing app, or pick a line style here.",
+                    "Give each dash and gap 0.1 to 100 mm, with at most 16 lengths, in your drawing app, or pick a line style here.",
                 ),
                 ImportWarning::NoPaths => (
                     Code::NoPaths,

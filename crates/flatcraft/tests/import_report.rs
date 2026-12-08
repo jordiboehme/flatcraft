@@ -183,12 +183,12 @@ fn a_problem_that_the_file_has_stays_until_dismissed() {
             r#"<path d="M10 10 H90" fill="none" stroke="black" stroke-width="0.2" stroke-dasharray="0 1"/><path d="M10 20 H90" fill="none" stroke="black" stroke-width="0.2" stroke-dasharray="0.05 1"/>"#,
         ),
     );
-    let text = "'dashed': 2 dashed lines have a dash FlatCraft cannot cut (zero or shorter than 0.1 mm), so they are cut as whole lines.";
+    let text = "'dashed': 2 dashed lines have a dash pattern FlatCraft cannot cut (a length of zero, under 0.1 mm or over 100 mm, or more than 16 lengths), so they are cut as whole lines.";
     assert!(h.query_by_label(text).is_some());
     // No automatic fix: the hint says what to do.
     assert!(
         h.query_by_label(
-            "Give the dashes a length in your drawing app, or pick a line style here."
+            "Give each dash and gap 0.1 to 100 mm, with at most 16 lengths, in your drawing app, or pick a line style here."
         )
         .is_some()
     );
