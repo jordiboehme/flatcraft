@@ -125,11 +125,19 @@ pub enum Code {
     /// A bridge that crosses no waste, so it holds nothing. Information
     /// only.
     BridgeUnused,
+    /// A line style whose cuts are shorter than the blade cuts cleanly:
+    /// they are cut at the minimum dash length.
+    DashTooShort,
+    /// Per-line styles of an object in Merged or Visible outline, which
+    /// cut only the object's own style. Information only.
+    LineStylesUnused,
+    /// Lines that are None in every step, so they are never cut.
+    LinesCutNowhere,
 }
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 36] = [
+    pub const ALL: [Code; 39] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -166,6 +174,9 @@ impl Code {
         Code::AutoCopyOverflow,
         Code::BridgeThin,
         Code::BridgeUnused,
+        Code::DashTooShort,
+        Code::LineStylesUnused,
+        Code::LinesCutNowhere,
     ];
 
     /// The code as agents see it, like `open_paths`.
@@ -207,6 +218,9 @@ impl Code {
             Code::AutoCopyOverflow => "auto_copy_overflow",
             Code::BridgeThin => "bridge_thin",
             Code::BridgeUnused => "bridge_unused",
+            Code::DashTooShort => "dash_too_short",
+            Code::LineStylesUnused => "line_styles_unused",
+            Code::LinesCutNowhere => "lines_cut_nowhere",
         }
     }
 
@@ -249,6 +263,9 @@ impl Code {
             Code::AutoCopyOverflow => "Copies don't fit",
             Code::BridgeThin => "Thin bridge",
             Code::BridgeUnused => "Bridge does nothing",
+            Code::DashTooShort => "Dashes too short",
+            Code::LineStylesUnused => "Line styles not used",
+            Code::LinesCutNowhere => "Lines cut in no step",
         }
     }
 
@@ -360,6 +377,14 @@ pub fn min_width_mm(blade_offset_mm: f64) -> f64 {
         return PEN_MIN_WIDTH_MM;
     }
     MIN_WIDTH_BLADE_OFFSETS * blade_offset(blade_offset_mm)
+}
+
+/// The shortest dash the knife cuts cleanly, mm: 4 times the blade
+/// offset (0.2 mm for a pen). A shorter cut of a line style is made this
+/// long when it is cut, so this is the length `dash_too_short` checks
+/// against and its fix sets.
+pub fn min_dash_mm(blade_offset_mm: f64) -> f64 {
+    cutgeom::dashes::min_dash_mm(min_width_mm(blade_offset_mm))
 }
 
 /// [`min_width_mm`] for a blade offset of exactly 0 (a pen): the default
@@ -1287,6 +1312,8 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
     }
     issues.extend(outline_issues(o, limits));
     issues.extend(shapes_issues(o, &shared));
+    issues.extend(dash_too_short(input, o, &shared));
+    issues.extend(line_styles_unused(input, o, limits, &shared));
     if !input.material.backing {
         let n = crate::bridge::islands::count(
             input.cut_geometry().pieces(o.id),
@@ -1316,6 +1343,242 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
         shapes: m.total,
         issues,
     }
+}
+
+/// True when `o` has lines with a style of their own, apart from the
+/// object's (a hidden line's style is not counted: it is not cut).
+fn has_exceptions(o: &JobObject) -> bool {
+    o.line_styles
+        .as_deref()
+        .is_some_and(|s| s.per_path.iter().flatten().any(|(_, st)| *st != s.object))
+}
+
+/// `dash_too_short`: the shortest cut of the styles `o` cuts with (its own
+/// style, the styles of its lines, a pattern from its file) when it is
+/// below [`min_dash_mm`]. In Merged and Visible outline only the object's
+/// own style is cut. A dash pattern is scaled with the object, as the cut
+/// does. The fix raises the cut of the object's own Fold or Tear-off
+/// style; a style of single lines or a pattern is the person's to change.
+fn dash_too_short(input: &JobInput, o: &JobObject, shared: &[u64]) -> Option<Issue> {
+    let styles = o.line_styles.as_deref()?;
+    let min = min_dash_mm(input.plotter.blade_offset_mm);
+    let scale = (o.transform.scale_x * o.transform.scale_y).abs().sqrt();
+    let cut_of = |style: &flatcraft_core::line_style::LineStyle| {
+        let v = style.shortest_cut_mm()?;
+        Some(match style {
+            flatcraft_core::line_style::LineStyle::Dashed { .. } => v * scale,
+            _ => v,
+        })
+    };
+    let used: Vec<&flatcraft_core::line_style::LineStyle> = if o.cut.mode.is_cross_object() {
+        vec![&styles.object]
+    } else {
+        styles.per_path.iter().flatten().map(|(_, st)| st).collect()
+    };
+    let shortest = used
+        .into_iter()
+        .filter_map(cut_of)
+        .filter(|v| *v < min && mm(*v) != mm(min))
+        .reduce(f64::min)?;
+    let own_too_short = cut_of(&styles.object).is_some_and(|v| v < min && mm(v) != mm(min));
+    let fix = match &styles.object {
+        flatcraft_core::line_style::LineStyle::Fold { gap_mm, .. }
+        | flatcraft_core::line_style::LineStyle::TearOff { gap_mm, .. }
+            if own_too_short =>
+        {
+            Some(Fix {
+                label: "Make the dashes longer".into(),
+                description: format!(
+                    "Sets the cut length to {}, 4 times the blade offset.{}",
+                    mm(min),
+                    shared_note(shared)
+                ),
+                command: "object.set_line_style".into(),
+                args: json!({
+                    "ids": [o.id.0],
+                    "style": styles.object.key(),
+                    "cut_mm": min,
+                    "gap_mm": gap_mm,
+                }),
+            })
+        }
+        _ => None,
+    };
+    Some(Issue {
+        code: Code::DashTooShort,
+        severity: Severity::Warning,
+        object_ids: shared.to_vec(),
+        paths: 0,
+        message: format!(
+            "{}: some of its dashes are {} long, shorter than the {} the blade cuts cleanly. They are cut {} long.",
+            quoted(&o.name),
+            mm(shortest),
+            mm(min),
+            mm(min)
+        ),
+        hint: "Make the dashes longer, or use a blade with a smaller offset.".into(),
+        fixes: fix.into_iter().collect(),
+    })
+}
+
+/// `line_styles_unused`: per-line styles of an object in Merged or Visible
+/// outline, which cut only the object's own style. "Use object outlines"
+/// is offered only when the object is alone: its box meets the box of no
+/// other shown, cut object (bridges and its own linked outlines left
+/// out). Then it welds with nothing, and after the fix it overlaps
+/// nothing, so no `objects_overlap` asks to merge it again.
+fn line_styles_unused(
+    input: &JobInput,
+    o: &JobObject,
+    limits: &Limits,
+    shared: &[u64],
+) -> Option<Issue> {
+    let mode = match o.cut.mode {
+        CutMode::MergedOutline => "Merged outline",
+        CutMode::VisibleOutline => "Visible outline",
+        _ => return None,
+    };
+    if !has_exceptions(o) {
+        return None;
+    }
+    let tol = limits.tolerance_mm;
+    let alone = cutgeom::loose_bounds(o).is_some_and(|b| {
+        let b = b.inflate(tol, tol);
+        !input.objects.iter().any(|x| {
+            x.id != o.id
+                && x.visible
+                && x.cut_enabled
+                && !crate::bridge::is_bridge(x)
+                && !follows(x, o)
+                && !follows(o, x)
+                && cutgeom::loose_bounds(x).is_some_and(|xb| xb.overlaps(b))
+        })
+    });
+    let fix = alone.then(|| Fix {
+        label: "Use object outlines".into(),
+        description: format!(
+            "Cuts around the edge of this object's own shapes instead of making outlines across objects, so its per-line styles are cut again.{}",
+            shared_note(shared)
+        ),
+        command: "object.set_cut_options".into(),
+        args: json!({ "ids": [o.id.0], "mode": "object_outlines" }),
+    });
+    Some(Issue {
+        code: Code::LineStylesUnused,
+        severity: Severity::Info,
+        object_ids: shared.to_vec(),
+        paths: 0,
+        message: format!(
+            "{}: its per-line styles are not used, because {mode} makes new outlines across objects.",
+            quoted(&o.name)
+        ),
+        hint: "Per-line styles work with Object outlines and All lines.".into(),
+        fixes: fix.into_iter().collect(),
+    })
+}
+
+/// `lines_cut_nowhere`: per original (an object that is no projection;
+/// each linked copy is an original of its own) whose lines are None in it
+/// and in every projection of it ([`crate::line_styles::cut_nowhere`]),
+/// for the originals among `ids` or with a projection among them (every
+/// original when `None`). Linked copies share their styles: copies with
+/// the same lines cut nowhere come as one issue. The fix sets the lines
+/// back to the object's style (Cut when the object's style is None too);
+/// withheld for an object whose single lines cannot be styled (a text, a
+/// linked outline), whose hint says what to do.
+pub fn lines_cut_nowhere(
+    doc: &flatcraft_core::document::Document,
+    ids: Option<&[ObjectId]>,
+) -> Vec<Issue> {
+    use flatcraft_core::line_style::LineStyle;
+    // The originals of the objects with a None line: no other can have
+    // one cut nowhere.
+    let mut originals: Vec<ObjectId> = Vec::new();
+    for o in &doc.objects {
+        let none = o.line_style == LineStyle::None
+            || o.line_styles
+                .list
+                .iter()
+                .any(|e| e.style == LineStyle::None);
+        if !none {
+            continue;
+        }
+        if let Some(original) = crate::projection::original(doc, o.id)
+            && !originals.contains(&original)
+        {
+            originals.push(original);
+        }
+    }
+    let wanted = |original: ObjectId| {
+        ids.is_none_or(|ids| {
+            crate::line_styles::family(doc, original)
+                .iter()
+                .any(|m| ids.contains(m))
+        })
+    };
+    let mut out: Vec<(Option<flatcraft_core::document::GroupId>, Vec<usize>, Issue)> = Vec::new();
+    for o in &doc.objects {
+        if o.projection.is_some() || o.bridge.is_some() || !originals.contains(&o.id) {
+            continue;
+        }
+        if !wanted(o.id) {
+            continue;
+        }
+        let rings = crate::line_styles::cut_nowhere(doc, o.id);
+        if rings.is_empty() {
+            continue;
+        }
+        if let Some(g) = o.link_group
+            && let Some((_, _, issue)) = out
+                .iter_mut()
+                .find(|(lg, r, _)| *lg == Some(g) && *r == rings)
+        {
+            issue.object_ids.push(o.id.0);
+            continue;
+        }
+        let n = rings.len();
+        let what = if n == 1 {
+            "1 of its lines is".to_string()
+        } else {
+            format!("{n} of its lines are")
+        };
+        let name = quoted(&o.name);
+        let styled = o.text.is_none() && o.offset.is_none() && o.test_pattern.is_none();
+        let fix = styled.then(|| {
+            let index = crate::shapes::view::index_now(o);
+            let shapes: Vec<_> = rings.iter().map(|&r| index.ref_of(r)).collect();
+            let style = if o.line_style == LineStyle::None {
+                "cut"
+            } else {
+                "object"
+            };
+            Fix {
+                label: "Cut them here".into(),
+                description: format!(
+                    "Sets these lines back to the object's style in {name}, so they are cut there.{}",
+                    shared_note(&doc.members(o.id).iter().map(|m| m.0).collect::<Vec<_>>())
+                ),
+                command: "shape.set_line_style".into(),
+                args: json!({ "id": o.id.0, "shapes": shapes, "style": style }),
+            }
+        });
+        out.push((
+            o.link_group,
+            rings,
+            Issue {
+                code: Code::LinesCutNowhere,
+                severity: Severity::Warning,
+                object_ids: vec![o.id.0],
+                paths: n,
+                message: format!(
+                    "{name}: {what} set to None in every step, so the blade never meets them."
+                ),
+                hint: "Cut them here, or move them to a step that cuts them.".into(),
+                fixes: fix.into_iter().collect(),
+            },
+        ));
+    }
+    out.into_iter().map(|(_, _, i)| i).collect()
 }
 
 /// Gives every `floating_islands` issue among `issues` the fix "Add
@@ -3028,13 +3291,17 @@ fn capitalized(text: &str) -> String {
 /// painted areas that overlap): then the hint is gone after it. Not
 /// offered for objects that are only close: merging does not bridge a gap,
 /// so the hint would stay. Not offered when either object is in visible
-/// outline, which the person chose for overlaps.
+/// outline, which the person chose for overlaps, nor when either has
+/// per-line styles: a merged outline does not use them, and the fix of
+/// `line_styles_unused` would undo it.
 fn merge_fix(input: &JobInput, a: &JobObject, b: &JobObject) -> Option<Fix> {
     // A visible outline is a choice about overlaps already: merging would
     // undo it.
     let visible = |o: &JobObject| o.cut.mode == CutMode::VisibleOutline;
     if visible(a)
         || visible(b)
+        || has_exceptions(a)
+        || has_exceptions(b)
         || !cutgeom::would_weld(a, b, input.tolerance_mm(), input.min_width_mm())
     {
         return None;
