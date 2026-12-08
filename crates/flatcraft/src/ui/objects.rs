@@ -177,12 +177,20 @@ pub const REMOVE_STEP_CARD: &str = "Removes this step. If it holds objects, Flat
 /// Why Remove step is dimmed for the last step.
 pub const REMOVE_LAST_WHY: &str = "The last step cannot be removed. A project always has one.";
 
-/// The hover text of a projection's link mark: the step of its original.
+/// The name of a projection's link mark: the step of its original.
 pub fn projection_mark(from: Option<&str>) -> String {
     match from {
         Some(step) => format!("Projection from {step}"),
         None => "Projection".to_string(),
     }
+}
+
+/// The hover card of a projection's link mark: what a projection is.
+pub fn projection_card(from: Option<&str>) -> String {
+    format!(
+        "{}: a live copy of an object of another step. Its shape, place, turn and size follow the original, so moving either one moves both. Its cut settings and shape edits are its own, and it can have an outline of its own, like a sticker border.",
+        projection_mark(from)
+    )
 }
 
 /// A step heading dragged in the list: it changes the cut order.
@@ -1786,7 +1794,13 @@ fn object_row(
             }
             if let Some(source) = o.projection {
                 let from = snap.step_of(source).map(|r| r.name.as_str());
-                badge(ui, Icon::Linked, &projection_mark(from), t.text_dim);
+                badge_with(
+                    ui,
+                    Icon::Linked,
+                    &projection_mark(from),
+                    &projection_card(from),
+                    t.text_dim,
+                );
             }
             if editing {
                 note(ui, EDITING_NOTE, EDITING_NOTE_CARD, t);
