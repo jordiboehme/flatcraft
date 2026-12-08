@@ -537,15 +537,21 @@ fn an_older_failure_never_ends_a_newer_setting() {
 }
 
 #[test]
-fn a_failure_with_other_values_or_on_another_machine_does_not_end_it() {
+fn a_failure_in_another_pool_with_other_values_or_on_another_machine_does_not_end_it() {
     let setting = rec("r-1", Send, &at(1, 10), &[(5, 24, 1, Worked)], Some(1));
     let mut other_machine = rec("r-9", Send, &at(2, 10), &[(5, 24, 1, TooShallow)], Some(1));
     other_machine.local.machine_id = "m-2".into();
+    let mut other_blade = rec("r-8", Send, &at(2, 10), &[(5, 24, 1, TooShallow)], Some(1));
+    other_blade.record.blade = "other-blade".into();
+    let mut other_intent = rec("r-7", Send, &at(2, 10), &[(5, 24, 1, TooShallow)], Some(1));
+    other_intent.record.cut_intent = CutIntent::Through;
     for later in [
         rec("r-2", Send, &at(2, 10), &[(4, 24, 1, TooShallow)], Some(1)),
         rec("r-2", Send, &at(2, 10), &[(5, 24, 2, TooShallow)], Some(1)),
         rec("r-2", Send, &at(2, 10), &[(5, 24, 1, TooShallow)], Some(2)),
         other_machine,
+        other_blade,
+        other_intent,
     ] {
         assert_eq!(active(&[setting.clone(), later]).force, 24);
     }

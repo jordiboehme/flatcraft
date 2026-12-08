@@ -111,14 +111,16 @@ fn setting_with(
         month: rec.record.date.clone(),
     };
 
-    // A newer send with the same values that failed ends it; the newest such
-    // failure gives the reason.
+    // A newer send in the same pool (blade, depth, intent) with the same speed
+    // and passes that failed ends it; the newest such failure gives the reason.
     let mut failure: Option<(usize, &OwnRecord, String)> = None;
     for (i, r) in records.iter().enumerate() {
         if i == si
             || !ours(r)
             || r.record.origin != RecordOrigin::Send
+            || r.record.blade != rec.record.blade
             || r.record.blade_depth != setting.blade_depth
+            || r.record.cut_intent != rec.record.cut_intent
             || !newer(r, i, rec, si)
         {
             continue;
@@ -165,8 +167,8 @@ fn setting_with(
 /// "Your setting" for one material on one of the person's machines: the
 /// newest own record from a send or "Save as my setting" with a worked cut,
 /// in any pool unless the step sets its depth or passes. Ladders and added
-/// results never make and never end it. A newer send with the same speed,
-/// passes and depth that was too shallow at the setting's force or above, or
+/// results never make and never end it. A newer send with the same blade,
+/// depth, intent, speed and passes that was too shallow at the setting's force or above, or
 /// too deep at it or below, ends it, with no fall back to an older one.
 pub fn your_setting(
     materials: &Materials,
