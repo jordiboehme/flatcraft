@@ -1,0 +1,28 @@
+# Starting values in our own words, from several public sources. Always
+# check them with a test cut first.
+# Found: blade 3, force 20 to 30, speed 3.
+# Picked: blade 3, force 20, speed 3.
+# Sources (docs/materials.md):
+#   S1: https://www.silhouette101.com/archives/materials-guide
+#   S8: https://www.silhouetteschoolblog.com/2020/06/kiss-cut-stickers-on-silhouette-cameo-3.html
+id = "kraft-paper"
+name = "Kraft paper"
+group = "paper_and_card"
+cut_intent = "through"
+backing = false
+cut_from_back = false
+mat_tack = "light"
+overcut_mm = 0.5
+corner_mode = "Arc"
+track_enhancing = false
+reverse_alternate_passes = false
+tips = "Smooth side up. Kraft has long fibres that tear in fast cuts, so go slow, and blow the paper dust out of the blade cap now and then."
+
+[[start]]
+machine = "silhouette-cameo-2"
+blade = "silhouette-ratchet"
+blade_depth = 3
+speed = 3
+force = 20
+passes = 1
+source = "docs/materials.md: gentle end of the range"

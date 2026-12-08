@@ -1,0 +1,33 @@
+# Starting values in our own words, from several public sources. Always
+# check them with a test cut first.
+# Found: for adhesive stencil film on a liner: blade 1 to 2, force 4 to 10,
+# speed 5 to 8.
+# Picked: blade 1, force 4, speed 5. The gentle end: thin masking film is
+# the softest film here. Thick reusable stencil sheets without a liner are a
+# different material (blade 3 to 6, force 10 to 33, slow).
+# Sources (docs/materials.md):
+#   S1: https://www.silhouette101.com/archives/materials-guide
+#   S4: https://www.gmcrafts.co.uk/silhouette-cameo-4-cut-settings/
+#   S5: https://www.gmcrafts.co.uk/silhouette-portrait-3-cut-settings-2/
+#   S9: https://www.stenciliq.app/guides/cricut-silhouette-stencil-guide
+id = "stencil-film"
+name = "Stencil and masking film"
+group = "other"
+cut_intent = "kiss"
+backing = true
+cut_from_back = false
+mat_tack = "standard"
+overcut_mm = 0.5
+corner_mode = "Arc"
+track_enhancing = false
+reverse_alternate_passes = false
+tips = "Film side up, backing down. Press the stencil down well before you paint, and paint thin layers so nothing creeps under the edges."
+
+[[start]]
+machine = "silhouette-cameo-2"
+blade = "silhouette-ratchet"
+blade_depth = 1
+speed = 5
+force = 4
+passes = 1
+source = "docs/materials.md: gentle end, thin masking film is the softest film"

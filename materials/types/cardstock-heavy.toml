@@ -1,0 +1,35 @@
+# Starting values in our own words, from several public sources. Always
+# check them with a test cut first.
+# Found: blade 7, force 33, speed 1 to 3, one or two passes.
+# Picked: blade 7, force 33, speed 2, one pass. Every source is at the top
+# of the force scale and blade 7. Two of three sources add a second pass; we
+# start with one.
+# Sources (docs/materials.md):
+#   S6: https://www.silhouetteschoolblog.com/2018/08/best-silhouette-cut-settings-for-paper.html
+#   S13: https://www.reddit.com/r/silhouettecutters/comments/pzikx9/blade_and_cut_settings_for_very_thick_cardstock/
+#   S14: https://www.reddit.com/r/silhouettecutters/comments/1jd6s3c/tips_for_cutting_large_500x700mm_300g_paper/
+id = "cardstock-heavy"
+name = "Cardstock (heavy)"
+group = "paper_and_card"
+cut_intent = "through"
+grammage_gsm = [250, 300]
+backing = false
+cut_from_back = false
+mat_tack = "strong"
+overcut_mm = 0.5
+# Thick or dense with no backing sheet: the blade turns badly while it is
+# down, so it cuts 0.1 mm past sharp corners in the waste, lifts and starts
+# the next line fresh (docs/materials.md, corner mode).
+corner_mode = { LiftOvershoot = { overshoot_mm = 0.1 } }
+track_enhancing = false
+reverse_alternate_passes = false
+tips = "Tape the edges down if the mat lets go. Before you unload, lift a corner: if it still hangs on, send the cut again without moving the mat, as a second pass."
+
+[[start]]
+machine = "silhouette-cameo-2"
+blade = "silhouette-ratchet"
+blade_depth = 7
+speed = 2
+force = 33
+passes = 1
+source = "docs/materials.md: the top of the force scale, where every source is"

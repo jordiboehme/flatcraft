@@ -1,0 +1,9 @@
+# Facts only: no starting values. A product borrows the values of its type and learns from reports.
+id = "orafol-oracal-651-eu"
+type = "adhesive-vinyl-permanent"
+brand = "ORAFOL"
+product = "ORACAL 651"
+region = "eu"
+datasheet = "id3534"
+aliases = ["oracal 651 eu", "orafol 651 eu", "651 vinyl"]
+thickness_um = 70   # micrometres, the European datasheet (id3534)

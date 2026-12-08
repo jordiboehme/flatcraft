@@ -1,0 +1,39 @@
+# Starting values in our own words, from several public sources. Always
+# check them with a test cut first.
+# Found: blade 3 to 6, force 10 to 29, speed 3 to 10. A reader with this
+# plotter model says its software suggests blade 3 for card.
+# Picked: blade 3, force 10, speed 3. The gentle and slow end of the range.
+# Many readers cut card harder (force 14 to 24), so expect to raise the
+# force after the test cut.
+# Sources (docs/materials.md):
+#   S1: https://www.silhouette101.com/archives/materials-guide
+#   S4: https://www.gmcrafts.co.uk/silhouette-cameo-4-cut-settings/
+#   S6: https://www.silhouetteschoolblog.com/2018/08/best-silhouette-cut-settings-for-paper.html
+#   S7: https://www.silhouetteschoolblog.com/2016/09/cutting-cardstock-with-silhouette-cameo.html
+#   S9: https://www.stenciliq.app/guides/cricut-silhouette-stencil-guide
+#   S11: https://www.sandiego.gov/sites/default/files/silhouette_guide.pdf
+id = "cardstock-light"
+name = "Cardstock (light)"
+group = "paper_and_card"
+cut_intent = "through"
+grammage_gsm = [160, 200]
+backing = false
+cut_from_back = false
+mat_tack = "light"
+overcut_mm = 0.5
+# Thick or dense with no backing sheet: the blade turns badly while it is
+# down, so it cuts 0.1 mm past sharp corners in the waste, lifts and starts
+# the next line fresh (docs/materials.md, corner mode).
+corner_mode = { LiftOvershoot = { overshoot_mm = 0.1 } }
+track_enhancing = false
+reverse_alternate_passes = false
+tips = "Pretty side up. Before you unload, lift a corner of one piece: if it still hangs on, send the cut again without moving the mat."
+
+[[start]]
+machine = "silhouette-cameo-2"
+blade = "silhouette-ratchet"
+blade_depth = 3
+speed = 3
+force = 10
+passes = 1
+source = "docs/materials.md: gentle and slow end of the range"

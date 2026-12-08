@@ -1,6 +1,7 @@
 //! The material database: the data model, the embedded tree and the checks
 //! that keep it sound.
 
+pub mod check;
 pub mod database;
 pub mod facts;
 pub mod fit;

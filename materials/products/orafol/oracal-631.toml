@@ -1,0 +1,6 @@
+# Facts only: no starting values. A product borrows the values of its type and learns from reports.
+id = "orafol-oracal-631"
+type = "adhesive-vinyl-removable"
+brand = "ORAFOL"
+product = "ORACAL 631"
+aliases = ["oracal 631", "orafol 631", "631 vinyl"]

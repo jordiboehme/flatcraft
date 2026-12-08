@@ -1,0 +1,37 @@
+# Starting values in our own words, from several public sources. Always
+# check them with a test cut first.
+# Found: can this plotter cut it? Yes, for thin printable sheets of about
+# 0.3 mm: blade 4 to 6, force 15 to 33, speed 1 to 5; an adhesive-backed
+# magnet sheet needs blade 6, force 33 and two passes. Thicker sheets (0.5
+# mm and more) need more than the manual blade and the top force give, so
+# they are left out.
+# Picked: blade 4, force 24, speed 1, one pass. Below the maker's 30, above
+# the single 15 for a newer machine. The tip says to add a pass instead of
+# more force.
+# Sources (docs/materials.md):
+#   S1: https://www.silhouette101.com/archives/materials-guide
+#   S4: https://www.gmcrafts.co.uk/silhouette-cameo-4-cut-settings/
+id = "magnet-sheet-thin"
+name = "Printable magnet sheet (thin)"
+group = "other"
+cut_intent = "through"
+backing = false
+cut_from_back = false
+mat_tack = "strong"
+overcut_mm = 0.5
+# Thick or dense with no backing sheet: the blade turns badly while it is
+# down, so it cuts 0.1 mm past sharp corners in the waste, lifts and starts
+# the next line fresh (docs/materials.md, corner mode).
+corner_mode = { LiftOvershoot = { overshoot_mm = 0.1 } }
+track_enhancing = false
+reverse_alternate_passes = false
+tips = "Only for thin sheets, about 0.3 mm. Printed side up. If a piece does not come free, add a second pass rather than more force."
+
+[[start]]
+machine = "silhouette-cameo-2"
+blade = "silhouette-ratchet"
+blade_depth = 4
+speed = 1
+force = 24
+passes = 1
+source = "docs/materials.md: between the maker's 30 and the single 15 of a newer machine"

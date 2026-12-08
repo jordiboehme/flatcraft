@@ -1,0 +1,34 @@
+# Starting values in our own words, from several public sources. Always
+# check them with a test cut first.
+# Found: blade 1 to 2, force 8 to 15, speed 5. Most sources give blade 1 and
+# force 8 to 11.
+# Picked: blade 1, force 8, speed 5. The gentle end of where most agree.
+# Sources (docs/materials.md):
+#   S1: https://www.silhouette101.com/archives/materials-guide
+#   S4: https://www.gmcrafts.co.uk/silhouette-cameo-4-cut-settings/
+#   S5: https://www.gmcrafts.co.uk/silhouette-portrait-3-cut-settings-2/
+#   S9: https://www.stenciliq.app/guides/cricut-silhouette-stencil-guide
+#   S10: https://www.printablepress.com/vinyl-cutting-blade-settings-guide/
+id = "adhesive-vinyl-permanent"
+name = "Adhesive vinyl (permanent)"
+group = "vinyl"
+aliases = ["permanent vinyl", "outdoor vinyl", "sign vinyl"]
+cut_intent = "kiss"
+thickness_um = [50, 110]
+backing = true
+cut_from_back = false
+mat_tack = "standard"
+overcut_mm = 0.5
+corner_mode = "Arc"
+track_enhancing = false
+reverse_alternate_passes = false
+tips = "Put it on the mat with the coloured side up and the paper backing down. Weed soon after the cut, while the lines are fresh, and lift the design with transfer tape."
+
+[[start]]
+machine = "silhouette-cameo-2"
+blade = "silhouette-ratchet"
+blade_depth = 1
+speed = 5
+force = 8
+passes = 1
+source = "docs/materials.md: gentle end of where most public sources agree"

@@ -1,0 +1,32 @@
+# Starting values in our own words, from several public sources. Always
+# check them with a test cut first.
+# Found: for a cut through the sticker layer only (a kiss cut): blade 2 to
+# 3, force 14 to 20, speed 4 to 8. The manufacturer's value (blade 3, force
+# 33, two passes) is for cutting through the whole sheet, so it does not
+# count here.
+# Picked: blade 2, force 14, speed 4.
+# Sources (docs/materials.md):
+#   S7: https://www.silhouetteschoolblog.com/2016/09/cutting-cardstock-with-silhouette-cameo.html
+#   S8: https://www.silhouetteschoolblog.com/2020/06/kiss-cut-stickers-on-silhouette-cameo-3.html
+#   S15: https://www.reddit.com/r/stickers/comments/1o16kds/what_are_the_correct_silhouette_settings_for_kiss/
+id = "sticker-paper"
+name = "Sticker paper"
+group = "paper_and_card"
+cut_intent = "kiss"
+backing = true
+cut_from_back = false
+mat_tack = "light"
+overcut_mm = 0.5
+corner_mode = "Arc"
+track_enhancing = false
+reverse_alternate_passes = false
+tips = "Print first, then cut with the printed side up. The cut goes through the sticker layer only, so the sheet stays in one piece: peel the waste around one sticker to check."
+
+[[start]]
+machine = "silhouette-cameo-2"
+blade = "silhouette-ratchet"
+blade_depth = 2
+speed = 4
+force = 14
+passes = 1
+source = "docs/materials.md: kiss cut values of the public sources, gentle end"

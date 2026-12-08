@@ -1,0 +1,31 @@
+# Starting values in our own words, from several public sources. Always
+# check them with a test cut first.
+# Found: blade 1, force 19, speed 6; paper cutters slow down for vellum;
+# paper wants blade 2 to 3.
+# Picked: blade 1, force 19, speed 3. Vellum cracks along fast curves, so
+# the speed is lower than the source.
+# Sources (docs/materials.md):
+#   S1: https://www.silhouette101.com/archives/materials-guide
+#   S7: https://www.silhouetteschoolblog.com/2016/09/cutting-cardstock-with-silhouette-cameo.html
+#   S11: https://www.sandiego.gov/sites/default/files/silhouette_guide.pdf
+id = "vellum"
+name = "Vellum"
+group = "paper_and_card"
+cut_intent = "through"
+backing = false
+cut_from_back = false
+mat_tack = "light"
+overcut_mm = 0.5
+corner_mode = "Arc"
+track_enhancing = false
+reverse_alternate_passes = false
+tips = "Vellum cracks when it bends, so cut slowly and keep thin parts wide. Peel the mat away from the sheet, not the sheet from the mat."
+
+[[start]]
+machine = "silhouette-cameo-2"
+blade = "silhouette-ratchet"
+blade_depth = 1
+speed = 3
+force = 19
+passes = 1
+source = "docs/materials.md: the source force, slower speed"

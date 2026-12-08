@@ -1,0 +1,8 @@
+# Facts only: no starting values. A product borrows the values of its type and learns from reports.
+id = "orafol-oracal-651-us"
+type = "adhesive-vinyl-permanent"
+brand = "ORAFOL"
+product = "ORACAL 651"
+region = "us"
+aliases = ["oracal 651 us", "orafol 651 us"]
+thickness_um = 63.5   # 2.5 mil, the figure in the Americas

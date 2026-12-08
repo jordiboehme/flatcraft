@@ -1,0 +1,29 @@
+# Starting values in our own words, from several public sources. Always
+# check them with a test cut first.
+# Found: blade 1 to 2, force 8 to 14, speed 5 to 8, low pressure because it
+# stretches.
+# Picked: blade 1, force 8, speed 5.
+# Sources (docs/materials.md):
+#   S1: https://www.silhouette101.com/archives/materials-guide
+#   S10: https://www.printablepress.com/vinyl-cutting-blade-settings-guide/
+id = "window-cling"
+name = "Window cling"
+group = "other"
+cut_intent = "kiss"
+backing = true
+cut_from_back = false
+mat_tack = "light"
+overcut_mm = 0.5
+corner_mode = "Arc"
+track_enhancing = false
+reverse_alternate_passes = false
+tips = "Cling side up, backing down. It stretches, so weed slowly and keep the pieces on their backing until they go on the glass."
+
+[[start]]
+machine = "silhouette-cameo-2"
+blade = "silhouette-ratchet"
+blade_depth = 1
+speed = 5
+force = 8
+passes = 1
+source = "docs/materials.md: gentle end of the range"

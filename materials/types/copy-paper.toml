@@ -1,0 +1,31 @@
+# Starting values in our own words, from several public sources. Always
+# check them with a test cut first.
+# Found: blade 2 to 3, force 15 for slightly heavier office paper, speed 5
+# to 10; the plotter's maker says thin paper needs a low force.
+# Picked: blade 2, force 10, speed 5. Plain 80 g/m2 paper is thinner than
+# the paper in the first source, so we start below it.
+# Sources (docs/materials.md):
+#   S6: https://www.silhouetteschoolblog.com/2018/08/best-silhouette-cut-settings-for-paper.html
+#   S11: https://www.sandiego.gov/sites/default/files/silhouette_guide.pdf
+#   S12: https://silhouetteamerica.freshdesk.com/support/solutions/articles/35000206256
+id = "copy-paper"
+name = "Copy paper"
+group = "paper_and_card"
+cut_intent = "through"
+backing = false
+cut_from_back = false
+mat_tack = "light"
+overcut_mm = 0.5
+corner_mode = "Arc"
+track_enhancing = false
+reverse_alternate_passes = false
+tips = "Smooth the sheet flat on the mat. To take it off, turn the mat over and peel the mat away from the paper, so the paper does not curl."
+
+[[start]]
+machine = "silhouette-cameo-2"
+blade = "silhouette-ratchet"
+blade_depth = 2
+speed = 5
+force = 10
+passes = 1
+source = "docs/materials.md: below the value for slightly heavier paper"

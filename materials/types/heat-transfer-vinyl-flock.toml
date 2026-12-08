@@ -1,0 +1,33 @@
+# Starting values in our own words, from several public sources. Always
+# check them with a test cut first.
+# Found: blade 2 to 4, force 14 to 33, speed 4 to 5, one or two passes.
+# Picked: blade 2, force 14, speed 4, one pass. If the flock does not come
+# free, turn the blade to 3 before you raise the force much. The sources are
+# far apart: one of the two least certain starting values.
+# Sources (docs/materials.md):
+#   S1: https://www.silhouette101.com/archives/materials-guide
+#   S2: https://assets.stahls.com/stahls/content/pdf/education/craft-cutter-settings-stahls-htv.pdf
+#   S4: https://www.gmcrafts.co.uk/silhouette-cameo-4-cut-settings/
+#   S10: https://www.printablepress.com/vinyl-cutting-blade-settings-guide/
+#   S11: https://www.sandiego.gov/sites/default/files/silhouette_guide.pdf
+id = "heat-transfer-vinyl-flock"
+name = "Heat transfer vinyl (flock)"
+group = "iron_on"
+cut_intent = "kiss"
+backing = true
+cut_from_back = true
+mat_tack = "standard"
+overcut_mm = 0.5
+corner_mode = "Arc"
+track_enhancing = false
+reverse_alternate_passes = false
+tips = "Cut with the shiny carrier side down, and leave the design the right way round: FlatCraft cuts it mirrored. These values are the least sure of all, they vary a lot: do a test cut first and expect to raise the force a little. Weed in good light, the fuzzy top hides the cut lines."
+
+[[start]]
+machine = "silhouette-cameo-2"
+blade = "silhouette-ratchet"
+blade_depth = 2
+speed = 4
+force = 14
+passes = 1
+source = "docs/materials.md: gentle end of the range, least sure of all"
