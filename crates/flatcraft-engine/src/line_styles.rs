@@ -1,0 +1,531 @@
+//! Which style each ring of an object has, and keeping the per-line
+//! exceptions with their rings.
+//!
+//! An exception names a ring of its object's own base geometry
+//! ([`base_now`]): by its key ([`RingId::Ring`]), found again like a shape
+//! edit when the base changes, or by its place ([`RingId::Index`]) for a
+//! basic shape. A projection's base is its original's written geometry
+//! (after the original's shape edits), so its keys name those rings.
+//!
+//! After every command, [`rematch_all`] finds the keys again on every base
+//! that changed since they were last matched (`basis`) and drops the ones
+//! it cannot find. A line moved to another step is None in one member and
+//! cut in another; when a projection loses such an exception, the family
+//! guard turns the line back on in the original, so a lost exception never
+//! leaves a line cut in no step. A command that changes nothing writes
+//! nothing here.
+
+use std::sync::Arc;
+
+use flatcraft_core::document::{Document, Object, ObjectId, StepId};
+use flatcraft_core::geometry::CutPath;
+use flatcraft_core::line_style::{LineException, LineStyle, LineStyles, RingId, StyleBasis};
+use flatcraft_core::shapes::{RingKey, ShapeIndex};
+
+use crate::shapes::Reset;
+use crate::shapes::index::index_of;
+use crate::shapes::matching::{RingFinder, rematch_keys};
+use crate::shapes::rebuild::for_members;
+use crate::shapes::view::{base_now, index_now};
+
+/// The reply key that lists the objects whose line styles were reset.
+pub const LINE_RESET_KEY: &str = "line_styles_reset";
+
+/// The style of every written line of an object.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RingStyles {
+    /// The object's own style.
+    pub object: LineStyle,
+    /// For path `p`, subpath `s` of the object's geometry: its base ring
+    /// and that ring's style.
+    pub per_path: Vec<Vec<(usize, LineStyle)>>,
+}
+
+/// The base ring of every subpath of `o.geometry`, per path: the last
+/// build's `ring_map` while the geometry is what that build wrote, else
+/// the rings of the geometry itself.
+fn written_rings(o: &Object, index: &ShapeIndex) -> Vec<Vec<usize>> {
+    let built = o
+        .shapes
+        .as_ref()
+        .and_then(|s| s.basis.0.as_ref())
+        .filter(|b| Arc::ptr_eq(&b.written, &o.geometry));
+    if let Some(b) = built {
+        return (*b.ring_map).clone();
+    }
+    let mut out = vec![Vec::new(); o.geometry.len()];
+    // The rings come in path and subpath order.
+    for (r, ring) in index.rings.iter().enumerate() {
+        if let Some(path) = out.get_mut(ring.path) {
+            path.push(r);
+        }
+    }
+    out
+}
+
+/// Per base ring, where it is written: its path and subpath in
+/// `o.geometry`; `None` for a hidden ring.
+fn written_at(o: &Object, index: &ShapeIndex) -> Vec<Option<(usize, usize)>> {
+    let mut at = vec![None; index.rings.len()];
+    for (p, subs) in written_rings(o, index).iter().enumerate() {
+        for (s, &r) in subs.iter().enumerate() {
+            if let Some(slot) = at.get_mut(r) {
+                *slot = Some((p, s));
+            }
+        }
+    }
+    at
+}
+
+/// The exception of ring `ring` (whose key is `key`), if it has one.
+fn exception<'a>(styles: &'a LineStyles, ring: usize, key: &RingKey) -> Option<&'a LineStyle> {
+    styles
+        .list
+        .iter()
+        .find(|e| match e.at {
+            RingId::Index(i) => i == ring,
+            RingId::Ring(k) => k == *key,
+        })
+        .map(|e| &e.style)
+}
+
+/// True when `o`'s exceptions count: a text has a whole-object style only.
+fn has_own(o: &Object) -> bool {
+    o.text.is_none() && !o.line_styles.is_empty()
+}
+
+/// The style of every base ring of `o` (index `index`).
+fn styles_of(o: &Object, index: &ShapeIndex) -> Vec<LineStyle> {
+    let own = has_own(o);
+    index
+        .rings
+        .iter()
+        .enumerate()
+        .map(|(r, ring)| {
+            own.then(|| exception(&o.line_styles, r, &ring.key))
+                .flatten()
+                .unwrap_or(&o.line_style)
+                .clone()
+        })
+        .collect()
+}
+
+/// The style of each written line of `o`; `None` when it is all Cut with
+/// no exceptions.
+pub fn resolve(o: &Object) -> Option<Arc<RingStyles>> {
+    if o.line_style.is_cut() && !has_own(o) {
+        return None;
+    }
+    let index = index_now(o);
+    let styles = styles_of(o, &index);
+    let per_path = written_rings(o, &index)
+        .into_iter()
+        .map(|subs| {
+            subs.into_iter()
+                .map(|r| {
+                    let style = styles.get(r).unwrap_or(&o.line_style).clone();
+                    (r, style)
+                })
+                .collect()
+        })
+        .collect();
+    Some(Arc::new(RingStyles {
+        object: o.line_style.clone(),
+        per_path,
+    }))
+}
+
+/// The style of base ring `ring` of `o` (an index into
+/// [`index_now`]`(o).rings`): its exception, else the object's style.
+pub fn style_of_ring(o: &Object, ring: usize) -> LineStyle {
+    if has_own(o) {
+        let index = index_now(o);
+        if let Some(style) = index
+            .rings
+            .get(ring)
+            .and_then(|r| exception(&o.line_styles, ring, &r.key))
+        {
+            return style.clone();
+        }
+    }
+    o.line_style.clone()
+}
+
+/// The exceptions `list` found again on the base `index`: a key takes its
+/// ring's key, a place past the last ring is dropped. Returns the new list
+/// and how many were dropped.
+fn rematched(list: &[LineException], index: &ShapeIndex) -> (Vec<LineException>, usize) {
+    let keys: Vec<RingKey> = list
+        .iter()
+        .filter_map(|e| match e.at {
+            RingId::Ring(k) => Some(k),
+            RingId::Index(_) => None,
+        })
+        .collect();
+    let mut found = rematch_keys(&keys, index).into_iter();
+    let out: Vec<LineException> = list
+        .iter()
+        .filter_map(|e| {
+            let at = match e.at {
+                RingId::Ring(_) => RingId::Ring(index.rings[found.next().flatten()?].key),
+                RingId::Index(i) => {
+                    if i >= index.rings.len() {
+                        return None;
+                    }
+                    RingId::Index(i)
+                }
+            };
+            Some(LineException {
+                at,
+                style: e.style.clone(),
+            })
+        })
+        .collect();
+    let dropped = list.len() - out.len();
+    (out, dropped)
+}
+
+/// Adds `reset` of `id` to `resets`, to an entry it has already.
+fn merge(resets: &mut Vec<(ObjectId, Reset)>, id: ObjectId, reset: Reset) {
+    match resets.iter_mut().find(|(i, _)| *i == id) {
+        Some((_, r)) => {
+            r.reset += reset.reset;
+            r.kept = reset.kept;
+        }
+        None => resets.push((id, reset)),
+    }
+}
+
+/// Finds the exceptions of every object again whose base is not the one
+/// they were last matched on (`basis`), each against that object's own
+/// base: found keys take their ring's key, the others are dropped and
+/// counted. Then the family guard: in a family where a projection lost an
+/// exception, a line of the original that is None in every member gets
+/// the original's None exception dropped, so it is cut again. Writes
+/// nothing when every base is the one in `basis`; only `basis` when every
+/// exception is found as it was. Of a group of linked copies the first
+/// member that needs it is matched and the others take its result
+/// ([`Document::spread_shared`]). Returns the resets, a reset in a group
+/// of linked copies once for every member.
+pub fn rematch_all(doc: &mut Document) -> Vec<(ObjectId, Reset)> {
+    let mut resets = Vec::new();
+    let mut guarded: Vec<ObjectId> = Vec::new();
+    for i in 0..doc.objects.len() {
+        let o = &doc.objects[i];
+        if o.line_styles.is_empty() {
+            continue;
+        }
+        let base = base_now(o);
+        if o.line_styles
+            .basis
+            .0
+            .as_ref()
+            .is_some_and(|b| Arc::ptr_eq(b, &base))
+        {
+            continue;
+        }
+        let (list, dropped) = rematched(&o.line_styles.list, &index_now(o));
+        let (id, projected) = (o.id, o.projection.is_some());
+        let o = &mut doc.objects[i];
+        o.line_styles.basis = StyleBasis(Some(base));
+        if list == o.line_styles.list {
+            continue;
+        }
+        let kept = list.len();
+        o.line_styles.list = list;
+        if o.link_group.is_some() {
+            doc.spread_shared(id);
+        }
+        if dropped > 0 {
+            for (m, r) in for_members(
+                doc,
+                id,
+                Reset {
+                    reset: dropped,
+                    kept,
+                },
+            ) {
+                merge(&mut resets, m, r);
+            }
+            if projected
+                && let Some(original) = crate::projection::original(doc, id)
+                && !guarded.contains(&original)
+            {
+                guarded.push(original);
+            }
+        }
+    }
+    for original in guarded {
+        let lines = cut_nowhere(doc, original);
+        let Some(o) = doc.get_mut(original) else {
+            continue;
+        };
+        let index = index_now(o);
+        let before = o.line_styles.list.len();
+        o.line_styles.list.retain(|e| {
+            e.style != LineStyle::None
+                || !lines.iter().any(|&r| match e.at {
+                    RingId::Index(i) => i == r,
+                    RingId::Ring(k) => k == index.rings[r].key,
+                })
+        });
+        let reset = before - o.line_styles.list.len();
+        if reset == 0 {
+            continue;
+        }
+        let kept = o.line_styles.list.len();
+        if o.link_group.is_some() {
+            doc.spread_shared(original);
+        }
+        for (m, r) in for_members(doc, original, Reset { reset, kept }) {
+            merge(&mut resets, m, r);
+        }
+    }
+    resets
+}
+
+/// Carries the exceptions of projection `proj` from its old base
+/// `old_written` to its new base `new_written`, both written geometries of
+/// its original, by ring identity: a ring of the old base is the subpath
+/// at the same path and subpath of the new one. For a change of the
+/// original's shape edits only, so a moved ring keeps its style however
+/// far it moved. When the two do not have the same subpaths (a ring was
+/// hidden or shown), or a key is not a ring of the old base, nothing is
+/// carried and [`rematch_all`] finds the keys again by place.
+pub fn carry(old_written: &Arc<Vec<CutPath>>, new_written: &Arc<Vec<CutPath>>, proj: &mut Object) {
+    if proj.line_styles.is_empty() || Arc::ptr_eq(old_written, new_written) {
+        return;
+    }
+    let (old, new) = (index_of(old_written), index_of(new_written));
+    let same = old.rings.len() == new.rings.len()
+        && old
+            .rings
+            .iter()
+            .zip(&new.rings)
+            .all(|(a, b)| a.path == b.path && a.sub == b.sub && a.closed == b.closed);
+    if !same {
+        return;
+    }
+    let mut list = Vec::with_capacity(proj.line_styles.list.len());
+    for e in &proj.line_styles.list {
+        let at = match e.at {
+            RingId::Ring(k) => {
+                let Some(r) = old.rings.iter().position(|r| r.key == k) else {
+                    return;
+                };
+                RingId::Ring(new.rings[r].key)
+            }
+            at @ RingId::Index(_) => at,
+        };
+        list.push(LineException {
+            at,
+            style: e.style.clone(),
+        });
+    }
+    if list != proj.line_styles.list {
+        proj.line_styles.list = list;
+    }
+    proj.line_styles.basis = StyleBasis(Some(new_written.clone()));
+}
+
+/// The exceptions of `src` for a new projection of it, whose base is
+/// `src.geometry`: each key names the ring of that geometry its ring is
+/// written as. A ring hidden in `src` has no line there and is left out.
+pub(crate) fn for_projection(src: &Object) -> LineStyles {
+    if src.line_styles.is_empty() {
+        return LineStyles::default();
+    }
+    let index = index_now(src);
+    let at = written_at(src, &index);
+    let written = index_of(&src.geometry);
+    let finder = RingFinder::new(&index);
+    let list = src
+        .line_styles
+        .list
+        .iter()
+        .filter_map(|e| {
+            let at = match e.at {
+                RingId::Ring(k) => {
+                    let (p, s) = at[finder.find(&k, &index)?]?;
+                    let r = written.rings.iter().find(|r| r.path == p && r.sub == s)?;
+                    RingId::Ring(r.key)
+                }
+                at @ RingId::Index(_) => at,
+            };
+            Some(LineException {
+                at,
+                style: e.style.clone(),
+            })
+        })
+        .collect();
+    LineStyles {
+        list,
+        basis: StyleBasis(Some(src.geometry.clone())),
+    }
+}
+
+/// Turns the exceptions of `o` by place ([`RingId::Index`]) into
+/// exceptions by key of the same rings, for an object that stops being a
+/// basic shape. A place past the last ring is dropped.
+pub(crate) fn index_to_ring(o: &mut Object) {
+    if !o
+        .line_styles
+        .list
+        .iter()
+        .any(|e| matches!(e.at, RingId::Index(_)))
+    {
+        return;
+    }
+    let index = index_now(o);
+    let base = base_now(o);
+    o.line_styles.list.retain_mut(|e| match e.at {
+        RingId::Index(i) => match index.rings.get(i) {
+            Some(r) => {
+                e.at = RingId::Ring(r.key);
+                true
+            }
+            None => false,
+        },
+        RingId::Ring(_) => true,
+    });
+    o.line_styles.basis = StyleBasis(Some(base));
+}
+
+/// The family of `id`: its original first, then the original's
+/// projections in document order. Empty when `id` is not there.
+pub fn family(doc: &Document, id: ObjectId) -> Vec<ObjectId> {
+    let Some(original) = crate::projection::original(doc, id) else {
+        return doc.get(id).map(|o| vec![o.id]).unwrap_or_default();
+    };
+    let mut out = vec![original];
+    out.extend(
+        doc.objects
+            .iter()
+            .filter(|o| o.id != original && o.projection.is_some())
+            .filter(|o| crate::projection::original(doc, o.id) == Some(original))
+            .map(|o| o.id),
+    );
+    out
+}
+
+/// One member of a family, read once.
+struct Member {
+    id: ObjectId,
+    step: StepId,
+    /// Per ring of the original, its ring here; `None` where it has no
+    /// line here.
+    of_original: Vec<Option<usize>>,
+    /// The style of each of its own base rings.
+    styles: Vec<LineStyle>,
+    /// Per base ring of its own, whether it is written (not hidden).
+    shown: Vec<bool>,
+}
+
+/// The members of the family of `id`, the original first. `None` when
+/// `id` is not there.
+fn members(doc: &Document, id: ObjectId) -> Option<Vec<Member>> {
+    let ids = family(doc, id);
+    let original = doc.get(*ids.first()?)?;
+    let o_index = index_now(original);
+    let o_at = written_at(original, &o_index);
+    let mut out = Vec::with_capacity(ids.len());
+    for m in ids {
+        let Some(o) = doc.get(m) else { continue };
+        let index = index_now(o);
+        let at = written_at(o, &index);
+        let shown = at.iter().map(Option::is_some).collect();
+        let of_original = if m == original.id {
+            (0..o_index.rings.len()).map(Some).collect()
+        } else if Arc::ptr_eq(&base_now(o), &original.geometry) {
+            o_at.iter()
+                .map(|w| {
+                    let (p, s) = (*w)?;
+                    index.rings.iter().position(|r| r.path == p && r.sub == s)
+                })
+                .collect()
+        } else {
+            // Not up to date with its original: no line is known there.
+            vec![None; o_index.rings.len()]
+        };
+        out.push(Member {
+            id: m,
+            step: o.step,
+            of_original,
+            styles: styles_of(o, &index),
+            shown,
+        });
+    }
+    Some(out)
+}
+
+/// Base ring `ring` of `from` as a base ring of `to`, both of one family:
+/// from an original through the subpath it is written as to the ring of
+/// the projection's base there, and back; between two projections the
+/// same ring. `None` when it has no line in `to` (hidden in the original),
+/// when the two are of different families, or a projection is not up to
+/// date with its original.
+pub fn ring_in(doc: &Document, from: ObjectId, ring: usize, to: ObjectId) -> Option<usize> {
+    let members = members(doc, from)?;
+    let a = members.iter().find(|m| m.id == from)?;
+    let b = members.iter().find(|m| m.id == to)?;
+    let original = a.of_original.iter().position(|r| *r == Some(ring))?;
+    b.of_original[original]
+}
+
+/// The rings of `id` that are None in it and not None in a member of its
+/// family in another step, each with the first such step. Hidden rings
+/// are left out.
+pub fn cut_elsewhere(doc: &Document, id: ObjectId) -> Vec<(usize, StepId)> {
+    let Some(members) = members(doc, id) else {
+        return Vec::new();
+    };
+    let Some(me) = members.iter().find(|m| m.id == id) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(usize, StepId)> = me
+        .of_original
+        .iter()
+        .enumerate()
+        .filter_map(|(original, mine)| {
+            let mine = (*mine)?;
+            if !me.shown[mine] || me.styles[mine] != LineStyle::None {
+                return None;
+            }
+            members
+                .iter()
+                .filter(|m| m.id != id && m.step != me.step)
+                .find(|m| {
+                    m.of_original[original]
+                        .is_some_and(|r| m.shown[r] && m.styles[r] != LineStyle::None)
+                })
+                .map(|m| (mine, m.step))
+        })
+        .collect();
+    out.sort_by_key(|(r, _)| *r);
+    out
+}
+
+/// The rings of the original of `original` (hidden ones left out) that are
+/// None in every member of its family.
+pub fn cut_nowhere(doc: &Document, original: ObjectId) -> Vec<usize> {
+    let Some(members) = members(doc, original) else {
+        return Vec::new();
+    };
+    let Some(first) = members.first() else {
+        return Vec::new();
+    };
+    (0..first.of_original.len())
+        .filter(|&r| first.shown[r])
+        .filter(|&r| {
+            members.iter().all(|m| {
+                m.of_original[r].is_none_or(|x| !m.shown[x] || m.styles[x] == LineStyle::None)
+            })
+        })
+        .collect()
+}
+
+/// Adds `resets` to the reply `reply` under [`LINE_RESET_KEY`], as
+/// [`crate::shapes::rebuild::add_to_reply`] does under its own key.
+pub fn add_to_reply(reply: &mut serde_json::Value, resets: &[(ObjectId, Reset)]) {
+    crate::shapes::rebuild::add_under(reply, LINE_RESET_KEY, resets);
+}

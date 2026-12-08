@@ -791,6 +791,8 @@ fn run_text_to_paths(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, 
         if let Some(shape) = o.basic_shape.take() {
             o.frame = crate::basic_shape::page(&shape);
         }
+        // Its lines are named by key from now on, as in any drawing.
+        crate::line_styles::index_to_ring(o);
         // Its linked copies stay texts or shapes.
         o.link_group = None;
         let Source::Svg { name, .. } = &mut o.source else {
@@ -800,6 +802,12 @@ fn run_text_to_paths(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, 
             )));
         };
         *name = format!("{}.svg", o.name);
+    }
+    // Its projections name the same lines by key too.
+    for o in &mut doc.objects {
+        if o.projection.is_some_and(|p| texts.contains(&p.source)) {
+            crate::line_styles::index_to_ring(o);
+        }
     }
     Ok(json!({ "ids": ids_json(&texts) }))
 }

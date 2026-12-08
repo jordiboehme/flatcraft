@@ -30,6 +30,7 @@
 //! the transform is a pure function of the original's.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use flatcraft_core::document::{Document, Object, ObjectId, Projection, Source, StepId};
 use flatcraft_core::nodes::GroupNode;
@@ -39,6 +40,7 @@ use flatcraft_import::text::library::{FontLibrary, Lookup};
 use kurbo::{Affine, Vec2};
 
 use crate::shapes::Reset;
+use crate::shapes::view::base_now;
 
 /// Refused: a projection in an Auto-arrange or Auto-copy group.
 pub const ARRANGED: &str =
@@ -186,6 +188,9 @@ pub fn add(
     o.bridge = None;
     o.shapes = None;
     o.cut_alone = false;
+    // Its own styles start as its original's, keyed on its own base: the
+    // original's written geometry.
+    o.line_styles = crate::line_styles::for_projection(doc.get(source)?);
     let id = o.id;
     doc.objects.push(o);
     Some(id)
@@ -324,8 +329,15 @@ pub fn follow_with(
         let Some(src) = doc.get(source).cloned() else {
             continue;
         };
+        // Only the original's shape edits changed: its base is the one it
+        // had before the command, so the projection's line styles are
+        // carried ring by ring. A new base (a retrace, a reload) finds
+        // them again by place.
+        let carry = before
+            .and_then(|b| b.get(source))
+            .is_some_and(|old| Arc::ptr_eq(&base_now(old), &base_now(&src)));
         let was = shape_and_place(&doc.objects[i]);
-        let reset = update(&mut doc.objects[i], &src, fonts);
+        let reset = update(&mut doc.objects[i], &src, fonts, carry);
         out.changed |= was != shape_and_place(&doc.objects[i]);
         if let Some(reset) = reset {
             out.resets.push((id, reset));
@@ -535,8 +547,10 @@ fn same_words(a: &Text, b: &Text) -> bool {
 
 /// Gives projection `o` the shape and place of its original `src`. Its
 /// own shape edits are found again on a new shape of the original, as a
-/// reload finds them; `Some` when some were not.
-fn update(o: &mut Object, src: &Object, fonts: Option<&FontLibrary>) -> Option<Reset> {
+/// reload finds them; `Some` when some were not. Its line styles are its
+/// own and never copied; with `carry` they are carried to the new shape
+/// ring by ring ([`crate::line_styles::carry`]).
+fn update(o: &mut Object, src: &Object, fonts: Option<&FontLibrary>, carry: bool) -> Option<Reset> {
     let own_draw = match (&src.text, &o.text) {
         (Some(s), Some(t)) if s.draw != t.draw => Some(t.draw),
         _ => None,
@@ -559,17 +573,21 @@ fn update(o: &mut Object, src: &Object, fonts: Option<&FontLibrary>) -> Option<R
         o.test_pattern = src.test_pattern.clone();
     }
     let mut reset = None;
+    let old_base = base_now(o);
     if o.shapes.is_none() {
-        if !std::sync::Arc::ptr_eq(&o.geometry, &src.geometry) {
+        if !Arc::ptr_eq(&o.geometry, &src.geometry) {
             o.geometry = src.geometry.clone();
         }
         o.local_bounds = src.local_bounds;
         o.frame = src.frame;
-    } else if !std::sync::Arc::ptr_eq(&crate::shapes::view::base_now(o), &src.geometry) {
+    } else if !Arc::ptr_eq(&old_base, &src.geometry) {
         o.geometry = src.geometry.clone();
         o.local_bounds = src.local_bounds;
         o.frame = src.frame;
         reset = crate::shapes::rebuild(o);
+    }
+    if carry {
+        crate::line_styles::carry(&old_base, &src.geometry, o);
     }
     place(o, src);
     reset

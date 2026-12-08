@@ -1656,12 +1656,15 @@ impl Session {
                     crate::auto_group::pass::run(document, &before, knife, knife != knife_before);
                     chain(document, &mut projected, &mut detached);
                 }
+                // Line styles find their rings again, on the shapes and
+                // projections the passes above made.
+                let line_resets = crate::line_styles::rematch_all(document);
                 // Bridges follow their hosts, wherever the passes put them.
                 crate::bridge::follow::follow(document, &before, knife, seed);
                 resets.append(&mut projected.resets);
-                (resets, detached, projected.plain)
+                (resets, line_resets, detached, projected.plain)
             }));
-            let Ok((resets, detached, plain)) = passes else {
+            let Ok((resets, line_resets, detached, plain)) = passes else {
                 let state = &mut self.docs[index];
                 state.restore_document(before);
                 state.prune_selection();
@@ -1681,6 +1684,7 @@ impl Session {
             // the pass adds only objects it did not list.
             if let Ok(reply) = &mut result {
                 crate::shapes::rebuild::add_to_reply(reply, &resets);
+                crate::line_styles::add_to_reply(reply, &line_resets);
             }
             // A group of one is no group, and members never drift apart:
             // the one place every document change passes. Every open

@@ -168,6 +168,11 @@ pub fn for_members(doc: &Document, id: ObjectId, reset: Reset) -> Vec<(ObjectId,
 /// it already lists; an object it lists already is not listed again.
 /// Nothing when `resets` is empty or the reply is not an object.
 pub fn add_to_reply(reply: &mut serde_json::Value, resets: &[(ObjectId, Reset)]) {
+    add_under(reply, RESET_KEY, resets);
+}
+
+/// [`add_to_reply`] under the key `key`.
+pub fn add_under(reply: &mut serde_json::Value, key: &str, resets: &[(ObjectId, Reset)]) {
     let serde_json::Value::Object(reply) = reply else {
         return;
     };
@@ -175,7 +180,7 @@ pub fn add_to_reply(reply: &mut serde_json::Value, resets: &[(ObjectId, Reset)])
         return;
     }
     let list = reply
-        .entry(RESET_KEY)
+        .entry(key)
         .or_insert_with(|| serde_json::Value::Array(Vec::new()));
     let Some(list) = list.as_array_mut() else {
         return;

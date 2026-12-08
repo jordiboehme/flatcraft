@@ -83,57 +83,12 @@ pub fn place_limit(index: &ShapeIndex) -> f64 {
     MATCH_PLACE_MIN_MM.max(MATCH_PLACE_FRACTION * diagonal)
 }
 
-/// `edits` matched to the new base `new`. First, in edit order, an edit
-/// whose key equals a ring's key exactly takes that ring (the first free
-/// one in base order): the same base read again, as on the first build.
-/// Then all (edit, candidate) pairs of the other edits and the free rings
-/// are taken nearest first, then in the new base's ring order, then in
-/// edit order; each edit takes its nearest ring that no other edit took,
-/// and then the ring's key. An edit with no free candidate is removed and
-/// counted in `reset`.
+/// `edits` matched to the new base `new` by their keys ([`rematch_keys`]):
+/// each found edit takes its ring's key. An edit with no free candidate is
+/// removed and counted in `reset`.
 pub fn rematch(edits: &[ShapeEdit], new: &ShapeIndex) -> Matched {
-    let mut ring_of: Vec<Option<usize>> = vec![None; edits.len()];
-    let mut taken = vec![false; new.rings.len()];
-    let mut exact: HashMap<KeyBits, Vec<usize>> = HashMap::new();
-    for (r, ring) in new.rings.iter().enumerate().rev() {
-        if let Some(bits) = key_bits(&ring.key) {
-            exact.entry(bits).or_default().push(r);
-        }
-    }
-    for (e, edit) in edits.iter().enumerate() {
-        // Each list runs back to front, so `pop` gives base order.
-        if let Some(r) = key_bits(&edit.ring)
-            .and_then(|b| exact.get_mut(&b))
-            .and_then(Vec::pop)
-        {
-            ring_of[e] = Some(r);
-            taken[r] = true;
-        }
-    }
-
-    let place = place_limit(new);
-    let (ring_of_ref, taken_ref) = (&ring_of, &taken);
-    let mut pairs: Vec<(f64, usize, usize)> = edits
-        .iter()
-        .enumerate()
-        .filter(|(e, _)| ring_of_ref[*e].is_none())
-        .flat_map(|(e, edit)| {
-            new.rings
-                .iter()
-                .enumerate()
-                .filter(|(r, _)| !taken_ref[*r])
-                .filter_map(move |(r, ring)| Some((candidate(&edit.ring, ring, place)?, r, e)))
-        })
-        .collect();
-    pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-
-    for (_, r, e) in pairs {
-        if ring_of[e].is_none() && !taken[r] {
-            ring_of[e] = Some(r);
-            taken[r] = true;
-        }
-    }
-
+    let keys: Vec<RingKey> = edits.iter().map(|e| e.ring).collect();
+    let ring_of = rematch_keys(&keys, new);
     let kept: Vec<ShapeEdit> = edits
         .iter()
         .zip(&ring_of)
@@ -149,6 +104,58 @@ pub fn rematch(edits: &[ShapeEdit], new: &ShapeIndex) -> Matched {
         kept: kept.len(),
         edits: kept,
     }
+}
+
+/// The ring of the new base `new` each of `keys` names, `None` for a key
+/// not found. First, in key order, a key that equals a ring's key exactly
+/// takes that ring (the first free one in base order): the same base read
+/// again, as on the first build. Then all (key, candidate) pairs of the
+/// other keys and the free rings are taken nearest first, then in the new
+/// base's ring order, then in key order; each key takes its nearest ring
+/// that no other key took.
+pub fn rematch_keys(keys: &[RingKey], new: &ShapeIndex) -> Vec<Option<usize>> {
+    let mut ring_of: Vec<Option<usize>> = vec![None; keys.len()];
+    let mut taken = vec![false; new.rings.len()];
+    let mut exact: HashMap<KeyBits, Vec<usize>> = HashMap::new();
+    for (r, ring) in new.rings.iter().enumerate().rev() {
+        if let Some(bits) = key_bits(&ring.key) {
+            exact.entry(bits).or_default().push(r);
+        }
+    }
+    for (e, key) in keys.iter().enumerate() {
+        // Each list runs back to front, so `pop` gives base order.
+        if let Some(r) = key_bits(key)
+            .and_then(|b| exact.get_mut(&b))
+            .and_then(Vec::pop)
+        {
+            ring_of[e] = Some(r);
+            taken[r] = true;
+        }
+    }
+
+    let place = place_limit(new);
+    let (ring_of_ref, taken_ref) = (&ring_of, &taken);
+    let mut pairs: Vec<(f64, usize, usize)> = keys
+        .iter()
+        .enumerate()
+        .filter(|(e, _)| ring_of_ref[*e].is_none())
+        .flat_map(|(e, key)| {
+            new.rings
+                .iter()
+                .enumerate()
+                .filter(|(r, _)| !taken_ref[*r])
+                .filter_map(move |(r, ring)| Some((candidate(key, ring, place)?, r, e)))
+        })
+        .collect();
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+
+    for (_, r, e) in pairs {
+        if ring_of[e].is_none() && !taken[r] {
+            ring_of[e] = Some(r);
+            taken[r] = true;
+        }
+    }
+    ring_of
 }
 
 /// The ring of `index` nearest to `key` that still matches it, the first in
