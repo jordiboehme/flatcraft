@@ -544,13 +544,12 @@ fn pantry_labels(s: &Session) {
         .strategy = flatcraft_core::document::CutStrategy::OutlinesLast;
 }
 
-/// The name of the shirt motif, which says why it is mirrored.
-/// The reason comes first, so the object list shows it even when the name
-/// is cut short.
-const SHIRT_MOTIF: &str = "Mirrored for iron-on: shirt motif";
+/// The name of the shirt motif.
+const SHIRT_MOTIF: &str = "Shirt motif";
 
-/// A striped 80s sunset over "BORN TO MAKE", mirrored for heat transfer
-/// vinyl, which is cut from the back.
+/// A striped 80s sunset over "BORN TO MAKE" on heat transfer vinyl, which
+/// is cut from the back. The design reads right on the canvas; the job's
+/// mirror is Whole layout, so the cut is flipped and nothing asks.
 fn iron_on_shirt(s: &Session) {
     let (cx, horizon, r) = (150.0, 146.0, 84.0);
     let half = |y: f64| (r * r - (y - horizon).powi(2)).max(0.0).sqrt();
@@ -573,17 +572,13 @@ fn iron_on_shirt(s: &Session) {
     }
     body.push_str(&words(cx, 172.0, 24.0, 0.0, 4.0, &["BORN TO"]));
     body.push_str(&words(cx, 212.0, 62.0, 0.0, 3.0, &["MAKE"]));
-    let id = import(s, SHIRT_MOTIF, &outlined(&body));
-    run(
-        s,
-        "object.mirror",
-        json!({ "ids": [id], "axis": "horizontal" }),
-    );
+    import(s, SHIRT_MOTIF, &outlined(&body));
     run(
         s,
         "job.set_material",
         json!({ "id": "heat-transfer-vinyl" }),
     );
+    run(s, "job.set_mirror", json!({ "mirror": "layout" }));
 }
 
 /// The extra sticker of the maker quote sheet, a motto with no author.
@@ -1598,16 +1593,20 @@ fn the_labels_cut_every_inner_line_before_the_outlines_on_vinyl() {
 }
 
 #[test]
-fn the_shirt_motif_is_mirrored_for_heat_transfer_vinyl() {
+fn the_shirt_motif_opens_unmirrored_and_is_cut_mirrored() {
     let (_dir, s) = open("iron-on-shirt");
     let st = s.lock().unwrap();
     let doc = &st.doc().document;
     assert_eq!(doc.job.primary().material_id, "heat-transfer-vinyl");
     assert_eq!(doc.objects.len(), 1);
     let motif = &doc.objects[0];
-    assert!(motif.transform.mirror, "stored mirrored");
+    assert!(!motif.transform.mirror, "reads right on the canvas");
     assert_eq!(motif.name, SHIRT_MOTIF);
-    assert!(motif.name.starts_with("Mirrored for iron-on"));
+    assert_eq!(
+        doc.job.mirror,
+        Some(flatcraft_core::document::Mirror::Layout),
+        "the cut is flipped as a whole, with no question"
+    );
 }
 
 #[test]

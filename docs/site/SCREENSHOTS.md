@@ -48,7 +48,7 @@ of the window, or the window made that small. Light means the app's Light theme,
 | `test-toggle` | `test-toggle-light`, `test-toggle-dark` (`.webp`, `.png` still) | 960 x 600 | Test patterns, left picture | Animated: a Quick check selected in Prepare, clicks on its switches and presets in the inspector, the tests re-packing on the mat after each click. Made by `site_animations`, see `docs/images/README.md`. |
 | `test-resize` | `test-resize-light`, `test-resize-dark` (`.webp`, `.png` still) | 960 x 600 | Test patterns, right picture | Animated: a tall test pattern whose bottom handle is dragged up, the tests re-packing into a thin strip across the mat. Made by `site_animations`. |
 | `sample-gift-tags` | `sample-gift-tags-light`, `-dark` | 800 x 500 / 1600 x 1000 | Samples, "Gift tags." | The `gift-tags` sample opened from Home, canvas only. |
-| `sample-iron-on-shirt` | `sample-iron-on-shirt-light`, `-dark` | 800 x 500 / 1600 x 1000 | Samples, "Iron-on shirt." | The `iron-on-shirt` sample, mirrored, with its weed box. |
+| `sample-iron-on-shirt` | `sample-iron-on-shirt-light`, `-dark` | 800 x 500 / 1600 x 1000 | Samples, "Iron-on shirt." | The `iron-on-shirt` sample in Prepare, the right way round on the canvas (only the cut is mirrored). |
 | `sample-stencil` | `sample-stencil-light`, `-dark` | 800 x 500 / 1600 x 1000 | Samples, "Stencil." | The `stencil` sample with the sheet kept and its bridges. |
 
 Every slot shows the same project and the same window size in both themes, so the toggle swaps
