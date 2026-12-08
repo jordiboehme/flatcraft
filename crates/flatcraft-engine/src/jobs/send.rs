@@ -235,14 +235,22 @@ pub fn click(
         ));
     }
     let machine = refusals(s, machine, &profile, origin)?;
-    // Material cut from the back waits for the job's mirror answer.
-    if crate::mirror::MirrorFacts::from_profiles(&s.docs[index].document, &s.profiles).asks() {
+    // A one-off send is checked on what it cuts.
+    let narrowed = match &only {
+        Some(ids) => {
+            let knife = crate::commands::knife_for(&s.profiles, &plotter_id);
+            let seed = s.docs[index].cached_cut_geometry();
+            let mut doc = s.docs[index].document.clone();
+            job::restrict(&mut doc, ids, knife, seed)?;
+            Some(doc)
+        }
+        None => None,
+    };
+    // Material cut from the back waits for the job's mirror answer; test
+    // patterns alone never flip, so a test cut on its own never waits.
+    let doc = narrowed.as_ref().unwrap_or(&s.docs[index].document);
+    if crate::mirror::MirrorFacts::from_profiles(doc, &s.profiles).asks() {
         return Err(CommandError::Refused(crate::mirror::CHOOSE_FIRST.into()));
-    }
-    if let Some(ids) = &only {
-        let knife = crate::commands::knife_for(&s.profiles, &plotter_id);
-        let seed = s.docs[index].cached_cut_geometry();
-        job::restrict(&mut s.docs[index].document.clone(), ids, knife, seed)?;
     }
     Ok(Click {
         doc_id,

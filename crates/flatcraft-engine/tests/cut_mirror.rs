@@ -239,19 +239,57 @@ fn other_materials_never_ask() {
     assert_ne!(bytes(&flipped.steps[0]), plain);
 }
 
+/// A plotter preset that inherits File Output and steers the blade on
+/// the host: an arc at every corner.
+const HOST_PLOTTER: &str = "host-steer";
+
+/// A session on `d`, on [`HOST_PLOTTER`] when `host`.
+fn session_on(d: &common::Dirs, host: bool) -> Session {
+    if !host {
+        return session(d);
+    }
+    let plotters = d.config.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join(format!("{HOST_PLOTTER}.toml")),
+        format!(
+            "id = \"{HOST_PLOTTER}\"\nname = \"Host steer\"\ninherits = \"file-output-gpgl-cameo2\"\nknife_compensation = {{ Host = {{ offset_mm = 0.25, pivot_threshold_deg = 0.0 }} }}\n"
+        ),
+    )
+    .unwrap();
+    let mut s = session(d);
+    run(&mut s, "job.set_plotter", json!({ "id": HOST_PLOTTER }));
+    s
+}
+
+/// [`frozen`] on File Output, with the host preset when `host`.
+fn frozen_on(s: &Session, host: bool) -> FrozenJob {
+    let mut m = machine(s, "File Output");
+    if host {
+        m.profile_id = HOST_PLOTTER.into();
+    }
+    freeze(s, s.doc().id(), &m, None, None).unwrap_or_else(|e| panic!("freeze failed: {e}"))
+}
+
 /// The cut of `mirror` and the cut of the same design mirrored by hand
-/// with `about`: the same bytes, so blade compensation, the ring
-/// direction and the cut order all follow the flipped geometry.
-fn same_as_by_hand(build: impl Fn(&mut Session) -> Vec<u64>, mirror: &str, about: &str) {
+/// with `about`: the same bytes, so blade compensation (the firmware's,
+/// and with `host` the host's arcs at every corner), the ring direction
+/// and the cut order all follow the flipped geometry.
+fn same_as_by_hand(
+    build: impl Fn(&mut Session) -> Vec<u64>,
+    mirror: &str,
+    about: &str,
+    host: bool,
+) {
     let d = dirs();
-    let mut s = session(&d);
+    let mut s = session_on(&d, host);
     build(&mut s);
     material(&mut s, HTV);
     set_mirror(&mut s, json!(mirror));
-    let cut = frozen(&s);
+    let cut = frozen_on(&s, host);
 
     let d2 = dirs();
-    let mut hand = session(&d2);
+    let mut hand = session_on(&d2, host);
     let ids = build(&mut hand);
     material(&mut hand, HTV);
     set_mirror(&mut hand, json!("off"));
@@ -260,7 +298,7 @@ fn same_as_by_hand(build: impl Fn(&mut Session) -> Vec<u64>, mirror: &str, about
         "object.mirror",
         json!({ "ids": ids, "axis": "horizontal", "about": about }),
     );
-    let by_hand = frozen(&hand);
+    let by_hand = frozen_on(&hand, host);
     assert_eq!(
         cut.steps[0].mirror,
         Some(if mirror == "layout" {
@@ -270,6 +308,18 @@ fn same_as_by_hand(build: impl Fn(&mut Session) -> Vec<u64>, mirror: &str, about
         })
     );
     assert_eq!(by_hand.steps[0].mirror, None);
+    if host {
+        assert!(
+            !cut.steps[0]
+                .result
+                .as_ref()
+                .unwrap()
+                .plan
+                .toolpaths
+                .is_empty(),
+            "planned on the host"
+        );
+    }
     assert_eq!(
         String::from_utf8_lossy(&bytes(&cut.steps[0])),
         String::from_utf8_lossy(&bytes(&by_hand.steps[0]))
@@ -313,7 +363,8 @@ fn layout_flips_across_the_box_and_stays_in_place() {
         assert_eq!(signed_area(a) > 0.0, signed_area(b) > 0.0);
     }
     // And the bytes are those of the same layout mirrored by hand.
-    same_as_by_hand(build, "layout", "group");
+    same_as_by_hand(build, "layout", "group", false);
+    same_as_by_hand(build, "layout", "group", true);
     // The document and its canvas stay the right way round.
     assert!(s.doc().document.objects.iter().all(|o| !o.transform.mirror));
 }
@@ -357,7 +408,8 @@ fn each_group_flips_in_place() {
         let (a, b) = (box_of(&off.steps[0]), box_of(&on.steps[0]));
         assert!(near(a, b, 1e-6), "{unit}: {a:?} vs {b:?}");
     }
-    same_as_by_hand(build, "each_group", "each");
+    same_as_by_hand(build, "each_group", "each", false);
+    same_as_by_hand(build, "each_group", "each", true);
 }
 
 #[test]
@@ -693,4 +745,122 @@ fn the_answer_is_saved_with_the_project() {
     run(&mut s, "project.save", json!({ "path": path }));
     run(&mut s, "project.open", json!({ "path": path }));
     assert_eq!(s.doc().document.job.mirror, Some(Mirror::EachGroup));
+}
+
+/// [`frozen`] of a one-off send of `ids` (Cut selected only).
+fn frozen_only(s: &Session, ids: &[u64]) -> FrozenJob {
+    let only: std::collections::BTreeSet<ObjectId> = ids.iter().map(|i| ObjectId(*i)).collect();
+    freeze(
+        s,
+        s.doc().id(),
+        &machine(s, "File Output"),
+        None,
+        Some(&only),
+    )
+    .unwrap_or_else(|e| panic!("freeze failed: {e}"))
+}
+
+#[test]
+fn cut_selected_only_flips_across_the_jobs_line() {
+    for (mirror, grouped) in [("layout", false), ("each_group", true)] {
+        let d = dirs();
+        let mut s = session(&d);
+        let a = place(&mut s, "ell", ELL, 10.0, 10.0);
+        let b = place(&mut s, "dot", SQUARE, 60.0, 15.0);
+        if grouped {
+            run(&mut s, "object.group", json!({ "ids": [a, b] }));
+        }
+        material(&mut s, HTV);
+        set_mirror(&mut s, json!(mirror));
+        let whole = frozen(&s);
+        // A recut of one part lands where the whole cut put it: the line
+        // is the job's (or its group's), not the part's own.
+        let one = frozen_only(&s, &[b]);
+        let (in_whole, alone) = (
+            bbox(&cuts_of(&whole.steps[0], b)),
+            bbox(&cuts_of(&one.steps[0], b)),
+        );
+        assert!(
+            near(in_whole, alone, 1e-3),
+            "{mirror}: {in_whole:?} vs {alone:?}"
+        );
+        // And it is not where the right-way-round cut puts it.
+        let plain = bbox(&cuts_of(
+            &{
+                set_mirror(&mut s, json!("off"));
+                frozen(&s)
+            }
+            .steps[0],
+            b,
+        ));
+        assert!(!near(plain, alone, 1.0), "{mirror}: it flipped");
+        assert_eq!(
+            one.steps[0].mirror.map(|m| m.key()),
+            Some(mirror),
+            "{mirror}"
+        );
+    }
+}
+
+#[test]
+fn a_step_cut_from_the_back_with_nothing_to_cut_never_asks() {
+    let d = dirs();
+    let mut s = session(&d);
+    place(&mut s, "ell", ELL, 10.0, 10.0);
+    // Step 2 on iron-on, empty: nothing in it is mirrored.
+    let two = add_step(&mut s, &[]);
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": HTV, "step": two }),
+    );
+    let facts = mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
+    assert!(!facts.asks());
+    assert!(facts.back.is_empty());
+    let sent = run(&mut s, "job.send", json!({}));
+    assert_eq!(sent["state"], "done", "{sent}");
+}
+
+#[test]
+fn test_patterns_alone_never_ask_or_say_mirrored() {
+    let d = dirs();
+    let mut s = session(&d);
+    let pattern = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "tests": ["peel", "force_ladder"] }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    material(&mut s, HTV);
+    // Only test patterns: nothing to mirror, nothing asked.
+    let facts = mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
+    assert!(!facts.asks());
+    // With a design, the job asks; a test cut on its own still does not.
+    place(&mut s, "ell", ELL, 150.0, 10.0);
+    assert_eq!(refusal(&mut s, "job.send", json!({})), mirror::CHOOSE_FIRST);
+    let one = frozen_only(&s, &[pattern]);
+    assert!(one.steps.iter().all(|st| st.mirror.is_none()));
+    let sent = run(&mut s, "job.send", json!({ "ids": [pattern] }));
+    assert_ne!(sent["state"], Value::Null, "{sent}");
+    // Cut on its own, it is left out until it is put back.
+    run(&mut s, "job.put_back", json!({}));
+    // A mirrored job: the ladder runs are cut the right way round and
+    // their checks say nothing of mirroring.
+    set_mirror(&mut s, json!("layout"));
+    let job = frozen(&s);
+    let ladder: Vec<&FrozenStep> = job.steps.iter().filter(|st| st.ladder.is_some()).collect();
+    assert!(!ladder.is_empty(), "the force ladder runs");
+    assert!(ladder.iter().all(|st| st.mirror.is_none()));
+    for (i, st) in job.steps.iter().enumerate() {
+        let c = check::build(
+            CheckReason::Start,
+            &job,
+            "File Output",
+            true,
+            i,
+            &Setup::default(),
+        );
+        assert_eq!(c.mirror.is_some(), st.ladder.is_none(), "{}", st.step.name);
+    }
 }

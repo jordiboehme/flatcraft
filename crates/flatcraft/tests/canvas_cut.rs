@@ -417,8 +417,9 @@ fn a_weld_whose_member_moved_alone_shows_its_shapes_until_built_again() {
 /// ones in front, so a cold build of their cut geometry takes longer than
 /// a frame may. The material was never cut (an empty cut log), so the Job
 /// card's test cut looks for room on the mat too. No frame builds any of
-/// it: not the canvas, not the import report, not the iron-on reminder in
-/// Cut, not the troubleshooter's checklist.
+/// it: not the canvas, not the import report, not the Cut workspace with
+/// material cut from the back (its mirror question and flip), not the
+/// troubleshooter's checklist.
 #[test]
 fn no_frame_builds_the_cut_geometry_of_400_visible_outlines() {
     use flatcraft_engine::troubleshoot::Symptom;
@@ -501,14 +502,14 @@ fn no_frame_builds_the_cut_geometry_of_400_visible_outlines() {
     app_mut(&mut h).ui.prepare.report = Some(card.expect("an import report"));
     stale(&s);
     frames(&mut h, "import report");
-    // The iron-on reminder in Cut.
+    // Cut, with material cut from the back: the mirror question.
     exec(
         &s,
         "job.set_material",
         json!({ "id": "heat-transfer-vinyl" }),
     );
     app_mut(&mut h).ui.workspace = Workspace::Cut;
-    frames(&mut h, "iron-on reminder");
+    frames(&mut h, "Cut with iron-on");
     // The troubleshooter's checklist.
     stale(&s);
     let ts = &mut app_mut(&mut h).ui.troubleshoot;

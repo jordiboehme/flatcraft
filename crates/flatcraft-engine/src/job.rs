@@ -1337,8 +1337,15 @@ impl JobInput {
     /// step from [`JobInput::for_step`].
     pub fn from_parts(doc: &Document, plotter: PlotterProfile, material: &MaterialProfile) -> Self {
         let material = material.for_plotter(&plotter.id);
-        let mirror =
+        let mut mirror =
             crate::mirror::MirrorFacts::of(doc, |id| id == material.id && material.cut_from_back);
+        mirror.materials = doc
+            .job
+            .steps
+            .iter()
+            .filter(|s| s.material_id == material.id)
+            .map(|s| (s.id, material.name.clone()))
+            .collect();
         let auto_layouts: std::collections::BTreeMap<_, _> = doc
             .groups
             .iter()
@@ -1391,7 +1398,10 @@ impl JobInput {
                 any = true;
             }
         }
-        if flip.steps.contains(&self.job.primary().id) {
+        // Marked mirrored only when something of it flipped: a run of
+        // test patterns alone (a ladder run, a test cut on its own) is
+        // cut the right way round.
+        if any && flip.steps.contains(&self.job.primary().id) {
             self.cut_mirror = Some(flip.mirror);
         }
         if any {

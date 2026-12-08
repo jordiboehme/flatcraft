@@ -833,6 +833,12 @@ fn mirror(input: &JobInput) -> Item {
         .collect();
     let n = cut.len();
     let hot = !facts.back.is_empty();
+    // The materials named: those of the steps cut from the back, and of
+    // the steps whose objects are mirrored by hand.
+    let (back_name, back_several) = facts
+        .material_names(&facts.back)
+        .unwrap_or_else(|| (input.material.name.clone(), false));
+    let back_is = if back_several { "are" } else { "is" };
     let ids = |f: &dyn Fn(&JobObject) -> bool| -> Vec<u64> {
         cut.iter().filter(|o| f(o)).map(|o| o.id.0).collect()
     };
@@ -885,8 +891,8 @@ fn mirror(input: &JobInput) -> Item {
     if facts.asks() {
         it.likely = true;
         it.message = format!(
-            "{} is cut from the back, and FlatCraft does not know yet how to mirror it. Pick Whole layout in the Cut bar's Mirror group, or Each group in place for designs on separate scraps.",
-            input.material.name
+            "{back_name} {back_is} cut from the back, and FlatCraft does not know yet how to mirror {}. Pick Whole layout in the Cut bar's Mirror group, or Each group in place for designs on separate scraps.",
+            if back_several { "them" } else { "it" }
         );
         it.object_ids = ids(&|o| facts.back.contains(&o.step));
         it.fixes.push(set_mirror(
@@ -940,8 +946,7 @@ fn mirror(input: &JobInput) -> Item {
         let k = plain_back.len();
         it.likely = true;
         it.message = format!(
-            "{} is cut from the back, but Mirror is Off, so {} {} backwards when you iron {} on. Pick Whole layout in the Cut bar's Mirror group.",
-            input.material.name,
+            "{back_name} {back_is} cut from the back, but Mirror is Off, so {} {} backwards when you iron {} on. Pick Whole layout in the Cut bar's Mirror group.",
             if k == n && n == 1 {
                 "the object".to_string()
             } else {
@@ -972,12 +977,20 @@ fn mirror(input: &JobInput) -> Item {
     }
     // Mirrored by hand on a material that is cut the right way round:
     // the whole layout goes back as one group, in place.
+    let hand_steps: std::collections::BTreeSet<_> = cut
+        .iter()
+        .filter(|o| by_hand.contains(&o.id.0))
+        .map(|o| o.step)
+        .collect();
+    let (plain_name, plain_several) = facts
+        .material_names(&hand_steps)
+        .unwrap_or_else(|| (input.material.name.clone(), false));
     let m = by_hand.len();
     it.likely = true;
     it.message = format!(
-        "{m} of {n} {} mirrored. {} is not cut from the back, so a mirrored design comes out backwards.",
+        "{m} of {n} {} mirrored. {plain_name} {} not cut from the back, so a mirrored design comes out backwards.",
         if m == 1 { "is" } else { "are" },
-        input.material.name
+        if plain_several { "are" } else { "is" },
     );
     let design: Vec<&JobObject> = input
         .objects
@@ -1014,7 +1027,7 @@ fn mirror(input: &JobInput) -> Item {
     let description = format!(
         "Mirrors the whole layout ({}{extra}) back as one group, in place, so the design reads right on {}. A second click changes nothing. Undo takes it back.",
         objects(design.len()),
-        input.material.name
+        plain_name
     );
     group_back(input, &mut it, &design, "Mirror back", description);
     it
@@ -1072,6 +1085,9 @@ fn group_back(
     }
 }
 
+/// The shown test patterns the design would land on when it flips left
+/// and right as one group across the middle of its combined box, which
+/// stays in place (the mirror fix). Touching is fine.
 fn patterns_in_the_way(input: &JobInput, design: &[&JobObject]) -> Vec<u64> {
     let boxes: Vec<Rect> = design
         .iter()

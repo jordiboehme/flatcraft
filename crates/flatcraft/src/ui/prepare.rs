@@ -2290,6 +2290,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let all_steps_shown = app.ui.prepare.all_steps_shown;
     let picks = app.ui.cut.machine_pick.clone();
     let cached = app.ui.cut.machine_cache.take();
+    let flip_cached = app.ui.cut.flip_cache.take();
     // A choice made under the lock whose jobs are still to be read.
     let mut fresh_choice = None;
     let runner;
@@ -2617,12 +2618,22 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         let exports = plotter
             .as_ref()
             .is_some_and(|p| matches!(p.protocol, flatcraft_device::Protocol::Export { .. }));
+        // Worked out once per document state, profiles and plotter: it
+        // measures every object's cut box.
         let cut_flip = match &plotter {
-            Some(p) if want_job && in_cut && !exports => flatcraft_engine::mirror::cut_flip(
-                &st.document,
-                &mirror,
-                flatcraft_engine::commands::knife_for(&s.profiles, &p.id),
-            ),
+            Some(p) if want_job && in_cut && !exports => {
+                let key = (doc_id, st.revision(), s.profiles.revision(), p.id.clone());
+                let flip = match flip_cached {
+                    Some((k, flip)) if k == key => flip,
+                    _ => flatcraft_engine::mirror::cut_flip(
+                        &st.document,
+                        &mirror,
+                        flatcraft_engine::commands::knife_for(&s.profiles, &p.id),
+                    ),
+                };
+                app.ui.cut.flip_cache = Some((key, flip.clone()));
+                flip
+            }
             _ => None,
         };
         let mirrored_twice = if in_cut && !exports {

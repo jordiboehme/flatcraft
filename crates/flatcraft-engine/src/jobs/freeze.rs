@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use flatcraft_core::document::{Document, ObjectId, Step, Tool, WeedSettings};
+use flatcraft_core::document::{Document, ObjectId, Step, StepId, Tool, WeedSettings};
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::test_pattern::PatternTest;
 use flatcraft_device::gpgl::CheckedJob;
@@ -73,6 +73,21 @@ pub fn freeze(
     let (media, _) = effective_media(&profile, &doc.job)?;
     let (mat_id, mat) = (media.id.clone(), media.name.clone());
     let mut page_mm = (0.0, 0.0);
+    // Mirror for iron-on: one flip for the whole job, worked out on the
+    // whole document the right way round, before a one-off send narrows
+    // it, so a recut of a part lands where the whole cut puts it. An
+    // export is written the right way round: the other app mirrors it.
+    let facts = crate::mirror::MirrorFacts::from_profiles(&doc, &s.profiles);
+    let export = matches!(profile.protocol, Protocol::Export { .. });
+    let flip = if export {
+        None
+    } else {
+        crate::mirror::cut_flip(
+            &doc,
+            &facts,
+            crate::commands::knife_for(&s.profiles, &profile.id),
+        )
+    };
 
     let tests_alone = match only {
         Some(ids) => job::restrict(
@@ -149,21 +164,6 @@ pub fn freeze(
         None
     };
     let step_seed = whole.clone().or_else(|| seed.clone());
-    // Mirror for iron-on: one flip for the whole job, worked out on the
-    // document (of the selection, for a one-off send) the right way
-    // round. An export is written the right way round: the other app
-    // mirrors it.
-    let facts = crate::mirror::MirrorFacts::from_profiles(&doc, &s.profiles);
-    let export = matches!(profile.protocol, Protocol::Export { .. });
-    let flip = if export {
-        None
-    } else {
-        crate::mirror::cut_flip(
-            &doc,
-            &facts,
-            crate::commands::knife_for(&s.profiles, &profile.id),
-        )
-    };
     let run = with_ladder(&doc, run, profile.force_range)?;
     let mut steps = Vec::with_capacity(run.len());
     let mut layers = Vec::new();
@@ -188,12 +188,21 @@ pub fn freeze(
         let plain = JobInput::for_step(doc, step.id, profile.clone(), &material)
             .with_seed(step_seed.clone())
             .with_mirror(facts.clone());
-        let mirror = facts.applied(step.id);
         // The start check's drawing shows the design as Prepare does.
         let drawing = thumbnail.is_none().then(|| plain.clone());
         let input = match &flip {
             Some(f) => plain.flipped(f),
             None => plain,
+        };
+        // How the run is cut: as flipped (a run of test patterns alone,
+        // like a force ladder run, is never mirrored); on an export, how
+        // the other app should mirror it.
+        let mirror = if export {
+            facts
+                .applied(step.id)
+                .filter(|_| r.ladder.is_none() && !only_patterns(doc, step.id))
+        } else {
+            input.cut_mirror
         };
         let material = input.material.clone();
         let tool = ToolLine::of(
@@ -534,6 +543,18 @@ fn with_ladder(
         }
     }
     Ok(out)
+}
+
+/// True when step `step` of `doc` has nothing to cut but test patterns
+/// (and bridges): nothing of it is ever mirrored.
+fn only_patterns(doc: &Document, step: StepId) -> bool {
+    let left = crate::offset::links::left_out(doc);
+    !doc.objects.iter().any(|o| {
+        o.step == step
+            && o.bridge.is_none()
+            && o.test_pattern.is_none()
+            && crate::offset::links::is_cut(o, &left)
+    })
 }
 
 /// The name of a one-off send of the job named `name`.

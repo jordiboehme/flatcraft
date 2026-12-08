@@ -157,6 +157,10 @@ impl std::fmt::Debug for PlanWorker {
 /// the steps are worked out for.
 pub type EstimateKey = (u64, u64, u64);
 
+/// What the flip of a cut is worked out from: the document, its revision
+/// (the mirror answer is in it), the profiles' revision and the plotter.
+pub type FlipKey = (u64, u64, u64, String);
+
 /// The input of every step of one document state, in cut order, for the
 /// time of each step ([`Estimates`]).
 #[derive(Debug, Clone)]
@@ -513,6 +517,10 @@ pub struct CutState {
         super::cut_bar::ChoiceKey,
         Arc<super::cut_bar::MachineChoice>,
     )>,
+    /// The flip of the last snapshot's cut and what it was worked out
+    /// from (document, its revision, the profiles' revision, the
+    /// plotter): worked out again only when that changed.
+    pub flip_cache: Option<(FlipKey, Option<flatcraft_engine::mirror::CutFlip>)>,
     /// Cut the test's one-off send, left for the next frame of the Cut
     /// workspace: the document and the objects to cut. It fires once, with
     /// Cut selected only's own gate, for its own document only
@@ -549,6 +557,7 @@ impl Default for CutState {
             sent_at: None,
             machine_pick: HashMap::new(),
             machine_cache: None,
+            flip_cache: None,
             pending_selected: None,
             estimates: Estimates::default(),
         }
@@ -1599,6 +1608,8 @@ pub fn export_text(snap: &Snapshot) -> String {
 
 /// The title of the mirror question card.
 pub const MIRROR_TITLE: &str = "Mirror";
+/// The question card's line on an export machine.
+pub const MIRROR_EXPORT_NOTE: &str = "This machine writes a file for another app, and the file is written the right way round. Your answer is what to set in that app before you cut.";
 /// The card of that title.
 pub const MIRROR_TITLE_CARD: &str = "Material cut from the back, like iron-on vinyl, lies face down on the mat, so its cut must be flipped left to right to read right once ironed on. The Prepare canvas stays the right way round: only the cut is flipped. The Cut bar's Mirror group changes the answer any time.";
 
@@ -1635,12 +1646,20 @@ fn mirror_cards(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Acti
                 why: None,
             })
             .collect();
-        if let Some(i) = blocks::hint_card(
+        let note = export_machine(snap).then_some(MIRROR_EXPORT_NOTE);
+        let title_card = if note.is_some() {
+            super::cut_bar::MIRROR_EXPORT_CARD
+        } else {
+            MIRROR_TITLE_CARD
+        };
+        if let Some(i) = blocks::hint_card_with(
             ui,
             t,
             None,
-            Some((MIRROR_TITLE, MIRROR_TITLE_CARD)),
+            Some((MIRROR_TITLE, title_card)),
             mirror::QUESTION,
+            note,
+            false,
             &buttons,
         ) {
             actions.push(super::cut_bar::set_mirror(snap, choices[i].0));
@@ -2498,9 +2517,6 @@ pub fn selected_gate(_st: &CutState, snap: &Snapshot) -> Result<(), &'static str
     if snap.material.is_none() {
         return Err(NO_MATERIAL);
     }
-    if snap.mirror.asks() {
-        return Err(flatcraft_engine::mirror::CHOOSE_FIRST);
-    }
     if p.transport == TransportSpec::Simulator {
         return Err(SIMULATOR_WHOLE);
     }
@@ -2556,6 +2572,25 @@ pub fn selected_gate(_st: &CutState, snap: &Snapshot) -> Result<(), &'static str
                         })
                 }),
         ));
+    }
+    // It waits for the mirror answer only when it cuts something a
+    // mirror flips: test patterns alone never flip.
+    let flips = |o: &super::prepare::ObjView| {
+        o.test_pattern.is_none()
+            && !o.is_bridge()
+            && snap
+                .mirror
+                .back
+                .contains(&flatcraft_core::document::StepId(o.step))
+    };
+    if snap.mirror.choice.is_none()
+        && snap
+            .objects
+            .iter()
+            .filter(|o| keep.contains(&o.id) && o.cut_when_selected())
+            .any(flips)
+    {
+        return Err(flatcraft_engine::mirror::CHOOSE_FIRST);
     }
     Ok(())
 }

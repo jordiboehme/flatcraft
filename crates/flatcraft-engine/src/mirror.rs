@@ -56,30 +56,75 @@ pub struct MirrorFacts {
     pub back: BTreeSet<StepId>,
     /// Every step of the job, in cut order.
     pub steps: Vec<StepId>,
+    /// The name of each step's material, where it is known.
+    pub materials: BTreeMap<StepId, String>,
 }
 
 impl MirrorFacts {
     /// The facts of `doc`'s job, with `cut_from_back` telling for a
-    /// material id whether it is cut from the back.
+    /// material id whether it is cut from the back. A step counts as cut
+    /// from the back only when it has something to cut that a mirror
+    /// flips: a shown, cut object that is no test pattern and no bridge.
+    /// An empty step, or one with only test patterns, never asks.
     pub fn of(doc: &Document, cut_from_back: impl Fn(&str) -> bool) -> Self {
+        let left = crate::offset::links::left_out(doc);
+        let holds = |step: StepId| {
+            doc.objects.iter().any(|o| {
+                o.step == step
+                    && o.bridge.is_none()
+                    && o.test_pattern.is_none()
+                    && crate::offset::links::is_cut(o, &left)
+            })
+        };
         Self {
             choice: doc.job.mirror,
             back: doc
                 .job
                 .steps
                 .iter()
-                .filter(|s| s.tool == Tool::Blade && cut_from_back(&s.material_id))
+                .filter(|s| s.tool == Tool::Blade && cut_from_back(&s.material_id) && holds(s.id))
                 .map(|s| s.id)
                 .collect(),
             steps: doc.job.steps.iter().map(|s| s.id).collect(),
+            materials: BTreeMap::new(),
         }
     }
 
     /// [`MirrorFacts::of`] with the materials of `profiles`.
     pub fn from_profiles(doc: &Document, profiles: &ProfileStore) -> Self {
-        Self::of(doc, |id| {
+        let mut facts = Self::of(doc, |id| {
             profiles.material(id).is_ok_and(|m| m.cut_from_back)
-        })
+        });
+        facts.materials = doc
+            .job
+            .steps
+            .iter()
+            .filter_map(|s| Some((s.id, profiles.material(&s.material_id).ok()?.name)))
+            .collect();
+        facts
+    }
+
+    /// The names of the materials of `steps`, each once, in cut order
+    /// ("Heat transfer vinyl (smooth) and Flock"), and whether there are
+    /// several; `None` when none is known.
+    pub fn material_names<'a>(
+        &self,
+        steps: impl IntoIterator<Item = &'a StepId>,
+    ) -> Option<(String, bool)> {
+        let wanted: BTreeSet<StepId> = steps.into_iter().copied().collect();
+        let mut names: Vec<&str> = Vec::new();
+        for id in self.steps.iter().filter(|id| wanted.contains(id)) {
+            if let Some(n) = self.materials.get(id)
+                && !names.contains(&n.as_str())
+            {
+                names.push(n);
+            }
+        }
+        match names.as_slice() {
+            [] => None,
+            [one] => Some(((*one).to_string(), false)),
+            [rest @ .., last] => Some((format!("{} and {last}", rest.join(", ")), true)),
+        }
     }
 
     /// True while the question is open: a step is cut from the back and

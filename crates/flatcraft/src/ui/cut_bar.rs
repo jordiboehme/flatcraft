@@ -277,7 +277,7 @@ fn signature(snap: &Snapshot) -> u64 {
 fn group(ui: &mut Ui, mode: Mode, g: BarGroup, cx: &mut BarCx) {
     if matches!(mode, Mode::Collapsed | Mode::List) {
         let resp = groups::tile_of(ui, g.id(), g.icon(), g.title(), CUT_TOOLS_ROW);
-        groups::card(&resp, g.title(), g.card(), None, false);
+        groups::card(&resp, g.title(), card_of(g, cx.snap), None, false);
         list_popup(&resp, |ui| {
             fields(ui, Mode::List, g, cx);
             // Show's list is its switches, shown already.
@@ -303,7 +303,7 @@ fn group(ui: &mut Ui, mode: Mode, g: BarGroup, cx: &mut BarCx) {
             .rect;
         let resp = groups::footer_button(ui, g.id(), footer_title(g, cx.snap), top.width());
         set_name(ui, &resp, &footer_name(g));
-        groups::card(&resp, g.title(), g.card(), None, false);
+        groups::card(&resp, g.title(), card_of(g, cx.snap), None, false);
         list_popup(&resp, |ui| footer_list(ui, g, cx));
     });
 }
@@ -1010,6 +1010,27 @@ pub fn bar_number(
 
 /// The Mirror group's card.
 pub const MIRROR_CARD: &str = "How the cut is mirrored (flipped left to right) for material cut from the back, like iron-on vinyl, which lies face down on the mat. The Prepare canvas stays the right way round: only the cut is flipped, as you see in the cut preview here. Click for what the job's materials need.";
+
+/// The Mirror group's card on an export machine: its file is written the
+/// right way round.
+pub const MIRROR_EXPORT_CARD: &str = "How material cut from the back, like iron-on vinyl, is mirrored (flipped left to right). This machine writes a file for another app, and the file is written the right way round: turn on Mirror in that app before you cut. The Prepare canvas stays the right way round.";
+
+/// True when the snapshot's machine writes a file for another app.
+fn exports(snap: &Snapshot) -> bool {
+    snap.plotter
+        .as_ref()
+        .is_some_and(|p| matches!(p.protocol, Protocol::Export { .. }))
+}
+
+/// The card of a group's footer and tile for `snap`: Mirror says on an
+/// export machine that the file is not flipped.
+pub fn card_of(g: BarGroup, snap: &Snapshot) -> &'static str {
+    if g == BarGroup::Mirror && exports(snap) {
+        MIRROR_EXPORT_CARD
+    } else {
+        g.card()
+    }
+}
 
 /// The footer of the Mirror group while nobody chose yet.
 pub const CHOOSE_ONE: &str = "Choose one";

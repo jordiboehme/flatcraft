@@ -355,3 +355,82 @@ fn mirrored_twice_shows_an_info_line_in_cut() {
     h.run_plan();
     assert!(!shows(&h, &mirror::twice_line(1)));
 }
+
+#[test]
+fn an_export_machine_says_its_file_is_not_flipped() {
+    let (_d, s, mut h, _) = iron_on_ell("heat-transfer-vinyl");
+    no_tooltip_delay(&mut h);
+    run(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "cricut-design-space-svg" }),
+    );
+    to_cut(&mut h);
+    // It still asks, and says the file is written the right way round.
+    assert!(shows(&h, mirror::QUESTION));
+    assert!(shows(&h, flatcraft::ui::cut::MIRROR_EXPORT_NOTE));
+    // Nothing is flipped in Cut.
+    run(&s, "job.set_mirror", json!({ "mirror": "layout" }));
+    h.run_plan();
+    assert!(snapshot(&mut h).cut_flip.is_none());
+    // The group's card says so too.
+    let snap = snapshot(&mut h);
+    assert_eq!(
+        cut_bar::card_of(BarGroup::Mirror, &snap),
+        cut_bar::MIRROR_EXPORT_CARD
+    );
+    assert!(!cut_bar::MIRROR_EXPORT_CARD.contains("cut preview"));
+    let at = h
+        .get_by_label(&cut_bar::footer_name(BarGroup::Mirror))
+        .rect()
+        .center();
+    h.hover_at(at);
+    wait(&mut h, "the export card", |h| {
+        shows(h, cut_bar::MIRROR_EXPORT_CARD)
+    });
+}
+
+#[test]
+fn a_test_cut_on_its_own_never_waits_for_the_answer() {
+    let (_d, s, mut h, ell) = iron_on_ell("heat-transfer-vinyl");
+    let pattern = run(&s, "tools.test_patterns", json!({ "tests": ["peel"] }))["id"]
+        .as_u64()
+        .unwrap();
+    to_cut(&mut h);
+    let gate = |h: &mut AppHarness| {
+        let snap = snapshot(h);
+        flatcraft::ui::cut::selected_gate(&app(h).ui.cut, &snap)
+    };
+    run(&s, "object.select", json!({ "ids": [pattern] }));
+    h.run_plan();
+    assert_ne!(gate(&mut h), Err(mirror::CHOOSE_FIRST));
+    run(&s, "object.select", json!({ "ids": [ell] }));
+    h.run_plan();
+    assert_eq!(gate(&mut h), Err(mirror::CHOOSE_FIRST));
+}
+
+#[test]
+fn the_simulation_draws_and_plays_the_flipped_cut() {
+    let (_d, s, mut h, _) = iron_on_ell("heat-transfer-vinyl");
+    run(&s, "job.set_mirror", json!({ "mirror": "layout" }));
+    to_cut(&mut h);
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::ShowSimulation]);
+    h.run_plan();
+    assert!(app(&h).ui.cut.sim_view);
+    let start = Instant::now();
+    let run = loop {
+        let snap = snapshot(&mut h);
+        if let Some(Ok(c)) = app(&h).ui.cut.sim.current(&snap) {
+            break c.run.clone();
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "no simulation");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let snap = snapshot(&mut h);
+    // It plays the flipped cut, and the objects under the knife are drawn
+    // flipped with it (the same flip as the plan's).
+    assert_eq!(run.job.cut_mirror, Some(Mirror::Layout));
+    assert!(snap.cut_flip.is_some(), "the objects under the knife flip");
+}
