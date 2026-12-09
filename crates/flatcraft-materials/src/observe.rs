@@ -257,6 +257,19 @@ pub fn observations_except(
     key: &PoolKey,
     exclude_product: Option<&str>,
 ) -> Pool {
+    let exclude: Vec<&str> = exclude_product.into_iter().collect();
+    observations_without(ctx, material, key, &exclude)
+}
+
+/// As [`observations`], but without the cuts of every material in
+/// `exclude` (own cuts count for their canonical id). They are left out
+/// before the caps.
+pub fn observations_without(
+    ctx: &ObsContext,
+    material: &MaterialRef,
+    key: &PoolKey,
+    exclude: &[&str],
+) -> Pool {
     let reference = Measures::of(material);
     let has_reference = reference.thickness.is_some() || reference.grammage.is_some();
     let is_type = material.kind == Kind::Type;
@@ -277,7 +290,7 @@ pub fn observations_except(
 
     for rec in ctx.own {
         let picked = ctx.materials.canonical(&rec.local.material);
-        if exclude_product == Some(picked) {
+        if exclude.contains(&picked) {
             continue;
         }
         let cut_material = ctx
@@ -321,7 +334,7 @@ pub fn observations_except(
             } else {
                 r.product.as_deref() == Some(material.id.as_str())
             };
-            if !belongs || (exclude_product.is_some() && r.product.as_deref() == exclude_product) {
+            if !belongs || r.product.as_deref().is_some_and(|p| exclude.contains(&p)) {
                 continue;
             }
             let cut_material = match &r.product {

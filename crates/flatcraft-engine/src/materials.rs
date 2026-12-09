@@ -12,7 +12,8 @@ use flatcraft_materials::layers::MaterialRef;
 use flatcraft_materials::model::MachineFile;
 use flatcraft_materials::observe::PoolKey;
 use flatcraft_materials::resolved::{
-    FitInput, NO_DATA, Ranges, Values, join_notes, pool_weights, start_key, suggestion_for,
+    FitInput, NO_DATA, Ranges, Values, join_notes, pool_weights, start_key, start_of,
+    suggestion_for, suggestion_from_start,
 };
 use flatcraft_materials::setting::{SettingQuery, SettingState, choose_pool, other_pool_note};
 use flatcraft_materials::suggest::Suggestion;
@@ -316,12 +317,23 @@ impl Session {
         }
 
         let mut shown = self.suggestion_in(&m, &t, &key).map(|s| (s, None));
-        if shown.is_none() && (step.blade_setting.is_some() || step.passes.is_some()) {
-            // The step's pool knows nothing: show the main pool's value.
-            let main = self.pool_of(&m, &t, None, None);
-            if main != key {
-                let note = other_pool_note(&key, &main);
-                shown = self.suggestion_in(&m, &t, &main).map(|s| (s, Some(note)));
+        if shown.is_none()
+            && (step.blade_setting.is_some() || step.passes.is_some())
+            && let Some(start) = start_of(&m, t.file, &t.blade)
+        {
+            // The step's pool knows nothing: that pool starts from the start
+            // value, never from another pool's cuts or setting.
+            let start_pool = PoolKey {
+                blade: start.blade.clone(),
+                depth: start.blade_depth,
+                passes: start.passes,
+                intent: m.facts.cut_intent,
+            };
+            if start_pool != key {
+                let log = self.cut_log();
+                let note = other_pool_note(&key, &start_pool);
+                shown = suggestion_from_start(&self.fit_input(&log, &t), &m, &key, start)
+                    .map(|s| (s, Some(note)));
             }
         }
         let values = match shown {

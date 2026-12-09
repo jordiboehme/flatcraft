@@ -34,12 +34,24 @@ fn machine(s: &Session) -> MachineId {
 
 /// A rated send of copy paper at blade 2, speed 5, one pass.
 fn result_line(id: &str, machine_id: &str, force: u8, result: &str, at: &str) -> Value {
+    result_line_at(id, machine_id, 2, force, result, at)
+}
+
+/// A rated send of copy paper at blade `depth`, speed 5, one pass.
+fn result_line_at(
+    id: &str,
+    machine_id: &str,
+    depth: u8,
+    force: u8,
+    result: &str,
+    at: &str,
+) -> Value {
     json!({
         "kind": "result",
         "record": {
             "schema": 1, "app": "0.1.0", "type": "copy-paper",
             "machine": CAMEO, "mapping": "2026-11-30", "blade": "silhouette-ratchet",
-            "blade_depth": 2, "cut_intent": "through", "date": "2026-12",
+            "blade_depth": depth, "cut_intent": "through", "date": "2026-12",
             "origin": "send",
             "cut": [{ "speed": 5, "force": force, "passes": 1, "result": result }],
         },
@@ -192,9 +204,10 @@ fn the_step_pool_key_follows_blade_setting_and_passes() {
         p.note.as_deref(),
         Some("No cuts with blade 3 yet. Showing the blade 2 value.")
     );
+    // Blade 3's own pool, starting from the start value.
     assert_eq!(
-        (p.speed, p.force, p.blade_depth, p.source),
-        (5, 10, Some(2), ValueSource::Suggestion)
+        (p.speed, p.force, p.passes, p.blade_depth, p.source),
+        (5, 10, 1, Some(3), ValueSource::Suggestion)
     );
 
     let mut two_passes = step("copy-paper");
@@ -204,7 +217,7 @@ fn the_step_pool_key_follows_blade_setting_and_passes() {
         p.note.as_deref(),
         Some("No cuts with 2 passes yet. Showing the 1 pass value.")
     );
-    assert_eq!((p.force, p.passes), (10, 1));
+    assert_eq!((p.force, p.passes, p.blade_depth), (10, 2, Some(2)));
 
     // The start value's own pool needs no note.
     let mut blade_2 = step("copy-paper");
@@ -360,4 +373,43 @@ fn no_data_resolves_with_the_range_lows() {
     );
     assert_eq!(p.note.as_deref(), Some(NO_DATA));
     assert_eq!(NO_DATA, "No data yet. Every legend starts with a test cut.");
+}
+
+#[test]
+fn a_step_pool_without_data_starts_from_the_start_value_not_another_setting() {
+    let d = dirs();
+    let s = session(&d);
+    let m = machine(&s);
+    // Your setting at blade 1, well away from the start value (blade 2, 10).
+    append_lines(
+        &d,
+        &[result_line_at(
+            "r1",
+            &m.0,
+            1,
+            20,
+            "worked",
+            "2026-12-01T10:00:00Z",
+        )],
+    );
+    let cameo = plotter(&s, CAMEO);
+    let p = s
+        .resolve_material(&step("copy-paper"), &cameo, Some(&m))
+        .unwrap();
+    assert_eq!(
+        (p.force, p.blade_depth, p.source),
+        (20, Some(1), ValueSource::Setting)
+    );
+
+    let mut blade_3 = step("copy-paper");
+    blade_3.blade_setting = Some(3);
+    let p = s.resolve_material(&blade_3, &cameo, Some(&m)).unwrap();
+    assert_eq!(
+        (p.speed, p.force, p.passes, p.blade_depth, p.source),
+        (5, 10, 1, Some(3), ValueSource::Suggestion)
+    );
+    assert_eq!(
+        p.note.as_deref(),
+        Some("No cuts with blade 3 yet. Showing the blade 2 value.")
+    );
 }

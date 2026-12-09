@@ -13,8 +13,8 @@ use crate::facts::{CornerModeSpec, CutIntent, MatTack, MaterialGroup};
 use crate::fit::{Posterior, Prior, product_prior, start_in_key, starts_prior};
 use crate::layers::{Kind, MaterialRef, Materials};
 use crate::mapping::Mapping;
-use crate::model::MachineFile;
-use crate::observe::{ObsContext, PoolKey, observations, observations_except};
+use crate::model::{MachineFile, Start};
+use crate::observe::{ObsContext, PoolKey, observations, observations_without};
 use crate::record::{CutResult, OwnRecord};
 use crate::suggest::{SuggestInput, Suggestion, suggest};
 
@@ -218,18 +218,27 @@ pub fn pool_weights(
         .collect()
 }
 
-/// The pool of the material's start value on `machine` with `blade` (else
-/// its first start value on that machine).
+/// The material's start value on `machine` with `blade` (else its first
+/// start value on that machine).
+pub fn start_of<'a>(
+    material: &'a MaterialRef,
+    machine: &MachineFile,
+    blade: &str,
+) -> Option<&'a Start> {
+    let on_machine = || material.start.iter().filter(|s| s.machine == machine.id);
+    on_machine()
+        .find(|s| s.blade == blade)
+        .or_else(|| on_machine().next())
+}
+
+/// The pool of [`start_of`].
 pub fn start_key(
     material: &MaterialRef,
     machine: &MachineFile,
     blade: &str,
     intent: CutIntent,
 ) -> Option<PoolKey> {
-    let on_machine = || material.start.iter().filter(|s| s.machine == machine.id);
-    let s = on_machine()
-        .find(|s| s.blade == blade)
-        .or_else(|| on_machine().next())?;
+    let s = start_of(material, machine, blade)?;
     Some(PoolKey {
         blade: s.blade.clone(),
         depth: s.blade_depth,
@@ -238,51 +247,104 @@ pub fn start_key(
     })
 }
 
-/// The suggestion for `material` in the pool `key` on the input's machine,
-/// with the hierarchy of Part 3: a type uses its start values as the prior;
-/// a product uses its type's fit without the product's cuts, widened, times
-/// the product's own start values. `None` is "No data yet".
-pub fn suggestion_for(
+/// How far the parent chain is followed (the `based_on` chain plus the type).
+const MAX_PARENTS: usize = 10;
+
+/// The parent a material borrows from: the product it is based on, else
+/// its type. A type has none.
+fn parent_of(materials: &Materials, material: &MaterialRef) -> Option<MaterialRef> {
+    if material.kind == Kind::Type {
+        return None;
+    }
+    material
+        .parent
+        .as_deref()
+        .and_then(|p| materials.material(p))
+        .filter(|p| p.id != material.id)
+        .or_else(|| materials.material(&material.type_id))
+}
+
+fn prior_at(
     input: &FitInput,
     material: &MaterialRef,
     key: &PoolKey,
-) -> Option<Suggestion> {
-    let ctx = input.ctx();
-    let materials = input.materials;
+    exclude: &[&str],
+    depth: usize,
+) -> Prior {
     let mut normals = Vec::new();
     if material.start_own {
         normals.extend(starts_prior(
-            materials,
+            input.materials,
             material.start.iter().filter(|s| start_in_key(s, key)),
         ));
     }
-    if material.kind == Kind::Product
-        && let Some(type_ref) = materials.material(&material.type_id)
+    if depth < MAX_PARENTS
+        && let Some(parent) = parent_of(input.materials, material)
     {
-        let type_pool = observations_except(&ctx, &type_ref, key, Some(&material.id));
-        let type_starts = starts_prior(
-            materials,
-            type_ref.start.iter().filter(|s| start_in_key(s, key)),
-        );
-        let rated = type_pool
-            .comparable
-            .iter()
-            .any(|o| !o.hidden && o.weight > 0.0 && o.result != CutResult::Other);
-        // A type with nothing in this pool lends nothing: a flat fit would
-        // make up a suggestion from no data.
-        if rated || type_starts.is_some() {
-            let prior = Prior {
-                normals: type_starts.into_iter().collect(),
-            };
-            let fit = Posterior::compute(&type_pool.comparable, &prior);
+        // The parent's fit leaves this material and everything below it out,
+        // so no cut counts twice.
+        let mut without = exclude.to_vec();
+        without.push(&material.id);
+        if let Some(fit) = fit_at(input, &parent, key, &without, depth + 1) {
             normals.push(product_prior(&fit));
         }
     }
-    let pool = observations(&ctx, material, key);
-    let start = material
-        .start
+    Prior { normals }
+}
+
+fn fit_at(
+    input: &FitInput,
+    material: &MaterialRef,
+    key: &PoolKey,
+    exclude: &[&str],
+    depth: usize,
+) -> Option<Posterior> {
+    let prior = prior_at(input, material, key, exclude, depth);
+    let pool = observations_without(&input.ctx(), material, key, exclude);
+    let rated = pool
+        .comparable
         .iter()
-        .find(|s| s.machine == input.machine.id && start_in_key(s, key));
+        .any(|o| !o.hidden && o.weight > 0.0 && o.result != CutResult::Other);
+    // A material with nothing in this pool lends nothing: a flat fit would
+    // make up a suggestion from no data.
+    if !rated && prior.normals.is_empty() {
+        return None;
+    }
+    Some(Posterior::compute(&pool.comparable, &prior))
+}
+
+/// The prior of `material` in the pool `key` (spec Part 3, Priors and
+/// borrowing): its own start values, times its parent's fit (the product it
+/// is based on, else its type) without the cuts of `material` and of
+/// `exclude`, widened by tau. The parent's fit is made the same way.
+pub fn hierarchy_prior(
+    input: &FitInput,
+    material: &MaterialRef,
+    key: &PoolKey,
+    exclude: &[&str],
+) -> Prior {
+    prior_at(input, material, key, exclude, 0)
+}
+
+/// The fit of `material` in the pool `key` with [`hierarchy_prior`],
+/// without the cuts of `exclude`; `None` when nothing is known.
+pub fn hierarchy_fit(
+    input: &FitInput,
+    material: &MaterialRef,
+    key: &PoolKey,
+    exclude: &[&str],
+) -> Option<Posterior> {
+    fit_at(input, material, key, exclude, 0)
+}
+
+fn suggest_with(
+    input: &FitInput,
+    material: &MaterialRef,
+    key: &PoolKey,
+    prior: &Prior,
+    start: Option<&Start>,
+) -> Option<Suggestion> {
+    let pool = observations(&input.ctx(), material, key);
     let force = input
         .machine
         .force
@@ -295,13 +357,44 @@ pub fn suggestion_for(
         .and_then(|a| Mapping::speed(a).ok());
     suggest(&SuggestInput {
         pool: &pool,
-        prior: &Prior { normals },
+        prior,
         start,
         force: force.as_ref(),
         speed: speed.as_ref(),
         key,
         machine_name: input.machine.short_name(),
     })
+}
+
+/// The suggestion for `material` in the pool `key` on the input's machine,
+/// with the hierarchy of Part 3 ([`hierarchy_prior`]). `None` is "No data
+/// yet".
+pub fn suggestion_for(
+    input: &FitInput,
+    material: &MaterialRef,
+    key: &PoolKey,
+) -> Option<Suggestion> {
+    let prior = hierarchy_prior(input, material, key, &[]);
+    let start = material
+        .start
+        .iter()
+        .find(|s| s.machine == input.machine.id && start_in_key(s, key));
+    suggest_with(input, material, key, &prior, start)
+}
+
+/// The suggestion in the pool `key` when that pool knows nothing: the start
+/// value `start` of another pool, as written, with the depth and passes of
+/// `key`.
+pub fn suggestion_from_start(
+    input: &FitInput,
+    material: &MaterialRef,
+    key: &PoolKey,
+    start: &Start,
+) -> Option<Suggestion> {
+    let prior = Prior {
+        normals: starts_prior(input.materials, [start]).into_iter().collect(),
+    };
+    suggest_with(input, material, key, &prior, Some(start))
 }
 
 /// Two quiet lines as one, in order; empty ones left out.

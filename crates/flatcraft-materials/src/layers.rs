@@ -89,8 +89,10 @@ pub struct MaterialRef {
     pub region: Option<String>,
     pub facts: MaterialFacts,
     pub start: Vec<Start>,
-    /// The start values are the material's own (or those of the product it
-    /// is based on), not borrowed from its type.
+    /// The material's own file sets the start values (a type always counts
+    /// as setting its own). When it does not, `start` holds those of the
+    /// product it is based on, else its type's: the fit then gets them
+    /// through the parent's fit, not a second time.
     pub start_own: bool,
     /// A product's type, or the product it is based on. A type has none.
     pub parent: Option<String>,
@@ -208,7 +210,7 @@ impl Materials {
             region: p.region.clone(),
             facts,
             start,
-            start_own: own_start.is_some(),
+            start_own: !p.start.is_empty(),
             parent: Some(p.based_on.clone().unwrap_or_else(|| p.type_id.clone())),
         })
     }
