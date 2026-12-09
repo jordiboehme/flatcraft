@@ -189,6 +189,67 @@ fn a_heading_click_keeps_the_typed_note_and_name() {
     assert_eq!(step(&s, 1).note, "");
 }
 
+/// What the material gives the step without its own passes and blade
+/// setting: the base its reset arrows put back.
+fn material_default(s: &SharedSession, id: u32) -> flatcraft_materials::MaterialProfile {
+    let g = s.lock().unwrap();
+    let doc = &g.doc().document;
+    let mut st = doc.job.step(StepId(id)).unwrap().clone();
+    st.passes = None;
+    st.blade_setting = None;
+    g.resolve_step(doc, &st).unwrap()
+}
+
+/// Passes and the blade setting set by hand are a change against the
+/// material: the dot, the reset arrow, and "From the material (N)" names
+/// the material's own depth, not the one picked by hand.
+#[test]
+fn passes_and_blade_setting_by_hand_reset_to_the_material() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    two_steps(&s);
+    let mut h = prepare(&dir, &s);
+    let base = material_default(&s, 2);
+    let passes = base.passes + 1;
+    type_into(&mut h, "Passes", &passes.to_string());
+    assert_eq!(step(&s, 2).passes, Some(passes));
+    assert!(has(&h, "Passes (modified)"), "the change dot shows");
+    let undo = undo_len(&s);
+    h.get_by_role_and_label(Role::Button, "Reset passes")
+        .click();
+    h.run_plan();
+    assert_eq!(step(&s, 2).passes, None, "one click puts it back");
+    assert_eq!(undo_len(&s), undo + 1);
+    assert!(!has(&h, "Passes (modified)"));
+
+    // A blade setting other than the material's.
+    let depth = base.blade_depth.expect("the material names a depth");
+    let n = if depth == 6 { 7 } else { 6 };
+    h.get_by_label(job::BLADE_SETTING).click();
+    h.run_plan();
+    h.get_by_label(&job::blade_setting_choice(n)).click();
+    h.run_plan();
+    assert_eq!(step(&s, 2).blade_setting, Some(n));
+    let modified = format!("{} (modified)", job::BLADE_SETTING);
+    assert!(has(&h, &modified), "the change dot shows");
+    h.get_by_label(&modified).click();
+    h.run_plan();
+    assert!(
+        has(&h, &format!("From the material ({depth})")),
+        "the list names the material's depth"
+    );
+    assert!(!has(&h, &format!("From the material ({n})")));
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    let undo = undo_len(&s);
+    h.get_by_role_and_label(Role::Button, "Reset blade setting")
+        .click();
+    h.run_plan();
+    assert_eq!(step(&s, 2).blade_setting, None, "one click puts it back");
+    assert_eq!(undo_len(&s), undo + 1);
+    assert!(!has(&h, &modified));
+}
+
 #[test]
 fn pen_dims_blade_only_settings() {
     let dir = tempfile::tempdir().unwrap();

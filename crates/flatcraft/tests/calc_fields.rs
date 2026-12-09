@@ -306,10 +306,8 @@ fn a_whole_number_field_rounds_and_says_what_it_cannot_read() {
     h.run_plan();
     h.run_plan();
     assert_eq!(passes(&s), Some(3), "2.5 rounds to 3");
-    // Passes pick the step's pool, whose values are for 3 passes: no
-    // change by hand, as the start check says.
-    assert!(h.query_by_label("Passes (modified)").is_none());
-    h.get_by_label("Passes").click();
+    // Passes by hand are a change against the material's own passes.
+    h.get_by_label("Passes (modified)").click();
     h.run_plan();
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.run_plan();

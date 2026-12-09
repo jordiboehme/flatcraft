@@ -159,8 +159,8 @@ fn send_line_says_what_is_ready_or_missing() {
     run(&s, "job.set_weeding", json!({ "box": true }));
     h.run_plan();
     assert_eq!(send_line(&mut h), cut::USB_SOON);
-    // Passes pick the step's pool: no change by hand.
-    assert_eq!(common::field_text(&h, "Passes"), "2");
+    // Passes by hand are a change against the material's one pass.
+    assert_eq!(common::field_text(&h, "Passes (modified)"), "2");
     let texts = painted_texts(&h);
     for t in ["Silhouette Cameo 2", "Copy paper", "Quality"] {
         assert!(texts.iter().any(|x| x == t), "{t} in {texts:?}");

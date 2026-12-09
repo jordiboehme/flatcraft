@@ -802,6 +802,9 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
         (Some(p), Some(m)) => Some((p.clone(), m.clone())),
         _ => None,
     };
+    // Passes by hand are a change against the material's own passes, not
+    // against those of the pool they pick (as in the Job panel).
+    let base_passes = snap.material_default.as_ref().map(|m| m.passes);
     let step = snap.step().clone();
     let mut set = Vec::new();
     let rows = |p: &flatcraft_device::PlotterProfile, m: &flatcraft_materials::MaterialProfile| {
@@ -827,7 +830,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                 "passes",
                 Setting::Passes,
                 step.passes.map(f64::from),
-                f64::from(m.passes),
+                f64::from(base_passes.unwrap_or(m.passes)),
                 (
                     f64::from(p.passes_range[0].max(1)),
                     f64::from(p.passes_range[1]),

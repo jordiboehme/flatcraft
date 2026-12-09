@@ -413,12 +413,12 @@ fn values(
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
-    let summary = match &snap.material {
-        Some(m) => {
+    let summary = match (&snap.material, &snap.material_default) {
+        (Some(m), Some(base)) => {
             let step = snap.step();
             let changed = step.speed.is_some_and(|v| v != m.speed)
                 || step.force.is_some_and(|v| v != m.force)
-                || step.passes.is_some_and(|v| v != m.passes);
+                || step.passes.is_some_and(|v| v != base.passes);
             let mut s = format!(
                 "Speed {} · Force {} · {}",
                 step.speed.unwrap_or(m.speed),
@@ -430,7 +430,7 @@ fn values(
             }
             s
         }
-        None => "no material".into(),
+        _ => "no material".into(),
     };
     blocks::section(
         ui,
@@ -440,7 +440,9 @@ fn values(
         &summary,
         true,
         |ui| {
-            let (Some(plotter), Some(material)) = (&snap.plotter, &snap.material) else {
+            let (Some(plotter), Some(material), Some(base)) =
+                (&snap.plotter, &snap.material, &snap.material_default)
+            else {
                 blocks::note(
                     ui,
                     "Pick a plotter and a material first: they give the cut values.",
@@ -480,14 +482,21 @@ fn values(
                     Override::Passes,
                     "Passes",
                     step.passes,
-                    // The step's pool: its own passes pick it, so they
-                    // are no change by hand (the start check agrees).
-                    material.passes,
+                    // The material's own passes, not those of the pool
+                    // the step's passes pick: passes set by hand are a
+                    // change, and the reset puts the material's back.
+                    base.passes,
                     [plotter.passes_range[0].max(1), plotter.passes_range[1]],
                 ),
             ];
             for (which, label, set, base, range) in rows {
-                let value = set.unwrap_or(base);
+                // Unset, the field shows what the step cuts with: for
+                // passes that is its own pool's value.
+                let value = match (set, which) {
+                    (Some(v), _) => v,
+                    (None, Override::Passes) => material.passes,
+                    (None, _) => base,
+                };
                 let changed = set.is_some_and(|v| v != base);
                 let source = SourceValue {
                     label: format!("the material {}", material.name),
@@ -572,7 +581,7 @@ fn values(
                 actions.extend(r.reset);
             }
             if blade_row {
-                blade_setting_row(ui, snap, material, actions);
+                blade_setting_row(ui, snap, base, actions);
             }
             if eleven_shown(st, snap) {
                 blocks::note(ui, ELEVEN, t.warn_text);
@@ -1478,7 +1487,10 @@ fn committed_text(
 
 /// The step's blade setting (blade steps of a document of several
 /// steps): a list of 1 to 10 and the material's hint, with the change dot
-/// and the reset arrow against the material.
+/// and the reset arrow against the material. `material` is resolved
+/// without the step's own passes and blade setting
+/// ([`Snapshot::material_default`]), so "From the material (N)" names the
+/// material's depth, not the one picked here.
 fn blade_setting_row(
     ui: &mut Ui,
     snap: &Snapshot,
