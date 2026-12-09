@@ -1,7 +1,9 @@
 //! Manage machines: a dialog with your machines on the left (status dot,
 //! name, kind line) and the one picked on the right: its name, its kind
 //! as text, where a file or export machine saves ("Always ask" or "In
-//! this folder" with Choose...), the import hint of an export preset.
+//! this folder" with Choose...), the import hint of an export preset, and
+//! for a plotter FlatCraft drives its blade (a choice when the machine file
+//! lists more than one) with "I put in a new blade" and the metres since.
 //! "Add machine" opens a menu grouped by kind (plotters over USB dimmed
 //! until USB support comes, the developer's kinds only with the Developer
 //! switch on); "Remove" asks first when the machine has queued jobs and
@@ -93,6 +95,27 @@ pub const DEVELOPER_CARD: &str = "Shows the test machine. It pretends to cut, wi
 /// The details of a test machine.
 const TEST_NOTE: &str =
     "Pretends to cut, with real timing, and writes nothing. No knife moves, no file appears.";
+/// The Blade row of a machine FlatCraft drives.
+pub const BLADE: &str = "Blade";
+/// The card of the blade's name when the machine takes only one blade.
+pub const BLADE_HINT: &str = "The blade in this machine. Your settings belong to a blade: FlatCraft uses the settings you made with the blade that is in the machine.";
+/// The card of the blade choice.
+pub const BLADE_PICK_HINT: &str = "Pick the blade that is in this machine now. Your settings belong to a blade: after a switch, FlatCraft uses the settings you made with that blade. Switch back and the earlier settings come back.";
+/// The button that marks a fresh blade.
+pub const NEW_BLADE: &str = "I put in a new blade";
+pub const NEW_BLADE_HINT: &str = "Tell FlatCraft when the blade is fresh. It counts the metres since then and keeps the age with your ratings, so an old blade is not mistaken for a hard material.";
+/// The line under it while no new blade was marked.
+pub const NO_NEW_BLADE: &str = "No new blade marked yet";
+/// The line under it with a mark: the metres cut since the day.
+pub fn blade_line(metres: f64, day: &str) -> String {
+    // An empty sum is -0.0, which would show as "-0.0".
+    let metres = if metres == 0.0 { 0.0 } else { metres };
+    if metres < 10.0 {
+        format!("About {metres:.1} m cut since {day}")
+    } else {
+        format!("About {metres:.0} m cut since {day}")
+    }
+}
 /// The kind line of a machine whose preset is gone.
 const PRESET_GONE: &str = "Its plotter preset is missing";
 
@@ -211,6 +234,8 @@ enum Do {
     Choose(MachineId),
     Add(String),
     Remove(MachineId),
+    NewBlade(MachineId),
+    PickBlade(MachineId, String),
 }
 
 /// One machine as the dialog shows it.
@@ -223,8 +248,21 @@ struct Row {
     import_hint: Option<String>,
     save_to: SaveTo,
     status: Status,
+    /// The blade, for a machine FlatCraft drives.
+    blade: Option<BladeRow>,
     /// A job runs on it, is paused, or ran a step: Remove waits.
     busy: bool,
+}
+
+/// The Blade row of a machine.
+struct BladeRow {
+    /// The blade ids and names the machine file lists; the first one is
+    /// the default.
+    options: Vec<(String, String)>,
+    /// The blade in the machine.
+    current: String,
+    /// The metres since the new-blade mark and the day of the mark.
+    since: Option<(f64, String)>,
 }
 
 /// A kind the Add machine menu offers.
@@ -252,6 +290,7 @@ fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, bool) {
         .chain(s.profiles.developer_plotters())
         .filter(|p| !p.simulator)
         .collect();
+    let log = s.cut_log();
     let mut rows = Vec::new();
     for m in &s.machines.list {
         let profile = s.profiles.plotter(&m.profile_id).ok();
@@ -279,6 +318,7 @@ fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, bool) {
             import_hint: info.and_then(|i| i.import_hint.clone()),
             save_to: m.saving(),
             status: machines_panel::status_of(&active, kind == Some(MachineKind::Usb)),
+            blade: blade_row(&s, &log, m),
             busy: mine.iter().any(|j| started(j)),
         });
     }
@@ -295,6 +335,30 @@ fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, bool) {
         }
     }
     (rows, offers, developer)
+}
+
+/// The blade row of `m`: `None` for a machine whose plotter has no
+/// material machine (an export).
+fn blade_row(
+    s: &flatcraft_engine::session::Session,
+    log: &flatcraft_engine::cutlog::CutLog,
+    m: &machines::Machine,
+) -> Option<BladeRow> {
+    let model = flatcraft_engine::materials::material_machine_of(&s.profiles, &m.profile_id)?;
+    let file = s.materials.data.machine(&model)?;
+    let name = |id: &str| {
+        s.materials
+            .data
+            .blade(id)
+            .map_or_else(|| id.to_string(), |b| b.name.clone())
+    };
+    Some(BladeRow {
+        options: file.blades.iter().map(|b| (b.clone(), name(b))).collect(),
+        current: m.blade_of(file),
+        since: machines::blade_cut_m(log, m)
+            .zip(m.new_blade_at.as_deref())
+            .map(|(metres, at)| (metres, super::outcome::day(at))),
+    })
 }
 
 // ---------------------------------------------------------------- sizes
@@ -608,6 +672,9 @@ fn details_ui(
         };
         ui.add(egui::Label::new(RichText::new(kind).color(t.text)).wrap());
     });
+    if let Some(b) = &row.blade {
+        blade_ui(ui, t, row, b, out);
+    }
     match row.kind {
         Some(MachineKind::File | MachineKind::Export) => where_to_save(ui, t, st, row, out),
         Some(MachineKind::Test) => {
@@ -624,6 +691,53 @@ fn details_ui(
             ui.add(egui::Label::new(RichText::new(hint).color(t.text_dim)).wrap());
         });
     }
+}
+
+/// The Blade row: the blade (a combo with two or more, else its name),
+/// "I put in a new blade" and the metres since.
+fn blade_ui(ui: &mut Ui, t: &Tokens, row: &Row, b: &BladeRow, out: &mut Vec<Do>) {
+    ui.horizontal_top(|ui| {
+        label(ui, t, BLADE);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = metrics::SPACE_2;
+            let shown = b
+                .options
+                .iter()
+                .find(|(id, _)| *id == b.current)
+                .map_or(b.current.as_str(), |(_, n)| n.as_str());
+            if b.options.len() > 1 {
+                let r = egui::ComboBox::from_id_salt(("flatcraft-manage-blade", &row.id.0))
+                    .selected_text(shown)
+                    .width(metrics::SETTINGS_COMBO_WIDTH)
+                    .show_ui(ui, |ui| {
+                        for (id, name) in &b.options {
+                            if ui.selectable_label(*id == b.current, name).clicked()
+                                && *id != b.current
+                            {
+                                out.push(Do::PickBlade(row.id.clone(), id.clone()));
+                            }
+                        }
+                    });
+                set_name(ui, &r.response, BLADE);
+                card(&r.response, BLADE, BLADE_PICK_HINT, None, false);
+            } else {
+                let r = ui.add(
+                    egui::Label::new(RichText::new(shown).color(t.text)).sense(Sense::hover()),
+                );
+                card(&r, BLADE, BLADE_HINT, None, false);
+            }
+            let r = ui.button(NEW_BLADE);
+            card(&r, NEW_BLADE, NEW_BLADE_HINT, None, false);
+            if r.clicked() {
+                out.push(Do::NewBlade(row.id.clone()));
+            }
+            let line = match &b.since {
+                Some((m, day)) => blade_line(*m, day),
+                None => NO_NEW_BLADE.to_string(),
+            };
+            ui.add(egui::Label::new(RichText::new(line).color(t.text_dim)).wrap());
+        });
+    });
 }
 
 /// "Where to save" of a file or export machine.
@@ -756,6 +870,18 @@ impl FlatCraftApp {
                 Do::Choose(id) => self.choose_folder(&id),
                 Do::Add(preset) => self.manage_add(&preset),
                 Do::Remove(id) => self.ask_remove(&id),
+                Do::NewBlade(id) => {
+                    let done = lock(&self.session).mark_new_blade(&id);
+                    if let Err(e) = done {
+                        self.toast(Toast::error(e));
+                    }
+                }
+                Do::PickBlade(id, blade) => {
+                    let done = lock(&self.session).set_machine_blade(&id, &blade);
+                    if let Err(e) = done {
+                        self.toast(Toast::error(e));
+                    }
+                }
             }
             ctx.request_repaint();
         }

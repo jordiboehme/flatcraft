@@ -764,3 +764,198 @@ fn choosing_a_folder_in_manage_releases_waiting_jobs() {
         .collect();
     assert!(!written.is_empty(), "the job wrote into the folder");
 }
+
+// ---------------------------------------------------------------- blade
+
+const VINYL: &str = "adhesive-vinyl-permanent";
+
+/// Makes the Cameo 2 of the machine file take a second blade.
+fn two_blades(s: &SharedSession) {
+    let mut g = s.lock().unwrap();
+    let mut db = (*flatcraft_materials::Database::shipped()).clone();
+    db.machines
+        .get_mut("silhouette-cameo-2")
+        .unwrap()
+        .blades
+        .push("silhouette-premium".into());
+    db.blades.insert(
+        "silhouette-premium".into(),
+        flatcraft_materials::model::Blade {
+            id: "silhouette-premium".into(),
+            name: "Premium blade".into(),
+            depth_range: None,
+        },
+    );
+    let own = g.materials.data.own.clone();
+    g.replace_materials(flatcraft_materials::Materials::new(vec![Arc::new(db)], own));
+}
+
+fn file_machine(s: &SharedSession) -> MachineId {
+    s.lock()
+        .unwrap()
+        .machines
+        .for_profile("file-output-gpgl-cameo2")
+        .unwrap()
+        .id
+        .clone()
+}
+
+fn new_blade_mark(dir: &tempfile::TempDir, id: &MachineId) -> Option<String> {
+    stored_one(dir, id).new_blade_at
+}
+
+#[test]
+fn new_blade_resets_the_metres() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = file_machine(&s);
+    import_square(&s);
+    run(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    run(&s, "job.set_material", json!({ "id": VINYL }));
+    let mut h = window(&dir, &s);
+    open_from_panel(&mut h);
+    // Nothing marked yet.
+    h.get_by_label(manage::NO_NEW_BLADE);
+    assert_eq!(new_blade_mark(&dir, &id), None);
+    // A mark in the past, then a cut: the line counts it.
+    {
+        let mut g = s.lock().unwrap();
+        let d = g.config_dir.clone();
+        let (fresh, written) = Machines::update(&d, &g.machines, |m| {
+            m.list[0].new_blade_at = Some("2020-01-01T00:00:00Z".into());
+        });
+        written.unwrap();
+        g.machines = fresh;
+    }
+    run(&s, "job.send", json!({}));
+    step_until(&mut h, "the cut is logged", |_| {
+        !s.lock().unwrap().cut_log().entries.is_empty()
+    });
+    h.run_plan();
+    h.get_by_label_contains("cut since 2020-01-01");
+    assert!(
+        h.query_by_label(&manage::blade_line(0.0, "2020-01-01"))
+            .is_none(),
+        "the cut is counted"
+    );
+    // A new blade: the metres start again, and the mark is now.
+    std::thread::sleep(Duration::from_millis(1100));
+    click(&mut h, manage::NEW_BLADE);
+    let mark = new_blade_mark(&dir, &id).expect("the mark is stored");
+    assert!(mark.as_str() > "2020-01-01T00:00:00Z", "{mark}");
+    let today = flatcraft::ui::outcome::day(&mark);
+    h.get_by_label(&manage::blade_line(0.0, &today));
+    // The same call as the rating dialog's tick: now() into new_blade_at.
+    assert!(
+        !s.lock()
+            .unwrap()
+            .machines
+            .get(&id)
+            .unwrap()
+            .new_blade_at
+            .is_none()
+    );
+}
+
+#[test]
+fn the_blade_combo_shows_only_with_two_blades() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = file_machine(&s);
+    let mut h = window(&dir, &s);
+    open_from_panel(&mut h);
+    // One blade: its name as text, no choice.
+    h.get_by_label("Ratchet blade");
+    assert!(
+        h.query_by_role_and_label(Role::ComboBox, manage::BLADE)
+            .is_none()
+    );
+    // Two blades: a combo with the one in the machine.
+    two_blades(&s);
+    h.run_plan();
+    h.get_by_role_and_label(Role::ComboBox, manage::BLADE);
+    h.get_by_role_and_label(Role::ComboBox, manage::BLADE)
+        .click();
+    h.run_plan();
+    h.get_by_label("Premium blade").click();
+    h.run_plan();
+    assert_eq!(
+        stored_one(&dir, &id).blade.as_deref(),
+        Some("silhouette-premium")
+    );
+}
+
+#[test]
+fn switching_the_blade_changes_the_setting() {
+    use flatcraft_engine::materials::{CutValues, SaveFrom};
+    use flatcraft_materials::setting::SettingState;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = file_machine(&s);
+    two_blades(&s);
+    s.lock()
+        .unwrap()
+        .save_as_my_setting(
+            VINYL,
+            &id,
+            CutValues {
+                speed: 5,
+                force: 9,
+                passes: 1,
+                blade_depth: Some(1),
+            },
+            SaveFrom::Job { force_typed: false },
+        )
+        .unwrap();
+    let active = |s: &SharedSession| {
+        matches!(
+            s.lock().unwrap().your_setting(VINYL, &id, None),
+            SettingState::Active(_)
+        )
+    };
+    assert!(active(&s), "made with the first blade");
+    let mut h = window(&dir, &s);
+    open_from_panel(&mut h);
+    let pick_blade = |h: &mut AppHarness, name: &str| {
+        h.get_by_role_and_label(Role::ComboBox, manage::BLADE)
+            .click();
+        h.run_plan();
+        h.get_by_label(name).click();
+        h.run_plan();
+    };
+    pick_blade(&mut h, "Premium blade");
+    assert!(!active(&s), "not used with the other blade");
+    pick_blade(&mut h, "Ratchet blade");
+    assert!(active(&s), "back with the first blade");
+}
+
+#[test]
+fn export_machines_have_no_blade_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    add_machine(
+        &s,
+        "cricut-design-space-svg",
+        "Cricut Design Space (SVG)",
+        SaveTo::Remember(None),
+    );
+    let mut h = window(&dir, &s);
+    open_from_panel(&mut h);
+    h.get_by_role_and_label(Role::Button, manage::NEW_BLADE);
+    pick(&mut h, "Cricut Design Space (SVG)");
+    assert!(h.query_by_label("Ratchet blade").is_none());
+    assert!(h.query_by_label(manage::NEW_BLADE).is_none());
+    assert!(h.query_by_label(manage::NO_NEW_BLADE).is_none());
+    for text in [
+        manage::BLADE_HINT,
+        manage::BLADE_PICK_HINT,
+        manage::NEW_BLADE_HINT,
+        manage::NO_NEW_BLADE,
+    ] {
+        assert!(!text.contains('\u{2014}'), "{text}");
+    }
+}
