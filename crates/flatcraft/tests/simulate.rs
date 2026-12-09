@@ -774,6 +774,9 @@ fn first_run_keeps_the_headers(dir: &tempfile::TempDir, s: &SharedSession) {
         "the placeholder's Compare is dimmed"
     );
     release.send(()).unwrap();
+    // A firmware run is followed by FlatCraft's correction, through the
+    // same gate.
+    let _ = release.send(());
     h.run_plan();
     assert!(!app(&h).ui.cut.sim.simulating());
     // Landed: the placeholder's Compare button is dimmed, the run's is not.
@@ -1373,10 +1376,11 @@ fn firmware_jobs_run_no_background_check() {
         h.query_by_label(flatcraft::ui::cut::SHOW_IN_SIMULATOR)
             .is_none()
     );
-    // The simulation view still plays the sent path when asked.
+    // The simulation view still plays the sent path when asked, and
+    // compares FlatCraft's correction by itself: two runs.
     open_simulation(&mut h);
     h.run_plan();
-    assert_eq!(started.load(Ordering::SeqCst), 1);
+    assert_eq!(started.load(Ordering::SeqCst), 2);
     assert_eq!(simulate_status(&mut h), "Not graded");
 }
 
@@ -1549,24 +1553,32 @@ fn a_change_forgets_a_running_compare() {
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="30" height="30"/></svg>"#,
     );
     let mut h = harness(&dir, s.clone(), false);
+    use std::sync::atomic::{AtomicBool, Ordering};
     let (tx, rx) = mpsc::channel::<()>();
     let rx = Arc::new(Mutex::new(rx));
+    let open = Arc::new(AtomicBool::new(false));
+    let gate_open = open.clone();
     let strategies = Arc::new(Mutex::new(Vec::new()));
     let seen = strategies.clone();
     app_mut(&mut h).ui.cut.sim.set_computer(move |input| {
         if input.mode == flatcraft_engine::simulate::SimMode::Host {
-            let _ = rx.lock().unwrap().recv();
+            if !gate_open.load(Ordering::SeqCst) {
+                let _ = rx.lock().unwrap().recv();
+            }
             seen.lock().unwrap().push(input.strategy);
         }
         flatcraft_engine::simulate::compute(input)
     });
-    to_simulate(&mut h);
     // Steps, not run_plan: the gated compare keeps the window busy.
-    for _ in 0..20 {
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.step();
+    open_simulation(&mut h);
+    for _ in 0..2000 {
         h.step();
         if app(&h).ui.cut.sim.host_comparing() {
             break;
         }
+        std::thread::sleep(Duration::from_millis(1));
     }
     assert!(app(&h).ui.cut.sim.host_comparing(), "it compares by itself");
     run(&s, "job.set_strategy", json!({ "strategy": "fast" }));
@@ -1574,8 +1586,10 @@ fn a_change_forgets_a_running_compare() {
         h.step();
     }
     // Let the old run and the new one through.
-    let _ = tx.send(());
-    let _ = tx.send(());
+    open.store(true, Ordering::SeqCst);
+    for _ in 0..4 {
+        let _ = tx.send(());
+    }
     common::wait_for_workers(&mut h);
     common::wait_until(&mut h, |a| a.ui.cut.sim.busy());
     h.run_plan();

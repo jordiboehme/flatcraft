@@ -128,6 +128,8 @@ pub enum Cmd {
     /// plain objects.
     DetachProjection,
     Workspace(Workspace),
+    /// View > Simulation: the knife simulator of the Cut workspace.
+    Simulation,
     /// Window > Materials: the Materials window.
     Materials,
     Help(HelpItem),
@@ -169,6 +171,7 @@ impl Cmd {
             Cmd::ProjectIntoNewStep => "step-project-new",
             Cmd::DetachProjection => "detach-projection",
             Cmd::Materials => "materials",
+            Cmd::Simulation => "simulation",
             Cmd::MoveToStep(id) => return format!("flatcraft.step-move.{id}"),
             Cmd::ProjectIntoStep(id) => return format!("flatcraft.step-project.{id}"),
             Cmd::PasteAs(k) => return format!("flatcraft.paste-as-{}", kind_slug(*k)),
@@ -246,6 +249,7 @@ impl Cmd {
             Cmd::ProjectIntoNewStep,
             Cmd::DetachProjection,
             Cmd::Materials,
+            Cmd::Simulation,
         ]
         .into_iter()
         .find(|c| c.id() == id)
@@ -280,6 +284,7 @@ impl Cmd {
             Cmd::SendToFile => return None,
             Cmd::Workspace(w) => Action::SetWorkspace(*w),
             Cmd::Materials => Action::OpenMaterials { select: None },
+            Cmd::Simulation => Action::ShowSimulation,
             Cmd::Help(item) => item.action(),
             other => Action::Menu(other.clone()),
         })
@@ -1046,6 +1051,9 @@ fn step_sub(inp: &MenuInput, project: bool) -> Entry {
     Entry::Sub(sub(id, title, rows))
 }
 
+/// View > Simulation's title.
+pub const SIMULATION: &str = "Simulation";
+
 fn view_menu(inp: &MenuInput) -> Sub {
     let workspace = |w: Workspace| {
         let key = match w {
@@ -1068,6 +1076,7 @@ fn view_menu(inp: &MenuInput) -> Sub {
                 workspace(Workspace::Home),
                 workspace(Workspace::Prepare),
                 workspace(Workspace::Cut),
+                Entry::Item(leaf(Cmd::Simulation, SIMULATION, inp.snap.is_some())),
                 Entry::Separator,
                 tool_item("zoom.fit", inp),
                 tool_item("zoom.100", inp),

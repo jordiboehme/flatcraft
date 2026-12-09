@@ -54,11 +54,27 @@ pub const FIRMWARE_TEACH: &str =
 pub const YOUR_PLOTTER: &str = "Your plotter";
 pub const YOUR_PLOTTER_CARD: &str = "The grade of the job as it is set up: your plotter corrects the knife inside the machine, where FlatCraft cannot look, so it has no grade.";
 pub const NOT_GRADED_SHORT: &str = "Not graded";
-pub const FLATCRAFT_FIX: &str = "FlatCraft";
-pub const FLATCRAFT_FIX_CARD: &str = "The grade the same job gets when FlatCraft corrects the knife instead (host compensation, with this plotter's blade offset). A good grade here means FlatCraft's correction is an option for this plotter; you switch it in Settings, Plotters.";
+pub const FLATCRAFT_FIX: &str = "With FlatCraft's correction";
+pub const FLATCRAFT_FIX_CARD: &str = "The grade the same job gets when FlatCraft corrects the knife instead (host compensation, with this plotter's blade offset). FlatCraft simulates it by itself, for this view only: the job, the plotter and what is sent stay exactly as they are. A good grade here means FlatCraft's correction is an option for this plotter; you switch it in Settings, Plotters.";
 pub const NOT_COMPARED: &str = "not compared yet";
+/// The card's button after a failed compare: it tries again.
 pub const COMPARE_HOST: &str = "Compare with FlatCraft's correction";
 pub const COMPARE_HOST_CARD: &str = "Simulates this job once more as if FlatCraft corrected the knife, and shows that grade next to yours. Only for this view: the job, the plotter and what is sent stay exactly as they are. Like a test drive, no paperwork.";
+/// The card's button that draws FlatCraft's corrected path, and its card.
+pub const SHOW_HOST: &str = "Show FlatCraft's path";
+pub const SHOW_HOST_CARD: &str = "Draws FlatCraft's corrected knife path on the canvas, so you can compare it with your plotter's. For comparing only: the job still sends your plotter's path.";
+/// Why Show FlatCraft's path is dimmed when the compare has no grade.
+pub const NO_HOST_PATH: &str = "FlatCraft's correction gave no grade for this job, so there is no path to show.";
+
+/// "Your plotter: Not graded".
+pub fn plotter_line(value: &str) -> String {
+    format!("{YOUR_PLOTTER}: {value}")
+}
+
+/// "With FlatCraft's correction: Good".
+pub fn fix_line(value: &str) -> String {
+    format!("{FLATCRAFT_FIX}: {value}")
+}
 
 /// The card of the grade line in firmware mode.
 pub const NOT_GRADED_CARD: &str = "With firmware compensation the plotter turns the blade around every corner itself. FlatCraft cannot look inside the plotter, so it does not grade the cut and colours nothing green, amber or red. Play still shows what is sent: the cut order, the travel and each time the knife goes up and down.";
@@ -181,6 +197,10 @@ struct Compare {
 #[derive(Default)]
 struct HostCompare {
     requested: bool,
+    /// The person asked to see FlatCraft's corrected path on the canvas.
+    /// The compare itself runs by itself; the canvas keeps the sent path
+    /// until then.
+    shown: bool,
     /// The canvas showed the host run in the last update: when this
     /// changes, the playback clock takes the length of the path shown.
     on_canvas: bool,
@@ -334,17 +354,28 @@ impl SimState {
     }
 
     /// The compared host run the canvas shows instead of the sent path:
-    /// a finished, graded compare of `snap`'s state.
+    /// a finished, graded compare of `snap`'s state, while the person asked
+    /// to see it ([`SimState::show_host_path`]).
     pub fn host_shown(&self, snap: &Snapshot) -> Option<Arc<SimRun>> {
+        if !self.host.shown {
+            return None;
+        }
         match self.host_compared(snap) {
             Some(Ok(run)) if run.result.is_some() => Some(run.clone()),
             _ => None,
         }
     }
 
-    /// Ends the compare: the canvas shows the plotter's own path again.
+    /// Draws FlatCraft's corrected path on the canvas instead of the sent
+    /// one.
+    pub fn show_host_path(&mut self) {
+        self.host.shown = true;
+    }
+
+    /// The canvas shows the plotter's own path again. The compare's grade
+    /// stays.
     pub fn close_host_compare(&mut self) {
-        self.host.result = None;
+        self.host.shown = false;
     }
 
     /// That run for `snap`'s state, if it finished.
@@ -566,6 +597,7 @@ impl SimState {
         }
         if self.host.result.as_ref().is_some_and(|(k, _)| *k != ckey) {
             self.host.result = None;
+            self.host.shown = false;
         }
         // A compare of a state before is forgotten (its worker's answer
         // goes nowhere), so the card of the new state is not stuck on
@@ -605,6 +637,17 @@ impl SimState {
             if self.compare.requested && !self.simulating() {
                 self.compare.requested = false;
                 self.start_compare(ctx, session, snap);
+            }
+            // On a firmware plotter FlatCraft's correction is compared by
+            // itself, once per state, so the card has a grade to show.
+            let firmware = matches!(self.current(snap), Some(Ok(c)) if c.run.result.is_none());
+            let has = self
+                .host
+                .result
+                .as_ref()
+                .is_some_and(|(k, _)| *k == ckey);
+            if firmware && !has && self.host.running.is_none() {
+                self.host.requested = true;
             }
             if self.host.requested {
                 self.host.requested = false;
@@ -1564,14 +1607,25 @@ pub enum HostView {
     Failed(String),
 }
 
+/// What a click on the teaching card's button asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostClick {
+    /// Draw FlatCraft's corrected path on the canvas.
+    Show,
+    /// Draw the plotter's own path again.
+    Hide,
+    /// Run the failed compare again.
+    Retry,
+}
+
 /// The teaching card of a firmware plotter, in the grade's place: why
-/// nothing is graded, the two grades side by side (the plotter's, which
-/// there is none of, and FlatCraft's once compared) and the button that
-/// compares. Always the same rows, so nothing below moves when the
-/// compare lands. Returns whether the button was clicked.
-pub fn firmware_card(ui: &mut Ui, view: HostView, t: &Tokens) -> bool {
-    use super::inspector::blocks;
-    let mut clicked = false;
+/// nothing is graded, then two lines, "Your plotter: Not graded" and
+/// "With FlatCraft's correction: <grade>" (compared by itself), and the
+/// button that draws FlatCraft's path on the canvas (`shown`: it is drawn
+/// now, so the button hides it). Each line keeps one row, so nothing
+/// below moves when the compare lands. Returns what the button asked for.
+pub fn firmware_card(ui: &mut Ui, view: HostView, shown: bool, t: &Tokens) -> Option<HostClick> {
+    let mut clicked = None;
     egui::Frame::new()
         .fill(t.surface)
         .stroke(egui::Stroke::new(1.0, t.border))
@@ -1584,29 +1638,41 @@ pub fn firmware_card(ui: &mut Ui, view: HostView, t: &Tokens) -> bool {
             let r = ui.label(RichText::new(FIRMWARE_TITLE).font(metrics::section_title()));
             super::groups::card(&r, FIRMWARE_TITLE, &card, None, false);
             ui.add(egui::Label::new(FIRMWARE_TEACH).wrap());
-            blocks::labels(ui, &[YOUR_PLOTTER, FLATCRAFT_FIX]);
-            blocks::data_row(ui, YOUR_PLOTTER, YOUR_PLOTTER_CARD, NOT_GRADED_SHORT, None);
-            let (value, why) = match &view {
-                HostView::Idle => (NOT_COMPARED.to_string(), None),
-                HostView::Running => (COMPARING.to_string(), None),
+            let mine = plotter_line(NOT_GRADED_SHORT);
+            let l = ui.add(egui::Label::new(&mine).truncate());
+            super::groups::card(&l, YOUR_PLOTTER, YOUR_PLOTTER_CARD, None, false);
+            let value = match &view {
+                HostView::Idle => NOT_COMPARED.to_string(),
+                HostView::Running => COMPARING.to_string(),
                 HostView::Done(run) => match &run.result {
-                    Some(r) => (grade_short(&r.metrics), None),
-                    None => (NOT_GRADED_SHORT.to_string(), None),
+                    Some(r) => grade_short(&r.metrics),
+                    None => NOT_GRADED_SHORT.to_string(),
                 },
-                HostView::Failed(e) => (e.clone(), None),
+                HostView::Failed(e) => e.clone(),
             };
-            blocks::data_row(ui, FLATCRAFT_FIX, FLATCRAFT_FIX_CARD, &value, why);
-            let running = matches!(view, HostView::Running);
-            // While the compare shows, the button ends it.
-            let (label, card) = match &view {
-                HostView::Done(run) if run.result.is_some() => {
-                    (BACK_TO_PLOTTER, BACK_TO_PLOTTER_CARD)
+            let fix = fix_line(&value);
+            let l = ui.add(egui::Label::new(&fix).truncate());
+            super::groups::card(&l, FLATCRAFT_FIX, FLATCRAFT_FIX_CARD, None, false);
+            let graded = matches!(&view, HostView::Done(run) if run.result.is_some());
+            let (label, card, why, click) = match &view {
+                HostView::Done(_) if graded && shown => {
+                    (BACK_TO_PLOTTER, BACK_TO_PLOTTER_CARD, None, HostClick::Hide)
                 }
-                _ => (COMPARE_HOST, COMPARE_HOST_CARD),
+                HostView::Done(_) if graded => (SHOW_HOST, SHOW_HOST_CARD, None, HostClick::Show),
+                HostView::Done(_) => (SHOW_HOST, SHOW_HOST_CARD, Some(NO_HOST_PATH), HostClick::Show),
+                HostView::Failed(_) => (COMPARE_HOST, COMPARE_HOST_CARD, None, HostClick::Retry),
+                HostView::Idle | HostView::Running => (
+                    SHOW_HOST,
+                    SHOW_HOST_CARD,
+                    Some(SIMULATING_CARD),
+                    HostClick::Show,
+                ),
             };
-            let b = ui.add_enabled(!running, egui::Button::new(label));
-            super::groups::card(&b, label, card, running.then_some(SIMULATING_CARD), false);
-            clicked = b.clicked();
+            let b = ui.add_enabled(why.is_none(), egui::Button::new(label));
+            super::groups::card(&b, label, card, why, false);
+            if b.clicked() {
+                clicked = Some(click);
+            }
         });
     clicked
 }
@@ -1705,7 +1771,7 @@ fn panel_with(
             blocks::status_line(ui, "", t.text_dim);
         }
         None if running => {
-            firmware_card(ui, HostView::Idle, t);
+            firmware_card(ui, HostView::Idle, false, t);
         }
         Some(r) => {
             let m = &r.metrics;
@@ -1727,13 +1793,12 @@ fn panel_with(
                 Some(Err(e)) => HostView::Failed(super::person_text(e)),
                 None => HostView::Idle,
             };
-            let shown = matches!(&view, HostView::Done(r) if r.result.is_some());
-            if firmware_card(ui, view, t) {
-                if shown {
-                    st.close_host_compare();
-                } else {
-                    st.request_host_compare();
-                }
+            let shown = st.host_shown(snap).is_some();
+            match firmware_card(ui, view, shown, t) {
+                Some(HostClick::Show) => st.show_host_path(),
+                Some(HostClick::Hide) => st.close_host_compare(),
+                Some(HostClick::Retry) => st.request_host_compare(),
+                None => {}
             }
         }
     }
@@ -1891,7 +1956,7 @@ pub fn running_panel(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
     if firmware {
         ui.scope(|ui| {
             ui.disable();
-            firmware_card(ui, HostView::Idle, t);
+            firmware_card(ui, HostView::Idle, false, t);
         });
     } else {
         grade_placeholder(ui, "...");

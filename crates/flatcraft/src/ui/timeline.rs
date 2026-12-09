@@ -73,8 +73,14 @@ impl Timeline {
     }
 }
 
-/// The timeline row at the bottom of the Cut workspace.
-pub fn show(ui: &mut Ui, tl: &mut Timeline, t: &Tokens) {
+/// The button beside Play that opens the knife simulator, and its card.
+pub const SIMULATE: &str = "Simulate";
+pub const SIMULATE_CARD: &str = "Opens the knife simulator: it plays the job with a model of the real blade and shows where the tip strays from your line. Nothing is cut and nothing changes. Back to the job or Esc closes it.";
+
+/// The timeline row at the bottom of the Cut workspace, with Simulate on
+/// its right. Returns true when Simulate was clicked.
+pub fn show(ui: &mut Ui, tl: &mut Timeline, t: &Tokens) -> bool {
+    let mut simulate = false;
     let now = ui.input(|i| i.time);
     if tl.tick(now) {
         ui.ctx().request_repaint();
@@ -94,21 +100,31 @@ pub fn show(ui: &mut Ui, tl: &mut Timeline, t: &Tokens) {
                 ui.ctx().request_repaint();
             }
         }
-        let mut index = tl.visible();
-        ui.spacing_mut().slider_width = (ui.available_width() - 160.0).max(120.0);
-        let resp = ui.add_enabled(
-            has,
-            egui::Slider::new(&mut index, 0..=tl.total.max(1)).show_value(false),
-        );
-        set_name(ui, &resp, "Toolpath");
-        if resp.changed() {
-            tl.index = index.min(tl.total);
-            tl.playing = None;
-        }
-        ui.label(
-            egui::RichText::new(format!("{} of {}", tl.visible(), tl.total)).color(t.text_dim),
-        );
+        // From the right: Simulate, the count, then the slider in the
+        // room that is left.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let b = ui.button(SIMULATE);
+            super::groups::card(&b, SIMULATE, SIMULATE_CARD, None, false);
+            simulate = b.clicked();
+            ui.label(
+                egui::RichText::new(format!("{} of {}", tl.visible(), tl.total))
+                    .color(t.text_dim),
+            );
+            let mut index = tl.visible();
+            ui.spacing_mut().slider_width =
+                (ui.available_width() - ui.spacing().item_spacing.x).max(metrics::CONTROL);
+            let resp = ui.add_enabled(
+                has,
+                egui::Slider::new(&mut index, 0..=tl.total.max(1)).show_value(false),
+            );
+            set_name(ui, &resp, "Toolpath");
+            if resp.changed() {
+                tl.index = index.min(tl.total);
+                tl.playing = None;
+            }
+        });
     });
+    simulate
 }
 
 /// The hover card of Stop, in both timelines.

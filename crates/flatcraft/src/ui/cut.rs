@@ -1104,7 +1104,9 @@ fn playback_bar(ui: &mut Ui, cut: &mut CutState, snap: &Snapshot, t: &Tokens) {
                 let sent = run.as_ref().is_some_and(|r| r.result.is_none());
                 timeline::show_sim(ui, &mut cut.sim.clock, has, sent, t);
             } else {
-                timeline::show(ui, &mut cut.timeline, t);
+                if timeline::show(ui, &mut cut.timeline, t) {
+                    cut.sim_view = true;
+                }
             }
         });
 }

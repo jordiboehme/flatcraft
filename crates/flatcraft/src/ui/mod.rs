@@ -1246,6 +1246,7 @@ impl FlatCraftApp {
             | Cmd::Close
             | Cmd::SendToFile
             | Cmd::Workspace(_)
+            | Cmd::Simulation
             | Cmd::Materials
             | Cmd::Help(_) => {}
         }
