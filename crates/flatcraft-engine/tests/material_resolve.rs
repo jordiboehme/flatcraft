@@ -202,7 +202,7 @@ fn the_step_pool_key_follows_blade_setting_and_passes() {
     let p = s.resolve_material(&blade_3, &cameo, None).unwrap();
     assert_eq!(
         p.note.as_deref(),
-        Some("No cuts with blade 3 yet. Showing the blade 2 value.")
+        Some("No cuts with blade 3 yet. This is FlatCraft's first guess for blade 3.")
     );
     // Blade 3's own pool, starting from the start value.
     assert_eq!(
@@ -215,7 +215,7 @@ fn the_step_pool_key_follows_blade_setting_and_passes() {
     let p = s.resolve_material(&two_passes, &cameo, None).unwrap();
     assert_eq!(
         p.note.as_deref(),
-        Some("No cuts with 2 passes yet. Showing the 1 pass value.")
+        Some("No cuts with 2 passes yet. This is FlatCraft's first guess for 2 passes.")
     );
     assert_eq!((p.force, p.passes, p.blade_depth), (10, 2, Some(2)));
 
@@ -410,7 +410,7 @@ fn a_step_pool_without_data_starts_from_the_start_value_not_another_setting() {
     );
     assert_eq!(
         p.note.as_deref(),
-        Some("No cuts with blade 3 yet. Showing the blade 2 value.")
+        Some("No cuts with blade 3 yet. This is FlatCraft's first guess for blade 3.")
     );
 }
 

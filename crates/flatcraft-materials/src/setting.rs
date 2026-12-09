@@ -283,13 +283,11 @@ fn describe(k: &PoolKey, depth_differs: bool) -> String {
     }
 }
 
-/// The line on the Job card when the step's pool has no cuts and no start
-/// value and the main pool's value is shown instead.
-pub fn other_pool_note(step_key: &PoolKey, shown: &PoolKey) -> String {
-    let depth_differs = step_key.depth != shown.depth;
-    format!(
-        "No cuts with {} yet. Showing the {} value.",
-        describe(step_key, depth_differs),
-        describe(shown, depth_differs)
-    )
+/// The line on the Job card when the step's pool (`step_key`) has no cuts
+/// and the values shown are that pool's own first guess, worked out from
+/// the material's start value, whose pool is `start`. `start` only picks
+/// what to name: the blade when the depths differ, else the passes.
+pub fn other_pool_note(step_key: &PoolKey, start: &PoolKey) -> String {
+    let what = describe(step_key, step_key.depth != start.depth);
+    format!("No cuts with {what} yet. This is FlatCraft's first guess for {what}.")
 }

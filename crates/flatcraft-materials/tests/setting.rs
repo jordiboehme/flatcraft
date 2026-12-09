@@ -943,10 +943,14 @@ fn the_step_values_win_in_the_pool_choice() {
 fn the_other_pool_note() {
     assert_eq!(
         other_pool_note(&key(Some(3), 1), &key(Some(1), 1)),
-        "No cuts with blade 3 yet. Showing the blade 1 value."
+        "No cuts with blade 3 yet. This is FlatCraft's first guess for blade 3."
     );
     assert_eq!(
         other_pool_note(&key(Some(1), 2), &key(Some(1), 1)),
-        "No cuts with 2 passes yet. Showing the 1 pass value."
+        "No cuts with 2 passes yet. This is FlatCraft's first guess for 2 passes."
+    );
+    assert_eq!(
+        other_pool_note(&key(None, 1), &key(Some(1), 1)),
+        "No cuts with the automatic blade yet. This is FlatCraft's first guess for the automatic blade."
     );
 }
