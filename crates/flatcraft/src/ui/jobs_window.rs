@@ -73,6 +73,8 @@ const SHOW_HINT: &str = "Opens the folder of the file this job wrote, with the f
 /// The When of a job that is going on.
 pub const NOW: &str = "Now";
 const STOPPED: &str = "Stopped";
+/// The card of a logged job whose line does not say how it ended.
+pub const NO_END: &str = "The cut log does not say how this job ended, so FlatCraft counts it as not finished. Send it again if you need it.";
 const NO_JOBS: &str = "No jobs yet. Send one from Cut, and it shows up here.";
 const NONE_HERE: &str = "No jobs here. Pick All to see every job.";
 const PICTURE_NAME: &str = "Job picture";
@@ -354,9 +356,10 @@ fn not_rated(e: &CutEntry) -> Option<&'static str> {
 
 fn entry_row(e: &CutEntry, config_dir: &std::path::Path) -> Row {
     let end = match &e.end {
-        None | Some(JobEnd::Done) => End::Done,
+        Some(JobEnd::Done) => End::Done,
         Some(JobEnd::Failed { reason }) => End::Failed(reason.clone()),
         Some(JobEnd::Stopped) => End::Stopped,
+        None => End::Failed(NO_END.to_string()),
     };
     let file = match (&end, &e.target) {
         (End::Done, Target::File { files }) => files.first().cloned(),

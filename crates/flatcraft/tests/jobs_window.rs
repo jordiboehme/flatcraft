@@ -666,6 +666,43 @@ fn rate_opens_the_outcome_dialog_for_that_job() {
     h.run_plan();
 }
 
+/// An entry that does not say how its job ended is no Done job: no Rate
+/// and no rating cell, as the rating itself sees it.
+#[test]
+fn an_entry_without_its_end_is_not_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = plain_window(&dir, |a| a);
+    let mut e = entry(
+        "n1",
+        "Unknown end",
+        Target::Usb,
+        JobEnd::Done,
+        "2026-11-01T10:00:00Z",
+    );
+    e.end = None;
+    log(&dir, &e);
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    assert!(shown(&h, "Unknown end"));
+    assert!(in_window(&h, Some(Role::Button), jw::RATE).is_empty());
+    assert!(in_window(&h, None, jw::NOT_RATED).is_empty());
+    chip(&mut h, jw::DONE);
+    assert!(!shown(&h, "Unknown end"), "not under Done");
+    chip(&mut h, jw::FAILED);
+    assert!(shown(&h, "Unknown end"), "under Failed");
+    // Its state card says why.
+    let state = in_window(&h, None, jw::FAILED)
+        .into_iter()
+        .find(|n| n.accesskit_node().role() != Role::Button)
+        .expect("the row's state");
+    state.hover();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(jw::NO_END).next().is_some(),
+        "the card says why"
+    );
+}
+
 #[test]
 fn test_jobs_have_no_rate() {
     let dir = tempfile::tempdir().unwrap();
