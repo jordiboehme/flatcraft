@@ -702,7 +702,8 @@ fn the_cut_bar_picker_matches_the_job_card() {
     h.get_by_label("Material list").click();
     h.run_plan();
     h.get_by_label(&job::suggestion_line(&suggestion(&s)));
-    h.get_by_role_and_label(Role::Button, text::USE_THIS);
+    // No setting for copy paper: the job cuts with the suggestion.
+    h.get_by_role_and_label(Role::Label, text::IN_USE);
     h.get_by_role_and_label(Role::Button, text::HIGHER);
     h.get_by_role_and_label(Role::Button, text::SAVE_SETTING);
 }
@@ -834,7 +835,8 @@ fn the_clip_mark_sits_on_the_suggestion_line() {
     let line = h
         .get_by_label(&job::suggestion_line(&suggestion(&s)))
         .rect();
-    let button = h.get_by_role_and_label(Role::Button, text::USE_THIS).rect();
+    // No setting: "In use" stands in Use this's place.
+    let button = h.get_by_role_and_label(Role::Label, text::IN_USE).rect();
     assert!(
         mark.center().y >= line.min.y && mark.center().y <= line.max.y,
         "mark {mark:?} on the line {line:?}"

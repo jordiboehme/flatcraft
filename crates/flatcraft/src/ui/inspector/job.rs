@@ -1544,10 +1544,14 @@ pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Ve
         card_line(ui, note, t.text_dim, QUIET_NOTE_TITLE, QUIET_NOTE_HINT);
     }
     blocks::buttons_line(ui, |ui| {
-        // Always there, dimmed with its reason when it does not apply.
-        let why = pen
-            .or(sug.is_none().then_some(NO_SUGGESTION_WHY))
-            .or(setting.is_none().then_some(text::USE_THIS_NO_SETTING));
+        // While the job cuts with the suggestion (no setting, nothing set
+        // by hand) "In use" says so; else Use this, dimmed with its
+        // reason when it does not apply.
+        let why = pen.or(sug.is_none().then_some(NO_SUGGESTION_WHY));
+        if why.is_none() && setting.is_none() && !by_hand {
+            blocks::chip(ui, text::IN_USE, text::IN_USE_HINT);
+            return;
+        }
         let r = ui.add_enabled(why.is_none(), egui::Button::new(text::USE_THIS));
         groups::card(&r, text::USE_THIS, text::USE_THIS_HINT, why, false);
         if let Some(s) = sug

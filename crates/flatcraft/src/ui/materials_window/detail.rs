@@ -485,11 +485,16 @@ fn suggested(ui: &mut Ui, p: &Panel, s: &Suggestion, hint: &str, t: &Tokens, out
     let lsh = lower_standard_higher(s, p.force_range);
     let now = p.job.map(|j| j.values.force);
     blocks::buttons_line(ui, |ui| {
-        let use_why = why.clone().or_else(|| {
-            (!matches!(p.detail.setting, SettingState::Active(_)))
-                .then(|| text::USE_THIS_NO_SETTING.to_string())
-        });
-        if button(ui, text::USE_THIS, text::USE_THIS_HINT, use_why.as_deref()) {
+        // While the job cuts with the suggestion (no setting, the values
+        // are the suggestion's) "In use" stands in Use this's place.
+        let in_use = why.is_none()
+            && !matches!(p.detail.setting, SettingState::Active(_))
+            && p.job.is_some_and(|j| {
+                (j.values.speed, j.values.force, j.values.passes) == (s.speed, s.force, s.passes)
+            });
+        if in_use {
+            crate::ui::inspector::blocks::chip(ui, text::IN_USE, text::IN_USE_HINT);
+        } else if button(ui, text::USE_THIS, text::USE_THIS_HINT, why.as_deref()) {
             out.push(Do::SetValues {
                 speed: s.speed,
                 force: s.force,

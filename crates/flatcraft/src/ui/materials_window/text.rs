@@ -213,7 +213,10 @@ pub const LSH_HINT: &str = "Gentler, the suggestion, or firmer, all inside the r
 pub const USE_THIS: &str = "Use this";
 pub const USE_THIS_HINT: &str =
     "Try the suggestion for this job. If it works, it becomes your setting.";
-pub const USE_THIS_NO_SETTING: &str = "You have no setting for this material here, so the job cuts with the suggestion unless you set other values. Standard goes back to it.";
+/// What stands in Use this's place while the job cuts with the
+/// suggestion (no setting of your own yet), and its card.
+pub const IN_USE: &str = "In use";
+pub const IN_USE_HINT: &str = "The job cuts with this suggestion now: you have no setting of your own for this material on this machine yet. Rate a cut that worked and it becomes your setting.";
 
 /// The actions and their cards.
 pub const ACTIONS_TITLE: &str = "Actions";

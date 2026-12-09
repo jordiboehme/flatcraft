@@ -742,6 +742,30 @@ pub fn buttons_line(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.add_space(pad);
 }
 
+/// A chip in a buttons line, as tall as a button: it shows a state, not
+/// an action, so it takes no click and never looks dimmed. Its card is
+/// titled `text`.
+pub fn chip(ui: &mut Ui, text: &str, card: &str) -> Response {
+    let t = tokens(ui);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), metrics::body(), t.text);
+    let size = vec2(galley.size().x + metrics::SPACE_16, metrics::CONTROL);
+    let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect(
+        rect,
+        t.radius,
+        t.surface,
+        egui::Stroke::new(1.0, t.border),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, t.text);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, text));
+    groups::card(&r, text, card, None, false);
+    r
+}
+
 /// A short dimmed line inside a section (an explanation, a "why").
 pub fn note(ui: &mut Ui, text: &str, color: Color32) -> Response {
     ui.add(
