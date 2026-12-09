@@ -23,7 +23,7 @@ The asset names carry no version, so the website's links to `releases/latest/dow
 
 ## Secrets
 
-The secrets are environment secrets of the GitHub environment `release` (Settings > Environments > release). Only main and `v*` tags may use that environment. The names are the same as in Crystalline.
+The secrets are environment secrets of the GitHub environment `release` (Settings > Environments > release). Only main and `v*` tags may use that environment.
 
 Only three jobs declare `environment: release`: `prepare` (it checks that the secrets are there), `macos` (signing and notarization) and `cask` (the tap token). The Windows, Linux, licence and checksum jobs need no secret and run without it.
 

@@ -143,7 +143,7 @@ Every release has its files on the [releases page](https://github.com/jordiboehm
 brew install --cask jordiboehme/tap/flatcraft
 ```
 
-Or download [FlatCraft-macos-universal.dmg](https://github.com/jordiboehme/flatcraft/releases/latest/download/FlatCraft-macos-universal.dmg), open it and drag FlatCraft onto Applications. The app is signed and notarized by Apple. Homebrew also puts `flatcraft` on your PATH, so `flatcraft mcp` works in a terminal.
+Or download [FlatCraft-macos-universal.dmg](https://github.com/jordiboehme/flatcraft/releases/latest/download/FlatCraft-macos-universal.dmg), open it and drag FlatCraft onto Applications. FlatCraft signs the app with its Developer ID certificate, and Apple notarizes it, so macOS opens it without a warning. Homebrew also puts `flatcraft` on your PATH, so `flatcraft mcp` works in a terminal.
 
 **Windows** (x64 or arm64). Download [FlatCraft-windows-x64.zip](https://github.com/jordiboehme/flatcraft/releases/latest/download/FlatCraft-windows-x64.zip) or [FlatCraft-windows-arm64.zip](https://github.com/jordiboehme/flatcraft/releases/latest/download/FlatCraft-windows-arm64.zip). Extract it and start `flatcraft.exe` from the new folder. The Windows builds are not signed, so SmartScreen may warn you: click "More info", then "Run anyway".
 
