@@ -240,8 +240,9 @@ pub const DELETE: &str = "Delete...";
 pub const DELETE_HINT: &str = "Removes your material. FlatCraft asks first and names what projects that use it switch to. Your cuts stay in your log.";
 pub const LINK: &str = "Link to...";
 pub const LINK_HINT: &str = "Ties your material to the built-in one that is the same roll. Your cuts then count for it, and your notes stay.";
-/// Why Link to... is dimmed.
-pub const LINK_NO_MATCH: &str = "No built-in material matches this one yet.";
+/// Why Link to... is dimmed: no built-in product of its type.
+pub const LINK_NO_MATCH: &str =
+    "No built-in product of this type yet, so there is nothing to link to.";
 pub const LINK_BUILT_IN: &str =
     "Only your own products link to a built-in one, and this one is built in already.";
 pub const LINK_NEW_KIND: &str = "A new kind of material has no built-in product to link to.";
@@ -493,3 +494,159 @@ pub const LEGEND_TRANSLATED: &str = "Other machine";
 pub const LEGEND_TRANSLATED_HINT: &str = "Small dashed marks were cut on another machine model. Their force came over through grams, so they count a little less.";
 pub const LEGEND_DIM: &str = "Dimmed";
 pub const LEGEND_DIM_HINT: &str = "Grey marks do not shape the suggestion: cut with another blade setting or number of passes, or left out by you.";
+
+// ------------------------------------------------- forms (own materials)
+
+/// The titles of the New material and Edit forms.
+pub const NEW_TITLE: &str = "New material";
+pub const EDIT_TITLE: &str = "Edit material";
+pub const FORM_NAME: &str = "Name";
+pub const FORM_NAME_HINT: &str = "What you call this material, like the name on the roll or the box. It shows in every material list.";
+pub const FORM_BRAND: &str = "Brand (optional)";
+pub const FORM_BRAND_HINT: &str =
+    "Who makes it, like ORAFOL or Siser. Leave it empty for a material without a brand.";
+/// Why the brand is dimmed for a new kind.
+pub const FORM_BRAND_NEW_KIND: &str =
+    "A new kind of material has no brand. Untick the new kind to give it one.";
+/// The type combo (its card is the engine's `PICK_A_TYPE`).
+pub const FORM_TYPE: &str = "Closest type";
+pub const FORM_TYPE_PICK: &str = "Pick a type";
+/// Added to the type's card when a product is edited.
+pub const FORM_TYPE_EDIT_HINT: &str = "Another type ends its tie to the material it was copied from, and any link to a built-in product.";
+/// Why the type is dimmed when a new kind is edited.
+pub const FORM_TYPE_OWN_WHY: &str =
+    "A new kind is a type of its own. Change its facts below instead.";
+pub const FORM_THICKNESS: &str = "Thickness (\u{b5}m)";
+pub const FORM_GRAMMAGE: &str = "Grammage (gsm)";
+/// Added to the thickness or grammage card.
+pub const FORM_MEASURE_HINT: &str =
+    "Write one number, or a range like 70-90. Leave it as it is to keep the type's.";
+pub const FORM_CUT: &str = "Cut";
+pub const FORM_BACKING: &str = "On a backing sheet";
+pub const FORM_BACKING_HINT: &str = "Tick it when the material sits on a backing sheet, like adhesive vinyl. Then FlatCraft cuts through the material and stops at the backing.";
+pub const FORM_MAT_TACK: &str = "Mat tack";
+pub const FORM_MAT_TACK_HINT: &str = "How sticky the cutting mat should be: light for thin paper, standard for most things, strong for stiff card that would shift.";
+pub const FORM_OVERCUT: &str = "Overcut (mm)";
+pub const FORM_FROM_BACK: &str = "Cut from the back";
+pub const FORM_NEW_KIND: &str = "This is a new kind of material, not a brand product";
+pub const FORM_NEW_KIND_HINT: &str = "Tick it for a material that is no brand product, like a paper you make yourself. It becomes a type of its own and starts from the closest type's values.";
+pub const FORM_SAVE: &str = "Save material";
+pub const FORM_SAVE_HINT: &str = "Saves your material. It shows in the list with the yours badge, and FlatCraft keeps it in your own folder.";
+pub const FORM_CANCEL: &str = "Cancel";
+pub const FORM_CANCEL_HINT: &str = "Closes this form and changes nothing.";
+
+/// A number field that holds no whole number.
+pub fn whole_number(what: &str, example: &str) -> String {
+    format!("Write the {what} as a whole number, like {example}.")
+}
+/// A number field that holds no number.
+pub fn decimal(what: &str, example: &str) -> String {
+    format!("Write the {what} as a number, like {example}.")
+}
+/// A thickness or grammage that is no number and no range.
+pub fn band_format(what: &str) -> String {
+    format!("Write the {what} as one number, like 80, or as a range, like 70-90.")
+}
+
+/// The delete question.
+pub fn delete_title(name: &str) -> String {
+    format!("Delete {name}?")
+}
+pub fn delete_body(fallback: &str) -> String {
+    format!("Projects that use it switch to {fallback}. Your cuts stay in your log.")
+}
+/// Who uses it now; `None` when nothing does.
+pub fn delete_users(projects: usize, cuts: usize) -> Option<String> {
+    let p = match projects {
+        0 => None,
+        1 => Some("1 open project".to_string()),
+        n => Some(format!("{n} open projects")),
+    };
+    let c = match cuts {
+        0 => None,
+        1 => Some("1 of your cuts".to_string()),
+        n => Some(format!("{n} of your cuts")),
+    };
+    let both = match (p, c) {
+        (None, None) => return None,
+        (Some(p), None) => p,
+        (None, Some(c)) => c,
+        (Some(p), Some(c)) => format!("{p} and {c}"),
+    };
+    Some(format!("Used by {both} now."))
+}
+pub const DELETE_CONFIRM: &str = "Delete";
+pub const DELETE_CONFIRM_HINT: &str = "Deletes your material for good. Projects that use it switch as the question says, and your cuts stay in your log.";
+pub const KEEP: &str = "Keep it";
+pub const KEEP_HINT: &str = "Keeps your material as it is.";
+
+/// The link form.
+pub const LINK_TITLE: &str = "Link to a built-in product";
+pub const LINK_BODY: &str = "Pick the built-in product that is the same roll as yours. Your cuts then count for it, and your notes stay.";
+pub const LINK_FIELD: &str = "Built-in product";
+pub const LINK_FIELD_HINT: &str = "The built-in products of your material's type. The one that matches its brand and name comes first.";
+pub const LINK_CONFIRM: &str = "Link";
+pub const LINK_CONFIRM_HINT: &str = "Links your material to the product picked. It leaves the list and shows on that product, where Unlink ends the link again.";
+pub const LINK_PICK_FIRST: &str = "Pick the built-in product first.";
+/// The offer on an own product that a built-in one matches (spec Part 9).
+pub fn link_offer(name: &str) -> String {
+    format!(
+        "Good news: {name} is now in the database. Link yours to it? Your cuts then count for it, and your notes stay."
+    )
+}
+pub const LINK_YOURS: &str = "Link yours";
+pub const LINK_YOURS_HINT: &str = "Links your material to the built-in product named above, in one click. Unlink on that product ends it again.";
+
+/// The Add a result form.
+pub const ADD_TITLE: &str = "Add a result";
+/// Why Add a result... is dimmed.
+pub const ADD_NO_MACHINE: &str =
+    "Add a result needs one of your machines that FlatCraft drives. Add one in Manage machines.";
+pub const ADD_MATERIAL: &str = "Material";
+pub const ADD_MATERIAL_HINT: &str =
+    "The material you cut: the one picked in the list. Pick another one there first.";
+pub const ADD_MACHINE: &str = "Cut on";
+pub const ADD_MACHINE_HINT: &str = "The machine you cut it on. Only your machines that FlatCraft drives are here: it knows what their numbers mean.";
+pub const ADD_DEPTH: &str = "Blade depth";
+pub const ADD_DEPTH_HINT: &str = "The number on the blade's cap that you set for this cut: how far the blade sticks out. Leave it empty if you did not set one.";
+/// Why the blade depth is dimmed: the machine's blade sets it itself.
+pub fn depth_auto(blade: &str) -> String {
+    format!("The {blade} sets its depth itself, so there is nothing to write here.")
+}
+pub const ADD_SPEED: &str = "Speed";
+pub const ADD_SPEED_HINT: &str =
+    "The speed you set for the cut, in the machine's own numbers, as the other app shows them.";
+pub const ADD_FORCE: &str = "Force";
+pub const ADD_FORCE_HINT: &str =
+    "The force you set for the cut, in the machine's own numbers, as the other app shows them.";
+pub const ADD_PASSES: &str = "Passes";
+pub const ADD_PASSES_HINT: &str = "How many times the blade went over each line.";
+/// The two questions (spec Part 5b).
+pub const THROUGH_Q: &str = "Did it cut through the material?";
+pub const THROUGH_Q_HINT: &str = "Look at the cut lines: pick whether the blade went all the way through the material, only in places, or not at all.";
+pub const THROUGH_YES: &str = "Yes, all the way";
+pub const THROUGH_PLACES: &str = "Only in places";
+pub const THROUGH_NO: &str = "No";
+pub const BACKING_Q: &str = "Is the backing sheet cut or marked?";
+/// The second question for a through cut, which has no backing.
+pub const MAT_Q: &str = "Is the mat cut or marked?";
+pub const BACKING_Q_HINT: &str =
+    "Turn it over: a faint line is fine, a cut or a deep score means the blade pressed too hard.";
+pub const BACKING_NO: &str = "No, or a faint line";
+pub const BACKING_YES: &str = "Yes, cut or deeply scored";
+/// Why the second question is dimmed.
+pub const BACKING_NOT_ASKED: &str =
+    "The cut did not go through, so it could not reach what is under it.";
+pub const ADD_MONTH: &str = "Month";
+pub const ADD_MONTH_HINT: &str =
+    "When you cut it, as year and month, like 2026-12. The month is all FlatCraft keeps.";
+pub const ALSO_SETTING: &str = "Also save as my setting";
+pub const ALSO_SETTING_HINT: &str = "Makes these values your setting on this machine as well, so jobs use them. Only for a cut that worked.";
+pub const ADD_CONFIRM: &str = "Add";
+pub const ADD_CONFIRM_HINT: &str =
+    "Writes the result into your cut log. FlatCraft counts it as one of your own cuts.";
+/// Why Add is dimmed.
+pub const ANSWER_FIRST: &str =
+    "Answer how the cut went first: whether it went through, and whether what is under it is cut.";
+/// The notice after Add.
+pub const ADDED: &str = "Saved. FlatCraft will remember.";

@@ -23,11 +23,16 @@
 //! setting) act only while the active step cuts that material on the
 //! window's machine; "Cut a force ladder" on Home makes a new document.
 //!
+//! "New material...", "Make my own copy", Edit..., Delete..., Link to...
+//! and Add a result... open small [`forms`] over the window, one at a
+//! time; they write through the session's own methods (GUI only).
+//!
 //! The Graph switch shows the [`graph`] in the list's place: every type's
 //! envelope, and the marks of the selected and the pinned material. A
 //! click there selects; nothing on the graph sets a job's values.
 
 mod detail;
+mod forms;
 pub mod graph;
 pub mod list;
 pub mod text;
@@ -119,6 +124,8 @@ pub struct MaterialsWindowState {
     notes: Option<NotesEdit>,
     /// The graph's view and what it drew last frame.
     graph: graph::GraphState,
+    /// The form open over the window (one at a time).
+    form: Option<forms::Form>,
     cache: Cache,
 }
 
@@ -154,6 +161,10 @@ struct DetailData {
     /// Worked ladder squares that cannot become the setting for the
     /// machine's blade now, by record id, and why.
     save_cut_why: std::collections::BTreeMap<String, String>,
+    /// The built-in product an own product matches: id and name.
+    offer: Option<(String, String)>,
+    /// An own product has built-in products of its type to link to.
+    can_link: bool,
 }
 
 /// What a material's details were built from.
@@ -202,6 +213,7 @@ impl MaterialsWindowState {
     fn close(&mut self) {
         self.open = false;
         self.notes = None;
+        self.form = None;
         self.rect = None;
         self.keys_taken = false;
     }
@@ -277,6 +289,8 @@ struct Frame {
     counts: (usize, usize, usize, usize),
     /// The force range of the machine's plotter.
     force_range: [u8; 2],
+    /// The person has a machine FlatCraft drives (Add a result).
+    driven: bool,
 }
 
 /// The person's machine a job on the active document's plotter cuts on.
@@ -366,6 +380,7 @@ fn frame(s: &Session, st: &MaterialsWindowState) -> Frame {
         export,
         counts: (types.len(), products.len(), reports, own_cuts),
         force_range,
+        driven: !forms::driven_machines(s).is_empty(),
         types: types.into_iter().map(|(_, name, id)| (id, name)).collect(),
         brands,
     }
@@ -447,6 +462,8 @@ fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
         .as_ref()
         .map(|d| save_cut_why(s, d, &key))
         .unwrap_or_default();
+    let offer = forms::link_offer(s, &key.id);
+    let can_link = !forms::link_targets(s, &key.id).is_empty();
     st.cache.detail = Some(DetailData {
         key,
         detail,
@@ -455,6 +472,8 @@ fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
         canonical,
         linked,
         save_cut_why,
+        offer,
+        can_link,
     });
 }
 
@@ -636,7 +655,7 @@ enum Do {
     Close,
     /// Put this material into the active step of the open document.
     Use(String),
-    /// "New material..." (Task 6 opens its form).
+    /// "New material...": open its form.
     NewMaterial,
     /// Speed, force and passes overrides on the active step (Use this,
     /// Lower / Standard / Higher).
@@ -668,7 +687,10 @@ enum Do {
     DeleteResult(String),
     /// "Unlink" on a linked own product.
     Unlink(String),
-    // Task 6 opens the forms of these.
+    /// "Link yours" on the offer: link the shown own product to this
+    /// built-in one.
+    LinkTo(String),
+    /// Open the form of each.
     AddResult,
     Copy,
     Edit,
@@ -679,13 +701,19 @@ enum Do {
 // ---------------------------------------------------------------- drawing
 
 /// A cell of `w` points in a row.
+/// It never takes more than `w`: what does not fit is cut off, so the
+/// columns stay in line.
 fn cell<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.allocate_ui_with_layout(vec2(w, ROW_H), Layout::left_to_right(Align::Center), |ui| {
-        ui.set_width(w);
-        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-        add(ui)
-    })
-    .inner
+    let rect = Rect::from_min_size(ui.cursor().min, vec2(w, ROW_H));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    let r = add(&mut child);
+    ui.advance_cursor_after_rect(rect);
+    r
 }
 
 /// A text in a cell, cut short with "..." when it is too long.
@@ -957,7 +985,29 @@ fn row_ui(
                     let shown = list::cell(row, c, units, conv);
                     let none = shown == text::NONE;
                     let ink = if none { t.text_dim } else { ink };
-                    let l = label(ui, RichText::new(shown).color(ink));
+                    let badge = match c {
+                        Column::Product => row.own && row.product.is_some(),
+                        Column::Type => row.own && row.product.is_none(),
+                        _ => false,
+                    };
+                    // The "yours" badge keeps its room: the name is cut
+                    // short before it.
+                    let room = if badge {
+                        let g = ui.painter().layout_no_wrap(
+                            text::YOURS.to_string(),
+                            metrics::caption(),
+                            t.text_dim,
+                        );
+                        g.size().x + ui.spacing().item_spacing.x
+                    } else {
+                        0.0
+                    };
+                    let l = ui
+                        .scope(|ui| {
+                            ui.set_max_width(ui.available_width() - room);
+                            label(ui, RichText::new(shown).color(ink))
+                        })
+                        .inner;
                     let value = matches!(
                         c,
                         Column::YourSetting | Column::Suggests | Column::Blade | Column::Confidence
@@ -965,11 +1015,6 @@ fn row_ui(
                     if export && none && value {
                         card(&l, c.label(), text::EXPORT_NO_VALUES, None, false);
                     }
-                    let badge = match c {
-                        Column::Product => row.own && row.product.is_some(),
-                        Column::Type => row.own && row.product.is_none(),
-                        _ => false,
-                    };
                     if badge {
                         let b = ui.add(
                             egui::Label::new(
@@ -1145,6 +1190,9 @@ fn draw(
                                 conv: conv.as_ref(),
                                 units: if f.export { Units::GramsMmS } else { st.units },
                                 save_cut_why: &d.save_cut_why,
+                                offer: d.offer.as_ref(),
+                                can_link: d.can_link,
+                                driven: f.driven,
                                 force_range: f.force_range,
                                 job,
                                 ladder_why,
@@ -1293,6 +1341,9 @@ impl FlatCraftApp {
             refresh(&s, &mut self.ui.materials, &f);
             refresh_detail(&s, &mut self.ui.materials, &f);
             refresh_graph(&s, &mut self.ui.materials, &f);
+            if let Some(forms::Form::Material(m)) = self.ui.materials.form.as_mut() {
+                m.refill(&s);
+            }
             let job = snap.and_then(|snap| job_context(&s, snap.doc_id, snap.active_step));
             let ladder_why = ladder_why(&s, &f, job.as_ref());
             (f, job, ladder_why)
@@ -1306,6 +1357,13 @@ impl FlatCraftApp {
             ladder_why.as_deref(),
             &t,
         );
+        // The form over the window, drawn after it so it is on top.
+        let submit = self
+            .ui
+            .materials
+            .form
+            .as_mut()
+            .and_then(|form| forms::show(ctx, form, &f.types, &t));
         // The material the detail panel shows, and its name.
         let shown = self
             .ui
@@ -1338,8 +1396,10 @@ impl FlatCraftApp {
                         actions.push(Action::Info(text::used(&name)));
                     }
                 }
-                // Task 6 opens the New material form.
-                Do::NewMaterial => {}
+                Do::NewMaterial => {
+                    self.ui.materials.form =
+                        Some(forms::Form::Material(forms::MaterialForm::new_material()));
+                }
                 Do::SetValues {
                     speed,
                     force,
@@ -1411,10 +1471,124 @@ impl FlatCraftApp {
                         actions.push(Action::Error(e));
                     }
                 }
-                // Task 6 opens their forms.
-                Do::AddResult | Do::Copy | Do::Edit | Do::Delete | Do::Link => {}
+                Do::LinkTo(target) => {
+                    let Some((own, _)) = &shown else { continue };
+                    match lock(&self.session).link(own, &target) {
+                        Ok(()) => self.ui.materials.show(Some(target)),
+                        Err(e) => actions.push(Action::Error(e)),
+                    }
+                }
+                Do::Copy => {
+                    let Some((id, _)) = &shown else { continue };
+                    let made = lock(&self.session).copy_material(id);
+                    match made {
+                        Ok(copy) => {
+                            self.ui.materials.show(Some(copy.clone()));
+                            let s = lock(&self.session);
+                            self.ui.materials.form =
+                                forms::MaterialForm::edit(&s, &copy).map(forms::Form::Material);
+                        }
+                        Err(e) => actions.push(Action::Error(e)),
+                    }
+                }
+                Do::Edit | Do::Delete | Do::Link | Do::AddResult => {
+                    let Some((id, _)) = &shown else { continue };
+                    let s = lock(&self.session);
+                    let form = match a {
+                        Do::Edit => forms::MaterialForm::edit(&s, id).map(forms::Form::Material),
+                        Do::Delete => forms::DeleteAsk::new(&s, id).map(forms::Form::Delete),
+                        Do::Link => Some(forms::Form::Link(forms::LinkForm::new(&s, id))),
+                        _ => forms::ResultForm::new(&s, id, f.machine.as_ref())
+                            .map(forms::Form::AddResult),
+                    };
+                    drop(s);
+                    self.ui.materials.form = form;
+                }
             }
             ctx.request_repaint();
+        }
+        if let Some(sub) = submit {
+            self.form_submit(sub, actions);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Does what the open form asks for. A refusal of the engine keeps the
+    /// form open with its words; a success closes it and shows the
+    /// material in the list.
+    fn form_submit(&mut self, sub: forms::Submit, actions: &mut Vec<Action>) {
+        use forms::Form;
+        let Some(form) = self.ui.materials.form.take() else {
+            return;
+        };
+        if sub == forms::Submit::Cancel {
+            return;
+        }
+        let st = &mut self.ui.materials;
+        match form {
+            Form::Material(mut f) => {
+                let done = f.request().and_then(|req| {
+                    let mut s = lock(&self.session);
+                    match &f.editing {
+                        None => s.new_material(req),
+                        Some(id) => s.edit_material(id, req).map(|()| id.clone()),
+                    }
+                });
+                match done {
+                    Ok(id) => st.show(Some(id)),
+                    Err(e) => {
+                        f.error = Some(e);
+                        st.form = Some(Form::Material(f));
+                    }
+                }
+            }
+            Form::Delete(mut d) => {
+                // Notes typed for it go with it.
+                if st.notes.as_ref().is_some_and(|n| n.id == d.id) {
+                    st.notes = None;
+                }
+                match lock(&self.session).delete_material(&d.id) {
+                    Ok(()) => {
+                        if st.selected.as_ref() == Some(&d.id) {
+                            st.selected = None;
+                        }
+                        if st.pinned.as_ref() == Some(&d.id) {
+                            st.pinned = None;
+                        }
+                    }
+                    Err(e) => {
+                        d.error = Some(e);
+                        st.form = Some(Form::Delete(d));
+                    }
+                }
+            }
+            Form::Link(mut f) => {
+                let Some(pick) = f.pick.clone() else {
+                    st.form = Some(Form::Link(f));
+                    return;
+                };
+                match lock(&self.session).link(&f.own, &pick) {
+                    Ok(()) => st.show(Some(pick)),
+                    Err(e) => {
+                        f.error = Some(e);
+                        st.form = Some(Form::Link(f));
+                    }
+                }
+            }
+            Form::AddResult(mut f) => {
+                let done = f.request().and_then(|r| lock(&self.session).add_result(r));
+                match done {
+                    Ok(()) => actions.push(Action::Info(if f.also {
+                        text::saved_setting(&f.material_name)
+                    } else {
+                        text::ADDED.to_string()
+                    })),
+                    Err(e) => {
+                        f.error = Some(e);
+                        st.form = Some(Form::AddResult(f));
+                    }
+                }
+            }
         }
     }
 

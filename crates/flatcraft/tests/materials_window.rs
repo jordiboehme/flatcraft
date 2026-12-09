@@ -1802,3 +1802,582 @@ fn a_ladder_square_of_another_blade_cannot_become_my_setting() {
         &text::cut_elsewhere(&file_output_name(&s))
     ));
 }
+
+// ------------------------------------------------- own materials (Task 6)
+
+/// True when a node reads exactly `title` (a form's title).
+fn titled(h: &AppHarness, title: &str) -> bool {
+    h.root().children_recursive().any(|n| {
+        let a = n.accesskit_node();
+        a.label().as_deref() == Some(title) || a.value().as_deref() == Some(title)
+    })
+}
+
+/// Replaces what the text field `name` holds with `with`.
+fn retype(h: &mut AppHarness, name: &str, with: &str) {
+    h.get_by_role_and_label(Role::TextInput, name).click();
+    h.run_plan();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_plan();
+    if with.is_empty() {
+        h.key_press(egui::Key::Backspace);
+    } else {
+        h.get_by_role_and_label(Role::TextInput, name)
+            .type_text(with);
+    }
+    h.run_plan();
+}
+
+/// Opens the combo `combo` and picks `choice` in its list.
+fn choose(h: &mut AppHarness, combo: &str, choice: &str) {
+    h.get_by_role_and_label(Role::ComboBox, combo).click();
+    h.run_plan();
+    let at = h
+        .query_all_by_label(choice)
+        .rfind(|n| n.accesskit_node().role() != Role::ComboBox)
+        .unwrap_or_else(|| panic!("no {choice} in {combo}"))
+        .rect()
+        .center();
+    click_at(h, at);
+    h.run_plan();
+}
+
+/// The labels of the combo `combo`'s list (it is opened and closed).
+fn choices(h: &mut AppHarness, combo: &str) -> Vec<String> {
+    h.get_by_role_and_label(Role::ComboBox, combo).click();
+    h.run_plan();
+    let popup = h
+        .query_all_by_role(Role::Button)
+        .chain(h.query_all_by_role(Role::Label))
+        .filter_map(|n| n.accesskit_node().label())
+        .collect::<Vec<_>>();
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    popup
+}
+
+/// The text field `name`'s text.
+fn field(h: &AppHarness, name: &str) -> String {
+    h.get_by_role_and_label(Role::TextInput, name)
+        .accesskit_node()
+        .value()
+        .unwrap_or_default()
+}
+
+fn own_vinyl(s: &SharedSession, name: &str, brand: &str) -> String {
+    s.lock()
+        .unwrap()
+        .new_material(engine_materials::NewMaterial {
+            name: name.into(),
+            brand: (!brand.is_empty()).then(|| brand.into()),
+            type_id: "adhesive-vinyl-permanent".into(),
+            facts: flatcraft_materials::model::FactsOverride::default(),
+            new_kind: false,
+        })
+        .unwrap()
+}
+
+#[test]
+fn new_material_form_needs_a_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    press(&mut h, text::NEW_MATERIAL);
+    assert!(titled(&h, text::NEW_TITLE));
+    quick_cards(&mut h);
+    // Every field says what it is for.
+    for (role, name, card) in [
+        (Role::TextInput, text::FORM_NAME, text::FORM_NAME_HINT),
+        (Role::TextInput, text::FORM_BRAND, text::FORM_BRAND_HINT),
+        (
+            Role::ComboBox,
+            text::FORM_TYPE,
+            engine_materials::PICK_A_TYPE,
+        ),
+        (
+            Role::CheckBox,
+            text::FORM_NEW_KIND,
+            text::FORM_NEW_KIND_HINT,
+        ),
+    ] {
+        assert!(card_says(&mut h, role, name, card), "{name}");
+    }
+    // Save waits for a name, then for a type; the card says so.
+    assert!(disabled_button(&h, text::FORM_SAVE));
+    assert!(card_says(
+        &mut h,
+        Role::Button,
+        text::FORM_SAVE,
+        engine_materials::NEEDS_A_NAME
+    ));
+    h.get_by_role_and_label(Role::TextInput, text::FORM_NAME)
+        .click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::TextInput, text::FORM_NAME)
+        .type_text("Glitter card \u{2014} gold");
+    h.run_plan();
+    assert!(disabled_button(&h, text::FORM_SAVE));
+    assert!(card_says(
+        &mut h,
+        Role::Button,
+        text::FORM_SAVE,
+        engine_materials::PICK_A_TYPE
+    ));
+    // The facts come from the type picked: card is weighed in grams.
+    assert!(h.query_by_label(text::FORM_GRAMMAGE).is_none());
+    choose(&mut h, text::FORM_TYPE, "Cardstock (heavy)");
+    assert!(!disabled_button(&h, text::FORM_SAVE));
+    let heavy = material_ref(&s, "cardstock-heavy");
+    let shown = field(&h, text::FORM_GRAMMAGE);
+    assert!(!shown.is_empty(), "prefilled from the type");
+    assert_eq!(
+        field(&h, text::FORM_OVERCUT),
+        format!("{}", heavy.facts.overcut_mm)
+    );
+    // A new kind has no brand: the brand field is dimmed and says why.
+    h.get_by_role_and_label(Role::CheckBox, text::FORM_NEW_KIND)
+        .click();
+    h.run_plan();
+    assert!(
+        h.get_by_role_and_label(Role::TextInput, text::FORM_BRAND)
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(card_says(
+        &mut h,
+        Role::TextInput,
+        text::FORM_BRAND,
+        text::FORM_BRAND_NEW_KIND
+    ));
+    h.get_by_role_and_label(Role::CheckBox, text::FORM_NEW_KIND)
+        .click();
+    h.run_plan();
+    // Escape closes the form only, and keeps nothing.
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(is_open(&h));
+    assert!(!titled(&h, text::NEW_TITLE));
+    assert!(s.lock().unwrap().materials.data.own.products.is_empty());
+    // Again, and saved: an own product of that type with nothing of its
+    // own but its name, shown and picked in the list.
+    press(&mut h, text::NEW_MATERIAL);
+    h.get_by_role_and_label(Role::TextInput, text::FORM_NAME)
+        .click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::TextInput, text::FORM_NAME)
+        .type_text("Glitter card \u{2014} gold");
+    h.run_plan();
+    choose(&mut h, text::FORM_TYPE, "Cardstock (heavy)");
+    press(&mut h, text::FORM_SAVE);
+    let g = s.lock().unwrap();
+    let (id, p) = g.materials.data.own.products.iter().next().unwrap();
+    let id = id.clone();
+    assert_eq!(
+        p.product, "Glitter card - gold",
+        "the long dash is saved as -"
+    );
+    assert_eq!(p.type_id, "cardstock-heavy");
+    assert_eq!(p.brand, "");
+    assert_eq!(
+        p.facts,
+        flatcraft_materials::model::FactsOverride::default(),
+        "untouched facts follow the type"
+    );
+    drop(g);
+    h.run_plan();
+    assert!(!titled(&h, text::NEW_TITLE));
+    assert_eq!(st(&h).selected.as_deref(), Some(id.as_str()));
+    assert_eq!(detail(&h).material.name, "Glitter card - gold");
+    assert!(st(&h).shown_ids().contains(&id));
+}
+
+#[test]
+fn make_my_own_copy_opens_edit_on_the_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, "orafol-oracal-641");
+    press(&mut h, text::COPY);
+    let copy = {
+        let g = s.lock().unwrap();
+        let (id, p) = g.materials.data.own.products.iter().next().unwrap();
+        assert_eq!(p.based_on.as_deref(), Some("orafol-oracal-641"));
+        id.clone()
+    };
+    h.run_plan();
+    assert_eq!(st(&h).selected.as_deref(), Some(copy.as_str()));
+    assert!(titled(&h, text::EDIT_TITLE));
+    assert_eq!(field(&h, text::FORM_NAME), "ORACAL 641 (my copy)");
+    assert_eq!(field(&h, text::FORM_BRAND), "ORAFOL");
+    // Edit is no new kind: the tick is dimmed with the engine's reason.
+    assert!(
+        h.get_by_role_and_label(Role::CheckBox, text::FORM_NEW_KIND)
+            .accesskit_node()
+            .is_disabled()
+    );
+    quick_cards(&mut h);
+    assert!(card_says(
+        &mut h,
+        Role::CheckBox,
+        text::FORM_NEW_KIND,
+        engine_materials::KIND_STAYS
+    ));
+    // One fact changed: only it becomes the copy's own.
+    retype(&mut h, text::FORM_OVERCUT, "1.5");
+    press(&mut h, text::FORM_SAVE);
+    let facts = |s: &SharedSession| {
+        s.lock().unwrap().materials.data.own.products[&copy]
+            .facts
+            .clone()
+    };
+    assert_eq!(
+        facts(&s),
+        flatcraft_materials::model::FactsOverride {
+            overcut_mm: Some(1.5),
+            ..Default::default()
+        }
+    );
+    h.run_plan();
+    assert!(!titled(&h, text::EDIT_TITLE));
+    // Editing the name only keeps the fact changed before.
+    press(&mut h, text::EDIT);
+    assert_eq!(field(&h, text::FORM_OVERCUT), "1.5");
+    retype(&mut h, text::FORM_NAME, "My 641");
+    press(&mut h, text::FORM_SAVE);
+    let g = s.lock().unwrap();
+    let p = &g.materials.data.own.products[&copy];
+    assert_eq!(p.product, "My 641");
+    assert_eq!(p.facts.overcut_mm, Some(1.5));
+    assert_eq!(p.based_on.as_deref(), Some("orafol-oracal-641"));
+}
+
+#[test]
+fn delete_asks_and_names_the_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let own = own_vinyl(&s, "My vinyl", "");
+    set_material(&s, &own);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, &own);
+    press(&mut h, text::DELETE);
+    assert!(shows(&h, &text::delete_title("My vinyl")));
+    assert!(shows(&h, &text::delete_body("Adhesive vinyl (permanent)")));
+    assert_eq!(
+        text::delete_body("Adhesive vinyl (permanent)"),
+        "Projects that use it switch to Adhesive vinyl (permanent). Your cuts stay in your log."
+    );
+    assert!(shows(&h, &text::delete_users(1, 0).unwrap()));
+    // Keep it: nothing changes.
+    h.get_by_role_and_label(Role::Button, text::KEEP).click();
+    h.run_plan();
+    assert!(
+        s.lock()
+            .unwrap()
+            .materials
+            .data
+            .own
+            .products
+            .contains_key(&own)
+    );
+    assert!(!shows(&h, &text::delete_title("My vinyl")));
+    // The default material is not deleted: the question says why.
+    s.lock().unwrap().prefs.default_material = own.clone();
+    press(&mut h, text::DELETE);
+    h.get_by_role_and_label(Role::Button, text::DELETE_CONFIRM)
+        .click();
+    h.run_plan();
+    assert!(shows(&h, engine_materials::IS_DEFAULT));
+    assert!(
+        s.lock()
+            .unwrap()
+            .materials
+            .data
+            .own
+            .products
+            .contains_key(&own)
+    );
+    h.get_by_role_and_label(Role::Button, text::KEEP).click();
+    h.run_plan();
+    // Deleted: the project falls back to its type.
+    s.lock().unwrap().prefs.default_material = "copy-paper".into();
+    press(&mut h, text::DELETE);
+    h.get_by_role_and_label(Role::Button, text::DELETE_CONFIRM)
+        .click();
+    h.run_plan();
+    assert!(
+        !s.lock()
+            .unwrap()
+            .materials
+            .data
+            .own
+            .products
+            .contains_key(&own)
+    );
+    assert_eq!(st(&h).selected, None);
+    assert!(!shows(&h, &text::delete_title("My vinyl")));
+    let g = s.lock().unwrap();
+    let step = g.doc().document.job.primary().clone();
+    assert_eq!(
+        g.resolve_step(&g.doc().document, &step).unwrap().id,
+        "adhesive-vinyl-permanent"
+    );
+}
+
+#[test]
+fn the_link_offer_shows_on_a_matching_own_product() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let own = own_vinyl(&s, "ORACAL 641", "ORAFOL");
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, &own);
+    let offer = text::link_offer("ORACAL 641");
+    assert_eq!(
+        text::link_offer("ORACAL 651 (EU)"),
+        "Good news: ORACAL 651 (EU) is now in the database. Link yours to it? Your cuts then count for it, and your notes stay."
+    );
+    assert!(shows(&h, &offer));
+    quick_cards(&mut h);
+    assert!(card_says(
+        &mut h,
+        Role::Button,
+        text::LINK_YOURS,
+        text::LINK_YOURS_HINT
+    ));
+    // Link to... offers the match first and products of the same type only.
+    press(&mut h, text::LINK);
+    assert!(titled(&h, text::LINK_TITLE));
+    assert_eq!(
+        h.get_by_role_and_label(Role::ComboBox, text::LINK_FIELD)
+            .accesskit_node()
+            .value()
+            .as_deref(),
+        Some("ORACAL 641")
+    );
+    let list = choices(&mut h, text::LINK_FIELD);
+    assert!(list.iter().any(|l| l == "ORACAL 951"), "{list:?}");
+    assert!(!list.iter().any(|l| l == "ORACAL 631"), "another type");
+    h.get_by_role_and_label(Role::Button, text::FORM_CANCEL)
+        .click();
+    h.run_plan();
+    assert!(!titled(&h, text::LINK_TITLE));
+    // The offer's button links at once; the built-in one shows the copy.
+    press(&mut h, text::LINK_YOURS);
+    assert_eq!(
+        s.lock()
+            .unwrap()
+            .materials
+            .data
+            .own
+            .links
+            .get(&own)
+            .map(String::as_str),
+        Some("orafol-oracal-641")
+    );
+    assert_eq!(st(&h).selected.as_deref(), Some("orafol-oracal-641"));
+    h.get_by_label(&text::linked("ORACAL 641"));
+    // No offer on a product nothing matches; Link to... still lists the
+    // products of its type.
+    let other = own_vinyl(&s, "Shiny roll", "Mine");
+    pick(&mut h, &other);
+    assert!(!shows(&h, "Good news"));
+    assert!(!disabled_button(&h, text::LINK));
+}
+
+#[test]
+fn add_result_lists_only_driven_machines() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let cricut = export_machine(&s, "cricut-design-space-svg");
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    // The window shows the export machine: the result is for a machine
+    // FlatCraft drives, so the form picks one.
+    st_mut(&mut h).machine = Some(cricut.clone());
+    h.run_plan();
+    press(&mut h, text::ADD_RESULT);
+    assert!(titled(&h, text::ADD_TITLE));
+    let name = file_output_name(&s);
+    assert_eq!(
+        h.get_by_role_and_label(Role::ComboBox, text::ADD_MACHINE)
+            .accesskit_node()
+            .value()
+            .as_deref(),
+        Some(name.as_str())
+    );
+    let list = choices(&mut h, text::ADD_MACHINE);
+    assert!(list.contains(&name), "{list:?}");
+    assert!(
+        !list.iter().any(|l| l == "Cricut Design Space (SVG)"),
+        "{list:?}"
+    );
+    h.get_by_role_and_label(Role::Button, text::FORM_CANCEL)
+        .click();
+    h.run_plan();
+    // Without a machine FlatCraft drives the action is dimmed and says so.
+    {
+        let mut g = s.lock().unwrap();
+        let dir = g.config_dir.clone();
+        let file = g.machines.list[0].id.clone();
+        let (fresh, written) = Machines::update(&dir, &g.machines, |m| m.remove(&file));
+        written.unwrap();
+        g.machines = fresh;
+    }
+    h.run_plan();
+    assert!(disabled_button(&h, text::ADD_RESULT));
+    quick_cards(&mut h);
+    assert_eq!(
+        text::ADD_NO_MACHINE,
+        "Add a result needs one of your machines that FlatCraft drives. Add one in Manage machines."
+    );
+    assert!(card_says(
+        &mut h,
+        Role::Button,
+        text::ADD_RESULT,
+        text::ADD_NO_MACHINE
+    ));
+}
+
+#[test]
+fn add_result_with_also_save_makes_a_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    press(&mut h, text::ADD_RESULT);
+    // The month starts at this month; Also save is off.
+    let month = &flatcraft_engine::cutlog::now()[..7];
+    assert_eq!(field(&h, text::ADD_MONTH), month);
+    assert_ne!(
+        h.get_by_role_and_label(Role::CheckBox, text::ALSO_SETTING)
+            .accesskit_node()
+            .toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    // Add waits for the answers.
+    assert!(disabled_button(&h, text::ADD_CONFIRM));
+    quick_cards(&mut h);
+    assert!(card_says(
+        &mut h,
+        Role::Button,
+        text::ADD_CONFIRM,
+        text::ANSWER_FIRST
+    ));
+    retype(&mut h, text::ADD_SPEED, "5");
+    retype(&mut h, text::ADD_FORCE, "12");
+    retype(&mut h, text::ADD_PASSES, "1");
+    retype(&mut h, text::ADD_MONTH, "2026-11");
+    // Not through: the backing question is dimmed.
+    h.get_by_role_and_label(Role::RadioButton, text::THROUGH_NO)
+        .click();
+    h.run_plan();
+    assert!(
+        h.get_by_role_and_label(Role::RadioButton, text::BACKING_YES)
+            .accesskit_node()
+            .is_disabled()
+    );
+    // A cut that did not work is no setting: the engine's reason shows
+    // in the form, and nothing is written.
+    h.get_by_role_and_label(Role::CheckBox, text::ALSO_SETTING)
+        .click();
+    h.run_plan();
+    press(&mut h, text::ADD_CONFIRM);
+    assert!(shows(&h, engine_materials::SETTING_NEEDS_WORKED));
+    assert!(titled(&h, text::ADD_TITLE), "the form stays open");
+    assert!(s.lock().unwrap().cut_log().records().is_empty());
+    // A force out of range: the engine's words again.
+    h.get_by_role_and_label(Role::RadioButton, text::THROUGH_YES)
+        .click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::RadioButton, text::BACKING_NO)
+        .click();
+    h.run_plan();
+    retype(&mut h, text::ADD_FORCE, "99");
+    press(&mut h, text::ADD_CONFIRM);
+    assert!(shows(&h, "The force must be from 1 to 33"));
+    assert!(s.lock().unwrap().cut_log().records().is_empty());
+    // Worked, and saved as the setting too: one cut, the setting.
+    retype(&mut h, text::ADD_FORCE, "12");
+    press(&mut h, text::ADD_CONFIRM);
+    assert!(!titled(&h, text::ADD_TITLE));
+    let g = s.lock().unwrap();
+    let records = g.cut_log().records().to_vec();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].record.date, "2026-11");
+    assert_eq!(
+        records[1].local.same_cut_as.as_ref(),
+        Some(&records[0].local.id)
+    );
+    drop(g);
+    h.run_plan();
+    let d = detail(&h);
+    match &d.setting {
+        SettingState::Active(set) => assert_eq!((set.speed, set.force, set.passes), (5, 12, 1)),
+        other => panic!("no setting: {other:?}"),
+    }
+    assert_eq!(d.cuts.iter().filter(|c| c.own).count(), 1, "counted once");
+}
+
+#[test]
+fn the_form_cards_are_plain_words() {
+    let cards = [
+        text::NEW_MATERIAL_HINT,
+        text::FORM_NAME_HINT,
+        text::FORM_BRAND_HINT,
+        text::FORM_BRAND_NEW_KIND,
+        text::FORM_TYPE_EDIT_HINT,
+        text::FORM_TYPE_OWN_WHY,
+        text::FORM_MEASURE_HINT,
+        text::FORM_BACKING_HINT,
+        text::FORM_MAT_TACK_HINT,
+        text::FORM_NEW_KIND_HINT,
+        text::FORM_SAVE_HINT,
+        text::FORM_CANCEL_HINT,
+        text::DELETE_CONFIRM_HINT,
+        text::KEEP_HINT,
+        text::LINK_BODY,
+        text::LINK_FIELD_HINT,
+        text::LINK_CONFIRM_HINT,
+        text::LINK_PICK_FIRST,
+        text::LINK_YOURS_HINT,
+        text::LINK_NO_MATCH,
+        text::ADD_NO_MACHINE,
+        text::ADD_MATERIAL_HINT,
+        text::ADD_MACHINE_HINT,
+        text::ADD_DEPTH_HINT,
+        text::ADD_SPEED_HINT,
+        text::ADD_FORCE_HINT,
+        text::ADD_PASSES_HINT,
+        text::THROUGH_Q_HINT,
+        text::BACKING_Q_HINT,
+        text::BACKING_NOT_ASKED,
+        text::ADD_MONTH_HINT,
+        text::ALSO_SETTING_HINT,
+        text::ADD_CONFIRM_HINT,
+        text::ANSWER_FIRST,
+        text::ADDED,
+    ];
+    for c in cards {
+        assert!(!c.is_empty());
+        assert!(c.ends_with('.'), "{c}");
+        assert!(!c.contains('\u{2014}'), "{c}");
+    }
+    for c in [
+        text::delete_body("Vellum"),
+        text::delete_users(2, 3).unwrap(),
+        text::link_offer("ORACAL 641"),
+        text::depth_auto("AutoBlade"),
+        text::whole_number("force", "10"),
+        text::band_format("grammage"),
+        text::decimal("overcut", "0.5"),
+    ] {
+        assert!(c.ends_with('.') && !c.contains('\u{2014}'), "{c}");
+    }
+    assert_eq!(text::delete_users(0, 0), None);
+    assert!(text::delete_title("Vellum").ends_with('?'));
+}

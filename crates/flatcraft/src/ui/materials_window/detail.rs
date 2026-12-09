@@ -71,6 +71,12 @@ pub struct Panel<'a> {
     /// Worked ladder squares that cannot become the setting for the
     /// blade in the machine now, by record id, and why.
     pub save_cut_why: &'a std::collections::BTreeMap<String, String>,
+    /// The built-in product this own product matches: id and name.
+    pub offer: Option<&'a (String, String)>,
+    /// An own product has built-in products of its type to link to.
+    pub can_link: bool,
+    /// The person has a machine FlatCraft drives, for Add a result.
+    pub driven: bool,
     /// The force range of the machine's plotter.
     pub force_range: [u8; 2],
     pub job: Option<&'a JobContext>,
@@ -526,7 +532,7 @@ fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
                 if button(ui, text::NARROW, text::NARROW_HINT, narrow_why) {
                     out.push(Do::ForceLadder { narrow: true });
                 }
-                let add_why = p.export.then_some(materials::ADD_NEEDS_MACHINE);
+                let add_why = (!p.driven).then_some(text::ADD_NO_MACHINE);
                 if button(ui, text::ADD_RESULT, text::ADD_RESULT_HINT, add_why) {
                     out.push(Do::AddResult);
                 }
@@ -545,7 +551,7 @@ fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
                     Some(text::LINK_BUILT_IN)
                 } else if m.kind == Kind::Type {
                     Some(text::LINK_NEW_KIND)
-                } else if d.link_offer.is_none() {
+                } else if !p.can_link {
                     Some(text::LINK_NO_MATCH)
                 } else {
                     None
@@ -554,8 +560,17 @@ fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
                     out.push(Do::Link);
                 }
             });
-            if let Some(offer) = &d.link_offer {
-                line(ui, offer, t.text, text::LINK, text::LINK_HINT);
+            if let Some((target, name)) = p.offer {
+                line(
+                    ui,
+                    &text::link_offer(name),
+                    t.text,
+                    text::LINK_YOURS,
+                    text::LINK_YOURS_HINT,
+                );
+                if button(ui, text::LINK_YOURS, text::LINK_YOURS_HINT, None) {
+                    out.push(Do::LinkTo(target.clone()));
+                }
             }
             for (own, name) in p.linked {
                 ui.horizontal_wrapped(|ui| {
