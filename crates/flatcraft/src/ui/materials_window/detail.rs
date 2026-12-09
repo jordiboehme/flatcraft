@@ -77,6 +77,8 @@ pub struct Panel<'a> {
     pub can_link: bool,
     /// The person has a machine FlatCraft drives, for Add a result.
     pub driven: bool,
+    /// It is the default material (Settings), which is not deleted.
+    pub is_default: bool,
     /// The force range of the machine's plotter.
     pub force_range: [u8; 2],
     pub job: Option<&'a JobContext>,
@@ -281,15 +283,33 @@ fn heading(ui: &mut Ui, p: &Panel, pinned: &mut Option<String>, t: &Tokens) {
         (Kind::Type, _) => format!("{} · {}", text::ANY_BRAND, p.type_name),
     };
     ui.horizontal(|ui| {
-        let r = ui.add(
-            egui::Label::new(
-                RichText::new(&sub)
-                    .font(metrics::secondary())
-                    .color(t.text_dim),
-            )
-            .truncate()
-            .selectable(false),
-        );
+        // The badge and the pin keep their room: the line is cut short
+        // before them.
+        let gap = ui.spacing().item_spacing.x;
+        let badge = if m.own {
+            ui.painter()
+                .layout_no_wrap(text::YOURS.to_string(), metrics::caption(), t.text_dim)
+                .size()
+                .x
+                + gap
+        } else {
+            0.0
+        };
+        let room = badge + metrics::ICON_BUTTON + gap;
+        let r = ui
+            .scope(|ui| {
+                ui.set_max_width((ui.available_width() - room).max(0.0));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&sub)
+                            .font(metrics::secondary())
+                            .color(t.text_dim),
+                    )
+                    .truncate()
+                    .selectable(false),
+                )
+            })
+            .inner;
         card(&r, &name, &hint, None, false);
         if m.own {
             let b = ui.add(
@@ -544,7 +564,8 @@ fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
                 if button(ui, text::EDIT, text::EDIT_HINT, own_why) {
                     out.push(Do::Edit);
                 }
-                if button(ui, text::DELETE, text::DELETE_HINT, own_why) {
+                let delete_why = own_why.or(p.is_default.then_some(materials::IS_DEFAULT));
+                if button(ui, text::DELETE, text::DELETE_HINT, delete_why) {
                     out.push(Do::Delete);
                 }
                 let link_why = if !m.own {

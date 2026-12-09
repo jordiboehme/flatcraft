@@ -291,6 +291,8 @@ struct Frame {
     force_range: [u8; 2],
     /// The person has a machine FlatCraft drives (Add a result).
     driven: bool,
+    /// The default material (Settings): it cannot be deleted.
+    default_material: String,
 }
 
 /// The person's machine a job on the active document's plotter cuts on.
@@ -381,6 +383,7 @@ fn frame(s: &Session, st: &MaterialsWindowState) -> Frame {
         counts: (types.len(), products.len(), reports, own_cuts),
         force_range,
         driven: !forms::driven_machines(s).is_empty(),
+        default_material: s.prefs.default_material.clone(),
         types: types.into_iter().map(|(_, name, id)| (id, name)).collect(),
         brands,
     }
@@ -1193,6 +1196,7 @@ fn draw(
                                 offer: d.offer.as_ref(),
                                 can_link: d.can_link,
                                 driven: f.driven,
+                                is_default: f.default_material == detail.material.id,
                                 force_range: f.force_range,
                                 job,
                                 ladder_why,

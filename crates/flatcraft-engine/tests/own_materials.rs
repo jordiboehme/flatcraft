@@ -111,6 +111,7 @@ fn product(name: &str, brand: &str, type_id: &str) -> NewMaterial {
         type_id: type_id.into(),
         facts: FactsOverride::default(),
         new_kind: false,
+        cleared: Default::default(),
     }
 }
 
@@ -121,6 +122,7 @@ fn new_kind(name: &str, closest: &str) -> NewMaterial {
         type_id: closest.into(),
         facts: FactsOverride::default(),
         new_kind: true,
+        cleared: Default::default(),
     }
 }
 

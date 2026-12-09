@@ -13,7 +13,7 @@
 use egui::{Align, Layout, RichText, Sense, Ui, vec2};
 use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::materials::{
-    self, AddedResult, Backing, MaterialUsers, NewMaterial, Through,
+    self, AddedResult, Backing, Cleared, MaterialUsers, NewMaterial, Through,
 };
 use flatcraft_engine::session::Session;
 use flatcraft_materials::facts::{Band, CutIntent, MatTack, MaterialGroup};
@@ -289,7 +289,21 @@ impl MaterialForm {
             type_id: self.type_id.clone().unwrap_or_default(),
             facts: self.changes()?,
             new_kind: self.new_kind,
+            cleared: self.cleared(),
         })
+    }
+
+    /// The thickness or grammage the person emptied (a new kind then has
+    /// none; a product goes back to its type's).
+    fn cleared(&self) -> Cleared {
+        let Some((now, shown)) = &self.facts else {
+            return Cleared::default();
+        };
+        let emptied = now.measure.trim().is_empty() && !shown.measure.trim().is_empty();
+        Cleared {
+            thickness: emptied && !now.grammage,
+            grammage: emptied && now.grammage,
+        }
     }
 }
 
@@ -430,6 +444,9 @@ pub struct ResultForm {
     pub through_cut: bool,
     pub machines: Vec<Driven>,
     pub machine: Option<MachineId>,
+    /// What each machine's suggestion fills in: blade depth, speed, force
+    /// and passes, by machine.
+    prefill: Vec<(MachineId, [String; 4])>,
     pub depth: String,
     pub speed: String,
     pub force: String,
@@ -443,37 +460,43 @@ pub struct ResultForm {
 
 impl ResultForm {
     /// The form for the material `id`, on the window's `machine` when
-    /// FlatCraft drives it (its suggestion prefills the values), else on
-    /// the first machine it drives.
+    /// FlatCraft drives it, else on the first machine it drives. The
+    /// machine's suggestion fills in the values, again when another
+    /// machine is picked.
     pub fn new(s: &Session, id: &str, machine: Option<&MachineId>) -> Option<Self> {
         let m = s.materials.data.material_ref(id)?;
         let machines = driven_machines(s);
         let here = machine.filter(|w| machines.iter().any(|d| &d.id == *w));
         let pick = here.or_else(|| machines.first().map(|d| &d.id))?.clone();
-        let suggestion = here.and_then(|w| {
-            materials::detail(s, id, Some(w))
-                .ok()
-                .and_then(|d| d.pools.into_iter().next())
-                .and_then(|(_, sg)| sg)
-        });
-        let (depth, speed, force, passes) = suggestion.map_or_else(Default::default, |sg| {
-            (
-                sg.blade_depth.map(|d| d.to_string()).unwrap_or_default(),
-                sg.speed.to_string(),
-                sg.force.to_string(),
-                sg.passes.to_string(),
-            )
-        });
-        Some(ResultForm {
+        let prefill: Vec<(MachineId, [String; 4])> = machines
+            .iter()
+            .map(|d| {
+                let sg = materials::detail(s, id, Some(&d.id))
+                    .ok()
+                    .and_then(|x| x.pools.into_iter().next())
+                    .and_then(|(_, sg)| sg);
+                let v = sg.map_or_else(Default::default, |sg| {
+                    [
+                        sg.blade_depth.map(|d| d.to_string()).unwrap_or_default(),
+                        sg.speed.to_string(),
+                        sg.force.to_string(),
+                        sg.passes.to_string(),
+                    ]
+                });
+                (d.id.clone(), v)
+            })
+            .collect();
+        let mut form = ResultForm {
             material: id.to_string(),
             material_name: m.display_name(),
             through_cut: m.facts.cut_intent == CutIntent::Through,
             machines,
-            machine: Some(pick),
-            depth,
-            speed,
-            force,
-            passes,
+            machine: None,
+            prefill,
+            depth: String::new(),
+            speed: String::new(),
+            force: String::new(),
+            passes: String::new(),
             through: None,
             backing: None,
             month: flatcraft_engine::cutlog::now()
@@ -482,7 +505,22 @@ impl ResultForm {
                 .to_string(),
             also: false,
             error: None,
-        })
+        };
+        form.pick(pick);
+        Some(form)
+    }
+
+    /// Cuts on `machine`: the values become its suggestion's.
+    pub fn pick(&mut self, machine: MachineId) {
+        if let Some((_, [depth, speed, force, passes])) =
+            self.prefill.iter().find(|(id, _)| *id == machine)
+        {
+            self.depth = depth.clone();
+            self.speed = speed.clone();
+            self.force = force.clone();
+            self.passes = passes.clone();
+        }
+        self.machine = Some(machine);
     }
 
     fn driven(&self) -> Option<&Driven> {
@@ -710,6 +748,15 @@ fn material_form(
                 &mut f.brand,
                 brand_why,
             );
+            // Next to the brand it dims.
+            let kind_why = f.editing.is_some().then_some(materials::KIND_STAYS);
+            tick(
+                ui,
+                text::FORM_NEW_KIND,
+                text::FORM_NEW_KIND_HINT,
+                &mut f.new_kind,
+                kind_why,
+            );
             let shown = f
                 .type_id
                 .as_ref()
@@ -742,14 +789,6 @@ fn material_form(
             if let Some((now, _)) = f.facts.as_mut() {
                 facts_fields(ui, now);
             }
-            let kind_why = f.editing.is_some().then_some(materials::KIND_STAYS);
-            tick(
-                ui,
-                text::FORM_NEW_KIND,
-                text::FORM_NEW_KIND_HINT,
-                &mut f.new_kind,
-                kind_why,
-            );
             (f.error.clone(), f.blocked().map(str::to_string))
         },
     )
@@ -856,7 +895,7 @@ fn link_form(ctx: &egui::Context, f: &mut LinkForm, t: &Tokens) -> Option<Submit
                 .pick
                 .as_ref()
                 .and_then(|id| f.targets.iter().find(|(t, _)| t == id))
-                .map_or(text::LINK_PICK_FIRST, |(_, n)| n.as_str())
+                .map_or(text::LINK_PICK, |(_, n)| n.as_str())
                 .to_string();
             let mut picked = f.pick.clone();
             combo(
@@ -935,7 +974,9 @@ fn result_form(ctx: &egui::Context, f: &mut ResultForm, t: &Tokens) -> Option<Su
                     }
                 },
             );
-            f.machine = picked;
+            if let Some(m) = picked.filter(|m| f.machine.as_ref() != Some(m)) {
+                f.pick(m);
+            }
             let depth_why = f.driven().and_then(|d| d.depth_why.clone());
             text_field(
                 ui,
@@ -987,7 +1028,12 @@ fn result_form(ctx: &egui::Context, f: &mut ResultForm, t: &Tokens) -> Option<Su
             };
             let backing_why = (f.through == Some(Through::No)).then_some(text::BACKING_NOT_ASKED);
             let q = ui.add_enabled(backing_why.is_none(), egui::Label::new(second));
-            card(&q, second, text::BACKING_Q_HINT, backing_why, false);
+            let second_hint = if f.through_cut {
+                text::MAT_Q_HINT
+            } else {
+                text::BACKING_Q_HINT
+            };
+            card(&q, second, second_hint, backing_why, false);
             answers(
                 ui,
                 &mut f.backing,
@@ -996,7 +1042,7 @@ fn result_form(ctx: &egui::Context, f: &mut ResultForm, t: &Tokens) -> Option<Su
                     (Backing::Yes, text::BACKING_YES),
                 ],
                 second,
-                text::BACKING_Q_HINT,
+                second_hint,
                 backing_why,
             );
             ui.add_space(metrics::SPACE_4);

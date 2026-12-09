@@ -9,6 +9,7 @@
 use std::io;
 
 use flatcraft_materials::Materials;
+use flatcraft_materials::facts::Band;
 use flatcraft_materials::layers::{Kind, MaterialRef};
 use flatcraft_materials::model::{FactsOverride, ProductFile, TypeFile};
 use flatcraft_materials::own::{self, OwnLayer};
@@ -55,6 +56,46 @@ pub struct NewMaterial {
     pub facts: FactsOverride,
     /// "This is a new kind of material, not a brand product": an own type.
     pub new_kind: bool,
+    /// Measures the person emptied. A new kind drops its value; a product
+    /// goes back to its type's by leaving the fact out of `facts`.
+    pub cleared: Cleared,
+}
+
+/// The measures the person emptied in the form.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cleared {
+    pub thickness: bool,
+    pub grammage: bool,
+}
+
+/// Checks the facts the person set, in people's words: the field and
+/// what it takes. The data check behind it speaks in file terms.
+fn check_person_facts(f: &FactsOverride) -> Result<(), String> {
+    use flatcraft_core::limits::MAX_OVERCUT_MM;
+    if let Some(v) = f.overcut_mm
+        && !(v.is_finite() && (0.0..=MAX_OVERCUT_MM).contains(&v))
+    {
+        return Err(format!(
+            "The overcut must be from 0 to {MAX_OVERCUT_MM} mm. Your material was not saved."
+        ));
+    }
+    let band_ok = |b: &Band| {
+        let (lo, hi) = b.bounds();
+        lo.is_finite() && hi.is_finite() && lo > 0.0 && lo <= hi
+    };
+    for (what, b, example) in [
+        ("thickness", f.thickness_um.as_ref(), "80, or 70-90"),
+        ("grammage", f.grammage_gsm.as_ref(), "250, or 220-270"),
+    ] {
+        if let Some(b) = b
+            && !band_ok(b)
+        {
+            return Err(format!(
+                "The {what} must be a number above 0, or a range from low to high, like {example}. Your material was not saved."
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Who uses an own material, for the question before it is deleted.
@@ -109,6 +150,16 @@ fn own_type(id: String, name: String, t: &MaterialRef, facts: &FactsOverride) ->
         reverse_alternate_passes: f.reverse_alternate_passes,
         tips: f.tips,
         start: t.start.clone(),
+    }
+}
+
+/// Drops the measures the person emptied from an own type.
+fn clear(file: &mut TypeFile, c: Cleared) {
+    if c.thickness {
+        file.thickness_um = None;
+    }
+    if c.grammage {
+        file.grammage_gsm = None;
     }
 }
 
@@ -192,13 +243,13 @@ impl Session {
         if f.new_kind && !brand.is_empty() {
             return Err(NEW_KIND_NO_BRAND.into());
         }
+        check_person_facts(&f.facts)?;
         let id = self.fresh_own_id(&name)?;
         let facts = plain_facts(&f.facts);
         if f.new_kind {
-            saved(own::save_type(
-                &self.config_dir,
-                &own_type(id.clone(), name, &t, &facts),
-            ))?;
+            let mut file = own_type(id.clone(), name, &t, &facts);
+            clear(&mut file, f.cleared);
+            saved(own::save_type(&self.config_dir, &file))?;
         } else {
             let p = ProductFile {
                 id: id.clone(),
@@ -276,6 +327,7 @@ impl Session {
             return Err(KIND_STAYS.into());
         }
         let brand = brand_of(&f);
+        check_person_facts(&f.facts)?;
         let facts = plain_facts(&f.facts);
         match m.kind {
             Kind::Product => {
@@ -304,7 +356,8 @@ impl Session {
                     return Err(NEW_KIND_NO_BRAND.into());
                 }
                 // `m` is the own type itself: its facts, group and starts.
-                let file = own_type(own_id.to_string(), name, &m, &facts);
+                let mut file = own_type(own_id.to_string(), name, &m, &facts);
+                clear(&mut file, f.cleared);
                 saved(own::save_type(&self.config_dir, &file))?;
             }
         }

@@ -520,10 +520,10 @@ pub const FORM_THICKNESS: &str = "Thickness (\u{b5}m)";
 pub const FORM_GRAMMAGE: &str = "Grammage (gsm)";
 /// Added to the thickness or grammage card.
 pub const FORM_MEASURE_HINT: &str =
-    "Write one number, or a range like 70-90. Leave it as it is to keep the type's.";
+    "Write one number, or a range like 70-90. Leave it as it is to keep it.";
 pub const FORM_CUT: &str = "Cut";
 pub const FORM_BACKING: &str = "On a backing sheet";
-pub const FORM_BACKING_HINT: &str = "Tick it when the material sits on a backing sheet, like adhesive vinyl. Then FlatCraft cuts through the material and stops at the backing.";
+pub const FORM_BACKING_HINT: &str = "Tick it when the material sits on a backing sheet, like adhesive vinyl. Without one, FlatCraft warns about small pieces that would fall out, and its help for a bad cut takes it into account. How deep it cuts is the Cut field above.";
 pub const FORM_MAT_TACK: &str = "Mat tack";
 pub const FORM_MAT_TACK_HINT: &str = "How sticky the cutting mat should be: light for thin paper, standard for most things, strong for stiff card that would shift.";
 pub const FORM_OVERCUT: &str = "Overcut (mm)";
@@ -587,6 +587,7 @@ pub const LINK_FIELD: &str = "Built-in product";
 pub const LINK_FIELD_HINT: &str = "The built-in products of your material's type. The one that matches its brand and name comes first.";
 pub const LINK_CONFIRM: &str = "Link";
 pub const LINK_CONFIRM_HINT: &str = "Links your material to the product picked. It leaves the list and shows on that product, where Unlink ends the link again.";
+pub const LINK_PICK: &str = "Pick a product";
 pub const LINK_PICK_FIRST: &str = "Pick the built-in product first.";
 /// The offer on an own product that a built-in one matches (spec Part 9).
 pub fn link_offer(name: &str) -> String {
@@ -632,6 +633,7 @@ pub const BACKING_Q: &str = "Is the backing sheet cut or marked?";
 pub const MAT_Q: &str = "Is the mat cut or marked?";
 pub const BACKING_Q_HINT: &str =
     "Turn it over: a faint line is fine, a cut or a deep score means the blade pressed too hard.";
+pub const MAT_Q_HINT: &str = "Look at the mat under the cut lines: a faint line is fine, a cut or a deep score means the blade pressed too hard.";
 pub const BACKING_NO: &str = "No, or a faint line";
 pub const BACKING_YES: &str = "Yes, cut or deeply scored";
 /// Why the second question is dimmed.

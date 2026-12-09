@@ -1576,6 +1576,7 @@ fn a_linked_copy_shows_on_its_built_in_product_with_unlink() {
                 type_id: "adhesive-vinyl-permanent".into(),
                 facts: flatcraft_materials::model::FactsOverride::default(),
                 new_kind: false,
+                cleared: Default::default(),
             })
             .unwrap();
         g.link(&own, &shipped).unwrap();
@@ -1832,6 +1833,12 @@ fn retype(h: &mut AppHarness, name: &str, with: &str) {
 fn choose(h: &mut AppHarness, combo: &str, choice: &str) {
     h.get_by_role_and_label(Role::ComboBox, combo).click();
     h.run_plan();
+    // A long list scrolls: bring the choice into view first.
+    h.query_all_by_label(choice)
+        .rfind(|n| n.accesskit_node().role() != Role::ComboBox)
+        .unwrap_or_else(|| panic!("no {choice} in {combo}"))
+        .scroll_to_me();
+    h.run_plan();
     let at = h
         .query_all_by_label(choice)
         .rfind(|n| n.accesskit_node().role() != Role::ComboBox)
@@ -1873,6 +1880,7 @@ fn own_vinyl(s: &SharedSession, name: &str, brand: &str) -> String {
             type_id: "adhesive-vinyl-permanent".into(),
             facts: flatcraft_materials::model::FactsOverride::default(),
             new_kind: false,
+            cleared: Default::default(),
         })
         .unwrap()
 }
@@ -2083,24 +2091,17 @@ fn delete_asks_and_names_the_fallback() {
             .contains_key(&own)
     );
     assert!(!shows(&h, &text::delete_title("My vinyl")));
-    // The default material is not deleted: the question says why.
+    // The default material is not deleted: Delete is dimmed and says why.
     s.lock().unwrap().prefs.default_material = own.clone();
-    press(&mut h, text::DELETE);
-    h.get_by_role_and_label(Role::Button, text::DELETE_CONFIRM)
-        .click();
     h.run_plan();
-    assert!(shows(&h, engine_materials::IS_DEFAULT));
-    assert!(
-        s.lock()
-            .unwrap()
-            .materials
-            .data
-            .own
-            .products
-            .contains_key(&own)
-    );
-    h.get_by_role_and_label(Role::Button, text::KEEP).click();
-    h.run_plan();
+    assert!(disabled_button(&h, text::DELETE));
+    quick_cards(&mut h);
+    assert!(card_says(
+        &mut h,
+        Role::Button,
+        text::DELETE,
+        engine_materials::IS_DEFAULT
+    ));
     // Deleted: the project falls back to its type.
     s.lock().unwrap().prefs.default_material = "copy-paper".into();
     press(&mut h, text::DELETE);
@@ -2124,6 +2125,47 @@ fn delete_asks_and_names_the_fallback() {
         g.resolve_step(&g.doc().document, &step).unwrap().id,
         "adhesive-vinyl-permanent"
     );
+    drop(g);
+    // A refusal of the engine shows in the question, which stays: an own
+    // type that an own product still uses.
+    let kind = new_kind(&s, "Hand paper");
+    s.lock()
+        .unwrap()
+        .new_material(engine_materials::NewMaterial {
+            name: "Blue hand paper".into(),
+            type_id: kind.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+    pick(&mut h, &kind);
+    press(&mut h, text::DELETE);
+    h.get_by_role_and_label(Role::Button, text::DELETE_CONFIRM)
+        .click();
+    h.run_plan();
+    assert!(shows(&h, "Blue hand paper still uses it as their type"));
+    assert!(shows(&h, &text::delete_title("Hand paper")));
+    assert!(
+        s.lock()
+            .unwrap()
+            .materials
+            .data
+            .own
+            .types
+            .contains_key(&kind)
+    );
+}
+
+/// A new kind of material made from heavy cardstock.
+fn new_kind(s: &SharedSession, name: &str) -> String {
+    s.lock()
+        .unwrap()
+        .new_material(engine_materials::NewMaterial {
+            name: name.into(),
+            type_id: "cardstock-heavy".into(),
+            new_kind: true,
+            ..Default::default()
+        })
+        .unwrap()
 }
 
 #[test]
@@ -2321,6 +2363,7 @@ fn add_result_with_also_save_makes_a_setting() {
         other => panic!("no setting: {other:?}"),
     }
     assert_eq!(d.cuts.iter().filter(|c| c.own).count(), 1, "counted once");
+    assert!(shows(&h, &text::saved_setting("Copy paper")));
 }
 
 #[test]
@@ -2361,11 +2404,14 @@ fn the_form_cards_are_plain_words() {
         text::ADD_CONFIRM_HINT,
         text::ANSWER_FIRST,
         text::ADDED,
+        text::MAT_Q_HINT,
+        engine_materials::PICK_A_TYPE,
+        engine_materials::NEEDS_A_NAME,
+        engine_materials::KIND_STAYS,
+        engine_materials::IS_DEFAULT,
     ];
     for c in cards {
-        assert!(!c.is_empty());
-        assert!(c.ends_with('.'), "{c}");
-        assert!(!c.contains('\u{2014}'), "{c}");
+        plain_words(c);
     }
     for c in [
         text::delete_body("Vellum"),
@@ -2376,8 +2422,286 @@ fn the_form_cards_are_plain_words() {
         text::band_format("grammage"),
         text::decimal("overcut", "0.5"),
     ] {
-        assert!(c.ends_with('.') && !c.contains('\u{2014}'), "{c}");
+        plain_words(&c);
     }
     assert_eq!(text::delete_users(0, 0), None);
     assert!(text::delete_title("Vellum").ends_with('?'));
+}
+
+/// A card in plain words: a sentence ending, no em-dash, no ids, file
+/// names or paths, and no sentence longer than 30 words.
+fn plain_words(c: &str) {
+    assert!(!c.trim().is_empty());
+    assert!(c.ends_with('.'), "{c}");
+    assert!(!c.contains('\u{2014}'), "{c}");
+    assert!(
+        !c.contains('_') && !c.contains(".toml") && !c.contains('/'),
+        "{c}"
+    );
+    for sentence in c.split(". ") {
+        assert!(sentence.split_whitespace().count() <= 30, "{sentence}");
+    }
+}
+
+#[test]
+fn the_yours_badge_keeps_clear_of_the_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let own = own_vinyl(
+        &s,
+        "A very long name for my own roll of glossy vinyl",
+        "Brand With A Rather Long Name",
+    );
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, &own);
+    let pin = h.get_by_role_and_label(Role::Button, text::PIN).rect();
+    let badge = h
+        .root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().value().as_deref() == Some(text::YOURS))
+        .map(|n| n.rect())
+        .find(|r| r.max.y > pin.min.y && r.min.y < pin.max.y)
+        .expect("the heading's badge");
+    assert!(!badge.intersects(pin), "{badge:?} {pin:?}");
+    assert!(badge.max.x <= pin.min.x);
+}
+
+#[test]
+fn a_new_material_follows_the_type_it_is_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    press(&mut h, text::NEW_MATERIAL);
+    retype(&mut h, text::FORM_NAME, "Shimmer");
+    choose(&mut h, text::FORM_TYPE, "Cardstock (heavy)");
+    retype(&mut h, text::FORM_OVERCUT, "2");
+    let heavy = field(&h, text::FORM_GRAMMAGE);
+    let heavy_tack = material_ref(&s, "cardstock-heavy").facts.mat_tack;
+    choose(&mut h, text::FORM_TYPE, "Copy paper");
+    let paper = material_ref(&s, "copy-paper");
+    // What the person typed stays; the rest follows the new type.
+    assert_eq!(field(&h, text::FORM_OVERCUT), "2");
+    let gsm = match paper.facts.grammage_gsm {
+        None => String::new(),
+        Some(flatcraft_materials::facts::Band::One(v)) => format!("{v}"),
+        Some(flatcraft_materials::facts::Band::Range([a, b])) => format!("{a}-{b}"),
+    };
+    assert_eq!(field(&h, text::FORM_GRAMMAGE), gsm);
+    assert_ne!(heavy, gsm, "the grammage changed with the type");
+    assert_ne!(heavy_tack, paper.facts.mat_tack);
+    assert_eq!(
+        h.get_by_role_and_label(Role::ComboBox, text::FORM_MAT_TACK)
+            .accesskit_node()
+            .value()
+            .as_deref(),
+        Some(paper.facts.mat_tack.label())
+    );
+    press(&mut h, text::FORM_SAVE);
+    let g = s.lock().unwrap();
+    let p = g.materials.data.own.products.values().next().unwrap();
+    assert_eq!(p.type_id, "copy-paper");
+    assert_eq!(
+        p.facts,
+        flatcraft_materials::model::FactsOverride {
+            overcut_mm: Some(2.0),
+            ..Default::default()
+        }
+    );
+}
+
+#[test]
+fn editing_a_new_kind_keeps_its_own_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let kind = new_kind(&s, "Hand paper");
+    let starts = s.lock().unwrap().materials.data.own.types[&kind]
+        .start
+        .clone();
+    assert!(!starts.is_empty());
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, &kind);
+    press(&mut h, text::EDIT);
+    // Its type is itself: dimmed, with why.
+    let combo = h.get_by_role_and_label(Role::ComboBox, text::FORM_TYPE);
+    assert!(combo.accesskit_node().is_disabled());
+    assert_eq!(
+        combo.accesskit_node().value().as_deref(),
+        Some("Hand paper")
+    );
+    quick_cards(&mut h);
+    assert!(card_says(
+        &mut h,
+        Role::ComboBox,
+        text::FORM_TYPE,
+        text::FORM_TYPE_OWN_WHY
+    ));
+    // Emptying the grammage leaves it with none; the overcut changes.
+    assert!(!field(&h, text::FORM_GRAMMAGE).is_empty());
+    retype(&mut h, text::FORM_GRAMMAGE, "");
+    retype(&mut h, text::FORM_OVERCUT, "1");
+    press(&mut h, text::FORM_SAVE);
+    assert!(!titled(&h, text::EDIT_TITLE));
+    let g = s.lock().unwrap();
+    let t = &g.materials.data.own.types[&kind];
+    assert_eq!(t.grammage_gsm, None);
+    assert_eq!(t.overcut_mm, 1.0);
+    assert_eq!(t.start, starts);
+    assert_eq!(t.name, "Hand paper");
+}
+
+#[test]
+fn facts_out_of_range_are_refused_in_plain_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    press(&mut h, text::NEW_MATERIAL);
+    retype(&mut h, text::FORM_NAME, "Odd card");
+    choose(&mut h, text::FORM_TYPE, "Cardstock (heavy)");
+    for (field_name, bad, says) in [
+        (
+            text::FORM_OVERCUT,
+            "-1",
+            "The overcut must be from 0 to 5 mm.",
+        ),
+        (
+            text::FORM_OVERCUT,
+            "50",
+            "The overcut must be from 0 to 5 mm.",
+        ),
+    ] {
+        retype(&mut h, field_name, bad);
+        press(&mut h, text::FORM_SAVE);
+        assert!(shows(&h, says), "{bad}");
+    }
+    retype(&mut h, text::FORM_OVERCUT, "0.5");
+    retype(&mut h, text::FORM_GRAMMAGE, "300-250");
+    press(&mut h, text::FORM_SAVE);
+    assert!(shows(
+        &h,
+        "The grammage must be a number above 0, or a range from low to high"
+    ));
+    // No file names or field ids, and nothing written.
+    assert!(!shows(&h, ".toml"));
+    assert!(!shows(&h, "_mm"));
+    assert!(titled(&h, text::NEW_TITLE));
+    assert!(s.lock().unwrap().materials.data.own.products.is_empty());
+    // The engine says the same for a thickness written the wrong way round.
+    let refused = s
+        .lock()
+        .unwrap()
+        .new_material(engine_materials::NewMaterial {
+            name: "Odd vinyl".into(),
+            type_id: "adhesive-vinyl-permanent".into(),
+            facts: flatcraft_materials::model::FactsOverride {
+                thickness_um: Some(flatcraft_materials::facts::Band::Range([90.0, 70.0])),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    let e = refused.unwrap_err();
+    assert!(
+        e.starts_with("The thickness must be a number above 0"),
+        "{e}"
+    );
+    plain_words(&e);
+}
+
+#[test]
+fn add_result_prefills_for_the_chosen_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let cricut = export_machine(&s, "cricut-design-space-svg");
+    let second = add_named_machine(&s, "file-output-gpgl-cameo2", "Second Cameo");
+    add_named_machine(&s, "test-machine", "Workbench test");
+    let suggests = |m: &MachineId| {
+        let g = s.lock().unwrap();
+        let d = engine_materials::detail(&g, "copy-paper", Some(m)).unwrap();
+        let sg = d.pools[0].1.clone().unwrap();
+        (
+            sg.speed.to_string(),
+            sg.force.to_string(),
+            sg.passes.to_string(),
+        )
+    };
+    let first = suggests(&file_output(&s));
+    let other = suggests(&second);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    // The window shows the export machine: the form cuts on File Output
+    // and takes its values.
+    st_mut(&mut h).machine = Some(cricut);
+    h.run_plan();
+    press(&mut h, text::ADD_RESULT);
+    let shown = |h: &AppHarness| {
+        (
+            field(h, text::ADD_SPEED),
+            field(h, text::ADD_FORCE),
+            field(h, text::ADD_PASSES),
+        )
+    };
+    assert_eq!(shown(&h), first);
+    // Test machines are not offered.
+    let list = choices(&mut h, text::ADD_MACHINE);
+    assert!(list.iter().any(|l| l == "Second Cameo"), "{list:?}");
+    assert!(!list.iter().any(|l| l == "Workbench test"), "{list:?}");
+    // Another machine: its values come in over what was typed.
+    retype(&mut h, text::ADD_FORCE, "17");
+    assert_eq!(field(&h, text::ADD_FORCE), "17");
+    choose(&mut h, text::ADD_MACHINE, "Second Cameo");
+    assert_eq!(shown(&h), other);
+    assert_ne!(field(&h, text::ADD_FORCE), "17");
+    // Added: the notice says so.
+    h.get_by_role_and_label(Role::RadioButton, text::THROUGH_YES)
+        .click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::RadioButton, text::BACKING_NO)
+        .click();
+    h.run_plan();
+    press(&mut h, text::ADD_CONFIRM);
+    assert!(!titled(&h, text::ADD_TITLE));
+    assert!(shows(&h, text::ADDED));
+    let g = s.lock().unwrap();
+    let r = g.cut_log().records().last().unwrap().clone();
+    assert_eq!(r.local.machine_id, second.0);
+}
+
+#[test]
+fn form_labels_fit_their_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let h = tall(&dir, &s);
+    let font = h.ctx.global_style().text_styles[&egui::TextStyle::Body].clone();
+    for label in [
+        text::FORM_NAME,
+        text::FORM_BRAND,
+        text::FORM_TYPE,
+        text::FORM_CUT,
+        text::FORM_THICKNESS,
+        text::FORM_GRAMMAGE,
+        text::FORM_MAT_TACK,
+        text::FORM_OVERCUT,
+        text::LINK_FIELD,
+        text::ADD_MATERIAL,
+        text::ADD_MACHINE,
+        text::ADD_DEPTH,
+        text::ADD_SPEED,
+        text::ADD_FORCE,
+        text::ADD_PASSES,
+        text::ADD_MONTH,
+    ] {
+        let w = h.ctx.fonts_mut(|f| {
+            f.layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+        });
+        assert!(
+            w <= flatcraft::ui::metrics::LABEL_MAX - flatcraft::ui::metrics::SPACE_4,
+            "{label}: {w}"
+        );
+    }
 }
