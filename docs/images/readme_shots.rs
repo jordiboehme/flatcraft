@@ -480,10 +480,30 @@ fn materials_window(theme: Theme, select: &str) -> (tempfile::TempDir, AppHarnes
     (dir, h)
 }
 
+/// Scrolls the Materials window's list to its top with the wheel.
+fn list_to_top(h: &mut AppHarness) {
+    let window = app(h).ui.materials.rect.expect("the window is open");
+    h.hover_at(window.min + egui::vec2(200.0, 400.0));
+    for _ in 0..20 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 2000.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    settle(h);
+    h.event(egui::Event::PointerGone);
+}
+
 /// The Materials window's list on copy paper: your setting and the
-/// suggestion in the list, the details on the right.
+/// suggestion in the list, the details on the right. The list opened at
+/// copy paper's row; it starts at its top, where no row is cut off and
+/// copy paper still shows.
 fn materials_list(theme: Theme, name: &str) {
     let (_dir, mut h) = materials_window(theme, common::materials::PAPER);
+    list_to_top(&mut h);
     save(&mut h, name);
 }
 
@@ -501,19 +521,7 @@ fn materials_card(theme: Theme) {
     settle(&mut h);
     // The list opened at copy paper's old row; the wheel takes it to the
     // top, where copy paper is now.
-    let window = app(&h).ui.materials.rect.expect("the window is open");
-    h.hover_at(window.min + egui::vec2(200.0, 400.0));
-    for _ in 0..20 {
-        h.event(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, 2000.0),
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Trackpad,
-            modifiers: egui::Modifiers::NONE,
-        });
-    }
-    settle(&mut h);
-    h.event(egui::Event::PointerGone);
+    list_to_top(&mut h);
     // A zoom of 2 halves the points of the screen in the frame it starts.
     // The next frame sets the size in points back, so the layout stays and
     // every point gets 2 x 2 pixels.
