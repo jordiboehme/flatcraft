@@ -450,30 +450,42 @@ fn run_troubleshoot(
         set.insert("source".into(), json!(source));
     }
     // The force item also offers a force ladder: it finds the force.
-    let drives = crate::materials::material_machine_of(&s.profiles, &input.plotter.id)
-        .or_else(|| input.plotter.material_machine.clone())
-        .is_some();
+    // It is offered only when materials.force_ladder would take it.
+    let ladder = crate::materials::ladder_plotter(s, None);
     if let Some(item) = v["items"]
         .as_array_mut()
         .and_then(|items| items.iter_mut().find(|i| i["check"] == "force"))
     {
-        if drives {
-            if let Some(fixes) = item["fixes"].as_array_mut() {
-                fixes.push(json!({
-                    "label": LADDER_FIX,
-                    "description": format!("Adds a force ladder for {} in a new step at the end of the job: seven squares around the suggestion, each pressing a little harder. Cut it, rate the squares, and FlatCraft learns where this material cuts. Undo takes it back.", material.name),
-                    "command": "materials.force_ladder",
-                    "args": { "id": material.id },
-                }));
+        match ladder {
+            Ok(_) => {
+                if let Some(fixes) = item["fixes"].as_array_mut() {
+                    fixes.push(json!({
+                        "label": LADDER_FIX,
+                        "description": format!("Adds a force ladder for {} in a new step at the end of the job: seven squares around the suggestion, each pressing a little harder. Cut it, rate the squares, and FlatCraft learns where this material cuts. Undo takes it back.", material.name),
+                        "command": "materials.force_ladder",
+                        "args": { "id": material.id },
+                    }));
+                }
             }
-        } else if let Some(blocked) = item["blocked"].as_array_mut() {
-            blocked.push(json!({
-                "label": LADDER_FIX,
-                "reason": crate::materials::LADDER_NEEDS_MACHINE,
-            }));
+            Err(e) => {
+                if let Some(blocked) = item["blocked"].as_array_mut() {
+                    blocked.push(json!({ "label": LADDER_FIX, "reason": reason(e) }));
+                }
+            }
         }
     }
     Ok(v)
+}
+
+/// The text of a refusal, without the kind in front.
+fn reason(e: CommandError) -> String {
+    match e {
+        CommandError::UnknownCommand(t)
+        | CommandError::InvalidParams(t)
+        | CommandError::NotFound(t)
+        | CommandError::Refused(t)
+        | CommandError::Failed(t) => t,
+    }
 }
 
 /// The label of the force item's force ladder fix.
@@ -486,5 +498,5 @@ command!(
     mutates: false,
     params: TroubleshootParams,
     run: run_troubleshoot,
-    description: "What to check when a cut went wrong, in order, for the active document: the same checklist the window's \"It didn't cut right...\" helper shows, so give the person this advice in this order. symptom: not_through (the pieces do not come out), tore_or_dragged (ragged edges, torn corners, material pulled along), pieces_moved (material or pieces shifted or lifted), wrong_place_or_size (wrong spot, wrong size or backwards). Returns {symptom, title, lead, settings: {material_id, material, plotter_id, plotter, speed, force, passes (what the job cuts with now), material_speed, material_force, material_passes, speed_range, force_range, passes_range, blade_depth (the blade cap setting it cuts at: the step's own, else the material's; null when not known), source (where the job's speed, force and passes come from: setting (your setting), suggestion, override (set by hand), no_machine (an export: the other app sets them) or no_data), your_setting (the person's own values that worked last time on this machine, or null), suggestion (FlatCraft's suggestion as materials.list shows it, or null), range ([low, high]: the forces the suggestion says work, or null)}, last_good: {entry, date, plotter_id, plotter, speed, force, passes, note} or null (the newest cut with this material the person rated good in the cut log), items: [{check, title, message, hint, likely, object_ids, fixes: [{label, description, command, args}], blocked: [{label, reason}]}]}. check is one of notes, last_good, blade_depth, force, passes, speed, blade, mat, material_face, tiny_details, cut_order, mirror, scale, position, test_cut. A fix is one registry command with absolute values: run it with execute {command, params: args}; each is one undo step. Speed, force and passes fixes set the job overrides (job.set_overrides), never the material; cut_order runs job.set_strategy, mirror runs object.mirror with mirrored true or false, the force item also offers \"Cut a force ladder\" (materials.force_ladder with the material's id: a new step with a row of squares around the suggestion; blocked on an export plotter), test_cut runs tools.test_patterns with preset peel_test and place free_spot (adds the peel test on a free spot of the mat, selected); then send only that pattern with job.send and its id in ids, which leaves Skip cutting as it is. For wrong_place_or_size on heat transfer vinyl that is not mirrored, mirror comes first. blocked lists fixes that cannot run now, with the reason. The blade depth is set by hand on the blade cap and never sent. Propose a change to the person before you run it; the person decides when a cut starts.",
+    description: "What to check when a cut went wrong, in order, for the active document: the checklist of the window's \"It didn't cut right...\" helper, so give the person this advice in this order, plus what the material database knows (source, your_setting, suggestion and range in settings) and a force ladder fix on the force item. symptom: not_through (the pieces do not come out), tore_or_dragged (ragged edges, torn corners, material pulled along), pieces_moved (material or pieces shifted or lifted), wrong_place_or_size (wrong spot, wrong size or backwards). Returns {symptom, title, lead, settings: {material_id, material, plotter_id, plotter, speed, force, passes (what the job cuts with now), material_speed, material_force, material_passes, speed_range, force_range, passes_range, blade_depth (the blade cap setting it cuts at: the step's own, else the material's; null when not known), source (where the job's speed, force and passes come from: setting (your setting), suggestion, override (set by hand), no_machine (an export: the other app sets them) or no_data), your_setting (the person's own values that worked last time on this machine, or null), suggestion (FlatCraft's suggestion as materials.list shows it, or null), range ([low, high]: the forces the suggestion says work, or null)}, last_good: {entry, date, plotter_id, plotter, speed, force, passes, note} or null (the newest cut with this material the person rated good in the cut log), items: [{check, title, message, hint, likely, object_ids, fixes: [{label, description, command, args}], blocked: [{label, reason}]}]}. check is one of notes, last_good, blade_depth, force, passes, speed, blade, mat, material_face, tiny_details, cut_order, mirror, scale, position, test_cut. A fix is one registry command with absolute values: run it with execute {command, params: args}; each is one undo step. Speed, force and passes fixes set the job overrides (job.set_overrides), never the material; cut_order runs job.set_strategy, mirror runs object.mirror with mirrored true or false, the force item also offers \"Cut a force ladder\" (materials.force_ladder with the material's id: a new step with a row of squares around the suggestion; blocked, with the reason, whenever materials.force_ladder would refuse it, like on an export plotter or a job with 9 steps), test_cut runs tools.test_patterns with preset peel_test and place free_spot (adds the peel test on a free spot of the mat, selected); then send only that pattern with job.send and its id in ids, which leaves Skip cutting as it is. For wrong_place_or_size on heat transfer vinyl that is not mirrored, mirror comes first. blocked lists fixes that cannot run now, with the reason. The blade depth is set by hand on the blade cap and never sent. Propose a change to the person before you run it; the person decides when a cut starts.",
 );

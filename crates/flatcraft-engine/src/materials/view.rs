@@ -539,6 +539,56 @@ pub fn envelopes(s: &Session, machine: Option<&MachineId>) -> Vec<(String, Vec<(
         .collect()
 }
 
+/// Why a force ladder cannot use the machine asked for: it is not a
+/// machine of the job's plotter.
+pub const LADDER_OTHER_MACHINE: &str = "That machine is not the plotter of this job. Pick its plotter in the job first, or leave the machine out.";
+
+/// The plotter a force ladder in the active document is for: the job's
+/// plotter, when FlatCraft drives it (it has a material machine), the job
+/// has room for one more step, and `machine` (when given) is a machine of
+/// that plotter. [`add_force_ladder`] and the troubleshooter's ladder fix
+/// both ask this.
+pub fn ladder_plotter(
+    s: &Session,
+    machine: Option<&MachineId>,
+) -> Result<PlotterProfile, CommandError> {
+    let plotter = s
+        .profiles
+        .plotter(&s.doc().document.job.plotter_id)
+        .map_err(profile_error)?;
+    if let Some(id) = machine {
+        let m = s.machines.get(id).ok_or_else(|| unknown_machine(id))?;
+        let same = flatcraft_device::imitated_or_self(&m.profile_id)
+            == flatcraft_device::imitated_or_self(&plotter.id);
+        if !same {
+            return Err(CommandError::Refused(LADDER_OTHER_MACHINE.into()));
+        }
+    }
+    if s.target(&plotter, machine).is_none() {
+        return Err(CommandError::Refused(LADDER_NEEDS_MACHINE.into()));
+    }
+    if s.doc().document.job.steps.len() >= flatcraft_core::document::MAX_STEPS {
+        return Err(CommandError::Refused(crate::steps::TOO_MANY.into()));
+    }
+    Ok(plotter)
+}
+
+/// [`Ladder::around`] `force` held inside `range`: when the step is too
+/// big for the range even with two squares, it shrinks until every
+/// square fits ([`Ladder::check`]). Refused with the check's reason when
+/// no ladder fits (a range of one force).
+pub fn ladder_in_range(force: u8, step: u8, range: [u8; 2]) -> Result<Ladder, CommandError> {
+    let mut why = String::new();
+    for st in (1..=step.max(1)).rev() {
+        let ladder = Ladder::around(force, st, range);
+        match ladder.check(range) {
+            Ok(()) => return Ok(ladder),
+            Err(e) => why = e,
+        }
+    }
+    Err(CommandError::Refused(why))
+}
+
 /// Adds a force ladder for the material `id` to the active document: a new
 /// step named "Force ladder" at the end, with this material and no
 /// overrides, holding a test pattern with the force ladder alone (test
@@ -554,7 +604,7 @@ pub fn add_force_ladder(
     place: PlaceParam,
 ) -> Result<(ObjectId, Ladder), CommandError> {
     let label = crate::commands::profiles::material_label(s, id)?;
-    let plotter = plotter_for(s, machine)?;
+    let plotter = ladder_plotter(s, machine)?;
     let Some(t) = s.target(&plotter, machine) else {
         return Err(CommandError::Refused(LADDER_NEEDS_MACHINE.into()));
     };
@@ -564,19 +614,18 @@ pub fn add_force_ladder(
     let (ladder, speed) = match (suggestion, force) {
         (Some(sug), Some(map)) => {
             let (lo, hi) = ladder_bounds(sug.grams.ln(), &map);
-            (Ladder::around(sug.force, ladder_step(lo, hi), range), None)
+            (
+                ladder_in_range(sug.force, ladder_step(lo, hi), range)?,
+                None,
+            )
         }
         _ => {
             let middle = ((u16::from(range[0]) + u16::from(range[1])) / 2) as u8;
-            (
-                Ladder::default_for(middle, range),
-                Some(plotter.speed_range[0]),
-            )
+            let ladder = Ladder::default_for(middle, range);
+            ladder.check(range).map_err(CommandError::Refused)?;
+            (ladder, Some(plotter.speed_range[0]))
         }
     };
-    if s.doc().document.job.steps.len() >= flatcraft_core::document::MAX_STEPS {
-        return Err(CommandError::Refused(crate::steps::TOO_MANY.into()));
-    }
     let mut pattern = TestPattern {
         tests: [PatternTest::ForceLadder].into(),
         size: PatternSize::Width(0.0),

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use common::{Dirs, dirs, import_svg, own_type, run, session};
 use flatcraft_core::document::Tool;
 use flatcraft_core::test_pattern::{Ladder, PatternTest};
-use flatcraft_engine::materials::{self, LADDER_NEEDS_MACHINE, LADDER_STEP};
+use flatcraft_engine::materials::{self, LADDER_NEEDS_MACHINE, LADDER_OTHER_MACHINE, LADDER_STEP};
 use flatcraft_engine::registry;
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use serde_json::{Value, json};
@@ -562,6 +562,43 @@ fn troubleshoot_adds_the_database_and_offers_a_force_ladder() {
     )
     .unwrap();
     assert_eq!(s.doc().document.job.steps.len(), steps + 1);
+    // A job with 9 steps has no room for the ladder: the fix waits, with
+    // the reason materials.force_ladder gives.
+    while s.doc().document.job.steps.len() < 9 {
+        run(&mut s, "steps.add", json!({}));
+    }
+    let t = agent(
+        &mut s,
+        "job.troubleshoot",
+        json!({ "symptom": "not_through" }),
+    )
+    .unwrap();
+    let force = t["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["check"] == "force")
+        .unwrap();
+    assert!(
+        force["blocked"].as_array().unwrap().iter().any(|b| {
+            b["label"] == "Cut a force ladder" && b["reason"] == "A project has at most 9 steps."
+        }),
+        "{force}"
+    );
+    let e = agent(
+        &mut s,
+        "materials.force_ladder",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        CommandError::Refused("A project has at most 9 steps.".into())
+    );
+    while s.doc().document.job.steps.len() > 1 {
+        let id = s.doc().document.job.steps.last().unwrap().id.0;
+        run(&mut s, "steps.remove", json!({ "id": id }));
+    }
     // On an export the fix waits, with the reason.
     run(
         &mut s,
@@ -595,4 +632,107 @@ fn troubleshoot_adds_the_database_and_offers_a_force_ladder() {
             .iter()
             .any(|b| { b["label"] == "Cut a force ladder" && b["reason"] == LADDER_NEEDS_MACHINE })
     );
+}
+
+#[test]
+fn a_force_ladder_is_for_the_plotter_of_the_job() {
+    let d = dirs();
+    let mut s = session(&d);
+    // A machine of another plotter (an export) is refused: the ladder
+    // would land in a job it is not for.
+    let cricut = s.machines.add(
+        &flatcraft_device::PresetInfo {
+            id: "cricut-design-space-svg".into(),
+            name: "Cricut".into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: false,
+            import_hint: None,
+        },
+        true,
+    );
+    let before = s.doc().document.clone();
+    let e = agent(
+        &mut s,
+        "materials.force_ladder",
+        json!({ "id": "copy-paper", "machine": cricut.0 }),
+    )
+    .unwrap_err();
+    assert_eq!(e, CommandError::Refused(LADDER_OTHER_MACHINE.into()));
+    // The other way round: an export job with the File Output machine.
+    run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "cricut-design-space-svg" }),
+    );
+    let file = machine_id(&s);
+    let e = agent(
+        &mut s,
+        "materials.force_ladder",
+        json!({ "id": "copy-paper", "machine": file }),
+    )
+    .unwrap_err();
+    assert_eq!(e, CommandError::Refused(LADDER_OTHER_MACHINE.into()));
+    // An export job with its own machine: the export refusal.
+    let e = agent(
+        &mut s,
+        "materials.force_ladder",
+        json!({ "id": "copy-paper", "machine": cricut.0 }),
+    )
+    .unwrap_err();
+    assert_eq!(e, CommandError::Refused(LADDER_NEEDS_MACHINE.into()));
+    assert_eq!(s.doc().document.job.steps, before.job.steps);
+    assert_eq!(s.doc().document.objects.len(), before.objects.len());
+    // The job's own machine is fine.
+    run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    agent(
+        &mut s,
+        "materials.force_ladder",
+        json!({ "id": "copy-paper", "machine": file }),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_force_ladder_stays_inside_a_narrow_range() {
+    // A step of 10 on forces 1 to 5 shrinks until every square fits.
+    let l = materials::ladder_in_range(3, 10, [1, 5]).unwrap();
+    assert!(l.check([1, 5]).is_ok(), "{l:?}");
+    assert!(l.forces().iter().all(|f| (1..=5).contains(f)), "{l:?}");
+    assert_eq!(l.forces().last(), Some(&5));
+    // A range of one force has room for no ladder.
+    assert!(matches!(
+        materials::ladder_in_range(3, 1, [3, 3]),
+        Err(CommandError::Refused(_))
+    ));
+    // Through the command, on a plotter that takes force 1 to 5 only.
+    let d = dirs();
+    let plotters = d.config.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("gentle.toml"),
+        "id = \"gentle\"\nname = \"Gentle\"\ninherits = \"file-output-gpgl-cameo2\"\nforce_range = [1, 5]\n",
+    )
+    .unwrap();
+    let mut s = session(&d);
+    run(&mut s, "job.set_plotter", json!({ "id": "gentle" }));
+    let r = agent(
+        &mut s,
+        "materials.force_ladder",
+        json!({ "id": "cardstock-heavy" }),
+    )
+    .unwrap();
+    let forces: Vec<u64> = r["forces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f.as_u64().unwrap())
+        .collect();
+    assert!(forces.len() >= 2, "{r}");
+    assert!(forces.iter().all(|f| (1..=5).contains(f)), "{r}");
 }
