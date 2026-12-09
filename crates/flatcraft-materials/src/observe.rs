@@ -11,7 +11,7 @@ use crate::facts::CutIntent;
 use crate::layers::{Kind, MaterialRef, Materials};
 use crate::mapping::Mapping;
 use crate::own::Hidden;
-use crate::record::{CutResult, OwnRecord, RecordCut, ResultRecord};
+use crate::record::{CutResult, OwnRecord, RecordCut, RecordOrigin, ResultRecord};
 use crate::tuning::*;
 
 /// What makes two cuts comparable apart from the material.
@@ -237,6 +237,15 @@ impl Builder<'_> {
     }
 }
 
+/// When the cut of `rec` was made: for a result the person added, the
+/// first day of the month they gave; else when FlatCraft wrote it.
+fn cut_at(rec: &OwnRecord) -> Option<Timestamp> {
+    match rec.record.origin {
+        RecordOrigin::Added => format!("{}-01T00:00:00Z", rec.record.date).parse().ok(),
+        _ => rec.local.at.parse().ok(),
+    }
+}
+
 fn matches_key(record: &ResultRecord, cut: &RecordCut, key: &PoolKey) -> bool {
     record.blade == key.blade
         && record.blade_depth == key.depth
@@ -322,7 +331,7 @@ pub fn observations_without(
             continue;
         }
         let measures = cut_material.as_ref().map(Measures::of);
-        let at = rec.local.at.parse::<Timestamp>().ok();
+        let at = cut_at(rec);
         let age_days = at.map_or(0.0, |t| {
             (ctx.now.as_second() - t.as_second()) as f64 / 86_400.0
         });

@@ -195,6 +195,37 @@ fn own_cut_age_halves_per_year_with_a_floor() {
     );
 }
 
+/// "Add a result" ages a cut from the month the person gave, not from the
+/// day it was typed in; a cut made in FlatCraft ages from its own time.
+#[test]
+fn an_added_result_ages_from_its_month() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = materials(dir.path());
+    let dated = |id: &str, origin: RecordOrigin, month: &str| {
+        let mut r = simple(id, vec![cut(12, CutResult::Worked)]);
+        r.record.origin = origin;
+        r.record.date = month.into();
+        r
+    };
+    let weight_of = |r: OwnRecord| {
+        let p = pool(&m, &[r], &Hidden::default(), PRODUCT, &kiss(), CAMEO);
+        p.comparable.iter().find(|o| o.own).expect("the own cut").weight
+    };
+    // Typed in today (NOW), cut in January 2024: at the age floor.
+    close(
+        weight_of(dated("r-old", RecordOrigin::Added, "2024-01")),
+        0.5,
+    );
+    // Cut in June 2026: 190 days old on 2026-12-08 12:00.
+    let days = 190.5;
+    close(
+        weight_of(dated("r-june", RecordOrigin::Added, "2026-06")),
+        0.5_f64.powf(days / 365.0),
+    );
+    // A rated send of today stays new, whatever month its record names.
+    close(weight_of(dated("r-send", RecordOrigin::Send, "2024-01")), 1.0);
+}
+
 #[test]
 fn report_cap_scales_one_report_to_two() {
     let mut obs: Vec<Observation> = (0..8)
