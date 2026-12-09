@@ -11,9 +11,9 @@ The release workflow is `.github/workflows/release.yml`. It has two ways in: a r
 | `flatcraft-<version>-linux-arm64.tar.gz` | Linux arm64 | `ubuntu-24.04-arm` |
 | `SHA256SUMS` | the SHA-256 of each file above | |
 
-Each zip and tar.gz holds one folder with the binary, `LICENSE` and `licenses/` (the third-party list, the IBM Plex font licence and the Lucide icon licence). The Mac app has the same files in `Contents/Resources/licenses`.
+Each archive holds the binary, `LICENSE` and `licenses/` (the third-party list, the IBM Plex font licence and the Lucide icon licence). A tar.gz has them in one folder named after the file. A zip has them at the top, because Windows makes that folder when it extracts. The Mac app has the same files in `Contents/Resources/licenses`.
 
-The asset names are made in one place, the "Asset names" step of the `prepare` job. The website links to `releases/latest/download/<name>` (see [site/README.md](site/README.md)), so a name change needs a change there too.
+The asset names are made in one place, the "Asset names" step of the `prepare` job. The website still links to `releases/latest/download/<name>` with the older names without a version (see [site/README.md](site/README.md)). This must be settled before the first tag: either these names or the website changes.
 
 ## Secrets
 

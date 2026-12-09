@@ -252,9 +252,11 @@ jobs:
           cp assets/icons/LICENSE "dist/$NAME/licenses/LUCIDE-LICENSE"
           cd dist
           if [ "$EXT" = "zip" ]; then
-            # PowerShell 7 when the image has it, else the built-in one.
+            # The folder's contents, not the folder: Explorer's "Extract
+            # All" already makes a folder named after the zip. PowerShell 7
+            # when the image has it, else the built-in one.
             ps=$(command -v pwsh || command -v powershell)
-            "$ps" -NoProfile -Command "Compress-Archive -Path '$NAME' -DestinationPath '$NAME.zip'"
+            "$ps" -NoProfile -Command "Compress-Archive -Path '$NAME/*' -DestinationPath '$NAME.zip'"
           else
             tar -czf "$NAME.tar.gz" "$NAME"
           fi
