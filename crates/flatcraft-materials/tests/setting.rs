@@ -157,7 +157,7 @@ fn pool_hidden(m: &Materials, records: &[OwnRecord], k: &PoolKey, hidden: &Hidde
         this_model: CAMEO,
         now: NOW.parse::<Timestamp>().unwrap(),
     };
-    observations(&ctx, &m.material(PRODUCT).unwrap(), k)
+    observations(&ctx, &m.material_ref(PRODUCT).unwrap(), k)
 }
 
 /// The worked weight of a pool, as the caller of `choose_pool` gives it.
@@ -330,7 +330,7 @@ fn materials_of(tree: &Path) -> Materials {
 fn suggestion_in(m: &Materials, records: &[OwnRecord], hidden: &Hidden) -> Suggestion {
     let k = key(Some(1), 1);
     let p = pool_hidden(m, records, &k, hidden);
-    let product = m.material(PRODUCT).unwrap();
+    let product = m.material_ref(PRODUCT).unwrap();
     let s = product
         .start
         .iter()
@@ -365,7 +365,7 @@ fn a_new_app_version_never_changes_an_active_setting() {
     std::fs::write(&product, text.replace("force = 9\n", "force = 6\n")).unwrap();
     let old = mats();
     let new = materials_of(tree.path());
-    assert_eq!(new.material(PRODUCT).unwrap().start[0].force, 6);
+    assert_eq!(new.material_ref(PRODUCT).unwrap().start[0].force, 6);
 
     let r = vec![rec("r-1", Send, &at(1, 10), &[(5, 12, 1, Worked)], Some(1))];
     let before = your_setting(&old, &r, &q());

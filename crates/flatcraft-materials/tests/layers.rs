@@ -50,14 +50,14 @@ fn own_wins_over_shipped() {
     assert_eq!(m.own.diagnostics.len(), 2, "{:?}", m.own.diagnostics);
     assert!(m.own.types.is_empty());
     assert_eq!(
-        m.material("cardstock-heavy").unwrap().name,
+        m.material_ref("cardstock-heavy").unwrap().name,
         "Cardstock (heavy)"
     );
-    let mine = m.material("own-mine-0001").unwrap();
+    let mine = m.material_ref("own-mine-0001").unwrap();
     assert!(mine.own);
     assert_eq!(mine.kind, Kind::Product);
     assert_eq!(mine.parent.as_deref(), Some("cardstock-heavy"));
-    assert!(!m.material("fixture-heavy-card").unwrap().own);
+    assert!(!m.material_ref("fixture-heavy-card").unwrap().own);
 }
 
 #[test]
@@ -80,9 +80,9 @@ fn own_files_are_untouched_when_the_shipped_tree_changes() {
     ])
     .unwrap();
     let b = Materials::new(vec![Arc::new(other)], own);
-    assert!(a.material("own-oracal-1a2b").is_some());
+    assert!(a.material_ref("own-oracal-1a2b").is_some());
     assert_eq!(
-        b.material("own-oracal-1a2b").unwrap().type_id,
+        b.material_ref("own-oracal-1a2b").unwrap().type_id,
         "adhesive-vinyl-permanent"
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -218,16 +218,16 @@ fn an_unknown_id_resolves_to_its_type_else_the_default() {
 fn product_facts_override_type_facts() {
     let dir = tempfile::tempdir().unwrap();
     let m = materials(dir.path());
-    let t = m.material("adhesive-vinyl-permanent").unwrap();
+    let t = m.material_ref("adhesive-vinyl-permanent").unwrap();
     assert_eq!(t.facts.thickness_um, Some(Band::Range([50.0, 110.0])));
-    let p = m.material("orafol-oracal-651-eu").unwrap();
+    let p = m.material_ref("orafol-oracal-651-eu").unwrap();
     assert_eq!(p.facts.thickness_um, Some(Band::One(70.0)));
     assert_eq!(p.facts.overcut_mm, 0.5);
     assert_eq!(p.brand.as_deref(), Some("ORAFOL"));
     assert_eq!(p.start[0].force, 9);
     // The fixture card has no start of its own: the type's counts.
-    let c = m.material("fixture-heavy-card").unwrap();
-    assert_eq!(c.start, m.material("cardstock-heavy").unwrap().start);
+    let c = m.material_ref("fixture-heavy-card").unwrap();
+    assert_eq!(c.start, m.material_ref("cardstock-heavy").unwrap().start);
     assert_eq!(c.facts.tips, "Stiffer than the usual heavy card.");
     assert_eq!(m.types().len(), 2);
     assert!(m.products().len() >= 3);
@@ -251,7 +251,7 @@ fn the_layer_list_takes_a_third_read_only_layer() {
     ])
     .unwrap();
     let m = Materials::new(vec![shipped(), Arc::new(extra)], OwnLayer::load(dir.path()));
-    let p = m.material("extra-card").unwrap();
+    let p = m.material_ref("extra-card").unwrap();
     assert_eq!(p.facts.thickness_um, Some(Band::One(300.0)));
     assert_eq!(p.facts.grammage_gsm, Some(Band::One(270.0)));
 }

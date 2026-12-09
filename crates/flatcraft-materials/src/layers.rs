@@ -157,7 +157,7 @@ impl Materials {
     }
 
     /// A type or a product by id. A product whose type is gone is not found.
-    pub fn material(&self, id: &str) -> Option<MaterialRef> {
+    pub fn material_ref(&self, id: &str) -> Option<MaterialRef> {
         if let Some((p, own)) = self.find_product(id) {
             return self.product_ref(p, own);
         }
@@ -222,7 +222,7 @@ impl Materials {
             ids.extend(d.types.keys().map(|k| (k.as_str(), ())));
         }
         ids.extend(self.own.types.keys().map(|k| (k.as_str(), ())));
-        ids.keys().filter_map(|id| self.material(id)).collect()
+        ids.keys().filter_map(|id| self.material_ref(id)).collect()
     }
 
     /// Every product whose type is known, ordered by id.
@@ -263,7 +263,7 @@ impl Materials {
     ) -> IdResolution {
         // A link to a shipped id that is gone leaves the own material alone.
         for candidate in [self.canonical(id), id] {
-            if self.material(candidate).is_some() {
+            if self.material_ref(candidate).is_some() {
                 return IdResolution {
                     id: candidate.to_string(),
                     missing: None,
@@ -271,10 +271,10 @@ impl Materials {
             }
         }
         let fallback = type_hint
-            .filter(|t| self.material(t).is_some_and(|m| m.kind == Kind::Type))
+            .filter(|t| self.material_ref(t).is_some_and(|m| m.kind == Kind::Type))
             .unwrap_or(default);
         let fallback_name = self
-            .material(fallback)
+            .material_ref(fallback)
             .map_or_else(|| fallback.to_string(), |m| m.name);
         let who = if name.trim().is_empty() { id } else { name };
         IdResolution {

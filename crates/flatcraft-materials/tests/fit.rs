@@ -696,7 +696,7 @@ fn an_own_product_linked_to_a_shipped_one_counts_when_the_shipped_id_is_fitted()
     let recs = linked_records();
     let hidden = Hidden::default();
     let c = ctx(&m, &recs, &hidden);
-    let product = m.material(m.canonical("own-oracal-1a2b")).unwrap();
+    let product = m.material_ref(m.canonical("own-oracal-1a2b")).unwrap();
     let p = observations(&c, &product, &key());
     let s = run(&p, &prior_at(9), Some(&start(9))).unwrap();
     // 3 own cuts and the 3 cuts of the fixture report on the product.
@@ -715,7 +715,7 @@ fn a_type_fit_without_a_product_leaves_its_linked_own_cuts_out() {
     let hidden = Hidden::default();
     let with_own = ctx(&m, &recs, &hidden);
     let without_own = ctx(&m, &[], &hidden);
-    let t = m.material(TYPE).unwrap();
+    let t = m.material_ref(TYPE).unwrap();
     let all = fit_type(&with_own, &t, &key(), None);
     let left_out = fit_type(&with_own, &t, &key(), Some(PRODUCT));
     let none_at_all = fit_type(&without_own, &t, &key(), Some(PRODUCT));

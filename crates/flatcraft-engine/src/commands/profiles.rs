@@ -168,7 +168,7 @@ pub(crate) struct MaterialLabel {
 /// The label of the material `id`: from the material database, else an
 /// old material preset (no type).
 pub(crate) fn material_label(s: &Session, id: &str) -> Result<MaterialLabel, CommandError> {
-    if let Some(m) = s.materials.data.material(id) {
+    if let Some(m) = s.materials.data.material_ref(id) {
         return Ok(MaterialLabel {
             name: m.display_name(),
             id: m.id,

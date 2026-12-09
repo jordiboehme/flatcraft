@@ -63,7 +63,7 @@ fn each_type_gives_the_old_preset_values_on_the_cameo_2() {
     let materials = Materials::new(vec![Arc::new(db.clone())], OwnLayer::default());
     let machine = &db.machines[CAMEO];
     for (id, speed, force, passes, depth) in table {
-        let m = materials.material(id).unwrap();
+        let m = materials.material_ref(id).unwrap();
         let start = m.start.iter().find(|s| s.machine == CAMEO);
         let s = suggestion_at(&materials, machine, &m, start).unwrap();
         assert_eq!(

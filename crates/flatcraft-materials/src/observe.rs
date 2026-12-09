@@ -295,8 +295,8 @@ pub fn observations_without(
         }
         let cut_material = ctx
             .materials
-            .material(picked)
-            .or_else(|| ctx.materials.material(&rec.record.type_id));
+            .material_ref(picked)
+            .or_else(|| ctx.materials.material_ref(&rec.record.type_id));
         let belongs = if is_type {
             cut_material
                 .as_ref()
@@ -338,8 +338,8 @@ pub fn observations_without(
                 continue;
             }
             let cut_material = match &r.product {
-                Some(p) => ctx.materials.material(p),
-                None => ctx.materials.material(&r.record.type_id),
+                Some(p) => ctx.materials.material_ref(p),
+                None => ctx.materials.material_ref(&r.record.type_id),
             };
             let measures = cut_material.as_ref().map(Measures::of);
             for (i, cut) in r.record.cut.iter().enumerate() {

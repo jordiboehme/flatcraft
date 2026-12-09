@@ -126,7 +126,7 @@ fn pool(
         this_model: model,
         now: NOW.parse::<Timestamp>().unwrap(),
     };
-    observations(&ctx, &m.material(material).unwrap(), key)
+    observations(&ctx, &m.material_ref(material).unwrap(), key)
 }
 
 fn report_src(file: &str, type_only: bool) -> ObsSource {

@@ -122,7 +122,7 @@ fn an_own_copy_borrows_from_the_product_it_is_based_on() {
         passes: 1,
         intent: CutIntent::Kiss,
     };
-    let copy = m.material(OWN).unwrap();
+    let copy = m.material_ref(OWN).unwrap();
     assert_eq!(copy.parent.as_deref(), Some(PRODUCT));
     assert!(!copy.start_own, "the start values are the parent's");
 
@@ -131,11 +131,11 @@ fn an_own_copy_borrows_from_the_product_it_is_based_on() {
     let prior = hierarchy_prior(&input0, &copy, &key, &[]);
     // Only the parent's fit: the parent's start is not counted a second time.
     assert_eq!(prior.normals.len(), 1, "{prior:?}");
-    let parent = m.material(PRODUCT).unwrap();
+    let parent = m.material_ref(PRODUCT).unwrap();
     let parent_fit = hierarchy_fit(&input0, &parent, &key, &[OWN]).unwrap();
     assert_eq!(prior.normals[0], product_prior(&parent_fit));
     // Not the type's fit: ORACAL 651 starts at 20, the type at 8.
-    let type_ref = m.material(TYPE).unwrap();
+    let type_ref = m.material_ref(TYPE).unwrap();
     let type_fit = hierarchy_fit(&input0, &type_ref, &key, &[OWN]).unwrap();
     let from_type = product_prior(&type_fit);
     assert!(

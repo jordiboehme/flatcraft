@@ -259,9 +259,9 @@ fn parent_of(materials: &Materials, material: &MaterialRef) -> Option<MaterialRe
     material
         .parent
         .as_deref()
-        .and_then(|p| materials.material(p))
+        .and_then(|p| materials.material_ref(p))
         .filter(|p| p.id != material.id)
-        .or_else(|| materials.material(&material.type_id))
+        .or_else(|| materials.material_ref(&material.type_id))
 }
 
 fn prior_at(

@@ -127,8 +127,8 @@ impl Session {
     /// linked own product counts as its shipped one), else the id itself.
     fn fit_material(&self, id: &str) -> Option<MaterialRef> {
         let data = &self.materials.data;
-        data.material(data.canonical(id))
-            .or_else(|| data.material(id))
+        data.material_ref(data.canonical(id))
+            .or_else(|| data.material_ref(id))
     }
 
     /// "Your setting" for `material` on the person's `machine`, limited to
@@ -260,7 +260,7 @@ impl Session {
             &step.material_name,
             &self.prefs.default_material,
         );
-        let m = data.material(&found.id).ok_or_else(|| {
+        let m = data.material_ref(&found.id).ok_or_else(|| {
             CommandError::NotFound(format!(
                 "The material \"{}\" is not on this computer, and neither is the default material \"{}\".",
                 step.material_id, self.prefs.default_material
