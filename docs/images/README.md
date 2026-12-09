@@ -78,11 +78,10 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
 |---|---|
 | `prepare.png` | Prepare, Layout tab, nothing selected; the `make-something` sample: stencil headline with Auto bridges, planets with outlines, a rocket, a Centre line text, a peel test and an Auto-copy row of stars; the Job card shows your setting for light cardstock and FlatCraft's suggestion |
 | `cut.png` | Cut, with the cut order, the start arrows and the travel |
-| `simulation.png` | Cut with the simulation open: the grade, the numbers and the three cut orders |
+| `simulation.png` | Cut with the simulation open on File Output: "Your plotter: Not graded", the grade with FlatCraft's correction, the numbers and the three cut orders |
 | `home.png` | Home with the samples |
 | `cut-dark.png` | Cut in the Dark theme |
-| `machines.png` | The Machines panel over Cut: the test machine at 42 % with a job queued, a Cameo 2 that is not connected, File Output and a Cricut export machine |
-| `start-check.png` | The start check of a job on the test machine |
+| `machines.png` | The Machines panel over Cut: File Output, which asks where to save each file, and a Cricut export machine, both with nothing to do |
 | `materials-list.png` | The Materials window over Prepare, its list on copy paper: your setting and the suggestion in the list, the details on the right |
 | `materials-graph.png` | The Materials window's graph on ORACAL 651 (EU): the shaded areas of the types and the product's rated cuts as marks |
 | `rating.png` | "How did it go?" over Cut after a job of permanent vinyl and a force ladder of copy paper: both questions answered, four squares rated |

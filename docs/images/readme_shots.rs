@@ -10,15 +10,14 @@ mod common;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::held::{self, Hold, LetGo};
+use common::held;
 use common::{AppHarness, app, app_mut, harness_sized, session, settle, wait_until};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::materials_window::{self as mw, text as mw_text};
 use flatcraft::ui::outcome::{self, RatingDialog};
-use flatcraft::ui::{Action, Workspace, start_check};
+use flatcraft::ui::{Action, Workspace};
 use flatcraft_core::test_pattern::{LADDER_AVAILABLE, PatternTest, Preset};
-use flatcraft_engine::jobs::state::JobState;
 use flatcraft_engine::machines::SaveTo;
 use flatcraft_engine::materials::{CutValues, SaveFrom};
 use flatcraft_engine::prefs::Theme;
@@ -261,12 +260,14 @@ fn cut(theme: Theme, out: Out) {
     put(&mut h, out, theme);
 }
 
-/// The simulation on the host plotter: the grade, the worst spots and the
-/// three cut orders side by side.
+/// The simulation as a fresh install shows it: File Output, whose
+/// plotter steers the knife itself, so "Your plotter: Not graded" and the
+/// grade with FlatCraft's correction, and the three cut orders side by
+/// side.
 fn simulation(theme: Theme, name: &str) {
     let dir = tempfile::tempdir().unwrap();
     let s = shot_session(&dir, theme);
-    rocket_tags(&dir, &s, Some("host"));
+    rocket_tags(&dir, &s, None);
     let mut h = harness(&dir, s);
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     settle(&mut h);
@@ -287,84 +288,23 @@ fn home(theme: Theme, name: &str) {
     save(&mut h, name);
 }
 
-/// A window with the test machine held at 42%: the developer switch is on
-/// in the shot's own temp config, the steps never end until the shot is
-/// done, and the clock stands still.
-struct Workshop {
-    _dir: tempfile::TempDir,
-    s: SharedSession,
-    h: AppHarness,
-    clock: Clock,
-    machine: flatcraft_engine::machines::MachineId,
-    _go: LetGo,
-}
-
-fn workshop(theme: Theme) -> Workshop {
+/// The Machines panel as 0.1.0 has it: File Output, which asks where to
+/// save each file, and a Cricut export machine, both ready for a job.
+/// (A test file picker answers at once, so a job that waits for a folder
+/// cannot be held for the shot.)
+fn machines(theme: Theme, out: Out) {
     let dir = tempfile::tempdir().unwrap();
     let s = shot_session(&dir, theme);
     rocket_tags(&dir, &s, None);
     file_output_asks(&s);
-    held::add_machine(&s, "silhouette-cameo-2", "Cameo 2", None);
     held::add_machine(&s, "cricut-design-space-svg", "Cricut", None);
-    let machine = held::test_machine(&s);
     let path = dir.path().join("Rocket tags.flatcraft");
     run(&s, "project.save", json!({ "path": path }));
-    let hold = Hold::default();
-    s.lock().unwrap().use_transports(Box::new(hold.clone()));
-    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
-    let mut h = harness_clocked(&dir, s.clone(), &clock);
+    let mut h = harness(&dir, s.clone());
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     settle(&mut h);
-    Workshop {
-        _dir: dir,
-        s,
-        h,
-        clock,
-        machine,
-        _go: LetGo(hold),
-    }
-}
-
-impl Workshop {
-    /// Steps past the start check's quiet moment.
-    fn past_quiet(&mut self) {
-        *self.clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
-        settle(&mut self.h);
-    }
-}
-
-/// The Machines panel: the test machine cutting at 42% with a job queued
-/// behind it, a Cameo 2 that is not connected, File Output and a Cricut
-/// export machine.
-fn machines(theme: Theme, out: Out) {
-    let mut w = workshop(theme);
-    let id = held::send(&w.s, &w.machine);
-    held::step_until(&mut w.h, "the start check opens", |h| {
-        app(h).ui.start_check.open.is_some()
-    });
-    w.past_quiet();
-    held::runner(&w.s).start(id, Origin::User, false).unwrap();
-    let s = w.s.clone();
-    held::step_until(
-        &mut w.h,
-        "the job runs at 42%",
-        |_| matches!(held::job(&s, id).state, JobState::Running { progress, .. } if progress > 0.4),
-    );
-    held::send(&w.s, &w.machine);
-    settle(&mut w.h);
-    app_mut(&mut w.h).ui.machines.open = true;
-    put(&mut w.h, out, theme);
-}
-
-/// The start check of a job on the test machine.
-fn start_check_shot(theme: Theme, out: Out) {
-    let mut w = workshop(theme);
-    held::send(&w.s, &w.machine);
-    held::step_until(&mut w.h, "the start check opens", |h| {
-        app(h).ui.start_check.open.is_some()
-    });
-    w.past_quiet();
-    put(&mut w.h, out, theme);
+    app_mut(&mut h).ui.machines.open = true;
+    put(&mut h, out, theme);
 }
 
 /// A bundled sample, saved under its title in the temp dir so the tab
@@ -2391,7 +2331,6 @@ fn readme_shots() {
     home(Theme::Light, "home");
     cut(Theme::Dark, Out::Readme("cut-dark"));
     machines(Theme::Light, Out::Readme("machines"));
-    start_check_shot(Theme::Light, Out::Readme("start-check"));
     materials_list(Theme::Light, "materials-list");
     materials_graph(Theme::Light, "materials-graph");
     rating(Theme::Light, "rating");
