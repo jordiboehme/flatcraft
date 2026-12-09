@@ -17,7 +17,6 @@ use flatcraft_materials::{Materials, own};
 
 use super::{ladder_in_range, material_machine_of, plotter_for, worked_here};
 use crate::cutlog::{self, CutEntry, LoggedStep};
-use crate::jobs::StepState;
 use crate::machines::{MachineId, Machines};
 use crate::session::Session;
 
@@ -622,7 +621,9 @@ impl Session {
     }
 
     /// The record of the step `step` (at `index`) of the entry `e`:
-    /// everything but the cuts and the note.
+    /// everything but the cuts and the note. A rating that replaces an
+    /// earlier one of the same step keeps that one's id, so what names
+    /// it (a setting saved from one of its cuts) still finds it.
     fn entry_record(
         &self,
         e: &CutEntry,
@@ -642,6 +643,14 @@ impl Session {
             .unwrap_or_default();
         let (product, type_id, intent) =
             record_material(data, &step.material_id, &step.material_type);
+        let id = self
+            .cut_log()
+            .records()
+            .iter()
+            .find(|r| {
+                r.local.entry.as_deref() == Some(e.id.as_str()) && r.local.step == Some(index)
+            })
+            .map_or_else(cutlog::new_id, |r| r.local.id.clone());
         OwnRecord {
             record: ResultRecord {
                 schema: flatcraft_materials::SCHEMA,
@@ -660,7 +669,7 @@ impl Session {
                 cut: Vec::new(),
             },
             local: Local {
-                id: cutlog::new_id(),
+                id,
                 machine_id: e
                     .machine_id
                     .as_ref()
@@ -679,8 +688,7 @@ impl Session {
     /// The person answered the two questions for blade steps of the cut
     /// `entry` (`blocks`, one per step): one own record per answered step
     /// (`origin = "send"`) with the step's logged values, the result from
-    /// [`classify`] and the answers. A step that did not finish is skipped.
-    /// A later rating of the same step replaces this one. For every step
+    /// [`classify`] and the answers. A later rating of the same step replaces this one. For every step
     /// that worked, its speed, force and passes overrides that still hold
     /// the rated values are cleared in the entry's document when it is
     /// open (found by its file), all in one undo step: the values are the
@@ -718,9 +726,6 @@ impl Session {
             }
             if let Some(blade) = &step.blade {
                 check_depth(&self.materials.data, blade, b.blade_depth)?;
-            }
-            if step.state != StepState::Done {
-                continue;
             }
             let result = classify(b.through, b.backing, b.something_else);
             let mut line = self.entry_record(
@@ -835,8 +840,8 @@ impl Session {
     /// `squares` the force of each square with its result (`None`:
     /// skipped) and `note` the person's few words. One own record
     /// (`origin = "ladder"`, `local.step = run`, so rating the ladder again
-    /// replaces it) with one cut per rated square; skipped squares and
-    /// runs that did not finish are not stored. Ladder squares feed the
+    /// replaces it) with one cut per rated square; skipped squares are
+    /// not stored. Ladder squares feed the
     /// fit; they never make or end "Your setting".
     pub fn record_ladder(
         &mut self,
@@ -876,9 +881,6 @@ impl Session {
                 .find(|s| s.force == *force)
                 .ok_or_else(|| format!("This ladder has no square at force {force}."))?;
             let Some(result) = result else { continue };
-            if r.state != StepState::Done {
-                continue;
-            }
             let (through, backing) = ladder_answers(*result);
             line.record.cut.push(RecordCut {
                 speed: r.speed,

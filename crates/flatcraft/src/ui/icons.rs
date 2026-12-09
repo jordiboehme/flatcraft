@@ -112,10 +112,6 @@ pub enum Icon {
     NewFile,
     /// Home's Open card.
     FolderOpen,
-    /// "How did it go?": it went well.
-    ThumbsUp,
-    /// "How did it go?": it did not.
-    ThumbsDown,
     /// The cutting plotter: the Cut bar's Machine group and the Plotters
     /// page of Settings. FlatCraft's own icon in the Lucide style
     /// (MPL-2.0, not Lucide).
@@ -204,7 +200,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 122] = [
+    pub const ALL: [Icon; 120] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -290,8 +286,6 @@ impl Icon {
         Icon::Layers,
         Icon::NewFile,
         Icon::FolderOpen,
-        Icon::ThumbsUp,
-        Icon::ThumbsDown,
         Icon::Plotter,
         Icon::RouteTravel,
         Icon::Pipette,
@@ -457,8 +451,6 @@ impl Icon {
             Icon::Layers => svg!("layers"),
             Icon::NewFile => svg!("file-plus"),
             Icon::FolderOpen => svg!("folder-open"),
-            Icon::ThumbsUp => svg!("thumbs-up"),
-            Icon::ThumbsDown => svg!("thumbs-down"),
             Icon::Plotter => svg!("plotter"),
             Icon::RouteTravel => svg!("route-travel"),
             Icon::Pipette => svg!("pipette"),

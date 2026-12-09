@@ -1465,13 +1465,12 @@ impl FlatCraftApp {
                 .is_some_and(|j| j.state == flatcraft_engine::jobs::state::JobState::Done)
     }
 
-    /// Folds the test cut cards of the materials whose send went through.
     /// Saves the answers of "How did it go?" about the cut `entry`: the
     /// blocks of the two questions, then the grid of each force ladder
     /// that has a rated square. The toast says what came of it: "This is
-    /// your setting now" when a step worked. With only a ladder, the
-    /// new-blade tick marks the machine here (a rating with blocks marks
-    /// it itself). A part that fails says which.
+    /// your setting now" when a step worked. A saved rating of the blocks
+    /// marks the new blade itself; else, once a ladder is saved, the tick
+    /// marks the machine here. A part that fails says which.
     fn record_outcome(
         &mut self,
         entry: &str,
@@ -1482,6 +1481,8 @@ impl FlatCraftApp {
     ) {
         let mut worked = false;
         let mut saved = 0;
+        // The rating of the blocks marked the new blade.
+        let mut blade_marked = false;
         let mut failed: Vec<String> = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
         {
@@ -1490,6 +1491,7 @@ impl FlatCraftApp {
                 match s.record_rating(entry, blocks, note, new_blade) {
                     Ok(r) => {
                         saved += 1;
+                        blade_marked = true;
                         worked = r.worked;
                         warnings.extend(r.warning);
                     }
@@ -1504,7 +1506,7 @@ impl FlatCraftApp {
                     Err(e) => failed.push(format!("The force ladder was not saved: {e}")),
                 }
             }
-            if blocks.is_empty() && new_blade && saved > 0 {
+            if !blade_marked && new_blade && saved > 0 {
                 let machine = s.cut_log().get(entry).and_then(|e| e.machine_id.clone());
                 if let Some(m) = machine
                     && let Err(e) = s.mark_new_blade(&m)
@@ -1529,6 +1531,7 @@ impl FlatCraftApp {
         }
     }
 
+    /// Folds the test cut cards of the materials whose send went through.
     fn fold_sent(&mut self, ctx: &egui::Context) {
         for m in std::mem::take(&mut self.ui.sent_materials) {
             materials::fold_test_cut(ctx, &m);

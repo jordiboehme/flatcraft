@@ -336,20 +336,19 @@ fn a_worked_rating_becomes_the_setting_and_clears_equal_overrides_in_one_undo_st
 }
 
 #[test]
-fn a_rating_keeps_the_type_of_a_material_that_is_gone_and_skips_steps_that_did_not_finish() {
+fn a_rating_keeps_the_type_of_a_material_that_is_gone_and_refuses_a_job_that_did_not_finish() {
     let d = dirs();
     let mut s = ready(&d);
     let other = import_svg(&mut s, "other", &SQUARE.replace("x=\"20\"", "x=\"120\""));
     run(&mut s, "steps.add", json!({ "ids": [other] }));
     run(&mut s, "job.send", json!({}));
-    // The first step's own material was deleted since, and the second
-    // step failed: hand-made from the logged entry.
+    // The first step's own material was deleted since: hand-made from the
+    // logged entry.
     let file = d.config.path().join(cutlog::FILE);
     let mut e: serde_json::Value =
         serde_json::from_str(std::fs::read_to_string(&file).unwrap().trim()).unwrap();
     e["steps"][0]["material_id"] = json!("own-glitter-0001");
     e["steps"][0]["material"] = json!("Glitter vinyl");
-    e["steps"][1]["state"] = json!("failed");
     std::fs::write(&file, format!("{e}\n")).unwrap();
     let id = e["id"].as_str().unwrap().to_string();
     let answers = [
@@ -358,11 +357,15 @@ fn a_rating_keeps_the_type_of_a_material_that_is_gone_and_skips_steps_that_did_n
     ];
     s.record_rating(&id, &answers, "", false).unwrap();
     let all = records(&s);
-    assert_eq!(all.len(), 1, "the failed step is not stored");
-    let r = &all[0].record;
+    assert_eq!(all.len(), 2, "one record per step");
+    let first = all
+        .iter()
+        .find(|r| r.local.step == Some(0))
+        .expect("the first step's record");
+    let r = &first.record;
     assert_eq!((r.product.as_str(), r.type_id.as_str()), ("", VINYL));
     assert_eq!(r.cut_intent, CutIntent::Kiss);
-    assert_eq!(all[0].local.material, "own-glitter-0001");
+    assert_eq!(first.local.material, "own-glitter-0001");
     // A job that did not finish is not rated at all.
     e["end"] = json!({ "state": "stopped" });
     std::fs::write(&file, format!("{e}\n")).unwrap();
@@ -1193,6 +1196,55 @@ fn a_saved_ladder_square_counts_once_in_the_fit() {
     assert_eq!(active(&s, PAPER).1, square.force, "it is the setting");
     let saved = records(&s).into_iter().last().unwrap();
     assert_eq!(saved.local.same_cut_as.as_deref(), Some(ladder.as_str()));
+    let after = s.suggestion(PAPER, Some(&m), &cameo, None).unwrap();
+    assert_eq!(after.counts.own, before.counts.own, "counted once");
+}
+
+/// Rating the ladder again replaces its record, and a square saved as
+/// your setting still names it: that cut still counts once in the fit.
+#[test]
+fn a_re_rated_ladder_keeps_its_saved_square_counted_once() {
+    let d = dirs();
+    let mut s = ladder_session(&d);
+    let (e, first) = cut_a_ladder(&mut s, None, false);
+    let squares: Vec<(u8, Option<CutResult>)> = e
+        .steps
+        .iter()
+        .filter(|st| st.ladder.is_some())
+        .map(|st| (st.force, Some(CutResult::Worked)))
+        .collect();
+    s.record_ladder(&e.id, first, &squares, "").unwrap();
+    let m = machine(&s);
+    let cameo = s.profiles.plotter("file-output-gpgl-cameo2").unwrap();
+    let before = s.suggestion(PAPER, Some(&m), &cameo, None).unwrap();
+    let ladder = records(&s)[0].local.id.clone();
+    let square = &e.steps[first as usize];
+    let v = CutValues {
+        speed: square.speed,
+        force: square.force,
+        passes: square.passes,
+        blade_depth: square.blade_depth,
+    };
+    s.save_as_my_setting(PAPER, &m, v, materials::SaveFrom::Cut { record: ladder })
+        .unwrap();
+    // The same squares rated again, with a note this time.
+    s.record_ladder(&e.id, first, &squares, "second look")
+        .unwrap();
+    let all = records(&s);
+    let rated = all
+        .iter()
+        .find(|r| r.record.origin == RecordOrigin::Ladder)
+        .expect("the ladder's record");
+    assert_eq!(rated.local.note, "second look", "the new rating");
+    let saved = all
+        .iter()
+        .find(|r| r.record.origin == RecordOrigin::Saved)
+        .expect("the saved square");
+    assert_eq!(
+        saved.local.same_cut_as.as_deref(),
+        Some(rated.local.id.as_str()),
+        "it still names the ladder's record"
+    );
     let after = s.suggestion(PAPER, Some(&m), &cameo, None).unwrap();
     assert_eq!(after.counts.own, before.counts.own, "counted once");
 }

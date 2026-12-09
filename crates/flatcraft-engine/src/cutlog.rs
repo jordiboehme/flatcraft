@@ -362,14 +362,13 @@ impl CutLog {
     }
 
     /// The design cut the Job card recalls for this material: the newest
-    /// with a rated step of the design (a rated force ladder alone is not
-    /// one: its squares are tries, not the cut), else the newest.
+    /// with a rated step of the design, else the newest. A force ladder
+    /// alone is never one, rated or not: its squares are tries, not the
+    /// cut.
     pub fn last_time(&self, material_id: &str) -> Option<&CutEntry> {
-        let mut with_material = self
-            .entries
-            .iter()
-            .rev()
-            .filter(|e| e.design_cut_with(material_id));
+        let mut with_material = self.entries.iter().rev().filter(|e| {
+            e.design_cut_with(material_id) && (0..e.steps.len()).any(|i| !e.of_a_ladder(i))
+        });
         let newest = with_material.clone().next();
         with_material
             .find(|e| {

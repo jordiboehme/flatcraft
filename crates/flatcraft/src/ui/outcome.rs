@@ -94,6 +94,8 @@ const BACKING_WHY_NOT: &str =
 const SOMETHING_ELSE_HINT: &str = "Tick it when the cut went wrong for another reason than force: the material tore or dragged, or the cut is in the wrong place. It counts as Other: it stays in your log, but it does not move your setting or the suggestion.";
 const MORE_HINT: &str = "Shows the blade depth you used, \"I just put in a new blade\" and a note. Leave it folded when the blade cap was where the job said.";
 const DEPTH_HINT: &str = "The number you turned the blade cap to for this cut, when it was not the one the job said. FlatCraft keeps it with the cut.";
+/// The depth field's card while the depth of the cut is not known.
+pub const DEPTH_UNKNOWN: &str = "FlatCraft does not know the blade depth of this cut. If you know the number you turned the blade cap to, enter it; else leave the field empty.";
 const DEPTH_AUTO_WHY: &str = "This blade sets its depth itself (or FlatCraft does not know it), so there is no number to give.";
 const NEW_BLADE_HINT: &str = "Tick it when a fresh blade went in for this cut. FlatCraft counts the blade's age from now on, like a trip meter: a worn blade cuts shallower.";
 const NEW_BLADE_WHY: &str =
@@ -256,7 +258,8 @@ impl RatingDialog {
         let mut ladders = Vec::new();
         for (i, step) in entry.steps.iter().enumerate() {
             let index = i as u32;
-            if step.tool != Tool::Blade || step.state != flatcraft_engine::jobs::StepState::Done {
+            // The entry ended done (`rateable`), so every step did.
+            if step.tool != Tool::Blade {
                 continue;
             }
             if let Some(ladder) = step.ladder {
@@ -321,10 +324,8 @@ impl RatingDialog {
                 name: step.name.clone(),
                 values,
                 mat: intent == Some(CutIntent::Through),
-                blade_depth: step
-                    .blade_depth
-                    .or(depth_range.map(|[lo, _]| lo))
-                    .filter(|_| depth_range.is_some()),
+                // Only a depth the cut logged: never one FlatCraft made up.
+                blade_depth: step.blade_depth.filter(|_| depth_range.is_some()),
                 depth_range,
                 ..BlockState::default()
             };
@@ -699,10 +700,17 @@ fn more(ui: &mut Ui, t: &Tokens, d: &mut RatingDialog) {
             super::settings::painted_label(ui, &label);
             let why = b.depth_range.is_none().then_some(DEPTH_AUTO_WHY);
             let [lo, hi] = b.depth_range.unwrap_or([0, 0]);
+            let known = b.blade_depth.is_some();
             let mut v = b.blade_depth.unwrap_or(lo);
-            let r = ui.add_enabled(why.is_none(), egui::DragValue::new(&mut v).range(lo..=hi));
+            let mut field = egui::DragValue::new(&mut v).range(lo..=hi);
+            if !known {
+                // Empty until the person gives the number.
+                field = field.custom_formatter(|_, _| String::new());
+            }
+            let r = ui.add_enabled(why.is_none(), field);
             set_name(ui, &r, &label);
-            card(&r, &label, DEPTH_HINT, why, false);
+            let hint = if known { DEPTH_HINT } else { DEPTH_UNKNOWN };
+            card(&r, &label, hint, why, false);
             if r.changed() {
                 b.blade_depth = Some(v);
             }

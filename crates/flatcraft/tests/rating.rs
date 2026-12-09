@@ -246,6 +246,112 @@ fn more_is_folded_and_prefilled_with_the_depth() {
     assert_eq!(d.blocks[0].blade_depth, Some(4));
 }
 
+/// The jobs list's word is the worst result of the design steps: a cut
+/// with one step that worked and one too deep reads "Too deep", and the
+/// card lists both. A rated ladder alone reads "Rated".
+#[test]
+fn the_rating_word_is_the_worst_result_and_the_card_lists_every_step() {
+    let (_dir, s) = sent(VINYL);
+    let mut e = newest(&s);
+    let mut second = e.steps[0].clone();
+    second.name = "Second pass".into();
+    e.steps.push(second);
+    let first = e.steps[0].name.clone();
+    let order = [
+        CutResult::Worked,
+        CutResult::Other,
+        CutResult::TooShallow,
+        CutResult::TooDeep,
+    ];
+    for (i, worse) in order.iter().enumerate() {
+        for better in &order[..=i] {
+            for steps in [
+                vec![(0, *better), (1, *worse)],
+                vec![(0, *worse), (1, *better)],
+            ] {
+                e.rating = Some(cutlog::EntryRating {
+                    steps,
+                    note: "crisp".into(),
+                });
+                assert_eq!(
+                    outcome::rating_word(&e),
+                    Some(outcome::result_name(*worse)),
+                    "{better:?} and {worse:?}"
+                );
+            }
+        }
+    }
+    e.rating = Some(cutlog::EntryRating {
+        steps: vec![(0, CutResult::Worked), (1, CutResult::TooDeep)],
+        note: "crisp".into(),
+    });
+    assert_eq!(outcome::rating_word(&e), Some("Too deep"));
+    let card = outcome::rating_card(&e);
+    assert!(card.contains(&format!("{first}: worked.")), "{card}");
+    assert!(card.contains("Second pass: too deep."), "{card}");
+    assert!(card.contains("Note: crisp"), "{card}");
+
+    // A ladder alone: its squares are tries, so the word is "Rated".
+    for st in &mut e.steps {
+        st.ladder = Some(flatcraft_core::test_pattern::Ladder {
+            start_force: 8,
+            step: 2,
+            count: 2,
+        });
+    }
+    assert_eq!(outcome::rating_word(&e), Some("Rated"));
+}
+
+/// Drops the blade depths the newest cut logged, as for a blade step
+/// whose material gave no depth.
+fn forget_depths(dir: &tempfile::TempDir) {
+    let path = cutlog::path(dir.path());
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let i = lines
+        .iter()
+        .rposition(|l| l.contains(r#""steps""#))
+        .expect("the cut's line");
+    let mut v: serde_json::Value = serde_json::from_str(&lines[i]).unwrap();
+    v["blade_depth"] = serde_json::Value::Null;
+    for st in v["steps"].as_array_mut().unwrap() {
+        st["blade_depth"] = serde_json::Value::Null;
+    }
+    lines[i] = v.to_string();
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+}
+
+/// A blade step that logged no depth starts with an empty depth field
+/// whose card asks for it, and a rating that never touched it stores no
+/// depth: FlatCraft never invents a fact of a cut.
+#[test]
+fn an_unknown_depth_starts_empty_and_is_never_stored() {
+    let (dir, s) = sent(PAPER);
+    forget_depths(&dir);
+    let e = newest(&s);
+    assert_eq!(e.steps[0].blade_depth, None);
+    assert!(e.steps[0].blade.is_some(), "a blade with a depth range");
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    assert_eq!(dialog(&h).blocks[0].blade_depth, None);
+    press(&mut h, outcome::MORE);
+    let depth = h.get_by_label(outcome::DEPTH_USED);
+    assert_eq!(depth.accesskit_node().value().as_deref(), Some(""));
+    depth.hover();
+    h.run_plan();
+    assert!(shows(&h, outcome::DEPTH_UNKNOWN));
+    pick(&mut h, outcome::THROUGH_YES, 0);
+    pick(&mut h, outcome::BACKING_NO, 0);
+    save(&mut h);
+    let log = s.lock().unwrap().cut_log();
+    let sent = log
+        .records()
+        .iter()
+        .find(|r| r.record.origin == RecordOrigin::Send)
+        .expect("the rating's record");
+    assert_eq!(sent.record.blade_depth, None);
+}
+
 /// Two blade steps and a force ladder in one job: one block per blade
 /// step, and the grid for the ladder.
 #[test]
@@ -468,6 +574,59 @@ fn the_new_blade_tick_marks_the_machine() {
             .unwrap()
             .new_blade_at
             .is_some()
+    );
+}
+
+/// When the answers of the questions cannot be saved but a ladder's
+/// squares can, the dialog says so, and the new-blade tick still marks
+/// the machine with the ladder.
+#[test]
+fn a_failed_rating_still_marks_the_new_blade_with_the_ladder() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "job.set_material", json!({ "id": VINYL }));
+    run(&s, "materials.force_ladder", json!({ "id": PAPER }));
+    run(&s, "job.send", json!({}));
+    let machine = newest(&s).machine_id.clone().unwrap();
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    {
+        let d = app_mut(&mut h).ui.outcome.as_mut().unwrap();
+        assert_eq!((d.blocks.len(), d.ladders.len()), (1, 1));
+        let b = &mut d.blocks[0];
+        b.through = Some(Through::Yes);
+        b.backing = Some(Backing::No);
+        // A depth the blade does not have: the engine refuses the answers.
+        b.blade_depth = Some(99);
+        d.ladders[0].squares[0].1 = Some(CutResult::TooShallow);
+        d.new_blade = true;
+    }
+    h.run_plan();
+    save(&mut h);
+    let log = s.lock().unwrap().cut_log();
+    assert!(
+        log.records()
+            .iter()
+            .any(|r| r.record.origin == RecordOrigin::Ladder),
+        "the ladder is saved"
+    );
+    assert!(
+        toasts(&h)
+            .iter()
+            .any(|t| t.starts_with("The answers were not saved")),
+        "{:?}",
+        toasts(&h)
+    );
+    assert!(
+        s.lock()
+            .unwrap()
+            .machines
+            .get(&machine)
+            .unwrap()
+            .new_blade_at
+            .is_some(),
+        "the tick is kept"
     );
 }
 

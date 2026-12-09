@@ -340,7 +340,7 @@ fn rate_of(e: &CutEntry) -> Option<String> {
 /// machine job, and a cut on a plotter that cannot be rated
 /// ([`outcome::why_not_rated`]).
 fn not_rated(e: &CutEntry) -> Option<&'static str> {
-    if e.rating.is_some() || !matches!(e.end, None | Some(JobEnd::Done)) {
+    if e.rating.is_some() || e.end != Some(JobEnd::Done) {
         return None;
     }
     if e.is_test() {

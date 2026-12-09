@@ -2,6 +2,8 @@
 //! `<config dir>/cut-log.jsonl`; only the person rates how it went, as
 //! result lines (own records) with every fact a later exporter needs.
 
+mod common;
+
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::cutlog::{self, PEN_NOT_RATED, Target};
 use flatcraft_engine::materials::{Backing, StepAnswer, Through};
@@ -72,23 +74,7 @@ fn answer(step: u32, worked: bool) -> StepAnswer {
     }
 }
 
-/// Answers the two questions for every blade step of `entry` that they
-/// ask about (see [`answer`]).
-fn rate_all(s: &mut Session, entry: &str, worked: bool, note: &str) -> Result<(), String> {
-    let blocks: Vec<StepAnswer> = s
-        .cut_log()
-        .get(entry)
-        .map(|e| {
-            (0..e.steps.len())
-                .filter(|i| {
-                    e.steps[*i].tool == flatcraft_core::document::Tool::Blade && !e.of_a_ladder(*i)
-                })
-                .map(|i| answer(i as u32, worked))
-                .collect()
-        })
-        .unwrap_or_default();
-    s.record_rating(entry, &blocks, note, false).map(|_| ())
-}
+use common::rate_all;
 
 /// The result of each rated step of `entry`.
 fn results(s: &Session, entry: &str) -> Vec<(u32, CutResult)> {
@@ -209,6 +195,43 @@ fn last_time_prefers_the_newest_rated_cut() {
     );
     // Another material has its own history.
     assert!(s.cut_log().last_time("cardstock-light").is_none());
+}
+
+/// A force ladder alone is never the Job card's "last time", rated or
+/// not: its squares are tries, not a cut of the design.
+#[test]
+fn last_time_never_falls_back_to_a_ladder_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    run(&mut s, "job.set_material", json!({ "id": "copy-paper" }));
+    run(
+        &mut s,
+        "materials.force_ladder",
+        json!({ "id": "copy-paper" }),
+    );
+    run(&mut s, "job.send", json!({}));
+    let e = s.cut_log().entries[0].clone();
+    assert_eq!(e.material_id, "copy-paper");
+    assert!(
+        (0..e.steps.len()).all(|i| e.of_a_ladder(i)),
+        "{:?}",
+        e.steps
+    );
+    let run_index = e.steps.iter().position(|st| st.ladder.is_some()).unwrap();
+    let force = e.steps[run_index].ladder.unwrap().start_force;
+    s.record_ladder(
+        &e.id,
+        run_index as u32,
+        &[(force, Some(CutResult::Worked))],
+        "",
+    )
+    .unwrap();
+    assert!(s.cut_log().last_time("copy-paper").is_none());
 }
 
 #[test]
