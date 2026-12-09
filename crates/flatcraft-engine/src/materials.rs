@@ -24,8 +24,10 @@ use flatcraft_materials::{
 use crate::machines::MachineId;
 use crate::session::{CommandError, CutLogKey, Session};
 
+mod own_materials;
 mod records;
 mod view;
+pub use own_materials::*;
 pub use records::*;
 pub use view::*;
 

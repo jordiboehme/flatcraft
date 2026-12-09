@@ -624,6 +624,8 @@ pub struct SaveJob {
     cut_seed: Option<std::sync::Arc<crate::cutgeom::CutGeometry>>,
     /// The profiles' revision when the save began.
     profiles_revision: u64,
+    /// The material data's revision when the save began.
+    materials_revision: u64,
     /// The cut geometry the thumbnail was drawn from, given to the
     /// document's cache when it was built here (see [`finish_save`]).
     built_cut: std::sync::OnceLock<std::sync::Arc<crate::cutgeom::CutGeometry>>,
@@ -653,6 +655,7 @@ pub fn begin_save(s: &mut Session, p: SaveParams, origin: Origin) -> Result<Save
     // Only metadata, so it is not an undo step; a failed save puts it back.
     let hook = s.save_write_hook.clone();
     let profiles_revision = s.profiles.revision();
+    let materials_revision = s.materials.revision;
     let st = &mut s.docs[index];
     let previous = relink_for_save(&mut st.document, st.path.as_deref(), &path);
     if !previous.is_empty() {
@@ -674,6 +677,7 @@ pub fn begin_save(s: &mut Session, p: SaveParams, origin: Origin) -> Result<Save
         hook,
         cut_seed: st.cached_cut_geometry(),
         profiles_revision,
+        materials_revision,
         built_cut: std::sync::OnceLock::new(),
     })
 }
@@ -740,10 +744,11 @@ pub fn finish_save(
         st.dirty = !unchanged;
         // The cut geometry the thumbnail built goes into the cache, so the
         // next preview or job does not cut it again. Only while the
-        // document and the profiles are as they were.
+        // document, the profiles and the material data are as they were.
         if let (Some(cut), Some(plotter)) = (job.built_cut.get(), job.plotter.as_ref())
             && unchanged
             && s.profiles.revision() == job.profiles_revision
+            && s.materials.revision == job.materials_revision
             && !job
                 .cut_seed
                 .as_ref()
@@ -752,6 +757,7 @@ pub fn finish_save(
             let key = crate::session::CacheKey {
                 doc_revision: job.revision,
                 profiles_revision: job.profiles_revision,
+                materials_revision: job.materials_revision,
                 plotter_id: plotter.id.clone(),
                 material_id: job.document.job.primary().material_id.clone(),
                 tol: plotter.flatten_tolerance_mm,

@@ -791,12 +791,13 @@ impl CutSeed {
 }
 
 /// The key under which the window's workers share one build of the cut
-/// geometry: the document, its revision and the profiles' revision. Two
+/// geometry: the document, its revision, the profiles' revision and the
+/// material data's revision (`MaterialsState::revision`). Two
 /// inputs with the same key have the same objects and the same knife, so
 /// while one worker builds, another one of the same key waits for that
 /// build instead of making its own. Only workers wait; a frame never
 /// builds (it reads `cut_geometry_if_ready`).
-pub type ShareKey = (u64, u64, u64);
+pub type ShareKey = (u64, u64, u64, u64);
 
 /// One build of a shared key: its result once it ended (`Some(None)` when
 /// it stopped), and how many wait for it.

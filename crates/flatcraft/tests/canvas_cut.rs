@@ -658,7 +658,12 @@ fn the_canvas_and_the_plan_build_one_cold_cut_geometry() {
     // The builds of this document state's key, so no other test counts.
     let key = {
         let st = s.lock().unwrap();
-        (st.doc().id(), st.doc().revision(), st.profiles.revision())
+        (
+            st.doc().id(),
+            st.doc().revision(),
+            st.profiles.revision(),
+            st.materials.revision,
+        )
     };
     assert_eq!(flatcraft_engine::job::cut_builds(key), 1);
 }

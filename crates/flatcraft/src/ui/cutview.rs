@@ -31,9 +31,11 @@ use super::prepare::ObjView;
 pub type GeomBuilder =
     Arc<dyn Fn(&JobInput, &dyn Fn() -> bool) -> Option<Arc<CutGeometry>> + Send + Sync>;
 
-/// What a build is for: the document, its revision and the profiles'
-/// revision (the plotter and the material are part of the document).
-pub type GeomKey = (u64, u64, u64);
+/// What a build is for: the document, its revision, the profiles'
+/// revision and the material data's revision (`MaterialsState::revision`:
+/// an edit of an own material); the plotter and the material are part of
+/// the document.
+pub type GeomKey = (u64, u64, u64, u64);
 
 /// The tolerance of the drawn polylines, mm (the pieces are flattened at
 /// the plotter's tolerance already; this only flattens what is left).
@@ -360,8 +362,8 @@ impl Shown {
     }
 
     /// Whether it was built for the document as it is now.
-    pub fn is_current(&self, doc_id: u64, doc_rev: u64, profiles_rev: u64) -> bool {
-        self.key == (doc_id, doc_rev, profiles_rev)
+    pub fn is_current(&self, key: GeomKey) -> bool {
+        self.key == key
     }
 
     /// Why nothing of object `id` is cut, and what to do, for its hover

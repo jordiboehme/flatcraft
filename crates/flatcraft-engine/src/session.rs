@@ -129,12 +129,17 @@ pub struct DocState {
 const SEED_REVISION: u64 = u64::MAX;
 
 /// What a document's cached cut geometry was built for: the document's
-/// revision, the profiles' revision, the plotter and material, and the
-/// flatten tolerance and minimum feature width taken from them.
+/// revision, the profiles' revision, the material data's revision, the
+/// plotter and material, and the flatten tolerance and minimum feature
+/// width taken from them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CacheKey {
     pub doc_revision: u64,
     pub profiles_revision: u64,
+    /// [`crate::materials::MaterialsState::revision`]: an edit of an own
+    /// material's facts. Not the cut log: a send or a rating leaves the
+    /// geometry as it is.
+    pub materials_revision: u64,
     pub plotter_id: String,
     pub material_id: String,
     pub tol: f64,
@@ -489,6 +494,7 @@ impl DocState {
         let key = CacheKey {
             doc_revision: SEED_REVISION,
             profiles_revision: u64::MAX,
+            materials_revision: u64::MAX,
             plotter_id: String::new(),
             material_id: String::new(),
             tol: f64::NAN,
@@ -1082,6 +1088,7 @@ impl Session {
         CacheKey {
             doc_revision: st.revision(),
             profiles_revision: self.profiles.revision(),
+            materials_revision: self.materials.revision,
             plotter_id: plotter.id.clone(),
             material_id: material_id.to_string(),
             tol: plotter.flatten_tolerance_mm,

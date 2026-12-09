@@ -53,7 +53,8 @@ impl MaterialFacts {
         }
     }
 
-    fn overlay(&mut self, o: &FactsOverride) {
+    /// Sets what `o` sets again; what it leaves out stays.
+    pub fn overlay(&mut self, o: &FactsOverride) {
         self.cut_intent = o.cut_intent.unwrap_or(self.cut_intent);
         self.thickness_um = o.thickness_um.or(self.thickness_um);
         self.grammage_gsm = o.grammage_gsm.or(self.grammage_gsm);

@@ -928,7 +928,7 @@ fn two_workers_of_one_key_build_the_cut_geometry_once() {
         );
     }
     let input = JobInput::of(&s).unwrap().with_seed(None);
-    let key = (u64::MAX, 22, 32);
+    let key = (u64::MAX, 22, 32, 0);
     let (first, second) = (input.clone().shared(key), input.shared(key));
     // The first worker stops in its build until the test opens the gate.
     let (inside_tx, inside_rx) = mpsc::channel::<()>();
@@ -1027,7 +1027,7 @@ fn a_worker_whose_awaited_build_stopped_builds_itself() {
     use flatcraft_engine::job::{cut_builds, waiting_for};
     let d = dirs();
     let mut s = session(&d);
-    let key = (u64::MAX, 22, 61);
+    let key = (u64::MAX, 22, 61, 0);
     let (first, second) = first_build_then(cold_input(&mut s), key, || true);
     assert!(matches!(first, Some(None)), "the first build stopped");
     assert_eq!(
@@ -1046,7 +1046,7 @@ fn a_worker_whose_awaited_build_panicked_builds_itself() {
     use flatcraft_engine::job::{cut_builds, waiting_for};
     let d = dirs();
     let mut s = session(&d);
-    let key = (u64::MAX, 22, 62);
+    let key = (u64::MAX, 22, 62, 0);
     let (first, _second) = first_build_then(cold_input(&mut s), key, || panic!("worker died"));
     assert!(first.is_none(), "the first worker panicked");
     assert_eq!(cut_builds(key), 2, "the second one built on its own");

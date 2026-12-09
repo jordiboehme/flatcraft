@@ -1653,6 +1653,8 @@ pub struct Snapshot {
     /// The materials revision (`Session::materials_revision`): what the
     /// steps cut with changes with it.
     pub materials_rev: u64,
+    /// What the canvas's cut geometry is for now (`CutView::is_current`).
+    pub cut_key: cutview::GeomKey,
     pub objects: Vec<ObjView>,
     /// The groups of objects over `objects` (see `flatcraft_core::nodes`).
     pub tree: Tree,
@@ -2685,7 +2687,12 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         if let Some(landed) = &landed {
             s.offer_cut_geometry(landed.0, landed.1, &landed.2);
         }
-        cut_key = (doc_id, st.revision(), s.profiles.revision());
+        cut_key = (
+            doc_id,
+            st.revision(),
+            s.profiles.revision(),
+            s.materials.revision,
+        );
         wants_test_cut = !cut_log.has_cut(&s.materials.data, &step_material_id);
         let cut_now = match (&plotter, &whole_material) {
             (Some(_), Some(_)) => s.current_cut_geometry().map(Ok),
@@ -2833,6 +2840,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             doc_rev: st.revision(),
             profiles_rev: s.profiles.revision(),
             materials_rev: s.materials_revision(),
+            cut_key,
             objects,
             tree,
             selection: st.selection.iter().map(|i| i.0).collect(),

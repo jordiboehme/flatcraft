@@ -61,11 +61,19 @@ fn rel(name: &str) -> String {
     format!("{OWN_DIR}/{name}")
 }
 
-/// The toml files of one folder, sorted; a missing folder is empty.
-fn toml_files(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
+/// The toml files of one folder (`sub`, below the own folder), sorted. A
+/// missing folder is empty; a folder that does not read is one line in
+/// `diagnostics`.
+fn toml_files(root: &Path, sub: &str, diagnostics: &mut Vec<String>) -> Vec<PathBuf> {
+    let entries = match std::fs::read_dir(root.join(sub)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => {
+            diagnostics.push(DataError::new(rel(sub), e.to_string()).to_string());
+            return Vec::new();
+        }
+    };
+    let mut files: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "toml"))
         .collect();
@@ -127,7 +135,7 @@ impl OwnLayer {
         let mut own = OwnLayer::default();
 
         for (sub, is_type) in [("types", true), ("products", false)] {
-            for file in toml_files(&root.join(sub)) {
+            for file in toml_files(&root, sub, &mut own.diagnostics) {
                 let name = file.file_name().unwrap_or_default().to_string_lossy();
                 let path = rel(&format!("{sub}/{name}"));
                 let text = match std::fs::read_to_string(&file) {
@@ -226,12 +234,23 @@ fn own_id(id: &str) -> io::Result<()> {
     }
 }
 
+/// Refuses text that would not load back: an own file FlatCraft writes is
+/// always one it can read again. The message is the reader's, without the
+/// file name.
+fn loads_back<T>(read: Result<T, DataError>) -> io::Result<()> {
+    read.map(|_| ()).map_err(|e| invalid(e.message))
+}
+
 pub fn save_notes(config_dir: &Path, notes: &BTreeMap<String, String>) -> io::Result<()> {
-    write_file(config_dir, "notes.toml", &to_toml(notes)?)
+    let text = to_toml(notes)?;
+    loads_back(parse::<BTreeMap<String, String>>(&rel("notes.toml"), &text))?;
+    write_file(config_dir, "notes.toml", &text)
 }
 
 pub fn save_links(config_dir: &Path, links: &BTreeMap<String, String>) -> io::Result<()> {
-    write_file(config_dir, "links.toml", &to_toml(links)?)
+    let text = to_toml(links)?;
+    loads_back(parse::<BTreeMap<String, String>>(&rel("links.toml"), &text))?;
+    write_file(config_dir, "links.toml", &text)
 }
 
 pub fn save_hidden(config_dir: &Path, hidden: &Hidden) -> io::Result<()> {
@@ -250,14 +269,23 @@ pub fn save_hidden(config_dir: &Path, hidden: &Hidden) -> io::Result<()> {
     write_file(config_dir, "hidden.toml", &to_toml(&file)?)
 }
 
+/// Writes an own type, refused when it would not load back (a fact out of
+/// its limits, an em-dash in a text).
 pub fn save_type(config_dir: &Path, t: &TypeFile) -> io::Result<()> {
     own_id(&t.id)?;
-    write_file(config_dir, &format!("types/{}.toml", t.id), &to_toml(t)?)
+    let name = format!("types/{}.toml", t.id);
+    let text = to_toml(t)?;
+    loads_back(read_type(&rel(&name), &text))?;
+    write_file(config_dir, &name, &text)
 }
 
+/// Writes an own product, refused when it would not load back.
 pub fn save_product(config_dir: &Path, p: &ProductFile) -> io::Result<()> {
     own_id(&p.id)?;
-    write_file(config_dir, &format!("products/{}.toml", p.id), &to_toml(p)?)
+    let name = format!("products/{}.toml", p.id);
+    let text = to_toml(p)?;
+    loads_back(read_product(&rel(&name), &text))?;
+    write_file(config_dir, &name, &text)
 }
 
 /// Deletes an own type or product with its link and note. Its cut records
@@ -329,21 +357,36 @@ pub(crate) fn slug(text: &str, sep: char) -> String {
     out
 }
 
-/// A new own id: `own-<slug>-<4 hex>`, not in `taken`.
-pub fn new_own_id(name: &str, taken: &[&str]) -> String {
+/// A new own id: `own-<slug>-<4 hex>`, not in `taken` and with no own type
+/// or product file of that name in `config_dir` (also one that does not
+/// load). An error when the own folder cannot be looked at.
+pub fn new_own_id(config_dir: &Path, name: &str, taken: &[&str]) -> io::Result<String> {
     let mut slug = slug(name, '-');
     slug.truncate(60);
     let slug = slug.trim_end_matches('-');
     let slug = if slug.is_empty() { "material" } else { slug };
+    let root = own_root(config_dir);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as u64);
-    let mut mixed = nanos.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    loop {
-        let id = format!("{OWN_PREFIX}{slug}-{:04x}", (mixed >> 48) & 0xffff);
-        if !taken.contains(&id.as_str()) {
-            return id;
+    // The clock picks where to start; from there every suffix is tried once.
+    let first = (nanos.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 48) as u16;
+    let taken: BTreeSet<&str> = taken.iter().copied().collect();
+    for step in 0..=u16::MAX {
+        let id = format!("{OWN_PREFIX}{slug}-{:04x}", first.wrapping_add(step));
+        if taken.contains(id.as_str()) {
+            continue;
         }
-        mixed = mixed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut on_disk = false;
+        for sub in ["types", "products"] {
+            on_disk |= root.join(sub).join(format!("{id}.toml")).try_exists()?;
+        }
+        if !on_disk {
+            return Ok(id);
+        }
     }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!("every own id for \"{slug}\" is taken"),
+    ))
 }

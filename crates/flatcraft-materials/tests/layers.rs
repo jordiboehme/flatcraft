@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -258,7 +259,9 @@ fn the_layer_list_takes_a_third_read_only_layer() {
 
 #[test]
 fn own_ids_get_a_slug_and_a_suffix() {
-    let id = new_own_id("Glitter cardstock", &[]);
+    let dir = tempfile::tempdir().unwrap();
+    let c = dir.path();
+    let id = new_own_id(c, "Glitter cardstock", &[]).unwrap();
     let suffix = id.strip_prefix("own-glitter-cardstock-").unwrap();
     assert_eq!(suffix.len(), 4);
     assert!(
@@ -266,13 +269,80 @@ fn own_ids_get_a_slug_and_a_suffix() {
             .chars()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
     );
-    let id = new_own_id("  Größe: Ärger & Öl!! ", &[]);
+    let id = new_own_id(c, "  Größe: Ärger & Öl!! ", &[]).unwrap();
     assert!(id.starts_with("own-grosse-arger-ol-"), "{id}");
-    assert!(new_own_id("???", &[]).starts_with("own-material-"));
-    assert!(flatcraft_materials::validate::is_valid_id(&new_own_id(
-        &"x".repeat(200),
-        &[]
-    )));
+    assert!(
+        new_own_id(c, "???", &[])
+            .unwrap()
+            .starts_with("own-material-")
+    );
+    assert!(flatcraft_materials::validate::is_valid_id(
+        &new_own_id(c, &"x".repeat(200), &[]).unwrap()
+    ));
+}
+
+/// Every id of a 4-hex suffix but one, for the slug "card".
+fn all_but(keep: &str) -> Vec<String> {
+    (0..=0xffffu32)
+        .map(|n| format!("own-card-{n:04x}"))
+        .filter(|id| id != keep)
+        .collect()
+}
+
+#[test]
+fn a_new_own_id_is_not_a_file_that_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = dir.path();
+    // Every id but two is taken; one of those two has a file already (one
+    // that does not even load), so the other one is the answer.
+    let mut taken = all_but("own-card-0001");
+    taken.retain(|id| id != "own-card-0002");
+    let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+    let products = c.join(OWN_DIR).join("products");
+    std::fs::create_dir_all(&products).unwrap();
+    std::fs::write(products.join("own-card-0002.toml"), "not toml [").unwrap();
+    for _ in 0..3 {
+        assert_eq!(new_own_id(c, "Card", &taken).unwrap(), "own-card-0001");
+    }
+    // Nothing free at all is an error, never an endless search.
+    let full = all_but("");
+    let full: Vec<&str> = full.iter().map(String::as_str).collect();
+    assert!(new_own_id(c, "Card", &full).is_err());
+}
+
+#[test]
+fn an_own_folder_that_does_not_read_is_a_diagnostic() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = dir.path();
+    let root = c.join(OWN_DIR);
+    std::fs::create_dir_all(&root).unwrap();
+    // A file where the types folder should be: it cannot be read as a
+    // folder, so it is named, and no new id can be checked against it.
+    std::fs::write(root.join("types"), "").unwrap();
+    let own = OwnLayer::load(c);
+    assert_eq!(own.diagnostics.len(), 1, "{:?}", own.diagnostics);
+    assert!(
+        own.diagnostics[0].starts_with("materials/own/types: "),
+        "{:?}",
+        own.diagnostics
+    );
+    assert!(new_own_id(c, "Card", &[]).is_err());
+    // A missing folder is no problem.
+    assert!(OwnLayer::load(&c.join("nothing")).diagnostics.is_empty());
+}
+
+#[test]
+fn own_files_that_would_not_load_back_are_not_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = dir.path();
+    let notes = BTreeMap::from([("own-x-0001".to_string(), "a \u{2014} b".to_string())]);
+    let e = own::save_notes(c, &notes).unwrap_err();
+    assert!(e.to_string().contains("em-dash"), "{e}");
+    let mut p: ProductFile = shipped().products["orafol-oracal-651-eu"].clone();
+    p.id = "own-vinyl-0001".into();
+    p.facts.overcut_mm = Some(99.0);
+    assert!(own::save_product(c, &p).is_err());
+    assert!(!c.join(OWN_DIR).exists(), "nothing was written");
 }
 
 #[test]

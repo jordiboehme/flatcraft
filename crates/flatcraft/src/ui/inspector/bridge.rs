@@ -141,7 +141,7 @@ fn status_line(snap: &Snapshot, bridges: &[&ObjView]) -> String {
     let Some(layer) = snap
         .cut
         .as_deref()
-        .filter(|c| c.is_current(snap.doc_id, snap.doc_rev, snap.profiles_rev))
+        .filter(|c| c.is_current(snap.cut_key))
         .and_then(|c| c.geometry.bridges.clone())
     else {
         return super::object::CHECKING.into();

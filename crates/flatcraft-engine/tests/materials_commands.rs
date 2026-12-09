@@ -459,7 +459,11 @@ fn gui_only_actions_have_no_command() {
         "materials.add_result",
         "materials.remove_result",
         "materials.link",
+        "materials.unlink",
         "materials.new_material",
+        "materials.copy",
+        "materials.edit",
+        "materials.delete",
         "machines.new_blade",
         "machines.set_blade",
     ] {
