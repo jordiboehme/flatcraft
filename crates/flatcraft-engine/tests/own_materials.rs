@@ -616,6 +616,27 @@ fn link_and_unlink() {
     assert_eq!(s.materials.revision, revision, "nothing to unlink");
 }
 
+/// A link joins products of one type. When the link cannot be ended, the
+/// product keeps its type: a link across two types never stays.
+#[test]
+fn a_type_change_whose_unlink_fails_keeps_the_type() {
+    let d = dirs();
+    let (mut s, _) = ready(&d);
+    let own = s
+        .new_material(product("ORACAL 651 from the shop", "ORAFOL", VINYL))
+        .unwrap();
+    s.link(&own, ORACAL_EU).unwrap();
+    // The links file breaks behind FlatCraft's back.
+    let links = own_dir(&d).join("links.toml");
+    std::fs::write(&links, "this is = = not toml").unwrap();
+    let r = s.edit_material(
+        &own,
+        product("ORACAL 651 from the shop", "ORAFOL", "cardstock-heavy"),
+    );
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(product_file(&d, &own).type_id, VINYL, "the type stays");
+}
+
 #[test]
 fn own_files_survive_a_shipped_change() {
     let d = dirs();

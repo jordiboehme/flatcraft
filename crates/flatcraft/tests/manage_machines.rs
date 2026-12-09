@@ -864,8 +864,7 @@ fn new_blade_resets_the_metres() {
         written.unwrap();
         g.machines = fresh;
     }
-    flatcraft_engine::cutlog::append(dir.path(), &logged_cut(&id, "2021-06-01T10:00:00Z"))
-        .unwrap();
+    flatcraft_engine::cutlog::append(dir.path(), &logged_cut(&id, "2021-06-01T10:00:00Z")).unwrap();
     h.run_plan();
     h.get_by_label(&manage::blade_line(2.5, "2020-01-01"));
     // A new blade: the mark is now, after the cut, so the metres start

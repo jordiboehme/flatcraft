@@ -209,7 +209,11 @@ fn an_added_result_ages_from_its_month() {
     };
     let weight_of = |r: OwnRecord| {
         let p = pool(&m, &[r], &Hidden::default(), PRODUCT, &kiss(), CAMEO);
-        p.comparable.iter().find(|o| o.own).expect("the own cut").weight
+        p.comparable
+            .iter()
+            .find(|o| o.own)
+            .expect("the own cut")
+            .weight
     };
     // Typed in today (NOW), cut in January 2024: at the age floor.
     close(
@@ -223,7 +227,10 @@ fn an_added_result_ages_from_its_month() {
         0.5_f64.powf(days / 365.0),
     );
     // A rated send of today stays new, whatever month its record names.
-    close(weight_of(dated("r-send", RecordOrigin::Send, "2024-01")), 1.0);
+    close(
+        weight_of(dated("r-send", RecordOrigin::Send, "2024-01")),
+        1.0,
+    );
 }
 
 #[test]

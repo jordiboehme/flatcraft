@@ -332,9 +332,17 @@ impl Session {
         match m.kind {
             Kind::Product => {
                 let t = self.closest_type(&f.type_id)?;
-                let layer = &self.materials.data.own;
-                let mut p = layer.products.get(own_id).cloned().ok_or(BUILT_IN)?;
+                let mut p = (self.materials.data.own.products.get(own_id))
+                    .cloned()
+                    .ok_or(BUILT_IN)?;
                 let new_type = p.type_id != t.id;
+                if new_type && layer_linked(&self.materials.data, own_id) {
+                    // A link joins products of one type: it ends first, so
+                    // a link that cannot end keeps the product's type. A
+                    // save that fails after it leaves a product without
+                    // its link, never a link across two types.
+                    self.unlink(own_id)?;
+                }
                 if new_type {
                     // Another type: the original's facts, starting values
                     // and cuts belong to the old one.
@@ -345,11 +353,6 @@ impl Session {
                 p.type_id = t.id;
                 p.facts = facts;
                 saved(own::save_product(&self.config_dir, &p))?;
-                if new_type && layer_linked(&self.materials.data, own_id) {
-                    // A link joins products of one type: it ends here.
-                    self.reload_materials();
-                    return self.unlink(own_id);
-                }
             }
             Kind::Type => {
                 if !brand.is_empty() {
