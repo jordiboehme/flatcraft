@@ -1779,6 +1779,10 @@ pub struct Snapshot {
     /// The newest cut with the document's material nobody rated yet (see
     /// `CutLog::to_rate`).
     pub to_rate: Option<flatcraft_engine::cutlog::CutEntry>,
+    /// The cut of the document's last send from this window, once it
+    /// ended and while it can be rated: the Cut panel's "Rate this cut"
+    /// (`cut::rate_offer`).
+    pub rate_now: Option<flatcraft_engine::cutlog::CutEntry>,
     /// The newest cut with the document's material rated good (see
     /// `CutLog::last_good`), for the "It didn't cut right..." helper.
     pub last_good: Option<flatcraft_engine::cutlog::CutEntry>,
@@ -2385,6 +2389,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let busy = app.long.busy();
     let all_steps_shown = app.ui.prepare.all_steps_shown;
     let picks = app.ui.cut.machine_pick.clone();
+    let last_jobs = app.ui.cut.last_job.clone();
+    let rate_log;
     let cached = app.ui.cut.machine_cache.take();
     let flip_cached = app.ui.cut.flip_cache.take();
     // A choice made under the lock whose jobs are still to be read.
@@ -2517,6 +2523,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             |m| flatcraft_engine::prefs::resolved_mat_colour(m, &s.prefs, dark),
         );
         let cut_log = s.cut_log();
+        rate_log = Arc::clone(&cut_log);
         let job_lines = cards_cache.lines(&s, active_step, plotter.as_ref(), &cut_log);
         let mat_warning = mat_warning.flatten();
         let trace_source_changed = trace.as_mut().is_some_and(|d| {
@@ -2938,6 +2945,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             notes: st.document.notes.clone(),
             last_time: cut_log.last_time(&step_material_id).cloned(),
             to_rate: cut_log.to_rate(&step_material_id).cloned(),
+            // Filled in below, off the lock.
+            rate_now: None,
             last_good: cut_log.last_good(&step_material_id).cloned(),
             cut: None,
             nothing_cut: HashMap::new(),
@@ -2967,6 +2976,13 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         snap.choice = Arc::new(made);
         app.ui.cut.machine_cache = Some((key, Arc::clone(&snap.choice)));
     }
+    // The last send's job is read off the session lock too.
+    snap.rate_now = last_jobs
+        .get(&snap.doc_id)
+        .and_then(|id| runner.get(*id))
+        .and_then(|v| {
+            super::cut::rate_offer(&v.state, v.cut_log_entry.as_deref(), &rate_log).cloned()
+        });
     let doc_id = snap.doc_id;
     for (i, input) in misses {
         let id = snap.objects[i].id;

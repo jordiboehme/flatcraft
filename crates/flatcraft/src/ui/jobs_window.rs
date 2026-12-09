@@ -339,19 +339,13 @@ fn rate_of(e: &CutEntry) -> Option<String> {
 }
 
 /// Why a done cut of `e` is not rated, for its rating cell: a test
-/// machine job, and a cut on a plotter that cannot be rated
+/// machine job, a calibration or a pen drawing
 /// ([`outcome::why_not_rated`]).
 fn not_rated(e: &CutEntry) -> Option<&'static str> {
     if e.rating.is_some() || e.end != Some(JobEnd::Done) {
         return None;
     }
-    if e.is_test() {
-        Some(cutlog::TEST_NOT_RATED)
-    } else if cutlog::asks_after(&e.target) {
-        outcome::why_not_rated(e)
-    } else {
-        None
-    }
+    outcome::why_not_rated(e)
 }
 
 fn entry_row(e: &CutEntry, config_dir: &std::path::Path) -> Row {

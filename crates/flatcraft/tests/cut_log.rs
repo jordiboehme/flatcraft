@@ -112,6 +112,99 @@ fn dialog_open(h: &AppHarness) -> bool {
     app(h).ui.outcome.is_some() && h.query_by_label(outcome::THROUGH_Q).is_some()
 }
 
+/// A File Output cut is never asked about on its own, but it can be
+/// rated: the person may have cut the file by other means. The jobs list
+/// offers it like the Job card does.
+#[test]
+fn a_file_output_cut_can_be_rated_but_is_not_asked_about() {
+    let (dir, s, _h) = sent_once();
+    let e = cutlog::read(dir.path()).entries[0].clone();
+    assert!(matches!(e.target, Target::File { .. }));
+    assert!(outcome::after_send(&e, &s.lock().unwrap()).is_none());
+    assert!(outcome::can_rate(&e));
+    assert_eq!(outcome::why_not_rated(&e), None);
+    // Rated, it is offered no more.
+    rate(&s, &e.id, true, "");
+    let rated = cutlog::read(dir.path()).entries[0].clone();
+    assert!(!outcome::can_rate(&rated));
+}
+
+/// When a send of the document ended, the Cut panel offers "Rate this
+/// cut" right above Send, until the cut is rated or the next job starts.
+#[test]
+fn the_cut_screen_offers_rating_after_a_job_ended() {
+    use flatcraft::ui::cut;
+    let (dir, s, mut h, now) = sent_once_with_clock();
+    let first = cutlog::read(dir.path()).entries[0].clone();
+    let b = h.get_by_role_and_label(Role::Button, cut::RATE_THIS_CUT);
+    let send = h.get_by_role_and_label(Role::Button, "Send to File Output");
+    assert!(
+        b.rect().bottom() <= send.rect().top(),
+        "it sits above Send, so Send never moves"
+    );
+    b.click();
+    settle(&mut h);
+    assert_eq!(app(&h).ui.outcome.as_ref().unwrap().entry, first.id);
+    // Cancel keeps the offer.
+    in_dialog(&h, outcome::CANCEL).click();
+    settle(&mut h);
+    assert!(app(&h).ui.outcome.is_none());
+    h.get_by_role_and_label(Role::Button, cut::RATE_THIS_CUT);
+    // Rated, it goes away.
+    rate(&s, &first.id, true, "");
+    settle(&mut h);
+    assert!(
+        h.query_by_label(cut::RATE_THIS_CUT).is_none(),
+        "a rated cut is not offered again"
+    );
+    // The next send brings it back, for the new cut.
+    *now.lock().unwrap() += std::time::Duration::from_secs(5);
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "Send to File Output")
+        .click();
+    settle(&mut h);
+    settle(&mut h);
+    let log = cutlog::read(dir.path());
+    assert_eq!(log.entries.len(), 2);
+    h.get_by_role_and_label(Role::Button, cut::RATE_THIS_CUT)
+        .click();
+    settle(&mut h);
+    assert_eq!(
+        app(&h).ui.outcome.as_ref().unwrap().entry,
+        log.entries[1].id
+    );
+}
+
+/// The Cut screen's offer follows the job: none while it is not finished
+/// (the next job started), one once it ended and can be rated.
+#[test]
+fn the_rate_offer_waits_for_the_job_to_end() {
+    use flatcraft::ui::cut;
+    use flatcraft_engine::jobs::JobState;
+    let (dir, _s, _h) = sent_once();
+    let log = cutlog::read(dir.path());
+    let id = log.entries[0].id.clone();
+    let running = JobState::Running {
+        step: 0,
+        progress: 0.5,
+        left_s: 10.0,
+    };
+    for state in [JobState::Preparing, JobState::Queued, running] {
+        assert!(cut::rate_offer(&state, Some(&id), &log).is_none(), "{state:?}");
+    }
+    assert!(cut::rate_offer(&JobState::Done, None, &log).is_none());
+    assert_eq!(
+        cut::rate_offer(&JobState::Done, Some(&id), &log).map(|e| e.id.as_str()),
+        Some(id.as_str())
+    );
+    // Its card names the cut, in plain words.
+    let card = cut::rate_this_cut_card(&log.entries[0]);
+    assert!(card.contains(&outcome::cut_text(&log.entries[0])), "{card}");
+    assert!(!card.contains('\u{2014}'));
+    assert!(!outcome::CANCEL_HINT.contains("job settings"));
+    assert!(!outcome::CANCEL_HINT.contains('\u{2014}'));
+}
+
 #[test]
 fn a_file_output_send_is_logged_and_asks_nothing() {
     let (dir, _s, mut h) = sent_once();

@@ -513,6 +513,10 @@ pub struct CutState {
     /// otherwise the document's machine is used
     /// (`flatcraft_engine::machines::Machines::for_profile`).
     pub machine_pick: HashMap<u64, flatcraft_engine::machines::MachineId>,
+    /// The job of the last send from this window, per document: once it
+    /// ended, the Cut panel offers to rate it ([`rate_offer`]) until it is
+    /// rated or the next send replaces it.
+    pub last_job: HashMap<u64, flatcraft_engine::jobs::JobId>,
     /// The machine choice of the last snapshot and what it was made from
     /// (`cut_bar::ChoiceKey`): made again only when that changed.
     pub machine_cache: Option<(
@@ -558,6 +562,7 @@ impl Default for CutState {
             sim: super::simulate::SimState::default(),
             sent_at: None,
             machine_pick: HashMap::new(),
+            last_job: HashMap::new(),
             machine_cache: None,
             flip_cache: None,
             pending_selected: None,
@@ -2335,7 +2340,9 @@ pub fn ready_line(snap: &Snapshot) -> &'static str {
 }
 
 /// The Send button, named after the device, with its line under it: why
-/// it is dimmed, or what happens. Laid out from the bottom up.
+/// it is dimmed, or what happens. Laid out from the bottom up. Above it,
+/// once the last send of the document ended, "Rate this cut"
+/// ([`rate_offer`]): it comes and goes above Send, so Send never moves.
 fn send_block(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     let gate = send_gate(st, snap);
     let line = match gate {
@@ -2346,6 +2353,41 @@ fn send_block(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: 
     send_line(ui, &line, &SEND_LINES, w, t);
     ui.add_space(metrics::SPACE_4);
     send_button(ui, snap, gate, selected_gate(st, snap), w, t, actions);
+    if let Some(e) = &snap.rate_now {
+        ui.add_space(metrics::SPACE_4);
+        let b = ui.add_sized([w, metrics::CONTROL], egui::Button::new(RATE_THIS_CUT));
+        super::groups::card(&b, RATE_THIS_CUT, &rate_this_cut_card(e), None, false);
+        if b.clicked() {
+            actions.push(Action::AskOutcome(e.id.clone()));
+        }
+    }
+}
+
+/// The button above Send once the last send of the document ended.
+pub const RATE_THIS_CUT: &str = "Rate this cut";
+
+/// The card of [`RATE_THIS_CUT`]: what rating does, and which cut it is.
+pub fn rate_this_cut_card(e: &flatcraft_engine::cutlog::CutEntry) -> String {
+    format!(
+        "How did it go? {} The cut: {}.",
+        super::outcome::ASK_HINT,
+        super::outcome::cut_text(e)
+    )
+}
+
+/// The cut the Cut panel offers to rate for a job in `state` whose cut
+/// log entry is `entry`: none while the job is not finished (the next job
+/// started), else the entry while it can still be rated
+/// ([`super::outcome::can_rate`]).
+pub fn rate_offer<'a>(
+    state: &flatcraft_engine::jobs::JobState,
+    entry: Option<&str>,
+    log: &'a flatcraft_engine::cutlog::CutLog,
+) -> Option<&'a flatcraft_engine::cutlog::CutEntry> {
+    if state.is_active() {
+        return None;
+    }
+    log.get(entry?).filter(|e| super::outcome::can_rate(e))
 }
 
 /// The line under a Send button, `w` wide. It keeps the height of the

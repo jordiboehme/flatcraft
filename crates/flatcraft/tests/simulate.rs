@@ -124,7 +124,7 @@ fn firmware_mode_shows_commanded_path_note() {
     // Nothing is graded; the teaching card says why, in other words than
     // the canvas: no sentence shows twice.
     assert!(h.query_by_label(sim::FIRMWARE_TEACH).is_some());
-    assert!(h.query_by_label(sim::COMPARE_HOST).is_some());
+    assert!(h.query_by_label(sim::SHOW_HOST).is_some());
     let texts = painted_texts(&h);
     for line in [sim::FIRMWARE_CANVAS, sim::FIRMWARE_TEACH] {
         assert_eq!(texts.iter().filter(|t| *t == line).count(), 1, "{line}");
@@ -1457,9 +1457,11 @@ fn no_layout_jump_when_the_check_lands() {
     assert_eq!(screen_rects(&h), before);
 }
 
-/// On a firmware plotter the teaching card compares with FlatCraft's own
-/// correction in one click: both grades show, and nothing changes: the
-/// job, the plotter, the undo steps and the stored simulation.
+/// On a firmware plotter the simulation also runs FlatCraft's own
+/// correction by itself and shows both lines, "Your plotter: not graded"
+/// and "With FlatCraft's correction: <grade>". Nothing changes: the job,
+/// the plotter, the undo steps, the stored simulation and the canvas,
+/// which keeps the sent path until the person asks for FlatCraft's.
 #[test]
 fn the_firmware_card_compares_with_flatcrafts_correction() {
     let dir = tempfile::tempdir().unwrap();
@@ -1469,26 +1471,22 @@ fn the_firmware_card_compares_with_flatcrafts_correction() {
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="30" height="30"/></svg>"#,
     );
     let mut h = harness(&dir, s.clone(), false);
-    to_simulate(&mut h);
-    common::wait_for_workers(&mut h);
     let undo = common::undo_len(&s);
     let rev = s.lock().unwrap().doc().revision();
     let plotter = s.lock().unwrap().profiles.plotter("fw").unwrap();
-    h.get_by_label(sim::NOT_COMPARED);
-    h.get_by_role_and_label(Role::Button, sim::COMPARE_HOST)
-        .click();
-    h.run_plan();
+    to_simulate(&mut h);
+    common::wait_for_workers(&mut h);
     common::wait_until(&mut h, |a| a.ui.cut.sim.busy());
     h.run_plan();
-    // Both grades: the plotter's (none) and FlatCraft's.
-    h.get_by_label(sim::NOT_GRADED_SHORT);
-    assert!(h.query_by_label(sim::NOT_COMPARED).is_none());
-    assert!(
-        ["Good", "Fair", "Poor"]
-            .iter()
-            .any(|g| h.query_by_label_contains(g).is_some()),
-        "a grade shows"
-    );
+    // Both lines, without a click.
+    h.get_by_label(&sim::plotter_line(sim::NOT_GRADED_SHORT));
+    let graded = ["Good", "Fair", "Poor"]
+        .iter()
+        .any(|g| h.query_by_label_contains(&sim::fix_line(g)).is_some());
+    assert!(graded, "FlatCraft's grade shows by itself");
+    for line in [sim::plotter_line("x"), sim::fix_line("x")] {
+        assert!(!line.contains('\u{2014}'), "{line}");
+    }
     // Nothing changed.
     assert_eq!(common::undo_len(&s), undo);
     assert_eq!(s.lock().unwrap().doc().revision(), rev);
@@ -1498,44 +1496,42 @@ fn the_firmware_card_compares_with_flatcrafts_correction() {
         stored.result.is_none(),
         "the stored run is still the firmware one"
     );
-    // The canvas shows FlatCraft's corrected path while the compare is
-    // on, and says so; the sent path's note is gone meanwhile.
+    // The canvas still shows the path the plotter gets.
+    let texts = painted_texts(&h);
+    assert!(texts.contains(&sim::FIRMWARE_CANVAS.to_string()), "{texts:?}");
+    assert!(!texts.contains(&sim::HOST_CANVAS.to_string()));
+    // On request it shows FlatCraft's corrected path, and says so.
+    let runs = app(&h).ui.cut.sim.computed;
+    h.get_by_role_and_label(Role::Button, sim::SHOW_HOST).click();
+    h.run_plan();
     let texts = painted_texts(&h);
     assert!(texts.contains(&sim::HOST_CANVAS.to_string()), "{texts:?}");
     assert!(!texts.contains(&sim::FIRMWARE_CANVAS.to_string()));
-    let host_total = app(&h).ui.cut.sim.clock.total_mm;
-    assert!(host_total > 0.0);
+    assert!(app(&h).ui.cut.sim.clock.total_mm > 0.0);
     assert!(app(&h).ui.cut.sim.drawn_down.1 > 0, "the tip path is drawn");
-    // Closing the compare shows the plotter's path again; nothing stored.
+    // Back to the plotter's path: the grade stays, nothing runs again.
     h.get_by_role_and_label(Role::Button, sim::BACK_TO_PLOTTER)
         .click();
     h.run_plan();
     let texts = painted_texts(&h);
     assert!(texts.contains(&sim::FIRMWARE_CANVAS.to_string()));
     assert!(!texts.contains(&sim::HOST_CANVAS.to_string()));
-    h.get_by_label(sim::NOT_COMPARED);
-    let stored = s.lock().unwrap().last_sim().cloned().unwrap();
-    assert!(
-        stored.result.is_none(),
-        "the stored run is still the firmware one"
-    );
-    assert_eq!(common::undo_len(&s), undo);
-    assert_eq!(s.lock().unwrap().doc().revision(), rev);
-    // Compared again, then a change of the job: back to the sent path.
-    h.get_by_role_and_label(Role::Button, sim::COMPARE_HOST)
-        .click();
+    assert!(!app(&h).ui.cut.sim.host_comparing());
+    assert_eq!(app(&h).ui.cut.sim.computed, runs);
+    assert!(h.query_by_label(sim::NOT_COMPARED).is_none());
+    // A change of the job compares the new state by itself, and the
+    // canvas is back on the sent path.
+    h.get_by_role_and_label(Role::Button, sim::SHOW_HOST).click();
     h.run_plan();
-    common::wait_until(&mut h, |a| a.ui.cut.sim.busy());
-    h.run_plan();
-    assert!(painted_texts(&h).contains(&sim::HOST_CANVAS.to_string()));
-    // A change of the job drops the compare: it was for that state only.
     run(&s, "job.set_strategy", json!({ "strategy": "fast" }));
     h.run_plan();
     common::wait_for_workers(&mut h);
-    h.get_by_label(sim::NOT_COMPARED);
+    common::wait_until(&mut h, |a| a.ui.cut.sim.busy());
+    h.run_plan();
     let texts = painted_texts(&h);
     assert!(texts.contains(&sim::FIRMWARE_CANVAS.to_string()));
     assert!(!texts.contains(&sim::HOST_CANVAS.to_string()));
+    assert!(h.query_by_label(sim::NOT_COMPARED).is_none());
     assert!(
         s.lock().unwrap().last_sim().unwrap().result.is_none(),
         "never stored"
@@ -1543,7 +1539,7 @@ fn the_firmware_card_compares_with_flatcrafts_correction() {
 }
 
 /// A compare still running when the job changes is forgotten: the card of
-/// the new state offers the button again instead of "Comparing...".
+/// the new state compares its own state, never shows the old answer.
 #[test]
 fn a_change_forgets_a_running_compare() {
     let dir = tempfile::tempdir().unwrap();
@@ -1555,33 +1551,46 @@ fn a_change_forgets_a_running_compare() {
     let mut h = harness(&dir, s.clone(), false);
     let (tx, rx) = mpsc::channel::<()>();
     let rx = Arc::new(Mutex::new(rx));
+    let strategies = Arc::new(Mutex::new(Vec::new()));
+    let seen = strategies.clone();
     app_mut(&mut h).ui.cut.sim.set_computer(move |input| {
         if input.mode == flatcraft_engine::simulate::SimMode::Host {
             let _ = rx.lock().unwrap().recv();
+            seen.lock().unwrap().push(input.strategy);
         }
         flatcraft_engine::simulate::compute(input)
     });
     to_simulate(&mut h);
-    common::wait_for_workers(&mut h);
-    h.get_by_role_and_label(Role::Button, sim::COMPARE_HOST)
-        .click();
     // Steps, not run_plan: the gated compare keeps the window busy.
+    for _ in 0..20 {
+        h.step();
+        if app(&h).ui.cut.sim.host_comparing() {
+            break;
+        }
+    }
+    assert!(app(&h).ui.cut.sim.host_comparing(), "it compares by itself");
+    run(&s, "job.set_strategy", json!({ "strategy": "fast" }));
     for _ in 0..3 {
         h.step();
     }
-    assert!(app(&h).ui.cut.sim.host_comparing());
-    run(&s, "job.set_strategy", json!({ "strategy": "fast" }));
-    h.step();
-    assert!(!app(&h).ui.cut.sim.host_comparing(), "forgotten");
-    common::wait_for_workers(&mut h);
-    assert!(!app(&h).ui.cut.sim.host_comparing());
-    h.get_by_label(sim::NOT_COMPARED);
-    assert!(
-        !h.get_by_role_and_label(Role::Button, sim::COMPARE_HOST)
-            .accesskit_node()
-            .is_disabled()
-    );
+    // Let the old run and the new one through.
     let _ = tx.send(());
+    let _ = tx.send(());
+    common::wait_for_workers(&mut h);
+    common::wait_until(&mut h, |a| a.ui.cut.sim.busy());
+    h.run_plan();
+    assert!(!app(&h).ui.cut.sim.host_comparing());
+    assert!(
+        strategies
+            .lock()
+            .unwrap()
+            .contains(&flatcraft_core::document::CutStrategy::Fast),
+        "the new state was compared"
+    );
+    let graded = ["Good", "Fair", "Poor"]
+        .iter()
+        .any(|g| h.query_by_label_contains(&sim::fix_line(g)).is_some());
+    assert!(graded);
 }
 
 /// A project of two steps, one square each, on the Simulator, sent from
@@ -1708,4 +1717,28 @@ fn a_step_that_could_not_be_simulated_says_why() {
             .as_ref()
             .is_some_and(|c| c.job == again)
     });
+}
+
+/// The knife simulator has a door with its name on it: "Simulate" beside
+/// Play under the cut plan opens the simulation view.
+#[test]
+fn simulate_beside_play_opens_the_simulation() {
+    use flatcraft::ui::timeline;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    common::import_square(&s);
+    let mut h = harness(&dir, s, false);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    let play = h.get_by_label("Play").rect();
+    let b = h.get_by_role_and_label(Role::Button, timeline::SIMULATE);
+    assert!(
+        (b.rect().center().y - play.center().y).abs() < 4.0,
+        "on the playback bar"
+    );
+    assert!(!timeline::SIMULATE_CARD.contains('\u{2014}'));
+    b.click();
+    h.run_plan();
+    assert!(app(&h).ui.cut.sim_view);
 }

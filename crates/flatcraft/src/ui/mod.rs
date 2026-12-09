@@ -1624,6 +1624,7 @@ impl FlatCraftApp {
             planned,
         ) {
             Ok(id) => {
+                self.ui.cut.last_job.insert(doc_id, id);
                 self.sends.watch(sends::Pending {
                     id,
                     doc_id,
@@ -1663,6 +1664,7 @@ impl FlatCraftApp {
             ids,
         ) {
             Ok(id) => {
+                self.ui.cut.last_job.insert(doc_id, id);
                 self.sends.watch(sends::Pending {
                     id,
                     doc_id,
@@ -4319,6 +4321,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     }
     // A closed document's machine pick goes with it.
     app.ui.cut.machine_pick.retain(|d, _| open.contains(d));
+    app.ui.cut.last_job.retain(|d, _| open.contains(d));
     guard_close(&ctx, app);
     refresh_prefs(&ctx, app);
     // One wait budget for the whole frame (long commands and the plan).

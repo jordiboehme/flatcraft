@@ -768,3 +768,38 @@ fn a_fresh_install_shows_an_area_per_type_and_no_dots() {
     assert!(points.iter().any(|d| d.mark == Mark::Start));
     assert!(points.iter().any(|d| d.mark == Mark::StartHere));
 }
+
+/// "Start here" on the graph is short and sits on a backing in the
+/// window's colour, so it stays readable over the shaded areas and the
+/// marks; its values are in its card and its name.
+#[test]
+fn start_here_is_short_and_has_a_backing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    paper_setting(&s);
+    let mut h = tall(&dir, &s);
+    open_graph(&mut h, Some("copy-paper"));
+    let full = label_of(&h, Mark::StartHere);
+    assert!(full.starts_with("Start here: speed "), "{full}");
+    let shapes = painted(&h);
+    let at = shapes
+        .iter()
+        .position(|sh| matches!(sh, egui::Shape::Text(t) if t.galley.text() == text::START_HERE_TITLE))
+        .expect("Start here is painted short");
+    assert!(
+        !painted_texts(&h).iter().any(|t| t.starts_with("Start here:")),
+        "the values are not painted"
+    );
+    let egui::Shape::Text(label) = &shapes[at] else {
+        unreachable!()
+    };
+    let text_rect = Rect::from_min_size(label.pos, label.galley.size());
+    let panel = app(&h).tokens.panel;
+    let backed = shapes[..at].iter().any(|sh| match sh {
+        egui::Shape::Rect(r) => r.fill == panel && r.rect.contains_rect(text_rect),
+        _ => false,
+    });
+    assert!(backed, "a backing in the window's colour under {text_rect:?}");
+    // Its card has the values.
+    assert!(graph::start_here_hint(&full).contains(&full));
+}

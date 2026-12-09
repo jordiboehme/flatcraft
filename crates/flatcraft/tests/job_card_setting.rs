@@ -169,14 +169,31 @@ fn without_a_setting_only_the_suggestion_line() {
     h.get_by_label(line);
     assert!(!line_starting(&h, "Your setting:"));
     assert!(!line_starting(&h, "This job:"));
-    // Use this stays in its place, dimmed, and says why.
-    assert!(disabled(&h, text::USE_THIS));
-    assert!(card_says(
-        &mut h,
-        Role::Button,
-        text::USE_THIS,
-        text::USE_THIS_NO_SETTING
-    ));
+    // The job cuts with the suggestion: "In use" says so in Use this's
+    // place, and nothing looks unavailable.
+    assert!(h.query_by_role_and_label(Role::Button, text::USE_THIS).is_none());
+    let chip = h.get_by_role_and_label(Role::Label, text::IN_USE);
+    assert!(!chip.accesskit_node().is_disabled());
+    assert!(card_says(&mut h, Role::Label, text::IN_USE, text::IN_USE_HINT));
+    assert!(!text::IN_USE_HINT.contains('\u{2014}'));
+}
+
+/// Values set by hand without a setting: Use this puts the suggestion's
+/// values back, so it works (Back to the suggestion clears them).
+#[test]
+fn by_hand_without_a_setting_use_this_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = tall(&dir, &s);
+    job_panel(&mut h, &s);
+    let step = active_step(&s).id.0;
+    run(&s, "steps.set", json!({ "id": step, "force": 21 }));
+    h.run_plan();
+    assert!(h.query_by_label(text::IN_USE).is_none());
+    assert!(!disabled(&h, text::USE_THIS));
+    press(&mut h, text::USE_THIS);
+    assert_eq!(active_step(&s).force, Some(suggestion(&s).force));
 }
 
 #[test]

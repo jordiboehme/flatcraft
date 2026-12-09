@@ -80,7 +80,7 @@ pub const ASK_HINT: &str = "Answer two quick questions about this cut: did it go
 /// The card of Save.
 pub const SAVE_HINT: &str = "Keeps your answers in the cut log on this computer. A step that worked becomes your setting for this material on this machine; the others teach FlatCraft where the material cuts.";
 /// The card of Cancel.
-pub const CANCEL_HINT: &str = "Closes the question without saving anything. You can rate this cut later from the job settings or the jobs list.";
+pub const CANCEL_HINT: &str = "Closes the question without saving anything. You can rate this cut later: on the Cut screen, under Cut values in Prepare or in All jobs.";
 
 const THROUGH_YES_HINT: &str = "Every line went through the material: the pieces come out.";
 const THROUGH_PLACES_HINT: &str =
@@ -532,12 +532,13 @@ pub fn after_send(entry: &CutEntry, s: &Session) -> Option<RatingDialog> {
     RatingDialog::about(entry, s)
 }
 
-/// Whether the jobs list offers "Rate..." for `entry`: a cut on a plotter
-/// (the cuts asked about right after the send, never File Output or the
-/// test machine) that can be rated ([`why_not_rated`]) and that nobody
-/// rated yet.
+/// Whether "Rate..." is offered for `entry` (in the jobs list and on the
+/// Cut screen): a cut that can be rated ([`why_not_rated`]: never the
+/// test machine) and that nobody rated yet. File Output counts too: the
+/// person may cut the file by other means. Only the question right after
+/// a send is for plotters alone ([`after_send`]).
 pub fn can_rate(entry: &CutEntry) -> bool {
-    cutlog::asks_after(&entry.target) && why_not_rated(entry).is_none() && entry.rating.is_none()
+    why_not_rated(entry).is_none() && entry.rating.is_none()
 }
 
 /// A line of text that wraps, in `color`.

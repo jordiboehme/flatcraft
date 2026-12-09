@@ -2172,3 +2172,106 @@ fn lines_cut_nowhere_show_in_the_hints() {
     assert_eq!(style, flatcraft_core::line_style::LineStyle::Cut);
     assert!(in_inspector(&h, "Cut it here").is_empty());
 }
+
+/// The Machines of the session as they are on disk, with `f` applied.
+fn update_machines(s: &SharedSession, f: impl FnOnce(&mut flatcraft_engine::machines::Machines)) {
+    let mut g = s.lock().unwrap();
+    let dir = g.config_dir.clone();
+    let (fresh, written) = flatcraft_engine::machines::Machines::update(&dir, &g.machines, f);
+    written.unwrap();
+    g.machines = fresh;
+}
+
+/// Prepare asks where the job goes with the Cut bar's own list: your
+/// machines by their own names, the simulators and the kinds to add, the
+/// USB kinds dimmed with why. The row is "Machine", never "Plotter".
+#[test]
+fn prepare_lists_your_machines_like_the_cut_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = window(&dir, 1400.0, |_| {});
+    assert!(has(&h, "Machine") && !has(&h, "Plotter"));
+    h.get_by_label("Machine").click();
+    h.run_plan();
+    // A USB kind is listed, dimmed: it cannot cut yet.
+    assert!(
+        h.get_by_label("Add Silhouette Cameo 2")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(has(&h, flatcraft::ui::cut_bar::YOUR_MACHINES));
+    assert!(has(&h, "Simulator (Silhouette Cameo 2)"));
+    h.get_by_label("Add Cricut Design Space (SVG)").click();
+    h.run_plan();
+    h.run_plan();
+    let doc_id = s.lock().unwrap().doc().id();
+    let cricut = {
+        let g = s.lock().unwrap();
+        assert_eq!(g.doc().document.job.plotter_id, "cricut-design-space-svg");
+        g.machines
+            .list
+            .iter()
+            .find(|m| m.profile_id == "cricut-design-space-svg")
+            .expect("added")
+            .id
+            .clone()
+    };
+    // Your machine by its own name, on Prepare too.
+    update_machines(&s, |m| m.rename(&cricut, "Mum's Cricut").unwrap());
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label("Mum's Cricut").next().is_some(),
+        "the row shows the machine's own name"
+    );
+    // Picking File Output by its name sends the job there, as the Cut
+    // bar does.
+    h.get_by_label("Machine").click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "File Output").click();
+    h.run_plan();
+    h.run_plan();
+    let g = s.lock().unwrap();
+    assert_eq!(
+        g.doc().document.job.plotter_id,
+        flatcraft_engine::machines::SEED_PROFILE
+    );
+    let seeded = g
+        .machines
+        .for_profile(flatcraft_engine::machines::SEED_PROFILE)
+        .unwrap()
+        .id
+        .clone();
+    drop(g);
+    assert_eq!(app(&h).ui.cut.machine_pick.get(&doc_id), Some(&seeded));
+}
+
+/// Prepare's way on to Cut: "Go to Cut" is pinned at the foot of the
+/// right panel, with nothing selected and with a selection, and a click
+/// opens Cut.
+#[test]
+fn go_to_cut_is_pinned_at_the_foot_of_prepare() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = window(&dir, 1400.0, |_| {});
+    let window = h.ctx.content_rect();
+    let b = h.get_by_role_and_label(Role::Button, job::GO_TO_CUT);
+    let r = b.rect();
+    assert!(window.contains_rect(r), "{r:?} in {window:?}");
+    assert!(
+        r.bottom() > window.bottom() - 2.0 * flatcraft::ui::metrics::ROW,
+        "at the foot: {r:?}"
+    );
+    assert!(r.left() > window.width() * 0.5, "in the right panel: {r:?}");
+    for text in [job::GO_TO_CUT_CARD] {
+        assert!(!text.contains('\u{2014}'), "{text}");
+        assert!(text.contains("Cmd+3"), "{text}");
+    }
+    // With a selection it stays in the same place.
+    let id = selection_all(&s)[0];
+    run(&s, "object.select", json!({ "ids": [id] }));
+    h.run_plan();
+    let again = h.get_by_role_and_label(Role::Button, job::GO_TO_CUT).rect();
+    assert_eq!(again, r);
+    h.get_by_role_and_label(Role::Button, job::GO_TO_CUT).click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Cut);
+}

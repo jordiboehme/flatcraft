@@ -1469,7 +1469,7 @@ fn every_detail_action_has_its_card() {
         text::A_FEW_CUTS_HINT,
         text::WELL_TESTED_HINT,
         text::USE_THIS_HINT,
-        text::USE_THIS_NO_SETTING,
+        text::IN_USE_HINT,
         text::USE_IN_JOB_HINT,
         text::USE_IN_JOB_ALREADY,
         text::COPY_HINT,
@@ -1795,7 +1795,7 @@ fn cut_a_force_ladder_is_dimmed_for_a_machine_of_another_plotter() {
 }
 
 #[test]
-fn use_this_is_dimmed_without_a_setting() {
+fn use_this_says_in_use_without_a_setting() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
@@ -1808,18 +1808,13 @@ fn use_this_is_dimmed_without_a_setting() {
     pick(&mut h, "copy-paper");
     quick_cards(&mut h);
     // The job's material on the job's machine, but no setting: the job
-    // cuts with the suggestion, so there is nothing to use.
+    // cuts with the suggestion, and "In use" says so.
     assert!(!disabled_button(&h, text::HIGHER), "the job's material");
-    assert!(disabled_button(&h, text::USE_THIS));
-    assert!(card_says(
-        &mut h,
-        Role::Button,
-        text::USE_THIS,
-        text::USE_THIS_NO_SETTING
-    ));
-    // Still true after Higher set other values.
+    assert!(h.query_by_role_and_label(Role::Button, text::USE_THIS).is_none());
+    assert!(card_says(&mut h, Role::Label, text::IN_USE, text::IN_USE_HINT));
+    // After Higher set other values, Use this puts the suggestion back.
     press(&mut h, text::HIGHER);
-    assert!(disabled_button(&h, text::USE_THIS));
+    assert!(!disabled_button(&h, text::USE_THIS));
     // With a setting it works.
     save_setting(&s, "copy-paper", 10);
     h.run_plan();

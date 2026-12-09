@@ -579,7 +579,8 @@ fn rate_opens_the_outcome_dialog_for_that_job() {
             "2026-11-02T10:00:00Z",
         ),
     );
-    // A rated cut, a failed cut and a file job offer no Rate.
+    // A rated cut and a failed cut offer no Rate; a File Output job
+    // does (`outcome::can_rate`).
     log(
         &dir,
         &entry(
@@ -619,13 +620,16 @@ fn rate_opens_the_outcome_dialog_for_that_job() {
     app_mut(&mut h).ui.jobs.show();
     h.run_plan();
     let rate = in_window(&h, Some(Role::Button), jw::RATE);
-    assert_eq!(rate.len(), 2, "only the two unrated done cuts");
-    // Newest first: Second cut, then First cut. The lower one is First.
+    assert_eq!(rate.len(), 3, "the three unrated done cuts, File Output too");
+    // Newest first: File job, Second cut, then First cut. The lowest one
+    // is First.
+    assert!(top_of(&h, "File job") < top_of(&h, "Second cut"));
     assert!(top_of(&h, "Second cut") < top_of(&h, "First cut"));
-    assert!((rate[1].rect().center().y - top_of(&h, "First cut")).abs() < jw::ROW_H);
+    assert!((rate[0].rect().center().y - top_of(&h, "File job")).abs() < jw::ROW_H);
+    assert!((rate[2].rect().center().y - top_of(&h, "First cut")).abs() < jw::ROW_H);
     // The rated one shows its result in a word.
     assert!(shown(&h, "Worked"));
-    rate[1].click();
+    rate[2].click();
     h.run_plan();
     let open = app(&h).ui.outcome.as_ref().expect("How did it go? opens");
     assert_eq!(open.entry, "u1");
@@ -640,7 +644,7 @@ fn rate_opens_the_outcome_dialog_for_that_job() {
     // Saving a rating takes the Rate button away.
     in_window(&h, Some(Role::Button), jw::RATE)[0].click();
     h.run_plan();
-    assert_eq!(app(&h).ui.outcome.as_ref().unwrap().entry, "u2");
+    assert_eq!(app(&h).ui.outcome.as_ref().unwrap().entry, "u5");
     h.get_by_role_and_label(Role::RadioButton, outcome::THROUGH_NO)
         .click();
     h.run_plan();
@@ -653,7 +657,7 @@ fn rate_opens_the_outcome_dialog_for_that_job() {
         .click();
     h.run_plan();
     assert!(app(&h).ui.outcome.is_none());
-    assert_eq!(in_window(&h, Some(Role::Button), jw::RATE).len(), 1);
+    assert_eq!(in_window(&h, Some(Role::Button), jw::RATE).len(), 2);
     // A Rate click never opens over another dialog.
     app_mut(&mut h).ui.machines.stop = Some(panel::StopAsk {
         job: JobId(999),

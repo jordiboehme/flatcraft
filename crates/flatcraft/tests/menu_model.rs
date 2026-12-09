@@ -235,6 +235,7 @@ fn the_menus_and_their_items_come_in_order() {
             "Home",
             "Prepare",
             "Cut",
+            "Simulation",
             "-",
             "Zoom to fit",
             "Zoom 100%",
@@ -1514,4 +1515,19 @@ fn the_edit_menu_has_paste_as_under_paste() {
         .execute("document.state", json!({}), Origin::User)
         .unwrap();
     assert_eq!(st["objects"].as_array().unwrap().len(), 1);
+}
+
+/// View > Simulation is the knife simulator's door in the menu bar: on
+/// with a document open, dimmed on Home, and it opens the simulation.
+#[test]
+fn the_view_menu_opens_the_simulation() {
+    let (_d, _s, mut h, _) = with_selection(1);
+    let m = model_of(&mut h, &[]);
+    let l = leaf(&m, &Cmd::Simulation);
+    assert!(l.enabled);
+    assert!(matches!(
+        Cmd::Simulation.action(0, &[]),
+        Some(flatcraft::ui::Action::ShowSimulation)
+    ));
+    assert!(!leaf(&home_model(&h), &Cmd::Simulation).enabled);
 }
