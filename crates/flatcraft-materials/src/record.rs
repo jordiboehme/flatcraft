@@ -123,6 +123,11 @@ pub struct Local {
     pub at: String,
     #[serde(default)]
     pub note: String,
+    /// The own record that holds the same cut: "Add a result" with "Also
+    /// save as my setting" writes the cut and the setting as two records.
+    /// While that record is there the fit counts the cut once, from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_cut_as: Option<String>,
 }
 
 /// An own result: the record and its local envelope.

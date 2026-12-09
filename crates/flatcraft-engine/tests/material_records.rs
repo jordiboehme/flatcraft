@@ -15,8 +15,8 @@ use flatcraft_engine::cutlog::{self, CutEntry};
 use flatcraft_engine::machines::{Machine, MachineId, Machines, Remembered, blade_cut_m};
 use flatcraft_engine::materials::{
     self, ADD_NEEDS_MACHINE, AddedResult, Backing, CutValues, HiddenPoint, NOTHING_TO_NARROW,
-    SETTING_NEEDS_WORKED, StepAnswer, Through, classify, narrow_ladder, recent_materials,
-    tried_here,
+    NarrowWhy, SETTING_NEEDS_WORKED, StepAnswer, Through, classify, narrow_ladder,
+    recent_materials, tried_here,
 };
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_materials::facts::CutIntent;
@@ -153,6 +153,12 @@ fn save_as_my_setting_makes_the_setting() {
     let too_hard = CutValues { force: 40, ..v };
     let e = s.save_as_my_setting(PAPER, &m, too_hard).unwrap_err();
     assert!(e.contains("force must be from 1 to 33"), "{e}");
+    let too_deep = CutValues {
+        blade_depth: Some(11),
+        ..v
+    };
+    let e = s.save_as_my_setting(PAPER, &m, too_deep).unwrap_err();
+    assert!(e.contains("blade depth must be from 1 to 10"), "{e}");
     assert!(s.save_as_my_setting("nope", &m, v).is_err());
     assert_eq!(records(&s).len(), 1);
 }
@@ -516,7 +522,31 @@ fn added_results_feed_the_fit_only_and_also_save_makes_a_setting() {
     assert_eq!(all.len(), 3);
     assert_eq!(all[2].record.origin, RecordOrigin::Saved);
     assert_eq!(all[2].record.date, "2026-10");
+    assert_eq!(
+        all[2].local.same_cut_as.as_deref(),
+        Some(all[1].local.id.as_str())
+    );
     assert_eq!(active(&s, PAPER), (5, 13, 1, Some(2)));
+    // One cut, two records: the fit sees it once.
+    let own = |s: &Session| {
+        s.suggestion(PAPER, Some(&m), &cameo, None)
+            .unwrap()
+            .counts
+            .own
+    };
+    assert_eq!(own(&s), before.counts.own + 2, "two cuts, not three");
+    let forces = |s: &Session| {
+        let d = materials::detail(s, PAPER, Some(&m)).unwrap();
+        let mut f: Vec<u8> = d
+            .cuts
+            .iter()
+            .filter(|c| c.own)
+            .map(|c| c.raw.force)
+            .collect();
+        f.sort();
+        f
+    };
+    assert_eq!(forces(&s), [12, 13]);
     // A cut that did not work is no setting; a bad month and values out of
     // range are refused.
     let shallow = AddedResult {
@@ -538,7 +568,21 @@ fn added_results_feed_the_fit_only_and_also_save_makes_a_setting() {
         ..added.clone()
     };
     assert!(s.add_result(fast).is_err());
+    // The blade depth is checked like the rest: the ratchet blade has
+    // depths 1 to 10.
+    for depth in [0, 11] {
+        let deep = AddedResult {
+            blade_depth: Some(depth),
+            ..added.clone()
+        };
+        assert!(s.add_result(deep).unwrap_err().contains("from 1 to 10"));
+    }
     assert_eq!(records(&s).len(), 3);
+    // Without the added record the saved one carries the cut.
+    let added_id = records(&s)[1].local.id.clone();
+    s.remove_result(&added_id).unwrap();
+    assert_eq!(own(&s), before.counts.own + 2);
+    assert_eq!(forces(&s), [12, 13]);
 }
 
 #[test]
@@ -693,6 +737,26 @@ fn the_new_blade_mark_starts_the_blade_age_again() {
     assert!(first.blade_cut_m.is_some());
     let unknown = MachineId("m-gone".into());
     assert!(s.mark_new_blade(&unknown).is_err());
+    // A mark that cannot be noted after the rating was written: the rating
+    // is saved, with a warning.
+    run(&mut s, "job.send", json!({}));
+    let third = newest(&s);
+    s.machines.list.retain(|x| x.id != m);
+    let saved = s
+        .record_rating(
+            &third.id,
+            &[answer(0, Through::Yes, Some(Backing::No))],
+            "",
+            true,
+        )
+        .unwrap();
+    assert!(saved.worked);
+    assert_eq!(saved.warning.as_deref(), Some("That machine is gone."));
+    assert!(
+        records(&s)
+            .iter()
+            .any(|r| r.local.entry.as_deref() == Some(third.id.as_str()))
+    );
 }
 
 #[test]
@@ -812,7 +876,17 @@ fn recent_lists_five_distinct_materials_newest_first() {
     s.save_as_my_setting("own-oracal-1a2b", &m, v).unwrap();
     s.save_as_my_setting("vellum", &m, v).unwrap();
     assert_eq!(tried_here(&s, &m), ["vellum", "orafol-oracal-651-eu"]);
-    assert!(tried_here(&s, &MachineId("m-other".into())).is_empty());
+    let other = MachineId("m-0000000000000002".into());
+    assert!(tried_here(&s, &other).is_empty());
+    // A newer cut of the own product on another machine does not move it
+    // up here: the order is this machine's.
+    let mut twin = s.machines.get(&m).unwrap().clone();
+    twin.id = other.clone();
+    twin.name = "Second Cameo".into();
+    s.machines.list.push(twin);
+    s.save_as_my_setting("own-oracal-1a2b", &other, v).unwrap();
+    assert_eq!(tried_here(&s, &m), ["vellum", "orafol-oracal-651-eu"]);
+    assert_eq!(tried_here(&s, &other), ["orafol-oracal-651-eu"]);
 }
 
 #[test]
@@ -821,7 +895,8 @@ fn narrow_it_down_after_a_rated_wide_ladder() {
     let mut s = ladder_session(&d);
     let m = machine(&s);
     // Nothing to narrow before a ladder is rated.
-    assert_eq!(narrow_ladder(&s, PAPER, &m), None);
+    assert_eq!(narrow_ladder(&s, PAPER, &m), Err(NarrowWhy::NoRatedLadder));
+    assert_eq!(narrow_ladder(&s, "nope", &m), Err(NarrowWhy::NoData));
     let refused = s
         .execute(
             "materials.force_ladder",
@@ -898,5 +973,53 @@ fn narrow_it_down_after_a_rated_wide_ladder() {
     assert_eq!(e3.steps[first3 as usize].ladder, Some(second));
     s.record_ladder(&e3.id, first3, &squares(second, lower, false))
         .unwrap();
-    assert_eq!(narrow_ladder(&s, PAPER, &m), None);
+    assert_eq!(narrow_ladder(&s, PAPER, &m), Err(NarrowWhy::EdgeNarrowed));
+}
+
+/// A worked rating clears equal overrides only where the rated values are
+/// still the setting: not on a step that cuts another material now, not
+/// while another blade is in the machine. A blade depth outside the
+/// blade's range is refused.
+#[test]
+fn a_worked_rating_keeps_overrides_of_another_material_or_blade() {
+    let d = dirs();
+    let mut s = ready(&d);
+    let m = machine(&s);
+    let mut db = (*Database::shipped()).clone();
+    db.machines
+        .get_mut(CAMEO)
+        .unwrap()
+        .blades
+        .push("silhouette-premium".into());
+    let own = s.materials.data.own.clone();
+    s.replace_materials(Materials::new(vec![Arc::new(db)], own));
+    run(&mut s, "job.set_overrides", json!({ "force": 12 }));
+    let path = d.out.path().join("guard.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    run(&mut s, "job.send", json!({}));
+    let e = newest(&s);
+    let worked = [answer(0, Through::Yes, Some(Backing::No))];
+    let force = |s: &Session| s.doc().document.job.primary().force;
+    // Another material now, with force 12 set again by hand.
+    run(&mut s, "job.set_material", json!({ "id": PAPER }));
+    run(&mut s, "job.set_overrides", json!({ "force": 12 }));
+    s.record_rating(&e.id, &worked, "", false).unwrap();
+    assert_eq!(force(&s), Some(12));
+    // The vinyl again, but another blade in the machine.
+    run(&mut s, "job.set_material", json!({ "id": VINYL }));
+    run(&mut s, "job.set_overrides", json!({ "force": 12 }));
+    s.set_machine_blade(&m, "silhouette-premium").unwrap();
+    s.record_rating(&e.id, &worked, "", false).unwrap();
+    assert_eq!(force(&s), Some(12));
+    // The ratchet blade back: the override goes.
+    s.set_machine_blade(&m, RATCHET).unwrap();
+    s.record_rating(&e.id, &worked, "", false).unwrap();
+    assert_eq!(force(&s), None);
+    // A depth the ratchet blade does not have is refused.
+    let deep = StepAnswer {
+        blade_depth: Some(12),
+        ..worked[0]
+    };
+    let err = s.record_rating(&e.id, &[deep], "", false).unwrap_err();
+    assert!(err.contains("from 1 to 10"), "{err}");
 }

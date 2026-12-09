@@ -49,6 +49,7 @@ fn own() -> OwnRecord {
             step: Some(0),
             at: "2026-12-08T10:30:00+01:00".into(),
             note: "from /Users/me/.config/FlatCraft on Studio Cameo".into(),
+            same_cut_as: None,
         },
     }
 }

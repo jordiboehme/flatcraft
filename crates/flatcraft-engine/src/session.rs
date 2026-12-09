@@ -1405,6 +1405,7 @@ impl Session {
                     step: u32::try_from(i).ok(),
                     at: at.clone(),
                     note: note.trim().to_string(),
+                    same_cut_as: None,
                 },
             });
         }

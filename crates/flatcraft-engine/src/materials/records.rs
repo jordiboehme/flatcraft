@@ -91,6 +91,17 @@ fn ladder_answers(result: CutResult) -> (&'static str, &'static str) {
     }
 }
 
+/// A rated step that worked: its document step, material, blade and
+/// values, as logged.
+struct Rated {
+    step_id: Option<u32>,
+    material: String,
+    blade: Option<String>,
+    speed: u8,
+    force: u8,
+    passes: u32,
+}
+
 /// Raw values a machine cuts with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CutValues {
@@ -114,11 +125,14 @@ pub struct StepAnswer {
 }
 
 /// What a saved rating came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RatingSaved {
     /// At least one rated step worked: its values are the person's setting
     /// now ("Saved. This is your setting now.").
     pub worked: bool,
+    /// The rating was saved, but the new blade could not be noted: why,
+    /// for the window to say next to "Saved".
+    pub warning: Option<String>,
 }
 
 /// A cut made outside FlatCraft on one of the person's machines ("Add a
@@ -150,6 +164,22 @@ pub enum HiddenPoint {
 
 /// Why a result cannot be added for a machine.
 pub const ADD_NEEDS_MACHINE: &str = "FlatCraft does not know the force of this machine, so a result for it would not count. Pick a machine FlatCraft cuts with.";
+
+/// Why "Narrow it down" has no ladder to add ([`narrow_ladder`]), for the
+/// card of the dimmed button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NarrowWhy {
+    /// FlatCraft knows no force for this material on this machine: the
+    /// machine has no force mapping, or there is no suggestion.
+    NoData,
+    /// No force ladder of this material was rated in its pool here yet.
+    NoRatedLadder,
+    /// The working range is already narrow (or the force range too small
+    /// for a ladder).
+    RangeNarrow,
+    /// A rated ladder with step 1 already covers the less certain edge.
+    EdgeNarrowed,
+}
 
 /// Why "Narrow it down" has nothing to add.
 pub const NOTHING_TO_NARROW: &str = "There is nothing to narrow down yet. That needs a rated force ladder, a range that is still wide, and no ladder with step 1 at that edge yet.";
@@ -211,6 +241,26 @@ fn check_values(p: &PlotterProfile, speed: u8, force: u8, passes: u32) -> Result
     within(u32::from(speed), p.speed_range.map(u32::from), "speed")?;
     within(u32::from(force), p.force_range.map(u32::from), "force")?;
     within(passes, p.passes_range, "number of passes")
+}
+
+/// Checks a blade depth against the depth range of `blade`: a blade with
+/// hand-set depths takes a number inside its range, an automatic blade
+/// none. A blade not known here is not checked.
+fn check_depth(data: &Materials, blade: &str, depth: Option<u8>) -> Result<(), String> {
+    let Some(b) = data.blade(blade) else {
+        return Ok(());
+    };
+    match (b.depth_range, depth) {
+        (Some([lo, hi]), Some(d)) if !(lo..=hi).contains(&d) => Err(format!(
+            "The blade depth must be from {lo} to {hi} on the {}.",
+            b.name
+        )),
+        (None, Some(_)) => Err(format!(
+            "The {} sets its depth itself: leave the blade depth out.",
+            b.name
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// What a machine gives a record: its plotter, the material machine id, the
@@ -306,6 +356,7 @@ impl Session {
                 step: None,
                 at: cutlog::now(),
                 note: String::new(),
+                same_cut_as: None,
             },
         }
     }
@@ -324,6 +375,7 @@ impl Session {
         let m = self.material_here(material)?;
         let f = self.machine_facts(machine)?;
         check_values(&f.plotter, v.speed, v.force, v.passes)?;
+        check_depth(&self.materials.data, &f.blade, v.blade_depth)?;
         let line = self.standalone_record(
             &m,
             &f,
@@ -347,7 +399,8 @@ impl Session {
     /// "Add a result": a cut made outside FlatCraft on one of the person's
     /// machines, as an own record with `origin = "added"`, which feeds the
     /// fit only. With `also_my_setting` (only for a cut that worked) a
-    /// second record with `origin = "saved"` makes the values the setting.
+    /// second record with `origin = "saved"` makes the values the setting;
+    /// it names the first (`same_cut_as`), so the fit counts the cut once.
     /// Refused for a machine FlatCraft does not drive (no material
     /// machine), values outside the plotter's ranges and a month that is
     /// not "YYYY-MM".
@@ -355,6 +408,7 @@ impl Session {
         let m = self.material_here(&r.material)?;
         let f = self.machine_facts(&r.machine)?;
         check_values(&f.plotter, r.speed, r.force, r.passes)?;
+        check_depth(&self.materials.data, &f.blade, r.blade_depth)?;
         if !is_month(&r.month) {
             return Err(format!(
                 "\"{}\" is no month. Write it like 2026-12.",
@@ -386,14 +440,17 @@ impl Session {
             ),
         )];
         if r.also_my_setting {
-            lines.push(self.standalone_record(
+            // The same cut as the result: the fit counts it once.
+            let mut saved = self.standalone_record(
                 &m,
                 &f,
                 r.blade_depth,
                 r.month.clone(),
                 RecordOrigin::Saved,
                 cut(CutResult::Worked, "", ""),
-            ));
+            );
+            saved.local.same_cut_as = Some(lines[0].local.id.clone());
+            lines.push(saved);
         }
         self.append_results(&lines)
     }
@@ -585,6 +642,7 @@ impl Session {
                 step: Some(index),
                 at: at.to_string(),
                 note: String::new(),
+                same_cut_as: None,
             },
         }
     }
@@ -629,6 +687,9 @@ impl Session {
             if step.ladder.is_some() {
                 return Err("This step is a run of a force ladder: rate its squares.".into());
             }
+            if let Some(blade) = &step.blade {
+                check_depth(&self.materials.data, blade, b.blade_depth)?;
+            }
             if step.state != StepState::Done {
                 continue;
             }
@@ -651,7 +712,14 @@ impl Session {
                 backing: backing_answer(b.through, b.backing).to_string(),
             });
             if result == CutResult::Worked {
-                worked.push((step.step_id, step.speed, step.force, step.passes));
+                worked.push(Rated {
+                    step_id: step.step_id,
+                    material: step.material_id.clone(),
+                    blade: step.blade.clone(),
+                    speed: step.speed,
+                    force: step.force,
+                    passes: step.passes,
+                });
             }
             lines.push(line);
         }
@@ -660,24 +728,33 @@ impl Session {
         }
         self.append_results(&lines)?;
         if let Some(path) = &e.path {
-            self.clear_rated_overrides(path, &worked);
+            let blade = e.machine_id.as_ref().and_then(|m| self.machine_blade(m));
+            self.clear_rated_overrides(path, &worked, blade.as_deref());
         }
-        if new_blade && let Some(machine) = &e.machine_id {
-            self.mark_new_blade(machine)?;
-        }
+        // The rating is saved by now: a blade mark that fails is a warning.
+        let warning = match &e.machine_id {
+            Some(machine) if new_blade => self.mark_new_blade(machine).err(),
+            _ => None,
+        };
         Ok(RatingSaved {
             worked: !worked.is_empty(),
+            warning,
         })
     }
 
     /// Clears, in the open document saved at `path`, the speed, force and
     /// passes overrides of the rated steps that still hold the rated
-    /// values, as one undo step. Overrides changed since stay.
+    /// values, as one undo step. Overrides changed since stay, and so do
+    /// those of a step that cuts another material now, or of a machine
+    /// with another blade in it now (`blade`): the rated values are no
+    /// setting there.
     fn clear_rated_overrides(
         &mut self,
         path: &std::path::Path,
-        rated: &[(Option<u32>, u8, u8, u32)],
+        rated: &[Rated],
+        blade: Option<&str>,
     ) {
+        let data = &self.materials.data;
         let Some(state) = self
             .docs
             .iter_mut()
@@ -687,26 +764,32 @@ impl Session {
         };
         let before = state.document.clone();
         let mut changed = false;
-        for (id, speed, force, passes) in rated {
-            let Some(id) = id else { continue };
+        for r in rated {
+            let Some(id) = r.step_id else { continue };
+            if r.blade.as_deref() != blade {
+                continue;
+            }
             let Some(step) = state
                 .document
                 .job
                 .steps
                 .iter_mut()
-                .find(|s| s.id == StepId(*id))
+                .find(|s| s.id == StepId(id))
             else {
                 continue;
             };
-            if step.speed == Some(*speed) {
+            if data.canonical(&step.material_id) != data.canonical(&r.material) {
+                continue;
+            }
+            if step.speed == Some(r.speed) {
                 step.speed = None;
                 changed = true;
             }
-            if step.force == Some(*force) {
+            if step.force == Some(r.force) {
                 step.force = None;
                 changed = true;
             }
-            if step.passes == Some(*passes) {
+            if step.passes == Some(r.passes) {
                 step.passes = None;
                 changed = true;
             }
@@ -803,13 +886,18 @@ pub fn recent_materials(s: &Session, n: usize) -> Vec<String> {
 }
 
 /// The materials with an own worked cut on the person's `machine`, newest
-/// first, as canonical ids. The same test as the list's "Tried on this
+/// own record on that machine first, as canonical ids. The same test as the list's "Tried on this
 /// machine".
 pub fn tried_here(s: &Session, machine: &MachineId) -> Vec<String> {
     let data = &s.materials.data;
     let log = s.cut_log();
     let mut out: Vec<String> = Vec::new();
-    for r in log.records().iter().rev() {
+    for r in log
+        .records()
+        .iter()
+        .rev()
+        .filter(|r| r.local.machine_id == machine.0)
+    {
         let id = data.canonical(&r.local.material).to_string();
         if !out.contains(&id)
             && data.material_ref(&id).is_some()
@@ -823,21 +911,28 @@ pub fn tried_here(s: &Session, machine: &MachineId) -> Vec<String> {
 
 /// The second force ladder "Narrow it down" adds for `material` on the
 /// person's `machine`: 7 squares with step 1 around the less certain edge
-/// of the working range (the one with the larger spread). `Some` only
-/// after a rated ladder in the material's main pool, while the range is
-/// still wide, and when no rated ladder there already used step 1 around
-/// that edge.
-pub fn narrow_ladder(s: &Session, material: &str, machine: &MachineId) -> Option<Ladder> {
-    let plotter = plotter_for(s, Some(machine)).ok()?;
-    let t = s.target(&plotter, Some(machine))?;
-    let own = t.own.clone()?;
-    let fm = s.fit_material(material)?;
+/// of the working range (the one with the larger spread). Only after a
+/// rated ladder in the material's main pool, while the range is still
+/// wide, and when no rated ladder there already used step 1 around that
+/// edge; else why not, in that order.
+pub fn narrow_ladder(
+    s: &Session,
+    material: &str,
+    machine: &MachineId,
+) -> Result<Ladder, NarrowWhy> {
+    let no_data = || NarrowWhy::NoData;
+    let plotter = plotter_for(s, Some(machine)).map_err(|_| no_data())?;
+    let t = s.target(&plotter, Some(machine)).ok_or_else(no_data)?;
+    let own = t.own.clone().ok_or_else(no_data)?;
+    let fm = s.fit_material(material).ok_or_else(no_data)?;
     let key = s.pool_of(&fm, &t, None, None);
-    let sug = s.suggestion_in(&fm, &t, &key)?;
-    if !sug.wide {
-        return None;
-    }
-    let force = t.file.force.as_ref().and_then(|a| Mapping::force(a).ok())?;
+    let sug = s.suggestion_in(&fm, &t, &key).ok_or_else(no_data)?;
+    let force = t
+        .file
+        .force
+        .as_ref()
+        .and_then(|a| Mapping::force(a).ok())
+        .ok_or_else(no_data)?;
     let data = &s.materials.data;
     let log = s.cut_log();
     let canonical = data.canonical(&fm.id);
@@ -855,7 +950,10 @@ pub fn narrow_ladder(s: &Session, material: &str, machine: &MachineId) -> Option
         })
         .collect();
     if ladders.is_empty() {
-        return None;
+        return Err(NarrowWhy::NoRatedLadder);
+    }
+    if !sug.wide {
+        return Err(NarrowWhy::RangeNarrow);
     }
     let edges = sug.edges;
     let edge = if edges.s_l >= edges.s_u {
@@ -883,7 +981,7 @@ pub fn narrow_ladder(s: &Session, material: &str, machine: &MachineId) -> Option
         })
     });
     if narrowed {
-        return None;
+        return Err(NarrowWhy::EdgeNarrowed);
     }
-    ladder_in_range(unit, 1, plotter.force_range).ok()
+    ladder_in_range(unit, 1, plotter.force_range).map_err(|_| NarrowWhy::RangeNarrow)
 }

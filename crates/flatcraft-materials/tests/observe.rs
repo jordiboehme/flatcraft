@@ -92,6 +92,7 @@ fn own(
             step: None,
             at: at.into(),
             note: String::new(),
+            same_cut_as: None,
         },
     }
 }

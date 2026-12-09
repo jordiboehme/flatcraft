@@ -629,7 +629,7 @@ pub fn add_force_ladder(
         let ladder = t
             .own
             .clone()
-            .and_then(|m| super::narrow_ladder(s, &label.id, &m))
+            .and_then(|m| super::narrow_ladder(s, &label.id, &m).ok())
             .ok_or_else(|| CommandError::Refused(super::NOTHING_TO_NARROW.into()))?;
         (ladder, None)
     } else {

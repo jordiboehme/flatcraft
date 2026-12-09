@@ -289,7 +289,19 @@ pub fn observations_without(
         }
     };
 
+    // A cut written twice (the result and the setting made from it) counts
+    // once: from the record the other one names, while that one is there.
+    let ids: std::collections::HashSet<&str> =
+        ctx.own.iter().map(|r| r.local.id.as_str()).collect();
     for rec in ctx.own {
+        if rec
+            .local
+            .same_cut_as
+            .as_deref()
+            .is_some_and(|id| ids.contains(id))
+        {
+            continue;
+        }
         let picked = ctx.materials.canonical(&rec.local.material);
         if exclude.contains(&picked) {
             continue;
