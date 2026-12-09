@@ -149,6 +149,14 @@ fn the_window_opens_from_each_entry_point() {
     h.run_plan();
     h.get_by_role_and_label(Role::Tab, "Cutting").click();
     h.run_plan();
+    // The default material's picker sets a setting, not the job: no
+    // "Browse materials..." there; the Materials row opens the window.
+    h.get_by_label("Default material").click();
+    h.run_plan();
+    assert!(h.query_by_label("Copy paper").is_some(), "its list is open");
+    assert!(h.query_by_label(text::BROWSE).is_none());
+    h.get_by_label("Default material").click();
+    h.run_plan();
     h.get_by_role_and_label(Role::Button, text::SETTINGS_OPEN)
         .click();
     h.run_plan();

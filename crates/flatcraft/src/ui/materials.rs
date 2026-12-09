@@ -268,14 +268,18 @@ pub fn picker(ui: &mut Ui, snap: &Snapshot, t: &Tokens) -> (egui::Response, Opti
         &snap.material_cards,
         t,
         ui.available_width(),
+        true,
     )
 }
 
 /// The grouped combo itself, for any place that picks a material: group
 /// headings with a card each, one entry per material with its card, and
-/// "Browse materials..." last. `id_salt` keeps the popups of two pickers
-/// apart. Returns the combo and what was picked: a material other than
-/// `current`, or "Browse materials....
+/// with `browse` "Browse materials..." last (the job's pickers; the
+/// window can put a material into the job, not into a setting).
+/// `id_salt` keeps the popups of two pickers apart. Returns the combo and
+/// what was picked: a material other than `current`, or "Browse
+/// materials...".
+#[allow(clippy::too_many_arguments)]
 pub fn grouped_combo(
     ui: &mut Ui,
     id_salt: egui::IdSalt,
@@ -284,6 +288,7 @@ pub fn grouped_combo(
     cards: &[MaterialCard],
     t: &Tokens,
     width: f32,
+    browse: bool,
 ) -> (egui::Response, Option<Pick>) {
     let mut picked = None;
     let r = egui::ComboBox::from_id_salt(id_salt)
@@ -317,6 +322,9 @@ pub fn grouped_combo(
                         picked = Some(Pick::Material(c.id.clone()));
                     }
                 }
+            }
+            if !browse {
+                return;
             }
             ui.separator();
             let r = ui.selectable_label(false, super::materials_window::text::BROWSE);

@@ -75,7 +75,7 @@ pub const BACKING_COL_HINT: &str =
     "Whether it sits on a backing sheet. With one, small loose parts stay put until you lift them.";
 pub const MAT_TACK_COL_HINT: &str = "How sticky the cutting mat should be: light for thin paper, standard for most things, strong for stiff card.";
 /// Added to every column card.
-pub const SORT_HINT: &str = "Click to sort by this column, and click again to reverse.";
+pub const SORT_HINT: &str = "Click to sort by this column, click again to reverse, and a third time to go back to the normal order.";
 
 /// A cell with nothing to show.
 pub const NONE: &str = "-";
@@ -115,7 +115,7 @@ pub fn footer(types: usize, products: usize, reports: usize, own: usize) -> Stri
 
 /// The last entry of every material picker and its card.
 pub const BROWSE: &str = "Browse materials...";
-pub const BROWSE_HINT: &str = "Opens the Materials window: every material with its best settings for your machine, to search and compare. A double-click there puts a material into the job you have open.";
+pub const BROWSE_HINT: &str = "Opens the Materials window: every material with its best settings for your machine, to search, compare and pick one for this job.";
 /// The Layers button on the Job card's material row.
 pub const OPEN_IN: &str = "Open in Materials";
 pub const OPEN_IN_HINT: &str = "Opens this material in the Materials window: your setting, what FlatCraft suggests, how sure it is, and the other materials next to it.";

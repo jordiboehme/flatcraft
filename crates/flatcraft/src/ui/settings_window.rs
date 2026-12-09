@@ -1677,11 +1677,10 @@ fn cutting(
                 &view.material_cards,
                 &t,
                 metrics::SETTINGS_COMBO_WIDTH,
+                false,
             );
-            match picked {
-                Some(super::materials::Pick::Material(id)) => d.default_material = id,
-                Some(p) => actions.extend(p.browse_action(&d.default_material)),
-                None => {}
+            if let Some(super::materials::Pick::Material(id)) = picked {
+                d.default_material = id;
             }
             set_name(ui, &r, "Default material");
             Some(r)
