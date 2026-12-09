@@ -177,6 +177,17 @@ fn without_a_setting_only_the_suggestion_line() {
     );
     let chip = h.get_by_role_and_label(Role::Label, text::IN_USE);
     assert!(!chip.accesskit_node().is_disabled());
+    // A status, not a button: no fill and no edge under it.
+    let at = chip.rect();
+    let boxed = common::painted(&h).iter().any(|sh| match sh {
+        egui::Shape::Rect(r) => {
+            at.expand(flatcraft::ui::metrics::SPACE_4).contains_rect(r.rect)
+                && r.rect.intersects(at)
+                && (r.fill.a() > 0 || r.stroke.width > 0.0)
+        }
+        _ => false,
+    });
+    assert!(!boxed, "In use is drawn like a button");
     assert!(card_says(
         &mut h,
         Role::Label,
