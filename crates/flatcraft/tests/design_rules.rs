@@ -1186,6 +1186,31 @@ fn the_rules_name_tests_that_exist() {
         assert!(all.contains(&format!("fn {name}(")), "no test {name}");
     }
     assert!(rules.contains("DESIGN.md") && design.contains("field_border"));
+    // Every name in backticks that looks like a test (lower case, two or
+    // more underscores) is a function of the workspace, or a method the
+    // code calls: a renamed or removed test leaves no stale name behind.
+    let workspace = root.join("../..");
+    let mut files = Vec::new();
+    ui_sources(&workspace.join("crates"), &mut files);
+    ui_sources(&workspace.join("xtask"), &mut files);
+    files.push(workspace.join("docs/images/readme_shots.rs"));
+    let code: String = files
+        .iter()
+        .map(|f| std::fs::read_to_string(f).unwrap())
+        .collect();
+    let stale: Vec<&str> = rules
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(|t| t.strip_suffix("()").unwrap_or(t))
+        .filter(|t| {
+            t.matches('_').count() >= 2
+                && t.starts_with(|c: char| c.is_ascii_lowercase())
+                && t.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        })
+        .filter(|t| !code.contains(&format!("fn {t}(")) && !code.contains(&format!(".{t}(")))
+        .collect();
+    assert!(stale.is_empty(), "ui-rules.md names no such function: {stale:?}");
 }
 
 /// OKLCH lightness (0 to 1) and hue (degrees) of an sRGB colour.
