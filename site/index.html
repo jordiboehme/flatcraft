@@ -104,7 +104,7 @@
       <div class="wrap">
         <p class="eyebrow">Desktop app for cutting plotters</p>
         <h1 id="hero-title"><span class="flat">Your cutting plotter,</span><br><span class="accent">leveled up.</span></h1>
-        <p class="lead">Bring in a design, place it on the mat, watch the knife simulator grade the cut, then send it to your plotter. Free and open source. Your AI agent can drive it too.</p>
+        <p class="lead">Bring in a design, place it on the mat, watch the knife simulator grade the cut, then send it out as a file for your cutter. Free and open source. Your AI agent can drive it too.</p>
         <div class="btn-row">
           <a class="btn btn-primary" href="#download">
             <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#download"/></svg>
@@ -169,7 +169,7 @@
           <li class="step">
             <span class="step-num">04 / Cut</span>
             <h2 class="step-title">Cut it.</h2>
-            <p>Straight to the Cameo 2 over USB, or out as a file for Cricut, Silhouette and ScanNCut.</p>
+            <p>Out as a file for Cricut, Silhouette and ScanNCut.</p>
           </li>
         </ol>
       </div>
@@ -366,7 +366,7 @@
         <ul class="also" aria-label="Also inside">
           <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#flask-conical"/></svg><a href="#test-patterns">Test patterns that tell you what to change</a></li>
           <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#lightbulb"/></svg>A hover card on every button, in plain words</li>
-          <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#layers"/></svg>Several jobs per project, each with its own device</li>
+          <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#layers"/></svg>Send the same project to any of your machines</li>
         </ul>
       </div>
     </section>
@@ -667,7 +667,7 @@
         <div class="spot-text">
           <p class="eyebrow">Knife simulator</p>
           <h2 id="sim-title">A knife simulator,<br>measured not guessed.</h2>
-          <p>FlatCraft follows the blade tip along the planned path, checks how far it strays and grades the job. The worst spots show up on the mat, and a quiet check speaks up only when a job is worth a look.</p>
+          <p>FlatCraft follows the blade tip along the planned path, checks how far it strays and grades the job. A plotter that steers the knife itself gets no grade of its own, so FlatCraft shows the grade with its own correction next to it. The worst spots show up on the mat, and a quiet check speaks up only when a job is worth a look.</p>
           <figure class="quote">
             <blockquote><p>"Failure is always an option."</p></blockquote>
             <figcaption>- <cite>Adam Savage</cite></figcaption>
@@ -692,6 +692,7 @@
         <div class="next">
           <h3>Next on the bench</h3>
           <ul>
+            <li>Cutting over USB, the Cameo 2 first</li>
             <li>A calibration and mat assistant</li>
             <li>A test cut assistant that finds your blade's real offset</li>
             <li>Wi-Fi for USB plotters with a small ESP32 board</li>
@@ -806,9 +807,8 @@
 
         <div class="works-with" id="works-with">
           <h3>Works with</h3>
-          <p>A project can hold several jobs, and each job picks where it goes:</p>
+          <p>A project goes to any of your machines:</p>
           <ul>
-            <li><strong>Silhouette Cameo 2 over USB:</strong> FlatCraft drives the plotter itself, no other software needed.</li>
             <li><strong>Simulator:</strong> grades the cut before any material is lost.</li>
             <li><strong>File Output:</strong> the exact bytes for your plotter, plus a readable listing.</li>
             <li><strong>Cricut Design Space:</strong> an SVG, ready to upload.</li>
