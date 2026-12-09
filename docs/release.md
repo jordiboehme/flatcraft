@@ -7,9 +7,11 @@ The release workflow is `.github/workflows/release.yml`. It has two ways in: a r
 | `FlatCraft-macos-universal.dmg` | macOS 11 or newer, Apple silicon and Intel, signed and notarized | `macos-26` (x86_64 is a cross build) |
 | `FlatCraft-windows-x64.zip` | Windows x64, not signed | `windows-latest` |
 | `FlatCraft-windows-arm64.zip` | Windows arm64, not signed | `windows-11-arm` |
-| `FlatCraft-linux-x64.tar.gz` | Linux x64, glibc 2.35 or newer | `ubuntu-22.04` |
-| `FlatCraft-linux-arm64.tar.gz` | Linux arm64, glibc 2.35 or newer | `ubuntu-22.04-arm` |
+| `FlatCraft-linux-x64.tar.gz` | Linux x64, glibc 2.35 or newer | `ubuntu-24.04`, in a `ubuntu:22.04` container |
+| `FlatCraft-linux-arm64.tar.gz` | Linux arm64, glibc 2.35 or newer | `ubuntu-24.04-arm`, in a `ubuntu:22.04` container |
 | `SHA256SUMS` | the SHA-256 of each file above | |
+
+Linux builds inside an Ubuntu 22.04 container (pinned by digest) on a current runner. A binary needs the glibc it was linked against or newer, so 22.04's glibc 2.35 covers Ubuntu 22.04, Debian 12 and everything newer. The build checks that no glibc symbol is newer than 2.35. GitHub retires its own Ubuntu 22.04 runners in April 2027; the container does not depend on them.
 
 Each archive holds the binary, `LICENSE` and `licenses/`:
 
@@ -25,7 +27,9 @@ The asset names carry no version, so the website's links to `releases/latest/dow
 
 The secrets are environment secrets of the GitHub environment `release` (Settings > Environments > release). Only main and `v*` tags may use that environment.
 
-Only three jobs declare `environment: release`: `prepare` (it checks that the secrets are there), `macos` (signing and notarization) and `cask` (the tap token). The Windows, Linux, licence and checksum jobs need no secret and run without it.
+Only three jobs declare `environment: release`: `prepare` (it checks that the secrets are there), `macos` (signing and notarization) and `cask` (the tap token). Every job that runs `cargo build` (and so runs build scripts and proc macros of the dependencies) has no secret: `windows`, `linux`, `licenses` and `macos-build`. The `macos` job builds nothing and runs no built code. It checks out a fresh tree for the scripts and gets the two Mac binaries from `macos-build` as an artifact, outside the checkout. Then it merges them with lipo, makes and signs the app, makes and signs the DMG, notarizes the DMG once and staples it.
+
+A tag build also checks that the tagged commit is on main. That catches a tag on a feature branch by mistake. To make sure nobody else can push a `v*` tag, add a tag ruleset (Settings > Rules > Rulesets, target `refs/tags/v*`) that restricts creation, update and deletion, with only the admin allowed to bypass.
 
 Set a secret from a terminal; gh asks for the value, or reads it from stdin:
 
@@ -79,12 +83,16 @@ To check the Mac app on your own Mac, download the DMG from the run, open it and
 
 The tag run then:
 
-1. checks that the tag is `v` plus the version in `Cargo.toml`, that the notes file exists and that every secret is set;
-2. builds and packs every platform, signs and notarizes the Mac binaries, the app and the DMG;
+1. checks that the tag is `v` plus the version in `Cargo.toml`, that the tagged commit is on main, that the notes file exists and that every secret is set;
+2. builds and packs every platform, signs the Mac app and the DMG and notarizes the DMG;
 3. writes `SHA256SUMS`;
 4. creates the GitHub release with the notes file as its body;
 5. starts the Pages workflow, so the website shows the new version;
 6. updates `Casks/flatcraft.rb` in `jordiboehme/homebrew-tap` (version, url and sha256).
+
+A tag with a `-` is a pre-release, for example `v0.2.0-rc.1` for the version `0.2.0-rc.1`. It becomes a GitHub pre-release that is not marked "latest", so the website keeps the last real release. It does not start the Pages deploy and does not touch the cask. In the Mac app the bundle version is the number part only (`0.2.0`), because macOS takes only numbers and dots there.
+
+Two tag runs never run at the same time: all tag builds share one concurrency group, so they cannot race on "latest" or on the tap.
 
 A failed run can be started again with "Re-run failed jobs". The release step replaces the files of a release that already exists, and the cask step does nothing when the cask is already up to date.
 
@@ -99,7 +107,7 @@ A later fix to the release notes is a commit to the notes file on main. `release
 open target/macos/FlatCraft.app
 ```
 
-It builds both architectures, merges them with `lipo`, makes `target/macos/FlatCraft.app` and `target/macos/FlatCraft-macos-universal.dmg`. Without `CODESIGN_IDENTITY` it signs ad hoc (`-`): fine on your own Mac, refused by Gatekeeper on others. With `CODESIGN_IDENTITY="Developer ID Application: ..."` it signs for real, with the hardened runtime and a secure timestamp. codesign is tried up to five times, since Apple's timestamp service sometimes fails.
+It builds both architectures, merges them with `lipo`, makes `target/macos/FlatCraft.app` and `target/macos/FlatCraft-macos-universal.dmg`. Without `CODESIGN_IDENTITY` it signs ad hoc (`-`): fine on your own Mac, refused by Gatekeeper on others. With `CODESIGN_IDENTITY` set to a Developer ID Application identity (its name or its SHA-1 hash, as `security find-identity -v -p codesigning` shows them; the workflow uses the hash) it signs for real, with the hardened runtime and a secure timestamp. codesign is tried up to five times, since Apple's timestamp service sometimes fails.
 
 The app does not register the `.flatcraft` document type yet, because FlatCraft does not open a file that Finder hands it. When it learns that, add `CFBundleDocumentTypes` to the Info.plist in the script, with the icon `assets/branding/icon/export/application-x-flatcraft.icns`.
 
@@ -108,6 +116,7 @@ The app does not register the `.flatcraft` document type yet, because FlatCraft 
 A release build of `flatcraft.exe` is a Windows GUI program (`windows_subsystem = "windows"` in `crates/flatcraft/src/main.rs`), so a double-click opens no console window. A debug build keeps the console.
 
 - An MCP client starts `flatcraft mcp` with pipes for stdin and stdout. Windows gives a GUI program those pipes like any other program, so the MCP server works the same.
+- When the app cannot start or stops on a bug, a message box says so (`crates/flatcraft/src/startup_error.rs`), and the error is still written to stderr. A headless `flatcraft mcp` shows no box: an agent reads its stderr.
 - Started from a terminal without a redirect, the program attaches to that terminal's console, so `flatcraft --version`, `--help` and the logs show up there. The terminal does not wait for a GUI program, so the prompt may come back before the output.
 
 `crates/flatcraft/build.rs` puts `assets/branding/icon/export/io.github.jordiboehme.flatcraft.ico` into the exe with embed-resource. It runs only when Windows builds for Windows (it needs the Windows SDK's resource compiler); a cross check from Linux or macOS builds without the icon.

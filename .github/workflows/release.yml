@@ -7,7 +7,9 @@ name: Release
 #   platform, signs and notarizes the Mac app, writes SHA256SUMS, creates the
 #   GitHub release (the notes file is its body, its H1 the title) and updates
 #   the Homebrew cask. Without the signing secrets and the tap token it fails
-#   before anything is built.
+#   before anything is built, and so does a tag on a commit that is not on
+#   main. A tag with a "-" (v0.2.0-rc.1) is a pre-release: a GitHub
+#   pre-release that does not become "latest", and no cask update.
 # - workflow_dispatch from main: a rehearsal. It builds, signs and notarizes
 #   the same way and keeps the files as artifacts of the run. It creates no
 #   tag, no release and no tap change. Without the Apple secrets it builds
@@ -24,10 +26,11 @@ on:
 permissions:
   contents: read
 
-# One release run per ref at a time. A run that has started is never
-# cancelled, so a release or a tap change is never left half done.
+# All tag builds share one group, so two tags never race on "latest" or on
+# the tap; a rehearsal has its own group per ref. A run that has started is
+# never cancelled, so a release or a tap change is never left half done.
 concurrency:
-  group: release-${{ github.ref }}
+  group: ${{ github.event_name == 'push' && 'release-tags' || format('release-{0}', github.ref) }}
   cancel-in-progress: false
 
 env:
@@ -42,6 +45,7 @@ jobs:
   # - version: the workspace version, for example 0.1.0
   # - tag: the release tag, empty for a rehearsal
   # - publish: true for a tag push
+  # - prerelease: true for a tag with a "-" (v0.2.0-rc.1)
   # - sign: true when the Apple secrets are there
   # - dmg, stem: the asset names (see "Asset names" below)
   prepare:
@@ -55,6 +59,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
       publish: ${{ steps.version.outputs.publish }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
       sign: ${{ steps.secrets.outputs.sign }}
       dmg: ${{ steps.names.outputs.dmg }}
       stem: ${{ steps.names.outputs.stem }}
@@ -62,6 +67,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The main check below needs the history.
+          fetch-depth: 0
 
       - name: Allow rehearsals only from main
         if: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
@@ -87,12 +94,33 @@ jobs:
             tag=""
             publish=false
           fi
-          echo "release: version $version, tag ${tag:-none (rehearsal)}, publish $publish"
+          case "$version" in
+            *-*) prerelease=true ;;
+            *) prerelease=false ;;
+          esac
+          echo "release: version $version, tag ${tag:-none (rehearsal)}, publish $publish, pre-release $prerelease"
           {
             echo "version=$version"
             echo "tag=$tag"
             echo "publish=$publish"
+            echo "prerelease=$prerelease"
           } >>"$GITHUB_OUTPUT"
+
+      # A release ships only what is on main. This catches a tag pushed on a
+      # feature branch by mistake. (It cannot stop someone who can edit this
+      # file on the tagged commit; the tag ruleset in docs/release.md does.)
+      - name: The tagged commit is on main
+        if: ${{ steps.version.outputs.publish == 'true' }}
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::The tag $TAG points at $GITHUB_SHA, which is not on main. Merge the change into main first, then tag the commit on main."
+            exit 1
+          fi
+          echo "release: $GITHUB_SHA is on main"
 
       # The file is the release page: its first line is a "# " heading
       # (the title), the rest is the body. release-notes.yml keeps the page
@@ -237,11 +265,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Windows and Linux: build, check that it starts, pack the binary with the
-  # licence files. Unsigned. Each runner is native to its architecture.
-  # Linux builds on Ubuntu 22.04 on purpose: a binary needs the glibc it was
-  # linked against or newer, and 22.04's glibc 2.35 also covers Debian 12.
-  build:
+  # Windows: build, check that it starts, pack. Unsigned. Native runners.
+  # No `release` environment: build code (build scripts, proc macros) never
+  # runs next to a secret.
+  windows:
     name: build (${{ matrix.platform }})
     needs: [prepare, licenses]
     timeout-minutes: 60
@@ -250,28 +277,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {platform: windows-x64, os: windows-latest, exe: flatcraft.exe, ext: zip}
-          - {platform: windows-arm64, os: windows-11-arm, exe: flatcraft.exe, ext: zip}
-          - {platform: linux-x64, os: ubuntu-22.04, exe: flatcraft, ext: tar.gz}
-          - {platform: linux-arm64, os: ubuntu-22.04-arm, exe: flatcraft, ext: tar.gz}
-    # bash on every OS, so the same script lines run on Windows too.
+          - {platform: windows-x64, os: windows-latest}
+          - {platform: windows-arm64, os: windows-11-arm}
+    # bash, so the script lines are the same as on Linux.
     defaults:
       run:
         shell: bash
     env:
       NAME: ${{ needs.prepare.outputs.stem }}-${{ matrix.platform }}
-      EXE: ${{ matrix.exe }}
-      EXT: ${{ matrix.ext }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install Linux build dependencies
-        if: ${{ runner.os == 'Linux' }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libwayland-dev
 
       # Not every arm image comes with rustup. Install it only when it is
       # not there; rust-toolchain.toml then picks the version.
@@ -281,20 +298,14 @@ jobs:
           if command -v rustup >/dev/null; then
             exit 0
           fi
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            case "$RUNNER_ARCH" in
-              ARM64) host=aarch64-pc-windows-msvc ;;
-              *) host=x86_64-pc-windows-msvc ;;
-            esac
-            curl --proto '=https' --tlsv1.2 -sSfL -o "$RUNNER_TEMP/rustup-init.exe" \
-              "https://static.rust-lang.org/rustup/dist/$host/rustup-init.exe"
-            "$RUNNER_TEMP/rustup-init.exe" -y --profile minimal --default-toolchain none
-            printf '%s\n' "$USERPROFILE\\.cargo\\bin" >>"$GITHUB_PATH"
-          else
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-              | sh -s -- -y --profile minimal --default-toolchain none
-            echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
-          fi
+          case "$RUNNER_ARCH" in
+            ARM64) host=aarch64-pc-windows-msvc ;;
+            *) host=x86_64-pc-windows-msvc ;;
+          esac
+          curl --proto '=https' --tlsv1.2 -sSfL -o "$RUNNER_TEMP/rustup-init.exe" \
+            "https://static.rust-lang.org/rustup/dist/$host/rustup-init.exe"
+          "$RUNNER_TEMP/rustup-init.exe" -y --profile minimal --default-toolchain none
+          printf '%s\n' "$USERPROFILE\\.cargo\\bin" >>"$GITHUB_PATH"
 
       - name: Install Rust toolchain
         run: |
@@ -307,7 +318,7 @@ jobs:
 
       # --version answers before any window opens, so it needs no display.
       - name: Check that it starts
-        run: target/release/"$EXE" --version
+        run: target/release/flatcraft.exe --version
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -315,50 +326,103 @@ jobs:
           path: licenses-out
 
       - name: Pack
-        run: |
-          set -euo pipefail
-          mkdir -p "dist/$NAME/licenses"
-          cp "target/release/$EXE" "dist/$NAME/"
-          cp LICENSE "dist/$NAME/LICENSE"
-          cp assets/licenses/THIRD-PARTY.txt "dist/$NAME/licenses/THIRD-PARTY.txt"
-          cp licenses-out/THIRD-PARTY-LICENSES.txt "dist/$NAME/licenses/THIRD-PARTY-LICENSES.txt"
-          cp assets/fonts/OFL.txt "dist/$NAME/licenses/OFL.txt"
-          cp assets/icons/LICENSE "dist/$NAME/licenses/LUCIDE-LICENSE"
-          cd dist
-          if [ "$EXT" = "zip" ]; then
-            # The folder's contents, not the folder: Explorer's "Extract
-            # All" already makes a folder named after the zip. PowerShell 7
-            # when the image has it, else the built-in one.
-            ps=$(command -v pwsh || command -v powershell)
-            "$ps" -NoProfile -Command "Compress-Archive -Path '$NAME/*' -DestinationPath '$NAME.zip'"
-          else
-            tar -czf "$NAME.tar.gz" "$NAME"
-          fi
-          ls -l "$NAME.$EXT"
+        run: bash .github/scripts/pack.sh target/release/flatcraft.exe "$NAME" zip licenses-out/THIRD-PARTY-LICENSES.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.NAME }}
-          path: dist/${{ env.NAME }}.${{ env.EXT }}
+          path: dist/${{ env.NAME }}.zip
           if-no-files-found: error
           retention-days: 14
 
-  # macOS: one universal app. Both architectures build on the same Apple
-  # silicon runner (x86_64 is a cross build). With the Apple secrets:
-  #   1. each architecture's binary is signed and notarized on its own,
-  #   2. lipo merges them, the app is made and signed, then notarized and
-  #      stapled,
-  #   3. the DMG is made, signed, notarized and stapled.
-  # Signing uses a temporary keychain that the last step deletes.
-  macos:
-    name: build (macos-universal)
+  # Linux: build inside an Ubuntu 22.04 container on a current runner. A
+  # binary needs the glibc it was linked against or newer, so 22.04's glibc
+  # 2.35 lets it run on Ubuntu 22.04, Debian 12 and everything newer. The
+  # image is pinned by digest (the multi-arch index of ubuntu:22.04).
+  linux:
+    name: build (${{ matrix.platform }})
     needs: [prepare, licenses]
-    timeout-minutes: 120
-    runs-on: macos-26
-    environment: release # the Apple secrets
+    timeout-minutes: 60
+    runs-on: ${{ matrix.os }}
+    container: ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: linux-x64, os: ubuntu-24.04}
+          - {platform: linux-arm64, os: ubuntu-24.04-arm}
+    defaults:
+      run:
+        shell: bash
     env:
-      SIGN: ${{ needs.prepare.outputs.sign }}
-      DMG: ${{ needs.prepare.outputs.dmg }}
+      NAME: ${{ needs.prepare.outputs.stem }}-${{ matrix.platform }}
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      # The container is a bare Ubuntu: the build tools first (git, so the
+      # checkout is a real clone), then the GUI build dependencies of ci.yml.
+      - name: Install build tools and Linux build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config
+          apt-get install -y libxkbcommon-dev libgl1-mesa-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libwayland-dev
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install rustup
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+
+      - name: Build
+        run: cargo build --release --locked -p flatcraft
+
+      # --version answers before any window opens, so it needs no display.
+      # The newest glibc symbol must be 2.35 at most, or the binary does not
+      # run on the systems the README names.
+      - name: Check that it starts and its glibc
+        run: |
+          set -euo pipefail
+          target/release/flatcraft --version
+          newest=$(objdump -T target/release/flatcraft | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n1)
+          echo "newest glibc symbol: $newest"
+          if [ "$(printf '%s\n' "$newest" GLIBC_2.35 | sort -V | tail -n1)" != GLIBC_2.35 ]; then
+            echo "::error::The binary needs $newest, newer than glibc 2.35."
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: third-party-licenses
+          path: licenses-out
+
+      - name: Pack
+        run: bash .github/scripts/pack.sh target/release/flatcraft "$NAME" tar.gz licenses-out/THIRD-PARTY-LICENSES.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}
+          path: dist/${{ env.NAME }}.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  # macOS, part 1: build both architectures on one Apple silicon runner
+  # (x86_64 is a cross build) and keep them as an artifact. No `release`
+  # environment and no secret here: this is the job that runs build code.
+  macos-build:
+    name: build (macos thin binaries)
+    needs: prepare
+    timeout-minutes: 60
+    runs-on: macos-26
+    env:
       # The same value as MIN_MACOS in .github/scripts/macos-app.sh.
       MACOSX_DEPLOYMENT_TARGET: '11.0'
     steps:
@@ -375,13 +439,52 @@ jobs:
       - name: Build both architectures
         run: |
           set -euo pipefail
+          mkdir -p dist
           for arch in aarch64 x86_64; do
             cargo build --release --locked -p flatcraft --target "$arch-apple-darwin"
-          done
-          target/aarch64-apple-darwin/release/flatcraft --version
-          for arch in aarch64 x86_64; do
             vtool -show-build "target/$arch-apple-darwin/release/flatcraft"
+            cp "target/$arch-apple-darwin/release/flatcraft" "dist/flatcraft-$arch"
           done
+          # Here, not in the signing job: that job never runs built code.
+          dist/flatcraft-aarch64 --version
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-binaries
+          path: dist/flatcraft-*
+          if-no-files-found: error
+          retention-days: 14
+
+  # macOS, part 2: the universal app and the DMG. It builds nothing and runs
+  # no built code: a fresh checkout for the scripts, the binaries from part
+  # 1 as data, outside the checkout. With the Apple secrets:
+  #   1. lipo merges the two binaries, the app is made and signed,
+  #   2. the DMG is made and signed,
+  #   3. the DMG is notarized once (that covers the app inside) and stapled.
+  # Signing uses a temporary keychain that the last step deletes.
+  macos:
+    name: build (macos-universal)
+    needs: [prepare, licenses, macos-build]
+    timeout-minutes: 90
+    runs-on: macos-26
+    environment: release # the Apple secrets
+    env:
+      SIGN: ${{ needs.prepare.outputs.sign }}
+      DMG: ${{ needs.prepare.outputs.dmg }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-binaries
+          path: ${{ runner.temp }}/bin
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: third-party-licenses
+          path: ${{ runner.temp }}/licenses
 
       - name: Unsigned build
         if: ${{ env.SIGN != 'true' }}
@@ -406,91 +509,50 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$KEYCHAIN" >/dev/null
           security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
           rm -f "$cert"
-          # The Developer ID Application identity of the team in the secret.
+          # The Developer ID Application identity of the team in the secret,
+          # named by its SHA-1 hash (the second field of each line), which
+          # is unambiguous and plain ASCII.
           identity="$(security find-identity -v -p codesigning "$KEYCHAIN" \
-            | awk -F'"' -v team="($APPLE_TEAM_ID)" '/Developer ID Application/ && index($2, team) { print $2; exit }')"
-          if [ -z "$identity" ]; then
+            | awk -v team="($APPLE_TEAM_ID)" '/Developer ID Application/ && index($0, team) { print $2; exit }')"
+          if ! grep -Eq '^[0-9A-F]{40}$' <<<"$identity"; then
             echo "::error::No Developer ID Application identity of team $APPLE_TEAM_ID in the certificate."
             exit 1
           fi
+          echo "release: signing with the identity $identity"
           echo "CODESIGN_IDENTITY=$identity" >>"$GITHUB_ENV"
           echo "CODESIGN_KEYCHAIN=$KEYCHAIN" >>"$GITHUB_ENV"
 
-      # The App Store Connect API key, written once for every notarytool call.
-      - name: Set up notarization
-        if: ${{ env.SIGN == 'true' }}
+      - name: Make the app and the DMG
         env:
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-        run: |
-          set -euo pipefail
-          key="$RUNNER_TEMP/asc-key.p8"
-          printf '%s\n' "$APPLE_API_KEY_P8" >"$key"
-          chmod 600 "$key"
-          echo "ASC_KEY=$key" >>"$GITHUB_ENV"
-
-      - name: Sign and notarize each architecture
-        if: ${{ env.SIGN == 'true' }}
-        env:
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
-        run: |
-          set -euo pipefail
-          for arch in aarch64 x86_64; do
-            bin="target/$arch-apple-darwin/release/flatcraft"
-            bash .github/scripts/macos-app.sh sign "$bin"
-            zip="$RUNNER_TEMP/flatcraft-$arch.zip"
-            ditto -c -k --keepParent "$bin" "$zip"
-            bash .github/scripts/notarize.sh "$zip"
-            rm -f "$zip"
-          done
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: third-party-licenses
-          path: licenses-out
-
-      - name: Make the app
-        env:
-          THIRD_PARTY_LICENSES: licenses-out/THIRD-PARTY-LICENSES.txt
+          THIRD_PARTY_LICENSES: ${{ runner.temp }}/licenses/THIRD-PARTY-LICENSES.txt
+          BIN: ${{ runner.temp }}/bin
         run: |
           set -euo pipefail
           bash .github/scripts/macos-app.sh universal \
-            target/aarch64-apple-darwin/release/flatcraft \
-            target/x86_64-apple-darwin/release/flatcraft \
-            target/macos/universal/flatcraft
-          bash .github/scripts/macos-app.sh app target/macos/universal/flatcraft target/macos
-          target/macos/FlatCraft.app/Contents/MacOS/flatcraft --version
+            "$BIN/flatcraft-aarch64" "$BIN/flatcraft-x86_64" "$RUNNER_TEMP/universal/flatcraft"
+          chmod +x "$RUNNER_TEMP/universal/flatcraft"
+          bash .github/scripts/macos-app.sh app "$RUNNER_TEMP/universal/flatcraft" "$RUNNER_TEMP/app"
+          bash .github/scripts/macos-app.sh dmg "$RUNNER_TEMP/app/FlatCraft.app" "dist/$DMG"
 
-      - name: Notarize and staple the app
-        if: ${{ env.SIGN == 'true' }}
-        env:
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
-        run: |
-          set -euo pipefail
-          app=target/macos/FlatCraft.app
-          zip="$RUNNER_TEMP/FlatCraft-app.zip"
-          ditto -c -k --keepParent "$app" "$zip"
-          bash .github/scripts/notarize.sh "$zip"
-          rm -f "$zip"
-          xcrun stapler staple "$app"
-          xcrun stapler validate "$app"
-          spctl --assess --type execute --verbose=4 "$app"
-
-      - name: Make the DMG
-        run: bash .github/scripts/macos-app.sh dmg target/macos/FlatCraft.app "dist/$DMG"
-
+      # One submission: the DMG. Apple notarizes everything inside it, the
+      # app included, so the app passes Gatekeeper after it is copied out.
       - name: Notarize and staple the DMG
         if: ${{ env.SIGN == 'true' }}
         env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
           set -euo pipefail
+          export ASC_KEY="$RUNNER_TEMP/asc-key.p8"
+          printf '%s\n' "$APPLE_API_KEY_P8" >"$ASC_KEY"
+          chmod 600 "$ASC_KEY"
           bash .github/scripts/notarize.sh "dist/$DMG"
+          rm -f "$ASC_KEY"
           xcrun stapler staple "dist/$DMG"
           xcrun stapler validate "dist/$DMG"
           spctl --assess --type open --context context:primary-signature --verbose=4 "dist/$DMG"
+          spctl --assess --type execute --verbose=4 "$RUNNER_TEMP/app/FlatCraft.app"
 
       - name: Delete the signing keychain and the key
         if: ${{ always() }}
@@ -499,7 +561,7 @@ jobs:
           if [ -f "$KEYCHAIN" ]; then
             security delete-keychain "$KEYCHAIN" || true
           fi
-          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/asc-key.p8" "$RUNNER_TEMP"/*.zip
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/asc-key.p8"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -513,16 +575,19 @@ jobs:
   # a rehearsal too, so the run's artifacts hold the full set.
   checksums:
     name: checksums
-    needs: [prepare, build, macos]
+    needs: [prepare, windows, linux, macos]
     timeout-minutes: 10
     runs-on: ubuntu-latest
     env:
       DMG: ${{ needs.prepare.outputs.dmg }}
       STEM: ${{ needs.prepare.outputs.stem }}
     steps:
+      # Only the five release files, not the licence text or the thin Mac
+      # binaries.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: downloads
+          pattern: FlatCraft-*
           merge-multiple: true
 
       - name: SHA256SUMS
@@ -558,10 +623,12 @@ jobs:
   # Tag only: the GitHub release, then a Pages deploy so the website shows
   # the new version. A release made with GITHUB_TOKEN starts no other
   # workflow, so pages.yml would not see `release: published` on its own.
+  # Two guards: the prepare output and the event itself, so a rehearsal
+  # never publishes even if the step logic changes.
   publish:
     name: publish
     needs: [prepare, checksums]
-    if: ${{ needs.prepare.outputs.publish == 'true' }}
+    if: ${{ needs.prepare.outputs.publish == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
     timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
@@ -569,6 +636,7 @@ jobs:
       actions: write # start the Pages workflow
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -592,19 +660,28 @@ jobs:
             echo "release: $TAG exists, replacing its files"
             gh release upload "$TAG" release/* --repo "$GITHUB_REPOSITORY" --clobber
           else
+            # A pre-release never becomes "latest", so the website's
+            # releases/latest/download links stay on the last real release.
+            if [ "$PRERELEASE" = "true" ]; then
+              kind=(--prerelease --latest=false)
+            else
+              kind=(--latest)
+            fi
             gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" \
-              --verify-tag --title "$title" --notes-file "$notes"
+              --verify-tag --title "$title" --notes-file "$notes" "${kind[@]}"
           fi
 
       - name: Deploy the website
+        if: ${{ needs.prepare.outputs.prerelease != 'true' }}
         run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
 
-  # Tag only: point the Homebrew cask at the new DMG. Uses the tap token, a
-  # fine-grained token with contents write on jordiboehme/homebrew-tap only.
+  # Tag only, and not for a pre-release: point the Homebrew cask at the new
+  # DMG. Uses the tap token, a fine-grained token with contents write on
+  # jordiboehme/homebrew-tap only. The same two guards as publish.
   cask:
     name: homebrew cask
     needs: [prepare, publish]
-    if: ${{ needs.prepare.outputs.publish == 'true' }}
+    if: ${{ needs.prepare.outputs.publish == 'true' && needs.prepare.outputs.prerelease != 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
     timeout-minutes: 10
     runs-on: ubuntu-latest
     environment: release # the tap token
@@ -624,9 +701,11 @@ jobs:
           set -euo pipefail
           sha256="$(sha256sum "release/$DMG" | cut -d' ' -f1)"
           # The token goes in a header for this clone only, never into a URL
-          # or the clone's config.
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TAP_GITHUB_TOKEN" | base64 -w0)"
-          echo "::add-mask::$auth"
+          # or the clone's config. The base64 form is masked on its own, so
+          # it stays hidden even where it shows up without the header.
+          b64="$(printf 'x-access-token:%s' "$TAP_GITHUB_TOKEN" | base64 -w0)"
+          echo "::add-mask::$b64"
+          auth="AUTHORIZATION: basic $b64"
           tap="$RUNNER_TEMP/homebrew-tap"
           git -c "http.https://github.com/.extraheader=$auth" \
             clone --depth 1 https://github.com/jordiboehme/homebrew-tap.git "$tap"

@@ -97,7 +97,10 @@ app() {
   local bin=$1 out=$2
   [ -x "$bin" ] || die "$bin is not an executable"
   local v app contents
+  # A bundle version is numbers and dots only, so a pre-release such as
+  # 0.2.0-rc.1 goes in as 0.2.0.
   v=$(version)
+  v=${v%%-*}
   app="$out/$APP_NAME.app"
   contents="$app/Contents"
   rm -rf "$app"
