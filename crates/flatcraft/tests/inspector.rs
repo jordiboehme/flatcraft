@@ -124,7 +124,7 @@ fn job_line_click_shows_job_panel_with_a_selection_and_selection_change_returns(
     let (s, mut h) = window(&dir, 1400.0, |_| {});
     // Nothing selected: the Job panel, no cut options. A click on the job
     // line changes nothing then: the Job panel is already there.
-    assert!(has(&h, "Plotter") && !has(&h, "Cut mode"));
+    assert!(has(&h, "Machine") && !has(&h, "Cut mode"));
     job_line(&h).click();
     h.run_plan();
     assert_eq!(view(&h), InspectorView::Selection);
@@ -133,13 +133,13 @@ fn job_line_click_shows_job_panel_with_a_selection_and_selection_change_returns(
     run(&s, "object.select", json!({ "ids": [first] }));
     h.run_plan();
     // A selection: the object inspector, the job is behind the job line.
-    assert!(has(&h, "Cut mode") && !has(&h, "Plotter"));
+    assert!(has(&h, "Cut mode") && !has(&h, "Machine"));
     assert_eq!(view(&h), InspectorView::Selection);
     job_line(&h).click();
     h.run_plan();
     assert_eq!(view(&h), InspectorView::Job);
     assert!(!has(&h, "Cut mode"), "only the Job panel");
-    assert!(has(&h, "Plotter") && has(&h, "Speed"));
+    assert!(has(&h, "Machine") && has(&h, "Speed"));
     assert_eq!(selection(&s), vec![first], "the selection stays");
     // A second click goes back.
     job_line(&h).click();
@@ -438,7 +438,7 @@ fn every_job_setting_is_reachable() {
         let id = selection_all(&s)[0];
         run(&s, "object.select", json!({ "ids": [id] }));
         h.run_plan();
-        assert!(!has(&h, "Plotter"));
+        assert!(!has(&h, "Machine"));
         job_line(&h).click();
         h.run_plan();
         reachable(&mut h, &job::SETTINGS);
@@ -448,7 +448,7 @@ fn every_job_setting_is_reachable() {
 #[test]
 fn every_job_row_and_section_has_a_plain_card() {
     for text in [
-        job::PLOTTER_CARD,
+        flatcraft::ui::cut_bar::MACHINE_CARD,
         job::MAT_CARD,
         job::STRATEGY_CARD,
         inspector::SUBTITLES[0],
@@ -2220,7 +2220,7 @@ fn prepare_lists_your_machines_like_the_cut_bar() {
     h.run_plan();
     h.run_plan();
     assert!(
-        h.query_all_by_label("Mum's Cricut").next().is_some(),
+        painted_text(&h, "Mum's Cricut"),
         "the row shows the machine's own name"
     );
     // Picking File Output by its name sends the job there, as the Cut

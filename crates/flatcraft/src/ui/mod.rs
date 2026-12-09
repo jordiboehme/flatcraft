@@ -566,6 +566,15 @@ pub enum Action {
         doc_id: u64,
         preset_id: String,
     },
+    /// A pick in the Machine list (the Cut bar or Prepare's Job card):
+    /// your machine `machine` (or a simulator, `None`) becomes where the
+    /// job of document `doc_id` goes, and the document takes its plotter
+    /// preset `plotter_id`.
+    PickMachine {
+        doc_id: u64,
+        machine: Option<flatcraft_engine::machines::MachineId>,
+        plotter_id: String,
+    },
     /// The Send key: sends the job of document `doc_id` like the Send
     /// button, only in Cut and only when the button could be pressed;
     /// otherwise a notice says why.
@@ -1836,6 +1845,38 @@ impl FlatCraftApp {
                 doc_id,
                 "job.set_plotter",
                 serde_json::json!({ "id": preset_id }),
+            );
+        }
+    }
+
+    /// A pick in the Machine list ([`Action::PickMachine`]): the machine
+    /// (or, with `None`, a simulator) becomes where the job of `doc_id`
+    /// goes, and the document takes the plotter preset `plotter_id`.
+    fn pick_machine(
+        &mut self,
+        doc_id: u64,
+        machine: Option<flatcraft_engine::machines::MachineId>,
+        plotter_id: &str,
+    ) {
+        match machine {
+            Some(id) => {
+                self.ui.cut.machine_pick.insert(doc_id, id);
+            }
+            None => {
+                self.ui.cut.machine_pick.remove(&doc_id);
+            }
+        }
+        let current = {
+            let s = lock(&self.session);
+            s.doc_index(doc_id)
+                .ok()
+                .map(|i| s.docs[i].document.job.plotter_id.clone())
+        };
+        if current.is_some_and(|c| c != plotter_id) {
+            self.run_on(
+                doc_id,
+                "job.set_plotter",
+                serde_json::json!({ "id": plotter_id }),
             );
         }
     }
@@ -3169,6 +3210,11 @@ impl FlatCraftApp {
                 }
             }
             Action::AddMachine { doc_id, preset_id } => self.add_machine(doc_id, &preset_id),
+            Action::PickMachine {
+                doc_id,
+                machine,
+                plotter_id,
+            } => self.pick_machine(doc_id, machine, &plotter_id),
             Action::Send { doc_id, plotter_id } => {
                 // The first send that goes through folds the test cut card
                 // of its material (in `sent`), never a failed one and never

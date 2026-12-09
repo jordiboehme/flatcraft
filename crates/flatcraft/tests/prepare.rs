@@ -957,7 +957,7 @@ fn settings_rows_have_one_accessible_node_each() {
     }
     // The Job panel, over it.
     show_job(&mut h);
-    for label in ["Plotter", "Mat", "Material", "Speed", "Force", "Passes"] {
+    for label in ["Machine", "Mat", "Material", "Speed", "Force", "Passes"] {
         assert_eq!(h.query_all_by_label(label).count(), 1, "{label}");
     }
 }

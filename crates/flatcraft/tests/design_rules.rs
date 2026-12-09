@@ -96,7 +96,7 @@ fn inspector_rows_share_one_height() {
     );
     // The Job panel's rows, through the same blocks.
     run_select(&mut h, &[]);
-    assert_rows(&h, &["Plotter", "Mat", "Material"]);
+    assert_rows(&h, &["Machine", "Mat", "Material"]);
     assert_rows(&h, &["Speed", "Force", "Passes"]);
 }
 
@@ -137,18 +137,18 @@ fn value_widgets_fill_the_value_column() {
     assert!(near(pick.left() - keep.right(), metrics::SPACE_4));
     check(&h, &["X", "Y", "Width", "Height", "Scale", "Angle"]);
     run_select(&mut h, &[]);
-    check(&h, &["Plotter", "Mat"]);
+    check(&h, &["Machine", "Mat"]);
     // The material shares its row with the button that opens it in the
     // Materials window, which ends the column.
     let material = rect(&h, "Material");
     let open = rect(&h, flatcraft::ui::materials_window::text::OPEN_IN);
-    assert!(near(material.left(), rect(&h, "Plotter").left()));
+    assert!(near(material.left(), rect(&h, "Machine").left()));
     assert!(near(open.right(), end), "{open:?}");
     assert!(near(open.left() - material.right(), metrics::SPACE_4));
     check(&h, &["Speed", "Force", "Passes"]);
     check(&h, &["Strategy"]);
     // The label column fits the section's longest label.
-    let col = rect(&h, "Plotter").left() - header.left() - metrics::DOT_SLOT;
+    let col = rect(&h, "Machine").left() - header.left() - metrics::DOT_SLOT;
     assert!(
         (metrics::LABEL_MIN..=metrics::LABEL_MAX).contains(&col),
         "{col}"
@@ -1168,6 +1168,19 @@ fn the_rules_name_tests_that_exist() {
         "cut_preview_draws_each_step_in_its_colour",
         "pause_is_dimmed_with_a_note",
         "pen_dims_blade_only_settings",
+        // The release review: rating, Go to Cut, Machine, Simulate.
+        "a_file_output_cut_can_be_rated_but_is_not_asked_about",
+        "rate_opens_the_outcome_dialog_for_that_job",
+        "the_cut_screen_offers_rating_after_a_job_ended",
+        "the_rate_offer_waits_for_the_job_to_end",
+        "go_to_cut_is_pinned_at_the_foot_of_prepare",
+        "prepare_lists_your_machines_like_the_cut_bar",
+        "simulate_beside_play_opens_the_simulation",
+        "the_view_menu_opens_the_simulation",
+        "without_a_setting_only_the_suggestion_line",
+        "by_hand_without_a_setting_use_this_works",
+        "use_this_says_in_use_without_a_setting",
+        "start_here_is_short_and_has_a_backing",
     ] {
         assert!(rules.contains(name), "ui-rules.md does not name {name}");
         assert!(all.contains(&format!("fn {name}(")), "no test {name}");

@@ -99,7 +99,7 @@ pub const SECTIONS: [(&str, &str); 6] = [
 /// the reachability test: each one is in its section, at most one fold
 /// away.
 pub const SETTINGS: [(&str, &str); 16] = [
-    (MACHINE, "Plotter"),
+    (MACHINE, "Machine"),
     (MACHINE, "Mat"),
     (MACHINE, "Material"),
     (VALUES, "Speed"),
@@ -262,8 +262,25 @@ pub fn combo<T: Clone + PartialEq>(
     (r, picked)
 }
 
-/// The card of the Plotter row.
-pub const PLOTTER_CARD: &str = "The machine that cuts this document. It sets the speed and force ranges and how the job is sent. Pick a File Output preset to write a file instead of cutting.";
+/// Prepare's way on to Cut, pinned at the foot of the right panel, and
+/// its card.
+pub const GO_TO_CUT: &str = "Go to Cut";
+pub const GO_TO_CUT_CARD: &str = "Check the cut and send it: the Cut screen shows the cut order, the machine and the Send button. Cmd+3 (Ctrl+3 on Windows and Linux) does the same.";
+
+/// The Go to Cut button, `w` wide, in the cut colour like Send.
+pub fn go_to_cut(ui: &mut Ui, w: f32, t: &Tokens, actions: &mut Vec<Action>) {
+    let text = RichText::new(GO_TO_CUT).color(t.on_cut);
+    let b = ui.add_sized(
+        [w, metrics::CONTROL],
+        egui::Button::new(text).fill(t.accent_cut),
+    );
+    set_name(ui, &b, GO_TO_CUT);
+    groups::card(&b, GO_TO_CUT, GO_TO_CUT_CARD, None, false);
+    if b.clicked() {
+        actions.push(Action::SetWorkspace(super::super::Workspace::Cut));
+    }
+}
+
 /// The card of the Mat row.
 pub const MAT_CARD: &str = "The carrier sheet the material sits on, or no mat. Its printed grid is where FlatCraft's 0,0 is, and the grid is the area that can be cut.";
 /// The card of the Strategy row.
@@ -306,13 +323,10 @@ pub fn several(snap: &Snapshot) -> bool {
     snap.steps.len() > 1
 }
 
-/// Machine and material: plotter, mat, material, the skipped preset note
-/// and the test cut hint.
+/// Machine and material: the machine (the Cut bar's list), mat,
+/// material, the skipped preset note and the test cut hint.
 fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
-    let plotter = snap
-        .plotter
-        .as_ref()
-        .map_or(snap.job.plotter_id.as_str(), |p| p.name.as_str());
+    let machine_name = super::super::cut_bar::machine_name(snap);
     let material = snap
         .material
         .as_ref()
@@ -333,40 +347,27 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
         .mat
         .as_ref()
         .map_or(snap.job.media_id.clone(), |m| mark(&m.id, &m.name));
-    let summary = format!("{plotter} · {mat_name} · {material}");
+    let summary = format!("{machine_name} · {mat_name} · {material}");
     blocks::section(
         ui,
         MACHINE,
         "Machine and material",
-        "The plotter that cuts, the mat the material sits on, and the material. The material gives the starting speed, force and passes.",
+        "Where the job goes, the mat the material sits on, and the material. The material gives the starting speed, force and passes.",
         &summary,
         true,
         |ui| {
-            let plotters: Vec<(String, String)> = snap
-                .plotters
-                .iter()
-                .map(|p| (p.id.clone(), p.name.clone()))
-                .collect();
-            blocks::labels(ui, &["Plotter", "Mat", "Material"]);
+            use super::super::cut_bar;
+            blocks::labels(ui, &["Machine", "Mat", "Material"]);
             let mut picked = None;
-            let plotter_card = format!("{PLOTTER_CARD} Now: {plotter}.");
-            blocks::row(ui, "Plotter", &plotter_card, None, |ui| {
-                let shown = fitting_plotter_name(ui, snap, ui.available_width());
-                let (r, p) = combo(
-                    ui,
-                    "Plotter",
-                    &shown,
-                    &plotters,
-                    &[],
-                    Some(&snap.job.plotter_id),
-                    Some(&snap.job.plotter_id),
-                    true,
-                );
+            let machine_card = format!("{} Now: {machine_name}.", cut_bar::MACHINE_CARD);
+            blocks::row(ui, "Machine", &machine_card, None, |ui| {
+                let w = ui.available_width();
+                let (r, p) = cut_bar::machine_list(ui, snap, w, "flatcraft-job-machine");
                 picked = p;
                 r
             });
-            if let Some(id) = picked {
-                run(actions, snap, "job.set_plotter", json!({ "id": id }));
+            if let Some(p) = picked {
+                actions.push(cut_bar::pick_action(p, snap));
             }
             let mats: Vec<(String, String)> = snap
                 .plotter

@@ -501,30 +501,54 @@ fn machine(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
         mat = sized(ui, w, |ui| mat_combo(ui, snap, w));
         ui.end_row();
     });
-    match picked {
-        Some(Picked::Machine(m)) => {
-            cx.cut.machine_pick.insert(snap.doc_id, m.id.clone());
-            if m.profile_id != snap.job.plotter_id {
-                cx.run("job.set_plotter", json!({ "id": m.profile_id }));
-            }
-        }
-        Some(Picked::Simulator(id)) => {
-            cx.cut.machine_pick.remove(&snap.doc_id);
-            cx.run("job.set_plotter", json!({ "id": id }));
-        }
-        Some(Picked::Add(preset_id)) => cx.actions.push(Action::AddMachine {
-            doc_id: snap.doc_id,
-            preset_id,
-        }),
-        None => {}
+    if let Some(p) = picked {
+        cx.actions.push(pick_action(p, snap));
     }
     if let Some(id) = mat {
         cx.run("job.set_media", json!({ "id": id }));
     }
 }
 
+/// What a pick in the machine list does, in the Cut bar and on Prepare's
+/// Job card alike: a machine or a simulator becomes where the job goes
+/// ([`Action::PickMachine`]), a kind to add adds a machine of it.
+pub fn pick_action(picked: Picked, snap: &Snapshot) -> Action {
+    match picked {
+        Picked::Machine(m) => Action::PickMachine {
+            doc_id: snap.doc_id,
+            machine: Some(m.id.clone()),
+            plotter_id: m.profile_id.clone(),
+        },
+        Picked::Simulator(id) => Action::PickMachine {
+            doc_id: snap.doc_id,
+            machine: None,
+            plotter_id: id,
+        },
+        Picked::Add(preset_id) => Action::AddMachine {
+            doc_id: snap.doc_id,
+            preset_id,
+        },
+    }
+}
+
+/// The name of where the job goes, as the Machine list shows it: your
+/// machine's own name, else the plotter preset's (a simulator).
+pub fn machine_name(snap: &Snapshot) -> String {
+    let simulating = snap
+        .plotter
+        .as_ref()
+        .is_some_and(|p| p.transport == TransportSpec::Simulator);
+    match (&snap.choice.machine, simulating) {
+        (Some(m), false) => m.name.clone(),
+        _ => snap
+            .plotter
+            .as_ref()
+            .map_or(snap.job.plotter_id.clone(), |p| p.name.clone()),
+    }
+}
+
 /// What the person picked in the machine list.
-enum Picked {
+pub enum Picked {
     Machine(Box<Machine>),
     /// A simulator's plotter id.
     Simulator(String),
@@ -560,26 +584,43 @@ fn heading(ui: &mut Ui, text: &str, card: &str) {
     groups::card(&h, text, card, None, true);
 }
 
-/// The machine combo. Returns what was picked.
+/// The machine combo of the Cut bar, named "Machine" with its card.
+/// Returns what was picked.
 fn machine_combo(ui: &mut Ui, snap: &Snapshot, w: f32) -> Option<Picked> {
+    let (r, picked) = machine_list(ui, snap, w, "flatcraft-cut-bar-machine");
+    set_name(ui, &r, "Machine");
+    groups::card(
+        &r,
+        "Machine",
+        &format!("{MACHINE_CARD} Now: {}.", machine_name(snap)),
+        None,
+        false,
+    );
+    picked
+}
+
+/// The machine list, `w` wide, with the id `salt`: your machines, then
+/// the simulators, then the kinds to add (the USB kinds dimmed with why).
+/// The Cut bar and Prepare's Job card show the same list. Returns the
+/// combo and what was picked.
+pub fn machine_list(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    w: f32,
+    salt: &str,
+) -> (egui::Response, Option<Picked>) {
     let choice = &snap.choice;
     let current = &snap.job.plotter_id;
     let simulating = snap
         .plotter
         .as_ref()
         .is_some_and(|p| p.transport == TransportSpec::Simulator);
-    let (name, full) = match (&choice.machine, simulating) {
-        (Some(m), false) => (m.name.clone(), m.name.clone()),
-        _ => {
-            let full = snap
-                .plotter
-                .as_ref()
-                .map_or(current.clone(), |p| p.name.clone());
-            (job::fitting_plotter_name(ui, snap, w), full)
-        }
+    let name = match (&choice.machine, simulating) {
+        (Some(m), false) => m.name.clone(),
+        _ => job::fitting_plotter_name(ui, snap, w),
     };
     let mut picked = None;
-    let r = egui::ComboBox::from_id_salt("flatcraft-cut-bar-machine")
+    let r = egui::ComboBox::from_id_salt(salt)
         .selected_text(name)
         .width(w)
         .truncate()
@@ -636,15 +677,7 @@ fn machine_combo(ui: &mut Ui, snap: &Snapshot, w: f32) -> Option<Picked> {
             }
         })
         .response;
-    set_name(ui, &r, "Machine");
-    groups::card(
-        &r,
-        "Machine",
-        &format!("{MACHINE_CARD} Now: {full}."),
-        None,
-        false,
-    );
-    picked
+    (r, picked)
 }
 
 /// The mat combo, with the fallback mat marked. Returns the picked mat.

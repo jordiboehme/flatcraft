@@ -141,6 +141,30 @@ pub fn show(
         ui.add_space(metrics::SPACE_8);
     }
     let objects = shows_objects(st, snap);
+    // Go to Cut is pinned at the foot, like Send in the Cut panel: laid
+    // out first, from the bottom, so the sections scroll above it.
+    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+        job::go_to_cut(ui, w, t, actions);
+        ui.add_space(metrics::SPACE_8);
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            scroll(ui, st, snap, t, show_debug, actions, objects, pad);
+        });
+    });
+}
+
+/// The inspector's sections in a scroll area: the object inspector with
+/// a selection, else the Job panel.
+#[allow(clippy::too_many_arguments)]
+fn scroll(
+    ui: &mut Ui,
+    st: &mut PrepareState,
+    snap: &Snapshot,
+    t: &Tokens,
+    show_debug: &mut bool,
+    actions: &mut Vec<Action>,
+    objects: bool,
+    pad: f32,
+) {
     // A bar that fits the panel's right padding: 2 pt from the content,
     // 6 pt wide, 4 pt from the panel's edge.
     ui.spacing_mut().scroll = egui::style::ScrollStyle {

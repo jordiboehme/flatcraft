@@ -622,10 +622,10 @@ fn every_cut_setting_is_reachable() {
             flatcraft::ui::outcome::rate_label(log.to_rate("copy-paper").unwrap()),
         )
     };
-    // The Job panel's Plotter is the Cut bar's Machine.
+    // The Job panel's rows, by the same names.
     let mut names: Vec<&str> = flatcraft::ui::inspector::job::SETTINGS
         .iter()
-        .map(|(_, n)| if *n == "Plotter" { "Machine" } else { *n })
+        .map(|(_, n)| *n)
         .collect();
     names.extend([tips.as_str(), last.as_str(), rate.as_str()]);
     // Device & Material's Transport, the Send step's rows and the Path
