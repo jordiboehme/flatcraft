@@ -137,7 +137,14 @@ fn value_widgets_fill_the_value_column() {
     assert!(near(pick.left() - keep.right(), metrics::SPACE_4));
     check(&h, &["X", "Y", "Width", "Height", "Scale", "Angle"]);
     run_select(&mut h, &[]);
-    check(&h, &["Plotter", "Mat", "Material"]);
+    check(&h, &["Plotter", "Mat"]);
+    // The material shares its row with the button that opens it in the
+    // Materials window, which ends the column.
+    let material = rect(&h, "Material");
+    let open = rect(&h, flatcraft::ui::materials_window::text::OPEN_IN);
+    assert!(near(material.left(), rect(&h, "Plotter").left()));
+    assert!(near(open.right(), end), "{open:?}");
+    assert!(near(open.left() - material.right(), metrics::SPACE_4));
     check(&h, &["Speed", "Force", "Passes"]);
     check(&h, &["Strategy"]);
     // The label column fits the section's longest label.

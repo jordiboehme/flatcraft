@@ -1,0 +1,919 @@
+//! The Materials window (spec Part 5): every material with its best
+//! settings for one of the person's machines. A `WINDOW_BAR` header with
+//! the title, the List | Graph switch and the ×; a filter bar (Machine,
+//! search, Units, Type, Brand, Shown); the list on the left and the
+//! detail panel (`RIGHT_PANEL_W`) on the right; a `WINDOW_BAR` footer
+//! with what the database holds and "New material...".
+//!
+//! It opens from Window > Materials (Cmd+Shift+M), the last entry of
+//! every material picker, the Job card's material row, the Materials row
+//! in Settings and the troubleshooter's force item, over Settings and the
+//! troubleshooter. It counts as a dialog for the one-dialog rule.
+//!
+//! The rows are the engine's ([`materials::rows`]) and are built again
+//! only when the material data, the cut log, the presets, the machine,
+//! the job's plotter, the search or a filter changed; sorting them is the
+//! window's. Double-click or Enter on a row puts that material into the
+//! active step of the open document (`job.set_material`, one undo step);
+//! on Home there is no document, and the row's card says so.
+
+pub mod list;
+pub mod text;
+
+use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
+use flatcraft_engine::machines::{self, MachineId, MachineKind};
+use flatcraft_engine::materials::{self, Row, RowQuery, Shown};
+use flatcraft_engine::session::Session;
+use flatcraft_materials::facts::MaterialGroup;
+use flatcraft_materials::mapping::Mapping;
+use serde_json::json;
+
+use self::list::{Column, Conv, Units};
+use super::groups::card;
+use super::icons::{self, Icon};
+use super::metrics;
+use super::prepare::Snapshot;
+use super::theme::Tokens;
+use super::{Action, FlatCraftApp, IconLook, icon_button, lock};
+
+// ---------------------------------------------------------------- sizes
+
+/// The window's size on a large screen (a fixed size, see
+/// docs/design/ui-rules.md).
+pub const SIZE: Vec2 = vec2(1040.0, 760.0);
+/// Room between the window and the screen's edge.
+const MARGIN: f32 = metrics::SPACE_16;
+const PAD: f32 = metrics::WINDOW_PAD;
+const BAR: f32 = metrics::WINDOW_BAR;
+/// The height of a row of the list.
+const ROW_H: f32 = metrics::ROW;
+/// The filter bar's combos (fixed sizes, see docs/design/ui-rules.md).
+const MACHINE_W: f32 = 184.0;
+const SEARCH_W: f32 = 240.0;
+const TYPE_W: f32 = 168.0;
+const BRAND_W: f32 = 120.0;
+const SHOWN_W: f32 = 168.0;
+
+/// The window's size on a screen of `screen`.
+pub fn window_size(screen: Vec2) -> Vec2 {
+    SIZE.min(screen - vec2(2.0 * MARGIN, 2.0 * MARGIN))
+}
+
+// ---------------------------------------------------------------- state
+
+/// What the window shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    List,
+    Graph,
+}
+
+/// The Materials window's state.
+#[derive(Debug, Default)]
+pub struct MaterialsWindowState {
+    pub open: bool,
+    pub view: View,
+    /// The person's machine the values are for; `None`: the machine of
+    /// the active document's plotter.
+    pub machine: Option<MachineId>,
+    pub query: String,
+    pub type_filter: Option<String>,
+    pub brand_filter: Option<String>,
+    pub shown: Shown,
+    pub units: Units,
+    /// The column and whether reversed; `None`: the engine's order (type
+    /// group, type, brand).
+    pub sort: Option<(Column, bool)>,
+    /// The material whose details show.
+    pub selected: Option<String>,
+    /// The material the graph keeps shown while searching.
+    pub pinned: Option<String>,
+    /// Where the window was drawn last frame.
+    pub rect: Option<Rect>,
+    /// At the end of the last frame a text field or a menu had the keys:
+    /// that Escape or Enter was theirs.
+    keys_taken: bool,
+    /// Scroll the selected row into view on the next frame.
+    scroll_to_selected: bool,
+    /// The rows of the list shown last frame, first and past the last.
+    drawn: std::ops::Range<usize>,
+    /// The columns shown last frame.
+    columns: Vec<Column>,
+    cache: Cache,
+}
+
+/// The rows and what they were built from.
+#[derive(Debug, Default)]
+struct Cache {
+    key: Option<Key>,
+    /// The engine's rows in the window's sort.
+    rows: Vec<Row>,
+    conv: Option<Conv>,
+    builds: u64,
+}
+
+/// What the rows were built from.
+#[derive(Debug, Clone, PartialEq)]
+struct Key {
+    materials: u64,
+    profiles: u64,
+    /// The active document's plotter: the machine a `None` machine means.
+    plotter: String,
+    query: RowQuery,
+    sort: Option<(Column, bool)>,
+}
+
+impl MaterialsWindowState {
+    /// Opens the window; `select` picks that material and scrolls to it.
+    pub fn show(&mut self, select: Option<String>) {
+        self.open = true;
+        self.keys_taken = false;
+        if select.is_some() {
+            self.selected = select;
+            self.scroll_to_selected = true;
+        }
+    }
+
+    fn close(&mut self) {
+        self.open = false;
+        self.rect = None;
+        self.keys_taken = false;
+    }
+
+    /// The ids of the rows the list shows, in its order (tests: the list
+    /// draws only the rows in view).
+    #[doc(hidden)]
+    pub fn shown_ids(&self) -> Vec<String> {
+        self.cache.rows.iter().map(|r| r.id.clone()).collect()
+    }
+
+    /// The text of the cell of the row `id` in `col`, in the units shown.
+    #[doc(hidden)]
+    pub fn cell_text(&self, id: &str, col: Column) -> Option<String> {
+        let row = self.cache.rows.iter().find(|r| r.id == id)?;
+        Some(list::cell(row, col, self.units, self.cache.conv.as_ref()))
+    }
+
+    /// The columns the list showed last frame.
+    #[doc(hidden)]
+    pub fn columns(&self) -> &[Column] {
+        &self.columns
+    }
+
+    /// How often the rows were built (tests: not on every frame).
+    #[doc(hidden)]
+    pub fn builds(&self) -> u64 {
+        self.cache.builds
+    }
+}
+
+// ---------------------------------------------------------------- one frame
+
+/// What the window needs from the session each frame (cheap: the rows
+/// themselves are in the cache).
+struct Frame {
+    /// The person's machines for the combo: id and name.
+    machines: Vec<(MachineId, String)>,
+    /// The machine the values are for, and its name.
+    machine: Option<MachineId>,
+    machine_name: String,
+    /// The machine is an export for another app: no force numbers.
+    export: bool,
+    /// The types for the Type filter: id and name, in list order.
+    types: Vec<(String, String)>,
+    /// The brands of the products, for the Brand filter.
+    brands: Vec<String>,
+    /// Types, products, reports and own cuts.
+    counts: (usize, usize, usize, usize),
+}
+
+/// The person's machine a job on the active document's plotter cuts on.
+fn job_machine(s: &Session) -> Option<MachineId> {
+    let plotter = &s.doc().document.job.plotter_id;
+    s.machines
+        .for_profile(flatcraft_device::imitated_or_self(plotter))
+        .map(|m| m.id.clone())
+}
+
+/// The machine model's mappings for the plotter preset `profile_id`.
+fn conv_of(s: &Session, profile_id: &str) -> Option<Conv> {
+    let model = materials::material_machine_of(&s.profiles, profile_id)?;
+    let file = s.materials.data.machine(&model)?;
+    let force = file.force.as_ref();
+    Some(Conv {
+        short: file.short_name().to_string(),
+        force: force.and_then(|a| Mapping::force(a).ok()),
+        speed: file.speed.as_ref().and_then(|a| Mapping::speed(a).ok()),
+        word: force.map_or_else(|| "force".into(), |a| a.word.clone()),
+        range: force.map_or([1, 33], |a| a.range),
+    })
+}
+
+fn frame(s: &Session, st: &MaterialsWindowState) -> Frame {
+    let developer = s.prefs.developer;
+    let kind = |profile: &str| s.profiles.plotter(profile).ok().map(|p| machines::kind(&p));
+    let machines_list: Vec<(MachineId, String)> = s
+        .machines
+        .list
+        .iter()
+        .filter(|m| developer || kind(&m.profile_id) != Some(MachineKind::Test))
+        .map(|m| (m.id.clone(), m.name.clone()))
+        .collect();
+    let machine = st
+        .machine
+        .clone()
+        .filter(|id| s.machines.get(id).is_some())
+        .or_else(|| job_machine(s));
+    let profile = machine
+        .as_ref()
+        .and_then(|id| s.machines.get(id))
+        .map_or_else(
+            || s.doc().document.job.plotter_id.clone(),
+            |m| m.profile_id.clone(),
+        );
+    let machine_name = machine
+        .as_ref()
+        .and_then(|id| s.machines.get(id))
+        .map_or_else(
+            || {
+                s.profiles
+                    .plotter(&profile)
+                    .map_or_else(|_| profile.clone(), |p| p.name.clone())
+            },
+            |m| m.name.clone(),
+        );
+    let export = kind(&profile) == Some(MachineKind::Export);
+    let data = &s.materials.data;
+    let mut types: Vec<(MaterialGroup, String, String)> = data
+        .types()
+        .into_iter()
+        .map(|t| (t.group, t.name.clone(), t.id))
+        .collect();
+    let group = |g: MaterialGroup| MaterialGroup::ALL.iter().position(|x| *x == g);
+    types.sort_by(|a, b| (group(a.0), &a.1).cmp(&(group(b.0), &b.1)));
+    let products = data.products();
+    let mut brands: Vec<String> = products.iter().filter_map(|p| p.brand.clone()).collect();
+    brands.sort_by_key(|b| b.to_lowercase());
+    brands.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    let reports = data.read_only.iter().map(|d| d.reports.len()).sum();
+    let own_cuts = s
+        .cut_log()
+        .records()
+        .iter()
+        .map(|r| r.record.cut.len())
+        .sum();
+    Frame {
+        machines: machines_list,
+        machine,
+        machine_name,
+        export,
+        counts: (types.len(), products.len(), reports, own_cuts),
+        types: types.into_iter().map(|(_, name, id)| (id, name)).collect(),
+        brands,
+    }
+}
+
+/// Builds the rows again when what they come from changed.
+fn refresh(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
+    let query = RowQuery {
+        query: st.query.clone(),
+        type_id: st.type_filter.clone(),
+        brand: st.brand_filter.clone(),
+        machine: f.machine.clone(),
+        shown: st.shown,
+    };
+    let key = Key {
+        materials: s.materials_revision(),
+        profiles: s.profiles.revision(),
+        plotter: s.doc().document.job.plotter_id.clone(),
+        query,
+        sort: st.sort,
+    };
+    if st.cache.key.as_ref() == Some(&key) {
+        return;
+    }
+    let mut rows = materials::rows(s, &key.query);
+    if let Some((by, reverse)) = key.sort {
+        list::sort_rows(&mut rows, by, reverse);
+    }
+    let profile = f
+        .machine
+        .as_ref()
+        .and_then(|id| s.machines.get(id))
+        .map_or_else(
+            || s.doc().document.job.plotter_id.clone(),
+            |m| m.profile_id.clone(),
+        );
+    st.cache.conv = conv_of(s, &profile);
+    st.cache.rows = rows;
+    st.cache.builds += 1;
+    st.cache.key = Some(key);
+}
+
+/// What the person asked for this frame.
+enum Do {
+    Close,
+    /// Put this material into the active step of the open document.
+    Use(String),
+    /// "New material..." (Task 6 opens its form).
+    NewMaterial,
+}
+
+// ---------------------------------------------------------------- drawing
+
+/// A cell of `w` points in a row.
+fn cell<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(vec2(w, ROW_H), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_width(w);
+        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+        add(ui)
+    })
+    .inner
+}
+
+/// A text in a cell, cut short with "..." when it is too long.
+fn label(ui: &mut Ui, text: RichText) -> egui::Response {
+    ui.add(egui::Label::new(text).truncate().selectable(false))
+}
+
+/// A labelled combo of the filter bar: `None` picks `all`.
+#[allow(clippy::too_many_arguments)]
+fn filter_combo(
+    ui: &mut Ui,
+    name: &str,
+    hint: &str,
+    width: f32,
+    all: &str,
+    choices: &[(String, String)],
+    value: &mut Option<String>,
+    t: &Tokens,
+) {
+    let l = ui.label(RichText::new(name).color(t.text_dim));
+    card(&l, name, hint, None, false);
+    let shown = value
+        .as_ref()
+        .and_then(|v| choices.iter().find(|(id, _)| id == v))
+        .map_or(all, |(_, n)| n.as_str())
+        .to_string();
+    let r = egui::ComboBox::from_id_salt(("flatcraft-materials-filter", name))
+        .selected_text(shown)
+        .width(width)
+        .truncate()
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(value.is_none(), all).clicked() {
+                *value = None;
+            }
+            for (id, n) in choices {
+                let on = value.as_deref() == Some(id.as_str());
+                if ui.selectable_label(on, n).clicked() {
+                    *value = Some(id.clone());
+                }
+            }
+        });
+    super::settings::set_name(ui, &r.response, name);
+    card(&r.response, name, hint, None, false);
+}
+
+fn shown_label(s: Shown) -> (&'static str, &'static str) {
+    match s {
+        Shown::Everything => (text::EVERYTHING, text::EVERYTHING_HINT),
+        Shown::HasMySetting => (text::HAS_MY_SETTING, text::HAS_MY_SETTING_HINT),
+        Shown::TriedHere => (text::TRIED_HERE, text::TRIED_HERE_HINT),
+        Shown::StartingGuessesOnly => (text::STARTING_ONLY, text::STARTING_ONLY_HINT),
+    }
+}
+
+/// The filter bar: Machine, search and Units, then Type, Brand and Shown.
+fn filters(ui: &mut Ui, st: &mut MaterialsWindowState, f: &Frame, t: &Tokens) {
+    ui.horizontal_wrapped(|ui| {
+        let l = ui.label(RichText::new(text::MACHINE).color(t.text_dim));
+        card(&l, text::MACHINE, text::MACHINE_HINT, None, false);
+        let r = egui::ComboBox::from_id_salt("flatcraft-materials-machine")
+            .selected_text(&f.machine_name)
+            .width(MACHINE_W)
+            .truncate()
+            .show_ui(ui, |ui| {
+                for (id, name) in &f.machines {
+                    let on = f.machine.as_ref() == Some(id);
+                    if ui.selectable_label(on, name).clicked() {
+                        st.machine = Some(id.clone());
+                    }
+                }
+            });
+        super::settings::set_name(ui, &r.response, text::MACHINE);
+        card(&r.response, text::MACHINE, text::MACHINE_HINT, None, false);
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut st.query)
+                .hint_text(text::SEARCH_PLACEHOLDER)
+                .desired_width(SEARCH_W),
+        );
+        super::settings::set_name(ui, &r, text::SEARCH);
+        card(&r, text::SEARCH, text::SEARCH_HINT, None, false);
+        // Units: the machine's numbers or grams and mm/s; an export
+        // machine has grams only.
+        let why = f.export.then_some(text::UNITS_EXPORT_WHY);
+        let l = ui.label(RichText::new(text::UNITS).color(t.text_dim));
+        card(&l, text::UNITS, text::UNITS_HINT, why, false);
+        let machine_units = st
+            .cache
+            .conv
+            .as_ref()
+            .map_or(text::MACHINE_UNITS.to_string(), |c| c.short.clone());
+        let units = if f.export { Units::GramsMmS } else { st.units };
+        for (u, name) in [
+            (Units::Machine, machine_units.as_str()),
+            (Units::GramsMmS, text::GRAMS),
+        ] {
+            let r = ui.add_enabled(why.is_none(), egui::Button::selectable(units == u, name));
+            card(&r, text::UNITS, text::UNITS_HINT, why, false);
+            if r.clicked() {
+                st.units = u;
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        filter_combo(
+            ui,
+            text::TYPE,
+            text::TYPE_HINT,
+            TYPE_W,
+            text::ALL_TYPES,
+            &f.types,
+            &mut st.type_filter,
+            t,
+        );
+        let brands: Vec<(String, String)> =
+            f.brands.iter().map(|b| (b.clone(), b.clone())).collect();
+        filter_combo(
+            ui,
+            text::BRAND,
+            text::BRAND_HINT,
+            BRAND_W,
+            text::ALL_BRANDS,
+            &brands,
+            &mut st.brand_filter,
+            t,
+        );
+        let l = ui.label(RichText::new(text::SHOWN).color(t.text_dim));
+        card(&l, text::SHOWN, text::SHOWN_HINT, None, false);
+        let r = egui::ComboBox::from_id_salt("flatcraft-materials-shown")
+            .selected_text(shown_label(st.shown).0)
+            .width(SHOWN_W)
+            .show_ui(ui, |ui| {
+                for s in [
+                    Shown::Everything,
+                    Shown::HasMySetting,
+                    Shown::TriedHere,
+                    Shown::StartingGuessesOnly,
+                ] {
+                    let (name, hint) = shown_label(s);
+                    let r = ui.selectable_label(st.shown == s, name);
+                    card(&r, name, hint, None, true);
+                    if r.clicked() {
+                        st.shown = s;
+                    }
+                }
+            });
+        super::settings::set_name(ui, &r.response, text::SHOWN);
+        card(&r.response, text::SHOWN, text::SHOWN_HINT, None, false);
+    });
+}
+
+/// The column heads: a click sorts, a second click reverses.
+fn heads(ui: &mut Ui, st: &mut MaterialsWindowState, cols: &[Column], t: &Tokens) {
+    ui.horizontal(|ui| {
+        for &c in cols {
+            cell(ui, c.width(), |ui| {
+                let r = ui.add(
+                    egui::Button::new(
+                        RichText::new(c.label())
+                            .font(metrics::caption())
+                            .color(t.text_dim),
+                    )
+                    .frame(false),
+                );
+                card(
+                    &r,
+                    c.label(),
+                    &format!("{} {}", c.hint(), text::SORT_HINT),
+                    None,
+                    false,
+                );
+                if let Some((by, reverse)) = st.sort
+                    && by == c
+                {
+                    // A small triangle: up while ascending, down reversed.
+                    let (rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(metrics::ICON_SMALL), Sense::hover());
+                    let m = rect.center();
+                    let h = metrics::ICON_SMALL / 4.0;
+                    let pts = if reverse {
+                        vec![
+                            pos2(m.x - h, m.y - h),
+                            pos2(m.x + h, m.y - h),
+                            pos2(m.x, m.y + h),
+                        ]
+                    } else {
+                        vec![
+                            pos2(m.x - h, m.y + h),
+                            pos2(m.x + h, m.y + h),
+                            pos2(m.x, m.y - h),
+                        ]
+                    };
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        pts,
+                        t.text_dim,
+                        egui::Stroke::NONE,
+                    ));
+                }
+                if r.clicked() {
+                    st.sort = match st.sort {
+                        Some((by, reverse)) if by == c => Some((c, !reverse)),
+                        _ => Some((c, false)),
+                    };
+                }
+            });
+        }
+    });
+}
+
+/// The accessible name of a row: a product with its brand, a type for
+/// any brand.
+fn row_name(row: &Row) -> String {
+    match (&row.product, &row.brand) {
+        (Some(p), Some(b)) => format!("{p} by {b}"),
+        (Some(p), None) => p.clone(),
+        _ => format!("{}, any brand", row.type_name),
+    }
+}
+
+/// One row: its cells over a click area that selects it.
+#[allow(clippy::too_many_arguments)]
+fn row_ui(
+    ui: &mut Ui,
+    row: &Row,
+    cols: &[Column],
+    units: Units,
+    conv: Option<&Conv>,
+    selected: bool,
+    home: bool,
+    t: &Tokens,
+) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+    let name = row_name(row);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, &name));
+    let fill = if selected {
+        Some(ui.visuals().selection.bg_fill)
+    } else if r.hovered() {
+        Some(ui.visuals().widgets.hovered.weak_bg_fill)
+    } else {
+        None
+    };
+    if let Some(fill) = fill {
+        ui.painter().rect_filled(rect, t.radius, fill);
+    }
+    card(
+        &r,
+        &name,
+        if home {
+            text::ROW_HINT_HOME
+        } else {
+            text::ROW_HINT
+        },
+        None,
+        false,
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| {
+            for &c in cols {
+                cell(ui, c.width(), |ui| {
+                    let ink = match c {
+                        Column::Brand | Column::Product | Column::Type => t.text,
+                        _ => t.text_dim,
+                    };
+                    let shown = list::cell(row, c, units, conv);
+                    let ink = if shown == text::NONE { t.text_dim } else { ink };
+                    label(ui, RichText::new(shown).color(ink));
+                    let badge = match c {
+                        Column::Product => row.own && row.product.is_some(),
+                        Column::Type => row.own && row.product.is_none(),
+                        _ => false,
+                    };
+                    if badge {
+                        let b = ui.add(
+                            egui::Label::new(
+                                RichText::new(text::YOURS)
+                                    .font(metrics::caption())
+                                    .color(t.text_dim),
+                            )
+                            .selectable(false),
+                        );
+                        card(&b, text::YOURS, text::YOURS_HINT, None, false);
+                    }
+                    if c == Column::Suggests
+                        && let Some(why) = list::clip_text(row, conv)
+                    {
+                        let tex = icons::texture(ui.ctx(), Icon::Warning, metrics::ICON_SMALL);
+                        let w = ui.add(
+                            egui::Image::from_texture(egui::load::SizedTexture::new(
+                                tex.id(),
+                                Vec2::splat(metrics::ICON_SMALL),
+                            ))
+                            .tint(t.warn)
+                            .sense(Sense::hover()),
+                        );
+                        w.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Image, true, text::CLIP_TITLE)
+                        });
+                        card(&w, text::CLIP_TITLE, &why, None, false);
+                    }
+                });
+            }
+        },
+    );
+    r
+}
+
+/// The detail panel; Task 4 fills it with the material's sections.
+fn detail(ui: &mut Ui, st: &MaterialsWindowState, t: &Tokens) {
+    let row = st
+        .selected
+        .as_ref()
+        .and_then(|id| st.cache.rows.iter().find(|r| &r.id == id));
+    match row {
+        None => {
+            ui.add(egui::Label::new(RichText::new(text::PICK_ONE).color(t.text_dim)).wrap());
+        }
+        Some(row) => {
+            let name = row.product.as_deref().unwrap_or(&row.type_name);
+            ui.label(RichText::new(name).font(metrics::heading()).color(t.text));
+            let line = match &row.brand {
+                Some(b) => format!("{b} · {}", row.type_name),
+                None => text::ANY.to_string(),
+            };
+            ui.label(
+                RichText::new(line)
+                    .font(metrics::secondary())
+                    .color(t.text_dim),
+            );
+        }
+    }
+}
+
+/// Draws the window and returns what the person asked for.
+fn draw(
+    ctx: &egui::Context,
+    st: &mut MaterialsWindowState,
+    f: &Frame,
+    home: bool,
+    t: &Tokens,
+) -> Vec<Do> {
+    let mut out = Vec::new();
+    let idle = !st.keys_taken && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx);
+    let size = window_size(ctx.content_rect().size());
+    let units = if f.export { Units::GramsMmS } else { st.units };
+    let frame = egui::Frame::new()
+        .fill(t.panel)
+        .stroke(egui::Stroke::new(metrics::HAIRLINE, t.border))
+        .corner_radius(t.ribbon_radius * 3)
+        .inner_margin(0);
+    let modal = egui::Modal::new(egui::Id::unique("flatcraft-materials-window"))
+        .frame(frame)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            st.rect = Some(rect);
+            let header = Rect::from_min_size(rect.min, vec2(size.x, BAR));
+            let foot = Rect::from_min_max(pos2(rect.left(), rect.bottom() - BAR), rect.max);
+            let body = Rect::from_min_max(
+                pos2(rect.left(), header.bottom()),
+                pos2(rect.right(), foot.top()),
+            );
+            let side = Rect::from_min_max(
+                pos2(rect.right() - metrics::RIGHT_PANEL_W, body.top()),
+                body.max,
+            );
+            let table = Rect::from_min_max(body.min, pos2(side.left(), body.bottom()));
+            let stroke = egui::Stroke::new(metrics::HAIRLINE, t.border);
+            ui.painter().hline(rect.x_range(), header.bottom(), stroke);
+            ui.painter().hline(rect.x_range(), foot.top(), stroke);
+            ui.painter().vline(side.left(), body.y_range(), stroke);
+            // The header: title, List | Graph, ×.
+            ui.painter().text(
+                pos2(header.left() + PAD, header.center().y),
+                egui::Align2::LEFT_CENTER,
+                text::TITLE,
+                metrics::title(),
+                t.text,
+            );
+            let title = ui.interact(
+                header,
+                egui::Id::unique("flatcraft-materials-title"),
+                Sense::hover(),
+            );
+            title.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text::TITLE));
+            let x_rect = Rect::from_center_size(
+                pos2(
+                    header.right() - metrics::CLOSE_INSET - metrics::CLOSE_BUTTON / 2.0,
+                    header.center().y,
+                ),
+                Vec2::splat(metrics::CLOSE_BUTTON),
+            );
+            let switch = Rect::from_min_max(
+                pos2(header.left() + PAD, header.top()),
+                pos2(x_rect.left() - metrics::SPACE_12, header.bottom()),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(switch)
+                    .layout(Layout::right_to_left(Align::Center)),
+                |ui| {
+                    // Right to left: Graph first.
+                    for (v, name) in [(View::Graph, text::GRAPH), (View::List, text::LIST)] {
+                        let r = ui.add(egui::Button::selectable(st.view == v, name));
+                        card(&r, name, text::VIEW_HINT, None, false);
+                        if r.clicked() {
+                            st.view = v;
+                        }
+                    }
+                },
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(x_rect), |ui| {
+                let x = icon_button(
+                    ui,
+                    Icon::Close,
+                    IconLook::Flat,
+                    text::CLOSE_NAME,
+                    text::CLOSE_HINT,
+                    None,
+                );
+                if x.clicked() {
+                    out.push(Do::Close);
+                }
+            });
+            // The footer: what the database holds, New material...
+            let (types, products, reports, own) = f.counts;
+            let line = text::footer(types, products, reports, own);
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(foot.shrink2(vec2(PAD, 0.0)))
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    let r = ui.label(RichText::new(&line).color(t.text_dim));
+                    card(&r, text::TITLE, text::FOOTER_HINT, None, false);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let r = ui.button(text::NEW_MATERIAL);
+                        card(&r, text::NEW_MATERIAL, text::NEW_MATERIAL_HINT, None, false);
+                        if r.clicked() {
+                            out.push(Do::NewMaterial);
+                        }
+                    });
+                },
+            );
+            // The detail panel.
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(side.shrink2(vec2(metrics::PANEL_PAD_X, metrics::SPACE_12)))
+                    .layout(Layout::top_down(Align::Min)),
+                |ui| {
+                    ui.set_clip_rect(side);
+                    detail(ui, st, t);
+                },
+            );
+            // The filters and the list.
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(table.shrink2(vec2(PAD, metrics::SPACE_12)))
+                    .layout(Layout::top_down(Align::Min)),
+                |ui| {
+                    ui.set_clip_rect(table);
+                    filters(ui, st, f, t);
+                    ui.add_space(metrics::SPACE_8);
+                    if st.view == View::Graph {
+                        return;
+                    }
+                    let cols = list::visible_columns(ui.available_width());
+                    st.columns = cols.to_vec();
+                    heads(ui, st, cols, t);
+                    let line = ui.cursor().top();
+                    ui.painter().hline(ui.max_rect().x_range(), line, stroke);
+                    if st.cache.rows.is_empty() {
+                        ui.add_space(metrics::SPACE_8);
+                        ui.label(RichText::new(text::NO_ROWS).color(t.text_dim));
+                        return;
+                    }
+                    let mut area = egui::ScrollArea::vertical()
+                        .id_salt("flatcraft-materials-rows")
+                        .auto_shrink([false, false]);
+                    if std::mem::take(&mut st.scroll_to_selected)
+                        && let Some(i) = st
+                            .selected
+                            .as_ref()
+                            .and_then(|id| st.cache.rows.iter().position(|r| &r.id == id))
+                        && !st.drawn.contains(&i)
+                    {
+                        area = area.vertical_scroll_offset(i as f32 * ROW_H);
+                    }
+                    let conv = st.cache.conv.clone();
+                    let rows = std::mem::take(&mut st.cache.rows);
+                    area.show_rows(ui, ROW_H, rows.len(), |ui, range| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        st.drawn = range.clone();
+                        for row in &rows[range] {
+                            let on = st.selected.as_deref() == Some(row.id.as_str());
+                            let r = ui
+                                .push_id(&row.id, |ui| {
+                                    row_ui(ui, row, cols, units, conv.as_ref(), on, home, t)
+                                })
+                                .inner;
+                            if r.clicked() {
+                                st.selected = Some(row.id.clone());
+                            }
+                            if r.double_clicked() && !home {
+                                out.push(Do::Use(row.id.clone()));
+                            }
+                        }
+                    });
+                    st.cache.rows = rows;
+                },
+            );
+        });
+    let keys = idle && modal.is_top_modal;
+    if keys && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        out.push(Do::Close);
+    }
+    if keys && st.view == View::List {
+        // Up and Down move the selection, Enter uses it.
+        let at = st
+            .selected
+            .as_ref()
+            .and_then(|id| st.cache.rows.iter().position(|r| &r.id == id));
+        let n = st.cache.rows.len();
+        let moved = if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown))
+        {
+            Some(at.map_or(0, |i| (i + 1).min(n.saturating_sub(1))))
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+            Some(at.map_or(0, |i| i.saturating_sub(1)))
+        } else {
+            None
+        };
+        if let Some(i) = moved.filter(|_| n > 0) {
+            st.selected = Some(st.cache.rows[i].id.clone());
+            st.scroll_to_selected = true;
+            ctx.request_repaint();
+        }
+        if !home
+            && let Some(id) = at.map(|i| st.cache.rows[i].id.clone())
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        {
+            out.push(Do::Use(id));
+        }
+    }
+    st.keys_taken = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx);
+    out
+}
+
+// ---------------------------------------------------------------- app
+
+impl FlatCraftApp {
+    /// Draws the Materials window while it is open and does what the
+    /// person asked for. `snap` is the open document; `None` on Home.
+    pub(crate) fn materials_window(
+        &mut self,
+        ctx: &egui::Context,
+        snap: Option<&Snapshot>,
+        actions: &mut Vec<Action>,
+    ) {
+        if !self.ui.materials.open {
+            return;
+        }
+        let f = {
+            let s = lock(&self.session);
+            let f = frame(&s, &self.ui.materials);
+            refresh(&s, &mut self.ui.materials, &f);
+            f
+        };
+        let t = self.tokens;
+        let asked = draw(ctx, &mut self.ui.materials, &f, snap.is_none(), &t);
+        for a in asked {
+            match a {
+                Do::Close => self.ui.materials.close(),
+                Do::Use(id) => {
+                    if let Some(snap) = snap {
+                        actions.push(Action::run(
+                            snap.doc_id,
+                            "job.set_material",
+                            json!({ "id": id, "step": snap.active_step.0 }),
+                        ));
+                    }
+                }
+                // Task 6 opens the New material form.
+                Do::NewMaterial => {}
+            }
+            ctx.request_repaint();
+        }
+    }
+}

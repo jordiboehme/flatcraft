@@ -612,7 +612,7 @@ const fn on_double_click(what: &'static str, action: PrepareKey) -> Shortcut {
 /// Every shortcut the app has. The key handler runs the entries with a
 /// `run`, in this order (a Shift variant before its plain key), and the
 /// Shortcuts page of Settings lists all of them.
-pub const SHORTCUTS: [Shortcut; 76] = [
+pub const SHORTCUTS: [Shortcut; 77] = [
     global(
         CMD_SHIFT,
         Key::S,
@@ -653,6 +653,13 @@ pub const SHORTCUTS: [Shortcut; 76] = [
         true,
     ),
     global(CMD, Key::Enter, SEND_JOB, Action::SendKey, true).when_menu_dimmed(),
+    global(
+        CMD_SHIFT,
+        Key::M,
+        "Materials",
+        |_| Action::OpenMaterials { select: None },
+        true,
+    ),
     global(CMD_SHIFT, Key::Z, "Redo", Action::Redo, true),
     // Not a menu key: the key handler redoes on every system.
     global(CMD, Key::Y, "Redo", Action::Redo, false),

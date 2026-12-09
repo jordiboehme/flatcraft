@@ -230,10 +230,31 @@ pub fn group_hint(g: MaterialGroup) -> &'static str {
 /// The card of the picker itself.
 pub const PICKER_HINT: &str = "What you cut. It sets the speed, force and passes: your own setting that worked, else FlatCraft's suggestion. The card of each material says which side goes up and which mat to use. Hover a material in the list to read it.";
 
+/// What the person picked in a material picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
+    /// Another material, by id.
+    Material(String),
+    /// "Browse materials...": the Materials window.
+    Browse,
+}
+
+impl Pick {
+    /// The action of a pick in a picker whose current material is
+    /// `current`: "Browse materials..." opens the Materials window on it;
+    /// `None` for a material (the caller sets it).
+    pub fn browse_action(&self, current: &str) -> Option<Action> {
+        (*self == Pick::Browse).then(|| Action::OpenMaterials {
+            select: Some(current.to_string()),
+        })
+    }
+}
+
 /// The material picker: a combo grouped by kind of material. Returns the
-/// combo and the picked material's id when it differs from the
-/// document's. Its card is [`picker_card`]; the row that holds it shows it.
-pub fn picker(ui: &mut Ui, snap: &Snapshot, t: &Tokens) -> (egui::Response, Option<String>) {
+/// combo and what was picked: a material other than the document's, or
+/// "Browse materials...". Its card is [`picker_card`]; the row that holds
+/// it shows it.
+pub fn picker(ui: &mut Ui, snap: &Snapshot, t: &Tokens) -> (egui::Response, Option<Pick>) {
     let current = &snap.step().material_id;
     let text = snap
         .material
@@ -251,9 +272,10 @@ pub fn picker(ui: &mut Ui, snap: &Snapshot, t: &Tokens) -> (egui::Response, Opti
 }
 
 /// The grouped combo itself, for any place that picks a material: group
-/// headings with a card each, one entry per material with its card.
-/// `id_salt` keeps the popups of two pickers apart. Returns the combo and
-/// the picked material's id when it differs from `current`.
+/// headings with a card each, one entry per material with its card, and
+/// "Browse materials..." last. `id_salt` keeps the popups of two pickers
+/// apart. Returns the combo and what was picked: a material other than
+/// `current`, or "Browse materials....
 pub fn grouped_combo(
     ui: &mut Ui,
     id_salt: egui::IdSalt,
@@ -262,7 +284,7 @@ pub fn grouped_combo(
     cards: &[MaterialCard],
     t: &Tokens,
     width: f32,
-) -> (egui::Response, Option<String>) {
+) -> (egui::Response, Option<Pick>) {
     let mut picked = None;
     let r = egui::ComboBox::from_id_salt(id_salt)
         .selected_text(text)
@@ -292,9 +314,21 @@ pub fn grouped_combo(
                         .inner;
                     super::groups::card(&r, &c.name, &card_text(c), None, true);
                     if r.clicked() && c.id != current {
-                        picked = Some(c.id.clone());
+                        picked = Some(Pick::Material(c.id.clone()));
                     }
                 }
+            }
+            ui.separator();
+            let r = ui.selectable_label(false, super::materials_window::text::BROWSE);
+            super::groups::card(
+                &r,
+                super::materials_window::text::BROWSE,
+                super::materials_window::text::BROWSE_HINT,
+                None,
+                true,
+            );
+            if r.clicked() {
+                picked = Some(Pick::Browse);
             }
         });
     (r.response, picked)

@@ -128,6 +128,8 @@ pub enum Cmd {
     /// plain objects.
     DetachProjection,
     Workspace(Workspace),
+    /// Window > Materials: the Materials window.
+    Materials,
     Help(HelpItem),
 }
 
@@ -166,6 +168,7 @@ impl Cmd {
             Cmd::MoveToNewStep => "step-move-new",
             Cmd::ProjectIntoNewStep => "step-project-new",
             Cmd::DetachProjection => "detach-projection",
+            Cmd::Materials => "materials",
             Cmd::MoveToStep(id) => return format!("flatcraft.step-move.{id}"),
             Cmd::ProjectIntoStep(id) => return format!("flatcraft.step-project.{id}"),
             Cmd::PasteAs(k) => return format!("flatcraft.paste-as-{}", kind_slug(*k)),
@@ -242,6 +245,7 @@ impl Cmd {
             Cmd::MoveToNewStep,
             Cmd::ProjectIntoNewStep,
             Cmd::DetachProjection,
+            Cmd::Materials,
         ]
         .into_iter()
         .find(|c| c.id() == id)
@@ -275,6 +279,7 @@ impl Cmd {
             // [`MenuModel::action`].
             Cmd::SendToFile => return None,
             Cmd::Workspace(w) => Action::SetWorkspace(*w),
+            Cmd::Materials => Action::OpenMaterials { select: None },
             Cmd::Help(item) => item.action(),
             other => Action::Menu(other.clone()),
         })
@@ -1086,6 +1091,13 @@ fn window_menu() -> Sub {
             "window",
             "Window",
             vec![
+                item(
+                    Cmd::Materials,
+                    super::materials_window::text::TITLE,
+                    true,
+                    Accel::of(super::materials_window::text::TITLE),
+                ),
+                Entry::Separator,
                 Entry::Predef(Predef::Minimize),
                 Entry::Predef(Predef::Zoom),
                 Entry::Separator,

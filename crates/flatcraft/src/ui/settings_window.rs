@@ -238,7 +238,7 @@ const fn other(
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 26] = [
+pub const ROWS: [Row; 27] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -381,6 +381,14 @@ pub const ROWS: [Row; 26] = [
         "Machines",
         Card::Text(super::manage_machines::OPEN_HINT),
         "machine plotter file output export cricut silhouette scanncut folder rename add remove manage",
+    ),
+    other(
+        "materials",
+        Page::Cutting,
+        "Machines",
+        "Materials",
+        Card::Text(super::materials_window::text::SETTINGS_ROW_HINT),
+        "materials vinyl paper card setting suggestion force ladder",
     ),
     pref(
         "keyboard_start",
@@ -1670,8 +1678,10 @@ fn cutting(
                 &t,
                 metrics::SETTINGS_COMBO_WIDTH,
             );
-            if let Some(id) = picked {
-                d.default_material = id;
+            match picked {
+                Some(super::materials::Pick::Material(id)) => d.default_material = id,
+                Some(p) => actions.extend(p.browse_action(&d.default_material)),
+                None => {}
             }
             set_name(ui, &r, "Default material");
             Some(r)
@@ -1744,6 +1754,14 @@ fn cutting(
             let r = ui.button(super::manage_machines::OPEN);
             if r.clicked() {
                 actions.push(Action::ManageMachines);
+            }
+            Some(r)
+        });
+        row_ui(ui, cx, "materials", |ui| {
+            let r = ui.button(super::materials_window::text::SETTINGS_OPEN);
+            set_name(ui, &r, super::materials_window::text::SETTINGS_OPEN_NAME);
+            if r.clicked() {
+                actions.push(Action::OpenMaterials { select: None });
             }
             Some(r)
         });

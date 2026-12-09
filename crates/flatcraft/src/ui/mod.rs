@@ -37,6 +37,7 @@ pub mod long;
 pub mod machines_panel;
 pub mod manage_machines;
 pub mod materials;
+pub mod materials_window;
 #[cfg(target_os = "macos")]
 pub mod menu;
 pub mod menu_model;
@@ -266,6 +267,8 @@ pub struct UiState {
     pub jobs: jobs_window::JobsWindow,
     /// The "It didn't cut right..." helper.
     pub troubleshoot: troubleshoot::TroubleshootState,
+    /// The Materials window.
+    pub materials: materials_window::MaterialsWindowState,
 }
 
 /// What the unsaved-changes dialog asks about.
@@ -597,6 +600,12 @@ pub enum Action {
     ShowSettings,
     /// Open Manage machines (the Machines row in Settings).
     ManageMachines,
+    /// Open the Materials window (Window menu, Cmd+Shift+M, a picker's
+    /// "Browse materials...", the Job card, Settings, the troubleshooter),
+    /// with `select` picked when given.
+    OpenMaterials {
+        select: Option<String>,
+    },
     /// A preset save or delete, or a folder pick, from the Settings window.
     Profiles(profiles_window::Request),
     /// Open the About dialog (Help menu, macOS app menu).
@@ -1211,6 +1220,7 @@ impl FlatCraftApp {
             | Cmd::Close
             | Cmd::SendToFile
             | Cmd::Workspace(_)
+            | Cmd::Materials
             | Cmd::Help(_) => {}
         }
     }
@@ -3166,6 +3176,7 @@ impl FlatCraftApp {
             }
             Action::ShowSettings => self.ui.show_settings = true,
             Action::ManageMachines => self.ui.manage.show(),
+            Action::OpenMaterials { select } => self.ui.materials.show(select),
             Action::ToggleMachines => self.ui.machines.open = !self.ui.machines.open,
             Action::RememberEach(each) => {
                 let result = lock(&self.session).update_prefs(|p| p.rotate_each = each);
@@ -4607,6 +4618,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         }
         None => app.ui.export = None,
     }
+    // Over Settings and the troubleshooter when it opened from there.
+    app.materials_window(&ctx, snap.as_ref(), &mut actions);
     outcome::show(&ctx, &mut app.ui.outcome, &t, &mut actions);
     app.stop_question(&ctx);
     app.start_check_dialog(&ctx);
@@ -4769,7 +4782,7 @@ impl FlatCraftApp {
     }
 }
 
-/// A dialog that owns the keyboard is open: About, Settings, Trace, Rename, Export, unsaved changes,
+/// A dialog that owns the keyboard is open: About, Settings, Materials, Trace, Rename, Export, unsaved changes,
 /// the "How did it go?" question, the start check or the jobs list. The
 /// tool cards are not dialogs: the document stays usable behind them.
 pub fn modal_open(app: &FlatCraftApp) -> bool {
@@ -4798,6 +4811,7 @@ pub(crate) fn other_modal_open(ui: &UiState) -> bool {
         || ui.machines.stop.is_some()
         || ui.manage.open
         || ui.manage.remove.is_some()
+        || ui.materials.open
         || ui.home.discard.is_some()
 }
 

@@ -792,11 +792,15 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
             ui.end_row();
         }
     });
-    if let Some(id) = picked {
-        cx.run(
+    match picked {
+        Some(materials::Pick::Material(id)) => cx.run(
             "job.set_material",
             job::with_step(snap, json!({ "id": id })),
-        );
+        ),
+        Some(p @ materials::Pick::Browse) => {
+            cx.actions.extend(p.browse_action(&snap.step().material_id));
+        }
+        None => {}
     }
     let values = match (&snap.plotter, &snap.material) {
         (Some(p), Some(m)) => Some((p.clone(), m.clone())),

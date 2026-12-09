@@ -11,6 +11,7 @@ use flatcraft_core::numexpr::{Field, Kind};
 use serde_json::{Value, json};
 
 use super::super::calc::{self, Number};
+use super::super::icons::Icon;
 use super::super::prepare::{Eleven, Override, PrepareState, Snapshot};
 use super::super::rails::Dot;
 use super::super::settings::{
@@ -21,7 +22,10 @@ use super::super::settings::{WEED_LINES_HINTS, set_name};
 use super::super::settings_window::strategy_name;
 use super::super::theme::Tokens;
 use super::super::tools::Setting;
-use super::super::{Action, groups, materials, metrics, outcome};
+use super::super::{
+    Action, IconLook, groups, icon_button, icon_button_width, materials, materials_window, metrics,
+    outcome,
+};
 use super::blocks::{self, JobSummary, SourceValue};
 
 /// The ids of the Job panel's sections.
@@ -385,18 +389,49 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
                 run(actions, snap, "job.set_media", json!({ "id": id }));
             }
             let mut picked = None;
+            let mut browse = false;
             blocks::row(ui, "Material", &materials::picker_card(snap), None, |ui| {
-                let (r, p) = materials::picker(ui, snap, t);
-                picked = p;
-                r
+                // The picker, and the button that opens the material in
+                // the Materials window.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = metrics::SPACE_4;
+                    let button = icon_button_width(ui, IconLook::Boxed);
+                    let w = ui.available_width() - button - metrics::SPACE_4;
+                    let (r, p) = ui
+                        .allocate_ui(egui::vec2(w, ui.spacing().interact_size.y), |ui| {
+                            ui.set_width(w);
+                            materials::picker(ui, snap, t)
+                        })
+                        .inner;
+                    picked = p;
+                    browse = icon_button(
+                        ui,
+                        Icon::Layers,
+                        IconLook::Boxed,
+                        materials_window::text::OPEN_IN,
+                        materials_window::text::OPEN_IN_HINT,
+                        None,
+                    )
+                    .clicked();
+                    r
+                })
+                .inner
             });
-            if let Some(id) = picked {
-                run(
+            let current = &snap.step().material_id;
+            match picked {
+                Some(materials::Pick::Material(id)) => run(
                     actions,
                     snap,
                     "job.set_material",
                     with_step(snap, json!({ "id": id })),
-                );
+                ),
+                Some(p) => actions.extend(p.browse_action(current)),
+                None => {}
+            }
+            if browse {
+                actions.push(Action::OpenMaterials {
+                    select: Some(current.clone()),
+                });
             }
             materials::test_cut_hint(ui, snap, t, actions);
         },

@@ -169,6 +169,7 @@ pub fn show(
                 return;
             }
             let doc_id = snap.doc_id;
+            let material = snap.step().material_id.clone();
             let Some(list) = st.checklist(snap) else {
                 return;
             };
@@ -183,7 +184,7 @@ pub fn show(
                         if n > 0 {
                             ui.add_space(metrics::SPACE_8);
                         }
-                        if item_row(ui, n + 1, it, list, doc_id, t, actions) {
+                        if item_row(ui, n + 1, it, list, (doc_id, &material), t, actions) {
                             close = true;
                         }
                     }
@@ -196,15 +197,17 @@ pub fn show(
 }
 
 /// One item: number and title, the message (its card has the hint), the
-/// marker when it is the likely cause, then its buttons. Returns true when
-/// "Show me" (it leaves for Prepare) or Cut the test (it goes to Cut to
-/// send the test) was clicked, so the helper closes.
+/// marker when it is the likely cause, then its buttons (the force item
+/// also opens the job's `material` in the Materials window, over the
+/// helper). Returns true when "Show me" (it leaves for Prepare) or Cut
+/// the test (it goes to Cut to send the test) was clicked, so the helper
+/// closes.
 fn item_row(
     ui: &mut Ui,
     number: usize,
     it: &Item,
     list: &Checklist,
-    doc_id: u64,
+    (doc_id, material): (u64, &str),
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) -> bool {
@@ -234,7 +237,10 @@ fn item_row(
             RichText::new(format!("Cut on {}", super::outcome::day(&g.date))).color(t.text_dim),
         );
     }
-    let buttons = !it.fixes.is_empty() || !it.blocked.is_empty() || !it.object_ids.is_empty();
+    let buttons = !it.fixes.is_empty()
+        || !it.blocked.is_empty()
+        || !it.object_ids.is_empty()
+        || it.check == Check::Force;
     if !buttons {
         return false;
     }
@@ -273,6 +279,16 @@ fn item_row(
                 Some(&b.reason),
                 false,
             );
+        }
+        if it.check == Check::Force {
+            use super::materials_window::text::{TROUBLESHOOT_OPEN, TROUBLESHOOT_OPEN_HINT};
+            let r = ui.button(TROUBLESHOOT_OPEN);
+            card(&r, TROUBLESHOOT_OPEN, TROUBLESHOOT_OPEN_HINT, None, false);
+            if r.clicked() {
+                actions.push(Action::OpenMaterials {
+                    select: Some(material.to_string()),
+                });
+            }
         }
         if !it.object_ids.is_empty() {
             let r = ui.button("Show me");

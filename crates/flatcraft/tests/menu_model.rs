@@ -249,7 +249,7 @@ fn the_menus_and_their_items_come_in_order() {
     );
     assert_eq!(
         titles(&menu(&m, "window").entries),
-        ["Minimize", "Zoom", "-", "BringAllToFront"]
+        ["Materials", "-", "Minimize", "Zoom", "-", "BringAllToFront"]
     );
     assert_eq!(
         titles(&menu(&m, "help").entries),
@@ -1156,7 +1156,7 @@ fn effects(f: &Fixture) -> String {
     let requests = f.picker.requests.lock().unwrap().len();
     let revealed = f.revealed.0.lock().unwrap().len();
     format!(
-        "{doc} {docs} {requests} {revealed} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+        "{doc} {docs} {requests} {revealed} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
         a.ui.workspace,
         (
             p.rename.is_some(),
@@ -1175,6 +1175,7 @@ fn effects(f: &Fixture) -> String {
         ),
         a.ui.about.open,
         a.ui.troubleshoot.open,
+        a.ui.materials.open,
         a.ui.show_settings,
         (&a.ui.unsaved, &a.ui.export),
         a.ui.toasts.len(),
