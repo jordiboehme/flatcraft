@@ -459,8 +459,8 @@ jobs:
   # no built code: a fresh checkout for the scripts, the binaries from part
   # 1 as data, outside the checkout. With the Apple secrets:
   #   1. lipo merges the two binaries, the app is made and signed,
-  #   2. the DMG is made and signed,
-  #   3. the DMG is notarized once (that covers the app inside) and stapled.
+  #   2. the app is notarized and stapled,
+  #   3. the DMG is made from the stapled app, signed, notarized and stapled.
   # Signing uses a temporary keychain that the last step deletes.
   macos:
     name: build (macos-universal)
@@ -522,7 +522,7 @@ jobs:
           echo "CODESIGN_IDENTITY=$identity" >>"$GITHUB_ENV"
           echo "CODESIGN_KEYCHAIN=$KEYCHAIN" >>"$GITHUB_ENV"
 
-      - name: Make the app and the DMG
+      - name: Make the app
         env:
           THIRD_PARTY_LICENSES: ${{ runner.temp }}/licenses/THIRD-PARTY-LICENSES.txt
           BIN: ${{ runner.temp }}/bin
@@ -532,27 +532,52 @@ jobs:
             "$BIN/flatcraft-aarch64" "$BIN/flatcraft-x86_64" "$RUNNER_TEMP/universal/flatcraft"
           chmod +x "$RUNNER_TEMP/universal/flatcraft"
           bash .github/scripts/macos-app.sh app "$RUNNER_TEMP/universal/flatcraft" "$RUNNER_TEMP/app"
-          bash .github/scripts/macos-app.sh dmg "$RUNNER_TEMP/app/FlatCraft.app" "dist/$DMG"
 
-      # One submission: the DMG. Apple notarizes everything inside it, the
-      # app included, so the app passes Gatekeeper after it is copied out.
-      - name: Notarize and staple the DMG
+      # The App Store Connect API key, for both notarytool calls below.
+      - name: Set up notarization
         if: ${{ env.SIGN == 'true' }}
         env:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/asc-key.p8"
+          printf '%s\n' "$APPLE_API_KEY_P8" >"$key"
+          chmod 600 "$key"
+          echo "ASC_KEY=$key" >>"$GITHUB_ENV"
+
+      # The app gets its own ticket stapled, so its first launch needs no
+      # network, also when Homebrew copies it out of the DMG.
+      - name: Notarize and staple the app
+        if: ${{ env.SIGN == 'true' }}
+        env:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
           set -euo pipefail
-          export ASC_KEY="$RUNNER_TEMP/asc-key.p8"
-          printf '%s\n' "$APPLE_API_KEY_P8" >"$ASC_KEY"
-          chmod 600 "$ASC_KEY"
+          app="$RUNNER_TEMP/app/FlatCraft.app"
+          zip="$RUNNER_TEMP/FlatCraft-app.zip"
+          ditto -c -k --keepParent "$app" "$zip"
+          bash .github/scripts/notarize.sh "$zip"
+          rm -f "$zip"
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=4 "$app"
+
+      # Made from the stapled app, so the copy inside carries the ticket.
+      - name: Make the DMG
+        run: bash .github/scripts/macos-app.sh dmg "$RUNNER_TEMP/app/FlatCraft.app" "dist/$DMG"
+
+      - name: Notarize and staple the DMG
+        if: ${{ env.SIGN == 'true' }}
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
           bash .github/scripts/notarize.sh "dist/$DMG"
-          rm -f "$ASC_KEY"
           xcrun stapler staple "dist/$DMG"
           xcrun stapler validate "dist/$DMG"
           spctl --assess --type open --context context:primary-signature --verbose=4 "dist/$DMG"
-          spctl --assess --type execute --verbose=4 "$RUNNER_TEMP/app/FlatCraft.app"
 
       - name: Delete the signing keychain and the key
         if: ${{ always() }}

@@ -27,7 +27,7 @@ The asset names carry no version, so the website's links to `releases/latest/dow
 
 The secrets are environment secrets of the GitHub environment `release` (Settings > Environments > release). Only main and `v*` tags may use that environment.
 
-Only three jobs declare `environment: release`: `prepare` (it checks that the secrets are there), `macos` (signing and notarization) and `cask` (the tap token). Every job that runs `cargo build` (and so runs build scripts and proc macros of the dependencies) has no secret: `windows`, `linux`, `licenses` and `macos-build`. The `macos` job builds nothing and runs no built code. It checks out a fresh tree for the scripts and gets the two Mac binaries from `macos-build` as an artifact, outside the checkout. Then it merges them with lipo, makes and signs the app, makes and signs the DMG, notarizes the DMG once and staples it.
+Only three jobs declare `environment: release`: `prepare` (it checks that the secrets are there), `macos` (signing and notarization) and `cask` (the tap token). Every job that runs `cargo build` (and so runs build scripts and proc macros of the dependencies) has no secret: `windows`, `linux`, `licenses` and `macos-build`. The `macos` job builds nothing and runs no built code. It checks out a fresh tree for the scripts and gets the two Mac binaries from `macos-build` as an artifact, outside the checkout. Then it merges them with lipo, makes and signs the app, notarizes and staples the app, makes the DMG from the stapled app, and signs, notarizes and staples the DMG. That is two waits for Apple's notary service. The app carries its own ticket, so its first launch needs no network, also after Homebrew copies it out of the DMG.
 
 A tag build also checks that the tagged commit is on main. That catches a tag on a feature branch by mistake. To make sure nobody else can push a `v*` tag, add a tag ruleset (Settings > Rules > Rulesets, target `refs/tags/v*`) that restricts creation, update and deletion, with only the admin allowed to bypass.
 
@@ -66,7 +66,7 @@ gh run watch
 
 A run from any other branch fails at once. When `release-notes/v<version>.md` is missing, the rehearsal warns, since a tag would fail there.
 
-To check the Mac app on your own Mac, download the DMG from the run, open it and start FlatCraft. A notarized app opens without a warning. `spctl --assess --type open --context context:primary-signature -v <dmg>` should say "accepted".
+To check the Mac app on your own Mac, download the DMG from the run, open it and start FlatCraft. A notarized app opens without a warning. `spctl --assess --type open --context context:primary-signature -v <dmg>` should say "accepted", and so should `spctl --assess --type execute -v /Applications/FlatCraft.app`. `xcrun stapler validate` works on both.
 
 ## Release
 
@@ -84,7 +84,7 @@ To check the Mac app on your own Mac, download the DMG from the run, open it and
 The tag run then:
 
 1. checks that the tag is `v` plus the version in `Cargo.toml`, that the tagged commit is on main, that the notes file exists and that every secret is set;
-2. builds and packs every platform, signs the Mac app and the DMG and notarizes the DMG;
+2. builds and packs every platform, signs, notarizes and staples the Mac app, then the DMG;
 3. writes `SHA256SUMS`;
 4. creates the GitHub release with the notes file as its body;
 5. starts the Pages workflow, so the website shows the new version;
