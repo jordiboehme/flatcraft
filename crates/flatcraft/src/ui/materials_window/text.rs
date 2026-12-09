@@ -438,16 +438,34 @@ pub fn axis_machine_speed(short: &str) -> String {
 pub fn axis_machine_speed_hint(short: &str) -> String {
     format!("The same speed in the {short}'s own numbers, the ones the job sets.")
 }
+/// The values in a mark's label: the machine's numbers with its word for
+/// force ("speed 5, force 10"), or grams and mm/s ("about 50 mm/s, 70 g").
+pub fn machine_values(speed: u8, word: &str, force: u8) -> String {
+    format!("speed {speed}, {word} {force}")
+}
+pub fn physical_values(mm_s: f64, grams: f64) -> String {
+    format!("about {mm_s:.0} mm/s, {grams:.0} g")
+}
 /// The labels of the marks.
-pub fn start_here(speed: u8, force: u8, confidence: &str) -> String {
-    format!("Start here: speed {speed}, force {force} · {confidence}")
+pub fn start_here(values: &str, confidence: &str) -> String {
+    format!("Start here: {values} · {confidence}")
 }
-pub fn your_setting_mark(speed: u8, force: u8) -> String {
-    format!("Your setting: speed {speed}, force {force}")
+pub fn your_setting_mark(values: &str) -> String {
+    format!("Your setting: {values}")
 }
-pub fn start_value(speed: u8, force: u8) -> String {
-    format!("Start value: speed {speed}, force {force}")
+pub fn start_value(values: &str) -> String {
+    format!("Start value: {values}")
 }
+/// The line under an empty graph's corner: cuts that have no place on it.
+pub fn unplaced(n: usize) -> String {
+    let (cuts, are) = if n == 1 {
+        ("cut is", "It is")
+    } else {
+        ("cuts are", "They are")
+    };
+    format!("{n} {cuts} not on the graph. {are} in Cuts on the right.")
+}
+pub const UNPLACED_HINT: &str = "Some cuts have no spot on the graph: a cut rated something else is not about force, and a cut from another machine without its speed in mm/s has no place across. The Cuts list on the right has them all.";
 /// The cards of the marks that are not cuts.
 pub const START_HERE_TITLE: &str = "Start here";
 pub const START_HERE_HINT: &str = "FlatCraft's suggestion for your next cut, from every rated cut it knows. The ring with a dot is the bullseye.";

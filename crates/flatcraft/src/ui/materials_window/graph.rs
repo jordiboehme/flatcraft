@@ -248,7 +248,13 @@ pub fn mark_style(mark: Mark, trust: Trust) -> MarkStyle {
         Mark::TooShallow => cut(Glyph::TriangleUp),
         Mark::TooDeep => cut(Glyph::TriangleDown),
         Mark::Start => style(Glyph::Diamond, Fill::Outline, metrics::ICON_SMALL),
-        Mark::StartHere => style(Glyph::RingDot, Fill::Outline, metrics::ICON_SMALL),
+        // A grid step larger, so the ring shows around Your setting's
+        // square when both sit on one spot.
+        Mark::StartHere => style(
+            Glyph::RingDot,
+            Fill::Outline,
+            metrics::ICON_SMALL + metrics::GRID,
+        ),
         Mark::YourSetting => style(Glyph::Square, Fill::Solid, metrics::ICON_SMALL),
     }
 }
@@ -424,6 +430,10 @@ pub struct Drawn {
     pub label: String,
     /// Drawn dimmed: another pool, or left out of the fit.
     pub dim: bool,
+    /// Its shape, fill and size.
+    pub style: MarkStyle,
+    /// The colour it was painted in (transparent until drawn).
+    pub colour: Color32,
 }
 
 /// The graph's view and what it drew last frame.
@@ -677,10 +687,39 @@ struct Placed {
     cut: Option<CutPoint>,
 }
 
-/// The marks of one material.
-fn marks_of(d: &Detail, inp: &Input) -> Vec<Placed> {
+/// The values of a mark that is not a cut, as its label says them: the
+/// machine's numbers ("speed 5, force 10") in its units, else "about 50
+/// mm/s, 70 g".
+fn values_text(
+    conv: Option<&Conv>,
+    units: Units,
+    speed: u8,
+    force: u8,
+    plot: (f64, f64),
+) -> String {
+    match units {
+        Units::Machine => {
+            text::machine_values(speed, conv.map_or("force", |c| c.word.as_str()), force)
+        }
+        Units::GramsMmS => text::physical_values(plot.0, plot.1.exp()),
+    }
+}
+
+/// The marks of material `d` on the machine of `conv`, labelled in
+/// `units` (not yet on the screen), and how many of its cuts have no
+/// place on the graph: rated "something else", or cut on another model
+/// without a speed in mm/s (tests).
+#[doc(hidden)]
+pub fn marks(d: &Detail, conv: Option<&Conv>, units: Units) -> (Vec<Drawn>, usize) {
+    let (placed, unplaced) = marks_of(d, conv, units);
+    (placed.into_iter().map(|p| p.drawn).collect(), unplaced)
+}
+
+/// The marks of one material and the count of its cuts not on the graph.
+fn marks_of(d: &Detail, conv: Option<&Conv>, units: Units) -> (Vec<Placed>, usize) {
     let id = d.material.id.clone();
     let mut out = Vec::new();
+    let mut unplaced = 0;
     let mut push = |mark, trust, plot: (f64, f64), label: String, dim, title, hint, cut| {
         out.push(Placed {
             drawn: Drawn {
@@ -691,6 +730,8 @@ fn marks_of(d: &Detail, inp: &Input) -> Vec<Placed> {
                 plot,
                 label,
                 dim,
+                style: mark_style(mark, trust.unwrap_or(Trust::Own)),
+                colour: Color32::TRANSPARENT,
             },
             title,
             hint,
@@ -698,37 +739,51 @@ fn marks_of(d: &Detail, inp: &Input) -> Vec<Placed> {
         });
     };
     // The start value that came with it, on this machine model.
-    if let Some(c) = inp.conv
+    if let Some(c) = conv
         && let Some(s) = d.material.start.iter().find(|s| s.machine == c.model)
-        && let Some(p) = mapped(inp.conv, s.speed, s.force)
+        && let Some(p) = mapped(conv, s.speed, s.force)
     {
         push(
             Mark::Start,
             None,
             p,
-            text::start_value(s.speed, s.force),
+            text::start_value(&values_text(conv, units, s.speed, s.force, p)),
             false,
             text::START_VALUE_TITLE,
             text::START_VALUE_HINT.to_string(),
             None,
         );
     }
+    if let SettingState::Active(s) = &d.setting
+        && let Some(p) = mapped(conv, s.speed, s.force)
+    {
+        push(
+            Mark::YourSetting,
+            None,
+            p,
+            text::your_setting_mark(&values_text(conv, units, s.speed, s.force, p)),
+            false,
+            text::SETTING_TITLE,
+            text::SETTING_HINT.to_string(),
+            None,
+        );
+    }
     // Start here: the suggestion of the main pool.
     if let Some((_, Some(s))) = d.pools.first() {
         let speed = s.speed_mm_s.or_else(|| {
-            inp.conv
-                .and_then(|c| c.speed.as_ref())
+            conv.and_then(|c| c.speed.as_ref())
                 .map(|m| m.forward(f64::from(s.speed)).value)
         });
         if let Some(v) = speed
             && s.grams > 0.0
         {
             let word = text::confidence(s.confidence.word(), s.counts.total, s.counts.own);
+            let p = (v, s.grams.ln());
             push(
                 Mark::StartHere,
                 None,
-                (v, s.grams.ln()),
-                text::start_here(s.speed, s.force, &word),
+                p,
+                text::start_here(&values_text(conv, units, s.speed, s.force, p), &word),
                 false,
                 text::START_HERE_TITLE,
                 text::START_HERE_HINT.to_string(),
@@ -736,33 +791,21 @@ fn marks_of(d: &Detail, inp: &Input) -> Vec<Placed> {
             );
         }
     }
-    if let SettingState::Active(s) = &d.setting
-        && let Some(p) = mapped(inp.conv, s.speed, s.force)
-    {
-        push(
-            Mark::YourSetting,
-            None,
-            p,
-            text::your_setting_mark(s.speed, s.force),
-            false,
-            text::SETTING_TITLE,
-            text::SETTING_HINT.to_string(),
-            None,
-        );
-    }
-    let short = inp.conv.map_or("", |c| c.short.as_str());
+    let short = conv.map_or("", |c| c.short.as_str());
     for c in &d.cuts {
         let Some(mark) = Mark::of(c.raw.result) else {
+            unplaced += 1;
             continue;
         };
         // A cut of another model without its mm/s has no place across.
         let mm_s = c.mm_s.or_else(|| {
             (!c.translated)
-                .then(|| inp.conv.and_then(|v| v.speed.as_ref()))
+                .then(|| conv.and_then(|v| v.speed.as_ref()))
                 .flatten()
                 .map(|m| m.forward(f64::from(c.raw.speed)).value)
         });
         let (Some(v), Some(g)) = (mm_s, c.grams.filter(|g| *g > 0.0)) else {
+            unplaced += 1;
             continue;
         };
         let label = hover_text(c, short);
@@ -783,7 +826,7 @@ fn marks_of(d: &Detail, inp: &Input) -> Vec<Placed> {
             Some(c.clone()),
         );
     }
-    out
+    (out, unplaced)
 }
 
 /// The right-click menu of a cut: leave it out (own), delete it (added
@@ -869,11 +912,8 @@ pub(super) fn show(
     } else {
         metrics::SPACE_8
     };
-    let top = if machine_speed.is_some() {
-        metrics::GRAPH_AXIS
-    } else {
-        metrics::ROW
-    };
+    // Room for the titles' line (and the machine's speed numbers).
+    let top = metrics::GRAPH_AXIS;
     let plot = Rect::from_min_max(
         outer.min + vec2(metrics::GRAPH_AXIS, top),
         outer.max - vec2(right, metrics::GRAPH_AXIS),
@@ -884,8 +924,11 @@ pub(super) fn show(
 
     // The marks of the shown materials, in plot coordinates.
     let mut marks: Vec<Placed> = Vec::new();
+    let mut unplaced = 0;
     for d in &inp.shown {
-        marks.extend(marks_of(d, inp));
+        let (m, n) = marks_of(d, inp.conv, inp.units);
+        marks.extend(m);
+        unplaced += n;
     }
 
     // The view: fitted on the first frame, for another machine, or after
@@ -943,7 +986,8 @@ pub(super) fn show(
     }
     g.view = Some(view);
 
-    let accent = ui.visuals().selection.bg_fill;
+    // The selection's ink, opaque (its fill is see-through).
+    let accent = ui.visuals().selection.stroke.color;
     let painter = ui.painter().with_clip_rect(outer);
     let inner = ui.painter().with_clip_rect(plot);
     let hair = |c| Stroke::new(metrics::HAIRLINE, c);
@@ -971,7 +1015,7 @@ pub(super) fn show(
     }
     let span = view.speed.1 - view.speed.0;
     let step = nice_steps()
-        .find(|s| s / span * f64::from(plot.width()) >= f64::from(metrics::GRAPH_AXIS))
+        .find(|s| s / span * f64::from(plot.width()) >= f64::from(metrics::ROW))
         .unwrap_or(span);
     let mut v = (view.speed.0 / step).ceil() * step;
     while v <= view.speed.1 {
@@ -998,7 +1042,8 @@ pub(super) fn show(
     caption(
         ui,
         &painter,
-        pos2(outer.left(), plot.top() - metrics::SPACE_4),
+        // On the titles' line, above the top axis's numbers.
+        pos2(outer.left(), plot.top() - metrics::SPACE_24),
         egui::Align2::LEFT_BOTTOM,
         text::AXIS_FORCE,
         text::AXIS_FORCE_HINT,
@@ -1168,8 +1213,8 @@ pub(super) fn show(
         } else {
             t.text
         };
-        let style = mark_style(m.drawn.mark, m.drawn.trust.unwrap_or(Trust::Own));
-        paint_mark(&inner, at, style, colour);
+        m.drawn.colour = colour;
+        paint_mark(&inner, at, m.drawn.style, colour);
         // Start here's label above the mark, Your setting's below, so
         // the two never cover each other when they sit on one spot; on
         // the right half they read to the left of the mark.
@@ -1206,22 +1251,32 @@ pub(super) fn show(
         g.drawn.push(m.drawn);
     }
 
-    // Nothing cut yet: say so (an export machine has no numbers at all).
-    if !any_cut {
-        let line = if inp.export {
-            text::EXPORT_NO_VALUES
+    // Nothing cut yet: say so (an export machine has no numbers at all);
+    // and count the cuts that have no place here.
+    let empty = (!any_cut).then(|| {
+        if inp.export {
+            text::EXPORT_NO_VALUES.to_string()
         } else {
-            text::NO_CUTS
-        };
+            text::NO_CUTS.to_string()
+        }
+    });
+    let lines: Vec<(String, String)> = empty
+        .map(|l| (l.clone(), l))
+        .into_iter()
+        .chain((unplaced > 0).then(|| (text::unplaced(unplaced), text::UNPLACED_HINT.to_string())))
+        .collect();
+    if !lines.is_empty() {
         ui.scope_builder(
             egui::UiBuilder::new().max_rect(plot.shrink(metrics::SPACE_8)),
             |ui| {
-                let l = ui.add(
-                    egui::Label::new(RichText::new(line).color(t.text_dim))
-                        .wrap()
-                        .selectable(false),
-                );
-                card(&l, text::PLOT_TITLE, line, None, false);
+                for (line, hint) in &lines {
+                    let l = ui.add(
+                        egui::Label::new(RichText::new(line).color(t.text_dim))
+                            .wrap()
+                            .selectable(false),
+                    );
+                    card(&l, text::PLOT_TITLE, hint, None, false);
+                }
             },
         );
     }

@@ -583,3 +583,165 @@ fn clicking_an_envelope_or_a_dot_selects_its_material() {
     click_at(&mut h, at);
     assert_eq!(st(&h).selected.as_deref(), Some(vinyl));
 }
+
+// ---------------------------------------------------------------- fix round 1
+
+/// Saves speed 5, force 10 as the setting of copy paper.
+fn paper_setting(s: &SharedSession) {
+    let m = file_output(s);
+    s.lock()
+        .unwrap()
+        .save_as_my_setting(
+            "copy-paper",
+            &m,
+            CutValues {
+                speed: 5,
+                force: 10,
+                passes: 1,
+                blade_depth: None,
+            },
+        )
+        .unwrap();
+}
+
+fn label_of(h: &AppHarness, mark: Mark) -> String {
+    st(h)
+        .graph_points()
+        .iter()
+        .find(|d| d.mark == mark)
+        .unwrap_or_else(|| panic!("no {mark:?}"))
+        .label
+        .clone()
+}
+
+#[test]
+fn pinned_marks_use_an_opaque_accent() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    add_paper(&s, 10, Through::Yes);
+    let mut h = tall(&dir, &s);
+    open_graph(&mut h, Some("copy-paper"));
+    let plain = cuts_of(&h, "copy-paper")[0].colour;
+    h.get_by_role_and_label(Role::Button, text::PIN).click();
+    h.run_plan();
+    st_mut(&mut h).selected = Some("adhesive-vinyl-permanent".into());
+    h.run_plan();
+    h.run_plan();
+    let pinned = cuts_of(&h, "copy-paper")[0].colour;
+    assert_ne!(pinned, plain, "the pinned material stands out");
+    assert_eq!(pinned.a(), 255, "the accent is ink, not a see-through fill");
+    assert_eq!(plain.a(), 255);
+}
+
+#[test]
+fn mark_labels_follow_the_units_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    paper_setting(&s);
+    let mut h = tall(&dir, &s);
+    open_graph(&mut h, Some("copy-paper"));
+    // The machine's numbers, with its word for force.
+    assert_eq!(
+        label_of(&h, Mark::YourSetting),
+        "Your setting: speed 5, force 10"
+    );
+    assert!(label_of(&h, Mark::StartHere).starts_with("Start here: speed "));
+    // Grams and mm/s: the labels say them too.
+    h.get_by_role_and_label(Role::Button, text::GRAMS).click();
+    h.run_plan();
+    h.run_plan();
+    for mark in [Mark::YourSetting, Mark::StartHere] {
+        let l = label_of(&h, mark);
+        assert!(l.contains(": about ") && l.contains(" mm/s, "), "{l}");
+        assert!(!l.contains("speed ") && !l.contains("force "), "{l}");
+    }
+    let set = label_of(&h, Mark::YourSetting);
+    assert!(
+        h.query_all_by_label_contains(&set).next().is_some(),
+        "{set}"
+    );
+}
+
+#[test]
+fn machine_axes_go_away_in_grams_and_mm_s() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open_graph(&mut h, Some("copy-paper"));
+    let force = text::axis_machine_force("Cameo 2", "force");
+    let speed = text::axis_machine_speed("Cameo 2");
+    assert!(h.query_by_label(&force).is_some(), "{force}");
+    assert!(h.query_by_label(&speed).is_some(), "{speed}");
+    h.get_by_role_and_label(Role::Button, text::GRAMS).click();
+    h.run_plan();
+    h.run_plan();
+    assert!(h.query_by_label(&force).is_none());
+    assert!(h.query_by_label(&speed).is_none());
+    assert!(h.query_by_label(text::AXIS_FORCE).is_some());
+    assert!(h.query_by_label(text::AXIS_SPEED).is_some());
+}
+
+#[test]
+fn a_translated_cut_is_dashed_and_smaller_and_unplaced_cuts_are_counted() {
+    use flatcraft::ui::materials_window::list::{Conv, Units};
+    use flatcraft_materials::mapping::Mapping;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    add_paper(&s, 10, Through::Yes);
+    let m = file_output(&s);
+    let g = s.lock().unwrap();
+    let mut d = flatcraft_engine::materials::detail(&g, "copy-paper", Some(&m)).unwrap();
+    let file = g.materials.data.machine("silhouette-cameo-2").unwrap();
+    let force = file.force.as_ref().unwrap();
+    let conv = Conv {
+        model: file.id.clone(),
+        short: file.short_name().to_string(),
+        force: Mapping::force(force).ok(),
+        speed: file.speed.as_ref().and_then(|a| Mapping::speed(a).ok()),
+        word: force.word.clone(),
+        range: force.range,
+    };
+    drop(g);
+    let own = d.cuts[0].clone();
+    // A cut of another model with its mm/s: on the graph, dashed and smaller.
+    let mut other = own.clone();
+    other.translated = true;
+    other.machine_model = "Cameo 4".into();
+    other.mm_s = Some(40.0);
+    // Without its mm/s, and one rated something else: not on the graph.
+    let mut lost = other.clone();
+    lost.mm_s = None;
+    let mut else_ = own.clone();
+    else_.raw.result = CutResult::Other;
+    d.cuts.extend([other, lost, else_]);
+    let (drawn, unplaced) = graph::marks(&d, Some(&conv), Units::Machine);
+    let cuts: Vec<&Drawn> = drawn.iter().filter(|x| x.trust.is_some()).collect();
+    assert_eq!(cuts.len(), 2);
+    let tr = cuts
+        .iter()
+        .find(|x| x.trust == Some(Trust::Translated))
+        .unwrap();
+    assert_eq!(tr.style.fill, Fill::Dashed);
+    assert_eq!(tr.style.size, metrics::GRAPH_MARK_SMALL);
+    let mine = cuts.iter().find(|x| x.trust == Some(Trust::Own)).unwrap();
+    assert_eq!(
+        (mine.style.fill, mine.style.size),
+        (Fill::Solid, metrics::ICON_SMALL)
+    );
+    assert_eq!(unplaced, 2);
+    assert_eq!(
+        text::unplaced(2),
+        "2 cuts are not on the graph. They are in Cuts on the right."
+    );
+    assert_eq!(
+        text::unplaced(1),
+        "1 cut is not on the graph. It is in Cuts on the right."
+    );
+}
+
+#[test]
+fn days_read_as_words() {
+    assert_eq!(text::day_words("2026-12-03"), "3 Dec 2026");
+    assert_eq!(text::day_words("2026-13-03"), "2026-13-03");
+    assert_eq!(text::day_words("soon"), "soon");
+}

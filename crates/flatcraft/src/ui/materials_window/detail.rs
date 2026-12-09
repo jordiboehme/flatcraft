@@ -240,7 +240,7 @@ pub(super) fn detail_panel(
                 );
                 line(
                     ui,
-                    &text::setting_from(&outcome::day(&s.at)),
+                    &text::setting_from(&text::day_words(&outcome::day(&s.at))),
                     t.text_dim,
                     text::SETTING_TITLE,
                     text::SETTING_HINT,
@@ -770,7 +770,10 @@ fn cut_line(p: &Panel, c: &CutPoint) -> String {
 fn cut_hint(c: &CutPoint) -> String {
     let mut s = text::CUT_HINT.to_string();
     if let (Some(at), Some(m)) = (&c.at, &c.machine_name) {
-        s.push_str(&format!(" Cut on {} on {m}.", outcome::day(at)));
+        s.push_str(&format!(
+            " Cut on {} on {m}.",
+            text::day_words(&outcome::day(at))
+        ));
     }
     if let Some(g) = c.grams {
         s.push_str(&format!(" About {g:.0} g."));

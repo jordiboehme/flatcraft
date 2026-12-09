@@ -892,7 +892,9 @@ fn the_detail_shows_setting_suggestion_range_and_word() {
         h.query_all_by_label("speed 5 · force 10 · 1 pass").count() >= 1,
         "the setting's values"
     );
-    h.get_by_label(&text::setting_from(&flatcraft::ui::outcome::day(&set.at)));
+    h.get_by_label(&text::setting_from(&text::day_words(
+        &flatcraft::ui::outcome::day(&set.at),
+    )));
     // Side by side with FlatCraft's suggestion, its range, word and count.
     let sug = d.pools[0].1.clone().unwrap();
     h.get_by_role_and_label(Role::Button, text::SUGGESTS_TITLE);
@@ -1404,7 +1406,7 @@ fn every_detail_action_has_its_card() {
         text::other_machine("My Cameo", "File Output"),
         text::cut_elsewhere("My Cameo"),
         text::heading_hint("My Cameo"),
-        text::setting_from("2026-12-03"),
+        text::setting_from(&text::day_words("2026-12-03")),
         text::range("8", "11"),
         text::linked("My vinyl"),
         text::saved_setting("Vellum"),
