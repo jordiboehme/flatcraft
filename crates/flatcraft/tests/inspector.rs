@@ -94,8 +94,9 @@ fn job_line_shows_plotter_material_mat_strategy() {
         );
     });
     let sn = snap(&mut h);
+    // The machine by its own name, as the Machine row says.
     let (plotter, material, mat) = (
-        sn.plotter.as_ref().unwrap().name.clone(),
+        flatcraft::ui::cut_bar::machine_name(&sn),
         sn.material.as_ref().unwrap().name.clone(),
         sn.mat.as_ref().unwrap().name.clone(),
     );
@@ -608,11 +609,12 @@ fn job_line_always_paints_the_mat_and_the_strategy() {
         let mat = sn.mat.as_ref().unwrap().name.clone();
         assert!(texts.contains(&mat), "{texts:?}");
         assert!(texts.contains(&"Quality".to_string()), "{texts:?}");
-        // A USB plotter shows its model, File Output the word File.
+        // A USB plotter (no machine of yours) shows its model, File
+        // Output your machine's own name.
         let short = if plotter == "silhouette-cameo-2" {
             "Cameo 2"
         } else {
-            job::FILE_SHORT
+            "File Output"
         };
         assert!(texts.contains(&short.to_string()), "{texts:?}");
         // A long material shows its short name, never cut off in the
@@ -641,7 +643,7 @@ fn job_line_always_paints_the_mat_and_the_strategy() {
         // The full text stays in the name (and the card).
         let name = job_line(&h).accesskit_node().label().unwrap_or_default();
         assert!(name.contains("Cardstock (heavy)"), "{name}");
-        let full = &sn.plotter.as_ref().unwrap().name;
+        let full = flatcraft::ui::cut_bar::machine_name(&sn);
         assert!(name.contains(full.as_str()), "{name}");
     }
 }
@@ -2223,6 +2225,11 @@ fn prepare_lists_your_machines_like_the_cut_bar() {
         painted_text(&h, "Mum's Cricut"),
         "the row shows the machine's own name"
     );
+    // The job line above it names the machine too, never the preset.
+    let sn = snap(&mut h);
+    let line = job::summary(&sn, flatcraft::ui::rails::job_dot(&sn, None), false);
+    assert_eq!(line.plotter, "Mum's Cricut");
+    assert!(line.plotter_short.is_none(), "{:?}", line.plotter_short);
     // Picking File Output by its name sends the job there, as the Cut
     // bar does.
     h.get_by_label("Machine").click();

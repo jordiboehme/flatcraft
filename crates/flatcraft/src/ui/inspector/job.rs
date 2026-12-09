@@ -120,12 +120,21 @@ pub const SETTINGS: [(&str, &str); 16] = [
 /// The job line's summary of `snap`, with the state dot `dot`; `open`
 /// says the Job panel shows over a selection.
 pub fn summary(snap: &Snapshot, dot: Dot, open: bool) -> JobSummary {
-    JobSummary {
-        plotter: snap
+    // The machine by its own name, as the Machine row and the Cut bar
+    // say; a preset's short name only when no machine of yours is picked
+    // (a simulator).
+    let mine = snap.choice.machine.is_some()
+        && snap
             .plotter
             .as_ref()
-            .map_or(snap.job.plotter_id.clone(), |p| p.name.clone()),
-        plotter_short: snap.plotter.as_ref().and_then(plotter_short),
+            .is_none_or(|p| p.transport != flatcraft_device::TransportSpec::Simulator);
+    JobSummary {
+        plotter: super::super::cut_bar::machine_name(snap),
+        plotter_short: if mine {
+            None
+        } else {
+            snap.plotter.as_ref().and_then(plotter_short)
+        },
         material: snap
             .material
             .as_ref()
