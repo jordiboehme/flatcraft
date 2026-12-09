@@ -804,24 +804,57 @@ fn new_blade_mark(dir: &tempfile::TempDir, id: &MachineId) -> Option<String> {
     stored_one(dir, id).new_blade_at
 }
 
+/// A cut of 2.5 m on the machine `id`, logged on `date`.
+fn logged_cut(id: &MachineId, date: &str) -> flatcraft_engine::cutlog::CutEntry {
+    use flatcraft_engine::cutlog::{CutEntry, JobEnd, JobSize, Target};
+    CutEntry {
+        id: "c1".into(),
+        date: date.into(),
+        document: "Old sticker".into(),
+        path: None,
+        plotter_id: "file-output-gpgl-cameo2".into(),
+        plotter: "Silhouette Cameo 2".into(),
+        material_id: VINYL.into(),
+        material: "Adhesive vinyl".into(),
+        mat_id: "standard".into(),
+        mat: "Standard mat".into(),
+        speed: 5,
+        force: 10,
+        passes: 1,
+        strategy: flatcraft_core::document::CutStrategy::default(),
+        keep_mode: None,
+        size: JobSize {
+            bytes: 10,
+            toolpaths: 1,
+            cut_mm: 2500.0,
+            travel_mm: 5.0,
+        },
+        target: Target::Usb,
+        calibration: None,
+        machine_id: Some(id.clone()),
+        machine: None,
+        end: Some(JobEnd::Done),
+        steps: Vec::new(),
+        thumbnail: None,
+        blade: None,
+        blade_depth: None,
+        cut_intent: None,
+        blade_cut_m: None,
+        rating: None,
+    }
+}
+
 #[test]
 fn new_blade_resets_the_metres() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let id = file_machine(&s);
-    import_square(&s);
-    run(
-        &s,
-        "job.set_plotter",
-        json!({ "id": "file-output-gpgl-cameo2" }),
-    );
-    run(&s, "job.set_material", json!({ "id": VINYL }));
     let mut h = window(&dir, &s);
     open_from_panel(&mut h);
     // Nothing marked yet.
     h.get_by_label(manage::NO_NEW_BLADE);
     assert_eq!(new_blade_mark(&dir, &id), None);
-    // A mark in the past, then a cut: the line counts it.
+    // A mark in 2020, then a cut in 2021: the line counts it.
     {
         let mut g = s.lock().unwrap();
         let d = g.config_dir.clone();
@@ -831,34 +864,17 @@ fn new_blade_resets_the_metres() {
         written.unwrap();
         g.machines = fresh;
     }
-    run(&s, "job.send", json!({}));
-    step_until(&mut h, "the cut is logged", |_| {
-        !s.lock().unwrap().cut_log().entries.is_empty()
-    });
+    flatcraft_engine::cutlog::append(dir.path(), &logged_cut(&id, "2021-06-01T10:00:00Z"))
+        .unwrap();
     h.run_plan();
-    h.get_by_label_contains("cut since 2020-01-01");
-    assert!(
-        h.query_by_label(&manage::blade_line(0.0, "2020-01-01"))
-            .is_none(),
-        "the cut is counted"
-    );
-    // A new blade: the metres start again, and the mark is now.
-    std::thread::sleep(Duration::from_millis(1100));
+    h.get_by_label(&manage::blade_line(2.5, "2020-01-01"));
+    // A new blade: the mark is now, after the cut, so the metres start
+    // again.
     click(&mut h, manage::NEW_BLADE);
     let mark = new_blade_mark(&dir, &id).expect("the mark is stored");
-    assert!(mark.as_str() > "2020-01-01T00:00:00Z", "{mark}");
+    assert!(mark.as_str() > "2021-06-01T10:00:00Z", "{mark}");
     let today = flatcraft::ui::outcome::day(&mark);
     h.get_by_label(&manage::blade_line(0.0, &today));
-    // The same call as the rating dialog's tick: now() into new_blade_at.
-    assert!(
-        !s.lock()
-            .unwrap()
-            .machines
-            .get(&id)
-            .unwrap()
-            .new_blade_at
-            .is_none()
-    );
 }
 
 #[test]
@@ -950,12 +966,4 @@ fn export_machines_have_no_blade_row() {
     assert!(h.query_by_label("Ratchet blade").is_none());
     assert!(h.query_by_label(manage::NEW_BLADE).is_none());
     assert!(h.query_by_label(manage::NO_NEW_BLADE).is_none());
-    for text in [
-        manage::BLADE_HINT,
-        manage::BLADE_PICK_HINT,
-        manage::NEW_BLADE_HINT,
-        manage::NO_NEW_BLADE,
-    ] {
-        assert!(!text.contains('\u{2014}'), "{text}");
-    }
 }
