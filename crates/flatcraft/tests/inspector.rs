@@ -610,11 +610,11 @@ fn job_line_always_paints_the_mat_and_the_strategy() {
         assert!(texts.contains(&mat), "{texts:?}");
         assert!(texts.contains(&"Quality".to_string()), "{texts:?}");
         // A USB plotter (no machine of yours) shows its model, File
-        // Output your machine's own name.
+        // Output the start of its name, File.
         let short = if plotter == "silhouette-cameo-2" {
             "Cameo 2"
         } else {
-            "File Output"
+            job::FILE_SHORT
         };
         assert!(texts.contains(&short.to_string()), "{texts:?}");
         // A long material shows its short name, never cut off in the

@@ -121,20 +121,18 @@ pub const SETTINGS: [(&str, &str); 16] = [
 /// says the Job panel shows over a selection.
 pub fn summary(snap: &Snapshot, dot: Dot, open: bool) -> JobSummary {
     // The machine by its own name, as the Machine row and the Cut bar
-    // say; a preset's short name only when no machine of yours is picked
-    // (a simulator).
-    let mine = snap.choice.machine.is_some()
-        && snap
-            .plotter
-            .as_ref()
-            .is_none_or(|p| p.transport != flatcraft_device::TransportSpec::Simulator);
+    // say. The preset's short name only when it is the start of that name
+    // ("File" for "File Output"), so a short line never names the preset
+    // instead of your machine ("Mum's Cricut" stays itself).
+    let name = super::super::cut_bar::machine_name(snap);
+    let short = snap
+        .plotter
+        .as_ref()
+        .and_then(plotter_short)
+        .filter(|s| name.starts_with(s.as_str()) || snap.choice.machine.is_none());
     JobSummary {
-        plotter: super::super::cut_bar::machine_name(snap),
-        plotter_short: if mine {
-            None
-        } else {
-            snap.plotter.as_ref().and_then(plotter_short)
-        },
+        plotter: name,
+        plotter_short: short,
         material: snap
             .material
             .as_ref()
