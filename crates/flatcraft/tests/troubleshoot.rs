@@ -345,23 +345,42 @@ fn the_last_good_cut_shows_with_its_day() {
     h.get_by_label("Last good cut with this material: force 14, 2 passes, speed 5.");
     let e = &cutlog::read(dir.path()).entries[0];
     h.get_by_label(&format!("Cut on {}", flatcraft::ui::outcome::day(&e.date)));
-    h.get_by_role_and_label(Role::Button, "Use these settings")
-        .click();
+    // The thumbs up made these values "Your setting": the job already
+    // cuts with them, so the button rests, and its card says why.
+    let label = "Use these settings";
+    h.get_by_role_and_label(Role::Button, label).scroll_to_me();
     h.run_plan();
-    // The thumbs up made these values "Your setting", so the job cuts with
-    // them, with or without overrides.
-    let g = s.lock().unwrap();
-    let doc = &g.doc().document;
-    let step = doc.job.primary();
-    let m = g.resolve_step(doc, step).unwrap();
-    assert_eq!(m.source, flatcraft_materials::ValueSource::Setting);
+    let b = h.get_by_role_and_label(Role::Button, label);
+    assert!(b.accesskit_node().is_disabled(), "nothing to change");
+    b.hover();
+    h.run_plan();
+    h.get_by_label_contains("This job already cuts with these settings.");
+    {
+        let g = s.lock().unwrap();
+        let doc = &g.doc().document;
+        let m = g.resolve_step(doc, doc.job.primary()).unwrap();
+        assert_eq!(m.source, flatcraft_materials::ValueSource::Setting);
+        assert_eq!((m.speed, m.force, m.passes), (5, 14, 2));
+    }
+
+    // Another force by hand: the button puts the last good cut back.
+    s.lock()
+        .unwrap()
+        .execute("job.set_overrides", json!({ "force": 20 }), Origin::User)
+        .unwrap();
+    h.run_plan();
+    assert_eq!(job_force(&s), Some(20));
+    pick(&mut h, Symptom::NotThrough);
+    h.get_by_role_and_label(Role::Button, label).scroll_to_me();
+    h.run_plan();
+    let b = h.get_by_role_and_label(Role::Button, label);
+    assert!(!b.accesskit_node().is_disabled(), "force 20 is not 14");
+    b.click();
+    h.run_plan();
+    let step = s.lock().unwrap().doc().document.job.primary().clone();
     assert_eq!(
-        (
-            step.speed.unwrap_or(m.speed),
-            step.force.unwrap_or(m.force),
-            step.passes.unwrap_or(m.passes)
-        ),
-        (5, 14, 2)
+        (step.speed, step.force, step.passes),
+        (Some(5), Some(14), Some(2))
     );
 }
 
