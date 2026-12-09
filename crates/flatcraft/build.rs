@@ -23,7 +23,10 @@ fn windows_icon() {
     // the folder the resource compiler runs in. canonicalize gives the
     // \\?\ form, which rc does not take, so that prefix goes.
     let path = icon.display().to_string();
-    let path = path.strip_prefix(r"\\?\").unwrap_or(&path).replace('\\', "\\\\");
+    let path = path
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&path)
+        .replace('\\', "\\\\");
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let rc = out.join("flatcraft.rc");
     std::fs::write(&rc, format!("1 ICON \"{path}\"\n")).expect("OUT_DIR is writable");
