@@ -213,7 +213,7 @@ pub fn eleven_shown(st: &PrepareState, snap: &Snapshot) -> bool {
 }
 
 /// "1 pass", "3 passes".
-fn passes_word(n: u32) -> String {
+pub(crate) fn passes_word(n: u32) -> String {
     if n == 1 {
         "1 pass".into()
     } else {

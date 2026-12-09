@@ -762,9 +762,6 @@ impl Session {
             }
             lines.push(line);
         }
-        if lines.is_empty() {
-            return Err("None of these steps finished, so there is nothing to rate.".into());
-        }
         self.append_results(&lines)?;
         if let Some(path) = &e.path {
             let blade = e.machine_id.as_ref().and_then(|m| self.machine_blade(m));

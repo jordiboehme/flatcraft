@@ -27,6 +27,7 @@ use super::Action;
 use super::dialog::{Answer, Dialog, Kind};
 use super::groups::card;
 use super::icons::{self, Icon};
+use super::inspector::job::passes_word;
 use super::settings::set_name;
 use super::theme::Tokens;
 
@@ -218,14 +219,6 @@ fn column_result(column: &str) -> Option<CutResult> {
     }
 }
 
-fn passes(n: u32) -> String {
-    if n == 1 {
-        "1 pass".into()
-    } else {
-        format!("{n} passes")
-    }
-}
-
 /// The first answer as a record keeps it.
 fn through_of(answer: &str) -> Option<Through> {
     match answer {
@@ -286,7 +279,7 @@ impl RatingDialog {
                         "Force ladder on {}, {machine_word}, speed {}, {}{blade}",
                         step.material,
                         step.speed,
-                        passes(step.passes)
+                        passes_word(step.passes)
                     ),
                     squares,
                 });
@@ -309,7 +302,7 @@ impl RatingDialog {
                     "{machine_word}: speed {}, force {}, {}",
                     step.speed,
                     step.force,
-                    passes(step.passes)
+                    passes_word(step.passes)
                 )
             } else {
                 format!("{machine_word}: the values were set in that app")
@@ -457,7 +450,7 @@ pub fn cut_text(e: &CutEntry) -> String {
         e.material,
         e.plotter,
         e.force,
-        passes(e.passes)
+        passes_word(e.passes)
     )
 }
 
@@ -525,7 +518,7 @@ pub fn last_time_text(e: &CutEntry) -> String {
         "Last time with this material: {}, force {}, {} - {outcome}",
         day(&e.date),
         e.force,
-        passes(e.passes)
+        passes_word(e.passes)
     )
 }
 
