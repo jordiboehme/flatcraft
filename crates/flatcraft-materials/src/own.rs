@@ -366,6 +366,21 @@ pub fn new_own_id(config_dir: &Path, name: &str, taken: &[&str]) -> io::Result<S
     let slug = slug.trim_end_matches('-');
     let slug = if slug.is_empty() { "material" } else { slug };
     let root = own_root(config_dir);
+    // A folder that is a file cannot be checked. Unix says so when a path
+    // inside it is asked for; Windows only says "not there", so ask first.
+    for sub in ["types", "products"] {
+        let dir = root.join(sub);
+        match std::fs::metadata(&dir) {
+            Ok(m) if !m.is_dir() => {
+                return Err(io::Error::other(format!(
+                    "{} is not a folder",
+                    dir.display()
+                )));
+            }
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as u64);
