@@ -12,3 +12,7 @@ clap = { workspace = true, features = ["derive", "std", "help", "usage", "error-
 anyhow.workspace = true
 flatcraft-device = { path = "../crates/flatcraft-device" }
 flatcraft-engine = { path = "../crates/flatcraft-engine", features = ["bench"] }
+flatcraft-materials = { path = "../crates/flatcraft-materials" }
+
+[dev-dependencies]
+tempfile.workspace = true

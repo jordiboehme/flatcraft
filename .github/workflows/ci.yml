@@ -296,6 +296,32 @@ jobs:
       - name: cargo test --doc
         run: cargo test --workspace --doc --locked
 
+  # The material data: every file parses and validates, and the machine files
+  # agree with the plotter profiles (cargo xtask materials check).
+  materials-check:
+    name: materials-check
+    timeout-minutes: 20
+    needs: changes
+    if: ${{ needs.changes.outputs.rust == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: materials-check
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: cargo xtask materials check
+        run: cargo run -p xtask --locked -- materials check
+
   # Dependency audit: advisories (RustSec), licenses (the allowlist in
   # deny.toml), sources and bans. security.yml also checks advisories every
   # week, since a new advisory appears without any change here.
@@ -367,7 +393,7 @@ jobs:
   ci-passed:
     name: ci-passed
     timeout-minutes: 5
-    needs: [changes, fmt, clippy, test, cargo-deny, workflow-lint]
+    needs: [changes, fmt, clippy, test, materials-check, cargo-deny, workflow-lint]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     permissions:

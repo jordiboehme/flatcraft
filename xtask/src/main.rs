@@ -53,6 +53,17 @@ enum Task {
     /// Render the README screenshots into docs/images and the website's into site/assets/shots
     /// (macOS with Metal, or a GPU adapter; ffmpeg for the animated ones).
     ReadmeShots,
+    /// Tasks for the material database in `materials/`.
+    Materials {
+        #[command(subcommand)]
+        action: MaterialsTask,
+    },
+}
+
+#[derive(Subcommand)]
+enum MaterialsTask {
+    /// Check every file of `materials/` and that the machine files agree with the plotter profiles.
+    Check,
 }
 
 fn main() -> Result<()> {
@@ -65,6 +76,9 @@ fn main() -> Result<()> {
         } => run_capture(&file, out.as_deref(), name, device),
         Task::BenchQuality { write } => run_bench(write),
         Task::ReadmeShots => run_readme_shots(),
+        Task::Materials {
+            action: MaterialsTask::Check,
+        } => run_materials_check(&workspace_root()),
     }
 }
 
@@ -73,6 +87,32 @@ fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+}
+
+/// Runs the data check on `<root>/materials`: prints every warning, then fails
+/// with every error. A file that does not parse or validate stops the load of
+/// the tree at the first one (`Database::from_dir`), so such a problem is the
+/// only error reported until it is fixed.
+fn run_materials_check(root: &Path) -> Result<()> {
+    let own = flatcraft_device::presets::own_material_machines();
+    let problems = flatcraft_materials::check::check_tree(&root.join("materials"), &own);
+    let mut errors = Vec::new();
+    for p in &problems {
+        if p.warning {
+            println!("warning: {}: {}", p.path, p.message);
+        } else {
+            errors.push(format!("{}: {}", p.path, p.message));
+        }
+    }
+    if !errors.is_empty() {
+        bail!(
+            "the material data has {} problem(s):\n{}",
+            errors.len(),
+            errors.join("\n")
+        );
+    }
+    println!("materials: ok");
+    Ok(())
 }
 
 /// Where the screenshot test lives while it runs. It is not built with the
@@ -514,5 +554,36 @@ mod tests {
             split_replies(b"0\x031"),
             vec!["\"0\"".to_string(), "\"1\" (no ETX)".to_string()]
         );
+    }
+
+    fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            let target = to.join(e.file_name());
+            if e.file_type().unwrap().is_dir() {
+                copy_dir(&e.path(), &target);
+            } else {
+                std::fs::copy(e.path(), target).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn materials_check_passes_on_the_repository_tree() {
+        run_materials_check(&workspace_root()).unwrap();
+    }
+
+    #[test]
+    fn materials_check_names_the_file_of_a_problem() {
+        let dir = tempfile::tempdir().unwrap();
+        copy_dir(
+            &workspace_root().join("materials"),
+            &dir.path().join("materials"),
+        );
+        let file = dir.path().join("materials/types/cardstock-heavy.toml");
+        std::fs::write(&file, "this is = not a valid type [").unwrap();
+        let err = run_materials_check(dir.path()).unwrap_err().to_string();
+        assert!(err.contains("types/cardstock-heavy.toml"), "{err}");
     }
 }
