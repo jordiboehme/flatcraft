@@ -6,6 +6,7 @@
 )]
 
 pub mod held;
+pub mod materials;
 pub mod prepare;
 
 use std::collections::BTreeMap;

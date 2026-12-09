@@ -972,3 +972,45 @@ fn docs_name_no_material_presets() {
         }
     }
 }
+
+/// The README shows and names the Materials window, its graph, your
+/// setting, the two questions of "How did it go?" and the force ladder,
+/// and the blade in Manage machines; neither it nor the material guide
+/// speaks of thumbs or of a Materials window that comes later.
+#[test]
+fn readme_names_the_materials_window() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+    let lower = readme.to_lowercase();
+    for named in [
+        "materials window",
+        "graph",
+        "your setting",
+        "how did it go?",
+        "did it cut through",
+        "force ladder",
+        "fresh install",
+        "i put in a new blade",
+    ] {
+        assert!(lower.contains(named), "README.md does not name \"{named}\"");
+    }
+    for shot in ["materials-list", "materials-graph", "rating"] {
+        let path = format!("docs/images/{shot}.png");
+        assert!(readme.contains(&path), "README.md does not show {path}");
+        assert!(root.join(&path).exists(), "{path} is missing");
+    }
+    let guide = std::fs::read_to_string(root.join("docs/materials.md"))
+        .unwrap()
+        .to_lowercase();
+    assert!(guide.contains("materials window"));
+    for (file, text) in [("README.md", &lower), ("docs/materials.md", &guide)] {
+        for gone in [
+            "thumbs",
+            "comes later",
+            "comes with the materials window",
+            "materials window, later",
+        ] {
+            assert!(!text.contains(gone), "{file} still says \"{gone}\"");
+        }
+    }
+}

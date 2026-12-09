@@ -2726,3 +2726,393 @@ fn save_as_my_setting_is_dimmed_for_a_material_with_no_data() {
         flatcraft_engine::materials::NOTHING_TO_SAVE
     ));
 }
+
+// ------------------------------------------------- the card walk (Task 10)
+
+/// One control of a window: its accesskit id (as text), role, name and
+/// whether it is dimmed.
+struct Control {
+    id: String,
+    role: Role,
+    label: String,
+    disabled: bool,
+}
+
+/// The roles a person can hover and act on: buttons, fields, choices and
+/// the list's rows. The Materials window adds [`MARKS`].
+const WALKED: [Role; 8] = [
+    Role::Button,
+    Role::TextInput,
+    Role::MultilineTextInput,
+    Role::SpinButton,
+    Role::ComboBox,
+    Role::CheckBox,
+    Role::RadioButton,
+    Role::ListItem,
+];
+
+/// The graph's plot, its marks and the list's clip marks. Only the
+/// Materials window walks them: a dialog's badge is a picture, no control.
+const MARKS: [Role; 2] = [Role::Image, Role::Canvas];
+
+/// Whether `n` reads `text` (as its name or, for a label, its value).
+fn reads(n: &egui_kittest::Node<'_>, text: &str) -> bool {
+    let a = n.accesskit_node();
+    a.label().as_deref() == Some(text) || a.value().as_deref() == Some(text)
+}
+
+/// The controls of the window (an accesskit dialog) that holds a node
+/// reading `anchor`. Only that window's nodes count, so the Job card
+/// behind it neither hides nor adds one.
+fn window_controls(h: &AppHarness, anchor: &str, marks: bool) -> Vec<Control> {
+    let window = h
+        .root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() == Role::Dialog)
+        .filter(|d| d.children_recursive().any(|n| reads(&n, anchor)))
+        .last()
+        .unwrap_or_else(|| panic!("no window holds {anchor}"));
+    window
+        .children_recursive()
+        .filter(|n| {
+            let role = n.accesskit_node().role();
+            WALKED.contains(&role) || (marks && MARKS.contains(&role))
+        })
+        .map(|n| {
+            let a = n.accesskit_node();
+            Control {
+                id: format!("{:?}", a.id()),
+                role: a.role(),
+                label: a.label().unwrap_or_default(),
+                disabled: a.is_disabled(),
+            }
+        })
+        .collect()
+}
+
+/// Every text the app shows now (a label node keeps its text as value).
+fn all_texts(h: &AppHarness) -> std::collections::BTreeSet<String> {
+    h.root()
+        .children_recursive()
+        .filter_map(|n| {
+            let a = n.accesskit_node();
+            if a.role() == Role::Label {
+                a.value()
+            } else {
+                a.label()
+            }
+        })
+        .collect()
+}
+
+/// Moves the pointer to an empty corner and waits until no card is left,
+/// so the next card can only come from the next hovered control.
+fn clear_hover(h: &mut AppHarness) -> std::collections::BTreeSet<String> {
+    h.hover_at(egui::pos2(1395.0, 1195.0));
+    let mut before = all_texts(h);
+    for _ in 0..10 {
+        h.run_plan();
+        let now = all_texts(h);
+        if now == before {
+            return now;
+        }
+        before = now;
+    }
+    panic!("a hover card did not go away");
+}
+
+/// What a walk saw: the controls by role and name, how many were dimmed,
+/// and the ones that showed no card.
+struct Walk {
+    seen: Vec<(Role, String)>,
+    dimmed: usize,
+    missing: Vec<String>,
+}
+
+impl Walk {
+    fn has(&self, role: Role, label: &str) -> bool {
+        self.seen.iter().any(|(r, l)| *r == role && l == label)
+    }
+
+    fn has_prefix(&self, role: Role, prefix: &str) -> bool {
+        self.seen
+            .iter()
+            .any(|(r, l)| *r == role && l.starts_with(prefix))
+    }
+}
+
+/// A sentence of more than a few words: what a card says.
+fn sentence(t: &str) -> bool {
+    t.len() > 20 && t.ends_with(['.', '!', '?'])
+}
+
+/// Hovers every control of the window that holds `anchor`. A card is the
+/// new text the hover brought: a sentence of more than a few words.
+fn walk(h: &mut AppHarness, anchor: &str, marks: bool) -> Walk {
+    let controls = window_controls(h, anchor, marks);
+    let mut missing = Vec::new();
+    let find = |h: &AppHarness, id: &str| {
+        h.root()
+            .children_recursive()
+            .find(|n| format!("{:?}", n.accesskit_node().id()) == id)
+            .map(|n| n.rect().center())
+    };
+    for c in &controls {
+        if let Some(n) = h
+            .root()
+            .children_recursive()
+            .find(|n| format!("{:?}", n.accesskit_node().id()) == c.id)
+        {
+            n.scroll_to_me();
+        }
+        h.run_plan();
+        let before = clear_hover(h);
+        let Some(at) = find(h, &c.id) else {
+            missing.push(format!("{:?} {} (gone)", c.role, c.label));
+            continue;
+        };
+        h.hover_at(at);
+        // A mark of the graph is named by its own sentence, and its card
+        // repeats it under a short title: then the title is the new text.
+        let named_by_a_sentence = sentence(&c.label);
+        let shown = (0..20).any(|_| {
+            h.run_plan();
+            let now = all_texts(h);
+            let mut new = now.difference(&before).peekable();
+            if named_by_a_sentence {
+                new.peek().is_some()
+            } else {
+                new.any(|t| sentence(t))
+            }
+        });
+        if !shown {
+            missing.push(format!("{:?} {} (dimmed {})", c.role, c.label, c.disabled));
+        }
+    }
+    clear_hover(h);
+    Walk {
+        seen: controls.iter().map(|c| (c.role, c.label.clone())).collect(),
+        dimmed: controls.iter().filter(|c| c.disabled).count(),
+        missing,
+    }
+}
+
+/// Walks the window that holds `anchor` and checks that every control
+/// showed a card and that there were at least `least` of them.
+fn walk_all(h: &mut AppHarness, anchor: &str, what: &str, least: usize) -> Walk {
+    let w = walk(h, anchor, anchor == text::TITLE);
+    assert_eq!(
+        w.missing,
+        Vec::<String>::new(),
+        "{what}: controls without a card"
+    );
+    assert!(
+        w.seen.len() >= least,
+        "{what}: only {} controls",
+        w.seen.len()
+    );
+    w
+}
+
+/// Two blades for the Cameo 2, so Manage machines shows the blade combo.
+fn two_blades(s: &SharedSession) {
+    let mut g = s.lock().unwrap();
+    let mut db = (*flatcraft_materials::Database::shipped()).clone();
+    db.machines
+        .get_mut("silhouette-cameo-2")
+        .unwrap()
+        .blades
+        .push("silhouette-premium".into());
+    db.blades.insert(
+        "silhouette-premium".into(),
+        flatcraft_materials::model::Blade {
+            id: "silhouette-premium".into(),
+            name: "Premium blade".into(),
+            depth_range: None,
+        },
+    );
+    let own = g.materials.data.own.clone();
+    g.replace_materials(flatcraft_materials::Materials::new(
+        vec![std::sync::Arc::new(db)],
+        own,
+    ));
+}
+
+/// Every button, combo, field, row and mark of the Materials window, its
+/// forms (New material, Edit, Link to, Add a result, the delete
+/// question), "How did it go?" (a design step and a force ladder) and the
+/// blade row of Manage machines shows a card when hovered.
+#[test]
+fn every_control_in_the_window_has_a_card() {
+    use flatcraft::ui::manage_machines as manage;
+    use flatcraft::ui::outcome::{self, RatingDialog};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    common::materials::with_reports(&s);
+    import_square(&s);
+    set_material(&s, "copy-paper");
+    common::materials::own_cuts(&s);
+    // A rated wide ladder: Narrow it down and the squares' Save as my
+    // setting show; the job it was sent with has a design step too.
+    rated_wide_ladder(&s);
+    // One own cut left out of the fit, for the hidden fold.
+    {
+        let mut g = s.lock().unwrap();
+        let id = g.cut_log().records()[0].local.id.clone();
+        g.set_hidden(
+            HiddenPoint::Own {
+                record_id: id,
+                cut: 0,
+            },
+            true,
+        )
+        .unwrap();
+    }
+    let own = own_vinyl(&s, "ORACAL 641", "ORAFOL");
+    let mut h = tall(&dir, &s);
+    select_none(&s);
+    to_prepare(&mut h);
+    h.run_plan();
+    open(&mut h);
+    quick_cards(&mut h);
+
+    // The list with copy paper picked and every fold of its details open.
+    pick(&mut h, "copy-paper");
+    let d = detail(&h);
+    assert!(d.hidden >= 1, "a hidden cut");
+    press(&mut h, text::FACTS_TITLE);
+    press(&mut h, text::TIPS_NAME);
+    unfold(&mut h, &text::cuts_title(d.cuts.len()));
+    unfold(&mut h, &text::hidden(d.hidden));
+    let w = walk_all(&mut h, text::TITLE, "the list with copy paper", 80);
+    for name in [
+        text::USE_THIS,
+        text::SAVE_SETTING,
+        text::LADDER,
+        text::NARROW,
+        text::NEW_MATERIAL,
+        text::GRAPH,
+        text::COL_YOUR_SETTING,
+    ] {
+        assert!(w.has(Role::Button, name), "{name}");
+    }
+    for prefix in [
+        text::LEAVE_OUT,
+        text::PUT_BACK,
+        text::HIDE_POINT,
+        text::DELETE_RESULT,
+        text::SAVE_SETTING,
+    ] {
+        assert!(
+            w.has_prefix(Role::Button, &format!("{prefix}: ")),
+            "{prefix} on a cut"
+        );
+    }
+    for name in [text::MACHINE, text::TYPE, text::BRAND, text::SHOWN] {
+        assert!(w.has(Role::ComboBox, name), "{name}");
+    }
+    assert!(w.has(Role::TextInput, text::SEARCH));
+    assert!(w.has(Role::MultilineTextInput, text::NOTES_FIELD));
+    assert!(w.seen.iter().any(|(r, _)| *r == Role::ListItem), "rows");
+    assert!(w.dimmed >= 3, "dimmed: {}", w.dimmed);
+
+    // An own product: Edit, Delete and Link to apply, with the link offer.
+    pick(&mut h, &own);
+    let w = walk_all(&mut h, text::TITLE, "the list with an own product", 55);
+    assert!(w.has(Role::Button, text::LINK_YOURS));
+
+    // The graph, on a product with reports and own cuts.
+    press(&mut h, text::GRAPH);
+    pick(&mut h, common::materials::VINYL_651);
+    h.run_plan();
+    let w = walk_all(&mut h, text::TITLE, "the graph", 50);
+    assert!(w.has(Role::Button, text::FIT_ALL));
+    assert!(w.has(Role::Canvas, text::PLOT_NAME));
+    assert!(
+        w.seen.iter().filter(|(r, _)| *r == Role::Image).count() >= 5,
+        "the marks"
+    );
+    press(&mut h, text::LIST);
+
+    // New material, once a type is picked so the facts show.
+    press(&mut h, text::NEW_MATERIAL);
+    choose(&mut h, text::FORM_TYPE, "Adhesive vinyl (permanent)");
+    let w = walk_all(&mut h, text::NEW_TITLE, "New material", 12);
+    assert!(w.has(Role::CheckBox, text::FORM_NEW_KIND));
+    press(&mut h, text::FORM_CANCEL);
+
+    // Edit, the delete question and Link to on the own product.
+    pick(&mut h, &own);
+    press(&mut h, text::EDIT);
+    walk_all(&mut h, text::EDIT_TITLE, "Edit", 12);
+    press(&mut h, text::FORM_CANCEL);
+    press(&mut h, text::DELETE);
+    walk_all(&mut h, text::KEEP, "the delete question", 3);
+    press(&mut h, text::KEEP);
+    press(&mut h, text::LINK);
+    walk_all(&mut h, text::LINK_TITLE, "Link to", 3);
+    press(&mut h, text::FORM_CANCEL);
+
+    // Add a result, before and after the first answer.
+    pick(&mut h, "copy-paper");
+    press(&mut h, text::ADD_RESULT);
+    let w = walk_all(&mut h, text::ADD_TITLE, "Add a result", 14);
+    assert!(w.has(Role::RadioButton, text::THROUGH_NO));
+    in_window(&h, Role::RadioButton, text::THROUGH_NO).click();
+    h.run_plan();
+    walk_all(&mut h, text::ADD_TITLE, "Add a result after No", 14);
+    press(&mut h, text::FORM_CANCEL);
+    close(&mut h);
+
+    // "How did it go?" on the job with a design step and the ladder, its
+    // More open; then after "No", with the second question dimmed.
+    let entry = s.lock().unwrap().cut_log().entries.last().unwrap().clone();
+    let rating = RatingDialog::about(&entry, &s.lock().unwrap()).expect("rateable");
+    assert!(!rating.blocks.is_empty() && !rating.ladders.is_empty());
+    app_mut(&mut h).ui.outcome = Some(rating);
+    h.run_plan();
+    in_window(&h, Role::Button, outcome::MORE).click();
+    h.run_plan();
+    let w = walk_all(&mut h, outcome::TITLE, "How did it go?", 40);
+    assert!(w.has(Role::RadioButton, outcome::THROUGH_YES));
+    assert!(w.has(Role::CheckBox, outcome::NEW_BLADE));
+    assert!(w.has(Role::Button, outcome::SAVE));
+    assert!(
+        w.seen
+            .iter()
+            .any(|(r, l)| *r == Role::RadioButton && l.contains(outcome::SKIP)),
+        "the ladder grid"
+    );
+    in_window(&h, Role::RadioButton, outcome::THROUGH_NO).click();
+    h.run_plan();
+    let w = walk_all(&mut h, outcome::TITLE, "How did it go? after No", 40);
+    assert!(w.dimmed >= 2, "the second question is dimmed");
+    in_window(&h, Role::Button, outcome::CANCEL).click();
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none());
+
+    // Manage machines: the blade row with one blade (its name as text) and
+    // with two (a combo), and "I put in a new blade".
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::ManageMachines]);
+    h.run_plan();
+    app_mut(&mut h).ui.manage.selected = Some(file_output(&s));
+    h.run_plan();
+    let w = walk_all(&mut h, manage::TITLE, "Manage machines", 10);
+    assert!(w.has(Role::Button, manage::NEW_BLADE));
+    let before = clear_hover(&mut h);
+    let at = h.get_by_label("Ratchet blade").rect().center();
+    h.hover_at(at);
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        all_texts(&h)
+            .difference(&before)
+            .any(|t| t == manage::BLADE_HINT),
+        "the one blade's card"
+    );
+    two_blades(&s);
+    h.run_plan();
+    let w = walk_all(&mut h, manage::TITLE, "Manage machines with two blades", 10);
+    assert!(w.has(Role::ComboBox, manage::BLADE));
+}

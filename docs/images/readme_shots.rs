@@ -14,10 +14,13 @@ use common::held::{self, Hold, LetGo};
 use common::{AppHarness, app, app_mut, harness_sized, session, settle, wait_until};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use flatcraft::ui::materials_window::{self as mw, text as mw_text};
+use flatcraft::ui::outcome::{self, RatingDialog};
 use flatcraft::ui::{Action, Workspace, start_check};
 use flatcraft_core::test_pattern::{LADDER_AVAILABLE, PatternTest, Preset};
 use flatcraft_engine::jobs::state::JobState;
 use flatcraft_engine::machines::SaveTo;
+use flatcraft_engine::materials::{CutValues, SaveFrom};
 use flatcraft_engine::prefs::Theme;
 use flatcraft_engine::session::Origin;
 use flatcraft_import::text::library::FontLibrary;
@@ -221,9 +224,30 @@ fn file_output_asks(s: &SharedSession) {
 }
 
 /// Prepare: the bundled showcase "Make something" on the mat, nothing
-/// selected.
+/// selected. Its light cardstock has a saved setting on File Output, so
+/// the Job card shows your setting and FlatCraft's suggestion under it.
 fn prepare(theme: Theme, out: Out) {
-    sample(theme, "make-something", out);
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    saved_sample(&dir, &s, "make-something");
+    let machine = common::materials::file_output(&s);
+    s.lock()
+        .unwrap()
+        .save_as_my_setting(
+            "cardstock-light",
+            &machine,
+            CutValues {
+                speed: 3,
+                force: 12,
+                passes: 1,
+                blade_depth: Some(3),
+            },
+            SaveFrom::Job { force_typed: true },
+        )
+        .unwrap();
+    let mut h = harness(&dir, s);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    put(&mut h, out, theme);
 }
 
 /// Cut: the same job with its planned path, order numbers and travel.
@@ -423,42 +447,117 @@ fn trace(theme: Theme, out: Out) {
     put(&mut h, out, theme);
 }
 
-/// The material database: the material picker of the Job panel open over
-/// Prepare, on permanent adhesive vinyl with its ORACAL products under it,
-/// and the card of removable adhesive vinyl: its tips and the values it cuts
-/// with on the job's plotter. A type's card, since the card opens to the
-/// left of the entry and an indented product's would cover the list's edge.
-fn materials(theme: Theme, out: Out) {
+/// The rocket tags on copy paper, with the cut reports and own cuts of
+/// `common::materials` (copy paper has a setting, ORACAL 651 (EU) has
+/// reports and two own cuts), and the Materials window open on
+/// `select`.
+fn materials_window(theme: Theme, select: &str) -> (tempfile::TempDir, AppHarness) {
     let dir = tempfile::tempdir().unwrap();
     let s = shot_session(&dir, theme);
-    open_sample(&s, "gift-tags");
-    add_rocket(&dir, &s, 128.0, 120.0);
+    common::materials::with_reports(&s);
+    rocket_tags(&dir, &s, None);
     run(
         &s,
         "job.set_material",
-        json!({ "id": "adhesive-vinyl-permanent" }),
+        json!({ "id": common::materials::PAPER }),
     );
+    common::materials::own_cuts(&s);
     let path = dir.path().join("Rocket tags.flatcraft");
     run(&s, "project.save", json!({ "path": path }));
     let mut h = harness(&dir, s);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     settle(&mut h);
-    h.get_by_role_and_label(Role::ComboBox, "Material").click();
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(
+        &ctx,
+        vec![Action::OpenMaterials {
+            select: Some(select.to_string()),
+        }],
+    );
     settle(&mut h);
-    h.get_by_label("Adhesive vinyl (removable)").hover();
-    let start = Instant::now();
-    while h
-        .query_all_by_label_contains("FlatCraft suggests")
-        .next()
-        .is_none()
-    {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "the card of the material never showed"
-        );
-        h.step();
+    (dir, h)
+}
+
+/// The Materials window's list on copy paper: your setting and the
+/// suggestion in the list, the details on the right.
+fn materials_list(theme: Theme, name: &str) {
+    let (_dir, mut h) = materials_window(theme, common::materials::PAPER);
+    save(&mut h, name);
+}
+
+/// The website's `materials` slot: an 800 x 500 crop of the window's top
+/// that ends where the details begin, so the list shows whole and a strip
+/// of the window's edge shows on the left.
+fn materials_card(theme: Theme) {
+    let (_dir, mut h) = materials_window(theme, common::materials::PAPER);
+    let window = app(&h).ui.materials.rect.expect("the window is open");
+    let right = (window.max.x - flatcraft::ui::metrics::RIGHT_PANEL_W).round();
+    let crop = egui::Rect::from_min_size(
+        egui::pos2(right - CARD[0], window.min.y.round()),
+        egui::vec2(CARD[0], CARD[1]),
+    );
+    save_site_crop(&mut h, "materials", theme, crop);
+}
+
+/// The Materials window's graph on ORACAL 651 (EU): the shaded areas of
+/// the 14 types, and the reports and own cuts of the product as marks.
+fn materials_graph(theme: Theme, name: &str) {
+    let (_dir, mut h) = materials_window(theme, common::materials::VINYL_651);
+    h.get_by_role_and_label(Role::Button, mw_text::GRAPH)
+        .click();
+    settle(&mut h);
+    assert_eq!(app(&h).ui.materials.view, mw::View::Graph);
+    // The pointer leaves the window, so the button looks as it rests.
+    h.event(egui::Event::PointerGone);
+    save(&mut h, name);
+}
+
+/// "How did it go?" after a job of a sticker on permanent vinyl and a
+/// force ladder of copy paper: the two questions answered for the
+/// sticker, three squares of the ladder rated.
+fn rating(theme: Theme, name: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    rocket_tags(&dir, &s, None);
+    run(
+        &s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
+    run(
+        &s,
+        "materials.force_ladder",
+        json!({ "id": common::materials::PAPER }),
+    );
+    run(&s, "job.send", json!({}));
+    // The job is done; File Output asks from now on, so the line under
+    // Send names no temp folder.
+    file_output_asks(&s);
+    let entry = s.lock().unwrap().cut_log().entries.last().unwrap().clone();
+    let d = RatingDialog::about(&entry, &s.lock().unwrap()).expect("the cut can be rated");
+    let forces: Vec<u8> = d.ladders[0].squares.iter().map(|q| q.0).collect();
+    let mut h = harness(&dir, s);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    settle(&mut h);
+    app_mut(&mut h).ui.outcome = Some(d);
+    settle(&mut h);
+    for label in [outcome::THROUGH_YES, outcome::BACKING_NO] {
+        h.get_by_role_and_label(Role::RadioButton, label).click();
+        settle(&mut h);
     }
-    put(&mut h, out, theme);
+    for (force, column) in [
+        (forces[0], outcome::NOT_THROUGH),
+        (forces[2], outcome::THROUGH_FINE),
+        (forces[3], outcome::THROUGH_FINE),
+        (forces[5], outcome::BACKING_CUT),
+    ] {
+        h.get_by_role_and_label(Role::RadioButton, &outcome::square_name(force, column))
+            .click();
+        settle(&mut h);
+    }
+    // The pointer leaves the window, so no card covers the dialog.
+    h.event(egui::Event::PointerGone);
+    save(&mut h, name);
 }
 
 /// A planet with a ring and two sparkles, for the live outline: drawn
@@ -2248,6 +2347,9 @@ fn readme_shots() {
     cut(Theme::Dark, Out::Readme("cut-dark"));
     machines(Theme::Light, Out::Readme("machines"));
     start_check_shot(Theme::Light, Out::Readme("start-check"));
+    materials_list(Theme::Light, "materials-list");
+    materials_graph(Theme::Light, "materials-graph");
+    rating(Theme::Light, "rating");
 }
 
 /// The website's slots, light and dark; see `docs/images/README.md`. The
@@ -2260,7 +2362,7 @@ fn site_shots() {
         machines(theme, Out::Site("machines"));
         trace(theme, Out::Site("trace"));
         weeding(theme, Out::Site("weeding"));
-        materials(theme, Out::Site("materials"));
+        materials_card(theme);
         sample(theme, "gift-tags", Out::Site("sample-gift-tags"));
         sample(theme, "iron-on-shirt", Out::Site("sample-iron-on-shirt"));
         sample(theme, "stencil", Out::Site("sample-stencil"));

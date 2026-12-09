@@ -41,6 +41,12 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
   with a traced rocket (a PNG drawn by the test, imported, then unlinked so no file path shows),
   saved as `Rocket tags` in the temp dir.
   The simulation shot uses a File Output preset with host knife compensation, "Host steering", so it has a grade.
+  The Prepare shots save a setting for the sample's light cardstock, so the Job card shows your
+  setting and FlatCraft's suggestion. The Materials shots and the `materials` slot load the
+  shipped material data with three cut reports and add a few own cuts (`tests/common/materials.rs`),
+  so the list has a setting and the graph has marks. The rating shot sends its job to File Output
+  first and then sets File Output to ask, so no temp folder shows under Send. The days in these
+  shots are the day of the run.
 - The animated website shots are made in frames. The test `site_animations` brings the window
   into one state after the other (a distance step, a click, a pointer step of a drag) and takes one frame of
   each, once the window holds still, like a still shot. There are no timing tricks: the motion comes
@@ -69,13 +75,16 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
 
 | File | What it shows |
 |---|---|
-| `prepare.png` | Prepare, Layout tab, nothing selected; the `make-something` sample: stencil headline with Auto bridges, planets with outlines, a rocket, a Centre line text, a peel test and an Auto-copy row of stars |
+| `prepare.png` | Prepare, Layout tab, nothing selected; the `make-something` sample: stencil headline with Auto bridges, planets with outlines, a rocket, a Centre line text, a peel test and an Auto-copy row of stars; the Job card shows your setting for light cardstock and FlatCraft's suggestion |
 | `cut.png` | Cut, with the cut order, the start arrows and the travel |
 | `simulation.png` | Cut with the simulation open: the grade, the numbers and the three cut orders |
 | `home.png` | Home with the samples |
 | `cut-dark.png` | Cut in the Dark theme |
 | `machines.png` | The Machines panel over Cut: the test machine at 42 % with a job queued, a Cameo 2 that is not connected, File Output and a Cricut export machine |
 | `start-check.png` | The start check of a job on the test machine |
+| `materials-list.png` | The Materials window over Prepare, its list on copy paper: your setting and the suggestion in the list, the details on the right |
+| `materials-graph.png` | The Materials window's graph on ORACAL 651 (EU): the shaded areas of the types and the product's rated cuts as marks |
+| `rating.png` | "How did it go?" over Cut after a job of permanent vinyl and a force ladder of copy paper: both questions answered, four squares rated |
 
 To add a shot, add a function to `readme_shots.rs`, call it from `readme_shots()` and add it to the
 README and to this table.
@@ -91,7 +100,7 @@ README and to this table.
 | `machines` | The Machines panel, as `machines.png` |
 | `trace` | The Trace dialog on the rocket with its preview |
 | `weeding` | The iron-on shirt sample in Cut with a weed box and weed lines |
-| `materials` | The material picker of the Job panel open over Prepare, on permanent adhesive vinyl: types by group with their products, and the card of removable adhesive vinyl with the values for the active machine |
+| `materials` | An 800 x 500 crop of the Materials window's top that ends where the details begin: the filters and the list, copy paper picked with your setting |
 | `sample-gift-tags`, `sample-iron-on-shirt`, `sample-stencil` | The samples in Prepare |
 | `text` | "Hello" in IBM Plex Sans SemiBold at 30 mm, cut as an Outline, and below it the same word drawn as a Centre line, selected, so its letters show faint and the Text section is open. The shots use the shipped fonts and one test font only, never this computer's |
 | `steps` | A sticker sheet in two steps on permanent adhesive vinyl: step 1 "Kiss cut" (blade setting 3) holds the planet (drawn by the test) and the traced rocket, step 2 "Cut through" (blade setting 6, with a note) holds their projections with a 3 mm outline around them. Step 2 is active, so its borders lie on top and step 1 is dimmed. Nothing is selected, so the right panel shows the step's settings |

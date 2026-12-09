@@ -747,3 +747,24 @@ fn days_read_as_words() {
     assert_eq!(text::day_words("2026-13-03"), "2026-13-03");
     assert_eq!(text::day_words("soon"), "soon");
 }
+
+/// What the README says of a fresh install: one shaded area for each of
+/// the 14 types and no dots; picking a material shows its starting value
+/// and where FlatCraft would start.
+#[test]
+fn a_fresh_install_shows_an_area_per_type_and_no_dots() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open_graph(&mut h, None);
+    h.run_plan();
+    assert_eq!(st(&h).envelope_looks().len(), 14);
+    assert!(st(&h).graph_points().is_empty(), "no marks without a pick");
+    st_mut(&mut h).selected = Some("copy-paper".into());
+    h.run_plan();
+    h.run_plan();
+    let points = st(&h).graph_points();
+    assert!(points.iter().all(|d| d.trust.is_none()), "no cut dots");
+    assert!(points.iter().any(|d| d.mark == Mark::Start));
+    assert!(points.iter().any(|d| d.mark == Mark::StartHere));
+}

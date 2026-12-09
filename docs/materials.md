@@ -14,9 +14,9 @@ A type is a kind of material: permanent adhesive vinyl, smooth iron-on, light ca
 
 A product is one maker's material, like ORACAL 651 (EU). It belongs to a type, borrows the type's starting values and adds its own facts (maker, region, thickness). Cuts rated on a product count for it first, and the type's cuts help while the product has only a few. The first products are the ORACAL vinyls 631, 641, 651 (EU and US), 751C and 951.
 
-The material picker (the Material row of the Job panel in Prepare, and the Material group of the Cut bar) lists the groups, each type by name with its products indented under it. Hover a material to read its card: the tips, the values it cuts with on the job's plotter, the mat grip, the backing sheet, and a test cut hint when you never cut it.
+The material picker (the Material row of the Job panel in Prepare, and the Material group of the Cut bar) starts with a search field: type a few letters of a brand, a product or a type. Under it "Recent" (the last materials you cut) and "Tried on this machine" (materials that cut well here before), then the groups, each type by name with its products indented under it. Last comes "Browse materials...", which opens the Materials window. Hover a material to read its card: the tips, the values it cuts with on the job's plotter, the mat grip, the backing sheet and a test cut hint when you never cut it.
 
-Your own materials are copies of a type or product that you name yourself. They live in your FlatCraft settings folder and never go into the shipped data. Making them in the app comes with the Materials window, later.
+Your own materials are copies of a type or product that you name yourself. They live in your FlatCraft settings folder and never go into the shipped data. Make them in the Materials window: "New material..." starts one from the closest type, and "Make my own copy" copies a built-in one so you can change its facts. When a product of yours turns up in the database later, the window offers to link the two, so your cuts count for it.
 
 ## Your setting and FlatCraft's suggestion
 
@@ -39,7 +39,19 @@ The suggestion comes with a word for how much it stands on:
 
 How it works, in short: every rated cut says too shallow (it did not cut through), worked, or too deep (it went into the backing or the mat). From these FlatCraft finds the two edges of the window where a cut works, and picks a force a little on the gentle side, because a re-cut is cheaper than a sliced backing sheet. `materials/README.md` has the details.
 
-A Materials window comes later: a list and a graph of every material, "Save as my setting" for a setting you already know, "Use this" to try the suggestion, and rating each square of a force ladder.
+Two more rules:
+
+- A setting belongs to the blade in the machine. Pick the blade in Manage machines; a setting made with another blade is not used, and it comes back when that blade is in again.
+- Only a job that ran to the end can be rated. For a job that stopped half way, send it again and rate that one.
+
+## The Materials window
+
+Window > Materials (Cmd+Shift+M on a Mac, Ctrl+Shift+M on Windows and Linux), the button next to the material on the Job card, "Browse materials..." in the picker and the Materials row in Settings open it.
+
+- The list: every type and product with your setting, FlatCraft's suggestion, the blade, how sure it is, the thickness, the backing and the mat tack, in your machine's numbers or in grams and mm/s. Search and filter by type, brand and what you know. Click a column to sort. Double-click a row or press Enter to use it in the job you have open.
+- The details: your setting, the suggestion with the range that cuts, "Use this" and Lower, Standard and Higher for this job. Then the actions: Use in this job, Save as my setting (for a setting you already know), Cut a force ladder, Narrow it down, Add a result (for a cut you made with another app) and Make my own copy. Your own materials also have Link to, Edit and Delete. Under them the facts, the tips, your notes and every rated cut. Leave a cut of yours out of the fit, or hide a report that does not match what you see.
+- The graph: speed across, force up in grams. Each type is a shaded area where it and its products cut. The picked material shows its starting value, "Start here" and every rated cut as a mark: round for worked, a triangle up for too shallow and down for too deep, filled for your own cuts and outlined for reports. A fresh install shows the 14 types as shaded areas and no dots yet.
+- Export machines (Cricut Design Space, Silhouette Studio and the others) show "-" for the values: they cut from their own app, so FlatCraft has no numbers for them.
 
 ## The scale
 
