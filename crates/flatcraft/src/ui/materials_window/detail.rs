@@ -47,6 +47,10 @@ pub struct JobContext {
     /// What the active step cuts with now: its material's values with the
     /// step's overrides over them.
     pub values: CutValues,
+    /// Those values are invented: nothing is known about the material
+    /// on this machine and no force was typed
+    /// ([`materials::invented_values`]). They are never saved.
+    pub invented: bool,
 }
 
 /// What the panel shows for the selected material.
@@ -535,7 +539,11 @@ fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
                 let save_why = if p.export {
                     Some(materials::ADD_NEEDS_MACHINE.to_string())
                 } else {
-                    job_why(p)
+                    job_why(p).or_else(|| {
+                        p.job
+                            .filter(|j| j.invented)
+                            .map(|_| materials::NOTHING_TO_SAVE.to_string())
+                    })
                 };
                 if button(
                     ui,

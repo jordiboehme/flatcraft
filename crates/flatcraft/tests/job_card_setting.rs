@@ -628,15 +628,14 @@ fn the_test_cut_hint_has_a_force_ladder_button() {
         json!({ "id": "cricut-design-space-svg" }),
     );
     h.run_plan();
-    if h.query_by_label(materials::TEST_CUT_TITLE).is_some() {
-        assert!(disabled(&h, text::LADDER));
-        assert!(card_says(
-            &mut h,
-            Role::Button,
-            text::LADDER,
-            engine_materials::LADDER_NEEDS_MACHINE
-        ));
-    }
+    h.get_by_label(materials::TEST_CUT_TITLE);
+    assert!(disabled(&h, text::LADDER));
+    assert!(card_says(
+        &mut h,
+        Role::Button,
+        text::LADDER,
+        engine_materials::LADDER_NEEDS_MACHINE
+    ));
 }
 
 #[test]
@@ -756,4 +755,193 @@ fn without_a_suggestion_use_this_is_dimmed_with_the_reason() {
         text::USE_THIS,
         job::NO_SUGGESTION_WHY
     ));
+}
+
+/// Review fix: a material nobody knows has only invented values (the
+/// plotter's lowest), so "Save as my setting" stays dimmed until the
+/// person types a force; it never saves them as a worked setting.
+#[test]
+fn save_as_my_setting_never_saves_invented_values() {
+    let dir = tempfile::tempdir().unwrap();
+    mystery_foil(&dir);
+    let s = session(&dir);
+    run(&s, "job.set_material", json!({ "id": "own-mystery-foil" }));
+    let mut h = tall(&dir, &s);
+    job_panel(&mut h, &s);
+    press(&mut h, "Advanced");
+    assert!(disabled(&h, text::SAVE_SETTING));
+    assert!(card_says(
+        &mut h,
+        Role::Button,
+        text::SAVE_SETTING,
+        engine_materials::NOTHING_TO_SAVE
+    ));
+    assert!(!engine_materials::NOTHING_TO_SAVE.contains('\u{2014}'));
+    // A force typed by hand is the person's own: it can be saved.
+    run(&s, "job.set_overrides", json!({ "force": 9 }));
+    h.run_plan();
+    assert!(!disabled(&h, text::SAVE_SETTING));
+}
+
+/// Review fix: with your setting active, the card promised "No test cut
+/// needed", so the test cut hint stays away.
+#[test]
+fn no_test_cut_hint_while_your_setting_is_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = tall(&dir, &s);
+    job_panel(&mut h, &s);
+    h.get_by_label(materials::TEST_CUT_TITLE);
+    save_setting(&s, "copy-paper", 12, None);
+    h.run_plan();
+    assert!(matches!(lines(&s).setting, SettingState::Active(_)));
+    assert!(h.query_by_label(materials::TEST_CUT_TITLE).is_none());
+}
+
+/// Review fix: the clip mark sits on the suggestion line (spec Part 4),
+/// not in the buttons row.
+#[test]
+fn the_clip_mark_sits_on_the_suggestion_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    wild_type(&dir);
+    s.lock().unwrap().reload_materials();
+    run(&s, "job.set_material", json!({ "id": "own-wild-0001" }));
+    let mut h = tall(&dir, &s);
+    job_panel(&mut h, &s);
+    let mark = h
+        .get_by_role_and_label(Role::Image, text::CLIP_TITLE)
+        .rect();
+    let line = h
+        .get_by_label(&job::suggestion_line(&suggestion(&s)))
+        .rect();
+    let button = h.get_by_role_and_label(Role::Button, text::USE_THIS).rect();
+    assert!(
+        mark.center().y >= line.min.y && mark.center().y <= line.max.y,
+        "mark {mark:?} on the line {line:?}"
+    );
+    assert!(mark.max.y <= button.min.y, "above the buttons {button:?}");
+}
+
+/// Review fix: a material that is not on this computer shows the quiet
+/// line that says what stands in for it.
+#[test]
+fn a_missing_material_shows_its_quiet_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    {
+        let mut g = s.lock().unwrap();
+        let step = g.doc_mut().document.job.primary_mut();
+        step.material_id = "gone-0001".into();
+        step.material_name = "Gone foil".into();
+        step.material_type = "copy-paper".into();
+    }
+    let mut h = tall(&dir, &s);
+    job_panel(&mut h, &s);
+    let line = "Gone foil is not on this computer. Using Copy paper instead.";
+    assert!(line_starting(&h, line));
+    assert!(card_says(&mut h, Role::Label, line, job::QUIET_NOTE_HINT));
+}
+
+/// An own type FlatCraft knows nothing about.
+fn mystery_foil(dir: &tempfile::TempDir) {
+    let types = dir
+        .path()
+        .join(flatcraft_materials::own::OWN_DIR)
+        .join("types");
+    std::fs::create_dir_all(&types).unwrap();
+    std::fs::write(
+        types.join("own-mystery-foil.toml"),
+        "id = \"own-mystery-foil\"\nname = \"Mystery foil\"\ngroup = \"other\"\n\
+         cut_intent = \"kiss\"\nbacking = true\ncut_from_back = false\nmat_tack = \"light\"\n\
+         overcut_mm = 0.5\ncorner_mode = \"Arc\"\ntrack_enhancing = false\n\
+         reverse_alternate_passes = false\ntips = \"\"\n",
+    )
+    .unwrap();
+}
+
+/// Copy paper as an own type whose start force is past the Cameo's range.
+fn wild_type(dir: &tempfile::TempDir) {
+    own_type(dir.path(), "copy-paper", "own-wild-0001", "Wild", |t| {
+        t.lines()
+            .map(|l| {
+                if l.starts_with("force = ") {
+                    "force = 40"
+                } else {
+                    l
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+}
+
+/// Review fix: a search is forgotten however the list closes, also when
+/// the place that holds the picker stopped drawing while it was open and
+/// the list opens again in the first frame it is drawn.
+#[test]
+fn an_old_search_never_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let cards = {
+        let g = s.lock().unwrap();
+        let p = g
+            .profiles
+            .plotter(&g.doc().document.job.plotter_id)
+            .unwrap();
+        materials::cards(&g, Some(&p), &g.cut_log())
+    };
+    // (drawn, open the list before drawing it, the combo's id)
+    let mut h = egui_kittest::Harness::builder()
+        .with_size([700.0, 700.0])
+        // The bare combo has no name of its own: the app names it.
+        .with_accessibility_check(false)
+        .with_context_setup(flatcraft::ui::fonts::install)
+        .build_ui_state(
+            move |ui, st: &mut (bool, bool, Option<egui::Id>)| {
+                if !st.0 {
+                    return;
+                }
+                if std::mem::take(&mut st.1)
+                    && let Some(id) = st.2
+                {
+                    egui::Popup::open_id(ui.ctx(), id.with("popup"));
+                }
+                let (r, _) = materials::grouped_combo(
+                    ui,
+                    egui::IdSalt::new("Material"),
+                    "copy-paper",
+                    "Copy paper",
+                    &cards,
+                    &materials::Picks::default(),
+                    &flatcraft::ui::theme::Tokens::light(),
+                    240.0,
+                    false,
+                );
+                st.2 = Some(r.id);
+            },
+            (true, false, None),
+        );
+    h.run(); // run: the bare picker alone, no workers to wait for
+    h.get_by_role(Role::ComboBox).click();
+    h.run(); // run: the bare picker alone, no workers to wait for
+    h.get_by_role_and_label(Role::TextInput, materials::PICKER_SEARCH)
+        .type_text("651");
+    h.run(); // run: the bare picker alone, no workers to wait for
+    assert_eq!(
+        h.get_by_role_and_label(Role::TextInput, materials::PICKER_SEARCH)
+            .value()
+            .as_deref(),
+        Some("651")
+    );
+    // Not drawn for a frame (egui closes the list), then drawn again with
+    // the list opening in that very frame.
+    h.state_mut().0 = false;
+    h.run(); // run: the bare picker alone, no workers to wait for
+    h.state_mut().0 = true;
+    h.state_mut().1 = true;
+    h.run(); // run: the bare picker alone, no workers to wait for
+    let field = h.get_by_role_and_label(Role::TextInput, materials::PICKER_SEARCH);
+    assert_eq!(field.value().as_deref(), Some(""));
 }

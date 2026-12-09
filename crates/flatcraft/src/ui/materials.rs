@@ -428,7 +428,8 @@ pub fn grouped_combo(
     browse: bool,
 ) -> (egui::Response, Option<Pick>) {
     let mut picked = None;
-    let button_id = ui.make_persistent_id(id_salt);
+    // The combo's own id, as egui makes it (it wraps the salt once more).
+    let button_id = ui.make_persistent_id(egui::IdSalt::new(id_salt));
     let query_id = button_id.with("query");
     let shown_id = button_id.with("shown");
     let r = egui::ComboBox::from_id_salt(id_salt)
@@ -440,8 +441,13 @@ pub fn grouped_combo(
         .show_ui(ui, |ui| {
             let ctx = ui.ctx().clone();
             // A new look starts with an empty search, ready to type.
-            let just_opened = !ctx.data(|d| d.get_temp::<bool>(shown_id).unwrap_or(false));
-            ctx.data_mut(|d| d.insert_temp(shown_id, true));
+            // The list is new when it was not drawn in the pass before,
+            // however it closed (a pick, Escape, a click outside, or the
+            // place that holds it no longer drawn).
+            let pass = ctx.cumulative_pass_nr();
+            let last = ctx.data(|d| d.get_temp::<u64>(shown_id));
+            let just_opened = last.is_none_or(|l| l + 1 < pass);
+            ctx.data_mut(|d| d.insert_temp(shown_id, pass));
             let mut query: String = if just_opened {
                 String::new()
             } else {
@@ -555,7 +561,7 @@ pub fn grouped_combo(
         });
     if r.inner.is_none() {
         // Closed: the next look starts fresh.
-        ui.ctx().data_mut(|d| d.remove::<bool>(shown_id));
+        ui.ctx().data_mut(|d| d.remove::<u64>(shown_id));
     }
     (r.response, picked)
 }
@@ -669,8 +675,10 @@ pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
     let Some(tc) = &snap.test_cut else {
         return;
     };
-    // An empty document has nothing to test the cut for yet.
-    if snap.objects.is_empty() {
+    // An empty document has nothing to test the cut for yet, and with
+    // your setting active no test cut is needed ("Save as my setting"
+    // promised that).
+    if snap.objects.is_empty() || matches!(snap.setting, SettingState::Active(_)) {
         return;
     }
     let ctx = ui.ctx().clone();

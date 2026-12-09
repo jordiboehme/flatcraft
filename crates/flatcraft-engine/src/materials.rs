@@ -123,11 +123,22 @@ pub fn source_against(step: &Step, m: &MaterialProfile, plain: &MaterialProfile)
 /// set by hand or a force ladder run (which sets its force) cuts. A pen
 /// draws whatever the material.
 pub fn refuse_no_data(step: &Step, m: &MaterialProfile) -> Result<(), CommandError> {
-    if step.tool == Tool::Blade && m.source == ValueSource::NoData && step.force.is_none() {
+    if invented_values(step, m) {
         return Err(CommandError::Refused(NO_DATA.into()));
     }
     Ok(())
 }
+
+/// True when the blade step would cut with values nobody knows: its
+/// material has no data on this machine (the plotter's lowest values
+/// stand in) and no force was typed by hand. Such values are never cut
+/// and never saved as a setting.
+pub fn invented_values(step: &Step, m: &MaterialProfile) -> bool {
+    step.tool == Tool::Blade && m.source == ValueSource::NoData && step.force.is_none()
+}
+
+/// Why "Save as my setting" is dimmed while [`invented_values`] holds.
+pub const NOTHING_TO_SAVE: &str = "FlatCraft knows nothing about this material on this machine yet, so there are no values to save. Cut a test or a force ladder first, or type the force that works in the cut values.";
 
 /// The depth a step cuts at: its own blade setting, else the resolved
 /// depth of its material. A pen has none.

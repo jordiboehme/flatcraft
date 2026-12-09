@@ -2681,3 +2681,45 @@ fn form_labels_fit_their_column() {
         );
     }
 }
+
+/// Review fix: a material nobody knows has only invented values, so the
+/// window's "Save as my setting" stays dimmed and says what to do.
+#[test]
+fn save_as_my_setting_is_dimmed_for_a_material_with_no_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let types = dir
+        .path()
+        .join(flatcraft_materials::own::OWN_DIR)
+        .join("types");
+    std::fs::create_dir_all(&types).unwrap();
+    std::fs::write(
+        types.join("own-mystery-foil.toml"),
+        "id = \"own-mystery-foil\"\nname = \"Mystery foil\"\ngroup = \"other\"\n\
+         cut_intent = \"kiss\"\nbacking = true\ncut_from_back = false\nmat_tack = \"light\"\n\
+         overcut_mm = 0.5\ncorner_mode = \"Arc\"\ntrack_enhancing = false\n\
+         reverse_alternate_passes = false\ntips = \"\"\n",
+    )
+    .unwrap();
+    let s = session(&dir);
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_material",
+            serde_json::json!({ "id": "own-mystery-foil" }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+    let mut h = tall(&dir, &s);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    open(&mut h);
+    pick(&mut h, "own-mystery-foil");
+    assert!(disabled_button(&h, text::SAVE_SETTING));
+    quick_cards(&mut h);
+    assert!(card_says(
+        &mut h,
+        Role::Button,
+        text::SAVE_SETTING,
+        flatcraft_engine::materials::NOTHING_TO_SAVE
+    ));
+}

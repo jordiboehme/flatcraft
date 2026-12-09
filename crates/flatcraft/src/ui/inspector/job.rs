@@ -1304,10 +1304,13 @@ fn job_buttons(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 );
             }
         }
-        let save_why = pen.or(snap
-            .machine
-            .is_none()
-            .then_some(flatcraft_engine::materials::ADD_NEEDS_MACHINE));
+        let save_why = pen
+            .or(snap
+                .machine
+                .is_none()
+                .then_some(flatcraft_engine::materials::ADD_NEEDS_MACHINE))
+            .or(flatcraft_engine::materials::invented_values(step, m)
+                .then_some(flatcraft_engine::materials::NOTHING_TO_SAVE));
         let r = ui.add_enabled(save_why.is_none(), egui::Button::new(text::SAVE_SETTING));
         groups::card(
             &r,
@@ -1507,32 +1510,38 @@ pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Ve
     let sug = snap.suggestion.as_ref();
     if let Some(s) = sug {
         let card = suggestion_card(s, snap.type_hint.as_deref());
-        card_line(
-            ui,
-            &suggestion_line(s),
-            t.text_dim,
-            text::SUGGESTS_TITLE,
-            &card,
-        );
+        // A suggestion clipped to the machine's range has the warning
+        // mark on its line.
+        let clip = base.clip.as_deref();
+        ui.horizontal(|ui| {
+            if let Some(clip) = clip {
+                ui.spacing_mut().item_spacing.x = metrics::SPACE_4;
+                let tex =
+                    super::super::icons::texture(ui.ctx(), Icon::Warning, metrics::ICON_SMALL);
+                let w = ui.add(
+                    egui::Image::from_texture(egui::load::SizedTexture::new(
+                        tex.id(),
+                        egui::Vec2::splat(metrics::ICON_SMALL),
+                    ))
+                    .tint(t.warn)
+                    .alt_text(text::CLIP_TITLE)
+                    .sense(egui::Sense::hover()),
+                );
+                groups::card(&w, text::CLIP_TITLE, clip, None, false);
+            }
+            card_line(
+                ui,
+                &suggestion_line(s),
+                t.text_dim,
+                text::SUGGESTS_TITLE,
+                &card,
+            );
+        });
     }
     if let Some(note) = &m.note {
         card_line(ui, note, t.text_dim, QUIET_NOTE_TITLE, QUIET_NOTE_HINT);
     }
-    let clip = base.clip.as_deref().filter(|_| sug.is_some());
     blocks::buttons_line(ui, |ui| {
-        if let Some(clip) = clip {
-            let tex = super::super::icons::texture(ui.ctx(), Icon::Warning, metrics::ICON_SMALL);
-            let w = ui.add(
-                egui::Image::from_texture(egui::load::SizedTexture::new(
-                    tex.id(),
-                    egui::Vec2::splat(metrics::ICON_SMALL),
-                ))
-                .tint(t.warn)
-                .alt_text(text::CLIP_TITLE)
-                .sense(egui::Sense::hover()),
-            );
-            groups::card(&w, text::CLIP_TITLE, clip, None, false);
-        }
         // Always there, dimmed with its reason when it does not apply.
         let why = pen
             .or(sug.is_none().then_some(NO_SUGGESTION_WHY))

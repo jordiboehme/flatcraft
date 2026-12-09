@@ -650,6 +650,7 @@ fn job_context(
             passes: st.passes.unwrap_or(m.passes),
             blade_depth: materials::step_depth(st, &m),
         },
+        invented: materials::invented_values(st, &m),
     })
 }
 
