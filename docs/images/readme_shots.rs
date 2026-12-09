@@ -423,16 +423,41 @@ fn trace(theme: Theme, out: Out) {
     put(&mut h, out, theme);
 }
 
-/// The material database: the Materials page of Settings over Prepare.
+/// The material database: the material picker of the Job panel open over
+/// Prepare, on permanent adhesive vinyl with its ORACAL products under it,
+/// and the card of removable adhesive vinyl: its tips and the values it cuts
+/// with on the job's plotter. A type's card, since the card opens to the
+/// left of the entry and an indented product's would cover the list's edge.
 fn materials(theme: Theme, out: Out) {
     let dir = tempfile::tempdir().unwrap();
     let s = shot_session(&dir, theme);
-    rocket_tags(&dir, &s, None);
+    open_sample(&s, "gift-tags");
+    add_rocket(&dir, &s, 128.0, 120.0);
+    run(
+        &s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
+    let path = dir.path().join("Rocket tags.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
     let mut h = harness(&dir, s);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     settle(&mut h);
-    app_mut(&mut h).ui.settings.page = flatcraft::ui::settings_window::Page::Materials;
-    app_mut(&mut h).ui.show_settings = true;
+    h.get_by_role_and_label(Role::ComboBox, "Material").click();
+    settle(&mut h);
+    h.get_by_label("Adhesive vinyl (removable)").hover();
+    let start = Instant::now();
+    while h
+        .query_all_by_label_contains("FlatCraft suggests")
+        .next()
+        .is_none()
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the card of the material never showed"
+        );
+        h.step();
+    }
     put(&mut h, out, theme);
 }
 
@@ -2014,7 +2039,11 @@ fn text_card(theme: Theme, out: Out) {
 fn steps_card(theme: Theme, out: Out) {
     let dir = tempfile::tempdir().unwrap();
     let s = shot_session(&dir, theme);
-    run(&s, "job.set_material", json!({ "id": "vinyl" }));
+    run(
+        &s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
     let planet = run(
         &s,
         "object.import_svg",

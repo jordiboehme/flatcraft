@@ -2,26 +2,49 @@
 
 "Measure twice, cut once." FlatCraft ships a material database, so a first cut does not begin with a blank form. It holds kinds of material (types, like permanent adhesive vinyl or light cardstock) and, for some, the products of one maker (like ORACAL 651). The files are plain TOML in the `materials/` folder of the repository; `materials/README.md` explains the layout and how to add a report.
 
-Values are starting points, not promises: blades wear, batches differ, and a test cut is cheaper than a ruined sheet. FlatCraft says "Starting guess" for every material you have not cut yet, and it gets better as cuts are rated.
+Values are starting points, not promises: blades wear, batches differ, and a test cut is cheaper than a ruined sheet. FlatCraft says "Starting guess" for every material nobody has rated a cut of yet, and it gets better as cuts are rated.
 
-This page is the guide to the database: what the numbers mean, where the starting values of the 14 shipped types come from (the range the public sources gave, and why we picked what we picked), and the sources, listed by address only. The values are written in our own words, no table was copied.
+The database ships inside the app and updates with new app versions. Nothing is downloaded, and nothing you cut leaves your computer. Sharing your own settings with other people may come later.
 
-## What FlatCraft cuts with
+This page is the guide to the database: types and products, your setting and FlatCraft's suggestion, what the numbers mean, the force ladder, where the starting values of the 14 shipped types come from (the range the public sources gave, and why we picked what we picked), and the sources, listed by address only. The values are written in our own words, no table was copied.
+
+## Types and products
+
+A type is a kind of material: permanent adhesive vinyl, smooth iron-on, light cardstock. It holds the facts (thickness or weight, backing sheet, cut intent, overcut, corner mode, mat grip, tips) and a starting value for each machine. FlatCraft ships 14 types in four groups: Vinyl, Iron-on, Paper and card, and Film and other.
+
+A product is one maker's material, like ORACAL 651 (EU). It belongs to a type, borrows the type's starting values and adds its own facts (maker, region, thickness). Cuts rated on a product count for it first, and the type's cuts help while the product has only a few. The first products are the ORACAL vinyls 631, 641, 651 (EU and US), 751C and 951.
+
+The material picker (the Material row of the Job panel in Prepare, and the Material group of the Cut bar) lists the groups, each type by name with its products indented under it. Hover a material to read its card: the tips, the values it cuts with on the job's plotter, the mat grip, the backing sheet, and a test cut hint when you never cut it.
+
+Your own materials are copies of a type or product that you name yourself. They live in your FlatCraft settings folder and never go into the shipped data. Making them in the app comes with the Materials window, later.
+
+## Your setting and FlatCraft's suggestion
 
 For a step, FlatCraft looks for values in this order:
 
-1. Your setting: values you saved after a cut that worked, for that material on that machine.
-2. The suggestion: what the rated cuts of the database say for that material, or for its type. With no cuts at all it is the starting value of the type, a "Starting guess".
-3. Nothing: a material that has no values yet. FlatCraft does not invent a force. Set the speed and force by hand for the step, or cut a force ladder first.
+1. Your setting: the values of your newest cut that worked, for that material on that machine. Today a cut becomes your setting when you give it a thumbs up in "How did it go?" after the cut. Your setting always wins over the database. A new app version with new data never moves it; only one of your own cuts with it going wrong ends it.
+2. FlatCraft's suggestion: what all rated cuts say for that material (your own cuts, the reports shipped with the app, and the starting value of the type). With no cuts at all it is the starting value of the type. The suggestion stays visible next to your setting, so you can always see what FlatCraft would pick.
+3. Nothing: a material that has no values for this machine yet. FlatCraft does not invent a force. Set the speed and force by hand for the step, or cut a force ladder first.
 
-Speed, force and passes set on the step itself win over all of them. Values sent to a plotter are always kept inside the plotter's own ranges, and the card says so when it clipped one.
+Speed, force and passes set on the step itself win over all of them, for that job only. Values sent to a plotter are always kept inside the plotter's own ranges, and the card says so when it clipped one.
 
-A product borrows the starting values of its type and shows its own facts (maker, region, thickness). Your own materials are copies of a type or product that you name yourself; they live on your computer and never go into the shipped data.
+The material's card says where its values come from: "Your setting: speed 5, force 10, 1 pass, blade 1." or "FlatCraft suggests speed 5, force 8, 1 pass, blade 1." The start check names the same values and their source before the knife moves.
+
+The suggestion comes with a word for how much it stands on:
+
+- Starting guess: nobody has rated a cut of this yet. It is the starting value of the type. Measure twice, cut once: start with a test cut or a force ladder.
+- A few cuts: some rated cuts, but they do not pin the force down yet.
+- Well tested: enough rated cuts, and they agree on a narrow window.
+- Dialled in: your own cuts found both edges of the window. This one is yours now.
+
+How it works, in short: every rated cut says too shallow (it did not cut through), worked, or too deep (it went into the backing or the mat). From these FlatCraft finds the two edges of the window where a cut works, and picks a force a little on the gentle side, because a re-cut is cheaper than a sliced backing sheet. `materials/README.md` has the details.
+
+A Materials window comes later: a list and a graph of every material, "Save as my setting" for a setting you already know, "Use this" to try the suggestion, and rating each square of a force ladder.
 
 ## The scale
 
 - Speed: 1 (slowest) to 10 on a Cameo 2. The database stores the number you set on the machine and translates it to mm/s when it reads it.
-- Force: 1 to 33. It is a scale from the plotter's lightest to its strongest blade pressure, not a unit. On a Cameo 2 it is about 7 grams per unit, about 231 grams at 33 (the mapping in `materials/machines`, measured by hand; see `materials/README.md`).
+- Force: 1 to 33. It is a scale from the plotter's lightest to its strongest blade pressure, not a unit. On a Cameo 2 it is about 7 grams per unit, about 231 grams at 33 (the mapping in `materials/machines/silhouette-cameo-2.toml`, from public sources until it is measured with a kitchen scale; see `materials/README.md`). Every machine counts force in its own numbers, and FlatCraft translates them through grams, so cuts from one machine can help on another.
 - Blade: the number on the manual ratchet blade, 1 to 10. Each step shows about 0.1 mm more blade. FlatCraft never sends it: you turn the blade by hand, and the job shows the number as a reminder.
 - Passes: how often the blade runs over each line.
 - Mat tack: how sticky the cutting mat should be (light, standard or strong). A recommendation only.
@@ -29,6 +52,15 @@ A product borrows the starting values of its type and shows its own facts (maker
 - Backing sheet: the material sits on a liner, like vinyl. Small loose parts stay on it until transfer tape lifts them. Paper and card have none, so the middle of an O falls out.
 
 Many sources are written for newer machines with an automatic blade. Their force and blade numbers use the same scale, and we use them as a second opinion next to the sources written for manual blades.
+
+## The force ladder
+
+"Ten minutes now saves a roll later." A force ladder is a row of small squares, each cut at its own force, from gentle to firm. Peel them, find the first square that comes out clean without scoring the backing, and you know the force for that material.
+
+- In the app: add a test pattern (Test pattern in the Create group of the ribbon, or Test patterns on Home) and pick "Force only", or switch on the force ladder in any test pattern. Its inspector sets the first force, the step between squares and how many squares (2 to 7); the hardest one must stay inside the plotter's force range.
+- For agents: `materials.force_ladder` adds a ladder for one material as a new step of the job: 7 squares around FlatCraft's suggestion, from about 70 to 140 percent of the suggested force in grams, kept inside the plotter's force range. With no suggestion yet it starts around the middle of the range.
+
+For now you read the ladder yourself and set the force of the job by hand, or give the cut a thumbs up when it worked. Rating each square so FlatCraft learns from the whole ladder comes with the Materials window.
 
 ## How we pick a value
 

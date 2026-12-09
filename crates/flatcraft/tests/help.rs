@@ -956,3 +956,25 @@ fn shape_keys_are_listed() {
     h.get_by_label(held(DrawRegular));
     h.get_by_label(held(DrawFromCentre));
 }
+
+/// The README and the material guide describe the material database:
+/// no material presets, no per-plotter overrides, no "one profile per
+/// material". Lower case, so "Material presets" is caught too.
+#[test]
+fn docs_name_no_material_presets() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for file in ["README.md", "docs/materials.md"] {
+        let text = std::fs::read_to_string(root.join(file))
+            .unwrap()
+            .to_lowercase();
+        for gone in [
+            "material preset",
+            "materialoverride",
+            "material and mat presets",
+            "per-plotter override",
+            "one per material",
+        ] {
+            assert!(!text.contains(gone), "{file} still says \"{gone}\"");
+        }
+    }
+}
