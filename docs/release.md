@@ -4,16 +4,16 @@ The release workflow is `.github/workflows/release.yml`. It has two ways in: a r
 
 | File | Platform | Runner |
 |---|---|---|
-| `FlatCraft-<version>-macos-universal.dmg` | macOS 11 or newer, Apple silicon and Intel, signed and notarized | `macos-26` (x86_64 is a cross build) |
-| `flatcraft-<version>-windows-x64.zip` | Windows x64, not signed | `windows-latest` |
-| `flatcraft-<version>-windows-arm64.zip` | Windows arm64, not signed | `windows-11-arm` |
-| `flatcraft-<version>-linux-x64.tar.gz` | Linux x64 | `ubuntu-24.04` |
-| `flatcraft-<version>-linux-arm64.tar.gz` | Linux arm64 | `ubuntu-24.04-arm` |
+| `FlatCraft-macos-universal.dmg` | macOS 11 or newer, Apple silicon and Intel, signed and notarized | `macos-26` (x86_64 is a cross build) |
+| `FlatCraft-windows-x64.zip` | Windows x64, not signed | `windows-latest` |
+| `FlatCraft-windows-arm64.zip` | Windows arm64, not signed | `windows-11-arm` |
+| `FlatCraft-linux-x64.tar.gz` | Linux x64 | `ubuntu-24.04` |
+| `FlatCraft-linux-arm64.tar.gz` | Linux arm64 | `ubuntu-24.04-arm` |
 | `SHA256SUMS` | the SHA-256 of each file above | |
 
 Each archive holds the binary, `LICENSE` and `licenses/` (the third-party list, the IBM Plex font licence and the Lucide icon licence). A tar.gz has them in one folder named after the file. A zip has them at the top, because Windows makes that folder when it extracts. The Mac app has the same files in `Contents/Resources/licenses`.
 
-The asset names are made in one place, the "Asset names" step of the `prepare` job. The website still links to `releases/latest/download/<name>` with the older names without a version (see [site/README.md](site/README.md)). This must be settled before the first tag: either these names or the website changes.
+The asset names carry no version, so the website's links to `releases/latest/download/<name>` always find the newest release (see [site/README.md](site/README.md)). The names are made in one place, the "Asset names" step of the `prepare` job. A name change needs a change on the website too. The Homebrew cask points at the tag's own download path (`releases/download/v<version>/FlatCraft-macos-universal.dmg`), so each cask version keeps its file.
 
 ## Secrets
 
@@ -83,6 +83,6 @@ A later fix to the release notes is a commit to the notes file on main. `release
 open target/macos/FlatCraft.app
 ```
 
-It builds both architectures, merges them with `lipo`, makes `target/macos/FlatCraft.app` and `target/macos/FlatCraft-<version>-macos-universal.dmg`. Without `CODESIGN_IDENTITY` it signs ad hoc (`-`): fine on your own Mac, refused by Gatekeeper on others. With `CODESIGN_IDENTITY="Developer ID Application: ..."` it signs for real, with the hardened runtime and a secure timestamp. codesign is tried up to five times, since Apple's timestamp service sometimes fails.
+It builds both architectures, merges them with `lipo`, makes `target/macos/FlatCraft.app` and `target/macos/FlatCraft-macos-universal.dmg`. Without `CODESIGN_IDENTITY` it signs ad hoc (`-`): fine on your own Mac, refused by Gatekeeper on others. With `CODESIGN_IDENTITY="Developer ID Application: ..."` it signs for real, with the hardened runtime and a secure timestamp. codesign is tried up to five times, since Apple's timestamp service sometimes fails.
 
 The app does not register the `.flatcraft` document type yet, because FlatCraft does not open a file that Finder hands it. When it learns that, add `CFBundleDocumentTypes` to the Info.plist in the script, with the icon `assets/branding/icon/export/application-x-flatcraft.icns`.

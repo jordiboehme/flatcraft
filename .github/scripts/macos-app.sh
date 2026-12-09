@@ -181,8 +181,7 @@ dmg() {
 }
 
 all() {
-  local out=${1:-target/macos} v arch
-  v=$(version)
+  local out=${1:-target/macos} arch
   for arch in aarch64 x86_64; do
     MACOSX_DEPLOYMENT_TARGET=$MIN_MACOS \
       cargo build --release --locked -p flatcraft --target "$arch-apple-darwin"
@@ -190,7 +189,7 @@ all() {
   universal "target/aarch64-apple-darwin/release/$BIN_NAME" \
     "target/x86_64-apple-darwin/release/$BIN_NAME" "$out/universal/$BIN_NAME"
   app "$out/universal/$BIN_NAME" "$out"
-  dmg "$out/$APP_NAME.app" "$out/$APP_NAME-$v-macos-universal.dmg"
+  dmg "$out/$APP_NAME.app" "$out/$APP_NAME-macos-universal.dmg"
 }
 
 cmd=${1:-}

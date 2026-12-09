@@ -157,18 +157,17 @@ jobs:
             exit 1
           fi
 
-      # The one place the file names are made. The website links to
-      # releases/latest/download/<name> (docs/site/README.md), so a change
-      # here must go together with a change there.
+      # The one place the file names are made. They carry no version: the
+      # website links to releases/latest/download/<name>
+      # (docs/site/README.md), which then always finds the newest release.
+      # A change here must go together with a change there.
       - name: Asset names
         id: names
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           {
-            echo "dmg=FlatCraft-$VERSION-macos-universal.dmg"
-            echo "stem=flatcraft-$VERSION"
+            echo "dmg=FlatCraft-macos-universal.dmg"
+            echo "stem=FlatCraft"
           } >>"$GITHUB_OUTPUT"
 
   # Windows and Linux: build, check that it starts, pack the binary with the
@@ -548,13 +547,14 @@ jobs:
           git -c "http.https://github.com/.extraheader=$auth" \
             clone --depth 1 https://github.com/jordiboehme/homebrew-tap.git "$tap"
           mkdir -p "$tap/Casks"
-          # The file name in the url must match the DMG name made in prepare.
+          # The tag's own download path, so each cask version keeps its
+          # DMG. The file name must match the one made in prepare.
           cat >"$tap/Casks/flatcraft.rb" <<CASK
           cask "flatcraft" do
             version "$VERSION"
             sha256 "$sha256"
 
-            url "https://github.com/jordiboehme/flatcraft/releases/download/v#{version}/FlatCraft-#{version}-macos-universal.dmg"
+            url "https://github.com/jordiboehme/flatcraft/releases/download/v#{version}/FlatCraft-macos-universal.dmg"
             name "FlatCraft"
             desc "Design and cut app for cutting plotters, with an MCP server for AI agents"
             homepage "https://flatcraft.diy"
