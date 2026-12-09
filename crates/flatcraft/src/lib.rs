@@ -5,4 +5,5 @@ pub mod awake;
 pub mod cli;
 pub mod os_quit;
 pub mod recovery_hook;
+pub mod startup_error;
 pub mod ui;

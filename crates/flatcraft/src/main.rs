@@ -25,6 +25,16 @@ fn main() -> anyhow::Result<()> {
     #[cfg(all(windows, not(debug_assertions)))]
     attach_console();
     let cli = Cli::parse();
+    // No console window to show an error in: a startup error or a crash
+    // also opens a message box (the log on stderr stays).
+    #[cfg(all(windows, not(debug_assertions)))]
+    if cli.shows_error_dialogs() {
+        return flatcraft::startup_error::guard(|| run(cli), flatcraft::startup_error::message_box);
+    }
+    run(cli)
+}
+
+fn run(cli: Cli) -> anyhow::Result<()> {
     let config_dir = prefs::config_dir();
     match cli.command {
         None => run_window(load_session(config_dir.clone(), true)?, config_dir, None),
