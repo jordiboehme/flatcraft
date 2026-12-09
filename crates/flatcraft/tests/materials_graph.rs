@@ -781,11 +781,25 @@ fn start_here_is_short_and_has_a_backing() {
     open_graph(&mut h, Some("copy-paper"));
     let full = label_of(&h, Mark::StartHere);
     assert!(full.starts_with("Start here: speed "), "{full}");
+    let mark = st(&h)
+        .graph_points()
+        .iter()
+        .find(|d| d.mark == Mark::StartHere)
+        .unwrap()
+        .at;
     let shapes = painted(&h);
+    // The label next to the mark (the legend says "Start here" too).
     let at = shapes
         .iter()
-        .position(|sh| matches!(sh, egui::Shape::Text(t) if t.galley.text() == text::START_HERE_TITLE))
-        .expect("Start here is painted short");
+        .position(|sh| match sh {
+            egui::Shape::Text(t) if t.galley.text() == text::START_HERE_TITLE => {
+                Rect::from_min_size(t.pos, t.galley.size())
+                    .expand(2.0 * metrics::ICON_SMALL)
+                    .contains(mark)
+            }
+            _ => false,
+        })
+        .expect("Start here is painted short, next to its mark");
     assert!(
         !painted_texts(&h).iter().any(|t| t.starts_with("Start here:")),
         "the values are not painted"

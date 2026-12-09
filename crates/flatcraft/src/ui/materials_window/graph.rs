@@ -779,14 +779,16 @@ fn marks_of(d: &Detail, conv: Option<&Conv>, units: Units) -> (Vec<Placed>, usiz
         {
             let word = text::confidence(s.confidence.word(), s.counts.total, s.counts.own);
             let p = (v, s.grams.ln());
+            let label = text::start_here(&values_text(conv, units, s.speed, s.force, p), &word);
+            let hint = start_here_hint(&label);
             push(
                 Mark::StartHere,
                 None,
                 p,
-                text::start_here(&values_text(conv, units, s.speed, s.force, p), &word),
+                label,
                 false,
                 text::START_HERE_TITLE,
-                text::START_HERE_HINT.to_string(),
+                hint,
                 None,
             );
         }
@@ -1240,13 +1242,18 @@ pub(super) fn show(
             } else {
                 egui::Align::LEFT
             };
-            inner.text(
-                at + vec2(dx, dy),
-                egui::Align2([h, v]),
-                &m.drawn.label,
-                metrics::small(),
-                t.text,
-            );
+            // Start here is short on the graph; its values are in its
+            // card. Both labels sit on a backing in the window's colour,
+            // so the areas and the marks under them never make them hard
+            // to read.
+            let shown = match m.drawn.mark {
+                Mark::StartHere => text::START_HERE_TITLE.to_string(),
+                _ => m.drawn.label.clone(),
+            };
+            let galley = inner.layout_no_wrap(shown, metrics::small(), t.text);
+            let rect = egui::Align2([h, v]).anchor_size(at + vec2(dx, dy), galley.size());
+            inner.rect_filled(rect.expand(metrics::SPACE_2), t.radius, t.panel);
+            inner.galley(rect.min, galley, t.text);
         }
         g.drawn.push(m.drawn);
     }
@@ -1303,4 +1310,11 @@ pub(super) fn show(
         });
     }
     select
+}
+
+/// The card of the Start here mark: its values (the mark's name, as
+/// `label`), then what Start here is. The mark itself is labelled only
+/// "Start here".
+pub fn start_here_hint(label: &str) -> String {
+    format!("{label}. {}", text::START_HERE_HINT)
 }
