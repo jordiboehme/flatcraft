@@ -297,7 +297,7 @@ pub fn values_text(m: &MaterialProfile) -> String {
 /// the test cut hint.
 pub fn card_text(c: &MaterialCard) -> String {
     let Some(m) = &c.profile else {
-        return "Pick a plotter first: the values depend on the machine that cuts.".into();
+        return "Pick a machine first: the values depend on the machine that cuts.".into();
     };
     let mut parts = Vec::new();
     if !m.tips.trim().is_empty() {

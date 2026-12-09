@@ -231,7 +231,7 @@ pub fn target_why(
     let needs_mat = matches!(kind, Kind::Grid | Kind::MatEdge);
     if needs_mat && !has_mat {
         Some(
-            "This document has no mat yet, so there is no grid and no cutting area. Pick a plotter with a mat in the Job panel.",
+            "This document has no mat yet, so there is no grid and no cutting area. Pick a machine with a mat on the Job card.",
         )
     } else if kind == Kind::Grid && !grid_shown {
         Some(

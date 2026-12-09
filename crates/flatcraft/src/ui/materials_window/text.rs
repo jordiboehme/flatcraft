@@ -180,7 +180,7 @@ pub fn confidence(word: &str, cuts: usize, yours: usize) -> String {
 pub const STARTING_GUESS_HINT: &str =
     "Nobody has rated a cut of this yet. Measure twice, cut once: start with a force ladder.";
 pub const A_FEW_CUTS_HINT: &str =
-    "Some cuts are in, but the window is still wide. One more ladder sharpens it.";
+    "Some cuts are in, but the range that works is still wide. One more ladder narrows it.";
 pub const WELL_TESTED_HINT: &str =
     "Plenty of cuts agree. Trust the number, keep an eye on the blade.";
 pub const DIALLED_IN_HINT: &str = "Your own cuts found both edges. This one is yours now.";
@@ -227,7 +227,7 @@ pub const USE_IN_JOB_ALREADY: &str = "The step you are working on cuts this mate
 pub const SAVE_SETTING: &str = "Save as my setting";
 pub const SAVE_SETTING_HINT: &str = "Know a good setting already? Save it and FlatCraft uses it every time on this machine. No test cut needed.";
 pub const LADDER: &str = "Cut a force ladder";
-pub const LADDER_HINT: &str = "A row of small squares, each pressing a little harder. Rate them and FlatCraft learns where this material lives. Ten minutes now saves a roll later.";
+pub const LADDER_HINT: &str = "A row of small squares, each pressing a little harder. Rate them and FlatCraft learns which forces cut this material. Ten minutes now saves a roll later.";
 pub const NARROW: &str = "Narrow it down";
 pub const NARROW_HINT: &str =
     "One more ladder with smaller steps around the edge that is still fuzzy.";
@@ -322,9 +322,9 @@ pub const CUT_TITLE: &str = "Rated cut";
 pub const CUT_HINT: &str =
     "One rated cut: who cut it, when, how it went and its values in that machine's numbers.";
 /// The buttons of a cut and their cards.
-pub const LEAVE_OUT: &str = "Leave out of the fit";
+pub const LEAVE_OUT: &str = "Do not count this cut";
 pub const LEAVE_OUT_HINT: &str = "Leaves this cut of yours out of FlatCraft's suggestion, for a cut that went wrong for another reason. It stays in your log and in the number above.";
-pub const PUT_BACK: &str = "Put back into the fit";
+pub const PUT_BACK: &str = "Count this cut again";
 pub const PUT_BACK_HINT: &str = "Lets this cut of yours shape the suggestion again.";
 pub const HIDE_POINT: &str = "Hide this point";
 pub const HIDE_POINT_HINT: &str = "Leaves this report's cut out of the suggestion, when it does not match what you see. It still shows in the number above.";

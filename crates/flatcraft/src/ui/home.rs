@@ -67,7 +67,7 @@ pub const NEW_CARDS: [NewCard; 4] = [
         icon: Icon::NewFile,
         title: "New project",
         line: || "Your mat and plotter \u{b7} opens in Prepare".into(),
-        hint: "Starts an empty project on your default mat, plotter and material, and opens Prepare. An empty start document is used for it, so no extra tab appears.",
+        hint: "Starts an empty project on your default mat, plotter and material, and opens Prepare.",
     },
     NewCard {
         start: Start::Import,

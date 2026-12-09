@@ -29,7 +29,7 @@ use crate::session::{CommandError, Session};
 
 /// Why a force ladder cannot be added: the job's plotter is an export.
 pub const LADDER_NEEDS_MACHINE: &str =
-    "A force ladder needs a machine FlatCraft drives. Pick a plotter in the job first.";
+    "A force ladder needs a machine FlatCraft drives. Pick a machine in the job first.";
 
 /// The name of the step a force ladder goes into.
 pub const LADDER_STEP: &str = "Force ladder";

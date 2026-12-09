@@ -1432,7 +1432,7 @@ fn drawing_many_matches_stays_cheap() {
 
 // ---------------------------------------------------------------- the ribbon
 
-const NO_MAT: &str = "This document has no mat yet, so there is no grid and no cutting area. Pick a plotter with a mat in the Job panel.";
+const NO_MAT: &str = "This document has no mat yet, so there is no grid and no cutting area. Pick a machine with a mat on the Job card.";
 
 const TARGET_NAMES: [&str; 6] = [
     "Grid",

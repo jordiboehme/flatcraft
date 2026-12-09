@@ -283,7 +283,7 @@ pub const ROWS: [Row; 27] = [
         "Mat",
         "Mat colour, light theme",
         Card::Text(
-            "The colour of the cutting mat on the canvas while the Light theme is on. It is the colour of every mat that has none of its own: a mat preset can still pick its own colour in Devices. White by default. Pick a tint that looks like your real mat. It only changes how the canvas looks, never the cut.",
+            "The colour of the cutting mat on the canvas while the Light theme is on. It is the colour of every mat that has none of its own: a mat can still have its own colour, in Settings under Mats. White by default. Pick a tint that looks like your real mat. It only changes how the canvas looks, never the cut.",
         ),
         "mat colour color canvas white cream paper background swatch",
     ),
@@ -343,7 +343,7 @@ pub const ROWS: [Row; 27] = [
         "New documents",
         "Default device",
         Card::Text(
-            "The plotter new documents start with. Pick a File Output preset to write files instead of cutting.",
+            "The plotter new documents start with. File Output writes the plotter's commands to a file, and nothing is cut.",
         ),
         "plotter machine cameo start",
     ),

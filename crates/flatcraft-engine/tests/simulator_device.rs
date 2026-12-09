@@ -290,7 +290,7 @@ fn usb_error_has_no_plan_name() {
         !USB_NOT_AVAILABLE.contains("milestone"),
         "{USB_NOT_AVAILABLE}"
     );
-    assert!(USB_NOT_AVAILABLE.contains("coming soon"));
+    assert!(USB_NOT_AVAILABLE.contains("cannot cut over USB yet"));
     let d = dirs();
     let mut s = session_with(&d, false);
     with_square(&mut s);

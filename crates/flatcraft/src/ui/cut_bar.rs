@@ -483,7 +483,7 @@ pub const YOUR_MACHINES: &str = "YOUR MACHINES";
 const SIMULATORS_CARD: &str = "A simulator plays the job of the plotter it is named after, with that plotter's ranges and settings. Nothing is cut and no file is written. There is one for every plotter model among your machines.";
 
 /// The card of the kinds to add.
-const ADD_CARD: &str = "Kinds of machine you have none of yet. Pick one and FlatCraft adds a machine of that kind with its name, and sends this job there. You can rename it later.";
+pub const ADD_CARD: &str = "Kinds of machine you have none of yet. Pick one and FlatCraft adds a machine of that kind and picks it for this job. You can rename it later.";
 
 /// Machine: the machine (yours, then the simulators, then the kinds to
 /// add) above the mat.
@@ -569,7 +569,7 @@ fn machine_card(m: &Machine, snap: &Snapshot) -> String {
         SaveTo::Remember(None) => String::new(),
     };
     format!(
-        "Your machine {}, a {preset}.{saves} Sends this job there.",
+        "Your machine {}, a {preset}.{saves} Pick it and this job goes there.",
         m.name
     )
 }
@@ -666,7 +666,7 @@ pub fn machine_list(
                     groups::card(
                         &r,
                         &add,
-                        &format!("Adds a machine called {} and sends this job there. {ADD_CARD}", p.name),
+                        &format!("Adds a machine called {} and picks it for this job. You can rename it later.", p.name),
                         usb.then_some(super::manage_machines::USB_WHY),
                         true,
                     );
@@ -765,7 +765,7 @@ pub fn blade_why(snap: &Snapshot) -> Option<&'static str> {
 }
 
 /// Why the cut values are dimmed.
-pub const PICK_FIRST: &str = "Pick a plotter and a material first: they give the cut values.";
+pub const PICK_FIRST: &str = "Pick a machine and a material first: they give the cut values.";
 
 /// Material: the material (and the blade depth under it), then speed
 /// above force, and passes.
@@ -1607,7 +1607,7 @@ fn footer_list(ui: &mut Ui, g: BarGroup, cx: &mut BarCx) {
                     blocks::data_row(ui, "Sends to", SENDS_TO_CARD, &to, None);
                 }
                 None => {
-                    blocks::note(ui, "Pick a plotter first.", t.text_dim);
+                    blocks::note(ui, "Pick a machine first.", t.text_dim);
                 }
             }
         }

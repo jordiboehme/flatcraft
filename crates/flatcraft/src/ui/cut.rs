@@ -2134,7 +2134,7 @@ pub const SEND_CARD: &str = "Sends this job to the machine named on the button. 
 pub use flatcraft_engine::job::USB_NOT_AVAILABLE as USB_SOON;
 
 /// Why Send is dimmed when something is missing.
-pub const NO_PLOTTER: &str = "Pick a plotter first, in the Cut bar under Machine.";
+pub const NO_PLOTTER: &str = "Pick a machine first, in the Cut bar.";
 pub const NO_MAT: &str = "Pick a mat first, in the Cut bar under Machine.";
 pub const NO_MATERIAL: &str = "Pick a material first, in the Cut bar under Material.";
 /// Why Send is dimmed for a plotter preset no machine uses.
@@ -2265,7 +2265,7 @@ pub const STEP_PROBLEM: &str =
 
 /// The line under the Send button when it can be pressed, for a file, a
 /// simulator and a plotter.
-pub const READY_FILE: &str = "Ready. The job is written as a file: nothing is cut.";
+pub const READY_FILE: &str = "Ready. Send writes the plotter's commands to a file. Nothing is cut. To cut today, pick your cutter's app under Machine.";
 pub const READY_SIMULATOR: &str =
     "Ready. The simulator plays the job: nothing is cut, no file is written.";
 pub const READY_PLOTTER: &str = "Ready. Load the mat and punch it, Chewie.";

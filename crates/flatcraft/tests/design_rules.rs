@@ -1262,3 +1262,50 @@ fn step_colours_read_on_mat_and_paper() {
         }
     }
 }
+
+/// The texts the release review found untrue or unclear say what is true
+/// now: no "Devices" page, no "preset" for a beginner, Send's line says
+/// what the file is for, the machine is a machine, and plain words
+/// instead of statistics and figures of speech.
+#[test]
+fn the_release_texts_say_what_is_true() {
+    use flatcraft::ui::{cut, cut_bar, home, materials_window::text, settings_window, simulate};
+    let mat = settings_window::row("mat_color_light").card.text();
+    assert!(!mat.contains("Devices") && mat.contains("Settings under Mats"), "{mat}");
+    let device = settings_window::row("default_plotter").card.text();
+    assert!(!device.contains("preset"), "{device}");
+    assert!(cut::READY_FILE.contains("To cut today"), "{}", cut::READY_FILE);
+    let usb = flatcraft_engine::job::USB_NOT_AVAILABLE;
+    assert!(usb.contains("your cutter's own app"), "{usb}");
+    assert!(!cut::NO_PLOTTER.contains("plotter"), "{}", cut::NO_PLOTTER);
+    assert!(!cut_bar::PICK_FIRST.contains("plotter"), "{}", cut_bar::PICK_FIRST);
+    assert!(!cut_bar::ADD_CARD.contains("sends this job"), "{}", cut_bar::ADD_CARD);
+    assert!(!home::NEW_CARDS[0].hint.contains("start document"));
+    assert!(simulate::NOT_GRADED_CARD.starts_with("Your plotter"));
+    assert_eq!(simulate::FIRMWARE_COMPARE_NOTE.split_whitespace().next(), Some("Your"));
+    assert_eq!(text::LEAVE_OUT, "Do not count this cut");
+    assert_eq!(text::PUT_BACK, "Count this cut again");
+    assert!(!text::A_FEW_CUTS_HINT.contains("window"));
+    assert!(!text::LADDER_HINT.contains("lives"));
+    let open = flatcraft::ui::troubleshoot::OPEN_HINT;
+    assert!(open.split_whitespace().count() < 40, "{open}");
+    assert!(flatcraft::ui::troubleshoot::TEST_CUT_CARD.contains("Simulator"));
+    for t in [
+        mat,
+        device,
+        cut::READY_FILE,
+        usb,
+        cut::NO_PLOTTER,
+        cut_bar::PICK_FIRST,
+        cut_bar::ADD_CARD,
+        home::NEW_CARDS[0].hint,
+        simulate::NOT_GRADED_CARD,
+        simulate::FIRMWARE_COMPARE_NOTE,
+        text::A_FEW_CUTS_HINT,
+        text::LADDER_HINT,
+        open,
+        flatcraft::ui::troubleshoot::TEST_CUT_CARD,
+    ] {
+        assert!(!t.contains('\u{2014}'), "{t}");
+    }
+}

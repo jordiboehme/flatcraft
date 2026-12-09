@@ -25,7 +25,9 @@ pub const LABEL: &str = "It didn't cut right...";
 /// The dialog's title.
 pub const TITLE: &str = "It didn't cut right?";
 /// The card of the button that opens the helper.
-pub const OPEN_HINT: &str = "Tell FlatCraft what went wrong with a cut, and get a list of what to check, in order. Buttons in the list change only this document (speed, force, passes, cut order, mirror), never the material itself, and Undo takes each one back. Cut the test is different: it adds the peel test and sends only that test to your machine. A plotter cuts it, File Output writes it as a file, and the simulator plays only whole jobs, so pick another machine first.";
+pub const OPEN_HINT: &str = "Tell FlatCraft what went wrong and get a list of what to check, in order. Its buttons change only this job, and Undo takes each one back.";
+/// The card of the list's Cut the test: what it does, and where.
+pub const TEST_CUT_CARD: &str = "Adds the peel test and sends only that test to your machine. A plotter cuts it, File Output writes it as a file. The Simulator plays only whole jobs, so pick another machine first.";
 /// The line under the title.
 pub const ASK: &str = "What happened? Pick the closest.";
 /// Shown before a symptom is picked.
@@ -252,7 +254,7 @@ fn item_row(
             let label = super::materials::TEST_CUT_BUTTON;
             let why = it.blocked.first().map(|b| b.reason.as_str());
             let r = ui.add_enabled(why.is_none(), egui::Button::new(label));
-            card(&r, label, super::materials::TEST_CUT_CARD, why, false);
+            card(&r, label, TEST_CUT_CARD, why, false);
             if r.clicked() {
                 actions.push(Action::CutTheTest { doc_id });
                 leave = true;

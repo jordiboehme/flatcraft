@@ -1541,7 +1541,7 @@ fn every_detail_action_has_its_card() {
     assert_eq!(text::month("someday"), "someday");
     assert_eq!(
         engine_materials::LADDER_NEEDS_MACHINE,
-        "A force ladder needs a machine FlatCraft drives. Pick a plotter in the job first."
+        "A force ladder needs a machine FlatCraft drives. Pick a machine in the job first."
     );
 
     // Each button of the panel shows its card on hover.

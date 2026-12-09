@@ -11,7 +11,7 @@
 //!
 //! Points are never dragged: a drag anywhere pans, scroll or pinch zooms,
 //! "Fit all" shows everything again. A click on an area or a mark selects
-//! its material; a right-click on a cut offers "Leave out of the fit" (own),
+//! its material; a right-click on a cut offers "Do not count this cut" (own),
 //! "Delete this result" (added or saved results) or "Hide this point"
 //! (reports). Nothing here sets a job's values.
 

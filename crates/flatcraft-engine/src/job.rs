@@ -42,8 +42,7 @@ pub const DEFAULT_NAME: &str = "flatcraft-job";
 pub const MAX_NAME_LEN: usize = 100;
 
 /// Refusal of every USB send: cutting over USB does not exist yet.
-pub const USB_NOT_AVAILABLE: &str =
-    "Cutting over USB is coming soon. Send to File Output or the Simulator for now.";
+pub const USB_NOT_AVAILABLE: &str = "FlatCraft cannot cut over USB yet. To cut today, add your cutter's own app under Machine. Or play the job on the Simulator.";
 
 /// Result of the last job build.
 #[derive(Debug, Clone, PartialEq)]

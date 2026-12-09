@@ -76,8 +76,12 @@ pub fn fix_line(value: &str) -> String {
     format!("{FLATCRAFT_FIX}: {value}")
 }
 
+/// The note under the strategy comparison of a firmware plotter.
+pub const FIRMWARE_COMPARE_NOTE: &str =
+    "Your plotter steers the blade itself, so only travel and time are compared.";
+
 /// The card of the grade line in firmware mode.
-pub const NOT_GRADED_CARD: &str = "With firmware compensation the plotter turns the blade around every corner itself. FlatCraft cannot look inside the plotter, so it does not grade the cut and colours nothing green, amber or red. Play still shows what is sent: the cut order, the travel and each time the knife goes up and down.";
+pub const NOT_GRADED_CARD: &str = "Your plotter turns the blade around every corner itself (firmware compensation). FlatCraft cannot look inside the plotter, so it does not grade the cut and colours nothing green, amber or red. Play still shows what is sent: the cut order, the travel and each time the knife goes up and down.";
 
 /// The radius and the width of a worst spot's ring, in points, at every
 /// zoom: it marks the place without hiding it.
@@ -1439,7 +1443,7 @@ pub const LEGEND_CARD: &str =
 
 /// Why Worst spots is dimmed in firmware mode.
 pub const NO_SPOTS_FIRMWARE: &str =
-    "Worst spots come with a grade. Compare with FlatCraft's correction above to see one.";
+    "Worst spots come with a grade. FlatCraft's correction above has one.";
 
 /// A metric: its name, its card and its value.
 type Metric = (&'static str, &'static str, String);
@@ -2237,7 +2241,7 @@ fn compare(ui: &mut Ui, st: &mut SimState, snap: &Snapshot, t: &Tokens, actions:
     }
     if runs.iter().all(|r| r.result.is_none()) {
         ui.label(
-            RichText::new("Firmware mode: only the travel and the time are compared.")
+            RichText::new(FIRMWARE_COMPARE_NOTE)
                 .color(t.text_dim),
         );
     }
