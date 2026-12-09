@@ -175,10 +175,16 @@ dmg() {
   ln -s /Applications "$stage/Applications"
   mkdir -p "$(dirname "$out")"
   rm -f "$out"
+  # hdiutil guesses the volume size from -srcfolder and can guess too small
+  # ("No space left on device"), so give it the size: the app plus a quarter
+  # plus 16 MB for the file system.
+  local size_mb
+  size_mb=$(du -sm "$stage" | cut -f1)
+  size_mb=$((size_mb + size_mb / 4 + 16))
   # hdiutil sometimes fails with "Resource busy" on a busy machine.
   local try
   for try in 1 2 3 4 5; do
-    if hdiutil create -volname "$APP_NAME" -srcfolder "$stage" -ov -format UDZO "$out"; then
+    if hdiutil create -volname "$APP_NAME" -srcfolder "$stage" -size "${size_mb}m" -fs HFS+ -ov -format UDZO "$out"; then
       break
     fi
     [ "$try" -lt 5 ] || die "hdiutil failed 5 times"
