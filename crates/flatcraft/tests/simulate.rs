@@ -1567,10 +1567,11 @@ fn a_change_forgets_a_running_compare() {
     let seen = strategies.clone();
     app_mut(&mut h).ui.cut.sim.set_computer(move |input| {
         if input.mode == flatcraft_engine::simulate::SimMode::Host {
+            // Noted when the run starts, before the gate holds it.
+            seen.lock().unwrap().push(input.strategy);
             if !gate_open.load(Ordering::SeqCst) {
                 let _ = rx.lock().unwrap().recv();
             }
-            seen.lock().unwrap().push(input.strategy);
         }
         flatcraft_engine::simulate::compute(input)
     });
@@ -1587,9 +1588,20 @@ fn a_change_forgets_a_running_compare() {
     }
     assert!(app(&h).ui.cut.sim.host_comparing(), "it compares by itself");
     run(&s, "job.set_strategy", json!({ "strategy": "fast" }));
-    for _ in 0..3 {
+    // The old compare is forgotten at once: a compare of the new state
+    // starts while the old one is still held at the gate.
+    let fast = flatcraft_core::document::CutStrategy::Fast;
+    for _ in 0..2000 {
         h.step();
+        if strategies.lock().unwrap().contains(&fast) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
+    assert!(
+        strategies.lock().unwrap().contains(&fast),
+        "the new state is compared while the old run still runs"
+    );
     // Let the old run and the new one through.
     open.store(true, Ordering::SeqCst);
     for _ in 0..4 {
@@ -1599,13 +1611,6 @@ fn a_change_forgets_a_running_compare() {
     common::wait_until(&mut h, |a| a.ui.cut.sim.busy());
     h.run_plan();
     assert!(!app(&h).ui.cut.sim.host_comparing());
-    assert!(
-        strategies
-            .lock()
-            .unwrap()
-            .contains(&flatcraft_core::document::CutStrategy::Fast),
-        "the new state was compared"
-    );
     let graded = ["Good", "Fair", "Poor"]
         .iter()
         .any(|g| h.query_by_label_contains(&sim::fix_line(g)).is_some());
