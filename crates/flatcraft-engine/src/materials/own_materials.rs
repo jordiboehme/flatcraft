@@ -127,6 +127,11 @@ fn known_ids(data: &Materials) -> Vec<String> {
     ids
 }
 
+/// True when the own product `id` is linked to a built-in one.
+fn layer_linked(data: &Materials, id: &str) -> bool {
+    data.own.links.contains_key(id)
+}
+
 fn saved(r: io::Result<()>) -> Result<(), String> {
     r.map_err(|e| format!("Your material could not be saved: {e}"))
 }
@@ -256,7 +261,8 @@ impl Session {
     /// region, aliases and starting values). A product that gets another
     /// type also stops being based on the product it was copied from: it
     /// is a plain own product of its new type from then on, with only the
-    /// person's own facts. An own type takes the name, and `f.facts` over
+    /// person's own facts, and its link to a built-in product ends (a link
+    /// joins products of one type). An own type takes the name, and `f.facts` over
     /// its own facts (whatever `f.type_id` says: it is never reset to
     /// another type), and keeps its group and starting values. A product
     /// stays a product and a new kind stays a new kind ([`KIND_STAYS`]).
@@ -276,7 +282,8 @@ impl Session {
                 let t = self.closest_type(&f.type_id)?;
                 let layer = &self.materials.data.own;
                 let mut p = layer.products.get(own_id).cloned().ok_or(BUILT_IN)?;
-                if p.type_id != t.id {
+                let new_type = p.type_id != t.id;
+                if new_type {
                     // Another type: the original's facts, starting values
                     // and cuts belong to the old one.
                     p.based_on = None;
@@ -286,6 +293,11 @@ impl Session {
                 p.type_id = t.id;
                 p.facts = facts;
                 saved(own::save_product(&self.config_dir, &p))?;
+                if new_type && layer_linked(&self.materials.data, own_id) {
+                    // A link joins products of one type: it ends here.
+                    self.reload_materials();
+                    return self.unlink(own_id);
+                }
             }
             Kind::Type => {
                 if !brand.is_empty() {

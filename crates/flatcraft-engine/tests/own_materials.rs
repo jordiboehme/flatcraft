@@ -576,6 +576,23 @@ fn link_and_unlink() {
         Err("ORACAL 631 is another type of material than yours. Link only to a product of the same type.".into())
     );
     assert_eq!(toml_map(&links).len(), 1);
+    // Linked again, then another type: the link ends with the type, and
+    // the own cuts count for it alone again.
+    s.link(&own, ORACAL_EU).unwrap();
+    assert!(active(&s, ORACAL_EU));
+    let revision = s.materials.revision;
+    s.edit_material(
+        &own,
+        product("ORACAL 651 from the shop", "ORAFOL", "cardstock-heavy"),
+    )
+    .unwrap();
+    assert!(s.materials.revision > revision);
+    assert!(toml_map(&links).is_empty());
+    assert_eq!(s.materials.data.canonical(&own), own);
+    assert!(active(&s, &own) && !active(&s, ORACAL_EU));
+    s.edit_material(&own, product("ORACAL 651 from the shop", "ORAFOL", VINYL))
+        .unwrap();
+    s.link(&own, ORACAL_EU).unwrap();
     // Unlinked: they count for it alone again.
     s.unlink(&own).unwrap();
     assert!(toml_map(&links).is_empty());
