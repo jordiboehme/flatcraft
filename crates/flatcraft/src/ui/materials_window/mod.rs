@@ -652,6 +652,7 @@ fn job_context(
         },
         invented: materials::invented_values(st, &m),
         force_typed: st.force.is_some(),
+        pen: st.tool == flatcraft_core::document::Tool::Pen,
     })
 }
 

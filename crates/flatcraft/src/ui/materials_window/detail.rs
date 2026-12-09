@@ -53,6 +53,9 @@ pub struct JobContext {
     pub invented: bool,
     /// The person typed the active step's force.
     pub force_typed: bool,
+    /// The active step draws with a pen: the material's values do not
+    /// apply to it, and its own are no blade setting.
+    pub pen: bool,
 }
 
 /// What the panel shows for the selected material.
@@ -209,11 +212,15 @@ fn confidence_hint(c: Confidence) -> &'static str {
 }
 
 /// Why the buttons that change the job's values are dimmed: no document,
-/// another material in the active step, another machine (F11).
+/// a pen step (as on the Job card), another material in the active step,
+/// another machine (F11).
 fn job_why(p: &Panel) -> Option<String> {
     let Some(job) = p.job else {
         return Some(text::NO_DOCUMENT.into());
     };
+    if job.pen {
+        return Some(crate::ui::inspector::job::PEN_VALUES_WHY.into());
+    }
     if job.material != p.canonical {
         return Some(text::other_material(&job.material_name));
     }

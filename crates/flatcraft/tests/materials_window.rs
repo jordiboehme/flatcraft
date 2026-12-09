@@ -1000,6 +1000,59 @@ fn lower_standard_higher_set_the_active_step() {
     ));
 }
 
+/// A pen step draws at the pen's own values: the window's buttons that
+/// set or save the job's values rest, with the Job card's reason, and a
+/// click saves nothing and leaves the pen's force alone.
+#[test]
+fn the_windows_job_buttons_are_dimmed_on_a_pen_step() {
+    use flatcraft::ui::inspector::job::PEN_VALUES_WHY;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    // A setting, so "Use this" has values to put in.
+    save_setting(&s, "copy-paper", 10);
+    import_square(&s);
+    set_material(&s, "copy-paper");
+    let step = active_step(&s).id.0;
+    run_cmd(&s, "steps.set", json!({ "id": step, "tool": "pen" }));
+    let pen = active_step(&s);
+    assert_eq!(pen.tool, flatcraft_core::document::Tool::Pen);
+    let mut h = tall(&dir, &s);
+    select_none(&s);
+    to_prepare(&mut h);
+    h.run_plan();
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    let buttons = [
+        text::USE_THIS,
+        text::LOWER,
+        text::STANDARD,
+        text::HIGHER,
+        text::SAVE_SETTING,
+    ];
+    for name in buttons {
+        assert!(disabled_button(&h, name), "{name}");
+    }
+    // Putting copy paper into the job stays: it is already there.
+    quick_cards(&mut h);
+    for name in buttons {
+        assert!(
+            card_says(&mut h, Role::Button, name, PEN_VALUES_WHY),
+            "{name}"
+        );
+    }
+    let records = s.lock().unwrap().cut_log().records().len();
+    for name in buttons {
+        press(&mut h, name);
+    }
+    assert_eq!(active_step(&s).force, pen.force, "the pen's force");
+    assert_eq!(active_step(&s).speed, pen.speed, "the pen's speed");
+    assert_eq!(
+        s.lock().unwrap().cut_log().records().len(),
+        records,
+        "nothing saved"
+    );
+}
+
 #[test]
 fn job_actions_are_dimmed_without_a_document() {
     let dir = tempfile::tempdir().unwrap();
