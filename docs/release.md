@@ -29,7 +29,7 @@ The secrets are environment secrets of the GitHub environment `release` (Setting
 
 Only three jobs declare `environment: release`: `prepare` (it checks that the secrets are there), `macos` (signing and notarization) and `cask` (the tap token). Every job that runs `cargo build` (and so runs build scripts and proc macros of the dependencies) has no secret: `windows`, `linux`, `licenses` and `macos-build`. The `macos` job builds nothing and runs no built code. It checks out a fresh tree for the scripts and gets the two Mac binaries from `macos-build` as an artifact, outside the checkout. Then it merges them with lipo, makes and signs the app, notarizes and staples the app, makes the DMG from the stapled app, and signs, notarizes and staples the DMG. That is two waits for Apple's notary service. The app carries its own ticket, so its first launch needs no network, also after Homebrew copies it out of the DMG.
 
-A tag build also checks that the tagged commit is on main. That catches a tag on a feature branch by mistake. To make sure nobody else can push a `v*` tag, add a tag ruleset (Settings > Rules > Rulesets, target `refs/tags/v*`) that restricts creation, update and deletion, with only the admin allowed to bypass.
+A tag build also checks that the tagged commit is on main. That catches a tag on a feature branch by mistake. A tag ruleset ("release tags", target `refs/tags/v*`) restricts creation, update and deletion of these tags, so only the admin can push a `v*` tag.
 
 Set a secret from a terminal; gh asks for the value, or reads it from stdin:
 
