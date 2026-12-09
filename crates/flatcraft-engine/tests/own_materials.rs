@@ -16,8 +16,8 @@ use flatcraft_core::document::ObjectId;
 use flatcraft_engine::job;
 use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::materials::{
-    self, ALREADY_YOURS, BUILT_IN, Backing, CutValues, KIND_STAYS, MaterialUsers, NEEDS_A_NAME,
-    NEW_KIND_NO_BRAND, NewMaterial, PICK_A_TYPE, StepAnswer, Through,
+    self, ALREADY_YOURS, BUILT_IN, Backing, CutValues, IS_DEFAULT, KIND_STAYS, MaterialUsers,
+    NEEDS_A_NAME, NEW_KIND_NO_BRAND, NewMaterial, PICK_A_TYPE, StepAnswer, Through,
 };
 use flatcraft_engine::session::Session;
 use flatcraft_materials::facts::Band;
@@ -280,6 +280,10 @@ fn a_new_kind_is_an_own_type() {
         .name;
     assert_eq!(s.material_users(&id).fallback, default);
     s.delete_material(&coaster).unwrap();
+    // The default material is what everything falls back to: it stays.
+    let before = std::mem::replace(&mut s.prefs.default_material, id.clone());
+    assert_eq!(s.delete_material(&id), Err(IS_DEFAULT.into()));
+    s.prefs.default_material = before;
     s.delete_material(&id).unwrap();
     assert!(s.materials.data.material_ref(&id).is_none());
     assert!(!own_dir(&d).join(format!("types/{id}.toml")).exists());

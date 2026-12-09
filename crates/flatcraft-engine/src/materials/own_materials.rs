@@ -34,6 +34,11 @@ pub const NEW_KIND_NO_BRAND: &str = "A new kind of material has no brand. Leave 
 /// Edit cannot turn a product into a new kind, or back.
 pub const KIND_STAYS: &str = "A brand product stays a brand product and a new kind stays a new kind. Make a new material for the other one.";
 
+/// The default material (Settings) is what every unknown material falls
+/// back to, so it is not deleted.
+pub const IS_DEFAULT: &str =
+    "This is your default material. Pick another default in Settings first.";
+
 /// What the "New material..." and "Edit..." forms give.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NewMaterial {
@@ -334,9 +339,13 @@ impl Session {
     /// Deletes the own material `own_id` with its link and its notes. Its
     /// records stay in the cut log and keep the type they were cut with;
     /// projects that name it fall back as [`Session::material_users`]
-    /// says. Refused while own products use an own type as their type.
+    /// says. Refused while own products use an own type as their type,
+    /// and for the default material ([`IS_DEFAULT`]).
     pub fn delete_material(&mut self, own_id: &str) -> Result<(), String> {
         let m = self.own_material(own_id)?;
+        if self.prefs.default_material == own_id {
+            return Err(IS_DEFAULT.into());
+        }
         if m.kind == Kind::Type {
             let users: Vec<String> = self
                 .materials
