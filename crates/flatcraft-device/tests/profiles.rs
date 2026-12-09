@@ -1,7 +1,6 @@
 use std::fs;
 
 use flatcraft_device::*;
-use flatcraft_materials::facts::CornerModeSpec;
 use kurbo::Rect;
 use tempfile::tempdir;
 
@@ -21,10 +20,6 @@ fn store() -> (tempfile::TempDir, ProfileStore) {
 fn system_presets_load() {
     let (_d, s) = store();
     assert_eq!(s.plotters().len(), 7);
-    assert_eq!(
-        s.materials().len(),
-        flatcraft_device::presets::MATERIALS.len()
-    );
     assert!(s.plotters().iter().all(|p| p.system));
 }
 
@@ -260,25 +255,6 @@ fn calibrated_mat_uses_full_grid() {
 }
 
 #[test]
-fn material_override_applies_per_plotter() {
-    let d = tempdir().unwrap();
-    write(
-        d.path(),
-        "materials",
-        "my-card",
-        "id = \"my-card\"\nname = \"My Card\"\ninherits = \"cardstock\"\n\
-         [overrides.silhouette-cameo-2]\nforce = 25\n",
-    );
-    let s = ProfileStore::load(d.path()).unwrap();
-    let card = s.material("cardstock").unwrap();
-    let m = s.material("my-card").unwrap();
-    assert_eq!(m.force, card.force);
-    assert_eq!(m.for_plotter("silhouette-cameo-2").force, 25);
-    assert_eq!(m.for_plotter("other").force, card.force);
-    assert_eq!(m.speed, card.speed);
-}
-
-#[test]
 fn save_writes_only_differences_and_round_trips() {
     let (d, mut s) = store();
     let mut p = s.plotter("silhouette-cameo-2").unwrap();
@@ -301,27 +277,6 @@ fn save_writes_only_differences_and_round_trips() {
     assert!(q.media[0].calibrated);
     assert_eq!(q.knife_compensation, KnifeCompensation::None);
     assert_eq!(q.inherits.as_deref(), Some("silhouette-cameo-2"));
-}
-
-#[test]
-fn save_material_and_reject_system_id() {
-    let (d, mut s) = store();
-    let mut m = s.material("vinyl").unwrap();
-    assert!(matches!(
-        s.save_user_material(&m, "cardstock"),
-        Err(ProfileError::ShadowsSystem { .. })
-    ));
-    m.id = "my-vinyl".into();
-    m.name = "My Vinyl".into();
-    m.force = 12;
-    s.save_user_material(&m, "vinyl").unwrap();
-    assert_eq!(s.modified_material_fields("my-vinyl"), vec!["force"]);
-    let s2 = ProfileStore::load(d.path()).unwrap();
-    assert_eq!(s2.material("my-vinyl").unwrap().force, 12);
-    assert_eq!(
-        s2.materials().len(),
-        flatcraft_device::presets::MATERIALS.len() + 1
-    );
 }
 
 #[test]
@@ -376,31 +331,15 @@ fn load_rejects_stem_id_mismatch() {
 #[test]
 fn save_refuses_clearing_inherited_value() {
     let (d, mut s) = store();
-    let mut m = s.material("vinyl").unwrap();
-    m.id = "my-vinyl".into();
-    m.blade_depth_hint = None;
-    let err = s.save_user_material(&m, "vinyl").unwrap_err();
+    let mut p = s.plotter("silhouette-cameo-2").unwrap();
+    assert!(p.material_machine.is_some());
+    p.id = "my-cameo".into();
+    p.material_machine = None;
+    let err = s.save_user_plotter(&p, "silhouette-cameo-2").unwrap_err();
     assert!(err.to_string().contains(
-        "Clearing the inherited value 'blade_depth_hint' is not supported yet. Set a value instead."
+        "Clearing the inherited value 'material_machine' is not supported yet. Set a value instead."
     ));
-    assert!(!d.path().join("materials/my-vinyl.toml").exists());
-    // a removed per-plotter override entry
-    let mut a = s.material("vinyl").unwrap();
-    a.id = "a-vinyl".into();
-    a.overrides.insert(
-        "silhouette-cameo-2".into(),
-        MaterialOverride {
-            force: Some(9),
-            ..Default::default()
-        },
-    );
-    s.save_user_material(&a, "vinyl").unwrap();
-    let mut b = s.material("a-vinyl").unwrap();
-    b.id = "b-vinyl".into();
-    b.overrides.clear();
-    let err = s.save_user_material(&b, "a-vinyl").unwrap_err();
-    assert!(err.to_string().contains("'overrides'"));
-    assert!(!d.path().join("materials/b-vinyl.toml").exists());
+    assert!(!d.path().join("plotters/my-cameo.toml").exists());
 }
 
 #[test]
@@ -416,28 +355,6 @@ fn save_refuses_parent_cycle() {
     a2.scale_x = 1.5;
     assert!(matches!(
         s.save_user_plotter(&a2, "b"),
-        Err(ProfileError::Inheritance { .. })
-    ));
-}
-
-#[test]
-fn material_cycle_is_an_error() {
-    let d = tempdir().unwrap();
-    write(
-        d.path(),
-        "materials",
-        "a",
-        "id = \"a\"\nname = \"A\"\ninherits = \"b\"\n",
-    );
-    write(
-        d.path(),
-        "materials",
-        "b",
-        "id = \"b\"\nname = \"B\"\ninherits = \"a\"\n",
-    );
-    let s = ProfileStore::load(d.path()).unwrap();
-    assert!(matches!(
-        s.material("a"),
         Err(ProfileError::Inheritance { .. })
     ));
 }
@@ -724,11 +641,6 @@ fn delete_user_preset_removes_file_and_entry() {
     s.delete_user_plotter("my-cameo").unwrap();
     assert!(!file.exists());
     assert!(s.plotter("my-cameo").is_err());
-    let mut m = s.material("vinyl").unwrap();
-    m.id = "my-vinyl".into();
-    s.save_user_material(&m, "vinyl").unwrap();
-    s.delete_user_material("my-vinyl").unwrap();
-    assert!(!d.path().join("materials/my-vinyl.toml").exists());
 }
 
 #[test]
@@ -815,25 +727,10 @@ fn write_atomic_replaces_and_leaves_no_temp() {
 }
 
 #[test]
-fn modified_fields_by_kind_when_ids_are_shared() {
-    let (_d, mut s) = store();
-    let mut p = s.plotter("silhouette-cameo-2").unwrap();
-    p.id = "shared".into();
-    p.scale_x = 1.01;
-    s.save_user_plotter(&p, "silhouette-cameo-2").unwrap();
-    let mut m = s.material("vinyl").unwrap();
-    m.id = "shared".into();
-    m.passes = 3;
-    s.save_user_material(&m, "vinyl").unwrap();
-    assert_eq!(s.modified_plotter_fields("shared"), ["scale_x"]);
-    assert_eq!(s.modified_material_fields("shared"), ["passes"]);
-}
-
-#[test]
 fn a_broken_user_preset_is_skipped_with_a_diagnostic() {
     let d = tempdir().unwrap();
     write(d.path(), "plotters", "broken", "id = \"broken\"\nname = [");
-    write(d.path(), "materials", "no-id", "name = \"No id\"\n");
+    write(d.path(), "plotters", "no-id", "name = \"No id\"\n");
     write(
         d.path(),
         "plotters",
@@ -890,11 +787,6 @@ fn tolerances_have_sane_maxima() {
     };
     let e = s.save_user_plotter(&p, "silhouette-cameo-2").unwrap_err();
     assert!(e.to_string().contains("pivot threshold"), "{e}");
-    let mut m = s.material("vinyl").unwrap();
-    m.id = "wild-vinyl".into();
-    m.overcut_mm = 80.0;
-    let e = s.save_user_material(&m, "vinyl").unwrap_err();
-    assert!(e.to_string().contains("overcut"), "{e}");
     // A hand-edited file is refused when it is used.
     write(
         _d.path(),
@@ -969,7 +861,6 @@ fn a_save_never_overwrites_an_unreadable_preset_file() {
     );
     assert_eq!(s.diagnostics().len(), 1, "the diagnostic stays");
     assert!(s.broken_plotter_file("mine").is_some());
-    assert!(s.broken_material_file("mine").is_none());
 }
 
 #[test]
@@ -1122,82 +1013,6 @@ fn a_plotter_file_names_its_ring_direction() {
 }
 
 #[test]
-fn corner_mode_reads_the_documented_toml_form() {
-    #[derive(serde::Deserialize)]
-    struct T {
-        corner_mode: CornerModeSpec,
-    }
-    let t: T = toml::from_str("corner_mode = { LiftOvershoot = { overshoot_mm = 0.1 } }").unwrap();
-    assert_eq!(
-        t.corner_mode,
-        CornerModeSpec::LiftOvershoot { overshoot_mm: 0.1 }
-    );
-    let t: T = toml::from_str("corner_mode = \"Arc\"").unwrap();
-    assert_eq!(t.corner_mode, CornerModeSpec::Arc);
-}
-
-#[test]
-fn material_override_sets_corner_mode_and_min_radius() {
-    let (_d, s) = store();
-    let mut m = s.material("vinyl").unwrap();
-    m.overrides.insert(
-        "silhouette-cameo-2".into(),
-        MaterialOverride {
-            corner_mode: Some(CornerModeSpec::LiftOvershoot { overshoot_mm: 0.3 }),
-            min_radius_mm: Some(0.8),
-            ..Default::default()
-        },
-    );
-    let c = m.for_plotter("silhouette-cameo-2");
-    assert_eq!(
-        c.corner_mode,
-        CornerModeSpec::LiftOvershoot { overshoot_mm: 0.3 }
-    );
-    assert_eq!(c.min_radius_mm, Some(0.8));
-    let f = m.for_plotter("file-output-gpgl-cameo2");
-    assert_eq!(f.corner_mode, CornerModeSpec::Arc);
-    assert_eq!(f.min_radius_mm, None);
-}
-
-#[test]
-fn corner_overshoot_and_min_radius_are_checked() {
-    let (_d, mut s) = store();
-    let base = s.material("vinyl").unwrap();
-    let bad_corner = [0.0, -0.1, 2.5, f64::NAN];
-    for v in bad_corner {
-        let mut m = base.clone();
-        m.id = "bad".into();
-        m.corner_mode = CornerModeSpec::LiftOvershoot { overshoot_mm: v };
-        let e = s.save_user_material(&m, "vinyl").unwrap_err();
-        assert!(e.to_string().contains("corner overshoot"), "{v}: {e}");
-        let mut m = base.clone();
-        m.id = "bad".into();
-        m.overrides.insert(
-            "silhouette-cameo-2".into(),
-            MaterialOverride {
-                corner_mode: Some(CornerModeSpec::LiftOvershoot { overshoot_mm: v }),
-                ..Default::default()
-            },
-        );
-        let e = s.save_user_material(&m, "vinyl").unwrap_err();
-        assert!(e.to_string().contains("corner overshoot"), "{v}: {e}");
-    }
-    for v in [0.0, -1.0, 51.0, f64::INFINITY, f64::NAN] {
-        let mut m = base.clone();
-        m.id = "bad".into();
-        m.min_radius_mm = Some(v);
-        let e = s.save_user_material(&m, "vinyl").unwrap_err();
-        assert!(e.to_string().contains("minimum radius"), "{v}: {e}");
-    }
-    let mut m = base.clone();
-    m.id = "fine".into();
-    m.corner_mode = CornerModeSpec::LiftOvershoot { overshoot_mm: 2.0 };
-    m.min_radius_mm = Some(0.5);
-    s.save_user_material(&m, "vinyl").unwrap();
-    assert_eq!(s.material("fine").unwrap().min_radius_mm, Some(0.5));
-}
-
-#[test]
 fn host_values_are_checked_on_save() {
     let (_d, mut s) = store();
     let mut p = s.plotter("silhouette-cameo-2").unwrap();
@@ -1231,25 +1046,18 @@ fn store_revision_bumps_on_save() {
     s.save_user_plotter(&p, "silhouette-cameo-2").unwrap();
     let r1 = s.revision();
     assert!(r1 > r0);
-    let mut m = s.material("vinyl").unwrap();
-    m.id = "my-vinyl".into();
-    s.save_user_material(&m, "vinyl").unwrap();
+    s.set_plotter_notes("silhouette-cameo-2", "sharp blade")
+        .unwrap();
     let r2 = s.revision();
-    assert!(r2 > r1);
-    s.set_material_notes("vinyl", "sharp blade").unwrap();
-    let r3 = s.revision();
-    assert!(r3 > r2, "notes are a save too");
-    s.delete_user_material("my-vinyl").unwrap();
-    let r4 = s.revision();
-    assert!(r4 > r3);
+    assert!(r2 > r1, "notes are a save too");
     s.delete_user_plotter("mine").unwrap();
-    assert!(s.revision() > r4);
+    assert!(s.revision() > r2);
     // A failed save changes nothing.
     let r5 = s.revision();
-    let mut bad = s.material("vinyl").unwrap();
+    let mut bad = s.plotter("silhouette-cameo-2").unwrap();
     bad.id = "bad".into();
-    bad.overcut_mm = 99.0;
-    assert!(s.save_user_material(&bad, "vinyl").is_err());
+    bad.flatten_tolerance_mm = 99.0;
+    assert!(s.save_user_plotter(&bad, "silhouette-cameo-2").is_err());
     assert_eq!(s.revision(), r5);
 }
 
@@ -1363,20 +1171,33 @@ fn a_preset_file_cannot_claim_the_simulator_transport() {
 }
 
 #[test]
-fn material_overrides_apply_to_the_simulator_of_their_plotter() {
-    let (_d, s) = store();
-    let mut m = s.material(&s.materials()[0].id).unwrap();
-    let speed = if m.speed == 7 { 6 } else { 7 };
-    m.overrides.insert(
-        "silhouette-cameo-2".into(),
-        MaterialOverride {
-            speed: Some(speed),
-            ..Default::default()
-        },
+fn the_store_holds_plotters_only() {
+    // Material presets of an older version are no longer read: the store
+    // neither lists them, nor reports them.
+    let d = tempdir().unwrap();
+    let plain = ProfileStore::load(d.path()).unwrap().plotters();
+    write(
+        d.path(),
+        "materials",
+        "vinyl",
+        "id = \"vinyl\"\nname = \"Vinyl\"\nspeed = 5\nforce = 8\n",
     );
-    assert_eq!(
-        m.for_plotter("simulator:silhouette-cameo-2"),
-        m.for_plotter("silhouette-cameo-2")
-    );
-    assert_eq!(m.for_plotter("simulator:silhouette-cameo-2").speed, speed);
+    write(d.path(), "materials", "broken", "id = [");
+    fs::write(
+        d.path().join(PRESET_NOTES_FILE),
+        "[materials]\nvinyl = \"old note\"\n",
+    )
+    .unwrap();
+    let s = ProfileStore::load(d.path()).unwrap();
+    assert!(s.diagnostics().is_empty(), "{:?}", s.diagnostics());
+    assert_eq!(s.plotters(), plain);
+}
+
+#[test]
+fn no_built_in_id_starts_like_a_user_preset() {
+    // "Save as user preset" makes ids that start with "user-"; a built-in
+    // preset with such an id could hide one of them.
+    for (id, _) in flatcraft_device::presets::PLOTTERS {
+        assert!(!id.starts_with("user-"), "{id}");
+    }
 }

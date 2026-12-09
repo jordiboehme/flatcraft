@@ -1592,7 +1592,6 @@ fn material_list(ui: &mut Ui, cx: &mut BarCx, t: &Tokens) {
         return;
     };
     job::advanced_rows(ui, snap, t);
-    materials::skipped_note(ui, snap, t);
     job::tips_body(ui, snap, t);
     job::last_time(ui, snap, t, cx.actions);
     ui.add_space(metrics::SPACE_4);

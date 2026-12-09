@@ -1,7 +1,7 @@
 //! Profile queries and job settings of the active document.
 
 use flatcraft_core::document::{Step, StepId, WeedLines, WeedSettings};
-use flatcraft_device::{PresetInfo, ProfileError};
+use flatcraft_device::PresetInfo;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -14,23 +14,8 @@ fn info_json(i: &PresetInfo) -> Value {
 }
 
 fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandError> {
-    let data = &s.materials.data;
     Ok(json!({
         "plotters": s.profiles.plotters().iter().map(info_json).collect::<Vec<_>>(),
-        "materials": data
-            .types()
-            .into_iter()
-            .chain(data.products())
-            .map(|m| {
-                json!({
-                    "id": m.id,
-                    "name": m.display_name(),
-                    "system": !m.own,
-                    "inherits": Value::Null,
-                    "group": m.group,
-                })
-            })
-            .collect::<Vec<_>>(),
     }))
 }
 
@@ -41,7 +26,7 @@ command!(
     mutates: false,
     params: NoParams,
     run: run_list,
-    description: "Lists the plotter presets, built-in (system) and user-made, and the materials. After each real plotter (not File Output) comes its simulator entry, id simulator:<plotter id> and name \"Simulator (<plotter name>)\" (simulator true, system as its plotter): set it with job.set_plotter and job.send plans and simulates exactly what that plotter would get, without writing or cutting anything. It is not a preset and cannot be changed. Returns {plotters: [{id, name, system, inherits, simulator}], materials: [{id, name, system, inherits, group}]}. The materials are the types and products of the material database (system false for the person's own; inherits is always null). group is vinyl, iron_on, paper_and_card or other: the groups of the window's material picker. Use profiles.get for the values and the tips.",
+    description: "Lists the plotter presets, built-in (system) and user-made. After each real plotter (not File Output) comes its simulator entry, id simulator:<plotter id> and name \"Simulator (<plotter name>)\" (simulator true, system as its plotter): set it with job.set_plotter and job.send plans and simulates exactly what that plotter would get, without writing or cutting anything. It is not a preset and cannot be changed. Returns {plotters: [{id, name, system, inherits, simulator}]}. Materials are not listed here: materials.list lists them, with their values and tips."
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -60,16 +45,8 @@ fn to_json<T: serde::Serialize>(kind: &str, v: &T) -> Result<Value, CommandError
 }
 
 fn run_get(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, CommandError> {
-    match s.profiles.plotter(&p.id) {
-        Ok(plotter) => return to_json("plotter", &plotter),
-        Err(ProfileError::UnknownPreset { .. }) => {}
-        Err(e) => return Err(profile_error(e)),
-    }
-    let label = material_label(s, &p.id)?;
-    let mut step = s.doc().document.job.primary().clone();
-    put_label(&mut step, &label);
-    let material = s.resolve_step(&s.doc().document, &step)?;
-    to_json("material", &material)
+    let plotter = s.profiles.plotter(&p.id).map_err(profile_error)?;
+    to_json("plotter", &plotter)
 }
 
 command!(
@@ -79,7 +56,7 @@ command!(
     mutates: false,
     params: IdParams,
     run: run_get,
-    description: "Returns one plotter preset with inheritance resolved, or one material, as JSON with an extra field kind (plotter or material). Plotters list their media (mm; each with kind, physical size, printed grid origin and size, calibrated), speed_range, force_range, passes_range, knife_compensation and ring_direction (ccw or cw: the way closed shapes are cut, as seen on the canvas); a material (a type or product of the material database) is what it cuts with on the active document's plotter: id, name, type_id, group (vinyl, iron_on, paper_and_card or other), speed, force, passes, blade_depth (the number on the blade cap, null when not known), source (Setting: the person's own values that worked; Suggestion: FlatCraft's suggestion; NoMachine: an export machine; NoData: nothing known yet), reverse_alternate_passes, overcut_mm, track_enhancing, corner_mode (\"Arc\": the blade swivels at corners, or {LiftOvershoot: {overshoot_mm}}: it cuts past sharp corners into the waste, lifts and starts again; used with host knife compensation), min_radius_mm (curves tighter than this get a warning; null means the plotter's blade_offset_mm), backing (true when it sits on a backing sheet), cut_from_back (true when it is cut from the back, face down on the mat, like iron-on vinyl: the cut is then mirrored as job.set_mirror says; it mirrors nothing by itself), mat_tack (light, standard or strong: the mat grip to recommend, never sent), cut_intent, tips (built-in advice on which side goes up and how to weed), notes (the person's notes, empty when none: read them before a cut, they are the person's own experience), clip and note (lines for the person, or null). Agents cannot change notes or materials.",
+    description: "Returns one plotter preset with inheritance resolved, as JSON with an extra field kind (plotter). It lists the media (mm; each with kind, physical size, printed grid origin and size, calibrated), speed_range, force_range, passes_range, knife_compensation and ring_direction (ccw or cw: the way closed shapes are cut, as seen on the canvas). Materials are not here: materials.get returns one material with what it cuts with, its tips and notes."
 );
 
 fn run_set_plotter(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, CommandError> {
@@ -175,7 +152,7 @@ pub(crate) struct MaterialLabel {
 pub(crate) fn material_label(s: &Session, id: &str) -> Result<MaterialLabel, CommandError> {
     let m = s.materials.data.material_ref(id).ok_or_else(|| {
         CommandError::NotFound(format!(
-            "There is no material \"{id}\". profiles.list lists the materials."
+            "There is no material \"{id}\". materials.list lists the materials."
         ))
     })?;
     Ok(MaterialLabel {
@@ -217,7 +194,7 @@ pub(crate) fn put_material(step: &mut Step, m: &MaterialLabel) -> Vec<&'static s
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialParams {
-    /// Material id, as listed by profiles.list.
+    /// Material id, as listed by materials.list.
     pub id: String,
     /// The step to change (see steps.list). Default: the active step.
     pub step: Option<u32>,

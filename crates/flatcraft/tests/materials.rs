@@ -605,29 +605,6 @@ fn every_group_heading_has_a_card() {
 }
 
 #[test]
-fn a_skipped_user_file_for_the_material_shows_in_the_job_card() {
-    let dir = tempfile::tempdir().unwrap();
-    let materials_dir = dir.path().join("profiles/materials");
-    std::fs::create_dir_all(&materials_dir).unwrap();
-    std::fs::write(
-        materials_dir.join("vellum.toml"),
-        "id = \"vellum\"\nname = \"My vellum\"\ninherits = \"copy-paper\"\n",
-    )
-    .unwrap();
-    let s = session(&dir);
-    set_material(&s, "vellum");
-    let mut h = tall(&dir, &s);
-    job_panel(&mut h, &s);
-    h.get_by_label(materials::skipped_text(true)).hover();
-    h.run_plan();
-    assert!(shows(&h, "new id"));
-    // Another material: no note.
-    set_material(&s, "kraft-paper");
-    h.run_plan();
-    assert!(h.query_by_label(materials::skipped_text(true)).is_none());
-}
-
-#[test]
 fn the_picker_entries_are_built_once_until_something_changes() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
@@ -700,8 +677,6 @@ fn the_new_texts_name_no_brand() {
         materials::backing_text(false).into(),
         materials::test_cut_text("x", true),
         materials::test_cut_text("x", false),
-        materials::skipped_text(true).into(),
-        materials::skipped_text(false).into(),
         Setting::MatTack.card().into(),
         Setting::MaterialGroup.card().into(),
         Setting::PresetTips.card().into(),
@@ -720,35 +695,6 @@ fn the_new_texts_name_no_brand() {
             assert!(!low.contains(b), "'{b}' in: {text}");
         }
     }
-}
-
-#[test]
-fn a_skipped_file_is_worded_after_why_it_was_skipped() {
-    // Unreadable, with the id as its name: "could not be read".
-    let dir = tempfile::tempdir().unwrap();
-    let m = dir.path().join("profiles/materials");
-    std::fs::create_dir_all(&m).unwrap();
-    std::fs::write(m.join("vellum.toml"), "id = [").unwrap();
-    let s = session(&dir);
-    set_material(&s, "vellum");
-    let mut h = tall(&dir, &s);
-    job_panel(&mut h, &s);
-    h.get_by_label(materials::skipped_text(false));
-    assert!(h.query_by_label(materials::skipped_text(true)).is_none());
-    // The id inside a file of another name is found too.
-    let dir = tempfile::tempdir().unwrap();
-    let m = dir.path().join("profiles/materials");
-    std::fs::create_dir_all(&m).unwrap();
-    std::fs::write(
-        m.join("old-vellum.toml"),
-        "id = \"vellum\"\nname = \"Old\"\ninherits = \"copy-paper\"\n",
-    )
-    .unwrap();
-    let s = session(&dir);
-    set_material(&s, "vellum");
-    let mut h = tall(&dir, &s);
-    job_panel(&mut h, &s);
-    h.get_by_label(materials::skipped_text(false));
 }
 
 /// The folded test cut line names a long material by its short name and

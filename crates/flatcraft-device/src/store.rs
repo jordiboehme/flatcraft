@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use toml::{Table, Value};
 
 use crate::presets;
-use crate::profile::{MaterialProfile, PlotterProfile, TransportSpec, imitated, simulator_id};
+use crate::profile::{PlotterProfile, TransportSpec, imitated, simulator_id};
 
 const PLOTTER_REPLACE_KEYS: &[&str] = &[
     "protocol",
@@ -22,9 +22,6 @@ const PLOTTER_REPLACE_KEYS: &[&str] = &[
 ];
 /// Keys of older versions that no longer exist; dropped when a user preset is loaded.
 const LEGACY_PLOTTER_KEYS: &[&str] = &["margins"];
-/// `corner_mode` is an enum: a child replaces it whole, so two variants never
-/// merge into one table. The same holds in a per-plotter override.
-const MATERIAL_REPLACE_KEYS: &[&str] = &["corner_mode", "overrides.*.corner_mode"];
 /// Keys a preset sets for itself, never inherited or compared with its
 /// parent. Notes belong to one preset: a child starts without them.
 const META_KEYS: &[&str] = &["id", "name", "inherits", NOTES_KEY];
@@ -33,7 +30,7 @@ const NOTES_KEY: &str = "notes";
 
 /// The file in the user preset folder that holds the person's notes on
 /// system presets, so the system presets stay as they ship:
-/// `[plotters]` and `[materials]` tables of id = "notes".
+/// `[plotters]` table of id = "notes".
 pub const PRESET_NOTES_FILE: &str = "preset-notes.toml";
 
 #[derive(Debug, thiserror::Error)]
@@ -387,20 +384,17 @@ struct Entry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Plotter,
-    Material,
 }
 
 impl Kind {
     fn replace_keys(self) -> &'static [&'static str] {
         match self {
             Kind::Plotter => PLOTTER_REPLACE_KEYS,
-            Kind::Material => MATERIAL_REPLACE_KEYS,
         }
     }
     fn dir(self) -> &'static str {
         match self {
             Kind::Plotter => "plotters",
-            Kind::Material => "materials",
         }
     }
 }
@@ -409,7 +403,6 @@ impl Kind {
 pub struct ProfileStore {
     user_dir: PathBuf,
     plotters: BTreeMap<String, Entry>,
-    materials: BTreeMap<String, Entry>,
     /// User preset files that could not be loaded.
     diagnostics: Vec<PresetDiagnostic>,
     /// The person's notes on system presets ([`PRESET_NOTES_FILE`]).
@@ -427,7 +420,6 @@ pub struct ProfileStore {
 #[derive(Debug, Clone, Default)]
 struct Resolved {
     plotters: HashMap<String, PlotterProfile>,
-    materials: HashMap<String, MaterialProfile>,
     plotter_list: Option<Vec<PresetInfo>>,
     developer_list: Option<Vec<PresetInfo>>,
 }
@@ -437,7 +429,6 @@ impl Clone for ProfileStore {
         Self {
             user_dir: self.user_dir.clone(),
             plotters: self.plotters.clone(),
-            materials: self.materials.clone(),
             diagnostics: self.diagnostics.clone(),
             system_notes: self.system_notes.clone(),
             revision: self.revision,
@@ -450,7 +441,6 @@ impl Clone for ProfileStore {
 #[derive(Debug, Clone, Default)]
 struct SystemNotes {
     plotters: BTreeMap<String, String>,
-    materials: BTreeMap<String, String>,
     /// The file could not be read: it is never written over.
     broken: bool,
 }
@@ -459,14 +449,12 @@ impl SystemNotes {
     fn map(&self, kind: Kind) -> &BTreeMap<String, String> {
         match kind {
             Kind::Plotter => &self.plotters,
-            Kind::Material => &self.materials,
         }
     }
 
     fn map_mut(&mut self, kind: Kind) -> &mut BTreeMap<String, String> {
         match kind {
             Kind::Plotter => &mut self.plotters,
-            Kind::Material => &mut self.materials,
         }
     }
 
@@ -479,10 +467,8 @@ impl SystemNotes {
         };
         let table = text.parse::<Table>().map_err(|e| e.to_string())?;
         let mut out = Self::default();
-        for kind in [Kind::Plotter, Kind::Material] {
-            let Some(t) = table.get(kind.dir()) else {
-                continue;
-            };
+        let kind = Kind::Plotter;
+        if let Some(t) = table.get(kind.dir()) {
             let t = t
                 .as_table()
                 .ok_or_else(|| format!("[{}] must be a table", kind.dir()))?;
@@ -498,15 +484,14 @@ impl SystemNotes {
 
     fn to_toml(&self) -> Result<String, toml::ser::Error> {
         let mut table = Table::new();
-        for kind in [Kind::Plotter, Kind::Material] {
-            let t: Table = self
-                .map(kind)
-                .iter()
-                .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-                .collect();
-            if !t.is_empty() {
-                table.insert(kind.dir().into(), Value::Table(t));
-            }
+        let kind = Kind::Plotter;
+        let t: Table = self
+            .map(kind)
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+            .collect();
+        if !t.is_empty() {
+            table.insert(kind.dir().into(), Value::Table(t));
         }
         toml::to_string_pretty(&table)
     }
@@ -539,12 +524,11 @@ fn id_of(t: &Table) -> Option<&str> {
 
 impl ProfileStore {
     /// Load the system presets and the user presets under `user_dir`
-    /// (`plotters/*.toml`, `materials/*.toml`). A missing dir is fine.
+    /// (`plotters/*.toml`). A missing dir is fine.
     pub fn load(user_dir: &Path) -> Result<Self, ProfileError> {
         let mut store = ProfileStore {
             user_dir: user_dir.to_path_buf(),
             plotters: BTreeMap::new(),
-            materials: BTreeMap::new(),
             diagnostics: Vec::new(),
             system_notes: SystemNotes::default(),
             revision: 0,
@@ -564,9 +548,7 @@ impl ProfileStore {
             }
         }
         store.insert_system()?;
-        for kind in [Kind::Plotter, Kind::Material] {
-            store.load_user_dir(kind)?;
-        }
+        store.load_user_dir(Kind::Plotter)?;
         Ok(store)
     }
 
@@ -576,7 +558,6 @@ impl ProfileStore {
         let mut store = ProfileStore {
             user_dir: PathBuf::new(),
             plotters: BTreeMap::new(),
-            materials: BTreeMap::new(),
             diagnostics: Vec::new(),
             system_notes: SystemNotes::default(),
             revision: 0,
@@ -592,15 +573,6 @@ impl ProfileStore {
         let store = self;
         for (id, src) in presets::PLOTTERS {
             store.plotters.insert(
-                id.to_string(),
-                Entry {
-                    table: parse_system(src, id)?,
-                    system: true,
-                },
-            );
-        }
-        for (id, src) in presets::MATERIALS {
-            store.materials.insert(
                 id.to_string(),
                 Entry {
                     table: parse_system(src, id)?,
@@ -641,14 +613,12 @@ impl ProfileStore {
     fn map(&self, kind: Kind) -> &BTreeMap<String, Entry> {
         match kind {
             Kind::Plotter => &self.plotters,
-            Kind::Material => &self.materials,
         }
     }
 
     fn map_mut(&mut self, kind: Kind) -> &mut BTreeMap<String, Entry> {
         match kind {
             Kind::Plotter => &mut self.plotters,
-            Kind::Material => &mut self.materials,
         }
     }
 
@@ -805,12 +775,6 @@ impl ProfileStore {
         self.broken_file(Kind::Plotter, id)
     }
 
-    /// The diagnostic of an unreadable material preset file named
-    /// `<id>.toml`. Its id counts as taken.
-    pub fn broken_material_file(&self, id: &str) -> Option<&PresetDiagnostic> {
-        self.broken_file(Kind::Material, id)
-    }
-
     fn infos(&self, kind: Kind) -> Vec<PresetInfo> {
         let mut v: Vec<PresetInfo> = self
             .map(kind)
@@ -904,10 +868,6 @@ impl ProfileStore {
         }
         self.resolved().plotter_list = Some(out.clone());
         out
-    }
-
-    pub fn materials(&self) -> Vec<PresetInfo> {
-        self.infos(Kind::Material)
     }
 
     fn resolve_table(
@@ -1051,23 +1011,6 @@ impl ProfileStore {
         self.resolve(Kind::Plotter, id)
     }
 
-    /// The material preset `id` like [`ProfileStore::plotter_unchecked`].
-    pub fn material_unchecked(&self, id: &str) -> Result<MaterialProfile, ProfileError> {
-        self.resolve(Kind::Material, id)
-    }
-
-    /// The material preset `id` with inheritance resolved. Cached until the
-    /// next save or delete.
-    pub fn material(&self, id: &str) -> Result<MaterialProfile, ProfileError> {
-        if let Some(m) = self.resolved().materials.get(id) {
-            return Ok(m.clone());
-        }
-        let m: MaterialProfile = self.resolve(Kind::Material, id)?;
-        m.validate_values().map_err(|reason| invalid(id, reason))?;
-        self.resolved().materials.insert(id.to_string(), m.clone());
-        Ok(m)
-    }
-
     fn modified(&self, kind: Kind, id: &str) -> Vec<String> {
         let mut out = Vec::new();
         if let Some(e) = self.map(kind).get(id).filter(|e| !e.system) {
@@ -1080,11 +1023,6 @@ impl ProfileStore {
     /// Sorted dotted keys the user plotter preset `id` sets itself.
     pub fn modified_plotter_fields(&self, id: &str) -> Vec<String> {
         self.modified(Kind::Plotter, id)
-    }
-
-    /// Sorted dotted keys the user material preset `id` sets itself.
-    pub fn modified_material_fields(&self, id: &str) -> Vec<String> {
-        self.modified(Kind::Material, id)
     }
 
     fn save<T: Serialize + DeserializeOwned>(
@@ -1221,17 +1159,6 @@ impl ProfileStore {
         self.save(Kind::Plotter, profile, &profile.id, &profile.name, parent)
     }
 
-    pub fn save_user_material(
-        &mut self,
-        profile: &MaterialProfile,
-        parent: &str,
-    ) -> Result<(), ProfileError> {
-        profile
-            .validate_values()
-            .map_err(|reason| invalid(&profile.id, reason))?;
-        self.save(Kind::Material, profile, &profile.id, &profile.name, parent)
-    }
-
     /// Sets the notes of preset `id` (empty text removes them). A system
     /// preset keeps them in [`PRESET_NOTES_FILE`], so its own values stay
     /// as they ship; a user preset keeps them in its own file. Refused for
@@ -1294,13 +1221,6 @@ impl ProfileStore {
         self.set_notes(Kind::Plotter, id, text)
     }
 
-    /// Sets the notes of material preset `id`, system or user: a system
-    /// preset keeps them in [`PRESET_NOTES_FILE`], a user preset in its own
-    /// file. Empty text removes them.
-    pub fn set_material_notes(&mut self, id: &str, text: &str) -> Result<(), ProfileError> {
-        self.set_notes(Kind::Material, id, text)
-    }
-
     fn delete(&mut self, kind: Kind, id: &str) -> Result<(), ProfileError> {
         let entry = self
             .map(kind)
@@ -1343,12 +1263,6 @@ impl ProfileStore {
     pub fn delete_user_plotter(&mut self, id: &str) -> Result<(), ProfileError> {
         self.delete(Kind::Plotter, id)
     }
-
-    /// Deletes a user material preset and its file, with the same rules as
-    /// [`ProfileStore::delete_user_plotter`].
-    pub fn delete_user_material(&mut self, id: &str) -> Result<(), ProfileError> {
-        self.delete(Kind::Material, id)
-    }
 }
 
 #[cfg(test)]
@@ -1375,7 +1289,7 @@ mod tests {
             "[overrides.cameo.corner_mode.LiftOvershoot]\novershoot_mm = 0.1\n[overrides.cameo]\nspeed = 3\n",
         );
         let own = t("[overrides.cameo.corner_mode.Other]\nlimit = 2\n");
-        let keys = MATERIAL_REPLACE_KEYS;
+        let keys: &[&str] = &["corner_mode", "overrides.*.corner_mode"];
         let merged = merge_tables(&parent, &own, keys);
         let cameo = &merged["overrides"]["cameo"];
         assert_eq!(
@@ -1475,11 +1389,9 @@ mod tests {
         let mut store = ProfileStore::load(dir.path()).unwrap();
         let id = "file-output-gpgl-cameo2";
         let first = store.plotter(id).unwrap();
-        store.material("vinyl").unwrap();
         let before = resolves();
         for _ in 0..3 {
             assert_eq!(store.plotter(id).unwrap(), first);
-            store.material("vinyl").unwrap();
         }
         assert_eq!(resolves(), before, "a cached profile needs no TOML work");
 

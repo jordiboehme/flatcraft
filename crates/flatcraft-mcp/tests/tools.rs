@@ -484,8 +484,6 @@ async fn an_agent_troubleshoots_like_the_window() {
     let before = c["settings"]["force"].as_u64().unwrap();
     let out = exec(&f, "job.set_overrides", fix["args"].clone()).await;
     assert_eq!(out["force"], before + 2);
-    let p = exec(&f, "profiles.get", json!({ "id": "copy-paper" })).await;
-    assert_eq!(p["force"], before, "the preset stays");
     // A USB cut still needs the person.
     exec(&f, "job.set_plotter", json!({ "id": "silhouette-cameo-2" })).await;
     let r = call(

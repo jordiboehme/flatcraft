@@ -1682,9 +1682,6 @@ pub struct Snapshot {
     /// Set when the document's material was never cut on this computer:
     /// the Job card suggests a test cut.
     pub test_cut: Option<super::materials::TestCut>,
-    /// Why the person's own preset file with the document's material id
-    /// was skipped at load, when it was.
-    pub material_skipped: Option<super::materials::Skipped>,
     pub mat: Option<Media>,
     /// The colour the mat is drawn in: its own, else the Settings default of
     /// the theme in use (`flatcraft_engine::prefs::resolved_mat_colour`).
@@ -2858,21 +2855,6 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             material: material.clone(),
             plotters: s.profiles.plotters(),
             material_cards: cards_cache.get(&s, plotter.as_ref(), &cut_log),
-            material_skipped: s
-                .profiles
-                .diagnostics()
-                .iter()
-                .find(|d| {
-                    d.id.as_deref() == Some(step_material_id.as_str())
-                        && d.path
-                            .parent()
-                            .and_then(|p| p.file_name())
-                            .is_some_and(|n| n == "materials")
-                })
-                .map(|d| super::materials::Skipped {
-                    reason: d.reason.clone(),
-                    shadows_system: d.shadows_system,
-                }),
             // Filled in below, from the boxes of the objects' shapes.
             test_cut: None,
             mat,

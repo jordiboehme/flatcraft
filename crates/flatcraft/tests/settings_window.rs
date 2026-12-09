@@ -145,6 +145,24 @@ fn every_setting_is_reachable() {
 }
 
 #[test]
+fn settings_has_no_materials_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "General");
+    assert!(
+        h.query_by_role_and_label(Role::Tab, "Materials").is_none(),
+        "the materials live in their own window"
+    );
+    assert!(
+        ROWS.iter().all(|r| !r.id.starts_with("material.")),
+        "no material setting rows"
+    );
+    assert!(h.query_by_role_and_label(Role::Tab, "Plotters").is_some());
+    assert!(h.query_by_role_and_label(Role::Tab, "Mats").is_some());
+}
+
+#[test]
 fn cancel_discards_apply_keeps_and_ok_keeps_and_closes() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);

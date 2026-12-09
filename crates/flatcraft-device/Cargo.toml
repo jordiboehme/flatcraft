@@ -9,7 +9,6 @@ publish = false
 
 [dependencies]
 flatcraft-core = { path = "../flatcraft-core" }
-flatcraft-materials = { path = "../flatcraft-materials" }
 kurbo.workspace = true
 toml.workspace = true
 serde = { workspace = true, features = ["derive"] }

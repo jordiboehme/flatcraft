@@ -1,4 +1,4 @@
-//! Notes on plotter and material presets: user presets keep them in their
+//! Notes on plotter presets: user presets keep them in their
 //! own file, system presets in a user-side annotation file, so the system
 //! presets stay as they ship.
 
@@ -41,7 +41,6 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 fn system_presets_have_no_notes_until_the_person_adds_some() {
     let d = tempdir().unwrap();
     let s = ProfileStore::load(d.path()).unwrap();
-    assert_eq!(s.material("vinyl").unwrap().notes, None);
     assert_eq!(s.plotter("silhouette-cameo-2").unwrap().notes, None);
 }
 
@@ -49,27 +48,29 @@ fn system_presets_have_no_notes_until_the_person_adds_some() {
 fn notes_on_a_system_preset_go_into_the_annotation_file() {
     let d = tempdir().unwrap();
     let mut s = ProfileStore::load(d.path()).unwrap();
-    s.set_material_notes("vinyl", "Glossy vinyl: force 10 works.")
-        .unwrap();
     s.set_plotter_notes("silhouette-cameo-2", "Blade 3 for cardstock.")
         .unwrap();
-    assert_eq!(
-        s.material("vinyl").unwrap().notes.as_deref(),
-        Some("Glossy vinyl: force 10 works.")
-    );
     assert_eq!(
         s.plotter("silhouette-cameo-2").unwrap().notes.as_deref(),
         Some("Blade 3 for cardstock.")
     );
     // Only the annotation file: no user preset shadows the system one.
     assert_eq!(files_under(d.path()), [PRESET_NOTES_FILE]);
-    assert!(s.materials().iter().any(|m| m.id == "vinyl" && m.system));
+    assert!(
+        s.plotters()
+            .iter()
+            .any(|p| p.id == "silhouette-cameo-2" && p.system)
+    );
 
     // They come back after a restart and after a reload.
     let mut again = ProfileStore::load(d.path()).unwrap();
     assert_eq!(
-        again.material("vinyl").unwrap().notes.as_deref(),
-        Some("Glossy vinyl: force 10 works.")
+        again
+            .plotter("silhouette-cameo-2")
+            .unwrap()
+            .notes
+            .as_deref(),
+        Some("Blade 3 for cardstock.")
     );
     again.reload().unwrap();
     assert_eq!(
@@ -88,50 +89,50 @@ fn notes_on_a_system_preset_go_into_the_annotation_file() {
     );
 
     // Empty text removes them.
-    again.set_material_notes("vinyl", "  ").unwrap();
-    assert_eq!(again.material("vinyl").unwrap().notes, None);
+    again.set_plotter_notes("silhouette-cameo-2", "  ").unwrap();
+    assert_eq!(again.plotter("silhouette-cameo-2").unwrap().notes, None);
 }
 
 #[test]
 fn a_user_preset_keeps_its_notes_in_its_own_file() {
     let d = tempdir().unwrap();
     let mut s = ProfileStore::load(d.path()).unwrap();
-    let mut mine = s.material("vinyl").unwrap();
-    mine.id = "my-vinyl".into();
-    mine.name = "My vinyl".into();
-    mine.notes = Some("Weed within a day.".into());
-    s.save_user_material(&mine, "vinyl").unwrap();
-    let text = fs::read_to_string(d.path().join("materials/my-vinyl.toml")).unwrap();
-    assert!(text.contains("Weed within a day."), "{text}");
+    let mut mine = s.plotter("silhouette-cameo-2").unwrap();
+    mine.id = "my-cameo".into();
+    mine.name = "My Cameo".into();
+    mine.notes = Some("Left roller is loose.".into());
+    s.save_user_plotter(&mine, "silhouette-cameo-2").unwrap();
+    let text = fs::read_to_string(d.path().join("plotters/my-cameo.toml")).unwrap();
+    assert!(text.contains("Left roller is loose."), "{text}");
     let again = ProfileStore::load(d.path()).unwrap();
     assert_eq!(
-        again.material("my-vinyl").unwrap().notes.as_deref(),
-        Some("Weed within a day.")
+        again.plotter("my-cameo").unwrap().notes.as_deref(),
+        Some("Left roller is loose.")
     );
 
     // A child of a user preset with notes does not inherit them, and
     // clearing a preset's notes is fine.
-    let mut child = again.material("my-vinyl").unwrap();
+    let mut child = again.plotter("my-cameo").unwrap();
     child.id = "child".into();
     child.name = "Child".into();
     child.notes = None;
     let mut s = again;
-    s.save_user_material(&child, "my-vinyl").unwrap();
-    assert_eq!(s.material("child").unwrap().notes, None);
-    let mut mine = s.material("my-vinyl").unwrap();
+    s.save_user_plotter(&child, "my-cameo").unwrap();
+    assert_eq!(s.plotter("child").unwrap().notes, None);
+    let mut mine = s.plotter("my-cameo").unwrap();
     mine.notes = None;
-    s.save_user_material(&mine, "vinyl").unwrap();
-    assert_eq!(s.material("my-vinyl").unwrap().notes, None);
+    s.save_user_plotter(&mine, "silhouette-cameo-2").unwrap();
+    assert_eq!(s.plotter("my-cameo").unwrap().notes, None);
 
     // The notes setter works on a user preset too.
-    s.set_material_notes("my-vinyl", "Back again.").unwrap();
+    s.set_plotter_notes("my-cameo", "Back again.").unwrap();
     let again = ProfileStore::load(d.path()).unwrap();
     assert_eq!(
-        again.material("my-vinyl").unwrap().notes.as_deref(),
+        again.plotter("my-cameo").unwrap().notes.as_deref(),
         Some("Back again.")
     );
     assert!(
-        again.modified_material_fields("my-vinyl").is_empty(),
+        again.modified_plotter_fields("my-cameo").is_empty(),
         "notes are no inherited value"
     );
 }
@@ -141,7 +142,7 @@ fn notes_on_an_unknown_preset_are_refused() {
     let d = tempdir().unwrap();
     let mut s = ProfileStore::load(d.path()).unwrap();
     assert!(matches!(
-        s.set_material_notes("nope", "x"),
+        s.set_plotter_notes("nope", "x"),
         Err(ProfileError::UnknownPreset { .. })
     ));
     assert!(files_under(d.path()).is_empty());
@@ -152,7 +153,7 @@ fn a_broken_annotation_file_is_reported_and_never_overwritten() {
     let d = tempdir().unwrap();
     fs::write(d.path().join(PRESET_NOTES_FILE), "this is [ not toml").unwrap();
     let mut s = ProfileStore::load(d.path()).unwrap();
-    assert_eq!(s.material("vinyl").unwrap().notes, None);
+    assert_eq!(s.plotter("silhouette-cameo-2").unwrap().notes, None);
     assert!(
         s.diagnostics()
             .iter()
@@ -160,7 +161,7 @@ fn a_broken_annotation_file_is_reported_and_never_overwritten() {
         "{:?}",
         s.diagnostics()
     );
-    assert!(s.set_material_notes("vinyl", "x").is_err());
+    assert!(s.set_plotter_notes("silhouette-cameo-2", "x").is_err());
     assert_eq!(
         fs::read_to_string(d.path().join(PRESET_NOTES_FILE)).unwrap(),
         "this is [ not toml"

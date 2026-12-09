@@ -1091,19 +1091,12 @@ fn profiles_and_job_settings() {
     let mut s = session(&dir);
     let r = run(&mut s, "profiles.list", json!({}));
     assert!(r["plotters"].as_array().unwrap().len() >= 2, "{r}");
-    assert!(r["materials"].as_array().unwrap().len() >= 2, "{r}");
     let p = run(
         &mut s,
         "profiles.get",
         json!({ "id": "silhouette-cameo-2" }),
     );
     assert_eq!(p["speed_range"], json!([1, 10]));
-    let m = run(
-        &mut s,
-        "profiles.get",
-        json!({ "id": "adhesive-vinyl-permanent" }),
-    );
-    assert_eq!(m["id"], "adhesive-vinyl-permanent");
     let e = s
         .execute("profiles.get", json!({ "id": "nope" }), Origin::User)
         .unwrap_err();

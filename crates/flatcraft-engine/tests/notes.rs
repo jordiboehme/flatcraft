@@ -1,6 +1,9 @@
 //! Project notes: the description and the notes of a document, through the
 //! command registry.
 
+mod common;
+
+use common::resolved;
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{CommandError, Origin, Session};
@@ -216,22 +219,11 @@ fn agents_read_material_notes_but_no_command_writes_them() {
     )
     .unwrap();
     s.reload_materials();
-    let r = s
-        .execute(
-            "profiles.get",
-            json!({ "id": "adhesive-vinyl-permanent" }),
-            Origin::Agent,
-        )
-        .unwrap();
-    assert_eq!(r["notes"], "Glossy vinyl: force 10 works.");
-    let r = s
-        .execute(
-            "profiles.get",
-            json!({ "id": "cardstock-light" }),
-            Origin::Agent,
-        )
-        .unwrap();
-    assert_eq!(r["notes"], "", "{r}");
+    assert_eq!(
+        resolved(&s, "adhesive-vinyl-permanent").notes,
+        "Glossy vinyl: force 10 works."
+    );
+    assert_eq!(resolved(&s, "cardstock-light").notes, "");
     // Every command that changes something is a document command: none
     // takes a preset's notes.
     for c in flatcraft_engine::registry::all() {

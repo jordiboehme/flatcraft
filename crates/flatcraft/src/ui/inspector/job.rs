@@ -398,7 +398,6 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
                     with_step(snap, json!({ "id": id })),
                 );
             }
-            materials::skipped_note(ui, snap, t);
             materials::test_cut_hint(ui, snap, t, actions);
         },
         None,

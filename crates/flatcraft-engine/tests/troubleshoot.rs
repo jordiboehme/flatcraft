@@ -286,7 +286,7 @@ fn override_fixes_change_the_job_not_the_preset_in_one_undo_step() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     square_at(&mut s, "sq", 20.0, 40.0, 40.0);
-    let preset = run(&mut s, "profiles.get", json!({ "id": "copy-paper" }));
+    let preset = serde_json::to_value(resolved(&s, "copy-paper")).unwrap();
     let cases = [
         (Symptom::NotThrough, Check::Force, "Force +2", "force", 12),
         (
@@ -330,7 +330,7 @@ fn override_fixes_change_the_job_not_the_preset_in_one_undo_step() {
         );
     }
     assert_eq!(
-        run(&mut s, "profiles.get", json!({ "id": "copy-paper" })),
+        serde_json::to_value(resolved(&s, "copy-paper")).unwrap(),
         preset,
         "the material preset never changes"
     );
@@ -1323,43 +1323,40 @@ fn every_iron_on_type_and_its_own_copies_count_as_iron_on() {
 }
 
 #[test]
-fn agents_see_groups_tips_and_mat_tack() {
+fn a_material_knows_its_group_tips_and_mat_tack() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let m = resolved(&s, "heat-transfer-vinyl");
+    assert_eq!(serde_json::to_value(m.group).unwrap(), "iron_on");
+    assert_eq!(serde_json::to_value(m.mat_tack).unwrap(), "standard");
+    assert!(m.backing);
+    assert!(m.tips.starts_with("Cut with the shiny carrier side down"));
+    let paper = resolved(&s, "copy-paper");
+    assert_eq!(serde_json::to_value(paper.mat_tack).unwrap(), "light");
+    assert!(!paper.backing);
+}
+
+#[test]
+fn profiles_list_lists_plotters_only() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     let list = s
         .execute("profiles.list", json!({}), Origin::Agent)
         .unwrap();
-    let materials = list["materials"].as_array().unwrap();
-    assert_eq!(
-        materials.len(),
-        s.materials.data.types().len() + s.materials.data.products().len()
-    );
-    let group = |id: &str| materials.iter().find(|m| m["id"] == id).unwrap()["group"].clone();
-    assert_eq!(group("heat-transfer-vinyl-flock"), "iron_on");
-    assert_eq!(group("adhesive-vinyl-removable"), "vinyl");
-    assert_eq!(group("vellum"), "paper_and_card");
-    assert_eq!(group("window-cling"), "other");
-    let m = s
-        .execute(
-            "profiles.get",
-            json!({ "id": "heat-transfer-vinyl" }),
-            Origin::Agent,
-        )
-        .unwrap();
-    assert_eq!(m["group"], "iron_on");
-    assert_eq!(m["mat_tack"], "standard");
-    assert_eq!(m["backing"], true);
-    assert!(
-        m["tips"]
-            .as_str()
-            .unwrap()
-            .starts_with("Cut with the shiny carrier side down")
-    );
-    let paper = s
+    assert!(list.get("materials").is_none(), "{list}");
+    assert!(!list["plotters"].as_array().unwrap().is_empty());
+    // profiles.get knows plotters only too.
+    let e = s
         .execute("profiles.get", json!({ "id": "copy-paper" }), Origin::Agent)
-        .unwrap();
-    assert_eq!(paper["mat_tack"], "light");
-    assert_eq!(paper["backing"], false);
+        .unwrap_err();
+    assert!(matches!(e, CommandError::NotFound(_)), "{e}");
+    for id in ["profiles.list", "profiles.get"] {
+        let text = registry::get(id).unwrap().description();
+        assert!(
+            text.contains("materials."),
+            "{id} points to the materials commands"
+        );
+    }
 }
 
 #[test]

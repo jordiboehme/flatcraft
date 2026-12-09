@@ -1,16 +1,30 @@
-# Built-in materials
+# Materials
 
-"Measure twice, cut once." FlatCraft ships starting values for the most common materials, so a first cut does not begin with a blank form. They are starting values, not promises: blades wear, batches differ, and a test cut is cheaper than a ruined sheet. The Job card says "Start with a test cut" for every material you have not cut yet.
+"Measure twice, cut once." FlatCraft ships a material database, so a first cut does not begin with a blank form. It holds kinds of material (types, like permanent adhesive vinyl or light cardstock) and, for some, the products of one maker (like ORACAL 651). The files are plain TOML in the `materials/` folder of the repository; `materials/README.md` explains the layout and how to add a report.
 
-This page lists every built-in material, the values we picked, the range the public sources gave, and why we picked what we picked. The values are written in our own words. No table was copied, and no brand or product name is used in the presets or on this page; the sources are listed by address only.
+Values are starting points, not promises: blades wear, batches differ, and a test cut is cheaper than a ruined sheet. FlatCraft says "Starting guess" for every material you have not cut yet, and it gets better as cuts are rated.
+
+This page is the guide to the database: what the numbers mean, where the starting values of the 14 shipped types come from (the range the public sources gave, and why we picked what we picked), and the sources, listed by address only. The values are written in our own words, no table was copied.
+
+## What FlatCraft cuts with
+
+For a step, FlatCraft looks for values in this order:
+
+1. Your setting: values you saved after a cut that worked, for that material on that machine.
+2. The suggestion: what the rated cuts of the database say for that material, or for its type. With no cuts at all it is the starting value of the type, a "Starting guess".
+3. Nothing: a material that has no values yet. FlatCraft does not invent a force. Set the speed and force by hand for the step, or cut a force ladder first.
+
+Speed, force and passes set on the step itself win over all of them. Values sent to a plotter are always kept inside the plotter's own ranges, and the card says so when it clipped one.
+
+A product borrows the starting values of its type and shows its own facts (maker, region, thickness). Your own materials are copies of a type or product that you name yourself; they live on your computer and never go into the shipped data.
 
 ## The scale
 
-- Speed: 1 (slowest) to 10.
-- Force: 1 to 33. It is a scale from the plotter's lightest to its strongest blade pressure (about 300 grams at the top), not a unit.
-- Blade: the number on the manual ratchet blade, 1 to 10. Each step shows about 0.1 mm more blade. FlatCraft never sends it: you turn the blade by hand, and the job settings show the number as a reminder (`blade_depth_hint`).
+- Speed: 1 (slowest) to 10 on a Cameo 2. The database stores the number you set on the machine and translates it to mm/s when it reads it.
+- Force: 1 to 33. It is a scale from the plotter's lightest to its strongest blade pressure, not a unit. On a Cameo 2 it is about 7 grams per unit, about 231 grams at 33 (the mapping in `materials/machines`, measured by hand; see `materials/README.md`).
+- Blade: the number on the manual ratchet blade, 1 to 10. Each step shows about 0.1 mm more blade. FlatCraft never sends it: you turn the blade by hand, and the job shows the number as a reminder.
 - Passes: how often the blade runs over each line.
-- Mat tack: how sticky the cutting mat should be (light, standard or strong). A recommendation only; it shows in the material card and in the Profiles window.
+- Mat tack: how sticky the cutting mat should be (light, standard or strong). A recommendation only.
 - Corner mode: what the blade does at a sharp corner when FlatCraft steers it (host knife compensation): swivel on the spot (the arc), or lift and overshoot. See "Corner mode" below.
 - Backing sheet: the material sits on a liner, like vinyl. Small loose parts stay on it until transfer tape lifts them. Paper and card have none, so the middle of an O falls out.
 
@@ -24,44 +38,42 @@ Many sources are written for newer machines with an automatic blade. Their force
 4. For speed, take the slower side of the common range: slow cuts tear less at corners and in small details.
 5. Overcut stays at FlatCraft's default of 0.5 mm, and track enhancing stays off (it is for long material fed without a mat).
 
-## The presets
+## The types
 
-None of these values was checked on a real cut yet. Glitter and flock iron-on are the least certain: their sources disagree the most.
+None of these values was checked on a real cut yet. Glitter and flock iron-on are the least certain: their sources disagree the most. Each type has one starting value for the Cameo 2 with the manual ratchet blade.
 
 | Id | Name | Group | Speed | Force | Passes | Blade | Mat tack | Backing |
 |---|---|---|---|---|---|---|---|---|
-| `vinyl` | Adhesive vinyl (permanent) | Vinyl | 5 | 8 | 1 | 1 | standard | yes |
-| `vinyl-removable` | Adhesive vinyl (removable) | Vinyl | 5 | 8 | 1 | 1 | standard | yes |
+| `adhesive-vinyl-permanent` | Adhesive vinyl (permanent) | Vinyl | 5 | 8 | 1 | 1 | standard | yes |
+| `adhesive-vinyl-removable` | Adhesive vinyl (removable) | Vinyl | 5 | 8 | 1 | 1 | standard | yes |
 | `heat-transfer-vinyl` | Heat transfer vinyl (smooth) | Iron-on | 5 | 4 | 1 | 2 | standard | yes |
 | `heat-transfer-vinyl-glitter` | Heat transfer vinyl (glitter) | Iron-on | 4 | 18 | 1 | 3 | standard | yes |
 | `heat-transfer-vinyl-flock` | Heat transfer vinyl (flock) | Iron-on | 4 | 14 | 1 | 2 | standard | yes |
 | `sticker-paper` | Sticker paper | Paper and card | 4 | 14 | 1 | 2 | light | yes |
 | `copy-paper` | Copy paper | Paper and card | 5 | 10 | 1 | 2 | light | no |
-| `cardstock` | Cardstock (light, about 160-200 g/m2) | Paper and card | 3 | 10 | 1 | 3 | light | no |
+| `cardstock-light` | Cardstock (light, about 160-200 g/m2) | Paper and card | 3 | 10 | 1 | 3 | light | no |
 | `cardstock-heavy` | Cardstock (heavy, about 250-300 g/m2) | Paper and card | 2 | 33 | 1 | 7 | strong | no |
 | `kraft-paper` | Kraft paper | Paper and card | 3 | 20 | 1 | 3 | light | no |
 | `vellum` | Vellum | Paper and card | 3 | 19 | 1 | 1 | light | no |
 | `stencil-film` | Stencil and masking film | Film and other | 5 | 4 | 1 | 1 | standard | yes |
 | `window-cling` | Window cling | Film and other | 5 | 8 | 1 | 1 | light | yes |
-| `magnet-sheet` | Printable magnet sheet (thin) | Film and other | 1 | 24 | 1 | 4 | strong | no |
+| `magnet-sheet-thin` | Printable magnet sheet (thin) | Film and other | 1 | 24 | 1 | 4 | strong | no |
 
-The ids `vinyl`, `heat-transfer-vinyl`, `copy-paper` and `cardstock` are the four first presets FlatCraft had. They keep their ids, so projects, the cut log and your own presets made from them keep working; only their names and values changed.
+The "Start with a test cut" hint shows for every material that has no cut in the cut log on this computer. Any send counts, a file export too.
 
-The "Start with a test cut" hint shows for every material that has no cut in the cut log on this computer. Any send counts, a file export too, and the check goes by the preset id: one of those four that was cut before does not show the hint again, even though its values changed.
-
-Each preset also carries one or two tips (which side goes up, how to weed). The picker shows them when you hover a material, and the Job card shows them under "Material tips". Your own notes on a preset stay separate and are never overwritten.
+Each type also carries one or two tips (which side goes up, how to weed). The picker shows them when you hover a material, and the Job card shows them under "Material tips". Your own notes on a material stay separate and are never overwritten.
 
 ## Per material
 
 The source numbers (S1 and so on) point to the list at the end.
 
-### `vinyl` - Adhesive vinyl (permanent)
+### `adhesive-vinyl-permanent` - Adhesive vinyl (permanent)
 
 - Found: blade 1 to 2, force 8 to 15, speed 5 (S1, S4, S5, S9, S10). Most sources give blade 1 and force 8 to 11.
 - Picked: blade 1, force 8, speed 5. The gentle end of where most agree.
 - Mat: sources split between light and standard (S16); standard keeps a slippery liner from shifting.
 
-### `vinyl-removable` - Adhesive vinyl (removable)
+### `adhesive-vinyl-removable` - Adhesive vinyl (removable)
 
 - Found: blade 1, force 8 to 10, speed 5 (S1, S4, S5); one source says it wants a little less pressure than permanent vinyl (S10).
 - Picked: blade 1, force 8, speed 5. The tip says to go one or two lower if the backing shows deep lines.
@@ -70,19 +82,19 @@ The source numbers (S1 and so on) point to the list at the end.
 
 - Found: blade 2 (all sources), force 2 to 6, speed 4 to 8 (S1, S2, S4). One maker's chart gives force 2 for its thinnest film; most give 4 to 6.
 - Picked: blade 2, force 4, speed 5.
-- Mirror: iron-on is cut from the back with the clear, shiny carrier down, so the design is cut mirrored (S3, S11). The iron-on presets have "Cut from the back" on. FlatCraft mirrors the cut itself: the Cut workspace asks once per job how to mirror it (Whole layout, Each group in place or Off), and Send waits for the answer. When a job gets its first iron-on step, or loses its last one, the answer is cleared: a job with no iron-on left is cut the right way round, and one with iron-on asks again. A second iron-on layer keeps the answer. The design stays the right way round in Prepare, so the tip says "Cut with the shiny carrier side down" and never asks you to mirror the design by hand.
+- Mirror: iron-on is cut from the back with the clear, shiny carrier down, so the design is cut mirrored (S3, S11). The iron-on types have "Cut from the back" on. FlatCraft mirrors the cut itself: the Cut workspace asks once per job how to mirror it (Whole layout, Each group in place or Off), and Send waits for the answer. When a job gets its first iron-on step, or loses its last one, the answer is cleared: a job with no iron-on left is cut the right way round, and one with iron-on asks again. A second iron-on layer keeps the answer. The design stays the right way round in Prepare, so the tip says "Cut with the shiny carrier side down" and never asks you to mirror the design by hand.
 
 ### `heat-transfer-vinyl-glitter` - Heat transfer vinyl (glitter)
 
 - Found: blade 3 to 5, force 11 to 33, speed 4 to 5 (S1, S2, S4, S10). The manufacturer's guide says force 33 at blade 3; two shop charts say 18 to 21 at blade 4; one automatic-blade row says 11.
 - Picked: blade 3, force 18, speed 4. The gentle end of the middle group. Glitter is the toughest iron-on: expect to raise the force after the test cut.
-- Least certain: the sources are far apart (force 11 to 33), so this is one of the two least certain presets. Do the test cut.
+- Least certain: the sources are far apart (force 11 to 33), so this is one of the two least certain types. Do the test cut.
 
 ### `heat-transfer-vinyl-flock` - Heat transfer vinyl (flock)
 
 - Found: blade 2 to 4, force 14 to 33, speed 4 to 5, one or two passes (S1, S2, S4, S10, S11).
 - Picked: blade 2, force 14, speed 4, one pass. Blade 2 is the gentle end of the blade range; if the flock does not come free, turn the blade to 3 before you raise the force much.
-- Least certain: the sources are far apart (force 14 to 33, one or two passes), so this is one of the two least certain presets. Do the test cut.
+- Least certain: the sources are far apart (force 14 to 33, one or two passes), so this is one of the two least certain types. Do the test cut.
 
 ### `sticker-paper` - Sticker paper
 
@@ -94,7 +106,7 @@ The source numbers (S1 and so on) point to the list at the end.
 - Found: blade 2 to 3, force 15 for slightly heavier office paper, speed 5 to 10 (S6, S11); the plotter's maker says thin paper needs a low force (S12).
 - Picked: blade 2, force 10, speed 5. Plain 80 g/m2 paper is thinner than the paper in S6, so we start below it.
 
-### `cardstock` - Cardstock (light, about 160-200 g/m2)
+### `cardstock-light` - Cardstock (light, about 160-200 g/m2)
 
 - Found: blade 3 to 6, force 10 to 29, speed 3 to 10 (S1, S4, S6, S7, S9, S11). A reader with this plotter model says its software suggests blade 3 for card (S7).
 - Picked: blade 3, force 10, speed 3. The gentle and slow end of the range. Many readers cut card harder than this (force 14 to 24), so expect to raise the force after the test cut; that costs a second cut, not a scored mat.
@@ -119,14 +131,14 @@ The source numbers (S1 and so on) point to the list at the end.
 
 - Found for adhesive stencil film on a liner: blade 1 to 2, force 4 to 10, speed 5 to 8 (S1, S4, S5, S9).
 - Picked: blade 1, force 4, speed 5. The gentle end: thin masking film is the softest film here.
-- Thick reusable stencil sheets without a liner are a different material: sources give blade 3 to 6, force 10 to 33, slow (S1, S9). Make your own preset from this one for those.
+- Thick reusable stencil sheets without a liner are a different material: sources give blade 3 to 6, force 10 to 33, slow (S1, S9). Make your own material from this one for those.
 
 ### `window-cling` - Window cling
 
 - Found: blade 1 to 2, force 8 to 14, speed 5 to 8, low pressure because it stretches (S1, S10).
 - Picked: blade 1, force 8, speed 5.
 
-### `magnet-sheet` - Printable magnet sheet (thin)
+### `magnet-sheet-thin` - Printable magnet sheet (thin)
 
 - Can this plotter cut it? Yes, for thin printable sheets of about 0.3 mm: the sources give blade 4 to 6 and force 15 to 33 (S1, S4), inside the blade's 10 steps and the force scale. Thicker sheets (0.5 mm and more) need more than the manual blade and the top force give, so they are left out.
 - Found: blade 4, force 15 to 30, speed 1 to 5 (S1, S4); an adhesive-backed magnet sheet needs blade 6, force 33 and two passes (S1).
@@ -147,14 +159,14 @@ FlatCraft's `LiftOvershoot` corner mode does this. It only overshoots where the 
 
 The rule we follow is the one from our research: thick or dense material, about 0.3 mm or more, with no backing sheet, gets lift and overshoot with 0.1 mm; everything else swivels.
 
-| Corner mode | Presets | Why |
+| Corner mode | Types | Why |
 |---|---|---|
-| Lift and overshoot, 0.1 mm | `cardstock`, `cardstock-heavy`, `magnet-sheet` | Card is the material the vendor mode is made for, and users report cleaner corners on it. Heavy card (about 0.3-0.4 mm) is squarely in the thick class. Light card (about 0.2-0.25 mm) is a little under the line, but it is dense, and the reports of cleaner corners are about card in general. The thin magnet sheet is about 0.3 mm of dense rubber. None of them has a backing sheet, so a lift cannot pull a loose piece up. |
+| Lift and overshoot, 0.1 mm | `cardstock-light`, `cardstock-heavy`, `magnet-sheet-thin` | Card is the material the vendor mode is made for, and users report cleaner corners on it. Heavy card (about 0.3-0.4 mm) is squarely in the thick class. Light card (about 0.2-0.25 mm) is a little under the line, but it is dense, and the reports of cleaner corners are about card in general. The thin magnet sheet is about 0.3 mm of dense rubber. None of them has a backing sheet, so a lift cannot pull a loose piece up. |
 | Turn in place (an arc, also called swivel) | all others | Vinyl, iron-on, sticker paper, stencil film and window cling sit on a backing sheet: users report that their corners can lift and stick to the blade with this mode. Copy paper, vellum and kraft paper are thin, and the arc is fine there. Kraft paper's long fibres also fray at an extra lift and restart. |
 
-Every preset sets its corner mode in the file, so you can see it. A preset you make from one of them can switch it in the Profiles window (Corner mode, and Cut past corners for the length). None of this was checked on a real cut yet; the first test cuts on a real plotter decide.
+Every type sets its corner mode in its file, so you can see it. None of this was checked on a real cut yet; the first test cuts on a real plotter decide.
 
-The minimum radius (`min_radius_mm`) is not set in any preset: it then equals the plotter's blade offset. Curves tighter than it get a warning before the cut, with every knife compensation.
+The minimum radius (`min_radius_mm`) is not set in any type: it then equals the plotter's blade offset. Curves tighter than it get a warning before the cut, with every knife compensation.
 
 ## Sources
 

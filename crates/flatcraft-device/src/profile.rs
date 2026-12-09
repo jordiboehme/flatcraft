@@ -1,9 +1,6 @@
-//! Plotter and material profile types.
-
-use std::collections::BTreeMap;
+//! Plotter profile types.
 
 use flatcraft_core::geometry::RingDirection;
-use flatcraft_materials::facts::{CornerModeSpec, MatTack, MaterialGroup};
 use kurbo::{Point, Rect};
 use serde::{Deserialize, Serialize};
 
@@ -81,7 +78,7 @@ pub fn imitated(id: &str) -> Option<&str> {
 }
 
 /// The plotter behind `id`: the imitated plotter of a simulator, else `id`
-/// itself. Whatever is keyed by plotter (material overrides, presets to
+/// itself. Whatever is keyed by plotter (your settings, presets to
 /// edit, the last good cut) treats a simulator as its plotter.
 pub fn imitated_or_self(id: &str) -> &str {
     imitated(id).unwrap_or(id)
@@ -530,153 +527,5 @@ impl PlotterProfile {
             m.grid.width_mm - inset,
             m.grid.height_mm - inset,
         ))
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-pub struct MaterialOverride {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub speed: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub force: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub passes: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub overcut_mm: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub corner_mode: Option<CornerModeSpec>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_radius_mm: Option<f64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MaterialProfile {
-    pub id: String,
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inherits: Option<String>,
-    pub speed: u8,
-    pub force: u8,
-    pub passes: u32,
-    pub reverse_alternate_passes: bool,
-    pub overcut_mm: f64,
-    pub track_enhancing: bool,
-    /// What host compensation does at sharp corners. Files without the key
-    /// get [`CornerModeSpec::Arc`]. It is always written, so a child of a
-    /// lift-and-overshoot preset can set it back to the arc.
-    #[serde(default)]
-    pub corner_mode: CornerModeSpec,
-    /// Curves tighter than this radius get a warning: the blade may round
-    /// or tear them. `None` uses the plotter's `blade_offset_mm`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_radius_mm: Option<f64>,
-    /// The material sits on a backing sheet, like vinyl: small loose
-    /// parts (the middle of a stencil's O) stay on it until transfer tape
-    /// lifts them. Paper and cardstock have none, so such parts fall out.
-    /// Files without the key get true. It is always written, so a child
-    /// of a preset without a backing sheet can set it back to true.
-    #[serde(default = "backing_default")]
-    pub backing: bool,
-    /// The material is cut from the back, face down on the mat, like
-    /// iron-on vinyl: the Cut workspace asks how to mirror the cut. It
-    /// mirrors nothing by itself. Files without the key get false. It is
-    /// always written, so a child of an iron-on preset can set it back to
-    /// false.
-    #[serde(default)]
-    pub cut_from_back: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub blade_depth_hint: Option<String>,
-    /// Where the material picker lists it. Files without the key get
-    /// [`MaterialGroup::Other`].
-    #[serde(default)]
-    pub group: MaterialGroup,
-    /// How sticky a mat this material wants: a recommendation shown to
-    /// the person, never sent to the plotter. Files without the key get
-    /// [`MatTack::Standard`].
-    #[serde(default)]
-    pub mat_tack: MatTack,
-    /// Tips that ship with a built-in preset (which side up, how to weed).
-    /// Unlike [`MaterialProfile::notes`] they are inherited, and the
-    /// person does not edit them in the window.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tips: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub overrides: BTreeMap<String, MaterialOverride>,
-    /// The person's notes on this material. Never inherited. A system
-    /// preset gets them from the user-side annotation file
-    /// ([`crate::store::PRESET_NOTES_FILE`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notes: Option<String>,
-}
-
-fn backing_default() -> bool {
-    true
-}
-
-impl MaterialProfile {
-    /// Checks the overcut, the corner overshoot and the minimum radius,
-    /// also of the per-plotter overrides, against
-    /// [`flatcraft_core::limits`].
-    pub fn validate_values(&self) -> Result<(), String> {
-        use flatcraft_core::limits::{MAX_CORNER_OVERSHOOT_MM, MAX_MIN_RADIUS_MM, MAX_OVERCUT_MM};
-        let o = || self.overrides.values();
-        let overcuts = std::iter::once(self.overcut_mm).chain(o().filter_map(|o| o.overcut_mm));
-        for v in overcuts {
-            if !(0.0..=MAX_OVERCUT_MM).contains(&v) {
-                return Err(format!(
-                    "the overcut must be 0 to {MAX_OVERCUT_MM} mm (got {v})"
-                ));
-            }
-        }
-        let corners = std::iter::once(self.corner_mode).chain(o().filter_map(|o| o.corner_mode));
-        for c in corners {
-            if let CornerModeSpec::LiftOvershoot { overshoot_mm: v } = c
-                && !(v > 0.0 && v <= MAX_CORNER_OVERSHOOT_MM)
-            {
-                return Err(format!(
-                    "the corner overshoot must be above 0 and at most {MAX_CORNER_OVERSHOOT_MM} mm (got {v})"
-                ));
-            }
-        }
-        let radii = self
-            .min_radius_mm
-            .into_iter()
-            .chain(o().filter_map(|o| o.min_radius_mm));
-        for v in radii {
-            if !(v > 0.0 && v <= MAX_MIN_RADIUS_MM) {
-                return Err(format!(
-                    "the minimum radius must be above 0 and at most {MAX_MIN_RADIUS_MM} mm (got {v})"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    /// This material with the override for `plotter_id` applied, if any.
-    pub fn for_plotter(&self, plotter_id: &str) -> MaterialProfile {
-        let mut out = self.clone();
-        // A simulator plans exactly what its plotter would get.
-        let plotter_id = imitated_or_self(plotter_id);
-        if let Some(o) = self.overrides.get(plotter_id) {
-            if let Some(v) = o.speed {
-                out.speed = v;
-            }
-            if let Some(v) = o.force {
-                out.force = v;
-            }
-            if let Some(v) = o.passes {
-                out.passes = v;
-            }
-            if let Some(v) = o.overcut_mm {
-                out.overcut_mm = v;
-            }
-            if let Some(v) = o.corner_mode {
-                out.corner_mode = v;
-            }
-            if let Some(v) = o.min_radius_mm {
-                out.min_radius_mm = Some(v);
-            }
-        }
-        out
     }
 }

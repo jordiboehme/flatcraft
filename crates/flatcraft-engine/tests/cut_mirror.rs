@@ -143,10 +143,6 @@ fn iron_on_presets_are_cut_from_the_back() {
     ] {
         assert!(!resolved(&s, id).cut_from_back, "{id}");
     }
-    // Agents read it in profiles.get.
-    let mut s = s;
-    let got = run(&mut s, "profiles.get", json!({ "id": HTV }));
-    assert_eq!(got["cut_from_back"], true, "{got}");
 }
 
 #[test]

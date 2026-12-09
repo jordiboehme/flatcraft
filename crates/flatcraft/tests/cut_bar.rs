@@ -599,7 +599,7 @@ fn every_cut_setting_is_reachable() {
         .click();
     h.run_plan();
     // The Job panel's other lines: the material's tips, the last cut
-    // with it and its rate button, the skipped-preset note.
+    // with it and its rate button.
     let (tips, last, rate) = {
         let g = s.lock().unwrap();
         let tips = g
@@ -624,12 +624,7 @@ fn every_cut_setting_is_reachable() {
         .iter()
         .map(|(_, n)| if *n == "Plotter" { "Machine" } else { *n })
         .collect();
-    names.extend([
-        tips.as_str(),
-        last.as_str(),
-        rate.as_str(),
-        flatcraft::ui::materials::skipped_text(true),
-    ]);
+    names.extend([tips.as_str(), last.as_str(), rate.as_str()]);
     // Device & Material's Transport, the Send step's rows and the Path
     // step's plan rows and legend.
     names.extend([

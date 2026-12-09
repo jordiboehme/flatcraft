@@ -230,3 +230,19 @@ fn a_nested_product_must_carry_the_folder_in_its_id() {
     assert!(load(&[MANIFEST, ("types/a.toml", &t), ("products/y.toml", &joined)]).is_err());
     assert!(load(&[MANIFEST, ("types/a.toml", &t), ("products/y.toml", &bare)]).is_ok());
 }
+
+#[test]
+fn corner_mode_reads_the_documented_toml_form() {
+    use flatcraft_materials::facts::CornerModeSpec;
+    #[derive(serde::Deserialize)]
+    struct T {
+        corner_mode: CornerModeSpec,
+    }
+    let t: T = toml::from_str("corner_mode = { LiftOvershoot = { overshoot_mm = 0.1 } }").unwrap();
+    assert_eq!(
+        t.corner_mode,
+        CornerModeSpec::LiftOvershoot { overshoot_mm: 0.1 }
+    );
+    let t: T = toml::from_str("corner_mode = \"Arc\"").unwrap();
+    assert_eq!(t.corner_mode, CornerModeSpec::Arc);
+}

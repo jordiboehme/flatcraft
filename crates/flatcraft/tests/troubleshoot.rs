@@ -114,13 +114,15 @@ fn force_plus_two_changes_the_job_once_and_undo_takes_it_back() {
     // The window ran the engine's fix, with its args.
     assert_eq!(fix.command, "job.set_overrides");
     assert_eq!(fix.args, json!({ "force": 12 }));
-    // The preset stays.
-    let preset = s
-        .lock()
-        .unwrap()
-        .execute("profiles.get", json!({ "id": "copy-paper" }), Origin::User)
-        .unwrap();
-    assert_eq!(preset["force"], 10);
+    // The material stays.
+    let material = {
+        let s = s.lock().unwrap();
+        let doc = &s.doc().document;
+        let mut step = doc.job.primary().clone();
+        step.material_id = "copy-paper".into();
+        s.resolve_step(doc, &step).unwrap()
+    };
+    assert_eq!(material.force, 10);
     // The list says the new force.
     h.get_by_label(
         &engine_list(&s, Symptom::NotThrough)
