@@ -472,7 +472,11 @@ pub fn read(config_dir: &Path) -> CutLog {
     }
     log.records.retain(|r| !removed.contains(&r.local.id));
     if old_ratings > 0 {
-        let text = format!("{old_ratings} old ratings were skipped");
+        let text = if old_ratings == 1 {
+            "1 old rating was skipped".to_string()
+        } else {
+            format!("{old_ratings} old ratings were skipped")
+        };
         log.diagnostics.push(text.clone());
         log.plain_diagnostics.push(text);
     }

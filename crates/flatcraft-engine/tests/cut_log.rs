@@ -726,6 +726,80 @@ fn a_thumbs_record_keeps_every_fact() {
     // The record part never names the person's machine.
     let text = serde_json::to_string(r).unwrap();
     assert!(!text.contains(&l.machine_id), "{text}");
+
+    each_step_keeps_its_own_facts();
+}
+
+/// Each step's record keeps that step's own facts, never the first
+/// step's: its blade, its blade depth (none when it had none), its cut
+/// intent and its material, a product with its type.
+fn each_step_keeps_its_own_facts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = ready(&dir);
+    run(&mut s, "job.set_material", json!({ "id": "copy-paper" }));
+    second_step(&mut s);
+    run(&mut s, "job.send", json!({}));
+    // Three steps: the first as sent, a second on a product with its own
+    // blade, depth and an intent its type does not have, and a third with
+    // no blade and no depth at all.
+    let text = log_text(&dir);
+    let mut e: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(e["blade_depth"], json!(2), "the entry has the first depth");
+    assert_eq!(e["cut_intent"], json!("through"), "and the first intent");
+    let mut second = e["steps"][1].clone();
+    second["material_id"] = json!("orafol-oracal-651-eu");
+    second["material"] = json!("ORACAL 651");
+    second["blade"] = json!("other-blade");
+    second["blade_depth"] = json!(4);
+    second["cut_intent"] = json!("through");
+    let mut third = e["steps"][1].clone();
+    let fields = third.as_object_mut().unwrap();
+    fields.remove("blade");
+    fields.remove("blade_depth");
+    fields.remove("cut_intent");
+    fields.insert("material_id".into(), json!("adhesive-vinyl-permanent"));
+    fields.insert("material".into(), json!("Vinyl"));
+    e["steps"] = json!([e["steps"][0].clone(), second, third]);
+    std::fs::write(dir.path().join(cutlog::FILE), format!("{e}\n")).unwrap();
+    let log = cutlog::read(dir.path());
+    assert_eq!(log.diagnostics, Vec::<String>::new());
+    let id = log.entries[0].id.clone();
+
+    s.record_thumbs(&id, true, "").unwrap();
+    let log = s.cut_log();
+    let records: Vec<_> = log.records().iter().map(|o| &o.record).collect();
+    assert_eq!(records.len(), 3);
+    // The first step: copy paper, a type, cut through.
+    let r = records[0];
+    assert_eq!((r.product.as_str(), r.type_id.as_str()), ("", "copy-paper"));
+    assert_eq!(
+        (r.blade.as_str(), r.blade_depth),
+        ("silhouette-ratchet", Some(2))
+    );
+    assert_eq!(r.cut_intent, CutIntent::Through);
+    // The second: the product gives its type; its own blade, depth and
+    // intent (vinyl is a kiss cut by default).
+    let r = records[1];
+    assert_eq!(
+        (r.product.as_str(), r.type_id.as_str()),
+        ("orafol-oracal-651-eu", "adhesive-vinyl-permanent")
+    );
+    assert_eq!(r.reported_as, "ORACAL 651");
+    assert_eq!((r.blade.as_str(), r.blade_depth), ("other-blade", Some(4)));
+    assert_eq!(r.cut_intent, CutIntent::Through);
+    // The third logged no blade and no depth: its record has none either,
+    // and its intent is its material's, not the first step's.
+    let r = records[2];
+    assert_eq!((r.blade.as_str(), r.blade_depth), ("", None));
+    assert_eq!(r.type_id, "adhesive-vinyl-permanent");
+    assert_eq!(r.cut_intent, CutIntent::Kiss);
+    assert_eq!(
+        log.records()
+            .iter()
+            .map(|o| o.local.step)
+            .collect::<Vec<_>>(),
+        [Some(0), Some(1), Some(2)]
+    );
 }
 
 #[test]
@@ -937,6 +1011,22 @@ fn old_verdict_lines_are_skipped_with_one_diagnostic() {
     assert_eq!(log.entries.len(), 1);
     assert_eq!(log.entries[0].rating, None, "not migrated");
     assert!(log.records().is_empty());
+}
+
+#[test]
+fn one_old_verdict_line_is_one_rating() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = ready(&dir);
+    run(&mut s, "job.send", json!({}));
+    let id = newest(&s).id;
+    let mut text = log_text(&dir);
+    text.push_str(&format!(
+        "{{\"kind\":\"outcome\",\"entry\":\"{id}\",\"verdict\":\"good\",\"note\":\"\",\"date\":\"2026-11-30T10:00:00Z\"}}\n"
+    ));
+    std::fs::write(dir.path().join(cutlog::FILE), text).unwrap();
+    let log = cutlog::read(dir.path());
+    assert_eq!(log.diagnostics, ["1 old rating was skipped"]);
+    assert_eq!(log.plain_diagnostics, ["1 old rating was skipped"]);
 }
 
 #[test]

@@ -1350,11 +1350,11 @@ impl Session {
                 Some(m) => (String::new(), m.id.clone()),
                 None => (String::new(), String::new()),
             };
-            // The record always names an intent: the logged one, else the
-            // material's.
+            // The record always names an intent: the step's logged one,
+            // else its material's. Blade and depth are the step's own: a
+            // step that logged none has none (never the first step's).
             let cut_intent = step
                 .cut_intent
-                .or(e.cut_intent)
                 .or(material.as_ref().map(|m| m.facts.cut_intent))
                 .unwrap_or(flatcraft_materials::facts::CutIntent::Kiss);
             lines.push(OwnRecord {
@@ -1366,8 +1366,8 @@ impl Session {
                     reported_as: step.material.clone(),
                     machine: machine.clone(),
                     mapping: mapping.clone(),
-                    blade: step.blade.clone().or(e.blade.clone()).unwrap_or_default(),
-                    blade_depth: step.blade_depth.or(e.blade_depth),
+                    blade: step.blade.clone().unwrap_or_default(),
+                    blade_depth: step.blade_depth,
                     blade_age: BladeAge::from_metres(e.blade_cut_m),
                     cut_intent,
                     date: e.date.get(..7).unwrap_or_default().to_string(),
