@@ -69,6 +69,7 @@ fn save_setting(s: &SharedSession, material: &str, force: u8, depth: Option<u8>)
                 passes: 1,
                 blade_depth: depth,
             },
+            flatcraft_engine::materials::SaveFrom::Job { force_typed: false },
         )
         .unwrap();
 }

@@ -805,12 +805,10 @@ fn no_other_dialog_opens_over_a_start_check() {
     let back = app(&h).ui.start_check.open.as_ref().unwrap();
     assert!(back.opened_by_itself.is_some());
     // While the check is open, the outcome question waits too.
-    app_mut(&mut h).ui.outcome = Some(flatcraft::ui::outcome::OutcomeDialog {
+    app_mut(&mut h).ui.outcome = Some(flatcraft::ui::outcome::RatingDialog {
         entry: "x".into(),
         about: "A cut".into(),
-        verdict: None,
-        note: String::new(),
-        why_not: None,
+        ..Default::default()
     });
     h.run_plan();
     assert!(app(&h).ui.start_check.open.is_none());
@@ -1372,4 +1370,29 @@ fn a_step_with_its_own_passes_is_set_by_hand_in_the_check() {
         "{}",
         open.values
     );
+}
+
+/// Plan-1 carry: a run of a force ladder sets its square's force, so its
+/// values read "(force ladder)" in the check, never "(set by hand)".
+#[test]
+fn a_ladder_run_reads_force_ladder_not_set_by_hand() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    test_machine(&s);
+    run(&s, "job.set_material", json!({ "id": "copy-paper" }));
+    run(&s, "materials.force_ladder", json!({ "id": "copy-paper" }));
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to Workbench test")
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the start check", |h| {
+        h.query_by_label(&title_of(h)).is_some()
+    });
+    let open = app(&h).ui.start_check.open.as_ref().unwrap().check.clone();
+    assert!(open.values.ends_with(" (force ladder)"), "{}", open.values);
+    assert!(!open.values.contains("set by hand"), "{}", open.values);
+    let shown = open.values.split_once(": ").unwrap().1.to_string();
+    h.get_by_label(&shown);
 }

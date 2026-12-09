@@ -279,6 +279,7 @@ fn your_setting_has_its_own_mark() {
                 passes: 1,
                 blade_depth: None,
             },
+            flatcraft_engine::materials::SaveFrom::Job { force_typed: false },
         )
         .unwrap();
     let mut h = tall(&dir, &s);
@@ -600,6 +601,7 @@ fn paper_setting(s: &SharedSession) {
                 passes: 1,
                 blade_depth: None,
             },
+            flatcraft_engine::materials::SaveFrom::Job { force_typed: false },
         )
         .unwrap();
 }

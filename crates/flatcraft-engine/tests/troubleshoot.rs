@@ -131,14 +131,14 @@ fn area(s: &mut Session) -> Rect {
     )
 }
 
-/// A send of the document, then its thumbs: `Some(true)` up, `Some(false)`
-/// down.
+/// A send of the document, then its rating: `Some(true)` worked,
+/// `Some(false)` something else went wrong.
 fn cut_and_rate(s: &mut Session, dir: &tempfile::TempDir, up: Option<bool>, note: &str) {
     run(s, "job.send", json!({}));
     let log = cutlog::read(dir.path());
     let id = log.entries.last().unwrap().id.clone();
     if let Some(up) = up {
-        s.record_thumbs(&id, up, note).unwrap();
+        common::rate_all(s, &id, up, note).unwrap();
     }
 }
 

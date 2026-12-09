@@ -1,0 +1,653 @@
+//! "How did it go?": two questions per blade step of a cut, "This counts
+//! as" live, the folded "More", and the force ladder's grid (spec Part
+//! 5b). Only the person rates a cut; the thumbs are gone.
+
+mod common;
+use common::RunPlan;
+
+use common::*;
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use flatcraft::ui::Workspace;
+use flatcraft::ui::outcome::{self, BlockState, RatingDialog, counts_as};
+use flatcraft_core::document::Tool;
+use flatcraft_engine::cutlog::{self, CutEntry};
+use flatcraft_engine::materials::{Backing, Through};
+use flatcraft_engine::session::Origin;
+use flatcraft_materials::record::{CutResult, RecordOrigin};
+use serde_json::json;
+
+const VINYL: &str = "adhesive-vinyl-permanent";
+const PAPER: &str = "copy-paper";
+
+fn run(
+    s: &flatcraft_mcp::SharedSession,
+    cmd: &str,
+    params: serde_json::Value,
+) -> serde_json::Value {
+    s.lock()
+        .unwrap()
+        .execute(cmd, params, Origin::User)
+        .unwrap_or_else(|e| panic!("{cmd}: {e}"))
+}
+
+/// A tall window with cards that open at once.
+fn tall(dir: &tempfile::TempDir, s: &flatcraft_mcp::SharedSession) -> AppHarness {
+    let h = harness_sized(dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
+    h.ctx
+        .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    h
+}
+
+/// A square of `material` sent once to File Output.
+fn sent(material: &str) -> (tempfile::TempDir, flatcraft_mcp::SharedSession) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "job.set_material", json!({ "id": material }));
+    run(&s, "job.send", json!({}));
+    (dir, s)
+}
+
+fn newest(s: &flatcraft_mcp::SharedSession) -> CutEntry {
+    s.lock().unwrap().cut_log().entries.last().unwrap().clone()
+}
+
+/// Opens the question about the newest cut.
+fn open(h: &mut AppHarness, s: &flatcraft_mcp::SharedSession) {
+    let e = newest(s);
+    let d = RatingDialog::about(&e, &s.lock().unwrap()).expect("the cut can be rated");
+    app_mut(h).ui.outcome = Some(d);
+    h.run_plan();
+}
+
+fn dialog(h: &AppHarness) -> &RatingDialog {
+    app(h).ui.outcome.as_ref().expect("the question is open")
+}
+
+/// The `i`-th radio button named `label` (one per block).
+fn radio<'a>(h: &'a AppHarness, label: &'a str, i: usize) -> egui_kittest::Node<'a> {
+    h.query_all_by_role_and_label(Role::RadioButton, label)
+        .nth(i)
+        .unwrap_or_else(|| panic!("radio {label} #{i}"))
+}
+
+fn pick(h: &mut AppHarness, label: &str, i: usize) {
+    radio(h, label, i).click();
+    h.run_plan();
+}
+
+/// The question's dialog node.
+fn the_dialog(h: &AppHarness) -> egui_kittest::Node<'_> {
+    h.root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() == Role::Dialog)
+        .find(|d| d.query_by_label(TITLE_TEXT).is_some())
+        .expect("the question is open")
+}
+
+const TITLE_TEXT: &str = outcome::TITLE;
+
+/// The button `label` in the question, if it shows.
+fn in_dialog<'a>(h: &'a AppHarness, label: &'a str) -> Option<egui_kittest::Node<'a>> {
+    the_dialog(h).query_by_role_and_label(Role::Button, label)
+}
+
+fn press(h: &mut AppHarness, label: &str) {
+    in_dialog(h, label)
+        .unwrap_or_else(|| panic!("{label}"))
+        .click();
+    h.run_plan();
+}
+
+fn save(h: &mut AppHarness) {
+    press(h, outcome::SAVE);
+    h.run_plan();
+}
+
+fn shows(h: &AppHarness, text: &str) -> bool {
+    h.query_all_by_label_contains(text).next().is_some()
+        || h.root()
+            .children_recursive()
+            .any(|n| n.accesskit_node().value().is_some_and(|v| v.contains(text)))
+}
+
+fn toasts(h: &AppHarness) -> Vec<String> {
+    app(h).ui.toasts.iter().map(|t| t.text.clone()).collect()
+}
+
+fn block(through: Option<Through>, backing: Option<Backing>, something_else: bool) -> BlockState {
+    BlockState {
+        through,
+        backing,
+        something_else,
+        ..BlockState::default()
+    }
+}
+
+#[test]
+fn the_second_question_is_dimmed_after_no() {
+    let (dir, s) = sent(VINYL);
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    h.get_by_label(outcome::THROUGH_Q);
+    h.get_by_label(outcome::BACKING_Q);
+    pick(&mut h, outcome::THROUGH_NO, 0);
+    for label in [outcome::BACKING_NO, outcome::BACKING_YES] {
+        assert!(
+            radio(&h, label, 0).accesskit_node().is_disabled(),
+            "{label}"
+        );
+    }
+    pick(&mut h, outcome::THROUGH_YES, 0);
+    for label in [outcome::BACKING_NO, outcome::BACKING_YES] {
+        assert!(
+            !radio(&h, label, 0).accesskit_node().is_disabled(),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn this_counts_as_follows_the_table() {
+    use Backing as B;
+    use CutResult::*;
+    use Through as T;
+    // The six rows of spec Part 5b.
+    let rows = [
+        (block(Some(T::No), None, false), Some(TooShallow)),
+        (block(Some(T::Places), Some(B::No), false), Some(TooShallow)),
+        (block(Some(T::Places), Some(B::Yes), false), Some(Other)),
+        (block(Some(T::Yes), Some(B::No), false), Some(Worked)),
+        (block(Some(T::Yes), Some(B::Yes), false), Some(TooDeep)),
+        (block(Some(T::Yes), Some(B::No), true), Some(Other)),
+    ];
+    for (b, want) in &rows {
+        assert_eq!(counts_as(b), *want, "{b:?}");
+    }
+    // Not answered yet: nothing; "No" needs no second answer.
+    assert_eq!(counts_as(&block(None, None, false)), None);
+    assert_eq!(counts_as(&block(Some(T::Yes), None, false)), None);
+    assert_eq!(
+        counts_as(&block(Some(T::No), Some(B::Yes), false)),
+        Some(TooShallow)
+    );
+
+    // In the window it follows the answers, with its card.
+    let (dir, s) = sent(VINYL);
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    pick(&mut h, outcome::THROUGH_YES, 0);
+    pick(&mut h, outcome::BACKING_NO, 0);
+    let worked = outcome::counts_as_text(Some(Worked));
+    assert_eq!(worked, "This counts as: Worked");
+    h.get_by_label(&worked).hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(&h, outcome::COUNTS_AS_HINT));
+    assert_eq!(
+        outcome::COUNTS_AS_HINT,
+        "Too shallow: the blade needs more. Worked: right in the window. Too deep: the blade went into the backing or the mat. Other: not about force, so it stays in your log but does not move anything."
+    );
+    pick(&mut h, outcome::BACKING_YES, 0);
+    h.get_by_label(&outcome::counts_as_text(Some(TooDeep)));
+    h.get_by_role_and_label(Role::CheckBox, outcome::SOMETHING_ELSE)
+        .click();
+    h.run_plan();
+    h.get_by_label(&outcome::counts_as_text(Some(Other)));
+}
+
+#[test]
+fn a_through_cut_asks_about_the_mat() {
+    let (dir, s) = sent(PAPER);
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    assert!(dialog(&h).blocks[0].mat, "copy paper is cut through");
+    h.get_by_label(outcome::MAT_Q);
+    assert!(h.query_by_label(outcome::BACKING_Q).is_none());
+    // Vinyl on its backing sheet asks about the backing.
+    let (dir, s) = sent(VINYL);
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    h.get_by_label(outcome::BACKING_Q);
+    assert!(h.query_by_label(outcome::MAT_Q).is_none());
+}
+
+#[test]
+fn more_is_folded_and_prefilled_with_the_depth() {
+    let (dir, s) = sent(PAPER);
+    let mut h = tall(&dir, &s);
+    let logged = newest(&s).steps[0].blade_depth;
+    assert!(logged.is_some());
+    open(&mut h, &s);
+    assert!(!dialog(&h).more_open);
+    assert!(h.query_by_label(outcome::DEPTH_USED).is_none(), "folded");
+    assert!(h.query_by_label(outcome::NEW_BLADE).is_none(), "folded");
+    press(&mut h, outcome::MORE);
+    assert!(dialog(&h).more_open);
+    assert_eq!(dialog(&h).blocks[0].blade_depth, logged);
+    let depth = h.get_by_label(outcome::DEPTH_USED);
+    assert_eq!(
+        depth.accesskit_node().value().as_deref(),
+        Some(logged.unwrap().to_string().as_str())
+    );
+    h.get_by_role_and_label(Role::CheckBox, outcome::NEW_BLADE);
+    h.get_by_label(outcome::NOTE);
+
+    // A step with its own blade setting is prefilled with it.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "job.set_material", json!({ "id": PAPER }));
+    let step = s.lock().unwrap().doc().document.active_step().0;
+    run(&s, "steps.set", json!({ "id": step, "blade_setting": 4 }));
+    run(&s, "job.send", json!({}));
+    let d = RatingDialog::about(&newest(&s), &s.lock().unwrap()).unwrap();
+    assert_eq!(d.blocks[0].blade_depth, Some(4));
+}
+
+/// Two blade steps and a force ladder in one job: one block per blade
+/// step, and the grid for the ladder.
+#[test]
+fn a_mixed_job_shows_one_block_per_blade_step_and_the_grid() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "job.set_material", json!({ "id": VINYL }));
+    {
+        let mut g = s.lock().unwrap();
+        let other = g
+            .execute(
+                "object.import_svg",
+                json!({ "svg": SQUARE_SVG.replace("x=\"20\"", "x=\"120\""), "name": "other" }),
+                Origin::User,
+            )
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        g.execute("steps.add", json!({ "ids": [other] }), Origin::User)
+            .unwrap();
+    }
+    run(&s, "materials.force_ladder", json!({ "id": PAPER }));
+    run(&s, "job.send", json!({}));
+    let e = newest(&s);
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    let d = dialog(&h).clone();
+    assert_eq!(d.blocks.len(), 2, "{:?}", d.blocks);
+    assert!(
+        d.blocks
+            .iter()
+            .all(|b| e.steps[b.step as usize].ladder.is_none())
+    );
+    assert_eq!(d.ladders.len(), 1);
+    let grid = &d.ladders[0];
+    assert!(e.steps[grid.run as usize].ladder.is_some());
+    assert!(
+        grid.heading
+            .starts_with("Force ladder on Copy paper, Cameo 2, speed "),
+        "{}",
+        grid.heading
+    );
+    assert!(grid.heading.contains(" 1 pass"), "{}", grid.heading);
+    let forces: Vec<u8> = e
+        .steps
+        .iter()
+        .filter(|st| st.ladder.is_some())
+        .map(|st| st.force)
+        .collect();
+    assert_eq!(grid.squares.iter().map(|q| q.0).collect::<Vec<_>>(), forces);
+    assert!(
+        grid.squares.iter().all(|q| q.1.is_none()),
+        "every square starts at Skip"
+    );
+    // Two blocks of questions, then the grid with its columns and rows.
+    assert_eq!(
+        h.query_all_by_role_and_label(Role::RadioButton, outcome::THROUGH_YES)
+            .count(),
+        2
+    );
+    h.get_by_label(&grid.heading);
+    for col in [
+        outcome::NOT_THROUGH,
+        outcome::THROUGH_FINE,
+        outcome::BACKING_CUT,
+        outcome::SKIP,
+    ] {
+        h.get_by_label(col);
+    }
+    for f in &forces {
+        h.get_by_label(&format!("Force {f}"));
+        h.get_by_role_and_label(
+            Role::RadioButton,
+            &outcome::square_name(*f, outcome::NOT_THROUGH),
+        );
+    }
+    // Block headings name the steps.
+    for b in &d.blocks {
+        assert!(shows(&h, &b.values), "{}", b.values);
+    }
+}
+
+#[test]
+fn the_ladder_grid_stores_rated_squares_and_skips_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    run(&s, "job.set_material", json!({ "id": PAPER }));
+    run(&s, "materials.force_ladder", json!({ "id": PAPER }));
+    run(&s, "job.send", json!({}));
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    assert!(dialog(&h).blocks.is_empty(), "only the ladder");
+    let forces: Vec<u8> = dialog(&h).ladders[0].squares.iter().map(|q| q.0).collect();
+    // Save waits for a rated square.
+    assert!(
+        in_dialog(&h, outcome::SAVE)
+            .unwrap()
+            .accesskit_node()
+            .is_disabled()
+    );
+    let name = |f: u8, col: &str| outcome::square_name(f, col);
+    h.get_by_role_and_label(Role::RadioButton, &name(forces[0], outcome::NOT_THROUGH))
+        .click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::RadioButton, &name(forces[2], outcome::THROUGH_FINE))
+        .click();
+    h.run_plan();
+    let last = *forces.last().unwrap();
+    h.get_by_role_and_label(Role::RadioButton, &name(last, outcome::BACKING_CUT))
+        .click();
+    h.run_plan();
+    // A square picked and set back to Skip is not stored.
+    h.get_by_role_and_label(Role::RadioButton, &name(forces[1], outcome::THROUGH_FINE))
+        .click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::RadioButton, &name(forces[1], outcome::SKIP))
+        .click();
+    h.run_plan();
+    save(&mut h);
+    assert!(app(&h).ui.outcome.is_none());
+    let log = s.lock().unwrap().cut_log();
+    let all = log.records();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].record.origin, RecordOrigin::Ladder);
+    let cuts: Vec<(u8, CutResult)> = all[0]
+        .record
+        .cut
+        .iter()
+        .map(|c| (c.force, c.result))
+        .collect();
+    assert_eq!(
+        cuts,
+        [
+            (forces[0], CutResult::TooShallow),
+            (forces[2], CutResult::Worked),
+            (last, CutResult::TooDeep)
+        ]
+    );
+    assert_eq!(
+        toasts(&h),
+        [outcome::SAVED],
+        "a ladder never makes the setting"
+    );
+}
+
+#[test]
+fn save_toasts_say_remember_or_your_setting() {
+    assert_eq!(outcome::SAVED, "Saved. FlatCraft will remember.");
+    assert_eq!(outcome::SAVED_SETTING, "Saved. This is your setting now.");
+    let (dir, s) = sent(VINYL);
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    pick(&mut h, outcome::THROUGH_NO, 0);
+    save(&mut h);
+    assert_eq!(toasts(&h), [outcome::SAVED]);
+    app_mut(&mut h).ui.toasts.clear();
+    run(&s, "job.send", json!({}));
+    open(&mut h, &s);
+    pick(&mut h, outcome::THROUGH_YES, 0);
+    pick(&mut h, outcome::BACKING_NO, 0);
+    save(&mut h);
+    assert_eq!(toasts(&h), [outcome::SAVED_SETTING]);
+    for t in [outcome::SAVED, outcome::SAVED_SETTING] {
+        assert!(!t.contains('\u{2014}'));
+    }
+}
+
+/// A worked rating clears the step's overrides that hold the rated
+/// values; one changed after the cut stays.
+#[test]
+fn a_worked_rating_clears_only_equal_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "job.set_material", json!({ "id": VINYL }));
+    run(&s, "job.set_overrides", json!({ "speed": 3, "force": 12 }));
+    let path = dir.path().join("output").join("rated.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
+    run(&s, "job.send", json!({}));
+    run(&s, "job.set_overrides", json!({ "speed": 4 }));
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    pick(&mut h, outcome::THROUGH_YES, 0);
+    pick(&mut h, outcome::BACKING_NO, 0);
+    save(&mut h);
+    let step = s.lock().unwrap().doc().document.job.primary().clone();
+    assert_eq!(step.force, None, "the rated force is the setting now");
+    assert_eq!(step.speed, Some(4), "changed after the cut: it stays");
+}
+
+#[test]
+fn the_new_blade_tick_marks_the_machine() {
+    let (dir, s) = sent(VINYL);
+    let machine = newest(&s).machine_id.clone().unwrap();
+    assert!(
+        s.lock()
+            .unwrap()
+            .machines
+            .get(&machine)
+            .unwrap()
+            .new_blade_at
+            .is_none()
+    );
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    press(&mut h, outcome::MORE);
+    h.get_by_role_and_label(Role::CheckBox, outcome::NEW_BLADE)
+        .click();
+    h.run_plan();
+    assert!(dialog(&h).new_blade);
+    pick(&mut h, outcome::THROUGH_YES, 0);
+    pick(&mut h, outcome::BACKING_NO, 0);
+    save(&mut h);
+    assert!(
+        s.lock()
+            .unwrap()
+            .machines
+            .get(&machine)
+            .unwrap()
+            .new_blade_at
+            .is_some()
+    );
+}
+
+/// Through only in places with a cut backing is uneven pressure, not a
+/// force problem: the dialog points to "It didn't cut right...".
+#[test]
+fn only_in_places_with_backing_cut_points_to_the_troubleshooter() {
+    let (dir, s) = sent(VINYL);
+    let mut h = tall(&dir, &s);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    open(&mut h, &s);
+    assert!(in_dialog(&h, outcome::TROUBLESHOOT).is_none());
+    pick(&mut h, outcome::THROUGH_PLACES, 0);
+    pick(&mut h, outcome::BACKING_NO, 0);
+    assert!(
+        in_dialog(&h, outcome::TROUBLESHOOT).is_none(),
+        "too shallow"
+    );
+    pick(&mut h, outcome::BACKING_YES, 0);
+    h.get_by_label(&outcome::counts_as_text(Some(CutResult::Other)));
+    h.get_by_label(outcome::UNEVEN);
+    press(&mut h, outcome::TROUBLESHOOT);
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none(), "one dialog at a time");
+    assert!(app(&h).ui.troubleshoot.open);
+    // The answers were saved first.
+    let log = s.lock().unwrap().cut_log();
+    assert_eq!(log.records().len(), 1);
+    let c = &log.records()[0].record.cut[0];
+    assert_eq!(
+        (c.result, c.through.as_str(), c.backing.as_str()),
+        (CutResult::Other, "places", "yes")
+    );
+}
+
+#[test]
+fn there_are_no_thumbs_any_more() {
+    let (dir, s) = sent(VINYL);
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    for gone in ["It went well", "It did not go well", "thumbs"] {
+        assert!(
+            h.query_all_by_label_contains(gone).next().is_none(),
+            "{gone}"
+        );
+    }
+    for text in [outcome::ASK_HINT, outcome::SAVE_HINT, outcome::CANCEL_HINT] {
+        assert!(!text.to_lowercase().contains("thumb"), "{text}");
+        assert!(!text.contains('\u{2014}'), "{text}");
+    }
+    // The Job card's "Last time" line says the result in words.
+    pick(&mut h, outcome::THROUGH_YES, 0);
+    pick(&mut h, outcome::BACKING_NO, 0);
+    save(&mut h);
+    let e = newest(&s);
+    let line = outcome::last_time_text(&e);
+    assert!(line.ends_with(" - worked"), "{line}");
+}
+
+#[test]
+fn a_pen_only_job_is_not_offered_for_rating() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "job.set_material", json!({ "id": VINYL }));
+    let step = s.lock().unwrap().doc().document.active_step().0;
+    run(&s, "steps.set", json!({ "id": step, "tool": "pen" }));
+    run(&s, "job.send", json!({}));
+    let e = newest(&s);
+    assert!(e.steps.iter().all(|st| st.tool == Tool::Pen));
+    assert!(RatingDialog::about(&e, &s.lock().unwrap()).is_none());
+    assert_eq!(outcome::why_not_rated(&e), Some(cutlog::PEN_NOT_RATED));
+    assert!(!outcome::can_rate(&e));
+    assert!(s.lock().unwrap().cut_log().to_rate(VINYL).is_none());
+    // The Job card offers no "Rate the cut of ...".
+    let mut h = tall(&dir, &s);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains("Rate the cut of")
+            .next()
+            .is_none(),
+        "no rate button"
+    );
+}
+
+/// A cut on an export machine is rated like any other; its record names
+/// no machine model, so no pool takes it.
+#[test]
+fn a_rating_on_an_export_machine_is_saved_and_fits_nothing() {
+    let (dir, s) = sent(PAPER);
+    let file = dir.path().join(cutlog::FILE);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut e: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    e["id"] = json!("cricut-1");
+    e["plotter_id"] = json!("cricut-design-space-svg");
+    e["plotter"] = json!("Cricut Design Space (SVG)");
+    std::fs::write(&file, format!("{e}\n")).unwrap();
+    let cameo = s
+        .lock()
+        .unwrap()
+        .profiles
+        .plotter("file-output-gpgl-cameo2")
+        .unwrap();
+    let before = s
+        .lock()
+        .unwrap()
+        .suggestion(PAPER, None, &cameo, None)
+        .unwrap()
+        .counts;
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    // The values were set in the other app: the block does not show
+    // FlatCraft's numbers as if they were cut.
+    let values = dialog(&h).blocks[0].values.clone();
+    assert!(!values.contains("force"), "{values}");
+    assert!(values.contains("Cricut Design Space (SVG)"), "{values}");
+    pick(&mut h, outcome::THROUGH_YES, 0);
+    pick(&mut h, outcome::BACKING_NO, 0);
+    save(&mut h);
+    let log = s.lock().unwrap().cut_log();
+    assert_eq!(log.records().len(), 1, "the rating is kept");
+    assert_eq!(log.records()[0].record.machine, "");
+    let after = s
+        .lock()
+        .unwrap()
+        .suggestion(PAPER, None, &cameo, None)
+        .unwrap()
+        .counts;
+    assert_eq!(
+        (after.total, after.own),
+        (before.total, before.own),
+        "no pool holds it"
+    );
+}
+
+#[test]
+fn re_rating_a_ladder_replaces_its_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    run(&s, "job.set_material", json!({ "id": PAPER }));
+    run(&s, "materials.force_ladder", json!({ "id": PAPER }));
+    run(&s, "job.send", json!({}));
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    let forces: Vec<u8> = dialog(&h).ladders[0].squares.iter().map(|q| q.0).collect();
+    let name = |f: u8, col: &str| outcome::square_name(f, col);
+    h.get_by_role_and_label(Role::RadioButton, &name(forces[0], outcome::NOT_THROUGH))
+        .click();
+    h.run_plan();
+    save(&mut h);
+    // Opened again, the grid shows the rating; another answer replaces it.
+    open(&mut h, &s);
+    assert_eq!(
+        dialog(&h).ladders[0].squares[0],
+        (forces[0], Some(CutResult::TooShallow))
+    );
+    h.get_by_role_and_label(Role::RadioButton, &name(forces[1], outcome::THROUGH_FINE))
+        .click();
+    h.run_plan();
+    save(&mut h);
+    let log = s.lock().unwrap().cut_log();
+    let ladders: Vec<_> = log
+        .records()
+        .iter()
+        .filter(|r| r.record.origin == RecordOrigin::Ladder)
+        .collect();
+    assert_eq!(ladders.len(), 1);
+    let cuts: Vec<(u8, CutResult)> = ladders[0]
+        .record
+        .cut
+        .iter()
+        .map(|c| (c.force, c.result))
+        .collect();
+    assert_eq!(
+        cuts,
+        [
+            (forces[0], CutResult::TooShallow),
+            (forces[1], CutResult::Worked)
+        ]
+    );
+}

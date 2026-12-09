@@ -8,7 +8,7 @@ use common::*;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
-use flatcraft::ui::outcome::{self, OutcomeDialog};
+use flatcraft::ui::outcome::{self, RatingDialog};
 use flatcraft_engine::cutlog::{self, Target};
 use flatcraft_engine::session::Origin;
 use serde_json::json;
@@ -59,14 +59,35 @@ fn notice_shows(h: &AppHarness) -> bool {
     !app(h).ui.toasts.is_empty()
 }
 
-/// The node of `label` inside the open question.
+/// The button `label` inside the open question.
 fn in_dialog<'a>(h: &'a AppHarness, label: &'a str) -> egui_kittest::Node<'a> {
     h.root()
         .children_recursive()
         .filter(|n| n.accesskit_node().role() == Role::Dialog)
-        .find(|d| d.query_by_label("It went well").is_some())
+        .find(|d| d.query_by_label(outcome::THROUGH_Q).is_some())
         .expect("the question is open")
         .get_by_role_and_label(Role::Button, label)
+}
+
+/// Rates the one step of the cut `entry`: worked, or with `worked` false
+/// "Something else went wrong".
+fn rate(s: &flatcraft_mcp::SharedSession, entry: &str, worked: bool, note: &str) {
+    let block = flatcraft_engine::materials::StepAnswer {
+        step: 0,
+        through: flatcraft_engine::materials::Through::Yes,
+        backing: Some(flatcraft_engine::materials::Backing::No),
+        something_else: !worked,
+        blade_depth: None,
+    };
+    s.lock()
+        .unwrap()
+        .record_rating(entry, &[block], note, false)
+        .unwrap();
+}
+
+/// The question about `e`, as the window builds it.
+fn question(s: &flatcraft_mcp::SharedSession, e: &cutlog::CutEntry) -> Option<RatingDialog> {
+    RatingDialog::about(e, &s.lock().unwrap())
 }
 
 /// The label of the Job card's button for the newest unrated cut.
@@ -88,9 +109,7 @@ fn click_rate(h: &mut AppHarness, label: &str) {
 }
 
 fn dialog_open(h: &AppHarness) -> bool {
-    app(h).ui.outcome.is_some()
-        && h.query_by_role_and_label(Role::Button, "It went well")
-            .is_some()
+    app(h).ui.outcome.is_some() && h.query_by_label(outcome::THROUGH_Q).is_some()
 }
 
 #[test]
@@ -122,23 +141,31 @@ fn the_person_answers_from_the_job_card() {
     click_rate(&mut h, &rate_button(&dir));
     assert!(dialog_open(&h));
     assert!(
-        in_dialog(&h, "Save").accesskit_node().is_disabled(),
-        "a thumb first"
+        in_dialog(&h, outcome::SAVE).accesskit_node().is_disabled(),
+        "the answers first"
     );
-    h.get_by_role_and_label(Role::Button, "It went well")
+    h.get_by_role_and_label(Role::RadioButton, outcome::THROUGH_YES)
         .click();
     h.run_plan();
-    h.get_by_label("Outcome note").click();
+    h.get_by_role_and_label(Role::RadioButton, outcome::BACKING_NO)
+        .click();
     h.run_plan();
-    h.get_by_label("Outcome note").type_text("clean edges");
+    h.get_by_role_and_label(Role::Button, outcome::MORE).click();
     h.run_plan();
-    in_dialog(&h, "Save").click();
+    h.get_by_label(outcome::NOTE).click();
+    h.run_plan();
+    h.get_by_label(outcome::NOTE).type_text("clean edges");
+    h.run_plan();
+    in_dialog(&h, outcome::SAVE).click();
     h.run_plan();
     h.run_plan();
     assert!(!dialog_open(&h));
     let log = cutlog::read(dir.path());
     let r = log.entries[0].rating.as_ref().unwrap();
-    assert!(r.worked);
+    assert_eq!(
+        r.steps,
+        [(0, flatcraft_materials::record::CutResult::Worked)]
+    );
     assert_eq!(r.note, "clean edges");
     // Kept as a result line of the cut's blade step.
     assert_eq!(log.records().len(), 1);
@@ -147,22 +174,22 @@ fn the_person_answers_from_the_job_card() {
         Some(log.entries[0].id.clone())
     );
     let line = outcome::last_time_text(&s.lock().unwrap().cut_log().entries[0]);
-    assert!(line.ends_with(" - good: clean edges"), "{line}");
+    assert!(line.ends_with(" - worked: clean edges"), "{line}");
     h.get_by_label(&line);
 }
 
 #[test]
-fn not_now_records_nothing() {
+fn cancel_records_nothing() {
     let (dir, _s, mut h) = sent_once();
     let before = std::fs::read_to_string(dir.path().join(cutlog::FILE)).unwrap();
     // The last cut with the material is in the Cut bar's Material list.
     h.get_by_label("Material list").click();
     h.run_plan();
     click_rate(&mut h, &rate_button(&dir));
-    h.get_by_role_and_label(Role::Button, "It did not go well")
+    h.get_by_role_and_label(Role::RadioButton, outcome::THROUGH_NO)
         .click();
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, "Not now").click();
+    in_dialog(&h, outcome::CANCEL).click();
     h.run_plan();
     assert!(!dialog_open(&h));
     assert_eq!(
@@ -173,12 +200,12 @@ fn not_now_records_nothing() {
 
 #[test]
 fn only_a_cut_on_a_plotter_asks_right_after_the_send() {
-    let (dir, _s, _h) = sent_once();
+    let (dir, s, _h) = sent_once();
     let mut e = cutlog::read(dir.path()).entries[0].clone();
-    assert!(outcome::after_send(&e).is_none());
+    assert!(outcome::after_send(&e, &s.lock().unwrap()).is_none());
     e.target = Target::Usb;
-    let d = outcome::after_send(&e).unwrap();
-    assert_eq!(d, OutcomeDialog::about(&e));
+    let d = outcome::after_send(&e, &s.lock().unwrap()).unwrap();
+    assert_eq!(Some(d.clone()), question(&s, &e));
     assert!(d.about.contains("Adhesive vinyl"), "{}", d.about);
 }
 
@@ -186,13 +213,13 @@ fn only_a_cut_on_a_plotter_asks_right_after_the_send() {
 /// on a plotter, and its line says what it was.
 #[test]
 fn a_calibration_cut_is_not_asked_about() {
-    let (dir, _s, _h) = sent_once();
+    let (dir, s, _h) = sent_once();
     let mut e = cutlog::read(dir.path()).entries[0].clone();
     e.target = Target::Usb;
     e.calibration = Some(cutlog::Calibration::OffsetSeries {
         offsets_mm: vec![0.25, 0.3],
     });
-    assert!(outcome::after_send(&e).is_none());
+    assert!(outcome::after_send(&e, &s.lock().unwrap()).is_none());
     assert!(
         outcome::cut_text(&e).contains(", offset test series, "),
         "{}",
@@ -200,26 +227,21 @@ fn a_calibration_cut_is_not_asked_about() {
     );
 }
 
-/// Should the question open for a calibration cut, nothing in it can be
-/// picked and Save says why; the session refuses its rating too.
+/// A calibration cut has no question to open, says why, and the session
+/// refuses its rating too.
 #[test]
 fn a_calibration_cut_cannot_be_rated() {
-    let (dir, s, mut h) = sent_once();
+    let (dir, s, _h) = sent_once();
     let mut e = cutlog::read(dir.path()).entries[0].clone();
     e.calibration = Some(cutlog::Calibration::OffsetSeries {
         offsets_mm: vec![0.25, 0.3],
     });
-    let d = OutcomeDialog::about(&e);
-    assert_eq!(d.why_not, Some(cutlog::CALIBRATION_NOT_RATED));
-    app_mut(&mut h).ui.outcome = Some(d);
-    h.run_plan();
-    assert!(dialog_open(&h));
-    for label in ["It went well", "It did not go well", "Save"] {
-        assert!(
-            in_dialog(&h, label).accesskit_node().is_disabled(),
-            "{label} is dimmed"
-        );
-    }
+    assert!(question(&s, &e).is_none());
+    assert_eq!(
+        outcome::why_not_rated(&e),
+        Some(cutlog::CALIBRATION_NOT_RATED)
+    );
+    assert!(!outcome::can_rate(&e));
     assert!(!cutlog::CALIBRATION_NOT_RATED.contains('\u{2014}'));
 
     // A real calibration entry: the session refuses its rating.
@@ -239,8 +261,18 @@ fn a_calibration_cut_cannot_be_rated() {
     use std::io::Write as _;
     writeln!(f, "{text}").unwrap();
     drop(f);
+    let block = flatcraft_engine::materials::StepAnswer {
+        step: 0,
+        through: flatcraft_engine::materials::Through::Yes,
+        backing: Some(flatcraft_engine::materials::Backing::No),
+        something_else: false,
+        blade_depth: None,
+    };
     assert_eq!(
-        s.lock().unwrap().record_thumbs("calib-1", true, ""),
+        s.lock()
+            .unwrap()
+            .record_rating("calib-1", &[block], "", false)
+            .map(|_| ()),
         Err(cutlog::CALIBRATION_NOT_RATED.to_string())
     );
 }
@@ -263,10 +295,7 @@ fn rate_asks_about_the_newest_unrated_cut_while_the_line_shows_the_rated_one() {
         assert_eq!(log.entries.len(), 2);
         (log.entries[0].clone(), log.entries[1].clone())
     };
-    s.lock()
-        .unwrap()
-        .record_thumbs(&older.id, true, "clean")
-        .unwrap();
+    rate(&s, &older.id, true, "clean");
     // The last cut with the material is in the Cut bar's Material list.
     h.get_by_label("Material list").click();
     settle(&mut h);
@@ -283,20 +312,17 @@ fn rate_asks_about_the_newest_unrated_cut_while_the_line_shows_the_rated_one() {
     assert_eq!(app(&h).ui.outcome.as_ref().unwrap().entry, newer.id);
 }
 
-/// The Job card's "Last time" line reads the result lines the thumbs
-/// wrote: a thumbs down shows as "bad" with its note.
+/// The Job card's "Last time" line reads the result lines the rating
+/// wrote: "Something else went wrong" shows as "other" with its note.
 #[test]
-fn last_time_reads_the_thumbs_from_the_result_lines() {
+fn last_time_reads_the_rating_from_the_result_lines() {
     let (dir, s, mut h) = sent_once();
     let id = cutlog::read(dir.path()).entries[0].id.clone();
-    s.lock()
-        .unwrap()
-        .record_thumbs(&id, false, "it tore")
-        .unwrap();
+    rate(&s, &id, false, "it tore");
     let log = cutlog::read(dir.path());
     assert!(!log.records().is_empty(), "a result line was written");
     let line = outcome::last_time_text(&log.entries[0]);
-    assert!(line.ends_with(" - bad: it tore"), "{line}");
+    assert!(line.ends_with(" - other: it tore"), "{line}");
     h.get_by_label("Material list").click();
     settle(&mut h);
     h.get_by_label(&line);
@@ -308,40 +334,32 @@ fn last_time_reads_the_thumbs_from_the_result_lines() {
     );
 }
 
-/// A job that only drew with the pen and a force ladder are never asked
-/// about; should the question open for one, it says why and records
-/// nothing.
+/// A job that only drew with the pen is never asked about and has no
+/// question to open; a force ladder on a plotter is asked about, with its
+/// grid.
 #[test]
-fn pen_and_ladder_cuts_are_not_asked_about() {
-    let (dir, _s, mut h) = sent_once();
+fn pen_cuts_are_not_asked_about_and_ladders_are() {
+    let (dir, s, _h) = sent_once();
     let mut pen = cutlog::read(dir.path()).entries[0].clone();
     pen.target = Target::Usb;
     let mut ladder = pen.clone();
     for st in &mut pen.steps {
         st.tool = flatcraft_core::document::Tool::Pen;
     }
+    assert!(outcome::after_send(&pen, &s.lock().unwrap()).is_none());
+    assert!(!outcome::can_rate(&pen));
+    assert!(question(&s, &pen).is_none());
+    assert_eq!(outcome::why_not_rated(&pen), Some(cutlog::PEN_NOT_RATED));
+    assert!(!cutlog::PEN_NOT_RATED.contains('\u{2014}'));
     ladder.steps[0].ladder = Some(flatcraft_core::test_pattern::Ladder {
         start_force: 8,
         step: 2,
         count: 3,
     });
-    for (e, why) in [
-        (&pen, cutlog::PEN_NOT_RATED),
-        (&ladder, cutlog::LADDER_LATER),
-    ] {
-        assert!(outcome::after_send(e).is_none(), "{why}");
-        assert!(!outcome::can_rate(e), "{why}");
-        assert_eq!(OutcomeDialog::about(e).why_not, Some(why));
-        assert!(!why.contains('\u{2014}'));
-    }
-    app_mut(&mut h).ui.outcome = Some(OutcomeDialog::about(&pen));
-    h.run_plan();
-    for label in ["It went well", "It did not go well", "Save"] {
-        assert!(
-            in_dialog(&h, label).accesskit_node().is_disabled(),
-            "{label} is dimmed"
-        );
-    }
+    assert!(outcome::can_rate(&ladder));
+    let d = outcome::after_send(&ladder, &s.lock().unwrap()).unwrap();
+    assert!(d.blocks.is_empty());
+    assert_eq!(d.ladders.len(), 1);
 }
 
 #[test]
@@ -390,10 +408,10 @@ fn the_local_day_uses_the_offset_of_that_instant() {
 #[test]
 fn the_question_owns_the_send_key_and_the_menu() {
     use egui::{Key, Modifiers};
-    let (dir, _s, mut h) = sent_once();
+    let (dir, s, mut h) = sent_once();
     let log = cutlog::read(dir.path());
     assert_eq!(log.entries.len(), 1);
-    app_mut(&mut h).ui.outcome = Some(OutcomeDialog::about(&log.entries[0]));
+    app_mut(&mut h).ui.outcome = question(&s, &log.entries[0]);
     settle(&mut h);
     assert!(dialog_open(&h));
     h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
@@ -426,7 +444,7 @@ fn the_question_owns_the_delete_key() {
         .unwrap();
     settle(&mut h);
     let log = cutlog::read(dir.path());
-    app_mut(&mut h).ui.outcome = Some(OutcomeDialog::about(&log.entries[0]));
+    app_mut(&mut h).ui.outcome = question(&s, &log.entries[0]);
     settle(&mut h);
     h.key_press(Key::Delete);
     settle(&mut h);

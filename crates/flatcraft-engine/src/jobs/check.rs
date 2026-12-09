@@ -228,10 +228,15 @@ pub fn starts_by_itself(job: &FrozenJob, i: usize) -> bool {
         && hand_actions(&setup_after(job, i - 1), job, i).is_empty()
 }
 
+/// Where a run of a force ladder takes its values from, after them on the
+/// start check: the ladder sets each run's force.
+pub const FORCE_LADDER_WORD: &str = "force ladder";
+
 /// The material line of the start check: "{material}: speed {s}, force
-/// {f}, {n} pass(es), blade {d} ({source})". A pen step and a step whose
-/// depth is not known leave the blade out; a source without a word leaves
-/// the brackets out. On an export machine (no material machine, R3) only
+/// {f}, {n} pass(es), blade {d} ({source})", where a run of a force
+/// ladder says "force ladder" instead of "set by hand". A pen step and a
+/// step whose depth is not known leave the blade out; a source without a
+/// word leaves the brackets out. On an export machine (no material machine, R3) only
 /// the material's name: the other app sets the values.
 pub fn values_line(step: &FrozenStep) -> String {
     if step.source == ValueSource::NoMachine {
@@ -249,7 +254,12 @@ pub fn values_line(step: &FrozenStep) -> String {
     if let Some(d) = step.blade_depth.filter(|_| step.tool.tool() == Tool::Blade) {
         line.push_str(&format!(", blade {d}"));
     }
-    let word = step.source.word();
+    // A run of a force ladder sets its square's force: that is the
+    // ladder's doing, not the person's hand.
+    let word = match step.source {
+        ValueSource::Override if step.ladder.is_some() => FORCE_LADDER_WORD,
+        other => other.word(),
+    };
     if !word.is_empty() {
         line.push_str(&format!(" ({word})"));
     }

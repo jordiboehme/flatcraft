@@ -1,31 +1,113 @@
-//! "How did it go?": the person says how a cut went (thumbs up or down and
-//! a few words), and the cut log keeps it as result lines
-//! ([`flatcraft_engine::session::Session::record_thumbs`]): thumbs up makes
-//! the values "Your setting". The Job card recalls it the next time that
-//! material is picked ("Last time with this material: ...").
+//! "How did it go?": the person says how a cut went, with two questions
+//! per blade step ("Did it cut through the material?", "Is the backing
+//! sheet cut or marked?"), a tick for "Something else went wrong" and a
+//! folded "More" (blade depth, new blade, a note). A force ladder gets a
+//! grid instead: one row per square. The answers become own records
+//! ([`flatcraft_engine::session::Session::record_rating`] and
+//! `record_ladder`): a worked step is "Your setting" from then on, the
+//! squares teach FlatCraft where the material lives (spec Part 5b).
 //!
 //! The question opens from the Job card's "Rate the cut of ..." button,
-//! for the newest cut with the material that nobody rated yet, and from
-//! a row's "Rate..." in the jobs list for that cut ([`can_rate`]). Right after a
-//! send it opens only for a cut on a plotter (when USB cutting lands), never after
-//! File Output, which cut nothing yet ([`cutlog::asks_after`]).
+//! for the newest cut with the material that nobody rated yet, and from a
+//! row's "Rate..." in the jobs list ([`can_rate`]). Right after a send it
+//! opens only for a cut on a plotter, never after File Output, which cut
+//! nothing yet ([`cutlog::asks_after`]). Rating stays the person's: no
+//! command rates a cut.
 
 use crate::ui::metrics;
 use egui::{RichText, Ui};
-use flatcraft_engine::cutlog::{self, CutEntry, JobEnd};
+use flatcraft_core::document::Tool;
+use flatcraft_engine::cutlog::{self, CutEntry};
+use flatcraft_engine::materials::{Backing, StepAnswer, Through, classify, material_machine_of};
+use flatcraft_engine::session::Session;
+use flatcraft_materials::facts::CutIntent;
+use flatcraft_materials::record::{CutResult, RecordOrigin};
 
+use super::Action;
 use super::dialog::{Answer, Dialog, Kind};
+use super::groups::card;
 use super::icons::{self, Icon};
 use super::settings::set_name;
 use super::theme::Tokens;
-use super::{Action, ICON_SIZE};
 
 /// The dialog's title.
 pub const TITLE: &str = "How did it go?";
-/// Why Save is dimmed before a thumb is picked.
-pub const PICK_FIRST: &str = "Pick thumbs up or thumbs down first.";
+/// The first question of a block.
+pub const THROUGH_Q: &str = "Did it cut through the material?";
+pub const THROUGH_YES: &str = "Yes, all the way";
+pub const THROUGH_PLACES: &str = "Only in places";
+pub const THROUGH_NO: &str = "No";
+/// The second question of a block on a backing sheet.
+pub const BACKING_Q: &str = "Is the backing sheet cut or marked?";
+/// The second question of a block of a through cut (no backing sheet).
+pub const MAT_Q: &str = "Is the mat cut or marked?";
+pub const BACKING_NO: &str = "No, or a faint line";
+pub const BACKING_YES: &str = "Yes, cut or deeply scored";
+/// The tick of a block.
+pub const SOMETHING_ELSE: &str = "Something else went wrong (tearing, dragging, wrong place)";
+/// The folded part with the blade depth, the new blade and the note.
+pub const MORE: &str = "More";
+pub const DEPTH_USED: &str = "Blade depth you used";
+pub const NEW_BLADE: &str = "I just put in a new blade";
+pub const NOTE: &str = "Note";
+/// The card of "This counts as" (spec Part 9).
+pub const COUNTS_AS_HINT: &str = "Too shallow: the blade needs more. Worked: right in the window. Too deep: the blade went into the backing or the mat. Other: not about force, so it stays in your log but does not move anything.";
+/// The line under a block that went through only in places with a cut
+/// backing or mat.
+pub const UNEVEN: &str = "Through in some places and into the backing in others: that is uneven pressure (the mat, the blade or a bit of dirt), not the force.";
+/// The button that saves and opens the troubleshooter.
+pub const TROUBLESHOOT: &str = "It didn't cut right...";
+/// The columns of a force ladder's grid.
+pub const NOT_THROUGH: &str = "Not through";
+pub const THROUGH_FINE: &str = "Through, backing fine";
+pub const BACKING_CUT: &str = "Backing cut";
+pub const SKIP: &str = "Skip";
+/// The footer's buttons.
+pub const SAVE: &str = "Save";
+pub const CANCEL: &str = "Cancel";
+/// The toast after Save.
+pub const SAVED: &str = "Saved. FlatCraft will remember.";
+/// The toast after Save when a step worked: its values are the setting.
+pub const SAVED_SETTING: &str = "Saved. This is your setting now.";
+/// Why Save is dimmed while a block is not answered.
+pub const ANSWER_FIRST: &str = "Answer the questions of every step first: did it cut through, and is the backing or the mat cut?";
+/// Why Save is dimmed while a ladder alone has no rated square.
+pub const RATE_A_SQUARE: &str =
+    "Rate at least one square of the ladder first, or Cancel and rate it later.";
 /// The card of the Job card's button that opens the question.
-pub const ASK_HINT: &str = "Say how this cut went: thumbs up or down and a few words. Next time you pick this material, the job settings remind you. It stays on this computer. Agents you connect to FlatCraft can read it.";
+pub const ASK_HINT: &str = "Answer two quick questions about this cut: did it go through, and is the backing or the mat cut? A cut that worked becomes your setting, and every answer teaches FlatCraft. It stays on this computer. Agents you connect to FlatCraft can read it, but only you rate.";
+/// The card of Save.
+pub const SAVE_HINT: &str = "Keeps your answers in the cut log on this computer. A step that worked becomes your setting for this material on this machine; the others teach FlatCraft where the material cuts.";
+/// The card of Cancel.
+pub const CANCEL_HINT: &str = "Closes the question without saving anything. You can rate this cut later from the job settings or the jobs list.";
+
+const THROUGH_YES_HINT: &str = "Every line went through the material: the pieces come out.";
+const THROUGH_PLACES_HINT: &str =
+    "Some lines went through, others did not: the pieces hang on in spots.";
+const THROUGH_NO_HINT: &str =
+    "The blade only scratched the top, or did not touch it: nothing comes out.";
+const BACKING_NO_HINT: &str = "The backing sheet (or the mat) is whole: no mark, or only a faint line you see in the light. That is the sweet spot.";
+const BACKING_YES_HINT: &str = "The blade went into the backing sheet (or the mat): a cut, or a groove you can feel with a nail. The blade pushed too hard.";
+/// Why the second question is dimmed after "No".
+const BACKING_WHY_NOT: &str =
+    "It did not cut through, so the blade never reached the backing. Nothing to ask here.";
+const SOMETHING_ELSE_HINT: &str = "Tick it when the cut went wrong for another reason than force: the material tore or dragged, or the cut is in the wrong place. It counts as Other: it stays in your log, but it does not move your setting or the suggestion.";
+const MORE_HINT: &str = "Shows the blade depth you used, \"I just put in a new blade\" and a note. Leave it folded when the blade cap was where the job said.";
+const DEPTH_HINT: &str = "The number you turned the blade cap to for this cut, when it was not the one the job said. FlatCraft keeps it with the cut.";
+const DEPTH_AUTO_WHY: &str = "This blade sets its depth itself (or FlatCraft does not know it), so there is no number to give.";
+const NEW_BLADE_HINT: &str = "Tick it when a fresh blade went in for this cut. FlatCraft counts the blade's age from now on, like a trip meter: a worn blade cuts shallower.";
+const NEW_BLADE_WHY: &str =
+    "This cut names no machine of yours, so there is no blade to note. Use Manage machines.";
+const NOTE_HINT: &str = "What you want to remember about this cut: the roll, the room, what to change next time. It stays with the cut on this computer.";
+const TROUBLESHOOT_HINT: &str = "Saves your answers, then opens the helper for cuts that went wrong. It walks you through the mat, the blade and the material, one check at a time.";
+const NOT_THROUGH_HINT: &str = "The square stays in the material: the blade needs more force.";
+const THROUGH_FINE_HINT: &str =
+    "The square comes out and the backing (or the mat) is whole: this force works.";
+const BACKING_CUT_HINT: &str =
+    "The square comes out, but the backing (or the mat) is cut or scored: too much force.";
+const SKIP_HINT: &str =
+    "Not rated: you cannot tell, or did not look. FlatCraft stores nothing for this square.";
+const GRID_HINT: &str = "One row per square of the ladder, each cut a little harder. Pick what each square did; FlatCraft learns where this material cuts. Squares on Skip are not stored.";
 
 /// The Job card's button for the newest cut nobody rated yet: "Rate the
 /// cut of 2026-11-26", in the local day.
@@ -33,75 +115,319 @@ pub fn rate_label(e: &CutEntry) -> String {
     format!("Rate the cut of {}", day(&e.date))
 }
 
-/// The thumbs of the question.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Verdict {
-    /// Thumbs up: it worked.
-    Good,
-    /// Thumbs down: something else went wrong.
-    Bad,
+/// The answers of one blade step of the cut.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BlockState {
+    /// The step's index in the cut log entry.
+    pub step: u32,
+    /// The step's name, above its block when the cut has several.
+    pub name: String,
+    /// What it cut with: "Cameo 2: speed 5, force 9, 1 pass"; on an
+    /// export machine only that the other app set the values.
+    pub values: String,
+    /// A through cut (no backing sheet): the second question asks about
+    /// the mat.
+    pub mat: bool,
+    pub through: Option<Through>,
+    pub backing: Option<Backing>,
+    pub something_else: bool,
+    /// The blade depth the person used, prefilled with the step's.
+    pub blade_depth: Option<u8>,
+    /// The depths the step's blade takes; `None`: the blade sets its
+    /// depth itself, or is not known here, so there is none to give.
+    pub depth_range: Option<[u8; 2]>,
 }
 
-impl Verdict {
-    /// The word the window shows.
-    pub fn word(self) -> &'static str {
-        match self {
-            Verdict::Good => "good",
-            Verdict::Bad => "bad",
-        }
-    }
-
-    /// The thumbs of a rating.
-    pub fn of(r: &cutlog::Rating) -> Self {
-        if r.worked {
-            Verdict::Good
-        } else {
-            Verdict::Bad
-        }
-    }
-}
-
-/// Why the thumbs cannot rate `entry`, when they cannot: a calibration
-/// cut, a test machine job, a job that only drew with the pen or a force
-/// ladder.
-pub fn why_not_rated(entry: &CutEntry) -> Option<&'static str> {
-    if entry.is_calibration() {
-        Some(cutlog::CALIBRATION_NOT_RATED)
-    } else if entry.is_test() {
-        Some(cutlog::TEST_NOT_RATED)
-    } else {
-        entry.thumbs_rateable().err()
-    }
-}
-
-/// The open question: the cut it is about and the answer so far.
+/// The grid of one force ladder of the cut.
 #[derive(Debug, Clone, PartialEq)]
-pub struct OutcomeDialog {
-    pub entry: String,
-    /// What the cut was, in one line.
-    pub about: String,
-    pub verdict: Option<Verdict>,
-    pub note: String,
-    /// Why the cut cannot be rated ([`why_not_rated`]): nothing in the
-    /// question can be picked, and the dimmed Save says why.
-    pub why_not: Option<&'static str>,
+pub struct LadderGrid {
+    /// The index in the cut log entry of the ladder's first run.
+    pub run: u32,
+    /// "Force ladder on Copy paper, Cameo 2, speed 5, 1 pass, blade 2".
+    pub heading: String,
+    /// Each square's force and its result; `None`: Skip.
+    pub squares: Vec<(u8, Option<CutResult>)>,
 }
 
-impl OutcomeDialog {
-    /// The question about `entry`, with its earlier answer when it has one.
-    pub fn about(entry: &CutEntry) -> Self {
-        Self {
+/// A rated force ladder run as the dialog hands it on: the run's index
+/// and each square's force with its answer (`None` is Skip).
+pub type LadderAnswers = (u32, Vec<(u8, Option<CutResult>)>);
+
+/// The open question: the cut it is about and the answers so far.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RatingDialog {
+    pub entry: String,
+    /// "Cut of 8 Dec 2026 · Copy paper on File Output".
+    pub about: String,
+    /// One per blade step that cut a design.
+    pub blocks: Vec<BlockState>,
+    /// One per force ladder.
+    pub ladders: Vec<LadderGrid>,
+    pub more_open: bool,
+    pub note: String,
+    pub new_blade: bool,
+    /// The cut names a machine of the person's: the new-blade tick can
+    /// mark it.
+    pub has_machine: bool,
+}
+
+/// What a block counts as, live: `None` until it is answered. The tick
+/// makes it Other at once; "No" needs no second answer.
+pub fn counts_as(b: &BlockState) -> Option<CutResult> {
+    if b.something_else {
+        return Some(CutResult::Other);
+    }
+    match b.through? {
+        Through::No => Some(classify(Through::No, None, false)),
+        through => b.backing.map(|k| classify(through, Some(k), false)),
+    }
+}
+
+/// The result in a word, with a capital: "Worked", "Too shallow".
+pub fn result_name(r: CutResult) -> &'static str {
+    match r {
+        CutResult::Worked => "Worked",
+        CutResult::TooShallow => "Too shallow",
+        CutResult::TooDeep => "Too deep",
+        CutResult::Other => "Other",
+    }
+}
+
+/// "This counts as: Worked", or that the block waits for answers.
+pub fn counts_as_text(r: Option<CutResult>) -> String {
+    match r {
+        Some(r) => format!("This counts as: {}", result_name(r)),
+        None => "This counts as: not answered yet".to_string(),
+    }
+}
+
+/// The accessible name of a grid's choice: "Force 6: Not through".
+pub fn square_name(force: u8, column: &str) -> String {
+    format!("Force {force}: {column}")
+}
+
+/// The result a grid column stands for; `None`: Skip.
+fn column_result(column: &str) -> Option<CutResult> {
+    match column {
+        NOT_THROUGH => Some(CutResult::TooShallow),
+        THROUGH_FINE => Some(CutResult::Worked),
+        BACKING_CUT => Some(CutResult::TooDeep),
+        _ => None,
+    }
+}
+
+fn passes(n: u32) -> String {
+    if n == 1 {
+        "1 pass".into()
+    } else {
+        format!("{n} passes")
+    }
+}
+
+/// The first answer as a record keeps it.
+fn through_of(answer: &str) -> Option<Through> {
+    match answer {
+        "yes" => Some(Through::Yes),
+        "places" => Some(Through::Places),
+        "no" => Some(Through::No),
+        _ => None,
+    }
+}
+
+impl RatingDialog {
+    /// The question about `entry`, with its earlier answers when it has
+    /// some. `None` when the cut cannot be rated ([`CutEntry::rateable`])
+    /// or has nothing to ask about.
+    pub fn about(entry: &CutEntry, s: &Session) -> Option<Self> {
+        entry.rateable().ok()?;
+        let data = &s.materials.data;
+        let file = material_machine_of(&s.profiles, &entry.plotter_id)
+            .and_then(|model| data.machine(&model));
+        let machine_word = file.map_or(entry.plotter.as_str(), |f| f.short_name());
+        let log = s.cut_log();
+        let earlier = |step: u32, origin: RecordOrigin| {
+            log.records().iter().find(|r| {
+                r.local.entry.as_deref() == Some(entry.id.as_str())
+                    && r.local.step == Some(step)
+                    && r.record.origin == origin
+            })
+        };
+        let mut blocks = Vec::new();
+        let mut ladders = Vec::new();
+        for (i, step) in entry.steps.iter().enumerate() {
+            let index = i as u32;
+            if step.tool != Tool::Blade || step.state != flatcraft_engine::jobs::StepState::Done {
+                continue;
+            }
+            if let Some(ladder) = step.ladder {
+                let first = i == 0
+                    || !(entry.steps[i - 1].ladder == Some(ladder)
+                        && entry.steps[i - 1].step_id == step.step_id);
+                if !first {
+                    continue;
+                }
+                let mut squares: Vec<(u8, Option<CutResult>)> = entry.steps[i..]
+                    .iter()
+                    .take_while(|r| r.ladder == Some(ladder) && r.step_id == step.step_id)
+                    .map(|r| (r.force, None))
+                    .collect();
+                if let Some(r) = earlier(index, RecordOrigin::Ladder) {
+                    for c in &r.record.cut {
+                        if let Some(q) = squares.iter_mut().find(|q| q.0 == c.force) {
+                            q.1 = Some(c.result);
+                        }
+                    }
+                }
+                let blade = step
+                    .blade_depth
+                    .map(|d| format!(", blade {d}"))
+                    .unwrap_or_default();
+                ladders.push(LadderGrid {
+                    run: index,
+                    heading: format!(
+                        "Force ladder on {}, {machine_word}, speed {}, {}{blade}",
+                        step.material,
+                        step.speed,
+                        passes(step.passes)
+                    ),
+                    squares,
+                });
+                continue;
+            }
+            if entry.of_a_ladder(i) {
+                continue;
+            }
+            let intent = step.cut_intent.or_else(|| {
+                data.material_ref(&step.material_id)
+                    .map(|m| m.facts.cut_intent)
+            });
+            let depth_range = step
+                .blade
+                .as_deref()
+                .and_then(|b| data.blade(b))
+                .and_then(|b| b.depth_range);
+            let values = if file.is_some() {
+                format!(
+                    "{machine_word}: speed {}, force {}, {}",
+                    step.speed,
+                    step.force,
+                    passes(step.passes)
+                )
+            } else {
+                format!("{machine_word}: the values were set in that app")
+            };
+            let mut b = BlockState {
+                step: index,
+                name: step.name.clone(),
+                values,
+                mat: intent == Some(CutIntent::Through),
+                blade_depth: step
+                    .blade_depth
+                    .or(depth_range.map(|[lo, _]| lo))
+                    .filter(|_| depth_range.is_some()),
+                depth_range,
+                ..BlockState::default()
+            };
+            if let Some(r) = earlier(index, RecordOrigin::Send)
+                && let Some(c) = r.record.cut.first()
+            {
+                b.through = through_of(&c.through);
+                b.backing = match c.backing.as_str() {
+                    "yes" => Some(Backing::Yes),
+                    "no" => Some(Backing::No),
+                    _ => None,
+                };
+                b.something_else = c.result == CutResult::Other
+                    && classify(b.through.unwrap_or(Through::Yes), b.backing, false)
+                        != CutResult::Other;
+                if r.record.blade_depth.is_some() && depth_range.is_some() {
+                    b.blade_depth = r.record.blade_depth;
+                }
+            }
+            blocks.push(b);
+        }
+        if blocks.is_empty() && ladders.is_empty() {
+            return None;
+        }
+        let on = entry.machine.as_deref().unwrap_or(&entry.plotter);
+        Some(Self {
             entry: entry.id.clone(),
-            about: cut_text(entry),
-            verdict: entry.rating.as_ref().map(Verdict::of),
+            about: format!(
+                "Cut of {} \u{b7} {} on {on}",
+                super::materials_window::text::day_words(&day(&entry.date)),
+                entry.material
+            ),
+            blocks,
+            ladders,
+            more_open: false,
             note: entry
                 .rating
                 .as_ref()
                 .map(|r| r.note.clone())
                 .unwrap_or_default(),
-            why_not: why_not_rated(entry),
+            new_blade: false,
+            has_machine: entry.machine_id.is_some(),
+        })
+    }
+
+    /// Why Save cannot run yet: a block not answered, or a ladder alone
+    /// with no rated square.
+    pub fn blocked(&self) -> Option<&'static str> {
+        if self
+            .blocks
+            .iter()
+            .any(|b| b.through.is_none() || counts_as(b).is_none())
+        {
+            return Some(ANSWER_FIRST);
+        }
+        let rated = self
+            .ladders
+            .iter()
+            .any(|g| g.squares.iter().any(|q| q.1.is_some()));
+        (self.blocks.is_empty() && !rated).then_some(RATE_A_SQUARE)
+    }
+
+    /// What Save records.
+    fn action(&self) -> Action {
+        let blocks = self
+            .blocks
+            .iter()
+            .filter_map(|b| {
+                let through = b.through?;
+                Some(StepAnswer {
+                    step: b.step,
+                    through,
+                    backing: if through == Through::No {
+                        None
+                    } else {
+                        b.backing
+                    },
+                    something_else: b.something_else,
+                    blade_depth: b.blade_depth.filter(|_| b.depth_range.is_some()),
+                })
+            })
+            .collect();
+        let ladders = self
+            .ladders
+            .iter()
+            .filter(|g| g.squares.iter().any(|q| q.1.is_some()))
+            .map(|g| (g.run, g.squares.clone()))
+            .collect();
+        Action::RecordOutcome {
+            entry: self.entry.clone(),
+            blocks,
+            ladders,
+            note: self.note.clone(),
+            new_blade: self.new_blade,
         }
     }
+}
+
+/// Why `entry` cannot be rated, when it cannot: a calibration cut, a test
+/// machine job, a job that did not finish or one that only drew with the
+/// pen ([`CutEntry::rateable`]).
+pub fn why_not_rated(entry: &CutEntry) -> Option<&'static str> {
+    entry.rateable().err()
 }
 
 /// The local day of a cut log time, like "2026-11-26": the system time
@@ -119,14 +445,6 @@ pub fn day_in(date: &str, tz: &jiff::tz::TimeZone) -> String {
         .parse::<jiff::Timestamp>()
         .map_or(0, |ts| tz.to_offset(ts).seconds());
     cutlog::day_at(date, offset)
-}
-
-fn passes(n: u32) -> String {
-    if n == 1 {
-        "1 pass".into()
-    } else {
-        format!("{n} passes")
-    }
 }
 
 /// "2026-11-26, Vinyl on File Output (GPGL Cameo 2), force 12, 2 passes",
@@ -147,12 +465,64 @@ pub fn cut_text(e: &CutEntry) -> String {
     )
 }
 
+/// The word of a rated cut, for the jobs list and the Job card: the worst
+/// result of its design steps (too deep, then too shallow, then other,
+/// then worked); "Rated" for a rated force ladder alone, whose squares
+/// are tries on purpose.
+pub fn rating_word(e: &CutEntry) -> Option<&'static str> {
+    let r = e.rating.as_ref()?;
+    let rank = |r: CutResult| match r {
+        CutResult::TooDeep => 0,
+        CutResult::TooShallow => 1,
+        CutResult::Other => 2,
+        CutResult::Worked => 3,
+    };
+    Some(
+        r.steps
+            .iter()
+            .filter(|(i, _)| !e.of_a_ladder(*i as usize))
+            .map(|(_, r)| *r)
+            .min_by_key(|r| rank(*r))
+            .map_or("Rated", result_name),
+    )
+}
+
+/// Each rated step of `e` with its result, and the note: "Kiss cut:
+/// worked. Force 8: too shallow. Note: clean edges."
+pub fn rating_card(e: &CutEntry) -> String {
+    let Some(r) = &e.rating else {
+        return String::new();
+    };
+    let mut parts: Vec<String> = r
+        .steps
+        .iter()
+        .map(|(i, res)| {
+            let step = e.steps.get(*i as usize);
+            let what = match step {
+                Some(st) if st.ladder.is_some() => format!("Force {}", st.force),
+                Some(st) => st.name.clone(),
+                None => format!("Step {}", i + 1),
+            };
+            format!(
+                "{what}: {}.",
+                super::materials_window::text::result_word(*res)
+            )
+        })
+        .collect();
+    if !r.note.is_empty() {
+        parts.push(format!("Note: {}", r.note));
+    }
+    parts.join(" ")
+}
+
 /// The Job card's line: "Last time with this material: 2026-11-26, force
-/// 12, 2 passes - good: clean edges", or "- not rated yet".
+/// 12, 2 passes - worked: clean edges", or "- not rated yet".
 pub fn last_time_text(e: &CutEntry) -> String {
-    let outcome = match &e.rating {
-        Some(r) if r.note.is_empty() => Verdict::of(r).word().to_string(),
-        Some(r) => format!("{}: {}", Verdict::of(r).word(), r.note),
+    let word = rating_word(e).map(str::to_lowercase);
+    let note = e.rating.as_ref().map(|r| r.note.as_str()).unwrap_or("");
+    let outcome = match word {
+        Some(w) if note.is_empty() => w,
+        Some(w) => format!("{w}: {note}"),
         None => "not rated yet".to_string(),
     };
     format!(
@@ -163,54 +533,202 @@ pub fn last_time_text(e: &CutEntry) -> String {
     )
 }
 
-/// Opens the question after a send when the cut was on a plotter. A cut
-/// the thumbs cannot rate is never asked about ([`why_not_rated`]): of a
-/// calibration cut the person picks the best tile, a pen drawing has no
-/// cut, and a force ladder waits for its own grid.
-pub fn after_send(entry: &CutEntry) -> Option<OutcomeDialog> {
-    (cutlog::asks_after(&entry.target) && why_not_rated(entry).is_none())
-        .then(|| OutcomeDialog::about(entry))
+/// Opens the question after a send when the cut was on a plotter and can
+/// be rated: a calibration cut, a pen drawing and an unfinished job are
+/// never asked about.
+pub fn after_send(entry: &CutEntry, s: &Session) -> Option<RatingDialog> {
+    if !cutlog::asks_after(&entry.target) {
+        return None;
+    }
+    RatingDialog::about(entry, s)
 }
 
-/// Whether the jobs list offers "Rate..." for `entry`: a done cut on a
-/// plotter (the cuts asked about right after the send, never File
-/// Output or the test machine) that the thumbs can rate
-/// ([`why_not_rated`]) and that nobody rated yet.
+/// Whether the jobs list offers "Rate..." for `entry`: a cut on a plotter
+/// (the cuts asked about right after the send, never File Output or the
+/// test machine) that can be rated ([`why_not_rated`]) and that nobody
+/// rated yet.
 pub fn can_rate(entry: &CutEntry) -> bool {
-    cutlog::asks_after(&entry.target)
-        && why_not_rated(entry).is_none()
-        && entry.rating.is_none()
-        && matches!(entry.end, None | Some(JobEnd::Done))
+    cutlog::asks_after(&entry.target) && why_not_rated(entry).is_none() && entry.rating.is_none()
 }
 
-/// A thumb button that shows whether it is picked.
-fn thumb(
-    ui: &mut Ui,
-    icon: Icon,
-    label: &str,
-    on: bool,
-    hint: &str,
-    why_not: Option<&str>,
-) -> bool {
-    let tex = icons::texture(ui.ctx(), icon, ICON_SIZE);
-    let image = egui::Image::from_texture(egui::load::SizedTexture::new(
-        tex.id(),
-        egui::Vec2::splat(ICON_SIZE),
-    ));
-    let r = ui.add_enabled(
-        why_not.is_none(),
-        egui::Button::image_and_text(image, label).selected(on),
-    );
-    set_name(ui, &r, label);
-    super::groups::card(&r, label, hint, why_not, false);
+/// A line of text that wraps, in `color`.
+fn text(ui: &mut Ui, s: &str, color: egui::Color32) -> egui::Response {
+    ui.add(egui::Label::new(RichText::new(s).color(color)).wrap())
+}
+
+/// A radio button with its card; returns true when it was clicked.
+fn radio(ui: &mut Ui, on: bool, label: &str, hint: &str, why_not: Option<&str>) -> bool {
+    let r = ui.add_enabled(why_not.is_none(), egui::RadioButton::new(on, label));
+    card(&r, label, hint, why_not, false);
     r.clicked()
 }
 
-/// Shows the question while it is open. Save records the answer; Not now,
-/// Escape and the × close it and record nothing.
+/// The two questions, the tick and "This counts as" of one block.
+/// Returns true when "It didn't cut right..." was clicked.
+fn block(
+    ui: &mut Ui,
+    t: &Tokens,
+    b: &mut BlockState,
+    several: bool,
+    save_why: Option<&str>,
+) -> bool {
+    if several {
+        ui.label(RichText::new(&b.name).color(t.text).strong());
+    }
+    text(ui, &b.values, t.text_dim);
+    ui.add_space(metrics::SPACE_4);
+    text(ui, THROUGH_Q, t.text);
+    ui.horizontal_wrapped(|ui| {
+        for (label, hint, value) in [
+            (THROUGH_YES, THROUGH_YES_HINT, Through::Yes),
+            (THROUGH_PLACES, THROUGH_PLACES_HINT, Through::Places),
+            (THROUGH_NO, THROUGH_NO_HINT, Through::No),
+        ] {
+            if radio(ui, b.through == Some(value), label, hint, None) {
+                b.through = Some(value);
+            }
+        }
+    });
+    let not_asked = (b.through == Some(Through::No)).then_some(BACKING_WHY_NOT);
+    let question = if b.mat { MAT_Q } else { BACKING_Q };
+    let ink = if not_asked.is_some() {
+        t.text_dim
+    } else {
+        t.text
+    };
+    text(ui, question, ink);
+    ui.horizontal_wrapped(|ui| {
+        for (label, hint, value) in [
+            (BACKING_NO, BACKING_NO_HINT, Backing::No),
+            (BACKING_YES, BACKING_YES_HINT, Backing::Yes),
+        ] {
+            if radio(ui, b.backing == Some(value), label, hint, not_asked) {
+                b.backing = Some(value);
+            }
+        }
+    });
+    let r = ui.checkbox(&mut b.something_else, SOMETHING_ELSE);
+    card(&r, SOMETHING_ELSE, SOMETHING_ELSE_HINT, None, false);
+    let counts = counts_as(b);
+    let r = text(ui, &counts_as_text(counts), t.text);
+    card(&r, "This counts as", COUNTS_AS_HINT, None, false);
+    let uneven =
+        !b.something_else && b.through == Some(Through::Places) && b.backing == Some(Backing::Yes);
+    if !uneven {
+        return false;
+    }
+    text(ui, UNEVEN, t.text_dim);
+    let r = ui.add_enabled(save_why.is_none(), egui::Button::new(TROUBLESHOOT));
+    card(&r, TROUBLESHOOT, TROUBLESHOOT_HINT, save_why, false);
+    r.clicked()
+}
+
+/// The grid of one force ladder: a row per square, a column per answer.
+fn grid(ui: &mut Ui, t: &Tokens, g: &mut LadderGrid) {
+    let r = ui.label(RichText::new(&g.heading).color(t.text).strong());
+    card(&r, &g.heading, GRID_HINT, None, false);
+    let columns = [
+        (NOT_THROUGH, NOT_THROUGH_HINT),
+        (THROUGH_FINE, THROUGH_FINE_HINT),
+        (BACKING_CUT, BACKING_CUT_HINT),
+        (SKIP, SKIP_HINT),
+    ];
+    egui::Grid::new(("rating-ladder", g.run))
+        .spacing(egui::vec2(metrics::SPACE_8, metrics::SPACE_2))
+        .show(ui, |ui| {
+            ui.label("");
+            for (col, hint) in columns {
+                let r = ui.label(
+                    RichText::new(col)
+                        .color(t.text_dim)
+                        .font(metrics::secondary()),
+                );
+                card(&r, col, hint, None, false);
+            }
+            ui.end_row();
+            for (force, result) in &mut g.squares {
+                ui.label(format!("Force {force}"));
+                for (col, hint) in columns {
+                    let on = *result == column_result(col);
+                    let name = square_name(*force, col);
+                    let r = ui
+                        .vertical_centered(|ui| ui.add(egui::RadioButton::new(on, "")))
+                        .inner;
+                    set_name(ui, &r, &name);
+                    card(&r, &name, hint, None, false);
+                    if r.clicked() {
+                        *result = column_result(col);
+                    }
+                }
+                ui.end_row();
+            }
+        });
+}
+
+/// The folded part: the blade depth of each block, the new blade and the
+/// note.
+fn more(ui: &mut Ui, t: &Tokens, d: &mut RatingDialog) {
+    let icon = if d.more_open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    let tex = icons::texture(ui.ctx(), icon, metrics::ICON_COMPACT);
+    let image = egui::Image::from_texture(egui::load::SizedTexture::new(
+        tex.id(),
+        egui::Vec2::splat(metrics::ICON_COMPACT),
+    ))
+    .tint(t.text_dim);
+    let r = ui.add(egui::Button::image_and_text(image, MORE).frame_when_inactive(false));
+    set_name(ui, &r, MORE);
+    card(&r, MORE, MORE_HINT, None, false);
+    if r.clicked() {
+        d.more_open = !d.more_open;
+    }
+    if !d.more_open {
+        return;
+    }
+    let several = d.blocks.len() > 1;
+    for b in &mut d.blocks {
+        let label = if several {
+            format!("{DEPTH_USED} ({})", b.name)
+        } else {
+            DEPTH_USED.to_string()
+        };
+        ui.horizontal(|ui| {
+            super::settings::painted_label(ui, &label);
+            let why = b.depth_range.is_none().then_some(DEPTH_AUTO_WHY);
+            let [lo, hi] = b.depth_range.unwrap_or([0, 0]);
+            let mut v = b.blade_depth.unwrap_or(lo);
+            let r = ui.add_enabled(why.is_none(), egui::DragValue::new(&mut v).range(lo..=hi));
+            set_name(ui, &r, &label);
+            card(&r, &label, DEPTH_HINT, why, false);
+            if r.changed() {
+                b.blade_depth = Some(v);
+            }
+        });
+    }
+    let why = (!d.has_machine).then_some(NEW_BLADE_WHY);
+    let r = ui.add_enabled(
+        why.is_none(),
+        egui::Checkbox::new(&mut d.new_blade, NEW_BLADE),
+    );
+    card(&r, NEW_BLADE, NEW_BLADE_HINT, why, false);
+    super::settings::painted_label(ui, NOTE);
+    let r = ui.add(
+        egui::TextEdit::singleline(&mut d.note)
+            .hint_text("New roll, cut clean, weed slowly")
+            .desired_width(f32::INFINITY),
+    );
+    set_name(ui, &r, NOTE);
+    card(&r, NOTE, NOTE_HINT, None, false);
+}
+
+/// Shows the question while it is open. Save records the answers;
+/// Cancel, Escape and the × close it and record nothing.
 pub fn show(
     ctx: &egui::Context,
-    slot: &mut Option<OutcomeDialog>,
+    slot: &mut Option<RatingDialog>,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
@@ -219,64 +737,40 @@ pub fn show(
     };
     let dialog = Dialog::new("outcome", Kind::Info, TITLE)
         .body(d.about.clone())
-        .primary("Save")
-        .primary_hint("Keeps your answer in the cut log on this computer. The job settings show it the next time you pick this material.")
-        .cancel("Not now")
-        .cancel_hint("Closes the question without saving anything. You can answer later from the job settings.");
-    let why_not = d.why_not;
+        .primary(SAVE)
+        .primary_hint(SAVE_HINT)
+        .cancel(CANCEL)
+        .cancel_hint(CANCEL_HINT);
+    let mut troubleshoot = false;
     let answer = dialog.show_with(ctx, t, |ui| {
+        let save_why = d.blocked();
+        egui::ScrollArea::vertical()
+            .max_height(metrics::RATING_MAX_H)
+            .show(ui, |ui| {
+                let several = d.blocks.len() > 1;
+                for b in &mut d.blocks {
+                    ui.add_space(metrics::SPACE_8);
+                    troubleshoot |= block(ui, t, b, several, save_why);
+                }
+                for g in &mut d.ladders {
+                    ui.add_space(metrics::SPACE_8);
+                    grid(ui, t, g);
+                }
+            });
         ui.add_space(metrics::SPACE_8);
-        ui.horizontal(|ui| {
-            if thumb(
-                ui,
-                Icon::ThumbsUp,
-                "It went well",
-                d.verdict == Some(Verdict::Good),
-                "The cut came out as it should: clean edges, the pieces weed well.",
-                why_not,
-            ) {
-                d.verdict = Some(Verdict::Good);
-            }
-            if thumb(
-                ui,
-                Icon::ThumbsDown,
-                "It did not go well",
-                d.verdict == Some(Verdict::Bad),
-                "Something was off: it did not cut through, it tore, or the pieces moved. Say what in the note, so you know what to change next time.",
-                why_not,
-            ) {
-                d.verdict = Some(Verdict::Bad);
-            }
-        });
-        ui.add_space(metrics::SPACE_4);
-        ui.label(RichText::new("A few words (you may leave it empty)").color(t.text_dim));
-        let r = ui.add_enabled(
-            why_not.is_none(),
-            egui::TextEdit::singleline(&mut d.note)
-                .hint_text("Force 14 cut clean, weed slowly")
-                .desired_width(f32::INFINITY),
-        );
-        set_name(ui, &r, "Outcome note");
-        super::groups::card(
-            &r,
-            "Note",
-            "What you want to remember about this cut: what worked, what to change next time.",
-            why_not,
-            false,
-        );
-        if let Some(why) = why_not {
-            return Some(why.to_string());
-        }
-        d.verdict.is_none().then(|| PICK_FIRST.to_string())
+        more(ui, t, d);
+        d.blocked().map(str::to_string)
     });
+    if troubleshoot && d.blocked().is_none() {
+        actions.push(d.action());
+        actions.push(Action::Troubleshoot);
+        *slot = None;
+        return;
+    }
     match answer {
         Some(Answer::Primary) => {
-            if let Some(verdict) = d.verdict.filter(|_| d.why_not.is_none()) {
-                actions.push(Action::RecordOutcome {
-                    entry: d.entry.clone(),
-                    verdict,
-                    note: d.note.clone(),
-                });
+            if d.blocked().is_none() {
+                actions.push(d.action());
             }
             *slot = None;
         }

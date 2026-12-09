@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
-use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, Rating, Target};
+use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, Target};
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
 use flatcraft_engine::machines::{self, MachineId, MachineKind};
@@ -64,7 +64,7 @@ pub const COL_WHEN: &str = "When";
 pub const COL_RATING: &str = "Rating";
 /// "Rate..." and its card.
 pub const RATE: &str = "Rate...";
-const RATE_HINT: &str = "Opens \"How did it go?\" for this cut: thumbs up or down and a few words. Next time you pick this material, the job settings remind you.";
+const RATE_HINT: &str = "Opens \"How did it go?\" for this cut: did it go through, and is the backing or the mat cut? A step that worked becomes your setting, and every answer teaches FlatCraft.";
 /// The rating cell of a cut that cannot be rated.
 pub const NOT_RATED: &str = "Not rated";
 /// Why the button that shows a file is dimmed.
@@ -211,7 +211,9 @@ struct Row {
     at: i64,
     /// The file a done file job wrote.
     file: Option<PathBuf>,
-    rating: Option<Rating>,
+    /// The rated cut's word and its card ([`outcome::rating_word`],
+    /// [`outcome::rating_card`]).
+    rating: Option<(&'static str, String)>,
     /// The cut log entry "Rate..." asks about.
     rate: Option<String>,
     /// Why a done cut is not rated.
@@ -335,7 +337,7 @@ fn rate_of(e: &CutEntry) -> Option<String> {
 }
 
 /// Why a done cut of `e` is not rated, for its rating cell: a test
-/// machine job, and a cut on a plotter the thumbs cannot rate
+/// machine job, and a cut on a plotter that cannot be rated
 /// ([`outcome::why_not_rated`]).
 fn not_rated(e: &CutEntry) -> Option<&'static str> {
     if e.rating.is_some() || !matches!(e.end, None | Some(JobEnd::Done)) {
@@ -368,7 +370,7 @@ fn entry_row(e: &CutEntry, config_dir: &std::path::Path) -> Row {
         end,
         at: seconds(Some(&e.date)),
         file,
-        rating: e.rating.clone(),
+        rating: outcome::rating_word(e).map(|w| (w, outcome::rating_card(e))),
         rate: rate_of(e),
         not_rated: not_rated(e),
         thumb: cutlog::thumbnail_path(config_dir, e).map_or(Thumb::None, Thumb::File),
@@ -639,12 +641,9 @@ fn row_ui(
             text(ui, RichText::new(when).color(t.text_dim));
         });
         cell(ui, RATING_W, |ui| {
-            if let Some(o) = &row.rating {
-                let word = if o.worked { "Good" } else { "Bad" };
-                let r = text(ui, RichText::new(word).color(t.text));
-                if !o.note.is_empty() {
-                    card(&r, word, &o.note, None, false);
-                }
+            if let Some((word, what)) = &row.rating {
+                let r = text(ui, RichText::new(*word).color(t.text));
+                card(&r, word, what, None, false);
             } else if let Some(why) = row.not_rated {
                 let r = text(ui, RichText::new(NOT_RATED).color(t.text_dim));
                 card(&r, NOT_RATED, why, None, false);
@@ -933,9 +932,15 @@ impl FlatCraftApp {
         if super::dialog_open(self) {
             return;
         }
-        let log = lock(&self.session).cut_log();
-        if let Some(e) = log.get(entry).filter(|e| outcome::can_rate(e)) {
-            self.ui.outcome = Some(outcome::OutcomeDialog::about(e));
+        let s = lock(&self.session);
+        let log = s.cut_log();
+        let asked = log
+            .get(entry)
+            .filter(|e| outcome::can_rate(e))
+            .and_then(|e| outcome::RatingDialog::about(e, &s));
+        drop(s);
+        if let Some(d) = asked {
+            self.ui.outcome = Some(d);
         }
     }
 }

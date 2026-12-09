@@ -841,13 +841,11 @@ fn check_shown(h: &mut AppHarness, clock: &Clock) {
     past_quiet(h, clock);
 }
 
-fn an_outcome() -> flatcraft::ui::outcome::OutcomeDialog {
-    flatcraft::ui::outcome::OutcomeDialog {
+fn an_outcome() -> flatcraft::ui::outcome::RatingDialog {
+    flatcraft::ui::outcome::RatingDialog {
         entry: "x".into(),
         about: "A cut".into(),
-        verdict: None,
-        note: String::new(),
-        why_not: None,
+        ..Default::default()
     }
 }
 

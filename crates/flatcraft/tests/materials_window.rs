@@ -331,6 +331,7 @@ fn filters_narrow_the_rows() {
                 passes: 1,
                 blade_depth: None,
             },
+            flatcraft_engine::materials::SaveFrom::Job { force_typed: false },
         )
         .unwrap();
         g.add_result(AddedResult {
@@ -536,6 +537,7 @@ fn a_blade_change_builds_the_rows_again() {
                 passes: 1,
                 blade_depth: None,
             },
+            flatcraft_engine::materials::SaveFrom::Job { force_typed: false },
         )
         .unwrap();
     let mut h = tall(&dir, &s);
@@ -774,6 +776,7 @@ fn save_setting(s: &SharedSession, material: &str, force: u8) {
                 passes: 1,
                 blade_depth: None,
             },
+            flatcraft_engine::materials::SaveFrom::Job { force_typed: false },
         )
         .unwrap();
 }
@@ -850,7 +853,7 @@ fn rated_wide_ladder(s: &SharedSession) {
     ];
     s.lock()
         .unwrap()
-        .record_ladder(&e.id, first, &squares)
+        .record_ladder(&e.id, first, &squares, "")
         .unwrap();
 }
 

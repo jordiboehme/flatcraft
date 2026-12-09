@@ -1327,6 +1327,7 @@ fn job_buttons(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 name: m.name.clone(),
                 machine: machine.clone(),
                 values: now_values(snap, m),
+                force_typed: step.force.is_some(),
             });
         }
     });

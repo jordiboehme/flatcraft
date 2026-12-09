@@ -113,7 +113,14 @@ fn save_as_my_setting_makes_the_setting() {
         passes: 2,
         blade_depth: Some(3),
     };
-    let id = s.save_as_my_setting(PAPER, &m, v).unwrap();
+    let id = s
+        .save_as_my_setting(
+            PAPER,
+            &m,
+            v,
+            flatcraft_engine::materials::SaveFrom::Job { force_typed: false },
+        )
+        .unwrap();
     assert_eq!(active(&s, PAPER), (4, 14, 2, Some(3)));
     // Every fact a later exporter needs, the person's machine only in the
     // local part, no entry and no step.
@@ -151,15 +158,37 @@ fn save_as_my_setting_makes_the_setting() {
     assert_eq!((p.source, p.speed, p.force), (ValueSource::Setting, 4, 14));
     // Values the plotter cannot cut are refused, and nothing is written.
     let too_hard = CutValues { force: 40, ..v };
-    let e = s.save_as_my_setting(PAPER, &m, too_hard).unwrap_err();
+    let e = s
+        .save_as_my_setting(
+            PAPER,
+            &m,
+            too_hard,
+            flatcraft_engine::materials::SaveFrom::Job { force_typed: false },
+        )
+        .unwrap_err();
     assert!(e.contains("force must be from 1 to 33"), "{e}");
     let too_deep = CutValues {
         blade_depth: Some(11),
         ..v
     };
-    let e = s.save_as_my_setting(PAPER, &m, too_deep).unwrap_err();
+    let e = s
+        .save_as_my_setting(
+            PAPER,
+            &m,
+            too_deep,
+            flatcraft_engine::materials::SaveFrom::Job { force_typed: false },
+        )
+        .unwrap_err();
     assert!(e.contains("blade depth must be from 1 to 10"), "{e}");
-    assert!(s.save_as_my_setting("nope", &m, v).is_err());
+    assert!(
+        s.save_as_my_setting(
+            "nope",
+            &m,
+            v,
+            flatcraft_engine::materials::SaveFrom::Job { force_typed: false }
+        )
+        .is_err()
+    );
     assert_eq!(records(&s).len(), 1);
 }
 
@@ -400,7 +429,7 @@ fn ladder_squares_are_one_record_and_skips_are_not_stored() {
         (14, Some(Worked)),
         (16, Some(TooDeep)),
     ];
-    s.record_ladder(&e.id, first, &squares).unwrap();
+    s.record_ladder(&e.id, first, &squares, "").unwrap();
     let all = records(&s);
     assert_eq!(all.len(), 1);
     let (r, loc) = (&all[0].record, &all[0].local);
@@ -448,19 +477,22 @@ fn ladder_squares_are_one_record_and_skips_are_not_stored() {
     assert_eq!(setting(&s, PAPER), SettingState::None);
     assert!(s.cut_log().last_good(PAPER).is_none());
     // Rated again: it replaces the earlier record.
-    s.record_ladder(&e.id, first, &[(10, Some(Worked))])
+    s.record_ladder(&e.id, first, &[(10, Some(Worked))], "")
         .unwrap();
     let all = records(&s);
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].record.cut.len(), 1);
     // A force the ladder has not, a run that is not its first, a step
     // that is no ladder and nothing rated are refused.
-    assert!(s.record_ladder(&e.id, first, &[(5, Some(Worked))]).is_err());
     assert!(
-        s.record_ladder(&e.id, first + 1, &[(10, Some(Worked))])
+        s.record_ladder(&e.id, first, &[(5, Some(Worked))], "")
             .is_err()
     );
-    assert!(s.record_ladder(&e.id, first, &[(10, None)]).is_err());
+    assert!(
+        s.record_ladder(&e.id, first + 1, &[(10, Some(Worked))], "")
+            .is_err()
+    );
+    assert!(s.record_ladder(&e.id, first, &[(10, None)], "").is_err());
     // The ladder's runs cannot be rated with the two questions.
     let block = answer(first, Through::Yes, Some(Backing::No));
     assert!(s.record_rating(&e.id, &[block], "", false).is_err());
@@ -619,7 +651,12 @@ fn add_result_is_refused_for_an_export_machine() {
         blade_depth: None,
     };
     assert_eq!(
-        s.save_as_my_setting(PAPER, &cricut, v),
+        s.save_as_my_setting(
+            PAPER,
+            &cricut,
+            v,
+            flatcraft_engine::materials::SaveFrom::Job { force_typed: false }
+        ),
         Err(ADD_NEEDS_MACHINE.into())
     );
     assert_eq!(setting(&s, PAPER), SettingState::None);
@@ -638,7 +675,14 @@ fn leaving_the_setting_record_out_of_the_fit_keeps_it_and_deleting_ends_it() {
         passes: 1,
         blade_depth: Some(2),
     };
-    let id = s.save_as_my_setting(PAPER, &m, v).unwrap();
+    let id = s
+        .save_as_my_setting(
+            PAPER,
+            &m,
+            v,
+            flatcraft_engine::materials::SaveFrom::Job { force_typed: false },
+        )
+        .unwrap();
     let cameo = s.profiles.plotter("file-output-gpgl-cameo2").unwrap();
     let own_count = |s: &Session| {
         s.suggestion(PAPER, Some(&m), &cameo, None)
@@ -782,7 +826,13 @@ fn a_second_blade_can_be_picked_only_from_the_machine_file() {
         passes: 1,
         blade_depth: Some(1),
     };
-    s.save_as_my_setting(VINYL, &m, v).unwrap();
+    s.save_as_my_setting(
+        VINYL,
+        &m,
+        v,
+        flatcraft_engine::materials::SaveFrom::Job { force_typed: false },
+    )
+    .unwrap();
     assert_eq!(active(&s, VINYL).1, 9);
     // The other blade: the setting was made with the ratchet blade, so it
     // is no setting for this one, and the job resolves without it.
@@ -802,9 +852,15 @@ fn a_second_blade_can_be_picked_only_from_the_machine_file() {
         s.resolve_step(doc, doc.job.primary()).unwrap().source
     };
     assert_ne!(resolved(&s), ValueSource::Setting);
-    // A setting saved now names that blade.
-    s.save_as_my_setting(VINYL, &m, CutValues { force: 7, ..v })
-        .unwrap();
+    // A setting saved now names that blade. Nothing is known about vinyl
+    // with it, so the person typed the force.
+    s.save_as_my_setting(
+        VINYL,
+        &m,
+        CutValues { force: 7, ..v },
+        flatcraft_engine::materials::SaveFrom::Job { force_typed: true },
+    )
+    .unwrap();
     assert_eq!(records(&s)[1].record.blade, "silhouette-premium");
     assert_eq!(active(&s, VINYL).1, 7);
     // The ratchet blade back in: its own setting again.
@@ -873,8 +929,20 @@ fn recent_lists_five_distinct_materials_newest_first() {
         passes: 1,
         blade_depth: Some(1),
     };
-    s.save_as_my_setting("own-oracal-1a2b", &m, v).unwrap();
-    s.save_as_my_setting("vellum", &m, v).unwrap();
+    s.save_as_my_setting(
+        "own-oracal-1a2b",
+        &m,
+        v,
+        flatcraft_engine::materials::SaveFrom::Job { force_typed: false },
+    )
+    .unwrap();
+    s.save_as_my_setting(
+        "vellum",
+        &m,
+        v,
+        flatcraft_engine::materials::SaveFrom::Job { force_typed: false },
+    )
+    .unwrap();
     assert_eq!(tried_here(&s, &m), ["vellum", "orafol-oracal-651-eu"]);
     let other = MachineId("m-0000000000000002".into());
     assert!(tried_here(&s, &other).is_empty());
@@ -884,7 +952,13 @@ fn recent_lists_five_distinct_materials_newest_first() {
     twin.id = other.clone();
     twin.name = "Second Cameo".into();
     s.machines.list.push(twin);
-    s.save_as_my_setting("own-oracal-1a2b", &other, v).unwrap();
+    s.save_as_my_setting(
+        "own-oracal-1a2b",
+        &other,
+        v,
+        flatcraft_engine::materials::SaveFrom::Job { force_typed: false },
+    )
+    .unwrap();
     assert_eq!(tried_here(&s, &m), ["vellum", "orafol-oracal-651-eu"]);
     assert_eq!(tried_here(&s, &other), ["orafol-oracal-651-eu"]);
 }
@@ -921,7 +995,7 @@ fn narrow_it_down_after_a_rated_wide_ladder() {
         (11, Some(Worked)),
         (13, Some(Worked)),
     ];
-    s.record_ladder(&e.id, first, &squares).unwrap();
+    s.record_ladder(&e.id, first, &squares, "").unwrap();
     let cameo = s.profiles.plotter("file-output-gpgl-cameo2").unwrap();
     let sug = s.suggestion(PAPER, Some(&m), &cameo, None).unwrap();
     assert!(sug.wide, "{sug:?}");
@@ -958,7 +1032,7 @@ fn narrow_it_down_after_a_rated_wide_ladder() {
             })
             .collect()
     };
-    s.record_ladder(&e2.id, first2, &squares(narrow, unit, true))
+    s.record_ladder(&e2.id, first2, &squares(narrow, unit, true), "")
         .unwrap();
     let sug = s.suggestion(PAPER, Some(&m), &cameo, None).unwrap();
     assert!(sug.edges.s_l > sug.edges.s_u, "{:?}", sug.edges);
@@ -971,7 +1045,7 @@ fn narrow_it_down_after_a_rated_wide_ladder() {
     );
     let (e3, first3) = cut_a_ladder(&mut s, None, true);
     assert_eq!(e3.steps[first3 as usize].ladder, Some(second));
-    s.record_ladder(&e3.id, first3, &squares(second, lower, false))
+    s.record_ladder(&e3.id, first3, &squares(second, lower, false), "")
         .unwrap();
     assert_eq!(narrow_ladder(&s, PAPER, &m), Err(NarrowWhy::EdgeNarrowed));
 }
@@ -1022,4 +1096,158 @@ fn a_worked_rating_keeps_overrides_of_another_material_or_blade() {
     };
     let err = s.record_rating(&e.id, &[deep], "", false).unwrap_err();
     assert!(err.contains("from 1 to 10"), "{err}");
+}
+
+/// An own type nobody knows anything about: no start values on any
+/// machine, so FlatCraft has only the plotter's lowest values for it.
+fn mystery_foil(s: &mut Session, d: &Dirs) -> &'static str {
+    let types = d
+        .config
+        .path()
+        .join(flatcraft_materials::own::OWN_DIR)
+        .join("types");
+    std::fs::create_dir_all(&types).unwrap();
+    std::fs::write(
+        types.join("own-mystery-foil.toml"),
+        "id = \"own-mystery-foil\"\nname = \"Mystery foil\"\ngroup = \"other\"\n\
+         cut_intent = \"kiss\"\nbacking = true\ncut_from_back = false\nmat_tack = \"light\"\n\
+         overcut_mm = 0.5\ncorner_mode = \"Arc\"\ntrack_enhancing = false\n\
+         reverse_alternate_passes = false\ntips = \"\"\n",
+    )
+    .unwrap();
+    s.reload_materials();
+    "own-mystery-foil"
+}
+
+/// Task 7 carry: "Save as my setting" never keeps values FlatCraft made
+/// up. Without any data on the machine it takes the job's values only
+/// when the person typed the force; the engine refuses it, not only the
+/// dimmed button.
+#[test]
+fn save_as_my_setting_refuses_invented_values() {
+    let d = dirs();
+    let mut s = ready(&d);
+    let m = machine(&s);
+    let foil = mystery_foil(&mut s, &d);
+    let v = CutValues {
+        speed: 1,
+        force: 1,
+        passes: 1,
+        blade_depth: None,
+    };
+    let job = |force_typed| materials::SaveFrom::Job { force_typed };
+    assert_eq!(
+        s.save_as_my_setting(foil, &m, v, job(false)),
+        Err(materials::NOTHING_TO_SAVE.to_string())
+    );
+    assert!(records(&s).is_empty(), "nothing written");
+    assert!(!materials::NOTHING_TO_SAVE.contains('\u{2014}'));
+    // A force the person typed is theirs.
+    let typed = CutValues { force: 9, ..v };
+    s.save_as_my_setting(foil, &m, typed, job(true)).unwrap();
+    assert_eq!(active(&s, foil).1, 9);
+    // A material with data saves the job's values as they are.
+    s.save_as_my_setting(PAPER, &m, CutValues { force: 12, ..v }, job(false))
+        .unwrap();
+    assert_eq!(active(&s, PAPER).1, 12);
+}
+
+/// Ruling "one cut counts once": a rated ladder square saved as the
+/// setting is the same cut as the square, so the fit counts it once.
+#[test]
+fn a_saved_ladder_square_counts_once_in_the_fit() {
+    let d = dirs();
+    let mut s = ladder_session(&d);
+    let (e, first) = cut_a_ladder(&mut s, None, false);
+    let forces: Vec<u8> = e
+        .steps
+        .iter()
+        .filter(|st| st.ladder.is_some())
+        .map(|st| st.force)
+        .collect();
+    let squares: Vec<(u8, Option<CutResult>)> = forces
+        .iter()
+        .map(|f| (*f, Some(CutResult::Worked)))
+        .collect();
+    s.record_ladder(&e.id, first, &squares, "").unwrap();
+    let m = machine(&s);
+    let cameo = s.profiles.plotter("file-output-gpgl-cameo2").unwrap();
+    let before = s.suggestion(PAPER, Some(&m), &cameo, None).unwrap();
+    let ladder = records(&s)[0].local.id.clone();
+    let square = &e.steps[first as usize];
+    let v = CutValues {
+        speed: square.speed,
+        force: square.force,
+        passes: square.passes,
+        blade_depth: square.blade_depth,
+    };
+    s.save_as_my_setting(
+        PAPER,
+        &m,
+        v,
+        materials::SaveFrom::Cut {
+            record: ladder.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(active(&s, PAPER).1, square.force, "it is the setting");
+    let saved = records(&s).into_iter().last().unwrap();
+    assert_eq!(saved.local.same_cut_as.as_deref(), Some(ladder.as_str()));
+    let after = s.suggestion(PAPER, Some(&m), &cameo, None).unwrap();
+    assert_eq!(after.counts.own, before.counts.own, "counted once");
+}
+
+/// A cut log entry's rating lists the result of each rated step: a block
+/// of the two questions at its own step, and each rated ladder square at
+/// the run of its force; skipped squares give nothing.
+#[test]
+fn an_entry_rating_lists_each_rated_step_and_square() {
+    let d = dirs();
+    let mut s = ladder_session(&d);
+    import_svg(&mut s, "square", SQUARE);
+    let (e, first) = cut_a_ladder(&mut s, None, false);
+    let block = (0..e.steps.len())
+        .find(|i| !e.of_a_ladder(*i) && e.steps[*i].tool == flatcraft_core::document::Tool::Blade)
+        .expect("the square's step") as u32;
+    let runs: Vec<(u32, u8)> = e
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, st)| st.ladder.is_some())
+        .map(|(i, st)| (i as u32, st.force))
+        .collect();
+    assert!(runs.len() >= 3);
+    s.record_rating(
+        &e.id,
+        &[answer(block, Through::Yes, Some(Backing::Yes))],
+        "",
+        false,
+    )
+    .unwrap();
+    s.record_ladder(
+        &e.id,
+        first,
+        &[
+            (runs[0].1, Some(CutResult::TooShallow)),
+            (runs[1].1, None),
+            (runs[2].1, Some(CutResult::Worked)),
+        ],
+        "squares look fine",
+    )
+    .unwrap();
+    let log = s.cut_log();
+    let r = log.get(&e.id).unwrap().rating.clone().unwrap();
+    let mut want = vec![
+        (block, CutResult::TooDeep),
+        (runs[0].0, CutResult::TooShallow),
+        (runs[2].0, CutResult::Worked),
+    ];
+    want.sort_by_key(|(i, _)| *i);
+    assert_eq!(r.steps, want);
+    assert_eq!(r.note, "squares look fine");
+    // The square's step was rated, so the Job card recalls this cut.
+    assert_eq!(
+        log.last_time(PAPER).map(|x| x.id.as_str()),
+        Some(e.id.as_str())
+    );
 }

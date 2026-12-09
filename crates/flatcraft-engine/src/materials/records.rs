@@ -16,7 +16,7 @@ use flatcraft_materials::record::{
 use flatcraft_materials::{Materials, own};
 
 use super::{ladder_in_range, material_machine_of, plotter_for, worked_here};
-use crate::cutlog::{self, CutEntry, JobEnd, LoggedStep};
+use crate::cutlog::{self, CutEntry, LoggedStep};
 use crate::jobs::StepState;
 use crate::machines::{MachineId, Machines};
 use crate::session::Session;
@@ -133,6 +133,18 @@ pub struct RatingSaved {
     /// The rating was saved, but the new blade could not be noted: why,
     /// for the window to say next to "Saved".
     pub warning: Option<String>,
+}
+
+/// Where the values of "Save as my setting" come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveFrom {
+    /// The values a job's step cuts with; `force_typed`: the person typed
+    /// the step's force (a step override), so they are theirs even when
+    /// FlatCraft knows nothing about the material.
+    Job { force_typed: bool },
+    /// A rated cut of the cut log, like a force ladder square: the id of
+    /// the own record that holds it.
+    Cut { record: String },
 }
 
 /// A cut made outside FlatCraft on one of the person's machines ("Add a
@@ -364,19 +376,28 @@ impl Session {
     /// "Save as my setting": stores `v` as an own record with one worked
     /// cut (`origin = "saved"`) for `material` on the person's `machine`,
     /// with the blade in it now. From now on it is "Your setting" there.
-    /// Returns the record id. Refused for a machine FlatCraft does not
-    /// drive and for values outside the plotter's ranges.
+    /// `from` says where the values come from: a job's values, or a rated
+    /// cut of the log (a ladder square), which the new record names
+    /// (`same_cut_as`) so the fit counts that cut once. Returns the record
+    /// id. Refused for a machine FlatCraft does not drive, for values
+    /// outside the plotter's ranges, and for a job's values FlatCraft made
+    /// up: nothing is known about the material on this machine and the
+    /// person did not type the force ([`super::NOTHING_TO_SAVE`]).
     pub fn save_as_my_setting(
         &mut self,
         material: &str,
         machine: &MachineId,
         v: CutValues,
+        from: SaveFrom,
     ) -> Result<String, String> {
         let m = self.material_here(material)?;
         let f = self.machine_facts(machine)?;
         check_values(&f.plotter, v.speed, v.force, v.passes)?;
         check_depth(&self.materials.data, &f.blade, v.blade_depth)?;
-        let line = self.standalone_record(
+        if from == (SaveFrom::Job { force_typed: false }) && self.nothing_known(material, &f) {
+            return Err(super::NOTHING_TO_SAVE.to_string());
+        }
+        let mut line = self.standalone_record(
             &m,
             &f,
             v.blade_depth,
@@ -391,9 +412,24 @@ impl Session {
                 backing: String::new(),
             },
         );
+        if let SaveFrom::Cut { record } = from {
+            line.local.same_cut_as = Some(record);
+        }
         let id = line.local.id.clone();
         self.append_results(&[line])?;
         Ok(id)
+    }
+
+    /// True when FlatCraft knows nothing about `material` on the machine
+    /// `f`: no setting and no suggestion, so a job there cuts with the
+    /// plotter's lowest values.
+    fn nothing_known(&self, material: &str, f: &MachineFacts) -> bool {
+        !matches!(
+            self.your_setting(material, &f.machine, None),
+            flatcraft_materials::setting::SettingState::Active(_)
+        ) && self
+            .suggestion(material, Some(&f.machine), &f.plotter, None)
+            .is_none()
     }
 
     /// "Add a result": a cut made outside FlatCraft on one of the person's
@@ -573,23 +609,16 @@ impl Session {
         written.map_err(|e| format!("The machines could not be saved: {e}"))
     }
 
-    /// The entry `entry` of the cut log, if the person can rate it: a cut
-    /// of a design (no calibration, no test machine job) that ended done.
+    /// The entry `entry` of the cut log, if the person can rate it
+    /// ([`CutEntry::rateable`]): a cut of a design (no calibration, no
+    /// test machine job) that ended done, with a blade step.
     fn rateable_entry(&self, entry: &str) -> Result<CutEntry, String> {
         let log = self.cut_log();
-        let e = match log.get(entry) {
-            None => return Err(format!("The cut log has no cut {entry}.")),
-            Some(e) if e.is_calibration() => return Err(cutlog::CALIBRATION_NOT_RATED.into()),
-            Some(e) if e.is_test() => return Err(cutlog::TEST_NOT_RATED.into()),
-            Some(e) => e.clone(),
-        };
-        if e.end != Some(JobEnd::Done) {
-            return Err(
-                "This job did not finish, so its cut cannot be rated. Send it again and rate that one."
-                    .into(),
-            );
-        }
-        Ok(e)
+        let e = log
+            .get(entry)
+            .ok_or_else(|| format!("The cut log has no cut {entry}."))?;
+        e.rateable().map_err(str::to_string)?;
+        Ok(e.clone())
     }
 
     /// The record of the step `step` (at `index`) of the entry `e`:
@@ -804,16 +833,17 @@ impl Session {
     /// The person rated the squares of a force ladder of the cut `entry`:
     /// `run` is the index in the entry's `steps` of the ladder's first run,
     /// `squares` the force of each square with its result (`None`:
-    /// skipped). One own record (`origin = "ladder"`, `local.step = run`,
-    /// so rating the ladder again replaces it) with one cut per rated
-    /// square; skipped squares and runs that did not finish are not
-    /// stored. Ladder squares feed the fit; they never make or end "Your
-    /// setting".
+    /// skipped) and `note` the person's few words. One own record
+    /// (`origin = "ladder"`, `local.step = run`, so rating the ladder again
+    /// replaces it) with one cut per rated square; skipped squares and
+    /// runs that did not finish are not stored. Ladder squares feed the
+    /// fit; they never make or end "Your setting".
     pub fn record_ladder(
         &mut self,
         entry: &str,
         run: u32,
         squares: &[(u8, Option<CutResult>)],
+        note: &str,
     ) -> Result<(), String> {
         let e = self.rateable_entry(entry)?;
         let first = e
@@ -839,6 +869,7 @@ impl Session {
             RecordOrigin::Ladder,
             &cutlog::now(),
         );
+        line.local.note = note.trim().to_string();
         for (force, result) in squares {
             let r = runs
                 .iter()

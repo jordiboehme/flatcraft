@@ -30,7 +30,7 @@ fn machine_id(s: &Session) -> String {
         .clone()
 }
 
-/// A square cut on adhesive vinyl at force 12 and rated thumbs up: "Your
+/// A square cut on adhesive vinyl at force 12 and rated worked: "Your
 /// setting" is force 12 from then on.
 fn cut_and_rate(d: &Dirs) -> Session {
     let mut s = session(d);
@@ -43,7 +43,7 @@ fn cut_and_rate(d: &Dirs) -> Session {
     run(&mut s, "job.set_overrides", json!({ "force": 12 }));
     run(&mut s, "job.send", json!({}));
     let entry = s.cut_log().entries.last().unwrap().id.clone();
-    s.record_thumbs(&entry, true, "crisp").unwrap();
+    common::rate_all(&mut s, &entry, true, "crisp").unwrap();
     s
 }
 
@@ -251,16 +251,15 @@ fn own_cuts_that_contradict_each_other_say_so() {
     // The same force again, too shallow this time.
     run(&mut s, "job.send", json!({}));
     let entry = s.cut_log().entries.last().unwrap().id.clone();
-    s.record_thumbs(&entry, false, "").unwrap();
-    // A thumbs down writes "other": that never disagrees. Rewrite it as
-    // too shallow, as the full rating of plan 2 will.
-    let path = d.config.path().join(flatcraft_engine::cutlog::FILE);
-    let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(
-        &path,
-        text.replace("\"result\":\"other\"", "\"result\":\"too_shallow\""),
-    )
-    .unwrap();
+    // It did not cut through.
+    let block = flatcraft_engine::materials::StepAnswer {
+        step: 0,
+        through: flatcraft_engine::materials::Through::No,
+        backing: None,
+        something_else: false,
+        blade_depth: None,
+    };
+    s.record_rating(&entry, &[block], "", false).unwrap();
     let got = agent(
         &mut s,
         "materials.get",
@@ -515,7 +514,11 @@ fn job_history_shows_result_lines_without_the_machine_id() {
     let mut s = cut_and_rate(&d);
     let h = agent(&mut s, "job.history", json!({})).unwrap();
     let e = &h["entries"][0];
-    assert_eq!(e["rating"]["worked"], true);
+    assert_eq!(
+        e["rating"]["steps"],
+        json!([{ "step": 0, "result": "worked" }])
+    );
+    assert_eq!(e["rating"]["note"], "crisp");
     assert_eq!(e["cut_intent"], "kiss");
     assert!(e["blade"].is_string(), "{e}");
     assert!(e["steps"][0]["blade"].is_string(), "{e}");

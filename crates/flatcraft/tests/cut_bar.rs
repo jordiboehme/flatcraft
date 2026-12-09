@@ -1649,6 +1649,7 @@ fn the_passes_field_reads_the_pool_of_the_steps_blade_setting() {
                 passes: 2,
                 blade_depth: Some(1),
             },
+            flatcraft_engine::materials::SaveFrom::Job { force_typed: false },
         )
         .unwrap();
     let id = {

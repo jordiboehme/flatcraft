@@ -459,7 +459,13 @@ fn deleting_names_the_fallback_and_keeps_records() {
         .new_material(product("Glitter vinyl", "Sparkle", VINYL))
         .unwrap();
     run(&mut s, "job.set_material", json!({ "id": id }));
-    s.save_as_my_setting(&id, &m, GOOD).unwrap();
+    s.save_as_my_setting(
+        &id,
+        &m,
+        GOOD,
+        flatcraft_engine::materials::SaveFrom::Job { force_typed: false },
+    )
+    .unwrap();
     run(&mut s, "job.send", json!({}));
     let entry = s.cut_log().entries.last().unwrap().clone();
     assert_eq!(entry.steps[0].material_type, VINYL);
@@ -549,7 +555,13 @@ fn link_and_unlink() {
     let own = s
         .new_material(product("ORACAL 651 from the shop", "ORAFOL", VINYL))
         .unwrap();
-    s.save_as_my_setting(&own, &m, GOOD).unwrap();
+    s.save_as_my_setting(
+        &own,
+        &m,
+        GOOD,
+        flatcraft_engine::materials::SaveFrom::Job { force_typed: false },
+    )
+    .unwrap();
     s.set_notes(&own, "Mine.").unwrap();
     let active =
         |s: &Session, id: &str| matches!(s.your_setting(id, &m, None), SettingState::Active(_));

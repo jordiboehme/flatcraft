@@ -51,6 +51,8 @@ pub struct JobContext {
     /// on this machine and no force was typed
     /// ([`materials::invented_values`]). They are never saved.
     pub invented: bool,
+    /// The person typed the active step's force.
+    pub force_typed: bool,
 }
 
 /// What the panel shows for the selected material.
@@ -890,12 +892,15 @@ fn cut_row(ui: &mut Ui, p: &Panel, c: &CutPoint, t: &Tokens, out: &mut Vec<Do>) 
                     text::SAVE_CUT_HINT,
                     why.as_deref(),
                 ) {
-                    out.push(Do::SaveCut(CutValues {
-                        speed: c.raw.speed,
-                        force: c.raw.force,
-                        passes: c.raw.passes,
-                        blade_depth: c.blade_depth,
-                    }));
+                    out.push(Do::SaveCut(
+                        CutValues {
+                            speed: c.raw.speed,
+                            force: c.raw.force,
+                            passes: c.raw.passes,
+                            blade_depth: c.blade_depth,
+                        },
+                        record_id.clone(),
+                    ));
                 }
             }
         }

@@ -3,7 +3,8 @@
 //! result lines (own records) with every fact a later exporter needs.
 
 use flatcraft_device::ProfileStore;
-use flatcraft_engine::cutlog::{self, LADDER_LATER, PEN_NOT_RATED, Target};
+use flatcraft_engine::cutlog::{self, PEN_NOT_RATED, Target};
+use flatcraft_engine::materials::{Backing, StepAnswer, Through};
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::registry;
 use flatcraft_engine::session::{CommandError, Origin, Session};
@@ -57,6 +58,45 @@ fn ready(dir: &tempfile::TempDir) -> Session {
 
 fn log_text(dir: &tempfile::TempDir) -> String {
     std::fs::read_to_string(dir.path().join(cutlog::FILE)).unwrap_or_default()
+}
+
+/// The answers for the step at `step`: all the way through with a clean
+/// backing (worked), or with `worked` false "Something else went wrong".
+fn answer(step: u32, worked: bool) -> StepAnswer {
+    StepAnswer {
+        step,
+        through: Through::Yes,
+        backing: Some(Backing::No),
+        something_else: !worked,
+        blade_depth: None,
+    }
+}
+
+/// Answers the two questions for every blade step of `entry` that they
+/// ask about (see [`answer`]).
+fn rate_all(s: &mut Session, entry: &str, worked: bool, note: &str) -> Result<(), String> {
+    let blocks: Vec<StepAnswer> = s
+        .cut_log()
+        .get(entry)
+        .map(|e| {
+            (0..e.steps.len())
+                .filter(|i| {
+                    e.steps[*i].tool == flatcraft_core::document::Tool::Blade && !e.of_a_ladder(*i)
+                })
+                .map(|i| answer(i as u32, worked))
+                .collect()
+        })
+        .unwrap_or_default();
+    s.record_rating(entry, &blocks, note, false).map(|_| ())
+}
+
+/// The result of each rated step of `entry`.
+fn results(s: &Session, entry: &str) -> Vec<(u32, CutResult)> {
+    s.cut_log()
+        .get(entry)
+        .and_then(|e| e.rating.clone())
+        .map(|r| r.steps)
+        .unwrap_or_default()
 }
 
 #[test]
@@ -123,23 +163,23 @@ fn a_send_that_fails_appends_nothing() {
 }
 
 #[test]
-fn the_person_rates_with_the_thumbs_and_the_newest_rating_counts() {
+fn the_newest_rating_of_a_step_counts() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = ready(&dir);
     run(&mut s, "job.send", json!({}));
     let id = s.cut_log().entries[0].id.clone();
-    s.record_thumbs(&id, false, "did not cut through").unwrap();
-    s.record_thumbs(&id, true, "force 14 did it").unwrap();
+    rate_all(&mut s, &id, false, "did not cut through").unwrap();
+    rate_all(&mut s, &id, true, "force 14 did it").unwrap();
     let log = cutlog::read(dir.path());
     let r = log.entries[0].rating.as_ref().unwrap();
-    assert!(r.worked);
+    assert_eq!(r.steps, [(0, CutResult::Worked)]);
     assert_eq!(r.note, "force 14 did it");
-    assert!(s.cut_log().entries[0].rating.as_ref().unwrap().worked);
+    assert_eq!(results(&s, &id), [(0, CutResult::Worked)]);
     // The re-rating replaced the first one.
     assert_eq!(log.records().len(), 1);
     // Append-only: the cut line and both result lines are all there.
     assert_eq!(log_text(&dir).lines().count(), 3);
-    assert!(s.record_thumbs("nope", true, "").is_err());
+    assert!(rate_all(&mut s, "nope", true, "").is_err());
     assert_eq!(log_text(&dir).lines().count(), 3);
 }
 
@@ -159,7 +199,7 @@ fn last_time_prefers_the_newest_rated_cut() {
             .id,
         second
     );
-    s.record_thumbs(&first, true, "").unwrap();
+    rate_all(&mut s, &first, true, "").unwrap();
     assert_eq!(
         s.cut_log()
             .last_time("adhesive-vinyl-permanent")
@@ -210,13 +250,16 @@ fn agents_read_the_history_newest_first() {
     );
     run(&mut s, "job.send", json!({}));
     let first = s.cut_log().entries[0].id.clone();
-    s.record_thumbs(&first, true, "clean").unwrap();
+    rate_all(&mut s, &first, true, "clean").unwrap();
     let before = log_text(&dir);
     let h = s.execute("job.history", json!({}), Origin::Agent).unwrap();
     let entries = h["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0]["material_id"], "cardstock-light");
-    assert_eq!(entries[1]["rating"]["worked"], true);
+    assert_eq!(
+        entries[1]["rating"]["steps"],
+        json!([{ "step": 0, "result": "worked" }])
+    );
     assert_eq!(entries[1]["rating"]["note"], "clean");
     assert_eq!(entries[0]["rating"], Value::Null);
     let h = s
@@ -415,7 +458,7 @@ fn a_large_log_is_compacted_and_keeps_rated_and_recent_cuts() {
     let log = cutlog::read(dir.path());
     assert_eq!(log.diagnostics, Vec::<String>::new());
     let old = log.get("old-rated").expect("a rated cut survives");
-    assert!(old.rating.as_ref().unwrap().worked);
+    assert_eq!(old.rating.as_ref().unwrap().steps, [(0, CutResult::Worked)]);
     assert_eq!(log.records().len(), 1, "the superseded rating went");
     let file = log_text(&dir);
     assert!(!file.contains("\"outcome\""), "the old thumbs' line went");
@@ -643,7 +686,7 @@ fn a_sent_force_ladder_logs_its_runs_with_the_ladder() {
     assert!(e.blade_depth.is_some());
 }
 
-// The thumbs write result lines.
+// A rating writes result lines.
 
 /// The newest entry of the log.
 fn newest(s: &Session) -> cutlog::CutEntry {
@@ -664,7 +707,7 @@ fn second_step(s: &mut Session) -> u64 {
 }
 
 #[test]
-fn a_thumbs_record_keeps_every_fact() {
+fn a_rating_record_keeps_every_fact() {
     let dir = tempfile::tempdir().unwrap();
     // A new blade went in: the record keeps the blade's age as a band.
     let out = dir.path().join("output");
@@ -680,7 +723,7 @@ fn a_thumbs_record_keeps_every_fact() {
     run(&mut s, "job.set_material", json!({ "id": "copy-paper" }));
     run(&mut s, "job.send", json!({}));
     let e = newest(&s);
-    s.record_thumbs(&e.id, true, "  clean edges ").unwrap();
+    rate_all(&mut s, &e.id, true, "  clean edges ").unwrap();
     let log = s.cut_log();
     assert_eq!(log.records().len(), 1);
     let own = &log.records()[0];
@@ -712,7 +755,7 @@ fn a_thumbs_record_keeps_every_fact() {
     assert_eq!(r.cut[0].result, CutResult::Worked);
     assert_eq!(
         (r.cut[0].through.as_str(), r.cut[0].backing.as_str()),
-        ("", "")
+        ("yes", "no")
     );
     // The local part: the person's machine, the entry and step, the time.
     let l = &own.local;
@@ -765,7 +808,7 @@ fn each_step_keeps_its_own_facts() {
     assert_eq!(log.diagnostics, Vec::<String>::new());
     let id = log.entries[0].id.clone();
 
-    s.record_thumbs(&id, true, "").unwrap();
+    rate_all(&mut s, &id, true, "").unwrap();
     let log = s.cut_log();
     let records: Vec<_> = log.records().iter().map(|o| &o.record).collect();
     assert_eq!(records.len(), 3);
@@ -803,7 +846,7 @@ fn each_step_keeps_its_own_facts() {
 }
 
 #[test]
-fn a_thumbs_up_is_your_setting_at_the_very_next_resolve() {
+fn a_worked_rating_is_your_setting_at_the_very_next_resolve() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = ready(&dir);
     let resolved = |s: &Session| {
@@ -815,7 +858,7 @@ fn a_thumbs_up_is_your_setting_at_the_very_next_resolve() {
     assert_ne!(before.force, 12);
     run(&mut s, "job.send", json!({}));
     let id = newest(&s).id;
-    s.record_thumbs(&id, true, "").unwrap();
+    rate_all(&mut s, &id, true, "").unwrap();
     let after = resolved(&s);
     assert_eq!(after.source, ValueSource::Setting);
     assert_eq!(after.force, 12);
@@ -839,7 +882,7 @@ fn a_rating_on_an_export_machine_is_kept_but_never_fitted() {
         s.cut_log().to_rate("copy-paper").map(|e| e.id.as_str()),
         Some("cricut-1")
     );
-    s.record_thumbs("cricut-1", true, "").unwrap();
+    rate_all(&mut s, "cricut-1", true, "").unwrap();
     let log = s.cut_log();
     assert_eq!(log.records().len(), 1, "the rating is kept");
     assert_eq!(log.records()[0].record.machine, "");
@@ -856,13 +899,13 @@ fn a_rating_on_an_export_machine_is_kept_but_never_fitted() {
     // The same rating on the Cameo 2 counts.
     run(&mut s, "job.send", json!({}));
     let id = newest(&s).id;
-    s.record_thumbs(&id, true, "").unwrap();
+    rate_all(&mut s, &id, true, "").unwrap();
     let fit = s.suggestion("copy-paper", None, &cameo, None).unwrap();
     assert_eq!(fit.counts.own, 1);
 }
 
 #[test]
-fn thumbs_up_writes_one_worked_line_per_blade_step() {
+fn a_rating_writes_one_line_per_blade_step() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = ready(&dir);
     let two = second_step(&mut s);
@@ -870,7 +913,7 @@ fn thumbs_up_writes_one_worked_line_per_blade_step() {
     run(&mut s, "job.send", json!({}));
     let e = newest(&s);
     assert_eq!(e.steps.len(), 2);
-    s.record_thumbs(&e.id, true, "").unwrap();
+    rate_all(&mut s, &e.id, true, "").unwrap();
     let log = s.cut_log();
     let lines: Vec<_> = log
         .records()
@@ -884,22 +927,25 @@ fn thumbs_up_writes_one_worked_line_per_blade_step() {
             (Some(1), 15, CutResult::Worked)
         ]
     );
-    assert!(log.get(&e.id).unwrap().rating.as_ref().unwrap().worked);
+    assert_eq!(
+        results(&s, &e.id),
+        [(0, CutResult::Worked), (1, CutResult::Worked)]
+    );
     // Rated again: still one line per step.
-    s.record_thumbs(&e.id, true, "again").unwrap();
+    rate_all(&mut s, &e.id, true, "again").unwrap();
     assert_eq!(s.cut_log().records().len(), 2);
 }
 
 #[test]
-fn thumbs_down_writes_other_and_never_ends_a_setting() {
+fn something_else_writes_other_and_never_ends_a_setting() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = ready(&dir);
     run(&mut s, "job.send", json!({}));
     let first = newest(&s).id;
-    s.record_thumbs(&first, true, "").unwrap();
+    rate_all(&mut s, &first, true, "").unwrap();
     run(&mut s, "job.send", json!({}));
     let second = newest(&s).id;
-    s.record_thumbs(&second, false, "the mat slipped").unwrap();
+    rate_all(&mut s, &second, false, "the mat slipped").unwrap();
     let log = s.cut_log();
     let down = log
         .records()
@@ -909,7 +955,7 @@ fn thumbs_down_writes_other_and_never_ends_a_setting() {
     assert_eq!(down.record.cut[0].result, CutResult::Other);
     assert_eq!(down.record.cut[0].force, 12);
     let r = log.get(&second).unwrap().rating.as_ref().unwrap();
-    assert!(!r.worked);
+    assert_eq!(r.steps, [(0, CutResult::Other)]);
     assert_eq!(r.note, "the mat slipped");
     // "Other" never ends the setting the first cut made.
     let doc = &s.doc().document;
@@ -918,7 +964,7 @@ fn thumbs_down_writes_other_and_never_ends_a_setting() {
 }
 
 #[test]
-fn pen_steps_and_ladder_entries_get_no_line() {
+fn pen_steps_and_ladder_runs_get_no_line() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = ready(&dir);
     // Step 1 draws with the pen, step 2 cuts.
@@ -927,10 +973,16 @@ fn pen_steps_and_ladder_entries_get_no_line() {
     run(&mut s, "job.send", json!({}));
     let e = newest(&s);
     assert_eq!(e.steps[0].tool, flatcraft_core::document::Tool::Pen);
-    s.record_thumbs(&e.id, true, "").unwrap();
+    rate_all(&mut s, &e.id, true, "").unwrap();
     let steps: Vec<_> = s.cut_log().records().iter().map(|r| r.local.step).collect();
     assert_eq!(steps, [Some(1)], "only the blade step");
-    // A force ladder gets no line from the thumbs.
+    // The pen step cannot be rated with the two questions.
+    assert_eq!(
+        s.record_rating(&e.id, &[answer(0, true)], "", false),
+        Err(PEN_NOT_RATED.to_string())
+    );
+    // A force ladder's runs are rated in its grid, never with the two
+    // questions.
     run(&mut s, "steps.set", json!({ "id": 1, "tool": "blade" }));
     run(
         &mut s,
@@ -939,17 +991,23 @@ fn pen_steps_and_ladder_entries_get_no_line() {
     );
     run(&mut s, "job.send", json!({ "name": "ladder" }));
     let ladder = newest(&s);
-    assert!(ladder.steps.iter().any(|st| st.ladder.is_some()));
+    let run_at = ladder
+        .steps
+        .iter()
+        .position(|st| st.ladder.is_some())
+        .unwrap();
+    assert!(ladder.of_a_ladder(run_at));
+    assert!(ladder.rateable().is_ok(), "a ladder can be rated");
     let before = log_text(&dir);
-    assert_eq!(
-        s.record_thumbs(&ladder.id, true, ""),
-        Err(LADDER_LATER.to_string())
+    assert!(
+        s.record_rating(&ladder.id, &[answer(run_at as u32, true)], "", false)
+            .is_err()
     );
     assert_eq!(log_text(&dir), before);
 }
 
 #[test]
-fn entries_thumbs_cannot_rate_are_never_offered_for_rating() {
+fn pen_only_entries_are_never_offered_for_rating() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = ready(&dir);
     run(&mut s, "job.send", json!({}));
@@ -958,7 +1016,7 @@ fn entries_thumbs_cannot_rate_are_never_offered_for_rating() {
     run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
     run(&mut s, "job.send", json!({}));
     let pen = newest(&s);
-    assert_eq!(pen.thumbs_rateable(), Err(PEN_NOT_RATED));
+    assert_eq!(pen.rateable(), Err(PEN_NOT_RATED));
     let log = s.cut_log();
     assert_eq!(
         log.to_rate("adhesive-vinyl-permanent").unwrap().id,
@@ -967,11 +1025,11 @@ fn entries_thumbs_cannot_rate_are_never_offered_for_rating() {
     );
     let before = log_text(&dir);
     assert_eq!(
-        s.record_thumbs(&pen.id, true, ""),
+        rate_all(&mut s, &pen.id, true, ""),
         Err(PEN_NOT_RATED.to_string())
     );
     assert_eq!(log_text(&dir), before);
-    // A force ladder: skipped too, with its own reason.
+    // A force ladder is offered: its grid rates it.
     run(&mut s, "steps.set", json!({ "id": 1, "tool": "blade" }));
     run(
         &mut s,
@@ -980,15 +1038,11 @@ fn entries_thumbs_cannot_rate_are_never_offered_for_rating() {
     );
     run(&mut s, "job.send", json!({ "name": "ladder" }));
     let ladder = newest(&s);
-    assert_eq!(ladder.thumbs_rateable(), Err(LADDER_LATER));
+    assert_eq!(ladder.rateable(), Ok(()));
     let log = s.cut_log();
-    assert_ne!(
+    assert_eq!(
         log.to_rate(&ladder.material_id).map(|e| e.id.as_str()),
         Some(ladder.id.as_str())
-    );
-    assert_eq!(
-        s.record_thumbs(&ladder.id, true, ""),
-        Err(LADDER_LATER.to_string())
     );
 }
 
@@ -1040,17 +1094,17 @@ fn last_good_is_the_newest_entry_with_a_worked_primary_step() {
     }
     const M: &str = "adhesive-vinyl-permanent";
     assert!(s.cut_log().last_good(M).is_none());
-    s.record_thumbs(&ids[0], true, "").unwrap();
-    s.record_thumbs(&ids[1], false, "").unwrap();
-    // The newest worked one; a thumbs down and an unrated cut are not.
+    rate_all(&mut s, &ids[0], true, "").unwrap();
+    rate_all(&mut s, &ids[1], false, "").unwrap();
+    // The newest worked one; a cut rated other and an unrated cut are not.
     assert_eq!(s.cut_log().last_good(M).unwrap().id, ids[0]);
-    s.record_thumbs(&ids[1], true, "").unwrap();
+    rate_all(&mut s, &ids[1], true, "").unwrap();
     assert_eq!(s.cut_log().last_good(M).unwrap().id, ids[1]);
     // A job whose primary step is a pen is never the last good cut.
     second_step(&mut s);
     run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
     run(&mut s, "job.send", json!({}));
     let pen_first = newest(&s).id;
-    s.record_thumbs(&pen_first, true, "").unwrap();
+    rate_all(&mut s, &pen_first, true, "").unwrap();
     assert_eq!(s.cut_log().last_good(M).unwrap().id, ids[1]);
 }

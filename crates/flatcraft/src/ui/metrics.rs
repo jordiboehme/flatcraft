@@ -39,6 +39,9 @@ pub const ROW_GAP: f32 = ROW - CONTROL;
 /// The tallest a field of several lines grows (the Text section's
 /// Words) before it scrolls: four rows.
 pub const LINES_FIELD_MAX_H: f32 = 4.0 * ROW;
+/// The most the questions and grids of "How did it go?" take before they
+/// scroll: a cut of several steps or a long force ladder.
+pub const RATING_MAX_H: f32 = 16.0 * ROW;
 /// The width of the font picker: a side panel's content.
 pub const FONT_PICKER_W: f32 = RIGHT_PANEL_W - 2.0 * PANEL_PAD_X;
 /// The most height of the font picker's list: ten rows.

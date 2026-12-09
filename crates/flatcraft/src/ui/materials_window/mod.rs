@@ -651,6 +651,7 @@ fn job_context(
             blade_depth: materials::step_depth(st, &m),
         },
         invented: materials::invented_values(st, &m),
+        force_typed: st.force.is_some(),
     })
 }
 
@@ -671,8 +672,9 @@ enum Do {
     /// "Save as my setting": the active step's values for the selected
     /// material on the window's machine.
     SaveSetting,
-    /// "Save as my setting" on a worked ladder square: its values.
-    SaveCut(CutValues),
+    /// "Save as my setting" on a worked ladder square: its values and the
+    /// own record that holds it (the fit counts that cut once).
+    SaveCut(CutValues, String),
     /// "Cut a force ladder", or "Narrow it down" with `narrow`.
     ForceLadder {
         narrow: bool,
@@ -1420,16 +1422,20 @@ impl FlatCraftApp {
                 }
                 Do::SaveSetting => {
                     if let (Some(j), Some(m), Some((id, name))) = (&job, &f.machine, &shown) {
-                        let r = lock(&self.session).save_as_my_setting(id, m, j.values);
+                        let from = materials::SaveFrom::Job {
+                            force_typed: j.force_typed,
+                        };
+                        let r = lock(&self.session).save_as_my_setting(id, m, j.values, from);
                         actions.push(match r {
                             Ok(_) => Action::Info(text::saved_setting(name)),
                             Err(e) => Action::Error(e),
                         });
                     }
                 }
-                Do::SaveCut(v) => {
+                Do::SaveCut(v, record) => {
                     if let (Some(m), Some((id, name))) = (&f.machine, &shown) {
-                        let r = lock(&self.session).save_as_my_setting(id, m, v);
+                        let from = materials::SaveFrom::Cut { record };
+                        let r = lock(&self.session).save_as_my_setting(id, m, v, from);
                         actions.push(match r {
                             Ok(_) => Action::Info(text::saved_setting(name)),
                             Err(e) => Action::Error(e),

@@ -13,6 +13,7 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::jobs_window as jw;
 use flatcraft::ui::machines_panel as panel;
+use flatcraft::ui::outcome;
 use flatcraft::ui::start_check;
 use flatcraft_core::document::CutStrategy;
 use flatcraft_device::PresetInfo;
@@ -245,7 +246,7 @@ fn entry(id: &str, document: &str, target: Target, end: JobEnd, date: &str) -> C
         machine_id: None,
         machine: Some("Cameo in the attic".into()),
         end: Some(end),
-        // One blade step: a cut the thumbs can rate.
+        // One blade step: a cut that can be rated.
         steps: vec![LoggedStep {
             name: "Step 1".into(),
             tool: flatcraft_core::document::Tool::Blade,
@@ -589,10 +590,7 @@ fn rate_opens_the_outcome_dialog_for_that_job() {
             "2026-11-03T10:00:00Z",
         ),
     );
-    s.lock()
-        .unwrap()
-        .record_thumbs("u3", true, "clean")
-        .unwrap();
+    rate_worked(&s, "u3", "clean");
     log(
         &dir,
         &entry(
@@ -625,13 +623,13 @@ fn rate_opens_the_outcome_dialog_for_that_job() {
     // Newest first: Second cut, then First cut. The lower one is First.
     assert!(top_of(&h, "Second cut") < top_of(&h, "First cut"));
     assert!((rate[1].rect().center().y - top_of(&h, "First cut")).abs() < jw::ROW_H);
-    // The rated one shows its verdict.
-    assert!(shown(&h, "Good"));
+    // The rated one shows its result in a word.
+    assert!(shown(&h, "Worked"));
     rate[1].click();
     h.run_plan();
     let open = app(&h).ui.outcome.as_ref().expect("How did it go? opens");
     assert_eq!(open.entry, "u1");
-    h.get_by_role_and_label(Role::Button, "It went well");
+    h.get_by_label(outcome::THROUGH_Q);
     // The jobs list stays open below it.
     assert!(app(&h).ui.jobs.open);
     // Escape closes the question, not the list.
@@ -643,15 +641,15 @@ fn rate_opens_the_outcome_dialog_for_that_job() {
     in_window(&h, Some(Role::Button), jw::RATE)[0].click();
     h.run_plan();
     assert_eq!(app(&h).ui.outcome.as_ref().unwrap().entry, "u2");
-    h.get_by_role_and_label(Role::Button, "It went well")
+    h.get_by_role_and_label(Role::RadioButton, outcome::THROUGH_NO)
         .click();
     h.run_plan();
     h.root()
         .children_recursive()
         .filter(|n| n.accesskit_node().role() == Role::Dialog)
-        .find(|d| d.query_by_label("It went well").is_some())
+        .find(|d| d.query_by_label(outcome::THROUGH_Q).is_some())
         .expect("the question is open")
-        .get_by_role_and_label(Role::Button, "Save")
+        .get_by_role_and_label(Role::Button, outcome::SAVE)
         .click();
     h.run_plan();
     assert!(app(&h).ui.outcome.is_none());
@@ -719,12 +717,13 @@ fn test_jobs_have_no_rate() {
     assert!(shown(&h, "Real cut"));
 }
 
-/// A cut on a plotter that only drew with the pen, and a force ladder,
-/// offer no Rate: their rating cells say why.
+/// A cut on a plotter that only drew with the pen offers no Rate: its
+/// rating cell says why. A force ladder offers Rate (its grid rates it),
+/// and once rated its cell reads "Rated", with the squares in its card.
 #[test]
-fn pen_and_ladder_jobs_say_why_they_are_not_rated() {
+fn a_pen_job_says_why_it_is_not_rated_and_a_ladder_is_rated() {
     let dir = tempfile::tempdir().unwrap();
-    let (_s, mut h) = plain_window(&dir, |a| a);
+    let (s, mut h) = plain_window(&dir, |a| a);
     let mut pen = entry(
         "p1",
         "Pen drawing",
@@ -749,20 +748,39 @@ fn pen_and_ladder_jobs_say_why_they_are_not_rated() {
     log(&dir, &ladder);
     app_mut(&mut h).ui.jobs.show();
     h.run_plan();
+    assert_eq!(
+        in_window(&h, Some(Role::Button), jw::RATE).len(),
+        1,
+        "the ladder"
+    );
+    assert_eq!(
+        in_window(&h, None, jw::NOT_RATED).len(),
+        1,
+        "the pen drawing"
+    );
+    in_window(&h, None, jw::NOT_RATED)[0].hover();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(cutlog::PEN_NOT_RATED)
+            .next()
+            .is_some(),
+        "the card says why"
+    );
+    s.lock()
+        .unwrap()
+        .record_ladder(
+            "l1",
+            0,
+            &[(10, Some(flatcraft_materials::record::CutResult::Worked))],
+            "",
+        )
+        .unwrap();
+    app_mut(&mut h).ui.jobs.open = false;
+    h.run_plan();
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
     assert!(in_window(&h, Some(Role::Button), jw::RATE).is_empty());
-    assert_eq!(in_window(&h, None, jw::NOT_RATED).len(), 2);
-    // Newest first: the ladder, then the pen drawing.
-    for (i, why) in [cutlog::LADDER_LATER, cutlog::PEN_NOT_RATED]
-        .into_iter()
-        .enumerate()
-    {
-        in_window(&h, None, jw::NOT_RATED)[i].hover();
-        h.run_plan();
-        assert!(
-            h.query_all_by_label_contains(why).next().is_some(),
-            "the card says why: {why}"
-        );
-    }
+    assert!(shown(&h, "Rated"));
 }
 
 #[test]
@@ -930,7 +948,7 @@ fn progress_ticks_do_not_rebuild_the_rows() {
 }
 
 /// A "How did it go?" question about a cut on a plotter.
-fn question(dir: &tempfile::TempDir) -> flatcraft::ui::outcome::OutcomeDialog {
+fn question(dir: &tempfile::TempDir, s: &SharedSession) -> outcome::RatingDialog {
     let e = entry(
         "q1",
         "Held back cut",
@@ -939,16 +957,31 @@ fn question(dir: &tempfile::TempDir) -> flatcraft::ui::outcome::OutcomeDialog {
         "2026-11-01T10:00:00Z",
     );
     log(dir, &e);
-    flatcraft::ui::outcome::OutcomeDialog::about(&e)
+    outcome::RatingDialog::about(&e, &s.lock().unwrap()).unwrap()
+}
+
+/// Rates the one step of `entry`: all the way through, a clean backing.
+fn rate_worked(s: &SharedSession, entry: &str, note: &str) {
+    let block = flatcraft_engine::materials::StepAnswer {
+        step: 0,
+        through: flatcraft_engine::materials::Through::Yes,
+        backing: Some(flatcraft_engine::materials::Backing::No),
+        something_else: false,
+        blade_depth: None,
+    };
+    s.lock()
+        .unwrap()
+        .record_rating(entry, &[block], note, false)
+        .unwrap();
 }
 
 #[test]
 fn a_held_back_question_opens_over_the_jobs_list() {
     let dir = tempfile::tempdir().unwrap();
-    let (_s, mut h) = plain_window(&dir, |a| a);
+    let (s, mut h) = plain_window(&dir, |a| a);
     app_mut(&mut h).ui.jobs.show();
     h.run_plan();
-    let q = question(&dir);
+    let q = question(&dir, &s);
     app_mut(&mut h).ui.outcome_next.push_back(q);
     h.run_plan();
     assert_eq!(
@@ -957,17 +990,17 @@ fn a_held_back_question_opens_over_the_jobs_list() {
         "the question opens with the list open"
     );
     assert!(app(&h).ui.jobs.open);
-    h.get_by_role_and_label(Role::Button, "It went well");
+    h.get_by_label(outcome::THROUGH_Q);
 }
 
 #[test]
 fn a_held_back_question_waits_for_manage_or_stop_with_the_list_behind() {
     let dir = tempfile::tempdir().unwrap();
-    let (_s, mut h) = plain_window(&dir, |a| a);
+    let (s, mut h) = plain_window(&dir, |a| a);
     app_mut(&mut h).ui.jobs.show();
     app_mut(&mut h).ui.manage.show();
     h.run_plan();
-    let q = question(&dir);
+    let q = question(&dir, &s);
     app_mut(&mut h).ui.outcome_next.push_back(q.clone());
     h.run_plan();
     assert!(app(&h).ui.outcome.is_none(), "not over Manage machines");

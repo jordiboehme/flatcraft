@@ -55,11 +55,13 @@ const COMPACT_TO_BYTES: u64 = 4 * 1024 * 1024;
 const KEEP_PER_MATERIAL: usize = 500;
 
 /// How the person rated a cut, merged in from its result lines when the
-/// log is read.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Rating {
-    /// Every result line of the entry has a worked cut (thumbs up).
-    pub worked: bool,
+/// log is read: the result of each rated step, and the note.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntryRating {
+    /// `(index in the entry's steps, result)`, by step. A rated force
+    /// ladder gives one pair per rated square, with the index of that
+    /// square's run; skipped squares give none.
+    pub steps: Vec<(u32, CutResult)>,
     /// A few words on it, maybe empty.
     pub note: String,
 }
@@ -138,8 +140,9 @@ pub const TEST_NOT_RATED: &str =
 /// Why a job that only drew with the pen cannot be rated.
 pub const PEN_NOT_RATED: &str = "This job only drew with the pen, so there is no cut to rate.";
 
-/// Why a force ladder cannot be rated with the thumbs yet.
-pub const LADDER_LATER: &str = "Rating a force ladder comes with the next FlatCraft. For now look at the squares and pick the best force.";
+/// Why a job that did not finish cannot be rated.
+pub const NOT_DONE_NOT_RATED: &str =
+    "This job did not finish, so its cut cannot be rated. Send it again and rate that one.";
 
 /// The size of a job.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -212,7 +215,7 @@ pub struct CutEntry {
     /// How it went: merged in from the result lines when the log is read,
     /// never written in this line.
     #[serde(skip)]
-    pub rating: Option<Rating>,
+    pub rating: Option<EntryRating>,
 }
 
 /// One line of the log file.
@@ -270,11 +273,19 @@ impl CutEntry {
         !self.is_calibration() && !self.is_test()
     }
 
-    /// Whether the thumbs can rate this entry: it needs a blade step
-    /// ([`PEN_NOT_RATED`]) and no force ladder run ([`LADDER_LATER`]).
-    pub fn thumbs_rateable(&self) -> Result<(), &'static str> {
-        if self.steps.iter().any(|s| s.ladder.is_some()) {
-            return Err(LADDER_LATER);
+    /// Whether the person can rate this entry: a cut of a design that
+    /// ended done, with at least one blade step ([`PEN_NOT_RATED`]
+    /// otherwise). Calibration cuts and test machine jobs say why
+    /// themselves ([`CALIBRATION_NOT_RATED`], [`TEST_NOT_RATED`]).
+    pub fn rateable(&self) -> Result<(), &'static str> {
+        if self.is_calibration() {
+            return Err(CALIBRATION_NOT_RATED);
+        }
+        if self.is_test() {
+            return Err(TEST_NOT_RATED);
+        }
+        if self.end != Some(JobEnd::Done) {
+            return Err(NOT_DONE_NOT_RATED);
         }
         if !self
             .steps
@@ -284,6 +295,21 @@ impl CutEntry {
             return Err(PEN_NOT_RATED);
         }
         Ok(())
+    }
+
+    /// The step at `index` is a run of a force ladder, or the rest of a
+    /// step that cut one (the pattern's other lines): its squares are
+    /// rated in the ladder's grid, never with the two questions.
+    pub fn of_a_ladder(&self, index: usize) -> bool {
+        let Some(step) = self.steps.get(index) else {
+            return false;
+        };
+        step.ladder.is_some()
+            || step.step_id.is_some_and(|id| {
+                self.steps
+                    .iter()
+                    .any(|s| s.ladder.is_some() && s.step_id == Some(id))
+            })
     }
 }
 
@@ -299,12 +325,13 @@ impl CutLog {
     }
 
     /// The cut "Rate the cut of ..." asks about for this material: the
-    /// newest design cut nobody rated yet that the thumbs can rate
-    /// ([`CutEntry::thumbs_rateable`]).
+    /// newest design cut nobody rated yet that can be rated
+    /// ([`CutEntry::rateable`]).
     pub fn to_rate(&self, material_id: &str) -> Option<&CutEntry> {
-        self.entries.iter().rev().find(|e| {
-            e.design_cut_with(material_id) && e.rating.is_none() && e.thumbs_rateable().is_ok()
-        })
+        self.entries
+            .iter()
+            .rev()
+            .find(|e| e.design_cut_with(material_id) && e.rating.is_none() && e.rateable().is_ok())
     }
 
     /// The newest design cut with this material whose primary step (step
@@ -335,7 +362,8 @@ impl CutLog {
     }
 
     /// The design cut the Job card recalls for this material: the newest
-    /// with a rating, else the newest.
+    /// with a rated step of the design (a rated force ladder alone is not
+    /// one: its squares are tries, not the cut), else the newest.
     pub fn last_time(&self, material_id: &str) -> Option<&CutEntry> {
         let mut with_material = self
             .entries
@@ -343,7 +371,13 @@ impl CutLog {
             .rev()
             .filter(|e| e.design_cut_with(material_id));
         let newest = with_material.clone().next();
-        with_material.find(|e| e.rating.is_some()).or(newest)
+        with_material
+            .find(|e| {
+                e.rating
+                    .as_ref()
+                    .is_some_and(|r| r.steps.iter().any(|(i, _)| !e.of_a_ladder(*i as usize)))
+            })
+            .or(newest)
     }
 }
 
@@ -499,21 +533,44 @@ pub fn read(config_dir: &Path) -> CutLog {
         log.plain_diagnostics.push(text);
     }
     // Each entry's rating, from its result lines.
-    let mut ratings: std::collections::HashMap<&str, Rating> = Default::default();
+    let mut ratings: std::collections::HashMap<&str, EntryRating> = Default::default();
     for r in &log.records {
-        let Some(entry) = r.local.entry.as_deref() else {
+        let (Some(entry), Some(step)) = (r.local.entry.as_deref(), r.local.step) else {
             continue;
         };
-        let worked =
-            !r.record.cut.is_empty() && r.record.cut.iter().all(|c| c.result == CutResult::Worked);
-        let rating = ratings.entry(entry).or_insert(Rating {
-            worked: true,
+        let rating = ratings.entry(entry).or_insert(EntryRating {
+            steps: Vec::new(),
             note: String::new(),
         });
-        rating.worked &= worked;
+        let runs = log.entries.iter().find(|e| e.id == entry).map(|e| {
+            let first = e.steps.get(step as usize);
+            e.steps
+                .iter()
+                .enumerate()
+                .skip(step as usize)
+                .take_while(|(_, s)| {
+                    first.is_some_and(|f| s.ladder.is_some() && s.step_id == f.step_id)
+                })
+                .map(|(i, s)| (i as u32, s.force))
+                .collect::<Vec<_>>()
+        });
+        for c in &r.record.cut {
+            // A ladder square names the run of its force.
+            let at = match r.record.origin {
+                RecordOrigin::Ladder => runs
+                    .as_ref()
+                    .and_then(|runs| runs.iter().find(|(_, f)| *f == c.force))
+                    .map_or(step, |(i, _)| *i),
+                _ => step,
+            };
+            rating.steps.push((at, c.result));
+        }
         if !r.local.note.is_empty() {
             rating.note.clone_from(&r.local.note);
         }
+    }
+    for rating in ratings.values_mut() {
+        rating.steps.sort_by_key(|(i, _)| *i);
     }
     for e in &mut log.entries {
         e.rating = ratings.get(e.id.as_str()).cloned();

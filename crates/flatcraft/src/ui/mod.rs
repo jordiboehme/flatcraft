@@ -252,11 +252,11 @@ pub struct UiState {
     /// the unsaved-changes dialog asks about now.
     pub close_queue: Vec<u64>,
     /// The open "How did it go?" question about a cut.
-    pub outcome: Option<outcome::OutcomeDialog>,
+    pub outcome: Option<outcome::RatingDialog>,
     /// The "How did it go?" questions of cuts that just ended, oldest
     /// first: each opens once no other dialog is open (one dialog at a
     /// time), one after another.
-    pub outcome_next: std::collections::VecDeque<outcome::OutcomeDialog>,
+    pub outcome_next: std::collections::VecDeque<outcome::RatingDialog>,
     /// The start check before a knife moves, and the ones put off.
     pub start_check: start_check::StartChecks,
     /// The Machines panel and its indicator.
@@ -579,11 +579,16 @@ pub enum Action {
     /// Open the "It didn't cut right..." helper (Cut workspace, Help
     /// menu). From Home it goes to Cut first.
     Troubleshoot,
-    /// Record the person's answer about a cut in the cut log.
+    /// Record the person's answers about a cut in the cut log: the two
+    /// questions of each blade step (`blocks`), the rated squares of each
+    /// force ladder (`(first run, squares)`), the note and whether a new
+    /// blade went in. Not a command: only the person rates.
     RecordOutcome {
         entry: String,
-        verdict: outcome::Verdict,
+        blocks: Vec<flatcraft_engine::materials::StepAnswer>,
+        ladders: Vec<outcome::LadderAnswers>,
         note: String,
+        new_blade: bool,
     },
     /// Show this error as a toast.
     Error(String),
@@ -614,6 +619,9 @@ pub enum Action {
         name: String,
         machine: flatcraft_engine::machines::MachineId,
         values: flatcraft_engine::materials::CutValues,
+        /// The person typed the step's force (see
+        /// [`flatcraft_engine::materials::SaveFrom`]).
+        force_typed: bool,
     },
     /// A preset save or delete, or a folder pick, from the Settings window.
     Profiles(profiles_window::Request),
@@ -1458,6 +1466,69 @@ impl FlatCraftApp {
     }
 
     /// Folds the test cut cards of the materials whose send went through.
+    /// Saves the answers of "How did it go?" about the cut `entry`: the
+    /// blocks of the two questions, then the grid of each force ladder
+    /// that has a rated square. The toast says what came of it: "This is
+    /// your setting now" when a step worked. With only a ladder, the
+    /// new-blade tick marks the machine here (a rating with blocks marks
+    /// it itself). A part that fails says which.
+    fn record_outcome(
+        &mut self,
+        entry: &str,
+        blocks: &[flatcraft_engine::materials::StepAnswer],
+        ladders: &[outcome::LadderAnswers],
+        note: &str,
+        new_blade: bool,
+    ) {
+        let mut worked = false;
+        let mut saved = 0;
+        let mut failed: Vec<String> = Vec::new();
+        let mut warnings: Vec<String> = Vec::new();
+        {
+            let mut s = lock(&self.session);
+            if !blocks.is_empty() {
+                match s.record_rating(entry, blocks, note, new_blade) {
+                    Ok(r) => {
+                        saved += 1;
+                        worked = r.worked;
+                        warnings.extend(r.warning);
+                    }
+                    Err(e) => failed.push(format!("The answers were not saved: {e}")),
+                }
+            }
+            for (run, squares) in ladders {
+                // The note goes with the questions when there are some.
+                let note = if blocks.is_empty() { note } else { "" };
+                match s.record_ladder(entry, *run, squares, note) {
+                    Ok(()) => saved += 1,
+                    Err(e) => failed.push(format!("The force ladder was not saved: {e}")),
+                }
+            }
+            if blocks.is_empty() && new_blade && saved > 0 {
+                let machine = s.cut_log().get(entry).and_then(|e| e.machine_id.clone());
+                if let Some(m) = machine
+                    && let Err(e) = s.mark_new_blade(&m)
+                {
+                    warnings.push(format!("The new blade was not noted: {e}"));
+                }
+            }
+        }
+        if saved > 0 {
+            let text = if worked {
+                outcome::SAVED_SETTING
+            } else {
+                outcome::SAVED
+            };
+            self.toast(Toast::success(text));
+        }
+        for w in warnings {
+            self.toast(Toast::warning(w));
+        }
+        for f in failed {
+            self.toast(Toast::error(f));
+        }
+    }
+
     fn fold_sent(&mut self, ctx: &egui::Context) {
         for m in std::mem::take(&mut self.ui.sent_materials) {
             materials::fold_test_cut(ctx, &m);
@@ -3111,31 +3182,29 @@ impl FlatCraftApp {
             Action::CutTheTest { doc_id } => self.cut_the_test(doc_id),
             Action::SendKey(doc_id) => self.send_key(ctx, doc_id),
             Action::AskOutcome(entry) => {
-                let log = lock(&self.session).cut_log();
-                match log.get(&entry) {
-                    Some(e) => self.ui.outcome = Some(outcome::OutcomeDialog::about(e)),
-                    None => self.toast(Toast::error(
-                        "That cut is no longer in the cut log.".to_string(),
-                    )),
+                let asked = {
+                    let s = lock(&self.session);
+                    let log = s.cut_log();
+                    match log.get(&entry) {
+                        Some(e) => outcome::RatingDialog::about(e, &s).ok_or_else(|| {
+                            outcome::why_not_rated(e)
+                                .unwrap_or(flatcraft_engine::cutlog::PEN_NOT_RATED)
+                        }),
+                        None => Err("That cut is no longer in the cut log."),
+                    }
+                };
+                match asked {
+                    Ok(d) => self.ui.outcome = Some(d),
+                    Err(why) => self.toast(Toast::error(why.to_string())),
                 }
             }
             Action::RecordOutcome {
                 entry,
-                verdict,
+                blocks,
+                ladders,
                 note,
-            } => {
-                let result = lock(&self.session).record_thumbs(
-                    &entry,
-                    verdict == outcome::Verdict::Good,
-                    &note,
-                );
-                match result {
-                    Ok(()) => self.toast(Toast::success(
-                        "Noted. The job settings remind you next time.",
-                    )),
-                    Err(e) => self.toast(Toast::error(format!("Cannot note it: {e}"))),
-                }
-            }
+                new_blade,
+            } => self.record_outcome(&entry, &blocks, &ladders, &note, new_blade),
             Action::CopyPath(path) => {
                 let text = path.display().to_string();
                 ctx.copy_text(text.clone());
@@ -3191,8 +3260,10 @@ impl FlatCraftApp {
                 name,
                 machine,
                 values,
+                force_typed,
             } => {
-                let r = lock(&self.session).save_as_my_setting(&material, &machine, values);
+                let from = flatcraft_engine::materials::SaveFrom::Job { force_typed };
+                let r = lock(&self.session).save_as_my_setting(&material, &machine, values, from);
                 match r {
                     Ok(_) => self.toast(Toast::info(materials_window::text::saved_setting(&name))),
                     Err(e) => self.toast(Toast::error(e)),
@@ -3840,7 +3911,10 @@ impl FlatCraftApp {
         // File Output.
         if let Some(id) = result["cut_log_entry"].as_str() {
             let log = lock(&self.session).cut_log();
-            if let Some(d) = log.get(id).and_then(outcome::after_send) {
+            let asked = log
+                .get(id)
+                .and_then(|e| outcome::after_send(e, &lock(&self.session)));
+            if let Some(d) = asked {
                 // Asked once no other dialog is open (`ask_outcome`).
                 self.ui.outcome_next.push_back(d);
             }

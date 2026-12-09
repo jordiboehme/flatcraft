@@ -354,7 +354,7 @@ fn a_sent_series_is_a_calibration_cut_in_the_cut_log() {
     let id = v["sent"]["cut_log_entry"].as_str().unwrap().to_string();
     let material = s.doc().document.job.primary().material_id.clone();
     assert_eq!(
-        s.record_thumbs(&id, true, "0.3 looks best"),
+        common::rate_all(&mut s, &id, true, "0.3 looks best"),
         Err(CALIBRATION_NOT_RATED.to_string()),
         "a calibration cut is not rated"
     );
@@ -386,7 +386,7 @@ fn a_sent_series_is_a_calibration_cut_in_the_cut_log() {
     // A design cut after it is the material's cut, and has no calibration.
     let sent = run(&mut s, "job.send", json!({}));
     let design = sent["cut_log_entry"].as_str().unwrap().to_string();
-    s.record_thumbs(&design, true, "").unwrap();
+    common::rate_all(&mut s, &design, true, "").unwrap();
     let log = s.cut_log();
     assert_eq!(log.last_good(&material).unwrap().id, design);
     assert_eq!(log.last_time(&material).unwrap().id, design);

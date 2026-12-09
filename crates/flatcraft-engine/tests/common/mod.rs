@@ -325,3 +325,31 @@ pub fn id_call(cmd: &str, id: u64) -> Option<Value> {
         _ => return None,
     })
 }
+
+/// Answers the two questions for every blade step of the cut `entry` that
+/// they ask about (not the runs of a force ladder): it went all the way
+/// through with a clean backing, which is worked, or with `worked` false
+/// "Something else went wrong", which is other. Returns what
+/// `Session::record_rating` says, without the details.
+pub fn rate_all(s: &mut Session, entry: &str, worked: bool, note: &str) -> Result<(), String> {
+    use flatcraft_engine::materials::{Backing, StepAnswer, Through};
+    let blocks: Vec<StepAnswer> = s
+        .cut_log()
+        .get(entry)
+        .map(|e| {
+            (0..e.steps.len())
+                .filter(|i| {
+                    e.steps[*i].tool == flatcraft_core::document::Tool::Blade && !e.of_a_ladder(*i)
+                })
+                .map(|i| StepAnswer {
+                    step: i as u32,
+                    through: Through::Yes,
+                    backing: Some(Backing::No),
+                    something_else: !worked,
+                    blade_depth: None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    s.record_rating(entry, &blocks, note, false).map(|_| ())
+}

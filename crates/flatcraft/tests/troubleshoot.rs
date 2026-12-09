@@ -335,7 +335,14 @@ fn the_last_good_cut_shows_with_its_day() {
         .unwrap();
         g.execute("job.send", json!({}), Origin::User).unwrap();
         let id = cutlog::read(dir.path()).entries[0].id.clone();
-        g.record_thumbs(&id, true, "").unwrap();
+        let worked = flatcraft_engine::materials::StepAnswer {
+            step: 0,
+            through: flatcraft_engine::materials::Through::Yes,
+            backing: Some(flatcraft_engine::materials::Backing::No),
+            something_else: false,
+            blade_depth: None,
+        };
+        g.record_rating(&id, &[worked], "", false).unwrap();
         g.execute("job.set_overrides", json!({ "clear": true }), Origin::User)
             .unwrap();
     }
@@ -345,7 +352,7 @@ fn the_last_good_cut_shows_with_its_day() {
     h.get_by_label("Last good cut with this material: force 14, 2 passes, speed 5.");
     let e = &cutlog::read(dir.path()).entries[0];
     h.get_by_label(&format!("Cut on {}", flatcraft::ui::outcome::day(&e.date)));
-    // The thumbs up made these values "Your setting": the job already
+    // The worked rating made these values "Your setting": the job already
     // cuts with them, so the button rests, and its card says why.
     let label = "Use these settings";
     h.get_by_role_and_label(Role::Button, label).scroll_to_me();
