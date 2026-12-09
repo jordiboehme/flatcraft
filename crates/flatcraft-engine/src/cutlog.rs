@@ -26,8 +26,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use flatcraft_core::document::CutStrategy;
 use flatcraft_core::test_pattern::Ladder;
+use flatcraft_materials::Materials;
 use flatcraft_materials::facts::CutIntent;
-use flatcraft_materials::record::{CutResult, Local, OwnRecord, ResultRecord};
+use flatcraft_materials::record::{CutResult, Local, OwnRecord, RecordOrigin, ResultRecord};
 use serde::{Deserialize, Serialize};
 
 /// The log's file name in the config dir.
@@ -106,6 +107,14 @@ pub struct LoggedStep {
     /// Set on every run of a force ladder; that run's `force` is the square.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ladder: Option<Ladder>,
+    /// The id of the document's step this run cut (every run of a force
+    /// ladder has its step's id), so a rating finds the step again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<u32>,
+    /// The type of the material, as the step named it: a rating keeps it
+    /// when the material itself is gone by then.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub material_type: String,
 }
 
 /// What a calibration cut tested. Such a cut is not a cut of a design:
@@ -253,7 +262,12 @@ impl CutEntry {
     /// cut, last good cut and the cut to rate are taken from. Test machine
     /// jobs never count.
     fn design_cut_with(&self, material_id: &str) -> bool {
-        self.material_id == material_id && !self.is_calibration() && !self.is_test()
+        self.material_id == material_id && self.is_design_cut()
+    }
+
+    /// A cut of a design: not a calibration cut and not a test machine job.
+    pub fn is_design_cut(&self) -> bool {
+        !self.is_calibration() && !self.is_test()
     }
 
     /// Whether the thumbs can rate this entry: it needs a blade step
@@ -294,7 +308,8 @@ impl CutLog {
     }
 
     /// The newest design cut with this material whose primary step (step
-    /// 0, the one the entry's own fields name) was rated worked: the
+    /// 0, the one the entry's own fields name) was rated worked (a rated
+    /// force ladder whose first run is step 0 is no such rating): the
     /// troubleshooter's "Last good cut with this material".
     pub fn last_good(&self, material_id: &str) -> Option<&CutEntry> {
         self.entries.iter().rev().find(|e| {
@@ -302,6 +317,7 @@ impl CutLog {
                 && self.records.iter().any(|r| {
                     r.local.entry.as_deref() == Some(e.id.as_str())
                         && r.local.step == Some(0)
+                        && r.record.origin == RecordOrigin::Send
                         && r.record.cut.iter().any(|c| c.result == CutResult::Worked)
                 })
         })
@@ -309,11 +325,13 @@ impl CutLog {
 
     /// True when the log has a cut with this material, a calibration cut
     /// too (a test machine job is none): the material picker suggests a
-    /// test cut for one that was never cut.
-    pub fn has_cut(&self, material_id: &str) -> bool {
+    /// test cut for one that was never cut. A linked own product and its
+    /// shipped product count as one ([`Materials::canonical`]).
+    pub fn has_cut(&self, materials: &Materials, material_id: &str) -> bool {
+        let id = materials.canonical(material_id);
         self.entries
             .iter()
-            .any(|e| e.material_id == material_id && !e.is_test())
+            .any(|e| !e.is_test() && materials.canonical(&e.material_id) == id)
     }
 
     /// The design cut the Job card recalls for this material: the newest
@@ -829,8 +847,8 @@ pub fn append(config_dir: &Path, entry: &CutEntry) -> std::io::Result<()> {
 }
 
 /// Appends an own result line. Not reachable from the command registry:
-/// only the person rates cuts, in the window
-/// ([`crate::session::Session::record_thumbs`]).
+/// only the person rates cuts and records results, in the window
+/// ([`crate::session::Session::record_rating`] and its kin).
 pub(crate) fn append_result(config_dir: &Path, rec: &OwnRecord) -> std::io::Result<()> {
     append_line(
         config_dir,
@@ -841,10 +859,8 @@ pub(crate) fn append_result(config_dir: &Path, rec: &OwnRecord) -> std::io::Resu
     )
 }
 
-/// Appends the removal of the own result with this `local.id`.
-// Only `Session` methods call it, and those come with the Materials window
-// (deleting a saved or added result).
-#[allow(dead_code)]
+/// Appends the removal of the own result with this `local.id`
+/// ([`crate::session::Session::remove_result`]).
 pub(crate) fn append_result_removed(config_dir: &Path, id: &str) -> std::io::Result<()> {
     append_line(config_dir, &Line::ResultRemoved { id: id.to_string() })
 }

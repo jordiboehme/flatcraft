@@ -440,7 +440,10 @@ fn no_hint_cards_when_nothing_to_say() {
             .count()
             > 0
     );
-    assert!(s.lock().unwrap().cut_log().has_cut("copy-paper"));
+    assert!({
+        let g = s.lock().unwrap();
+        g.cut_log().has_cut(&g.materials.data, "copy-paper")
+    });
     h.run_plan();
     assert!(
         h.query_by_label(flatcraft::ui::materials::TEST_CUT_TITLE)

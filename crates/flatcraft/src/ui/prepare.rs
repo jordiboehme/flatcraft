@@ -2686,7 +2686,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             s.offer_cut_geometry(landed.0, landed.1, &landed.2);
         }
         cut_key = (doc_id, st.revision(), s.profiles.revision());
-        wants_test_cut = !cut_log.has_cut(&step_material_id);
+        wants_test_cut = !cut_log.has_cut(&s.materials.data, &step_material_id);
         let cut_now = match (&plotter, &whole_material) {
             (Some(_), Some(_)) => s.current_cut_geometry().map(Ok),
             _ => None,

@@ -95,6 +95,7 @@ fn q() -> SettingQuery<'static> {
     SettingQuery {
         material: PRODUCT,
         machine_id: "m-1",
+        blade: BLADE,
         step_depth: None,
         step_passes: None,
     }
@@ -588,6 +589,21 @@ fn a_step_with_passes_uses_only_cuts_with_those_passes() {
     assert_eq!(your_setting(&mats(), &r, &query), SettingState::None);
 }
 
+/// A setting made with one blade is not the setting of another blade in
+/// the same machine; with the first blade back it counts again.
+#[test]
+fn a_setting_counts_only_for_the_blade_in_the_machine() {
+    let r = vec![rec("r-1", Send, &at(1, 10), &[(5, 10, 1, Worked)], Some(1))];
+    let mut query = q();
+    query.blade = "other-blade";
+    assert_eq!(your_setting(&mats(), &r, &query), SettingState::None);
+    query.blade = BLADE;
+    assert!(matches!(
+        your_setting(&mats(), &r, &query),
+        SettingState::Active(_)
+    ));
+}
+
 #[test]
 fn use_this_then_worked_makes_the_suggestion_the_new_setting() {
     let r = vec![
@@ -770,17 +786,17 @@ fn the_type_setting_hint() {
     let records = vec![r];
     assert_eq!(state(&records), SettingState::None);
     assert_eq!(
-        type_setting_hint(&records, TYPE, "Adhesive vinyl (permanent)", "m-1").as_deref(),
+        type_setting_hint(&records, TYPE, "Adhesive vinyl (permanent)", "m-1", BLADE).as_deref(),
         Some("You have a setting for Adhesive vinyl (permanent): speed 5, force 10.")
     );
     assert_eq!(
-        type_setting_hint(&records, TYPE, "Adhesive vinyl (permanent)", "m-2"),
+        type_setting_hint(&records, TYPE, "Adhesive vinyl (permanent)", "m-2", BLADE),
         None
     );
     // A setting on the product is no setting on the type.
     let product = vec![rec("r-1", Send, &at(1, 10), &[(5, 10, 1, Worked)], Some(1))];
     assert_eq!(
-        type_setting_hint(&product, TYPE, "Adhesive vinyl (permanent)", "m-1"),
+        type_setting_hint(&product, TYPE, "Adhesive vinyl (permanent)", "m-1", BLADE),
         None
     );
 }

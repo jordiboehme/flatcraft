@@ -24,7 +24,9 @@ use flatcraft_materials::{
 use crate::machines::MachineId;
 use crate::session::{CommandError, CutLogKey, Session};
 
+mod records;
 mod view;
+pub use records::*;
 pub use view::*;
 
 /// The material machine of the plotter `plotter_id` (`material_machine`,
@@ -267,18 +269,34 @@ impl Session {
             .or_else(|| data.material_ref(id))
     }
 
-    /// "Your setting" for `material` on the person's `machine`, limited to
-    /// the pool of `step` when it sets its blade or passes.
+    /// The blade in the person's `machine` now (see [`Machine::blade_of`]),
+    /// `None` for an unknown machine or one whose plotter has no material
+    /// machine (an export).
+    ///
+    /// [`Machine::blade_of`]: crate::machines::Machine::blade_of
+    pub fn machine_blade(&self, machine: &MachineId) -> Option<String> {
+        let m = self.machines.get(machine)?;
+        let model = material_machine_of(&self.profiles, &m.profile_id)?;
+        Some(m.blade_of(self.materials.data.machine(&model)?))
+    }
+
+    /// "Your setting" for `material` on the person's `machine` with the
+    /// blade in it now, limited to the pool of `step` when it sets its
+    /// blade or passes. None on a machine FlatCraft does not drive.
     pub fn your_setting(
         &self,
         material: &str,
         machine: &MachineId,
         step: Option<&Step>,
     ) -> SettingState {
+        let Some(blade) = self.machine_blade(machine) else {
+            return SettingState::None;
+        };
         let log = self.cut_log();
         let q = SettingQuery {
             material,
             machine_id: &machine.0,
+            blade: &blade,
             step_depth: step.and_then(|s| s.blade_setting),
             step_passes: step.and_then(|s| s.passes),
         };
@@ -320,6 +338,7 @@ impl Session {
         let q = SettingQuery {
             material: &m.id,
             machine_id,
+            blade: &t.blade,
             step_depth,
             step_passes,
         };

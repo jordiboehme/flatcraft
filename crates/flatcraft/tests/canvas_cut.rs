@@ -440,10 +440,10 @@ fn no_frame_builds_the_cut_geometry_of_400_visible_outlines() {
     {
         let g = s.lock().unwrap();
         assert_eq!(g.doc().document.objects.len(), 400);
-        assert!(
-            !g.cut_log()
-                .has_cut(&g.doc().document.job.primary().material_id)
-        );
+        assert!(!g.cut_log().has_cut(
+            &g.materials.data,
+            &g.doc().document.job.primary().material_id
+        ));
         // A cold build does not fit in a frame: it is still at work when
         // a frame's time is up.
         let input = flatcraft_engine::job::JobInput::of(&g).unwrap();

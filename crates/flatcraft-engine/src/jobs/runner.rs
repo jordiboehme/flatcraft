@@ -1493,6 +1493,8 @@ impl JobRunner {
                     blade_depth: s.blade_depth,
                     cut_intent: s.cut_intent,
                     ladder: s.ladder_of,
+                    step_id: Some(s.step.id.0),
+                    material_type: s.step.material_type.clone(),
                 })
                 .collect(),
             thumbnail: None,

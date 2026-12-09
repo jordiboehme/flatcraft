@@ -1298,6 +1298,14 @@ impl Session {
         (key, log)
     }
 
+    /// Notes that this session wrote result lines to the cut log: the next
+    /// read sees them, and the materials revision goes up, so "Your
+    /// setting", the fit and Prepare's plan follow.
+    pub(crate) fn note_result_lines(&mut self) {
+        self.cut_log_rev += 1;
+        self.materials.revision += 1;
+    }
+
     /// The person rated the cut `entry` with the thumbs: `up` means it
     /// worked. Appends one result line per blade step of the entry (pen
     /// steps get none), with that step's logged speed, force and passes and

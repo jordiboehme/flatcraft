@@ -16,6 +16,9 @@ pub struct SettingQuery<'a> {
     /// The material id; own cuts count for their canonical id.
     pub material: &'a str,
     pub machine_id: &'a str,
+    /// The blade in the machine now: a setting made with another blade is
+    /// not this blade's setting.
+    pub blade: &'a str,
     /// The step's `blade_setting`, when it sets one.
     pub step_depth: Option<u8>,
     /// The step's passes, when it sets them.
@@ -88,11 +91,16 @@ fn setting_with(
     let ours = |r: &OwnRecord| {
         r.local.machine_id == q.machine_id && canonical(materials, &r.local.material) == material
     };
+    // Only a setting made with the blade in the machine now counts.
+    let this_blade = |r: &OwnRecord| r.record.blade == q.blade;
 
     // The newest record from a send or "Save as my setting" with a worked cut.
     let mut best: Option<(usize, &OwnRecord, &RecordCut)> = None;
     for (i, r) in records.iter().enumerate() {
-        if !ours(r) || !matches!(r.record.origin, RecordOrigin::Send | RecordOrigin::Saved) {
+        if !ours(r)
+            || !this_blade(r)
+            || !matches!(r.record.origin, RecordOrigin::Send | RecordOrigin::Saved)
+        {
             continue;
         }
         let Some(cut) = worked_cut(r, q) else {
@@ -175,8 +183,9 @@ fn setting_with(
 }
 
 /// "Your setting" for one material on one of the person's machines: the
-/// newest own record from a send or "Save as my setting" with a worked cut,
-/// in any pool unless the step sets its depth or passes. Ladders and added
+/// newest own record from a send or "Save as my setting" with a worked cut
+/// and the blade in the machine now, in any pool unless the step sets its
+/// depth or passes. Ladders and added
 /// results never make and never end it. A newer send with the same blade,
 /// depth, intent, speed and passes that was too shallow at the setting's force or above, or
 /// too deep at it or below, ends it, with no fall back to an older one.
@@ -194,10 +203,12 @@ pub fn type_setting_hint(
     type_id: &str,
     type_name: &str,
     machine_id: &str,
+    blade: &str,
 ) -> Option<String> {
     let q = SettingQuery {
         material: type_id,
         machine_id,
+        blade,
         step_depth: None,
         step_passes: None,
     };

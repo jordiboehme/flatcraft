@@ -174,6 +174,9 @@ pub struct ForceLadderParams {
     pub machine: Option<String>,
     /// Where the ladder goes: free_spot (default, the first free spot of the cutting area, 5 mm away from every object) or top_left (the top-left of the cutting area).
     pub place: Option<PlaceParam>,
+    /// Narrow it down (default false): after a rated force ladder, while the working range is still wide, a second ladder of 7 squares with step 1 around the less certain edge of the range. Refused when there is nothing to narrow.
+    #[serde(default)]
+    pub narrow: bool,
 }
 
 fn run_force_ladder(
@@ -187,6 +190,7 @@ fn run_force_ladder(
         &p.id,
         machine.as_ref(),
         p.place.unwrap_or(PlaceParam::FreeSpot),
+        p.narrow,
     )?;
     let doc = &s.doc().document;
     let step = doc.objects.iter().find(|o| o.id == id).map(|o| o.step.0);
@@ -200,5 +204,5 @@ command!(
     mutates: true,
     params: ForceLadderParams,
     run: run_force_ladder,
-    description: "Adds a force ladder for a material to the active document, in one undo step: a new step named \"Force ladder\" at the end of the job, with this material and no overrides, holding a test pattern with the force ladder alone (test 10: 10 mm squares in a row, each cut at its own force in a run of its own; see tools.test_patterns), at a free spot (place free_spot, the default) or the top-left of the cutting area (top_left). The ladder has 7 squares around FlatCraft's suggestion for the machine (machine: an id from machines.list, default the machine of the active document's plotter), from about 70 to 140 percent of the suggested force in grams, held inside the plotter's force range (the step between squares shrinks when the range is narrow); with no suggestion yet it starts around the middle of the force range at the lowest speed. The ladder is always for the plotter of the active document: a machine of another plotter is refused. Use it when nothing is known about a material yet (confidence starting_guess) or a cut went wrong: the person cuts it and rates the squares in the window. The active step stays as it is. Refused for a plotter FlatCraft does not drive (an export) with \"A force ladder needs a machine FlatCraft drives. Pick a plotter in the job first.\", when the job has 9 steps already, or when there is no free spot. Returns {id (the test pattern), step (the new step's id), ladder: {start_force, step, count}, forces: [force of each square]}.",
+    description: "Adds a force ladder for a material to the active document, in one undo step: a new step named \"Force ladder\" at the end of the job, with this material and no overrides, holding a test pattern with the force ladder alone (test 10: 10 mm squares in a row, each cut at its own force in a run of its own; see tools.test_patterns), at a free spot (place free_spot, the default) or the top-left of the cutting area (top_left). The ladder has 7 squares around FlatCraft's suggestion for the machine (machine: an id from machines.list, default the machine of the active document's plotter), from about 70 to 140 percent of the suggested force in grams, held inside the plotter's force range (the step between squares shrinks when the range is narrow); with no suggestion yet it starts around the middle of the force range at the lowest speed. With narrow: true it is the \"Narrow it down\" ladder instead: once the person rated a force ladder in the window and the working range is still wide (wide in materials.get), 7 squares with step 1 around the less certain edge of the range; refused with \"There is nothing to narrow down yet. That needs a rated force ladder, a range that is still wide, and no ladder with step 1 at that edge yet.\" when there is none (no rated ladder, a narrow range, or a step-1 ladder at that edge already). The ladder is always for the plotter of the active document: a machine of another plotter is refused. Use it when nothing is known about a material yet (confidence starting_guess) or a cut went wrong: the person cuts it and rates the squares in the window. The active step stays as it is. Refused for a plotter FlatCraft does not drive (an export) with \"A force ladder needs a machine FlatCraft drives. Pick a plotter in the job first.\", when the job has 9 steps already, or when there is no free spot. Returns {id (the test pattern), step (the new step's id), ladder: {start_force, step, count}, forces: [force of each square]}.",
 );

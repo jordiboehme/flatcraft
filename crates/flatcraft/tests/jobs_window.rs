@@ -259,6 +259,8 @@ fn entry(id: &str, document: &str, target: Target, end: JobEnd, date: &str) -> C
             blade_depth: None,
             cut_intent: None,
             ladder: None,
+            step_id: Some(1),
+            material_type: "adhesive-vinyl-permanent".into(),
         }],
         thumbnail: None,
         blade: None,

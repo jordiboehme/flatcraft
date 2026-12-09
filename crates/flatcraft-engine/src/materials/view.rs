@@ -175,9 +175,14 @@ pub fn plotter_for(
     s.profiles.plotter(&id).map_err(profile_error)
 }
 
-/// Every own record of the cut log with a worked cut of `material` on
-/// the person's machine `machine_id`.
-fn tried_here(m: &Materials, records: &[OwnRecord], material: &str, machine_id: &str) -> bool {
+/// True when an own record of the cut log has a worked cut of `material`
+/// on the person's machine `machine_id` ("Tried on this machine").
+pub(super) fn worked_here(
+    m: &Materials,
+    records: &[OwnRecord],
+    material: &str,
+    machine_id: &str,
+) -> bool {
     !machine_id.is_empty()
         && records.iter().any(|r| {
             r.local.machine_id == machine_id
@@ -249,7 +254,7 @@ pub fn rows(s: &Session, q: &RowQuery) -> Vec<Row> {
         .filter(|r| match q.shown {
             Shown::Everything => true,
             Shown::HasMySetting => r.setting.is_some(),
-            Shown::TriedHere => tried_here(
+            Shown::TriedHere => worked_here(
                 data,
                 log.records(),
                 &r.id,
@@ -431,7 +436,13 @@ pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Deta
         let type_name = data
             .material_ref(&d.material.type_id)
             .map_or_else(|| d.material.type_id.clone(), |m| m.name);
-        d.type_hint = type_setting_hint(log.records(), &d.material.type_id, &type_name, own_id);
+        d.type_hint = type_setting_hint(
+            log.records(),
+            &d.material.type_id,
+            &type_name,
+            own_id,
+            &t.blade,
+        );
     }
     let main = s.pool_of(&fm, &t, None, None);
     d.pools
@@ -595,13 +606,16 @@ pub fn ladder_in_range(force: u8, step: u8, range: [u8; 2]) -> Result<Ladder, Co
 /// 10) at `place`. The ladder is [`Ladder::around`] the suggestion on the
 /// person's `machine` (else the machine of the active document's plotter);
 /// without one, [`Ladder::default_for`] the middle of the force range, cut
-/// at the lowest speed. Refused for a plotter without a material machine.
-/// Run through the `materials.force_ladder` command it is one undo step.
+/// at the lowest speed. With `narrow` it is [`super::narrow_ladder`]'s
+/// ladder ("Narrow it down"), refused when there is none. Refused for a
+/// plotter without a material machine. Run through the
+/// `materials.force_ladder` command it is one undo step.
 pub fn add_force_ladder(
     s: &mut Session,
     id: &str,
     machine: Option<&MachineId>,
     place: PlaceParam,
+    narrow: bool,
 ) -> Result<(ObjectId, Ladder), CommandError> {
     let label = crate::commands::profiles::material_label(s, id)?;
     let plotter = ladder_plotter(s, machine)?;
@@ -610,20 +624,29 @@ pub fn add_force_ladder(
     };
     let force = t.file.force.as_ref().and_then(|a| Mapping::force(a).ok());
     let range = plotter.force_range;
-    let suggestion = s.suggestion(&label.id, machine, &plotter, None);
-    let (ladder, speed) = match (suggestion, force) {
-        (Some(sug), Some(map)) => {
-            let (lo, hi) = ladder_bounds(sug.grams.ln(), &map);
-            (
-                ladder_in_range(sug.force, ladder_step(lo, hi), range)?,
-                None,
-            )
-        }
-        _ => {
-            let middle = ((u16::from(range[0]) + u16::from(range[1])) / 2) as u8;
-            let ladder = Ladder::default_for(middle, range);
-            ladder.check(range).map_err(CommandError::Refused)?;
-            (ladder, Some(plotter.speed_range[0]))
+    let (ladder, speed) = if narrow {
+        // "Narrow it down": step 1 around the less certain edge.
+        let ladder = t
+            .own
+            .clone()
+            .and_then(|m| super::narrow_ladder(s, &label.id, &m))
+            .ok_or_else(|| CommandError::Refused(super::NOTHING_TO_NARROW.into()))?;
+        (ladder, None)
+    } else {
+        match (s.suggestion(&label.id, machine, &plotter, None), force) {
+            (Some(sug), Some(map)) => {
+                let (lo, hi) = ladder_bounds(sug.grams.ln(), &map);
+                (
+                    ladder_in_range(sug.force, ladder_step(lo, hi), range)?,
+                    None,
+                )
+            }
+            _ => {
+                let middle = ((u16::from(range[0]) + u16::from(range[1])) / 2) as u8;
+                let ladder = Ladder::default_for(middle, range);
+                ladder.check(range).map_err(CommandError::Refused)?;
+                (ladder, Some(plotter.speed_range[0]))
+            }
         }
     };
     let mut pattern = TestPattern {

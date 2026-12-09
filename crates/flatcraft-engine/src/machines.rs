@@ -161,16 +161,19 @@ impl Machine {
 
 /// Metres this machine has cut since its new-blade mark: the sum of
 /// `size.cut_mm / 1000` of its sends that are not test runs and are not older
-/// than the mark. `None` without a mark.
+/// than the mark. `None` without a mark, and for a mark that is not a time
+/// (a hand edit): the blade's age is then not known. Times are compared as
+/// times, never as text.
 pub fn blade_cut_m(log: &crate::cutlog::CutLog, machine: &Machine) -> Option<f64> {
-    let since = machine.new_blade_at.as_deref()?;
+    use flatcraft_materials::Timestamp;
+    let since: Timestamp = machine.new_blade_at.as_deref()?.parse().ok()?;
     Some(
         log.entries
             .iter()
             .filter(|e| {
                 e.machine_id.as_ref() == Some(&machine.id)
                     && !e.is_test()
-                    && e.date.as_str() >= since
+                    && e.date.parse::<Timestamp>().is_ok_and(|at| at >= since)
             })
             .map(|e| e.size.cut_mm / 1000.0)
             .sum(),

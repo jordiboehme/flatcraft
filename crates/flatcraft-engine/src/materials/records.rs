@@ -1,0 +1,889 @@
+//! What only the person does with the material data, in the window: rate a
+//! cut, rate a force ladder, save a setting, add a result made elsewhere,
+//! remove one, leave points out of the fit, and say which blade is in a
+//! machine and when it was new (spec Parts 4, 5 and 5b). None of these is a
+//! registry command: agents read the data, they never write it.
+
+use flatcraft_core::document::{StepId, Tool};
+use flatcraft_core::test_pattern::Ladder;
+use flatcraft_device::profile::PlotterProfile;
+use flatcraft_materials::facts::CutIntent;
+use flatcraft_materials::layers::{Kind, MaterialRef};
+use flatcraft_materials::mapping::Mapping;
+use flatcraft_materials::record::{
+    BladeAge, CutResult, Local, OwnRecord, RecordCut, RecordOrigin, ResultRecord,
+};
+use flatcraft_materials::{Materials, own};
+
+use super::{ladder_in_range, material_machine_of, plotter_for, worked_here};
+use crate::cutlog::{self, CutEntry, JobEnd, LoggedStep};
+use crate::jobs::StepState;
+use crate::machines::{MachineId, Machines};
+use crate::session::Session;
+
+/// Did the cut go through the material?
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Through {
+    /// Yes, all the way.
+    Yes,
+    /// Only in places.
+    Places,
+    No,
+}
+
+/// Is the backing sheet (or, for a through cut, the mat) cut or marked?
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backing {
+    /// No, or a faint line.
+    No,
+    /// Yes, cut or deeply scored.
+    Yes,
+}
+
+impl Through {
+    /// The answer as a record keeps it.
+    pub fn answer(self) -> &'static str {
+        match self {
+            Through::Yes => "yes",
+            Through::Places => "places",
+            Through::No => "no",
+        }
+    }
+}
+
+/// The second answer as a record keeps it: "" when it was not asked (the
+/// cut did not go through at all).
+fn backing_answer(through: Through, backing: Option<Backing>) -> &'static str {
+    match (through, backing) {
+        (Through::No, _) | (_, None) => "",
+        (_, Some(Backing::No)) => "no",
+        (_, Some(Backing::Yes)) => "yes",
+    }
+}
+
+/// What the two questions (and the "Something else went wrong" tick) say
+/// about a cut (spec Part 5b): not through is too shallow; through only in
+/// places with a clean backing is too shallow, with a cut backing it is
+/// uneven pressure ("other"); through with a clean backing worked, with a
+/// cut backing it was too deep. Something else going wrong is always
+/// "other", which never enters the fit.
+pub fn classify(through: Through, backing: Option<Backing>, something_else: bool) -> CutResult {
+    if something_else {
+        return CutResult::Other;
+    }
+    match (through, backing) {
+        (Through::No, _) => CutResult::TooShallow,
+        (Through::Places, Some(Backing::Yes)) => CutResult::Other,
+        (Through::Places, _) => CutResult::TooShallow,
+        (Through::Yes, Some(Backing::Yes)) => CutResult::TooDeep,
+        (Through::Yes, _) => CutResult::Worked,
+    }
+}
+
+/// The answers a ladder grid gives for a square: not through; through with
+/// the backing fine; backing cut. "Other" is no column of the grid.
+fn ladder_answers(result: CutResult) -> (&'static str, &'static str) {
+    match result {
+        CutResult::TooShallow => ("no", ""),
+        CutResult::Worked => ("yes", "no"),
+        CutResult::TooDeep => ("yes", "yes"),
+        CutResult::Other => ("", ""),
+    }
+}
+
+/// Raw values a machine cuts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CutValues {
+    pub speed: u8,
+    pub force: u8,
+    pub passes: u32,
+    pub blade_depth: Option<u8>,
+}
+
+/// The answers for one blade step of a rated cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepAnswer {
+    /// The step's index in the cut log entry's `steps`.
+    pub step: u32,
+    pub through: Through,
+    /// `None` when not asked.
+    pub backing: Option<Backing>,
+    pub something_else: bool,
+    /// The blade depth the person says they used; `None`: the logged one.
+    pub blade_depth: Option<u8>,
+}
+
+/// What a saved rating came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RatingSaved {
+    /// At least one rated step worked: its values are the person's setting
+    /// now ("Saved. This is your setting now.").
+    pub worked: bool,
+}
+
+/// A cut made outside FlatCraft on one of the person's machines ("Add a
+/// result").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddedResult {
+    pub material: String,
+    pub machine: MachineId,
+    pub blade_depth: Option<u8>,
+    pub speed: u8,
+    pub force: u8,
+    pub passes: u32,
+    pub through: Through,
+    pub backing: Option<Backing>,
+    /// "YYYY-MM".
+    pub month: String,
+    /// Also save these values as the person's setting.
+    pub also_my_setting: bool,
+}
+
+/// A point of the graph the person leaves out of the fit, or shows again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HiddenPoint {
+    /// A cut of a shipped report, by its file id and cut index.
+    Report { file_id: String, cut: usize },
+    /// A cut of an own record, by its record id and cut index.
+    Own { record_id: String, cut: usize },
+}
+
+/// Why a result cannot be added for a machine.
+pub const ADD_NEEDS_MACHINE: &str = "FlatCraft does not know the force of this machine, so a result for it would not count. Pick a machine FlatCraft cuts with.";
+
+/// Why "Narrow it down" has nothing to add.
+pub const NOTHING_TO_NARROW: &str = "There is nothing to narrow down yet. That needs a rated force ladder, a range that is still wide, and no ladder with step 1 at that edge yet.";
+
+/// Why only a worked cut can be the person's setting.
+pub const SETTING_NEEDS_WORKED: &str =
+    "Only a cut that worked can be your setting. Leave the tick off for this one.";
+
+/// The material a record names: (product id, type id, intent), from the
+/// material as it is here (a linked own product as its shipped one), else
+/// from the type the step named when the material is gone.
+fn record_material(
+    data: &Materials,
+    material_id: &str,
+    fallback_type: &str,
+) -> (String, String, Option<CutIntent>) {
+    let m = data
+        .material_ref(data.canonical(material_id))
+        .or_else(|| data.material_ref(material_id));
+    match m {
+        Some(m) if m.kind == Kind::Product => (m.id, m.type_id, Some(m.facts.cut_intent)),
+        Some(m) => (String::new(), m.id, Some(m.facts.cut_intent)),
+        None => (
+            String::new(),
+            fallback_type.to_string(),
+            data.material_ref(fallback_type).map(|t| t.facts.cut_intent),
+        ),
+    }
+}
+
+/// The month of an RFC 3339 time, "YYYY-MM".
+fn month_of(at: &str) -> String {
+    at.get(..7).unwrap_or_default().to_string()
+}
+
+/// True for "YYYY-MM" with a month from 01 to 12.
+fn is_month(m: &str) -> bool {
+    let b = m.as_bytes();
+    b.len() == 7
+        && b[4] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| i == 4 || c.is_ascii_digit())
+        && m[5..].parse::<u8>().is_ok_and(|n| (1..=12).contains(&n))
+}
+
+/// Checks raw values against the plotter's ranges.
+fn check_values(p: &PlotterProfile, speed: u8, force: u8, passes: u32) -> Result<(), String> {
+    let within = |v: u32, [lo, hi]: [u32; 2], what: &str| {
+        if (lo..=hi).contains(&v) {
+            Ok(())
+        } else {
+            Err(format!(
+                "The {what} must be from {lo} to {hi} on {}.",
+                p.name
+            ))
+        }
+    };
+    within(u32::from(speed), p.speed_range.map(u32::from), "speed")?;
+    within(u32::from(force), p.force_range.map(u32::from), "force")?;
+    within(passes, p.passes_range, "number of passes")
+}
+
+/// What a machine gives a record: its plotter, the material machine id, the
+/// mapping id and the blade in it now. Refused for a machine FlatCraft does
+/// not drive.
+struct MachineFacts {
+    machine: MachineId,
+    plotter: PlotterProfile,
+    model: String,
+    mapping: String,
+    blade: String,
+}
+
+impl Session {
+    fn machine_facts(&self, machine: &MachineId) -> Result<MachineFacts, String> {
+        let m = self
+            .machines
+            .get(machine)
+            .ok_or_else(|| "That machine is gone.".to_string())?;
+        let plotter = plotter_for(self, Some(machine)).map_err(|e| e.to_string())?;
+        let model = material_machine_of(&self.profiles, &m.profile_id)
+            .ok_or_else(|| ADD_NEEDS_MACHINE.to_string())?;
+        let file = self
+            .materials
+            .data
+            .machine(&model)
+            .ok_or_else(|| ADD_NEEDS_MACHINE.to_string())?;
+        Ok(MachineFacts {
+            machine: machine.clone(),
+            plotter,
+            mapping: file.mapping.clone(),
+            blade: m.blade_of(file),
+            model,
+        })
+    }
+
+    fn material_here(&self, id: &str) -> Result<MaterialRef, String> {
+        self.materials
+            .data
+            .material_ref(id)
+            .ok_or_else(|| format!("There is no material \"{id}\" on this computer."))
+    }
+
+    /// Appends `lines` to the cut log, stopping at the first that fails.
+    /// The next read sees them either way: "Your setting" and the fit
+    /// follow, and Prepare plans again.
+    fn append_results(&mut self, lines: &[OwnRecord]) -> Result<(), String> {
+        let mut result = Ok(());
+        for line in lines {
+            result = cutlog::append_result(&self.config_dir, line);
+            if result.is_err() {
+                break;
+            }
+        }
+        self.note_result_lines();
+        result.map_err(|e| format!("The cut log could not be written: {e}"))
+    }
+
+    /// The record of a saved or added result: the material, the machine's
+    /// model, mapping and blade, no blade age, one cut.
+    fn standalone_record(
+        &self,
+        m: &MaterialRef,
+        f: &MachineFacts,
+        blade_depth: Option<u8>,
+        month: String,
+        origin: RecordOrigin,
+        cut: RecordCut,
+    ) -> OwnRecord {
+        let (product, type_id, _) = record_material(&self.materials.data, &m.id, &m.type_id);
+        OwnRecord {
+            record: ResultRecord {
+                schema: flatcraft_materials::SCHEMA,
+                app: env!("CARGO_PKG_VERSION").to_string(),
+                product,
+                type_id,
+                reported_as: m.display_name(),
+                machine: f.model.clone(),
+                mapping: f.mapping.clone(),
+                blade: f.blade.clone(),
+                blade_depth,
+                blade_age: BladeAge::Unknown,
+                cut_intent: m.facts.cut_intent,
+                date: month,
+                origin,
+                cut: vec![cut],
+            },
+            local: Local {
+                id: cutlog::new_id(),
+                machine_id: f.machine.0.clone(),
+                material: m.id.clone(),
+                entry: None,
+                step: None,
+                at: cutlog::now(),
+                note: String::new(),
+            },
+        }
+    }
+
+    /// "Save as my setting": stores `v` as an own record with one worked
+    /// cut (`origin = "saved"`) for `material` on the person's `machine`,
+    /// with the blade in it now. From now on it is "Your setting" there.
+    /// Returns the record id. Refused for a machine FlatCraft does not
+    /// drive and for values outside the plotter's ranges.
+    pub fn save_as_my_setting(
+        &mut self,
+        material: &str,
+        machine: &MachineId,
+        v: CutValues,
+    ) -> Result<String, String> {
+        let m = self.material_here(material)?;
+        let f = self.machine_facts(machine)?;
+        check_values(&f.plotter, v.speed, v.force, v.passes)?;
+        let line = self.standalone_record(
+            &m,
+            &f,
+            v.blade_depth,
+            month_of(&cutlog::now()),
+            RecordOrigin::Saved,
+            RecordCut {
+                speed: v.speed,
+                force: v.force,
+                passes: v.passes,
+                result: CutResult::Worked,
+                through: String::new(),
+                backing: String::new(),
+            },
+        );
+        let id = line.local.id.clone();
+        self.append_results(&[line])?;
+        Ok(id)
+    }
+
+    /// "Add a result": a cut made outside FlatCraft on one of the person's
+    /// machines, as an own record with `origin = "added"`, which feeds the
+    /// fit only. With `also_my_setting` (only for a cut that worked) a
+    /// second record with `origin = "saved"` makes the values the setting.
+    /// Refused for a machine FlatCraft does not drive (no material
+    /// machine), values outside the plotter's ranges and a month that is
+    /// not "YYYY-MM".
+    pub fn add_result(&mut self, r: AddedResult) -> Result<(), String> {
+        let m = self.material_here(&r.material)?;
+        let f = self.machine_facts(&r.machine)?;
+        check_values(&f.plotter, r.speed, r.force, r.passes)?;
+        if !is_month(&r.month) {
+            return Err(format!(
+                "\"{}\" is no month. Write it like 2026-12.",
+                r.month
+            ));
+        }
+        let result = classify(r.through, r.backing, false);
+        if r.also_my_setting && result != CutResult::Worked {
+            return Err(SETTING_NEEDS_WORKED.to_string());
+        }
+        let cut = |result, through: &str, backing: &str| RecordCut {
+            speed: r.speed,
+            force: r.force,
+            passes: r.passes,
+            result,
+            through: through.to_string(),
+            backing: backing.to_string(),
+        };
+        let mut lines = vec![self.standalone_record(
+            &m,
+            &f,
+            r.blade_depth,
+            r.month.clone(),
+            RecordOrigin::Added,
+            cut(
+                result,
+                r.through.answer(),
+                backing_answer(r.through, r.backing),
+            ),
+        )];
+        if r.also_my_setting {
+            lines.push(self.standalone_record(
+                &m,
+                &f,
+                r.blade_depth,
+                r.month.clone(),
+                RecordOrigin::Saved,
+                cut(CutResult::Worked, "", ""),
+            ));
+        }
+        self.append_results(&lines)
+    }
+
+    /// Deletes a saved or added result (`result_removed` in the cut log).
+    /// Deleting the record of the current setting ends it. Ratings of cuts
+    /// are not deleted: rate the cut again instead.
+    pub fn remove_result(&mut self, id: &str) -> Result<(), String> {
+        let log = self.cut_log();
+        let r = log
+            .records()
+            .iter()
+            .find(|r| r.local.id == id)
+            .ok_or_else(|| "That result is gone.".to_string())?;
+        if !matches!(r.record.origin, RecordOrigin::Added | RecordOrigin::Saved) {
+            return Err(
+                "Only results you added or saved can be deleted. Rate the cut again to change it."
+                    .into(),
+            );
+        }
+        let written = cutlog::append_result_removed(&self.config_dir, id);
+        self.note_result_lines();
+        written.map_err(|e| format!("The cut log could not be written: {e}"))
+    }
+
+    /// Leaves a point out of the fit (`hidden`) or shows it again, in the
+    /// own layer's `hidden.toml`. The point stays in the data and in the
+    /// count. Leaving out the record of the current setting does not end
+    /// the setting.
+    pub fn set_hidden(&mut self, point: HiddenPoint, hidden: bool) -> Result<(), String> {
+        let data = &self.materials.data;
+        let mut set = data.own.hidden.clone();
+        let gone = || "That point is gone.".to_string();
+        match &point {
+            HiddenPoint::Report { file_id, cut } => {
+                let report = data
+                    .read_only
+                    .iter()
+                    .flat_map(|d| d.reports.iter())
+                    .find(|r| r.file_id == *file_id)
+                    .ok_or_else(gone)?;
+                if *cut >= report.record.cut.len() {
+                    return Err(gone());
+                }
+                let key = (file_id.clone(), *cut);
+                if hidden {
+                    set.reports.insert(key);
+                } else {
+                    set.reports.remove(&key);
+                }
+            }
+            HiddenPoint::Own { record_id, cut } => {
+                let log = self.cut_log();
+                let r = log
+                    .records()
+                    .iter()
+                    .find(|r| r.local.id == *record_id)
+                    .ok_or_else(gone)?;
+                if *cut >= r.record.cut.len() {
+                    return Err(gone());
+                }
+                let key = (record_id.clone(), *cut);
+                if hidden {
+                    set.own.insert(key);
+                } else {
+                    set.own.remove(&key);
+                }
+            }
+        }
+        own::save_hidden(&self.config_dir, &set)
+            .map_err(|e| format!("Your hidden points could not be saved: {e}"))?;
+        self.reload_materials();
+        Ok(())
+    }
+
+    /// Notes that a new blade went into the person's `machine` now
+    /// (`new_blade_at`, in `machines.toml`): the blade's age counts again
+    /// from here.
+    pub fn mark_new_blade(&mut self, machine: &MachineId) -> Result<(), String> {
+        if self.machines.get(machine).is_none() {
+            return Err("That machine is gone.".into());
+        }
+        let now = cutlog::now();
+        let (fresh, written) = Machines::update(&self.config_dir, &self.machines, |ms| {
+            if let Some(m) = ms.list.iter_mut().find(|m| &m.id == machine) {
+                m.new_blade_at = Some(now.clone());
+            }
+        });
+        self.machines = fresh;
+        written.map_err(|e| format!("The machines could not be saved: {e}"))
+    }
+
+    /// Says which blade is in the person's `machine`: one of the blades of
+    /// its machine file. "Your setting" counts only for the blade in the
+    /// machine, so the values a job resolves to may change.
+    pub fn set_machine_blade(&mut self, machine: &MachineId, blade: &str) -> Result<(), String> {
+        let m = self
+            .machines
+            .get(machine)
+            .ok_or_else(|| "That machine is gone.".to_string())?;
+        let file = material_machine_of(&self.profiles, &m.profile_id)
+            .and_then(|model| self.materials.data.machine(&model))
+            .ok_or_else(|| {
+                "FlatCraft does not drive this machine, so it has no blade to pick.".to_string()
+            })?;
+        if !file.blades.iter().any(|b| b == blade) {
+            return Err(format!(
+                "{} takes these blades: {}.",
+                file.short_name(),
+                file.blades.join(", ")
+            ));
+        }
+        let (fresh, written) = Machines::update(&self.config_dir, &self.machines, |ms| {
+            if let Some(m) = ms.list.iter_mut().find(|m| &m.id == machine) {
+                m.blade = Some(blade.to_string());
+            }
+        });
+        self.machines = fresh;
+        self.materials.revision += 1;
+        written.map_err(|e| format!("The machines could not be saved: {e}"))
+    }
+
+    /// The entry `entry` of the cut log, if the person can rate it: a cut
+    /// of a design (no calibration, no test machine job) that ended done.
+    fn rateable_entry(&self, entry: &str) -> Result<CutEntry, String> {
+        let log = self.cut_log();
+        let e = match log.get(entry) {
+            None => return Err(format!("The cut log has no cut {entry}.")),
+            Some(e) if e.is_calibration() => return Err(cutlog::CALIBRATION_NOT_RATED.into()),
+            Some(e) if e.is_test() => return Err(cutlog::TEST_NOT_RATED.into()),
+            Some(e) => e.clone(),
+        };
+        if e.end != Some(JobEnd::Done) {
+            return Err(
+                "This job did not finish, so its cut cannot be rated. Send it again and rate that one."
+                    .into(),
+            );
+        }
+        Ok(e)
+    }
+
+    /// The record of the step `step` (at `index`) of the entry `e`:
+    /// everything but the cuts and the note.
+    fn entry_record(
+        &self,
+        e: &CutEntry,
+        step: &LoggedStep,
+        index: u32,
+        blade_depth: Option<u8>,
+        origin: RecordOrigin,
+        at: &str,
+    ) -> OwnRecord {
+        let data = &self.materials.data;
+        // The machine model, never the person's machine: "" for an export
+        // or a plotter not known here (kept, but no pool takes it).
+        let machine = material_machine_of(&self.profiles, &e.plotter_id).unwrap_or_default();
+        let mapping = data
+            .machine(&machine)
+            .map(|m| m.mapping.clone())
+            .unwrap_or_default();
+        let (product, type_id, intent) =
+            record_material(data, &step.material_id, &step.material_type);
+        OwnRecord {
+            record: ResultRecord {
+                schema: flatcraft_materials::SCHEMA,
+                app: env!("CARGO_PKG_VERSION").to_string(),
+                product,
+                type_id,
+                reported_as: step.material.clone(),
+                machine,
+                mapping,
+                blade: step.blade.clone().unwrap_or_default(),
+                blade_depth,
+                blade_age: BladeAge::from_metres(e.blade_cut_m),
+                cut_intent: step.cut_intent.or(intent).unwrap_or(CutIntent::Kiss),
+                date: month_of(&e.date),
+                origin,
+                cut: Vec::new(),
+            },
+            local: Local {
+                id: cutlog::new_id(),
+                machine_id: e
+                    .machine_id
+                    .as_ref()
+                    .map(|m| m.0.clone())
+                    .unwrap_or_default(),
+                material: step.material_id.clone(),
+                entry: Some(e.id.clone()),
+                step: Some(index),
+                at: at.to_string(),
+                note: String::new(),
+            },
+        }
+    }
+
+    /// The person answered the two questions for blade steps of the cut
+    /// `entry` (`blocks`, one per step): one own record per answered step
+    /// (`origin = "send"`) with the step's logged values, the result from
+    /// [`classify`] and the answers. A step that did not finish is skipped.
+    /// A later rating of the same step replaces this one. For every step
+    /// that worked, its speed, force and passes overrides that still hold
+    /// the rated values are cleared in the entry's document when it is
+    /// open (found by its file), all in one undo step: the values are the
+    /// setting now. `new_blade` marks a new blade in the entry's machine.
+    ///
+    /// Refused: an entry that is not in the log, a calibration cut, a test
+    /// machine job, a job that did not finish, no answers, a step that is
+    /// not in the entry, a pen step and a force ladder run (rated with
+    /// [`Session::record_ladder`]).
+    pub fn record_rating(
+        &mut self,
+        entry: &str,
+        blocks: &[StepAnswer],
+        note: &str,
+        new_blade: bool,
+    ) -> Result<RatingSaved, String> {
+        let e = self.rateable_entry(entry)?;
+        if blocks.is_empty() {
+            return Err("Answer the questions for at least one step.".into());
+        }
+        let at = cutlog::now();
+        let mut lines = Vec::new();
+        // (document step, rated values) of each step that worked.
+        let mut worked = Vec::new();
+        for b in blocks {
+            let step = e
+                .steps
+                .get(b.step as usize)
+                .ok_or_else(|| format!("This cut has no step {}.", b.step + 1))?;
+            if step.tool != Tool::Blade {
+                return Err(cutlog::PEN_NOT_RATED.into());
+            }
+            if step.ladder.is_some() {
+                return Err("This step is a run of a force ladder: rate its squares.".into());
+            }
+            if step.state != StepState::Done {
+                continue;
+            }
+            let result = classify(b.through, b.backing, b.something_else);
+            let mut line = self.entry_record(
+                &e,
+                step,
+                b.step,
+                b.blade_depth.or(step.blade_depth),
+                RecordOrigin::Send,
+                &at,
+            );
+            line.local.note = note.trim().to_string();
+            line.record.cut.push(RecordCut {
+                speed: step.speed,
+                force: step.force,
+                passes: step.passes,
+                result,
+                through: b.through.answer().to_string(),
+                backing: backing_answer(b.through, b.backing).to_string(),
+            });
+            if result == CutResult::Worked {
+                worked.push((step.step_id, step.speed, step.force, step.passes));
+            }
+            lines.push(line);
+        }
+        if lines.is_empty() {
+            return Err("None of these steps finished, so there is nothing to rate.".into());
+        }
+        self.append_results(&lines)?;
+        if let Some(path) = &e.path {
+            self.clear_rated_overrides(path, &worked);
+        }
+        if new_blade && let Some(machine) = &e.machine_id {
+            self.mark_new_blade(machine)?;
+        }
+        Ok(RatingSaved {
+            worked: !worked.is_empty(),
+        })
+    }
+
+    /// Clears, in the open document saved at `path`, the speed, force and
+    /// passes overrides of the rated steps that still hold the rated
+    /// values, as one undo step. Overrides changed since stay.
+    fn clear_rated_overrides(
+        &mut self,
+        path: &std::path::Path,
+        rated: &[(Option<u32>, u8, u8, u32)],
+    ) {
+        let Some(state) = self
+            .docs
+            .iter_mut()
+            .find(|d| d.path.as_deref() == Some(path))
+        else {
+            return;
+        };
+        let before = state.document.clone();
+        let mut changed = false;
+        for (id, speed, force, passes) in rated {
+            let Some(id) = id else { continue };
+            let Some(step) = state
+                .document
+                .job
+                .steps
+                .iter_mut()
+                .find(|s| s.id == StepId(*id))
+            else {
+                continue;
+            };
+            if step.speed == Some(*speed) {
+                step.speed = None;
+                changed = true;
+            }
+            if step.force == Some(*force) {
+                step.force = None;
+                changed = true;
+            }
+            if step.passes == Some(*passes) {
+                step.passes = None;
+                changed = true;
+            }
+        }
+        if changed {
+            state.undo.record(before);
+            state.touch();
+            state.dirty = true;
+        }
+    }
+
+    /// The person rated the squares of a force ladder of the cut `entry`:
+    /// `run` is the index in the entry's `steps` of the ladder's first run,
+    /// `squares` the force of each square with its result (`None`:
+    /// skipped). One own record (`origin = "ladder"`, `local.step = run`,
+    /// so rating the ladder again replaces it) with one cut per rated
+    /// square; skipped squares and runs that did not finish are not
+    /// stored. Ladder squares feed the fit; they never make or end "Your
+    /// setting".
+    pub fn record_ladder(
+        &mut self,
+        entry: &str,
+        run: u32,
+        squares: &[(u8, Option<CutResult>)],
+    ) -> Result<(), String> {
+        let e = self.rateable_entry(entry)?;
+        let first = e
+            .steps
+            .get(run as usize)
+            .ok_or_else(|| format!("This cut has no step {}.", run + 1))?;
+        let Some(ladder) = first.ladder else {
+            return Err("This step is not a run of a force ladder.".into());
+        };
+        let same = |s: &LoggedStep| s.ladder == Some(ladder) && s.step_id == first.step_id;
+        if run > 0 && same(&e.steps[run as usize - 1]) {
+            return Err("Rate a force ladder from its first run.".into());
+        }
+        let runs: Vec<&LoggedStep> = e.steps[run as usize..]
+            .iter()
+            .take_while(|s| same(s))
+            .collect();
+        let mut line = self.entry_record(
+            &e,
+            first,
+            run,
+            first.blade_depth,
+            RecordOrigin::Ladder,
+            &cutlog::now(),
+        );
+        for (force, result) in squares {
+            let r = runs
+                .iter()
+                .find(|s| s.force == *force)
+                .ok_or_else(|| format!("This ladder has no square at force {force}."))?;
+            let Some(result) = result else { continue };
+            if r.state != StepState::Done {
+                continue;
+            }
+            let (through, backing) = ladder_answers(*result);
+            line.record.cut.push(RecordCut {
+                speed: r.speed,
+                force: r.force,
+                passes: r.passes,
+                result: *result,
+                through: through.into(),
+                backing: backing.into(),
+            });
+        }
+        if line.record.cut.is_empty() {
+            return Err("Rate at least one square of the ladder.".into());
+        }
+        self.append_results(&[line])
+    }
+}
+
+/// The last `n` distinct materials of design cuts in the cut log, newest
+/// first, on any machine, as canonical ids (a linked own product is its
+/// shipped one). Materials not on this computer are left out. Nothing is
+/// stored for it.
+pub fn recent_materials(s: &Session, n: usize) -> Vec<String> {
+    let data = &s.materials.data;
+    let log = s.cut_log();
+    let mut out: Vec<String> = Vec::new();
+    for e in log.entries.iter().rev().filter(|e| e.is_design_cut()) {
+        if out.len() >= n {
+            break;
+        }
+        let id = data.canonical(&e.material_id).to_string();
+        if !out.contains(&id) && data.material_ref(&id).is_some() {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// The materials with an own worked cut on the person's `machine`, newest
+/// first, as canonical ids. The same test as the list's "Tried on this
+/// machine".
+pub fn tried_here(s: &Session, machine: &MachineId) -> Vec<String> {
+    let data = &s.materials.data;
+    let log = s.cut_log();
+    let mut out: Vec<String> = Vec::new();
+    for r in log.records().iter().rev() {
+        let id = data.canonical(&r.local.material).to_string();
+        if !out.contains(&id)
+            && data.material_ref(&id).is_some()
+            && worked_here(data, log.records(), &id, &machine.0)
+        {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// The second force ladder "Narrow it down" adds for `material` on the
+/// person's `machine`: 7 squares with step 1 around the less certain edge
+/// of the working range (the one with the larger spread). `Some` only
+/// after a rated ladder in the material's main pool, while the range is
+/// still wide, and when no rated ladder there already used step 1 around
+/// that edge.
+pub fn narrow_ladder(s: &Session, material: &str, machine: &MachineId) -> Option<Ladder> {
+    let plotter = plotter_for(s, Some(machine)).ok()?;
+    let t = s.target(&plotter, Some(machine))?;
+    let own = t.own.clone()?;
+    let fm = s.fit_material(material)?;
+    let key = s.pool_of(&fm, &t, None, None);
+    let sug = s.suggestion_in(&fm, &t, &key)?;
+    if !sug.wide {
+        return None;
+    }
+    let force = t.file.force.as_ref().and_then(|a| Mapping::force(a).ok())?;
+    let data = &s.materials.data;
+    let log = s.cut_log();
+    let canonical = data.canonical(&fm.id);
+    let ladders: Vec<&OwnRecord> = log
+        .records()
+        .iter()
+        .filter(|r| {
+            r.record.origin == RecordOrigin::Ladder
+                && r.local.machine_id == own.0
+                && data.canonical(&r.local.material) == canonical
+                && r.record.blade == key.blade
+                && r.record.blade_depth == key.depth
+                && r.record.cut_intent == key.intent
+                && r.record.cut.iter().all(|c| c.passes == key.passes)
+        })
+        .collect();
+    if ladders.is_empty() {
+        return None;
+    }
+    let edges = sug.edges;
+    let edge = if edges.s_l >= edges.s_u {
+        edges.m_l
+    } else {
+        edges.m_u
+    };
+    let [lo, hi] = plotter.force_range;
+    let unit = force.inverse(edge.exp()).unit.clamp(lo, hi);
+    // A ladder is read from its entry: skipped squares leave gaps in the
+    // record. Any step-1 ladder around this edge already narrowed it, so
+    // the two edges are never offered in turns for ever.
+    let narrowed = ladders.iter().any(|r| {
+        let used = r
+            .local
+            .entry
+            .as_deref()
+            .and_then(|id| log.get(id))
+            .zip(r.local.step)
+            .and_then(|(e, i)| e.steps.get(i as usize))
+            .and_then(|st| st.ladder);
+        used.is_some_and(|l| {
+            let top = l.forces().last().copied().unwrap_or(l.start_force);
+            l.step == 1 && (l.start_force..=top).contains(&unit)
+        })
+    });
+    if narrowed {
+        return None;
+    }
+    ladder_in_range(unit, 1, plotter.force_range).ok()
+}

@@ -1412,10 +1412,10 @@ fn the_cut_log_knows_a_material_was_cut() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     square_at(&mut s, "sq", 20.0, 40.0, 40.0);
-    assert!(!s.cut_log().has_cut("copy-paper"));
+    assert!(!s.cut_log().has_cut(&s.materials.data, "copy-paper"));
     cut_and_rate(&mut s, &dir, None, "");
-    assert!(s.cut_log().has_cut("copy-paper"));
-    assert!(!s.cut_log().has_cut("vellum"));
+    assert!(s.cut_log().has_cut(&s.materials.data, "copy-paper"));
+    assert!(!s.cut_log().has_cut(&s.materials.data, "vellum"));
 }
 
 #[test]

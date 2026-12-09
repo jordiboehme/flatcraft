@@ -88,7 +88,7 @@ pub fn cards(s: &Session, plotter: Option<&PlotterProfile>, log: &CutLog) -> Vec
                 product: m.kind == Kind::Product,
                 group: m.group,
                 profile: plotter.and_then(|p| s.resolve_material(&step, p, None).ok()),
-                cut_before: log.has_cut(&m.id),
+                cut_before: log.has_cut(&s.materials.data, &m.id),
             }
         })
         .collect()

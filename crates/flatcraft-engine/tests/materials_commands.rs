@@ -398,6 +398,7 @@ fn a_force_ladder_without_a_suggestion_uses_the_middle_of_the_range() {
         "own-mystery-0001",
         None,
         flatcraft_engine::commands::tools::PlaceParam::FreeSpot,
+        false,
     )
     .unwrap();
     assert_eq!(ladder, Ladder::default_for(17, [1, 33]));
@@ -447,12 +448,20 @@ fn gui_only_actions_have_no_command() {
             "materials.force_ladder",
         ])
     );
+    // Rating, own results, hiding points, blades and own materials stay
+    // with the person (`Session::record_rating` and its kin).
     for id in [
         "job.rate",
+        "job.rate_ladder",
         "materials.save_setting",
         "materials.set_notes",
         "materials.hide",
         "materials.add_result",
+        "materials.remove_result",
+        "materials.link",
+        "materials.new_material",
+        "machines.new_blade",
+        "machines.set_blade",
     ] {
         assert!(registry::get(id).is_none(), "{id}");
     }

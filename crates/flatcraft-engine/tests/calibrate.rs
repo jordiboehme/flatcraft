@@ -370,7 +370,10 @@ fn a_sent_series_is_a_calibration_cut_in_the_cut_log() {
     assert!(log.last_good(&material).is_none());
     assert!(log.last_time(&material).is_none());
     assert!(log.to_rate(&material).is_none());
-    assert!(log.has_cut(&material), "it was cut on this material");
+    assert!(
+        log.has_cut(&s.materials.data, &material),
+        "it was cut on this material"
+    );
 
     let h = run(&mut s, "job.history", json!({}));
     let entry = &h["entries"][0];

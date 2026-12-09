@@ -788,7 +788,7 @@ fn test_machine_cuts_are_never_last_good_or_asked_about() {
     assert_eq!(e.target, Target::Test);
     assert!(!cutlog::asks_after(&e.target));
     assert!(log.to_rate(&e.material_id).is_none());
-    assert!(!log.has_cut(&e.material_id));
+    assert!(!log.has_cut(&b.s.materials.data, &e.material_id));
     assert!(log.last_time(&e.material_id).is_none());
     // It cannot be rated either, so it never becomes the last good cut.
     assert!(b.s.record_thumbs(&e.id, true, "").is_err());
