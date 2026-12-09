@@ -410,13 +410,15 @@ impl DocState {
     }
 
     /// Drops the last simulation's run when its key no longer matches the
-    /// document's revision (or `profiles_revision`, when given), keeping
-    /// only its summary.
-    pub(crate) fn drop_stale_sim(&mut self, profiles_revision: Option<u64>) {
+    /// document's revision (or the profiles' and the material data's
+    /// revisions, when given), keeping only its summary.
+    pub(crate) fn drop_stale_sim(&mut self, revisions: Option<(u64, u64)>) {
         let stale = self.last_sim.as_ref().is_some_and(|r| {
             r.key.doc_id != self.id
                 || r.key.doc_revision != self.revision
-                || profiles_revision.is_some_and(|p| p != r.key.profiles_revision)
+                || revisions.is_some_and(|(p, m)| {
+                    p != r.key.profiles_revision || m != r.key.materials_revision
+                })
         });
         if stale {
             self.last_sim = None;
@@ -1160,6 +1162,7 @@ impl Session {
             r.key.doc_id == st.id()
                 && r.key.doc_revision == st.revision()
                 && r.key.profiles_revision == self.profiles.revision()
+                && r.key.materials_revision == self.materials_revision()
         })
     }
 
@@ -1382,11 +1385,11 @@ impl Session {
     }
 
     /// Drops every stale simulation run (see [`DocState::drop_stale_sim`]),
-    /// also those a profile change made stale.
+    /// also those a profile or material data change made stale.
     pub fn drop_stale_sims(&mut self) {
-        let profiles = self.profiles.revision();
+        let revisions = (self.profiles.revision(), self.materials_revision());
         for st in &mut self.docs {
-            st.drop_stale_sim(Some(profiles));
+            st.drop_stale_sim(Some(revisions));
         }
     }
 

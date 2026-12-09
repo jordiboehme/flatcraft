@@ -1671,13 +1671,11 @@ pub struct Snapshot {
     pub all_steps_shown: bool,
     pub plotter: Option<PlotterProfile>,
     /// What the active step cuts with on the plotter, from the material
-    /// database (without the step's overrides).
+    /// database (without the step's speed and force overrides). A step's
+    /// passes and blade setting pick the pool the values come from, so
+    /// they always match the step here: choosing them is no change by hand,
+    /// as the start check says.
     pub material: Option<MaterialProfile>,
-    /// [`Snapshot::material`] for the step without its own passes and
-    /// blade setting: the material's passes and depth, which a reset puts
-    /// back. (A step's passes and blade setting pick the pool its values
-    /// come from, so in `material` they always match the step.)
-    pub material_plain: Option<MaterialProfile>,
     pub plotters: Vec<PresetInfo>,
     /// The material picker's entries, in picker order.
     pub material_cards: Vec<super::materials::MaterialCard>,
@@ -2462,15 +2460,6 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 .and_then(|p| s.resolve_material(step, p, None).ok())
         };
         let material = resolve(active_step);
-        let material_plain = if active_step.passes.is_some() || active_step.blade_setting.is_some()
-        {
-            let mut plain = active_step.clone();
-            plain.passes = None;
-            plain.blade_setting = None;
-            resolve(&plain)
-        } else {
-            material.clone()
-        };
         // The document's cut geometry (the canvas, the checks) is built
         // with the first step's material, as the engine builds it.
         let whole_material = if active_step.id == job.primary().id {
@@ -2867,7 +2856,6 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             all_steps_shown,
             plotter: plotter.clone(),
             material: material.clone(),
-            material_plain,
             plotters: s.profiles.plotters(),
             material_cards: cards_cache.get(&s, plotter.as_ref(), &cut_log),
             material_skipped: s

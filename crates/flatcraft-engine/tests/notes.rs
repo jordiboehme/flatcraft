@@ -262,3 +262,15 @@ fn document_state_has_the_notes_and_cut_commands_point_to_them() {
         );
     }
 }
+
+#[test]
+fn agent_texts_speak_of_materials_not_material_presets() {
+    // Material presets are gone: the material database has materials.
+    for c in flatcraft_engine::registry::all() {
+        let schema = serde_json::to_value(c.params_schema()).unwrap().to_string();
+        for text in [c.description(), schema.as_str()] {
+            assert!(!text.contains("material preset"), "{}: {text}", c.id());
+            assert!(!text.contains("material's hint"), "{}: {text}", c.id());
+        }
+    }
+}

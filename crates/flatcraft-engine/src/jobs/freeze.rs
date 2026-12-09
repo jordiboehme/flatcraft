@@ -180,6 +180,9 @@ pub fn freeze(
         let step = &r.step;
         let doc = r.doc.as_ref().unwrap_or(&doc);
         let material = s.resolve_material(step, &profile, Some(&machine.id))?;
+        // Nothing is known about this material and the step sets no force:
+        // no force to cut with.
+        crate::materials::refuse_no_data(step, &material)?;
         let plain = JobInput::for_step(doc, step.id, profile.clone(), &material)
             .with_seed(step_seed.clone())
             .with_mirror(facts.clone());
@@ -201,8 +204,6 @@ pub fn freeze(
         };
         let material = input.material.clone();
         let source = crate::materials::source_with(step, &material);
-        // Nothing is known about this material yet: no values to cut with.
-        crate::materials::refuse_no_data(step, &material)?;
         let tool = ToolLine::of(step.tool, step.blade_setting, material.blade_depth);
         let blade_on = step.tool == Tool::Blade;
         let mut built = None;
@@ -260,6 +261,7 @@ pub fn freeze(
                         doc_id: st.id(),
                         doc_revision: st.revision(),
                         profiles_revision: s.profiles.revision(),
+                        materials_revision: s.materials_revision(),
                         strategy: input.job.primary().strategy,
                         grid: crate::simulate::SimGrid::Device,
                         step: step.id,
@@ -631,6 +633,9 @@ pub fn freeze_built(
     // The step cuts what the job was built with.
     step.strategy = result.strategy;
     let material = s.resolve_material(&step, &profile, Some(&machine.id))?;
+    // A calibration series or a planned job cuts with the material's
+    // values too: never with an invented force.
+    crate::materials::refuse_no_data(&step, &material)?;
     let source = crate::materials::source_with(&step, &material);
     let blade_on = step.tool == Tool::Blade;
     let summary = job::summary(&result);

@@ -2,6 +2,8 @@
 //! tile per offset in a row, planned through the one emit path and sent
 //! through the one send path, and the simulation that ranks the tiles.
 
+mod common;
+
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -276,6 +278,44 @@ fn offset_series_sends_to_file_output() {
     assert!(bytes.ends_with(b"H\x03"));
     let last = s.doc().last_sent().unwrap();
     assert_eq!(last.plan.compensation, AppliedCompensation::HostCalibration);
+}
+
+#[test]
+fn a_series_of_a_material_without_data_is_refused() {
+    let d = dirs();
+    common::own_type(
+        d.config.path(),
+        "copy-paper",
+        "own-mystery-0001",
+        "Mystery",
+        |t| t.split("[[start]]").next().unwrap().to_string(),
+    );
+    let mut s = host_session(&d, 0.3);
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "own-mystery-0001" }),
+    );
+    let e = s
+        .execute(
+            "tools.offset_series",
+            json!({ "offsets_mm": OFFSETS, "send": true }),
+            Origin::Agent,
+        )
+        .unwrap_err();
+    assert_eq!(
+        e,
+        CommandError::Refused(flatcraft_materials::resolved::NO_DATA.into())
+    );
+    assert!(files(d.out.path()).is_empty(), "nothing was written");
+    // A force of its own is a value to cut with.
+    run(&mut s, "job.set_overrides", json!({ "force": 9 }));
+    s.execute(
+        "tools.offset_series",
+        json!({ "offsets_mm": OFFSETS, "send": true }),
+        Origin::Agent,
+    )
+    .unwrap();
 }
 
 /// A sent series is a calibration cut in the cut log: job.history says

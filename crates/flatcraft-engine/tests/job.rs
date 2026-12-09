@@ -1360,6 +1360,33 @@ mod materials_db {
     }
 
     #[test]
+    fn choosing_passes_or_a_blade_is_no_change_by_hand() {
+        let d = dirs();
+        let mut s = ready(&d, "copy-paper");
+        let machine = file_output(&s);
+        let id = s.doc().document.job.primary().id.0;
+        run(
+            &mut s,
+            "steps.set",
+            json!({ "id": id, "passes": 2, "blade_setting": 3 }),
+        );
+        let job = frozen(&s, &machine);
+        let st = &job.steps[0];
+        assert_eq!((st.passes, st.blade_depth), (2, Some(3)));
+        // The step's own pool: its suggestion, never "set by hand".
+        assert_eq!(st.source, ValueSource::Suggestion);
+        assert!(
+            values_line(st).ends_with("(suggestion)"),
+            "{}",
+            values_line(st)
+        );
+        // The Job panel compares with the same pool.
+        let doc = &s.doc().document;
+        let m = s.resolve_step(doc, doc.job.primary()).unwrap();
+        assert_eq!((m.passes, m.blade_depth), (2, Some(3)));
+    }
+
+    #[test]
     fn the_start_check_names_the_source() {
         let d = dirs();
         let mut s = ready(&d, "adhesive-vinyl-permanent");
@@ -1396,6 +1423,45 @@ mod materials_db {
         let export = m.list.iter().find(|x| x.id == cricut).unwrap().clone();
         let job = frozen(&s, &export);
         assert_eq!(values_line(&job.steps[0]), "Adhesive vinyl (permanent)");
+    }
+
+    #[test]
+    fn a_force_ladder_cuts_a_material_without_data() {
+        let d = dirs();
+        common::own_type(
+            d.config.path(),
+            "copy-paper",
+            "own-mystery-0001",
+            "Mystery",
+            |t| t.split("[[start]]").next().unwrap().to_string(),
+        );
+        let mut s = session(&d);
+        run(
+            &mut s,
+            "job.set_plotter",
+            json!({ "id": "file-output-gpgl-cameo2" }),
+        );
+        run(
+            &mut s,
+            "job.set_material",
+            json!({ "id": "own-mystery-0001" }),
+        );
+        let id = run(
+            &mut s,
+            "tools.test_patterns",
+            json!({ "tests": ["force_ladder"] }),
+        )["id"]
+            .as_u64()
+            .unwrap();
+        run(
+            &mut s,
+            "object.set_test_pattern",
+            json!({ "id": id, "ladder": { "start_force": 4, "step": 2, "count": 3 } }),
+        );
+        // Every run sets its own force: the ladder is how a legend starts.
+        let job = frozen(&s, &file_output(&s));
+        let forces: Vec<u8> = job.steps.iter().map(|st| st.force).collect();
+        assert_eq!(forces, [4, 6, 8]);
     }
 
     #[test]
@@ -1480,12 +1546,18 @@ mod materials_db {
         run(&mut s, "steps.set", json!({ "id": id, "tool": "pen" }));
         assert!(freeze(&s, s.doc().id(), &machine, None, None).is_ok());
         run(&mut s, "steps.set", json!({ "id": id, "tool": "blade" }));
-        // Values you set by hand are values to cut with.
+        // A speed of its own gives no force: never an invented one.
+        // (The pen left its own force behind: cleared first.)
         run(
             &mut s,
             "job.set_overrides",
-            json!({ "speed": 3, "force": 9, "passes": 1 }),
+            json!({ "speed": 3, "force": null }),
         );
+        assert_eq!(s.doc().document.job.primary().force, None);
+        let e = freeze(&s, s.doc().id(), &machine, None, None).unwrap_err();
+        assert_eq!(e, CommandError::Refused(NO_DATA.into()));
+        // A force set by hand is a value to cut with.
+        run(&mut s, "job.set_overrides", json!({ "force": 9 }));
         assert!(freeze(&s, s.doc().id(), &machine, None, None).is_ok());
     }
 }

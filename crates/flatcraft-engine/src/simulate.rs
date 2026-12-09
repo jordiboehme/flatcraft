@@ -97,13 +97,17 @@ pub enum SimGrid {
 }
 
 /// What a simulation was run for. A stored run is valid only while the
-/// document and the profiles are still at these revisions.
+/// document, the profiles and the material data (with the cut log) are
+/// still at these revisions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimKey {
     /// The open document (`DocState::id`).
     pub doc_id: u64,
     pub doc_revision: u64,
     pub profiles_revision: u64,
+    /// [`Session::materials_revision`]: a new result line or an own-layer
+    /// change changes what the job cuts with.
+    pub materials_revision: u64,
     /// The strategy the job was planned with.
     pub strategy: CutStrategy,
     pub grid: SimGrid,
@@ -260,6 +264,7 @@ pub fn snapshot_step(
             doc_id: st.id(),
             doc_revision: st.revision(),
             profiles_revision: s.profiles.revision(),
+            materials_revision: s.materials_revision(),
             strategy,
             grid,
             step,
@@ -460,7 +465,9 @@ pub(crate) fn compute_with(
 /// True while `key` still describes the document `key.doc_id` of `s`.
 fn fresh(s: &Session, key: &SimKey) -> bool {
     s.doc_index(key.doc_id).is_ok_and(|i| {
-        s.docs[i].revision() == key.doc_revision && s.profiles.revision() == key.profiles_revision
+        s.docs[i].revision() == key.doc_revision
+            && s.profiles.revision() == key.profiles_revision
+            && s.materials_revision() == key.materials_revision
     })
 }
 

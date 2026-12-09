@@ -2305,24 +2305,13 @@ pub(crate) fn simulator_prepare(
     {
         return Err(CommandError::Refused(reason));
     }
-    // The simulator plays the whole job, as the plotter would get it: a
-    // step it cuts whose material nothing is known about is refused as a
-    // freeze refuses it (the steps that hold something to cut, hidden
-    // ones too; else the first step, which says why).
+    // Only a job of one step without ladder runs plays here (`send`
+    // queues every other job, and `freeze` refuses its steps): its one
+    // step is refused as a freeze refuses it, when nothing gives it a
+    // force.
     let doc = &s.doc().document;
-    let left = crate::offset::links::left_out(doc);
-    let holds = |step: &flatcraft_core::document::Step| {
-        doc.objects.iter().any(|o| {
-            o.step == step.id && o.bridge.is_none() && crate::offset::links::is_cut(o, &left)
-        })
-    };
-    let mut cut: Vec<_> = doc.job.steps.iter().filter(|st| holds(st)).collect();
-    if cut.is_empty() {
-        cut.push(doc.job.primary());
-    }
-    for step in cut {
-        crate::materials::refuse_no_data(step, &s.resolve_material(step, plotter, None)?)?;
-    }
+    let step = doc.job.primary();
+    crate::materials::refuse_no_data(step, &s.resolve_material(step, plotter, None)?)?;
     let input = crate::simulate::snapshot(s, None, crate::simulate::SimGrid::Device)?;
     Ok(match crate::simulate::reusable(s, &input.key) {
         Some(run) => SimulatorSend::Ready(run),

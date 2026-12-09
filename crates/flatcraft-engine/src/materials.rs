@@ -66,12 +66,14 @@ pub fn source_with(step: &Step, m: &MaterialProfile) -> ValueSource {
     }
 }
 
-/// Refuses a blade step that cuts with nothing known about its material
-/// ([`ValueSource::NoData`] after its overrides) with the no-data line: a
-/// send and a freeze have no values to cut with. A pen draws whatever the
-/// material.
+/// Refuses a blade step whose force nothing gives with the no-data line:
+/// nothing is known about its material ([`ValueSource::NoData`]) and the
+/// step sets no force of its own. FlatCraft never cuts with an invented
+/// force: a speed or passes override alone is refused too, while a force
+/// set by hand or a force ladder run (which sets its force) cuts. A pen
+/// draws whatever the material.
 pub fn refuse_no_data(step: &Step, m: &MaterialProfile) -> Result<(), CommandError> {
-    if step.tool == Tool::Blade && source_with(step, m) == ValueSource::NoData {
+    if step.tool == Tool::Blade && m.source == ValueSource::NoData && step.force.is_none() {
         return Err(CommandError::Refused(NO_DATA.into()));
     }
     Ok(())
@@ -194,7 +196,7 @@ impl Session {
             .profiles
             .plotter(&doc.job.plotter_id)
             .map_err(crate::commands::profile_error)?;
-        let machine = self.machines.for_profile(&plotter.id).map(|m| m.id.clone());
+        let machine = self.machine_of(&plotter.id);
         self.resolve_material(step, &plotter, machine.as_ref())
     }
 
@@ -216,21 +218,34 @@ impl Session {
         self.materials.revision += 1;
     }
 
-    /// The person's machine: `machine`, else the machine of the active
-    /// document's plotter.
-    fn own_machine(&self, machine: Option<&MachineId>) -> Option<MachineId> {
-        machine.cloned().or_else(|| {
-            self.machines
-                .for_profile(&self.doc().document.job.plotter_id)
-                .map(|m| m.id.clone())
-        })
+    /// The person's machine: `machine` when it is one of theirs, else the
+    /// machine of `plotter`. A simulator plays on a machine of its own
+    /// that is never saved: it learns from the machine of its plotter.
+    fn own_machine(
+        &self,
+        plotter: &PlotterProfile,
+        machine: Option<&MachineId>,
+    ) -> Option<MachineId> {
+        machine
+            .filter(|id| self.machines.get(id).is_some())
+            .cloned()
+            .or_else(|| self.machine_of(&plotter.id))
+    }
+
+    /// The person's machine a job on the plotter preset `plotter_id` cuts
+    /// on: a simulator plays as its plotter would cut, so
+    /// `simulator:<plotter>` uses the machine of `<plotter>`.
+    fn machine_of(&self, plotter_id: &str) -> Option<MachineId> {
+        self.machines
+            .for_profile(flatcraft_device::imitated_or_self(plotter_id))
+            .map(|m| m.id.clone())
     }
 
     fn target(&self, plotter: &PlotterProfile, machine: Option<&MachineId>) -> Option<Target<'_>> {
         let model = material_machine_of(&self.profiles, &plotter.id)
             .or_else(|| plotter.material_machine.clone())?;
         let file = self.materials.data.machine(&model)?;
-        let own = self.own_machine(machine);
+        let own = self.own_machine(plotter, machine);
         let blade = own
             .as_ref()
             .and_then(|id| self.machines.get(id))

@@ -116,6 +116,8 @@ struct Key {
     doc_id: u64,
     revision: u64,
     profiles_revision: u64,
+    /// [`Session::materials_revision`]: what the job cuts with.
+    materials_revision: u64,
     /// A save gives the document a path without changing its revision; a
     /// new link is relative to it.
     path: Option<PathBuf>,
@@ -129,6 +131,7 @@ impl Key {
             doc_id: st.id(),
             revision: st.revision(),
             profiles_revision: s.profiles.revision(),
+            materials_revision: s.materials_revision(),
             path: st.path.clone(),
         }
     }

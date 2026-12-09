@@ -492,3 +492,99 @@ fn the_simulator_only_send_refuses_another_plotter_than_clicked() {
     assert!(s.last_sim().is_none());
     assert!(s.cut_log().entries.is_empty());
 }
+
+/// A rated send of copy paper at blade 2, speed 5, one pass, force
+/// `force`, on the person's machine `machine_id` (a Cameo 2).
+fn worked(d: &Dirs, machine_id: &str, force: u8) {
+    use std::io::Write;
+    let line = json!({
+        "kind": "result",
+        "record": {
+            "schema": 1, "app": "0.1.0", "type": "copy-paper",
+            "machine": "silhouette-cameo-2", "mapping": "2026-11-30",
+            "blade": "silhouette-ratchet", "blade_depth": 2,
+            "cut_intent": "through", "date": "2026-12", "origin": "send",
+            "cut": [{ "speed": 5, "force": force, "passes": 1, "result": "worked" }],
+        },
+        "local": {
+            "id": format!("r{force}"), "machine_id": machine_id,
+            "material": "copy-paper", "at": "2026-12-01T10:00:00Z",
+        },
+    });
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(d.config.path().join(flatcraft_engine::cutlog::FILE))
+        .unwrap();
+    writeln!(f, "{line}").unwrap();
+}
+
+/// A session with File Output and a Cameo 2 of the person's; returns the
+/// Cameo's machine id.
+fn with_cameo(d: &Dirs) -> (Session, String) {
+    let mut m = flatcraft_engine::machines::Machines::seeded(Some(d.out.path().to_path_buf()));
+    let cameo = m.add(
+        &flatcraft_device::PresetInfo {
+            id: "silhouette-cameo-2".into(),
+            name: "My Cameo".into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: false,
+            import_hint: None,
+        },
+        false,
+    );
+    m.save(d.config.path()).unwrap();
+    let profiles = ProfileStore::load(d.config.path()).unwrap();
+    let s = Session::new(
+        profiles,
+        Preferences::default(),
+        false,
+        d.config.path().to_path_buf(),
+    );
+    (s, cameo.0)
+}
+
+#[test]
+fn the_simulator_plays_your_setting_of_its_plotter() {
+    let d = dirs();
+    let (mut s, cameo) = with_cameo(&d);
+    with_square(&mut s);
+    run(&mut s, "job.set_material", json!({ "id": "copy-paper" }));
+    run(&mut s, "job.set_plotter", json!({ "id": SIM }));
+    worked(&d, &cameo, 14);
+    // simulator:silhouette-cameo-2 learns from the person's Cameo 2.
+    let doc = &s.doc().document;
+    let m = s.resolve_step(doc, doc.job.primary()).unwrap();
+    assert_eq!(
+        (m.force, m.source),
+        (14, flatcraft_materials::ValueSource::Setting)
+    );
+    run(&mut s, "job.send", json!({}));
+    let played = s.last_sim().expect("the simulator played the job");
+    assert_eq!(played.job.settings.force, 14, "what the simulator played");
+}
+
+#[test]
+fn a_new_result_line_makes_the_last_simulation_stale() {
+    let d = dirs();
+    let (mut s, cameo) = with_cameo(&d);
+    with_square(&mut s);
+    run(&mut s, "job.set_material", json!({ "id": "copy-paper" }));
+    run(&mut s, "job.set_plotter", json!({ "id": SIM }));
+    run(&mut s, "job.simulate", json!({}));
+    assert_eq!(s.last_sim().unwrap().job.settings.force, 10);
+    worked(&d, &cameo, 14);
+    assert!(s.last_sim().is_none(), "the cut values changed");
+    run(&mut s, "job.simulate", json!({}));
+    assert_eq!(s.last_sim().unwrap().job.settings.force, 14);
+    // An own-layer change does it too.
+    flatcraft_materials::own::save_notes(
+        d.config.path(),
+        &[("copy-paper".to_string(), "Grain down.".to_string())].into(),
+    )
+    .unwrap();
+    s.reload_materials();
+    assert!(s.last_sim().is_none(), "the material data changed");
+}

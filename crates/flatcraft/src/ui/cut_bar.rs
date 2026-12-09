@@ -711,7 +711,7 @@ pub fn pen_why(snap: &Snapshot) -> Option<&'static str> {
 }
 
 /// The card of the Blade line while it shows the material's suggestion.
-pub const BLADE_CARD: &str = "How deep to set the blade by hand on this plotter, as the material suggests. Turn the blade's cap to this number before you cut. It comes from the material; change it in Settings, in the presets.";
+pub const BLADE_CARD: &str = "How deep to set the blade by hand on this plotter, as the material suggests. Turn the blade's cap to this number before you cut. It comes from the material. To use another depth for one step, set the step's blade setting in Prepare; changing the material itself comes with the Materials window.";
 
 /// The card of the Blade line while it shows the step's own setting.
 pub const BLADE_STEP_CARD: &str = "How deep to set the blade by hand on this plotter for this step. Turn the blade's cap to this number before you cut. This step has its own blade setting; change it in Prepare, in the step's settings, or pick From the material there.";
@@ -802,9 +802,6 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
         (Some(p), Some(m)) => Some((p.clone(), m.clone())),
         _ => None,
     };
-    // The material's passes: a step's own passes pick the pool, so
-    // `snap.material` always matches them.
-    let plain_passes = snap.material_plain.as_ref().map(|m| m.passes);
     let step = snap.step().clone();
     let mut set = Vec::new();
     let rows = |p: &flatcraft_device::PlotterProfile, m: &flatcraft_materials::MaterialProfile| {
@@ -830,7 +827,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                 "passes",
                 Setting::Passes,
                 step.passes.map(f64::from),
-                f64::from(plain_passes.unwrap_or(m.passes)),
+                f64::from(m.passes),
                 (
                     f64::from(p.passes_range[0].max(1)),
                     f64::from(p.passes_range[1]),
@@ -1577,12 +1574,13 @@ fn footer_list(ui: &mut Ui, g: BarGroup, cx: &mut BarCx) {
     }
 }
 
-/// The name of the button that opens the material in Settings.
+/// The name of the button that will open the material in the Materials
+/// window (dimmed until it is there, see [`MATERIAL_EDIT_LATER`]).
 pub const EDIT_MATERIAL: &str = "Edit material...";
 /// Why [`EDIT_MATERIAL`] and the guide's material links are dimmed: the
 /// material database is edited in the Materials window, which is not
 /// there yet.
-pub const MATERIAL_EDIT_LATER: &str = "Materials get their own window in the next FlatCraft. Until then, set this job's speed, force and passes in the Material group of the Cut bar.";
+pub const MATERIAL_EDIT_LATER: &str = "Changing a material, its tips and your notes on it comes with the Materials window. For now, set this job's speed, force and passes in the Material group of the Cut bar.";
 
 /// The Material list: the material's values that are changed in its
 /// preset (blade depth, overcut, track enhancing, corner mode), its tips

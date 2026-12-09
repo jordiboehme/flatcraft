@@ -934,6 +934,14 @@ fn edit_material_waits_for_the_materials_window() {
         .click();
     h.run_plan();
     assert!(!app(&h).ui.show_settings);
+    // No card sends the person to the Settings page that is gone, and
+    // none promises a release.
+    let job = flatcraft::ui::inspector::job::tips_card("Copy paper");
+    for card in [cut_bar::MATERIAL_EDIT_LATER, cut_bar::BLADE_CARD, &job] {
+        assert!(card.contains("with the Materials window"), "{card}");
+        assert!(!card.contains("in the presets."), "{card}");
+        assert!(!card.contains("next FlatCraft"), "{card}");
+    }
 }
 
 #[test]

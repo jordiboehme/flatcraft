@@ -9,7 +9,7 @@
 //! registry command with absolute arguments, so the window's button and an
 //! agent's `execute` do exactly the same, a stale click does no harm, and
 //! each one is one undo step. Speed, force and passes fixes change the
-//! job's overrides, never the material preset. A fix that cannot run now
+//! job's overrides, never the material. A fix that cannot run now
 //! is listed in `blocked` with the reason, so the window can dim it and
 //! say why.
 //!
@@ -108,11 +108,11 @@ impl Symptom {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Check {
-    /// The person's notes on the plotter and material presets.
+    /// The person's notes on the plotter and the material.
     Notes,
     /// The last cut with this material that went well, from the cut log.
     LastGood,
-    /// The blade depth against the material's hint (a hint only: it is
+    /// The blade depth against the material's depth (a hint only: it is
     /// set by hand and never sent).
     BladeDepth,
     Force,
@@ -280,7 +280,7 @@ pub const OFF_MAT_MIRROR: &str =
 pub const LEAD: &str = "Work from the top: the first things are the most likely. Change one thing at a time, then cut a test.";
 
 /// The words every override fix ends with.
-const OVERRIDE_TAIL: &str = "Only this job changes, not the material preset. Undo takes it back.";
+const OVERRIDE_TAIL: &str = "Only this job changes, not the material. Undo takes it back.";
 
 /// The checks for `symptom`, in the order to work through them. Notes and
 /// the last good cut come first when there are any.
@@ -524,7 +524,7 @@ fn notes(input: &JobInput) -> Option<Item> {
         Check::Notes,
         "Your notes",
         lines.join("\n"),
-        "What you wrote on the plotter and material presets. Change the notes in Settings, in the presets.",
+        "What you wrote on the plotter and the material. Plotter notes change in Settings, in the plotter presets; notes on a material come with the Materials window.",
     ))
 }
 

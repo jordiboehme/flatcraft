@@ -413,3 +413,72 @@ fn a_step_pool_without_data_starts_from_the_start_value_not_another_setting() {
         Some("No cuts with blade 3 yet. Showing the blade 2 value.")
     );
 }
+
+#[test]
+fn a_start_value_past_the_plotters_range_is_clipped_and_says_so() {
+    let d = dirs();
+    // An own paper that starts at force 40 and 25 passes on the Cameo 2.
+    common::own_type(
+        d.config.path(),
+        "copy-paper",
+        "own-wild-0001",
+        "Wild",
+        |t| {
+            t.lines()
+                .map(|l| match l {
+                    l if l.starts_with("force = ") => "force = 40",
+                    l if l.starts_with("passes = ") => "passes = 25",
+                    l => l,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        },
+    );
+    let s = session(&d);
+    let cameo = plotter(&s, CAMEO);
+    let p = s
+        .resolve_material(&step("own-wild-0001"), &cameo, None)
+        .unwrap();
+    assert_eq!(
+        (p.force, p.passes),
+        (cameo.force_range[1], cameo.passes_range[1])
+    );
+    // The force through the suggestion's own clip, the passes here.
+    let clip = p.clip.expect("the clip is said");
+    assert!(clip.contains("tops out"), "{clip}");
+    assert!(clip.contains("passes 25"), "{clip}");
+    assert!(!clip.contains('\u{2014}'), "{clip}");
+    // A value inside the range says nothing.
+    let paper = s
+        .resolve_material(&step("copy-paper"), &cameo, None)
+        .unwrap();
+    assert_eq!(paper.clip, None);
+}
+
+#[test]
+fn your_setting_past_the_plotters_range_is_clipped_and_says_so() {
+    let d = dirs();
+    let s = session(&d);
+    let m = machine(&s);
+    // A cut that worked at force 40 (the data came from elsewhere).
+    append_lines(
+        &d,
+        &[result_line(
+            "r1",
+            &m.0,
+            40,
+            "worked",
+            "2026-12-01T10:00:00Z",
+        )],
+    );
+    let cameo = plotter(&s, CAMEO);
+    let p = s
+        .resolve_material(&step("copy-paper"), &cameo, Some(&m))
+        .unwrap();
+    assert_eq!(p.source, ValueSource::Setting);
+    assert_eq!(p.force, cameo.force_range[1]);
+    assert!(
+        p.clip.as_deref().is_some_and(|c| c.contains("force 40")),
+        "{p:?}"
+    );
+}

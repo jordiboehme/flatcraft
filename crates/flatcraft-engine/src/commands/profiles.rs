@@ -41,7 +41,7 @@ command!(
     mutates: false,
     params: NoParams,
     run: run_list,
-    description: "Lists the plotter and material presets, built-in (system) and user-made. After each real plotter (not File Output) comes its simulator entry, id simulator:<plotter id> and name \"Simulator (<plotter name>)\" (simulator true, system as its plotter): set it with job.set_plotter and job.send plans and simulates exactly what that plotter would get, without writing or cutting anything. It is not a preset and cannot be changed. Returns {plotters: [{id, name, system, inherits, simulator}], materials: [{id, name, system, inherits, group}]}. The materials are the types and products of the material database (system false for the person's own; inherits is always null). group is vinyl, iron_on, paper_and_card or other: the groups of the window's material picker. Use profiles.get for the values and the tips.",
+    description: "Lists the plotter presets, built-in (system) and user-made, and the materials. After each real plotter (not File Output) comes its simulator entry, id simulator:<plotter id> and name \"Simulator (<plotter name>)\" (simulator true, system as its plotter): set it with job.set_plotter and job.send plans and simulates exactly what that plotter would get, without writing or cutting anything. It is not a preset and cannot be changed. Returns {plotters: [{id, name, system, inherits, simulator}], materials: [{id, name, system, inherits, group}]}. The materials are the types and products of the material database (system false for the person's own; inherits is always null). group is vinyl, iron_on, paper_and_card or other: the groups of the window's material picker. Use profiles.get for the values and the tips.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -217,7 +217,7 @@ pub(crate) fn put_material(step: &mut Step, m: &MaterialLabel) -> Vec<&'static s
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialParams {
-    /// Material preset id, as listed by profiles.list.
+    /// Material id, as listed by profiles.list.
     pub id: String,
     /// The step to change (see steps.list). Default: the active step.
     pub step: Option<u32>,
@@ -239,7 +239,7 @@ command!(
     mutates: true,
     params: MaterialParams,
     run: run_set_material,
-    description: "Sets the material preset of a step of the active document: step (an id from steps.list), default the active step. The material gives speed, force and passes unless job.set_overrides overrides them. A different material clears the speed, force and passes overrides, in the same undo step; the same material again changes nothing. Returns {material_id, cleared_overrides: [name]}, in the order speed, force, passes.",
+    description: "Sets the material of a step of the active document: step (an id from steps.list), default the active step. The material gives speed, force and passes unless job.set_overrides overrides them. A different material clears the speed, force and passes overrides, in the same undo step; the same material again changes nothing. Returns {material_id, cleared_overrides: [name]}, in the order speed, force, passes.",
 );
 
 fn run_set_media(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, CommandError> {

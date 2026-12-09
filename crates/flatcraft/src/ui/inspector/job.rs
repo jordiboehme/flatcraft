@@ -417,10 +417,9 @@ fn values(
     let summary = match &snap.material {
         Some(m) => {
             let step = snap.step();
-            let plain_passes = snap.material_plain.as_ref().map_or(m.passes, |p| p.passes);
             let changed = step.speed.is_some_and(|v| v != m.speed)
                 || step.force.is_some_and(|v| v != m.force)
-                || step.passes.is_some_and(|v| v != plain_passes);
+                || step.passes.is_some_and(|v| v != m.passes);
             let mut s = format!(
                 "Speed {} · Force {} · {}",
                 step.speed.unwrap_or(m.speed),
@@ -482,11 +481,9 @@ fn values(
                     Override::Passes,
                     "Passes",
                     step.passes,
-                    // The material's passes: a step's own passes pick
-                    // the pool, so `material` always matches them.
-                    snap.material_plain
-                        .as_ref()
-                        .map_or(material.passes, |p| p.passes),
+                    // The step's pool: its own passes pick it, so they
+                    // are no change by hand (the start check agrees).
+                    material.passes,
                     [plotter.passes_range[0].max(1), plotter.passes_range[1]],
                 ),
             ];
@@ -576,12 +573,7 @@ fn values(
                 actions.extend(r.reset);
             }
             if blade_row {
-                blade_setting_row(
-                    ui,
-                    snap,
-                    snap.material_plain.as_ref().unwrap_or(material),
-                    actions,
-                );
+                blade_setting_row(ui, snap, material, actions);
             }
             if eleven_shown(st, snap) {
                 blocks::note(ui, ELEVEN, t.warn_text);
@@ -1044,6 +1036,13 @@ pub fn tips_summary(snap: &Snapshot) -> String {
     }
 }
 
+/// The card of the Material tips section for the material `name`.
+pub fn tips_card(name: &str) -> String {
+    format!(
+        "Tips that come with {name}: which side goes up and how to weed, and your own notes on the plotter and the material. Plotter notes go in Settings, in the plotter presets; notes on a material come with the Materials window."
+    )
+}
+
 /// Material tips: the built-in tips of the material, and the person's
 /// notes on the plotter and the material.
 fn tips(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
@@ -1051,9 +1050,7 @@ fn tips(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
         .material
         .as_ref()
         .map_or(snap.step().material_id.as_str(), |m| m.name.as_str());
-    let card = format!(
-        "Tips that come with {name}: which side goes up and how to weed, and your own notes on the plotter and the material. Your notes go in Settings, in the presets."
-    );
+    let card = tips_card(name);
     blocks::section(
         ui,
         TIPS,
@@ -1079,15 +1076,23 @@ pub fn tips_body(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
         any = true;
     }
     if let Some(p) = &snap.plotter {
-        any |= preset_notes(ui, "Plotter notes", &p.name, p.notes.as_deref(), t);
+        let change = format!("Change them in Settings, in the presets of {}.", p.name);
+        any |= preset_notes(ui, "Plotter notes", &p.name, p.notes.as_deref(), &change, t);
     }
     if let Some(m) = &snap.material {
-        any |= preset_notes(ui, "Material notes", &m.name, Some(m.notes.as_str()), t);
+        any |= preset_notes(
+            ui,
+            "Material notes",
+            &m.name,
+            Some(m.notes.as_str()),
+            "Changing them comes with the Materials window.",
+            t,
+        );
     }
     if !any {
         blocks::note(
             ui,
-            "No tips for this material, and no notes yet. Add your own notes in Settings, in the presets.",
+            "No tips for this material, and no notes yet. Add notes on the plotter in Settings, in the plotter presets; notes on a material come with the Materials window.",
             t.text_dim,
         );
     }
@@ -1096,7 +1101,14 @@ pub fn tips_body(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
 /// The person's notes on the picked plotter or material, under a small
 /// heading. Nothing shows when the preset has none. Returns whether it
 /// showed.
-fn preset_notes(ui: &mut Ui, heading: &str, preset: &str, notes: Option<&str>, t: &Tokens) -> bool {
+fn preset_notes(
+    ui: &mut Ui,
+    heading: &str,
+    preset: &str,
+    notes: Option<&str>,
+    change: &str,
+    t: &Tokens,
+) -> bool {
     let Some(notes) = notes.map(str::trim_end).filter(|n| !n.trim().is_empty()) else {
         return false;
     };
@@ -1109,7 +1121,7 @@ fn preset_notes(ui: &mut Ui, heading: &str, preset: &str, notes: Option<&str>, t
     super::super::groups::card(
         &r,
         heading,
-        &format!("Your notes on {preset}. Change them in Settings, in the presets of {preset}."),
+        &format!("Your notes on {preset}. {change}"),
         None,
         false,
     );

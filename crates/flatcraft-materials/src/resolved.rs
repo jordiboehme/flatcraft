@@ -111,6 +111,36 @@ impl MaterialProfile {
     ) -> Self {
         let f = &material.facts;
         let clamp_u8 = |v: u8, r: [u8; 2]| v.clamp(r[0], r[1].max(r[0]));
+        let passes = values
+            .passes
+            .clamp(ranges.passes[0], ranges.passes[1].max(ranges.passes[0]));
+        // A value outside the plotter's range is clipped, and the person is
+        // told so (clip and warn). A suggestion's own clip already says why
+        // its force is at the edge.
+        let force_said = values.clip.is_some();
+        let lines: Vec<String> = values
+            .clip
+            .into_iter()
+            .chain(
+                [
+                    (
+                        "speed",
+                        u32::from(values.speed),
+                        u32::from(clamp_u8(values.speed, ranges.speed)),
+                    ),
+                    (
+                        "force",
+                        u32::from(values.force),
+                        u32::from(clamp_u8(values.force, ranges.force)),
+                    ),
+                    ("passes", values.passes, passes),
+                ]
+                .into_iter()
+                .filter(|(what, v, c)| v != c && !(force_said && *what == "force"))
+                .map(|(what, v, c)| clip_line(what, v, c)),
+            )
+            .collect();
+        let clip = (!lines.is_empty()).then(|| lines.join(" "));
         MaterialProfile {
             id: material.id.clone(),
             name: material.display_name(),
@@ -118,9 +148,7 @@ impl MaterialProfile {
             group: material.group,
             speed: clamp_u8(values.speed, ranges.speed),
             force: clamp_u8(values.force, ranges.force),
-            passes: values
-                .passes
-                .clamp(ranges.passes[0], ranges.passes[1].max(ranges.passes[0])),
+            passes,
             blade_depth: values.blade_depth,
             source: values.source,
             reverse_alternate_passes: f.reverse_alternate_passes,
@@ -139,10 +167,17 @@ impl MaterialProfile {
                 .get(&material.id)
                 .cloned()
                 .unwrap_or_default(),
-            clip: values.clip,
+            clip,
             note: values.note,
         }
     }
+}
+
+/// The sentence for a value `wants` that the plotter cannot take: it cuts
+/// at `gets` instead.
+pub fn clip_line(what: &str, wants: u32, gets: u32) -> String {
+    let way = if wants > gets { "more" } else { "less" };
+    format!("This wants {what} {wants}, {way} than this plotter takes: it cuts at {what} {gets}.")
 }
 
 /// The text of a Job card line when there is no data at all.

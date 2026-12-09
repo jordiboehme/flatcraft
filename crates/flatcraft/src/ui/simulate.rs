@@ -284,6 +284,7 @@ pub fn key_of(snap: &Snapshot) -> SimKey {
         doc_id: snap.doc_id,
         doc_revision: snap.doc_rev,
         profiles_revision: snap.profiles_rev,
+        materials_revision: snap.materials_rev,
         strategy: snap.step().strategy,
         grid: SimGrid::Device,
         step: snap.active_step,

@@ -643,7 +643,7 @@ pub fn effective_media<'a>(
 pub(crate) fn profile_error(e: ProfileError) -> CommandError {
     match e {
         ProfileError::UnknownPreset { id } => {
-            CommandError::NotFound(format!("no plotter or material preset with id '{id}'"))
+            CommandError::NotFound(format!("no plotter preset or material with id '{id}'"))
         }
         other => CommandError::Failed(profile_problem_text(&other)),
     }
