@@ -917,29 +917,40 @@ fn the_weeding_group_folds_like_the_others() {
 }
 
 #[test]
-fn edit_material_waits_for_the_materials_window() {
+fn open_in_materials_opens_the_material() {
     let (_d, _s, mut h) = cut_with_square();
+    no_tooltip_delay(&mut h);
     open_list(&mut h, BarGroup::Material);
     for name in ["Blade depth", "Overcut", "Steady feed", "Corner mode"] {
         assert!(h.query_by_label(name).is_some(), "{name}");
     }
-    // The material database is edited in the Materials window: until it
-    // comes, the button stays visible but dimmed, and its card says why.
+    // The material's lines sit in the list too.
+    assert!(h.query_by_label_contains("FlatCraft suggests:").is_some());
     let b = h.get_by_role_and_label(Role::Button, cut_bar::EDIT_MATERIAL);
-    assert!(b.accesskit_node().is_disabled());
-    assert!(!cut_bar::MATERIAL_EDIT_LATER.contains('\u{2014}'));
+    assert!(!b.accesskit_node().is_disabled());
+    let card = cut_bar::edit_material_card("Copy paper");
+    assert!(!card.contains('\u{2014}'));
+    let at = b.rect().center();
+    h.hover_at(at);
+    wait(&mut h, "the card", |h| {
+        h.query_by_label_contains("Opens Copy paper in the Materials window")
+            .is_some()
+    });
     h.get_by_role_and_label(Role::Button, cut_bar::EDIT_MATERIAL)
         .click();
     h.run_plan();
-    assert!(!app(&h).ui.show_settings);
-    // No card sends the person to the Settings page that is gone, and
-    // none promises a release.
+    let w = &app(&h).ui.materials;
+    assert!(w.open);
+    assert_eq!(w.selected.as_deref(), Some("copy-paper"));
+    // No card promises a window that is already there, sends the person
+    // to the Settings page that is gone, or promises a release.
     let job = flatcraft::ui::inspector::job::tips_card("Copy paper");
-    for card in [cut_bar::MATERIAL_EDIT_LATER, cut_bar::BLADE_CARD, &job] {
-        assert!(card.contains("with the Materials window"), "{card}");
+    for card in [card.as_str(), cut_bar::BLADE_CARD, &job] {
+        assert!(!card.contains("comes with"), "{card}");
         assert!(!card.contains("in the presets."), "{card}");
         assert!(!card.contains("next FlatCraft"), "{card}");
     }
+    assert!(job.contains("in the Materials window"), "{job}");
 }
 
 #[test]
@@ -1618,4 +1629,48 @@ fn the_cut_bar_add_dims_usb_kinds() {
             .accesskit_node()
             .is_disabled()
     );
+}
+
+/// Plan-1 carry: unset, the Passes field shows what the step cuts with,
+/// read in the pool of its own blade setting (`Snapshot::material`), as
+/// the Job panel does, not the material's own value.
+#[test]
+fn the_passes_field_reads_the_pool_of_the_steps_blade_setting() {
+    let (_d, s, mut h) = cut_with_square();
+    let machine = s.lock().unwrap().machines.list[0].id.clone();
+    s.lock()
+        .unwrap()
+        .save_as_my_setting(
+            "copy-paper",
+            &machine,
+            flatcraft_engine::materials::CutValues {
+                speed: 5,
+                force: 12,
+                passes: 2,
+                blade_depth: Some(1),
+            },
+        )
+        .unwrap();
+    let id = {
+        let g = s.lock().unwrap();
+        g.doc().document.active_step().0
+    };
+    run(&s, "steps.set", json!({ "id": id, "blade_setting": 3 }));
+    h.run_plan();
+    let passes = |h: &AppHarness| {
+        h.root()
+            .children_recursive()
+            .find(|n| {
+                n.accesskit_node().role() == Role::TextInput
+                    && n.accesskit_node()
+                        .label()
+                        .is_some_and(|l| l.starts_with("Passes"))
+            })
+            .and_then(|n| n.accesskit_node().value())
+    };
+    // The setting (blade 1, 2 passes) is not the step's pool (blade 3):
+    // the step cuts with FlatCraft's one pass there, and the field says so.
+    assert_eq!(passes(&h).as_deref(), Some("1"));
+    // Unset, it has no change dot.
+    assert!(h.query_by_label("Passes (modified)").is_none());
 }

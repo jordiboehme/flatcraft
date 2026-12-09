@@ -711,7 +711,7 @@ pub fn pen_why(snap: &Snapshot) -> Option<&'static str> {
 }
 
 /// The card of the Blade line while it shows the material's suggestion.
-pub const BLADE_CARD: &str = "How deep to set the blade by hand on this plotter, as the material suggests. Turn the blade's cap to this number before you cut. It comes from the material. To use another depth for one step, set the step's blade setting in Prepare; changing the material itself comes with the Materials window.";
+pub const BLADE_CARD: &str = "How deep to set the blade by hand on this plotter, as the material suggests. Turn the blade's cap to this number before you cut. It comes from the material: your setting, else FlatCraft's suggestion. To use another depth for one step, set the step's blade setting in Prepare; the Materials window shows the material's values with each blade setting.";
 
 /// The card of the Blade line while it shows the step's own setting.
 pub const BLADE_STEP_CARD: &str = "How deep to set the blade by hand on this plotter for this step. Turn the blade's cap to this number before you cut. This step has its own blade setting; change it in Prepare, in the step's settings, or pick From the material there.";
@@ -842,6 +842,13 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
             ),
         ]
     };
+    // Unset, a field shows what the step cuts with: for passes that is
+    // its own pool's value (a step with its own blade setting), as in the
+    // Job panel; the change dot still compares with the material's own.
+    let unset = |i: usize| match (i, &values) {
+        (2, Some((_, m))) => Some(f64::from(m.passes)),
+        _ => None,
+    };
     let all = values.as_ref().map(|(p, m)| rows(p, m));
     let names = [("Speed", "speed"), ("Force", "force"), ("Passes", "passes")];
     // A typed speed above the plotter's top is clamped; the field's card
@@ -858,13 +865,14 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                         // program's settings count.
                         let (name, _, _, value, preset, _) = rows[i];
                         label(ui, name, EXPORT_CARD, Some(why));
-                        let shown = format!("{}", value.unwrap_or(preset).round());
+                        let shown = format!("{}", value.or(unset(i)).unwrap_or(preset).round());
                         dimmed_value(ui, name, &shown, why);
                     }
                     (Some(rows), None) => {
                         let (name, key, setting, value, preset, range) = rows[i];
                         let note = (setting == Setting::Speed).then_some(eleven).flatten();
-                        let n = bar_number(ui, name, setting, value, preset, range, note);
+                        let n =
+                            bar_number(ui, name, setting, (value, unset(i)), preset, range, note);
                         if let Some(v) = n.set {
                             set.push((key, v));
                         }
@@ -938,7 +946,9 @@ pub struct BarNumber {
 }
 
 /// A number field of the bar: its label, the field, and the change dot
-/// while `value` differs from the material's `preset`. `note` is a line
+/// while `value` differs from the material's `preset`. Unset, the field
+/// shows `unset` when given (what the step cuts with), else `preset`.
+/// `note` is a line
 /// the card adds in the warning colour (the clamped speed). The field's card
 /// says what it does and its range; while it is changed, the card also
 /// has a button that puts the preset back.
@@ -946,12 +956,12 @@ pub fn bar_number(
     ui: &mut Ui,
     label_text: &str,
     setting: Setting,
-    value: Option<f64>,
+    (value, unset): (Option<f64>, Option<f64>),
     preset: f64,
     (lo, hi): (f64, f64),
     note: Option<&str>,
 ) -> BarNumber {
-    let shown = value.unwrap_or(preset);
+    let shown = value.or(unset).unwrap_or(preset);
     let changed = value.is_some_and(|v| v != preset);
     let card = format!(
         "{} From {lo} to {hi}. {}",
@@ -1581,38 +1591,39 @@ fn footer_list(ui: &mut Ui, g: BarGroup, cx: &mut BarCx) {
     }
 }
 
-/// The name of the button that will open the material in the Materials
-/// window (dimmed until it is there, see [`MATERIAL_EDIT_LATER`]).
-pub const EDIT_MATERIAL: &str = "Edit material...";
-/// Why [`EDIT_MATERIAL`] and the guide's material links are dimmed: the
-/// material database is edited in the Materials window, which is not
-/// there yet.
-pub const MATERIAL_EDIT_LATER: &str = "Changing a material, its tips and your notes on it comes with the Materials window. For now, set this job's speed, force and passes in the Material group of the Cut bar.";
+/// The button that opens the material in the Materials window.
+pub const EDIT_MATERIAL: &str = "Open in Materials...";
 
-/// The Material list: the material's values that are changed in its
-/// preset (blade depth, overcut, track enhancing, corner mode), its tips
-/// and notes, the last cut with it, and "Edit material...".
+/// The card of [`EDIT_MATERIAL`] for the material `name`.
+pub fn edit_material_card(name: &str) -> String {
+    format!(
+        "Opens {name} in the Materials window: your setting, what FlatCraft suggests and how sure it is, its tips and your notes. Make your own copy there to change its facts."
+    )
+}
+
+/// The Material list: the material's lines (your setting, the
+/// suggestion), its values that are changed in its preset (blade depth,
+/// overcut, track enhancing, corner mode) with Lower / Standard / Higher
+/// and "Save as my setting", its tips and notes, the last cut with it,
+/// and "Open in Materials...".
 fn material_list(ui: &mut Ui, cx: &mut BarCx, t: &Tokens) {
     let snap = cx.snap;
     let Some(m) = &snap.material else {
         blocks::note(ui, "Pick a material first.", t.text_dim);
         return;
     };
-    job::advanced_rows(ui, snap, t);
+    job::material_lines(ui, snap, t, cx.actions);
+    job::advanced_rows(ui, snap, t, cx.actions);
     job::tips_body(ui, snap, t);
     job::last_time(ui, snap, t, cx.actions);
     ui.add_space(metrics::SPACE_4);
-    let b = ui.add_enabled(false, egui::Button::new(EDIT_MATERIAL));
-    groups::card(
-        &b,
-        EDIT_MATERIAL,
-        &format!(
-            "Changes the values of {}, its tips and your notes on it.",
-            m.name
-        ),
-        Some(MATERIAL_EDIT_LATER),
-        false,
-    );
+    let b = ui.button(EDIT_MATERIAL);
+    groups::card(&b, EDIT_MATERIAL, &edit_material_card(&m.name), None, false);
+    if b.clicked() {
+        cx.actions.push(Action::OpenMaterials {
+            select: Some(snap.step().material_id.clone()),
+        });
+    }
 }
 
 // ---------------------------------------------------------------- machines

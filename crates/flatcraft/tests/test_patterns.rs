@@ -217,12 +217,12 @@ fn each_guide_line_links_its_setting() {
         .sum();
     assert_eq!(links, lines, "one link per line");
 
-    // Force waits for the Materials window: dimmed, it opens nothing.
+    // Force is a material setting: it is not dimmed.
     let material = h
         .query_all_by_role_and_label(Role::Button, "Force...")
         .next()
         .unwrap();
-    assert!(material.accesskit_node().is_disabled());
+    assert!(!material.accesskit_node().is_disabled());
 
     // The blade offset opens the plotter in Settings.
     h.query_all_by_role_and_label(Role::Button, "Blade offset...")
@@ -241,7 +241,7 @@ fn each_guide_line_links_its_setting() {
 }
 
 #[test]
-fn a_guide_material_link_waits_for_the_materials_window() {
+fn a_guide_material_link_opens_the_sheets_material() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = cut_with(&dir, |s| {
         s.execute(
@@ -276,16 +276,31 @@ fn a_guide_material_link_waits_for_the_materials_window() {
         .expect("the guide shows")
         .scroll_to_me();
     h.run_plan();
-    // The material database is edited in the Materials window: until it
-    // comes, the link stays visible but dimmed.
+    // It opens the Materials window on the material the sheet is cut in
+    // (step 1's), not the active step's.
     let link = h
         .query_all_by_role_and_label(Role::Button, "Force...")
         .next()
         .unwrap();
-    assert!(link.accesskit_node().is_disabled());
+    assert!(!link.accesskit_node().is_disabled());
     link.click();
     h.run_plan();
-    assert!(!app(&h).ui.show_settings);
+    let a = app(&h);
+    assert!(!a.ui.show_settings);
+    assert!(a.ui.materials.open);
+    assert_eq!(
+        a.ui.materials.selected.as_deref(),
+        Some("adhesive-vinyl-permanent")
+    );
+    for setting in [
+        flatcraft_engine::patterns::GuideSetting::Force,
+        flatcraft_engine::patterns::GuideSetting::Overcut,
+    ] {
+        let card = flatcraft::ui::cut::guide_link_card(setting);
+        assert!(card.contains("Materials window"), "{card}");
+        assert!(!card.contains("for good"), "{card}");
+        assert!(!card.contains('\u{2014}'), "{card}");
+    }
 }
 
 #[test]

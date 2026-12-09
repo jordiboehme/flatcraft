@@ -482,3 +482,56 @@ fn your_setting_past_the_plotters_range_is_clipped_and_says_so() {
         "{p:?}"
     );
 }
+
+/// The Job card's two lines read the material on its own: "Your setting"
+/// and the suggestion of the pool a step without its own passes and blade
+/// uses, whatever the step sets, so a step's own passes read as a change.
+/// A product without a setting of its own names its type's setting.
+#[test]
+fn the_job_card_lines_read_the_material_on_its_own() {
+    let d = dirs();
+    let s = session(&d);
+    let m = machine(&s);
+    // The File Output preset imitates the Cameo 2; the seeded machine
+    // is its machine.
+    let profile = s.machines.list[0].profile_id.clone();
+    let cameo = plotter(&s, &profile);
+    let lines = flatcraft_engine::materials::job_card_lines(&s, &step("copy-paper"), &cameo);
+    assert_eq!(lines.machine.as_ref(), Some(&m));
+    assert!(matches!(
+        lines.setting,
+        flatcraft_materials::setting::SettingState::None
+    ));
+    let sug = lines.suggestion.clone().unwrap();
+    assert_eq!((sug.speed, sug.force, sug.passes), (5, 10, 1));
+    assert_eq!(lines.type_hint, None);
+    append_lines(
+        &d,
+        &[result_line(
+            "r1",
+            &m.0,
+            14,
+            "worked",
+            "2026-12-01T10:00:00Z",
+        )],
+    );
+    let mut own = step("copy-paper");
+    own.passes = Some(2);
+    own.blade_setting = Some(3);
+    let lines = flatcraft_engine::materials::job_card_lines(&s, &own, &cameo);
+    match &lines.setting {
+        flatcraft_materials::setting::SettingState::Active(set) => {
+            assert_eq!((set.speed, set.force, set.passes), (5, 14, 1));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(lines.suggestion.unwrap().passes, 1, "the main pool");
+    // An export machine has neither.
+    let export = plotter(&s, "cricut-design-space-svg");
+    let lines = flatcraft_engine::materials::job_card_lines(&s, &step("copy-paper"), &export);
+    assert!(lines.suggestion.is_none());
+    assert!(matches!(
+        lines.setting,
+        flatcraft_materials::setting::SettingState::None
+    ));
+}

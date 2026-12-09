@@ -1675,6 +1675,7 @@ fn cutting(
                 &d.default_material,
                 text,
                 &view.material_cards,
+                &super::materials::Picks::default(),
                 &t,
                 metrics::SETTINGS_COMBO_WIDTH,
                 false,

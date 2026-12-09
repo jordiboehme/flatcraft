@@ -1773,9 +1773,13 @@ pub fn guide_link(setting: GuideSetting) -> String {
 /// The card of that button.
 pub fn guide_link_card(setting: GuideSetting) -> String {
     let name = setting.name();
-    if setting.in_material() {
+    if setting == GuideSetting::Overcut {
         format!(
-            "Changes your material's {name} for good. Raise or lower it in small steps and cut the test again. To try a value for this job only, use the Material group of the Cut bar."
+            "Opens your material in the Materials window. The {name} is one of its facts: make your own copy there and change it, then cut the test again."
+        )
+    } else if setting.in_material() {
+        format!(
+            "Opens your material in the Materials window: your setting and what FlatCraft suggests. Try another {name} for this job in the Material group of the Cut bar, in small steps, and cut the test again. Rate the cut that works, and it becomes your setting."
         )
     } else {
         format!(
@@ -1791,11 +1795,7 @@ fn guide_link_why(
     material: Option<&str>,
 ) -> Option<&'static str> {
     if setting.in_material() {
-        Some(if material.is_none() {
-            NO_MATERIAL
-        } else {
-            super::cut_bar::MATERIAL_EDIT_LATER
-        })
+        material.is_none().then_some(NO_MATERIAL)
     } else {
         snap.plotter.is_none().then_some(NO_PLOTTER)
     }
@@ -1896,12 +1896,17 @@ fn guide_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
                         .inner;
                     super::groups::card(&r, &label, &guide_link_card(line.setting), why, false);
                     if r.clicked() {
-                        // A material link is dimmed (see `guide_link_why`).
-                        let target = snap
-                            .plotter
-                            .as_ref()
-                            .filter(|_| !line.setting.in_material())
-                            .map(|p| Action::EditPlotter(p.id.clone()));
+                        // A material setting opens the material in the
+                        // Materials window, a plotter setting the plotter.
+                        let target = if line.setting.in_material() {
+                            material
+                                .clone()
+                                .map(|id| Action::OpenMaterials { select: Some(id) })
+                        } else {
+                            snap.plotter
+                                .as_ref()
+                                .map(|p| Action::EditPlotter(p.id.clone()))
+                        };
                         actions.extend(target);
                     }
                 }

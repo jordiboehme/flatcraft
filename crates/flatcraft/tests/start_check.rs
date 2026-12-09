@@ -1341,3 +1341,35 @@ fn a_rebuilt_check_drops_the_start_buttons_focus() {
     h.run(); // run: the dialog alone, no workers to wait for
     assert!(!h.state().1.contains(&Answer::Primary), "{:?}", h.state().1);
 }
+
+/// Plan-1 carry: the start check compares values the way the Job card
+/// does, so a step's own passes are "set by hand" there too.
+#[test]
+fn a_step_with_its_own_passes_is_set_by_hand_in_the_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    let id = {
+        let g = s.lock().unwrap();
+        let doc = &g.doc().document;
+        doc.active_step().0
+    };
+    run(&s, "steps.set", json!({ "id": id, "passes": 2 }));
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to Workbench test")
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the start check", |h| {
+        h.query_by_label(&title_of(h)).is_some()
+    });
+    let open = app(&h).ui.start_check.open.as_ref().unwrap().check.clone();
+    assert_eq!(open.passes, 2);
+    assert!(
+        open.values.ends_with("2 passes, blade 3 (set by hand)"),
+        "{}",
+        open.values
+    );
+}

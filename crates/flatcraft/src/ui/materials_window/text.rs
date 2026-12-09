@@ -209,8 +209,7 @@ pub const DISAGREE_HINT: &str = "Some of your cuts at the same force say differe
 pub const LOWER: &str = "Lower";
 pub const STANDARD: &str = "Standard";
 pub const HIGHER: &str = "Higher";
-pub const LSH_HINT: &str =
-    "Gentler, the suggestion, or firmer, all inside the range that works. Sets this job only.";
+pub const LSH_HINT: &str = "Gentler, the suggestion, or firmer, all inside the range that works. Sets this job only. They set your machine's own force numbers, even when the Materials window shows grams.";
 pub const USE_THIS: &str = "Use this";
 pub const USE_THIS_HINT: &str =
     "Try the suggestion for this job. If it works, it becomes your setting.";

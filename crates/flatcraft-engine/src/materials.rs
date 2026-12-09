@@ -73,6 +73,49 @@ pub fn source_with(step: &Step, m: &MaterialProfile) -> ValueSource {
     }
 }
 
+/// `step` with neither its own passes nor its own blade setting: what the
+/// material gives on its own, the base the Job card and the start check
+/// compare the step's values with.
+pub fn plain_step(step: &Step) -> Step {
+    let mut plain = step.clone();
+    plain.passes = None;
+    plain.blade_setting = None;
+    plain
+}
+
+/// True when the values `step` cuts with differ from what its material
+/// gives without the step's own settings (`plain`, resolved from
+/// [`plain_step`]): its speed, force, passes and blade depth, where `m` is
+/// the material resolved for the step itself (its own pool). The Job card
+/// says "set by hand" then, and so does the start check: the card compares
+/// values, not where they come from. A pen draws each line once with no
+/// blade, so only its speed and force count.
+pub fn set_by_hand(step: &Step, m: &MaterialProfile, plain: &MaterialProfile) -> bool {
+    let speed = step.speed.unwrap_or(m.speed);
+    let force = step.force.unwrap_or(m.force);
+    if speed != plain.speed || force != plain.force {
+        return true;
+    }
+    if step.tool == Tool::Pen {
+        return false;
+    }
+    step.passes.unwrap_or(m.passes) != plain.passes || step_depth(step, m) != plain.blade_depth
+}
+
+/// [`source_with`] for a step that may set its own passes or blade:
+/// [`ValueSource::Override`] when [`set_by_hand`], else where the
+/// material's own values come from (`plain`'s source). An export stays
+/// [`ValueSource::NoMachine`].
+pub fn source_against(step: &Step, m: &MaterialProfile, plain: &MaterialProfile) -> ValueSource {
+    if m.source == ValueSource::NoMachine {
+        ValueSource::NoMachine
+    } else if set_by_hand(step, m, plain) {
+        ValueSource::Override
+    } else {
+        plain.source
+    }
+}
+
 /// Refuses a blade step whose force nothing gives with the no-data line:
 /// nothing is known about its material ([`ValueSource::NoData`]) and the
 /// step sets no force of its own. FlatCraft never cuts with an invented

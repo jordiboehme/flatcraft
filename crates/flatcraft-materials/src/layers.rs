@@ -129,6 +129,14 @@ pub struct Materials {
 /// The longest `based_on` chain that is followed.
 const MAX_BASED_ON: usize = 8;
 
+/// True when every word of `query` is in `text`, a
+/// [`Materials::search_text`] worked out before, ignoring case and
+/// accents. An empty query matches everything.
+pub fn text_matches(text: &str, query: &str) -> bool {
+    let words = normalise(query);
+    words.is_empty() || words.split(' ').all(|w| text.contains(w))
+}
+
 fn normalise(text: &str) -> String {
     slug(text, ' ')
 }
@@ -323,12 +331,7 @@ impl Materials {
     /// True when every word of `query` is in [`Materials::search_text`] of
     /// `id`, ignoring case and accents. An empty query matches everything.
     pub fn matches(&self, id: &str, query: &str) -> bool {
-        let words = normalise(query);
-        if words.is_empty() {
-            return true;
-        }
-        let text = self.search_text(id);
-        words.split(' ').all(|w| text.contains(w))
+        normalise(query).is_empty() || text_matches(&self.search_text(id), query)
     }
 
     /// The shipped product an own product could be linked to: same brand,

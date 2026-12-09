@@ -54,8 +54,7 @@ fn open(h: &mut AppHarness) {
 }
 
 fn close(h: &mut AppHarness) {
-    h.get_by_role_and_label(Role::Button, text::CLOSE_NAME)
-        .click();
+    in_window(h, Role::Button, text::CLOSE_NAME).click();
     h.run_plan();
     assert!(!is_open(h));
 }
@@ -79,11 +78,9 @@ fn engine_ids(s: &SharedSession, q: RowQuery) -> Vec<String> {
 }
 
 fn search(h: &mut AppHarness, what: &str) {
-    h.get_by_role_and_label(Role::TextInput, text::SEARCH)
-        .click();
+    in_window(h, Role::TextInput, text::SEARCH).click();
     h.run_plan();
-    h.get_by_role_and_label(Role::TextInput, text::SEARCH)
-        .type_text(what);
+    in_window(h, Role::TextInput, text::SEARCH).type_text(what);
     h.run_plan();
 }
 
@@ -147,16 +144,16 @@ fn the_window_opens_from_each_entry_point() {
     to_prepare(&mut h);
     h.run_plan();
     st_mut(&mut h).selected = None;
-    h.get_by_role_and_label(Role::Button, text::OPEN_IN).click();
+    in_window(&h, Role::Button, text::OPEN_IN).click();
     h.run_plan();
     assert!(is_open(&h), "the Job card");
     assert_eq!(st(&h).selected.as_deref(), Some(material.as_str()));
     close(&mut h);
 
     // The Materials row in Settings, over the Settings window.
-    h.get_by_role_and_label(Role::Button, "Settings").click();
+    in_window(&h, Role::Button, "Settings").click();
     h.run_plan();
-    h.get_by_role_and_label(Role::Tab, "Cutting").click();
+    in_window(&h, Role::Tab, "Cutting").click();
     h.run_plan();
     // The default material's picker sets a setting, not the job: no
     // "Browse materials..." there; the Materials row opens the window.
@@ -166,8 +163,7 @@ fn the_window_opens_from_each_entry_point() {
     assert!(h.query_by_label(text::BROWSE).is_none());
     h.get_by_label("Default material").click();
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, text::SETTINGS_OPEN)
-        .click();
+    in_window(&h, Role::Button, text::SETTINGS_OPEN).click();
     h.run_plan();
     assert!(is_open(&h), "Settings");
     assert!(app(&h).ui.show_settings, "Settings stays open under it");
@@ -176,21 +172,18 @@ fn the_window_opens_from_each_entry_point() {
     h.run_plan();
     assert!(!is_open(&h));
     assert!(app(&h).ui.show_settings);
-    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    in_window(&h, Role::Button, "Cancel").click();
     h.run_plan();
 
     // The troubleshooter's force item, over the troubleshooter.
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, troubleshoot::LABEL)
-        .click();
+    in_window(&h, Role::Button, troubleshoot::LABEL).click();
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, Symptom::NotThrough.label())
-        .click();
+    in_window(&h, Role::Button, Symptom::NotThrough.label()).click();
     h.run_plan();
     st_mut(&mut h).selected = None;
-    h.get_by_role_and_label(Role::Button, text::TROUBLESHOOT_OPEN)
-        .click();
+    in_window(&h, Role::Button, text::TROUBLESHOOT_OPEN).click();
     h.run_plan();
     assert!(is_open(&h), "the troubleshooter");
     assert!(app(&h).ui.troubleshoot.open, "the helper stays under it");
@@ -264,8 +257,7 @@ fn clicking_a_header_sorts_and_again_reverses() {
             .filter_map(|id| st(h).cell_text(&id, Column::Product))
             .collect()
     };
-    h.get_by_role_and_label(Role::Button, text::COL_PRODUCT)
-        .click();
+    in_window(&h, Role::Button, text::COL_PRODUCT).click();
     h.run_plan();
     assert_eq!(st(&h).sort, Some((Column::Product, false)));
     let up = products(&h);
@@ -276,8 +268,7 @@ fn clicking_a_header_sorts_and_again_reverses() {
     assert_eq!(named, sorted);
     // Types have no product: they go last.
     assert!(up[..6].iter().all(|p| p != text::NONE), "{up:?}");
-    h.get_by_role_and_label(Role::Button, text::COL_PRODUCT)
-        .click();
+    in_window(&h, Role::Button, text::COL_PRODUCT).click();
     h.run_plan();
     assert_eq!(st(&h).sort, Some((Column::Product, true)));
     let down = products(&h);
@@ -287,8 +278,7 @@ fn clicking_a_header_sorts_and_again_reverses() {
     assert_eq!(named_down, reversed);
     assert!(down[..6].iter().all(|p| p != text::NONE), "still last");
     // A third click goes back to the grouped order.
-    h.get_by_role_and_label(Role::Button, text::COL_PRODUCT)
-        .click();
+    in_window(&h, Role::Button, text::COL_PRODUCT).click();
     h.run_plan();
     assert_eq!(st(&h).sort, None);
     assert_eq!(st(&h).shown_ids(), engine_ids(&s, RowQuery::default()));
@@ -428,11 +418,11 @@ fn units_switch_shows_grams_and_mm_s() {
     let cell = |h: &AppHarness| st(h).cell_text("copy-paper", Column::Suggests).unwrap();
     assert_eq!(cell(&h), "5 · 10 · 1");
     // The machine's numbers are named after its model.
-    h.get_by_role_and_label(Role::Button, "Cameo 2");
-    h.get_by_role_and_label(Role::Button, text::GRAMS).click();
+    in_window(&h, Role::Button, "Cameo 2");
+    in_window(&h, Role::Button, text::GRAMS).click();
     h.run_plan();
     assert_eq!(cell(&h), "50 mm/s · 70 g · 1");
-    h.get_by_role_and_label(Role::Button, "Cameo 2").click();
+    in_window(&h, Role::Button, "Cameo 2").click();
     h.run_plan();
     assert_eq!(cell(&h), "5 · 10 · 1");
 }
@@ -481,7 +471,7 @@ fn the_units_switch_is_dimmed_for_an_export_machine() {
     assert!(!text::UNITS_EXPORT_WHY.contains("grams"));
     h.ctx
         .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
-    h.get_by_role_and_label(Role::Button, text::GRAMS).hover();
+    in_window(&h, Role::Button, text::GRAMS).hover();
     h.run_plan();
     assert!(shows(&h, "cuts from its own app"), "the dimmed card");
 }
@@ -518,7 +508,7 @@ fn opening_on_a_material_clears_what_hides_it() {
         .material_id
         .clone();
     assert!(!st(&h).shown_ids().contains(&material), "hidden first");
-    h.get_by_role_and_label(Role::Button, text::OPEN_IN).click();
+    in_window(&h, Role::Button, text::OPEN_IN).click();
     h.run_plan();
     assert_eq!(st(&h).selected.as_deref(), Some(material.as_str()));
     assert!(st(&h).shown_ids().contains(&material), "listed");
@@ -570,8 +560,17 @@ fn a_blade_change_builds_the_rows_again() {
     );
 }
 
+/// The node `role` named `name` in the Materials window: the Job card
+/// behind it has buttons with the same names ("Use this", "Cut a force
+/// ladder"), and the window is drawn last, on top.
+fn in_window<'a>(h: &'a AppHarness, role: Role, name: &'a str) -> egui_kittest::Node<'a> {
+    h.query_all_by_role_and_label(role, name)
+        .last()
+        .unwrap_or_else(|| panic!("no {role:?} named {name:?}"))
+}
+
 fn disabled_button(h: &AppHarness, name: &str) -> bool {
-    h.get_by_role_and_label(Role::Button, name)
+    in_window(h, Role::Button, name)
         .accesskit_node()
         .is_disabled()
 }
@@ -593,7 +592,7 @@ fn a_narrow_window_drops_columns_from_the_right() {
     let window = st(&h).rect.unwrap();
     let detail_left = window.right() - flatcraft::ui::metrics::RIGHT_PANEL_W;
     for c in &narrow {
-        let r = h.get_by_role_and_label(Role::Button, c.label()).rect();
+        let r = in_window(&h, Role::Button, c.label()).rect();
         assert!(r.right() <= detail_left, "{c:?} reaches into the details");
     }
 
@@ -617,7 +616,7 @@ fn the_footer_counts() {
     let mut h = tall(&dir, &s);
     open(&mut h);
     h.get_by_label("14 types · 6 products · 0 reports · 0 of your cuts");
-    h.get_by_role_and_label(Role::Button, text::NEW_MATERIAL);
+    in_window(&h, Role::Button, text::NEW_MATERIAL);
     // The rows are built once, not on every frame.
     let builds = st(&h).builds();
     for _ in 0..5 {
@@ -636,8 +635,7 @@ fn enter_on_a_row_uses_it_in_this_job() {
     h.run_plan();
     open(&mut h);
     search(&mut h, "vellum");
-    h.get_by_role_and_label(Role::ListItem, "Vellum, any brand")
-        .click();
+    in_window(&h, Role::ListItem, "Vellum, any brand").click();
     h.run_plan();
     assert_eq!(st(&h).selected.as_deref(), Some("vellum"));
     let before = undo_len(&s);
@@ -703,18 +701,18 @@ fn quick_cards(h: &mut AppHarness) {
 
 /// Scrolls the button `name` into view and clicks it.
 fn press(h: &mut AppHarness, name: &str) {
-    h.get_by_role_and_label(Role::Button, name).scroll_to_me();
+    in_window(h, Role::Button, name).scroll_to_me();
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, name).click();
+    in_window(h, Role::Button, name).click();
     h.run_plan();
 }
 
 /// Hovers the node `role` named `name` and tells whether a shown text
 /// contains `text`; then moves the pointer away.
 fn card_says(h: &mut AppHarness, role: Role, name: &str, text: &str) -> bool {
-    h.get_by_role_and_label(role, name).scroll_to_me();
+    in_window(h, role, name).scroll_to_me();
     h.run_plan();
-    h.get_by_role_and_label(role, name).hover();
+    in_window(h, role, name).hover();
     h.run_plan();
     h.run_plan();
     let found = shows(h, text);
@@ -725,9 +723,9 @@ fn card_says(h: &mut AppHarness, role: Role, name: &str, text: &str) -> bool {
 
 /// Whether the card of `name` has a line that is exactly `text`.
 fn card_is(h: &mut AppHarness, role: Role, name: &str, text: &str) -> bool {
-    h.get_by_role_and_label(role, name).scroll_to_me();
+    in_window(h, role, name).scroll_to_me();
     h.run_plan();
-    h.get_by_role_and_label(role, name).hover();
+    in_window(h, role, name).hover();
     h.run_plan();
     h.run_plan();
     let found = h.root().children_recursive().any(|n| {
@@ -870,8 +868,8 @@ fn nothing_selected_says_pick_a_material() {
     assert!(h.query_by_label(text::PICK_ONE).is_none());
     let name = detail(&h).material.display_name();
     assert!(h.query_all_by_label(&name).count() >= 1, "the heading");
-    h.get_by_role_and_label(Role::Button, text::SUGGESTS_TITLE);
-    h.get_by_role_and_label(Role::Button, text::ACTIONS_TITLE);
+    in_window(&h, Role::Button, text::SUGGESTS_TITLE);
+    in_window(&h, Role::Button, text::ACTIONS_TITLE);
 }
 
 #[test]
@@ -887,7 +885,7 @@ fn the_detail_shows_setting_suggestion_range_and_word() {
         panic!("a setting: {:?}", d.setting)
     };
     // Your setting: the values and the day of its cut, not only the month.
-    h.get_by_role_and_label(Role::Button, text::SETTING_NAME);
+    in_window(&h, Role::Button, text::SETTING_NAME);
     assert!(
         h.query_all_by_label("speed 5 · force 10 · 1 pass").count() >= 1,
         "the setting's values"
@@ -897,7 +895,7 @@ fn the_detail_shows_setting_suggestion_range_and_word() {
     )));
     // Side by side with FlatCraft's suggestion, its range, word and count.
     let sug = d.pools[0].1.clone().unwrap();
-    h.get_by_role_and_label(Role::Button, text::SUGGESTS_TITLE);
+    in_window(&h, Role::Button, text::SUGGESTS_TITLE);
     h.get_by_label(&text::range(
         &sug.range.0.to_string(),
         &sug.range.1.to_string(),
@@ -1241,7 +1239,7 @@ fn hidden_points_fold_at_the_end_with_a_count() {
         .unwrap();
     press(&mut h, &name);
     assert_eq!(detail(&h).hidden, 2);
-    h.get_by_role_and_label(Role::Button, &text::hidden(2));
+    in_window(&h, Role::Button, &text::hidden(2));
     assert_eq!(buttons(&h, text::LEAVE_OUT), 2);
 }
 
@@ -1500,17 +1498,15 @@ fn notes_save_when_the_field_is_left() {
     search(&mut h, "vellum");
     pick(&mut h, "copy-paper");
     let field = |h: &AppHarness| {
-        h.get_by_role_and_label(Role::MultilineTextInput, text::NOTES_FIELD)
+        in_window(h, Role::MultilineTextInput, text::NOTES_FIELD)
             .value()
             .unwrap_or_default()
     };
-    h.get_by_role_and_label(Role::MultilineTextInput, text::NOTES_FIELD)
-        .scroll_to_me();
+    in_window(&h, Role::MultilineTextInput, text::NOTES_FIELD).scroll_to_me();
     h.run_plan();
-    h.get_by_role_and_label(Role::MultilineTextInput, text::NOTES_FIELD)
-        .click();
+    in_window(&h, Role::MultilineTextInput, text::NOTES_FIELD).click();
     h.run_plan();
-    h.get_by_role_and_label(Role::MultilineTextInput, text::NOTES_FIELD)
+    in_window(&h, Role::MultilineTextInput, text::NOTES_FIELD)
         .type_text("Bought at the fair \u{2014} great roll");
     h.run_plan();
     // Not saved while typing.
@@ -1530,14 +1526,11 @@ fn notes_save_when_the_field_is_left() {
     assert_eq!(field(&h), saved);
     // Text left in the field when another material is picked is saved
     // for the one it was written for.
-    h.get_by_role_and_label(Role::MultilineTextInput, text::NOTES_FIELD)
-        .click();
+    in_window(&h, Role::MultilineTextInput, text::NOTES_FIELD).click();
     h.run_plan();
-    h.get_by_role_and_label(Role::MultilineTextInput, text::NOTES_FIELD)
-        .type_text(" Cuts like butter.");
+    in_window(&h, Role::MultilineTextInput, text::NOTES_FIELD).type_text(" Cuts like butter.");
     h.run_plan();
-    h.get_by_role_and_label(Role::ListItem, "Vellum, any brand")
-        .click();
+    in_window(&h, Role::ListItem, "Vellum, any brand").click();
     h.run_plan();
     h.run_plan();
     assert_eq!(st(&h).selected.as_deref(), Some("vellum"));
@@ -1723,7 +1716,7 @@ fn the_detail_follows_the_units_switch() {
     let grams = "50 mm/s · 70 g · 1 pass";
     assert!(h.query_all_by_label(machine).count() >= 1);
     assert_eq!(h.query_all_by_label(grams).count(), 0);
-    h.get_by_role_and_label(Role::Button, text::GRAMS).click();
+    in_window(&h, Role::Button, text::GRAMS).click();
     h.run_plan();
     assert!(
         h.query_all_by_label(grams).count() >= 1,
@@ -1739,7 +1732,7 @@ fn the_detail_follows_the_units_switch() {
             .is_some_and(|v| v.ends_with(" g.") && v.contains(" g to "))),
         "the range in grams"
     );
-    h.get_by_role_and_label(Role::Button, "Cameo 2").click();
+    in_window(&h, Role::Button, "Cameo 2").click();
     h.run_plan();
     assert!(h.query_all_by_label(machine).count() >= 1);
 }
@@ -1816,22 +1809,21 @@ fn titled(h: &AppHarness, title: &str) -> bool {
 
 /// Replaces what the text field `name` holds with `with`.
 fn retype(h: &mut AppHarness, name: &str, with: &str) {
-    h.get_by_role_and_label(Role::TextInput, name).click();
+    in_window(h, Role::TextInput, name).click();
     h.run_plan();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.run_plan();
     if with.is_empty() {
         h.key_press(egui::Key::Backspace);
     } else {
-        h.get_by_role_and_label(Role::TextInput, name)
-            .type_text(with);
+        in_window(h, Role::TextInput, name).type_text(with);
     }
     h.run_plan();
 }
 
 /// Opens the combo `combo` and picks `choice` in its list.
 fn choose(h: &mut AppHarness, combo: &str, choice: &str) {
-    h.get_by_role_and_label(Role::ComboBox, combo).click();
+    in_window(h, Role::ComboBox, combo).click();
     h.run_plan();
     // A long list scrolls: bring the choice into view first.
     h.query_all_by_label(choice)
@@ -1851,7 +1843,7 @@ fn choose(h: &mut AppHarness, combo: &str, choice: &str) {
 
 /// The labels of the combo `combo`'s list (it is opened and closed).
 fn choices(h: &mut AppHarness, combo: &str) -> Vec<String> {
-    h.get_by_role_and_label(Role::ComboBox, combo).click();
+    in_window(h, Role::ComboBox, combo).click();
     h.run_plan();
     let popup = h
         .query_all_by_role(Role::Button)
@@ -1865,7 +1857,7 @@ fn choices(h: &mut AppHarness, combo: &str) -> Vec<String> {
 
 /// The text field `name`'s text.
 fn field(h: &AppHarness, name: &str) -> String {
-    h.get_by_role_and_label(Role::TextInput, name)
+    in_window(h, Role::TextInput, name)
         .accesskit_node()
         .value()
         .unwrap_or_default()
@@ -1919,11 +1911,9 @@ fn new_material_form_needs_a_type() {
         text::FORM_SAVE,
         engine_materials::NEEDS_A_NAME
     ));
-    h.get_by_role_and_label(Role::TextInput, text::FORM_NAME)
-        .click();
+    in_window(&h, Role::TextInput, text::FORM_NAME).click();
     h.run_plan();
-    h.get_by_role_and_label(Role::TextInput, text::FORM_NAME)
-        .type_text("Glitter card \u{2014} gold");
+    in_window(&h, Role::TextInput, text::FORM_NAME).type_text("Glitter card \u{2014} gold");
     h.run_plan();
     assert!(disabled_button(&h, text::FORM_SAVE));
     assert!(card_says(
@@ -1944,11 +1934,10 @@ fn new_material_form_needs_a_type() {
         format!("{}", heavy.facts.overcut_mm)
     );
     // A new kind has no brand: the brand field is dimmed and says why.
-    h.get_by_role_and_label(Role::CheckBox, text::FORM_NEW_KIND)
-        .click();
+    in_window(&h, Role::CheckBox, text::FORM_NEW_KIND).click();
     h.run_plan();
     assert!(
-        h.get_by_role_and_label(Role::TextInput, text::FORM_BRAND)
+        in_window(&h, Role::TextInput, text::FORM_BRAND)
             .accesskit_node()
             .is_disabled()
     );
@@ -1958,8 +1947,7 @@ fn new_material_form_needs_a_type() {
         text::FORM_BRAND,
         text::FORM_BRAND_NEW_KIND
     ));
-    h.get_by_role_and_label(Role::CheckBox, text::FORM_NEW_KIND)
-        .click();
+    in_window(&h, Role::CheckBox, text::FORM_NEW_KIND).click();
     h.run_plan();
     // Escape closes the form only, and keeps nothing.
     h.key_press(egui::Key::Escape);
@@ -1970,11 +1958,9 @@ fn new_material_form_needs_a_type() {
     // Again, and saved: an own product of that type with nothing of its
     // own but its name, shown and picked in the list.
     press(&mut h, text::NEW_MATERIAL);
-    h.get_by_role_and_label(Role::TextInput, text::FORM_NAME)
-        .click();
+    in_window(&h, Role::TextInput, text::FORM_NAME).click();
     h.run_plan();
-    h.get_by_role_and_label(Role::TextInput, text::FORM_NAME)
-        .type_text("Glitter card \u{2014} gold");
+    in_window(&h, Role::TextInput, text::FORM_NAME).type_text("Glitter card \u{2014} gold");
     h.run_plan();
     choose(&mut h, text::FORM_TYPE, "Cardstock (heavy)");
     press(&mut h, text::FORM_SAVE);
@@ -2021,7 +2007,7 @@ fn make_my_own_copy_opens_edit_on_the_copy() {
     assert_eq!(field(&h, text::FORM_BRAND), "ORAFOL");
     // Edit is no new kind: the tick is dimmed with the engine's reason.
     assert!(
-        h.get_by_role_and_label(Role::CheckBox, text::FORM_NEW_KIND)
+        in_window(&h, Role::CheckBox, text::FORM_NEW_KIND)
             .accesskit_node()
             .is_disabled()
     );
@@ -2079,7 +2065,7 @@ fn delete_asks_and_names_the_fallback() {
     );
     assert!(shows(&h, &text::delete_users(1, 0).unwrap()));
     // Keep it: nothing changes.
-    h.get_by_role_and_label(Role::Button, text::KEEP).click();
+    in_window(&h, Role::Button, text::KEEP).click();
     h.run_plan();
     assert!(
         s.lock()
@@ -2105,8 +2091,7 @@ fn delete_asks_and_names_the_fallback() {
     // Deleted: the project falls back to its type.
     s.lock().unwrap().prefs.default_material = "copy-paper".into();
     press(&mut h, text::DELETE);
-    h.get_by_role_and_label(Role::Button, text::DELETE_CONFIRM)
-        .click();
+    in_window(&h, Role::Button, text::DELETE_CONFIRM).click();
     h.run_plan();
     assert!(
         !s.lock()
@@ -2139,8 +2124,7 @@ fn delete_asks_and_names_the_fallback() {
         .unwrap();
     pick(&mut h, &kind);
     press(&mut h, text::DELETE);
-    h.get_by_role_and_label(Role::Button, text::DELETE_CONFIRM)
-        .click();
+    in_window(&h, Role::Button, text::DELETE_CONFIRM).click();
     h.run_plan();
     assert!(shows(&h, "Blue hand paper still uses it as their type"));
     assert!(shows(&h, &text::delete_title("Hand paper")));
@@ -2193,7 +2177,7 @@ fn the_link_offer_shows_on_a_matching_own_product() {
     press(&mut h, text::LINK);
     assert!(titled(&h, text::LINK_TITLE));
     assert_eq!(
-        h.get_by_role_and_label(Role::ComboBox, text::LINK_FIELD)
+        in_window(&h, Role::ComboBox, text::LINK_FIELD)
             .accesskit_node()
             .value()
             .as_deref(),
@@ -2202,8 +2186,7 @@ fn the_link_offer_shows_on_a_matching_own_product() {
     let list = choices(&mut h, text::LINK_FIELD);
     assert!(list.iter().any(|l| l == "ORACAL 951"), "{list:?}");
     assert!(!list.iter().any(|l| l == "ORACAL 631"), "another type");
-    h.get_by_role_and_label(Role::Button, text::FORM_CANCEL)
-        .click();
+    in_window(&h, Role::Button, text::FORM_CANCEL).click();
     h.run_plan();
     assert!(!titled(&h, text::LINK_TITLE));
     // The offer's button links at once; the built-in one shows the copy.
@@ -2245,7 +2228,7 @@ fn add_result_lists_only_driven_machines() {
     assert!(titled(&h, text::ADD_TITLE));
     let name = file_output_name(&s);
     assert_eq!(
-        h.get_by_role_and_label(Role::ComboBox, text::ADD_MACHINE)
+        in_window(&h, Role::ComboBox, text::ADD_MACHINE)
             .accesskit_node()
             .value()
             .as_deref(),
@@ -2257,8 +2240,7 @@ fn add_result_lists_only_driven_machines() {
         !list.iter().any(|l| l == "Cricut Design Space (SVG)"),
         "{list:?}"
     );
-    h.get_by_role_and_label(Role::Button, text::FORM_CANCEL)
-        .click();
+    in_window(&h, Role::Button, text::FORM_CANCEL).click();
     h.run_plan();
     // Without a machine FlatCraft drives the action is dimmed and says so.
     {
@@ -2296,7 +2278,7 @@ fn add_result_with_also_save_makes_a_setting() {
     let month = &flatcraft_engine::cutlog::now()[..7];
     assert_eq!(field(&h, text::ADD_MONTH), month);
     assert_ne!(
-        h.get_by_role_and_label(Role::CheckBox, text::ALSO_SETTING)
+        in_window(&h, Role::CheckBox, text::ALSO_SETTING)
             .accesskit_node()
             .toggled(),
         Some(egui::accesskit::Toggled::True)
@@ -2315,29 +2297,25 @@ fn add_result_with_also_save_makes_a_setting() {
     retype(&mut h, text::ADD_PASSES, "1");
     retype(&mut h, text::ADD_MONTH, "2026-11");
     // Not through: the backing question is dimmed.
-    h.get_by_role_and_label(Role::RadioButton, text::THROUGH_NO)
-        .click();
+    in_window(&h, Role::RadioButton, text::THROUGH_NO).click();
     h.run_plan();
     assert!(
-        h.get_by_role_and_label(Role::RadioButton, text::BACKING_YES)
+        in_window(&h, Role::RadioButton, text::BACKING_YES)
             .accesskit_node()
             .is_disabled()
     );
     // A cut that did not work is no setting: the engine's reason shows
     // in the form, and nothing is written.
-    h.get_by_role_and_label(Role::CheckBox, text::ALSO_SETTING)
-        .click();
+    in_window(&h, Role::CheckBox, text::ALSO_SETTING).click();
     h.run_plan();
     press(&mut h, text::ADD_CONFIRM);
     assert!(shows(&h, engine_materials::SETTING_NEEDS_WORKED));
     assert!(titled(&h, text::ADD_TITLE), "the form stays open");
     assert!(s.lock().unwrap().cut_log().records().is_empty());
     // A force out of range: the engine's words again.
-    h.get_by_role_and_label(Role::RadioButton, text::THROUGH_YES)
-        .click();
+    in_window(&h, Role::RadioButton, text::THROUGH_YES).click();
     h.run_plan();
-    h.get_by_role_and_label(Role::RadioButton, text::BACKING_NO)
-        .click();
+    in_window(&h, Role::RadioButton, text::BACKING_NO).click();
     h.run_plan();
     retype(&mut h, text::ADD_FORCE, "99");
     press(&mut h, text::ADD_CONFIRM);
@@ -2455,7 +2433,7 @@ fn the_yours_badge_keeps_clear_of_the_pin() {
     let mut h = tall(&dir, &s);
     open(&mut h);
     pick(&mut h, &own);
-    let pin = h.get_by_role_and_label(Role::Button, text::PIN).rect();
+    let pin = in_window(&h, Role::Button, text::PIN).rect();
     let badge = h
         .root()
         .children_recursive()
@@ -2492,7 +2470,7 @@ fn a_new_material_follows_the_type_it_is_given() {
     assert_ne!(heavy, gsm, "the grammage changed with the type");
     assert_ne!(heavy_tack, paper.facts.mat_tack);
     assert_eq!(
-        h.get_by_role_and_label(Role::ComboBox, text::FORM_MAT_TACK)
+        in_window(&h, Role::ComboBox, text::FORM_MAT_TACK)
             .accesskit_node()
             .value()
             .as_deref(),
@@ -2525,7 +2503,7 @@ fn editing_a_new_kind_keeps_its_own_type() {
     pick(&mut h, &kind);
     press(&mut h, text::EDIT);
     // Its type is itself: dimmed, with why.
-    let combo = h.get_by_role_and_label(Role::ComboBox, text::FORM_TYPE);
+    let combo = in_window(&h, Role::ComboBox, text::FORM_TYPE);
     assert!(combo.accesskit_node().is_disabled());
     assert_eq!(
         combo.accesskit_node().value().as_deref(),
@@ -2656,11 +2634,9 @@ fn add_result_prefills_for_the_chosen_machine() {
     assert_eq!(shown(&h), other);
     assert_ne!(field(&h, text::ADD_FORCE), "17");
     // Added: the notice says so.
-    h.get_by_role_and_label(Role::RadioButton, text::THROUGH_YES)
-        .click();
+    in_window(&h, Role::RadioButton, text::THROUGH_YES).click();
     h.run_plan();
-    h.get_by_role_and_label(Role::RadioButton, text::BACKING_NO)
-        .click();
+    in_window(&h, Role::RadioButton, text::BACKING_NO).click();
     h.run_plan();
     press(&mut h, text::ADD_CONFIRM);
     assert!(!titled(&h, text::ADD_TITLE));

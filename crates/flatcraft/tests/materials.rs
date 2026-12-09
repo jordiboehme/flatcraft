@@ -202,10 +202,9 @@ fn the_picker_card_shows_the_resolved_values() {
     h.key_press(egui::Key::Escape);
     h.run_plan();
     open_picker(&mut h);
-    // Further down the list: scrolled into view first.
-    h.get_by_label("Copy paper").scroll_to_me();
-    h.run_plan();
-    h.get_by_label("Copy paper").hover();
+    // Now under Tried on this machine at the top too: either entry has
+    // the card.
+    h.query_all_by_label("Copy paper").next().unwrap().hover();
     h.run_plan();
     assert!(
         shows(&h, "Your setting: speed 5, force 14, 1 pass, blade 2"),

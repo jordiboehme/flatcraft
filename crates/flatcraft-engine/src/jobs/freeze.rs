@@ -203,7 +203,14 @@ pub fn freeze(
             input.cut_mirror
         };
         let material = input.material.clone();
-        let source = crate::materials::source_with(step, &material);
+        // Passes and a blade setting of the step's own are set by hand too
+        // (the Job card's rule): compare with the material on its own.
+        let plain = s.resolve_material(
+            &crate::materials::plain_step(step),
+            &profile,
+            Some(&machine.id),
+        )?;
+        let source = crate::materials::source_against(step, &material, &plain);
         let tool = ToolLine::of(step.tool, step.blade_setting, material.blade_depth);
         let blade_on = step.tool == Tool::Blade;
         let mut built = None;
@@ -636,7 +643,12 @@ pub fn freeze_built(
     // A calibration series or a planned job cuts with the material's
     // values too: never with an invented force.
     crate::materials::refuse_no_data(&step, &material)?;
-    let source = crate::materials::source_with(&step, &material);
+    let plain = s.resolve_material(
+        &crate::materials::plain_step(&step),
+        &profile,
+        Some(&machine.id),
+    )?;
+    let source = crate::materials::source_against(&step, &material, &plain);
     let blade_on = step.tool == Tool::Blade;
     let summary = job::summary(&result);
     let mirror = result.cut_mirror;

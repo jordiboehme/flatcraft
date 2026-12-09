@@ -1360,7 +1360,7 @@ mod materials_db {
     }
 
     #[test]
-    fn choosing_passes_or_a_blade_is_no_change_by_hand() {
+    fn passes_or_a_blade_of_the_step_are_set_by_hand() {
         let d = dirs();
         let mut s = ready(&d, "copy-paper");
         let machine = file_output(&s);
@@ -1373,17 +1373,33 @@ mod materials_db {
         let job = frozen(&s, &machine);
         let st = &job.steps[0];
         assert_eq!((st.passes, st.blade_depth), (2, Some(3)));
-        // The step's own pool: its suggestion, never "set by hand".
-        assert_eq!(st.source, ValueSource::Suggestion);
+        // The values come from the step's own pool, but they differ from
+        // what the material gives without them: set by hand, as the Job
+        // card says (it compares values, not where they come from).
+        assert_eq!(st.source, ValueSource::Override);
         assert!(
-            values_line(st).ends_with("(suggestion)"),
+            values_line(st).ends_with("(set by hand)"),
             "{}",
             values_line(st)
         );
-        // The Job panel compares with the same pool.
         let doc = &s.doc().document;
         let m = s.resolve_step(doc, doc.job.primary()).unwrap();
         assert_eq!((m.passes, m.blade_depth), (2, Some(3)));
+        // A blade setting and passes equal to the material's own are no
+        // change.
+        let plain = {
+            let mut p = doc.job.primary().clone();
+            p.passes = None;
+            p.blade_setting = None;
+            s.resolve_step(doc, &p).unwrap()
+        };
+        run(
+            &mut s,
+            "steps.set",
+            json!({ "id": id, "passes": plain.passes, "blade_setting": plain.blade_depth }),
+        );
+        let job = frozen(&s, &machine);
+        assert_eq!(job.steps[0].source, ValueSource::Suggestion);
     }
 
     #[test]

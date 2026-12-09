@@ -524,7 +524,7 @@ fn notes(input: &JobInput) -> Option<Item> {
         Check::Notes,
         "Your notes",
         lines.join("\n"),
-        "What you wrote on the plotter and the material. Plotter notes change in Settings, in the plotter presets; notes on a material come with the Materials window.",
+        "What you wrote on the plotter and the material. Plotter notes change in Settings, in the plotter presets; notes on a material change in the Materials window, under Your notes.",
     ))
 }
 

@@ -1188,11 +1188,15 @@ fn escape_returns_to_the_job() {
     ))
     .click();
     h.run_plan();
-    assert!(h.query_by_label("Edit material...").is_some());
+    assert!(
+        h.query_by_label(flatcraft::ui::cut_bar::EDIT_MATERIAL)
+            .is_some()
+    );
     h.key_press(Key::Escape);
     h.run_plan();
     assert!(
-        h.query_by_label("Edit material...").is_none(),
+        h.query_by_label(flatcraft::ui::cut_bar::EDIT_MATERIAL)
+            .is_none(),
         "list closed"
     );
     assert!(app(&h).ui.cut.sim_view, "a footer list");

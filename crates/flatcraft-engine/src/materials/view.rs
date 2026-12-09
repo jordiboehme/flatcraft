@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use flatcraft_core::document::{ObjectId, Tool};
+use flatcraft_core::document::{ObjectId, Step, Tool};
 use flatcraft_core::test_pattern::{Ladder, PatternSize, PatternTest, TestPattern};
 use flatcraft_device::profile::PlotterProfile;
 use flatcraft_materials::facts::{Band, CutIntent, MatTack, MaterialGroup};
@@ -696,6 +696,64 @@ pub fn add_force_ladder(
     st.selection.clear();
     st.selection.insert(new);
     Ok((new, ladder))
+}
+
+/// What the Job card's material lines show for a step: "Your setting" and
+/// FlatCraft's suggestion for the step's material on its own (the pool a
+/// step without its own passes and blade setting uses, the same as
+/// `Snapshot.material_default`), the type's setting for a product without
+/// one, and the person's machine they are for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobCardLines {
+    pub setting: SettingState,
+    pub suggestion: Option<Suggestion>,
+    /// "You have a setting for {type}: speed 5, force 10." for a product
+    /// without an active setting whose type has one.
+    pub type_hint: Option<String>,
+    /// The person's machine of `plotter`; `None` on a plotter FlatCraft
+    /// does not drive (an export) or without a machine.
+    pub machine: Option<MachineId>,
+}
+
+/// [`JobCardLines`] of `step` on `plotter`, resolved as
+/// [`Session::resolve_material`] does with no machine given: the
+/// material `step` names here (or its fallback) on the machine of
+/// `plotter`.
+pub fn job_card_lines(s: &Session, step: &Step, plotter: &PlotterProfile) -> JobCardLines {
+    let data = &s.materials.data;
+    let mut out = JobCardLines {
+        setting: SettingState::None,
+        suggestion: None,
+        type_hint: None,
+        machine: None,
+    };
+    let Some(m) = crate::materials::step_material(data, step, &s.prefs.default_material) else {
+        return out;
+    };
+    let Some(t) = s.target(plotter, None) else {
+        return out;
+    };
+    out.machine = t.own.clone();
+    let plain = crate::materials::plain_step(step);
+    if let Some(own) = &t.own {
+        out.setting = s.your_setting(&m.id, own, Some(&plain));
+    }
+    let key = s.pool_of(&m, &t, None, None);
+    out.suggestion = s.suggestion_in(&m, &t, &key);
+    if m.kind == Kind::Product && !matches!(out.setting, SettingState::Active(_)) {
+        let log = s.cut_log();
+        let type_name = data
+            .material_ref(&m.type_id)
+            .map_or_else(|| m.type_id.clone(), |t| t.name);
+        out.type_hint = type_setting_hint(
+            log.records(),
+            &m.type_id,
+            &type_name,
+            t.own.as_ref().map_or("", |o| o.0.as_str()),
+            &t.blade,
+        );
+    }
+    out
 }
 
 /// "Your setting" (only while it is active) and the suggestion (main pool)

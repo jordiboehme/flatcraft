@@ -1685,6 +1685,22 @@ pub struct Snapshot {
     pub plotters: Vec<PresetInfo>,
     /// The material picker's entries, in picker order.
     pub material_cards: Vec<super::materials::MaterialCard>,
+    /// The picker's "Recent" and "Tried on this machine".
+    pub picks: super::materials::Picks,
+    /// "Your setting" of the active step's material on its own (without
+    /// the step's passes and blade setting), on the machine of the
+    /// plotter: the Job card's first line.
+    pub setting: flatcraft_materials::setting::SettingState,
+    /// FlatCraft's suggestion for the same: the Job card's second line,
+    /// whose values [`Snapshot::material_default`] holds without a
+    /// setting.
+    pub suggestion: Option<flatcraft_materials::suggest::Suggestion>,
+    /// The type's setting for a product without one, for the
+    /// suggestion's card.
+    pub type_hint: Option<String>,
+    /// The person's machine of the plotter, that "Save as my setting"
+    /// saves for; `None` on an export or without a machine.
+    pub machine: Option<flatcraft_engine::machines::MachineId>,
     /// Set when the document's material was never cut on this computer:
     /// the Job card suggests a test cut.
     pub test_cut: Option<super::materials::TestCut>,
@@ -2501,6 +2517,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             |m| flatcraft_engine::prefs::resolved_mat_colour(m, &s.prefs, dark),
         );
         let cut_log = s.cut_log();
+        let job_lines = cards_cache.lines(&s, active_step, plotter.as_ref(), &cut_log);
         let mat_warning = mat_warning.flatten();
         let trace_source_changed = trace.as_mut().is_some_and(|d| {
             d.doc_id == st.id()
@@ -2879,6 +2896,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             material_default,
             plotters: s.profiles.plotters(),
             material_cards: cards_cache.get(&s, plotter.as_ref(), &cut_log),
+            picks: cards_cache.picks(&s, plotter.as_ref(), &cut_log),
+            setting: job_lines.setting,
+            suggestion: job_lines.suggestion,
+            type_hint: job_lines.type_hint,
+            machine: job_lines.machine,
             // Filled in below, from the boxes of the objects' shapes.
             test_cut: None,
             mat,

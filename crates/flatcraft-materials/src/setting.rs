@@ -282,11 +282,8 @@ pub fn choose_pool(
 }
 
 fn describe(k: &PoolKey, depth_differs: bool) -> String {
-    if depth_differs {
-        match k.depth {
-            Some(d) => format!("blade {d}"),
-            None => "the automatic blade".to_string(),
-        }
+    if depth_differs && let Some(d) = k.depth {
+        format!("blade {d}")
     } else if k.passes == 1 {
         "1 pass".to_string()
     } else {
@@ -298,7 +295,14 @@ fn describe(k: &PoolKey, depth_differs: bool) -> String {
 /// and the values shown are that pool's own first guess, worked out from
 /// the material's start value, whose pool is `start`. `start` only picks
 /// what to name: the blade when the depths differ, else the passes.
+/// A pool without a blade setting is named as one ("without a blade
+/// setting"), never as an automatic blade.
 pub fn other_pool_note(step_key: &PoolKey, start: &PoolKey) -> String {
-    let what = describe(step_key, step_key.depth != start.depth);
+    let depth_differs = step_key.depth != start.depth;
+    if depth_differs && step_key.depth.is_none() {
+        return "No cuts without a blade setting yet. This is FlatCraft's first guess without one."
+            .to_string();
+    }
+    let what = describe(step_key, depth_differs);
     format!("No cuts with {what} yet. This is FlatCraft's first guess for {what}.")
 }

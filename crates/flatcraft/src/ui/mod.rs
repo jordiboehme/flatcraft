@@ -606,6 +606,15 @@ pub enum Action {
     OpenMaterials {
         select: Option<String>,
     },
+    /// "Save as my setting" on the Job card: `values` become the person's
+    /// setting for `material` (named `name`) on `machine`. Not a command:
+    /// agents cannot make a setting.
+    SaveSetting {
+        material: String,
+        name: String,
+        machine: flatcraft_engine::machines::MachineId,
+        values: flatcraft_engine::materials::CutValues,
+    },
     /// A preset save or delete, or a folder pick, from the Settings window.
     Profiles(profiles_window::Request),
     /// Open the About dialog (Help menu, macOS app menu).
@@ -3177,6 +3186,18 @@ impl FlatCraftApp {
             Action::ShowSettings => self.ui.show_settings = true,
             Action::ManageMachines => self.ui.manage.show(),
             Action::OpenMaterials { select } => self.ui.materials.show(select),
+            Action::SaveSetting {
+                material,
+                name,
+                machine,
+                values,
+            } => {
+                let r = lock(&self.session).save_as_my_setting(&material, &machine, values);
+                match r {
+                    Ok(_) => self.toast(Toast::info(materials_window::text::saved_setting(&name))),
+                    Err(e) => self.toast(Toast::error(e)),
+                }
+            }
             Action::ToggleMachines => self.ui.machines.open = !self.ui.machines.open,
             Action::RememberEach(each) => {
                 let result = lock(&self.session).update_prefs(|p| p.rotate_each = each);

@@ -968,6 +968,6 @@ fn the_other_pool_note() {
     );
     assert_eq!(
         other_pool_note(&key(None, 1), &key(Some(1), 1)),
-        "No cuts with the automatic blade yet. This is FlatCraft's first guess for the automatic blade."
+        "No cuts without a blade setting yet. This is FlatCraft's first guess without one."
     );
 }

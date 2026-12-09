@@ -10,6 +10,11 @@ use flatcraft_core::document::{CutStrategy, Tool, WeedLines};
 use flatcraft_core::numexpr::{Field, Kind};
 use serde_json::{Value, json};
 
+use flatcraft_engine::materials::{CutValues, set_by_hand, step_depth};
+use flatcraft_materials::ValueSource;
+use flatcraft_materials::setting::{Setting as YourSetting, SettingState};
+use flatcraft_materials::suggest::{Suggestion, lower_standard_higher};
+
 use super::super::calc::{self, Number};
 use super::super::icons::Icon;
 use super::super::prepare::{Eleven, Override, PrepareState, Snapshot};
@@ -282,7 +287,7 @@ pub fn panel(
     order(ui, snap, actions);
     weeding(ui, snap, st.sheet_kept, t, actions);
     tips(ui, snap, t);
-    advanced(ui, snap, t);
+    advanced(ui, snap, t, actions);
 }
 
 fn run(actions: &mut Vec<Action>, snap: &Snapshot, cmd: &'static str, params: Value) {
@@ -433,6 +438,7 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
                     select: Some(current.clone()),
                 });
             }
+            material_lines(ui, snap, t, actions);
             materials::test_cut_hint(ui, snap, t, actions);
         },
         None,
@@ -1082,7 +1088,7 @@ pub fn tips_summary(snap: &Snapshot) -> String {
 /// The card of the Material tips section for the material `name`.
 pub fn tips_card(name: &str) -> String {
     format!(
-        "Tips that come with {name}: which side goes up and how to weed, and your own notes on the plotter and the material. Plotter notes go in Settings, in the plotter presets; notes on a material come with the Materials window."
+        "Tips that come with {name}: which side goes up and how to weed, and your own notes on the plotter and the material. Plotter notes go in Settings, in the plotter presets; notes on a material go in the Materials window, under Your notes."
     )
 }
 
@@ -1128,14 +1134,14 @@ pub fn tips_body(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
             "Material notes",
             &m.name,
             Some(m.notes.as_str()),
-            "Changing them comes with the Materials window.",
+            "Change them in the Materials window, under Your notes.",
             t,
         );
     }
     if !any {
         blocks::note(
             ui,
-            "No tips for this material, and no notes yet. Add notes on the plotter in Settings, in the plotter presets; notes on a material come with the Materials window.",
+            "No tips for this material, and no notes yet. Add notes on the plotter in Settings, in the plotter presets; notes on a material go in the Materials window, under Your notes.",
             t.text_dim,
         );
     }
@@ -1174,7 +1180,7 @@ fn preset_notes(
 
 /// Advanced: the blade depth, the overcut and track enhancing of the
 /// material. They show here; they come from the material database.
-fn advanced(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
+fn advanced(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     let summary = match &snap.material {
         Some(m) => {
             let mut parts = Vec::new();
@@ -1194,18 +1200,19 @@ fn advanced(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
         ui,
         ADVANCED,
         "Advanced",
-        "Values of the material you rarely need: the blade depth to set by hand, the overcut, track enhancing and the corner mode. They come from the material: its type, or the product when it sets its own.",
+        "Values of the material you rarely need: the blade depth to set by hand, the overcut, track enhancing and the corner mode. They come from the material: its type, or the product when it sets its own. Below them, Lower, Standard and Higher try another force for this job, and Save as my setting keeps the job's values for next time.",
         &summary,
         false,
-        |ui| advanced_rows(ui, snap, t),
+        |ui| advanced_rows(ui, snap, t, actions),
         None,
     );
 }
 
 /// The rows of the Advanced section: the material's blade depth,
-/// overcut, track enhancing and corner mode, read-only. The Cut bar's
-/// Material list shows them too.
-pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
+/// overcut, track enhancing and corner mode, read-only, then Lower /
+/// Standard / Higher and "Save as my setting". The Cut bar's Material
+/// list shows them too.
+pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     let Some(m) = &snap.material else {
         blocks::note(ui, "Pick a material first.", t.text_dim);
         return;
@@ -1247,6 +1254,327 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
         &format!("{} {from}", Setting::CornerMode.card()),
         &corner_mode_text(m.corner_mode),
     );
+    job_buttons(ui, snap, actions);
+}
+
+/// Lower / Standard / Higher (the suggestion's range, force only; speed
+/// and passes are the suggestion's) and "Save as my setting" (the values
+/// this step cuts with now, for the machine of the plotter). Each is
+/// dimmed with its reason when it does not apply.
+fn job_buttons(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    use super::super::materials_window::text;
+    let Some(m) = &snap.material else {
+        return;
+    };
+    let step = snap.step();
+    let pen = (step.tool == Tool::Pen).then_some(PEN_VALUES_WHY);
+    let sug = snap
+        .suggestion
+        .as_ref()
+        .filter(|_| m.source != ValueSource::NoMachine);
+    let lsh_why = pen.or(sug.is_none().then_some(NO_SUGGESTION_WHY));
+    let force_range = snap.plotter.as_ref().map_or([1, 33], |p| p.force_range);
+    let now = step.force.unwrap_or(m.force);
+    ui.add_space(metrics::SPACE_4);
+    blocks::buttons_line(ui, |ui| {
+        let lsh = sug.map(|s| lower_standard_higher(s, force_range));
+        for (i, label) in [text::LOWER, text::STANDARD, text::HIGHER]
+            .into_iter()
+            .enumerate()
+        {
+            let force = lsh.map(|l| l[i]);
+            let on = lsh_why.is_none() && force == Some(now);
+            let r = ui.add_enabled(lsh_why.is_none(), egui::Button::selectable(on, label));
+            let card = match force {
+                Some(f) => format!("{} {label}: force {f}.", text::LSH_HINT),
+                None => text::LSH_HINT.to_string(),
+            };
+            groups::card(&r, label, &card, lsh_why, false);
+            if r.clicked()
+                && let (Some(s), Some(force)) = (sug, force)
+            {
+                run(
+                    actions,
+                    snap,
+                    "job.set_overrides",
+                    with_step(
+                        snap,
+                        json!({ "speed": s.speed, "force": force, "passes": s.passes }),
+                    ),
+                );
+            }
+        }
+        let save_why = pen.or(snap
+            .machine
+            .is_none()
+            .then_some(flatcraft_engine::materials::ADD_NEEDS_MACHINE));
+        let r = ui.add_enabled(save_why.is_none(), egui::Button::new(text::SAVE_SETTING));
+        groups::card(
+            &r,
+            text::SAVE_SETTING,
+            text::SAVE_SETTING_HINT,
+            save_why,
+            false,
+        );
+        if r.clicked()
+            && let Some(machine) = &snap.machine
+        {
+            actions.push(Action::SaveSetting {
+                material: m.id.clone(),
+                name: m.name.clone(),
+                machine: machine.clone(),
+                values: now_values(snap, m),
+            });
+        }
+    });
+}
+
+/// The values the active step cuts with: its overrides, else what its
+/// material gives in the step's own pool.
+fn now_values(snap: &Snapshot, m: &flatcraft_materials::MaterialProfile) -> CutValues {
+    let step = snap.step();
+    CutValues {
+        speed: step.speed.unwrap_or(m.speed),
+        force: step.force.unwrap_or(m.force),
+        passes: step.passes.unwrap_or(m.passes),
+        blade_depth: step_depth(step, m),
+    }
+}
+
+// ---------------------------------------------------------------- lines
+
+/// "Your setting: speed 5 · force 10 · 1 pass · blade 1".
+pub fn setting_line(s: &YourSetting) -> String {
+    let mut line = format!(
+        "Your setting: speed {} · force {} · {}",
+        s.speed,
+        s.force,
+        passes_word(s.passes)
+    );
+    if let Some(d) = s.blade_depth {
+        line.push_str(&format!(" · blade {d}"));
+    }
+    line
+}
+
+/// "FlatCraft suggests: speed 5, force 11 (about 77 g), 1 pass · A few
+/// cuts". A machine without a force mapping has no grams to name.
+pub fn suggestion_line(s: &Suggestion) -> String {
+    let grams = if s.grams > 0.0 {
+        format!(" (about {:.0} g)", s.grams)
+    } else {
+        String::new()
+    };
+    format!(
+        "FlatCraft suggests: speed {}, force {}{grams}, {} · {}",
+        s.speed,
+        s.force,
+        passes_word(s.passes),
+        s.confidence.word()
+    )
+}
+
+/// "This job: speed 5, force 11 (set by hand)".
+pub fn this_job_line(speed: u8, force: u8) -> String {
+    format!("This job: speed {speed}, force {force} (set by hand)")
+}
+
+/// The "This job" line of `now` against the material's own values
+/// `base`: [`this_job_line`], with the passes and the blade setting
+/// named too when they differ.
+pub fn this_job_text(now: &CutValues, base: &flatcraft_materials::MaterialProfile) -> String {
+    let mut extra = String::new();
+    if now.passes != base.passes {
+        extra.push_str(&format!(", {}", passes_word(now.passes)));
+    }
+    if now.blade_depth != base.blade_depth {
+        match now.blade_depth {
+            Some(d) => extra.push_str(&format!(", blade {d}")),
+            None => extra.push_str(", no blade setting"),
+        }
+    }
+    let line = this_job_line(now.speed, now.force);
+    match line.strip_suffix(" (set by hand)") {
+        Some(head) if !extra.is_empty() => format!("{head}{extra} (set by hand)"),
+        _ => line,
+    }
+}
+
+/// The card of the suggestion line: what a suggestion is, what this one
+/// is based on, and last the type's setting when there is one.
+pub fn suggestion_card(s: &Suggestion, type_hint: Option<&str>) -> String {
+    let mut card = super::super::materials_window::text::SUGGESTION_HINT.to_string();
+    if !s.based_on.trim().is_empty() {
+        card.push(' ');
+        card.push_str(s.based_on.trim());
+    }
+    if let Some(h) = type_hint {
+        card.push(' ');
+        card.push_str(h);
+    }
+    card
+}
+
+/// The button that clears the values set by hand when there is a
+/// setting, and its card with the setting's values.
+pub const BACK_TO_SETTING: &str = "Back to my setting";
+pub fn back_to_setting_card(s: &YourSetting) -> String {
+    let mut values = format!(
+        "speed {}, force {}, {}",
+        s.speed,
+        s.force,
+        passes_word(s.passes)
+    );
+    if let Some(d) = s.blade_depth {
+        values.push_str(&format!(", blade {d}"));
+    }
+    format!(
+        "Puts your setting back for this step: {values}. It clears the speed, force, passes and blade setting set by hand here, in one undo step."
+    )
+}
+/// The same without a setting.
+pub const BACK_TO_SUGGESTION: &str = "Back to the suggestion";
+pub const BACK_TO_SUGGESTION_HINT: &str = "Puts FlatCraft's suggestion back for this step. It clears the speed, force, passes and blade setting set by hand here, in one undo step.";
+/// The card of the "This job" line.
+pub const THIS_JOB_TITLE: &str = "This job";
+pub const THIS_JOB_HINT: &str = "This step cuts with values set by hand, not with your setting or FlatCraft's suggestion: typed in the cut values, picked with Use this or Lower, Standard and Higher, or the step's own passes or blade setting. They count for this job only. If the cut works and you rate it, they become your setting.";
+/// The card of the line that says why a setting ended.
+pub const ENDED_TITLE: &str = "Setting ended";
+pub const ENDED_HINT: &str = "A cut with your setting went wrong, so FlatCraft stopped using it and suggests new values from all your cuts. Rate your next cut: if it works, it becomes your setting.";
+/// The card of a quiet note under the lines.
+pub const QUIET_NOTE_TITLE: &str = "Note";
+pub const QUIET_NOTE_HINT: &str = "Why the values are what they are: a material that is not on this computer, or a blade setting or number of passes nobody has cut with yet.";
+/// Why Lower / Standard / Higher are dimmed without a suggestion.
+pub const NO_SUGGESTION_WHY: &str = "FlatCraft has no suggestion for this material on this machine: the machine cuts from its own app, or nothing is known yet. Set the values by hand in the cut values instead.";
+/// Why the job's value buttons are dimmed on a pen step.
+pub const PEN_VALUES_WHY: &str = "This step draws with a pen, at the pen's own speed and force, so the material's values do not apply. Switch the step's tool to Blade to use them.";
+
+/// A line of the Job card with its card, wrapped in a narrow panel.
+fn card_line(ui: &mut Ui, text: &str, ink: egui::Color32, title: &str, card: &str) -> Response {
+    let r = ui.add(
+        egui::Label::new(RichText::new(text).color(ink))
+            .wrap()
+            .selectable(false),
+    );
+    groups::card(&r, title, card, None, false);
+    r
+}
+
+/// The material's lines on the Job card and in the Cut bar's Material
+/// list, for a cutter FlatCraft drives (an export shows none):
+///
+/// - "Your setting: ..." while the step cuts with it, or "This job: ...
+///   (set by hand)" when its values differ from it (from the suggestion
+///   without a setting), with "Back to my setting" ("Back to the
+///   suggestion");
+/// - the reason line of a setting that just ended;
+/// - "FlatCraft suggests: ..." in the quiet colour, with "Use this"
+///   (always there; dimmed without a suggestion, or without a setting:
+///   the job cuts with the suggestion then)
+///   and the clip warning mark;
+/// - the material's note (another pool, a missing material), quiet.
+pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
+    use super::super::materials_window::text;
+    let (Some(m), Some(base)) = (&snap.material, &snap.material_default) else {
+        return;
+    };
+    if m.source == ValueSource::NoMachine {
+        return;
+    }
+    let step = snap.step();
+    let pen = (step.tool == Tool::Pen).then_some(PEN_VALUES_WHY);
+    let setting = match &snap.setting {
+        SettingState::Active(s) => Some(s),
+        _ => None,
+    };
+    let by_hand = set_by_hand(step, m, base);
+    ui.add_space(metrics::SPACE_4);
+    if by_hand {
+        let line = this_job_text(&now_values(snap, m), base);
+        card_line(ui, &line, t.text, THIS_JOB_TITLE, THIS_JOB_HINT);
+    } else if let Some(s) = setting {
+        card_line(
+            ui,
+            &setting_line(s),
+            t.text,
+            text::SETTING_TITLE,
+            text::SETTING_HINT,
+        );
+    }
+    if let SettingState::Ended { reason, .. } = &snap.setting {
+        card_line(ui, reason, t.text_dim, ENDED_TITLE, ENDED_HINT);
+    }
+    let sug = snap.suggestion.as_ref();
+    if let Some(s) = sug {
+        let card = suggestion_card(s, snap.type_hint.as_deref());
+        card_line(
+            ui,
+            &suggestion_line(s),
+            t.text_dim,
+            text::SUGGESTS_TITLE,
+            &card,
+        );
+    }
+    if let Some(note) = &m.note {
+        card_line(ui, note, t.text_dim, QUIET_NOTE_TITLE, QUIET_NOTE_HINT);
+    }
+    let clip = base.clip.as_deref().filter(|_| sug.is_some());
+    blocks::buttons_line(ui, |ui| {
+        if let Some(clip) = clip {
+            let tex = super::super::icons::texture(ui.ctx(), Icon::Warning, metrics::ICON_SMALL);
+            let w = ui.add(
+                egui::Image::from_texture(egui::load::SizedTexture::new(
+                    tex.id(),
+                    egui::Vec2::splat(metrics::ICON_SMALL),
+                ))
+                .tint(t.warn)
+                .alt_text(text::CLIP_TITLE)
+                .sense(egui::Sense::hover()),
+            );
+            groups::card(&w, text::CLIP_TITLE, clip, None, false);
+        }
+        // Always there, dimmed with its reason when it does not apply.
+        let why = pen
+            .or(sug.is_none().then_some(NO_SUGGESTION_WHY))
+            .or(setting.is_none().then_some(text::USE_THIS_NO_SETTING));
+        let r = ui.add_enabled(why.is_none(), egui::Button::new(text::USE_THIS));
+        groups::card(&r, text::USE_THIS, text::USE_THIS_HINT, why, false);
+        if let Some(s) = sug
+            && r.clicked()
+            && why.is_none()
+        {
+            run(
+                actions,
+                snap,
+                "job.set_overrides",
+                with_step(
+                    snap,
+                    json!({ "speed": s.speed, "force": s.force, "passes": s.passes }),
+                ),
+            );
+        }
+        if by_hand {
+            let (label, card) = match setting {
+                Some(s) => (BACK_TO_SETTING, back_to_setting_card(s)),
+                None => (BACK_TO_SUGGESTION, BACK_TO_SUGGESTION_HINT.to_string()),
+            };
+            let r = ui.add_enabled(pen.is_none(), egui::Button::new(label));
+            groups::card(&r, label, &card, pen, false);
+            if r.clicked() && pen.is_none() {
+                actions.push(Action::run(
+                    snap.doc_id,
+                    "steps.set",
+                    json!({
+                        "id": step.id.0,
+                        "speed": null,
+                        "force": null,
+                        "passes": null,
+                        "blade_setting": null,
+                    }),
+                ));
+            }
+        }
+    });
 }
 
 /// A corner mode in words: "Turn in place", "Lift and overshoot 0.1 mm".

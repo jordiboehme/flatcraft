@@ -7,9 +7,12 @@ use crate::ui::metrics;
 use egui::{RichText, Ui};
 use flatcraft_device::PlotterProfile;
 use flatcraft_engine::cutlog::CutLog;
+use flatcraft_engine::machines::MachineId;
+use flatcraft_engine::materials::JobCardLines;
 use flatcraft_engine::session::Session;
 use flatcraft_materials::facts::{MatTack, MaterialGroup};
 use flatcraft_materials::layers::{Kind, MaterialRef};
+use flatcraft_materials::setting::SettingState;
 use flatcraft_materials::{MaterialProfile, ValueSource};
 
 use super::Action;
@@ -32,6 +35,8 @@ pub struct MaterialCard {
     pub profile: Option<MaterialProfile>,
     /// The cut log has a cut with this material.
     pub cut_before: bool,
+    /// What the picker's search looks in (`Materials::search_text`).
+    pub search: String,
 }
 
 /// The picker entries in picker order: by group, each shipped type
@@ -89,6 +94,7 @@ pub fn cards(s: &Session, plotter: Option<&PlotterProfile>, log: &CutLog) -> Vec
                 group: m.group,
                 profile: plotter.and_then(|p| s.resolve_material(&step, p, None).ok()),
                 cut_before: log.has_cut(&s.materials.data, &m.id),
+                search: data.search_text(&m.id),
             }
         })
         .collect()
@@ -96,14 +102,47 @@ pub fn cards(s: &Session, plotter: Option<&PlotterProfile>, log: &CutLog) -> Vec
 
 /// The picker entries, built again only when the plotter, the presets
 /// (their store revision), the material data or the cut log change, not
-/// on every frame.
+/// on every frame. The same goes for Recent and Tried on this machine,
+/// and for the Job card's lines.
 #[derive(Debug, Clone, Default)]
 pub struct CardsCache {
     key: Option<(Option<String>, u64, u64, std::sync::Arc<CutLog>)>,
     cards: Vec<MaterialCard>,
+    picks: Option<(PicksKey, Picks)>,
+    lines: Option<(LinesKey, JobCardLines)>,
     /// How often the entries were built (for tests).
     pub builds: u64,
 }
+
+/// "Recent" and "Tried on this machine" of the picker, as canonical ids.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Picks {
+    /// The last five materials cut, on any machine.
+    pub recent: Vec<String>,
+    /// The materials with an own worked cut on the job's machine.
+    pub tried_here: Vec<String>,
+}
+
+/// How many materials "Recent" lists.
+pub const RECENT_COUNT: usize = 5;
+
+/// The machine, the materials revision and the cut log [`Picks`] were
+/// read with.
+type PicksKey = (Option<MachineId>, u64, std::sync::Arc<CutLog>);
+
+/// What [`JobCardLines`] were read with: the plotter, the presets'
+/// revision, the materials revision, the cut log, the default material,
+/// the step's material (id, type and name) and the machine of the
+/// plotter.
+type LinesKey = (
+    Option<String>,
+    u64,
+    u64,
+    std::sync::Arc<CutLog>,
+    String,
+    [String; 3],
+    Option<MachineId>,
+);
 
 impl CardsCache {
     pub fn get(
@@ -124,6 +163,81 @@ impl CardsCache {
         }
         self.cards.clone()
     }
+
+    /// Recent and Tried on the machine of `plotter`.
+    pub fn picks(
+        &mut self,
+        s: &Session,
+        plotter: Option<&PlotterProfile>,
+        log: &std::sync::Arc<CutLog>,
+    ) -> Picks {
+        let machine = plotter.and_then(|p| machine_of(s, p));
+        let key: PicksKey = (machine.clone(), s.materials_revision(), log.clone());
+        if let Some((k, p)) = &self.picks
+            && k.0 == key.0
+            && k.1 == key.1
+            && std::sync::Arc::ptr_eq(&k.2, &key.2)
+        {
+            return p.clone();
+        }
+        let picks = Picks {
+            recent: flatcraft_engine::materials::recent_materials(s, RECENT_COUNT),
+            tried_here: machine
+                .as_ref()
+                .map(|m| flatcraft_engine::materials::tried_here(s, m))
+                .unwrap_or_default(),
+        };
+        self.picks = Some((key, picks.clone()));
+        picks
+    }
+
+    /// The Job card's lines for `step` on `plotter`
+    /// ([`flatcraft_engine::materials::job_card_lines`]).
+    pub fn lines(
+        &mut self,
+        s: &Session,
+        step: &flatcraft_core::document::Step,
+        plotter: Option<&PlotterProfile>,
+        log: &std::sync::Arc<CutLog>,
+    ) -> JobCardLines {
+        let key: LinesKey = (
+            plotter.map(|p| p.id.clone()),
+            s.profiles.revision(),
+            s.materials_revision(),
+            log.clone(),
+            s.prefs.default_material.clone(),
+            [
+                step.material_id.clone(),
+                step.material_type.clone(),
+                step.material_name.clone(),
+            ],
+            plotter.and_then(|p| machine_of(s, p)),
+        );
+        if let Some((k, l)) = &self.lines
+            && std::sync::Arc::ptr_eq(&k.3, &key.3)
+            && (&k.0, k.1, k.2, &k.4, &k.5, &k.6) == (&key.0, key.1, key.2, &key.4, &key.5, &key.6)
+        {
+            return l.clone();
+        }
+        let lines = match plotter {
+            Some(p) => flatcraft_engine::materials::job_card_lines(s, step, p),
+            None => JobCardLines {
+                setting: SettingState::None,
+                suggestion: None,
+                type_hint: None,
+                machine: None,
+            },
+        };
+        self.lines = Some((key, lines.clone()));
+        lines
+    }
+}
+
+/// The person's machine of `plotter` (a simulator's is its plotter's).
+fn machine_of(s: &Session, plotter: &PlotterProfile) -> Option<MachineId> {
+    s.machines
+        .for_profile(flatcraft_device::imitated_or_self(&plotter.id))
+        .map(|m| m.id.clone())
 }
 
 /// What a mat tack means for this material, with the term explained.
@@ -250,10 +364,11 @@ impl Pick {
     }
 }
 
-/// The material picker: a combo grouped by kind of material. Returns the
-/// combo and what was picked: a material other than the document's, or
-/// "Browse materials...". Its card is [`picker_card`]; the row that holds
-/// it shows it.
+/// The material picker: a combo grouped by kind of material, with
+/// Recent and Tried on this machine first. Returns the combo and what
+/// was picked: a material other than the document's, or "Browse
+/// materials...". Its card is [`picker_card`]; the row that holds it
+/// shows it.
 pub fn picker(ui: &mut Ui, snap: &Snapshot, t: &Tokens) -> (egui::Response, Option<Pick>) {
     let current = &snap.step().material_id;
     let text = snap
@@ -266,19 +381,40 @@ pub fn picker(ui: &mut Ui, snap: &Snapshot, t: &Tokens) -> (egui::Response, Opti
         current,
         text,
         &snap.material_cards,
+        &snap.picks,
         t,
         ui.available_width(),
         true,
     )
 }
 
-/// The grouped combo itself, for any place that picks a material: group
-/// headings with a card each, one entry per material with its card, and
-/// with `browse` "Browse materials..." last (the job's pickers; the
-/// window can put a material into the job, not into a setting).
-/// `id_salt` keeps the popups of two pickers apart. Returns the combo and
-/// what was picked: a material other than `current`, or "Browse
-/// materials...".
+/// The heading over the last materials cut.
+pub const RECENT: &str = "Recent";
+/// Its card.
+pub const RECENT_HINT: &str = "The last materials you cut, on any machine, newest first. Back to an old favourite in one click.";
+/// The heading over the materials that worked on this machine (the same
+/// words as the Materials window's filter).
+pub const TRIED_HERE: &str = super::materials_window::text::TRIED_HERE;
+/// Its card.
+pub const TRIED_HERE_HINT: &str = "Materials that cut well on this machine before: a cut you rated as worked, or values you saved as your setting.";
+/// The picker's search field: its accessible name, the text it shows
+/// while empty, and its card.
+pub const PICKER_SEARCH: &str = "Find a material";
+pub const PICKER_SEARCH_PLACEHOLDER: &str = "Type to find...";
+pub const PICKER_SEARCH_HINT: &str = "Type a few letters of a brand, a product or a type, like oracal, 651 or card. Upper and lower case do not matter. Enter picks the first one that is left.";
+/// The list while the search finds nothing.
+pub const PICKER_NOTHING: &str =
+    "Nothing matches. Try fewer letters, or Browse materials... for the whole database.";
+
+/// The grouped combo itself, for any place that picks a material: a
+/// search field, "Recent" and "Tried on this machine" from `picks` (left
+/// out while empty), the group headings with a card each and one entry
+/// per material with its card, and with `browse` "Browse materials..."
+/// last (the job's pickers; the window can put a material into the job,
+/// not into a setting). Typing filters every part. An entry's card opens
+/// beside the list, never over it. `id_salt` keeps the popups of two
+/// pickers apart. Returns the combo and what was picked: a material
+/// other than `current`, or "Browse materials...".
 #[allow(clippy::too_many_arguments)]
 pub fn grouped_combo(
     ui: &mut Ui,
@@ -286,42 +422,119 @@ pub fn grouped_combo(
     current: &str,
     text: &str,
     cards: &[MaterialCard],
+    picks: &Picks,
     t: &Tokens,
     width: f32,
     browse: bool,
 ) -> (egui::Response, Option<Pick>) {
     let mut picked = None;
+    let button_id = ui.make_persistent_id(id_salt);
+    let query_id = button_id.with("query");
+    let shown_id = button_id.with("shown");
     let r = egui::ComboBox::from_id_salt(id_salt)
         .selected_text(text)
         .width(width)
         .truncate()
         .height(600.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
-            for group in MaterialGroup::ALL {
-                let mut entries = cards.iter().filter(|c| c.group == group).peekable();
-                if entries.peek().is_none() {
-                    continue;
-                }
-                let h = ui.label(
-                    RichText::new(group.label())
-                        .font(metrics::subsection_title())
-                        .color(t.text_dim),
-                );
-                super::groups::card(&h, group.label(), group_hint(group), None, true);
-                for c in entries {
-                    let r = ui
-                        .horizontal(|ui| {
-                            if c.product {
-                                ui.add_space(metrics::INDENT);
-                            }
-                            ui.selectable_label(c.id == current, &c.name)
-                        })
-                        .inner;
-                    super::groups::card(&r, &c.name, &card_text(c), None, true);
-                    if r.clicked() && c.id != current {
+            let ctx = ui.ctx().clone();
+            // A new look starts with an empty search, ready to type.
+            let just_opened = !ctx.data(|d| d.get_temp::<bool>(shown_id).unwrap_or(false));
+            ctx.data_mut(|d| d.insert_temp(shown_id, true));
+            let mut query: String = if just_opened {
+                String::new()
+            } else {
+                ctx.data(|d| d.get_temp(query_id)).unwrap_or_default()
+            };
+            let search = ui.add(
+                egui::TextEdit::singleline(&mut query)
+                    .hint_text(PICKER_SEARCH_PLACEHOLDER)
+                    .desired_width(f32::INFINITY),
+            );
+            super::settings::set_name(ui, &search, PICKER_SEARCH);
+            super::groups::card(&search, PICKER_SEARCH, PICKER_SEARCH_HINT, None, true);
+            // Ready to type: the combo's own button takes the focus with
+            // the click that opened it, so the field asks again.
+            if just_opened {
+                // A new look starts at the top, with Recent first.
+                search.scroll_to_me(Some(egui::Align::TOP));
+            }
+            let focus = ctx.memory(|m| m.focused());
+            if just_opened || focus.is_none() || focus == Some(button_id) {
+                search.request_focus();
+            }
+            let enter = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ctx.data_mut(|d| d.insert_temp(query_id, query.clone()));
+            let fits =
+                |c: &&MaterialCard| flatcraft_materials::layers::text_matches(&c.search, &query);
+            let by_id = |id: &String| cards.iter().find(|c| &c.id == id);
+            // The list's own width: a card opens beside it.
+            let list = ui.max_rect();
+            // The first entry left, for Enter.
+            let mut first: Option<String> = None;
+            let mut entry = |ui: &mut Ui, c: &MaterialCard, indent: bool| {
+                let r = ui
+                    .horizontal(|ui| {
+                        if indent {
+                            ui.add_space(metrics::INDENT);
+                        }
+                        ui.selectable_label(c.id == current, &c.name)
+                    })
+                    .inner;
+                entry_card(&r, c, list);
+                first.get_or_insert_with(|| c.id.clone());
+                if r.clicked() {
+                    if c.id != current {
                         picked = Some(Pick::Material(c.id.clone()));
                     }
+                    ui.close();
                 }
+            };
+            let lists = [
+                (RECENT, RECENT_HINT, &picks.recent),
+                (TRIED_HERE, TRIED_HERE_HINT, &picks.tried_here),
+            ];
+            for (heading, hint, ids) in lists {
+                let entries: Vec<&MaterialCard> =
+                    ids.iter().filter_map(by_id).filter(fits).collect();
+                if entries.is_empty() {
+                    continue;
+                }
+                group_heading(ui, heading, hint, t);
+                for c in entries {
+                    entry(ui, c, false);
+                }
+            }
+            for group in MaterialGroup::ALL {
+                let entries: Vec<&MaterialCard> = cards
+                    .iter()
+                    .filter(|c| c.group == group)
+                    .filter(fits)
+                    .collect();
+                if entries.is_empty() {
+                    continue;
+                }
+                group_heading(ui, group.label(), group_hint(group), t);
+                for c in entries {
+                    entry(ui, c, c.product);
+                }
+            }
+            if first.is_none() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(PICKER_NOTHING)
+                            .font(metrics::secondary())
+                            .color(t.text_dim),
+                    )
+                    .wrap(),
+                );
+            }
+            if enter && let Some(id) = first {
+                if id != current {
+                    picked = Some(Pick::Material(id));
+                }
+                ui.close();
             }
             if !browse {
                 return;
@@ -337,9 +550,35 @@ pub fn grouped_combo(
             );
             if r.clicked() {
                 picked = Some(Pick::Browse);
+                ui.close();
             }
         });
+    if r.inner.is_none() {
+        // Closed: the next look starts fresh.
+        ui.ctx().data_mut(|d| d.remove::<bool>(shown_id));
+    }
     (r.response, picked)
+}
+
+/// A heading of the picker's list, with its card.
+fn group_heading(ui: &mut Ui, heading: &str, hint: &str, t: &Tokens) {
+    let h = ui.label(
+        RichText::new(heading)
+            .font(metrics::subsection_title())
+            .color(t.text_dim),
+    );
+    super::groups::card(&h, heading, hint, None, true);
+}
+
+/// The card of a picker entry, beside the list: it is anchored on the
+/// whole row of the list (`list` is the list's rect), so a short
+/// or indented name never puts it over the other entries.
+fn entry_card(r: &egui::Response, c: &MaterialCard, list: egui::Rect) {
+    let row = egui::Rect::from_x_y_ranges(list.x_range(), r.rect.y_range());
+    let mut anchor = r.clone();
+    anchor.rect = row;
+    anchor.interact_rect = row;
+    super::groups::card(&anchor, &c.name, &card_text(c), None, true);
 }
 
 /// The notice after a new material cleared the values set by hand.
@@ -461,18 +700,41 @@ pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
         card: TEST_CUT_CARD,
         why,
     };
+    // The force ladder finds the force itself; an export machine has no
+    // force to find.
+    let export = snap
+        .material
+        .as_ref()
+        .is_some_and(|m| m.source == ValueSource::NoMachine);
+    let ladder = super::inspector::blocks::HintButton {
+        label: super::materials_window::text::LADDER,
+        card: super::materials_window::text::LADDER_HINT,
+        why: export.then_some(flatcraft_engine::materials::LADDER_NEEDS_MACHINE),
+    };
     let clicked = super::inspector::blocks::hint_card(
         ui,
         t,
         Some(&fold),
         Some((TEST_CUT_TITLE, &text)),
         &issue,
-        &[button],
+        &[button, ladder],
     );
-    if clicked == Some(0) {
-        actions.push(Action::CutTheTest {
+    match clicked {
+        Some(0) => actions.push(Action::CutTheTest {
             doc_id: snap.doc_id,
-        });
+        }),
+        Some(1) if !export => {
+            let id = snap
+                .material
+                .as_ref()
+                .map_or_else(|| snap.step().material_id.clone(), |m| m.id.clone());
+            actions.push(Action::run(
+                snap.doc_id,
+                "materials.force_ladder",
+                serde_json::json!({ "id": id }),
+            ));
+        }
+        _ => {}
     }
 }
 
