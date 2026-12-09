@@ -361,6 +361,8 @@ impl CutLog {
                     r.local.entry.as_deref() == Some(e.id.as_str())
                         && r.local.step == Some(0)
                         && r.record.origin == RecordOrigin::Send
+                        // An export's values were the other app's.
+                        && !r.record.machine.is_empty()
                         && r.record.cut.iter().any(|c| c.result == CutResult::Worked)
                 })
         })

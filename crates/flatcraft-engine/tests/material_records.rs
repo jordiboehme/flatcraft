@@ -1380,3 +1380,63 @@ fn an_entry_rating_lists_each_rated_step_and_square() {
         Some(e.id.as_str())
     );
 }
+
+/// An export to another app's file can be rated, but the other app set
+/// its values: a Worked rating is no setting, never the "last good cut"
+/// and leaves the document's values set by hand alone.
+#[test]
+fn a_worked_export_rating_changes_no_setting_and_no_override() {
+    let d = dirs();
+    // A Cricut export machine that saves into the out folder, next to
+    // File Output.
+    let mut m = Machines::seeded(Some(d.out.path().to_path_buf()));
+    let preset = flatcraft_device::PresetInfo {
+        id: "cricut-design-space-svg".into(),
+        name: "Cricut".into(),
+        system: true,
+        inherits: None,
+        simulator: false,
+        developer: false,
+        import_hint: None,
+    };
+    let cricut = m.add(&preset, true);
+    let export = m.list.iter_mut().find(|x| x.id == cricut).unwrap();
+    export.save_to = Some(flatcraft_engine::machines::SaveTo::Remember(Some(
+        d.out.path().to_path_buf(),
+    )));
+    m.save(d.config.path()).unwrap();
+    let profiles = flatcraft_device::ProfileStore::load(d.config.path()).unwrap();
+    let mut s = Session::new(
+        profiles,
+        flatcraft_engine::prefs::Preferences::default(),
+        false,
+        d.config.path().to_path_buf(),
+    );
+    import_svg(&mut s, "square", SQUARE);
+    run(&mut s, "job.set_material", json!({ "id": VINYL }));
+    let first = u64::from(s.doc().document.job.primary().id.0);
+    run(
+        &mut s,
+        "job.set_overrides",
+        json!({ "step": first, "force": 21 }),
+    );
+    let path = d.out.path().join("export.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    run(&mut s, "job.send", json!({ "machine_id": cricut.0 }));
+    let e = newest(&s);
+    assert_eq!(e.plotter_id, "cricut-design-space-svg");
+    let saved = s
+        .record_rating(
+            &e.id,
+            &[answer(0, Through::Yes, Some(Backing::No))],
+            "",
+            false,
+        )
+        .unwrap();
+    assert!(!saved.worked, "an export is no setting");
+    assert_eq!(records(&s).len(), 1, "the rating is kept in the log");
+    assert_eq!(setting(&s, VINYL), SettingState::None);
+    assert!(s.cut_log().last_good(VINYL).is_none(), "never the last good cut");
+    let force = s.doc().document.job.primary().force;
+    assert_eq!(force, Some(21), "the force set by hand stays");
+}

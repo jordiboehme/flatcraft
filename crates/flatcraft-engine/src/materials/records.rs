@@ -744,7 +744,9 @@ impl Session {
                 through: b.through.answer().to_string(),
                 backing: backing_answer(b.through, b.backing).to_string(),
             });
-            if result == CutResult::Worked {
+            // An export (machine "") was cut with the other app's values:
+            // it is kept, but it is no setting and clears no override.
+            if result == CutResult::Worked && !line.record.machine.is_empty() {
                 worked.push(Rated {
                     step_id: step.step_id,
                     material: step.material_id.clone(),

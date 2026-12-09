@@ -76,9 +76,9 @@ pub const ANSWER_FIRST: &str = "Answer the questions of every step first: did it
 pub const RATE_A_SQUARE: &str =
     "Rate at least one square of the ladder first, or Cancel and rate it later.";
 /// The card of the Job card's button that opens the question.
-pub const ASK_HINT: &str = "Answer two quick questions about this cut: did it go through, and is the backing or the mat cut? A cut that worked becomes your setting, and every answer teaches FlatCraft. It stays on this computer. Agents you connect to FlatCraft can read it, but only you rate.";
+pub const ASK_HINT: &str = "Answer two quick questions about this cut: did it go through, and is the backing or the mat cut? On a job FlatCraft wrote for your plotter, a cut that worked becomes your setting, and every answer teaches FlatCraft. An export for another app only goes into your log: that app set the values, so it changes no setting. It stays on this computer. Agents you connect to FlatCraft can read it, but only you rate.";
 /// The card of Save.
-pub const SAVE_HINT: &str = "Keeps your answers in the cut log on this computer. A step that worked becomes your setting for this material on this machine; the others teach FlatCraft where the material cuts.";
+pub const SAVE_HINT: &str = "Keeps your answers in the cut log on this computer. On a job FlatCraft wrote for your plotter, a step that worked becomes your setting for this material on this machine, and the others teach FlatCraft where the material cuts. An export for another app changes no setting.";
 /// The card of Cancel.
 pub const CANCEL_HINT: &str = "Closes the question without saving anything. You can rate this cut later: on the Cut screen, under Cut values in Prepare or in All jobs.";
 

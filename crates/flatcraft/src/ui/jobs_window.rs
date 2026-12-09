@@ -64,7 +64,7 @@ pub const COL_WHEN: &str = "When";
 pub const COL_RATING: &str = "Rating";
 /// "Rate..." and its card.
 pub const RATE: &str = "Rate...";
-const RATE_HINT: &str = "Opens \"How did it go?\" for this cut: did it go through, and is the backing or the mat cut? A step that worked becomes your setting, and every answer teaches FlatCraft.";
+pub const RATE_HINT: &str = "Opens \"How did it go?\" for this cut: did it go through, and is the backing or the mat cut? On a job FlatCraft wrote for your plotter, a step that worked becomes your setting, and every answer teaches FlatCraft. An export for another app changes no setting.";
 /// The rating cell of a cut that cannot be rated.
 pub const NOT_RATED: &str = "Not rated";
 /// Why the button that shows a file is dimmed.
