@@ -842,14 +842,17 @@ impl Session {
     /// (`origin = "ladder"`, `local.step = run`, so rating the ladder again
     /// replaces it) with one cut per rated square; skipped squares are
     /// not stored. Ladder squares feed the
-    /// fit; they never make or end "Your setting".
+    /// fit; they never make or end "Your setting". A square the person
+    /// left out of the fit stays left out when the ladder is rated again.
+    /// Returns a warning when the rating is saved but those hides could
+    /// not be moved with it.
     pub fn record_ladder(
         &mut self,
         entry: &str,
         run: u32,
         squares: &[(u8, Option<CutResult>)],
         note: &str,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         let e = self.rateable_entry(entry)?;
         let first = e
             .steps
@@ -894,7 +897,51 @@ impl Session {
         if line.record.cut.is_empty() {
             return Err("Rate at least one square of the ladder.".into());
         }
-        self.append_results(&[line])
+        let id = line.local.id.clone();
+        let forces = |cuts: &[RecordCut]| cuts.iter().map(|c| c.force).collect::<Vec<_>>();
+        let before = (self.cut_log().records().iter())
+            .find(|r| r.local.id == id)
+            .map(|r| forces(&r.record.cut));
+        let after = forces(&line.record.cut);
+        self.append_results(&[line])?;
+        Ok(before.and_then(|before| self.move_hidden_squares(&id, &before, &after).err()))
+    }
+
+    /// The ladder record `record` was rated again: its cuts had the forces
+    /// `before` and have `after` now. A cut left out of the fit (keyed by
+    /// record id and cut index) moves to the index of its force, and one
+    /// whose square is skipped now is no longer left out.
+    fn move_hidden_squares(
+        &mut self,
+        record: &str,
+        before: &[u8],
+        after: &[u8],
+    ) -> Result<(), String> {
+        let mut set = self.materials.data.own.hidden.clone();
+        let mine: Vec<usize> = (set.own.iter())
+            .filter(|(id, _)| id == record)
+            .map(|(_, cut)| *cut)
+            .collect();
+        if mine.is_empty() {
+            return Ok(());
+        }
+        set.own.retain(|(id, _)| id != record);
+        for cut in mine {
+            let to = (before.get(cut)).and_then(|f| after.iter().position(|g| g == f));
+            if let Some(to) = to {
+                set.own.insert((record.to_string(), to));
+            }
+        }
+        if set == self.materials.data.own.hidden {
+            return Ok(());
+        }
+        let saved = own::save_hidden(&self.config_dir, &set);
+        self.reload_materials();
+        saved.map_err(|e| {
+            format!(
+                "The force ladder was saved, but the squares you left out of the fit could not follow it: {e}"
+            )
+        })
     }
 }
 

@@ -1502,7 +1502,10 @@ impl FlatCraftApp {
                 // The note goes with the questions when there are some.
                 let note = if blocks.is_empty() { note } else { "" };
                 match s.record_ladder(entry, *run, squares, note) {
-                    Ok(()) => saved += 1,
+                    Ok(warning) => {
+                        saved += 1;
+                        warnings.extend(warning);
+                    }
                     Err(e) => failed.push(format!("The force ladder was not saved: {e}")),
                 }
             }

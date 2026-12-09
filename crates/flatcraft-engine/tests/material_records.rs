@@ -1249,6 +1249,51 @@ fn a_re_rated_ladder_keeps_its_saved_square_counted_once() {
     assert_eq!(after.counts.own, before.counts.own, "counted once");
 }
 
+/// A re-rated ladder keeps its record id, but its cut list can change.
+/// A square left out of the fit stays left out, at its new place, and a
+/// square that is skipped now takes its hide with it.
+#[test]
+fn a_re_rated_ladder_keeps_its_hidden_squares() {
+    let d = dirs();
+    let mut s = ladder_session(&d);
+    let (e, first) = cut_a_ladder(&mut s, None, false);
+    let forces: Vec<u8> = e
+        .steps
+        .iter()
+        .filter(|st| st.ladder.is_some())
+        .map(|st| st.force)
+        .collect();
+    assert!(forces.len() >= 4, "{forces:?}");
+    let all: Vec<(u8, Option<CutResult>)> = forces
+        .iter()
+        .map(|f| (*f, Some(CutResult::Worked)))
+        .collect();
+    s.record_ladder(&e.id, first, &all, "").unwrap();
+    let id = records(&s)[0].local.id.clone();
+    let hide = |s: &mut Session, cut| {
+        let point = HiddenPoint::Own {
+            record_id: id.clone(),
+            cut,
+        };
+        s.set_hidden(point, true).unwrap();
+    };
+    // The first square and the third one are left out of the fit.
+    hide(&mut s, 0);
+    hide(&mut s, 2);
+    // Rated again with the first square skipped: the third is cut 1 now.
+    let mut again = all.clone();
+    again[0].1 = None;
+    s.record_ladder(&e.id, first, &again, "").unwrap();
+    let rated = records(&s)
+        .into_iter()
+        .find(|r| r.record.origin == RecordOrigin::Ladder)
+        .unwrap();
+    assert_eq!(rated.local.id, id, "the same record");
+    assert_eq!(rated.record.cut[1].force, forces[2]);
+    let hidden: Vec<(String, usize)> = s.materials.data.own.hidden.own.iter().cloned().collect();
+    assert_eq!(hidden, [(id.clone(), 1)], "the hide follows its square");
+}
+
 /// A cut log entry's rating lists the result of each rated step: a block
 /// of the two questions at its own step, and each rated ladder square at
 /// the run of its force; skipped squares give nothing.
