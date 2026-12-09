@@ -549,7 +549,7 @@ fn last_good_item(set: &Settings, g: &LastGood) -> Item {
         Check::LastGood,
         "Last good cut",
         message,
-        "From the cut log on this computer: the newest cut with this material that you rated as good. Rate a cut in the job settings, with the Rate button.",
+        LAST_GOOD_CARD,
     );
     let label = "Use these settings";
     let (s, f, p) = (u32::from(g.speed), u32::from(g.force), g.passes);
@@ -1216,3 +1216,7 @@ fn test_cut(input: &JobInput) -> Option<Item> {
     }
     Some(it)
 }
+
+/// The card of the "Last good cut" item: where it comes from, and where
+/// a cut is rated.
+pub const LAST_GOOD_CARD: &str = "From the cut log on this computer: the newest cut with this material that you rated as good. Rate a cut with Rate this cut on the Cut screen, under Cut values in Prepare or in All jobs.";

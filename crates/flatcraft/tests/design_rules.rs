@@ -1333,6 +1333,10 @@ fn the_release_texts_say_what_is_true() {
     let open = flatcraft::ui::troubleshoot::OPEN_HINT;
     assert!(open.split_whitespace().count() < 40, "{open}");
     assert!(flatcraft::ui::troubleshoot::TEST_CUT_CARD.contains("Simulator"));
+    // The troubleshooter's Last good card names the places to rate.
+    let last_good = flatcraft_engine::troubleshoot::LAST_GOOD_CARD;
+    assert!(!last_good.contains("job settings"), "{last_good}");
+    assert!(last_good.contains("Rate this cut") && last_good.contains("All jobs"));
     for t in [
         mat,
         device,
