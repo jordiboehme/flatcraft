@@ -627,6 +627,75 @@ fn the_footer_counts() {
     assert_eq!(st(&h).builds(), builds);
 }
 
+/// The rows of the list in the window, top to bottom: (name, top, bottom).
+fn list_rows(h: &AppHarness) -> Vec<(String, f32, f32)> {
+    let window = st(h).rect.expect("the window is open");
+    let mut rows: Vec<(String, f32, f32)> = h
+        .root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() == Role::ListItem)
+        .filter(|n| window.contains(n.rect().center()))
+        .map(|n| {
+            let label = n.accesskit_node().label().unwrap_or_default().to_string();
+            (label, n.rect().top(), n.rect().bottom())
+        })
+        .collect();
+    rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+    rows
+}
+
+/// The list draws as many rows as fit: no blank room under the last row
+/// while more rows follow.
+#[test]
+fn the_list_draws_as_many_rows_as_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    st_mut(&mut h).selected = None;
+    h.run_plan();
+    let rows = list_rows(&h);
+    let footer = h
+        .get_by_label("14 types · 6 products · 0 reports · 0 of your cuts")
+        .rect()
+        .top();
+    let last = rows.last().expect("rows").2;
+    assert!(
+        rows.len() == 20 || footer - last < 2.0 * flatcraft::ui::metrics::ROW,
+        "{} rows, the last ends at {last}, the footer starts at {footer}",
+        rows.len()
+    );
+}
+
+/// Opened on a row the list does not show yet, the list scrolls that row
+/// to its top, whole, with no part of a row above it.
+#[test]
+fn opening_on_a_row_scrolls_it_to_the_top() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    // A short screen: the list shows only some of the rows.
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 640.0], 8, |a| a);
+    let ids = engine_ids(&s, RowQuery::default());
+    // Far enough from the end that the list can bring it to its top.
+    let pick = ids[5].clone();
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(
+        &ctx,
+        vec![flatcraft::ui::Action::OpenMaterials {
+            select: Some(pick.clone()),
+        }],
+    );
+    h.run_plan();
+    let rows = list_rows(&h);
+    assert!(rows.len() < ids.len(), "the list scrolls: {rows:?}");
+    let name = st(&h).detail().expect("details").material.display_name();
+    let top = &rows[0];
+    assert!(
+        top.0.starts_with(&name),
+        "{name} is the top row: {rows:?}"
+    );
+}
+
 #[test]
 fn enter_on_a_row_uses_it_in_this_job() {
     let dir = tempfile::tempdir().unwrap();

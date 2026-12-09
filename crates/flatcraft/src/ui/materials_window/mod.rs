@@ -1262,8 +1262,12 @@ fn draw(
                     }
                     let conv = st.cache.conv.clone();
                     let rows = std::mem::take(&mut st.cache.rows);
+                    // No room between rows, set before `show_rows`: it
+                    // counts a row as ROW_H plus this spacing, so the
+                    // rows it draws and the scroll offset above stay on
+                    // the rows.
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     area.show_rows(ui, ROW_H, rows.len(), |ui, range| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
                         st.drawn = range.clone();
                         for row in &rows[range] {
                             let on = st.selected.as_deref() == Some(row.id.as_str());
