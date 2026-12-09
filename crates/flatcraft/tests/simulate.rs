@@ -1766,3 +1766,20 @@ fn simulate_beside_play_opens_the_simulation() {
     h.run_plan();
     assert!(app(&h).ui.cut.sim_view);
 }
+
+/// An empty document has nothing to simulate: Simulate is dimmed, and its
+/// card says why and what to do.
+#[test]
+fn simulate_is_dimmed_on_an_empty_document() {
+    use flatcraft::ui::timeline;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, s, false);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    let b = h.get_by_role_and_label(Role::Button, timeline::SIMULATE);
+    assert!(b.accesskit_node().is_disabled());
+    assert!(!timeline::NOTHING_TO_SIMULATE.contains('\u{2014}'));
+    assert!(timeline::NOTHING_TO_SIMULATE.contains("Import"));
+}

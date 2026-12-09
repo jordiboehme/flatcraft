@@ -1076,7 +1076,11 @@ fn view_menu(inp: &MenuInput) -> Sub {
                 workspace(Workspace::Home),
                 workspace(Workspace::Prepare),
                 workspace(Workspace::Cut),
-                Entry::Item(leaf(Cmd::Simulation, SIMULATION, inp.snap.is_some())),
+                Entry::Item(leaf(
+                    Cmd::Simulation,
+                    SIMULATION,
+                    inp.snap.is_some_and(|s| !s.objects.is_empty()),
+                )),
                 Entry::Separator,
                 tool_item("zoom.fit", inp),
                 tool_item("zoom.100", inp),

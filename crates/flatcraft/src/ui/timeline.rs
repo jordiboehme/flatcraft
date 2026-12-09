@@ -77,9 +77,14 @@ impl Timeline {
 pub const SIMULATE: &str = "Simulate";
 pub const SIMULATE_CARD: &str = "Opens the knife simulator: it plays the job with a model of the real blade and shows where the tip strays from your line. Nothing is cut and nothing changes. Back to the job or Esc closes it.";
 
+/// Why Simulate (and View > Simulation) is dimmed on an empty document.
+pub const NOTHING_TO_SIMULATE: &str =
+    "The document is empty, so there is nothing to simulate. Import a design or open a sample first.";
+
 /// The timeline row at the bottom of the Cut workspace, with Simulate on
-/// its right. Returns true when Simulate was clicked.
-pub fn show(ui: &mut Ui, tl: &mut Timeline, t: &Tokens) -> bool {
+/// its right (dimmed with its reason on an `empty` document). Returns true
+/// when Simulate was clicked.
+pub fn show(ui: &mut Ui, tl: &mut Timeline, empty: bool, t: &Tokens) -> bool {
     let mut simulate = false;
     let now = ui.input(|i| i.time);
     if tl.tick(now) {
@@ -103,8 +108,9 @@ pub fn show(ui: &mut Ui, tl: &mut Timeline, t: &Tokens) -> bool {
         // From the right: Simulate, the count, then the slider in the
         // room that is left.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let b = ui.button(SIMULATE);
-            super::groups::card(&b, SIMULATE, SIMULATE_CARD, None, false);
+            let why = empty.then_some(NOTHING_TO_SIMULATE);
+            let b = ui.add_enabled(why.is_none(), egui::Button::new(SIMULATE));
+            super::groups::card(&b, SIMULATE, SIMULATE_CARD, why, false);
             simulate = b.clicked();
             ui.label(
                 egui::RichText::new(format!("{} of {}", tl.visible(), tl.total)).color(t.text_dim),

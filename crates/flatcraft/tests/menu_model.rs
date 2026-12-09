@@ -1531,3 +1531,15 @@ fn the_view_menu_opens_the_simulation() {
     ));
     assert!(!leaf(&home_model(&h), &Cmd::Simulation).enabled);
 }
+
+/// An empty document has nothing to simulate: View > Simulation is dimmed.
+#[test]
+fn the_simulation_item_is_dimmed_on_an_empty_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, s, false);
+    to_prepare(&mut h);
+    h.run_plan();
+    let m = model_of(&mut h, &[]);
+    assert!(!leaf(&m, &Cmd::Simulation).enabled);
+}
