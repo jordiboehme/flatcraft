@@ -443,13 +443,13 @@
         <div>
           <p class="eyebrow">AI agents / Model Context Protocol</p>
           <h2 id="agents-title">Let an agent prepare the job.</h2>
-          <p class="lead">FlatCraft has a built-in <a href="https://modelcontextprotocol.io">MCP</a> server. An agent can import, trace, arrange, pick the material and send the job to the plotter or to a file, with the same commands you use.</p>
+          <p class="lead">FlatCraft has a built-in <a href="https://modelcontextprotocol.io">MCP</a> server. An agent can import, trace, arrange, pick the material and send the job to File Output or to your cutter's app, with the same commands you use.</p>
           <div class="btn-row">
             <a class="btn btn-ghost" href="https://github.com/jordiboehme/flatcraft#ai-agents-mcp">Set up an agent</a>
           </div>
           <div class="callout">
             <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#hand"/></svg>
-            <p>Agents are optional. FlatCraft works fine without one, and the blade stays your call: a real cut started by an agent waits for your click. No HAL&nbsp;9000 moments.</p>
+            <p>Agents are optional. FlatCraft works fine without one, and an agent can't change your preferences. When USB cutting comes, a real cut started by an agent will wait for your click. No HAL&nbsp;9000 moments.</p>
           </div>
         </div>
         <div>
@@ -503,17 +503,17 @@
         <div class="spot-text">
           <p class="eyebrow">Machines and jobs</p>
           <h2 id="machines-title">Send it.<br>Keep <span class="nw">working.</span></h2>
-          <p>Every plotter and every file target is a machine with its own queue, like printers. Send a job and go on with the next design. The Machines panel shows what each machine is doing, from anywhere in the app.</p>
+          <p>File Output and every export target is a machine with its own queue, like printers. Send a job and go on with the next design. The Machines panel shows what each machine is doing, from anywhere in the app.</p>
           <ol class="substeps">
-            <li><span class="step-num">01</span><div><h3>A check before the knife moves.</h3><p>Machine, mat, material and blade at a glance. The cut starts with your click, or with a setting you turned on yourself.</p></div></li>
-            <li><span class="step-num">02</span><div><h3>Pause, resume, stop.</h3><p>Stop asks first. Quitting with jobs asks too, and the computer stays awake while a knife moves.</p></div></li>
-            <li><span class="step-num">03</span><div><h3>Your plotter, even if FlatCraft can't drive it.</h3><p>Export machines write files for Cricut Design Space, Silhouette Studio Basic and ScanNCut. The jobs list keeps every job.</p></div></li>
+            <li><span class="step-num">01</span><div><h3>Your plotter, even if FlatCraft can't drive it.</h3><p>Export machines write files for Cricut Design Space, Silhouette Studio Basic and ScanNCut.</p></div></li>
+            <li><span class="step-num">02</span><div><h3>A queue that waits for you.</h3><p>A job that needs a folder waits until you pick one. Stop asks first, and quitting with jobs asks too.</p></div></li>
+            <li><span class="step-num">03</span><div><h3>Every job in one list.</h3><p>The jobs list keeps every job, with its file and how the cut went.</p></div></li>
           </ol>
         </div>
         <figure class="shot">
           <picture>
             <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/machines-dark.png">
-            <img src="assets/shots/machines-light.png" width="1440" height="900" loading="lazy" alt="The Machines panel next to the Cut screen: a test machine cutting at 42 % with a job queued behind it, a Cameo 2 that is not connected, File Output and a Cricut export machine">
+            <img src="assets/shots/machines-light.png" width="1440" height="900" loading="lazy" alt="The Machines panel next to the Cut screen: File Output, which asks where to save each file, and a Cricut export machine, both ready for a job">
           </picture>
         </figure>
       </div>
