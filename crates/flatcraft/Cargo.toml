@@ -37,6 +37,12 @@ objc2-foundation = { workspace = true, features = ["std", "NSUserDefaults", "NSS
 
 [target.'cfg(target_os = "windows")'.dependencies]
 raw-window-handle.workspace = true
+windows-sys = { workspace = true, features = ["Win32_System_Console"] }
+
+# A build dependency's target is the machine that builds: the icon is
+# compiled into the exe only when Windows builds for Windows.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource.workspace = true
 
 [dev-dependencies]
 # The window tests read the cut geometry build counters.

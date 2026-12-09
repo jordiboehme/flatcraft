@@ -2,6 +2,10 @@
 //! stdin and stdout, headless or with the window (`--window`). In the MCP
 //! modes stdout carries only the protocol; logs go to stderr.
 
+// A release build on Windows is a GUI program, so a double-click opens no
+// console window. See `attach_console` for the command line and for MCP.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -18,12 +22,38 @@ const APP_ID: &str = "io.github.jordiboehme.flatcraft";
 const ICON_PNG: &[u8] = include_bytes!("../../../assets/branding/icon-dark.png");
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(all(windows, not(debug_assertions)))]
+    attach_console();
     let cli = Cli::parse();
     let config_dir = prefs::config_dir();
     match cli.command {
         None => run_window(load_session(config_dir.clone(), true)?, config_dir, None),
         Some(Command::Mcp { window: false }) => run_headless(config_dir),
         Some(Command::Mcp { window: true }) => run_mcp_window(config_dir),
+    }
+}
+
+/// A Windows GUI program starts without standard handles, unless the
+/// program that starts it passes its own. An MCP client starts
+/// `flatcraft mcp` with pipes for stdin and stdout, which Windows hands to
+/// a GUI program like to any other, so those stay as they are. Only when
+/// there is no stdout at all (started from a terminal, without a redirect)
+/// does it attach to the terminal's console, so `--version`, `--help` and
+/// the logs on stderr show up there. Started from Explorer there is no
+/// console to attach to, and the call does nothing.
+#[cfg(all(windows, not(debug_assertions)))]
+fn attach_console() {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
+    };
+    // SAFETY: both calls take plain values and only read or set the
+    // console of this process.
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if out.is_null() || out == INVALID_HANDLE_VALUE {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
     }
 }
 
