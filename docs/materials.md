@@ -22,7 +22,7 @@ Your own materials are copies of a type or product that you name yourself. They 
 
 For a step, FlatCraft looks for values in this order:
 
-1. Your setting: the values of your newest cut that worked, for that material on that machine. Today a cut becomes your setting when you give it a thumbs up in "How did it go?" after the cut. Your setting always wins over the database. A new app version with new data never moves it; only one of your own cuts with it going wrong ends it.
+1. Your setting: the values of your newest cut that worked, for that material on that machine. Today a cut becomes your setting when you give it a thumbs up in "How did it go?" after the cut. Your setting always wins over the database. A new app version with new data never moves it. Only a newer cut of yours, of the same material on the same machine, ends it: one rated too shallow at the setting's force or above, or too deep at its force or below. Rating a cut that way comes with the new rating dialog; a thumbs down today does not end your setting.
 2. FlatCraft's suggestion: what all rated cuts say for that material (your own cuts, the reports shipped with the app, and the starting value of the type). With no cuts at all it is the starting value of the type. The suggestion stays visible next to your setting, so you can always see what FlatCraft would pick.
 3. Nothing: a material that has no values for this machine yet. FlatCraft does not invent a force. Set the speed and force by hand for the step, or cut a force ladder first.
 
