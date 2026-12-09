@@ -1271,18 +1271,36 @@ fn step_colours_read_on_mat_and_paper() {
 fn the_release_texts_say_what_is_true() {
     use flatcraft::ui::{cut, cut_bar, home, materials_window::text, settings_window, simulate};
     let mat = settings_window::row("mat_color_light").card.text();
-    assert!(!mat.contains("Devices") && mat.contains("Settings under Mats"), "{mat}");
+    assert!(
+        !mat.contains("Devices") && mat.contains("Settings under Mats"),
+        "{mat}"
+    );
     let device = settings_window::row("default_plotter").card.text();
     assert!(!device.contains("preset"), "{device}");
-    assert!(cut::READY_FILE.contains("To cut today"), "{}", cut::READY_FILE);
+    assert!(
+        cut::READY_FILE.contains("To cut today"),
+        "{}",
+        cut::READY_FILE
+    );
     let usb = flatcraft_engine::job::USB_NOT_AVAILABLE;
     assert!(usb.contains("your cutter's own app"), "{usb}");
     assert!(!cut::NO_PLOTTER.contains("plotter"), "{}", cut::NO_PLOTTER);
-    assert!(!cut_bar::PICK_FIRST.contains("plotter"), "{}", cut_bar::PICK_FIRST);
-    assert!(!cut_bar::ADD_CARD.contains("sends this job"), "{}", cut_bar::ADD_CARD);
+    assert!(
+        !cut_bar::PICK_FIRST.contains("plotter"),
+        "{}",
+        cut_bar::PICK_FIRST
+    );
+    assert!(
+        !cut_bar::ADD_CARD.contains("sends this job"),
+        "{}",
+        cut_bar::ADD_CARD
+    );
     assert!(!home::NEW_CARDS[0].hint.contains("start document"));
     assert!(simulate::NOT_GRADED_CARD.starts_with("Your plotter"));
-    assert_eq!(simulate::FIRMWARE_COMPARE_NOTE.split_whitespace().next(), Some("Your"));
+    assert_eq!(
+        simulate::FIRMWARE_COMPARE_NOTE.split_whitespace().next(),
+        Some("Your")
+    );
     assert_eq!(text::LEAVE_OUT, "Do not count this cut");
     assert_eq!(text::PUT_BACK, "Count this cut again");
     assert!(!text::A_FEW_CUTS_HINT.contains("window"));

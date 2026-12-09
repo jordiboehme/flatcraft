@@ -1810,8 +1810,16 @@ fn use_this_says_in_use_without_a_setting() {
     // The job's material on the job's machine, but no setting: the job
     // cuts with the suggestion, and "In use" says so.
     assert!(!disabled_button(&h, text::HIGHER), "the job's material");
-    assert!(h.query_by_role_and_label(Role::Button, text::USE_THIS).is_none());
-    assert!(card_says(&mut h, Role::Label, text::IN_USE, text::IN_USE_HINT));
+    assert!(
+        h.query_by_role_and_label(Role::Button, text::USE_THIS)
+            .is_none()
+    );
+    assert!(card_says(
+        &mut h,
+        Role::Label,
+        text::IN_USE,
+        text::IN_USE_HINT
+    ));
     // After Higher set other values, Use this puts the suggestion back.
     press(&mut h, text::HIGHER);
     assert!(!disabled_button(&h, text::USE_THIS));

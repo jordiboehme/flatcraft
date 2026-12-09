@@ -801,7 +801,9 @@ fn start_here_is_short_and_has_a_backing() {
         })
         .expect("Start here is painted short, next to its mark");
     assert!(
-        !painted_texts(&h).iter().any(|t| t.starts_with("Start here:")),
+        !painted_texts(&h)
+            .iter()
+            .any(|t| t.starts_with("Start here:")),
         "the values are not painted"
     );
     let egui::Shape::Text(label) = &shapes[at] else {
@@ -813,7 +815,10 @@ fn start_here_is_short_and_has_a_backing() {
         egui::Shape::Rect(r) => r.fill == panel && r.rect.contains_rect(text_rect),
         _ => false,
     });
-    assert!(backed, "a backing in the window's colour under {text_rect:?}");
+    assert!(
+        backed,
+        "a backing in the window's colour under {text_rect:?}"
+    );
     // Its card has the values.
     assert!(graph::start_here_hint(&full).contains(&full));
 }

@@ -171,10 +171,18 @@ fn without_a_setting_only_the_suggestion_line() {
     assert!(!line_starting(&h, "This job:"));
     // The job cuts with the suggestion: "In use" says so in Use this's
     // place, and nothing looks unavailable.
-    assert!(h.query_by_role_and_label(Role::Button, text::USE_THIS).is_none());
+    assert!(
+        h.query_by_role_and_label(Role::Button, text::USE_THIS)
+            .is_none()
+    );
     let chip = h.get_by_role_and_label(Role::Label, text::IN_USE);
     assert!(!chip.accesskit_node().is_disabled());
-    assert!(card_says(&mut h, Role::Label, text::IN_USE, text::IN_USE_HINT));
+    assert!(card_says(
+        &mut h,
+        Role::Label,
+        text::IN_USE,
+        text::IN_USE_HINT
+    ));
     assert!(!text::IN_USE_HINT.contains('\u{2014}'));
 }
 

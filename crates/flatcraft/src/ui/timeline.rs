@@ -107,8 +107,7 @@ pub fn show(ui: &mut Ui, tl: &mut Timeline, t: &Tokens) -> bool {
             super::groups::card(&b, SIMULATE, SIMULATE_CARD, None, false);
             simulate = b.clicked();
             ui.label(
-                egui::RichText::new(format!("{} of {}", tl.visible(), tl.total))
-                    .color(t.text_dim),
+                egui::RichText::new(format!("{} of {}", tl.visible(), tl.total)).color(t.text_dim),
             );
             let mut index = tl.visible();
             ui.spacing_mut().slider_width =

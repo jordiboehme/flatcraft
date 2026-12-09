@@ -1502,11 +1502,15 @@ fn the_firmware_card_compares_with_flatcrafts_correction() {
     );
     // The canvas still shows the path the plotter gets.
     let texts = painted_texts(&h);
-    assert!(texts.contains(&sim::FIRMWARE_CANVAS.to_string()), "{texts:?}");
+    assert!(
+        texts.contains(&sim::FIRMWARE_CANVAS.to_string()),
+        "{texts:?}"
+    );
     assert!(!texts.contains(&sim::HOST_CANVAS.to_string()));
     // On request it shows FlatCraft's corrected path, and says so.
     let runs = app(&h).ui.cut.sim.computed;
-    h.get_by_role_and_label(Role::Button, sim::SHOW_HOST).click();
+    h.get_by_role_and_label(Role::Button, sim::SHOW_HOST)
+        .click();
     h.run_plan();
     let texts = painted_texts(&h);
     assert!(texts.contains(&sim::HOST_CANVAS.to_string()), "{texts:?}");
@@ -1525,7 +1529,8 @@ fn the_firmware_card_compares_with_flatcrafts_correction() {
     assert!(h.query_by_label(sim::NOT_COMPARED).is_none());
     // A change of the job compares the new state by itself, and the
     // canvas is back on the sent path.
-    h.get_by_role_and_label(Role::Button, sim::SHOW_HOST).click();
+    h.get_by_role_and_label(Role::Button, sim::SHOW_HOST)
+        .click();
     h.run_plan();
     run(&s, "job.set_strategy", json!({ "strategy": "fast" }));
     h.run_plan();

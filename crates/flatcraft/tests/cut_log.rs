@@ -190,7 +190,10 @@ fn the_rate_offer_waits_for_the_job_to_end() {
         left_s: 10.0,
     };
     for state in [JobState::Preparing, JobState::Queued, running] {
-        assert!(cut::rate_offer(&state, Some(&id), &log).is_none(), "{state:?}");
+        assert!(
+            cut::rate_offer(&state, Some(&id), &log).is_none(),
+            "{state:?}"
+        );
     }
     assert!(cut::rate_offer(&JobState::Done, None, &log).is_none());
     assert_eq!(

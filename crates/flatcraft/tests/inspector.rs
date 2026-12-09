@@ -2261,17 +2261,17 @@ fn go_to_cut_is_pinned_at_the_foot_of_prepare() {
         "at the foot: {r:?}"
     );
     assert!(r.left() > window.width() * 0.5, "in the right panel: {r:?}");
-    for text in [job::GO_TO_CUT_CARD] {
-        assert!(!text.contains('\u{2014}'), "{text}");
-        assert!(text.contains("Cmd+3"), "{text}");
-    }
+    let text = job::GO_TO_CUT_CARD;
+    assert!(!text.contains('\u{2014}'), "{text}");
+    assert!(text.contains("Cmd+3"), "{text}");
     // With a selection it stays in the same place.
     let id = selection_all(&s)[0];
     run(&s, "object.select", json!({ "ids": [id] }));
     h.run_plan();
     let again = h.get_by_role_and_label(Role::Button, job::GO_TO_CUT).rect();
     assert_eq!(again, r);
-    h.get_by_role_and_label(Role::Button, job::GO_TO_CUT).click();
+    h.get_by_role_and_label(Role::Button, job::GO_TO_CUT)
+        .click();
     h.run_plan();
     assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Cut);
 }

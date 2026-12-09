@@ -64,7 +64,8 @@ pub const COMPARE_HOST_CARD: &str = "Simulates this job once more as if FlatCraf
 pub const SHOW_HOST: &str = "Show FlatCraft's path";
 pub const SHOW_HOST_CARD: &str = "Draws FlatCraft's corrected knife path on the canvas, so you can compare it with your plotter's. For comparing only: the job still sends your plotter's path.";
 /// Why Show FlatCraft's path is dimmed when the compare has no grade.
-pub const NO_HOST_PATH: &str = "FlatCraft's correction gave no grade for this job, so there is no path to show.";
+pub const NO_HOST_PATH: &str =
+    "FlatCraft's correction gave no grade for this job, so there is no path to show.";
 
 /// "Your plotter: Not graded".
 pub fn plotter_line(value: &str) -> String {
@@ -645,11 +646,7 @@ impl SimState {
             // On a firmware plotter FlatCraft's correction is compared by
             // itself, once per state, so the card has a grade to show.
             let firmware = matches!(self.current(snap), Some(Ok(c)) if c.run.result.is_none());
-            let has = self
-                .host
-                .result
-                .as_ref()
-                .is_some_and(|(k, _)| *k == ckey);
+            let has = self.host.result.as_ref().is_some_and(|(k, _)| *k == ckey);
             if firmware && !has && self.host.running.is_none() {
                 self.host.requested = true;
             }
@@ -1663,7 +1660,12 @@ pub fn firmware_card(ui: &mut Ui, view: HostView, shown: bool, t: &Tokens) -> Op
                     (BACK_TO_PLOTTER, BACK_TO_PLOTTER_CARD, None, HostClick::Hide)
                 }
                 HostView::Done(_) if graded => (SHOW_HOST, SHOW_HOST_CARD, None, HostClick::Show),
-                HostView::Done(_) => (SHOW_HOST, SHOW_HOST_CARD, Some(NO_HOST_PATH), HostClick::Show),
+                HostView::Done(_) => (
+                    SHOW_HOST,
+                    SHOW_HOST_CARD,
+                    Some(NO_HOST_PATH),
+                    HostClick::Show,
+                ),
                 HostView::Failed(_) => (COMPARE_HOST, COMPARE_HOST_CARD, None, HostClick::Retry),
                 HostView::Idle | HostView::Running => (
                     SHOW_HOST,
@@ -2240,10 +2242,7 @@ fn compare(ui: &mut Ui, st: &mut SimState, snap: &Snapshot, t: &Tokens, actions:
             });
     }
     if runs.iter().all(|r| r.result.is_none()) {
-        ui.label(
-            RichText::new(FIRMWARE_COMPARE_NOTE)
-                .color(t.text_dim),
-        );
+        ui.label(RichText::new(FIRMWARE_COMPARE_NOTE).color(t.text_dim));
     }
 }
 

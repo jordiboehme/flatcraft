@@ -620,7 +620,11 @@ fn rate_opens_the_outcome_dialog_for_that_job() {
     app_mut(&mut h).ui.jobs.show();
     h.run_plan();
     let rate = in_window(&h, Some(Role::Button), jw::RATE);
-    assert_eq!(rate.len(), 3, "the three unrated done cuts, File Output too");
+    assert_eq!(
+        rate.len(),
+        3,
+        "the three unrated done cuts, File Output too"
+    );
     // Newest first: File job, Second cut, then First cut. The lowest one
     // is First.
     assert!(top_of(&h, "File job") < top_of(&h, "Second cut"));
