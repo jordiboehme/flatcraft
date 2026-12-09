@@ -137,8 +137,11 @@ pub struct CacheKey {
     pub doc_revision: u64,
     pub profiles_revision: u64,
     /// [`crate::materials::MaterialsState::revision`]: an edit of an own
-    /// material's facts. Not the cut log: a send or a rating leaves the
-    /// geometry as it is.
+    /// material's facts. It is not the whole cut log: a send alone leaves
+    /// the geometry as it is. A rating or a saved setting writes result
+    /// lines, which bump this revision too
+    /// (`Session::note_result_lines`), so the geometry is built again
+    /// then, seeded from the one before.
     pub materials_revision: u64,
     pub plotter_id: String,
     pub material_id: String,

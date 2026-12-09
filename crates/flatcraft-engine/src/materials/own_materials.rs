@@ -252,12 +252,14 @@ impl Session {
     }
 
     /// "Edit..." of the own material `own_id`. A product takes the name,
-    /// brand, type and facts of `f` and keeps the rest of its file (what
-    /// it is based on, its region, aliases and starting values). An own
-    /// type takes the name and the facts of `f.type_id` with `f.facts`
-    /// over them (give its own id to change only what `f.facts` sets), and
-    /// keeps its starting values. A product stays a product and a new kind
-    /// stays a new kind ([`KIND_STAYS`]).
+    /// brand, type and facts of `f` and keeps the rest of its file (its
+    /// region, aliases and starting values). A product that gets another
+    /// type also stops being based on the product it was copied from: it
+    /// is a plain own product of its new type from then on, with only the
+    /// person's own facts. An own type takes the name, and `f.facts` over
+    /// its own facts (whatever `f.type_id` says: it is never reset to
+    /// another type), and keeps its group and starting values. A product
+    /// stays a product and a new kind stays a new kind ([`KIND_STAYS`]).
     pub fn edit_material(&mut self, own_id: &str, f: NewMaterial) -> Result<(), String> {
         let m = self.own_material(own_id)?;
         let name = plain(f.name.trim());
@@ -267,13 +269,18 @@ impl Session {
         if f.new_kind != (m.kind == Kind::Type) {
             return Err(KIND_STAYS.into());
         }
-        let t = self.closest_type(&f.type_id)?;
         let brand = brand_of(&f);
         let facts = plain_facts(&f.facts);
-        let layer = &self.materials.data.own;
         match m.kind {
             Kind::Product => {
+                let t = self.closest_type(&f.type_id)?;
+                let layer = &self.materials.data.own;
                 let mut p = layer.products.get(own_id).cloned().ok_or(BUILT_IN)?;
+                if p.type_id != t.id {
+                    // Another type: the original's facts, starting values
+                    // and cuts belong to the old one.
+                    p.based_on = None;
+                }
                 p.product = name;
                 p.brand = brand;
                 p.type_id = t.id;
@@ -284,9 +291,8 @@ impl Session {
                 if !brand.is_empty() {
                     return Err(NEW_KIND_NO_BRAND.into());
                 }
-                let start = layer.types.get(own_id).ok_or(BUILT_IN)?.start.clone();
-                let mut file = own_type(own_id.to_string(), name, &t, &facts);
-                file.start = start;
+                // `m` is the own type itself: its facts, group and starts.
+                let file = own_type(own_id.to_string(), name, &m, &facts);
                 saved(own::save_type(&self.config_dir, &file))?;
             }
         }
@@ -396,9 +402,17 @@ impl Session {
         if m.kind != Kind::Product {
             return Err("Only your own brand products link to a built-in product.".into());
         }
-        let target = self.materials.data.material_ref(shipped_id);
-        if !target.is_some_and(|t| !t.own && t.kind == Kind::Product) {
-            return Err("Pick a built-in brand product to link to.".into());
+        let target = self
+            .materials
+            .data
+            .material_ref(shipped_id)
+            .filter(|t| !t.own && t.kind == Kind::Product)
+            .ok_or("Pick a built-in brand product to link to.")?;
+        if target.type_id != m.type_id {
+            return Err(format!(
+                "{} is another type of material than yours. Link only to a product of the same type.",
+                target.display_name()
+            ));
         }
         let mut links = self.own_on_disk("links.toml", "links")?.links;
         links.insert(own_id.to_string(), shipped_id.to_string());

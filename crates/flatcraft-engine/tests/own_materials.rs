@@ -267,6 +267,24 @@ fn a_new_kind_is_an_own_type() {
     assert_eq!(file.name, "Cork sheet 2 mm");
     assert_eq!((file.overcut_mm, file.min_radius_mm), (1.0, Some(2.0)));
     assert_eq!(file.start, t.start);
+    // Whatever type the form names, an edit starts from the own file: it
+    // never resets the facts, group or starts to another type's.
+    let paper = s.materials.data.material_ref(PAPER).unwrap();
+    let edit = NewMaterial {
+        facts: FactsOverride {
+            overcut_mm: Some(0.75),
+            ..FactsOverride::default()
+        },
+        ..new_kind("Cork sheet 2 mm", PAPER)
+    };
+    s.edit_material(&id, edit).unwrap();
+    let file = type_file(&d, &id);
+    assert_eq!((file.overcut_mm, file.min_radius_mm), (0.75, Some(2.0)));
+    assert_eq!(file.group, t.group);
+    assert_ne!(file.group, paper.group, "the test needs another group");
+    assert_eq!(file.cut_intent, t.facts.cut_intent);
+    assert_eq!(file.start, t.start);
+    assert_ne!(file.start, paper.start);
     // An own product of it keeps it: deleting it is refused until then.
     let coaster = s.new_material(product("Coaster cork", "", &id)).unwrap();
     let e = s.delete_material(&id).unwrap_err();
@@ -366,6 +384,42 @@ fn make_my_own_copy_borrows_from_the_shipped_product() {
     let m = s.materials.data.material_ref(&id).unwrap();
     assert_eq!(m.facts.overcut_mm, 1.5);
     assert_eq!(m.facts.thickness_um, from.facts.thickness_um);
+    // Another type: the copy is a plain own product of it, with only the
+    // person's own facts; nothing of the vinyl product is left.
+    let card = "cardstock-heavy";
+    let edit = NewMaterial {
+        facts: FactsOverride {
+            overcut_mm: Some(1.5),
+            ..FactsOverride::default()
+        },
+        ..product("ORACAL 651 matt", "ORAFOL", card)
+    };
+    s.edit_material(&id, edit.clone()).unwrap();
+    let p = product_file(&d, &id);
+    assert_eq!((p.type_id.as_str(), p.based_on.as_deref()), (card, None));
+    let data = &s.materials.data;
+    let (m, of_card) = (
+        data.material_ref(&id).unwrap(),
+        data.material_ref(card).unwrap(),
+    );
+    assert_eq!(m.parent.as_deref(), Some(card));
+    assert_eq!(m.facts.overcut_mm, 1.5);
+    assert_eq!(
+        flatcraft_materials::layers::MaterialFacts {
+            overcut_mm: of_card.facts.overcut_mm,
+            ..m.facts.clone()
+        },
+        of_card.facts,
+        "no vinyl fact is left"
+    );
+    assert_eq!(m.start, of_card.start);
+    // Its prior is the card's, as for a fresh own product of card.
+    let fresh = s.new_material(edit).unwrap();
+    assert_eq!(shown(&suggestion(&s, &id)), shown(&suggestion(&s, &fresh)));
+    assert_ne!(
+        shown(&suggestion(&s, &id)),
+        shown(&suggestion(&s, ORACAL_EU))
+    );
     // A copy of a built-in type is an own product of that type.
     let of_type = s.copy_material(PAPER).unwrap();
     let p = product_file(&d, &of_type);
@@ -516,6 +570,11 @@ fn link_and_unlink() {
     assert!(s.link(&own, VINYL).is_err());
     assert!(s.link(&own, &kind).is_err());
     assert!(s.link(&own, "nope").is_err());
+    // Only to a product of the same type.
+    assert_eq!(
+        s.link(&own, "orafol-oracal-631"),
+        Err("ORACAL 631 is another type of material than yours. Link only to a product of the same type.".into())
+    );
     assert_eq!(toml_map(&links).len(), 1);
     // Unlinked: they count for it alone again.
     s.unlink(&own).unwrap();
@@ -593,13 +652,18 @@ fn editing_an_own_products_overcut_changes_the_cut() {
     };
     let id = s.new_material(with(0.5)).unwrap();
     run(&mut s, "job.set_material", json!({ "id": id }));
+    // The overcut reaches the cut through the plan's PipelineSettings
+    // (the material resolved again after the edit), so the cut length
+    // checks that the edit is cut.
     let first = cut_length(&s, square);
     assert!((first - 80.5).abs() < 1e-4, "{first}");
     assert!(s.current_cut_geometry().is_some(), "the build is cached");
     s.edit_material(&id, with(2.0)).unwrap();
-    // The cached geometry was for the facts before the edit.
+    // This check is the cache key: the material data revision in it drops
+    // the geometry cached for the facts before the edit. Without it the
+    // old geometry would still count as current.
     assert!(s.current_cut_geometry().is_none());
     let second = cut_length(&s, square);
     assert!((second - 82.0).abs() < 1e-4, "{second}");
-    assert!(s.current_cut_geometry().is_some());
+    assert!(s.current_cut_geometry().is_some(), "built again, cached");
 }
