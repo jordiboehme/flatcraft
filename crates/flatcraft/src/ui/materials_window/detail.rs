@@ -1,0 +1,821 @@
+//! The detail panel of the Materials window (spec Part 5 "Detail
+//! panel"): the heading with the pin, "Your setting", FlatCraft's
+//! suggestion with its range, word and count and Lower / Standard /
+//! Higher, the actions, the facts, the tips, the person's notes and the
+//! rated cuts. Every control has its card; what does not apply now stays
+//! visible, dimmed, and its card says why and what to do.
+//!
+//! The panel only draws and says what was asked for ([`Do`]); the window
+//! does it (registry commands for the job, the session's own methods for
+//! settings, notes and hidden points).
+
+use egui::{Align, Layout, RichText, Sense, Ui, Vec2};
+use flatcraft_engine::machines::MachineId;
+use flatcraft_engine::materials::{self, CutPoint, CutValues, Detail, HiddenPoint, NarrowWhy};
+use flatcraft_materials::facts::{Band, CutIntent};
+use flatcraft_materials::layers::Kind;
+use flatcraft_materials::mapping;
+use flatcraft_materials::observe::ObsSource;
+use flatcraft_materials::record::{CutResult, RecordOrigin};
+use flatcraft_materials::setting::SettingState;
+use flatcraft_materials::suggest::{Confidence, Suggestion, lower_standard_higher};
+
+use super::list::Conv;
+use super::{Do, text};
+use crate::ui::groups::card;
+use crate::ui::icons::{self, Icon};
+use crate::ui::inspector::blocks;
+use crate::ui::settings::set_name;
+use crate::ui::theme::Tokens;
+use crate::ui::{IconLook, icon_button, metrics, outcome};
+
+/// The job the window's buttons act on: the open document's active step.
+/// `None` on Home, where no document is open.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobContext {
+    pub doc_id: u64,
+    /// The active step's id.
+    pub step: u32,
+    /// The canonical id of the material the active step cuts (after
+    /// links and fallbacks) and its name.
+    pub material: String,
+    pub material_name: String,
+    /// The person's machine of the job's plotter.
+    pub machine: Option<MachineId>,
+    /// What the active step cuts with now: its material's values with the
+    /// step's overrides over them.
+    pub values: CutValues,
+}
+
+/// What the panel shows for the selected material.
+pub struct Panel<'a> {
+    pub detail: &'a Detail,
+    /// The name of the material's type.
+    pub type_name: &'a str,
+    /// The canonical id of the material.
+    pub canonical: &'a str,
+    /// "Narrow it down"'s ladder, or why there is none.
+    pub narrow: Option<NarrowWhy>,
+    /// Own products linked to this built-in one: id and name.
+    pub linked: &'a [(String, String)],
+    /// The window's machine and its name.
+    pub machine: Option<&'a MachineId>,
+    pub machine_name: &'a str,
+    /// The machine cuts from another app: FlatCraft has no values for it.
+    pub export: bool,
+    pub conv: Option<&'a Conv>,
+    /// The force range of the machine's plotter.
+    pub force_range: [u8; 2],
+    pub job: Option<&'a JobContext>,
+    /// Why no force ladder can be added now (an export, another machine
+    /// than the job's, a full job).
+    pub ladder_why: Option<&'a str>,
+}
+
+/// The notes field while it is shown: the material it belongs to, the
+/// text in the field and the text saved last.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NotesEdit {
+    pub id: String,
+    pub text: String,
+    pub saved: String,
+}
+
+impl NotesEdit {
+    /// The field holds text that is not saved yet.
+    pub fn unsaved(&self) -> bool {
+        self.text != self.saved
+    }
+}
+
+/// The section ids start with this, so they never clash with the side
+/// panels' (the open sections are kept in the preferences).
+const ID: &str = "materials.detail";
+
+fn id(part: &str) -> String {
+    format!("{ID}.{part}")
+}
+
+/// A line of text that wraps, with its card.
+fn line(ui: &mut Ui, s: &str, ink: egui::Color32, title: &str, hint: &str) -> egui::Response {
+    let r = ui.add(
+        egui::Label::new(RichText::new(s).color(ink))
+            .wrap()
+            .selectable(false),
+    );
+    card(&r, title, hint, None, false);
+    r
+}
+
+/// A button with its card, dimmed with `why`. Returns whether it was
+/// clicked.
+fn button(ui: &mut Ui, label: &str, hint: &str, why: Option<&str>) -> bool {
+    let r = ui.add_enabled(why.is_none(), egui::Button::new(label));
+    card(&r, label, hint, why, false);
+    r.clicked()
+}
+
+/// Speed, force, passes and the blade: "speed 5 · force 10 · 1 pass".
+fn values(speed: u8, force: u8, passes: u32, depth: Option<u8>) -> String {
+    let p = if passes == 1 { "pass" } else { "passes" };
+    let mut s = format!("speed {speed} · force {force} · {passes} {p}");
+    if let Some(d) = depth {
+        s.push_str(&format!(" · blade {d}"));
+    }
+    s
+}
+
+fn confidence_hint(c: Confidence) -> &'static str {
+    match c {
+        Confidence::StartingGuess => text::STARTING_GUESS_HINT,
+        Confidence::AFewCuts => text::A_FEW_CUTS_HINT,
+        Confidence::WellTested => text::WELL_TESTED_HINT,
+        Confidence::DialledIn => text::DIALLED_IN_HINT,
+    }
+}
+
+/// Why the buttons that change the job's values are dimmed: no document,
+/// another material in the active step, another machine (F11).
+fn job_why(p: &Panel) -> Option<String> {
+    let Some(job) = p.job else {
+        return Some(text::NO_DOCUMENT.into());
+    };
+    if job.material != p.canonical {
+        return Some(text::other_material(&job.material_name));
+    }
+    if job.machine.as_ref() != p.machine {
+        return Some(text::other_machine(p.machine_name));
+    }
+    None
+}
+
+/// The panel. `pinned` is the window's pinned material, `notes` its
+/// notes field.
+pub(super) fn detail_panel(
+    ui: &mut Ui,
+    p: &Panel,
+    notes: &mut Option<NotesEdit>,
+    pinned: &mut Option<String>,
+    t: &Tokens,
+    out: &mut Vec<Do>,
+) {
+    blocks::panel_spacing(ui);
+    heading(ui, p, pinned, t);
+    if let SettingState::Active(s) = &p.detail.setting {
+        blocks::section_named(
+            ui,
+            &id("setting"),
+            text::SETTING_TITLE,
+            text::SETTING_NAME,
+            text::SETTING_HINT,
+            &values(s.speed, s.force, s.passes, s.blade_depth),
+            true,
+            |ui| {
+                line(
+                    ui,
+                    &values(s.speed, s.force, s.passes, s.blade_depth),
+                    t.text,
+                    text::SETTING_TITLE,
+                    text::SETTING_HINT,
+                );
+                line(
+                    ui,
+                    &text::setting_from(&outcome::day(&s.at)),
+                    t.text_dim,
+                    text::SETTING_TITLE,
+                    text::SETTING_HINT,
+                );
+                ui.add_space(metrics::SPACE_4);
+            },
+            None,
+        );
+    }
+    suggestion(ui, p, t, out);
+    actions(ui, p, t, out);
+    facts(ui, p);
+    tips(ui, p, t);
+    notes_section(ui, p, notes, out);
+    cuts(ui, p, t, out);
+}
+
+/// The name, the brand and type, the "yours" badge and the pin.
+fn heading(ui: &mut Ui, p: &Panel, pinned: &mut Option<String>, t: &Tokens) {
+    let m = &p.detail.material;
+    let name = m.display_name();
+    let hint = text::heading_hint(p.machine_name);
+    let r = ui.add(
+        egui::Label::new(RichText::new(&name).font(metrics::heading()).color(t.text))
+            .wrap()
+            .selectable(false),
+    );
+    card(&r, &name, &hint, None, false);
+    let sub = match (&m.kind, &m.brand) {
+        (Kind::Product, Some(b)) => format!("{b} · {}", p.type_name),
+        (Kind::Product, None) => p.type_name.to_string(),
+        (Kind::Type, _) => format!("{} · {}", text::ANY_BRAND, p.type_name),
+    };
+    ui.horizontal(|ui| {
+        let r = ui.add(
+            egui::Label::new(
+                RichText::new(&sub)
+                    .font(metrics::secondary())
+                    .color(t.text_dim),
+            )
+            .truncate()
+            .selectable(false),
+        );
+        card(&r, &name, &hint, None, false);
+        if m.own {
+            let b = ui.add(
+                egui::Label::new(
+                    RichText::new(text::YOURS)
+                        .font(metrics::caption())
+                        .color(t.text_dim),
+                )
+                .selectable(false),
+            );
+            card(&b, text::YOURS, text::YOURS_HINT, None, false);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let on = pinned.as_deref() == Some(m.id.as_str());
+            let (icon, label, hint) = if on {
+                (Icon::PinOff, text::UNPIN, text::UNPIN_HINT)
+            } else {
+                (Icon::Pin, text::PIN, text::PIN_HINT)
+            };
+            if icon_button(ui, icon, IconLook::Boxed, label, hint, None).clicked() {
+                *pinned = if on { None } else { Some(m.id.clone()) };
+            }
+        });
+    });
+    ui.add_space(metrics::SPACE_8);
+}
+
+/// "FlatCraft suggests": the values, the range, the word and count, what
+/// it is based on, a clip warning, Use this, Lower / Standard / Higher,
+/// the other pools and the person's disagreeing cuts.
+fn suggestion(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
+    let d = p.detail;
+    let main = d.pools.first();
+    let sug = main.and_then(|(_, s)| s.as_ref());
+    let hint = match &d.type_hint {
+        Some(h) => format!("{} {h}", text::SUGGESTION_HINT),
+        None => text::SUGGESTION_HINT.to_string(),
+    };
+    let summary = sug.map_or_else(String::new, |s| {
+        values(s.speed, s.force, s.passes, s.blade_depth)
+    });
+    blocks::section(
+        ui,
+        &id("suggests"),
+        text::SUGGESTS_TITLE,
+        &hint,
+        &summary,
+        true,
+        |ui| {
+            let Some(s) = sug else {
+                let why = if p.export {
+                    text::EXPORT_NO_VALUES
+                } else {
+                    text::NO_SUGGESTION
+                };
+                line(ui, why, t.text_dim, text::SUGGESTS_TITLE, &hint);
+                ui.add_space(metrics::SPACE_4);
+                return;
+            };
+            suggested(ui, p, s, &hint, t, out);
+            if let Some((key, _)) = main {
+                for (k, other) in d.pools.iter().skip(1) {
+                    let Some(o) = other else { continue };
+                    let what = text::pool_what(k.depth, k.passes, k.depth != key.depth);
+                    let s = text::pool_line(&what, o.speed, o.force, o.confidence.word());
+                    line(ui, &s, t.text_dim, &what, text::POOLS_HINT);
+                }
+            }
+            if let Some(dis) = &d.disagree {
+                line(ui, dis, t.text, text::SUGGESTS_TITLE, text::DISAGREE_HINT);
+            }
+            ui.add_space(metrics::SPACE_4);
+        },
+        None,
+    );
+}
+
+fn suggested(ui: &mut Ui, p: &Panel, s: &Suggestion, hint: &str, t: &Tokens, out: &mut Vec<Do>) {
+    let main = values(s.speed, s.force, s.passes, s.blade_depth);
+    let about = match s.speed_mm_s {
+        Some(v) => format!("{hint} About {:.0} g at {v:.0} mm/s.", s.grams),
+        None => format!("{hint} About {:.0} g.", s.grams),
+    };
+    line(ui, &main, t.text, text::SUGGESTS_TITLE, &about);
+    let range = if s.range.0 == s.range.1 && s.wide {
+        text::NO_RANGE.to_string()
+    } else {
+        text::range(s.range.0, s.range.1)
+    };
+    line(ui, &range, t.text, text::SUGGESTS_TITLE, text::RANGE_HINT);
+    let word = s.confidence.word();
+    line(
+        ui,
+        &text::confidence(word, s.counts.total, s.counts.own),
+        t.text,
+        word,
+        confidence_hint(s.confidence),
+    );
+    if !s.based_on.is_empty() {
+        line(ui, &s.based_on, t.text_dim, text::SUGGESTS_TITLE, hint);
+    }
+    if let (Some(clip), Some(c)) = (&s.clip, p.conv) {
+        let why = mapping::clip_text(clip, &c.short, &c.word, c.range);
+        ui.horizontal(|ui| {
+            let tex = icons::texture(ui.ctx(), Icon::Warning, metrics::ICON_SMALL);
+            let w = ui.add(
+                egui::Image::from_texture(egui::load::SizedTexture::new(
+                    tex.id(),
+                    Vec2::splat(metrics::ICON_SMALL),
+                ))
+                .tint(t.warn)
+                .sense(Sense::hover()),
+            );
+            card(&w, text::CLIP_TITLE, &why, None, false);
+            line(ui, &why, t.text, text::CLIP_TITLE, &why);
+        });
+    }
+    // The job's values: dimmed unless the job cuts this material on this
+    // machine (F11).
+    let why = job_why(p);
+    let lsh = lower_standard_higher(s, p.force_range);
+    let now = p.job.map(|j| j.values.force);
+    blocks::buttons_line(ui, |ui| {
+        let use_why = why.clone().or_else(|| {
+            (!matches!(p.detail.setting, SettingState::Active(_)))
+                .then(|| text::USE_THIS_NO_SETTING.to_string())
+        });
+        if button(ui, text::USE_THIS, text::USE_THIS_HINT, use_why.as_deref()) {
+            out.push(Do::SetValues {
+                speed: s.speed,
+                force: s.force,
+                passes: s.passes,
+            });
+        }
+        for (label, force) in [
+            (text::LOWER, lsh[0]),
+            (text::STANDARD, lsh[1]),
+            (text::HIGHER, lsh[2]),
+        ] {
+            let on = why.is_none() && now == Some(force);
+            let r = ui.add_enabled(why.is_none(), egui::Button::selectable(on, label));
+            let hint = format!("{} {label}: force {force}.", text::LSH_HINT);
+            card(&r, label, &hint, why.as_deref(), false);
+            if r.clicked() {
+                out.push(Do::SetValues {
+                    speed: s.speed,
+                    force,
+                    passes: s.passes,
+                });
+            }
+        }
+    });
+}
+
+/// Use in this job, Save as my setting, the ladders, Add a result and
+/// what the person can do with an own material.
+fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
+    let d = p.detail;
+    let m = &d.material;
+    blocks::section(
+        ui,
+        &id("actions"),
+        text::ACTIONS_TITLE,
+        text::ACTIONS_HINT,
+        "",
+        true,
+        |ui| {
+            blocks::buttons_line(ui, |ui| {
+                let use_why = match p.job {
+                    None => Some(text::NO_DOCUMENT.to_string()),
+                    Some(j) if j.material == p.canonical => {
+                        Some(text::USE_IN_JOB_ALREADY.to_string())
+                    }
+                    Some(_) => None,
+                };
+                if button(
+                    ui,
+                    text::USE_IN_JOB,
+                    text::USE_IN_JOB_HINT,
+                    use_why.as_deref(),
+                ) {
+                    out.push(Do::Use(m.id.clone()));
+                }
+                let save_why = if p.export {
+                    Some(materials::ADD_NEEDS_MACHINE.to_string())
+                } else {
+                    job_why(p)
+                };
+                if button(
+                    ui,
+                    text::SAVE_SETTING,
+                    text::SAVE_SETTING_HINT,
+                    save_why.as_deref(),
+                ) {
+                    out.push(Do::SaveSetting);
+                }
+                if button(ui, text::LADDER, text::LADDER_HINT, p.ladder_why) {
+                    out.push(Do::ForceLadder { narrow: false });
+                }
+                let narrow_why = p.ladder_why.or_else(|| p.narrow.map(text::narrow_why));
+                if button(ui, text::NARROW, text::NARROW_HINT, narrow_why) {
+                    out.push(Do::ForceLadder { narrow: true });
+                }
+                let add_why = p.export.then_some(materials::ADD_NEEDS_MACHINE);
+                if button(ui, text::ADD_RESULT, text::ADD_RESULT_HINT, add_why) {
+                    out.push(Do::AddResult);
+                }
+                let copy_why = m.own.then_some(materials::ALREADY_YOURS);
+                if button(ui, text::COPY, text::COPY_HINT, copy_why) {
+                    out.push(Do::Copy);
+                }
+                let own_why = (!m.own).then_some(materials::BUILT_IN);
+                if button(ui, text::EDIT, text::EDIT_HINT, own_why) {
+                    out.push(Do::Edit);
+                }
+                if button(ui, text::DELETE, text::DELETE_HINT, own_why) {
+                    out.push(Do::Delete);
+                }
+                let link_why = if !m.own {
+                    Some(text::LINK_BUILT_IN)
+                } else if m.kind == Kind::Type {
+                    Some(text::LINK_NEW_KIND)
+                } else if d.link_offer.is_none() {
+                    Some(text::LINK_NO_MATCH)
+                } else {
+                    None
+                };
+                if button(ui, text::LINK, text::LINK_HINT, link_why) {
+                    out.push(Do::Link);
+                }
+            });
+            if let Some(offer) = &d.link_offer {
+                line(ui, offer, t.text, text::LINK, text::LINK_HINT);
+            }
+            for (own, name) in p.linked {
+                ui.horizontal_wrapped(|ui| {
+                    line(
+                        ui,
+                        &text::linked(name),
+                        t.text,
+                        text::UNLINK,
+                        text::UNLINK_HINT,
+                    );
+                    let r = ui.button(text::UNLINK);
+                    set_name(ui, &r, &text::unlink_name(name));
+                    card(&r, text::UNLINK, text::UNLINK_HINT, None, false);
+                    if r.clicked() {
+                        out.push(Do::Unlink(own.clone()));
+                    }
+                });
+            }
+            ui.add_space(metrics::SPACE_4);
+        },
+        None,
+    );
+}
+
+fn band(b: &Band, unit: &str) -> String {
+    match *b {
+        Band::One(v) => format!("{v:.0} {unit}"),
+        Band::Range([lo, hi]) => format!("{lo:.0}-{hi:.0} {unit}"),
+    }
+}
+
+/// The material's facts, every one the list's columns may drop.
+fn facts(ui: &mut Ui, p: &Panel) {
+    let f = &p.detail.material.facts;
+    let yes_no = |b: bool| if b { text::YES } else { text::NO };
+    let mut rows: Vec<(&str, &str, String)> = vec![(
+        text::FACT_CUT,
+        text::FACT_CUT_HINT,
+        match f.cut_intent {
+            CutIntent::Kiss => text::KISS,
+            CutIntent::Through => text::THROUGH,
+        }
+        .into(),
+    )];
+    rows.push((
+        text::COL_THICKNESS,
+        text::THICKNESS_COL_HINT,
+        f.thickness_um
+            .as_ref()
+            .map_or_else(|| text::NONE.into(), |b| band(b, "µm")),
+    ));
+    if let Some(g) = &f.grammage_gsm {
+        rows.push((
+            text::FACT_GRAMMAGE,
+            text::FACT_GRAMMAGE_HINT,
+            band(g, "gsm"),
+        ));
+    }
+    rows.push((
+        text::COL_BACKING,
+        text::BACKING_COL_HINT,
+        yes_no(f.backing).into(),
+    ));
+    rows.push((
+        text::COL_MAT_TACK,
+        text::MAT_TACK_COL_HINT,
+        f.mat_tack.label().into(),
+    ));
+    rows.push((
+        text::FACT_OVERCUT,
+        text::FACT_OVERCUT_HINT,
+        format!("{} mm", f.overcut_mm),
+    ));
+    rows.push((
+        text::FACT_FROM_BACK,
+        text::FACT_FROM_BACK_HINT,
+        yes_no(f.cut_from_back).into(),
+    ));
+    // Folded, the header says how thick or heavy it is, else how deep
+    // it is cut.
+    let summary = f
+        .thickness_um
+        .as_ref()
+        .map(|b| band(b, "µm"))
+        .or_else(|| f.grammage_gsm.as_ref().map(|g| band(g, "gsm")))
+        .unwrap_or_else(|| rows[0].2.clone());
+    blocks::section_named(
+        ui,
+        &id("facts"),
+        text::FACTS_TITLE,
+        text::FACTS_NAME,
+        text::FACTS_HINT,
+        &summary,
+        false,
+        |ui| {
+            let labels: Vec<&str> = rows.iter().map(|r| r.0).collect();
+            blocks::labels(ui, &labels);
+            for (label, hint, value) in &rows {
+                blocks::data_row(ui, label, hint, value, None);
+            }
+        },
+        None,
+    );
+}
+
+fn tips(ui: &mut Ui, p: &Panel, t: &Tokens) {
+    let tips = p.detail.tips.trim();
+    blocks::section_named(
+        ui,
+        &id("tips"),
+        text::TIPS_TITLE,
+        text::TIPS_NAME,
+        text::TIPS_HINT,
+        "",
+        false,
+        |ui| {
+            if tips.is_empty() {
+                line(
+                    ui,
+                    text::NO_TIPS,
+                    t.text_dim,
+                    text::TIPS_TITLE,
+                    text::TIPS_HINT,
+                );
+            } else {
+                line(ui, tips, t.text, text::TIPS_TITLE, text::TIPS_HINT);
+            }
+            ui.add_space(metrics::SPACE_4);
+        },
+        None,
+    );
+}
+
+/// The person's notes: a field, saved when it is left.
+fn notes_section(ui: &mut Ui, p: &Panel, notes: &mut Option<NotesEdit>, out: &mut Vec<Do>) {
+    let d = p.detail;
+    // Another material: what the field held for the last one is saved
+    // first, then the field shows this one's notes.
+    if notes.as_ref().is_none_or(|n| n.id != d.material.id) {
+        if let Some(n) = notes.take()
+            && n.unsaved()
+        {
+            out.push(Do::Notes {
+                material: n.id,
+                text: n.text,
+            });
+        }
+        *notes = Some(NotesEdit {
+            id: d.material.id.clone(),
+            text: d.notes.clone(),
+            saved: d.notes.clone(),
+        });
+    }
+    let Some(n) = notes.as_mut() else { return };
+    blocks::section(
+        ui,
+        &id("notes"),
+        text::NOTES_TITLE,
+        text::NOTES_HINT,
+        "",
+        true,
+        |ui| {
+            let r = ui.add(
+                egui::TextEdit::multiline(&mut n.text)
+                    .desired_rows(3)
+                    .desired_width(ui.available_width()),
+            );
+            // The notes as saved come back as the data has them (a long
+            // dash becomes "-"): shown again while the field rests.
+            if !r.has_focus() && !n.unsaved() && n.saved != d.notes {
+                n.text = d.notes.clone();
+                n.saved = d.notes.clone();
+            }
+            set_name(ui, &r, text::NOTES_FIELD);
+            card(&r, text::NOTES_TITLE, text::NOTES_HINT, None, false);
+            if r.lost_focus() && n.unsaved() {
+                out.push(Do::Notes {
+                    material: n.id.clone(),
+                    text: n.text.clone(),
+                });
+                n.saved = n.text.clone();
+            }
+            ui.add_space(metrics::SPACE_4);
+        },
+        None,
+    );
+}
+
+fn result_word(r: CutResult) -> &'static str {
+    match r {
+        CutResult::Worked => "worked",
+        CutResult::TooShallow => "too shallow",
+        CutResult::TooDeep => "too deep",
+        CutResult::Other => "something else",
+    }
+}
+
+/// One cut as a line: "Your ladder square, 2026-12: worked. Speed 5,
+/// force 10."
+fn cut_line(c: &CutPoint) -> String {
+    let who = match (c.own, c.origin) {
+        (true, RecordOrigin::Send) => "Your cut".to_string(),
+        (true, RecordOrigin::Ladder) => "Your ladder square".to_string(),
+        (true, RecordOrigin::Saved) => "Your saved setting".to_string(),
+        (true, RecordOrigin::Added) => "Your added result".to_string(),
+        (false, _) => format!("Report, {}", c.machine_model),
+    };
+    let passes = match c.raw.passes {
+        1 => String::new(),
+        n => format!(", {n} passes"),
+    };
+    format!(
+        "{who}, {}: {}. Speed {}, force {}{passes}.",
+        c.month,
+        result_word(c.raw.result),
+        c.raw.speed,
+        c.raw.force
+    )
+}
+
+/// The card of a cut's line: where and how, and its grams.
+fn cut_hint(c: &CutPoint) -> String {
+    let mut s = text::CUT_HINT.to_string();
+    if let (Some(at), Some(m)) = (&c.at, &c.machine_name) {
+        s.push_str(&format!(" Cut on {} on {m}.", outcome::day(at)));
+    }
+    if let Some(g) = c.grams {
+        s.push_str(&format!(" About {g:.0} g."));
+    }
+    if c.translated {
+        s.push_str(" Cut on another machine model: its force came through grams.");
+    }
+    if !c.in_pool {
+        s.push_str(" With another blade setting or another number of passes than the suggestion.");
+    }
+    s
+}
+
+/// A button of a cut's row; its accessible name says which cut.
+fn cut_button(ui: &mut Ui, label: &str, cut: &str, hint: &str, why: Option<&str>) -> bool {
+    let r = ui.add_enabled(why.is_none(), egui::Button::new(label));
+    set_name(ui, &r, &format!("{label}: {cut}"));
+    card(&r, label, hint, why, false);
+    r.clicked()
+}
+
+fn cut_row(ui: &mut Ui, p: &Panel, c: &CutPoint, t: &Tokens, out: &mut Vec<Do>) {
+    let s = cut_line(c);
+    let ink = if c.in_pool && !c.hidden {
+        t.text
+    } else {
+        t.text_dim
+    };
+    line(ui, &s, ink, text::CUTS_NAME, &cut_hint(c));
+    blocks::buttons_line(ui, |ui| match &c.source {
+        ObsSource::Own {
+            record_id,
+            cut_index,
+            machine_id,
+        } => {
+            let (label, hint) = if c.hidden {
+                (text::PUT_BACK, text::PUT_BACK_HINT)
+            } else {
+                (text::LEAVE_OUT, text::LEAVE_OUT_HINT)
+            };
+            if cut_button(ui, label, &s, hint, None) {
+                out.push(Do::Hide {
+                    point: HiddenPoint::Own {
+                        record_id: record_id.clone(),
+                        cut: *cut_index,
+                    },
+                    hidden: !c.hidden,
+                });
+            }
+            if matches!(c.origin, RecordOrigin::Added | RecordOrigin::Saved)
+                && cut_button(ui, text::DELETE_RESULT, &s, text::DELETE_RESULT_HINT, None)
+            {
+                out.push(Do::DeleteResult(record_id.clone()));
+            }
+            if c.origin == RecordOrigin::Ladder && c.raw.result == CutResult::Worked {
+                let here = p.machine.is_some_and(|m| m.0 == *machine_id);
+                let why = (!here).then(|| {
+                    text::other_machine(c.machine_name.as_deref().unwrap_or(&c.machine_model))
+                });
+                if cut_button(
+                    ui,
+                    text::SAVE_SETTING,
+                    &s,
+                    text::SAVE_CUT_HINT,
+                    why.as_deref(),
+                ) {
+                    out.push(Do::SaveCut(CutValues {
+                        speed: c.raw.speed,
+                        force: c.raw.force,
+                        passes: c.raw.passes,
+                        blade_depth: c.blade_depth,
+                    }));
+                }
+            }
+        }
+        ObsSource::Report {
+            file_id, cut_index, ..
+        } => {
+            let (label, hint) = if c.hidden {
+                (text::SHOW_POINT, text::SHOW_POINT_HINT)
+            } else {
+                (text::HIDE_POINT, text::HIDE_POINT_HINT)
+            };
+            if cut_button(ui, label, &s, hint, None) {
+                out.push(Do::Hide {
+                    point: HiddenPoint::Report {
+                        file_id: file_id.clone(),
+                        cut: *cut_index,
+                    },
+                    hidden: !c.hidden,
+                });
+            }
+        }
+    });
+}
+
+/// The rated cuts: own first, then reports, the hidden ones folded at
+/// the end under "3 hidden".
+fn cuts(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
+    let d = p.detail;
+    let title = text::cuts_title(d.cuts.len());
+    blocks::section_named(
+        ui,
+        &id("cuts"),
+        &title,
+        text::CUTS_NAME,
+        text::CUTS_HINT,
+        "",
+        false,
+        |ui| {
+            if d.cuts.is_empty() {
+                line(ui, text::NO_CUTS, t.text_dim, &title, text::CUTS_HINT);
+            }
+            for c in d.cuts.iter().filter(|c| !c.hidden) {
+                cut_row(ui, p, c, t, out);
+            }
+            if d.hidden > 0 {
+                blocks::section(
+                    ui,
+                    &id("cuts.hidden"),
+                    &text::hidden(d.hidden),
+                    text::HIDDEN_HINT,
+                    "",
+                    false,
+                    |ui| {
+                        for c in d.cuts.iter().filter(|c| c.hidden) {
+                            cut_row(ui, p, c, t, out);
+                        }
+                    },
+                    None,
+                );
+            }
+            ui.add_space(metrics::SPACE_4);
+        },
+        None,
+    );
+}

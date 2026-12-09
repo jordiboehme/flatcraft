@@ -16,25 +16,35 @@
 //! window's. Double-click or Enter on a row puts that material into the
 //! active step of the open document (`job.set_material`, one undo step);
 //! on Home there is no document, and the row's card says so.
+//!
+//! The detail panel ([`detail`]) shows the selected material from
+//! [`materials::detail`], built again on the same changes. Its buttons
+//! for the job's values (Use this, Lower / Standard / Higher, Save as my
+//! setting) act only while the active step cuts that material on the
+//! window's machine; "Cut a force ladder" on Home makes a new document.
 
+mod detail;
 pub mod list;
 pub mod text;
 
 use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 use flatcraft_engine::machines::{self, MachineId, MachineKind};
-use flatcraft_engine::materials::{self, Row, RowQuery, Shown};
+use flatcraft_engine::materials::{
+    self, CutValues, Detail, HiddenPoint, NarrowWhy, Row, RowQuery, Shown,
+};
 use flatcraft_engine::session::Session;
 use flatcraft_materials::facts::MaterialGroup;
 use flatcraft_materials::mapping::Mapping;
 use serde_json::json;
 
+use self::detail::{JobContext, NotesEdit, Panel};
 use self::list::{Column, Conv, Units};
 use super::groups::card;
 use super::icons::{self, Icon};
 use super::metrics;
 use super::prepare::Snapshot;
 use super::theme::Tokens;
-use super::{Action, FlatCraftApp, IconLook, icon_button, lock};
+use super::{Action, FlatCraftApp, IconLook, icon_button, lock, person_text};
 
 // ---------------------------------------------------------------- sizes
 
@@ -100,6 +110,8 @@ pub struct MaterialsWindowState {
     drawn: std::ops::Range<usize>,
     /// The columns shown last frame.
     columns: Vec<Column>,
+    /// The notes field of the detail panel.
+    notes: Option<NotesEdit>,
     cache: Cache,
 }
 
@@ -111,6 +123,32 @@ struct Cache {
     rows: Vec<Row>,
     conv: Option<Conv>,
     builds: u64,
+    /// The selected material's details.
+    detail: Option<DetailData>,
+}
+
+/// The selected material's details and what they were built from.
+#[derive(Debug)]
+struct DetailData {
+    key: DetailKey,
+    detail: Option<Detail>,
+    /// Why "Narrow it down" has no ladder; `None`: it has one.
+    narrow: Option<NarrowWhy>,
+    type_name: String,
+    canonical: String,
+    /// Own products linked to it: id and name.
+    linked: Vec<(String, String)>,
+}
+
+/// What a material's details were built from.
+#[derive(Debug, Clone, PartialEq)]
+struct DetailKey {
+    id: String,
+    materials: u64,
+    profiles: u64,
+    plotter: String,
+    machine: Option<MachineId>,
+    blade: Option<String>,
 }
 
 /// What the rows were built from.
@@ -145,6 +183,7 @@ impl MaterialsWindowState {
 
     fn close(&mut self) {
         self.open = false;
+        self.notes = None;
         self.rect = None;
         self.keys_taken = false;
     }
@@ -167,6 +206,12 @@ impl MaterialsWindowState {
     #[doc(hidden)]
     pub fn columns(&self) -> &[Column] {
         &self.columns
+    }
+
+    /// The selected material's details as the panel shows them.
+    #[doc(hidden)]
+    pub fn detail(&self) -> Option<&Detail> {
+        self.cache.detail.as_ref()?.detail.as_ref()
     }
 
     /// How often the rows were built (tests: not on every frame).
@@ -194,6 +239,8 @@ struct Frame {
     brands: Vec<String>,
     /// Types, products, reports and own cuts.
     counts: (usize, usize, usize, usize),
+    /// The force range of the machine's plotter.
+    force_range: [u8; 2],
 }
 
 /// The person's machine a job on the active document's plotter cuts on.
@@ -252,6 +299,10 @@ fn frame(s: &Session, st: &MaterialsWindowState) -> Frame {
             |m| m.name.clone(),
         );
     let export = kind(&profile) == Some(MachineKind::Export);
+    let force_range = s
+        .profiles
+        .plotter(&profile)
+        .map_or([1, 33], |p| p.force_range);
     let data = &s.materials.data;
     let mut types: Vec<(MaterialGroup, String, String)> = data
         .types()
@@ -277,6 +328,7 @@ fn frame(s: &Session, st: &MaterialsWindowState) -> Frame {
         machine_name,
         export,
         counts: (types.len(), products.len(), reports, own_cuts),
+        force_range,
         types: types.into_iter().map(|(_, name, id)| (id, name)).collect(),
         brands,
     }
@@ -320,6 +372,81 @@ fn refresh(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
     st.cache.key = Some(key);
 }
 
+/// Builds the selected material's details again when what they come
+/// from changed.
+fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
+    let Some(id) = st.selected.clone() else {
+        st.cache.detail = None;
+        return;
+    };
+    let key = DetailKey {
+        id,
+        materials: s.materials_revision(),
+        profiles: s.profiles.revision(),
+        plotter: s.doc().document.job.plotter_id.clone(),
+        machine: f.machine.clone(),
+        blade: f.machine.as_ref().and_then(|m| s.machine_blade(m)),
+    };
+    if st.cache.detail.as_ref().is_some_and(|d| d.key == key) {
+        return;
+    }
+    let data = &s.materials.data;
+    let detail = materials::detail(s, &key.id, f.machine.as_ref()).ok();
+    let narrow = match &f.machine {
+        Some(m) => materials::narrow_ladder(s, &key.id, m).err(),
+        None => Some(NarrowWhy::NoData),
+    };
+    let type_name = detail.as_ref().map_or_else(String::new, |d| {
+        data.material_ref(&d.material.type_id)
+            .map_or_else(|| d.material.type_id.clone(), |t| t.name)
+    });
+    let canonical = data.canonical(&key.id).to_string();
+    let linked = data
+        .own
+        .links
+        .iter()
+        .filter(|(_, shipped)| **shipped == key.id)
+        .map(|(own, _)| {
+            let name = data
+                .material_ref(own)
+                .map_or_else(|| own.clone(), |m| m.display_name());
+            (own.clone(), name)
+        })
+        .collect();
+    st.cache.detail = Some(DetailData {
+        key,
+        detail,
+        narrow,
+        type_name,
+        canonical,
+        linked,
+    });
+}
+
+/// The active step of the open document, for the job's buttons.
+fn job_context(
+    s: &Session,
+    doc_id: u64,
+    step: flatcraft_core::document::StepId,
+) -> Option<JobContext> {
+    let doc = &s.doc().document;
+    let st = doc.job.steps.iter().find(|x| x.id == step)?;
+    let m = s.resolve_step(doc, st).ok()?;
+    Some(JobContext {
+        doc_id,
+        step: st.id.0,
+        material: s.materials.data.canonical(&m.id).to_string(),
+        material_name: m.name.clone(),
+        machine: job_machine(s),
+        values: CutValues {
+            speed: st.speed.unwrap_or(m.speed),
+            force: st.force.unwrap_or(m.force),
+            passes: st.passes.unwrap_or(m.passes),
+            blade_depth: materials::step_depth(st, &m),
+        },
+    })
+}
+
 /// What the person asked for this frame.
 enum Do {
     Close,
@@ -327,6 +454,42 @@ enum Do {
     Use(String),
     /// "New material..." (Task 6 opens its form).
     NewMaterial,
+    /// Speed, force and passes overrides on the active step (Use this,
+    /// Lower / Standard / Higher).
+    SetValues {
+        speed: u8,
+        force: u8,
+        passes: u32,
+    },
+    /// "Save as my setting": the active step's values for the selected
+    /// material on the window's machine.
+    SaveSetting,
+    /// "Save as my setting" on a worked ladder square: its values.
+    SaveCut(CutValues),
+    /// "Cut a force ladder", or "Narrow it down" with `narrow`.
+    ForceLadder {
+        narrow: bool,
+    },
+    /// The notes field was left with new text.
+    Notes {
+        material: String,
+        text: String,
+    },
+    /// Leave a point out of the fit, or let it count again.
+    Hide {
+        point: HiddenPoint,
+        hidden: bool,
+    },
+    /// "Delete this result": an added or saved record.
+    DeleteResult(String),
+    /// "Unlink" on a linked own product.
+    Unlink(String),
+    // Task 6 opens the forms of these.
+    AddResult,
+    Copy,
+    Edit,
+    Delete,
+    Link,
 }
 
 // ---------------------------------------------------------------- drawing
@@ -658,40 +821,16 @@ fn row_ui(
     r
 }
 
-/// The detail panel; Task 4 fills it with the material's sections.
-fn detail(ui: &mut Ui, st: &MaterialsWindowState, t: &Tokens) {
-    let row = st
-        .selected
-        .as_ref()
-        .and_then(|id| st.cache.rows.iter().find(|r| &r.id == id));
-    match row {
-        None => {
-            ui.add(egui::Label::new(RichText::new(text::PICK_ONE).color(t.text_dim)).wrap());
-        }
-        Some(row) => {
-            let name = row.product.as_deref().unwrap_or(&row.type_name);
-            ui.label(RichText::new(name).font(metrics::heading()).color(t.text));
-            let line = match &row.brand {
-                Some(b) => format!("{b} · {}", row.type_name),
-                None => text::ANY.to_string(),
-            };
-            ui.label(
-                RichText::new(line)
-                    .font(metrics::secondary())
-                    .color(t.text_dim),
-            );
-        }
-    }
-}
-
 /// Draws the window and returns what the person asked for.
 fn draw(
     ctx: &egui::Context,
     st: &mut MaterialsWindowState,
     f: &Frame,
-    home: bool,
+    job: Option<&JobContext>,
+    ladder_why: Option<&str>,
     t: &Tokens,
 ) -> Vec<Do> {
+    let home = job.is_none();
     let mut out = Vec::new();
     let idle = !st.keys_taken && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx);
     let size = window_size(ctx.content_rect().size());
@@ -800,7 +939,46 @@ fn draw(
                     .layout(Layout::top_down(Align::Min)),
                 |ui| {
                     ui.set_clip_rect(side);
-                    detail(ui, st, t);
+                    let data = st.cache.detail.take();
+                    match data.as_ref().and_then(|d| Some((d, d.detail.as_ref()?))) {
+                        None => {
+                            ui.add(
+                                egui::Label::new(RichText::new(text::PICK_ONE).color(t.text_dim))
+                                    .wrap(),
+                            );
+                        }
+                        Some((d, detail)) => {
+                            let conv = st.cache.conv.clone();
+                            let p = Panel {
+                                detail,
+                                type_name: &d.type_name,
+                                canonical: &d.canonical,
+                                narrow: d.narrow,
+                                linked: &d.linked,
+                                machine: f.machine.as_ref(),
+                                machine_name: &f.machine_name,
+                                export: f.export,
+                                conv: conv.as_ref(),
+                                force_range: f.force_range,
+                                job,
+                                ladder_why,
+                            };
+                            egui::ScrollArea::vertical()
+                                .id_salt("flatcraft-materials-detail")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    detail::detail_panel(
+                                        ui,
+                                        &p,
+                                        &mut st.notes,
+                                        &mut st.pinned,
+                                        t,
+                                        &mut out,
+                                    );
+                                });
+                        }
+                    }
+                    st.cache.detail = data;
                 },
             );
             // The filters and the list.
@@ -920,17 +1098,36 @@ impl FlatCraftApp {
         if !self.ui.materials.open {
             return;
         }
-        let f = {
+        let (f, job, ladder_why) = {
             let s = lock(&self.session);
             let f = frame(&s, &self.ui.materials);
             refresh(&s, &mut self.ui.materials, &f);
-            f
+            refresh_detail(&s, &mut self.ui.materials, &f);
+            let job = snap.and_then(|snap| job_context(&s, snap.doc_id, snap.active_step));
+            let ladder_why = ladder_why(&s, &f, job.as_ref());
+            (f, job, ladder_why)
         };
         let t = self.tokens;
-        let asked = draw(ctx, &mut self.ui.materials, &f, snap.is_none(), &t);
+        let asked = draw(
+            ctx,
+            &mut self.ui.materials,
+            &f,
+            job.as_ref(),
+            ladder_why.as_deref(),
+            &t,
+        );
+        // The material the detail panel shows, and its name.
+        let shown = self
+            .ui
+            .materials
+            .detail()
+            .map(|d| (d.material.id.clone(), d.material.display_name()));
         for a in asked {
             match a {
-                Do::Close => self.ui.materials.close(),
+                Do::Close => {
+                    self.save_notes(actions);
+                    self.ui.materials.close();
+                }
                 Do::Use(id) => {
                     if let Some(snap) = snap {
                         actions.push(Action::run(
@@ -945,16 +1142,116 @@ impl FlatCraftApp {
                             .rows
                             .iter()
                             .find(|r| r.id == id)
-                            .map_or(id.clone(), |r| {
-                                r.product.clone().unwrap_or_else(|| r.type_name.clone())
-                            });
+                            .map(|r| r.product.clone().unwrap_or_else(|| r.type_name.clone()))
+                            .or_else(|| shown.as_ref().filter(|s| s.0 == id).map(|s| s.1.clone()))
+                            .unwrap_or_else(|| id.clone());
                         actions.push(Action::Info(text::used(&name)));
                     }
                 }
                 // Task 6 opens the New material form.
                 Do::NewMaterial => {}
+                Do::SetValues {
+                    speed,
+                    force,
+                    passes,
+                } => {
+                    if let Some(j) = &job {
+                        actions.push(Action::run(
+                            j.doc_id,
+                            "job.set_overrides",
+                            json!({ "step": j.step, "speed": speed, "force": force, "passes": passes }),
+                        ));
+                    }
+                }
+                Do::SaveSetting => {
+                    if let (Some(j), Some(m), Some((id, name))) = (&job, &f.machine, &shown) {
+                        let r = lock(&self.session).save_as_my_setting(id, m, j.values);
+                        actions.push(match r {
+                            Ok(_) => Action::Info(text::saved_setting(name)),
+                            Err(e) => Action::Error(e),
+                        });
+                    }
+                }
+                Do::SaveCut(v) => {
+                    if let (Some(m), Some((id, name))) = (&f.machine, &shown) {
+                        let r = lock(&self.session).save_as_my_setting(id, m, v);
+                        actions.push(match r {
+                            Ok(_) => Action::Info(text::saved_setting(name)),
+                            Err(e) => Action::Error(e),
+                        });
+                    }
+                }
+                Do::ForceLadder { narrow } => {
+                    let Some((id, name)) = &shown else { continue };
+                    let mut params = json!({ "id": id, "narrow": narrow });
+                    if let Some(m) = &f.machine {
+                        params["machine"] = json!(m.0);
+                    }
+                    // On Home a new untitled document takes it (or the
+                    // empty one that is open).
+                    let doc = match snap {
+                        Some(snap) => Some(snap.doc_id),
+                        None => self.new_project(),
+                    };
+                    if let Some(doc) = doc
+                        && self.run_on(doc, "materials.force_ladder", params).is_some()
+                    {
+                        actions.push(Action::Info(text::ladder_added(name)));
+                        self.save_notes(actions);
+                        self.ui.materials.close();
+                    }
+                }
+                Do::Notes { material, text } => {
+                    if let Err(e) = lock(&self.session).set_notes(&material, &text) {
+                        actions.push(Action::Error(e));
+                    }
+                }
+                Do::Hide { point, hidden } => {
+                    if let Err(e) = lock(&self.session).set_hidden(point, hidden) {
+                        actions.push(Action::Error(e));
+                    }
+                }
+                Do::DeleteResult(id) => {
+                    if let Err(e) = lock(&self.session).remove_result(&id) {
+                        actions.push(Action::Error(e));
+                    }
+                }
+                Do::Unlink(own) => {
+                    if let Err(e) = lock(&self.session).unlink(&own) {
+                        actions.push(Action::Error(e));
+                    }
+                }
+                // Task 6 opens their forms.
+                Do::AddResult | Do::Copy | Do::Edit | Do::Delete | Do::Link => {}
             }
             ctx.request_repaint();
         }
     }
+
+    /// Saves what the notes field holds and was not saved yet (the window
+    /// closes).
+    fn save_notes(&mut self, actions: &mut Vec<Action>) {
+        if let Some(n) = self.ui.materials.notes.take()
+            && n.unsaved()
+            && let Err(e) = lock(&self.session).set_notes(&n.id, &n.text)
+        {
+            actions.push(Action::Error(e));
+        }
+    }
+}
+
+/// Why no force ladder can go into the job now: the machine is an
+/// export, it is not the job's machine, or the job is full. On Home a
+/// new document takes it.
+fn ladder_why(s: &Session, f: &Frame, job: Option<&JobContext>) -> Option<String> {
+    if f.export {
+        return Some(materials::LADDER_NEEDS_MACHINE.to_string());
+    }
+    let job = job?;
+    if job.machine != f.machine {
+        return Some(text::other_machine(&f.machine_name));
+    }
+    materials::ladder_plotter(s, f.machine.as_ref())
+        .err()
+        .map(|e| person_text(&e))
 }

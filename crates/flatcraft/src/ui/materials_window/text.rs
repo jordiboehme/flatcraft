@@ -133,3 +133,224 @@ pub fn used(name: &str) -> String {
 
 /// Search words the search card names; each finds rows (tested).
 pub const SEARCH_EXAMPLES: [&str; 3] = ["ORACAL", "oracal", "651"];
+
+// ---------------------------------------------------------------- detail panel
+
+/// The heading's card: what the panel shows and for which machine.
+pub fn heading_hint(machine: &str) -> String {
+    format!(
+        "The material you picked in the list. The numbers below are for {machine}, the machine picked at the top."
+    )
+}
+/// The second line of a type's heading.
+pub const ANY_BRAND: &str = "Any brand";
+/// The pin button: its names and cards.
+pub const PIN: &str = "Pin";
+pub const UNPIN: &str = "Unpin";
+pub const PIN_HINT: &str =
+    "Keeps this material shown in the graph while you search for others. Click again to let it go.";
+pub const UNPIN_HINT: &str =
+    "Lets this material go: the graph shows only what the search finds again.";
+
+/// "Your setting": the section, its name (the column head has the title)
+/// and its card (spec Part 9).
+pub const SETTING_TITLE: &str = "Your setting";
+pub const SETTING_NAME: &str = "Your setting on this machine";
+pub const SETTING_HINT: &str = "The values that worked for you last time on this machine. FlatCraft keeps them until a cut with them goes wrong.";
+/// The line under the values: the day of the cut it came from.
+pub fn setting_from(day: &str) -> String {
+    format!("From your cut of {day}.")
+}
+
+/// "FlatCraft suggests": the section and its card (spec Part 9).
+pub const SUGGESTS_TITLE: &str = "FlatCraft suggests";
+pub const SUGGESTION_HINT: &str = "What FlatCraft would pick from all it knows: your cuts, reports and the starting guess. A little on the gentle side, because a re-cut is cheaper than a sliced backing sheet.";
+/// The range line and its card.
+pub fn range(lo: u8, hi: u8) -> String {
+    format!("Works from about {lo} to {hi}.")
+}
+pub const NO_RANGE: &str = "No working range yet: the cuts do not agree.";
+pub const RANGE_HINT: &str = "The forces that should cut it cleanly, from what FlatCraft knows. Inside it, lower is gentler on the backing sheet and the blade.";
+/// The confidence line: "Dialled in · 12 cuts, 5 yours".
+pub fn confidence(word: &str, cuts: usize, yours: usize) -> String {
+    let n = if cuts == 1 { "cut" } else { "cuts" };
+    format!("{word} · {cuts} {n}, {yours} yours")
+}
+/// The cards of the confidence words (spec Part 9 and the writer's).
+pub const STARTING_GUESS_HINT: &str =
+    "Nobody has rated a cut of this yet. Measure twice, cut once: start with a force ladder.";
+pub const A_FEW_CUTS_HINT: &str =
+    "Some cuts are in, but the window is still wide. One more ladder sharpens it.";
+pub const WELL_TESTED_HINT: &str =
+    "Plenty of cuts agree. Trust the number, keep an eye on the blade.";
+pub const DIALLED_IN_HINT: &str = "Your own cuts found both edges. This one is yours now.";
+/// The machine has no numbers for this material.
+pub const NO_SUGGESTION: &str =
+    "FlatCraft has no numbers for this material on this machine yet. A force ladder finds them.";
+/// The other pools: their lines and card.
+pub const POOLS_HINT: &str = "Values for this material with another blade setting or another number of passes. The job uses the values above unless its step sets the blade or the passes itself.";
+/// "With blade 3: speed 5, force 6, A few cuts".
+pub fn pool_line(what: &str, speed: u8, force: u8, word: &str) -> String {
+    format!("{what}: speed {speed}, force {force}, {word}")
+}
+/// What sets a pool apart, for its line.
+pub fn pool_what(depth: Option<u8>, passes: u32, depth_differs: bool) -> String {
+    match (depth_differs, depth) {
+        (true, Some(d)) => format!("With blade {d}"),
+        (true, None) => "Without a blade setting".to_string(),
+        (false, _) if passes == 1 => "With 1 pass".to_string(),
+        (false, _) => format!("With {passes} passes"),
+    }
+}
+/// The card of the line that says the person's cuts disagree.
+pub const DISAGREE_HINT: &str = "Some of your cuts at the same force say different things. Something changed between them: a blade, a roll, the mat. FlatCraft trusts each of them a little less.";
+
+/// The buttons of the suggestion and their cards (spec Part 9).
+pub const LOWER: &str = "Lower";
+pub const STANDARD: &str = "Standard";
+pub const HIGHER: &str = "Higher";
+pub const LSH_HINT: &str =
+    "Gentler, the suggestion, or firmer, all inside the range that works. Sets this job only.";
+pub const USE_THIS: &str = "Use this";
+pub const USE_THIS_HINT: &str =
+    "Try the suggestion for this job. If it works, it becomes your setting.";
+pub const USE_THIS_NO_SETTING: &str = "You have no setting for this material here, so the job cuts with the suggestion already. Lower, Standard and Higher try other values.";
+
+/// The actions and their cards.
+pub const ACTIONS_TITLE: &str = "Actions";
+pub const ACTIONS_HINT: &str = "What you can do with this material: put it into your job, save a setting, cut a test, or keep your own copy.";
+pub const USE_IN_JOB: &str = "Use in this job";
+pub const USE_IN_JOB_HINT: &str = "Puts this material into the step you are working on. Its values follow: your setting, else the suggestion. One step to undo.";
+pub const USE_IN_JOB_ALREADY: &str = "The step you are working on cuts this material already.";
+pub const SAVE_SETTING: &str = "Save as my setting";
+pub const SAVE_SETTING_HINT: &str = "Know a good setting already? Save it and FlatCraft uses it every time on this machine. No test cut needed.";
+pub const LADDER: &str = "Cut a force ladder";
+pub const LADDER_HINT: &str = "A row of small squares, each pressing a little harder. Rate them and FlatCraft learns where this material lives. Ten minutes now saves a roll later.";
+pub const NARROW: &str = "Narrow it down";
+pub const NARROW_HINT: &str =
+    "One more ladder with smaller steps around the edge that is still fuzzy.";
+pub const ADD_RESULT: &str = "Add a result...";
+pub const ADD_RESULT_HINT: &str =
+    "Write down a cut you made on your machine with another app. It counts as your own experience.";
+pub const COPY: &str = "Make my own copy";
+pub const COPY_HINT: &str = "Makes a material of your own from this one, to change its facts. It borrows FlatCraft's numbers from the original until your own cuts say more.";
+pub const EDIT: &str = "Edit...";
+pub const EDIT_HINT: &str = "Changes the name, brand, type or facts of your material.";
+pub const DELETE: &str = "Delete...";
+pub const DELETE_HINT: &str = "Removes your material. FlatCraft asks first and names what projects that use it switch to. Your cuts stay in your log.";
+pub const LINK: &str = "Link to...";
+pub const LINK_HINT: &str = "Ties your material to the built-in one that is the same roll. Your cuts then count for it, and your notes stay.";
+/// Why Link to... is dimmed.
+pub const LINK_NO_MATCH: &str = "No built-in material matches this one yet.";
+pub const LINK_BUILT_IN: &str =
+    "Only your own products link to a built-in one, and this one is built in already.";
+pub const LINK_NEW_KIND: &str = "A new kind of material has no built-in product to link to.";
+pub const UNLINK: &str = "Unlink";
+pub const UNLINK_HINT: &str = "Ends the link: your material and its cuts stand on their own again, and this built-in one forgets them.";
+/// The line of an own product linked to the shipped one shown.
+pub fn linked(name: &str) -> String {
+    format!("Your copy {name} is linked to this one.")
+}
+/// The accessible name of the Unlink button of one linked copy.
+pub fn unlink_name(name: &str) -> String {
+    format!("Unlink {name}")
+}
+
+/// Why the job's actions are dimmed (spec Review Focus 2 and F11).
+pub const NO_DOCUMENT: &str =
+    "Open a project first: these set the values of the job you are working on.";
+pub fn other_material(name: &str) -> String {
+    format!("The step you are working on cuts {name}. Use in this job first.")
+}
+pub fn other_machine(machine: &str) -> String {
+    format!(
+        "These numbers are for {machine}, and your job cuts on another machine. Pick {machine} in the job first."
+    )
+}
+/// Why "Narrow it down" is dimmed, for each reason of the engine.
+pub const NARROW_NO_DATA: &str = "FlatCraft has no force numbers for this material on this machine, so there is no edge to narrow. Pick a machine FlatCraft cuts with.";
+pub const NARROW_NO_LADDER: &str =
+    "Cut and rate a force ladder first. Then FlatCraft knows which edge is still fuzzy.";
+pub const NARROW_RANGE_NARROW: &str =
+    "The range is already narrow: FlatCraft knows where this material cuts.";
+pub const NARROW_EDGE_DONE: &str = "You already narrowed this edge with a ladder of the smallest steps. Rated cuts sharpen it from here.";
+
+/// The facts and their cards.
+pub const FACTS_TITLE: &str = "Facts";
+pub const FACTS_NAME: &str = "Material facts";
+pub const FACTS_HINT: &str = "What the material is: how thick, whether it sits on a backing sheet, how sticky the mat should be. FlatCraft uses these for the cut and its hints.";
+pub const FACT_CUT: &str = "Cut";
+pub const FACT_CUT_HINT: &str =
+    "How deep a cut goes: a kiss cut stops at the backing sheet, a through cut goes all the way.";
+pub const KISS: &str = "Kiss cut";
+pub const THROUGH: &str = "Through cut";
+pub const FACT_GRAMMAGE: &str = "Grammage";
+pub const FACT_GRAMMAGE_HINT: &str = "How heavy the paper or card is, in grams per square metre (gsm). Heavier card is stiffer and wants more force.";
+pub const FACT_OVERCUT: &str = "Overcut";
+pub const FACT_OVERCUT_HINT: &str = "How far the blade runs past the start of a closed shape, so the first corner comes free. In millimetres.";
+pub const FACT_FROM_BACK: &str = "Cut from the back";
+pub const FACT_FROM_BACK_HINT: &str =
+    "Iron-on is cut from the back, shiny side down, so FlatCraft mirrors the design for it.";
+
+/// The tips.
+pub const TIPS_TITLE: &str = "Tips";
+pub const TIPS_NAME: &str = "Tips for this material";
+pub const TIPS_HINT: &str = "What makers learned about this material, in a few words.";
+pub const NO_TIPS: &str = "No tips for this one yet. Your notes below are the place for your own.";
+
+/// The notes.
+pub const NOTES_TITLE: &str = "Your notes";
+/// The field's accessible name.
+pub const NOTES_FIELD: &str = "Your notes on this material";
+pub const NOTES_HINT: &str = "Your own notes on this material: where you bought it, what worked. Only you see them. They are saved when you leave the field.";
+
+/// The cuts.
+pub fn cuts_title(n: usize) -> String {
+    format!("Cuts ({n})")
+}
+pub const CUTS_NAME: &str = "Rated cuts";
+pub const CUTS_HINT: &str = "Every rated cut of this material on this machine: yours first, then the reports that came with FlatCraft. The hidden ones wait folded at the end.";
+pub const NO_CUTS: &str = "No cuts here yet. Every legend starts with a test cut.";
+/// The fold of the hidden cuts: "3 hidden".
+pub fn hidden(n: usize) -> String {
+    format!("{n} hidden")
+}
+pub const HIDDEN_HINT: &str =
+    "Cuts you left out of the fit or hid. They stay in the count. Show one again to let it count.";
+/// The card of one cut's line.
+pub const CUT_HINT: &str =
+    "One rated cut: who cut it, when, how it went and its values in that machine's numbers.";
+/// The buttons of a cut and their cards.
+pub const LEAVE_OUT: &str = "Leave out of the fit";
+pub const LEAVE_OUT_HINT: &str = "Leaves this cut of yours out of FlatCraft's suggestion, for a cut that went wrong for another reason. It stays in your log and in the count.";
+pub const PUT_BACK: &str = "Put back into the fit";
+pub const PUT_BACK_HINT: &str = "Lets this cut of yours count for the suggestion again.";
+pub const HIDE_POINT: &str = "Hide this point";
+pub const HIDE_POINT_HINT: &str = "Hides this report's cut from the suggestion, when it does not match what you see. It stays in the count.";
+pub const SHOW_POINT: &str = "Show this point";
+pub const SHOW_POINT_HINT: &str = "Lets this report's cut count for the suggestion again.";
+pub const DELETE_RESULT: &str = "Delete this result";
+pub const DELETE_RESULT_HINT: &str = "Deletes this result you added or saved, for a typo or a wrong roll. Deleting the one your setting came from ends the setting.";
+pub const SAVE_CUT_HINT: &str =
+    "This square worked: make its values your setting on this machine. No other test cut needed.";
+
+/// The notices after an action.
+pub fn saved_setting(name: &str) -> String {
+    format!("Saved as your setting for {name}. FlatCraft uses it every time on this machine.")
+}
+pub fn ladder_added(name: &str) -> String {
+    format!(
+        "A force ladder for {name} is the last step of the job now. Cut it, then rate the squares."
+    )
+}
+
+/// The card of the dimmed "Narrow it down" for each reason of the engine.
+pub fn narrow_why(why: flatcraft_engine::materials::NarrowWhy) -> &'static str {
+    use flatcraft_engine::materials::NarrowWhy;
+    match why {
+        NarrowWhy::NoData => NARROW_NO_DATA,
+        NarrowWhy::NoRatedLadder => NARROW_NO_LADDER,
+        NarrowWhy::RangeNarrow => NARROW_RANGE_NARROW,
+        NarrowWhy::EdgeNarrowed => NARROW_EDGE_DONE,
+    }
+}
