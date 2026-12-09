@@ -8,7 +8,7 @@ mod common;
 use common::{own_type, resolved};
 use flatcraft_core::document::ObjectId;
 use flatcraft_device::ProfileStore;
-use flatcraft_engine::cutlog::{self, Verdict};
+use flatcraft_engine::cutlog;
 use flatcraft_engine::job::JobInput;
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::registry;
@@ -131,13 +131,14 @@ fn area(s: &mut Session) -> Rect {
     )
 }
 
-/// A send of the document, then its outcome.
-fn cut_and_rate(s: &mut Session, dir: &tempfile::TempDir, verdict: Option<Verdict>, note: &str) {
+/// A send of the document, then its thumbs: `Some(true)` up, `Some(false)`
+/// down.
+fn cut_and_rate(s: &mut Session, dir: &tempfile::TempDir, up: Option<bool>, note: &str) {
     run(s, "job.send", json!({}));
     let log = cutlog::read(dir.path());
     let id = log.entries.last().unwrap().id.clone();
-    if let Some(v) = verdict {
-        s.record_outcome(&id, v, note).unwrap();
+    if let Some(up) = up {
+        s.record_thumbs(&id, up, note).unwrap();
     }
 }
 
@@ -205,7 +206,7 @@ fn notes_and_the_last_good_cut_come_first() {
         "job.set_overrides",
         json!({ "force": 14, "passes": 2 }),
     );
-    cut_and_rate(&mut s, &dir, Some(Verdict::Good), "clean edges");
+    cut_and_rate(&mut s, &dir, Some(true), "clean edges");
     let c = list(&mut s, Symptom::NotThrough);
     assert_eq!(
         &checks(&c)[..3],
@@ -250,9 +251,9 @@ fn the_last_good_cut_skips_bad_and_unrated_cuts() {
     let mut s = session(&dir);
     square_at(&mut s, "sq", 20.0, 40.0, 40.0);
     run(&mut s, "job.set_overrides", json!({ "force": 12 }));
-    cut_and_rate(&mut s, &dir, Some(Verdict::Good), "");
+    cut_and_rate(&mut s, &dir, Some(true), "");
     run(&mut s, "job.set_overrides", json!({ "force": 20 }));
-    cut_and_rate(&mut s, &dir, Some(Verdict::Bad), "tore");
+    cut_and_rate(&mut s, &dir, Some(false), "tore");
     run(&mut s, "job.set_overrides", json!({ "force": 22 }));
     cut_and_rate(&mut s, &dir, None, "");
     let c = list(&mut s, Symptom::NotThrough);
@@ -709,7 +710,7 @@ fn no_text_has_an_em_dash_and_every_fix_is_a_real_command() {
     s.profiles
         .set_plotter_notes("file-output-gpgl-cameo2", "Rollers at the marks.")
         .unwrap();
-    cut_and_rate(&mut s, &dir, Some(Verdict::Good), "fine");
+    cut_and_rate(&mut s, &dir, Some(true), "fine");
     for material in [
         "copy-paper",
         "heat-transfer-vinyl",

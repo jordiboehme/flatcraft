@@ -216,9 +216,9 @@ impl LastGood {
             force: e.force,
             passes: e.passes,
             note: e
-                .outcome
+                .rating
                 .as_ref()
-                .map(|o| o.note.clone())
+                .map(|r| r.note.clone())
                 .unwrap_or_default(),
         }
     }

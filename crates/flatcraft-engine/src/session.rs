@@ -1298,33 +1298,116 @@ impl Session {
         (key, log)
     }
 
-    /// The person said how the cut `entry` went: appends it to the cut
-    /// log. GUI only, not a registry command: agents read the log
-    /// (`job.history`) but never write it. An entry that is not in the
-    /// log is refused, and so is a calibration cut
-    /// ([`crate::cutlog::CALIBRATION_NOT_RATED`]).
-    pub fn record_outcome(
-        &mut self,
-        entry: &str,
-        verdict: crate::cutlog::Verdict,
-        note: &str,
-    ) -> Result<(), String> {
-        match self.cut_log().get(entry) {
+    /// The person rated the cut `entry` with the thumbs: `up` means it
+    /// worked. Appends one result line per blade step of the entry (pen
+    /// steps get none), with that step's logged speed, force and passes and
+    /// the result `worked` (up) or `other` (down), so a thumbs down never
+    /// ends "Your setting". A later rating of the same entry replaces this
+    /// one. GUI only, not a registry command: agents read the log
+    /// (`job.history`) but never write it.
+    ///
+    /// Refused: an entry that is not in the log, a calibration cut
+    /// ([`crate::cutlog::CALIBRATION_NOT_RATED`]), a test machine job
+    /// ([`crate::cutlog::TEST_NOT_RATED`]), and what the thumbs cannot rate
+    /// ([`crate::cutlog::CutEntry::thumbs_rateable`]).
+    pub fn record_thumbs(&mut self, entry: &str, up: bool, note: &str) -> Result<(), String> {
+        use flatcraft_materials::record::{
+            BladeAge, CutResult, Local, OwnRecord, RecordCut, RecordOrigin, ResultRecord,
+        };
+        let log = self.cut_log();
+        let e = match log.get(entry) {
             None => return Err(format!("the cut log has no cut {entry}")),
             Some(e) if e.is_calibration() => {
                 return Err(crate::cutlog::CALIBRATION_NOT_RATED.to_string());
             }
-            Some(e) if e.is_test() => {
-                return Err(crate::cutlog::TEST_NOT_RATED.to_string());
-            }
-            Some(_) => {}
-        }
-        let outcome = crate::cutlog::Outcome {
-            verdict,
-            note: note.trim().to_string(),
-            date: crate::cutlog::now(),
+            Some(e) if e.is_test() => return Err(crate::cutlog::TEST_NOT_RATED.to_string()),
+            Some(e) => e,
         };
-        let result = crate::cutlog::append_outcome(&self.config_dir, entry, &outcome);
+        e.thumbs_rateable().map_err(str::to_string)?;
+        let data = &self.materials.data;
+        // The machine model, never the person's machine: "" for an export
+        // or a plotter that is not known here. Such a record is kept, but no
+        // pool takes it.
+        let machine = crate::materials::material_machine_of(&self.profiles, &e.plotter_id)
+            .unwrap_or_default();
+        let mapping = data
+            .machine(&machine)
+            .map(|m| m.mapping.clone())
+            .unwrap_or_default();
+        let at = crate::cutlog::now();
+        let mut lines = Vec::new();
+        for (i, step) in e.steps.iter().enumerate() {
+            if step.tool != flatcraft_core::document::Tool::Blade {
+                continue;
+            }
+            let material = data
+                .material_ref(data.canonical(&step.material_id))
+                .or_else(|| data.material_ref(&step.material_id));
+            let (product, type_id) = match &material {
+                Some(m) if m.kind == flatcraft_materials::layers::Kind::Product => {
+                    (m.id.clone(), m.type_id.clone())
+                }
+                Some(m) => (String::new(), m.id.clone()),
+                None => (String::new(), String::new()),
+            };
+            // The record always names an intent: the logged one, else the
+            // material's.
+            let cut_intent = step
+                .cut_intent
+                .or(e.cut_intent)
+                .or(material.as_ref().map(|m| m.facts.cut_intent))
+                .unwrap_or(flatcraft_materials::facts::CutIntent::Kiss);
+            lines.push(OwnRecord {
+                record: ResultRecord {
+                    schema: flatcraft_materials::SCHEMA,
+                    app: env!("CARGO_PKG_VERSION").to_string(),
+                    product,
+                    type_id,
+                    reported_as: step.material.clone(),
+                    machine: machine.clone(),
+                    mapping: mapping.clone(),
+                    blade: step.blade.clone().or(e.blade.clone()).unwrap_or_default(),
+                    blade_depth: step.blade_depth.or(e.blade_depth),
+                    blade_age: BladeAge::from_metres(e.blade_cut_m),
+                    cut_intent,
+                    date: e.date.get(..7).unwrap_or_default().to_string(),
+                    origin: RecordOrigin::Send,
+                    cut: vec![RecordCut {
+                        speed: step.speed,
+                        force: step.force,
+                        passes: step.passes,
+                        result: if up {
+                            CutResult::Worked
+                        } else {
+                            CutResult::Other
+                        },
+                        through: String::new(),
+                        backing: String::new(),
+                    }],
+                },
+                local: Local {
+                    id: crate::cutlog::new_id(),
+                    machine_id: e
+                        .machine_id
+                        .as_ref()
+                        .map(|m| m.0.clone())
+                        .unwrap_or_default(),
+                    material: step.material_id.clone(),
+                    entry: Some(e.id.clone()),
+                    step: u32::try_from(i).ok(),
+                    at: at.clone(),
+                    note: note.trim().to_string(),
+                },
+            });
+        }
+        let mut result = Ok(());
+        for line in &lines {
+            result = crate::cutlog::append_result(&self.config_dir, line);
+            if result.is_err() {
+                break;
+            }
+        }
+        // The next resolve reads the log again: "Your setting" follows.
         self.cut_log_rev += 1;
         result.map_err(|e| format!("the cut log could not be written: {e}"))
     }

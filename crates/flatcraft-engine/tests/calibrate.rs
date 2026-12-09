@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use flatcraft_device::ProfileStore;
 use flatcraft_device::gpgl::check_safe;
 use flatcraft_engine::calibrate::{self, NEEDS_HOST, TILE_MM, TILE_PITCH_MM};
-use flatcraft_engine::cutlog::{CALIBRATION_NOT_RATED, Calibration, Verdict};
+use flatcraft_engine::cutlog::{CALIBRATION_NOT_RATED, Calibration};
 use flatcraft_engine::job::JobInput;
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{CommandError, Origin, Session, UnlockedHook};
@@ -354,7 +354,7 @@ fn a_sent_series_is_a_calibration_cut_in_the_cut_log() {
     let id = v["sent"]["cut_log_entry"].as_str().unwrap().to_string();
     let material = s.doc().document.job.primary().material_id.clone();
     assert_eq!(
-        s.record_outcome(&id, Verdict::Good, "0.3 looks best"),
+        s.record_thumbs(&id, true, "0.3 looks best"),
         Err(CALIBRATION_NOT_RATED.to_string()),
         "a calibration cut is not rated"
     );
@@ -378,12 +378,12 @@ fn a_sent_series_is_a_calibration_cut_in_the_cut_log() {
     assert_eq!(entry["calibration"]["offsets_mm"], json!(OFFSETS));
     assert_eq!(entry["keep_mode"], "pieces");
     assert_eq!(entry["strategy"], "fast");
-    assert_eq!(entry["outcome"], Value::Null);
+    assert_eq!(entry["rating"], Value::Null);
 
     // A design cut after it is the material's cut, and has no calibration.
     let sent = run(&mut s, "job.send", json!({}));
     let design = sent["cut_log_entry"].as_str().unwrap().to_string();
-    s.record_outcome(&design, Verdict::Good, "").unwrap();
+    s.record_thumbs(&design, true, "").unwrap();
     let log = s.cut_log();
     assert_eq!(log.last_good(&material).unwrap().id, design);
     assert_eq!(log.last_time(&material).unwrap().id, design);

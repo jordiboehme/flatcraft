@@ -847,7 +847,7 @@ fn an_outcome() -> flatcraft::ui::outcome::OutcomeDialog {
         about: "A cut".into(),
         verdict: None,
         note: String::new(),
-        calibration: false,
+        why_not: None,
     }
 }
 

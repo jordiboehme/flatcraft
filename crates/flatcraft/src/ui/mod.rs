@@ -579,7 +579,7 @@ pub enum Action {
     /// Record the person's answer about a cut in the cut log.
     RecordOutcome {
         entry: String,
-        verdict: flatcraft_engine::cutlog::Verdict,
+        verdict: outcome::Verdict,
         note: String,
     },
     /// Show this error as a toast.
@@ -3105,7 +3105,11 @@ impl FlatCraftApp {
                 verdict,
                 note,
             } => {
-                let result = lock(&self.session).record_outcome(&entry, verdict, &note);
+                let result = lock(&self.session).record_thumbs(
+                    &entry,
+                    verdict == outcome::Verdict::Good,
+                    &note,
+                );
                 match result {
                     Ok(()) => self.toast(Toast::success(
                         "Noted. The job settings remind you next time.",

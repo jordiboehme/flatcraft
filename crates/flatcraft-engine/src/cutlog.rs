@@ -3,13 +3,17 @@
 //! never sent anywhere. Above 8 MB it is compacted before the next line
 //! (see `compact`): rated cuts and the newest cuts per material stay.
 //!
-//! Two kinds of line:
+//! Three kinds of line:
 //! - `{"kind":"cut", ...}`: a completed send ([`CutEntry`]), written by
 //!   every send that finished, from the window or from an agent;
-//! - `{"kind":"outcome","entry":"<id>", ...}`: how that cut went
-//!   ([`Outcome`]), which only the person records in the window. A later
-//!   outcome of the same entry replaces an earlier one when the log is
-//!   read.
+//! - `{"kind":"result", "record": ..., "local": ...}`: an own result
+//!   ([`OwnRecord`]), which only the person records in the window. A later
+//!   result for the same entry and step replaces an earlier one when the
+//!   log is read;
+//! - `{"kind":"result_removed","id":"..."}`: the person removed a result.
+//!
+//! Lines of the old thumbs (`"kind":"outcome"`) are skipped with one
+//! diagnostic for all of them.
 //!
 //! A line that cannot be read (a crash cut it short, a hand edit broke it)
 //! is skipped and named in [`CutLog::diagnostics`]; the rest of the log
@@ -23,7 +27,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use flatcraft_core::document::CutStrategy;
 use flatcraft_core::test_pattern::Ladder;
 use flatcraft_materials::facts::CutIntent;
-use flatcraft_materials::record::{Local, OwnRecord, ResultRecord};
+use flatcraft_materials::record::{CutResult, Local, OwnRecord, ResultRecord};
 use serde::{Deserialize, Serialize};
 
 /// The log's file name in the config dir.
@@ -49,33 +53,14 @@ const COMPACT_TO_BYTES: u64 = 4 * 1024 * 1024;
 /// rated or not: as many as `job.history` returns at most.
 const KEEP_PER_MATERIAL: usize = 500;
 
-/// How a cut went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Verdict {
-    Good,
-    Bad,
-}
-
-impl Verdict {
-    /// The word the window shows.
-    pub fn word(self) -> &'static str {
-        match self {
-            Verdict::Good => "good",
-            Verdict::Bad => "bad",
-        }
-    }
-}
-
-/// What the person said about a cut.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Outcome {
-    pub verdict: Verdict,
+/// How the person rated a cut, merged in from its result lines when the
+/// log is read.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Rating {
+    /// Every result line of the entry has a worked cut (thumbs up).
+    pub worked: bool,
     /// A few words on it, maybe empty.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
-    /// When it was recorded, RFC 3339 UTC.
-    pub date: String,
 }
 
 /// Where a job went.
@@ -141,6 +126,12 @@ pub const CALIBRATION_NOT_RATED: &str = "This was an offset test series, not a c
 pub const TEST_NOT_RATED: &str =
     "This job ran on the test machine, which cuts nothing, so it is not rated good or bad.";
 
+/// Why a job that only drew with the pen cannot be rated.
+pub const PEN_NOT_RATED: &str = "This job only drew with the pen, so there is no cut to rate.";
+
+/// Why a force ladder cannot be rated with the thumbs yet.
+pub const LADDER_LATER: &str = "Rating a force ladder comes with the next FlatCraft. For now look at the squares and pick the best force.";
+
 /// The size of a job.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct JobSize {
@@ -153,7 +144,7 @@ pub struct JobSize {
 /// One completed send.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CutEntry {
-    /// Unique within the log; outcomes name it.
+    /// Unique within the log; result lines name it.
     pub id: String,
     /// When the send finished, RFC 3339 UTC.
     pub date: String,
@@ -199,8 +190,6 @@ pub struct CutEntry {
     /// [`thumbnail_path`]), for the jobs list after a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail: Option<String>,
-    /// How it went: merged in from the outcome lines when the log is read,
-    /// never written in this line.
     /// The blade id of the first step, as resolved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blade: Option<String>,
@@ -211,8 +200,10 @@ pub struct CutEntry {
     /// Metres the machine had cut since its new-blade mark, before this cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blade_cut_m: Option<f64>,
+    /// How it went: merged in from the result lines when the log is read,
+    /// never written in this line.
     #[serde(skip)]
-    pub outcome: Option<Outcome>,
+    pub rating: Option<Rating>,
 }
 
 /// One line of the log file.
@@ -220,11 +211,6 @@ pub struct CutEntry {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Line {
     Cut(Box<CutEntry>),
-    Outcome {
-        entry: String,
-        #[serde(flatten)]
-        outcome: Outcome,
-    },
     /// An own result: the record and its local envelope.
     Result {
         record: Box<ResultRecord>,
@@ -236,7 +222,7 @@ enum Line {
     },
 }
 
-/// The log as read: the cuts, oldest first, with their outcomes, and the
+/// The log as read: the cuts, oldest first, with their ratings, and the
 /// lines that were skipped.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CutLog {
@@ -269,6 +255,22 @@ impl CutEntry {
     fn design_cut_with(&self, material_id: &str) -> bool {
         self.material_id == material_id && !self.is_calibration() && !self.is_test()
     }
+
+    /// Whether the thumbs can rate this entry: it needs a blade step
+    /// ([`PEN_NOT_RATED`]) and no force ladder run ([`LADDER_LATER`]).
+    pub fn thumbs_rateable(&self) -> Result<(), &'static str> {
+        if self.steps.iter().any(|s| s.ladder.is_some()) {
+            return Err(LADDER_LATER);
+        }
+        if !self
+            .steps
+            .iter()
+            .any(|s| s.tool == flatcraft_core::document::Tool::Blade)
+        {
+            return Err(PEN_NOT_RATED);
+        }
+        Ok(())
+    }
 }
 
 impl CutLog {
@@ -283,22 +285,25 @@ impl CutLog {
     }
 
     /// The cut "Rate the cut of ..." asks about for this material: the
-    /// newest design cut nobody rated yet.
+    /// newest design cut nobody rated yet that the thumbs can rate
+    /// ([`CutEntry::thumbs_rateable`]).
     pub fn to_rate(&self, material_id: &str) -> Option<&CutEntry> {
-        self.entries
-            .iter()
-            .rev()
-            .find(|e| e.design_cut_with(material_id) && e.outcome.is_none())
+        self.entries.iter().rev().find(|e| {
+            e.design_cut_with(material_id) && e.rating.is_none() && e.thumbs_rateable().is_ok()
+        })
     }
 
-    /// The newest design cut with this material that the person rated
-    /// good: the troubleshooter's "Last good cut with this material".
+    /// The newest design cut with this material whose primary step (step
+    /// 0, the one the entry's own fields name) was rated worked: the
+    /// troubleshooter's "Last good cut with this material".
     pub fn last_good(&self, material_id: &str) -> Option<&CutEntry> {
         self.entries.iter().rev().find(|e| {
             e.design_cut_with(material_id)
-                && e.outcome
-                    .as_ref()
-                    .is_some_and(|o| o.verdict == Verdict::Good)
+                && self.records.iter().any(|r| {
+                    r.local.entry.as_deref() == Some(e.id.as_str())
+                        && r.local.step == Some(0)
+                        && r.record.cut.iter().any(|c| c.result == CutResult::Worked)
+                })
         })
     }
 
@@ -312,7 +317,7 @@ impl CutLog {
     }
 
     /// The design cut the Job card recalls for this material: the newest
-    /// with an outcome, else the newest.
+    /// with a rating, else the newest.
     pub fn last_time(&self, material_id: &str) -> Option<&CutEntry> {
         let mut with_material = self
             .entries
@@ -320,7 +325,7 @@ impl CutLog {
             .rev()
             .filter(|e| e.design_cut_with(material_id));
         let newest = with_material.clone().next();
-        with_material.find(|e| e.outcome.is_some()).or(newest)
+        with_material.find(|e| e.rating.is_some()).or(newest)
     }
 }
 
@@ -423,8 +428,8 @@ pub fn read(config_dir: &Path) -> CutLog {
             return log;
         }
     };
-    let mut outcomes: Vec<(usize, String, Outcome)> = Vec::new();
     let mut removed: std::collections::HashSet<String> = Default::default();
+    let mut old_ratings = 0usize;
     for (i, line) in text.lines().enumerate() {
         let n = i + 1;
         if line.trim().is_empty() {
@@ -432,7 +437,6 @@ pub fn read(config_dir: &Path) -> CutLog {
         }
         match serde_json::from_str::<Line>(line) {
             Ok(Line::Cut(e)) => log.entries.push(*e),
-            Ok(Line::Outcome { entry, outcome }) => outcomes.push((n, entry, outcome)),
             Ok(Line::Result { record, local }) => {
                 if record.schema > flatcraft_materials::SCHEMA {
                     log.diagnostics.push(format!(
@@ -458,6 +462,7 @@ pub fn read(config_dir: &Path) -> CutLog {
             Ok(Line::ResultRemoved { id }) => {
                 removed.insert(id);
             }
+            Err(_) if old_rating(line) => old_ratings += 1,
             Err(e) => {
                 log.diagnostics
                     .push(format!("{FILE} line {n} was skipped: {e}"));
@@ -466,18 +471,38 @@ pub fn read(config_dir: &Path) -> CutLog {
         }
     }
     log.records.retain(|r| !removed.contains(&r.local.id));
-    for (n, entry, outcome) in outcomes {
-        match log.entries.iter_mut().find(|e| e.id == entry) {
-            Some(e) => e.outcome = Some(outcome),
-            None => {
-                log.diagnostics.push(format!(
-                    "{FILE} line {n} was skipped: it is about cut {entry}, which is not in the log"
-                ));
-                log.plain_diagnostics.push(damaged(n));
-            }
+    if old_ratings > 0 {
+        let text = format!("{old_ratings} old ratings were skipped");
+        log.diagnostics.push(text.clone());
+        log.plain_diagnostics.push(text);
+    }
+    // Each entry's rating, from its result lines.
+    let mut ratings: std::collections::HashMap<&str, Rating> = Default::default();
+    for r in &log.records {
+        let Some(entry) = r.local.entry.as_deref() else {
+            continue;
+        };
+        let worked =
+            !r.record.cut.is_empty() && r.record.cut.iter().all(|c| c.result == CutResult::Worked);
+        let rating = ratings.entry(entry).or_insert(Rating {
+            worked: true,
+            note: String::new(),
+        });
+        rating.worked &= worked;
+        if !r.local.note.is_empty() {
+            rating.note.clone_from(&r.local.note);
         }
     }
+    for e in &mut log.entries {
+        e.rating = ratings.get(e.id.as_str()).cloned();
+    }
     log
+}
+
+/// A line of the old thumbs (`"kind":"outcome"`), which is not read.
+fn old_rating(line: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line)
+        .is_ok_and(|v| v.get("kind").and_then(serde_json::Value::as_str) == Some("outcome"))
 }
 
 /// A skipped line, said without its content.
@@ -512,9 +537,11 @@ fn read_tail(file: &Path) -> std::io::Result<Option<String>> {
 /// Makes a log larger than [`COMPACT_ABOVE_BYTES`] small again, down to
 /// about [`COMPACT_TO_BYTES`]. The newest [`KEEP_PER_MATERIAL`] cuts of
 /// each material always stay. Of the older ones, the oldest unrated cuts
-/// go first, then, only if that is not enough, the oldest rated ones. A
-/// rated cut keeps its newest outcome line; lines that cannot be read and
-/// outcomes of cuts that are gone are dropped. The kept lines stay in
+/// go first, then, only if that is not enough, the oldest rated ones (a cut
+/// is rated when a result line names it). Result lines that `read` counts
+/// always stay, also when their cut goes; superseded and removed ones go.
+/// Lines of the old thumbs (`"kind":"outcome"`) go. A line this version
+/// cannot read otherwise stays as it is. The kept lines stay in
 /// their order and as they were written. The file is replaced
 /// crash-safely, so a crash leaves the old log or the new one.
 ///
@@ -540,13 +567,6 @@ fn compact(file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
         .lines()
         .map(|l| (l, serde_json::from_str::<Line>(l).ok()))
         .collect();
-    // The newest outcome line of each cut.
-    let mut last_outcome = std::collections::HashMap::new();
-    for (i, (_, line)) in lines.iter().enumerate() {
-        if let Some(Line::Outcome { entry, .. }) = line {
-            last_outcome.insert(entry.as_str(), i);
-        }
-    }
     // Which result lines `read` still counts, by the same rules: a later
     // rating of the same (entry, step) replaces an earlier one, and a
     // removal drops its result. Only those lines stay, so what `read`
@@ -591,8 +611,16 @@ fn compact(file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
             _ => None,
         })
         .collect();
-    // The cuts, oldest first: id, bytes (with the kept outcome line),
-    // rated, and whether it is one of the newest of its material.
+    // The cuts a result line that stays names.
+    let rated: std::collections::HashSet<&str> = live
+        .iter()
+        .filter_map(|&j| match &lines[j].1 {
+            Some(Line::Result { local, .. }) => local.entry.as_deref(),
+            _ => None,
+        })
+        .collect();
+    // The cuts, oldest first: id, bytes, rated, and whether it is one of
+    // the newest of its material.
     struct Cut<'a> {
         id: &'a str,
         bytes: u64,
@@ -603,11 +631,10 @@ fn compact(file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
     let mut cuts: Vec<Cut> = Vec::new();
     for (i, (_, line)) in lines.iter().enumerate() {
         if let Some(Line::Cut(e)) = line {
-            let outcome = last_outcome.get(e.id.as_str()).copied();
             cuts.push(Cut {
                 id: e.id.as_str(),
-                bytes: line_bytes(i) + outcome.map_or(0, line_bytes),
-                rated: outcome.is_some(),
+                bytes: line_bytes(i),
+                rated: rated.contains(e.id.as_str()),
                 newest: false,
             });
         }
@@ -625,7 +652,9 @@ fn compact(file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
         *seen += 1;
         cut.newest = *seen <= KEEP_PER_MATERIAL;
     }
-    let mut total: u64 = cuts.iter().map(|c| c.bytes).sum();
+    // The result lines that stay count too: they never go.
+    let mut total: u64 = cuts.iter().map(|c| c.bytes).sum::<u64>()
+        + live.iter().map(|&j| line_bytes(j)).sum::<u64>();
     let mut drop = std::collections::HashSet::new();
     for rated in [false, true] {
         for c in cuts.iter().filter(|c| c.rated == rated && !c.newest) {
@@ -636,23 +665,17 @@ fn compact(file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
             drop.insert(c.id);
         }
     }
-    let ids: std::collections::HashSet<&str> = cuts.iter().map(|c| c.id).collect();
     let mut out = String::new();
     for (i, (raw, line)) in lines.iter().enumerate() {
         let kept = match line {
             Some(Line::Cut(e)) => !drop.contains(e.id.as_str()),
-            Some(Line::Outcome { entry, .. }) => {
-                !drop.contains(entry.as_str())
-                    && last_outcome.get(entry.as_str()) == Some(&i)
-                    && ids.contains(entry.as_str())
-            }
             Some(Line::Result { record, .. }) => {
                 record.schema > flatcraft_materials::SCHEMA || live.contains(&i)
             }
             Some(Line::ResultRemoved { id }) => !read_ids.contains(id.as_str()),
             // A line this version cannot read may be a newer FlatCraft's
-            // own record: it stays as it is.
-            None => !raw.trim().is_empty(),
+            // own record: it stays as it is. The old thumbs' lines go.
+            None => !raw.trim().is_empty() && !old_rating(raw),
         };
         if kept {
             out.push_str(raw);
@@ -798,31 +821,12 @@ fn append_line(config_dir: &Path, line: &Line) -> std::io::Result<()> {
 
 /// Appends a completed send.
 pub fn append(config_dir: &Path, entry: &CutEntry) -> std::io::Result<()> {
-    let mut entry = entry.clone();
-    entry.outcome = None;
-    append_line(config_dir, &Line::Cut(Box::new(entry)))
+    append_line(config_dir, &Line::Cut(Box::new(entry.clone())))
 }
 
-/// Appends how the cut `entry` went. Not reachable from the command
-/// registry: only the person records outcomes, in the window
-/// ([`crate::session::Session::record_outcome`]).
-pub(crate) fn append_outcome(
-    config_dir: &Path,
-    entry: &str,
-    outcome: &Outcome,
-) -> std::io::Result<()> {
-    append_line(
-        config_dir,
-        &Line::Outcome {
-            entry: entry.to_string(),
-            outcome: outcome.clone(),
-        },
-    )
-}
-
-/// Appends an own result line.
-// Only `Session` methods call it, and those come with the rating dialog.
-#[allow(dead_code)]
+/// Appends an own result line. Not reachable from the command registry:
+/// only the person rates cuts, in the window
+/// ([`crate::session::Session::record_thumbs`]).
 pub(crate) fn append_result(config_dir: &Path, rec: &OwnRecord) -> std::io::Result<()> {
     append_line(
         config_dir,
@@ -834,7 +838,8 @@ pub(crate) fn append_result(config_dir: &Path, rec: &OwnRecord) -> std::io::Resu
 }
 
 /// Appends the removal of the own result with this `local.id`.
-// Only `Session` methods call it, and those come with the rating dialog.
+// Only `Session` methods call it, and those come with the Materials window
+// (deleting a saved or added result).
 #[allow(dead_code)]
 pub(crate) fn append_result_removed(config_dir: &Path, id: &str) -> std::io::Result<()> {
     append_line(config_dir, &Line::ResultRemoved { id: id.to_string() })
@@ -903,7 +908,7 @@ mod tests {
             blade_depth: None,
             cut_intent: None,
             blade_cut_m: None,
-            outcome: None,
+            rating: None,
         }
     }
 
@@ -1117,14 +1122,14 @@ mod tests {
                 "adhesive-vinyl-permanent",
                 2000,
             ))));
-            push(&Line::Outcome {
-                entry: format!("r{i}"),
-                outcome: Outcome {
-                    verdict: Verdict::Good,
-                    note: String::new(),
-                    date: "2026-11-30T10:00:00Z".into(),
-                },
-            });
+            push(
+                &serde_json::from_str(&result_json(
+                    &format!("res{i}"),
+                    Some((&format!("r{i}"), 0)),
+                    1,
+                ))
+                .unwrap(),
+            );
         }
         for i in 0..4500 {
             push(&Line::Cut(Box::new(entry(

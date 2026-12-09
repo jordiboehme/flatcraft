@@ -809,7 +809,7 @@ fn no_other_dialog_opens_over_a_start_check() {
         about: "A cut".into(),
         verdict: None,
         note: String::new(),
-        calibration: false,
+        why_not: None,
     });
     h.run_plan();
     assert!(app(&h).ui.start_check.open.is_none());

@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
-use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, Outcome, Target};
+use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, Rating, Target};
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
 use flatcraft_engine::machines::{self, MachineId, MachineKind};
@@ -211,7 +211,7 @@ struct Row {
     at: i64,
     /// The file a done file job wrote.
     file: Option<PathBuf>,
-    outcome: Option<Outcome>,
+    rating: Option<Rating>,
     /// The cut log entry "Rate..." asks about.
     rate: Option<String>,
     /// Why a done cut is not rated.
@@ -334,15 +334,17 @@ fn rate_of(e: &CutEntry) -> Option<String> {
     outcome::can_rate(e).then(|| e.id.clone())
 }
 
-/// Why a done cut of `e` is not rated, for its rating cell.
+/// Why a done cut of `e` is not rated, for its rating cell: a test
+/// machine job, and a cut on a plotter the thumbs cannot rate
+/// ([`outcome::why_not_rated`]).
 fn not_rated(e: &CutEntry) -> Option<&'static str> {
-    if e.outcome.is_some() || !matches!(e.end, None | Some(JobEnd::Done)) {
+    if e.rating.is_some() || !matches!(e.end, None | Some(JobEnd::Done)) {
         return None;
     }
     if e.is_test() {
         Some(cutlog::TEST_NOT_RATED)
-    } else if e.is_calibration() && cutlog::asks_after(&e.target) {
-        Some(cutlog::CALIBRATION_NOT_RATED)
+    } else if cutlog::asks_after(&e.target) {
+        outcome::why_not_rated(e)
     } else {
         None
     }
@@ -366,7 +368,7 @@ fn entry_row(e: &CutEntry, config_dir: &std::path::Path) -> Row {
         end,
         at: seconds(Some(&e.date)),
         file,
-        outcome: e.outcome.clone(),
+        rating: e.rating.clone(),
         rate: rate_of(e),
         not_rated: not_rated(e),
         thumb: cutlog::thumbnail_path(config_dir, e).map_or(Thumb::None, Thumb::File),
@@ -390,7 +392,7 @@ fn job_row(j: JobView) -> Row {
         at: seconds(j.ended_at.as_deref()),
         end,
         file,
-        outcome: None,
+        rating: None,
         rate: None,
         not_rated: None,
         thumb: Thumb::Png(Arc::clone(&j.thumbnail)),
@@ -637,11 +639,8 @@ fn row_ui(
             text(ui, RichText::new(when).color(t.text_dim));
         });
         cell(ui, RATING_W, |ui| {
-            if let Some(o) = &row.outcome {
-                let word = match o.verdict {
-                    cutlog::Verdict::Good => "Good",
-                    cutlog::Verdict::Bad => "Bad",
-                };
+            if let Some(o) = &row.rating {
+                let word = if o.worked { "Good" } else { "Bad" };
                 let r = text(ui, RichText::new(word).color(t.text));
                 if !o.note.is_empty() {
                     card(&r, word, &o.note, None, false);

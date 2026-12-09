@@ -15,7 +15,7 @@ use flatcraft_device::{
     Checkpoint, PlotterProfile, PresetInfo, ProfileStore, RunControl, SendReport, Transport,
     TransportError,
 };
-use flatcraft_engine::cutlog::{self, JobEnd, Target, Verdict};
+use flatcraft_engine::cutlog::{self, JobEnd, Target};
 use flatcraft_engine::jobs::runner::OutputFolder;
 use flatcraft_engine::jobs::{
     Change, ChangeKind, CheckReason, FrozenJob, JobId, JobRunner, JobState, Payload, StepState,
@@ -791,7 +791,7 @@ fn test_machine_cuts_are_never_last_good_or_asked_about() {
     assert!(!log.has_cut(&e.material_id));
     assert!(log.last_time(&e.material_id).is_none());
     // It cannot be rated either, so it never becomes the last good cut.
-    assert!(b.s.record_outcome(&e.id, Verdict::Good, "").is_err());
+    assert!(b.s.record_thumbs(&e.id, true, "").is_err());
     assert!(b.log().last_good(&e.material_id).is_none());
 }
 

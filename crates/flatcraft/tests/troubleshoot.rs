@@ -12,7 +12,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
 use flatcraft::ui::help::HelpItem;
 use flatcraft::ui::troubleshoot::{self, LABEL};
-use flatcraft_engine::cutlog::{self, Verdict};
+use flatcraft_engine::cutlog;
 use flatcraft_engine::job::JobInput;
 use flatcraft_engine::session::Origin;
 use flatcraft_engine::troubleshoot::{Checklist, Symptom, checklist};
@@ -333,7 +333,7 @@ fn the_last_good_cut_shows_with_its_day() {
         .unwrap();
         g.execute("job.send", json!({}), Origin::User).unwrap();
         let id = cutlog::read(dir.path()).entries[0].id.clone();
-        g.record_outcome(&id, Verdict::Good, "").unwrap();
+        g.record_thumbs(&id, true, "").unwrap();
         g.execute("job.set_overrides", json!({ "clear": true }), Origin::User)
             .unwrap();
     }
@@ -346,14 +346,20 @@ fn the_last_good_cut_shows_with_its_day() {
     h.get_by_role_and_label(Role::Button, "Use these settings")
         .click();
     h.run_plan();
-    let job = s.lock().unwrap().doc().document.job.clone();
+    // The thumbs up made these values "Your setting", so the job cuts with
+    // them, with or without overrides.
+    let g = s.lock().unwrap();
+    let doc = &g.doc().document;
+    let step = doc.job.primary();
+    let m = g.resolve_step(doc, step).unwrap();
+    assert_eq!(m.source, flatcraft_materials::ValueSource::Setting);
     assert_eq!(
         (
-            job.primary().speed,
-            job.primary().force,
-            job.primary().passes
+            step.speed.unwrap_or(m.speed),
+            step.force.unwrap_or(m.force),
+            step.passes.unwrap_or(m.passes)
         ),
-        (Some(5), Some(14), Some(2))
+        (5, 14, 2)
     );
 }
 

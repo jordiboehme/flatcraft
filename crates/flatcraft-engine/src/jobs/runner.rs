@@ -1500,7 +1500,7 @@ impl JobRunner {
             blade_depth: first.blade_depth,
             cut_intent: first.cut_intent,
             blade_cut_m: job.blade_cut_m,
-            outcome: None,
+            rating: None,
         };
         let mut entry = entry;
         if !job.thumbnail.is_empty() {

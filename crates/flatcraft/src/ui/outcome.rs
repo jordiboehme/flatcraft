@@ -1,6 +1,8 @@
 //! "How did it go?": the person says how a cut went (thumbs up or down and
-//! a few words), and the cut log keeps it. The Job card recalls it the next
-//! time that material is picked ("Last time with this material: ...").
+//! a few words), and the cut log keeps it as result lines
+//! ([`flatcraft_engine::session::Session::record_thumbs`]): thumbs up makes
+//! the values "Your setting". The Job card recalls it the next time that
+//! material is picked ("Last time with this material: ...").
 //!
 //! The question opens from the Job card's "Rate the cut of ..." button,
 //! for the newest cut with the material that nobody rated yet, and from
@@ -10,7 +12,7 @@
 
 use crate::ui::metrics;
 use egui::{RichText, Ui};
-use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, Verdict};
+use flatcraft_engine::cutlog::{self, CutEntry, JobEnd};
 
 use super::dialog::{Answer, Dialog, Kind};
 use super::icons::{self, Icon};
@@ -31,6 +33,47 @@ pub fn rate_label(e: &CutEntry) -> String {
     format!("Rate the cut of {}", day(&e.date))
 }
 
+/// The thumbs of the question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Thumbs up: it worked.
+    Good,
+    /// Thumbs down: something else went wrong.
+    Bad,
+}
+
+impl Verdict {
+    /// The word the window shows.
+    pub fn word(self) -> &'static str {
+        match self {
+            Verdict::Good => "good",
+            Verdict::Bad => "bad",
+        }
+    }
+
+    /// The thumbs of a rating.
+    pub fn of(r: &cutlog::Rating) -> Self {
+        if r.worked {
+            Verdict::Good
+        } else {
+            Verdict::Bad
+        }
+    }
+}
+
+/// Why the thumbs cannot rate `entry`, when they cannot: a calibration
+/// cut, a test machine job, a job that only drew with the pen or a force
+/// ladder.
+pub fn why_not_rated(entry: &CutEntry) -> Option<&'static str> {
+    if entry.is_calibration() {
+        Some(cutlog::CALIBRATION_NOT_RATED)
+    } else if entry.is_test() {
+        Some(cutlog::TEST_NOT_RATED)
+    } else {
+        entry.thumbs_rateable().err()
+    }
+}
+
 /// The open question: the cut it is about and the answer so far.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutcomeDialog {
@@ -39,10 +82,9 @@ pub struct OutcomeDialog {
     pub about: String,
     pub verdict: Option<Verdict>,
     pub note: String,
-    /// The cut is a calibration cut: nothing in the question can be
-    /// picked, and the dimmed Save says why
-    /// ([`cutlog::CALIBRATION_NOT_RATED`]).
-    pub calibration: bool,
+    /// Why the cut cannot be rated ([`why_not_rated`]): nothing in the
+    /// question can be picked, and the dimmed Save says why.
+    pub why_not: Option<&'static str>,
 }
 
 impl OutcomeDialog {
@@ -51,13 +93,13 @@ impl OutcomeDialog {
         Self {
             entry: entry.id.clone(),
             about: cut_text(entry),
-            verdict: entry.outcome.as_ref().map(|o| o.verdict),
+            verdict: entry.rating.as_ref().map(Verdict::of),
             note: entry
-                .outcome
+                .rating
                 .as_ref()
-                .map(|o| o.note.clone())
+                .map(|r| r.note.clone())
                 .unwrap_or_default(),
-            calibration: entry.is_calibration(),
+            why_not: why_not_rated(entry),
         }
     }
 }
@@ -108,9 +150,9 @@ pub fn cut_text(e: &CutEntry) -> String {
 /// The Job card's line: "Last time with this material: 2026-11-26, force
 /// 12, 2 passes - good: clean edges", or "- not rated yet".
 pub fn last_time_text(e: &CutEntry) -> String {
-    let outcome = match &e.outcome {
-        Some(o) if o.note.is_empty() => o.verdict.word().to_string(),
-        Some(o) => format!("{}: {}", o.verdict.word(), o.note),
+    let outcome = match &e.rating {
+        Some(r) if r.note.is_empty() => Verdict::of(r).word().to_string(),
+        Some(r) => format!("{}: {}", Verdict::of(r).word(), r.note),
         None => "not rated yet".to_string(),
     };
     format!(
@@ -121,22 +163,23 @@ pub fn last_time_text(e: &CutEntry) -> String {
     )
 }
 
-/// Opens the question after a send when the cut was on a plotter. A
-/// calibration cut is never asked about: the person picks the best tile
-/// of it, it is not good or bad.
+/// Opens the question after a send when the cut was on a plotter. A cut
+/// the thumbs cannot rate is never asked about ([`why_not_rated`]): of a
+/// calibration cut the person picks the best tile, a pen drawing has no
+/// cut, and a force ladder waits for its own grid.
 pub fn after_send(entry: &CutEntry) -> Option<OutcomeDialog> {
-    (cutlog::asks_after(&entry.target) && !entry.is_calibration())
+    (cutlog::asks_after(&entry.target) && why_not_rated(entry).is_none())
         .then(|| OutcomeDialog::about(entry))
 }
 
 /// Whether the jobs list offers "Rate..." for `entry`: a done cut on a
 /// plotter (the cuts asked about right after the send, never File
-/// Output or the test machine) that is no calibration cut and that
-/// nobody rated yet.
+/// Output or the test machine) that the thumbs can rate
+/// ([`why_not_rated`]) and that nobody rated yet.
 pub fn can_rate(entry: &CutEntry) -> bool {
     cutlog::asks_after(&entry.target)
-        && !entry.is_calibration()
-        && entry.outcome.is_none()
+        && why_not_rated(entry).is_none()
+        && entry.rating.is_none()
         && matches!(entry.end, None | Some(JobEnd::Done))
 }
 
@@ -180,7 +223,7 @@ pub fn show(
         .primary_hint("Keeps your answer in the cut log on this computer. The job settings show it the next time you pick this material.")
         .cancel("Not now")
         .cancel_hint("Closes the question without saving anything. You can answer later from the job settings.");
-    let why_not = d.calibration.then_some(cutlog::CALIBRATION_NOT_RATED);
+    let why_not = d.why_not;
     let answer = dialog.show_with(ctx, t, |ui| {
         ui.add_space(metrics::SPACE_8);
         ui.horizontal(|ui| {
@@ -228,7 +271,7 @@ pub fn show(
     });
     match answer {
         Some(Answer::Primary) => {
-            if let Some(verdict) = d.verdict.filter(|_| !d.calibration) {
+            if let Some(verdict) = d.verdict.filter(|_| d.why_not.is_none()) {
                 actions.push(Action::RecordOutcome {
                     entry: d.entry.clone(),
                     verdict,

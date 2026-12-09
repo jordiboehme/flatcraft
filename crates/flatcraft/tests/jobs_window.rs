@@ -16,7 +16,7 @@ use flatcraft::ui::machines_panel as panel;
 use flatcraft::ui::start_check;
 use flatcraft_core::document::CutStrategy;
 use flatcraft_device::PresetInfo;
-use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, JobSize, Target, Verdict};
+use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, JobSize, LoggedStep, Target};
 use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView};
 use flatcraft_engine::jobs::{JobId, JobRunner};
 use flatcraft_engine::machines::{MachineId, Machines};
@@ -245,13 +245,27 @@ fn entry(id: &str, document: &str, target: Target, end: JobEnd, date: &str) -> C
         machine_id: None,
         machine: Some("Cameo in the attic".into()),
         end: Some(end),
-        steps: Vec::new(),
+        // One blade step: a cut the thumbs can rate.
+        steps: vec![LoggedStep {
+            name: "Step 1".into(),
+            tool: flatcraft_core::document::Tool::Blade,
+            material_id: "adhesive-vinyl-permanent".into(),
+            material: "Adhesive vinyl".into(),
+            speed: 5,
+            force: 10,
+            passes: 1,
+            state: flatcraft_engine::jobs::StepState::Done,
+            blade: None,
+            blade_depth: None,
+            cut_intent: None,
+            ladder: None,
+        }],
         thumbnail: None,
         blade: None,
         blade_depth: None,
         cut_intent: None,
         blade_cut_m: None,
-        outcome: None,
+        rating: None,
     }
 }
 
@@ -575,7 +589,7 @@ fn rate_opens_the_outcome_dialog_for_that_job() {
     );
     s.lock()
         .unwrap()
-        .record_outcome("u3", Verdict::Good, "clean")
+        .record_thumbs("u3", true, "clean")
         .unwrap();
     log(
         &dir,
@@ -701,6 +715,52 @@ fn test_jobs_have_no_rate() {
     h.run_plan();
     assert!(!shown(&h, "Pretend cut"));
     assert!(shown(&h, "Real cut"));
+}
+
+/// A cut on a plotter that only drew with the pen, and a force ladder,
+/// offer no Rate: their rating cells say why.
+#[test]
+fn pen_and_ladder_jobs_say_why_they_are_not_rated() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = plain_window(&dir, |a| a);
+    let mut pen = entry(
+        "p1",
+        "Pen drawing",
+        Target::Usb,
+        JobEnd::Done,
+        "2026-11-01T10:00:00Z",
+    );
+    pen.steps[0].tool = flatcraft_core::document::Tool::Pen;
+    log(&dir, &pen);
+    let mut ladder = entry(
+        "l1",
+        "Force ladder",
+        Target::Usb,
+        JobEnd::Done,
+        "2026-11-02T10:00:00Z",
+    );
+    ladder.steps[0].ladder = Some(flatcraft_core::test_pattern::Ladder {
+        start_force: 8,
+        step: 2,
+        count: 3,
+    });
+    log(&dir, &ladder);
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    assert!(in_window(&h, Some(Role::Button), jw::RATE).is_empty());
+    assert_eq!(in_window(&h, None, jw::NOT_RATED).len(), 2);
+    // Newest first: the ladder, then the pen drawing.
+    for (i, why) in [cutlog::LADDER_LATER, cutlog::PEN_NOT_RATED]
+        .into_iter()
+        .enumerate()
+    {
+        in_window(&h, None, jw::NOT_RATED)[i].hover();
+        h.run_plan();
+        assert!(
+            h.query_all_by_label_contains(why).next().is_some(),
+            "the card says why: {why}"
+        );
+    }
 }
 
 #[test]
