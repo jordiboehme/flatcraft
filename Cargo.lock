@@ -1489,7 +1489,6 @@ name = "flatcraft-device"
 version = "0.1.0"
 dependencies = [
  "flatcraft-core",
- "flatcraft-materials",
  "kurbo",
  "proptest",
  "serde",
