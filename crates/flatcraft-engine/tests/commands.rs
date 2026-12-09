@@ -1101,6 +1101,25 @@ fn profiles_and_job_settings() {
         .execute("profiles.get", json!({ "id": "nope" }), Origin::User)
         .unwrap_err();
     assert!(matches!(e, CommandError::NotFound(_)), "{e}");
+    // Materials come from materials.list and materials.get.
+    let list = run(&mut s, "materials.list", json!({}));
+    let ids: Vec<&str> = list["materials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"adhesive-vinyl-permanent"), "{list}");
+    let m = run(
+        &mut s,
+        "materials.get",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
+    assert_eq!(m["material"]["name"], "Adhesive vinyl (permanent)");
+    let e = s
+        .execute("materials.get", json!({ "id": "nope" }), Origin::User)
+        .unwrap_err();
+    assert!(matches!(e, CommandError::NotFound(_)), "{e}");
 
     run(
         &mut s,

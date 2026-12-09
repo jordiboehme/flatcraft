@@ -2,8 +2,8 @@
 
 use crate::commands::{
     arrange, auto_group, basic_shape, bridge, check, clipboard, edit, export, group, job, jobs,
-    line_styles, machines, notes, object, offset, paste, profiles, project, selection, shapes,
-    sources, steps, text, tools,
+    line_styles, machines, materials, notes, object, offset, paste, profiles, project, selection,
+    shapes, sources, steps, text, tools,
 };
 use crate::session::{CommandError, Origin, Session};
 
@@ -116,6 +116,10 @@ static ALL: &[&dyn Command] = &[
     &edit::EditRedo,
     &profiles::ProfilesList,
     &profiles::ProfilesGet,
+    &materials::MaterialsList,
+    &materials::MaterialsGet,
+    &materials::MaterialsStatus,
+    &materials::MaterialsForceLadder,
     &profiles::JobSetPlotter,
     &profiles::JobSetMaterial,
     &profiles::JobSetMedia,

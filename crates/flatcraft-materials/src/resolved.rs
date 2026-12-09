@@ -20,6 +20,7 @@ use crate::suggest::{SuggestInput, Suggestion, suggest};
 
 /// Where the speed, force and passes of a [`MaterialProfile`] come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ValueSource {
     /// The person's own values that worked ("Your setting").
     Setting,

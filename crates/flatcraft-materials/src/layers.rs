@@ -12,6 +12,7 @@ use crate::model::{Blade, FactsOverride, MachineFile, ProductFile, Start, TypeFi
 use crate::own::{OwnLayer, slug};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     Type,
     Product,
@@ -129,6 +130,12 @@ const MAX_BASED_ON: usize = 8;
 
 fn normalise(text: &str) -> String {
     slug(text, ' ')
+}
+
+/// `text` as search compares it: lower case, accents folded, punctuation
+/// as single spaces ("Orácal-651" -> "oracal 651").
+pub fn fold(text: &str) -> String {
+    normalise(text)
 }
 
 impl Materials {
@@ -283,6 +290,44 @@ impl Materials {
                 "{who} is not on this computer. Using {fallback_name} instead."
             )),
         }
+    }
+
+    /// What a search looks in for the material `id`, folded ([`fold`]):
+    /// a product's brand, name, region, datasheet id and aliases, then the
+    /// name and aliases of its type; a type's name and aliases. Empty for
+    /// an unknown id.
+    pub fn search_text(&self, id: &str) -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        let type_id = match self.find_product(id) {
+            Some((p, _)) => {
+                parts.extend([p.brand.as_str(), p.product.as_str()]);
+                parts.extend(p.region.as_deref());
+                parts.extend(p.datasheet.as_deref());
+                parts.extend(p.aliases.iter().map(String::as_str));
+                p.type_id.as_str()
+            }
+            None => id,
+        };
+        if let Some((t, _)) = self.find_type(type_id) {
+            parts.push(&t.name);
+            parts.extend(t.aliases.iter().map(String::as_str));
+        }
+        parts
+            .iter()
+            .map(|p| normalise(p))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
+    /// True when every word of `query` is in [`Materials::search_text`] of
+    /// `id`, ignoring case and accents. An empty query matches everything.
+    pub fn matches(&self, id: &str, query: &str) -> bool {
+        let words = normalise(query);
+        if words.is_empty() {
+            return true;
+        }
+        let text = self.search_text(id);
+        words.split(' ').all(|w| text.contains(w))
     }
 
     /// The shipped product an own product could be linked to: same brand,

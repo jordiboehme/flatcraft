@@ -25,6 +25,7 @@ pub struct PoolKey {
 
 /// Where an observation comes from; the hidden points are named by it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ObsSource {
     Own {
         record_id: String,

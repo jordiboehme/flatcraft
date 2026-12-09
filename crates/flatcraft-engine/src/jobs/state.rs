@@ -102,6 +102,8 @@ pub struct Check {
     /// The material line with the values and their source
     /// ([`super::check::values_line`]).
     pub values: String,
+    /// Where the step's speed, force and passes come from.
+    pub source: flatcraft_materials::ValueSource,
     pub speed: u8,
     pub force: u8,
     pub passes: u32,

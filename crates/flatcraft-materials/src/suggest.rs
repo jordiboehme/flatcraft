@@ -12,6 +12,7 @@ use crate::tuning::*;
 
 /// How much the suggestion stands on, as a word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Confidence {
     StartingGuess,
     AFewCuts,

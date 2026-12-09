@@ -471,7 +471,19 @@ async fn an_agent_troubleshoots_like_the_window() {
             log.last_good(&input.job.primary().material_id),
         )
     };
-    assert_eq!(c, serde_json::to_value(&want).unwrap());
+    // The command adds what the material database knows (your setting,
+    // the suggestion, its range, the source and a force ladder fix); the
+    // rest is the window's list.
+    let mut window = c.clone();
+    let set = window["settings"].as_object_mut().unwrap();
+    for key in ["source", "your_setting", "suggestion", "range"] {
+        assert!(set.remove(key).is_some(), "{key}");
+    }
+    for item in window["items"].as_array_mut().unwrap() {
+        let fixes = item["fixes"].as_array_mut().unwrap();
+        fixes.retain(|f| f["command"] != "materials.force_ladder");
+    }
+    assert_eq!(window, serde_json::to_value(&want).unwrap());
     let force = c["items"]
         .as_array()
         .unwrap()
@@ -740,4 +752,20 @@ async fn preview_draws_the_shape_edits_and_leaves_the_document() {
         "the preview shows the edited shapes in place"
     );
     assert!(edited != unedited, "the edit shows in the preview");
+}
+
+#[test]
+fn instructions_name_the_materials_commands() {
+    let text = flatcraft_mcp::server::INSTRUCTIONS;
+    for id in [
+        "materials.list",
+        "materials.get",
+        "materials.status",
+        "materials.force_ladder",
+    ] {
+        assert!(text.contains(id), "{id} missing");
+        assert!(flatcraft_engine::registry::get(id).is_some(), "{id}");
+    }
+    assert!(text.contains("Only the person rates cuts"), "{text}");
+    assert!(!text.contains('\u{2014}'), "no em-dash");
 }

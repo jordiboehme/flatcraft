@@ -222,6 +222,31 @@ impl Ladder {
         Ok(())
     }
 
+    /// Seven squares `step` apart around `suggestion` (three below, three
+    /// above), held inside `force_range`: a start below the range moves up
+    /// to its low end, a top above it moves the start down. When even that
+    /// does not fit, the count shrinks (at least 2). Used by the force
+    /// ladder of the material database (spec Part 5, "Cut a force ladder").
+    pub fn around(suggestion: u8, step: u8, force_range: [u8; 2]) -> Ladder {
+        let [lo, hi] = force_range.map(i32::from);
+        let step = step.max(1);
+        let st = i32::from(step);
+        let mut start = (i32::from(suggestion) - 3 * st).max(lo);
+        if start + 6 * st > hi {
+            start = (hi - 6 * st).max(lo);
+        }
+        let count = if start + 6 * st > hi {
+            ((hi - start) / st + 1).clamp(2, 7)
+        } else {
+            7
+        };
+        Ladder {
+            start_force: start as u8,
+            step,
+            count: count as u8,
+        }
+    }
+
     /// Five squares, two apart, starting 4 below the material's force, held
     /// so the top stays inside `force_range`. When the range is too narrow
     /// the step shrinks to 1, then the count down to 2. If even that does not

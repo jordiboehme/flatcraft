@@ -38,6 +38,7 @@ pub struct Setting {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SettingState {
     Active(Setting),
     /// A newer own cut with the same values failed. The reason is shown until

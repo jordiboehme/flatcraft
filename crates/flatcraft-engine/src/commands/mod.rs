@@ -13,6 +13,7 @@ pub mod job;
 pub mod jobs;
 pub mod line_styles;
 pub mod machines;
+pub mod materials;
 pub mod meta;
 pub mod notes;
 pub mod object;

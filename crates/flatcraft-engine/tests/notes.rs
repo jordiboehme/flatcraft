@@ -224,11 +224,31 @@ fn agents_read_material_notes_but_no_command_writes_them() {
         "Glossy vinyl: force 10 works."
     );
     assert_eq!(resolved(&s, "cardstock-light").notes, "");
+    // Agents read them with materials.get.
+    let got = s
+        .execute(
+            "materials.get",
+            json!({ "id": "adhesive-vinyl-permanent" }),
+            Origin::Agent,
+        )
+        .unwrap();
+    assert_eq!(got["notes"], "Glossy vinyl: force 10 works.");
+    let got = s
+        .execute(
+            "materials.get",
+            json!({ "id": "cardstock-light" }),
+            Origin::Agent,
+        )
+        .unwrap();
+    assert_eq!(got["notes"], "");
     // Every command that changes something is a document command: none
-    // takes a preset's notes.
+    // takes a material's notes.
     for c in flatcraft_engine::registry::all() {
         let schema = serde_json::to_value(c.params_schema()).unwrap().to_string();
-        if c.id().starts_with("profiles.") || c.id().starts_with("job.set_") {
+        if c.id().starts_with("profiles.")
+            || c.id().starts_with("job.set_")
+            || c.id().starts_with("materials.")
+        {
             assert!(!schema.contains("notes"), "{} takes notes", c.id());
         }
     }

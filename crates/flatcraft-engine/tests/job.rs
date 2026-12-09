@@ -1406,6 +1406,18 @@ mod materials_db {
             values_line(&job.steps[0]),
             "Adhesive vinyl (permanent): speed 5, force 11, 1 pass, blade 1 (set by hand)"
         );
+        // jobs.get shows the check as JSON: the line and the source.
+        let check = flatcraft_engine::jobs::check::build(
+            flatcraft_engine::jobs::CheckReason::Start,
+            &job,
+            "File Output",
+            true,
+            0,
+            &flatcraft_engine::jobs::Setup::default(),
+        );
+        let v = serde_json::to_value(&check).unwrap();
+        assert_eq!(v["source"], "override", "{v}");
+        assert_eq!(v["values"], values_line(&job.steps[0]));
         // An export machine: the other app sets the values.
         let mut m = Machines::load(d.config.path());
         let cricut = m.add(

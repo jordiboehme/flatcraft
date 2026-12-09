@@ -126,7 +126,13 @@ fn refusal(s: &mut Session, id: &str, params: Value) -> String {
 #[test]
 fn iron_on_presets_are_cut_from_the_back() {
     let d = dirs();
-    let s = session(&d);
+    let mut s = session(&d);
+    // Agents read the same fact with materials.get.
+    let agent_says = |s: &mut Session, id: &str| {
+        s.execute("materials.get", json!({ "id": id }), Origin::Agent)
+            .unwrap()["material"]["facts"]["cut_from_back"]
+            .clone()
+    };
     for id in [
         "heat-transfer-vinyl",
         "heat-transfer-vinyl-glitter",
@@ -134,6 +140,7 @@ fn iron_on_presets_are_cut_from_the_back() {
     ] {
         let m = resolved(&s, id);
         assert!(m.cut_from_back && troubleshoot::iron_on(&m), "{id}");
+        assert_eq!(agent_says(&mut s, id), true, "{id}");
     }
     for id in [
         "adhesive-vinyl-permanent",
@@ -142,6 +149,7 @@ fn iron_on_presets_are_cut_from_the_back() {
         "window-cling",
     ] {
         assert!(!resolved(&s, id).cut_from_back, "{id}");
+        assert_eq!(agent_says(&mut s, id), false, "{id}");
     }
 }
 

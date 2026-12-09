@@ -175,7 +175,11 @@ fn run_test_patterns(
 /// and from the frames of the Auto-arrange groups that keep clear of
 /// others (`JobInput::taken_boxes`).
 /// Refused, with the size it needs, when there is none.
-fn free_spot(s: &Session, pattern: &TestPattern, page: kurbo::Vec2) -> Result<Point, CommandError> {
+pub(crate) fn free_spot(
+    s: &Session,
+    pattern: &TestPattern,
+    page: kurbo::Vec2,
+) -> Result<Point, CommandError> {
     let input = crate::job::JobInput::of(s)?;
     let taken = input.taken_boxes();
     crate::troubleshoot::free_spot_for(&input.plotter, &input.job, &taken, page).ok_or_else(|| {

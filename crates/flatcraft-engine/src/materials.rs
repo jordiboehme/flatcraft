@@ -24,6 +24,9 @@ use flatcraft_materials::{
 use crate::machines::MachineId;
 use crate::session::{CommandError, CutLogKey, Session};
 
+mod view;
+pub use view::*;
+
 /// The material machine of the plotter `plotter_id` (`material_machine`,
 /// inherited), or `None` for an export-only profile, an unknown id or a
 /// profile that does not load. A simulator gives its plotter's machine.

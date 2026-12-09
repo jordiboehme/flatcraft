@@ -668,6 +668,19 @@ fn the_command_returns_what_the_window_shows() {
         let input = JobInput::of(&s).unwrap();
         let log = s.cut_log();
         let want = troubleshoot::checklist(&input, symptom, log.last_good("copy-paper"));
+        // The command adds what the material database knows; the rest is
+        // the window's list.
+        let mut got = got;
+        let set = got["settings"].as_object_mut().unwrap();
+        for key in ["source", "your_setting", "suggestion", "range"] {
+            assert!(set.remove(key).is_some(), "{key}");
+        }
+        for item in got["items"].as_array_mut().unwrap() {
+            let fixes = item["fixes"].as_array_mut().unwrap();
+            let before = fixes.len();
+            fixes.retain(|f| f["command"] != "materials.force_ladder");
+            assert_eq!(before - fixes.len(), usize::from(item["check"] == "force"));
+        }
         assert_eq!(got, serde_json::to_value(&want).unwrap());
         assert_eq!(got["symptom"], symptom.as_str());
         assert_eq!(Symptom::parse(symptom.as_str()), Some(symptom));
@@ -1334,6 +1347,41 @@ fn a_material_knows_its_group_tips_and_mat_tack() {
     let paper = resolved(&s, "copy-paper");
     assert_eq!(serde_json::to_value(paper.mat_tack).unwrap(), "light");
     assert!(!paper.backing);
+    // Agents see the same: every type and product with its group, tips
+    // and mat tack.
+    let mut s = s;
+    let list = s
+        .execute("materials.list", json!({}), Origin::Agent)
+        .unwrap();
+    let rows = list["materials"].as_array().unwrap();
+    let data = &s.materials.data;
+    assert_eq!(rows.len(), data.types().len() + data.products().len());
+    for r in rows {
+        let m = resolved(&s, r["id"].as_str().unwrap());
+        assert_eq!(r["group"], serde_json::to_value(m.group).unwrap(), "{r}");
+        assert_eq!(
+            r["mat_tack"],
+            serde_json::to_value(m.mat_tack).unwrap(),
+            "{r}"
+        );
+        assert_eq!(r["backing"], m.backing, "{r}");
+    }
+    let htv = s
+        .execute(
+            "materials.get",
+            json!({ "id": "heat-transfer-vinyl" }),
+            Origin::Agent,
+        )
+        .unwrap();
+    assert_eq!(htv["material"]["group"], "iron_on");
+    assert_eq!(htv["material"]["facts"]["mat_tack"], "standard");
+    assert_eq!(htv["material"]["facts"]["backing"], true);
+    assert!(
+        htv["tips"]
+            .as_str()
+            .unwrap()
+            .starts_with("Cut with the shiny carrier side down")
+    );
 }
 
 #[test]

@@ -21,6 +21,11 @@ Every length is in millimetres. The origin 0,0 is the 0,0 of the grid printed on
 Objects must stay inside the cutting area, which the document tool (document.state) reports as cutting_area_mm. \
 Use list_commands to find commands, describe_command for the parameters of one, execute to run it, \
 document to read the state and preview to see the result as a PNG. \
+Materials: materials.list finds a material (search text, type, brand) with the person's own setting and FlatCraft's suggestion for a machine; \
+materials.get shows one in full (facts, tips, notes, the suggestion per pool and the rated cuts); materials.status counts the database; \
+set a step's material with job.set_material and try values with job.set_overrides. When nothing is known about a material, or a cut went wrong, \
+materials.force_ladder adds a force ladder around the suggestion for the person to cut and rate. Only the person rates cuts, saves a setting, \
+writes material notes or makes own materials, in the window. \
 job.send sends the active document to a machine (machines.list names them; the default is the document's machine). \
 File Output and export machines write their files at once and the call returns them. \
 A machine saves into its own folder: machines.list shows each machine's save_mode (remember or ask) and its folder (or \"no folder yet\"). \
@@ -42,7 +47,7 @@ about close objects, never blocking, with \"Ignore for this object pair\" (docum
 empty_document, hidden, skipped, cut_alone, too_small (job.preview, nothing to cut; cut_alone: a test pattern a job.send with ids cut on its own already, put it back with job.put_back). describe_command document.check explains each code. \
 When a cut went wrong, run job.troubleshoot {symptom: not_through, tore_or_dragged, pieces_moved or wrong_place_or_size}: it returns the checklist \
 the window's \"It didn't cut right...\" helper shows, in order, so give the same advice in the same order. Its items have fixes in the same shape; \
-speed, force and passes fixes change only this job's overrides, never the presets. Propose them to the person: you may run them, but the person decides when a cut starts.";
+speed, force and passes fixes change only this job's overrides, never the material or the plotter preset. Propose them to the person: you may run them, but the person decides when a cut starts.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListArgs {

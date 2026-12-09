@@ -258,3 +258,21 @@ fn a_project_with_a_broken_pattern_is_refused() {
         assert!(!text.contains('\u{2014}'), "{text}");
     }
 }
+
+#[test]
+fn ladder_around_fits_the_range() {
+    let l = |start_force, step, count| Ladder {
+        start_force,
+        step,
+        count,
+    };
+    assert_eq!(Ladder::around(8, 1, [1, 33]), l(5, 1, 7));
+    assert_eq!(Ladder::around(2, 1, [1, 33]), l(1, 1, 7));
+    assert_eq!(Ladder::around(24, 3, [1, 33]), l(15, 3, 7));
+    assert_eq!(Ladder::around(33, 2, [1, 33]), l(21, 2, 7));
+    assert_eq!(Ladder::around(10, 10, [1, 33]), l(1, 10, 4));
+    // What it gives always passes the plotter's check.
+    for (u, st) in [(8, 1), (2, 1), (24, 3), (33, 2), (10, 10)] {
+        assert!(Ladder::around(u, st, [1, 33]).check([1, 33]).is_ok());
+    }
+}

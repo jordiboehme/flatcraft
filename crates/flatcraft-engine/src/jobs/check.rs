@@ -332,6 +332,7 @@ pub fn build(
         mat_stays_loaded: i > 0 && job.steps[i - 1].step.mat_stays_loaded,
         material: step.material.clone(),
         values: values_line(step),
+        source: step.source,
         speed: step.speed,
         force: step.force,
         passes: step.passes,

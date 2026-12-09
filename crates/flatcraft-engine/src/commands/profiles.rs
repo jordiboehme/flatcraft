@@ -206,7 +206,18 @@ fn run_set_material(s: &mut Session, p: MaterialParams, _: Origin) -> Result<Val
     // The same material again changes nothing, so the session records no
     // undo step and leaves the revision alone.
     let cleared = put_material(step_mut(s, id)?, &material);
-    Ok(json!({ "material_id": material.id, "cleared_overrides": cleared }))
+    let plotter = s
+        .profiles
+        .plotter(&s.doc().document.job.plotter_id)
+        .map_err(profile_error)?;
+    let (setting, suggestion) =
+        crate::materials::setting_and_suggestion(s, &material.id, &plotter, None);
+    Ok(json!({
+        "material_id": material.id,
+        "cleared_overrides": cleared,
+        "your_setting": setting,
+        "suggestion": suggestion,
+    }))
 }
 
 command!(
@@ -216,7 +227,7 @@ command!(
     mutates: true,
     params: MaterialParams,
     run: run_set_material,
-    description: "Sets the material of a step of the active document: step (an id from steps.list), default the active step. The material gives speed, force and passes unless job.set_overrides overrides them. A different material clears the speed, force and passes overrides, in the same undo step; the same material again changes nothing. Returns {material_id, cleared_overrides: [name]}, in the order speed, force, passes.",
+    description: "Sets the material of a step of the active document: step (an id from steps.list), default the active step. The material gives speed, force and passes unless job.set_overrides overrides them. A different material clears the speed, force and passes overrides, in the same undo step; the same material again changes nothing. id is a type, a product or one of the person's own materials (see materials.list). Returns {material_id, cleared_overrides: [name] (in the order speed, force, passes), your_setting (the person's own values that worked last time on the job's machine: {speed, force, passes, blade_depth, record_id, at, month}, or null), suggestion (FlatCraft's suggestion on that machine, as materials.list shows it, or null; both null on an export plotter)}. Without overrides the step cuts with your setting, else the suggestion.",
 );
 
 fn run_set_media(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, CommandError> {
