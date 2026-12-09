@@ -723,6 +723,22 @@ fn card_says(h: &mut AppHarness, role: Role, name: &str, text: &str) -> bool {
     found
 }
 
+/// Whether the card of `name` has a line that is exactly `text`.
+fn card_is(h: &mut AppHarness, role: Role, name: &str, text: &str) -> bool {
+    h.get_by_role_and_label(role, name).scroll_to_me();
+    h.run_plan();
+    h.get_by_role_and_label(role, name).hover();
+    h.run_plan();
+    h.run_plan();
+    let found = h.root().children_recursive().any(|n| {
+        let a = n.accesskit_node();
+        a.label().as_deref() == Some(text) || a.value().as_deref() == Some(text)
+    });
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    found
+}
+
 /// Opens a folded section of the detail panel by its header's name.
 fn unfold(h: &mut AppHarness, name: &str) {
     press(h, name);
@@ -880,7 +896,10 @@ fn the_detail_shows_setting_suggestion_range_and_word() {
     // Side by side with FlatCraft's suggestion, its range, word and count.
     let sug = d.pools[0].1.clone().unwrap();
     h.get_by_role_and_label(Role::Button, text::SUGGESTS_TITLE);
-    h.get_by_label(&text::range(sug.range.0, sug.range.1));
+    h.get_by_label(&text::range(
+        &sug.range.0.to_string(),
+        &sug.range.1.to_string(),
+    ));
     h.get_by_label(&text::confidence(
         sug.confidence.word(),
         sug.counts.total,
@@ -974,7 +993,7 @@ fn lower_standard_higher_set_the_active_step() {
         &mut h,
         Role::Button,
         text::HIGHER,
-        &text::other_machine(&name)
+        &text::other_machine(&name, &file_output_name(&s))
     ));
 }
 
@@ -1187,8 +1206,17 @@ fn hidden_points_fold_at_the_end_with_a_count() {
     pick(&mut h, "copy-paper");
     let d = detail(&h);
     assert_eq!(d.hidden, 3);
+    // The month reads as a word month: "Dec 2026", not "2026-12".
+    let month = text::month(&d.cuts[0].month);
+    assert_ne!(month, d.cuts[0].month);
     assert!(d.cuts.last().unwrap().hidden, "hidden at the end");
-    unfold(&mut h, text::CUTS_NAME);
+    let n = detail(&h).cuts.len();
+    unfold(&mut h, &text::cuts_title(n));
+    let line = format!("Your added result, {month}: worked.");
+    assert!(
+        h.query_all_by_label_contains(&line).next().is_some(),
+        "{line}"
+    );
     let buttons = |h: &AppHarness, label: &str| {
         h.query_all_by_role(Role::Button)
             .filter(|n| {
@@ -1232,7 +1260,8 @@ fn a_worked_ladder_square_can_become_my_setting() {
     h.run_plan();
     open(&mut h);
     pick(&mut h, "copy-paper");
-    unfold(&mut h, text::CUTS_NAME);
+    let n = detail(&h).cuts.len();
+    unfold(&mut h, &text::cuts_title(n));
     let save = |h: &AppHarness| -> Vec<String> {
         h.query_all_by_role(Role::Button)
             .filter_map(|n| n.accesskit_node().label())
@@ -1293,7 +1322,13 @@ fn the_suggestion_card_names_the_type_setting() {
         line.push_str(&format!(" · blade {d}"));
     }
     quick_cards(&mut h);
-    assert!(card_says(&mut h, Role::Label, &line, hint), "{line}");
+    // The values line's card ends with the type's setting.
+    let grams = match sug.speed_mm_s {
+        Some(v) => format!("About {:.0} g at {v:.0} mm/s.", sug.grams),
+        None => format!("About {:.0} g.", sug.grams),
+    };
+    let card = format!("{} {grams} {hint}", text::SUGGESTION_HINT);
+    assert!(card_is(&mut h, Role::Label, &line, &card), "{card}");
     assert!(card_says(&mut h, Role::Button, text::SUGGESTS_TITLE, hint));
 }
 
@@ -1348,6 +1383,8 @@ fn every_detail_action_has_its_card() {
         text::SHOW_POINT_HINT,
         text::DELETE_RESULT_HINT,
         text::SAVE_CUT_HINT,
+        text::CUT_OTHER_BLADE,
+        text::CUT_OLD_BLADE,
         text::NARROW_NO_DATA,
         text::NARROW_NO_LADDER,
         text::NARROW_RANGE_NARROW,
@@ -1364,10 +1401,11 @@ fn every_detail_action_has_its_card() {
     }
     for c in [
         text::other_material("Vellum"),
-        text::other_machine("My Cameo"),
+        text::other_machine("My Cameo", "File Output"),
+        text::cut_elsewhere("My Cameo"),
         text::heading_hint("My Cameo"),
         text::setting_from("2026-12-03"),
-        text::range(8, 11),
+        text::range("8", "11"),
         text::linked("My vinyl"),
         text::saved_setting("Vellum"),
         text::ladder_added("Vellum"),
@@ -1375,7 +1413,10 @@ fn every_detail_action_has_its_card() {
         assert!(c.ends_with('.') && !c.contains('\u{2014}'), "{c}");
     }
     // The verbatim copy of the spec.
-    assert_eq!(text::range(8, 11), "Works from about 8 to 11.");
+    assert_eq!(text::range("8", "11"), "Works from about 8 to 11.");
+    assert_eq!(text::month("2026-12"), "Dec 2026");
+    assert_eq!(text::month("2026-01"), "Jan 2026");
+    assert_eq!(text::month("someday"), "someday");
     assert_eq!(
         engine_materials::LADDER_NEEDS_MACHINE,
         "A force ladder needs a machine FlatCraft drives. Pick a plotter in the job first."
@@ -1412,12 +1453,14 @@ fn every_detail_action_has_its_card() {
         (text::SUGGESTS_TITLE, text::SUGGESTION_HINT),
         (text::SETTING_NAME, text::SETTING_HINT),
         (text::ACTIONS_TITLE, text::ACTIONS_HINT),
-        (text::FACTS_NAME, text::FACTS_HINT),
+        (text::FACTS_TITLE, text::FACTS_HINT),
         (text::TIPS_NAME, text::TIPS_HINT),
-        (text::CUTS_NAME, text::CUTS_HINT),
     ] {
         assert!(card_says(&mut h, Role::Button, name, card), "{name}");
     }
+    // The Cuts header is named as it reads.
+    let cuts = text::cuts_title(detail(&h).cuts.len());
+    assert!(card_says(&mut h, Role::Button, &cuts, text::CUTS_HINT));
     // Dimmed ones say why: a built-in material stays as it ships.
     for name in [text::EDIT, text::DELETE] {
         assert!(disabled_button(&h, name), "{name}");
@@ -1550,4 +1593,210 @@ fn a_linked_copy_shows_on_its_built_in_product_with_unlink() {
     drop(g);
     h.run_plan();
     assert!(h.query_by_label(&text::linked("My 651")).is_none());
+}
+
+/// The name of the first seeded machine, File Output.
+fn file_output_name(s: &SharedSession) -> String {
+    s.lock().unwrap().machines.list[0].name.clone()
+}
+
+/// Adds a machine of the preset `preset` named `name` and returns it.
+fn add_named_machine(s: &SharedSession, preset: &str, name: &str) -> MachineId {
+    let mut g = s.lock().unwrap();
+    let info = PresetInfo {
+        id: preset.into(),
+        name: name.into(),
+        system: true,
+        inherits: None,
+        simulator: false,
+        developer: false,
+        import_hint: None,
+    };
+    let dir = g.config_dir.clone();
+    let mut id = None;
+    let (fresh, written) = Machines::update(&dir, &g.machines, |m| id = Some(m.add(&info, true)));
+    written.unwrap();
+    g.machines = fresh;
+    id.unwrap()
+}
+
+#[test]
+fn cut_a_force_ladder_on_home_uses_the_window_machines_plotter() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let usb = add_named_machine(&s, "silhouette-cameo-2", "Desk Cameo");
+    let mut h = tall(&dir, &s);
+    app_mut(&mut h).ui.workspace = Workspace::Home;
+    h.run_plan();
+    open(&mut h);
+    st_mut(&mut h).machine = Some(usb);
+    pick(&mut h, "copy-paper");
+    assert!(!disabled_button(&h, text::LADDER));
+    press(&mut h, text::LADDER);
+    let g = s.lock().unwrap();
+    assert_eq!(g.docs.len(), 2, "a new document");
+    let job = &g.doc().document.job;
+    assert_eq!(job.plotter_id, "silhouette-cameo-2", "the window's machine");
+    assert_eq!(
+        job.steps.last().unwrap().name,
+        engine_materials::LADDER_STEP
+    );
+    drop(g);
+    assert!(
+        !app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("leave the machine out")),
+        "no refusal"
+    );
+}
+
+#[test]
+fn cut_a_force_ladder_is_dimmed_for_a_machine_of_another_plotter() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let usb = add_named_machine(&s, "silhouette-cameo-2", "Desk Cameo");
+    let mut h = tall(&dir, &s);
+    select_none(&s);
+    to_prepare(&mut h);
+    h.run_plan();
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    assert!(!disabled_button(&h, text::LADDER));
+    st_mut(&mut h).machine = Some(usb);
+    h.run_plan();
+    assert!(disabled_button(&h, text::LADDER));
+    assert!(disabled_button(&h, text::NARROW));
+    quick_cards(&mut h);
+    let why = text::other_machine("Desk Cameo", &file_output_name(&s));
+    assert!(why.contains("at the top of this window"), "{why}");
+    assert!(card_says(&mut h, Role::Button, text::LADDER, &why));
+}
+
+#[test]
+fn use_this_is_dimmed_without_a_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    set_material(&s, "copy-paper");
+    let mut h = tall(&dir, &s);
+    select_none(&s);
+    to_prepare(&mut h);
+    h.run_plan();
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    quick_cards(&mut h);
+    // The job's material on the job's machine, but no setting: the job
+    // cuts with the suggestion, so there is nothing to use.
+    assert!(!disabled_button(&h, text::HIGHER), "the job's material");
+    assert!(disabled_button(&h, text::USE_THIS));
+    assert!(card_says(
+        &mut h,
+        Role::Button,
+        text::USE_THIS,
+        text::USE_THIS_NO_SETTING
+    ));
+    // Still true after Higher set other values.
+    press(&mut h, text::HIGHER);
+    assert!(disabled_button(&h, text::USE_THIS));
+    // With a setting it works.
+    save_setting(&s, "copy-paper", 10);
+    h.run_plan();
+    assert!(!disabled_button(&h, text::USE_THIS));
+}
+
+#[test]
+fn the_detail_follows_the_units_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    save_setting(&s, "copy-paper", 10);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    let machine = "speed 5 · force 10 · 1 pass";
+    let grams = "50 mm/s · 70 g · 1 pass";
+    assert!(h.query_all_by_label(machine).count() >= 1);
+    assert_eq!(h.query_all_by_label(grams).count(), 0);
+    h.get_by_role_and_label(Role::Button, text::GRAMS).click();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label(grams).count() >= 1,
+        "the setting in grams"
+    );
+    assert_eq!(h.query_all_by_label(machine).count(), 0);
+    let sug = detail(&h).pools[0].1.clone().unwrap();
+    assert!(sug.range.0 < sug.range.1, "a range to show");
+    assert!(
+        h.query_all_by_label_contains("Works from about ").any(|n| n
+            .accesskit_node()
+            .value()
+            .is_some_and(|v| v.ends_with(" g.") && v.contains(" g to "))),
+        "the range in grams"
+    );
+    h.get_by_role_and_label(Role::Button, "Cameo 2").click();
+    h.run_plan();
+    assert!(h.query_all_by_label(machine).count() >= 1);
+}
+
+#[test]
+fn a_ladder_square_of_another_blade_cannot_become_my_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    set_material(&s, "copy-paper");
+    rated_wide_ladder(&s);
+    let mut h = tall(&dir, &s);
+    to_prepare(&mut h);
+    h.run_plan();
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    let n = detail(&h).cuts.len();
+    unfold(&mut h, &text::cuts_title(n));
+    quick_cards(&mut h);
+    let seven = |h: &AppHarness| -> String {
+        h.query_all_by_role(Role::Button)
+            .filter_map(|n| n.accesskit_node().label())
+            .find(|l| l.starts_with(&format!("{}: ", text::SAVE_SETTING)) && l.contains("force 7."))
+            .unwrap()
+    };
+    let name = seven(&h);
+    assert!(!disabled_button(&h, &name), "the blade it was cut with");
+    // A new blade went in after the ladder.
+    s.lock().unwrap().machines.list[0].new_blade_at = Some("2099-01-01T00:00:00Z".into());
+    h.run_plan();
+    assert!(disabled_button(&h, &name));
+    assert!(card_says(&mut h, Role::Button, &name, text::CUT_OLD_BLADE));
+    // Another blade in the machine.
+    {
+        let mut g = s.lock().unwrap();
+        g.machines.list[0].new_blade_at = None;
+        g.machines.list[0].blade = Some("another-blade".into());
+    }
+    h.run_plan();
+    let name = seven(&h);
+    assert!(disabled_button(&h, &name));
+    assert!(card_says(
+        &mut h,
+        Role::Button,
+        &name,
+        text::CUT_OTHER_BLADE
+    ));
+    // Another machine at the top of the window: pick the one it was cut on.
+    {
+        let mut g = s.lock().unwrap();
+        g.machines.list[0].blade = None;
+    }
+    let other = add_named_machine(&s, "file-output-gpgl-cameo2", "Second Cameo");
+    st_mut(&mut h).machine = Some(other);
+    h.run_plan();
+    let name = seven(&h);
+    assert!(disabled_button(&h, &name));
+    assert!(card_says(
+        &mut h,
+        Role::Button,
+        &name,
+        &text::cut_elsewhere(&file_output_name(&s))
+    ));
 }

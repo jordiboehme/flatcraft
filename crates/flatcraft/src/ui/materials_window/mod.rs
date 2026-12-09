@@ -138,6 +138,9 @@ struct DetailData {
     canonical: String,
     /// Own products linked to it: id and name.
     linked: Vec<(String, String)>,
+    /// Worked ladder squares that cannot become the setting for the
+    /// machine's blade now, by record id, and why.
+    save_cut_why: std::collections::BTreeMap<String, String>,
 }
 
 /// What a material's details were built from.
@@ -149,6 +152,8 @@ struct DetailKey {
     plotter: String,
     machine: Option<MachineId>,
     blade: Option<String>,
+    /// When the machine got its new blade.
+    new_blade_at: Option<String>,
 }
 
 /// What the rows were built from.
@@ -386,6 +391,11 @@ fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
         plotter: s.doc().document.job.plotter_id.clone(),
         machine: f.machine.clone(),
         blade: f.machine.as_ref().and_then(|m| s.machine_blade(m)),
+        new_blade_at: f
+            .machine
+            .as_ref()
+            .and_then(|m| s.machines.get(m))
+            .and_then(|m| m.new_blade_at.clone()),
     };
     if st.cache.detail.as_ref().is_some_and(|d| d.key == key) {
         return;
@@ -413,6 +423,10 @@ fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
             (own.clone(), name)
         })
         .collect();
+    let save_cut_why = detail
+        .as_ref()
+        .map(|d| save_cut_why(s, d, &key))
+        .unwrap_or_default();
     st.cache.detail = Some(DetailData {
         key,
         detail,
@@ -420,7 +434,53 @@ fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
         type_name,
         canonical,
         linked,
+        save_cut_why,
     });
+}
+
+/// The worked ladder squares of `d` that cannot become the setting for
+/// the blade in the machine now (F19): cut with another blade, or before
+/// the new blade went in. By record id, with the reason.
+fn save_cut_why(
+    s: &Session,
+    d: &Detail,
+    key: &DetailKey,
+) -> std::collections::BTreeMap<String, String> {
+    use flatcraft_materials::observe::ObsSource;
+    use flatcraft_materials::record::{CutResult, RecordOrigin};
+    let log = s.cut_log();
+    let since = key
+        .new_blade_at
+        .as_deref()
+        .and_then(|t| t.parse::<jiff::Timestamp>().ok());
+    let mut out = std::collections::BTreeMap::new();
+    for c in &d.cuts {
+        let ObsSource::Own { record_id, .. } = &c.source else {
+            continue;
+        };
+        if c.origin != RecordOrigin::Ladder || c.raw.result != CutResult::Worked {
+            continue;
+        }
+        let Some(r) = log.records().iter().find(|r| &r.local.id == record_id) else {
+            continue;
+        };
+        let why = if key.blade.as_deref() != Some(r.record.blade.as_str()) {
+            Some(text::CUT_OTHER_BLADE)
+        } else if let Some(since) = since
+            && r.local
+                .at
+                .parse::<jiff::Timestamp>()
+                .is_ok_and(|at| at < since)
+        {
+            Some(text::CUT_OLD_BLADE)
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            out.insert(record_id.clone(), why.to_string());
+        }
+    }
+    out
 }
 
 /// The active step of the open document, for the job's buttons.
@@ -437,6 +497,14 @@ fn job_context(
         step: st.id.0,
         material: s.materials.data.canonical(&m.id).to_string(),
         material_name: m.name.clone(),
+        machine_name: job_machine(s)
+            .and_then(|id| s.machines.get(&id).map(|m| m.name.clone()))
+            .unwrap_or_else(|| {
+                let id = &s.doc().document.job.plotter_id;
+                s.profiles
+                    .plotter(id)
+                    .map_or_else(|_| id.clone(), |p| p.name.clone())
+            }),
         machine: job_machine(s),
         values: CutValues {
             speed: st.speed.unwrap_or(m.speed),
@@ -959,6 +1027,8 @@ fn draw(
                                 machine_name: &f.machine_name,
                                 export: f.export,
                                 conv: conv.as_ref(),
+                                units: if f.export { Units::GramsMmS } else { st.units },
+                                save_cut_why: &d.save_cut_why,
                                 force_range: f.force_range,
                                 job,
                                 ladder_why,
@@ -1191,7 +1261,7 @@ impl FlatCraftApp {
                     // empty one that is open).
                     let doc = match snap {
                         Some(snap) => Some(snap.doc_id),
-                        None => self.new_project(),
+                        None => self.new_project_for(f.machine.as_ref()),
                     };
                     if let Some(doc) = doc
                         && self.run_on(doc, "materials.force_ladder", params).is_some()
@@ -1228,6 +1298,23 @@ impl FlatCraftApp {
         }
     }
 
+    /// A new document for a force ladder made on Home ([`Self::new_project`]),
+    /// cutting on the plotter of the window's `machine`, so the ladder
+    /// is for the machine whose numbers the window shows.
+    fn new_project_for(&mut self, machine: Option<&MachineId>) -> Option<u64> {
+        let doc = self.new_project()?;
+        let plotter = machine.and_then(|id| {
+            let s = lock(&self.session);
+            let m = s.machines.get(id)?;
+            let now = &s.doc().document.job.plotter_id;
+            (flatcraft_device::imitated_or_self(now) != m.profile_id).then(|| m.profile_id.clone())
+        });
+        if let Some(p) = plotter {
+            self.run_on(doc, "job.set_plotter", json!({ "id": p }))?;
+        }
+        Some(doc)
+    }
+
     /// Saves what the notes field holds and was not saved yet (the window
     /// closes).
     fn save_notes(&mut self, actions: &mut Vec<Action>) {
@@ -1249,7 +1336,7 @@ fn ladder_why(s: &Session, f: &Frame, job: Option<&JobContext>) -> Option<String
     }
     let job = job?;
     if job.machine != f.machine {
-        return Some(text::other_machine(&f.machine_name));
+        return Some(text::other_machine(&f.machine_name, &job.machine_name));
     }
     materials::ladder_plotter(s, f.machine.as_ref())
         .err()

@@ -20,7 +20,7 @@ use flatcraft_materials::record::{CutResult, RecordOrigin};
 use flatcraft_materials::setting::SettingState;
 use flatcraft_materials::suggest::{Confidence, Suggestion, lower_standard_higher};
 
-use super::list::Conv;
+use super::list::{Conv, Units};
 use super::{Do, text};
 use crate::ui::groups::card;
 use crate::ui::icons::{self, Icon};
@@ -40,8 +40,10 @@ pub struct JobContext {
     /// links and fallbacks) and its name.
     pub material: String,
     pub material_name: String,
-    /// The person's machine of the job's plotter.
+    /// The person's machine of the job's plotter, and its name (else the
+    /// plotter's).
     pub machine: Option<MachineId>,
+    pub machine_name: String,
     /// What the active step cuts with now: its material's values with the
     /// step's overrides over them.
     pub values: CutValues,
@@ -64,6 +66,11 @@ pub struct Panel<'a> {
     /// The machine cuts from another app: FlatCraft has no values for it.
     pub export: bool,
     pub conv: Option<&'a Conv>,
+    /// The units the values show in (the window's Units switch).
+    pub units: Units,
+    /// Worked ladder squares that cannot become the setting for the
+    /// blade in the machine now, by record id, and why.
+    pub save_cut_why: &'a std::collections::BTreeMap<String, String>,
     /// The force range of the machine's plotter.
     pub force_range: [u8; 2],
     pub job: Option<&'a JobContext>,
@@ -115,10 +122,63 @@ fn button(ui: &mut Ui, label: &str, hint: &str, why: Option<&str>) -> bool {
     r.clicked()
 }
 
-/// Speed, force, passes and the blade: "speed 5 · force 10 · 1 pass".
-fn values(speed: u8, force: u8, passes: u32, depth: Option<u8>) -> String {
-    let p = if passes == 1 { "pass" } else { "passes" };
-    let mut s = format!("speed {speed} · force {force} · {passes} {p}");
+/// A speed in the units shown: "5", or "50 mm/s" in grams and mm/s.
+/// `known` is the mm/s FlatCraft has for it; `prefer` uses it before the
+/// machine's mapping (a cut of another machine model).
+fn speed_text(p: &Panel, v: u8, known: Option<f64>, prefer: bool) -> String {
+    let mapped = || {
+        p.conv
+            .and_then(|c| c.speed.as_ref())
+            .map(|m| m.forward(f64::from(v)).value)
+    };
+    let mm_s = if prefer {
+        known.or_else(mapped)
+    } else {
+        mapped().or(known)
+    };
+    match (p.units, mm_s) {
+        (Units::GramsMmS, Some(x)) => format!("{x:.0} mm/s"),
+        _ => v.to_string(),
+    }
+}
+
+/// A force in the units shown: "10", or "70 g" in grams and mm/s.
+fn force_text(p: &Panel, v: u8, known: Option<f64>, prefer: bool) -> String {
+    let mapped = || {
+        p.conv
+            .and_then(|c| c.force.as_ref())
+            .map(|m| m.forward(f64::from(v)).value)
+    };
+    let g = if prefer {
+        known.or_else(mapped)
+    } else {
+        mapped().or(known)
+    };
+    match (p.units, g) {
+        (Units::GramsMmS, Some(x)) => format!("{x:.0} g"),
+        _ => v.to_string(),
+    }
+}
+
+/// Speed, force, passes and the blade: "speed 5 · force 10 · 1 pass", in
+/// grams and mm/s "50 mm/s · 70 g · 1 pass" as the list shows them.
+fn values(
+    p: &Panel,
+    speed: u8,
+    force: u8,
+    passes: u32,
+    depth: Option<u8>,
+    known: (Option<f64>, Option<f64>),
+) -> String {
+    let n = if passes == 1 { "pass" } else { "passes" };
+    let mut s = match p.units {
+        Units::Machine => format!("speed {speed} · force {force} · {passes} {n}"),
+        Units::GramsMmS => format!(
+            "{} · {} · {passes} {n}",
+            speed_text(p, speed, known.1, false),
+            force_text(p, force, known.0, false)
+        ),
+    };
     if let Some(d) = depth {
         s.push_str(&format!(" · blade {d}"));
     }
@@ -144,7 +204,7 @@ fn job_why(p: &Panel) -> Option<String> {
         return Some(text::other_material(&job.material_name));
     }
     if job.machine.as_ref() != p.machine {
-        return Some(text::other_machine(p.machine_name));
+        return Some(text::other_machine(p.machine_name, &job.machine_name));
     }
     None
 }
@@ -168,12 +228,12 @@ pub(super) fn detail_panel(
             text::SETTING_TITLE,
             text::SETTING_NAME,
             text::SETTING_HINT,
-            &values(s.speed, s.force, s.passes, s.blade_depth),
+            &values(p, s.speed, s.force, s.passes, s.blade_depth, (None, None)),
             true,
             |ui| {
                 line(
                     ui,
-                    &values(s.speed, s.force, s.passes, s.blade_depth),
+                    &values(p, s.speed, s.force, s.passes, s.blade_depth, (None, None)),
                     t.text,
                     text::SETTING_TITLE,
                     text::SETTING_HINT,
@@ -263,7 +323,14 @@ fn suggestion(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
         None => text::SUGGESTION_HINT.to_string(),
     };
     let summary = sug.map_or_else(String::new, |s| {
-        values(s.speed, s.force, s.passes, s.blade_depth)
+        values(
+            p,
+            s.speed,
+            s.force,
+            s.passes,
+            s.blade_depth,
+            (Some(s.grams), s.speed_mm_s),
+        )
     });
     blocks::section(
         ui,
@@ -288,7 +355,12 @@ fn suggestion(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
                 for (k, other) in d.pools.iter().skip(1) {
                     let Some(o) = other else { continue };
                     let what = text::pool_what(k.depth, k.passes, k.depth != key.depth);
-                    let s = text::pool_line(&what, o.speed, o.force, o.confidence.word());
+                    let s = text::pool_line(
+                        &what,
+                        &speed_text(p, o.speed, o.speed_mm_s, false),
+                        &force_text(p, o.force, Some(o.grams), false),
+                        o.confidence.word(),
+                    );
                     line(ui, &s, t.text_dim, &what, text::POOLS_HINT);
                 }
             }
@@ -301,17 +373,44 @@ fn suggestion(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
     );
 }
 
+/// The card of the suggestion's values line: the suggestion card, the
+/// grams, and last the type's setting when there is one.
+pub(super) fn values_hint(d: &Detail, s: &Suggestion) -> String {
+    let mut h = text::SUGGESTION_HINT.to_string();
+    match s.speed_mm_s {
+        Some(v) => h.push_str(&format!(" About {:.0} g at {v:.0} mm/s.", s.grams)),
+        None => h.push_str(&format!(" About {:.0} g.", s.grams)),
+    }
+    if let Some(t) = &d.type_hint {
+        h.push(' ');
+        h.push_str(t);
+    }
+    h
+}
+
 fn suggested(ui: &mut Ui, p: &Panel, s: &Suggestion, hint: &str, t: &Tokens, out: &mut Vec<Do>) {
-    let main = values(s.speed, s.force, s.passes, s.blade_depth);
-    let about = match s.speed_mm_s {
-        Some(v) => format!("{hint} About {:.0} g at {v:.0} mm/s.", s.grams),
-        None => format!("{hint} About {:.0} g.", s.grams),
-    };
-    line(ui, &main, t.text, text::SUGGESTS_TITLE, &about);
+    let main = values(
+        p,
+        s.speed,
+        s.force,
+        s.passes,
+        s.blade_depth,
+        (Some(s.grams), s.speed_mm_s),
+    );
+    line(
+        ui,
+        &main,
+        t.text,
+        text::SUGGESTS_TITLE,
+        &values_hint(p.detail, s),
+    );
     let range = if s.range.0 == s.range.1 && s.wide {
         text::NO_RANGE.to_string()
     } else {
-        text::range(s.range.0, s.range.1)
+        text::range(
+            &force_text(p, s.range.0, None, false),
+            &force_text(p, s.range.1, None, false),
+        )
     };
     line(ui, &range, t.text, text::SUGGESTS_TITLE, text::RANGE_HINT);
     let word = s.confidence.word();
@@ -543,11 +642,10 @@ fn facts(ui: &mut Ui, p: &Panel) {
         .map(|b| band(b, "µm"))
         .or_else(|| f.grammage_gsm.as_ref().map(|g| band(g, "gsm")))
         .unwrap_or_else(|| rows[0].2.clone());
-    blocks::section_named(
+    blocks::section(
         ui,
         &id("facts"),
         text::FACTS_TITLE,
-        text::FACTS_NAME,
         text::FACTS_HINT,
         &summary,
         false,
@@ -656,7 +754,7 @@ fn result_word(r: CutResult) -> &'static str {
 
 /// One cut as a line: "Your ladder square, 2026-12: worked. Speed 5,
 /// force 10."
-fn cut_line(c: &CutPoint) -> String {
+fn cut_line(p: &Panel, c: &CutPoint) -> String {
     let who = match (c.own, c.origin) {
         (true, RecordOrigin::Send) => "Your cut".to_string(),
         (true, RecordOrigin::Ladder) => "Your ladder square".to_string(),
@@ -670,10 +768,10 @@ fn cut_line(c: &CutPoint) -> String {
     };
     format!(
         "{who}, {}: {}. Speed {}, force {}{passes}.",
-        c.month,
+        text::month(&c.month),
         result_word(c.raw.result),
-        c.raw.speed,
-        c.raw.force
+        speed_text(p, c.raw.speed, c.mm_s, true),
+        force_text(p, c.raw.force, c.grams, true)
     )
 }
 
@@ -704,13 +802,13 @@ fn cut_button(ui: &mut Ui, label: &str, cut: &str, hint: &str, why: Option<&str>
 }
 
 fn cut_row(ui: &mut Ui, p: &Panel, c: &CutPoint, t: &Tokens, out: &mut Vec<Do>) {
-    let s = cut_line(c);
+    let s = cut_line(p, c);
     let ink = if c.in_pool && !c.hidden {
         t.text
     } else {
         t.text_dim
     };
-    line(ui, &s, ink, text::CUTS_NAME, &cut_hint(c));
+    line(ui, &s, ink, text::CUT_TITLE, &cut_hint(c));
     blocks::buttons_line(ui, |ui| match &c.source {
         ObsSource::Own {
             record_id,
@@ -737,10 +835,16 @@ fn cut_row(ui: &mut Ui, p: &Panel, c: &CutPoint, t: &Tokens, out: &mut Vec<Do>) 
                 out.push(Do::DeleteResult(record_id.clone()));
             }
             if c.origin == RecordOrigin::Ladder && c.raw.result == CutResult::Worked {
+                // It becomes the setting of the window's machine and its
+                // blade now: only a square cut there, with that blade.
                 let here = p.machine.is_some_and(|m| m.0 == *machine_id);
-                let why = (!here).then(|| {
-                    text::other_machine(c.machine_name.as_deref().unwrap_or(&c.machine_model))
-                });
+                let why = if here {
+                    p.save_cut_why.get(record_id).cloned()
+                } else {
+                    Some(text::cut_elsewhere(
+                        c.machine_name.as_deref().unwrap_or(&c.machine_model),
+                    ))
+                };
                 if cut_button(
                     ui,
                     text::SAVE_SETTING,
@@ -783,11 +887,10 @@ fn cut_row(ui: &mut Ui, p: &Panel, c: &CutPoint, t: &Tokens, out: &mut Vec<Do>) 
 fn cuts(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
     let d = p.detail;
     let title = text::cuts_title(d.cuts.len());
-    blocks::section_named(
+    blocks::section(
         ui,
         &id("cuts"),
         &title,
-        text::CUTS_NAME,
         text::CUTS_HINT,
         "",
         false,

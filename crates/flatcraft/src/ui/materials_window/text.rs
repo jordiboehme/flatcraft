@@ -166,7 +166,7 @@ pub fn setting_from(day: &str) -> String {
 pub const SUGGESTS_TITLE: &str = "FlatCraft suggests";
 pub const SUGGESTION_HINT: &str = "What FlatCraft would pick from all it knows: your cuts, reports and the starting guess. A little on the gentle side, because a re-cut is cheaper than a sliced backing sheet.";
 /// The range line and its card.
-pub fn range(lo: u8, hi: u8) -> String {
+pub fn range(lo: &str, hi: &str) -> String {
     format!("Works from about {lo} to {hi}.")
 }
 pub const NO_RANGE: &str = "No working range yet: the cuts do not agree.";
@@ -190,7 +190,7 @@ pub const NO_SUGGESTION: &str =
 /// The other pools: their lines and card.
 pub const POOLS_HINT: &str = "Values for this material with another blade setting or another number of passes. The job uses the values above unless its step sets the blade or the passes itself.";
 /// "With blade 3: speed 5, force 6, A few cuts".
-pub fn pool_line(what: &str, speed: u8, force: u8, word: &str) -> String {
+pub fn pool_line(what: &str, speed: &str, force: &str, word: &str) -> String {
     format!("{what}: speed {speed}, force {force}, {word}")
 }
 /// What sets a pool apart, for its line.
@@ -214,7 +214,7 @@ pub const LSH_HINT: &str =
 pub const USE_THIS: &str = "Use this";
 pub const USE_THIS_HINT: &str =
     "Try the suggestion for this job. If it works, it becomes your setting.";
-pub const USE_THIS_NO_SETTING: &str = "You have no setting for this material here, so the job cuts with the suggestion already. Lower, Standard and Higher try other values.";
+pub const USE_THIS_NO_SETTING: &str = "You have no setting for this material here, so the job cuts with the suggestion unless you set other values. Standard goes back to it.";
 
 /// The actions and their cards.
 pub const ACTIONS_TITLE: &str = "Actions";
@@ -262,9 +262,9 @@ pub const NO_DOCUMENT: &str =
 pub fn other_material(name: &str) -> String {
     format!("The step you are working on cuts {name}. Use in this job first.")
 }
-pub fn other_machine(machine: &str) -> String {
+pub fn other_machine(machine: &str, job_machine: &str) -> String {
     format!(
-        "These numbers are for {machine}, and your job cuts on another machine. Pick {machine} in the job first."
+        "These numbers are for {machine}, but your job cuts on {job_machine}. Pick {machine} in the job first, or pick {job_machine} at the top of this window."
     )
 }
 /// Why "Narrow it down" is dimmed, for each reason of the engine.
@@ -277,7 +277,6 @@ pub const NARROW_EDGE_DONE: &str = "You already narrowed this edge with a ladder
 
 /// The facts and their cards.
 pub const FACTS_TITLE: &str = "Facts";
-pub const FACTS_NAME: &str = "Material facts";
 pub const FACTS_HINT: &str = "What the material is: how thick, whether it sits on a backing sheet, how sticky the mat should be. FlatCraft uses these for the cut and its hints.";
 pub const FACT_CUT: &str = "Cut";
 pub const FACT_CUT_HINT: &str =
@@ -289,8 +288,7 @@ pub const FACT_GRAMMAGE_HINT: &str = "How heavy the paper or card is, in grams p
 pub const FACT_OVERCUT: &str = "Overcut";
 pub const FACT_OVERCUT_HINT: &str = "How far the blade runs past the start of a closed shape, so the first corner comes free. In millimetres.";
 pub const FACT_FROM_BACK: &str = "Cut from the back";
-pub const FACT_FROM_BACK_HINT: &str =
-    "Iron-on is cut from the back, shiny side down, so FlatCraft mirrors the design for it.";
+pub const FACT_FROM_BACK_HINT: &str = "Iron-on is cut from the back, shiny side down, so FlatCraft asks how to mirror the design before it cuts.";
 
 /// The tips.
 pub const TIPS_TITLE: &str = "Tips";
@@ -308,29 +306,37 @@ pub const NOTES_HINT: &str = "Your own notes on this material: where you bought 
 pub fn cuts_title(n: usize) -> String {
     format!("Cuts ({n})")
 }
-pub const CUTS_NAME: &str = "Rated cuts";
-pub const CUTS_HINT: &str = "Every rated cut of this material on this machine: yours first, then the reports that came with FlatCraft. The hidden ones wait folded at the end.";
+pub const CUTS_HINT: &str = "Every rated cut FlatCraft uses for this material on the machine picked at the top, also cuts from other machines: yours first, then the reports that came with FlatCraft. The hidden ones wait folded at the end.";
 pub const NO_CUTS: &str = "No cuts here yet. Every legend starts with a test cut.";
 /// The fold of the hidden cuts: "3 hidden".
 pub fn hidden(n: usize) -> String {
     format!("{n} hidden")
 }
-pub const HIDDEN_HINT: &str =
-    "Cuts you left out of the fit or hid. They stay in the count. Show one again to let it count.";
+pub const HIDDEN_HINT: &str = "Cuts you left out of the suggestion. They still show in the number above. Put one back to let it shape the suggestion again.";
 /// The card of one cut's line.
+/// The card title of a cut's line.
+pub const CUT_TITLE: &str = "Rated cut";
 pub const CUT_HINT: &str =
     "One rated cut: who cut it, when, how it went and its values in that machine's numbers.";
 /// The buttons of a cut and their cards.
 pub const LEAVE_OUT: &str = "Leave out of the fit";
-pub const LEAVE_OUT_HINT: &str = "Leaves this cut of yours out of FlatCraft's suggestion, for a cut that went wrong for another reason. It stays in your log and in the count.";
+pub const LEAVE_OUT_HINT: &str = "Leaves this cut of yours out of FlatCraft's suggestion, for a cut that went wrong for another reason. It stays in your log and in the number above.";
 pub const PUT_BACK: &str = "Put back into the fit";
-pub const PUT_BACK_HINT: &str = "Lets this cut of yours count for the suggestion again.";
+pub const PUT_BACK_HINT: &str = "Lets this cut of yours shape the suggestion again.";
 pub const HIDE_POINT: &str = "Hide this point";
-pub const HIDE_POINT_HINT: &str = "Hides this report's cut from the suggestion, when it does not match what you see. It stays in the count.";
+pub const HIDE_POINT_HINT: &str = "Leaves this report's cut out of the suggestion, when it does not match what you see. It still shows in the number above.";
 pub const SHOW_POINT: &str = "Show this point";
-pub const SHOW_POINT_HINT: &str = "Lets this report's cut count for the suggestion again.";
+pub const SHOW_POINT_HINT: &str = "Lets this report's cut shape the suggestion again.";
 pub const DELETE_RESULT: &str = "Delete this result";
 pub const DELETE_RESULT_HINT: &str = "Deletes this result you added or saved, for a typo or a wrong roll. Deleting the one your setting came from ends the setting.";
+/// Why a worked ladder square cannot become the setting.
+pub fn cut_elsewhere(machine: &str) -> String {
+    format!(
+        "This square was cut on {machine}. Pick {machine} at the top of this window to save it as your setting there."
+    )
+}
+pub const CUT_OTHER_BLADE: &str = "This square was cut with another blade than the one in the machine now. Your setting is for the blade in the machine: cut a new ladder with it.";
+pub const CUT_OLD_BLADE: &str = "This square was cut before you put in a new blade. A new blade cuts deeper: cut a new ladder to find its setting.";
 pub const SAVE_CUT_HINT: &str =
     "This square worked: make its values your setting on this machine. No other test cut needed.";
 
@@ -352,5 +358,22 @@ pub fn narrow_why(why: flatcraft_engine::materials::NarrowWhy) -> &'static str {
         NarrowWhy::NoRatedLadder => NARROW_NO_LADDER,
         NarrowWhy::RangeNarrow => NARROW_RANGE_NARROW,
         NarrowWhy::EdgeNarrowed => NARROW_EDGE_DONE,
+    }
+}
+
+/// A month of the cut log ("2026-12") for people: "Dec 2026". Anything
+/// else shows as it is.
+pub fn month(ym: &str) -> String {
+    const NAMES: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mut parts = ym.splitn(2, '-');
+    let year = parts
+        .next()
+        .filter(|y| y.len() == 4 && y.chars().all(|c| c.is_ascii_digit()));
+    let m = parts.next().and_then(|m| m.parse::<usize>().ok());
+    match (year, m) {
+        (Some(y), Some(m)) if (1..=12).contains(&m) => format!("{} {y}", NAMES[m - 1]),
+        _ => ym.to_string(),
     }
 }
