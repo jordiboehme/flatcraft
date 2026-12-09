@@ -1,0 +1,41 @@
+# cargo-about configuration for THIRD-PARTY-LICENSES.txt, the full licence
+# texts of the Rust crates the app links. The release workflow writes it with
+#   cargo about generate --config assets/licenses/about.toml \
+#     --manifest-path crates/flatcraft/Cargo.toml assets/licenses/about.hbs
+# and ships it next to THIRD-PARTY.txt (the short list the About window shows).
+
+# The allow list of deny.toml. cargo-about picks the first entry that
+# satisfies a crate's licence expression, so "MIT OR Apache-2.0" gets the MIT
+# text.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "Zlib",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "0BSD",
+    "BSD-2-Clause",
+    "ISC",
+    "BSL-1.0",
+]
+
+# Every release target: one file covers all of them, like THIRD-PARTY.txt.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+
+# Build and dev dependencies are not in the app.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# FlatCraft's own crates (all publish = false) are MPL-2.0 like the whole
+# project; LICENSE ships next to the binary.
+private = { ignore = true }

@@ -1,0 +1,24 @@
+{{!--
+  Plain text template for cargo-about (see about.toml). Triple braces:
+  cargo-about does not turn off HTML escaping, so double braces would write
+  &quot; into the licence texts.
+--}}
+FlatCraft third-party licences
+
+The Rust crates in FlatCraft and the full text of each licence. The fonts
+(IBM Plex, OFL-1.1) and the icons (Lucide, ISC) have their own files:
+OFL.txt and LUCIDE-LICENSE.
+
+{{#each licenses}}
+========================================================================
+{{{name}}} ({{{id}}})
+========================================================================
+
+Used by:
+{{#each used_by}}
+  - {{{crate.name}}} {{{crate.version}}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

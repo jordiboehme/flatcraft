@@ -48,6 +48,9 @@ jobs:
     name: prepare
     timeout-minutes: 5
     runs-on: ubuntu-latest
+    # The secrets live in the `release` environment, which only main and v*
+    # tags may use. This job checks that they are there.
+    environment: release
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
@@ -170,11 +173,77 @@ jobs:
             echo "stem=FlatCraft"
           } >>"$GITHUB_OUTPUT"
 
+  # The full licence texts of every Rust crate the app links, on every
+  # platform (assets/licenses/about.toml). cargo-about reads the licence
+  # files from the crates' sources, so it needs them all fetched. The build
+  # jobs put the file into each archive and the Mac app.
+  licenses:
+    name: licenses
+    needs: prepare
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+
+      # A prebuilt binary or nothing (fallback: none). The second try runs
+      # only after the first one failed, as in ci.yml.
+      - name: Install cargo-about
+        id: about
+        continue-on-error: true
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-about@0.9.3
+          fallback: none
+
+      - name: Install cargo-about (second try)
+        if: ${{ steps.about.outcome == 'failure' }}
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-about@0.9.3
+          fallback: none
+
+      # No --target: the crates of every platform.
+      - name: Fetch crates
+        run: cargo fetch --locked
+
+      - name: Write THIRD-PARTY-LICENSES.txt
+        run: |
+          set -euo pipefail
+          mkdir -p licenses-out
+          cargo about generate --locked --fail \
+            --config assets/licenses/about.toml \
+            --manifest-path crates/flatcraft/Cargo.toml \
+            --output-file licenses-out/THIRD-PARTY-LICENSES.txt \
+            assets/licenses/about.hbs
+          # A short sanity check: the common licences are there with text.
+          f=licenses-out/THIRD-PARTY-LICENSES.txt
+          for id in MIT Apache-2.0; do
+            grep -q "($id)\$" "$f" || { echo "::error::$f has no $id section"; exit 1; }
+          done
+          grep -q "Permission is hereby granted" "$f" || { echo "::error::$f has no MIT text"; exit 1; }
+          wc -l "$f"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: third-party-licenses
+          path: licenses-out/THIRD-PARTY-LICENSES.txt
+          if-no-files-found: error
+          retention-days: 14
+
   # Windows and Linux: build, check that it starts, pack the binary with the
   # licence files. Unsigned. Each runner is native to its architecture.
+  # Linux builds on Ubuntu 22.04 on purpose: a binary needs the glibc it was
+  # linked against or newer, and 22.04's glibc 2.35 also covers Debian 12.
   build:
     name: build (${{ matrix.platform }})
-    needs: prepare
+    needs: [prepare, licenses]
     timeout-minutes: 60
     runs-on: ${{ matrix.os }}
     strategy:
@@ -183,8 +252,8 @@ jobs:
         include:
           - {platform: windows-x64, os: windows-latest, exe: flatcraft.exe, ext: zip}
           - {platform: windows-arm64, os: windows-11-arm, exe: flatcraft.exe, ext: zip}
-          - {platform: linux-x64, os: ubuntu-24.04, exe: flatcraft, ext: tar.gz}
-          - {platform: linux-arm64, os: ubuntu-24.04-arm, exe: flatcraft, ext: tar.gz}
+          - {platform: linux-x64, os: ubuntu-22.04, exe: flatcraft, ext: tar.gz}
+          - {platform: linux-arm64, os: ubuntu-22.04-arm, exe: flatcraft, ext: tar.gz}
     # bash on every OS, so the same script lines run on Windows too.
     defaults:
       run:
@@ -240,6 +309,11 @@ jobs:
       - name: Check that it starts
         run: target/release/"$EXE" --version
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: third-party-licenses
+          path: licenses-out
+
       - name: Pack
         run: |
           set -euo pipefail
@@ -247,6 +321,7 @@ jobs:
           cp "target/release/$EXE" "dist/$NAME/"
           cp LICENSE "dist/$NAME/LICENSE"
           cp assets/licenses/THIRD-PARTY.txt "dist/$NAME/licenses/THIRD-PARTY.txt"
+          cp licenses-out/THIRD-PARTY-LICENSES.txt "dist/$NAME/licenses/THIRD-PARTY-LICENSES.txt"
           cp assets/fonts/OFL.txt "dist/$NAME/licenses/OFL.txt"
           cp assets/icons/LICENSE "dist/$NAME/licenses/LUCIDE-LICENSE"
           cd dist
@@ -277,9 +352,10 @@ jobs:
   # Signing uses a temporary keychain that the last step deletes.
   macos:
     name: build (macos-universal)
-    needs: prepare
+    needs: [prepare, licenses]
     timeout-minutes: 120
     runs-on: macos-26
+    environment: release # the Apple secrets
     env:
       SIGN: ${{ needs.prepare.outputs.sign }}
       DMG: ${{ needs.prepare.outputs.dmg }}
@@ -368,7 +444,14 @@ jobs:
             rm -f "$zip"
           done
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: third-party-licenses
+          path: licenses-out
+
       - name: Make the app
+        env:
+          THIRD_PARTY_LICENSES: licenses-out/THIRD-PARTY-LICENSES.txt
         run: |
           set -euo pipefail
           bash .github/scripts/macos-app.sh universal \
@@ -524,6 +607,7 @@ jobs:
     if: ${{ needs.prepare.outputs.publish == 'true' }}
     timeout-minutes: 10
     runs-on: ubuntu-latest
+    environment: release # the tap token
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       DMG: ${{ needs.prepare.outputs.dmg }}

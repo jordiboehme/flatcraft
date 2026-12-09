@@ -147,7 +147,7 @@ Or download [FlatCraft-macos-universal.dmg](https://github.com/jordiboehme/flatc
 
 **Windows** (x64 or arm64). Download [FlatCraft-windows-x64.zip](https://github.com/jordiboehme/flatcraft/releases/latest/download/FlatCraft-windows-x64.zip) or [FlatCraft-windows-arm64.zip](https://github.com/jordiboehme/flatcraft/releases/latest/download/FlatCraft-windows-arm64.zip). Extract it and start `flatcraft.exe` from the new folder. The Windows builds are not signed, so SmartScreen may warn you: click "More info", then "Run anyway".
 
-**Linux** (x64 or arm64). Download [FlatCraft-linux-x64.tar.gz](https://github.com/jordiboehme/flatcraft/releases/latest/download/FlatCraft-linux-x64.tar.gz) or [FlatCraft-linux-arm64.tar.gz](https://github.com/jordiboehme/flatcraft/releases/latest/download/FlatCraft-linux-arm64.tar.gz). Extract it with `tar -xzf` and start `flatcraft` from the new folder. It needs libxkbcommon, OpenGL (Mesa) and the desktop's file chooser portal for Open and Save. Most desktops have them.
+**Linux** (x64 or arm64). Download [FlatCraft-linux-x64.tar.gz](https://github.com/jordiboehme/flatcraft/releases/latest/download/FlatCraft-linux-x64.tar.gz) or [FlatCraft-linux-arm64.tar.gz](https://github.com/jordiboehme/flatcraft/releases/latest/download/FlatCraft-linux-arm64.tar.gz). Extract it with `tar -xzf` and start `flatcraft` from the new folder. It needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or newer), libxkbcommon, OpenGL (Mesa) and the desktop's file chooser portal for Open and Save. Most desktops have them.
 
 Each file has its SHA-256 in [SHA256SUMS](https://github.com/jordiboehme/flatcraft/releases/latest/download/SHA256SUMS). The licence texts are in the app and in every archive.
 

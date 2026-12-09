@@ -22,6 +22,11 @@
 #   CODESIGN_IDENTITY  the signing identity; "-" (the default) signs ad hoc,
 #                      which needs no certificate and no network
 #   CODESIGN_KEYCHAIN  optional keychain that holds the identity
+#   THIRD_PARTY_LICENSES
+#                      THIRD-PARTY-LICENSES.txt, the full licence texts of
+#                      the crates (cargo-about, see assets/licenses/about.toml).
+#                      The release sets it; without it a local app has only
+#                      the short list THIRD-PARTY.txt
 #
 # It works in the repository root, so relative paths are taken from there.
 set -euo pipefail
@@ -102,6 +107,11 @@ app() {
   # The same licence files as the Windows and Linux archives.
   cp LICENSE "$contents/Resources/licenses/LICENSE"
   cp assets/licenses/THIRD-PARTY.txt "$contents/Resources/licenses/THIRD-PARTY.txt"
+  if [ -n "${THIRD_PARTY_LICENSES:-}" ]; then
+    cp "$THIRD_PARTY_LICENSES" "$contents/Resources/licenses/THIRD-PARTY-LICENSES.txt"
+  else
+    echo "macos-app: THIRD_PARTY_LICENSES is not set, so the app has no full licence texts (fine for a local build)" >&2
+  fi
   cp assets/fonts/OFL.txt "$contents/Resources/licenses/OFL.txt"
   cp assets/icons/LICENSE "$contents/Resources/licenses/LUCIDE-LICENSE"
 

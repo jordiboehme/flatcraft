@@ -7,17 +7,33 @@ The release workflow is `.github/workflows/release.yml`. It has two ways in: a r
 | `FlatCraft-macos-universal.dmg` | macOS 11 or newer, Apple silicon and Intel, signed and notarized | `macos-26` (x86_64 is a cross build) |
 | `FlatCraft-windows-x64.zip` | Windows x64, not signed | `windows-latest` |
 | `FlatCraft-windows-arm64.zip` | Windows arm64, not signed | `windows-11-arm` |
-| `FlatCraft-linux-x64.tar.gz` | Linux x64 | `ubuntu-24.04` |
-| `FlatCraft-linux-arm64.tar.gz` | Linux arm64 | `ubuntu-24.04-arm` |
+| `FlatCraft-linux-x64.tar.gz` | Linux x64, glibc 2.35 or newer | `ubuntu-22.04` |
+| `FlatCraft-linux-arm64.tar.gz` | Linux arm64, glibc 2.35 or newer | `ubuntu-22.04-arm` |
 | `SHA256SUMS` | the SHA-256 of each file above | |
 
-Each archive holds the binary, `LICENSE` and `licenses/` (the third-party list, the IBM Plex font licence and the Lucide icon licence). A tar.gz has them in one folder named after the file. A zip has them at the top, because Windows makes that folder when it extracts. The Mac app has the same files in `Contents/Resources/licenses`.
+Each archive holds the binary, `LICENSE` and `licenses/`:
+
+- `THIRD-PARTY.txt`: the short list of crates with their licences, the same list the About window shows;
+- `THIRD-PARTY-LICENSES.txt`: the full licence texts of every crate, written at release time by cargo-about 0.9.3 (the `licenses` job, configured in `assets/licenses/about.toml` and `about.hbs`);
+- `OFL.txt` and `LUCIDE-LICENSE`: the licences of the IBM Plex fonts and the Lucide icons, which are built into the app.
+
+A tar.gz has them in one folder named after the file. A zip has them at the top, because Windows makes that folder when it extracts. The Mac app has the same files in `Contents/Resources/licenses`.
 
 The asset names carry no version, so the website's links to `releases/latest/download/<name>` always find the newest release (see [site/README.md](site/README.md)). The names are made in one place, the "Asset names" step of the `prepare` job. A name change needs a change on the website too. The Homebrew cask points at the tag's own download path (`releases/download/v<version>/FlatCraft-macos-universal.dmg`), so each cask version keeps its file.
 
 ## Secrets
 
-Repository secrets (Settings > Secrets and variables > Actions). The names are the same as in Crystalline.
+The secrets are environment secrets of the GitHub environment `release` (Settings > Environments > release). Only main and `v*` tags may use that environment. The names are the same as in Crystalline.
+
+Only three jobs declare `environment: release`: `prepare` (it checks that the secrets are there), `macos` (signing and notarization) and `cask` (the tap token). The Windows, Linux, licence and checksum jobs need no secret and run without it.
+
+Set a secret from a terminal; gh asks for the value, or reads it from stdin:
+
+```sh
+gh secret set APPLE_TEAM_ID --env release
+base64 -i cert.p12 | gh secret set APPLE_CERTIFICATE_P12 --env release
+gh secret set APPLE_API_KEY_P8 --env release < AuthKey_XXXXXXXXXX.p8
+```
 
 | Secret | What it holds |
 |---|---|
@@ -86,3 +102,12 @@ open target/macos/FlatCraft.app
 It builds both architectures, merges them with `lipo`, makes `target/macos/FlatCraft.app` and `target/macos/FlatCraft-macos-universal.dmg`. Without `CODESIGN_IDENTITY` it signs ad hoc (`-`): fine on your own Mac, refused by Gatekeeper on others. With `CODESIGN_IDENTITY="Developer ID Application: ..."` it signs for real, with the hardened runtime and a secure timestamp. codesign is tried up to five times, since Apple's timestamp service sometimes fails.
 
 The app does not register the `.flatcraft` document type yet, because FlatCraft does not open a file that Finder hands it. When it learns that, add `CFBundleDocumentTypes` to the Info.plist in the script, with the icon `assets/branding/icon/export/application-x-flatcraft.icns`.
+
+## Windows notes
+
+A release build of `flatcraft.exe` is a Windows GUI program (`windows_subsystem = "windows"` in `crates/flatcraft/src/main.rs`), so a double-click opens no console window. A debug build keeps the console.
+
+- An MCP client starts `flatcraft mcp` with pipes for stdin and stdout. Windows gives a GUI program those pipes like any other program, so the MCP server works the same.
+- Started from a terminal without a redirect, the program attaches to that terminal's console, so `flatcraft --version`, `--help` and the logs show up there. The terminal does not wait for a GUI program, so the prompt may come back before the output.
+
+`crates/flatcraft/build.rs` puts `assets/branding/icon/export/io.github.jordiboehme.flatcraft.ico` into the exe with embed-resource. It runs only when Windows builds for Windows (it needs the Windows SDK's resource compiler); a cross check from Linux or macOS builds without the icon.
