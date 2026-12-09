@@ -115,6 +115,15 @@ pub const ICON_SMALL: f32 = 12.0;
 /// eye with the app bar (see docs/design/ui-rules.md).
 pub const ICON_BAR: f32 = 18.0;
 
+// ---------------------------------------------------------------- graph
+
+/// A mark of the Materials graph that is not a cut of this machine model
+/// (a translated cut): a grid step smaller than [`ICON_SMALL`], the size
+/// of the others.
+pub const GRAPH_MARK_SMALL: f32 = ICON_SMALL - GRID;
+/// The room of an axis of the Materials graph: its tick labels and title.
+pub const GRAPH_AXIS: f32 = 40.0;
+
 // ---------------------------------------------------------------- type
 
 /// Body text: values, labels, rows (egui's Body style).

@@ -134,6 +134,8 @@ pub enum Units {
 /// warning of a clipped suggestion.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Conv {
+    /// The machine model's id ("silhouette-cameo-2"): its start values.
+    pub model: String,
     /// The machine model's short name ("Cameo 2").
     pub short: String,
     pub force: Option<Mapping>,

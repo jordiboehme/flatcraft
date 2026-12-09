@@ -3420,7 +3420,7 @@ const WHEEL_LINES_PER_PAGE: f32 = 10.0;
 
 /// What one scroll event does to the canvas.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Wheel {
+pub(crate) enum Wheel {
     Pan(Vec2),
     Zoom(f32),
 }
@@ -3428,7 +3428,7 @@ enum Wheel {
 /// Scroll events without the zoom modifier: smooth (point) scrolling pans,
 /// line and page steps of a mouse wheel zoom. Events with Cmd or Ctrl are
 /// left to egui's `zoom_delta`.
-fn wheel_events(events: &[egui::Event]) -> Vec<Wheel> {
+pub(crate) fn wheel_events(events: &[egui::Event]) -> Vec<Wheel> {
     events
         .iter()
         .filter_map(|e| match e {

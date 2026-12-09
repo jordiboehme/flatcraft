@@ -377,3 +377,101 @@ pub fn month(ym: &str) -> String {
         _ => ym.to_string(),
     }
 }
+
+/// How a rated cut went, in words: "worked", "too shallow".
+pub fn result_word(r: flatcraft_materials::record::CutResult) -> &'static str {
+    use flatcraft_materials::record::CutResult;
+    match r {
+        CutResult::Worked => "worked",
+        CutResult::TooShallow => "too shallow",
+        CutResult::TooDeep => "too deep",
+        CutResult::Other => "something else",
+    }
+}
+
+/// A day of the cut log ("2026-12-03") for people: "3 Dec 2026".
+/// Anything else shows as it is.
+pub fn day_words(ymd: &str) -> String {
+    let (Some(ym), Some(d)) = (ymd.get(..7), ymd.get(8..10)) else {
+        return ymd.to_string();
+    };
+    let month = month(ym);
+    match d.parse::<u8>() {
+        Ok(d) if month != ym && ymd.len() == 10 && (1..=31).contains(&d) => format!("{d} {month}"),
+        _ => ymd.to_string(),
+    }
+}
+
+// ---------------------------------------------------------------- graph
+
+/// The graph's button that shows everything again.
+pub const FIT_ALL: &str = "Fit all";
+pub const FIT_ALL_HINT: &str = "Zooms and moves the graph so every area and every dot fits in again. Lost in space? This is the way home.";
+/// The graph itself: its accessible name, its card title and card.
+pub const PLOT_NAME: &str = "Materials graph";
+pub const PLOT_TITLE: &str = "Graph";
+pub const PLOT_HINT: &str = "Speed runs across, force goes up in grams. Each shaded area is one type of material: where it and its products cut on this machine. Scroll or pinch to zoom, drag empty space to move around. Click an area or a mark to see its material on the right; right-click the mark of a cut for what you can do with it.";
+/// The card of a type's area.
+pub fn envelope_hint(machine: &str) -> String {
+    format!(
+        "Where this type and its products cut on {machine}: from the forces that work and the speeds of the cuts. Click to see it on the right."
+    )
+}
+/// The axes: titles and cards.
+pub const AXIS_SPEED: &str = "Speed (mm/s)";
+pub const AXIS_SPEED_HINT: &str = "How fast the blade moves, in millimetres per second (mm/s). Slower cuts cleaner in thick or soft material.";
+pub const AXIS_FORCE: &str = "Force (g)";
+pub const AXIS_FORCE_HINT: &str = "How hard the blade presses, in grams (g). The steps up multiply instead of add, so thin paper and thick card both fit on one graph.";
+/// "Cameo 2 force": the machine's own numbers on the right.
+pub fn axis_machine_force(short: &str, word: &str) -> String {
+    format!("{short} {word}")
+}
+pub fn axis_machine_force_hint(short: &str, word: &str) -> String {
+    format!(
+        "The same {word} in the {short}'s own numbers, the ones the job sets. Switch Units to g and mm/s to hide them and compare machines."
+    )
+}
+/// "Cameo 2 speed": the machine's own numbers on the top.
+pub fn axis_machine_speed(short: &str) -> String {
+    format!("{short} speed")
+}
+pub fn axis_machine_speed_hint(short: &str) -> String {
+    format!("The same speed in the {short}'s own numbers, the ones the job sets.")
+}
+/// The labels of the marks.
+pub fn start_here(speed: u8, force: u8, confidence: &str) -> String {
+    format!("Start here: speed {speed}, force {force} · {confidence}")
+}
+pub fn your_setting_mark(speed: u8, force: u8) -> String {
+    format!("Your setting: speed {speed}, force {force}")
+}
+pub fn start_value(speed: u8, force: u8) -> String {
+    format!("Start value: speed {speed}, force {force}")
+}
+/// The cards of the marks that are not cuts.
+pub const START_HERE_TITLE: &str = "Start here";
+pub const START_HERE_HINT: &str = "FlatCraft's suggestion for your next cut, from every rated cut it knows. The ring with a dot is the bullseye.";
+pub const START_VALUE_TITLE: &str = "Start value";
+pub const START_VALUE_HINT: &str = "The value that came with this material for this machine: where FlatCraft starts before any cut is rated.";
+/// More words on a dimmed cut's card.
+pub const POINT_OTHER_POOL: &str =
+    "Dimmed: cut with another blade setting or another number of passes than the suggestion.";
+pub const POINT_HIDDEN: &str =
+    "Dimmed: left out of the suggestion. Right-click to let it count again.";
+/// The legend: what each mark means.
+pub const LEGEND_WORKED: &str = "Worked";
+pub const LEGEND_WORKED_HINT: &str =
+    "A round mark is a cut that went right: through the material, not into the backing.";
+pub const LEGEND_SHALLOW: &str = "Too shallow";
+pub const LEGEND_SHALLOW_HINT: &str =
+    "A cut that did not go through. The triangle points up: this one wanted more force.";
+pub const LEGEND_DEEP: &str = "Too deep";
+pub const LEGEND_DEEP_HINT: &str = "A cut that went into the backing or the mat. The triangle points down: this one wanted less force.";
+pub const LEGEND_OWN: &str = "Yours";
+pub const LEGEND_OWN_HINT: &str = "Filled marks are your own cuts.";
+pub const LEGEND_REPORT: &str = "Report";
+pub const LEGEND_REPORT_HINT: &str = "Outlined marks are cut reports that came with FlatCraft, from the same machine model as yours.";
+pub const LEGEND_TRANSLATED: &str = "Other machine";
+pub const LEGEND_TRANSLATED_HINT: &str = "Small dashed marks were cut on another machine model. Their force came over through grams, so they count a little less.";
+pub const LEGEND_DIM: &str = "Dimmed";
+pub const LEGEND_DIM_HINT: &str = "Grey marks do not shape the suggestion: cut with another blade setting or number of passes, or left out by you.";

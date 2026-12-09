@@ -22,8 +22,13 @@
 //! for the job's values (Use this, Lower / Standard / Higher, Save as my
 //! setting) act only while the active step cuts that material on the
 //! window's machine; "Cut a force ladder" on Home makes a new document.
+//!
+//! The Graph switch shows the [`graph`] in the list's place: every type's
+//! envelope, and the marks of the selected and the pinned material. A
+//! click there selects; nothing on the graph sets a job's values.
 
 mod detail;
+pub mod graph;
 pub mod list;
 pub mod text;
 
@@ -112,6 +117,8 @@ pub struct MaterialsWindowState {
     columns: Vec<Column>,
     /// The notes field of the detail panel.
     notes: Option<NotesEdit>,
+    /// The graph's view and what it drew last frame.
+    graph: graph::GraphState,
     cache: Cache,
 }
 
@@ -125,6 +132,12 @@ struct Cache {
     builds: u64,
     /// The selected material's details.
     detail: Option<DetailData>,
+    /// The graph's envelopes, one per type (mm/s, ln grams), and what
+    /// they were built from (the key's id is empty).
+    envelopes: Option<(DetailKey, Vec<graph::Envelope>)>,
+    /// The pinned material's details for the graph, while it is not the
+    /// selected one.
+    pinned: Option<(DetailKey, Option<Detail>)>,
 }
 
 /// The selected material's details and what they were built from.
@@ -219,6 +232,24 @@ impl MaterialsWindowState {
         self.cache.detail.as_ref()?.detail.as_ref()
     }
 
+    /// The part of the plane the graph shows (tests).
+    #[doc(hidden)]
+    pub fn graph_view(&self) -> Option<graph::PlotView> {
+        self.graph.view
+    }
+
+    /// The marks the graph drew last frame (tests).
+    #[doc(hidden)]
+    pub fn graph_points(&self) -> &[graph::Drawn] {
+        &self.graph.drawn
+    }
+
+    /// The look of each type's envelope last frame, by type id (tests).
+    #[doc(hidden)]
+    pub fn envelope_looks(&self) -> &[(String, graph::Look)] {
+        &self.graph.looks
+    }
+
     /// How often the rows were built (tests: not on every frame).
     #[doc(hidden)]
     pub fn builds(&self) -> u64 {
@@ -262,6 +293,7 @@ fn conv_of(s: &Session, profile_id: &str) -> Option<Conv> {
     let file = s.materials.data.machine(&model)?;
     let force = file.force.as_ref();
     Some(Conv {
+        model: file.id.clone(),
         short: file.short_name().to_string(),
         force: force.and_then(|a| Mapping::force(a).ok()),
         speed: file.speed.as_ref().and_then(|a| Mapping::speed(a).ok()),
@@ -384,19 +416,7 @@ fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
         st.cache.detail = None;
         return;
     };
-    let key = DetailKey {
-        id,
-        materials: s.materials_revision(),
-        profiles: s.profiles.revision(),
-        plotter: s.doc().document.job.plotter_id.clone(),
-        machine: f.machine.clone(),
-        blade: f.machine.as_ref().and_then(|m| s.machine_blade(m)),
-        new_blade_at: f
-            .machine
-            .as_ref()
-            .and_then(|m| s.machines.get(m))
-            .and_then(|m| m.new_blade_at.clone()),
-    };
+    let key = detail_key(s, id, f);
     if st.cache.detail.as_ref().is_some_and(|d| d.key == key) {
         return;
     }
@@ -436,6 +456,102 @@ fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
         linked,
         save_cut_why,
     });
+}
+
+/// What the details of `id` on the window's machine are built from.
+fn detail_key(s: &Session, id: String, f: &Frame) -> DetailKey {
+    DetailKey {
+        id,
+        materials: s.materials_revision(),
+        profiles: s.profiles.revision(),
+        plotter: s.doc().document.job.plotter_id.clone(),
+        machine: f.machine.clone(),
+        blade: f.machine.as_ref().and_then(|m| s.machine_blade(m)),
+        new_blade_at: f
+            .machine
+            .as_ref()
+            .and_then(|m| s.machines.get(m))
+            .and_then(|m| m.new_blade_at.clone()),
+    }
+}
+
+/// Builds the graph's envelopes and the pinned material's details again
+/// when what they come from changed; only while the graph shows (the
+/// envelopes ask for every material's suggestion).
+fn refresh_graph(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
+    if st.view != View::Graph {
+        return;
+    }
+    let key = detail_key(s, String::new(), f);
+    if st.cache.envelopes.as_ref().is_none_or(|(k, _)| *k != key) {
+        let env = materials::envelopes(s, f.machine.as_ref());
+        st.cache.envelopes = Some((key, env));
+    }
+    match st
+        .pinned
+        .clone()
+        .filter(|p| st.selected.as_ref() != Some(p))
+    {
+        None => st.cache.pinned = None,
+        Some(id) => {
+            let key = detail_key(s, id, f);
+            if st.cache.pinned.as_ref().is_none_or(|(k, _)| *k != key) {
+                let d = materials::detail(s, &key.id, f.machine.as_ref()).ok();
+                st.cache.pinned = Some((key, d));
+            }
+        }
+    }
+}
+
+/// The graph view in the rest of `ui`: the selected and the pinned
+/// material's marks over every type's envelope. Returns the material a
+/// click selected.
+fn graph_ui(
+    ui: &mut Ui,
+    st: &mut MaterialsWindowState,
+    f: &Frame,
+    t: &Tokens,
+    out: &mut Vec<Do>,
+) -> Option<String> {
+    let searching = !st.query.trim().is_empty()
+        || st.type_filter.is_some()
+        || st.brand_filter.is_some()
+        || st.shown != Shown::Everything;
+    let matching = searching.then(|| {
+        st.cache
+            .rows
+            .iter()
+            .map(|r| r.type_id.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+    });
+    let mut shown: Vec<&Detail> = Vec::new();
+    if let Some(d) = st.cache.detail.as_ref().and_then(|d| d.detail.as_ref()) {
+        shown.push(d);
+    }
+    if let Some((_, Some(d))) = &st.cache.pinned
+        && st.pinned.as_deref() == Some(d.material.id.as_str())
+    {
+        shown.push(d);
+    }
+    // The envelopes come with the next frame after switching to the
+    // graph: fit the view to them, not to the marks alone.
+    let Some((_, envelopes)) = st.cache.envelopes.as_ref() else {
+        ui.ctx().request_repaint();
+        return None;
+    };
+    let input = graph::Input {
+        envelopes,
+        type_names: &f.types,
+        shown,
+        pinned: st.pinned.as_deref(),
+        matching,
+        conv: st.cache.conv.as_ref(),
+        units: if f.export { Units::GramsMmS } else { st.units },
+        export: f.export,
+        machine: f.machine.as_ref(),
+        machine_name: &f.machine_name,
+    };
+    graph::show(ui, &mut st.graph, &input, t, out)
 }
 
 /// The worked ladder squares of `d` that cannot become the setting for
@@ -1061,6 +1177,9 @@ fn draw(
                     filters(ui, st, f, t);
                     ui.add_space(metrics::SPACE_8);
                     if st.view == View::Graph {
+                        if let Some(id) = graph_ui(ui, st, f, t, &mut out) {
+                            st.selected = Some(id);
+                        }
                         return;
                     }
                     let cols = list::visible_columns(ui.available_width());
@@ -1173,6 +1292,7 @@ impl FlatCraftApp {
             let f = frame(&s, &self.ui.materials);
             refresh(&s, &mut self.ui.materials, &f);
             refresh_detail(&s, &mut self.ui.materials, &f);
+            refresh_graph(&s, &mut self.ui.materials, &f);
             let job = snap.and_then(|snap| job_context(&s, snap.doc_id, snap.active_step));
             let ladder_why = ladder_why(&s, &f, job.as_ref());
             (f, job, ladder_why)

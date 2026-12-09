@@ -743,15 +743,6 @@ fn notes_section(ui: &mut Ui, p: &Panel, notes: &mut Option<NotesEdit>, out: &mu
     );
 }
 
-fn result_word(r: CutResult) -> &'static str {
-    match r {
-        CutResult::Worked => "worked",
-        CutResult::TooShallow => "too shallow",
-        CutResult::TooDeep => "too deep",
-        CutResult::Other => "something else",
-    }
-}
-
 /// One cut as a line: "Your ladder square, 2026-12: worked. Speed 5,
 /// force 10."
 fn cut_line(p: &Panel, c: &CutPoint) -> String {
@@ -769,7 +760,7 @@ fn cut_line(p: &Panel, c: &CutPoint) -> String {
     format!(
         "{who}, {}: {}. Speed {}, force {}{passes}.",
         text::month(&c.month),
-        result_word(c.raw.result),
+        text::result_word(c.raw.result),
         speed_text(p, c.raw.speed, c.mm_s, true),
         force_text(p, c.raw.force, c.grams, true)
     )
