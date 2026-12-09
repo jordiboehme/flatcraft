@@ -1,0 +1,88 @@
+# Making a release
+
+The release workflow is `.github/workflows/release.yml`. It has two ways in: a rehearsal from main and a tag push. Both build the same files on native runners.
+
+| File | Platform | Runner |
+|---|---|---|
+| `FlatCraft-<version>-macos-universal.dmg` | macOS 11 or newer, Apple silicon and Intel, signed and notarized | `macos-26` (x86_64 is a cross build) |
+| `flatcraft-<version>-windows-x64.zip` | Windows x64, not signed | `windows-latest` |
+| `flatcraft-<version>-windows-arm64.zip` | Windows arm64, not signed | `windows-11-arm` |
+| `flatcraft-<version>-linux-x64.tar.gz` | Linux x64 | `ubuntu-24.04` |
+| `flatcraft-<version>-linux-arm64.tar.gz` | Linux arm64 | `ubuntu-24.04-arm` |
+| `SHA256SUMS` | the SHA-256 of each file above | |
+
+Each zip and tar.gz holds one folder with the binary, `LICENSE` and `licenses/` (the third-party list, the IBM Plex font licence and the Lucide icon licence). The Mac app has the same files in `Contents/Resources/licenses`.
+
+The asset names are made in one place, the "Asset names" step of the `prepare` job. The website links to `releases/latest/download/<name>` (see [site/README.md](site/README.md)), so a name change needs a change there too.
+
+## Secrets
+
+Repository secrets (Settings > Secrets and variables > Actions). The names are the same as in Crystalline.
+
+| Secret | What it holds |
+|---|---|
+| `APPLE_CERTIFICATE_P12` | The Developer ID Application certificate with its private key, exported as .p12, base64 encoded (`base64 -i cert.p12`) |
+| `APPLE_CERTIFICATE_PASSWORD` | The password of that .p12 |
+| `APPLE_TEAM_ID` | The Apple team ID (10 characters). The workflow picks the certificate of this team |
+| `APPLE_API_KEY_P8` | An App Store Connect API key for notarytool, the .p8 file as plain PEM text |
+| `APPLE_API_KEY_ID` | The ID of that key |
+| `APPLE_API_ISSUER_ID` | The issuer ID shown above the key list in App Store Connect |
+| `TAP_GITHUB_TOKEN` | A fine-grained token with Contents read and write on `jordiboehme/homebrew-tap` only |
+
+The rules:
+
+- A tag build needs all seven. Without them it stops in the first job, before anything is built.
+- A rehearsal with all six Apple secrets signs and notarizes. Without any of them it builds unsigned files and says so in a notice. Only some of them is an error.
+- A rehearsal never uses the tap token.
+
+## Rehearse
+
+Run it from main. It builds every platform, signs and notarizes the Mac app (when the secrets are set) and keeps the files as artifacts of the run for 14 days. It creates no tag, no release and no tap change.
+
+```sh
+gh workflow run release.yml --ref main
+gh run watch
+```
+
+A run from any other branch fails at once. When `release-notes/v<version>.md` is missing, the rehearsal warns, since a tag would fail there.
+
+To check the Mac app on your own Mac, download the DMG from the run, open it and start FlatCraft. A notarized app opens without a warning. `spctl --assess --type open --context context:primary-signature -v <dmg>` should say "accepted".
+
+## Release
+
+1. Set the version in the root `Cargo.toml` (`[workspace.package]`). Run `cargo build` once, so `Cargo.lock` follows.
+2. Write `release-notes/v<version>.md` (see [release-notes/README.md](../release-notes/README.md)). Its first line is a `# ` heading: the title of the release page. The whole file is the page.
+3. Merge both into main. Rehearse once if anything in the build changed.
+4. Tag the merge commit and push the tag:
+
+   ```sh
+   git switch main && git pull
+   git tag -a v0.1.0 -m v0.1.0
+   git push origin v0.1.0
+   ```
+
+The tag run then:
+
+1. checks that the tag is `v` plus the version in `Cargo.toml`, that the notes file exists and that every secret is set;
+2. builds and packs every platform, signs and notarizes the Mac binaries, the app and the DMG;
+3. writes `SHA256SUMS`;
+4. creates the GitHub release with the notes file as its body;
+5. starts the Pages workflow, so the website shows the new version;
+6. updates `Casks/flatcraft.rb` in `jordiboehme/homebrew-tap` (version, url and sha256).
+
+A failed run can be started again with "Re-run failed jobs". The release step replaces the files of a release that already exists, and the cask step does nothing when the cask is already up to date.
+
+A later fix to the release notes is a commit to the notes file on main. `release-notes.yml` copies it to the release page.
+
+## The Mac app on your own Mac
+
+`.github/scripts/macos-app.sh` makes the app and the DMG. The workflow calls it step by step. On a Mac with both Rust targets (`rustup target add aarch64-apple-darwin x86_64-apple-darwin`) one command does it all:
+
+```sh
+.github/scripts/macos-app.sh all
+open target/macos/FlatCraft.app
+```
+
+It builds both architectures, merges them with `lipo`, makes `target/macos/FlatCraft.app` and `target/macos/FlatCraft-<version>-macos-universal.dmg`. Without `CODESIGN_IDENTITY` it signs ad hoc (`-`): fine on your own Mac, refused by Gatekeeper on others. With `CODESIGN_IDENTITY="Developer ID Application: ..."` it signs for real, with the hardened runtime and a secure timestamp. codesign is tried up to five times, since Apple's timestamp service sometimes fails.
+
+The app does not register the `.flatcraft` document type yet, because FlatCraft does not open a file that Finder hands it. When it learns that, add `CFBundleDocumentTypes` to the Info.plist in the script, with the icon `assets/branding/icon/export/application-x-flatcraft.icns`.

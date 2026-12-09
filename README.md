@@ -133,6 +133,24 @@ It's built in the open, one reviewed task at a time. Star the repo if you want t
 - **Wi-Fi for USB plotters:** a small ESP32 board with FlatCraft firmware plugs into your plotter's USB port and lets FlatCraft cut over Wi-Fi.
 - **Easy install:** a signed app, Homebrew and updates from inside the app.
 
+## Install
+
+Every release has its files on the [releases page](https://github.com/jordiboehme/flatcraft/releases/latest). `<version>` below is the release number, for example `0.1.0`.
+
+**macOS** (Apple silicon and Intel, macOS 11 or newer). With Homebrew:
+
+```sh
+brew install --cask jordiboehme/tap/flatcraft
+```
+
+Or download `FlatCraft-<version>-macos-universal.dmg`, open it and drag FlatCraft onto Applications. The app is signed and notarized by Apple. Homebrew also puts `flatcraft` on your PATH, so `flatcraft mcp` works in a terminal.
+
+**Windows** (x64 or arm64). Download `flatcraft-<version>-windows-x64.zip` or `flatcraft-<version>-windows-arm64.zip`. Extract it and start `flatcraft.exe` from the new folder. The Windows builds are not signed, so SmartScreen may warn you: click "More info", then "Run anyway".
+
+**Linux** (x64 or arm64). Download `flatcraft-<version>-linux-x64.tar.gz` or `flatcraft-<version>-linux-arm64.tar.gz`. Extract it with `tar -xzf` and start `flatcraft` from the new folder. It needs libxkbcommon, OpenGL (Mesa) and the desktop's file chooser portal for Open and Save. Most desktops have them.
+
+Each file has its SHA-256 in `SHA256SUMS` on the same page. The licence texts are in the app and in every archive.
+
 ## Build from source
 
 You need Rust (rustup picks the right version from `rust-toolchain.toml`):
