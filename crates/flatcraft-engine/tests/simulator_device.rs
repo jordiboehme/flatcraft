@@ -211,6 +211,44 @@ fn simulator_send_follows_the_send_gates() {
 }
 
 #[test]
+fn the_simulator_refuses_a_later_step_without_data() {
+    let d = dirs();
+    own_type(&d, "adhesive-vinyl-permanent", "own-mystery-0001", |t| {
+        t[..t.find("[[start]]").unwrap()].to_string()
+    });
+    let mut s = session_with(&d, false);
+    with_square(&mut s);
+    // Step 2 holds a square of a material nothing is known about; step 1,
+    // which is fine, stays the active one.
+    let two = run(&mut s, "steps.add", json!({}))["id"].as_u64().unwrap();
+    let id = run(
+        &mut s,
+        "object.import_svg",
+        json!({ "svg": SQUARE, "name": "second" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "object.set_step",
+        json!({ "ids": [id], "step": two }),
+    );
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "own-mystery-0001", "step": two }),
+    );
+    run(&mut s, "steps.show", json!({ "id": 1, "active": true }));
+    assert_eq!(s.doc().document.active_step().0, 1);
+    let file = s.execute("job.send", json!({}), Origin::User).unwrap_err();
+    assert_eq!(file, CommandError::Refused(NO_DATA.into()));
+    run(&mut s, "job.set_plotter", json!({ "id": SIM }));
+    let sim = s.execute("job.send", json!({}), Origin::User).unwrap_err();
+    assert_eq!(sim, file, "the simulator plays the whole job");
+    assert!(files(d.out.path()).is_empty());
+}
+
+#[test]
 fn the_simulator_plans_exactly_what_its_plotter_would_get() {
     let d = dirs();
     // An own vinyl that starts at speed 3, force 12 on the Cameo 2.

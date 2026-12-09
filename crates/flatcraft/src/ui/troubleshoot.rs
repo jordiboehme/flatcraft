@@ -4,7 +4,7 @@
 //! (`flatcraft_engine::troubleshoot::checklist`), the same that agents get
 //! from `job.troubleshoot`; a button runs exactly its fix's registry
 //! command with its arguments. Speed, force and passes buttons change the
-//! job's overrides, never the material preset, one undo step each.
+//! job's overrides, never the material, one undo step each.
 //!
 //! It opens from the Cut workspace (under the send button) and from the
 //! Help menu, as one of the shared dialogs.
@@ -25,7 +25,7 @@ pub const LABEL: &str = "It didn't cut right...";
 /// The dialog's title.
 pub const TITLE: &str = "It didn't cut right?";
 /// The card of the button that opens the helper.
-pub const OPEN_HINT: &str = "Tell FlatCraft what went wrong with a cut, and get a list of what to check, in order. Buttons in the list change only this document (speed, force, passes, cut order, mirror), never the material preset, and Undo takes each one back. Cut the test is different: it adds the peel test and sends only that test to your machine. A plotter cuts it, File Output writes it as a file, and the simulator plays only whole jobs, so pick another machine first.";
+pub const OPEN_HINT: &str = "Tell FlatCraft what went wrong with a cut, and get a list of what to check, in order. Buttons in the list change only this document (speed, force, passes, cut order, mirror), never the material itself, and Undo takes each one back. Cut the test is different: it adds the peel test and sends only that test to your machine. A plotter cuts it, File Output writes it as a file, and the simulator plays only whole jobs, so pick another machine first.";
 /// The line under the title.
 pub const ASK: &str = "What happened? Pick the closest.";
 /// Shown before a symptom is picked.
@@ -307,6 +307,6 @@ fn blocked_card(check: Check, label: &str) -> String {
         Check::LastGood => {
             "Sets this job's speed, force and passes to those of your last good cut.".into()
         }
-        _ => "Changes this job's setting. Only this job changes, not the material preset.".into(),
+        _ => "Changes this job's setting. Only this job changes, not the material.".into(),
     }
 }

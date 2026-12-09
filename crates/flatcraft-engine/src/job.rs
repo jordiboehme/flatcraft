@@ -2305,10 +2305,22 @@ pub(crate) fn simulator_prepare(
     {
         return Err(CommandError::Refused(reason));
     }
-    // The simulator plays what the plotter would get: a material nothing
-    // is known about is refused as a send to the plotter refuses it.
+    // The simulator plays the whole job, as the plotter would get it: a
+    // step it cuts whose material nothing is known about is refused as a
+    // freeze refuses it (the steps that hold something to cut, hidden
+    // ones too; else the first step, which says why).
     let doc = &s.doc().document;
-    if let Some(step) = doc.job.step(doc.active_step()) {
+    let left = crate::offset::links::left_out(doc);
+    let holds = |step: &flatcraft_core::document::Step| {
+        doc.objects.iter().any(|o| {
+            o.step == step.id && o.bridge.is_none() && crate::offset::links::is_cut(o, &left)
+        })
+    };
+    let mut cut: Vec<_> = doc.job.steps.iter().filter(|st| holds(st)).collect();
+    if cut.is_empty() {
+        cut.push(doc.job.primary());
+    }
+    for step in cut {
         crate::materials::refuse_no_data(step, &s.resolve_material(step, plotter, None)?)?;
     }
     let input = crate::simulate::snapshot(s, None, crate::simulate::SimGrid::Device)?;

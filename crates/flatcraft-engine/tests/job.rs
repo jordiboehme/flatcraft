@@ -1458,6 +1458,23 @@ mod materials_db {
         let e = s.execute("job.send", json!({}), Origin::User).unwrap_err();
         assert_eq!(e, CommandError::Refused(NO_DATA.into()));
         assert!(files(d.out.path()).is_empty(), "nothing was written");
+        // An export machine needs no values: the other app sets them.
+        let mut m = Machines::load(d.config.path());
+        let cricut = m.add(
+            &flatcraft_device::PresetInfo {
+                id: "cricut-design-space-svg".into(),
+                name: "Cricut".into(),
+                system: true,
+                inherits: None,
+                simulator: false,
+                developer: false,
+                import_hint: None,
+            },
+            true,
+        );
+        let export = m.list.iter().find(|x| x.id == cricut).unwrap().clone();
+        let job = freeze(&s, s.doc().id(), &export, None, None).unwrap();
+        assert_eq!(job.steps[0].source, ValueSource::NoMachine);
         // A pen draws whatever the material.
         let id = s.doc().document.job.primary().id.0;
         run(&mut s, "steps.set", json!({ "id": id, "tool": "pen" }));

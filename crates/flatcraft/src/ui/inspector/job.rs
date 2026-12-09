@@ -1118,7 +1118,7 @@ fn preset_notes(ui: &mut Ui, heading: &str, preset: &str, notes: Option<&str>, t
 }
 
 /// Advanced: the blade depth, the overcut and track enhancing of the
-/// material. They show here; they are changed in the material preset.
+/// material. They show here; they come from the material database.
 fn advanced(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
     let summary = match &snap.material {
         Some(m) => {

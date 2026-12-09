@@ -1,5 +1,5 @@
-//! The Settings window: one frame for the app preferences and the plotter,
-//! material and mat presets. It opens from the Settings button and the
+//! The Settings window: one frame for the app preferences and the plotter
+//! and mat presets. It opens from the Settings button and the
 //! Settings menu item (Cmd+,).
 //!
 //! - The header has the title, a search field (Cmd+F, Ctrl+F elsewhere)

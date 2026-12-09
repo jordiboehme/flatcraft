@@ -1698,7 +1698,7 @@ pub struct Snapshot {
     /// Set when the document's mat is gone and the plotter's first mat is
     /// used instead.
     pub mat_warning: Option<String>,
-    /// Why the plotter or material preset cannot be used (a bad value).
+    /// Why the plotter preset cannot be used (a bad value).
     pub profile_problem: Option<String>,
     pub auto_reload: bool,
     /// The ribbon actions pinned as buttons (preference ids).
