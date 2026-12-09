@@ -19,7 +19,7 @@ pub const MACHINE_HINT: &str = "The machine the settings are for. Each machine c
 /// The search field's accessible name and the text it shows while empty.
 pub const SEARCH: &str = "Search materials";
 pub const SEARCH_PLACEHOLDER: &str = "Search brands, products, types...";
-pub const SEARCH_HINT: &str = "Finds a material by brand, product, type, other names, region or datasheet number. Upper and lower case and accents do not matter, so oracal, 651 and vinyle all work.";
+pub const SEARCH_HINT: &str = "Finds a material by brand, product, type, other names, region or datasheet number. Upper and lower case and accents do not matter, so ORACAL, oracal and 651 all work.";
 pub const TYPE: &str = "Type";
 pub const ALL_TYPES: &str = "All types";
 pub const TYPE_HINT: &str = "Shows one type of material and its products only. A type is a kind of material, like permanent adhesive vinyl; a product is one brand's roll or sheet of it.";
@@ -41,7 +41,9 @@ pub const STARTING_ONLY_HINT: &str = "Shows the materials nobody has rated a cut
 pub const UNITS: &str = "Units";
 pub const UNITS_HINT: &str =
     "Your machine's own numbers, or grams and mm/s to compare across machines.";
-pub const UNITS_EXPORT_WHY: &str = "FlatCraft does not know this app's force numbers yet. Set the force in the other app; the grams here tell you how hard to push.";
+/// The card of an empty value cell on such a machine.
+pub const EXPORT_NO_VALUES: &str = UNITS_EXPORT_WHY;
+pub const UNITS_EXPORT_WHY: &str = "This machine cuts from its own app, so FlatCraft has no speed or force values for it. Pick a machine FlatCraft cuts with to see them.";
 /// The Units choice in grams and mm/s.
 pub const GRAMS: &str = "g and mm/s";
 /// The Units choice in the machine's numbers when the machine has no
@@ -62,11 +64,11 @@ pub const COL_MAT_TACK: &str = "Mat tack";
 pub const BRAND_COL_HINT: &str =
     "Who makes it. \"Any\" is the type itself, a good start for any brand of that kind.";
 pub const PRODUCT_COL_HINT: &str =
-    "The product's name, as it is printed on the roll or the pack. Empty for a type.";
+    "The product's name, as it is printed on the roll or the pack. A dash for a type.";
 pub const TYPE_COL_HINT: &str = "The kind of material. A product borrows its starting values from its type until cuts of its own say more.";
 pub const YOUR_SETTING_COL_HINT: &str = "Speed, force and passes you saved after a cut that worked on this machine. FlatCraft uses them before its own suggestion.";
 pub const SUGGESTS_COL_HINT: &str = "Speed, force and passes FlatCraft suggests for this machine, learned from every rated cut. A warning mark means the machine cannot quite get there: hover it to see why.";
-pub const BLADE_COL_HINT: &str = "The blade setting: how far the blade sticks out of its cap. Higher numbers are for thicker material. Empty when no number is named.";
+pub const BLADE_COL_HINT: &str = "The blade setting: how far the blade sticks out of its cap. Higher numbers are for thicker material. A dash when no number is named.";
 pub const CONFIDENCE_COL_HINT: &str = "How sure FlatCraft is about its suggestion. Starting guess means no rated cuts yet; A few cuts, Well tested and Dialled in mean more and more cuts agree.";
 pub const THICKNESS_COL_HINT: &str = "How thick the material is, in micrometres (µm, a thousandth of a millimetre). Everyday vinyl is about 70 µm.";
 pub const BACKING_COL_HINT: &str =
@@ -95,8 +97,7 @@ pub const ROW_HINT: &str =
 pub const ROW_HINT_HOME: &str = "Click to see its details on the right. Open a project first to use it in a job: then a double-click or Enter does it.";
 
 /// The list when nothing matches.
-pub const NO_ROWS: &str =
-    "Nothing matches. Try fewer letters, or pick Everything and All to see the whole list.";
+pub const NO_ROWS: &str = "Nothing matches. Try fewer letters, or pick Everything, All types and All to see the whole list.";
 /// The detail panel with nothing selected.
 pub const PICK_ONE: &str = "Pick a material to see where it cuts best.";
 
@@ -114,15 +115,21 @@ pub fn footer(types: usize, products: usize, reports: usize, own: usize) -> Stri
 
 /// The last entry of every material picker and its card.
 pub const BROWSE: &str = "Browse materials...";
-pub const BROWSE_HINT: &str = "Opens the Materials window: every material with its best settings for your machine, to search, compare and pick from.";
+pub const BROWSE_HINT: &str = "Opens the Materials window: every material with its best settings for your machine, to search and compare. A double-click there puts a material into the job you have open.";
 /// The Layers button on the Job card's material row.
 pub const OPEN_IN: &str = "Open in Materials";
 pub const OPEN_IN_HINT: &str = "Opens this material in the Materials window: your setting, what FlatCraft suggests, how sure it is, and the other materials next to it.";
 /// The row in Settings and its button.
 pub const SETTINGS_ROW_HINT: &str = "Opens the Materials window: every material with your settings and FlatCraft's suggestions for your machine. Your own materials are made there too.";
-pub const SETTINGS_OPEN: &str = "Open...";
-/// The accessible name of that button (the page has other "Open..." ones).
-pub const SETTINGS_OPEN_NAME: &str = "Open the Materials window";
+pub const SETTINGS_OPEN: &str = "Open Materials...";
 /// The button on the troubleshooter's force item.
 pub const TROUBLESHOOT_OPEN: &str = "Open Materials";
 pub const TROUBLESHOOT_OPEN_HINT: &str = "Opens this material in the Materials window: the force FlatCraft suggests for your machine, how sure it is, and what worked for you before. Your job changes only when you pick something there.";
+
+/// The notice after a row was put into the job.
+pub fn used(name: &str) -> String {
+    format!("{name} is in the job now. Locked and loaded.")
+}
+
+/// Search words the search card names; each finds rows (tested).
+pub const SEARCH_EXAMPLES: [&str; 3] = ["ORACAL", "oracal", "651"];

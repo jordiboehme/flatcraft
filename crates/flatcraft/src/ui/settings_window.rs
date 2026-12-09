@@ -1759,7 +1759,6 @@ fn cutting(
         });
         row_ui(ui, cx, "materials", |ui| {
             let r = ui.button(super::materials_window::text::SETTINGS_OPEN);
-            set_name(ui, &r, super::materials_window::text::SETTINGS_OPEN_NAME);
             if r.clicked() {
                 actions.push(Action::OpenMaterials { select: None });
             }

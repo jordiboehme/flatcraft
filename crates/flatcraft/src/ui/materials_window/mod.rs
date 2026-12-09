@@ -120,16 +120,24 @@ struct Key {
     profiles: u64,
     /// The active document's plotter: the machine a `None` machine means.
     plotter: String,
+    /// The blade in the machine now: "Your setting" is per blade.
+    blade: Option<String>,
     query: RowQuery,
     sort: Option<(Column, bool)>,
 }
 
 impl MaterialsWindowState {
     /// Opens the window; `select` picks that material and scrolls to it.
+    /// The search and the filters are cleared then, so the material shows
+    /// in the list and in the detail panel.
     pub fn show(&mut self, select: Option<String>) {
         self.open = true;
         self.keys_taken = false;
         if select.is_some() {
+            self.query.clear();
+            self.type_filter = None;
+            self.brand_filter = None;
+            self.shown = Shown::Everything;
             self.selected = select;
             self.scroll_to_selected = true;
         }
@@ -287,6 +295,7 @@ fn refresh(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
         materials: s.materials_revision(),
         profiles: s.profiles.revision(),
         plotter: s.doc().document.job.plotter_id.clone(),
+        blade: f.machine.as_ref().and_then(|m| s.machine_blade(m)),
         query,
         sort: st.sort,
     };
@@ -528,8 +537,10 @@ fn heads(ui: &mut Ui, st: &mut MaterialsWindowState, cols: &[Column], t: &Tokens
                     ));
                 }
                 if r.clicked() {
+                    // Up, down, then back to the grouped order.
                     st.sort = match st.sort {
-                        Some((by, reverse)) if by == c => Some((c, !reverse)),
+                        Some((by, false)) if by == c => Some((c, true)),
+                        Some((by, true)) if by == c => None,
                         _ => Some((c, false)),
                     };
                 }
@@ -558,6 +569,7 @@ fn row_ui(
     conv: Option<&Conv>,
     selected: bool,
     home: bool,
+    export: bool,
     t: &Tokens,
 ) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
@@ -596,8 +608,16 @@ fn row_ui(
                         _ => t.text_dim,
                     };
                     let shown = list::cell(row, c, units, conv);
-                    let ink = if shown == text::NONE { t.text_dim } else { ink };
-                    label(ui, RichText::new(shown).color(ink));
+                    let none = shown == text::NONE;
+                    let ink = if none { t.text_dim } else { ink };
+                    let l = label(ui, RichText::new(shown).color(ink));
+                    let value = matches!(
+                        c,
+                        Column::YourSetting | Column::Suggests | Column::Blade | Column::Confidence
+                    );
+                    if export && none && value {
+                        card(&l, c.label(), text::EXPORT_NO_VALUES, None, false);
+                    }
                     let badge = match c {
                         Column::Product => row.own && row.product.is_some(),
                         Column::Type => row.own && row.product.is_none(),
@@ -826,7 +846,17 @@ fn draw(
                             let on = st.selected.as_deref() == Some(row.id.as_str());
                             let r = ui
                                 .push_id(&row.id, |ui| {
-                                    row_ui(ui, row, cols, units, conv.as_ref(), on, home, t)
+                                    row_ui(
+                                        ui,
+                                        row,
+                                        cols,
+                                        units,
+                                        conv.as_ref(),
+                                        on,
+                                        home,
+                                        f.export,
+                                        t,
+                                    )
                                 })
                                 .inner;
                             if r.clicked() {
@@ -908,6 +938,17 @@ impl FlatCraftApp {
                             "job.set_material",
                             json!({ "id": id, "step": snap.active_step.0 }),
                         ));
+                        let name = self
+                            .ui
+                            .materials
+                            .cache
+                            .rows
+                            .iter()
+                            .find(|r| r.id == id)
+                            .map_or(id.clone(), |r| {
+                                r.product.clone().unwrap_or_else(|| r.type_name.clone())
+                            });
+                        actions.push(Action::Info(text::used(&name)));
                     }
                 }
                 // Task 6 opens the New material form.

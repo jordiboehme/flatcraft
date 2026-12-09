@@ -149,7 +149,7 @@ fn the_window_opens_from_each_entry_point() {
     h.run_plan();
     h.get_by_role_and_label(Role::Tab, "Cutting").click();
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, text::SETTINGS_OPEN_NAME)
+    h.get_by_role_and_label(Role::Button, text::SETTINGS_OPEN)
         .click();
     h.run_plan();
     assert!(is_open(&h), "Settings");
@@ -269,6 +269,12 @@ fn clicking_a_header_sorts_and_again_reverses() {
     reversed.reverse();
     assert_eq!(named_down, reversed);
     assert!(down[..6].iter().all(|p| p != text::NONE), "still last");
+    // A third click goes back to the grouped order.
+    h.get_by_role_and_label(Role::Button, text::COL_PRODUCT)
+        .click();
+    h.run_plan();
+    assert_eq!(st(&h).sort, None);
+    assert_eq!(st(&h).shown_ids(), engine_ids(&s, RowQuery::default()));
 }
 
 #[test]
@@ -282,6 +288,18 @@ fn typing_in_search_filters_the_rows() {
         st(&h).shown_ids(),
         ["orafol-oracal-651-eu", "orafol-oracal-651-us"]
     );
+    // The search card's examples find rows.
+    for word in text::SEARCH_EXAMPLES {
+        assert!(text::SEARCH_HINT.contains(word), "{word}");
+        let found = engine_ids(
+            &s,
+            RowQuery {
+                query: word.into(),
+                ..RowQuery::default()
+            },
+        );
+        assert!(!found.is_empty(), "{word} finds nothing");
+    }
     // Typing in the field never uses a row: Enter stays the field's.
     h.key_press(egui::Key::Enter);
     h.run_plan();
@@ -439,6 +457,100 @@ fn the_units_switch_is_dimmed_for_an_export_machine() {
         st(&h).cell_text("copy-paper", Column::Suggests).as_deref(),
         Some(text::NONE)
     );
+    // The dimmed switch and the empty value cells say why, plainly.
+    assert_eq!(text::EXPORT_NO_VALUES, text::UNITS_EXPORT_WHY);
+    assert!(text::UNITS_EXPORT_WHY.contains("cuts from its own app"));
+    assert!(text::UNITS_EXPORT_WHY.contains("Pick a machine FlatCraft cuts with"));
+    assert!(!text::UNITS_EXPORT_WHY.contains("grams"));
+    h.ctx
+        .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    h.get_by_role_and_label(Role::Button, text::GRAMS).hover();
+    h.run_plan();
+    assert!(shows(&h, "cuts from its own app"), "the dimmed card");
+}
+
+/// True when some node's label or value contains `text` (a hover card).
+fn shows(h: &AppHarness, text: &str) -> bool {
+    h.root().children_recursive().any(|n| {
+        let a = n.accesskit_node();
+        a.label().is_some_and(|l| l.contains(text)) || a.value().is_some_and(|v| v.contains(text))
+    })
+}
+
+#[test]
+fn opening_on_a_material_clears_what_hides_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    select_none(&s);
+    to_prepare(&mut h);
+    h.run_plan();
+    open(&mut h);
+    search(&mut h, "651");
+    st_mut(&mut h).shown = Shown::HasMySetting;
+    st_mut(&mut h).brand_filter = Some("ORAFOL".into());
+    h.run_plan();
+    close(&mut h);
+    let material = s
+        .lock()
+        .unwrap()
+        .doc()
+        .document
+        .job
+        .primary()
+        .material_id
+        .clone();
+    assert!(!st(&h).shown_ids().contains(&material), "hidden first");
+    h.get_by_role_and_label(Role::Button, text::OPEN_IN).click();
+    h.run_plan();
+    assert_eq!(st(&h).selected.as_deref(), Some(material.as_str()));
+    assert!(st(&h).shown_ids().contains(&material), "listed");
+    assert!(st(&h).query.is_empty());
+    assert_eq!(st(&h).shown, Shown::Everything);
+    // The detail panel shows it, not "Pick a material...".
+    assert!(h.query_by_label(text::PICK_ONE).is_none());
+    let name = st(&h).cell_text(&material, Column::Type).unwrap();
+    assert!(h.query_all_by_label(&name).count() >= 2, "row and details");
+}
+
+#[test]
+fn a_blade_change_builds_the_rows_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let machine = file_output(&s);
+    s.lock()
+        .unwrap()
+        .save_as_my_setting(
+            "copy-paper",
+            &machine,
+            CutValues {
+                speed: 5,
+                force: 10,
+                passes: 1,
+                blade_depth: None,
+            },
+        )
+        .unwrap();
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    assert_eq!(
+        st(&h)
+            .cell_text("copy-paper", Column::YourSetting)
+            .as_deref(),
+        Some("5 · 10 · 1")
+    );
+    let builds = st(&h).builds();
+    // Another blade in the machine (no revision of the material data):
+    // the setting was made with the other one, so it does not count.
+    s.lock().unwrap().machines.list[0].blade = Some("another-blade".into());
+    h.run_plan();
+    assert!(st(&h).builds() > builds);
+    assert_eq!(
+        st(&h)
+            .cell_text("copy-paper", Column::YourSetting)
+            .as_deref(),
+        Some(text::NONE)
+    );
 }
 
 fn disabled_button(h: &AppHarness, name: &str) -> bool {
@@ -525,6 +637,15 @@ fn enter_on_a_row_uses_it_in_this_job() {
         .clone();
     assert_eq!(step, "vellum");
     assert_eq!(undo_len(&s), before + 1, "one undo step");
+    // A short notice says so.
+    assert!(
+        app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text == text::used("Vellum")),
+        "the notice"
+    );
 
     // On Home there is no document: Enter does nothing.
     app_mut(&mut h).ui.workspace = Workspace::Home;

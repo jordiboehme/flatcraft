@@ -90,7 +90,7 @@ const REACHABLE: [(&str, &[&str]); 27] = [
     ("machines", &[flatcraft::ui::manage_machines::OPEN]),
     (
         "materials",
-        &[flatcraft::ui::materials_window::text::SETTINGS_OPEN_NAME],
+        &[flatcraft::ui::materials_window::text::SETTINGS_OPEN],
     ),
     ("keyboard_start", &[settings_window::KEYBOARD_START]),
     ("allow_agent_cuts", &["Allow agents to start cuts"]),
