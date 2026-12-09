@@ -793,11 +793,13 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
                         ui.label(RichText::new(empty).color(t.text_dim));
                         return;
                     }
+                    // No room between rows, set before `show_rows`: it
+                    // counts a row as ROW_H plus this spacing.
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     egui::ScrollArea::vertical()
                         .id_salt("flatcraft-jobs-rows")
                         .auto_shrink([false, false])
                         .show_rows(ui, ROW_H, shown.len(), |ui, range| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
                             for &i in &shown[range] {
                                 let row = &st.rows[i];
                                 ui.push_id(&row.key, |ui| {

@@ -703,6 +703,38 @@ fn an_entry_without_its_end_is_not_done() {
     );
 }
 
+/// A long list draws as many rows as fit: no blank room under the last
+/// row while more rows follow.
+#[test]
+fn a_long_list_draws_as_many_rows_as_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = plain_window(&dir, |a| a);
+    let names: Vec<String> = (0..60).map(|i| format!("Sticker {i:02}")).collect();
+    for (i, name) in names.iter().enumerate() {
+        let date = format!("2026-11-01T10:{:02}:00Z", 59 - i);
+        log(
+            &dir,
+            &entry(&format!("e{i}"), name, Target::Usb, JobEnd::Done, &date),
+        );
+    }
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    let drawn: Vec<f32> = names
+        .iter()
+        .filter_map(|n| in_window(&h, None, n).first().map(|x| x.rect().center().y))
+        .collect();
+    assert!(drawn.len() < names.len(), "the list scrolls");
+    // The last drawn row reaches the list's bottom edge, inside the
+    // window's padding.
+    let last = drawn.iter().copied().fold(f32::MIN, f32::max) + jw::ROW_H / 2.0;
+    let bottom = window_rect(&h).bottom() - flatcraft::ui::metrics::WINDOW_PAD;
+    assert!(
+        last >= bottom,
+        "{} rows drawn, the last ends at {last}, the list at {bottom}",
+        drawn.len()
+    );
+}
+
 #[test]
 fn test_jobs_have_no_rate() {
     let dir = tempfile::tempdir().unwrap();

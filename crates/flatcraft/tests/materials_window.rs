@@ -690,10 +690,7 @@ fn opening_on_a_row_scrolls_it_to_the_top() {
     assert!(rows.len() < ids.len(), "the list scrolls: {rows:?}");
     let name = st(&h).detail().expect("details").material.display_name();
     let top = &rows[0];
-    assert!(
-        top.0.starts_with(&name),
-        "{name} is the top row: {rows:?}"
-    );
+    assert!(top.0.starts_with(&name), "{name} is the top row: {rows:?}");
 }
 
 #[test]
