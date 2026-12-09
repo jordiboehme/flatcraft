@@ -40,7 +40,7 @@ One Rust app. No account, no cloud, no subscription. Where we're going, we don't
 
 ## Status
 
-Early. Nothing to download yet, but you can build it.
+Early. 0.1.0 is the first release.
 
 FlatCraft 0.1.0 prepares every job up to the blade: import, arrange, pick a machine and a material, check the cut and play it on a knife simulator first. The simulator grades the job. A plotter that steers the knife itself (the Cameo 2 with `FC18`) gets no grade of its own, so FlatCraft shows the grade with its own correction next to it. The job goes to File Output, byte for byte what the plotter would get, or out as a file for your cutter's own app: Cricut Design Space, Silhouette Studio or ScanNCut. Cutting over USB comes next.
 
@@ -131,7 +131,6 @@ It's built in the open, one reviewed task at a time. Star the repo if you want t
 - **Cutting over USB** on a real plotter, the Silhouette Cameo 2 first, plus a calibration and mat assistant that measures your mat's grid for you.
 - **Know your blade:** a test cut assistant that finds your blade's real offset, and a short alignment stroke before each job, so the first cut starts as clean as the last.
 - **Wi-Fi for USB plotters:** a small ESP32 board with FlatCraft firmware plugs into your plotter's USB port and lets FlatCraft cut over Wi-Fi.
-- **Easy install:** a signed app, Homebrew and updates from inside the app.
 
 ## Install
 
