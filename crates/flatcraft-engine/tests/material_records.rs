@@ -1249,6 +1249,38 @@ fn a_re_rated_ladder_keeps_its_saved_square_counted_once() {
     assert_eq!(after.counts.own, before.counts.own, "counted once");
 }
 
+/// The rest of a step that cut a force ladder (the pattern's other lines)
+/// is rated in the ladder's grid, never with the two questions: the
+/// dialog never asks about it, and the engine refuses it too.
+#[test]
+fn the_rest_of_a_ladder_step_takes_no_two_questions() {
+    let d = dirs();
+    let mut s = ladder_session(&d);
+    let (mut e, first) = cut_a_ladder(&mut s, None, false);
+    // The same job with the pattern's other lines in a step before the
+    // runs, as a pattern with more than the ladder cuts it.
+    let mut rest = e.steps[first as usize].clone();
+    rest.ladder = None;
+    e.steps.insert(first as usize, rest);
+    e.id = "with-the-rest".into();
+    cutlog::append(d.config.path(), &e).unwrap();
+    assert!(e.of_a_ladder(first as usize));
+    let block = answer(first, Through::Yes, Some(Backing::No));
+    assert_eq!(
+        s.record_rating(&e.id, &[block], "", false),
+        Err(materials::LADDER_STEP_NOT_RATED.into())
+    );
+    assert!(records(&s).is_empty(), "nothing saved");
+    // Its runs are rated in the grid, from the first one.
+    s.record_ladder(
+        &e.id,
+        first + 1,
+        &[(e.steps[first as usize + 1].force, Some(CutResult::Worked))],
+        "",
+    )
+    .unwrap();
+}
+
 /// A re-rated ladder keeps its record id, but its cut list can change.
 /// A square left out of the fit stays left out, at its new place, and a
 /// square that is skipped now takes its hide with it.

@@ -262,18 +262,13 @@ impl RatingDialog {
             if step.tool != Tool::Blade {
                 continue;
             }
-            if let Some(ladder) = step.ladder {
-                let first = i == 0
-                    || !(entry.steps[i - 1].ladder == Some(ladder)
-                        && entry.steps[i - 1].step_id == step.step_id);
-                if !first {
+            if step.ladder.is_some() {
+                let runs = entry.ladder_runs(i);
+                if runs.is_empty() {
                     continue;
                 }
-                let mut squares: Vec<(u8, Option<CutResult>)> = entry.steps[i..]
-                    .iter()
-                    .take_while(|r| r.ladder == Some(ladder) && r.step_id == step.step_id)
-                    .map(|r| (r.force, None))
-                    .collect();
+                let mut squares: Vec<(u8, Option<CutResult>)> =
+                    entry.steps[runs].iter().map(|r| (r.force, None)).collect();
                 if let Some(r) = earlier(index, RecordOrigin::Ladder) {
                     for c in &r.record.cut {
                         if let Some(q) = squares.iter_mut().find(|q| q.0 == c.force) {

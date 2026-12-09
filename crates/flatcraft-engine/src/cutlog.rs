@@ -304,13 +304,29 @@ impl CutEntry {
         let Some(step) = self.steps.get(index) else {
             return false;
         };
-        step.ladder.is_some()
-            || step.step_id.is_some_and(|id| {
-                self.steps
-                    .iter()
-                    .any(|s| s.ladder.is_some() && s.step_id == Some(id))
-            })
+        step.ladder.is_some() || self.steps.iter().any(|s| same_ladder(s, step.step_id))
     }
+
+    /// The runs of the force ladder whose first run is the step at
+    /// `index`: the indexes in `steps` of it and the runs that follow it
+    /// of the same ladder and the same document step. Empty when that
+    /// step is no ladder run or not its ladder's first.
+    pub fn ladder_runs(&self, index: usize) -> std::ops::Range<usize> {
+        let Some(first) = self.steps.get(index).filter(|s| s.ladder.is_some()) else {
+            return index..index;
+        };
+        let same = |s: &LoggedStep| s.ladder == first.ladder && s.step_id == first.step_id;
+        if index > 0 && same(&self.steps[index - 1]) {
+            return index..index;
+        }
+        let n = self.steps[index..].iter().take_while(|s| same(s)).count();
+        index..index + n
+    }
+}
+
+/// `s` is a run of a force ladder cut by the document step `step_id`.
+fn same_ladder(s: &LoggedStep, step_id: Option<u32>) -> bool {
+    s.ladder.is_some() && step_id.is_some() && s.step_id == step_id
 }
 
 impl CutLog {
@@ -542,15 +558,8 @@ pub fn read(config_dir: &Path) -> CutLog {
             note: String::new(),
         });
         let runs = log.entries.iter().find(|e| e.id == entry).map(|e| {
-            let first = e.steps.get(step as usize);
-            e.steps
-                .iter()
-                .enumerate()
-                .skip(step as usize)
-                .take_while(|(_, s)| {
-                    first.is_some_and(|f| s.ladder.is_some() && s.step_id == f.step_id)
-                })
-                .map(|(i, s)| (i as u32, s.force))
+            e.ladder_runs(step as usize)
+                .map(|i| (i as u32, e.steps[i].force))
                 .collect::<Vec<_>>()
         });
         for c in &r.record.cut {

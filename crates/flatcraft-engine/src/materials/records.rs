@@ -195,6 +195,11 @@ pub enum NarrowWhy {
 /// Why "Narrow it down" has nothing to add.
 pub const NOTHING_TO_NARROW: &str = "There is nothing to narrow down yet. That needs a rated force ladder, a range that is still wide, and no ladder with step 1 at that edge yet.";
 
+/// Why a step of a force ladder (a run, or the rest of the step that cut
+/// it) does not take the two questions.
+pub const LADDER_STEP_NOT_RATED: &str =
+    "This step is part of a force ladder. Rate it square by square in the ladder's grid.";
+
 /// Why only a worked cut can be the person's setting.
 pub const SETTING_NEEDS_WORKED: &str =
     "Only a cut that worked can be your setting. Leave the tick off for this one.";
@@ -721,8 +726,8 @@ impl Session {
             if step.tool != Tool::Blade {
                 return Err(cutlog::PEN_NOT_RATED.into());
             }
-            if step.ladder.is_some() {
-                return Err("This step is a run of a force ladder: rate its squares.".into());
+            if e.of_a_ladder(b.step as usize) {
+                return Err(LADDER_STEP_NOT_RATED.into());
             }
             if let Some(blade) = &step.blade {
                 check_depth(&self.materials.data, blade, b.blade_depth)?;
@@ -858,17 +863,13 @@ impl Session {
             .steps
             .get(run as usize)
             .ok_or_else(|| format!("This cut has no step {}.", run + 1))?;
-        let Some(ladder) = first.ladder else {
+        if first.ladder.is_none() {
             return Err("This step is not a run of a force ladder.".into());
-        };
-        let same = |s: &LoggedStep| s.ladder == Some(ladder) && s.step_id == first.step_id;
-        if run > 0 && same(&e.steps[run as usize - 1]) {
+        }
+        let runs = &e.steps[e.ladder_runs(run as usize)];
+        if runs.is_empty() {
             return Err("Rate a force ladder from its first run.".into());
         }
-        let runs: Vec<&LoggedStep> = e.steps[run as usize..]
-            .iter()
-            .take_while(|s| same(s))
-            .collect();
         let mut line = self.entry_record(
             &e,
             first,
