@@ -876,10 +876,17 @@ fn locked<T>(
     result
 }
 
-/// Appends one line under the log lock. A last line that a crash left
-/// without its line end gets one first, so the new line stays readable. A
-/// large log is compacted first ([`compact`]).
+/// Appends one line ([`append_lines`]).
 fn append_line(config_dir: &Path, line: &Line) -> std::io::Result<()> {
+    append_lines(config_dir, std::slice::from_ref(line))
+}
+
+/// Appends `lines` under the log lock, in one write, so a write that fails
+/// keeps none of them whole (a torn last line is skipped when the log is
+/// read). A last line that a crash left without its line end gets one
+/// first, so the new lines stay readable. A large log is compacted first
+/// ([`compact`]).
+fn append_lines(config_dir: &Path, lines: &[Line]) -> std::io::Result<()> {
     std::fs::create_dir_all(config_dir)?;
     let file = path(config_dir);
     locked(config_dir, |lock| {
@@ -899,8 +906,10 @@ fn append_line(config_dir: &Path, line: &Line) -> std::io::Result<()> {
                 text.push('\n');
             }
         }
-        text.push_str(&serde_json::to_string(line).map_err(std::io::Error::other)?);
-        text.push('\n');
+        for line in lines {
+            text.push_str(&serde_json::to_string(line).map_err(std::io::Error::other)?);
+            text.push('\n');
+        }
         f.write_all(text.as_bytes())?;
         f.sync_data()
     })
@@ -911,17 +920,18 @@ pub fn append(config_dir: &Path, entry: &CutEntry) -> std::io::Result<()> {
     append_line(config_dir, &Line::Cut(Box::new(entry.clone())))
 }
 
-/// Appends an own result line. Not reachable from the command registry:
-/// only the person rates cuts and records results, in the window
-/// ([`crate::session::Session::record_rating`] and its kin).
-pub(crate) fn append_result(config_dir: &Path, rec: &OwnRecord) -> std::io::Result<()> {
-    append_line(
-        config_dir,
-        &Line::Result {
+/// Appends own result lines, all in one write. Not reachable from the
+/// command registry: only the person rates cuts and records results, in
+/// the window ([`crate::session::Session::record_rating`] and its kin).
+pub(crate) fn append_results(config_dir: &Path, recs: &[OwnRecord]) -> std::io::Result<()> {
+    let lines: Vec<Line> = recs
+        .iter()
+        .map(|rec| Line::Result {
             record: Box::new(rec.record.clone()),
             local: Box::new(rec.local.clone()),
-        },
-    )
+        })
+        .collect();
+    append_lines(config_dir, &lines)
 }
 
 /// Appends the removal of the own result with this `local.id`

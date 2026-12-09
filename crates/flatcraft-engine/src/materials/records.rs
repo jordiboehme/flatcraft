@@ -320,17 +320,11 @@ impl Session {
             .ok_or_else(|| format!("There is no material \"{id}\" on this computer."))
     }
 
-    /// Appends `lines` to the cut log, stopping at the first that fails.
-    /// The next read sees them either way: "Your setting" and the fit
-    /// follow, and Prepare plans again.
+    /// Appends `lines` to the cut log in one write: all of them or none.
+    /// The next read sees them: "Your setting" and the fit follow, and
+    /// Prepare plans again.
     fn append_results(&mut self, lines: &[OwnRecord]) -> Result<(), String> {
-        let mut result = Ok(());
-        for line in lines {
-            result = cutlog::append_result(&self.config_dir, line);
-            if result.is_err() {
-                break;
-            }
-        }
+        let result = cutlog::append_results(&self.config_dir, lines);
         self.note_result_lines();
         result.map_err(|e| format!("The cut log could not be written: {e}"))
     }
