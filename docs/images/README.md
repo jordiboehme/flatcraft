@@ -45,8 +45,9 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
   setting and FlatCraft's suggestion. The Materials shots and the `materials` slot load the
   shipped material data with three cut reports and add a few own cuts (`tests/common/materials.rs`),
   so the list has a setting and the graph has marks. The rating shot sends its job to File Output
-  first and then sets File Output to ask, so no temp folder shows under Send. The days in these
-  shots are the day of the run.
+  first and then sets File Output to ask, so no temp folder shows under Send. Every cut in the cut log of these
+  shots is moved to 3 Dec 2026 (`common::materials::pin_days`), so a run on another day gives
+  the same pictures.
 - The animated website shots are made in frames. The test `site_animations` brings the window
   into one state after the other (a distance step, a click, a pointer step of a drag) and takes one frame of
   each, once the window holds still, like a still shot. There are no timing tricks: the motion comes
@@ -100,7 +101,7 @@ README and to this table.
 | `machines` | The Machines panel, as `machines.png` |
 | `trace` | The Trace dialog on the rocket with its preview |
 | `weeding` | The iron-on shirt sample in Cut with a weed box and weed lines |
-| `materials` | An 800 x 500 crop of the Materials window's top that ends where the details begin: the filters and the list, copy paper picked with your setting |
+| `materials` | An 800 x 500 point crop of the Materials window from its top left corner, rendered at 2x (1600 x 1000 pixels): the filters and the list sorted by Your setting, copy paper picked with its setting in the first row |
 | `sample-gift-tags`, `sample-iron-on-shirt`, `sample-stencil` | The samples in Prepare |
 | `text` | "Hello" in IBM Plex Sans SemiBold at 30 mm, cut as an Outline, and below it the same word drawn as a Centre line, selected, so its letters show faint and the Text section is open. The shots use the shipped fonts and one test font only, never this computer's |
 | `steps` | A sticker sheet in two steps on permanent adhesive vinyl: step 1 "Kiss cut" (blade setting 3) holds the planet (drawn by the test) and the traced rocket, step 2 "Cut through" (blade setting 6, with a note) holds their projections with a 3 mm outline around them. Step 2 is active, so its borders lie on top and step 1 is dimmed. Nothing is selected, so the right panel shows the step's settings |

@@ -245,6 +245,7 @@ fn prepare(theme: Theme, out: Out) {
             SaveFrom::Job { force_typed: true },
         )
         .unwrap();
+    common::materials::pin_days(&s);
     let mut h = harness(&dir, s);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     put(&mut h, out, theme);
@@ -462,6 +463,7 @@ fn materials_window(theme: Theme, select: &str) -> (tempfile::TempDir, AppHarnes
         json!({ "id": common::materials::PAPER }),
     );
     common::materials::own_cuts(&s);
+    common::materials::pin_days(&s);
     let path = dir.path().join("Rocket tags.flatcraft");
     run(&s, "project.save", json!({ "path": path }));
     let mut h = harness(&dir, s);
@@ -485,17 +487,45 @@ fn materials_list(theme: Theme, name: &str) {
     save(&mut h, name);
 }
 
-/// The website's `materials` slot: an 800 x 500 crop of the window's top
-/// that ends where the details begin, so the list shows whole and a strip
-/// of the window's edge shows on the left.
+/// The website's `materials` slot: an 800 x 500 point crop of the window
+/// from its top left corner, rendered at 2x (1600 x 1000 pixels). The
+/// list is sorted by Your setting, so copy paper with its setting is the
+/// first row.
 fn materials_card(theme: Theme) {
     let (_dir, mut h) = materials_window(theme, common::materials::PAPER);
+    // The column header: the leftmost button of that name.
+    h.query_all_by_role_and_label(Role::Button, mw_text::COL_YOUR_SETTING)
+        .min_by(|a, b| a.rect().min.x.total_cmp(&b.rect().min.x))
+        .expect("the Your setting column")
+        .click();
+    settle(&mut h);
+    // The list opened at copy paper's old row; the wheel takes it to the
+    // top, where copy paper is now.
     let window = app(&h).ui.materials.rect.expect("the window is open");
-    let right = (window.max.x - flatcraft::ui::metrics::RIGHT_PANEL_W).round();
-    let crop = egui::Rect::from_min_size(
-        egui::pos2(right - CARD[0], window.min.y.round()),
-        egui::vec2(CARD[0], CARD[1]),
-    );
+    h.hover_at(window.min + egui::vec2(200.0, 400.0));
+    for _ in 0..20 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 2000.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    settle(&mut h);
+    h.event(egui::Event::PointerGone);
+    // A zoom of 2 halves the points of the screen in the frame it starts.
+    // The next frame sets the size in points back, so the layout stays and
+    // every point gets 2 x 2 pixels.
+    h.set_pixels_per_point(2.0);
+    settle(&mut h);
+    h.set_size(egui::vec2(
+        WINDOW[0] + 2.0 * MARGIN as f32,
+        WINDOW[1] + 2.0 * MARGIN as f32,
+    ));
+    settle(&mut h);
+    let window = app(&h).ui.materials.rect.expect("the window is open");
+    let crop = egui::Rect::from_min_size(window.min.round(), egui::vec2(CARD[0], CARD[1]));
     save_site_crop(&mut h, "materials", theme, crop);
 }
 
@@ -514,7 +544,7 @@ fn materials_graph(theme: Theme, name: &str) {
 
 /// "How did it go?" after a job of a sticker on permanent vinyl and a
 /// force ladder of copy paper: the two questions answered for the
-/// sticker, three squares of the ladder rated.
+/// sticker, four squares of the ladder rated.
 fn rating(theme: Theme, name: &str) {
     let dir = tempfile::tempdir().unwrap();
     let s = shot_session(&dir, theme);
@@ -531,8 +561,9 @@ fn rating(theme: Theme, name: &str) {
     );
     run(&s, "job.send", json!({}));
     // The job is done; File Output asks from now on, so the line under
-    // Send names no temp folder.
+    // Send names no temp folder. The cut seems to be from one fixed day.
     file_output_asks(&s);
+    common::materials::pin_days(&s);
     let entry = s.lock().unwrap().cut_log().entries.last().unwrap().clone();
     let d = RatingDialog::about(&entry, &s.lock().unwrap()).expect("the cut can be rated");
     let forces: Vec<u8> = d.ladders[0].squares.iter().map(|q| q.0).collect();
@@ -2218,11 +2249,17 @@ fn save_site_crop(h: &mut AppHarness, name: &str, theme: Theme, crop: egui::Rect
         _ => "light",
     };
     let (w, ht, raw) = steady(h);
-    let x0 = crop.min.x as u32;
-    let y0 = crop.min.y as u32;
-    let (cw, ch) = (crop.width() as u32, crop.height() as u32);
+    // Pixels per point: 2 for a harness set to 2x.
+    let scale = (w as f32 / (WINDOW[0] + 2.0 * MARGIN as f32)).round();
+    let x0 = (crop.min.x * scale) as u32;
+    let y0 = (crop.min.y * scale) as u32;
+    let (cw, ch) = (
+        (crop.width() * scale) as u32,
+        (crop.height() * scale) as u32,
+    );
+    let m = MARGIN * scale as u32;
     assert!(
-        x0 >= MARGIN && y0 >= MARGIN && x0 + cw <= w - MARGIN && y0 + ch <= ht - MARGIN,
+        x0 >= m && y0 >= m && x0 + cw <= w - m && y0 + ch <= ht - m,
         "the crop {crop:?} leaves the window"
     );
     let mut data = Vec::with_capacity((cw * ch * 4) as usize);

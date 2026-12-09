@@ -2805,6 +2805,23 @@ fn all_texts(h: &AppHarness) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
+/// How often each text shows now (a mark's card repeats the mark's name).
+fn text_counts(h: &AppHarness) -> std::collections::BTreeMap<String, usize> {
+    let mut counts = std::collections::BTreeMap::new();
+    for n in h.root().children_recursive() {
+        let a = n.accesskit_node();
+        let t = if a.role() == Role::Label {
+            a.value()
+        } else {
+            a.label()
+        };
+        if let Some(t) = t {
+            *counts.entry(t).or_insert(0) += 1;
+        }
+    }
+    counts
+}
+
 /// Moves the pointer to an empty corner and waits until no card is left,
 /// so the next card can only come from the next hovered control.
 fn clear_hover(h: &mut AppHarness) -> std::collections::BTreeSet<String> {
@@ -2872,17 +2889,25 @@ fn walk(h: &mut AppHarness, anchor: &str, marks: bool) -> Walk {
             continue;
         };
         h.hover_at(at);
-        // A mark of the graph is named by its own sentence, and its card
-        // repeats it under a short title: then the title is the new text.
-        let named_by_a_sentence = sentence(&c.label);
+        // A mark of the graph has a card that names it: its title is the
+        // head of the mark's name ("Start value", "Your setting"), or, for a
+        // rated cut, "Rated cut" over the cut's own line, which then shows
+        // once more than before. Any other control shows a new sentence.
+        let mark = c.role == Role::Image;
+        let counted = text_counts(h);
         let shown = (0..20).any(|_| {
             h.run_plan();
-            let now = all_texts(h);
-            let mut new = now.difference(&before).peekable();
-            if named_by_a_sentence {
-                new.peek().is_some()
+            if mark {
+                let now = text_counts(h);
+                let more = |t: &str| {
+                    now.get(t).copied().unwrap_or(0) > counted.get(t).copied().unwrap_or(0)
+                };
+                let titled = now
+                    .keys()
+                    .any(|t| more(t) && t != &c.label && c.label.starts_with(&format!("{t}:")));
+                titled || (more(text::CUT_TITLE) && more(&c.label))
             } else {
-                new.any(|t| sentence(t))
+                all_texts(h).difference(&before).any(|t| sentence(t))
             }
         });
         if !shown {

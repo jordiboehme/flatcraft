@@ -24,7 +24,7 @@ const REPORTS: [(&str, &str); 3] = [
          machine = \"silhouette-cameo-2\"\nmapping = \"2026-11-30\"\n\
          blade = \"silhouette-ratchet\"\nblade_depth = 1\ncut_intent = \"kiss\"\n\
          date = \"2026-11\"\norigin = \"ladder\"\n\n\
-         [[cut]]\nspeed = 6\nforce = 6\npasses = 1\nresult = \"too_shallow\"\n\n\
+         [[cut]]\nspeed = 6\nforce = 8\npasses = 1\nresult = \"too_shallow\"\n\n\
          [[cut]]\nspeed = 6\nforce = 10\npasses = 1\nresult = \"worked\"\n\n\
          [[cut]]\nspeed = 6\nforce = 11\npasses = 1\nresult = \"worked\"\n\n\
          [[cut]]\nspeed = 6\nforce = 15\npasses = 1\nresult = \"too_deep\"\n",
@@ -115,12 +115,14 @@ pub fn add(
 
 /// Own cuts of copy paper (too shallow, two that worked, then speed 5 and
 /// force 11 saved as the setting) and of ORACAL 651 (EU) (one that worked,
-/// one too deep), all on File Output.
+/// one too deep), all on File Output. The reports and cuts of ORACAL 651
+/// move its suggestion off its start value, so the two marks do not sit
+/// on one spot.
 pub fn own_cuts(s: &SharedSession) {
     add(s, PAPER, 2, 7, Through::No, None);
     add(s, PAPER, 2, 10, Through::Yes, None);
     add(s, PAPER, 2, 11, Through::Yes, None);
-    add(s, VINYL_651, 1, 9, Through::Yes, Some(Backing::No));
+    add(s, VINYL_651, 1, 10, Through::Yes, Some(Backing::No));
     add(s, VINYL_651, 1, 13, Through::Yes, Some(Backing::Yes));
     let machine = file_output(s);
     s.lock()
@@ -137,4 +139,24 @@ pub fn own_cuts(s: &SharedSession) {
             SaveFrom::Job { force_typed: true },
         )
         .unwrap();
+}
+
+/// The day every cut in the shots seems to be from.
+pub const SHOT_DAY: &str = "2026-12-03";
+
+/// Moves every cut and setting of today in the cut log to [`SHOT_DAY`]
+/// (and this month's records to its month), so the README shots read
+/// the same on any day they are made. Only the file changes; the session
+/// reads it again because its size stays and its time moves.
+pub fn pin_days(s: &SharedSession) {
+    let path = {
+        let g = s.lock().unwrap();
+        flatcraft_engine::cutlog::path(&g.config_dir)
+    };
+    let now = flatcraft_engine::cutlog::now();
+    let (today, month) = (&now[..10], &now[..7]);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let pinned = text.replace(today, SHOT_DAY).replace(month, &SHOT_DAY[..7]);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&path, pinned).unwrap();
 }
