@@ -34,7 +34,11 @@ fn sent_once_with_clock() -> (
     import_square(&s);
     s.lock()
         .unwrap()
-        .execute("job.set_material", json!({ "id": "vinyl" }), Origin::User)
+        .execute(
+            "job.set_material",
+            json!({ "id": "adhesive-vinyl-permanent" }),
+            Origin::User,
+        )
         .unwrap();
     let now = Arc::new(Mutex::new(Instant::now()));
     let clock = now.clone();
@@ -68,7 +72,7 @@ fn in_dialog<'a>(h: &'a AppHarness, label: &'a str) -> egui_kittest::Node<'a> {
 /// The label of the Job card's button for the newest unrated cut.
 fn rate_button(dir: &tempfile::TempDir) -> String {
     let log = cutlog::read(dir.path());
-    outcome::rate_label(log.to_rate("vinyl").unwrap())
+    outcome::rate_label(log.to_rate("adhesive-vinyl-permanent").unwrap())
 }
 
 /// Clicks the rate button `label` in the Material list, scrolled into
@@ -94,7 +98,7 @@ fn a_file_output_send_is_logged_and_asks_nothing() {
     let (dir, _s, mut h) = sent_once();
     let log = cutlog::read(dir.path());
     assert_eq!(log.entries.len(), 1);
-    assert_eq!(log.entries[0].material_id, "vinyl");
+    assert_eq!(log.entries[0].material_id, "adhesive-vinyl-permanent");
     assert!(!dialog_open(&h), "no question after File Output");
     assert!(app(&h).ui.outcome.is_none());
 

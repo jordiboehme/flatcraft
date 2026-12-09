@@ -6,7 +6,7 @@ use flatcraft_core::document::{
 use flatcraft_core::project::{self, ProjectError};
 
 fn doc() -> Document {
-    Document::new(JobSettings::single("cameo2", "cardstock", "a4"))
+    Document::new(JobSettings::single("cameo2", "cardstock-light", "a4"))
 }
 
 #[test]
@@ -55,14 +55,14 @@ fn svg() -> Source {
 
 #[test]
 fn new_step_copies_the_active_steps_settings() {
-    let mut job = JobSettings::single("cameo2", "vinyl", "a4");
+    let mut job = JobSettings::single("cameo2", "adhesive-vinyl-permanent", "a4");
     job.primary_mut().force = Some(12);
     job.primary_mut().blade_setting = Some(3);
     job.primary_mut().note = "keep".into();
     let step = job.new_step(StepId(1));
     assert_eq!(step.id, StepId(2));
     assert_eq!(step.name, "Step 2");
-    assert_eq!(step.material_id, "vinyl");
+    assert_eq!(step.material_id, "adhesive-vinyl-permanent");
     assert_eq!(step.force, Some(12));
     assert_eq!(step.blade_setting, Some(3));
     assert_eq!(step.tool, Tool::Blade);
@@ -74,9 +74,9 @@ fn new_step_copies_the_active_steps_settings() {
 
 #[test]
 fn next_colour_skips_used_colours() {
-    let mut job = JobSettings::single("cameo2", "vinyl", "a4");
+    let mut job = JobSettings::single("cameo2", "adhesive-vinyl-permanent", "a4");
     for (id, colour) in [(2, 1), (3, 3)] {
-        let mut s = Step::new(StepId(id), format!("Step {id}"), "vinyl");
+        let mut s = Step::new(StepId(id), format!("Step {id}"), "adhesive-vinyl-permanent");
         s.colour = StepColour(colour);
         job.steps.push(s);
     }
@@ -87,8 +87,9 @@ fn next_colour_skips_used_colours() {
 
 #[test]
 fn step_names_fill_the_smallest_gap() {
-    let mut job = JobSettings::single("cameo2", "vinyl", "a4");
-    job.steps.push(Step::new(StepId(2), "Step 3", "vinyl"));
+    let mut job = JobSettings::single("cameo2", "adhesive-vinyl-permanent", "a4");
+    job.steps
+        .push(Step::new(StepId(2), "Step 3", "adhesive-vinyl-permanent"));
     assert_eq!(job.new_step(StepId(1)).name, "Step 2");
     assert_eq!(job.new_step(StepId(1)).id, StepId(3));
 }
@@ -150,7 +151,7 @@ fn an_unknown_active_step_falls_back_to_the_first_step() {
 #[test]
 fn new_objects_go_into_the_active_step() {
     let mut doc = doc();
-    let mut two = Step::new(StepId(2), "Step 2", "cardstock");
+    let mut two = Step::new(StepId(2), "Step 2", "cardstock-light");
     two.colour = StepColour(1);
     doc.job.steps.push(two);
     doc.step_view.active = StepId(2);

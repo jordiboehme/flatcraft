@@ -3,7 +3,7 @@ use flatcraft_core::document::{Document, JobSettings, Source};
 use flatcraft_core::project::{self, Archive};
 
 fn job() -> JobSettings {
-    JobSettings::single("cameo2", "cardstock", "a4")
+    JobSettings::single("cameo2", "cardstock-light", "a4")
 }
 
 #[test]

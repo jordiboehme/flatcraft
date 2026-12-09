@@ -153,13 +153,15 @@ impl std::fmt::Debug for PlanWorker {
     }
 }
 
-/// The document, its revision and the profiles' revision the times of
-/// the steps are worked out for.
-pub type EstimateKey = (u64, u64, u64);
+/// The document, its revision, the profiles' revision and the materials
+/// revision (`Session::materials_revision`: a new setting changes the
+/// speed) the times of the steps are worked out for.
+pub type EstimateKey = (u64, u64, u64, u64);
 
 /// What the flip of a cut is worked out from: the document, its revision
-/// (the mirror answer is in it), the profiles' revision and the plotter.
-pub type FlipKey = (u64, u64, u64, String);
+/// (the mirror answer is in it), the profiles' revision, the materials
+/// revision (which materials are cut from the back) and the plotter.
+pub type FlipKey = (u64, u64, u64, u64, String);
 
 /// The input of every step of one document state, in cut order, for the
 /// time of each step ([`Estimates`]).
@@ -1356,7 +1358,12 @@ fn export_machine(snap: &Snapshot) -> bool {
 /// time; a click makes that step active, so its plan shows. Under it the
 /// time of the whole job.
 fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
-    let key = (snap.doc_id, snap.doc_rev, snap.profiles_rev);
+    let key = (
+        snap.doc_id,
+        snap.doc_rev,
+        snap.profiles_rev,
+        snap.materials_rev,
+    );
     let times = st.estimates.of(key);
     let time_of = |id: u32| -> StepTime {
         times
@@ -1768,7 +1775,7 @@ pub fn guide_link_card(setting: GuideSetting) -> String {
     let name = setting.name();
     if setting.in_material() {
         format!(
-            "Opens your material in Settings, where you change its {name} for good. Raise or lower it in small steps and cut the test again. To try a value for this job only, use the Material group of the Cut bar."
+            "Changes your material's {name} for good. Raise or lower it in small steps and cut the test again. To try a value for this job only, use the Material group of the Cut bar."
         )
     } else {
         format!(
@@ -1784,7 +1791,11 @@ fn guide_link_why(
     material: Option<&str>,
 ) -> Option<&'static str> {
     if setting.in_material() {
-        material.is_none().then_some(NO_MATERIAL)
+        Some(if material.is_none() {
+            NO_MATERIAL
+        } else {
+            super::cut_bar::MATERIAL_EDIT_LATER
+        })
     } else {
         snap.plotter.is_none().then_some(NO_PLOTTER)
     }
@@ -1832,7 +1843,7 @@ fn sheet_material(snap: &Snapshot, step: Option<u32>) -> Option<String> {
         Some(s) => s.material_id.clone(),
         None => return snap.material.as_ref().map(|m| m.id.clone()),
     };
-    snap.materials.iter().any(|m| m.id == id).then_some(id)
+    snap.material_cards.iter().any(|m| m.id == id).then_some(id)
 }
 
 /// "How to read this test": every test of the sheet in the job, with its
@@ -1885,13 +1896,12 @@ fn guide_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
                         .inner;
                     super::groups::card(&r, &label, &guide_link_card(line.setting), why, false);
                     if r.clicked() {
-                        let target = if line.setting.in_material() {
-                            material.clone().map(Action::EditMaterial)
-                        } else {
-                            snap.plotter
-                                .as_ref()
-                                .map(|p| Action::EditPlotter(p.id.clone()))
-                        };
+                        // A material link is dimmed (see `guide_link_why`).
+                        let target = snap
+                            .plotter
+                            .as_ref()
+                            .filter(|_| !line.setting.in_material())
+                            .map(|p| Action::EditPlotter(p.id.clone()));
                         actions.extend(target);
                     }
                 }
@@ -2206,7 +2216,12 @@ fn other_steps(st: &CutState, snap: &Snapshot) -> Others {
     if !snap.several_steps() {
         return Others::Nothing;
     }
-    let key = (snap.doc_id, snap.doc_rev, snap.profiles_rev);
+    let key = (
+        snap.doc_id,
+        snap.doc_rev,
+        snap.profiles_rev,
+        snap.materials_rev,
+    );
     let Some(times) = st.estimates.of(key) else {
         return Others::Unknown;
     };
@@ -3101,7 +3116,12 @@ fn cut_canvas(
         canvas::draw_pattern_numbers(&painter, snap, &view, t, true, None, |_| None);
     }
     if !sim_view && snap.several_steps() {
-        let key = (snap.doc_id, snap.doc_rev, snap.profiles_rev);
+        let key = (
+            snap.doc_id,
+            snap.doc_rev,
+            snap.profiles_rev,
+            snap.materials_rev,
+        );
         let inks = step_inks(snap, t, mat_rgb);
         for plan in st.estimates.other_plans(key, snap.active_step.0) {
             draw_step_lines(

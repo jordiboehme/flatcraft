@@ -351,7 +351,7 @@ fn another_selection_or_workspace_cancels_and_clicks_select_nothing() {
 
 #[test]
 fn hovering_tells_the_shape_from_the_sheet_and_a_letter_with_a_hole_explains_its_middle() {
-    for (material, backing) in [("vinyl", true), ("copy-paper", false)] {
+    for (material, backing) in [("adhesive-vinyl-permanent", true), ("copy-paper", false)] {
         let dir = tempfile::tempdir().unwrap();
         let s = session(&dir);
         run(&s, "job.set_material", json!({ "id": material }));

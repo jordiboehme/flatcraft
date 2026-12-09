@@ -129,7 +129,7 @@ fn default_ladder_stays_inside() {
 
 #[test]
 fn pattern_round_trips_in_project_json() {
-    let mut doc = Document::new(JobSettings::single("cameo2", "cardstock", "a4"));
+    let mut doc = Document::new(JobSettings::single("cameo2", "cardstock-light", "a4"));
     let id = doc.add(
         "Test pattern".into(),
         Source::Svg {
@@ -214,7 +214,7 @@ fn keys_and_ladder_round_trip_in_json() {
 #[test]
 fn a_project_with_a_broken_pattern_is_refused() {
     use flatcraft_core::project::{self, ProjectError};
-    let mut doc = Document::new(JobSettings::single("cameo2", "cardstock", "a4"));
+    let mut doc = Document::new(JobSettings::single("cameo2", "cardstock-light", "a4"));
     let id = doc.add(
         "Test pattern".into(),
         Source::Svg {

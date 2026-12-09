@@ -256,7 +256,7 @@ fn run_state(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandEr
             .map(|(o, b)| object_json(o, b, &links, &fonts, cut.as_deref()))
             .collect::<Vec<_>>(),
         "groups": groups_json(&st.document),
-        "steps": super::steps::steps_json(&st.document, &s.profiles),
+        "steps": super::steps::steps_json(s, &st.document),
         "selection": ids_json(&selection),
         "job": {
             "plotter_id": job.plotter_id,

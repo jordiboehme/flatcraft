@@ -64,7 +64,7 @@ fn test_machine(s: &SharedSession) -> MachineId {
     g.machines = fresh;
     drop(g);
     run(s, "job.set_plotter", json!({ "id": "test-machine" }));
-    run(s, "job.set_material", json!({ "id": "cardstock" }));
+    run(s, "job.set_material", json!({ "id": "cardstock-light" }));
     id.unwrap()
 }
 
@@ -225,7 +225,7 @@ fn entry(id: &str, document: &str, target: Target, end: JobEnd, date: &str) -> C
         path: None,
         plotter_id: "silhouette-cameo-2".into(),
         plotter: "Silhouette Cameo 2".into(),
-        material_id: "vinyl".into(),
+        material_id: "adhesive-vinyl-permanent".into(),
         material: "Adhesive vinyl".into(),
         mat_id: "standard".into(),
         mat: "Standard mat".into(),

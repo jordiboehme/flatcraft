@@ -1,6 +1,8 @@
 //! The job runner: queues per machine, steps, the start check, stop and
 //! failures, with scripted transports.
 
+mod common;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
@@ -800,14 +802,14 @@ fn the_first_check_compares_with_what_the_machine_remembers() {
             let bench = m.list.iter_mut().find(|m| m.name == "Bench").unwrap();
             let r = &mut bench.remembered;
             r.tool = Some(Tool::Pen);
-            r.material_id = Some("vinyl".into());
+            r.material_id = Some("adhesive-vinyl-permanent".into());
             r.mat_id = Some("mat-12x24".into());
         },
         true,
     );
     b.s.doc_mut().document.job.primary_mut().material_id = "copy-paper".into();
-    let vinyl = b.s.profiles.material("vinyl").unwrap().name;
-    let paper = b.s.profiles.material("copy-paper").unwrap().name;
+    let vinyl = common::resolved(&b.s, "adhesive-vinyl-permanent").name;
+    let paper = common::resolved(&b.s, "copy-paper").name;
     let id = b.submit("Bench", "rocket");
     let check = b.wait_waiting(id);
     // The machine remembers another mat: it comes out for this one.
@@ -1212,14 +1214,14 @@ fn record_states(b: &Bench, id: JobId) -> Arc<Mutex<Vec<JobState>>> {
 fn pause_card_lists_hand_actions_in_order() {
     let mut b = bench();
     b.s.doc_mut().document.job.primary_mut().tool = Tool::Pen;
-    let vinyl = b.s.profiles.material("vinyl").unwrap().name;
+    let vinyl = common::resolved(&b.s, "adhesive-vinyl-permanent").name;
     let mut two = b.blade_step(2, "Cut");
-    two.material_id = "vinyl".into();
+    two.material_id = "adhesive-vinyl-permanent".into();
     two.blade_setting = Some(3);
     two.note = "Weed the art and put on transfer tape.".into();
     b.push_step(two);
     let mut three = b.blade_step(3, "Deep cut");
-    three.material_id = "vinyl".into();
+    three.material_id = "adhesive-vinyl-permanent".into();
     three.blade_setting = Some(6);
     b.push_step(three);
     let id = b.submit("Bench", "sticker");
@@ -1252,14 +1254,13 @@ fn pause_card_lists_hand_actions_in_order() {
 fn an_unloaded_mat_is_a_hand_action() {
     let mut b = bench();
     b.s.doc_mut().document.job.primary_mut().mat_stays_loaded = false;
-    let other = b.s.profiles.material("vinyl").unwrap().name;
+    let other = common::resolved(&b.s, "adhesive-vinyl-permanent").name;
     let first =
-        b.s.profiles
-            .material(&b.s.doc().document.job.primary().material_id.clone())
+        b.s.resolve_step(&b.s.doc().document, b.s.doc().document.job.primary())
             .unwrap()
             .name;
     let mut two = b.blade_step(2, "Paper");
-    two.material_id = "vinyl".into();
+    two.material_id = "adhesive-vinyl-permanent".into();
     two.blade_setting = Some(4);
     b.push_step(two);
     let id = b.submit("Bench", "swap");

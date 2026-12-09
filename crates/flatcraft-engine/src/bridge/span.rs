@@ -859,7 +859,7 @@ pub(crate) mod tests {
     }
 
     fn doc() -> Document {
-        Document::new(JobSettings::single("cameo2", "cardstock", "a4"))
+        Document::new(JobSettings::single("cameo2", "cardstock-light", "a4"))
     }
 
     fn built(doc: &Document) -> (Vec<JobObject>, std::sync::Arc<CutGeometry>) {

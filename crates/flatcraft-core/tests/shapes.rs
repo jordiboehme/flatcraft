@@ -374,7 +374,7 @@ fn same_values_takes_two_damaged_numbers_as_one() {
 #[test]
 fn share_link_groups_gives_every_member_the_lead_s_edits_with_its_basis() {
     use flatcraft_core::document::{Document, GroupId, JobSettings, Source};
-    let mut doc = Document::new(JobSettings::single("cameo2", "cardstock", "a4"));
+    let mut doc = Document::new(JobSettings::single("cameo2", "cardstock-light", "a4"));
     let source = Source::Svg {
         name: "a.svg".into(),
         bytes: b"<svg/>".to_vec().into(),

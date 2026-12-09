@@ -1027,6 +1027,13 @@ impl Session {
                 self.default_media(&self.prefs.default_plotter),
             );
             j.primary_mut().strategy = self.prefs.default_strategy;
+            // The type and the name let another computer fall back to the
+            // type when it does not have this material.
+            if let Ok(m) =
+                crate::commands::profiles::material_label(self, &self.prefs.default_material)
+            {
+                crate::commands::profiles::put_label(j.primary_mut(), &m);
+            }
             j
         }))
     }
@@ -1089,8 +1096,8 @@ impl Session {
         let (key, geometry) = st.cut_cache_entry()?;
         let job = &st.document.job;
         let plotter = self.profiles.plotter(&job.plotter_id).ok()?;
-        let material = self.profiles.material(&job.primary().material_id).ok()?;
-        let now = self.cut_key_for(st, &plotter, &material.for_plotter(&plotter.id).id);
+        let material = self.step_material(job.primary())?;
+        let now = self.cut_key_for(st, &plotter, &material.id);
         (key == now).then_some(geometry)
     }
 
@@ -1586,7 +1593,7 @@ impl Session {
         // it: a change that adds one (to the step, or to the step before
         // it) turns the pause back on, in the same undo step.
         if result.is_ok() && !no_user_change {
-            crate::steps::restore_pauses(&mut self.docs[index].document, &self.profiles);
+            crate::steps::restore_pauses(self, index);
         }
         // The mirror answer was given for the steps cut from the back as
         // they were: a change to which steps they are forgets it, in the
@@ -1595,7 +1602,8 @@ impl Session {
             crate::mirror::forget_on_change(
                 &before,
                 &mut self.docs[index].document,
-                &self.profiles,
+                &self.materials.data,
+                &self.prefs.default_material,
             );
         }
         if result.is_ok() {

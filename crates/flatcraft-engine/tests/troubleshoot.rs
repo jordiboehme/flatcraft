@@ -3,6 +3,9 @@
 //! and the last good cut from the cut log, as agents get them through
 //! `job.troubleshoot`.
 
+mod common;
+
+use common::{own_type, resolved};
 use flatcraft_core::document::ObjectId;
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::cutlog::{self, Verdict};
@@ -191,9 +194,12 @@ fn notes_and_the_last_good_cut_come_first() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     square_at(&mut s, "sq", 20.0, 40.0, 40.0);
-    s.profiles
-        .set_material_notes("copy-paper", "Use the blue mat.")
-        .unwrap();
+    flatcraft_materials::own::save_notes(
+        dir.path(),
+        &[("copy-paper".to_string(), "Use the blue mat.".to_string())].into(),
+    )
+    .unwrap();
+    s.reload_materials();
     run(
         &mut s,
         "job.set_overrides",
@@ -250,7 +256,7 @@ fn the_last_good_cut_skips_bad_and_unrated_cuts() {
     assert_eq!(g.force, 12);
     let log = cutlog::read(dir.path());
     assert_eq!(log.last_good("copy-paper").unwrap().force, 12);
-    assert_eq!(log.last_good("vinyl"), None);
+    assert_eq!(log.last_good("adhesive-vinyl-permanent"), None);
     // Its settings, back on the job in one step.
     let before = s.doc().undo.undo_len();
     apply(&mut s, &c, Check::LastGood, "Use these settings");
@@ -352,12 +358,15 @@ fn fixes_at_the_plotter_limits_are_blocked_with_a_reason() {
 fn the_blade_depth_is_only_a_hint() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
-    run(&mut s, "job.set_material", json!({ "id": "cardstock" }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "cardstock-light" }),
+    );
     let c = list(&mut s, Symptom::NotThrough);
     let it = item(&c, Check::BladeDepth);
     assert!(
-        it.message
-            .starts_with("Cardstock (light, about 160-200 g/m2) says blade 3."),
+        it.message.starts_with("Cardstock (light) cuts at blade 3."),
         "{it:?}"
     );
     assert!(it.fixes.is_empty() && it.blocked.is_empty());
@@ -697,7 +706,12 @@ fn no_text_has_an_em_dash_and_every_fix_is_a_real_command() {
         .set_plotter_notes("file-output-gpgl-cameo2", "Rollers at the marks.")
         .unwrap();
     cut_and_rate(&mut s, &dir, Some(Verdict::Good), "fine");
-    for material in ["copy-paper", "heat-transfer-vinyl", "cardstock", "vinyl"] {
+    for material in [
+        "copy-paper",
+        "heat-transfer-vinyl",
+        "cardstock-light",
+        "adhesive-vinyl-permanent",
+    ] {
         run(&mut s, "job.set_material", json!({ "id": material }));
         for media in ["mat-12x12", "no-mat"] {
             run(&mut s, "job.set_media", json!({ "id": media }));
@@ -1274,35 +1288,33 @@ fn the_mirror_fix_card_names_only_what_is_there() {
 // ------------------------------------------------ Task 60: material presets
 
 #[test]
-fn every_iron_on_preset_and_its_children_count_as_iron_on() {
+fn every_iron_on_type_and_its_own_copies_count_as_iron_on() {
     let dir = tempfile::tempdir().unwrap();
-    let mut s = session(&dir);
+    // An own copy with a name that says nothing about iron-on still is.
+    own_type(
+        dir.path(),
+        "heat-transfer-vinyl-glitter",
+        "own-sparkle-0001",
+        "My sparkle",
+        |t| t,
+    );
+    let s = session(&dir);
     for id in [
         "heat-transfer-vinyl",
         "heat-transfer-vinyl-glitter",
         "heat-transfer-vinyl-flock",
+        "own-sparkle-0001",
     ] {
-        assert!(
-            troubleshoot::iron_on(&s.profiles.material(id).unwrap()),
-            "{id}"
-        );
+        assert!(troubleshoot::iron_on(&resolved(&s, id)), "{id}");
     }
-    for id in ["vinyl", "stencil-film", "copy-paper", "window-cling"] {
-        assert!(
-            !troubleshoot::iron_on(&s.profiles.material(id).unwrap()),
-            "{id}"
-        );
+    for id in [
+        "adhesive-vinyl-permanent",
+        "stencil-film",
+        "copy-paper",
+        "window-cling",
+    ] {
+        assert!(!troubleshoot::iron_on(&resolved(&s, id)), "{id}");
     }
-    // A child with a name that says nothing about iron-on still is.
-    let mut m = s.profiles.material("heat-transfer-vinyl-glitter").unwrap();
-    m.id = "sparkle".into();
-    m.name = "My sparkle".into();
-    s.profiles
-        .save_user_material(&m, "heat-transfer-vinyl-glitter")
-        .unwrap();
-    assert!(troubleshoot::iron_on(
-        &s.profiles.material("sparkle").unwrap()
-    ));
 }
 
 #[test]
@@ -1313,10 +1325,13 @@ fn agents_see_groups_tips_and_mat_tack() {
         .execute("profiles.list", json!({}), Origin::Agent)
         .unwrap();
     let materials = list["materials"].as_array().unwrap();
-    assert_eq!(materials.len(), flatcraft_device::presets::MATERIALS.len());
+    assert_eq!(
+        materials.len(),
+        s.materials.data.types().len() + s.materials.data.products().len()
+    );
     let group = |id: &str| materials.iter().find(|m| m["id"] == id).unwrap()["group"].clone();
     assert_eq!(group("heat-transfer-vinyl-flock"), "iron_on");
-    assert_eq!(group("vinyl-removable"), "vinyl");
+    assert_eq!(group("adhesive-vinyl-removable"), "vinyl");
     assert_eq!(group("vellum"), "paper_and_card");
     assert_eq!(group("window-cling"), "other");
     let m = s
@@ -1375,14 +1390,22 @@ fn the_test_cut_item_follows_the_backing_sheet() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     square_at(&mut s, "sq", 20.0, 40.0, 40.0);
-    run(&mut s, "job.set_material", json!({ "id": "vinyl" }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
     let c = list(&mut s, Symptom::NotThrough);
     let m = &item(&c, Check::TestCut).message;
     assert!(
         m.contains("not cut through") && !m.contains("drop out"),
         "{m}"
     );
-    run(&mut s, "job.set_material", json!({ "id": "cardstock" }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "cardstock-light" }),
+    );
     let c = list(&mut s, Symptom::NotThrough);
     assert!(
         item(&c, Check::TestCut)

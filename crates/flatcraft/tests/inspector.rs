@@ -87,7 +87,11 @@ fn job_line(h: &AppHarness) -> egui_kittest::Node<'_> {
 fn job_line_shows_plotter_material_mat_strategy() {
     let dir = tempfile::tempdir().unwrap();
     let (s, mut h) = window(&dir, 1400.0, |s| {
-        run(s, "job.set_material", json!({ "id": "vinyl" }));
+        run(
+            s,
+            "job.set_material",
+            json!({ "id": "adhesive-vinyl-permanent" }),
+        );
     });
     let sn = snap(&mut h);
     let (plotter, material, mat) = (
@@ -636,10 +640,7 @@ fn job_line_always_paints_the_mat_and_the_strategy() {
         assert!(texts.contains(&other.name), "{texts:?}");
         // The full text stays in the name (and the card).
         let name = job_line(&h).accesskit_node().label().unwrap_or_default();
-        assert!(
-            name.contains("Cardstock (heavy, about 250-300 g/m2)"),
-            "{name}"
-        );
+        assert!(name.contains("Cardstock (heavy)"), "{name}");
         let full = &sn.plotter.as_ref().unwrap().name;
         assert!(name.contains(full.as_str()), "{name}");
     }
@@ -1598,6 +1599,17 @@ fn hints_say_when_there_is_nothing_to_check_with_and_count_the_rest() {
             .job
             .primary_mut()
             .material_id = "gone".into();
+        // Its type and the default material are gone too: nothing can
+        // stand in.
+        s.lock().unwrap().prefs.default_material = "gone".into();
+        s.lock()
+            .unwrap()
+            .doc_mut()
+            .document
+            .job
+            .primary_mut()
+            .material_type
+            .clear();
         run(s, "object.select", json!({ "ids": [id] }));
     });
     assert!(snap(&mut h).material.is_none());
@@ -1606,6 +1618,7 @@ fn hints_say_when_there_is_nothing_to_check_with_and_count_the_rest() {
     assert!(!painted_text(&h, object::NO_HINTS));
     // Many hints: the first ones as cards, the rest counted.
     let tiny = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="20" y="20" width="10" height="10"/><rect x="40" y="20" width="0.5" height="0.5"/></svg>"#;
+    s.lock().unwrap().prefs.default_material = "copy-paper".into();
     run(&s, "document.new", json!({}));
     let mut all = Vec::new();
     for k in 0..(object::MAX_CARDS + 3) {

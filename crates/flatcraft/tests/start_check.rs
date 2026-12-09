@@ -58,7 +58,7 @@ fn test_machine(s: &SharedSession) -> MachineId {
     g.machines = fresh;
     drop(g);
     run(s, "job.set_plotter", json!({ "id": "test-machine" }));
-    run(s, "job.set_material", json!({ "id": "cardstock" }));
+    run(s, "job.set_material", json!({ "id": "cardstock-light" }));
     id.unwrap()
 }
 
@@ -158,10 +158,21 @@ fn the_check_lists_machine_mat_material_and_blade() {
     beside(&h, "Machine", "Test machine, ready");
     beside(&h, "Mat", &open.mat);
     beside(&h, "Material", &open.material);
+    // The values and where they come from.
+    assert_eq!(
+        open.values,
+        format!(
+            "{}: speed {}, force {}, 1 pass, blade 3 (suggestion)",
+            open.material, open.speed, open.force
+        )
+    );
     beside(
         &h,
         "Material",
-        &format!("speed {}, force {}, 1 pass", open.speed, open.force),
+        &format!(
+            "speed {}, force {}, 1 pass, blade 3 (suggestion)",
+            open.speed, open.force
+        ),
     );
     beside(&h, "Blade", "Set to 3");
     h.get_by_label(start_check::BLADE_SUB);
@@ -216,6 +227,7 @@ fn check(reason: CheckReason, tool: ToolLine) -> Check {
         mat: "Standard 12 x 12".into(),
         mat_stays_loaded: false,
         material: "Cardstock".into(),
+        values: "Cardstock: speed 3, force 18, 1 pass, blade 3 (suggestion)".into(),
         speed: 3,
         force: 18,
         passes: 1,

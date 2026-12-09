@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use flatcraft_core::document::Step;
+use flatcraft_core::document::{Document, Step, Tool};
 use flatcraft_device::profile::{PlotterProfile, imitated_or_self};
 use flatcraft_device::store::ProfileStore;
 use flatcraft_materials::layers::MaterialRef;
@@ -34,10 +34,77 @@ pub fn material_machine_of(profiles: &ProfileStore, plotter_id: &str) -> Option<
         .material_machine
 }
 
+/// The material `step` names on this computer, for its facts and its
+/// name: the material itself, else its type, else `default` (see
+/// [`Materials::resolve_id`]). `None` only when even `default` is unknown.
+pub fn step_material(materials: &Materials, step: &Step, default: &str) -> Option<MaterialRef> {
+    let found = materials.resolve_id(
+        &step.material_id,
+        Some(step.material_type.as_str()).filter(|t| !t.is_empty()),
+        &step.material_name,
+        default,
+    );
+    materials.material_ref(&found.id)
+}
+
+/// Where the values `step` cuts with come from: [`ValueSource::Override`]
+/// when one of its speed, force or passes overrides differs from the
+/// resolved value in `m`, else `m`'s source. A pen draws each line once:
+/// its passes count for nothing. An export stays
+/// [`ValueSource::NoMachine`]: the other app sets the values.
+pub fn source_with(step: &Step, m: &MaterialProfile) -> ValueSource {
+    if m.source == ValueSource::NoMachine {
+        return ValueSource::NoMachine;
+    }
+    let differs = step.speed.is_some_and(|v| v != m.speed)
+        || step.force.is_some_and(|v| v != m.force)
+        || (step.tool == Tool::Blade && step.passes.is_some_and(|v| v != m.passes));
+    if differs {
+        ValueSource::Override
+    } else {
+        m.source
+    }
+}
+
+/// Refuses a blade step that cuts with nothing known about its material
+/// ([`ValueSource::NoData`] after its overrides) with the no-data line: a
+/// send and a freeze have no values to cut with. A pen draws whatever the
+/// material.
+pub fn refuse_no_data(step: &Step, m: &MaterialProfile) -> Result<(), CommandError> {
+    if step.tool == Tool::Blade && source_with(step, m) == ValueSource::NoData {
+        return Err(CommandError::Refused(NO_DATA.into()));
+    }
+    Ok(())
+}
+
+/// The depth a step cuts at: its own blade setting, else the resolved
+/// depth of its material. A pen has none.
+pub fn step_depth(step: &Step, m: &MaterialProfile) -> Option<u8> {
+    match step.tool {
+        Tool::Pen => None,
+        Tool::Blade => step.blade_setting.or(m.blade_depth),
+    }
+}
+
 /// What a cached suggestion was computed from: the cut log as read, the
 /// materials revision, the material, the machine (the person's machine id
 /// and the material machine) and the pool.
 pub(crate) type FitKey = (CutLogKey, u64, String, String, PoolKey);
+
+/// What a resolved step was computed from: the materials revision
+/// ([`Session::materials_revision`]), the profiles revision, the default
+/// material, the step's material id, type, name, blade setting and passes,
+/// the plotter, and the person's machine with its blade.
+type ResolveKey = (
+    u64,
+    u64,
+    String,
+    [String; 3],
+    Option<u8>,
+    Option<u32>,
+    String,
+    Option<(Option<MachineId>, String)>,
+);
 
 /// The material database of a session.
 #[derive(Debug)]
@@ -46,6 +113,8 @@ pub struct MaterialsState {
     /// Goes up whenever `data` or the own layer changes.
     pub revision: u64,
     cache: Mutex<HashMap<FitKey, Option<Suggestion>>>,
+    /// Resolved steps: the window asks for the same ones every frame.
+    resolved: Mutex<HashMap<ResolveKey, Result<MaterialProfile, CommandError>>>,
 }
 
 impl MaterialsState {
@@ -62,6 +131,7 @@ impl MaterialsState {
             data,
             revision: 0,
             cache: Mutex::default(),
+            resolved: Mutex::default(),
         }
     }
 }
@@ -73,6 +143,7 @@ impl Clone for MaterialsState {
             data: self.data.clone(),
             revision: self.revision,
             cache: Mutex::default(),
+            resolved: Mutex::default(),
         }
     }
 }
@@ -90,6 +161,53 @@ impl Session {
     pub fn reload_materials(&mut self) {
         let read_only = std::mem::take(&mut self.materials.data.read_only);
         self.replace_materials(Materials::new(read_only, OwnLayer::load(&self.config_dir)));
+    }
+
+    /// A number that changes whenever what a step resolves to may change:
+    /// the database or the own layer ([`MaterialsState::revision`]), or
+    /// the cut log (a result line written here or by another FlatCraft).
+    /// Caches of values a job cuts with key on it next to the profiles
+    /// revision.
+    pub fn materials_revision(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let (key, _) = self.cut_log_keyed();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.materials.revision, key).hash(&mut h);
+        h.finish()
+    }
+
+    /// The material `step` names on this computer, for its facts and its
+    /// name ([`step_material`] with the default material).
+    pub fn step_material(&self, step: &Step) -> Option<MaterialRef> {
+        step_material(&self.materials.data, step, &self.prefs.default_material)
+    }
+
+    /// What `step` of `doc` cuts with on the plotter of `doc` and the
+    /// machine of that plotter ([`Session::resolve_material`]), without
+    /// the step's overrides.
+    pub fn resolve_step(
+        &self,
+        doc: &Document,
+        step: &Step,
+    ) -> Result<MaterialProfile, CommandError> {
+        let plotter = self
+            .profiles
+            .plotter(&doc.job.plotter_id)
+            .map_err(crate::commands::profile_error)?;
+        let machine = self.machines.for_profile(&plotter.id).map(|m| m.id.clone());
+        self.resolve_material(step, &plotter, machine.as_ref())
+    }
+
+    /// The blade a job on `plotter` cuts with (the person's `machine`, else
+    /// the machine of the active document's plotter): the machine's blade,
+    /// else the first blade of its material machine. `None` for a plotter
+    /// without a material machine (an export).
+    pub fn blade_for(
+        &self,
+        plotter: &PlotterProfile,
+        machine: Option<&MachineId>,
+    ) -> Option<String> {
+        self.target(plotter, machine).map(|t| t.blade)
     }
 
     /// Uses `m` from now on (tests, and later a downloaded layer).
@@ -248,6 +366,45 @@ impl Session {
     /// Step overrides are not applied. A material that is not here falls
     /// back to the step's type, then to the default material, with a note.
     pub fn resolve_material(
+        &self,
+        step: &Step,
+        plotter: &PlotterProfile,
+        machine: Option<&MachineId>,
+    ) -> Result<MaterialProfile, CommandError> {
+        let key: ResolveKey = (
+            self.materials_revision(),
+            self.profiles.revision(),
+            self.prefs.default_material.clone(),
+            [
+                step.material_id.clone(),
+                step.material_type.clone(),
+                step.material_name.clone(),
+            ],
+            step.blade_setting,
+            step.passes,
+            plotter.id.clone(),
+            self.target(plotter, machine).map(|t| (t.own, t.blade)),
+        );
+        let lock = || {
+            self.materials
+                .resolved
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        {
+            let mut g = lock();
+            // Only the newest state of the data is kept.
+            g.retain(|k, _| k.0 == key.0 && k.1 == key.1);
+            if let Some(hit) = g.get(&key) {
+                return hit.clone();
+            }
+        }
+        let got = self.resolve_uncached(step, plotter, machine);
+        lock().insert(key, got.clone());
+        got
+    }
+
+    fn resolve_uncached(
         &self,
         step: &Step,
         plotter: &PlotterProfile,

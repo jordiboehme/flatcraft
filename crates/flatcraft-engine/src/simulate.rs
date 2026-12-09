@@ -233,19 +233,15 @@ pub fn snapshot_step(
     let st = s.doc();
     let doc = &st.document;
     let step = step.unwrap_or_else(|| doc.active_step());
-    let material_id = &doc
+    let own = doc
         .job
         .step(step)
-        .ok_or_else(|| crate::steps::missing(step))?
-        .material_id;
+        .ok_or_else(|| crate::steps::missing(step))?;
     let plotter = s
         .profiles
         .plotter(&doc.job.plotter_id)
         .map_err(crate::commands::profile_error)?;
-    let material = s
-        .profiles
-        .material(material_id)
-        .map_err(crate::commands::profile_error)?;
+    let material = s.resolve_material(own, &plotter, None)?;
     let mut input = if doc.job.steps.len() == 1 {
         JobInput::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry())
     } else {
@@ -254,10 +250,7 @@ pub fn snapshot_step(
         JobInput::for_step(doc, step, plotter, &material).with_seed(st.cached_cut_geometry())
     }
     // The Simulator plays the cut: flipped as a send flips it.
-    .for_cut(
-        doc,
-        &crate::mirror::MirrorFacts::from_profiles(doc, &s.profiles),
-    );
+    .for_cut(doc, &crate::mirror::MirrorFacts::from_session(doc, s));
     let strategy = strategy.unwrap_or(input.job.primary().strategy);
     input.job.primary_mut().strategy = strategy;
     Ok(SimInput {

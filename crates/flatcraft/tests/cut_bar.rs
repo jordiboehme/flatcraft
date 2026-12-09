@@ -379,6 +379,17 @@ fn send_reason_shows_under_the_button() {
         .job
         .primary_mut()
         .material_id = "gone".into();
+    // Its type and the default material are gone too: nothing can
+    // stand in.
+    s.lock().unwrap().prefs.default_material = "gone".into();
+    s.lock()
+        .unwrap()
+        .doc_mut()
+        .document
+        .job
+        .primary_mut()
+        .material_type
+        .clear();
     h.run_plan();
     assert!(!send_state(&h, "Send to File Output", cut::NO_MATERIAL));
     run(&s, "job.set_material", json!({ "id": "copy-paper" }));
@@ -592,11 +603,12 @@ fn every_cut_setting_is_reachable() {
     let (tips, last, rate) = {
         let g = s.lock().unwrap();
         let tips = g
-            .profiles
-            .material("copy-paper")
+            .materials
+            .data
+            .material_ref("copy-paper")
             .unwrap()
+            .facts
             .tips
-            .unwrap()
             .trim()
             .to_string();
         let log = g.cut_log();
@@ -907,22 +919,21 @@ fn the_weeding_group_folds_like_the_others() {
 }
 
 #[test]
-fn edit_material_opens_its_preset() {
+fn edit_material_waits_for_the_materials_window() {
     let (_d, _s, mut h) = cut_with_square();
     open_list(&mut h, BarGroup::Material);
     for name in ["Blade depth", "Overcut", "Steady feed", "Corner mode"] {
         assert!(h.query_by_label(name).is_some(), "{name}");
     }
+    // The material database is edited in the Materials window: until it
+    // comes, the button stays visible but dimmed, and its card says why.
+    let b = h.get_by_role_and_label(Role::Button, cut_bar::EDIT_MATERIAL);
+    assert!(b.accesskit_node().is_disabled());
+    assert!(!cut_bar::MATERIAL_EDIT_LATER.contains('\u{2014}'));
     h.get_by_role_and_label(Role::Button, cut_bar::EDIT_MATERIAL)
         .click();
     h.run_plan();
-    assert!(app(&h).ui.show_settings);
-    assert_eq!(
-        app(&h).ui.settings.page,
-        flatcraft::ui::settings_window::Page::Materials
-    );
-    let shown = app(&h).ui.profiles.material.as_ref().map(|d| d.id.clone());
-    assert_eq!(shown.as_deref(), Some("copy-paper"));
+    assert!(!app(&h).ui.show_settings);
 }
 
 #[test]

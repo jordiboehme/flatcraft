@@ -682,7 +682,7 @@ fn mat_combo(ui: &mut Ui, snap: &Snapshot, w: f32) -> Option<String> {
 }
 
 /// The blade depth the Material group shows: the step's own setting, else
-/// the material's hint, only for a plotter whose blade depth is set by
+/// the depth the material resolved to, only for a plotter whose blade depth is set by
 /// hand (no automatic blade). A pen step shows it dimmed
 /// ([`blade_why`]).
 pub fn blade_text(snap: &Snapshot) -> Option<String> {
@@ -696,12 +696,8 @@ pub fn blade_text(snap: &Snapshot) -> Option<String> {
     }
     let m = snap.material.as_ref()?;
     Some(
-        m.blade_depth_hint
-            .as_deref()
-            .map(str::trim)
-            .filter(|h| !h.is_empty())
-            .unwrap_or("no hint")
-            .to_string(),
+        m.blade_depth
+            .map_or_else(|| "not known".to_string(), |d| format!("blade {d}")),
     )
 }
 
@@ -806,9 +802,12 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
         (Some(p), Some(m)) => Some((p.clone(), m.clone())),
         _ => None,
     };
+    // The material's passes: a step's own passes pick the pool, so
+    // `snap.material` always matches them.
+    let plain_passes = snap.material_plain.as_ref().map(|m| m.passes);
     let step = snap.step().clone();
     let mut set = Vec::new();
-    let rows = |p: &flatcraft_device::PlotterProfile, m: &flatcraft_device::MaterialProfile| {
+    let rows = |p: &flatcraft_device::PlotterProfile, m: &flatcraft_materials::MaterialProfile| {
         [
             (
                 "Speed",
@@ -831,7 +830,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                 "passes",
                 Setting::Passes,
                 step.passes.map(f64::from),
-                f64::from(m.passes),
+                f64::from(plain_passes.unwrap_or(m.passes)),
                 (
                     f64::from(p.passes_range[0].max(1)),
                     f64::from(p.passes_range[1]),
@@ -1580,6 +1579,10 @@ fn footer_list(ui: &mut Ui, g: BarGroup, cx: &mut BarCx) {
 
 /// The name of the button that opens the material in Settings.
 pub const EDIT_MATERIAL: &str = "Edit material...";
+/// Why [`EDIT_MATERIAL`] and the guide's material links are dimmed: the
+/// material database is edited in the Materials window, which is not
+/// there yet.
+pub const MATERIAL_EDIT_LATER: &str = "Materials get their own window in the next FlatCraft. Until then, set this job's speed, force and passes in the Material group of the Cut bar.";
 
 /// The Material list: the material's values that are changed in its
 /// preset (blade depth, overcut, track enhancing, corner mode), its tips
@@ -1595,21 +1598,17 @@ fn material_list(ui: &mut Ui, cx: &mut BarCx, t: &Tokens) {
     job::tips_body(ui, snap, t);
     job::last_time(ui, snap, t, cx.actions);
     ui.add_space(metrics::SPACE_4);
-    let b = ui.button(EDIT_MATERIAL);
+    let b = ui.add_enabled(false, egui::Button::new(EDIT_MATERIAL));
     groups::card(
         &b,
         EDIT_MATERIAL,
         &format!(
-            "Opens {} in Settings, in the presets, where you change its values, its tips and your notes.",
+            "Changes the values of {}, its tips and your notes on it.",
             m.name
         ),
-        None,
+        Some(MATERIAL_EDIT_LATER),
         false,
     );
-    if b.clicked() {
-        cx.actions.push(Action::EditMaterial(m.id.clone()));
-        ui.close();
-    }
 }
 
 // ---------------------------------------------------------------- machines

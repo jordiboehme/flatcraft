@@ -927,7 +927,7 @@ mod tests {
     fn an_append_during_a_compaction_waits_and_survives() {
         let dir = tempfile::tempdir().unwrap();
         // 9 MB of old unrated cuts: the next append compacts.
-        write_log(dir.path(), 4500, "vinyl", 2000);
+        write_log(dir.path(), 4500, "adhesive-vinyl-permanent", 2000);
         let other: Arc<Mutex<Option<std::thread::JoinHandle<()>>>> = Arc::default();
         let (config, slot) = (dir.path().to_path_buf(), other.clone());
         DURING.with(|d| {
@@ -942,11 +942,11 @@ mod tests {
                 );
                 let config = config.clone();
                 *slot.lock().unwrap() = Some(std::thread::spawn(move || {
-                    append(&config, &entry("other", "vinyl", 10)).unwrap();
+                    append(&config, &entry("other", "adhesive-vinyl-permanent", 10)).unwrap();
                 }));
             }));
         });
-        append(dir.path(), &entry("mine", "vinyl", 10)).unwrap();
+        append(dir.path(), &entry("mine", "adhesive-vinyl-permanent", 10)).unwrap();
         let handle = other.lock().unwrap().take().expect("the compaction ran");
         handle.join().unwrap();
         let log = read(dir.path());
@@ -967,13 +967,22 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         let dir = tempfile::tempdir().unwrap();
         // 500 cuts of one material, 20 KB each: 10 MB that must stay.
-        write_log(dir.path(), KEEP_PER_MATERIAL, "vinyl", 20_000);
+        write_log(
+            dir.path(),
+            KEEP_PER_MATERIAL,
+            "adhesive-vinyl-permanent",
+            20_000,
+        );
         let inode = || std::fs::metadata(path(dir.path())).unwrap().ino();
         let first = inode();
         let reads = || FULL_READS.with(std::cell::Cell::get);
         let before = reads();
         for i in 0..3 {
-            append(dir.path(), &entry(&format!("new{i}"), "vinyl", 20_000)).unwrap();
+            append(
+                dir.path(),
+                &entry(&format!("new{i}"), "adhesive-vinyl-permanent", 20_000),
+            )
+            .unwrap();
             assert_eq!(inode(), first, "append {i} rewrote the log");
         }
         assert_eq!(
@@ -1004,7 +1013,7 @@ mod tests {
         fail: fn() -> std::io::Error,
     ) -> std::io::Result<()> {
         LOCK_ERROR.with(|e| e.set(Some(fail)));
-        let r = append(dir, &entry(id, "vinyl", 10));
+        let r = append(dir, &entry(id, "adhesive-vinyl-permanent", 10));
         LOCK_ERROR.with(|e| e.set(None));
         r
     }
@@ -1044,11 +1053,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let size = || std::fs::metadata(path(dir.path())).unwrap().len();
         // 10 MB of the newest cuts of one material: nothing can go.
-        write_log(dir.path(), KEEP_PER_MATERIAL, "vinyl", 20_000);
+        write_log(
+            dir.path(),
+            KEEP_PER_MATERIAL,
+            "adhesive-vinyl-permanent",
+            20_000,
+        );
         let reads = || FULL_READS.with(std::cell::Cell::get);
         let before = reads();
         let attempt = size();
-        append(dir.path(), &entry("a", "vinyl", 10)).unwrap();
+        append(dir.path(), &entry("a", "adhesive-vinyl-permanent", 10)).unwrap();
         assert_eq!(reads() - before, 1);
         // Appends until one sees the log grown by the step since that
         // attempt: none before it reads the log again, that one does, and
@@ -1057,7 +1071,11 @@ mod tests {
         let mut i = 0;
         loop {
             let grown = size() - attempt;
-            append(dir.path(), &entry(&format!("v{i}"), "vinyl", 20_000)).unwrap();
+            append(
+                dir.path(),
+                &entry(&format!("v{i}"), "adhesive-vinyl-permanent", 20_000),
+            )
+            .unwrap();
             i += 1;
             if grown < step {
                 assert_eq!(reads() - before, 1, "read again at {grown} of {step} bytes");
@@ -1067,9 +1085,13 @@ mod tests {
             }
         }
         // What is left: the newest 500 cuts and the new line.
-        let line = serde_json::to_string(&Line::Cut(Box::new(entry("v0", "vinyl", 20_000))))
-            .unwrap()
-            .len() as u64
+        let line = serde_json::to_string(&Line::Cut(Box::new(entry(
+            "v0",
+            "adhesive-vinyl-permanent",
+            20_000,
+        ))))
+        .unwrap()
+        .len() as u64
             + 16;
         assert!(
             size() <= (KEEP_PER_MATERIAL as u64 + 1) * line,
@@ -1090,7 +1112,11 @@ mod tests {
             text.push('\n');
         };
         for i in 0..500 {
-            push(&Line::Cut(Box::new(entry(&format!("r{i}"), "vinyl", 2000))));
+            push(&Line::Cut(Box::new(entry(
+                &format!("r{i}"),
+                "adhesive-vinyl-permanent",
+                2000,
+            ))));
             push(&Line::Outcome {
                 entry: format!("r{i}"),
                 outcome: Outcome {
@@ -1101,10 +1127,14 @@ mod tests {
             });
         }
         for i in 0..4500 {
-            push(&Line::Cut(Box::new(entry(&format!("u{i}"), "vinyl", 2000))));
+            push(&Line::Cut(Box::new(entry(
+                &format!("u{i}"),
+                "adhesive-vinyl-permanent",
+                2000,
+            ))));
         }
         std::fs::write(path(dir.path()), text).unwrap();
-        append(dir.path(), &entry("now", "vinyl", 10)).unwrap();
+        append(dir.path(), &entry("now", "adhesive-vinyl-permanent", 10)).unwrap();
         let log = read(dir.path());
         let len = std::fs::metadata(path(dir.path())).unwrap().len();
         assert!(len <= COMPACT_TO_BYTES + 4096, "{len}");
@@ -1122,7 +1152,7 @@ mod tests {
         let local = |id: &str| flatcraft_materials::record::Local {
             id: id.into(),
             machine_id: "m".into(),
-            material: "vinyl".into(),
+            material: "adhesive-vinyl-permanent".into(),
             entry: None,
             step: None,
             at: "2026-12-01T10:00:00Z".into(),
@@ -1152,10 +1182,14 @@ mod tests {
         }
         push(&Line::ResultRemoved { id: "gone".into() });
         for i in 0..4500 {
-            push(&Line::Cut(Box::new(entry(&format!("u{i}"), "vinyl", 2000))));
+            push(&Line::Cut(Box::new(entry(
+                &format!("u{i}"),
+                "adhesive-vinyl-permanent",
+                2000,
+            ))));
         }
         std::fs::write(path(dir.path()), text).unwrap();
-        append(dir.path(), &entry("now", "vinyl", 10)).unwrap();
+        append(dir.path(), &entry("now", "adhesive-vinyl-permanent", 10)).unwrap();
         let file = std::fs::read_to_string(path(dir.path())).unwrap();
         assert!(file.len() as u64 <= COMPACT_TO_BYTES + 4096);
         let log = read(dir.path());
@@ -1167,7 +1201,7 @@ mod tests {
 
     fn result_json(id: &str, entry: Option<(&str, u32)>, schema: u32) -> String {
         let mut local = serde_json::json!({
-            "id": id, "machine_id": "m", "material": "vinyl",
+            "id": id, "machine_id": "m", "material": "adhesive-vinyl-permanent",
             "at": "2026-12-01T10:00:00Z",
         });
         if let Some((e, step)) = entry {
@@ -1196,13 +1230,17 @@ mod tests {
             text.push('\n');
         }
         for i in 0..4500 {
-            let cut = Line::Cut(Box::new(entry(&format!("u{i}"), "vinyl", 2000)));
+            let cut = Line::Cut(Box::new(entry(
+                &format!("u{i}"),
+                "adhesive-vinyl-permanent",
+                2000,
+            )));
             text.push_str(&serde_json::to_string(&cut).unwrap());
             text.push('\n');
         }
         std::fs::write(path(dir.path()), text).unwrap();
         let before = read(dir.path()).records;
-        append(dir.path(), &entry("now", "vinyl", 10)).unwrap();
+        append(dir.path(), &entry("now", "adhesive-vinyl-permanent", 10)).unwrap();
         let file = std::fs::read_to_string(path(dir.path())).unwrap();
         assert!(file.len() as u64 <= COMPACT_TO_BYTES + 4096, "compacted");
         (before, read(dir.path()).records, file)

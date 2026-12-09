@@ -23,7 +23,7 @@ fn min_width() -> f64 {
 }
 
 fn job_settings() -> JobSettings {
-    JobSettings::single("cameo2", "cardstock", "a4")
+    JobSettings::single("cameo2", "cardstock-light", "a4")
 }
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> BezPath {

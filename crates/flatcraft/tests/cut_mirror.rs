@@ -221,7 +221,7 @@ fn question_card_sets_mirror_and_preview_flips() {
 
 #[test]
 fn other_materials_never_ask_in_the_window() {
-    let (_d, s, mut h, _) = iron_on_ell("vinyl");
+    let (_d, s, mut h, _) = iron_on_ell("adhesive-vinyl-permanent");
     to_cut(&mut h);
     wait_for_workers(&mut h);
     assert!(!shows(&h, mirror::QUESTION));

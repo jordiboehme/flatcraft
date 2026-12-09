@@ -306,7 +306,7 @@ fn blade_cut_m_sums_sends_since_the_new_blade_mark() {
     let line = |id: &str, date: &str, machine_id: &str, target: &str| {
         serde_json::json!({
             "kind": "cut", "id": id, "date": date, "document": "d",
-            "plotter_id": "p", "plotter": "P", "material_id": "vinyl", "material": "V",
+            "plotter_id": "p", "plotter": "P", "material_id": "adhesive-vinyl-permanent", "material": "V",
             "mat_id": "m", "mat": "M", "speed": 5, "force": 5, "passes": 1,
             "strategy": strategy, "machine_id": machine_id,
             "size": { "bytes": 1, "toolpaths": 1, "cut_mm": 4000.0, "travel_mm": 1.0 },

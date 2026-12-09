@@ -72,18 +72,42 @@ fn page_top_left(s: &Session, id: u64) -> Point {
     o.transform.affine(o.local_bounds) * o.frame.origin()
 }
 
-/// Uses a material like the current one with an overcut of `overcut` mm.
+/// Uses an own material like the current one (an own copy of its type)
+/// with an overcut of `overcut` mm.
 fn material_overcut(s: &mut Session, overcut: f64) {
-    let mut m = s
-        .profiles
-        .material(&s.doc().document.job.primary().material_id)
-        .unwrap();
-    let parent = m.id.clone();
-    m.id = "overcut-test".into();
-    m.name = "Overcut test".into();
-    m.overcut_mm = overcut;
-    s.profiles.save_user_material(&m, &parent).unwrap();
-    run(s, "job.set_material", json!({ "id": "overcut-test" }));
+    let doc = &s.doc().document;
+    let m = s.resolve_step(doc, doc.job.primary()).unwrap();
+    let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../materials/types")
+        .join(format!("{}.toml", m.type_id));
+    let text: String = std::fs::read_to_string(shipped)
+        .unwrap()
+        .lines()
+        .map(|l| {
+            if l.starts_with("id = ") {
+                "id = \"own-overcut-test-0001\"".to_string()
+            } else if l.starts_with("name = ") {
+                "name = \"Overcut test\"".to_string()
+            } else if l.starts_with("overcut_mm = ") {
+                format!("overcut_mm = {overcut:?}")
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let dir = s
+        .config_dir
+        .join(flatcraft_materials::own::OWN_DIR)
+        .join("types");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("own-overcut-test-0001.toml"), text).unwrap();
+    s.reload_materials();
+    run(
+        s,
+        "job.set_material",
+        json!({ "id": "own-overcut-test-0001" }),
+    );
 }
 
 /// The blade-down length of the cut of the pieces of object `id` labelled
@@ -402,7 +426,11 @@ fn open_puts_back_what_a_pattern_always_is() {
     let mut s2 = session(&dir);
     material_overcut(&mut s2, 1.0);
     run(&mut s2, "project.open", json!({ "path": path }));
-    run(&mut s2, "job.set_material", json!({ "id": "overcut-test" }));
+    run(
+        &mut s2,
+        "job.set_material",
+        json!({ "id": "own-overcut-test-0001" }),
+    );
     let o = s2.doc().document.get(ObjectId(id)).unwrap();
     assert_eq!(o.cut.mode, CutMode::AllLines);
     assert_eq!(o.cut.strokes, StrokeMode::Auto);

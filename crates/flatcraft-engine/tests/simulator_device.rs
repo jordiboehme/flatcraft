@@ -8,6 +8,7 @@ use flatcraft_engine::gate::{GateDecision, check_send};
 use flatcraft_engine::job::{self, USB_NOT_AVAILABLE};
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{CommandError, Origin, Session};
+use flatcraft_materials::resolved::NO_DATA;
 use serde_json::{Value, json};
 
 const SIM: &str = "simulator:silhouette-cameo-2";
@@ -38,6 +39,24 @@ const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" he
 fn run(s: &mut Session, id: &str, params: Value) -> Value {
     s.execute(id, params, Origin::User)
         .unwrap_or_else(|e| panic!("{id} failed: {e}"))
+}
+
+/// Writes an own copy of the shipped type `from` into the own layer of
+/// `d`, with the id `id` and `edit` applied to its text.
+fn own_type(d: &Dirs, from: &str, id: &str, edit: impl FnOnce(&str) -> String) {
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../materials/types")
+        .join(format!("{from}.toml"));
+    let text = std::fs::read_to_string(shipped)
+        .unwrap()
+        .replace(&format!("id = \"{from}\""), &format!("id = \"{id}\""));
+    let dir = d
+        .config
+        .path()
+        .join(flatcraft_materials::own::OWN_DIR)
+        .join("types");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{id}.toml")), edit(&text)).unwrap();
 }
 
 fn with_square(s: &mut Session) {
@@ -165,8 +184,18 @@ fn simulator_send_follows_the_send_gates() {
     let d = dirs();
     let mut s = session_with(&d, false);
     with_square(&mut s);
-    s.doc_mut().document.job.primary_mut().material_id = "no-such-material".into();
+    // A material nothing is known about: no values to cut with.
+    own_type(&d, "adhesive-vinyl-permanent", "own-mystery-0001", |t| {
+        t[..t.find("[[start]]").unwrap()].to_string()
+    });
+    s.reload_materials();
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "own-mystery-0001" }),
+    );
     let file = s.execute("job.send", json!({}), Origin::User).unwrap_err();
+    assert_eq!(file, CommandError::Refused(NO_DATA.into()));
     run(&mut s, "job.set_plotter", json!({ "id": SIM }));
     let sim = s.execute("job.send", json!({}), Origin::User).unwrap_err();
     assert_eq!(sim, file);
@@ -184,17 +213,24 @@ fn simulator_send_follows_the_send_gates() {
 #[test]
 fn the_simulator_plans_exactly_what_its_plotter_would_get() {
     let d = dirs();
-    let materials = d.config.path().join("materials");
-    std::fs::create_dir_all(&materials).unwrap();
-    std::fs::write(
-        materials.join("my-vinyl.toml"),
-        "id = \"my-vinyl\"\nname = \"My vinyl\"\ninherits = \"vinyl\"\n\
-         [overrides.silhouette-cameo-2]\nspeed = 3\nforce = 12\n",
-    )
-    .unwrap();
+    // An own vinyl that starts at speed 3, force 12 on the Cameo 2.
+    own_type(&d, "adhesive-vinyl-permanent", "own-my-vinyl-0001", |t| {
+        t.lines()
+            .map(|l| match l {
+                l if l.starts_with("speed = ") => "speed = 3",
+                l if l.starts_with("force = ") => "force = 12",
+                l => l,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
     let mut s = session_with(&d, false);
     with_square(&mut s);
-    run(&mut s, "job.set_material", json!({ "id": "my-vinyl" }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "own-my-vinyl-0001" }),
+    );
     run(
         &mut s,
         "job.set_plotter",

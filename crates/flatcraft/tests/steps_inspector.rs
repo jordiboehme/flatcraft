@@ -537,7 +537,7 @@ fn a_one_step_pen_plans_what_a_send_draws() {
         let g = s.lock().unwrap();
         let doc = &g.doc().document;
         let plotter = g.profiles.plotter(&doc.job.plotter_id).unwrap();
-        let material = g.profiles.material(&doc.job.primary().material_id).unwrap();
+        let material = g.resolve_step(doc, doc.job.primary()).unwrap();
         (
             g.doc().id(),
             flatcraft_engine::job::JobInput::for_step(doc, StepId(1), plotter, &material),

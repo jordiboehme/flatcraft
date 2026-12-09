@@ -77,7 +77,7 @@ pub fn freeze(
     // whole document the right way round, before a one-off send narrows
     // it, so a recut of a part lands where the whole cut puts it. An
     // export is written the right way round: the other app mirrors it.
-    let facts = crate::mirror::MirrorFacts::from_profiles(&doc, &s.profiles);
+    let facts = crate::mirror::MirrorFacts::from_session(&doc, s);
     let export = matches!(profile.protocol, Protocol::Export { .. });
     let flip = if export {
         None
@@ -151,10 +151,7 @@ pub fn freeze(
     // The cut geometry of the whole document, step by step: each step's
     // input takes its own part of it, and the thumbnail shows it all.
     let whole = if several {
-        let material = s
-            .profiles
-            .material(&doc.job.primary().material_id)
-            .map_err(profile_error)?;
+        let material = s.resolve_material(doc.job.primary(), &profile, Some(&machine.id))?;
         Some(
             JobInput::from_parts(&doc, profile.clone(), &material)
                 .with_seed(seed.clone())
@@ -165,6 +162,7 @@ pub fn freeze(
     };
     let step_seed = whole.clone().or_else(|| seed.clone());
     let run = with_ladder(&doc, run, profile.force_range)?;
+    let blade = s.blade_for(&profile, Some(&machine.id));
     let mut steps = Vec::with_capacity(run.len());
     let mut layers = Vec::new();
     let mut thumbnail = None;
@@ -181,10 +179,7 @@ pub fn freeze(
     for (i, r) in run.iter().enumerate() {
         let step = &r.step;
         let doc = r.doc.as_ref().unwrap_or(&doc);
-        let material = s
-            .profiles
-            .material(&step.material_id)
-            .map_err(profile_error)?;
+        let material = s.resolve_material(step, &profile, Some(&machine.id))?;
         let plain = JobInput::for_step(doc, step.id, profile.clone(), &material)
             .with_seed(step_seed.clone())
             .with_mirror(facts.clone());
@@ -205,11 +200,11 @@ pub fn freeze(
             input.cut_mirror
         };
         let material = input.material.clone();
-        let tool = ToolLine::of(
-            step.tool,
-            step.blade_setting,
-            material.blade_depth_hint.as_deref(),
-        );
+        let source = crate::materials::source_with(step, &material);
+        // Nothing is known about this material yet: no values to cut with.
+        crate::materials::refuse_no_data(step, &material)?;
+        let tool = ToolLine::of(step.tool, step.blade_setting, material.blade_depth);
+        let blade_on = step.tool == Tool::Blade;
         let mut built = None;
         let mut sim = None;
         let mut sim_error = None;
@@ -326,6 +321,10 @@ pub fn freeze(
             speed: summary.speed,
             force: summary.force,
             passes: summary.passes,
+            source,
+            blade: blade.clone().filter(|_| blade_on),
+            blade_depth: crate::materials::step_depth(step, &material),
+            cut_intent: blade_on.then_some(material.cut_intent),
             tool,
             payload,
             summary,
@@ -333,6 +332,7 @@ pub fn freeze(
             result: built,
             hidden: r.hidden,
             ladder: r.ladder,
+            ladder_of: r.ladder_of,
             sim,
             sim_error,
             mirror,
@@ -379,6 +379,7 @@ pub fn freeze(
         } else {
             crate::mirror::mirrored_twice(&doc, &facts).len()
         },
+        blade_cut_m: crate::machines::blade_cut_m(&s.cut_log(), machine),
     })
 }
 
@@ -390,6 +391,8 @@ struct Run {
     doc: Option<Document>,
     /// The force of a run of the force ladder.
     ladder: Option<u8>,
+    /// The ladder of a run of the force ladder.
+    ladder_of: Option<flatcraft_core::test_pattern::Ladder>,
     /// The step is hidden in the window. Only one run of a step says so.
     hidden: bool,
 }
@@ -487,16 +490,21 @@ fn with_ladder(
                 step,
                 doc: None,
                 ladder: None,
+                ladder_of: None,
                 hidden,
             });
             continue;
         }
+        // The ladder logged with every run: the first pattern's (patterns
+        // of one step with other ladders share the runs of their forces).
+        let mut ladder_of = None;
         let mut rest = std::collections::BTreeMap::new();
         let mut forces = std::collections::BTreeMap::<u8, std::collections::BTreeMap<_, _>>::new();
         for id in &ids {
             let Some(o) = doc.get(*id) else { continue };
             if let Some(p) = &o.test_pattern {
                 p.ladder.check(force_range).map_err(CommandError::Refused)?;
+                ladder_of.get_or_insert(p.ladder);
             }
             let (others, ladder) = crate::patterns::split_ladder(&o.geometry);
             rest.insert(*id, others);
@@ -519,6 +527,7 @@ fn with_ladder(
                 step: parent,
                 doc: Some(rest),
                 ladder: None,
+                ladder_of: None,
                 hidden,
             });
         }
@@ -537,6 +546,7 @@ fn with_ladder(
                 step: own,
                 doc: Some(doc),
                 ladder: Some(force),
+                ladder_of,
                 // A step left out hands its hidden notice to its first run.
                 hidden: !holds && i == 0 && hidden,
             });
@@ -570,9 +580,10 @@ fn previous_setup(s: &Session, machine: &Machine, profile: &PlotterProfile) -> S
         blade: r.blade.clone(),
         material_id: r.material_id.clone(),
         material: r.material_id.as_ref().map(|id| {
-            s.profiles
-                .material(id)
-                .map_or_else(|_| id.clone(), |m| m.name)
+            s.materials
+                .data
+                .material_ref(id)
+                .map_or_else(|| id.clone(), |m| m.display_name())
         }),
         mat_id: r.mat_id.clone(),
         mat: r.mat_id.as_ref().map(|id| {
@@ -619,10 +630,9 @@ pub fn freeze_built(
     let hidden = doc.step_view.hidden.contains(&step.id);
     // The step cuts what the job was built with.
     step.strategy = result.strategy;
-    let material = s
-        .profiles
-        .material(&step.material_id)
-        .map_err(profile_error)?;
+    let material = s.resolve_material(&step, &profile, Some(&machine.id))?;
+    let source = crate::materials::source_with(&step, &material);
+    let blade_on = step.tool == Tool::Blade;
     let summary = job::summary(&result);
     let mirror = result.cut_mirror;
     let payload = if profile.transport == TransportSpec::Simulator {
@@ -656,11 +666,14 @@ pub fn freeze_built(
         mat_id: media.id.clone(),
         mat: media.name.clone(),
         steps: vec![FrozenStep {
-            tool: ToolLine::of(
-                step.tool,
-                step.blade_setting,
-                material.blade_depth_hint.as_deref(),
-            ),
+            tool: ToolLine::of(step.tool, step.blade_setting, material.blade_depth),
+            source,
+            blade: s
+                .blade_for(&profile, Some(&machine.id))
+                .filter(|_| blade_on),
+            blade_depth: crate::materials::step_depth(&step, &material),
+            cut_intent: blade_on.then_some(material.cut_intent),
+            ladder_of: None,
             material: material.name.clone(),
             speed: summary.speed,
             force: summary.force,
@@ -689,6 +702,7 @@ pub fn freeze_built(
         tests_alone: Vec::new(),
         left_out: Vec::new(),
         mirrored_twice: 0,
+        blade_cut_m: crate::machines::blade_cut_m(&s.cut_log(), machine),
     })
 }
 

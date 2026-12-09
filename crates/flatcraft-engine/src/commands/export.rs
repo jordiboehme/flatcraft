@@ -51,10 +51,7 @@ fn step_inputs(s: &Session) -> Result<Vec<JobInput>, CommandError> {
         .steps
         .iter()
         .map(|step| {
-            let material = s
-                .profiles
-                .material(&step.material_id)
-                .map_err(super::profile_error)?;
+            let material = s.resolve_material(step, &plotter, None)?;
             Ok(JobInput::for_step(doc, step.id, plotter.clone(), &material)
                 .with_seed(Some(whole.clone())))
         })

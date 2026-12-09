@@ -70,7 +70,7 @@ fn test_machine(s: &SharedSession) -> MachineId {
     s.lock().unwrap().prefs.developer = true;
     let id = add_machine(s, "test-machine", "Workbench test", None);
     run(s, "job.set_plotter", json!({ "id": "test-machine" }));
-    run(s, "job.set_material", json!({ "id": "cardstock" }));
+    run(s, "job.set_material", json!({ "id": "cardstock-light" }));
     id
 }
 
@@ -798,7 +798,7 @@ fn the_panel_reads_what_the_runner_wrote_about_a_machine() {
         g.machines.get(&machine).unwrap().remembered.clone()
     };
     assert!(remembered.last_used.is_some());
-    assert_eq!(remembered.material_id.as_deref(), Some("cardstock"));
+    assert_eq!(remembered.material_id.as_deref(), Some("cardstock-light"));
     assert!(
         h.query_all_by_label_contains("Last: Cardstock")
             .next()

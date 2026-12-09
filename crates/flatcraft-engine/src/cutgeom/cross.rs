@@ -1341,7 +1341,7 @@ pub(crate) mod tests {
     /// 1 mm, all in `mode`.
     fn sheet(n: usize, mode: CutMode) -> Vec<JobObject> {
         use flatcraft_core::document::{Document, JobSettings, Source};
-        let mut doc = Document::new(JobSettings::single("cameo2", "cardstock", "a4"));
+        let mut doc = Document::new(JobSettings::single("cameo2", "cardstock-light", "a4"));
         let side = (n as f64).sqrt().ceil() as usize;
         for k in 0..n {
             let (x, y) = ((k % side) as f64 * 7.0, (k / side) as f64 * 7.0);

@@ -548,7 +548,7 @@ fn a_material_change_with_overrides_says_so_with_undo() {
         app_mut(h).apply(&ctx, vec![act]);
         h.run_plan();
     };
-    material(&mut h, "cardstock");
+    material(&mut h, "cardstock-light");
     s.lock()
         .unwrap()
         .execute(
@@ -559,16 +559,10 @@ fn a_material_change_with_overrides_says_so_with_undo() {
         .unwrap();
     h.run_plan();
     // A same material: no toast.
-    material(&mut h, "cardstock");
+    material(&mut h, "cardstock-light");
     assert!(app(&h).ui.toasts.is_empty());
     material(&mut h, "copy-paper");
-    let name = s
-        .lock()
-        .unwrap()
-        .profiles
-        .material("copy-paper")
-        .unwrap()
-        .name;
+    let name = material_ref(&s, "copy-paper").display_name();
     let t = app(&h).ui.toasts.last().expect("a toast").clone();
     assert_eq!(t.text, material_toast(&["force"], &name));
     let a = t.action.expect("an Undo");

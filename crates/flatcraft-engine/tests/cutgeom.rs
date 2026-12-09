@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 const TOL: f64 = 0.01;
 
 fn job() -> JobSettings {
-    JobSettings::single("cameo2", "cardstock", "a4")
+    JobSettings::single("cameo2", "cardstock-light", "a4")
 }
 
 fn polyline(points: &[(f64, f64)], closed: bool) -> BezPath {

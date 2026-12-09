@@ -16,7 +16,8 @@
 //! `job.troubleshoot` returns the same checklist to agents.
 
 use flatcraft_core::document::CutStrategy;
-use flatcraft_device::{MaterialProfile, MediaKind};
+use flatcraft_device::MediaKind;
+use flatcraft_materials::MaterialProfile;
 use kurbo::{Rect, Vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -240,7 +241,9 @@ pub struct Settings {
     pub speed_range: [u32; 2],
     pub force_range: [u32; 2],
     pub passes_range: [u32; 2],
-    pub blade_depth_hint: Option<String>,
+    /// The blade cap setting the step cuts at: its own, else the
+    /// material's; `None` when not known.
+    pub blade_depth: Option<u8>,
 }
 
 /// The checklist for one symptom.
@@ -340,14 +343,13 @@ pub fn settings(input: &JobInput) -> Settings {
         speed_range: p.speed_range.map(u32::from),
         force_range: p.force_range.map(u32::from),
         passes_range: [p.passes_range[0].max(1), p.passes_range[1]],
-        blade_depth_hint: m.blade_depth_hint.clone(),
+        blade_depth: crate::materials::step_depth(job.primary(), m),
     }
 }
 
 /// True for material cut from the back, face down on the mat, like
-/// heat transfer (iron-on) vinyl: its preset says so
-/// ([`MaterialProfile::cut_from_back`]), and presets made from it inherit
-/// it.
+/// heat transfer (iron-on) vinyl: its type says so
+/// ([`MaterialProfile::cut_from_back`]).
 pub fn iron_on(m: &MaterialProfile) -> bool {
     m.cut_from_back
 }
@@ -504,16 +506,15 @@ fn make(
 
 fn notes(input: &JobInput) -> Option<Item> {
     let mut lines = Vec::new();
-    let clean = |n: &Option<String>| {
-        n.as_deref()
-            .map(str::trim)
+    let clean = |n: Option<&str>| {
+        n.map(str::trim)
             .filter(|n| !n.is_empty())
             .map(str::to_string)
     };
-    if let Some(n) = clean(&input.material.notes) {
+    if let Some(n) = clean(Some(input.material.notes.as_str())) {
         lines.push(format!("Your notes on {}: {n}", input.material.name));
     }
-    if let Some(n) = clean(&input.plotter.notes) {
+    if let Some(n) = clean(input.plotter.notes.as_deref()) {
         lines.push(format!("Your notes on {}: {n}", input.plotter.name));
     }
     if lines.is_empty() {
@@ -591,13 +592,13 @@ fn last_good_item(set: &Settings, g: &LastGood) -> Item {
 }
 
 fn blade_depth(symptom: Symptom, set: &Settings) -> Item {
-    let mut message = match &set.blade_depth_hint {
-        Some(h) => format!(
-            "{} says {h}. Check the number on your blade's cap.",
+    let mut message = match set.blade_depth {
+        Some(d) => format!(
+            "{} cuts at blade {d}. Check the number on your blade's cap.",
             set.material
         ),
         None => format!(
-            "{} has no blade depth hint. Start low and go up one step at a time.",
+            "{} has no blade depth yet. Start low and go up one step at a time.",
             set.material
         ),
     };
@@ -609,7 +610,7 @@ fn blade_depth(symptom: Symptom, set: &Settings) -> Item {
         Check::BladeDepth,
         "Blade depth",
         message,
-        "The blade depth is how far the tip sticks out of the blade. You set it by hand on the blade: FlatCraft cannot set it and sends nothing about it. The material's hint is where to start.",
+        "The blade depth is how far the tip sticks out of the blade. You set it by hand on the blade: FlatCraft cannot set it and sends nothing about it. The material's blade depth is where to start.",
     )
 }
 

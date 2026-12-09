@@ -3946,7 +3946,15 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
         let plotter = store.plotter("file-output-gpgl-cameo2").unwrap();
-        let material = store.material("copy-paper").unwrap();
+        let s = crate::session::Session::new(
+            store,
+            crate::prefs::Preferences::default(),
+            false,
+            dir.path().to_path_buf(),
+        );
+        let material = s
+            .resolve_material(doc.job.primary(), &plotter, None)
+            .unwrap();
         JobInput::from_parts(&doc, plotter, &material)
     }
 

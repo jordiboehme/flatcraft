@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use flatcraft_core::document::{
-    CutOptions, Document, GroupId, JobSettings, KeepMode, ObjectId, StepId, Tool, WeedSettings,
+    CutOptions, Document, GroupId, JobSettings, KeepMode, ObjectId, Step, StepId, Tool,
+    WeedSettings,
 };
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::shapes::ShapeRef;
@@ -13,9 +14,8 @@ use flatcraft_core::transform::Transform;
 use flatcraft_device::gpgl::{
     CheckedJob, CutSettings, EmitError, EmitPath, EmittedJob, GeometryKind, emit_job,
 };
-use flatcraft_device::{
-    KnifeCompensation, MaterialProfile, MediaKind, PlotterProfile, SendReport, TransportError,
-};
+use flatcraft_device::{KnifeCompensation, MediaKind, PlotterProfile, SendReport, TransportError};
+use flatcraft_materials::MaterialProfile;
 use flatcraft_materials::facts::CornerModeSpec;
 use flatcraft_path::{
     AppliedCompensation, Compensation, CornerMode, CutPlan, HostSettings, PathRef,
@@ -728,7 +728,11 @@ pub struct JobInput {
     pub objects: Vec<JobObject>,
     pub job: JobSettings,
     pub plotter: PlotterProfile,
-    /// The material with the plotter's overrides applied.
+    /// What the first step cuts with on this plotter, from the material
+    /// database ([`Session::resolve_material`]). Its values are the
+    /// resolved ones; the step's overrides win in the build, and the
+    /// source says [`flatcraft_materials::ValueSource::Override`] when one
+    /// differs.
     pub material: MaterialProfile,
     /// The object pairs whose hints the person turned off
     /// (`Document::ignored_pairs`).
@@ -1246,16 +1250,10 @@ impl JobInput {
             .profiles
             .plotter(&job.plotter_id)
             .map_err(profile_error)?;
-        let material = session
-            .profiles
-            .material(&job.primary().material_id)
-            .map_err(profile_error)?;
+        let material = session.resolve_step(doc, job.primary())?;
         Ok(Self::from_parts(doc, plotter, &material)
             .with_seed(st.cached_cut_geometry())
-            .with_mirror(crate::mirror::MirrorFacts::from_profiles(
-                doc,
-                &session.profiles,
-            )))
+            .with_mirror(crate::mirror::MirrorFacts::from_session(doc, session)))
     }
 
     /// The input of the step `step` of the active document, with its
@@ -1272,8 +1270,7 @@ impl JobInput {
             .job
             .step(step)
             .ok_or_else(|| crate::steps::missing(step))?;
-        let material_id = &own.material_id;
-        let facts = crate::mirror::MirrorFacts::from_profiles(doc, &session.profiles);
+        let facts = crate::mirror::MirrorFacts::from_session(doc, session);
         if doc.job.steps.len() == 1 && own.tool == Tool::Blade {
             return Ok(Self::of(session)?.for_cut(doc, &facts));
         }
@@ -1281,10 +1278,7 @@ impl JobInput {
             .profiles
             .plotter(&doc.job.plotter_id)
             .map_err(profile_error)?;
-        let material = session
-            .profiles
-            .material(material_id)
-            .map_err(profile_error)?;
+        let material = session.resolve_step(doc, own)?;
         let whole = Self::of(session)?.cut_geometry();
         Ok(Self::for_step(doc, step, plotter, &material)
             .with_seed(Some(whole))
@@ -1358,9 +1352,9 @@ impl JobInput {
     }
 
     /// The input of `doc` with profiles the caller already resolved: the
-    /// plotter of `doc.job` and its material. The plotter's override of
-    /// the material is applied here (`MaterialProfile::for_plotter`, which
-    /// gives the same result when it was applied already). The GUI uses it
+    /// plotter of `doc.job` and what its first step cuts with
+    /// ([`Session::resolve_material`]). Its source is marked when a step
+    /// override differs ([`crate::materials::source_with`]). The GUI uses it
     /// with the profiles of its snapshot, so it never assembles an input
     /// itself. It holds every object of the document: what reads the
     /// whole document (its cut geometry, the free spots, the report)
@@ -1378,14 +1372,16 @@ impl JobInput {
         material: &MaterialProfile,
         cut_nowhere: Vec<report::NowhereIssue>,
     ) -> Self {
-        let material = material.for_plotter(&plotter.id);
-        let mut mirror =
-            crate::mirror::MirrorFacts::of(doc, |id| id == material.id && material.cut_from_back);
+        let primary = doc.job.primary();
+        let mut material = material.clone();
+        material.source = crate::materials::source_with(primary, &material);
+        let same = |s: &Step| s.material_id == primary.material_id;
+        let mut mirror = crate::mirror::MirrorFacts::of(doc, |s| same(s) && material.cut_from_back);
         mirror.materials = doc
             .job
             .steps
             .iter()
-            .filter(|s| s.material_id == material.id)
+            .filter(|s| same(s))
             .map(|s| (s.id, material.name.clone()))
             .collect();
         let auto_layouts: std::collections::BTreeMap<_, _> = doc
@@ -2308,6 +2304,12 @@ pub(crate) fn simulator_prepare(
         gate::check_send(origin, &plotter.transport, &s.prefs, s.has_ui)
     {
         return Err(CommandError::Refused(reason));
+    }
+    // The simulator plays what the plotter would get: a material nothing
+    // is known about is refused as a send to the plotter refuses it.
+    let doc = &s.doc().document;
+    if let Some(step) = doc.job.step(doc.active_step()) {
+        crate::materials::refuse_no_data(step, &s.resolve_material(step, plotter, None)?)?;
     }
     let input = crate::simulate::snapshot(s, None, crate::simulate::SimGrid::Device)?;
     Ok(match crate::simulate::reusable(s, &input.key) {

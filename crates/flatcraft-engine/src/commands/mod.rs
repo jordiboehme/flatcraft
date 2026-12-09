@@ -688,7 +688,7 @@ mod tests {
     fn only_user_presets_point_to_the_settings() {
         let user = profile_error(invalid("my-vinyl")).to_string();
         assert!(user.ends_with("Open Settings to fix it."), "{user}");
-        for id in ["vinyl", "silhouette-cameo-2"] {
+        for id in ["copy-paper", "silhouette-cameo-2"] {
             let built_in = profile_error(invalid(id)).to_string();
             assert!(!built_in.contains("Open Settings"), "{built_in}");
         }

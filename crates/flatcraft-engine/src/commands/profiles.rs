@@ -14,19 +14,21 @@ fn info_json(i: &PresetInfo) -> Value {
 }
 
 fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandError> {
+    let data = &s.materials.data;
     Ok(json!({
         "plotters": s.profiles.plotters().iter().map(info_json).collect::<Vec<_>>(),
-        "materials": s
-            .profiles
-            .materials()
-            .iter()
-            .map(|i| {
-                let mut v = info_json(i);
-                // A preset that cannot be read has no group; profiles.get
-                // says why.
-                let group = s.profiles.material_unchecked(&i.id).ok().map(|m| m.group);
-                v["group"] = json!(group);
-                v
+        "materials": data
+            .types()
+            .into_iter()
+            .chain(data.products())
+            .map(|m| {
+                json!({
+                    "id": m.id,
+                    "name": m.display_name(),
+                    "system": !m.own,
+                    "inherits": Value::Null,
+                    "group": m.group,
+                })
             })
             .collect::<Vec<_>>(),
     }))
@@ -39,7 +41,7 @@ command!(
     mutates: false,
     params: NoParams,
     run: run_list,
-    description: "Lists the plotter and material presets, built-in (system) and user-made. After each real plotter (not File Output) comes its simulator entry, id simulator:<plotter id> and name \"Simulator (<plotter name>)\" (simulator true, system as its plotter): set it with job.set_plotter and job.send plans and simulates exactly what that plotter would get, without writing or cutting anything. It is not a preset and cannot be changed. Returns {plotters: [{id, name, system, inherits, simulator}], materials: [{id, name, system, inherits, group}]}. group is vinyl, iron_on, paper_and_card or other (null when the preset cannot be read): the groups of the window's material picker. Use profiles.get for the values and the tips.",
+    description: "Lists the plotter and material presets, built-in (system) and user-made. After each real plotter (not File Output) comes its simulator entry, id simulator:<plotter id> and name \"Simulator (<plotter name>)\" (simulator true, system as its plotter): set it with job.set_plotter and job.send plans and simulates exactly what that plotter would get, without writing or cutting anything. It is not a preset and cannot be changed. Returns {plotters: [{id, name, system, inherits, simulator}], materials: [{id, name, system, inherits, group}]}. The materials are the types and products of the material database (system false for the person's own; inherits is always null). group is vinyl, iron_on, paper_and_card or other: the groups of the window's material picker. Use profiles.get for the values and the tips.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -63,7 +65,10 @@ fn run_get(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, CommandErro
         Err(ProfileError::UnknownPreset { .. }) => {}
         Err(e) => return Err(profile_error(e)),
     }
-    let material = s.profiles.material(&p.id).map_err(profile_error)?;
+    let label = material_label(s, &p.id)?;
+    let mut step = s.doc().document.job.primary().clone();
+    put_label(&mut step, &label);
+    let material = s.resolve_step(&s.doc().document, &step)?;
     to_json("material", &material)
 }
 
@@ -74,7 +79,7 @@ command!(
     mutates: false,
     params: IdParams,
     run: run_get,
-    description: "Returns one plotter or material preset with inheritance resolved, as JSON with an extra field kind (plotter or material). Plotters list their media (mm; each with kind, physical size, printed grid origin and size, calibrated), speed_range, force_range, passes_range, knife_compensation and ring_direction (ccw or cw: the way closed shapes are cut, as seen on the canvas); materials list speed, force, passes, overcut_mm, corner_mode (\"Arc\": the blade swivels at corners, or {LiftOvershoot: {overshoot_mm}}: it cuts past sharp corners into the waste, lifts and starts again; used with host knife compensation), min_radius_mm (curves tighter than this get a warning; left out means the plotter's blade_offset_mm), backing (true when it sits on a backing sheet), cut_from_back (true when it is cut from the back, face down on the mat, like iron-on vinyl: the cut is then mirrored as job.set_mirror says; it mirrors nothing by itself, and presets made from it inherit it), blade_depth_hint, group (vinyl, iron_on, paper_and_card or other), mat_tack (light, standard or strong: the mat grip to recommend, never sent), tips (built-in advice on which side goes up and how to weed) and per-plotter overrides. Both have notes when the person wrote some on that preset (left out when none): read them before a cut, they are the person's own experience. Agents cannot change notes or presets.",
+    description: "Returns one plotter preset with inheritance resolved, or one material, as JSON with an extra field kind (plotter or material). Plotters list their media (mm; each with kind, physical size, printed grid origin and size, calibrated), speed_range, force_range, passes_range, knife_compensation and ring_direction (ccw or cw: the way closed shapes are cut, as seen on the canvas); a material (a type or product of the material database) is what it cuts with on the active document's plotter: id, name, type_id, group (vinyl, iron_on, paper_and_card or other), speed, force, passes, blade_depth (the number on the blade cap, null when not known), source (Setting: the person's own values that worked; Suggestion: FlatCraft's suggestion; NoMachine: an export machine; NoData: nothing known yet), reverse_alternate_passes, overcut_mm, track_enhancing, corner_mode (\"Arc\": the blade swivels at corners, or {LiftOvershoot: {overshoot_mm}}: it cuts past sharp corners into the waste, lifts and starts again; used with host knife compensation), min_radius_mm (curves tighter than this get a warning; null means the plotter's blade_offset_mm), backing (true when it sits on a backing sheet), cut_from_back (true when it is cut from the back, face down on the mat, like iron-on vinyl: the cut is then mirrored as job.set_mirror says; it mirrors nothing by itself), mat_tack (light, standard or strong: the mat grip to recommend, never sent), cut_intent, tips (built-in advice on which side goes up and how to weed), notes (the person's notes, empty when none: read them before a cut, they are the person's own experience), clip and note (lines for the person, or null). Agents cannot change notes or materials.",
 );
 
 fn run_set_plotter(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, CommandError> {
@@ -165,22 +170,26 @@ pub(crate) struct MaterialLabel {
     pub name: String,
 }
 
-/// The label of the material `id`: from the material database, else an
-/// old material preset (no type).
+/// The label of the material `id` in the material database; an id it
+/// does not hold is refused.
 pub(crate) fn material_label(s: &Session, id: &str) -> Result<MaterialLabel, CommandError> {
-    if let Some(m) = s.materials.data.material_ref(id) {
-        return Ok(MaterialLabel {
-            name: m.display_name(),
-            id: m.id,
-            type_id: m.type_id,
-        });
-    }
-    let old = s.profiles.material(id).map_err(profile_error)?;
+    let m = s.materials.data.material_ref(id).ok_or_else(|| {
+        CommandError::NotFound(format!(
+            "There is no material \"{id}\". profiles.list lists the materials."
+        ))
+    })?;
     Ok(MaterialLabel {
-        id: old.id,
-        type_id: String::new(),
-        name: old.name,
+        name: m.display_name(),
+        id: m.id,
+        type_id: m.type_id,
     })
+}
+
+/// Writes the id, the type and the name of `m` into `step`.
+pub(crate) fn put_label(step: &mut Step, m: &MaterialLabel) {
+    step.material_id = m.id.clone();
+    step.material_type = m.type_id.clone();
+    step.material_name = m.name.clone();
 }
 
 /// Gives `step` the material `m` and clears its speed, force and passes
@@ -192,9 +201,7 @@ pub(crate) fn put_material(step: &mut Step, m: &MaterialLabel) -> Vec<&'static s
     if step.material_id == m.id {
         return cleared;
     }
-    step.material_id = m.id.clone();
-    step.material_type = m.type_id.clone();
-    step.material_name = m.name.clone();
+    put_label(step, m);
     if step.speed.take().is_some() {
         cleared.push("speed");
     }

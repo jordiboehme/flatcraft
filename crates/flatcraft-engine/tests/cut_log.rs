@@ -42,7 +42,11 @@ fn ready(dir: &tempfile::TempDir) -> Session {
         "job.set_plotter",
         json!({ "id": "file-output-gpgl-cameo2" }),
     );
-    run(&mut s, "job.set_material", json!({ "id": "vinyl" }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
     run(&mut s, "job.set_overrides", json!({ "force": 12 }));
     s
 }
@@ -67,7 +71,7 @@ fn a_completed_send_appends_an_entry() {
     assert_eq!(e.path.as_deref(), Some(path.as_path()));
     assert_eq!(e.plotter_id, "file-output-gpgl-cameo2");
     assert_eq!(e.plotter, "File Output (GPGL Cameo 2)");
-    assert_eq!(e.material_id, "vinyl");
+    assert_eq!(e.material_id, "adhesive-vinyl-permanent");
     assert_eq!(e.material, "Adhesive vinyl (permanent)");
     assert!(!e.mat_id.is_empty() && !e.mat.is_empty());
     assert_eq!(e.force, 12);
@@ -147,11 +151,23 @@ fn last_time_prefers_the_newest_cut_with_an_outcome() {
     run(&mut s, "job.send", json!({}));
     let second = s.cut_log().entries[1].id.clone();
     // No outcome yet: the newest.
-    assert_eq!(s.cut_log().last_time("vinyl").unwrap().id, second);
+    assert_eq!(
+        s.cut_log()
+            .last_time("adhesive-vinyl-permanent")
+            .unwrap()
+            .id,
+        second
+    );
     s.record_outcome(&first, Verdict::Good, "").unwrap();
-    assert_eq!(s.cut_log().last_time("vinyl").unwrap().id, first);
+    assert_eq!(
+        s.cut_log()
+            .last_time("adhesive-vinyl-permanent")
+            .unwrap()
+            .id,
+        first
+    );
     // Another material has its own history.
-    assert!(s.cut_log().last_time("cardstock").is_none());
+    assert!(s.cut_log().last_time("cardstock-light").is_none());
 }
 
 #[test]
@@ -186,7 +202,11 @@ fn agents_read_the_history_newest_first() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = ready(&dir);
     run(&mut s, "job.send", json!({}));
-    run(&mut s, "job.set_material", json!({ "id": "cardstock" }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "cardstock-light" }),
+    );
     run(&mut s, "job.send", json!({}));
     let first = s.cut_log().entries[0].id.clone();
     s.record_outcome(&first, Verdict::Good, "clean").unwrap();
@@ -194,14 +214,14 @@ fn agents_read_the_history_newest_first() {
     let h = s.execute("job.history", json!({}), Origin::Agent).unwrap();
     let entries = h["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0]["material_id"], "cardstock");
+    assert_eq!(entries[0]["material_id"], "cardstock-light");
     assert_eq!(entries[1]["outcome"]["verdict"], "good");
     assert_eq!(entries[1]["outcome"]["note"], "clean");
     assert_eq!(entries[0]["outcome"], Value::Null);
     let h = s
         .execute(
             "job.history",
-            json!({ "material_id": "vinyl", "limit": 5 }),
+            json!({ "material_id": "adhesive-vinyl-permanent", "limit": 5 }),
             Origin::Agent,
         )
         .unwrap();
@@ -352,7 +372,7 @@ fn a_large_log_is_compacted_and_keeps_rated_and_recent_cuts() {
         e["document"] = json!("x".repeat(2000));
         format!("{e}\n")
     };
-    let mut text = cut("old-rated", "vinyl");
+    let mut text = cut("old-rated", "adhesive-vinyl-permanent");
     text.push_str(
         "{\"kind\":\"outcome\",\"entry\":\"old-rated\",\"verdict\":\"bad\",\"date\":\"2026-01-01T00:00:00Z\"}\n",
     );
@@ -360,7 +380,11 @@ fn a_large_log_is_compacted_and_keeps_rated_and_recent_cuts() {
         "{\"kind\":\"outcome\",\"entry\":\"old-rated\",\"verdict\":\"good\",\"date\":\"2026-01-02T00:00:00Z\"}\n",
     );
     for i in 0..10_000 {
-        let material = if i % 2 == 0 { "vinyl" } else { "cardstock" };
+        let material = if i % 2 == 0 {
+            "adhesive-vinyl-permanent"
+        } else {
+            "cardstock-light"
+        };
         text.push_str(&cut(&format!("c{i}"), material));
     }
     assert!(text.len() > 20 * 1024 * 1024, "{}", text.len());
@@ -380,18 +404,29 @@ fn a_large_log_is_compacted_and_keeps_rated_and_recent_cuts() {
     assert_eq!(log.diagnostics, Vec::<String>::new());
     let old = log.get("old-rated").expect("a rated cut survives");
     assert_eq!(old.outcome.as_ref().unwrap().verdict, Verdict::Good);
-    assert_eq!(log.last_good("vinyl").unwrap().id, "old-rated");
+    assert_eq!(
+        log.last_good("adhesive-vinyl-permanent").unwrap().id,
+        "old-rated"
+    );
     let count = |m: &str| log.entries.iter().filter(|e| e.material_id == m).count();
     // At least the newest 500 per material; the oldest unrated cuts went.
-    assert!(count("cardstock") >= 500, "{}", count("cardstock"));
-    assert!(count("vinyl") >= 502, "{}", count("vinyl"));
+    assert!(
+        count("cardstock-light") >= 500,
+        "{}",
+        count("cardstock-light")
+    );
+    assert!(
+        count("adhesive-vinyl-permanent") >= 502,
+        "{}",
+        count("adhesive-vinyl-permanent")
+    );
     assert!(log.get("c9998").is_some() && log.get("c9999").is_some());
     assert!(log.get("c0").is_none(), "an old unrated cut is dropped");
-    let vinyl = count("vinyl");
+    let vinyl = count("adhesive-vinyl-permanent");
     let history = run(
         &mut s,
         "job.history",
-        json!({ "material_id": "vinyl", "limit": 500 }),
+        json!({ "material_id": "adhesive-vinyl-permanent", "limit": 500 }),
     );
     assert_eq!(
         history["total"], vinyl,
@@ -403,7 +438,7 @@ fn a_large_log_is_compacted_and_keeps_rated_and_recent_cuts() {
 
 fn result_line(id: &str, entry: Option<&str>, step: Option<u32>, force: u8) -> Value {
     let mut local = json!({
-        "id": id, "machine_id": "m-1", "material": "vinyl",
+        "id": id, "machine_id": "m-1", "material": "adhesive-vinyl-permanent",
         "at": "2026-12-01T10:00:00Z",
     });
     if let Some(entry) = entry {
@@ -511,7 +546,7 @@ fn ladder_squares_are_found_through_logged_step_ladder() {
     let steps: Vec<Value> = (0..7)
         .map(|i| {
             json!({
-                "name": "Square", "tool": "blade", "material_id": "vinyl", "material": "Vinyl",
+                "name": "Square", "tool": "blade", "material_id": "adhesive-vinyl-permanent", "material": "Vinyl",
                 "speed": 5, "force": 5 + i, "passes": 1, "state": "done",
                 "blade": "silhouette-ratchet", "blade_depth": 2, "cut_intent": "kiss",
                 "ladder": { "start_force": 5, "step": 1, "count": 7 },
@@ -520,7 +555,7 @@ fn ladder_squares_are_found_through_logged_step_ladder() {
         .collect();
     let entry = json!({
         "kind": "cut", "id": "e1", "date": "2026-12-01T10:00:00Z", "document": "d",
-        "plotter_id": "p", "plotter": "P", "material_id": "vinyl", "material": "Vinyl",
+        "plotter_id": "p", "plotter": "P", "material_id": "adhesive-vinyl-permanent", "material": "Vinyl",
         "mat_id": "m", "mat": "M", "speed": 5, "force": 5, "passes": 1,
         "strategy": strategy,
         "size": { "bytes": 1, "toolpaths": 1, "cut_mm": 1.0, "travel_mm": 1.0 },
@@ -545,4 +580,50 @@ fn ladder_squares_are_found_through_logged_step_ladder() {
         assert_eq!(ladder.forces()[i], force);
         assert_eq!(e.steps[i].blade_depth, Some(2));
     }
+}
+
+#[test]
+fn a_sent_force_ladder_logs_its_runs_with_the_ladder() {
+    use flatcraft_core::test_pattern::Ladder;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    let id = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "tests": ["peel", "force_ladder"] }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let ladder = Ladder {
+        start_force: 12,
+        step: 2,
+        count: 5,
+    };
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "ladder": { "start_force": 12, "step": 2, "count": 5 } }),
+    );
+    run(&mut s, "job.send", json!({ "name": "ladder" }));
+    let log = cutlog::read(dir.path());
+    assert_eq!(log.diagnostics, Vec::<String>::new());
+    let e = log.entries.last().unwrap();
+    // The peel test first, without a ladder; then one run per force, each
+    // with the ladder it belongs to.
+    assert_eq!(e.steps.len(), 1 + 5, "{:?}", e.steps);
+    assert_eq!(e.steps[0].ladder, None);
+    let runs: Vec<_> = e.steps[1..].iter().collect();
+    for (i, r) in runs.iter().enumerate() {
+        assert_eq!(r.ladder, Some(ladder), "run {i}");
+        assert_eq!(r.force, ladder.forces()[i], "run {i}");
+        assert_eq!(r.blade.as_deref(), Some("silhouette-ratchet"));
+        assert_eq!(r.blade_depth, e.steps[0].blade_depth);
+        assert!(r.cut_intent.is_some());
+    }
+    assert!(e.blade_depth.is_some());
 }

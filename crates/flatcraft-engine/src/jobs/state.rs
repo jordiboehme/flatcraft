@@ -28,15 +28,13 @@ pub enum ToolLine {
 
 impl ToolLine {
     /// The line for `tool`: the step's own blade setting when it has one
-    /// (`step_setting`, see `Step::blade_setting`), else the material's
-    /// blade hint (like "blade 3", read as the setting "3").
-    pub fn of(tool: Tool, step_setting: Option<u8>, blade_hint: Option<&str>) -> Self {
+    /// (`step_setting`, see `Step::blade_setting`), else the depth the
+    /// material resolved to (`material_depth`).
+    pub fn of(tool: Tool, step_setting: Option<u8>, material_depth: Option<u8>) -> Self {
         match tool {
             Tool::Pen => Self::Pen,
             Tool::Blade => Self::Blade {
-                setting: step_setting
-                    .map(|n| n.to_string())
-                    .or_else(|| blade_hint.map(blade_setting)),
+                setting: step_setting.or(material_depth).map(|n| n.to_string()),
             },
         }
     }
@@ -54,16 +52,6 @@ impl ToolLine {
             Self::Blade { setting } => setting.as_deref(),
             Self::Pen => None,
         }
-    }
-}
-
-/// The setting in a material's blade hint: "blade 3" gives "3"; any other
-/// text is the setting as it is.
-pub fn blade_setting(hint: &str) -> String {
-    let t = hint.trim();
-    match t.get(..6) {
-        Some(head) if head.eq_ignore_ascii_case("blade ") => t[6..].trim().to_string(),
-        _ => t.to_string(),
     }
 }
 
@@ -111,6 +99,9 @@ pub struct Check {
     /// The mat is still loaded from the step before: do not move it.
     pub mat_stays_loaded: bool,
     pub material: String,
+    /// The material line with the values and their source
+    /// ([`super::check::values_line`]).
+    pub values: String,
     pub speed: u8,
     pub force: u8,
     pub passes: u32,
@@ -255,6 +246,16 @@ pub struct FrozenStep {
     pub speed: u8,
     pub force: u8,
     pub passes: u32,
+    /// Where speed, force and passes come from.
+    pub source: flatcraft_materials::ValueSource,
+    /// The blade id the step cuts with; `None` for a pen.
+    pub blade: Option<String>,
+    /// The blade cap setting: the step's own, else the material's
+    /// resolved depth; `None` for a pen or when not known.
+    pub blade_depth: Option<u8>,
+    /// Whether the material is cut through or only its top layer; `None`
+    /// for a pen.
+    pub cut_intent: Option<flatcraft_materials::facts::CutIntent>,
     pub tool: ToolLine,
     pub payload: Payload,
     pub summary: JobSummary,
@@ -269,6 +270,8 @@ pub struct FrozenStep {
     /// The force of a run of a test pattern's force ladder, added after
     /// the step that holds the pattern; `None` for a step of the document.
     pub ladder: Option<u8>,
+    /// The ladder that run belongs to (logged with the run).
+    pub ladder_of: Option<flatcraft_core::test_pattern::Ladder>,
     /// For the Simulator: the step simulated at the click, which the
     /// window plays in its Simulate view once the step ran. `None` for
     /// every other machine, a job of one step the Simulator played
@@ -353,6 +356,9 @@ pub struct FrozenJob {
     /// How many cut objects are mirrored by hand in steps the cut mirrors
     /// too ([`crate::mirror::mirrored_twice`]).
     pub mirrored_twice: usize,
+    /// Metres the machine had cut since its new-blade mark, at the click
+    /// (`None` without a mark).
+    pub blade_cut_m: Option<f64>,
 }
 
 /// A job as the window and agents see it.

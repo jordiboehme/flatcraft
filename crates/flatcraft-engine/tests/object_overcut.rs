@@ -57,8 +57,7 @@ fn an_object_cuts_with_its_own_overcut() {
     let a = square(&mut s, 20.0, "a");
     let b = square(&mut s, 100.0, "b");
     let material = s
-        .profiles
-        .material(&s.doc().document.job.primary().material_id)
+        .resolve_step(&s.doc().document, s.doc().document.job.primary())
         .unwrap();
     let overcut = material.overcut_mm;
     assert!(overcut > 0.0);

@@ -40,6 +40,52 @@ pub fn text_session(d: &Dirs) -> Session {
     s
 }
 
+/// Writes an own type into the own layer of the config dir `config`: a
+/// copy of the shipped type `from` with the id `id` (it starts with
+/// "own-") and the name `name`, with `edit` applied to its text. Write it
+/// before [`session`], or call `Session::reload_materials` after.
+pub fn own_type(
+    config: &std::path::Path,
+    from: &str,
+    id: &str,
+    name: &str,
+    edit: impl FnOnce(String) -> String,
+) {
+    let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../materials/types")
+        .join(format!("{from}.toml"));
+    let text = std::fs::read_to_string(shipped).unwrap();
+    let text: String = text
+        .lines()
+        .map(|l| {
+            if l.starts_with("id = ") {
+                format!("id = \"{id}\"")
+            } else if l.starts_with("name = ") {
+                format!("name = \"{name}\"")
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let dir = config.join(flatcraft_materials::own::OWN_DIR).join("types");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{id}.toml")), edit(text)).unwrap();
+}
+
+/// What the material `id` cuts with on the active document's plotter, as
+/// a step of it alone would resolve it.
+pub fn resolved(s: &Session, id: &str) -> flatcraft_materials::MaterialProfile {
+    let doc = &s.doc().document;
+    let mut step = doc.job.primary().clone();
+    step.material_id = id.to_string();
+    step.material_type.clear();
+    step.material_name.clear();
+    let m = s.resolve_step(doc, &step).unwrap();
+    assert_eq!(m.id, id, "{id} resolved to {} ({:?})", m.id, m.note);
+    m
+}
+
 /// Runs `id` as the person and returns its result.
 pub fn run(s: &mut Session, id: &str, params: Value) -> Value {
     s.execute(id, params, Origin::User)

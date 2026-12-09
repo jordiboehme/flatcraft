@@ -73,7 +73,7 @@ fn rescale_below_the_range_is_refused() {
 
 #[test]
 fn free_names_count_up() {
-    let mut doc = Document::new(JobSettings::single("cameo2", "cardstock", "a4"));
+    let mut doc = Document::new(JobSettings::single("cameo2", "cardstock-light", "a4"));
     assert_eq!(free_name(&doc, BasicKind::Rectangle), "Rectangle 1");
     let id = doc.take_id();
     let name = free_name(&doc, BasicKind::Rectangle);

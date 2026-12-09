@@ -2875,7 +2875,11 @@ fn separate_pieces_are_never_islands_in_the_check() {
 fn vinyl_has_no_floating_islands() {
     let d = dirs();
     let mut s = session(&d);
-    run(&mut s, "job.set_material", json!({ "id": "vinyl" }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
     book(&mut s);
     place(&mut s, RING_DOT, 100.0, 20.0, "pieces");
     assert!(falling(&mut s).is_empty());
@@ -2889,7 +2893,7 @@ fn count_and_find(s: &Session, id: u64) -> usize {
     let input = flatcraft_engine::job::JobInput::from_parts(
         doc,
         s.profiles.plotter(&doc.job.plotter_id).unwrap(),
-        &s.profiles.material(&doc.job.primary().material_id).unwrap(),
+        &s.resolve_step(doc, doc.job.primary()).unwrap(),
     );
     let c = input.cut_geometry();
     let keep = input

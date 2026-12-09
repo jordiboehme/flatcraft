@@ -57,7 +57,7 @@ struct Key {
     doc_rev: u64,
     symptom: Symptom,
     plotter: Option<flatcraft_device::PlotterProfile>,
-    material: Option<flatcraft_device::MaterialProfile>,
+    material: Option<flatcraft_materials::MaterialProfile>,
     last_good: Option<CutEntry>,
 }
 

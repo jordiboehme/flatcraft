@@ -818,7 +818,11 @@ fn current_cut_geometry_is_the_cache_only_while_it_fits() {
         s.current_cut_geometry().is_none(),
         "a profile edit makes it stale"
     );
-    run(&mut s, "job.set_material", json!({ "id": "vinyl" }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
     let _ = s.cut_geometry().unwrap();
     assert!(s.current_cut_geometry().is_some());
 }
@@ -850,8 +854,7 @@ fn a_stopped_cut_geometry_build_gives_nothing() {
         s.profiles
             .plotter(&s.doc().document.job.plotter_id)
             .unwrap(),
-        &s.profiles
-            .material(&s.doc().document.job.primary().material_id)
+        &s.resolve_step(&s.doc().document, s.doc().document.job.primary())
             .unwrap(),
     );
     assert!(input.cut_geometry_until(&|| true).is_none());
@@ -884,8 +887,7 @@ fn cut_geometry_if_ready_never_builds() {
         flatcraft_engine::job::JobInput::from_parts(
             &st.document,
             s.profiles.plotter(&st.document.job.plotter_id).unwrap(),
-            &s.profiles
-                .material(&st.document.job.primary().material_id)
+            &s.resolve_step(&st.document, st.document.job.primary())
                 .unwrap(),
         )
         .with_seed(st.cached_cut_geometry())

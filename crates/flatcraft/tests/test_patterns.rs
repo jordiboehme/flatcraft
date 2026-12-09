@@ -217,23 +217,12 @@ fn each_guide_line_links_its_setting() {
         .sum();
     assert_eq!(links, lines, "one link per line");
 
-    // Force opens the material in Settings.
+    // Force waits for the Materials window: dimmed, it opens nothing.
     let material = h
         .query_all_by_role_and_label(Role::Button, "Force...")
         .next()
         .unwrap();
-    material.scroll_to_me();
-    h.run_plan();
-    h.query_all_by_role_and_label(Role::Button, "Force...")
-        .next()
-        .unwrap()
-        .click();
-    h.run_plan();
-    let a = app(&h);
-    assert!(a.ui.show_settings);
-    assert_eq!(a.ui.settings.page, Page::Materials);
-    app_mut(&mut h).ui.show_settings = false;
-    h.run_plan();
+    assert!(material.accesskit_node().is_disabled());
 
     // The blade offset opens the plotter in Settings.
     h.query_all_by_role_and_label(Role::Button, "Blade offset...")
@@ -252,7 +241,7 @@ fn each_guide_line_links_its_setting() {
 }
 
 #[test]
-fn a_guide_material_link_opens_the_sheets_material() {
+fn a_guide_material_link_waits_for_the_materials_window() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = cut_with(&dir, |s| {
         s.execute(
@@ -261,13 +250,17 @@ fn a_guide_material_link_opens_the_sheets_material() {
             Origin::User,
         )
         .unwrap();
-        s.execute("job.set_material", json!({ "id": "vinyl" }), Origin::User)
-            .unwrap();
+        s.execute(
+            "job.set_material",
+            json!({ "id": "adhesive-vinyl-permanent" }),
+            Origin::User,
+        )
+        .unwrap();
         // The sheet is in step 1; step 2, in another material, is shown.
         s.execute("steps.add", json!({}), Origin::User).unwrap();
         s.execute(
             "job.set_material",
-            json!({ "id": "cardstock", "step": 2 }),
+            json!({ "id": "cardstock-light", "step": 2 }),
             Origin::User,
         )
         .unwrap();
@@ -283,20 +276,16 @@ fn a_guide_material_link_opens_the_sheets_material() {
         .expect("the guide shows")
         .scroll_to_me();
     h.run_plan();
-    h.query_all_by_role_and_label(Role::Button, "Force...")
+    // The material database is edited in the Materials window: until it
+    // comes, the link stays visible but dimmed.
+    let link = h
+        .query_all_by_role_and_label(Role::Button, "Force...")
         .next()
-        .unwrap()
-        .click();
+        .unwrap();
+    assert!(link.accesskit_node().is_disabled());
+    link.click();
     h.run_plan();
-    let a = app(&h);
-    assert!(a.ui.show_settings);
-    assert_eq!(a.ui.settings.page, Page::Materials);
-    let opened = a.ui.profiles.material.as_ref().map(|d| d.id.clone()).or(a
-        .ui
-        .profiles
-        .want_material
-        .clone());
-    assert_eq!(opened.as_deref(), Some("vinyl"), "the sheet's material");
+    assert!(!app(&h).ui.show_settings);
 }
 
 #[test]

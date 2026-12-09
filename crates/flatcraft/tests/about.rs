@@ -649,15 +649,29 @@ fn eleven_shows_when_the_material_speed_is_already_the_maximum() {
     {
         let mut g = s.lock().unwrap();
         let parent = g.doc().document.job.primary().material_id.clone();
-        let mut m = g.profiles.material(&parent).unwrap();
-        m.id = "full-throttle".into();
-        m.name = "Full throttle".into();
-        m.speed = 10;
-        m.overrides.clear();
-        g.profiles.save_user_material(&m, &parent).unwrap();
+        // An own copy of the material that starts at the top speed.
+        common::own_type(
+            dir.path(),
+            &parent,
+            "own-full-throttle-0001",
+            "Full throttle",
+            |t| {
+                t.lines()
+                    .map(|l| {
+                        if l.starts_with("speed = ") {
+                            "speed = 10"
+                        } else {
+                            l
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            },
+        );
+        g.reload_materials();
         g.execute(
             "job.set_material",
-            serde_json::json!({ "id": "full-throttle" }),
+            serde_json::json!({ "id": "own-full-throttle-0001" }),
             flatcraft_engine::session::Origin::User,
         )
         .unwrap();

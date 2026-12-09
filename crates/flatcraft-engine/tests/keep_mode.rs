@@ -259,7 +259,11 @@ fn a_paper_stencil_says_that_the_middle_of_an_o_falls_out() {
 fn a_stencil_on_a_backing_sheet_keeps_its_counters_without_a_hint() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
-    run(&mut s, "job.set_material", json!({ "id": "vinyl" }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
     let o = letter(&mut s, true);
     let r = run(
         &mut s,

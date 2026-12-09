@@ -202,20 +202,36 @@ fn notes_survive_save_and_open() {
 }
 
 #[test]
-fn agents_read_preset_notes_but_no_command_writes_them() {
+fn agents_read_material_notes_but_no_command_writes_them() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
-    s.profiles
-        .set_material_notes("vinyl", "Glossy vinyl: force 10 works.")
-        .unwrap();
+    // The person's notes live in the own layer of the material database.
+    flatcraft_materials::own::save_notes(
+        dir.path(),
+        &[(
+            "adhesive-vinyl-permanent".to_string(),
+            "Glossy vinyl: force 10 works.".to_string(),
+        )]
+        .into(),
+    )
+    .unwrap();
+    s.reload_materials();
     let r = s
-        .execute("profiles.get", json!({ "id": "vinyl" }), Origin::Agent)
+        .execute(
+            "profiles.get",
+            json!({ "id": "adhesive-vinyl-permanent" }),
+            Origin::Agent,
+        )
         .unwrap();
     assert_eq!(r["notes"], "Glossy vinyl: force 10 works.");
     let r = s
-        .execute("profiles.get", json!({ "id": "cardstock" }), Origin::Agent)
+        .execute(
+            "profiles.get",
+            json!({ "id": "cardstock-light" }),
+            Origin::Agent,
+        )
         .unwrap();
-    assert!(r.get("notes").is_none(), "{r}");
+    assert_eq!(r["notes"], "", "{r}");
     // Every command that changes something is a document command: none
     // takes a preset's notes.
     for c in flatcraft_engine::registry::all() {

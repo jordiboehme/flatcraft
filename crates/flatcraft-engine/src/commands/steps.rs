@@ -7,7 +7,6 @@ use std::collections::BTreeSet;
 use flatcraft_core::document::{
     Document, MAX_STEPS, ObjectId, STEP_COLOURS, StepColour, StepId, Tool,
 };
-use flatcraft_device::ProfileStore;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -25,7 +24,7 @@ const MAX_NOTE_CHARS: usize = 2000;
 
 /// The row of step `id` in `steps.list`, `steps.add`, `steps.set`,
 /// `steps.show` and `document.state`.
-pub(crate) fn step_json(doc: &Document, profiles: &ProfileStore, id: StepId) -> Value {
+pub(crate) fn step_json(s: &Session, doc: &Document, id: StepId) -> Value {
     let Some(step) = doc.job.step(id) else {
         return Value::Null;
     };
@@ -48,18 +47,18 @@ pub(crate) fn step_json(doc: &Document, profiles: &ProfileStore, id: StepId) -> 
         "objects": objects,
         "hidden": doc.step_view.hidden.contains(&id),
         "active": doc.active_step() == id,
-        "hand_actions": steps::hand_actions_of(doc, profiles, id),
-        "hand_action_reason": steps::hand_action_reason(doc, profiles, id),
+        "hand_actions": steps::hand_actions_of(s, doc, id),
+        "hand_action_reason": steps::hand_action_reason(s, doc, id),
     })
 }
 
 /// Every step of `doc` in cut order, as [`step_json`] rows.
-pub(crate) fn steps_json(doc: &Document, profiles: &ProfileStore) -> Value {
+pub(crate) fn steps_json(s: &Session, doc: &Document) -> Value {
     Value::Array(
         doc.job
             .steps
             .iter()
-            .map(|s| step_json(doc, profiles, s.id))
+            .map(|st| step_json(s, doc, st.id))
             .collect(),
     )
 }
@@ -67,7 +66,7 @@ pub(crate) fn steps_json(doc: &Document, profiles: &ProfileStore) -> Value {
 // ---------------------------------------------------------------- steps.list
 
 fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandError> {
-    Ok(json!({ "steps": steps_json(&s.doc().document, &s.profiles) }))
+    Ok(json!({ "steps": steps_json(s, &s.doc().document) }))
 }
 
 command!(
@@ -200,7 +199,7 @@ fn run_add(s: &mut Session, p: AddParams, origin: Origin) -> Result<Value, Comma
             origin,
         )?),
     };
-    let mut reply = step_json(&s.doc().document, &s.profiles, id);
+    let mut reply = step_json(s, &s.doc().document, id);
     if let (Some(Value::Object(m)), Value::Object(r)) = (moved, &mut reply) {
         for key in ["ids", "projections"] {
             if let Some(v) = m.get(key) {
@@ -363,13 +362,13 @@ fn run_set(s: &mut Session, p: SetParams, _: Origin) -> Result<Value, CommandErr
     // A step that asks a hand action of the person has a pause before it:
     // turning it off is refused, and a change that adds a hand action
     // turns it back on. A refusal leaves the document as it was.
-    if let Some(why) = steps::hand_action_reason(&s.doc().document, &s.profiles, id) {
+    if let Some(why) = steps::hand_action_reason(s, &s.doc().document, id) {
         if p.pause_before == Some(false) {
             return Err(CommandError::Refused(why));
         }
         step_mut(s, id)?.pause_before = true;
     }
-    Ok(step_json(&s.doc().document, &s.profiles, id))
+    Ok(step_json(s, &s.doc().document, id))
 }
 
 command!(
@@ -407,8 +406,9 @@ fn run_move(s: &mut Session, p: MoveParams, _: Origin) -> Result<Value, CommandE
     let step = job.steps.remove(from);
     job.steps.insert(p.index, step);
     // A step with a new step before it may need its pause now.
-    steps::restore_pauses(&mut s.docs[s.active].document, &s.profiles);
-    Ok(json!({ "steps": steps_json(&s.doc().document, &s.profiles) }))
+    let active = s.active;
+    steps::restore_pauses(s, active);
+    Ok(json!({ "steps": steps_json(s, &s.doc().document) }))
 }
 
 command!(
@@ -481,12 +481,13 @@ fn run_remove(s: &mut Session, p: RemoveParams, _: Origin) -> Result<Value, Comm
     for o in &deleted {
         st.selection.remove(o);
     }
-    steps::restore_pauses(&mut s.docs[s.active].document, &s.profiles);
+    let active = s.active;
+    steps::restore_pauses(s, active);
     Ok(json!({
         "moved_to": (p.objects == RemoveObjects::Move).then_some(into.0),
         "moved": ids_json(if p.objects == RemoveObjects::Move { &ids } else { &[] }),
         "deleted": ids_json(&deleted),
-        "steps": steps_json(&s.doc().document, &s.profiles),
+        "steps": steps_json(s, &s.doc().document),
     }))
 }
 
@@ -534,7 +535,7 @@ fn run_show(s: &mut Session, p: ShowParams, _: Origin) -> Result<Value, CommandE
     if p.active == Some(true) {
         view.active = id;
     }
-    Ok(step_json(&s.doc().document, &s.profiles, id))
+    Ok(step_json(s, &s.doc().document, id))
 }
 
 command!(

@@ -51,45 +51,85 @@ fn open_picker(h: &mut AppHarness) {
 }
 
 #[test]
-fn the_picker_lists_materials_in_their_groups() {
+fn the_picker_lists_types_by_group_with_their_products() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = tall(&dir, &s);
     to_cut(&mut h);
     open_picker(&mut h);
-    let y = |h: &AppHarness, label: &str| h.get_by_label(label).rect().min.y;
+    let at = |h: &AppHarness, label: &str| h.get_by_label(label).rect().min;
+    // Each group heading, its types by name, and under each type its
+    // products by name.
     let order = [
         "Vinyl",
         "Adhesive vinyl (permanent)",
+        "ORACAL 641",
+        "ORACAL 651 (EU)",
+        "ORACAL 651 (US)",
+        "ORACAL 751C",
+        "ORACAL 951",
         "Adhesive vinyl (removable)",
+        "ORACAL 631",
         "Iron-on",
-        "Heat transfer vinyl (smooth)",
-        "Heat transfer vinyl (glitter)",
         "Heat transfer vinyl (flock)",
+        "Heat transfer vinyl (glitter)",
+        "Heat transfer vinyl (smooth)",
         "Paper and card",
-        "Sticker paper",
+        "Cardstock (heavy)",
+        "Cardstock (light)",
         "Copy paper",
-        "Cardstock (light, about 160-200 g/m2)",
-        "Cardstock (heavy, about 250-300 g/m2)",
         "Kraft paper",
+        "Sticker paper",
         "Vellum",
         "Film and other",
+        "Printable magnet sheet (thin)",
         "Stencil and masking film",
         "Window cling",
-        "Printable magnet sheet (thin)",
     ];
-    let ys: Vec<f32> = order.iter().map(|l| y(&h, l)).collect();
+    let ys: Vec<f32> = order.iter().map(|l| at(&h, l).y).collect();
     for (i, w) in ys.windows(2).enumerate() {
         assert!(w[0] < w[1], "{} is not above {}", order[i], order[i + 1]);
     }
-    // Picking one sets the document's material, also one far down the
-    // list (scrolled into view first).
+    // A product sits indented under its type.
+    assert!(
+        at(&h, "ORACAL 641").x > at(&h, "Adhesive vinyl (permanent)").x,
+        "the product is indented"
+    );
+    // Every entry is a material of the database.
+    let shipped = flatcraft_materials::Database::shipped();
+    let cards = {
+        let st = s.lock().unwrap();
+        let plotter = st.profiles.plotter(&st.doc().document.job.plotter_id).ok();
+        materials::cards(&st, plotter.as_ref(), &st.cut_log())
+    };
+    assert_eq!(cards.len(), order.len() - 4, "four group headings");
+    for c in &cards {
+        assert!(
+            shipped.types.contains_key(&c.id) || shipped.products.contains_key(&c.id),
+            "{}",
+            c.id
+        );
+    }
+    // Picking a type or a product sets the step's material, its type and
+    // its name.
     h.get_by_label("Adhesive vinyl (removable)").click();
     h.run_plan();
-    assert_eq!(
-        s.lock().unwrap().doc().document.job.primary().material_id,
-        "vinyl-removable"
-    );
+    {
+        let st = s.lock().unwrap();
+        let step = st.doc().document.job.primary();
+        assert_eq!(step.material_id, "adhesive-vinyl-removable");
+        assert_eq!(step.material_type, "adhesive-vinyl-removable");
+    }
+    open_picker(&mut h);
+    h.get_by_label("ORACAL 651 (EU)").click();
+    h.run_plan();
+    {
+        let st = s.lock().unwrap();
+        let step = st.doc().document.job.primary();
+        assert_eq!(step.material_id, "orafol-oracal-651-eu");
+        assert_eq!(step.material_type, "adhesive-vinyl-permanent");
+        assert_eq!(step.material_name, "ORACAL 651 (EU)");
+    }
     open_picker(&mut h);
     h.get_by_label("Vellum").scroll_to_me();
     h.run_plan();
@@ -102,7 +142,7 @@ fn the_picker_lists_materials_in_their_groups() {
 }
 
 #[test]
-fn a_material_card_explains_tips_values_mat_and_backing() {
+fn the_picker_card_shows_the_resolved_values() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = tall(&dir, &s);
@@ -111,9 +151,10 @@ fn a_material_card_explains_tips_values_mat_and_backing() {
     h.get_by_label("Heat transfer vinyl (glitter)").hover();
     h.run_plan();
     assert!(shows(&h, "Cut with the shiny carrier side down"));
+    // Nothing cut yet: FlatCraft's suggestion for this machine.
     assert!(shows(
         &h,
-        "Starts at speed 4, force 18, 1 pass, blade 3 (the number you turn the blade to by hand)."
+        "FlatCraft suggests speed 4, force 18, 1 pass, blade 3 (the number you turn the blade cap to by hand)."
     ));
     assert!(shows(
         &h,
@@ -122,10 +163,54 @@ fn a_material_card_explains_tips_values_mat_and_backing() {
     assert!(shows(&h, materials::backing_text(true)));
     assert!(shows(&h, materials::MIRROR_TEXT));
     assert!(shows(&h, materials::NEVER_CUT_TEXT));
+    // Further down the list: scrolled into view first.
+    h.get_by_label("Copy paper").scroll_to_me();
+    h.run_plan();
     h.get_by_label("Copy paper").hover();
     h.run_plan();
     assert!(shows(&h, materials::backing_text(false)));
     assert!(shows(&h, "Mat: light grip."));
+    assert!(shows(
+        &h,
+        "FlatCraft suggests speed 5, force 10, 1 pass, blade 2"
+    ));
+    // A cut that worked on this machine is your setting from now on.
+    let machine = {
+        let st = s.lock().unwrap();
+        let plotter = st.doc().document.job.plotter_id.clone();
+        st.machines.for_profile(&plotter).unwrap().id.0.clone()
+    };
+    let line = json!({
+        "kind": "result",
+        "record": {
+            "schema": 1, "app": "0.1.0", "type": "copy-paper",
+            "machine": "silhouette-cameo-2", "mapping": "2026-11-30",
+            "blade": "silhouette-ratchet", "blade_depth": 2,
+            "cut_intent": "through", "date": "2026-12", "origin": "send",
+            "cut": [{ "speed": 5, "force": 14, "passes": 1, "result": "worked" }],
+        },
+        "local": {
+            "id": "r1", "machine_id": machine, "material": "copy-paper",
+            "at": "2026-12-01T10:00:00Z",
+        },
+    });
+    std::fs::write(
+        dir.path().join(flatcraft_engine::cutlog::FILE),
+        format!("{line}\n"),
+    )
+    .unwrap();
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    open_picker(&mut h);
+    // Further down the list: scrolled into view first.
+    h.get_by_label("Copy paper").scroll_to_me();
+    h.run_plan();
+    h.get_by_label("Copy paper").hover();
+    h.run_plan();
+    assert!(
+        shows(&h, "Your setting: speed 5, force 14, 1 pass, blade 2"),
+        "the card follows the new result line"
+    );
 }
 
 #[test]
@@ -474,7 +559,7 @@ fn the_test_cut_card_follows_the_backing_sheet() {
     // On a backing sheet the blade must not go through it: nothing drops
     // out, the backing shows a light line only.
     for (id, backing) in [
-        ("vinyl", true),
+        ("adhesive-vinyl-permanent", true),
         ("sticker-paper", true),
         ("copy-paper", false),
     ] {

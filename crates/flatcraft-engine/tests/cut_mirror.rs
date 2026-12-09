@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{dirs, import_svg, run, session};
+use common::{dirs, import_svg, own_type, resolved, run, session};
 use flatcraft_core::document::{Mirror, ObjectId};
 use flatcraft_device::{PresetInfo, ProfileStore};
 use flatcraft_engine::jobs::{CheckReason, FrozenJob, FrozenStep, Payload, Setup, check, freeze};
@@ -132,11 +132,16 @@ fn iron_on_presets_are_cut_from_the_back() {
         "heat-transfer-vinyl-glitter",
         "heat-transfer-vinyl-flock",
     ] {
-        let m = s.profiles.material(id).unwrap();
+        let m = resolved(&s, id);
         assert!(m.cut_from_back && troubleshoot::iron_on(&m), "{id}");
     }
-    for id in ["vinyl", "copy-paper", "stencil-film", "window-cling"] {
-        assert!(!s.profiles.material(id).unwrap().cut_from_back, "{id}");
+    for id in [
+        "adhesive-vinyl-permanent",
+        "copy-paper",
+        "stencil-film",
+        "window-cling",
+    ] {
+        assert!(!resolved(&s, id).cut_from_back, "{id}");
     }
     // Agents read it in profiles.get.
     let mut s = s;
@@ -145,29 +150,32 @@ fn iron_on_presets_are_cut_from_the_back() {
 }
 
 #[test]
-fn custom_preset_inherits_cut_from_back() {
+fn an_own_material_follows_its_cut_from_back_field() {
     let d = dirs();
+    // An own copy of the glitter type, and an own vinyl named like iron-on.
+    own_type(
+        d.config.path(),
+        "heat-transfer-vinyl-glitter",
+        "own-sparkle-0001",
+        "My sparkle",
+        |t| t,
+    );
+    own_type(
+        d.config.path(),
+        "adhesive-vinyl-permanent",
+        "own-htv-look-0002",
+        "Heat transfer look (HTV)",
+        |t| t,
+    );
     let mut s = session(&d);
-    let mut m = s.profiles.material("heat-transfer-vinyl-glitter").unwrap();
-    m.id = "sparkle".into();
-    m.name = "My sparkle".into();
-    s.profiles
-        .save_user_material(&m, "heat-transfer-vinyl-glitter")
-        .unwrap();
     // The name says nothing: the field is the truth.
-    assert!(s.profiles.material("sparkle").unwrap().cut_from_back);
+    assert!(resolved(&s, "own-sparkle-0001").cut_from_back);
     let id = place(&mut s, "a", ELL, 10.0, 10.0);
-    material(&mut s, "sparkle");
+    material(&mut s, "own-sparkle-0001");
     assert_eq!(refusal(&mut s, "job.send", json!({})), mirror::CHOOSE_FIRST);
     // A name that sounds like iron-on is nothing without the field.
-    let mut plain = s.profiles.material("vinyl").unwrap();
-    plain.id = "htv-look".into();
-    plain.name = "Heat transfer look (HTV)".into();
-    s.profiles.save_user_material(&plain, "vinyl").unwrap();
-    material(&mut s, "htv-look");
-    assert!(!troubleshoot::iron_on(
-        &s.profiles.material("htv-look").unwrap()
-    ));
+    material(&mut s, "own-htv-look-0002");
+    assert!(!troubleshoot::iron_on(&resolved(&s, "own-htv-look-0002")));
     run(&mut s, "job.send", json!({}));
     let _ = id;
 }
@@ -223,7 +231,7 @@ fn other_materials_never_ask() {
     let d = dirs();
     let mut s = session(&d);
     place(&mut s, "a", ELL, 10.0, 10.0);
-    material(&mut s, "vinyl");
+    material(&mut s, "adhesive-vinyl-permanent");
     let p = run(&mut s, "job.preview", json!({}));
     assert_eq!(p["mirror"], "off", "{p}");
     let job = frozen(&s);
@@ -424,7 +432,7 @@ fn one_answer_for_every_step_cut_from_the_back() {
     run(
         &mut s,
         "job.set_material",
-        json!({ "id": "vinyl", "step": two }),
+        json!({ "id": "adhesive-vinyl-permanent", "step": two }),
     );
     let three = run(&mut s, "steps.add", json!({ "ids": [c], "after": two }))["id"]
         .as_u64()
@@ -814,7 +822,7 @@ fn a_step_cut_from_the_back_with_nothing_to_cut_never_asks() {
         "job.set_material",
         json!({ "id": HTV, "step": two }),
     );
-    let facts = mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
+    let facts = mirror::MirrorFacts::from_session(&s.doc().document, &s);
     assert!(!facts.asks());
     // Step 2 is cut from the back by its material, but holds nothing to ask for.
     assert!(facts.asking.is_empty());
@@ -835,7 +843,7 @@ fn test_patterns_alone_never_ask_or_say_mirrored() {
         .unwrap();
     material(&mut s, HTV);
     // Only test patterns: nothing to mirror, nothing asked.
-    let facts = mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
+    let facts = mirror::MirrorFacts::from_session(&s.doc().document, &s);
     assert!(!facts.asks());
     // With a design, the job asks; a test cut on its own still does not.
     place(&mut s, "ell", ELL, 150.0, 10.0);
@@ -877,7 +885,7 @@ fn a_plain_step_stays_unflipped_when_the_iron_on_step_is_skipped() {
     run(
         &mut s,
         "job.set_material",
-        json!({ "id": "vinyl", "step": two }),
+        json!({ "id": "adhesive-vinyl-permanent", "step": two }),
     );
     let step_two = |job: &FrozenJob| -> (Option<Mirror>, Vec<u8>) {
         let st = job
@@ -896,7 +904,7 @@ fn a_plain_step_stays_unflipped_when_the_iron_on_step_is_skipped() {
         "object.set_cut",
         json!({ "ids": [a], "cut": false }),
     );
-    let facts = mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
+    let facts = mirror::MirrorFacts::from_session(&s.doc().document, &s);
     assert!(
         !facts
             .mirrored()
@@ -918,9 +926,9 @@ fn the_answer_is_forgotten_when_the_steps_cut_from_the_back_change() {
     set_mirror(&mut s, json!("layout"));
     // Vinyl now: nothing is cut from the back, so nothing is mirrored and
     // nothing is asked.
-    material(&mut s, "vinyl");
+    material(&mut s, "adhesive-vinyl-permanent");
     assert_eq!(s.doc().document.job.mirror, None);
-    let facts = mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
+    let facts = mirror::MirrorFacts::from_session(&s.doc().document, &s);
     assert!(!facts.asks());
     assert!(facts.mirrored().is_empty());
     assert_eq!(frozen(&s).steps[0].mirror, None);
@@ -947,7 +955,7 @@ fn a_layered_job_keeps_its_answer_while_a_step_is_cut_from_the_back() {
     // A second iron-on step: still a job cut from the back, the answer stays.
     let two = add_step(&mut s, &[b]);
     assert_eq!(s.doc().document.job.mirror, Some(Mirror::Layout));
-    let facts = mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
+    let facts = mirror::MirrorFacts::from_session(&s.doc().document, &s);
     assert_eq!(facts.mirrored().len(), 2);
     // A pen in step 2: step 1 is still cut from the back.
     run(&mut s, "steps.set", json!({ "id": two, "tool": "pen" }));
@@ -964,23 +972,23 @@ fn a_layered_job_keeps_its_answer_while_a_step_is_cut_from_the_back() {
 }
 
 #[test]
-fn an_answer_for_iron_on_never_mirrors_a_preset_turned_plain() {
+fn an_answer_for_iron_on_never_mirrors_a_material_turned_plain() {
     let d = dirs();
+    const MINE: &str = "own-my-htv-0003";
+    own_type(d.config.path(), HTV, MINE, "My iron-on", |t| t);
     let mut s = session(&d);
-    let mut m = s.profiles.material(HTV).unwrap();
-    m.id = "my-htv".into();
-    m.name = "My iron-on".into();
-    s.profiles.save_user_material(&m, HTV).unwrap();
     place(&mut s, "a", ELL, 10.0, 10.0);
-    material(&mut s, "my-htv");
+    material(&mut s, MINE);
     set_mirror(&mut s, json!("layout"));
     assert_eq!(frozen(&s).steps[0].mirror, Some(Mirror::Layout));
-    // Turned plain in Manage materials: no document change, but the answer
-    // was given for material cut from the back.
-    m.cut_from_back = false;
-    s.profiles.save_user_material(&m, HTV).unwrap();
-    assert!(!s.profiles.material("my-htv").unwrap().cut_from_back);
-    let facts = mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
+    // Its own file turned plain: no document change, but the answer was
+    // given for material cut from the back.
+    own_type(d.config.path(), HTV, MINE, "My iron-on", |t| {
+        t.replace("cut_from_back = true", "cut_from_back = false")
+    });
+    s.reload_materials();
+    assert!(!resolved(&s, MINE).cut_from_back);
+    let facts = mirror::MirrorFacts::from_session(&s.doc().document, &s);
     assert!(facts.mirrored().is_empty());
     assert_eq!(facts.pressed(), Some(Mirror::Off));
     assert_eq!(frozen(&s).steps[0].mirror, None);
@@ -993,7 +1001,7 @@ fn a_mirror_chosen_for_plain_material_stays_between_plain_materials() {
     let d = dirs();
     let mut s = session(&d);
     place(&mut s, "a", ELL, 10.0, 10.0);
-    material(&mut s, "vinyl");
+    material(&mut s, "adhesive-vinyl-permanent");
     set_mirror(&mut s, json!("layout"));
     material(&mut s, "copy-paper");
     assert_eq!(s.doc().document.job.mirror, Some(Mirror::Layout));

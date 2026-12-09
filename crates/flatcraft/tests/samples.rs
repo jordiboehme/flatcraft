@@ -534,7 +534,11 @@ fn pantry_labels(s: &Session) {
         "object.copies",
         json!({ "id": id, "count": 11, "layout": { "grid": { "columns": 3 } }, "gap_x_mm": 9.0, "gap_y_mm": 14.0, "linked": true }),
     );
-    run(s, "job.set_material", json!({ "id": "vinyl" }));
+    run(
+        s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
     s.lock()
         .unwrap()
         .doc_mut()
@@ -737,7 +741,11 @@ fn maker_quotes(s: &Session) {
         words(150.0, rows[3], 12.5, 14.0, 0.6, &upper)
     );
     import(s, MOTTO, &outlined(&body));
-    run(s, "job.set_material", json!({ "id": "vinyl" }));
+    run(
+        s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
 }
 
 /// "CUT" cut out of the sheet on the mat, keep mode Stencil: the sheet is
@@ -957,7 +965,7 @@ const CENTRE_LINE: &str = "ONE SMALL CUT FOR A MAKER";
 /// a row of stars made by an Auto-copy group, a line of text drawn as
 /// Centre line and a peel test in the corner, on cardstock.
 fn make_something(s: &Session) {
-    run(s, "job.set_material", json!({ "id": "cardstock" }));
+    run(s, "job.set_material", json!({ "id": "cardstock-light" }));
     // Both lines of the headline as wide as each other: each line is
     // set once, then sized to the width.
     let (left, right) = (18.0, 287.0);
@@ -1226,6 +1234,30 @@ fn the_bundled_samples_are_the_designs_of_this_file() {
         let bundled = project_json(sample);
         if let Some(d) = differs(&value, &bundled, sample.id) {
             panic!("{d}: run regenerate_samples");
+        }
+    }
+}
+
+#[test]
+fn every_sample_names_a_shipped_material() {
+    let shipped = flatcraft_materials::Database::shipped();
+    for sample in &SAMPLES {
+        let (_dir, s) = open(sample.id);
+        let st = s.lock().unwrap();
+        for step in &st.doc().document.job.steps {
+            let id = &step.material_id;
+            assert!(
+                shipped.types.contains_key(id) || shipped.products.contains_key(id),
+                "{}: {id} is no shipped material",
+                sample.id
+            );
+            assert!(
+                shipped.types.contains_key(&step.material_type),
+                "{}: {id} has no type ({:?})",
+                sample.id,
+                step.material_type
+            );
+            assert!(!step.material_name.is_empty(), "{}: {id}", sample.id);
         }
     }
 }
@@ -1570,7 +1602,7 @@ fn the_labels_cut_every_inner_line_before_the_outlines_on_vinyl() {
         job.primary().strategy,
         flatcraft_core::document::CutStrategy::OutlinesLast
     );
-    assert_eq!(job.primary().material_id, "vinyl");
+    assert_eq!(job.primary().material_id, "adhesive-vinyl-permanent");
     // A rim, a groove and a panel: three lines per label.
     let plan = flatcraft_engine::job::build(&st).unwrap().plan;
     assert_eq!(plan.toolpaths.len(), 12 * 3);
@@ -1615,7 +1647,7 @@ fn the_maker_quotes_are_word_for_word_with_their_authors_apart() {
     let (_dir, s) = open("maker-quotes");
     let st = s.lock().unwrap();
     let doc = &st.doc().document;
-    assert_eq!(doc.job.primary().material_id, "vinyl");
+    assert_eq!(doc.job.primary().material_id, "adhesive-vinyl-permanent");
     let names: Vec<&str> = doc.objects.iter().map(|o| o.name.as_str()).collect();
     // The six quotes of the sheet, by their authors; the sheet is a fixed
     // design, so later quotes do not join it and the long ones would not

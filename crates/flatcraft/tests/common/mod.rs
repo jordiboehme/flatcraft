@@ -241,6 +241,44 @@ fn report(h: &AppHarness) -> String {
 
 /// Selects nothing, so the inspector shows the Job panel (with a
 /// selection it shows the object inspector).
+/// Writes an own type into the own layer of the config dir `config`: a
+/// copy of the shipped type `from` with the id `id` (it starts with
+/// "own-") and the name `name`, with `edit` applied to its text. Call
+/// `Session::reload_materials` after, when the session runs already.
+pub fn own_type(
+    config: &std::path::Path,
+    from: &str,
+    id: &str,
+    name: &str,
+    edit: impl FnOnce(String) -> String,
+) {
+    let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../materials/types")
+        .join(format!("{from}.toml"));
+    let text: String = std::fs::read_to_string(shipped)
+        .unwrap()
+        .lines()
+        .map(|l| {
+            if l.starts_with("id = ") {
+                format!("id = \"{id}\"")
+            } else if l.starts_with("name = ") {
+                format!("name = \"{name}\"")
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let dir = config.join(flatcraft_materials::own::OWN_DIR).join("types");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{id}.toml")), edit(text)).unwrap();
+}
+
+/// The material `id` of the material database (its facts and name).
+pub fn material_ref(s: &SharedSession, id: &str) -> flatcraft_materials::layers::MaterialRef {
+    s.lock().unwrap().materials.data.material_ref(id).unwrap()
+}
+
 pub fn select_none(s: &SharedSession) {
     s.lock()
         .unwrap()

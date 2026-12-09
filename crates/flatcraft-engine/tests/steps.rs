@@ -608,9 +608,12 @@ fn job_set_overrides_takes_a_step() {
     run(
         &mut s,
         "job.set_material",
-        json!({ "id": "vinyl", "step": 1 }),
+        json!({ "id": "adhesive-vinyl-permanent", "step": 1 }),
     );
-    assert_eq!(s.doc().document.job.steps[0].material_id, "vinyl");
+    assert_eq!(
+        s.doc().document.job.steps[0].material_id,
+        "adhesive-vinyl-permanent"
+    );
     assert!(
         error(
             &mut s,
@@ -826,7 +829,7 @@ fn the_refusal_names_the_kind_of_hand_action() {
     run(
         &mut s,
         "steps.set",
-        json!({ "id": two, "material_id": "vinyl" }),
+        json!({ "id": two, "material_id": "adhesive-vinyl-permanent" }),
     );
     assert_eq!(
         reason(&mut s),

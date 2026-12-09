@@ -1,5 +1,7 @@
 //! Job building, File Output and the send gate.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
 use flatcraft_device::gpgl::check_safe;
@@ -902,29 +904,6 @@ fn the_last_send_is_kept_apart_from_previews() {
 }
 
 #[test]
-fn from_parts_applies_the_plotter_override_once() {
-    use flatcraft_device::profile::MaterialOverride;
-    use flatcraft_engine::job::JobInput;
-    let d = dirs();
-    let s = session(&d);
-    let doc = &s.doc().document;
-    let plotter = s.profiles.plotter(&doc.job.plotter_id).unwrap();
-    let mut raw = s.profiles.material(&doc.job.primary().material_id).unwrap();
-    raw.overrides.insert(
-        plotter.id.clone(),
-        MaterialOverride {
-            speed: Some(9),
-            ..Default::default()
-        },
-    );
-    let from_raw = JobInput::from_parts(doc, plotter.clone(), &raw);
-    assert_eq!(from_raw.material.speed, 9);
-    let applied = raw.for_plotter(&plotter.id);
-    let from_applied = JobInput::from_parts(doc, plotter, &applied);
-    assert_eq!(from_applied, from_raw);
-}
-
-#[test]
 fn travel_starts_at_the_media_corner_not_the_grid_origin() {
     let d = dirs();
     let mut s = session(&d);
@@ -1205,7 +1184,11 @@ fn a_job_name_drops_bidi_and_format_characters() {
 fn a_new_material_clears_the_overrides_in_one_step() {
     let d = dirs();
     let mut s = session(&d);
-    run(&mut s, "job.set_material", json!({ "id": "cardstock" }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "cardstock-light" }),
+    );
     run(
         &mut s,
         "job.set_overrides",
@@ -1220,7 +1203,7 @@ fn a_new_material_clears_the_overrides_in_one_step() {
     assert_eq!(s.doc().undo.undo_len(), steps + 1);
     run(&mut s, "edit.undo", json!({}));
     let p = s.doc().document.job.primary().clone();
-    assert_eq!(p.material_id, "cardstock");
+    assert_eq!(p.material_id, "cardstock-light");
     assert_eq!((p.force, p.passes), (Some(20), Some(2)));
 }
 
@@ -1228,11 +1211,264 @@ fn a_new_material_clears_the_overrides_in_one_step() {
 fn the_same_material_again_changes_nothing() {
     let d = dirs();
     let mut s = session(&d);
-    run(&mut s, "job.set_material", json!({ "id": "cardstock" }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "cardstock-light" }),
+    );
     run(&mut s, "job.set_overrides", json!({ "force": 20 }));
     let steps = s.doc().undo.undo_len();
-    let r = run(&mut s, "job.set_material", json!({ "id": "cardstock" }));
+    let r = run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "cardstock-light" }),
+    );
     assert_eq!(r["cleared_overrides"], json!([]));
     assert_eq!(s.doc().document.job.primary().force, Some(20));
     assert_eq!(s.doc().undo.undo_len(), steps);
+}
+
+// ------------------------------------------------- the material database
+
+mod materials_db {
+    use super::*;
+    use crate::common;
+    use flatcraft_engine::cutlog;
+    use flatcraft_engine::jobs::check::values_line;
+    use flatcraft_engine::jobs::{FrozenJob, freeze};
+    use flatcraft_engine::machines::Machine;
+    use flatcraft_materials::ValueSource;
+    use flatcraft_materials::facts::CutIntent;
+    use flatcraft_materials::resolved::NO_DATA;
+
+    fn file_output(s: &Session) -> Machine {
+        s.machines.list[0].clone()
+    }
+
+    fn frozen(s: &Session, machine: &Machine) -> FrozenJob {
+        freeze(s, s.doc().id(), machine, None, None)
+            .unwrap_or_else(|e| panic!("freeze failed: {e}"))
+    }
+
+    /// A rated send of `material` (of its own type) at blade `depth`,
+    /// speed 5, one pass, on the machine `machine_id` (a Cameo 2).
+    fn result_line(material: &str, machine_id: &str, depth: u8, force: u8) -> Value {
+        json!({
+            "kind": "result",
+            "record": {
+                "schema": 1, "app": "0.1.0", "type": material,
+                "machine": "silhouette-cameo-2", "mapping": "2026-11-30",
+                "blade": "silhouette-ratchet", "blade_depth": depth,
+                "cut_intent": "through", "date": "2026-12", "origin": "send",
+                "cut": [{ "speed": 5, "force": force, "passes": 1, "result": "worked" }],
+            },
+            "local": {
+                "id": format!("r-{material}-{force}"), "machine_id": machine_id,
+                "material": material, "at": "2026-12-01T10:00:00Z",
+            },
+        })
+    }
+
+    fn append(d: &Dirs, line: &Value) {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(d.config.path().join(cutlog::FILE))
+            .unwrap();
+        writeln!(f, "{line}").unwrap();
+    }
+
+    /// A square on File Output and `material`.
+    fn ready(d: &Dirs, material: &str) -> Session {
+        let mut s = session(d);
+        import_square(&mut s, "sq");
+        run(
+            &mut s,
+            "job.set_plotter",
+            json!({ "id": "file-output-gpgl-cameo2" }),
+        );
+        run(&mut s, "job.set_material", json!({ "id": material }));
+        s
+    }
+
+    #[test]
+    fn freeze_uses_your_setting_else_the_suggestion_for_the_target_machine() {
+        let d = dirs();
+        let mut s = ready(&d, "copy-paper");
+        let machine = file_output(&s);
+        // Nothing cut yet: the start value, as a suggestion.
+        let job = frozen(&s, &machine);
+        let st = &job.steps[0];
+        assert_eq!((st.speed, st.force, st.passes), (5, 10, 1));
+        assert_eq!(st.source, ValueSource::Suggestion);
+        assert_eq!(st.blade_depth, Some(2));
+        let preview = run(&mut s, "job.preview", json!({}));
+        assert_eq!(preview["settings"]["force"], 10, "{preview}");
+        // A cut that worked on another machine is no setting of this one.
+        append(&d, &result_line("copy-paper", "m-other", 2, 14));
+        assert_eq!(
+            frozen(&s, &machine).steps[0].source,
+            ValueSource::Suggestion
+        );
+        // One on this machine is your setting, and the next cut uses it
+        // at once: the new result line changes the cached values too.
+        append(&d, &result_line("copy-paper", &machine.id.0, 2, 14));
+        let st = &frozen(&s, &machine).steps[0];
+        assert_eq!((st.force, st.source), (14, ValueSource::Setting));
+        let preview = run(&mut s, "job.preview", json!({}));
+        assert_eq!(preview["settings"]["force"], 14, "{preview}");
+    }
+
+    #[test]
+    fn step_overrides_win_over_your_setting() {
+        let d = dirs();
+        let mut s = ready(&d, "copy-paper");
+        let machine = file_output(&s);
+        append(&d, &result_line("copy-paper", &machine.id.0, 2, 14));
+        assert_eq!(frozen(&s, &machine).steps[0].force, 14);
+        run(&mut s, "job.set_overrides", json!({ "force": 11 }));
+        let st = &frozen(&s, &machine).steps[0];
+        assert_eq!((st.force, st.source), (11, ValueSource::Override));
+        // The same value as your setting is no override.
+        run(&mut s, "job.set_overrides", json!({ "force": 14 }));
+        assert_eq!(frozen(&s, &machine).steps[0].source, ValueSource::Setting);
+    }
+
+    #[test]
+    fn the_cut_log_entry_records_blade_depth_and_intent() {
+        let d = dirs();
+        let mut s = ready(&d, "adhesive-vinyl-permanent");
+        let resolved = common::resolved(&s, "adhesive-vinyl-permanent");
+        run(&mut s, "job.send", json!({}));
+        let log = cutlog::read(d.config.path());
+        let e = log.entries.last().unwrap();
+        assert_eq!(e.blade.as_deref(), Some("silhouette-ratchet"));
+        assert_eq!(e.blade_depth, resolved.blade_depth);
+        assert_eq!(e.blade_depth, Some(1));
+        assert_eq!(e.cut_intent, Some(CutIntent::Kiss));
+        assert_eq!(e.steps[0].blade.as_deref(), Some("silhouette-ratchet"));
+        assert_eq!(e.steps[0].cut_intent, Some(CutIntent::Kiss));
+        // The step's own blade setting wins over the material's depth.
+        let id = s.doc().document.job.primary().id.0;
+        run(&mut s, "steps.set", json!({ "id": id, "blade_setting": 3 }));
+        run(&mut s, "job.send", json!({}));
+        let log = cutlog::read(d.config.path());
+        let e = log.entries.last().unwrap();
+        assert_eq!(e.blade_depth, Some(3));
+        assert_eq!(e.steps[0].blade_depth, Some(3));
+    }
+
+    #[test]
+    fn the_start_check_names_the_source() {
+        let d = dirs();
+        let mut s = ready(&d, "adhesive-vinyl-permanent");
+        let machine = file_output(&s);
+        append(
+            &d,
+            &result_line("adhesive-vinyl-permanent", &machine.id.0, 1, 10),
+        );
+        let job = frozen(&s, &machine);
+        assert_eq!(
+            values_line(&job.steps[0]),
+            "Adhesive vinyl (permanent): speed 5, force 10, 1 pass, blade 1 (your setting)"
+        );
+        run(&mut s, "job.set_overrides", json!({ "force": 11 }));
+        let job = frozen(&s, &machine);
+        assert_eq!(
+            values_line(&job.steps[0]),
+            "Adhesive vinyl (permanent): speed 5, force 11, 1 pass, blade 1 (set by hand)"
+        );
+        // An export machine: the other app sets the values.
+        let mut m = Machines::load(d.config.path());
+        let cricut = m.add(
+            &flatcraft_device::PresetInfo {
+                id: "cricut-design-space-svg".into(),
+                name: "Cricut".into(),
+                system: true,
+                inherits: None,
+                simulator: false,
+                developer: false,
+                import_hint: None,
+            },
+            true,
+        );
+        let export = m.list.iter().find(|x| x.id == cricut).unwrap().clone();
+        let job = frozen(&s, &export);
+        assert_eq!(values_line(&job.steps[0]), "Adhesive vinyl (permanent)");
+    }
+
+    #[test]
+    fn every_new_step_names_its_type_and_name() {
+        let d = dirs();
+        let mut s = session(&d);
+        run(&mut s, "document.new", json!({}));
+        let named = |s: &Session| {
+            s.doc()
+                .document
+                .job
+                .steps
+                .iter()
+                .map(|st| {
+                    (
+                        st.material_id.clone(),
+                        st.material_type.clone(),
+                        st.material_name.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let paper = (
+            "copy-paper".to_string(),
+            "copy-paper".to_string(),
+            "Copy paper".to_string(),
+        );
+        assert_eq!(named(&s), std::slice::from_ref(&paper));
+        run(&mut s, "steps.add", json!({}));
+        assert_eq!(named(&s), [paper.clone(), paper.clone()]);
+        run(
+            &mut s,
+            "job.set_material",
+            json!({ "id": "orafol-oracal-651-eu", "step": 2 }),
+        );
+        assert_eq!(
+            named(&s)[1],
+            (
+                "orafol-oracal-651-eu".to_string(),
+                "adhesive-vinyl-permanent".to_string(),
+                "ORACAL 651 (EU)".to_string(),
+            )
+        );
+    }
+
+    #[test]
+    fn a_material_without_data_is_refused_at_send_but_not_on_an_export() {
+        let d = dirs();
+        common::own_type(
+            d.config.path(),
+            "copy-paper",
+            "own-mystery-0001",
+            "Mystery",
+            |t| t.split("[[start]]").next().unwrap().to_string(),
+        );
+        let mut s = ready(&d, "own-mystery-0001");
+        let machine = file_output(&s);
+        let e = freeze(&s, s.doc().id(), &machine, None, None).unwrap_err();
+        assert_eq!(e, CommandError::Refused(NO_DATA.into()));
+        let e = s.execute("job.send", json!({}), Origin::User).unwrap_err();
+        assert_eq!(e, CommandError::Refused(NO_DATA.into()));
+        assert!(files(d.out.path()).is_empty(), "nothing was written");
+        // A pen draws whatever the material.
+        let id = s.doc().document.job.primary().id.0;
+        run(&mut s, "steps.set", json!({ "id": id, "tool": "pen" }));
+        assert!(freeze(&s, s.doc().id(), &machine, None, None).is_ok());
+        run(&mut s, "steps.set", json!({ "id": id, "tool": "blade" }));
+        // Values you set by hand are values to cut with.
+        run(
+            &mut s,
+            "job.set_overrides",
+            json!({ "speed": 3, "force": 9, "passes": 1 }),
+        );
+        assert!(freeze(&s, s.doc().id(), &machine, None, None).is_ok());
+    }
 }

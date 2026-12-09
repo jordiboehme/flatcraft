@@ -21,7 +21,7 @@ fn square(s: f64) -> CutPath {
 
 fn job() -> JobSettings {
     {
-        let mut j = JobSettings::single("cameo2", "cardstock", "a4");
+        let mut j = JobSettings::single("cameo2", "cardstock-light", "a4");
         j.primary_mut().speed = Some(5);
         j.primary_mut().passes = Some(2);
         j
@@ -305,7 +305,7 @@ fn project_text(path: &std::path::Path) -> String {
 
 fn project_with(object: &str) -> String {
     format!(
-        r#"{{"format_version":1,"objects":[{object}],"job":{{"plotter_id":"cameo2","media_id":"a4","steps":[{{"id":1,"name":"Step 1","material_id":"cardstock","speed":null,"force":null,"passes":null}}]}},"next_id":2}}"#
+        r#"{{"format_version":1,"objects":[{object}],"job":{{"plotter_id":"cameo2","media_id":"a4","steps":[{{"id":1,"name":"Step 1","material_id":"cardstock-light","speed":null,"force":null,"passes":null}}]}},"next_id":2}}"#
     )
 }
 
@@ -500,7 +500,7 @@ fn empty_notes_are_not_written_and_old_files_load_without_them() {
 
     write_project(
         &path,
-        r#"{"format_version":1,"objects":[],"job":{"plotter_id":"cameo2","media_id":"a4","steps":[{"id":1,"name":"Step 1","material_id":"cardstock","speed":null,"force":null,"passes":null}]},"next_id":1}"#,
+        r#"{"format_version":1,"objects":[],"job":{"plotter_id":"cameo2","media_id":"a4","steps":[{"id":1,"name":"Step 1","material_id":"cardstock-light","speed":null,"force":null,"passes":null}]},"next_id":1}"#,
     );
     let loaded = project::load(&path).unwrap();
     assert_eq!(loaded.description, "");
@@ -677,7 +677,7 @@ fn two_step_archive() -> (
     let mut doc = Document::new(job());
     doc.job
         .steps
-        .push(Step::new(StepId(2), "Step 2", "cardstock"));
+        .push(Step::new(StepId(2), "Step 2", "cardstock-light"));
     let a = doc.add(
         "a".into(),
         Source::Svg {
@@ -720,7 +720,7 @@ fn a_projected_group_in_its_sources_step_is_refused() {
     let mut doc = Document::new(job());
     doc.job
         .steps
-        .push(Step::new(StepId(2), "Step 2", "cardstock"));
+        .push(Step::new(StepId(2), "Step 2", "cardstock-light"));
     let add = |doc: &mut Document, name: &str| {
         doc.add(
             name.into(),

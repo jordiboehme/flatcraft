@@ -1077,6 +1077,17 @@ fn send_is_the_one_filled_button_in_cut() {
         .job
         .primary_mut()
         .material_id = "gone".into();
+    // Its type and the default material are gone too: nothing can
+    // stand in.
+    s.lock().unwrap().prefs.default_material = "gone".into();
+    s.lock()
+        .unwrap()
+        .doc_mut()
+        .document
+        .job
+        .primary_mut()
+        .material_type
+        .clear();
     h.run_plan();
     assert!(
         h.get_by_role_and_label(Role::Button, "Send to File Output")

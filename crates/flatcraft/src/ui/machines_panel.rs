@@ -384,7 +384,7 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
             id: m.id.clone(),
             name: m.name.clone(),
             tag: tag(kind, &profile),
-            meta: meta(m, kind, &profile, &s.profiles, now),
+            meta: meta(m, kind, &profile, &s.materials.data, now),
             status: status_of(&active, kind == MachineKind::Usb),
             jobs: active,
             file,
@@ -448,7 +448,7 @@ fn meta(
     m: &Machine,
     kind: MachineKind,
     profile: &flatcraft_device::PlotterProfile,
-    store: &flatcraft_device::ProfileStore,
+    materials: &flatcraft_materials::Materials,
     now: std::time::SystemTime,
 ) -> String {
     match kind {
@@ -466,9 +466,9 @@ fn meta(
         },
         MachineKind::Test => {
             let material = m.remembered.material_id.as_deref().map(|id| {
-                store
-                    .material(id)
-                    .map_or_else(|_| id.to_string(), |x| x.name)
+                materials
+                    .material_ref(id)
+                    .map_or_else(|| id.to_string(), |x| x.display_name())
             });
             let mat = m.remembered.mat_id.as_deref().map(|id| {
                 profile

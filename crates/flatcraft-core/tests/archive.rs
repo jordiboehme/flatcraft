@@ -15,7 +15,7 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n-not-a-real-picture-";
 const JPEG: &[u8] = b"\xff\xd8\xff\xe0-jpeg-";
 
 fn job() -> JobSettings {
-    JobSettings::single("cameo2", "cardstock", "a4")
+    JobSettings::single("cameo2", "cardstock-light", "a4")
 }
 
 fn svg(name: &str, bytes: &[u8]) -> Source {

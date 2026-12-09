@@ -71,12 +71,11 @@ pub enum Page {
     Agents,
     Shortcuts,
     Plotters,
-    Materials,
     Mats,
 }
 
 impl Page {
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 8] = [
         Page::General,
         Page::Appearance,
         Page::Layout,
@@ -84,7 +83,6 @@ impl Page {
         Page::Agents,
         Page::Shortcuts,
         Page::Plotters,
-        Page::Materials,
         Page::Mats,
     ];
 
@@ -97,7 +95,6 @@ impl Page {
             Page::Agents => "Agents",
             Page::Shortcuts => "Shortcuts",
             Page::Plotters => "Plotters",
-            Page::Materials => "Materials",
             Page::Mats => "Mats",
         }
     }
@@ -109,7 +106,7 @@ impl Page {
             Page::Appearance | Page::Layout => "LOOK",
             Page::Cutting | Page::Agents => "WORK",
             Page::Shortcuts => "INPUT",
-            Page::Plotters | Page::Materials | Page::Mats => "PROFILES",
+            Page::Plotters | Page::Mats => "PROFILES",
         }
     }
 
@@ -122,7 +119,6 @@ impl Page {
             Page::Agents => Icon::Bot,
             Page::Shortcuts => Icon::Keyboard,
             Page::Plotters => Icon::Plotter,
-            Page::Materials => Icon::Layers,
             Page::Mats => Icon::Grid,
         }
     }
@@ -145,14 +141,13 @@ impl Page {
             }
             Page::Shortcuts => "Every keyboard shortcut FlatCraft knows. Fewer clicks, more cuts.",
             Page::Plotters => "How FlatCraft talks to each plotter and how it steers the blade.",
-            Page::Materials => "Speed, force and passes for what you cut, with values per plotter.",
             Page::Mats => "The mats of each plotter and where their printed grid starts.",
         }
     }
 
     /// A preset page with its own Save buttons.
     pub fn is_profile(self) -> bool {
-        matches!(self, Page::Plotters | Page::Materials | Page::Mats)
+        matches!(self, Page::Plotters | Page::Mats)
     }
 }
 
@@ -243,7 +238,7 @@ const fn other(
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 30] = [
+pub const ROWS: [Row; 26] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -462,38 +457,6 @@ pub const ROWS: [Row; 30] = [
             "How many plotter steps make one millimetre. The Cameo 2 uses 20. Change it only for another plotter model. For small size errors, use Scale x and Scale y.",
         ),
         "steps resolution scale size",
-    ),
-    other(
-        "material.speed",
-        Page::Materials,
-        "Preset",
-        "Speed",
-        Card::Setting(Setting::Speed),
-        "fast slow",
-    ),
-    other(
-        "material.force",
-        Page::Materials,
-        "Preset",
-        "Force",
-        Card::Setting(Setting::Force),
-        "pressure press depth",
-    ),
-    other(
-        "material.passes",
-        Page::Materials,
-        "Preset",
-        "Passes",
-        Card::Setting(Setting::Passes),
-        "repeat thick",
-    ),
-    other(
-        "material.overcut",
-        Page::Materials,
-        "Preset",
-        "Overcut (mm)",
-        Card::Setting(Setting::Overcut),
-        "close start",
     ),
     other(
         "mat.origin",
@@ -1207,7 +1170,6 @@ fn page_ui(
         profiles_window::diagnostics(ui, view, t, actions);
         match page {
             Page::Plotters => profiles_window::plotters_page(ui, ps, view, t, actions),
-            Page::Materials => profiles_window::materials_page(ui, ps, view, t, actions),
             _ => profiles_window::mats_page(ui, ps, view, t, actions),
         }
         return;

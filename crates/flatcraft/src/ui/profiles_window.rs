@@ -1,5 +1,5 @@
-//! The preset pages of the Settings window: plotter and material presets
-//! and the mats of each plotter (see [`super::settings_window`], which
+//! The preset pages of the Settings window: plotter presets and the mats
+//! of each plotter (see [`super::settings_window`], which
 //! draws the frame around them).
 //!
 //! System presets are read-only; "Save as user preset..." makes a user
@@ -15,10 +15,9 @@ use egui::{Color32, Response, RichText, Sense, Ui, vec2};
 use flatcraft_core::numexpr::{Field, Kind as NumKind};
 use flatcraft_device::profile::MAX_SIZE_MM;
 use flatcraft_device::{
-    GpglDialect, Grid, KnifeCompensation, MaterialOverride, MaterialProfile, Media, MediaField,
-    MediaKind, PlotterProfile, PresetInfo, Protocol, RingDirection, TransportSpec,
+    GpglDialect, Grid, KnifeCompensation, Media, MediaField, MediaKind, PlotterProfile, PresetInfo,
+    Protocol, RingDirection, TransportSpec,
 };
-use flatcraft_materials::facts::{CornerModeSpec, MatTack, MaterialGroup};
 
 use super::calc::{self, Number};
 use super::settings::set_name;
@@ -59,17 +58,14 @@ pub const PICK_A_MAT: &str = "No mat is picked. Pick one in the list first.";
 /// Why Copy mat is dimmed while the picked mat is hidden.
 pub const HIDDEN_NO_COPY: &str = "Hidden mats cannot be copied. Turn off Hidden first.";
 
-/// Why a plotter override value is dimmed, on its hover card.
-pub const OVERRIDE_OFF: &str = "The box on its left is off, so the material's own value applies. Tick the box to set a value for this plotter.";
-
 /// Warning under "Allow agents to start cuts".
 pub const AGENT_CUTS_WARNING: &str = "With this on, an agent can start a USB cut without asking you first. Turn it on only when the mat is loaded and you trust the agent. File Output never needs it.";
 
-/// Plotter or material.
+/// The kind of preset this window edits: plotters only (materials live
+/// in the material database).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Plotter,
-    Material,
 }
 
 /// The preset being edited: the stored (resolved) profile and the edits.
@@ -84,8 +80,7 @@ pub struct Draft<T> {
     pub parent: Option<String>,
     pub saved: T,
     pub edit: T,
-    /// `ProfileStore::modified_plotter_fields` or `modified_material_fields`
-    /// of the stored preset.
+    /// `ProfileStore::modified_plotter_fields` of the stored preset.
     pub modified: Vec<String>,
 }
 
@@ -114,12 +109,10 @@ pub struct ProfilesState {
     pub parent_media: Vec<Media>,
     /// The selected mat id.
     pub mat: Option<String>,
-    pub material: Option<Draft<MaterialProfile>>,
     /// Why the selected preset could not be loaded.
     pub load_error: Option<(Kind, String, String)>,
     /// Load this plotter at the start of the next frame.
     pub want_plotter: Option<String>,
-    pub want_material: Option<String>,
     pub save_as: Option<SaveAs>,
     /// The preset waiting for "Yes, delete".
     pub confirm_delete: Option<(Kind, String, String)>,
@@ -152,8 +145,6 @@ pub(crate) struct Highlight {
 pub enum Leave {
     /// Show this plotter preset.
     Plotter(String),
-    /// Show this material preset.
-    Material(String),
     /// Close the Settings window.
     Close,
 }
@@ -165,11 +156,6 @@ pub enum Request {
     /// true for "Save as user preset": an existing id is refused then.
     SavePlotter {
         profile: Box<PlotterProfile>,
-        parent: String,
-        new: bool,
-    },
-    SaveMaterial {
-        profile: Box<MaterialProfile>,
         parent: String,
         new: bool,
     },
@@ -190,7 +176,6 @@ pub enum Request {
 /// What the window reads from the session, copied under one lock.
 pub(crate) struct View {
     pub(crate) plotters: Vec<PresetInfo>,
-    pub(crate) materials: Vec<PresetInfo>,
     /// The materials as the grouped picker lists them.
     pub(crate) material_cards: Vec<super::materials::MaterialCard>,
     /// (plotter id, mat id) pairs open jobs and new documents use.
@@ -207,7 +192,6 @@ impl View {
     fn broken_ids(&self, kind: Kind) -> impl Iterator<Item = &str> {
         let folder = match kind {
             Kind::Plotter => "plotters",
-            Kind::Material => "materials",
         };
         self.diagnostics.iter().filter_map(move |d| {
             let parent = d.path.parent()?.file_name()?.to_str()?;
@@ -347,30 +331,6 @@ pub fn plotter_problems(p: &PlotterProfile) -> Vec<String> {
     out
 }
 
-/// Problems of a material draft that block Save.
-pub fn material_problems(m: &MaterialProfile) -> Vec<String> {
-    let mut out = Vec::new();
-    if m.name.trim().is_empty() {
-        out.push("Give the preset a name.".into());
-    }
-    if m.speed == 0 || m.force == 0 {
-        out.push("Speed and force must be 1 or more.".into());
-    }
-    if m.passes == 0 {
-        out.push("Passes must be 1 or more.".into());
-    }
-    if let Err(e) = m.validate_values() {
-        out.push(sentence(&e));
-    }
-    for o in m.overrides.values() {
-        if o.speed == Some(0) || o.force == Some(0) || o.passes == Some(0) {
-            out.push("Override values must be 1 or more.".into());
-            break;
-        }
-    }
-    out
-}
-
 /// The unreadable preset files and "Reload presets", over a preset page.
 pub(crate) fn diagnostics(ui: &mut Ui, view: &View, t: &Tokens, actions: &mut Vec<Action>) {
     for d in &view.diagnostics {
@@ -399,7 +359,6 @@ pub(crate) fn diagnostics(ui: &mut Ui, view: &View, t: &Tokens, actions: &mut Ve
 /// Whether a preset draft holds edits that are not saved.
 pub(crate) fn unsaved(st: &ProfilesState) -> bool {
     st.plotter.as_ref().is_some_and(Draft::changed)
-        || st.material.as_ref().is_some_and(Draft::changed)
 }
 
 /// The Save as and Delete questions over the window.
@@ -448,16 +407,11 @@ pub(crate) fn discard_banner(ui: &mut Ui, st: &mut ProfilesState, t: &Tokens) {
                 if r.clicked() {
                     match st.leave.take() {
                         Some(Leave::Plotter(id)) => st.want_plotter = Some(id),
-                        Some(Leave::Material(id)) => st.want_material = Some(id),
                         Some(Leave::Close) => {
                             // Reload the stored presets, so the next open
                             // shows what is on disk.
                             st.want_plotter = st.plotter.as_ref().map(|d| d.id.clone());
-                            st.want_material = st.material.as_ref().map(|d| d.id.clone());
                             for d in st.plotter.iter_mut() {
-                                d.edit = d.saved.clone();
-                            }
-                            for d in st.material.iter_mut() {
                                 d.edit = d.saved.clone();
                             }
                             st.closing = true;
@@ -489,15 +443,6 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
     if st.plotter.is_none() && st.want_plotter.is_none() {
         st.want_plotter = Some(job.plotter_id.clone());
     }
-    if st.material.is_none() && st.want_material.is_none() {
-        let doc = &s.doc().document;
-        st.want_material = Some(
-            job.step(doc.active_step())
-                .unwrap_or_else(|| job.primary())
-                .material_id
-                .clone(),
-        );
-    }
     // The simulator entries are not presets: nothing to edit.
     let plotters: Vec<_> = s
         .profiles
@@ -505,7 +450,6 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
         .into_iter()
         .filter(|p| !p.simulator)
         .collect();
-    let materials = s.profiles.materials();
     if let Some(id) = st.want_plotter.take() {
         // A job on a simulator opens the plotter it imitates: a simulator
         // is not a preset to edit.
@@ -546,32 +490,13 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
             (None, Ok(_)) => st.plotter = None,
         }
     }
-    if let Some(id) = st.want_material.take() {
-        let info = materials.iter().find(|p| p.id == id);
-        match (info, s.profiles.material_unchecked(&id)) {
-            (Some(info), Ok(m)) => {
-                st.material = Some(Draft {
-                    id: id.clone(),
-                    system: info.system,
-                    parent: info.inherits.clone(),
-                    saved: m.clone(),
-                    edit: m,
-                    modified: s.profiles.modified_material_fields(&id),
-                });
-                st.load_error = None;
-            }
-            (_, Err(e)) => {
-                st.material = None;
-                st.load_error = Some((Kind::Material, id, e.to_string()));
-            }
-            (None, Ok(_)) => st.material = None,
-        }
-    }
     View {
         mats_in_use: mats_in_use(&s),
         plotters,
-        material_cards: st.cards_cache.get(&s.profiles, &s.cut_log()),
-        materials,
+        material_cards: {
+            let plotter = s.profiles.plotter(&s.doc().document.job.plotter_id).ok();
+            st.cards_cache.get(&s, plotter.as_ref(), &s.cut_log())
+        },
         diagnostics: s.profiles.diagnostics().to_vec(),
         mat_default: (s.prefs.mat_color_light, s.prefs.mat_color_dark),
     }
@@ -1936,90 +1861,11 @@ fn mat_drawing(ui: &mut Ui, m: &Media, default_colour: [u8; 3], t: &Tokens) {
     );
 }
 
-/// The Materials page: the preset list and the material form.
-pub(crate) fn materials_page(
-    ui: &mut Ui,
-    st: &mut ProfilesState,
-    view: &View,
-    t: &Tokens,
-    actions: &mut Vec<Action>,
-) {
-    let height = ui.available_height();
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(LIST_WIDTH);
-            egui::ScrollArea::vertical()
-                .id_salt("flatcraft-profiles-material-list")
-                .max_height(height)
-                .show(ui, |ui| {
-                    let sel = st.material.as_ref().map(|d| d.id.as_str());
-                    if let Some(id) = preset_list(ui, &view.materials, sel, t) {
-                        if st.material.as_ref().is_some_and(Draft::changed) {
-                            st.leave = Some(Leave::Material(id));
-                        } else {
-                            st.want_material = Some(id);
-                        }
-                    }
-                });
-        });
-        ui.separator();
-        let Some(d) = st.material.as_mut() else {
-            if let Some((Kind::Material, id, e)) = &st.load_error {
-                ui.label(RichText::new(format!("Cannot load {id}: {e}")).color(t.danger));
-            }
-            return;
-        };
-        let problems = material_problems(&d.edit);
-        let mut revert = false;
-        ui.vertical(|ui| {
-            let (id, name, system, parent) = (
-                d.id.clone(),
-                d.saved.name.clone(),
-                d.system,
-                d.parent.clone(),
-            );
-            header(ui, &name, parent.as_deref(), system, t);
-            let edit = d.edit.clone();
-            preset_buttons(
-                ui,
-                PresetLine {
-                    kind: Kind::Material,
-                    id: &id,
-                    name: &name,
-                    system,
-                    has_parent: parent.is_some(),
-                    changed: d.changed(),
-                    problems: &problems,
-                },
-                t,
-                || Request::SaveMaterial {
-                    profile: Box::new(edit),
-                    parent: parent.clone().unwrap_or_default(),
-                    new: false,
-                },
-                PresetAsks {
-                    save_as: &mut st.save_as,
-                    delete: &mut st.confirm_delete,
-                    revert: &mut revert,
-                    actions,
-                },
-            );
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .id_salt("flatcraft-profiles-material-form")
-                .max_height(ui.available_height())
-                .show(ui, |ui| {
-                    material_form(ui, d, &st.highlight, view, t);
-                    if let Some(req) = notes_field(ui, Kind::Material, d) {
-                        actions.push(Action::Profiles(req));
-                    }
-                });
-        });
-        if revert {
-            d.edit = d.saved.clone();
-        }
-    });
-}
+/// The plain names of three technical settings; their cards explain the
+/// technical term.
+pub const STEADY_FEED: &str = "Steady feed";
+pub const TURN_IN_PLACE: &str = "Turn in place";
+pub const CUT_PAST_CORNERS: &str = "Cut past corners (mm)";
 
 /// Why "Save notes" is dimmed when the notes did not change.
 pub const NOTES_UNCHANGED: &str = "The notes did not change, so there is nothing to save.";
@@ -2082,7 +1928,7 @@ fn notes_saved<T: PresetNotes>(d: &mut Draft<T>, saved: Option<String>) {
     *d.edit.notes_mut() = saved;
 }
 
-/// The notes of a plotter or material preset.
+/// The notes of a plotter preset.
 trait PresetNotes {
     fn notes(&self) -> Option<&String>;
     fn notes_mut(&mut self) -> &mut Option<String>;
@@ -2099,521 +1945,6 @@ impl PresetNotes for PlotterProfile {
     fn name(&self) -> &str {
         &self.name
     }
-}
-
-impl PresetNotes for MaterialProfile {
-    fn notes(&self) -> Option<&String> {
-        self.notes.as_ref()
-    }
-    fn notes_mut(&mut self) -> &mut Option<String> {
-        &mut self.notes
-    }
-    fn name(&self) -> &str {
-        &self.name
-    }
-}
-
-fn material_form(
-    ui: &mut Ui,
-    d: &mut Draft<MaterialProfile>,
-    highlight: &Highlight,
-    view: &View,
-    t: &Tokens,
-) {
-    let f = Form {
-        modified: &d.modified,
-        t,
-        highlight,
-        system: d.system,
-    };
-    let m = &mut d.edit;
-    ui.add_enabled_ui(!d.system, |ui| {
-        egui::Grid::new("flatcraft-profiles-material")
-            .num_columns(2)
-            .spacing([metrics::SPACE_8, metrics::ROW_GAP])
-            .min_row_height(metrics::CONTROL)
-            .show(ui, |ui| {
-                f.row(ui, "Name", "name", Setting::PresetName, |ui| {
-                    ui.text_edit_singleline(&mut m.name)
-                });
-                f.row(ui, "Speed", "speed", Setting::Speed, |ui| {
-                    int(ui, true, &mut m.speed)
-                });
-                f.row(ui, "Force", "force", Setting::Force, |ui| {
-                    int(ui, true, &mut m.force)
-                });
-                f.row(ui, "Passes", "passes", Setting::Passes, |ui| {
-                    int(ui, true, &mut m.passes)
-                });
-                f.check(
-                    ui,
-                    "Reverse alternate passes",
-                    "reverse_alternate_passes",
-                    Setting::ReverseAlternatePasses,
-                    &mut m.reverse_alternate_passes,
-                );
-                f.row(ui, "Overcut (mm)", "overcut_mm", Setting::Overcut, |ui| {
-                    num(ui, true, &mut m.overcut_mm, 2, NumKind::Length)
-                });
-                f.check(
-                    ui,
-                    STEADY_FEED,
-                    "track_enhancing",
-                    Setting::TrackEnhancing,
-                    &mut m.track_enhancing,
-                );
-                corner_rows(ui, &f, m);
-                f.check(
-                    ui,
-                    "Backing sheet",
-                    "backing",
-                    Setting::Backing,
-                    &mut m.backing,
-                );
-                f.check(
-                    ui,
-                    "Cut from the back",
-                    "cut_from_back",
-                    Setting::CutFromBack,
-                    &mut m.cut_from_back,
-                );
-                f.row(
-                    ui,
-                    "Blade depth hint",
-                    "blade_depth_hint",
-                    Setting::BladeDepthHint,
-                    |ui| {
-                        let mut text = m.blade_depth_hint.clone().unwrap_or_default();
-                        let r = ui.text_edit_singleline(&mut text);
-                        if r.changed() {
-                            m.blade_depth_hint = (!text.is_empty()).then_some(text);
-                        }
-                        r
-                    },
-                );
-                f.row(ui, "Mat tack", "mat_tack", Setting::MatTack, |ui| {
-                    let choices = MatTack::ALL.map(|v| (v, v.label()));
-                    combo(ui, "mat-tack", &mut m.mat_tack, &choices)
-                });
-                f.row(ui, "Picker group", "group", Setting::MaterialGroup, |ui| {
-                    let choices = MaterialGroup::ALL.map(|v| (v, v.label()));
-                    combo(ui, "material-group", &mut m.group, &choices)
-                });
-                if let Some(tips) = m.tips.as_deref().filter(|s| !s.trim().is_empty()) {
-                    f.row(ui, "Tips", "tips", Setting::PresetTips, |ui| {
-                        ui.add(egui::Label::new(tips.trim()).wrap())
-                    });
-                }
-            });
-        ui.add_space(metrics::SPACE_8);
-        ui.label(RichText::new("Per-plotter overrides").font(metrics::heading()));
-        ui.label(
-            RichText::new("Values that differ on one plotter. The rest come from above.")
-                .color(t.text_dim),
-        );
-        overrides(ui, &f, m, view, t);
-    });
-}
-
-/// The corner mode, its overshoot and the minimum radius of a material.
-/// The two corner modes as combo choices, without the overshoot length.
-#[derive(Clone, Copy, PartialEq)]
-enum CornerChoice {
-    Arc,
-    Lift,
-}
-
-impl CornerChoice {
-    const CHOICES: [(CornerChoice, &'static str); 2] = [
-        (CornerChoice::Arc, TURN_IN_PLACE),
-        (CornerChoice::Lift, "Lift and overshoot"),
-    ];
-
-    fn of(c: CornerModeSpec) -> Self {
-        match c {
-            CornerModeSpec::Arc => CornerChoice::Arc,
-            CornerModeSpec::LiftOvershoot { .. } => CornerChoice::Lift,
-        }
-    }
-
-    /// The corner mode of this choice; a switch to lift starts at the
-    /// default overshoot.
-    fn spec(self) -> CornerModeSpec {
-        match self {
-            CornerChoice::Arc => CornerModeSpec::Arc,
-            CornerChoice::Lift => CornerModeSpec::LiftOvershoot {
-                overshoot_mm: DEFAULT_CORNER_OVERSHOOT_MM,
-            },
-        }
-    }
-}
-
-/// The overshoot a corner mode shows in its field: its own, or the default
-/// (dimmed) while the blade swivels.
-fn shown_overshoot(c: CornerModeSpec) -> f64 {
-    match c {
-        CornerModeSpec::LiftOvershoot { overshoot_mm } => overshoot_mm,
-        CornerModeSpec::Arc => DEFAULT_CORNER_OVERSHOOT_MM,
-    }
-}
-
-fn corner_rows(ui: &mut Ui, f: &Form<'_>, m: &mut MaterialProfile) {
-    let mut c = CornerChoice::of(m.corner_mode);
-    let before = c;
-    f.row(
-        ui,
-        "Corner mode",
-        "corner_mode",
-        Setting::CornerMode,
-        |ui| combo(ui, "corner-mode", &mut c, &CornerChoice::CHOICES),
-    );
-    if c != before {
-        m.corner_mode = c.spec();
-    }
-    // The overshoot stays visible while the blade swivels, dimmed.
-    let lift = matches!(m.corner_mode, CornerModeSpec::LiftOvershoot { .. });
-    let mut shown = shown_overshoot(m.corner_mode);
-    f.row_dimmed(
-        ui,
-        CUT_PAST_CORNERS,
-        "corner_mode",
-        Setting::CornerOvershoot,
-        (!lift).then_some(OVERSHOOT_OFF),
-        |ui| num(ui, lift, &mut shown, 2, NumKind::Length),
-    );
-    if lift {
-        m.corner_mode = CornerModeSpec::LiftOvershoot {
-            overshoot_mm: shown,
-        };
-    }
-    let label = "Minimum radius (mm)";
-    let key = "min_radius_mm";
-    let dot = f.is_modified(key).then_some(f.t.accent_prepare);
-    let at = paint_text(ui, label, ui.visuals().text_color(), dot);
-    let r = ui
-        .horizontal(|ui| {
-            let mut on = m.min_radius_mm.is_some();
-            let r = ui.checkbox(&mut on, "Own value");
-            set_name(ui, &r, &format!("{label} own value"));
-            f.card(&r, label, Setting::MinRadiusOwn, None);
-            if r.changed() {
-                m.min_radius_mm = on.then_some(DEFAULT_MIN_RADIUS_MM);
-            }
-            let mut v = m.min_radius_mm.unwrap_or(DEFAULT_MIN_RADIUS_MM);
-            let r = radius_field(ui, on.then_some(&mut v));
-            set_name(ui, &r, &f.name(label, key));
-            f.card(
-                &r,
-                label,
-                Setting::MinRadius,
-                (!on).then_some(MIN_RADIUS_OFF),
-            );
-            if on {
-                m.min_radius_mm = Some(v);
-            }
-            r
-        })
-        .inner;
-    f.mark(ui, label, at.union(r.rect));
-    ui.end_row();
-}
-
-/// A minimum radius field: the number while it has one, otherwise a dimmed
-/// "blade offset", because the plotter's blade offset applies (the material
-/// form does not know which plotter that is).
-fn radius_field(ui: &mut Ui, v: Option<&mut f64>) -> Response {
-    match v {
-        Some(v) => num(ui, true, v, 2, NumKind::Length),
-        None => {
-            let mut text = BLADE_OFFSET_TEXT.to_string();
-            ui.add_enabled(
-                false,
-                egui::TextEdit::singleline(&mut text).desired_width(96.0),
-            )
-        }
-    }
-}
-
-/// What a minimum radius field shows while the blade offset applies.
-const BLADE_OFFSET_TEXT: &str = "blade offset";
-
-/// The overshoot a material gets when it switches to lift and overshoot:
-/// the usual 0.1 mm of vendor software.
-const DEFAULT_CORNER_OVERSHOOT_MM: f64 = 0.1;
-/// The minimum radius a material gets when it switches to its own value.
-const DEFAULT_MIN_RADIUS_MM: f64 = 0.25;
-/// Why the corner overshoot field is dimmed.
-pub const OVERSHOOT_OFF: &str = "Corner mode is Turn in place, so the blade never cuts past a corner. Pick Lift and overshoot to set how far.";
-
-/// The plain names of three technical settings; their cards explain the
-/// technical term.
-pub const STEADY_FEED: &str = "Steady feed";
-pub const TURN_IN_PLACE: &str = "Turn in place";
-pub const CUT_PAST_CORNERS: &str = "Cut past corners (mm)";
-/// Why the minimum radius field is dimmed.
-pub const MIN_RADIUS_OFF: &str = "Own value is off, so the plotter's blade offset is the minimum radius. Tick Own value to set one for this material.";
-
-fn overrides(ui: &mut Ui, f: &Form<'_>, m: &mut MaterialProfile, view: &View, t: &Tokens) {
-    let name_of = |id: &str| {
-        view.plotters
-            .iter()
-            .find(|p| p.id == id)
-            .map_or_else(|| id.to_string(), |p| p.name.clone())
-    };
-    let base = (m.speed, m.force, m.passes, m.overcut_mm);
-    let mut remove = None;
-    egui::Grid::new("flatcraft-profiles-overrides")
-        .num_columns(6)
-        .spacing([metrics::SPACE_8, metrics::ROW_GAP])
-            .min_row_height(metrics::CONTROL)
-        .show(ui, |ui| {
-            if m.overrides.is_empty() {
-                return;
-            }
-            let dim = t.text_dim;
-            for h in ["Plotter", "Speed", "Force", "Passes", "Overcut (mm)", ""] {
-                paint_text(ui, h, dim, None);
-            }
-            ui.end_row();
-            for (pid, o) in m.overrides.iter_mut() {
-                let name = name_of(pid);
-                let key = format!("overrides.{pid}");
-                let dot = f.is_modified(&key).then_some(t.accent_prepare);
-                paint_text(ui, &name, ui.visuals().text_color(), dot);
-                cell(
-                    ui,
-                    f,
-                    &format!("{name} speed"),
-                    &format!("{key}.speed"),
-                    Setting::Speed,
-                    &mut o.speed,
-                    base.0,
-                );
-                cell(
-                    ui,
-                    f,
-                    &format!("{name} force"),
-                    &format!("{key}.force"),
-                    Setting::Force,
-                    &mut o.force,
-                    base.1,
-                );
-                cell(
-                    ui,
-                    f,
-                    &format!("{name} passes"),
-                    &format!("{key}.passes"),
-                    Setting::Passes,
-                    &mut o.passes,
-                    base.2,
-                );
-                ui.horizontal(|ui| {
-                    let label = format!("{name} overcut");
-                    let mut on = o.overcut_mm.is_some();
-                    let r = ui.checkbox(&mut on, "");
-                    set_name(ui, &r, &format!("{label} set"));
-                    f.card(&r, &label, Setting::OverrideSet, None);
-                    if r.changed() {
-                        o.overcut_mm = on.then_some(base.3);
-                    }
-                    let mut v = o.overcut_mm.unwrap_or(base.3);
-                    let r = num(ui, on, &mut v, 2, NumKind::Length);
-                    set_name(ui, &r, &f.name(&label, &format!("{key}.overcut_mm")));
-                    f.card(&r, &label, Setting::Overcut, (!on).then_some(OVERRIDE_OFF));
-                    if on {
-                        o.overcut_mm = Some(v);
-                    }
-                });
-                let r = ui.button(format!("Remove override for {name}"));
-                f.card_text(
-                    &r,
-                    &format!("Remove override for {name}"),
-                    "Removes this plotter's own values, so the material's values apply on it again.",
-                    None,
-                );
-                if r.clicked() {
-                    remove = Some(pid.clone());
-                }
-                ui.end_row();
-            }
-        });
-    if let Some(pid) = remove {
-        m.overrides.remove(&pid);
-    }
-    corner_overrides(ui, f, m, &name_of, t);
-    let free: Vec<&PresetInfo> = view
-        .plotters
-        .iter()
-        .filter(|p| !m.overrides.contains_key(&p.id))
-        .collect();
-    if !free.is_empty() {
-        let mut add: Option<String> = None;
-        let r = egui::ComboBox::from_id_salt("flatcraft-profiles-add-override")
-            .selected_text("Add override for...")
-            .width(220.0)
-            .show_ui(ui, |ui| {
-                for p in free {
-                    if ui.selectable_label(false, &p.name).clicked() {
-                        add = Some(p.id.clone());
-                    }
-                }
-            });
-        set_name(ui, &r.response, "Add override for");
-        f.card(&r.response, "Add override for", Setting::AddOverride, None);
-        if let Some(id) = add {
-            m.overrides.insert(id, MaterialOverride::default());
-        }
-    }
-}
-
-/// The corner mode, overshoot and minimum radius of each plotter override,
-/// as a second table under the first (one wide table would not fit).
-fn corner_overrides(
-    ui: &mut Ui,
-    f: &Form<'_>,
-    m: &mut MaterialProfile,
-    name_of: &dyn Fn(&str) -> String,
-    t: &Tokens,
-) {
-    if m.overrides.is_empty() {
-        return;
-    }
-    let base_corner = m.corner_mode;
-    // The material's own minimum radius; `None` is the blade offset.
-    let base_radius = m.min_radius_mm;
-    ui.add_space(metrics::SPACE_4);
-    egui::Grid::new("flatcraft-profiles-corner-overrides")
-        .num_columns(4)
-        .spacing([metrics::SPACE_8, metrics::ROW_GAP])
-        .min_row_height(metrics::CONTROL)
-        .show(ui, |ui| {
-            let dim = t.text_dim;
-            for h in [
-                "Plotter",
-                "Corner mode",
-                CUT_PAST_CORNERS,
-                "Minimum radius (mm)",
-            ] {
-                paint_text(ui, h, dim, None);
-            }
-            ui.end_row();
-            for (pid, o) in m.overrides.iter_mut() {
-                let name = name_of(pid);
-                let key = format!("overrides.{pid}");
-                let corner_key = format!("{key}.corner_mode");
-                let radius_key = format!("{key}.min_radius_mm");
-                let dot = (f.is_modified(&corner_key) || f.is_modified(&radius_key))
-                    .then_some(t.accent_prepare);
-                paint_text(ui, &name, ui.visuals().text_color(), dot);
-                ui.horizontal(|ui| {
-                    let label = format!("{name} corner mode");
-                    let mut on = o.corner_mode.is_some();
-                    let r = ui.checkbox(&mut on, "");
-                    set_name(ui, &r, &format!("{label} set"));
-                    f.card(&r, &label, Setting::OverrideSet, None);
-                    if r.changed() {
-                        o.corner_mode = on.then_some(base_corner);
-                    }
-                    let mut c = CornerChoice::of(o.corner_mode.unwrap_or(base_corner));
-                    let before = c;
-                    let r = ui
-                        .add_enabled_ui(on, |ui| {
-                            combo(
-                                ui,
-                                &format!("corner-mode-{pid}"),
-                                &mut c,
-                                &CornerChoice::CHOICES,
-                            )
-                        })
-                        .inner;
-                    set_name(ui, &r, &f.name(&label, &corner_key));
-                    f.card(
-                        &r,
-                        &label,
-                        Setting::CornerMode,
-                        (!on).then_some(OVERRIDE_OFF),
-                    );
-                    if on && c != before {
-                        o.corner_mode = Some(c.spec());
-                    }
-                });
-                let label = format!("{name} corner overshoot");
-                let lift = matches!(o.corner_mode, Some(CornerModeSpec::LiftOvershoot { .. }));
-                let reason = if o.corner_mode.is_none() {
-                    Some(OVERRIDE_OFF)
-                } else if !lift {
-                    Some(OVERSHOOT_OFF)
-                } else {
-                    None
-                };
-                let mut v = shown_overshoot(o.corner_mode.unwrap_or(base_corner));
-                let r = num(ui, lift, &mut v, 2, NumKind::Length);
-                set_name(ui, &r, &f.name(&label, &corner_key));
-                f.card(&r, &label, Setting::CornerOvershoot, reason);
-                if lift {
-                    o.corner_mode = Some(CornerModeSpec::LiftOvershoot { overshoot_mm: v });
-                }
-                ui.horizontal(|ui| {
-                    let label = format!("{name} minimum radius");
-                    let mut on = o.min_radius_mm.is_some();
-                    let r = ui.checkbox(&mut on, "");
-                    set_name(ui, &r, &format!("{label} set"));
-                    f.card(&r, &label, Setting::OverrideSet, None);
-                    if r.changed() {
-                        o.min_radius_mm =
-                            on.then_some(base_radius.unwrap_or(DEFAULT_MIN_RADIUS_MM));
-                    }
-                    let r = if on {
-                        let mut v = o.min_radius_mm.unwrap_or(DEFAULT_MIN_RADIUS_MM);
-                        let r = num(ui, true, &mut v, 2, NumKind::Length);
-                        o.min_radius_mm = Some(v);
-                        r
-                    } else {
-                        // Dimmed: the material's own value, or the blade offset.
-                        match base_radius {
-                            Some(mut v) => num(ui, false, &mut v, 2, NumKind::Length),
-                            None => radius_field(ui, None),
-                        }
-                    };
-                    set_name(ui, &r, &f.name(&label, &radius_key));
-                    f.card(
-                        &r,
-                        &label,
-                        Setting::MinRadius,
-                        (!on).then_some(OVERRIDE_OFF),
-                    );
-                });
-                ui.end_row();
-            }
-        });
-}
-
-/// A checkbox ("<label> set") and a value that only counts while it is on.
-fn cell<T: egui::emath::Numeric>(
-    ui: &mut Ui,
-    f: &Form<'_>,
-    label: &str,
-    key: &str,
-    setting: Setting,
-    v: &mut Option<T>,
-    base: T,
-) {
-    ui.horizontal(|ui| {
-        let mut on = v.is_some();
-        let r = ui.checkbox(&mut on, "");
-        set_name(ui, &r, &format!("{label} set"));
-        f.card(&r, label, Setting::OverrideSet, None);
-        if r.changed() {
-            *v = on.then_some(base);
-        }
-        let mut x = v.unwrap_or(base);
-        let r = int(ui, on, &mut x);
-        set_name(ui, &r, &f.name(label, key));
-        f.card(&r, label, setting, (!on).then_some(OVERRIDE_OFF));
-        if on {
-            *v = Some(x);
-        }
-    });
 }
 
 fn save_as_dialog(
@@ -2657,11 +1988,8 @@ fn save_as_dialog(
             );
             if c.clicked() || enter {
                 let name = dialog.name.trim().to_string();
-                // Plotters and materials live in their own folders, so an
-                // id only has to be free within its kind.
                 let same_kind = match kind {
                     Kind::Plotter => &view.plotters,
-                    Kind::Material => &view.materials,
                 };
                 // A file that can't be read keeps its id taken.
                 let taken: Vec<&str> = same_kind
@@ -2674,7 +2002,7 @@ fn save_as_dialog(
                     dialog.error =
                         Some("Give the preset a name with at least one letter or digit.".into());
                 } else if let Some(r) =
-                    save_as_request(st_draft(kind, &st.plotter, &st.material), id, name)
+                    save_as_request(st_draft(kind, &st.plotter), id, name)
                 {
                     actions.push(Action::Profiles(r));
                     close = true;
@@ -2692,20 +2020,14 @@ fn save_as_dialog(
     }
 }
 
-/// The draft to save from, as the plotter or material request input.
+/// The draft to save from, as the plotter request input.
 enum Source<'a> {
     Plotter(&'a Draft<PlotterProfile>),
-    Material(&'a Draft<MaterialProfile>),
 }
 
-fn st_draft<'a>(
-    kind: Kind,
-    plotter: &'a Option<Draft<PlotterProfile>>,
-    material: &'a Option<Draft<MaterialProfile>>,
-) -> Option<Source<'a>> {
+fn st_draft<'a>(kind: Kind, plotter: &'a Option<Draft<PlotterProfile>>) -> Option<Source<'a>> {
     match kind {
         Kind::Plotter => plotter.as_ref().map(Source::Plotter),
-        Kind::Material => material.as_ref().map(Source::Material),
     }
 }
 
@@ -2718,17 +2040,6 @@ fn save_as_request(src: Option<Source<'_>>, id: String, name: String) -> Option<
             p.inherits = Some(d.id.clone());
             Request::SavePlotter {
                 profile: Box::new(p),
-                parent: d.id.clone(),
-                new: true,
-            }
-        }
-        Source::Material(d) => {
-            let mut m = d.edit.clone();
-            m.id = id;
-            m.name = name;
-            m.inherits = Some(d.id.clone());
-            Request::SaveMaterial {
-                profile: Box::new(m),
                 parent: d.id.clone(),
                 new: true,
             }
@@ -2800,32 +2111,6 @@ pub fn apply(app: &mut FlatCraftApp, req: Request) {
             };
             saved(app, Kind::Plotter, &profile.id, &profile.name, result);
         }
-        Request::SaveMaterial {
-            profile,
-            parent,
-            new,
-        } => {
-            let result = {
-                let mut s = lock(&app.session);
-                let problems = material_problems(&profile);
-                if !problems.is_empty() {
-                    Err(problems.join(" "))
-                } else if new
-                    && (s.profiles.materials().iter().any(|p| p.id == profile.id)
-                        || s.profiles.broken_material_file(&profile.id).is_some())
-                {
-                    Err(format!(
-                        "A preset with the id '{}' already exists.",
-                        profile.id
-                    ))
-                } else {
-                    s.profiles
-                        .save_user_material(&profile, &parent)
-                        .map_err(|e| e.to_string())
-                }
-            };
-            saved(app, Kind::Material, &profile.id, &profile.name, result);
-        }
         Request::Delete(kind, id) => delete(app, kind, &id),
         Request::SaveNotes {
             kind,
@@ -2837,7 +2122,6 @@ pub fn apply(app: &mut FlatCraftApp, req: Request) {
                 let mut s = lock(&app.session);
                 match kind {
                     Kind::Plotter => s.profiles.set_plotter_notes(&id, &notes),
-                    Kind::Material => s.profiles.set_material_notes(&id, &notes),
                 }
             };
             match result {
@@ -2852,11 +2136,6 @@ pub fn apply(app: &mut FlatCraftApp, req: Request) {
                     match kind {
                         Kind::Plotter => {
                             if let Some(d) = st.plotter.as_mut().filter(|d| d.id == id) {
-                                notes_saved(d, saved);
-                            }
-                        }
-                        Kind::Material => {
-                            if let Some(d) = st.material.as_mut().filter(|d| d.id == id) {
                                 notes_saved(d, saved);
                             }
                         }
@@ -2878,9 +2157,6 @@ pub fn apply(app: &mut FlatCraftApp, req: Request) {
                     if let Some(d) = st.plotter.as_ref().filter(|d| !d.changed()) {
                         st.want_plotter = Some(d.id.clone());
                     }
-                    if let Some(d) = st.material.as_ref().filter(|d| !d.changed()) {
-                        st.want_material = Some(d.id.clone());
-                    }
                     app.toast(Toast::info("Presets reloaded."));
                 }
                 Err(e) => app.toast(Toast::error(format!("Cannot reload the presets: {e}"))),
@@ -2895,7 +2171,6 @@ fn saved(app: &mut FlatCraftApp, kind: Kind, id: &str, name: &str, result: Resul
             let st = &mut app.ui.profiles;
             match kind {
                 Kind::Plotter => st.want_plotter = Some(id.to_string()),
-                Kind::Material => st.want_material = Some(id.to_string()),
             }
             app.toast(Toast::info(format!("Saved {name}.")));
         }
@@ -2909,18 +2184,15 @@ fn delete(app: &mut FlatCraftApp, kind: Kind, id: &str) {
         // The toasts name the preset as the person knows it.
         let name = match kind {
             Kind::Plotter => s.profiles.plotter(id).map(|p| p.name).ok(),
-            Kind::Material => s.profiles.material(id).map(|m| m.name).ok(),
         }
         .unwrap_or_else(|| id.to_string());
         let in_use = s.docs.iter().any(|d| {
             let job = &d.document.job;
             match kind {
                 Kind::Plotter => flatcraft_device::imitated_or_self(&job.plotter_id) == id,
-                Kind::Material => job.steps.iter().any(|st| st.material_id == id),
             }
         }) || match kind {
             Kind::Plotter => flatcraft_device::imitated_or_self(&s.prefs.default_plotter) == id,
-            Kind::Material => s.prefs.default_material == id,
         };
         let result = if in_use {
             Err(
@@ -2930,7 +2202,6 @@ fn delete(app: &mut FlatCraftApp, kind: Kind, id: &str) {
         } else {
             match kind {
                 Kind::Plotter => s.profiles.delete_user_plotter(id),
-                Kind::Material => s.profiles.delete_user_material(id),
             }
             .map_err(|e| e.to_string())
         };
@@ -2943,10 +2214,6 @@ fn delete(app: &mut FlatCraftApp, kind: Kind, id: &str) {
                 Kind::Plotter => {
                     st.plotter = None;
                     st.want_plotter = None;
-                }
-                Kind::Material => {
-                    st.material = None;
-                    st.want_material = None;
                 }
             }
             app.toast(Toast::info(format!("Deleted {name}.")));
@@ -2987,10 +2254,6 @@ mod tests {
         for p in store.plotters() {
             let p = store.plotter(&p.id).unwrap();
             assert_eq!(plotter_problems(&p), Vec::<String>::new(), "{}", p.id);
-        }
-        for m in store.materials() {
-            let m = store.material(&m.id).unwrap();
-            assert_eq!(material_problems(&m), Vec::<String>::new(), "{}", m.id);
         }
     }
 

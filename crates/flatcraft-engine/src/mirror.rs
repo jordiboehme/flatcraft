@@ -1,6 +1,6 @@
 //! Mirror for iron-on: material cut from the back lies face down on the
 //! mat, so its cut is flipped left to right. The material only hints
-//! ([`flatcraft_device::MaterialProfile::cut_from_back`]); the job holds
+//! ([`flatcraft_materials::MaterialProfile::cut_from_back`]); the job holds
 //! one answer for every step ([`flatcraft_core::document::JobSettings::mirror`]).
 //!
 //! The flip happens at the last moment, on the input of a cut (freeze,
@@ -12,9 +12,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use flatcraft_core::document::{Document, Mirror, Object, ObjectId, StepId, Tool};
+use flatcraft_core::document::{Document, Mirror, Object, ObjectId, Step, StepId, Tool};
 use flatcraft_core::transform::Transform;
-use flatcraft_device::ProfileStore;
+use flatcraft_materials::Materials;
 use kurbo::Rect;
 
 use crate::cutgeom::Knife;
@@ -75,7 +75,7 @@ impl MirrorFacts {
     /// is asked only for a step that has something to cut that a mirror
     /// flips: a shown, cut object that is no test pattern and no bridge.
     /// An empty step, or one with only test patterns, never asks.
-    pub fn of(doc: &Document, cut_from_back: impl Fn(&str) -> bool) -> Self {
+    pub fn of(doc: &Document, cut_from_back: impl Fn(&Step) -> bool) -> Self {
         let left = crate::offset::links::left_out(doc);
         let holds = |step: StepId| {
             doc.objects.iter().any(|o| {
@@ -96,18 +96,25 @@ impl MirrorFacts {
         }
     }
 
-    /// [`MirrorFacts::of`] with the materials of `profiles`.
-    pub fn from_profiles(doc: &Document, profiles: &ProfileStore) -> Self {
-        let mut facts = Self::of(doc, |id| {
-            profiles.material(id).is_ok_and(|m| m.cut_from_back)
-        });
+    /// [`MirrorFacts::of`] with the materials of the material database
+    /// `materials` (a step whose material is not here goes by its type,
+    /// else `default`, see [`crate::materials::step_material`]).
+    pub fn from_materials(doc: &Document, materials: &Materials, default: &str) -> Self {
+        let of = |s: &Step| crate::materials::step_material(materials, s, default);
+        let mut facts = Self::of(doc, |s| of(s).is_some_and(|m| m.facts.cut_from_back));
         facts.materials = doc
             .job
             .steps
             .iter()
-            .filter_map(|s| Some((s.id, profiles.material(&s.material_id).ok()?.name)))
+            .filter_map(|s| Some((s.id, of(s)?.display_name())))
             .collect();
         facts
+    }
+
+    /// [`MirrorFacts::from_materials`] with the session's database and
+    /// default material.
+    pub fn from_session(doc: &Document, s: &crate::session::Session) -> Self {
+        Self::from_materials(doc, &s.materials.data, &s.prefs.default_material)
     }
 
     /// The names of the materials of `steps`, each once, in cut order
@@ -191,11 +198,11 @@ impl MirrorFacts {
 
 /// The blade steps of `doc` whose material is cut from the back, with
 /// `cut_from_back` telling it for a material id.
-fn back_steps(doc: &Document, cut_from_back: impl Fn(&str) -> bool) -> BTreeSet<StepId> {
+fn back_steps(doc: &Document, cut_from_back: impl Fn(&Step) -> bool) -> BTreeSet<StepId> {
     doc.job
         .steps
         .iter()
-        .filter(|s| s.tool == Tool::Blade && cut_from_back(&s.material_id))
+        .filter(|s| s.tool == Tool::Blade && cut_from_back(s))
         .map(|s| s.id)
         .collect()
 }
@@ -207,11 +214,19 @@ fn back_steps(doc: &Document, cut_from_back: impl Fn(&str) -> bool) -> BTreeSet<
 /// cut from the back is then cut the right way round, and one with
 /// iron-on asks again. A change that keeps a step cut from the back (a
 /// second iron-on layer) or keeps none keeps the answer.
-pub(crate) fn forget_on_change(before: &Document, after: &mut Document, profiles: &ProfileStore) {
+pub(crate) fn forget_on_change(
+    before: &Document,
+    after: &mut Document,
+    materials: &Materials,
+    default: &str,
+) {
     if after.job.mirror.is_none() {
         return;
     }
-    let back = |id: &str| profiles.material(id).is_ok_and(|m| m.cut_from_back);
+    let back = |s: &Step| {
+        crate::materials::step_material(materials, s, default)
+            .is_some_and(|m| m.facts.cut_from_back)
+    };
     if back_steps(before, back).is_empty() != back_steps(after, back).is_empty() {
         after.job.mirror = None;
         after.job.mirror_for_plain = false;

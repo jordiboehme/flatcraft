@@ -163,14 +163,6 @@ pub fn is_start_check(c: &Check) -> bool {
     c.reason != CheckReason::Folder
 }
 
-fn passes(n: u32) -> String {
-    if n == 1 {
-        "1 pass".into()
-    } else {
-        format!("{n} passes")
-    }
-}
-
 /// Which check of a job: the same job waits again at a later step or a
 /// resume, and that check shows again.
 type Key = (JobId, usize, &'static str);
@@ -435,19 +427,25 @@ pub fn show(
                         ui.add(image);
                     }
                 });
-                let mut numbers =
-                    format!("speed {}, force {}, {}", c.speed, c.force, passes(c.passes));
+                // The values and where they come from ("speed 5, force 10,
+                // 1 pass, blade 1 (your setting)"); an export machine
+                // shows none: the other app sets them.
+                let values = c
+                    .values
+                    .strip_prefix(&format!("{}: ", c.material))
+                    .map(str::to_string);
                 // A mirrored cut says so, for material cut from the back.
-                if let Some(how) = flatcraft_engine::mirror::line(c.mirror) {
-                    numbers = format!("{numbers}. {how}");
-                }
+                let numbers = match (values, flatcraft_engine::mirror::line(c.mirror)) {
+                    (Some(v), Some(how)) => Some(format!("{v}. {how}")),
+                    (v, how) => v.or_else(|| how.map(str::to_string)),
+                };
                 line(
                     ui,
                     t,
                     material,
                     "Material",
                     &c.material,
-                    Some(&numbers),
+                    numbers.as_deref(),
                     |_| {},
                 );
                 match &c.tool {

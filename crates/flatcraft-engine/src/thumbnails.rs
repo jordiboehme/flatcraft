@@ -73,7 +73,7 @@ mod tests {
     #[test]
     fn a_broken_embedded_picture_is_not_used() {
         use flatcraft_core::document::{Document, JobSettings, Source};
-        let mut doc = Document::new(JobSettings::single("cameo2", "cardstock", "a4"));
+        let mut doc = Document::new(JobSettings::single("cameo2", "cardstock-light", "a4"));
         doc.add(
             "x".into(),
             Source::Svg {

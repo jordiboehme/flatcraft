@@ -3759,18 +3759,20 @@ fn force_range(s: &Session) -> Result<[u8; 2], CommandError> {
     Ok(plotter.force_range)
 }
 
-/// The ladder a new pattern starts with: from the material's force on the
-/// active plotter ([`Ladder::default_for`]); Cameo 2 values when the
-/// plotter or the material is gone (a file needs no plotter).
+/// The ladder a new pattern starts with: from the force the active step's
+/// material resolves to on the active plotter ([`Session::resolve_material`],
+/// [`Ladder::default_for`]); Cameo 2 values when the plotter or the
+/// material is gone (a file needs no plotter).
 pub(crate) fn default_ladder(s: &Session) -> Ladder {
-    let job = &s.doc().document.job;
+    let doc = &s.doc().document;
+    let job = &doc.job;
     let Ok(plotter) = s.profiles.plotter(&job.plotter_id) else {
         return Ladder::default_for(16, [1, 33]);
     };
+    let step = job.step(doc.active_step()).unwrap_or_else(|| job.primary());
     let force = s
-        .profiles
-        .material(&job.primary().material_id)
-        .map(|m| m.for_plotter(&plotter.id).force)
+        .resolve_material(step, &plotter, None)
+        .map(|m| m.force)
         .unwrap_or(16);
     Ladder::default_for(force, plotter.force_range)
 }

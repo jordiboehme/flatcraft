@@ -516,7 +516,11 @@ fn several_runs_get_run_numbers_in_the_listing() {
     let d = dirs();
     // Lift and overshoot lifts the blade at sharp corners into the waste.
     let mut s = host_session(&d, "host", 0.3, 0.3, "");
-    run(&mut s, "job.set_material", json!({ "id": "cardstock" }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "cardstock-light" }),
+    );
     import(&mut s, SQUARE, "square");
     let r = run(&mut s, "job.preview", json!({}));
     let notes: Vec<&str> = r["listing"]

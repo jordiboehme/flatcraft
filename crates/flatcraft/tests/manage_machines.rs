@@ -246,7 +246,7 @@ fn bench(dir: &tempfile::TempDir) -> (SharedSession, MachineId, LetGo) {
     s.lock().unwrap().prefs.developer = true;
     let id = add_machine(&s, "test-machine", "Bench", SaveTo::Remember(None));
     run(&s, "job.set_plotter", json!({ "id": "test-machine" }));
-    run(&s, "job.set_material", json!({ "id": "cardstock" }));
+    run(&s, "job.set_material", json!({ "id": "cardstock-light" }));
     let hold = Hold::default();
     s.lock().unwrap().use_transports(Box::new(hold.clone()));
     (s, id, LetGo(hold))

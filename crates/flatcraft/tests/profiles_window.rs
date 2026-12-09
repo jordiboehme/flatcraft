@@ -157,10 +157,6 @@ fn system_preset_fields_are_read_only() {
         }
         page(&mut h, "Plotters");
     }
-    open(&mut h, "Materials");
-    click(&mut h, "Adhesive vinyl (permanent)");
-    assert!(disabled(&h, "Speed"));
-    assert!(h.query_by_label("Save preset").is_none());
     // Nothing was written.
     assert!(!dir.path().join("profiles").exists());
 }
@@ -390,70 +386,6 @@ fn preset_in_use_is_not_deleted() {
 }
 
 #[test]
-fn material_override_saves_only_the_override() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let mut h = harness(&dir, &s);
-    open(&mut h, "Materials");
-    click(&mut h, "Copy paper");
-    click(&mut h, "Save as user preset...");
-    h.get_by_label("Preset name").click();
-    h.run_plan();
-    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
-    h.run_plan();
-    h.get_by_label("Preset name").type_text("My Paper");
-    h.run_plan();
-    click(&mut h, "Create");
-    click(&mut h, "Add override for");
-    click(&mut h, "Silhouette Cameo 2");
-    click(&mut h, "Silhouette Cameo 2 speed set");
-    type_into(&mut h, "Silhouette Cameo 2 speed", "3");
-    click(&mut h, "Save preset");
-
-    let st = store(&s);
-    assert_eq!(
-        st.modified_material_fields("user-my-paper"),
-        ["overrides.silhouette-cameo-2.speed"]
-    );
-    let m = st.material("user-my-paper").unwrap();
-    assert_eq!(m.for_plotter("silhouette-cameo-2").speed, 3);
-}
-
-#[test]
-fn cut_from_the_back_is_a_material_setting_with_a_card() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let mut h = harness(&dir, &s);
-    open(&mut h, "Materials");
-    // A built-in iron-on preset has it on, read-only.
-    click(&mut h, "Heat transfer vinyl (smooth)");
-    let b = h.get_by_label("Cut from the back");
-    assert_eq!(b.accesskit_node().toggled(), Some(Toggled::True));
-    assert!(b.accesskit_node().is_disabled());
-    // A preset made from it inherits it, and turning it off saves only
-    // that field.
-    click(&mut h, "Save as user preset...");
-    type_into(&mut h, "Preset name", "My HTV");
-    let b = h.get_by_label("Cut from the back");
-    assert_eq!(b.accesskit_node().toggled(), Some(Toggled::True));
-    click(&mut h, "Cut from the back");
-    click(&mut h, "Save preset");
-    let st = store(&s);
-    assert_eq!(
-        st.modified_material_fields("user-my-htv"),
-        ["cut_from_back"]
-    );
-    assert!(!st.material("user-my-htv").unwrap().cut_from_back);
-    // Its card says what it does, in plain words.
-    let card = flatcraft::ui::tools::Setting::CutFromBack.card();
-    assert!(
-        card.contains("face down") && card.contains("mirror"),
-        "{card}"
-    );
-    assert!(!card.contains('\u{2014}'));
-}
-
-#[test]
 fn theme_switch_applies_and_persists() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
@@ -512,12 +444,18 @@ fn default_material_persists_and_new_documents_use_it() {
     h.run_plan();
     click(&mut h, "Adhesive vinyl (permanent)");
     click(&mut h, "OK");
-    assert_eq!(Preferences::load(dir.path()).default_material, "vinyl");
+    assert_eq!(
+        Preferences::load(dir.path()).default_material,
+        "adhesive-vinyl-permanent"
+    );
     let mut session = s.lock().unwrap();
     session
         .execute("document.new", serde_json::json!({}), Origin::User)
         .unwrap();
-    assert_eq!(session.doc().document.job.primary().material_id, "vinyl");
+    assert_eq!(
+        session.doc().document.job.primary().material_id,
+        "adhesive-vinyl-permanent"
+    );
 }
 
 #[test]
@@ -576,57 +514,6 @@ fn save_as_treats_an_unreadable_file_as_taken() {
         },
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "id = [");
-}
-
-#[test]
-fn an_out_of_range_preset_can_be_fixed_in_the_window() {
-    let dir = tempfile::tempdir().unwrap();
-    let materials = dir.path().join("profiles/materials");
-    std::fs::create_dir_all(&materials).unwrap();
-    std::fs::write(
-        materials.join("wild-vinyl.toml"),
-        "id = \"wild-vinyl\"\nname = \"Wild vinyl\"\ninherits = \"vinyl\"\novercut_mm = 8.0\n",
-    )
-    .unwrap();
-    let s = session(&dir);
-    // A document already on it shows why instead of a blank canvas.
-    s.lock()
-        .unwrap()
-        .doc_mut()
-        .document
-        .job
-        .primary_mut()
-        .material_id = "wild-vinyl".into();
-    let mut h = harness(&dir, &s);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
-    h.run_plan();
-    h.get_by_label_contains("Open Settings to fix it.");
-    // Picking it for a job is refused with the same hint.
-    let e = s
-        .lock()
-        .unwrap()
-        .execute(
-            "job.set_material",
-            json!({ "id": "wild-vinyl" }),
-            Origin::User,
-        )
-        .unwrap_err();
-    assert!(e.to_string().contains("Open Settings to fix it."), "{e}");
-    // The window loads it, shows the problem and blocks Save until fixed.
-    open(&mut h, "Materials");
-    click(&mut h, "Wild vinyl");
-    h.get_by_label_contains("The overcut must be 0 to 5 mm");
-    type_into(&mut h, "Overcut (mm) (modified)", "2");
-    click(&mut h, "Save preset");
-    assert_eq!(store(&s).material("wild-vinyl").unwrap().overcut_mm, 2.0);
-    s.lock()
-        .unwrap()
-        .execute(
-            "job.set_material",
-            json!({ "id": "wild-vinyl" }),
-            Origin::User,
-        )
-        .unwrap();
 }
 
 #[test]
@@ -902,24 +789,6 @@ fn closing_asks_before_dropping_edits() {
 }
 
 #[test]
-fn save_as_names_clash_only_within_a_kind() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let mut h = harness(&dir, &s);
-    save_as_my_cameo(&mut h);
-    open(&mut h, "Materials");
-    click(&mut h, "Adhesive vinyl (permanent)");
-    click(&mut h, "Save as user preset...");
-    type_into(&mut h, "Preset name", "My Cameo");
-    assert!(store(&s).material("user-my-cameo").is_ok());
-    assert!(store(&s).plotter("user-my-cameo").is_ok());
-    assert_eq!(
-        store(&s).modified_material_fields("user-my-cameo"),
-        Vec::<String>::new()
-    );
-}
-
-#[test]
 fn theme_buttons_offer_system_and_follow_the_os() {
     use flatcraft_engine::prefs::Theme;
     let dir = tempfile::tempdir().unwrap();
@@ -1073,21 +942,8 @@ fn every_control_in_the_preset_pages_has_a_hover_card() {
         seen += n;
         dimmed += d;
     };
-    // A user material with one plotter override: Save preset is dimmed
-    // (nothing changed), the override boxes and values show.
-    open(&mut h, "Materials");
-    click(&mut h, "Copy paper");
-    click(&mut h, "Save as user preset...");
-    type_into(&mut h, "Preset name", "My Paper");
-    click(&mut h, "Add override for");
-    click(&mut h, "Silhouette Cameo 2");
-    check(&mut h, close, "Materials, with an override");
-    // The Delete question.
-    click(&mut h, "Delete preset");
-    check(&mut h, "Yes, delete", "the Delete question");
-    click(&mut h, "Keep it");
     // Both system plotters: everything dimmed.
-    page(&mut h, "Plotters");
+    open(&mut h, "Plotters");
     for preset in ["Silhouette Cameo 2", "File Output (GPGL Cameo 2)"] {
         click(&mut h, preset);
         check(&mut h, close, preset);
@@ -1116,21 +972,24 @@ fn every_control_in_the_preset_pages_has_a_hover_card() {
     page(&mut h, "Mats");
     click(&mut h, "Add mat");
     check(&mut h, close, "Mats of a user preset");
+    // The Delete question.
+    page(&mut h, "Plotters");
+    click(&mut h, "Delete preset");
+    check(&mut h, "Yes, delete", "the Delete question");
+    click(&mut h, "Keep it");
     // Picking another preset with unsaved changes asks first.
     page(&mut h, "Plotters");
     click(&mut h, "Silhouette Cameo 2");
     check(&mut h, "Discard", "the Discard question");
-    // 242 controls today, 83 of them dimmed: the counts catch a page that
+    // 241 controls today, 84 of them dimmed: the counts catch a page that
     // stopped showing its controls.
-    assert!(seen >= 242, "{seen}");
-    assert!(dimmed >= 83, "{dimmed}");
+    assert!(seen >= 241, "{seen}");
+    assert!(dimmed >= 84, "{dimmed}");
 }
 
 #[test]
 fn dimmed_fields_say_why_on_their_card() {
-    use flatcraft::ui::profiles_window::{
-        MIN_RADIUS_OFF, OVERRIDE_OFF, OVERSHOOT_OFF, SYSTEM_READ_ONLY,
-    };
+    use flatcraft::ui::profiles_window::SYSTEM_READ_ONLY;
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = common::harness_sized(&dir, s.clone(), [1400.0, 2400.0], 8, |app| app);
@@ -1146,27 +1005,6 @@ fn dimmed_fields_say_why_on_their_card() {
     assert!(disabled(&h, "Steady feed"));
     hover(&mut h, "Steady feed");
     assert!(h.query_by_label(SYSTEM_READ_ONLY).is_some());
-    // An override value counts only while its box is ticked.
-    open(&mut h, "Materials");
-    click(&mut h, "Copy paper");
-    click(&mut h, "Save as user preset...");
-    type_into(&mut h, "Preset name", "My Paper");
-    click(&mut h, "Add override for");
-    click(&mut h, "Silhouette Cameo 2");
-    assert!(disabled(&h, "Silhouette Cameo 2 force"));
-    hover(&mut h, "Silhouette Cameo 2 force");
-    assert!(h.query_by_label(OVERRIDE_OFF).is_some());
-    assert!(h.query_by_label(SYSTEM_READ_ONLY).is_none());
-    // The overshoot only counts with Lift and overshoot, the minimum
-    // radius only with its own value.
-    for (field, reason) in [
-        ("Cut past corners (mm)", OVERSHOOT_OFF),
-        ("Minimum radius (mm)", MIN_RADIUS_OFF),
-    ] {
-        assert!(disabled(&h, field), "{field}");
-        hover(&mut h, field);
-        assert!(h.query_by_label(reason).is_some(), "{field}");
-    }
 }
 
 #[test]
@@ -1320,96 +1158,6 @@ fn a_usb_id_field_reads_hex_and_follows_the_click_rules() {
 }
 
 #[test]
-fn save_as_never_takes_a_built_in_id() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let mut h = harness(&dir, &s);
-    open(&mut h, "Materials");
-    click(&mut h, "Copy paper");
-    click(&mut h, "Save as user preset...");
-    type_into(&mut h, "Preset name", "My vellum");
-    click(&mut h, "Save as user preset...");
-    // A name that slugs to a built-in id gets the user prefix.
-    type_into(&mut h, "Preset name", "Vellum");
-    let st = store(&s);
-    let mine = st.material("user-vellum").unwrap();
-    assert_eq!(mine.inherits.as_deref(), Some("user-my-vellum"));
-    let built_in = st.material("vellum").unwrap();
-    assert!(built_in.inherits.is_none());
-    assert!(st.materials().iter().any(|p| p.id == "vellum" && p.system));
-    assert!(st.diagnostics().is_empty());
-}
-
-#[test]
-fn corner_mode_saves_to_user_material() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let mut h = harness(&dir, &s);
-    open(&mut h, "Materials");
-    click(&mut h, "Copy paper");
-    click(&mut h, "Save as user preset...");
-    type_into(&mut h, "Preset name", "My Paper");
-    // Copy paper swivels: the overshoot is dimmed.
-    assert!(disabled(&h, "Cut past corners (mm)"));
-    click(&mut h, "Corner mode");
-    click(&mut h, "Lift and overshoot");
-    type_into(&mut h, "Cut past corners (mm)", "0.2");
-    click(&mut h, "Save preset");
-
-    let st = store(&s);
-    assert_eq!(
-        st.modified_material_fields("user-my-paper"),
-        ["corner_mode"]
-    );
-    let m = st.material("user-my-paper").unwrap();
-    assert_eq!(
-        m.corner_mode,
-        flatcraft_materials::facts::CornerModeSpec::LiftOvershoot { overshoot_mm: 0.2 }
-    );
-    let text =
-        std::fs::read_to_string(dir.path().join("profiles/materials/user-my-paper.toml")).unwrap();
-    let t: toml::Table = text.parse().unwrap();
-    assert_eq!(
-        keys(&t),
-        ["corner_mode", "id", "inherits", "name"],
-        "{text}"
-    );
-}
-
-#[test]
-fn min_radius_uses_the_blade_offset_until_set() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let mut h = harness(&dir, &s);
-    open(&mut h, "Materials");
-    click(&mut h, "Copy paper");
-    click(&mut h, "Save as user preset...");
-    type_into(&mut h, "Preset name", "My Paper");
-    assert!(disabled(&h, "Minimum radius (mm)"));
-    // While the blade offset applies, the field says so instead of a number.
-    assert_eq!(
-        h.get_by_label("Minimum radius (mm)")
-            .accesskit_node()
-            .value()
-            .as_deref(),
-        Some("blade offset")
-    );
-    click(&mut h, "Minimum radius (mm) own value");
-    assert!(!disabled(&h, "Minimum radius (mm)"));
-    type_into(&mut h, "Minimum radius (mm)", "0.6");
-    click(&mut h, "Save preset");
-    let st = store(&s);
-    assert_eq!(
-        st.modified_material_fields("user-my-paper"),
-        ["min_radius_mm"]
-    );
-    assert_eq!(
-        st.material("user-my-paper").unwrap().min_radius_mm,
-        Some(0.6)
-    );
-}
-
-#[test]
 fn ring_direction_saves_to_user_plotter() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
@@ -1461,71 +1209,6 @@ fn host_fields_save_to_user_plotter() {
 }
 
 #[test]
-fn corner_mode_and_min_radius_override_per_plotter() {
-    use flatcraft::ui::profiles_window::{OVERRIDE_OFF, OVERSHOOT_OFF};
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let mut h = common::harness_sized(&dir, s.clone(), [1400.0, 2400.0], 8, |app| app);
-    let hover = |h: &mut AppHarness, label: &str| {
-        let at = h.get_by_label(label).rect().center();
-        h.hover_at(egui::pos2(at.x, at.y));
-        h.run_plan();
-        h.run_plan();
-    };
-    open(&mut h, "Materials");
-    click(&mut h, "Copy paper");
-    click(&mut h, "Save as user preset...");
-    type_into(&mut h, "Preset name", "My Paper");
-    click(&mut h, "Add override for");
-    click(&mut h, "Silhouette Cameo 2");
-    // Nothing set yet: every field dimmed, saying why.
-    let cameo = "Silhouette Cameo 2";
-    for field in ["corner mode", "corner overshoot", "minimum radius"] {
-        let label = format!("{cameo} {field}");
-        assert!(disabled(&h, &label), "{label}");
-        hover(&mut h, &label);
-        assert!(h.query_by_label(OVERRIDE_OFF).is_some(), "{label}");
-    }
-    // Set the corner mode: it still swivels, so the overshoot stays dimmed.
-    click(&mut h, "Silhouette Cameo 2 corner mode set");
-    assert!(!disabled(&h, "Silhouette Cameo 2 corner mode"));
-    assert!(disabled(&h, "Silhouette Cameo 2 corner overshoot"));
-    hover(&mut h, "Silhouette Cameo 2 corner overshoot");
-    assert!(h.query_by_label(OVERSHOOT_OFF).is_some());
-    click(&mut h, "Silhouette Cameo 2 corner mode");
-    click(&mut h, "Lift and overshoot");
-    type_into(&mut h, "Silhouette Cameo 2 corner overshoot", "0.15");
-    click(&mut h, "Silhouette Cameo 2 minimum radius set");
-    type_into(&mut h, "Silhouette Cameo 2 minimum radius", "0.7");
-    click(&mut h, "Save preset");
-
-    let st = store(&s);
-    assert_eq!(
-        st.modified_material_fields("user-my-paper"),
-        [
-            // The corner mode is one key, replaced whole like the top-level one.
-            "overrides.silhouette-cameo-2.corner_mode",
-            "overrides.silhouette-cameo-2.min_radius_mm"
-        ]
-    );
-    let m = st.material("user-my-paper").unwrap();
-    assert_eq!(
-        m.corner_mode,
-        flatcraft_materials::facts::CornerModeSpec::Arc
-    );
-    let c = m.for_plotter("silhouette-cameo-2");
-    assert_eq!(
-        c.corner_mode,
-        flatcraft_materials::facts::CornerModeSpec::LiftOvershoot { overshoot_mm: 0.15 }
-    );
-    assert_eq!(c.min_radius_mm, Some(0.7));
-    assert_eq!(
-        m.for_plotter("file-output-gpgl-cameo2").corner_mode,
-        flatcraft_materials::facts::CornerModeSpec::Arc
-    );
-}
-
-#[test]
 fn profiles_window_lists_no_simulator() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
@@ -1559,7 +1242,7 @@ fn system_presets_show_a_lock_and_the_list_short_names() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, &s);
-    open(&mut h, "Materials");
+    open(&mut h, "Plotters");
     let line = h
         .query_by_label_contains(READ_ONLY_MARK)
         .expect("the read-only line");
@@ -1569,7 +1252,7 @@ fn system_presets_show_a_lock_and_the_list_short_names() {
     assert!(h.query_by_label(READ_ONLY_CARD).is_some());
     // The whole name is the row's name; the painted text is split.
     let row = h
-        .get_by_role_and_label(Role::Button, "Cardstock (heavy, about 250-300 g/m2)")
+        .get_by_role_and_label(Role::Button, "File Output (GPGL Cameo 2)")
         .rect();
     let shown: Vec<(String, egui::Color32)> = common::painted(&h)
         .into_iter()
@@ -1593,13 +1276,13 @@ fn system_presets_show_a_lock_and_the_list_short_names() {
         .collect();
     let t = app(&h).tokens;
     assert!(
-        shown.contains(&("Cardstock".to_string(), t.text)),
+        shown.contains(&("File Output".to_string(), t.text)),
         "{shown:?}"
     );
     assert!(
         shown
             .iter()
-            .any(|(s, c)| s.starts_with("heavy") && *c == t.text_dim),
+            .any(|(s, c)| s.starts_with("GPGL") && *c == t.text_dim),
         "{shown:?}"
     );
 }

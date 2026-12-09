@@ -744,7 +744,11 @@ fn big_host_job_display_stays_near_the_cap() {
     let d = dirs();
     let mut s = plotter_session(&d, "host", HOST, 0.3);
     // Cardstock lifts at sharp corners and overshoots into the waste.
-    run(&mut s, "job.set_material", json!({ "id": "cardstock" }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "cardstock-light" }),
+    );
     s.execute(
         "object.import_svg",
         json!({ "svg": many_squares(), "name": "grid" }),

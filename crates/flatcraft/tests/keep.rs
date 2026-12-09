@@ -290,7 +290,11 @@ fn the_stencil_card_asks_the_worker_for_its_fix_after_a_change() {
 fn switching_to_paper_shows_the_stencil_hint_once_per_object_and_material() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
-    run(&s, "job.set_material", json!({ "id": "vinyl" }));
+    run(
+        &s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><path fill-rule="evenodd" d="M20 20 H60 V70 H20 Z M30 30 H50 V60 H30 Z"/></svg>"#;
     let o = run(&s, "object.import_svg", json!({ "svg": svg, "name": "O" }))["id"]
         .as_u64()
@@ -320,13 +324,13 @@ fn switching_to_paper_shows_the_stencil_hint_once_per_object_and_material() {
             .any(|i| i.code == flatcraft_engine::report::Code::FloatingIslands)
     );
     app_mut(&mut h).ui.prepare.report = None;
-    material(&mut h, "vinyl");
+    material(&mut h, "adhesive-vinyl-permanent");
     material(&mut h, "copy-paper");
     assert!(
         app(&h).ui.prepare.report.is_none(),
         "told already for paper"
     );
-    material(&mut h, "cardstock");
+    material(&mut h, "cardstock-light");
     assert!(app(&h).ui.prepare.report.is_some(), "a new material");
 }
 

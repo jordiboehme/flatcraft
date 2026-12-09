@@ -990,13 +990,9 @@ fn the_ladder_starts_from_the_material_force() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     let id = add_quick(&mut s);
-    let job = &s.doc().document.job;
-    let plotter = s.profiles.plotter(&job.plotter_id).unwrap();
-    let material = s
-        .profiles
-        .material(&job.primary().material_id)
-        .unwrap()
-        .for_plotter(&plotter.id);
+    let doc = &s.doc().document;
+    let plotter = s.profiles.plotter(&doc.job.plotter_id).unwrap();
+    let material = s.resolve_step(doc, doc.job.primary()).unwrap();
     assert_eq!(
         pattern_of(&s, id).ladder,
         Ladder::default_for(material.force, plotter.force_range)

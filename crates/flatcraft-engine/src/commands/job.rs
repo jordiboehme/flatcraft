@@ -36,7 +36,7 @@ fn step_or_active(s: &Session, step: Option<u32>) -> Result<StepId, CommandError
 /// each_group as it is cut, or null while the question is open for a step
 /// cut from the back.
 fn preview_mirror(s: &Session, step: StepId) -> Value {
-    let facts = crate::mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
+    let facts = crate::mirror::MirrorFacts::from_session(&s.doc().document, s);
     if facts.asks() && facts.asking.contains(&step) {
         return Value::Null;
     }
@@ -265,13 +265,13 @@ fn run_set_mirror(s: &mut Session, p: SetMirrorParams, _: Origin) -> Result<Valu
     let mirror = p.mirror.map(Into::into);
     // An answer given while no step is cut from the back is for a plain
     // job: it applies to every step until a step is cut from the back.
-    let plain = crate::mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles)
+    let plain = crate::mirror::MirrorFacts::from_session(&s.doc().document, s)
         .back
         .is_empty();
     let job = &mut s.doc_mut().document.job;
     job.mirror = mirror;
     job.mirror_for_plain = mirror.is_some() && plain;
-    let facts = crate::mirror::MirrorFacts::from_profiles(&s.doc().document, &s.profiles);
+    let facts = crate::mirror::MirrorFacts::from_session(&s.doc().document, s);
     Ok(json!({
         "mirror": mirror_json(mirror),
         "steps": facts.mirrored().iter().map(|id| id.0).collect::<Vec<_>>(),
@@ -425,5 +425,5 @@ command!(
     mutates: false,
     params: TroubleshootParams,
     run: run_troubleshoot,
-    description: "What to check when a cut went wrong, in order, for the active document: the same checklist the window's \"It didn't cut right...\" helper shows, so give the person this advice in this order. symptom: not_through (the pieces do not come out), tore_or_dragged (ragged edges, torn corners, material pulled along), pieces_moved (material or pieces shifted or lifted), wrong_place_or_size (wrong spot, wrong size or backwards). Returns {symptom, title, lead, settings: {material_id, material, plotter_id, plotter, speed, force, passes (what the job cuts with now), material_speed, material_force, material_passes, speed_range, force_range, passes_range, blade_depth_hint}, last_good: {entry, date, plotter_id, plotter, speed, force, passes, note} or null (the newest cut with this material the person rated good in the cut log), items: [{check, title, message, hint, likely, object_ids, fixes: [{label, description, command, args}], blocked: [{label, reason}]}]}. check is one of notes, last_good, blade_depth, force, passes, speed, blade, mat, material_face, tiny_details, cut_order, mirror, scale, position, test_cut. A fix is one registry command with absolute values: run it with execute {command, params: args}; each is one undo step. Speed, force and passes fixes set the job overrides (job.set_overrides), never the material preset; cut_order runs job.set_strategy, mirror runs object.mirror with mirrored true or false, test_cut runs tools.test_patterns with preset peel_test and place free_spot (adds the peel test on a free spot of the mat, selected); then send only that pattern with job.send and its id in ids, which leaves Skip cutting as it is. For wrong_place_or_size on heat transfer vinyl that is not mirrored, mirror comes first. blocked lists fixes that cannot run now, with the reason. The blade depth is a hint only: it is set by hand on the blade and never sent. Propose a change to the person before you run it; the person decides when a cut starts.",
+    description: "What to check when a cut went wrong, in order, for the active document: the same checklist the window's \"It didn't cut right...\" helper shows, so give the person this advice in this order. symptom: not_through (the pieces do not come out), tore_or_dragged (ragged edges, torn corners, material pulled along), pieces_moved (material or pieces shifted or lifted), wrong_place_or_size (wrong spot, wrong size or backwards). Returns {symptom, title, lead, settings: {material_id, material, plotter_id, plotter, speed, force, passes (what the job cuts with now), material_speed, material_force, material_passes, speed_range, force_range, passes_range, blade_depth (the blade cap setting it cuts at: the step's own, else the material's; null when not known)}, last_good: {entry, date, plotter_id, plotter, speed, force, passes, note} or null (the newest cut with this material the person rated good in the cut log), items: [{check, title, message, hint, likely, object_ids, fixes: [{label, description, command, args}], blocked: [{label, reason}]}]}. check is one of notes, last_good, blade_depth, force, passes, speed, blade, mat, material_face, tiny_details, cut_order, mirror, scale, position, test_cut. A fix is one registry command with absolute values: run it with execute {command, params: args}; each is one undo step. Speed, force and passes fixes set the job overrides (job.set_overrides), never the material preset; cut_order runs job.set_strategy, mirror runs object.mirror with mirrored true or false, test_cut runs tools.test_patterns with preset peel_test and place free_spot (adds the peel test on a free spot of the mat, selected); then send only that pattern with job.send and its id in ids, which leaves Skip cutting as it is. For wrong_place_or_size on heat transfer vinyl that is not mirrored, mirror comes first. blocked lists fixes that cannot run now, with the reason. The blade depth is set by hand on the blade cap and never sent. Propose a change to the person before you run it; the person decides when a cut starts.",
 );

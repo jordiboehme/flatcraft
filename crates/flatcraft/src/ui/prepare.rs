@@ -16,11 +16,12 @@ use flatcraft_core::document::{CutOptions, JobSettings, Object, ObjectId, Source
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::nodes::Tree;
 use flatcraft_core::transform::Transform;
-use flatcraft_device::{MaterialProfile, Media, MediaKind, PlotterProfile, PresetInfo};
+use flatcraft_device::{Media, MediaKind, PlotterProfile, PresetInfo};
 use flatcraft_engine::auto_group::copies;
 use flatcraft_engine::commands::{placed_bounds, sources};
 use flatcraft_engine::cutgeom::CutGeometry;
 use flatcraft_engine::job::JobInput;
+use flatcraft_materials::MaterialProfile;
 use serde_json::json;
 
 use super::arrange::{self, ArrangePanel};
@@ -1649,6 +1650,9 @@ pub struct Snapshot {
     /// The profile store's revision (`ProfileStore::revision`): a
     /// simulation is valid only for the profiles it was run with.
     pub profiles_rev: u64,
+    /// The materials revision (`Session::materials_revision`): what the
+    /// steps cut with changes with it.
+    pub materials_rev: u64,
     pub objects: Vec<ObjView>,
     /// The groups of objects over `objects` (see `flatcraft_core::nodes`).
     pub tree: Tree,
@@ -1666,11 +1670,15 @@ pub struct Snapshot {
     /// state (`PrepareState::all_steps_shown`), not the document's.
     pub all_steps_shown: bool,
     pub plotter: Option<PlotterProfile>,
-    /// The material of the active step with the plotter's overrides
-    /// applied.
+    /// What the active step cuts with on the plotter, from the material
+    /// database (without the step's overrides).
     pub material: Option<MaterialProfile>,
+    /// [`Snapshot::material`] for the step without its own passes and
+    /// blade setting: the material's passes and depth, which a reset puts
+    /// back. (A step's passes and blade setting pick the pool its values
+    /// come from, so in `material` they always match the step.)
+    pub material_plain: Option<MaterialProfile>,
     pub plotters: Vec<PresetInfo>,
-    pub materials: Vec<PresetInfo>,
     /// The material picker's entries, in picker order.
     pub material_cards: Vec<super::materials::MaterialCard>,
     /// Set when the document's material was never cut on this computer:
@@ -2437,31 +2445,39 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         let plotter_result = s.profiles.plotter(&job.plotter_id);
         // The step being edited: its material shows, its plan is cut.
         let active = st.document.active_step();
-        let step_material_id = job
-            .step(active)
-            .unwrap_or_else(|| job.primary())
-            .material_id
-            .clone();
-        let material_result = s.profiles.material(&step_material_id);
+        let active_step = job.step(active).unwrap_or_else(|| job.primary());
+        let step_material_id = active_step.material_id.clone();
+        // A preset with a bad value: say why and how to fix it.
+        let profile_problem = plotter_result
+            .as_ref()
+            .err()
+            .filter(|e| matches!(e, flatcraft_device::ProfileError::Invalid { .. }))
+            .map(flatcraft_engine::commands::profile_problem_text);
+        let plotter = plotter_result.ok();
+        // What the active step cuts with on this plotter, from the
+        // material database.
+        let resolve = |step: &flatcraft_core::document::Step| {
+            plotter
+                .as_ref()
+                .and_then(|p| s.resolve_material(step, p, None).ok())
+        };
+        let material = resolve(active_step);
+        let material_plain = if active_step.passes.is_some() || active_step.blade_setting.is_some()
+        {
+            let mut plain = active_step.clone();
+            plain.passes = None;
+            plain.blade_setting = None;
+            resolve(&plain)
+        } else {
+            material.clone()
+        };
         // The document's cut geometry (the canvas, the checks) is built
         // with the first step's material, as the engine builds it.
-        let whole_material = if step_material_id == job.primary().material_id {
-            material_result.as_ref().ok().cloned()
+        let whole_material = if active_step.id == job.primary().id {
+            material.clone()
         } else {
-            s.profiles.material(&job.primary().material_id).ok()
-        }
-        .map(|m| m.for_plotter(&job.plotter_id));
-        // A preset with a bad value: say why and how to fix it.
-        let profile_problem = [
-            plotter_result.as_ref().err(),
-            material_result.as_ref().err(),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|e| matches!(e, flatcraft_device::ProfileError::Invalid { .. }))
-        .map(flatcraft_engine::commands::profile_problem_text);
-        let plotter = plotter_result.ok();
-        let material = material_result.ok().map(|m| m.for_plotter(&job.plotter_id));
+            resolve(job.primary())
+        };
         // The mat is drawn from the unchecked preset, so a bad value never
         // leaves the canvas blank.
         let shown_plotter = plotter
@@ -2706,8 +2722,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         // Mirror for iron-on: the answer and the steps cut from the back.
         // Only the Cut workspace's plan is flipped (and the objects under
         // its toolpaths); the canvas's input stays as the document is.
-        let mirror =
-            flatcraft_engine::mirror::MirrorFacts::from_profiles(&st.document, &s.profiles);
+        let mirror = flatcraft_engine::mirror::MirrorFacts::from_session(&st.document, &s);
         let exports = plotter
             .as_ref()
             .is_some_and(|p| matches!(p.protocol, flatcraft_device::Protocol::Export { .. }));
@@ -2715,7 +2730,13 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         // measures every object's cut box.
         let cut_flip = match &plotter {
             Some(p) if want_job && in_cut && !exports => {
-                let key = (doc_id, st.revision(), s.profiles.revision(), p.id.clone());
+                let key = (
+                    doc_id,
+                    st.revision(),
+                    s.profiles.revision(),
+                    s.materials_revision(),
+                    p.id.clone(),
+                );
                 let flip = match flip_cached {
                     Some((k, flip)) if k == key => flip,
                     _ => flatcraft_engine::mirror::cut_flip(
@@ -2772,7 +2793,14 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         } else {
             job_input.clone()
         };
-        let estimate_key = (doc_id, st.revision(), s.profiles.revision());
+        // The estimates follow the speed: the material data and the cut
+        // log (a new setting) change it too.
+        let estimate_key = (
+            doc_id,
+            st.revision(),
+            s.profiles.revision(),
+            s.materials_revision(),
+        );
         let step_inputs =
             (several && want_job && in_cut && !estimates_known(estimate_key)).then(|| {
                 super::cut::StepInputs {
@@ -2783,15 +2811,10 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                         .steps
                         .iter()
                         .map(|step| {
-                            let input = match (&plotter, s.profiles.material(&step.material_id)) {
-                                (Some(p), Ok(m)) => Ok(for_cut(
-                                    JobInput::for_step(
-                                        &st.document,
-                                        step.id,
-                                        p.clone(),
-                                        &m.for_plotter(&p.id),
-                                    )
-                                    .with_seed(st.cached_cut_geometry()),
+                            let input = match (&plotter, resolve(step)) {
+                                (Some(p), Some(m)) => Ok(for_cut(
+                                    JobInput::for_step(&st.document, step.id, p.clone(), &m)
+                                        .with_seed(st.cached_cut_geometry()),
                                 )),
                                 _ => JobInput::of_step(&s, step.id),
                             };
@@ -2808,6 +2831,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             send_rest: None,
             doc_rev: st.revision(),
             profiles_rev: s.profiles.revision(),
+            materials_rev: s.materials_revision(),
             objects,
             tree,
             selection: st.selection.iter().map(|i| i.0).collect(),
@@ -2833,8 +2857,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                     active: step.id == st.document.active_step(),
                     pause_before: step.pause_before,
                     hand_action_reason: flatcraft_engine::steps::hand_action_reason(
+                        &s,
                         &st.document,
-                        &s.profiles,
                         step.id,
                     ),
                 })
@@ -2843,9 +2867,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             all_steps_shown,
             plotter: plotter.clone(),
             material: material.clone(),
+            material_plain,
             plotters: s.profiles.plotters(),
-            materials: s.profiles.materials(),
-            material_cards: cards_cache.get(&s.profiles, &cut_log),
+            material_cards: cards_cache.get(&s, plotter.as_ref(), &cut_log),
             material_skipped: s
                 .profiles
                 .diagnostics()

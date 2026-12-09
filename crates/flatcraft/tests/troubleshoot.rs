@@ -483,12 +483,13 @@ fn the_list_is_made_again_only_when_something_changed() {
     h.get_by_role_and_label(Role::Button, "Force +2").click();
     h.run_plan();
     assert_eq!(app(&h).ui.troubleshoot.builds(), first + 1);
-    // A preset note changes the list without a document change.
-    s.lock()
-        .unwrap()
-        .profiles
-        .set_material_notes("copy-paper", "Use the blue mat.")
-        .unwrap();
+    // A material note changes the list without a document change.
+    flatcraft_materials::own::save_notes(
+        dir.path(),
+        &[("copy-paper".to_string(), "Use the blue mat.".to_string())].into(),
+    )
+    .unwrap();
+    s.lock().unwrap().reload_materials();
     h.run_plan();
     h.get_by_label("1. Your notes");
 }

@@ -1,12 +1,16 @@
-//! The material picker: presets in groups, a hover card per material with
-//! its tips and values, the "Start with a test cut" hint for a material
-//! never cut.
+//! The material picker: the types of the material database in groups,
+//! each with its products under it, then the person's own; a hover card
+//! per material with its tips and the values it cuts with on the active
+//! plotter, and the "Start with a test cut" hint for a material never cut.
 
 use crate::ui::metrics;
 use egui::{RichText, Ui};
-use flatcraft_device::{MaterialProfile, ProfileStore, presets};
+use flatcraft_device::PlotterProfile;
 use flatcraft_engine::cutlog::CutLog;
+use flatcraft_engine::session::Session;
 use flatcraft_materials::facts::{MatTack, MaterialGroup};
+use flatcraft_materials::layers::{Kind, MaterialRef};
+use flatcraft_materials::{MaterialProfile, ValueSource};
 
 use super::Action;
 use super::inspector::blocks::HintButton;
@@ -18,54 +22,84 @@ use super::theme::Tokens;
 pub struct MaterialCard {
     pub id: String,
     pub name: String,
+    /// Shipped with FlatCraft (not one of the person's own).
     pub system: bool,
+    /// A product: it is listed under its type.
+    pub product: bool,
     pub group: MaterialGroup,
-    /// The preset with inheritance resolved; `None` when it cannot be read.
+    /// What it cuts with on the active plotter
+    /// ([`Session::resolve_material`]); `None` without a plotter.
     pub profile: Option<MaterialProfile>,
     /// The cut log has a cut with this material.
     pub cut_before: bool,
 }
 
-/// The picker entries in picker order: by group, the built-in presets in
-/// the order they ship ([`presets::MATERIALS`]), then the person's own by
-/// name.
-pub fn cards(profiles: &ProfileStore, log: &CutLog) -> Vec<MaterialCard> {
-    let rank = |id: &str| {
-        presets::MATERIALS
-            .iter()
-            .position(|(p, _)| *p == id)
-            .unwrap_or(usize::MAX)
+/// The picker entries in picker order: by group, each shipped type
+/// (by name) with its shipped products under it (by name), then the
+/// person's own types and products of that group by name. The values are
+/// resolved for `plotter`, the active document's.
+pub fn cards(s: &Session, plotter: Option<&PlotterProfile>, log: &CutLog) -> Vec<MaterialCard> {
+    let data = &s.materials.data;
+    let types = data.types();
+    let products = data.products();
+    let by_name = |v: &mut Vec<&MaterialRef>| {
+        v.sort_by_key(|m| m.display_name().to_lowercase());
     };
-    let mut out: Vec<MaterialCard> = profiles
-        .materials()
+    let mut order: Vec<&MaterialRef> = Vec::new();
+    for group in MaterialGroup::ALL {
+        let mut shipped: Vec<&MaterialRef> = types
+            .iter()
+            .filter(|t| t.group == group && !t.own)
+            .collect();
+        by_name(&mut shipped);
+        for t in shipped {
+            order.push(t);
+            let mut under: Vec<&MaterialRef> = products
+                .iter()
+                .filter(|p| p.type_id == t.id && !p.own)
+                .collect();
+            by_name(&mut under);
+            order.extend(under);
+        }
+        let mut own: Vec<&MaterialRef> = types
+            .iter()
+            .chain(&products)
+            .filter(|m| m.group == group && m.own)
+            .collect();
+        by_name(&mut own);
+        order.extend(own);
+    }
+    let base = &s.doc().document.job.primary().clone();
+    order
         .into_iter()
-        .map(|i| {
-            let profile = profiles.material(&i.id).ok();
+        .map(|m| {
+            let mut step = base.clone();
+            step.material_id = m.id.clone();
+            step.material_type = m.type_id.clone();
+            step.material_name = m.display_name();
+            step.speed = None;
+            step.force = None;
+            step.passes = None;
+            step.blade_setting = None;
             MaterialCard {
-                group: profile.as_ref().map_or(MaterialGroup::Other, |m| m.group),
-                cut_before: log.has_cut(&i.id),
-                id: i.id,
-                name: i.name,
-                system: i.system,
-                profile,
+                id: m.id.clone(),
+                name: m.display_name(),
+                system: !m.own,
+                product: m.kind == Kind::Product,
+                group: m.group,
+                profile: plotter.and_then(|p| s.resolve_material(&step, p, None).ok()),
+                cut_before: log.has_cut(&m.id),
             }
         })
-        .collect();
-    out.sort_by(|a, b| {
-        let g = |c: &MaterialCard| MaterialGroup::ALL.iter().position(|x| *x == c.group);
-        g(a).cmp(&g(b))
-            .then(b.system.cmp(&a.system))
-            .then(rank(&a.id).cmp(&rank(&b.id)))
-            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-    out
+        .collect()
 }
 
-/// The picker entries, built again only when the presets (their store
-/// revision) or the cut log change, not on every frame.
+/// The picker entries, built again only when the plotter, the presets
+/// (their store revision), the material data or the cut log change, not
+/// on every frame.
 #[derive(Debug, Clone, Default)]
 pub struct CardsCache {
-    key: Option<(u64, std::sync::Arc<CutLog>)>,
+    key: Option<(Option<String>, u64, u64, std::sync::Arc<CutLog>)>,
     cards: Vec<MaterialCard>,
     /// How often the entries were built (for tests).
     pub builds: u64,
@@ -74,17 +108,19 @@ pub struct CardsCache {
 impl CardsCache {
     pub fn get(
         &mut self,
-        profiles: &ProfileStore,
+        s: &Session,
+        plotter: Option<&PlotterProfile>,
         log: &std::sync::Arc<CutLog>,
     ) -> Vec<MaterialCard> {
-        let fresh = self
-            .key
-            .as_ref()
-            .is_some_and(|(r, l)| *r == profiles.revision() && std::sync::Arc::ptr_eq(l, log));
+        let plotter_id = plotter.map(|p| p.id.clone());
+        let (profiles, materials) = (s.profiles.revision(), s.materials_revision());
+        let fresh = self.key.as_ref().is_some_and(|(p, r, m, l)| {
+            *p == plotter_id && *r == profiles && *m == materials && std::sync::Arc::ptr_eq(l, log)
+        });
         if !fresh {
-            self.cards = cards(profiles, log);
+            self.cards = cards(s, plotter, log);
             self.builds += 1;
-            self.key = Some((profiles.revision(), log.clone()));
+            self.key = Some((plotter_id, profiles, materials, log.clone()));
         }
         self.cards.clone()
     }
@@ -120,30 +156,48 @@ pub const MIRROR_TEXT: &str = "This material is cut from the back, so the cut is
 /// The hint for a material never cut.
 pub const NEVER_CUT_TEXT: &str = "You have not cut it on this computer yet: start with a test cut.";
 
-/// The hover card of a picker entry: the tips, the starting values, the
-/// mat, the backing sheet, mirroring for iron-on, and the test cut hint.
-pub fn card_text(c: &MaterialCard) -> String {
-    let Some(m) = &c.profile else {
-        return "This preset cannot be read. Open Settings, Presets to see why and fix it.".into();
-    };
-    let mut parts = Vec::new();
-    if let Some(tips) = m.tips.as_deref().filter(|s| !s.trim().is_empty()) {
-        parts.push(tips.trim().to_string());
-    }
+/// The values line of a card: "Your setting: speed 5, force 10, 1 pass,
+/// blade 1." (or "FlatCraft suggests ...", or "Starts at ..." on an
+/// export machine), or the no-data line.
+pub fn values_text(m: &MaterialProfile) -> String {
     let passes = if m.passes == 1 {
         "1 pass".to_string()
     } else {
         format!("{} passes", m.passes)
     };
     let blade = m
-        .blade_depth_hint
-        .as_deref()
-        .map(|h| format!(", {h} (the number you turn the blade to by hand)"))
+        .blade_depth
+        .map(|d| format!(", blade {d} (the number you turn the blade cap to by hand)"))
         .unwrap_or_default();
-    parts.push(format!(
-        "Starts at speed {}, force {}, {passes}{blade}.",
-        m.speed, m.force
-    ));
+    let values = format!("speed {}, force {}, {passes}{blade}.", m.speed, m.force);
+    match m.source {
+        ValueSource::Setting => format!("Your setting: {values}"),
+        ValueSource::Suggestion | ValueSource::Override => format!("FlatCraft suggests {values}"),
+        ValueSource::NoMachine => format!("Starts at {values}"),
+        ValueSource::NoData => flatcraft_materials::resolved::NO_DATA.to_string(),
+    }
+}
+
+/// The hover card of a picker entry: the tips, the values it cuts with on
+/// this plotter, the mat, the backing sheet, mirroring for iron-on, and
+/// the test cut hint.
+pub fn card_text(c: &MaterialCard) -> String {
+    let Some(m) = &c.profile else {
+        return "Pick a plotter first: the values depend on the machine that cuts.".into();
+    };
+    let mut parts = Vec::new();
+    if !m.tips.trim().is_empty() {
+        parts.push(m.tips.trim().to_string());
+    }
+    parts.push(values_text(m));
+    if let Some(note) = &m.note
+        && m.source != ValueSource::NoData
+    {
+        parts.push(note.clone());
+    }
+    if let Some(clip) = &m.clip {
+        parts.push(clip.clone());
+    }
     parts.push(tack_text(m.mat_tack).to_string());
     parts.push(backing_text(m.backing).to_string());
     if flatcraft_engine::troubleshoot::iron_on(m) {
@@ -174,7 +228,7 @@ pub fn group_hint(g: MaterialGroup) -> &'static str {
 }
 
 /// The card of the picker itself.
-pub const PICKER_HINT: &str = "What you cut. It sets the starting speed, force and passes, and the card of each material says which side goes up and which mat to use. Hover a material in the list to read it.";
+pub const PICKER_HINT: &str = "What you cut. It sets the speed, force and passes: your own setting that worked, else FlatCraft's suggestion. The card of each material says which side goes up and which mat to use. Hover a material in the list to read it.";
 
 /// The material picker: a combo grouped by kind of material. Returns the
 /// combo and the picked material's id when it differs from the
@@ -228,7 +282,14 @@ pub fn grouped_combo(
                 );
                 super::groups::card(&h, group.label(), group_hint(group), None, true);
                 for c in entries {
-                    let r = ui.selectable_label(c.id == current, &c.name);
+                    let r = ui
+                        .horizontal(|ui| {
+                            if c.product {
+                                ui.add_space(metrics::INDENT);
+                            }
+                            ui.selectable_label(c.id == current, &c.name)
+                        })
+                        .inner;
                     super::groups::card(&r, &c.name, &card_text(c), None, true);
                     if r.clicked() && c.id != current {
                         picked = Some(c.id.clone());

@@ -65,7 +65,7 @@ pub fn test_machine(s: &SharedSession) -> MachineId {
     s.lock().unwrap().prefs.developer = true;
     let id = add_machine(s, "test-machine", "Workbench test", None);
     run(s, "job.set_plotter", json!({ "id": "test-machine" }));
-    run(s, "job.set_material", json!({ "id": "cardstock" }));
+    run(s, "job.set_material", json!({ "id": "cardstock-light" }));
     id
 }
 

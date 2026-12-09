@@ -3,7 +3,11 @@
 
 use flatcraft_core::document::{CutStrategy, Tool};
 
-use super::state::{Change, ChangeKind, Check, CheckReason, FrozenJob, Setup, ToolLine};
+use flatcraft_materials::ValueSource;
+
+use super::state::{
+    Change, ChangeKind, Check, CheckReason, FrozenJob, FrozenStep, Setup, ToolLine,
+};
 
 /// The mat line of a step whose step before keeps the mat loaded. It is
 /// said only along with another hand action: alone it asks nothing.
@@ -224,6 +228,34 @@ pub fn starts_by_itself(job: &FrozenJob, i: usize) -> bool {
         && hand_actions(&setup_after(job, i - 1), job, i).is_empty()
 }
 
+/// The material line of the start check: "{material}: speed {s}, force
+/// {f}, {n} pass(es), blade {d} ({source})". A pen step and a step whose
+/// depth is not known leave the blade out; a source without a word leaves
+/// the brackets out. On an export machine (no material machine, R3) only
+/// the material's name: the other app sets the values.
+pub fn values_line(step: &FrozenStep) -> String {
+    if step.source == ValueSource::NoMachine {
+        return step.material.clone();
+    }
+    let passes = if step.passes == 1 {
+        "1 pass".to_string()
+    } else {
+        format!("{} passes", step.passes)
+    };
+    let mut line = format!(
+        "{}: speed {}, force {}, {passes}",
+        step.material, step.speed, step.force
+    );
+    if let Some(d) = step.blade_depth.filter(|_| step.tool.tool() == Tool::Blade) {
+        line.push_str(&format!(", blade {d}"));
+    }
+    let word = step.source.word();
+    if !word.is_empty() {
+        line.push_str(&format!(" ({word})"));
+    }
+    line
+}
+
 /// "{name} is hidden in the window, but it is still cut."
 pub fn hidden_line(name: &str) -> String {
     format!("{name} is hidden in the window, but it is still cut.")
@@ -299,6 +331,7 @@ pub fn build(
         mat: job.mat.clone(),
         mat_stays_loaded: i > 0 && job.steps[i - 1].step.mat_stays_loaded,
         material: step.material.clone(),
+        values: values_line(step),
         speed: step.speed,
         force: step.force,
         passes: step.passes,

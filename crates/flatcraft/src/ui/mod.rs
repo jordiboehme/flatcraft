@@ -527,9 +527,6 @@ pub enum Action {
     /// link, the quality check's "Show in Simulator" and a send to the
     /// simulator that landed.
     ShowSimulation,
-    /// Open this material in Settings, in the presets (the Cut bar's
-    /// "Edit material...").
-    EditMaterial(String),
     /// Open this plotter in Settings, in the presets (the reading guide
     /// of a test sheet, for the blade offset, the scale and the mirror).
     EditPlotter(String),
@@ -2141,7 +2138,7 @@ impl FlatCraftApp {
             let job = &st.document.job;
             match (
                 s.profiles.plotter(&job.plotter_id),
-                s.profiles.material(&job.primary().material_id),
+                s.resolve_step(&st.document, job.primary()),
             ) {
                 (Ok(p), Ok(m)) => Some(stencil_check::StencilAsk {
                     doc_id,
@@ -2327,9 +2324,10 @@ impl FlatCraftApp {
                         let s = lock(&self.session);
                         let id = result["material_id"].as_str().unwrap_or_default();
                         let name = s
-                            .profiles
-                            .material(id)
-                            .map_or_else(|_| id.to_string(), |m| m.name.clone());
+                            .materials
+                            .data
+                            .material_ref(id)
+                            .map_or_else(|| id.to_string(), |m| m.display_name());
                         let revision = s.doc_index(doc_id).ok().map(|i| s.docs[i].revision());
                         (revision, name)
                     };
@@ -3062,11 +3060,6 @@ impl FlatCraftApp {
             }
             Action::SetWorkspace(w) => self.ui.workspace = w,
             Action::ShowSimulation => self.show_simulation(),
-            Action::EditMaterial(id) => {
-                self.ui.settings.page = settings_window::Page::Materials;
-                self.ui.profiles.want_material = Some(id);
-                self.ui.show_settings = true;
-            }
             Action::EditPlotter(id) => {
                 self.ui.settings.page = settings_window::Page::Plotters;
                 self.ui.profiles.want_plotter = Some(id);

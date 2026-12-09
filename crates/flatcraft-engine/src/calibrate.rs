@@ -188,10 +188,7 @@ pub fn prepare(
     if !matches!(plotter.knife_compensation, KnifeCompensation::Host { .. }) {
         return Err(CommandError::Refused(NEEDS_HOST.into()));
     }
-    let material = s
-        .profiles
-        .material(&doc.job.primary().material_id)
-        .map_err(crate::commands::profile_error)?;
+    let material = s.resolve_material(doc.job.primary(), &plotter, None)?;
     Ok(SeriesInput {
         input: JobInput::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry()),
         offsets_mm: offsets_mm.to_vec(),

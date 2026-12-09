@@ -48,7 +48,7 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 30] = [
+const REACHABLE: [(&str, &[&str]); 26] = [
     ("hidden_tips", &["Show hidden tips again"]),
     (
         "snap_distance_px",
@@ -105,10 +105,6 @@ const REACHABLE: [(&str, &[&str]); 30] = [
     ),
     ("plotter.blade_offset", &["Blade offset (mm)"]),
     ("plotter.units", &["Units per mm", "Save as user preset..."]),
-    ("material.speed", &["Adhesive vinyl (permanent)", "Speed"]),
-    ("material.force", &["Force"]),
-    ("material.passes", &["Passes"]),
-    ("material.overcut", &["Overcut (mm)"]),
     (
         "mat.origin",
         &["Mat name", "Grid origin x (mm)", "Mat colour (hex)"],
@@ -329,13 +325,13 @@ fn search_finds_a_setting_by_a_word_from_its_card() {
     // Enter takes the best result, also on a preset page.
     h.get_by_label(SEARCH_NAME).click();
     h.run_plan();
-    h.get_by_label(SEARCH_NAME).type_text("pressure");
+    h.get_by_label(SEARCH_NAME).type_text("resolution");
     h.run_plan();
     h.key_press(egui::Key::Enter);
     h.run_plan();
     let st = &app(&h).ui.settings;
-    assert_eq!(st.page, Page::Materials);
-    assert_eq!(st.highlight.map(|(id, _)| id), Some("material.force"));
+    assert_eq!(st.page, Page::Plotters);
+    assert_eq!(st.highlight.map(|(id, _)| id), Some("plotter.units"));
 }
 
 #[test]
@@ -716,7 +712,11 @@ fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
     // Hidden for every material, not only this one.
     s.lock()
         .unwrap()
-        .execute("job.set_material", json!({ "id": "vinyl" }), Origin::User)
+        .execute(
+            "job.set_material",
+            json!({ "id": "adhesive-vinyl-permanent" }),
+            Origin::User,
+        )
         .unwrap();
     h.run_plan();
     assert!(h.query_by_label(TEST_CUT_TITLE).is_none());

@@ -251,7 +251,7 @@ pub fn click(
     // Material cut from the back waits for the job's mirror answer; test
     // patterns alone never flip, so a test cut on its own never waits.
     let doc = narrowed.as_ref().unwrap_or(&s.docs[index].document);
-    if crate::mirror::MirrorFacts::from_profiles(doc, &s.profiles).asks() {
+    if crate::mirror::MirrorFacts::from_session(doc, s).asks() {
         return Err(CommandError::Refused(crate::mirror::CHOOSE_FIRST.into()));
     }
     Ok(Click {

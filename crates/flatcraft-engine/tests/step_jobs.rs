@@ -321,7 +321,11 @@ fn blade_setting_of_the_step_wins() {
     let d = dirs();
     let mut s = session(&d);
     place(&mut s, "a", SQUARE, 10.0, 10.0);
-    run(&mut s, "job.set_material", json!({ "id": "cardstock" }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "cardstock-light" }),
+    );
     let job = frozen(&s, None);
     assert_eq!(
         job.steps[0].tool,
@@ -603,15 +607,25 @@ fn a_step_with_nothing_to_cut_is_left_out() {
 #[test]
 fn a_pen_draws_each_line_once_whatever_the_passes() {
     let d = dirs();
-    let materials = d.config.path().join("materials");
-    std::fs::create_dir_all(&materials).unwrap();
-    std::fs::write(
-        materials.join("twice.toml"),
-        "id = \"twice\"\nname = \"Twice\"\ninherits = \"copy-paper\"\npasses = 2\nreverse_alternate_passes = true\n",
-    )
-    .unwrap();
+    // An own paper that starts at two passes.
+    common::own_type(
+        d.config.path(),
+        "copy-paper",
+        "own-twice-0001",
+        "Twice",
+        |t| {
+            t.replace("passes = 1", "passes = 2").replace(
+                "reverse_alternate_passes = false",
+                "reverse_alternate_passes = true",
+            )
+        },
+    );
     let mut s = session(&d);
-    run(&mut s, "job.set_material", json!({ "id": "twice" }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "own-twice-0001" }),
+    );
     let first = s.doc().document.job.steps[0].id.0;
     run(&mut s, "steps.set", json!({ "id": first, "passes": 2 }));
     place(&mut s, "a", SQUARE, 10.0, 10.0);

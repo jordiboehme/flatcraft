@@ -292,7 +292,11 @@ fn job_arrange_and_visibility_are_undoable() {
     let id = import(&mut s, 20.0, 20.0);
     s.doc_mut().dirty = false;
 
-    run(&mut s, "job.set_material", json!({ "id": "vinyl" }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
     assert!(s.doc().dirty);
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(s.doc().document.job.primary().material_id, "copy-paper");
@@ -1094,17 +1098,25 @@ fn profiles_and_job_settings() {
         json!({ "id": "silhouette-cameo-2" }),
     );
     assert_eq!(p["speed_range"], json!([1, 10]));
-    let m = run(&mut s, "profiles.get", json!({ "id": "vinyl" }));
-    assert_eq!(m["id"], "vinyl");
+    let m = run(
+        &mut s,
+        "profiles.get",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
+    assert_eq!(m["id"], "adhesive-vinyl-permanent");
     let e = s
         .execute("profiles.get", json!({ "id": "nope" }), Origin::User)
         .unwrap_err();
     assert!(matches!(e, CommandError::NotFound(_)), "{e}");
 
-    run(&mut s, "job.set_material", json!({ "id": "vinyl" }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
     run(&mut s, "job.set_media", json!({ "id": "mat-12x24" }));
     let state = run(&mut s, "document.state", json!({}));
-    assert_eq!(state["job"]["material_id"], "vinyl");
+    assert_eq!(state["job"]["material_id"], "adhesive-vinyl-permanent");
     assert!(close(
         state["cutting_area_mm"]["y1"].as_f64().unwrap(),
         604.6
@@ -1625,7 +1637,7 @@ fn hand_written_project(
     };
     let file = archive.add_source(&svg_source(svg));
     let text = format!(
-        r#"{{"format_version":1,"objects":[{{"id":1,"name":"box","source":{{"Svg":{{"name":"box.svg","file":"{file}"}}}},"transform":{transform},"visible":true{extra}}}],"job":{{"plotter_id":"cameo2","media_id":"a4","steps":[{{"id":1,"name":"Step 1","material_id":"cardstock","speed":null,"force":null,"passes":null}}]}},"next_id":2}}"#
+        r#"{{"format_version":1,"objects":[{{"id":1,"name":"box","source":{{"Svg":{{"name":"box.svg","file":"{file}"}}}},"transform":{transform},"visible":true{extra}}}],"job":{{"plotter_id":"cameo2","media_id":"a4","steps":[{{"id":1,"name":"Step 1","material_id":"cardstock-light","speed":null,"force":null,"passes":null}}]}},"next_id":2}}"#
     );
     archive.project = serde_json::from_str(&text).unwrap();
     let path = dir.path().join("hand.flatcraft");
@@ -2330,29 +2342,6 @@ fn group_scale_keeps_the_layout_about_one_anchor() {
     let group3 = state_bounds(&mut s, a).union(state_bounds(&mut s, b));
     assert!(close(group3.width(), 50.0), "{group3:?}");
     assert!(close(group3.height(), group2.height()), "{group3:?}");
-}
-
-#[test]
-fn a_material_with_too_many_passes_is_refused_at_job_build() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("materials")).unwrap();
-    std::fs::write(
-        dir.path().join("materials/many.toml"),
-        "id = \"many\"\nname = \"Many\"\ninherits = \"vinyl\"\npasses = 25\n",
-    )
-    .unwrap();
-    let mut s = session(&dir);
-    import(&mut s, 20.0, 20.0);
-    run(&mut s, "job.set_material", json!({ "id": "many" }));
-    let e = s
-        .execute("job.preview", json!({}), Origin::User)
-        .unwrap_err();
-    assert!(matches!(e, CommandError::Refused(_)), "{e}");
-    let text = e.to_string();
-    assert!(text.contains("25") && text.contains("1 to 20"), "{text}");
-    // An override inside the range is fine.
-    run(&mut s, "job.set_overrides", json!({ "passes": 2 }));
-    run(&mut s, "job.preview", json!({}));
 }
 
 // ---------------------------------------------------------------- preferences written by two sessions

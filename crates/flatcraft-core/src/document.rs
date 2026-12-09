@@ -822,7 +822,8 @@ impl JobSettings {
     }
 
     /// A new step for the end of the job: named "Step n" with the smallest
-    /// free n, with the material, speed, force, passes and blade setting of
+    /// free n, with the material (id, type and name), speed, force, passes
+    /// and blade setting of
     /// step `after` (the first step when `after` is unknown).
     pub fn new_step(&self, after: StepId) -> Step {
         let from = self.step(after).unwrap_or_else(|| self.primary());
@@ -834,6 +835,8 @@ impl JobSettings {
             .unwrap_or(1);
         let id = StepId(self.steps.iter().map(|s| s.id.0).max().unwrap_or(0) + 1);
         let mut step = Step::new(id, format!("Step {n}"), from.material_id.clone());
+        step.material_type.clone_from(&from.material_type);
+        step.material_name.clone_from(&from.material_name);
         step.speed = from.speed;
         step.force = from.force;
         step.passes = from.passes;

@@ -417,9 +417,10 @@ fn values(
     let summary = match &snap.material {
         Some(m) => {
             let step = snap.step();
+            let plain_passes = snap.material_plain.as_ref().map_or(m.passes, |p| p.passes);
             let changed = step.speed.is_some_and(|v| v != m.speed)
                 || step.force.is_some_and(|v| v != m.force)
-                || step.passes.is_some_and(|v| v != m.passes);
+                || step.passes.is_some_and(|v| v != plain_passes);
             let mut s = format!(
                 "Speed {} · Force {} · {}",
                 step.speed.unwrap_or(m.speed),
@@ -481,7 +482,11 @@ fn values(
                     Override::Passes,
                     "Passes",
                     step.passes,
-                    material.passes,
+                    // The material's passes: a step's own passes pick
+                    // the pool, so `material` always matches them.
+                    snap.material_plain
+                        .as_ref()
+                        .map_or(material.passes, |p| p.passes),
                     [plotter.passes_range[0].max(1), plotter.passes_range[1]],
                 ),
             ];
@@ -571,7 +576,12 @@ fn values(
                 actions.extend(r.reset);
             }
             if blade_row {
-                blade_setting_row(ui, snap, material, actions);
+                blade_setting_row(
+                    ui,
+                    snap,
+                    snap.material_plain.as_ref().unwrap_or(material),
+                    actions,
+                );
             }
             if eleven_shown(st, snap) {
                 blocks::note(ui, ELEVEN, t.warn_text);
@@ -1012,7 +1022,7 @@ pub fn tips_summary(snap: &Snapshot) -> String {
     if let Some(tips) = snap
         .material
         .as_ref()
-        .and_then(|m| some_text(m.tips.as_deref()))
+        .and_then(|m| some_text(Some(m.tips.as_str())))
     {
         parts.push(first_words(tips));
     }
@@ -1023,7 +1033,7 @@ pub fn tips_summary(snap: &Snapshot) -> String {
         || snap
             .material
             .as_ref()
-            .is_some_and(|m| some_text(m.notes.as_deref()).is_some());
+            .is_some_and(|m| some_text(Some(m.notes.as_str())).is_some());
     if notes {
         parts.push("your notes".into());
     }
@@ -1063,7 +1073,7 @@ pub fn tips_body(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
     if let Some(tips) = snap
         .material
         .as_ref()
-        .and_then(|m| some_text(m.tips.as_deref()))
+        .and_then(|m| some_text(Some(m.tips.as_str())))
     {
         ui.add(egui::Label::new(tips).wrap());
         any = true;
@@ -1072,7 +1082,7 @@ pub fn tips_body(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
         any |= preset_notes(ui, "Plotter notes", &p.name, p.notes.as_deref(), t);
     }
     if let Some(m) = &snap.material {
-        any |= preset_notes(ui, "Material notes", &m.name, m.notes.as_deref(), t);
+        any |= preset_notes(ui, "Material notes", &m.name, Some(m.notes.as_str()), t);
     }
     if !any {
         blocks::note(
@@ -1113,8 +1123,8 @@ fn advanced(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
     let summary = match &snap.material {
         Some(m) => {
             let mut parts = Vec::new();
-            if let Some(hint) = some_text(m.blade_depth_hint.as_deref()) {
-                parts.push(hint.to_string());
+            if let Some(d) = m.blade_depth {
+                parts.push(format!("blade {d}"));
             }
             parts.push(format!("overcut {} mm", m.overcut_mm));
             parts.push(format!(
@@ -1129,7 +1139,7 @@ fn advanced(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
         ui,
         ADVANCED,
         "Advanced",
-        "Values of the material you rarely need: the blade depth to set by hand, the overcut, track enhancing and the corner mode. They come from the material preset; change them in Settings, in the presets.",
+        "Values of the material you rarely need: the blade depth to set by hand, the overcut, track enhancing and the corner mode. They come from the material: its type, or the product when it sets its own.",
         &summary,
         false,
         |ui| advanced_rows(ui, snap, t),
@@ -1145,11 +1155,10 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
         blocks::note(ui, "Pick a material first.", t.text_dim);
         return;
     };
-    let from = format!(
-        "It comes from the material {}. Change it in Settings, in the presets of {}.",
-        m.name, m.name
-    );
-    let depth = m.blade_depth_hint.as_deref().unwrap_or("No hint");
+    let from = format!("It comes from the material {}.", m.name);
+    let depth = m
+        .blade_depth
+        .map_or_else(|| "Not known yet".to_string(), |d| d.to_string());
     blocks::labels(
         ui,
         &[
@@ -1163,7 +1172,7 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
         ui,
         "Blade depth",
         &format!("{} {from}", Setting::BladeDepthHint.card()),
-        depth,
+        &depth,
     );
     blocks::value_row(
         ui,
@@ -1462,15 +1471,11 @@ fn committed_text(
 fn blade_setting_row(
     ui: &mut Ui,
     snap: &Snapshot,
-    material: &flatcraft_device::MaterialProfile,
+    material: &flatcraft_materials::MaterialProfile,
     actions: &mut Vec<Action>,
 ) {
     let step = snap.step();
-    let hint = material
-        .blade_depth_hint
-        .as_deref()
-        .map(flatcraft_engine::jobs::state::blade_setting)
-        .filter(|h| !h.is_empty());
+    let hint = material.blade_depth.map(|d| d.to_string());
     let from_material = match &hint {
         Some(h) => format!("From the material ({h})"),
         None => "From the material (none)".to_string(),

@@ -6,12 +6,11 @@
 use std::collections::HashMap;
 
 use flatcraft_core::document::{Document, ObjectId, Step, StepId};
-use flatcraft_device::ProfileStore;
 
 use crate::jobs::ToolLine;
 use crate::jobs::check::{ActionKind, Next, actions, pause_reason, sentences};
 use crate::jobs::state::Setup;
-use crate::session::CommandError;
+use crate::session::{CommandError, Session};
 
 /// Refused: a group would hold objects of two steps.
 pub const GROUPED: &str =
@@ -192,12 +191,13 @@ pub(crate) fn guard(before: &Document, after: &Document) -> Result<(), String> {
     }
 }
 
-/// The tool line and the material's name of `step`, as a job would freeze
-/// them. A material the store does not know goes by its id.
-fn tool_and_material(profiles: &ProfileStore, step: &Step) -> (ToolLine, String) {
-    match profiles.material(&step.material_id) {
+/// The tool line and the material's name of `step` of `doc`, as a job
+/// would freeze them: the step's blade setting, else the resolved depth
+/// of its material. A material that cannot be resolved goes by its id.
+fn tool_and_material(s: &Session, doc: &Document, step: &Step) -> (ToolLine, String) {
+    match s.resolve_step(doc, step) {
         Ok(m) => (
-            ToolLine::of(step.tool, step.blade_setting, m.blade_depth_hint.as_deref()),
+            ToolLine::of(step.tool, step.blade_setting, m.blade_depth),
             m.name,
         ),
         Err(_) => (
@@ -212,27 +212,27 @@ fn tool_and_material(profiles: &ProfileStore, step: &Step) -> (ToolLine, String)
 /// (`jobs::check::hand_actions`). For the first step only its note: what
 /// the machine holds before a job is not known here. Empty for a step
 /// that does not exist.
-pub fn hand_actions_of(doc: &Document, profiles: &ProfileStore, id: StepId) -> Vec<String> {
-    sentences(kinds_of(doc, profiles, id))
+pub fn hand_actions_of(s: &Session, doc: &Document, id: StepId) -> Vec<String> {
+    sentences(kinds_of(s, doc, id))
 }
 
 /// Why the pause before step `id` of `doc` cannot be turned off: "This
 /// step needs you to {what} first, so FlatCraft has to pause.", or `None`
 /// when the step needs no hand action. `steps.set` refuses with it, and
 /// `steps.list` lists it as `hand_action_reason`.
-pub fn hand_action_reason(doc: &Document, profiles: &ProfileStore, id: StepId) -> Option<String> {
-    pause_reason(&kinds_of(doc, profiles, id))
+pub fn hand_action_reason(s: &Session, doc: &Document, id: StepId) -> Option<String> {
+    pause_reason(&kinds_of(s, doc, id))
 }
 
 /// [`hand_actions_of`] with the kind of each action.
-fn kinds_of(doc: &Document, profiles: &ProfileStore, id: StepId) -> Vec<(ActionKind, String)> {
+fn kinds_of(s: &Session, doc: &Document, id: StepId) -> Vec<(ActionKind, String)> {
     let Some(i) = doc.job.index_of(id) else {
         return Vec::new();
     };
     let step = &doc.job.steps[i];
     let before = match i.checked_sub(1).map(|p| &doc.job.steps[p]) {
         Some(prev) => {
-            let (tool, material) = tool_and_material(profiles, prev);
+            let (tool, material) = tool_and_material(s, doc, prev);
             Setup {
                 tool: Some(tool.tool()),
                 blade: tool.setting().map(str::to_string),
@@ -243,11 +243,11 @@ fn kinds_of(doc: &Document, profiles: &ProfileStore, id: StepId) -> Vec<(ActionK
         }
         None => Setup::default(),
     };
-    let (tool, material) = tool_and_material(profiles, step);
+    let (tool, material) = tool_and_material(s, doc, step);
     let mat_kept = (i > 0).then(|| doc.job.steps[i - 1].mat_stays_loaded);
     // The mat's name is said only when the mat comes out.
     let mat = if mat_kept == Some(false) {
-        profiles
+        s.profiles
             .plotter(&doc.job.plotter_id)
             .ok()
             .and_then(|p| {
@@ -273,21 +273,22 @@ fn kinds_of(doc: &Document, profiles: &ProfileStore, id: StepId) -> Vec<(ActionK
     )
 }
 
-/// Turns the pause back on before every step of `doc` that asks a hand
-/// action of the person ([`hand_actions_of`]): a step without a pause
-/// never needs one.
-pub(crate) fn restore_pauses(doc: &mut Document, profiles: &ProfileStore) {
+/// Turns the pause back on before every step of the open document
+/// `index` of `s` that asks a hand action of the person
+/// ([`hand_actions_of`]): a step without a pause never needs one.
+pub(crate) fn restore_pauses(s: &mut Session, index: usize) {
+    let doc = &s.docs[index].document;
     let needs: Vec<StepId> = doc
         .job
         .steps
         .iter()
-        .filter(|s| !s.pause_before)
-        .map(|s| s.id)
-        .filter(|id| !hand_actions_of(doc, profiles, *id).is_empty())
+        .filter(|st| !st.pause_before)
+        .map(|st| st.id)
+        .filter(|id| !hand_actions_of(s, doc, *id).is_empty())
         .collect();
-    for s in doc.job.steps.iter_mut() {
-        if needs.contains(&s.id) {
-            s.pause_before = true;
+    for st in s.docs[index].document.job.steps.iter_mut() {
+        if needs.contains(&st.id) {
+            st.pause_before = true;
         }
     }
 }
