@@ -1436,7 +1436,10 @@ fn a_worked_export_rating_changes_no_setting_and_no_override() {
     assert!(!saved.worked, "an export is no setting");
     assert_eq!(records(&s).len(), 1, "the rating is kept in the log");
     assert_eq!(setting(&s, VINYL), SettingState::None);
-    assert!(s.cut_log().last_good(VINYL).is_none(), "never the last good cut");
+    assert!(
+        s.cut_log().last_good(VINYL).is_none(),
+        "never the last good cut"
+    );
     let force = s.doc().document.job.primary().force;
     assert_eq!(force, Some(21), "the force set by hand stays");
 }

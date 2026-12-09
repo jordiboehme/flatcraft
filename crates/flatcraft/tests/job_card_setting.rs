@@ -181,7 +181,8 @@ fn without_a_setting_only_the_suggestion_line() {
     let at = chip.rect();
     let boxed = common::painted(&h).iter().any(|sh| match sh {
         egui::Shape::Rect(r) => {
-            at.expand(flatcraft::ui::metrics::SPACE_4).contains_rect(r.rect)
+            at.expand(flatcraft::ui::metrics::SPACE_4)
+                .contains_rect(r.rect)
                 && r.rect.intersects(at)
                 && (r.fill.a() > 0 || r.stroke.width > 0.0)
         }

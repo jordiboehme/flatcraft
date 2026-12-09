@@ -1206,11 +1206,15 @@ fn the_rules_name_tests_that_exist() {
         .filter(|t| {
             t.matches('_').count() >= 2
                 && t.starts_with(|c: char| c.is_ascii_lowercase())
-                && t.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                && t.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
         })
         .filter(|t| !code.contains(&format!("fn {t}(")) && !code.contains(&format!(".{t}(")))
         .collect();
-    assert!(stale.is_empty(), "ui-rules.md names no such function: {stale:?}");
+    assert!(
+        stale.is_empty(),
+        "ui-rules.md names no such function: {stale:?}"
+    );
 }
 
 /// OKLCH lightness (0 to 1) and hue (degrees) of an sRGB colour.
@@ -1363,7 +1367,11 @@ fn the_release_texts_say_what_is_true() {
 #[test]
 fn the_rating_cards_tell_exports_apart() {
     use flatcraft::ui::{jobs_window, outcome};
-    for t in [outcome::ASK_HINT, outcome::SAVE_HINT, jobs_window::RATE_HINT] {
+    for t in [
+        outcome::ASK_HINT,
+        outcome::SAVE_HINT,
+        jobs_window::RATE_HINT,
+    ] {
         assert!(t.contains("export"), "{t}");
         assert!(t.contains("changes no setting"), "{t}");
         assert!(!t.contains('\u{2014}'), "{t}");

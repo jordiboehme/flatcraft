@@ -78,8 +78,7 @@ pub const SIMULATE: &str = "Simulate";
 pub const SIMULATE_CARD: &str = "Opens the knife simulator: it plays the job with a model of the real blade and shows where the tip strays from your line. Nothing is cut and nothing changes. Back to the job or Esc closes it.";
 
 /// Why Simulate (and View > Simulation) is dimmed on an empty document.
-pub const NOTHING_TO_SIMULATE: &str =
-    "The document is empty, so there is nothing to simulate. Import a design or open a sample first.";
+pub const NOTHING_TO_SIMULATE: &str = "The document is empty, so there is nothing to simulate. Import a design or open a sample first.";
 
 /// The timeline row at the bottom of the Cut workspace, with Simulate on
 /// its right (dimmed with its reason on an `empty` document). Returns true

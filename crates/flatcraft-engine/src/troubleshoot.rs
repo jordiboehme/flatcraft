@@ -545,12 +545,7 @@ fn last_good_item(set: &Settings, g: &LastGood) -> Item {
     if !g.note.trim().is_empty() {
         message.push_str(&format!(" You noted: {}", g.note.trim()));
     }
-    let mut it = item(
-        Check::LastGood,
-        "Last good cut",
-        message,
-        LAST_GOOD_CARD,
-    );
+    let mut it = item(Check::LastGood, "Last good cut", message, LAST_GOOD_CARD);
     let label = "Use these settings";
     let (s, f, p) = (u32::from(g.speed), u32::from(g.force), g.passes);
     let within = |v: u32, r: [u32; 2]| v >= r[0] && v <= r[1];
