@@ -75,7 +75,7 @@ pub const FILE: &str = "FILE";
 pub const EXPORT: &str = "EXPORT FOR ANOTHER PLOTTER";
 pub const DEVELOPER: &str = "DEVELOPER";
 /// Why a plotter over USB cannot be added yet.
-pub const USB_WHY: &str = "Needs USB support, which comes after 0.1.0.";
+pub const USB_WHY: &str = "Needs USB support, which comes in a later version.";
 /// Remove and why it is dimmed.
 pub const REMOVE: &str = "Remove";
 pub const REMOVE_HINT: &str = "Takes this machine out of your list. Its finished jobs stay in the cut log. When it has jobs waiting, FlatCraft asks first and cancels them.";
