@@ -121,6 +121,9 @@ app() {
   # No CFBundleDocumentTypes: FlatCraft does not open a file it is handed
   # (no path argument, no open-file event), so a double-clicked .flatcraft
   # file would start the app and then be dropped.
+  # CFBundleIconFile names the file with its .icns: the app id has dots, so
+  # without it Finder reads ".flatcraft" as the extension, finds no icon and
+  # shows the blank one (the Dock still shows the icon the app sets itself).
   cat >"$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -133,7 +136,7 @@ app() {
   <key>CFBundleExecutable</key>
   <string>$BIN_NAME</string>
   <key>CFBundleIconFile</key>
-  <string>$APP_ID</string>
+  <string>$APP_ID.icns</string>
   <key>CFBundleIdentifier</key>
   <string>$APP_ID</string>
   <key>CFBundleInfoDictionaryVersion</key>
