@@ -1538,11 +1538,6 @@ pub fn show(
         st.drag = None;
         super::text_edit::end_tool(st);
     }
-    // Only a move or a resize snaps: anything else (a drop, a cancel, a
-    // turn, the keep picker) leaves no lines and no targets behind.
-    if !canvas_snap::snaps(st.drag.as_ref()) && !super::shape_tool::drawing(st) {
-        canvas_snap::forget(st);
-    }
     if st.fit_pending {
         if let Some(m) = &snap.mat {
             st.view = CanvasView::fit(snap.mat_rect(m), fit_rect(rect));
@@ -1583,6 +1578,15 @@ pub fn show(
         super::text_edit::end_tool(st);
         super::bridge_tool::end(st);
         super::shape_tool::end(st);
+    }
+    // Only a move, a resize and drawing a shape or a frame snap: anything
+    // else (a drop, a cancel, a turn, the keep picker) leaves no lines and
+    // no targets behind.
+    if !canvas_snap::snaps(st.drag.as_ref())
+        && !super::shape_tool::drawing(st)
+        && auto_group::drawn_frame(st).is_none()
+    {
+        canvas_snap::forget(st);
     }
     // The Text tool (its button while typing) starts afresh: the typing
     // ends first.
@@ -1643,7 +1647,7 @@ pub fn show(
             )
         });
         scroll(&resp, &mut st.view, wheels, zoom, hover);
-        auto_group::tool_pointer(ui, &resp, st, actions);
+        auto_group::tool_pointer(ui, &resp, snap, st, actions);
     } else if picking {
         // The keep picker owns the pointer: a click on a part sets Keep and
         // ends picking, any drag pans, and nothing is selected, moved or

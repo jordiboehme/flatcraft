@@ -75,6 +75,7 @@ use std::time::{Duration, Instant};
 
 use flatcraft_engine::prefs::Theme;
 use flatcraft_engine::session::{CommandError, Origin, Session};
+use flatcraft_engine::test_project::{self, MatTest, TestRoom};
 use flatcraft_mcp::SharedSession;
 use serde_json::{Value, json};
 
@@ -560,6 +561,18 @@ pub enum Action {
     CutTheTest {
         doc_id: u64,
     },
+    /// A force ladder on the mat of this document
+    /// ([`FlatCraftApp::cut_the_ladder`]).
+    CutTheLadder {
+        doc_id: u64,
+        test: MatTest,
+    },
+    /// A test the mat of this document has no room for, in a new project
+    /// ([`FlatCraftApp::test_in_new_project`]).
+    TestInNewProject {
+        doc_id: u64,
+        test: MatTest,
+    },
     /// The Cut bar's Add: adds a machine of the plotter preset `preset_id`
     /// (`Machines::add`), saves it and picks it for the document `doc_id`.
     AddMachine {
@@ -673,6 +686,16 @@ impl Action {
             params,
         }
     }
+}
+
+/// Where a force ladder went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LadderIn {
+    Document,
+    /// Beside the design, which has no room.
+    NewProject,
+    /// A project started on Home.
+    Home,
 }
 
 /// A monotonic clock.
@@ -1693,8 +1716,9 @@ impl FlatCraftApp {
     /// place: free_spot}`, one undo step, selected). Then it goes to Cut
     /// and leaves the one-off send of just that pattern to the Cut
     /// workspace's next frame ([`cut::CutState::pending_selected`]), which
-    /// fires it with Cut selected only's gate. A refusal (no room) is a
-    /// toast, and nothing more happens.
+    /// fires it with Cut selected only's gate. Without room the test goes
+    /// into a new project ([`Self::test_in_new_project`]). Another refusal
+    /// is a toast, and nothing more happens.
     pub fn cut_the_test(&mut self, doc_id: u64) {
         let reuse = {
             let s = lock(&self.session);
@@ -1725,6 +1749,10 @@ impl FlatCraftApp {
                 id
             }
             None => {
+                if self.needs_new_project(doc_id, &MatTest::Peel) {
+                    self.test_in_new_project(doc_id, &MatTest::Peel);
+                    return;
+                }
                 let added = self.run_on(
                     doc_id,
                     "tools.test_patterns",
@@ -1738,6 +1766,79 @@ impl FlatCraftApp {
         };
         self.ui.workspace = Workspace::Cut;
         self.ui.cut.pending_selected = Some((doc_id, vec![id]));
+    }
+
+    /// Adds the force ladder `test` to `doc_id` (`materials.force_ladder`),
+    /// or puts it into a new project when the mat has no room for it.
+    pub(crate) fn cut_the_ladder(&mut self, doc_id: u64, test: &MatTest) -> Option<LadderIn> {
+        let MatTest::Ladder {
+            material,
+            machine,
+            narrow,
+        } = test
+        else {
+            return None;
+        };
+        if self.needs_new_project(doc_id, test) {
+            return self
+                .test_in_new_project(doc_id, test)
+                .then_some(LadderIn::NewProject);
+        }
+        self.run_on(
+            doc_id,
+            "materials.force_ladder",
+            json!({ "id": material, "machine": machine, "narrow": narrow }),
+        )
+        .map(|_| LadderIn::Document)
+    }
+
+    /// The force ladder `test` as a project of its own, from Home
+    /// ([`test_project::open_from_home`]), shown in Prepare. Returns
+    /// whether it worked; a refusal is a toast and leaves no project.
+    pub(crate) fn ladder_from_home(&mut self, test: &MatTest) -> bool {
+        let made = test_project::open_from_home(&mut lock(&self.session), test);
+        match made {
+            Ok(_) => self.ui.workspace = Workspace::Prepare,
+            Err(ref e) => self.toast(Toast::error(person_text(e))),
+        }
+        made.is_ok()
+    }
+
+    /// Whether only a new project has room for `test`.
+    fn needs_new_project(&self, doc_id: u64, test: &MatTest) -> bool {
+        let s = lock(&self.session);
+        s.doc().id() == doc_id && test_project::room(&s, test) == Ok(TestRoom::NewProject)
+    }
+
+    /// Puts `test` into a new project with the machine, mat and material
+    /// of `doc_id` ([`test_project::open`]) and shows it in Cut. Nothing is
+    /// sent: the sheet of the design may still be on the mat, so the person
+    /// loads a spare piece and presses Send. Returns whether it worked; a
+    /// refusal is a toast and leaves no project behind.
+    pub fn test_in_new_project(&mut self, doc_id: u64, test: &MatTest) -> bool {
+        let made = {
+            let mut s = lock(&self.session);
+            (s.doc().id() == doc_id).then(|| test_project::open(&mut s, test))
+        };
+        let made = match made {
+            None => {
+                self.toast(Toast::warning(OTHER_DOC_ACTIVE));
+                return false;
+            }
+            Some(Err(e)) => {
+                self.toast(Toast::error(person_text(&e)));
+                return false;
+            }
+            Some(Ok(made)) => made,
+        };
+        let cut = &mut self.ui.cut;
+        if let Some(machine) = cut.machine_pick.get(&doc_id).cloned() {
+            cut.machine_pick.insert(made.doc_id, machine);
+        }
+        cut.pending_selected = None;
+        self.ui.workspace = Workspace::Cut;
+        self.toast(Toast::info(materials::in_new_project(test, &made.material)));
+        true
     }
 
     /// Takes the replies of the sends the runner prepared (see [`sends`])
@@ -3235,6 +3336,12 @@ impl FlatCraftApp {
                 self.run_on(doc_id, "job.put_back", json!({}));
             }
             Action::CutTheTest { doc_id } => self.cut_the_test(doc_id),
+            Action::CutTheLadder { doc_id, test } => {
+                self.cut_the_ladder(doc_id, &test);
+            }
+            Action::TestInNewProject { doc_id, test } => {
+                self.test_in_new_project(doc_id, &test);
+            }
             Action::SendKey(doc_id) => self.send_key(ctx, doc_id),
             Action::AskOutcome(entry) => {
                 let asked = {
@@ -5230,6 +5337,7 @@ fn prepare_keys(
     // is made, the selection stays.
     if st.frame_tool.is_some() && help::pressed(ctx, help::PrepareKey::ClearSelection) {
         st.frame_tool = None;
+        canvas_snap::forget(st);
         return;
     }
     // Escape while the Text tool waits for its click leaves it: the

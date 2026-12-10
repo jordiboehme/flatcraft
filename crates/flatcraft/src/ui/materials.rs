@@ -10,6 +10,7 @@ use flatcraft_engine::cutlog::CutLog;
 use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::materials::JobCardLines;
 use flatcraft_engine::session::Session;
+use flatcraft_engine::test_project::{MatTest, TestRoom, room_for};
 use flatcraft_materials::facts::{MatTack, MaterialGroup};
 use flatcraft_materials::layers::{Kind, MaterialRef};
 use flatcraft_materials::setting::SettingState;
@@ -631,9 +632,69 @@ pub fn test_cut_text(material: &str, backing: bool) -> String {
     )
 }
 
-/// Why the test cut button is dimmed: the engine's refusal of the peel
-/// test on a full mat, word for word.
-pub const NO_ROOM: &str = "There is no free spot for the peel test: it needs 53 x 28 mm with 5 mm around it. Move your design closer together, or pick a larger mat.";
+/// [`TEST_CUT_BUTTON`] while the mat has no room for the peel test.
+pub const TEST_NEW_BUTTON: &str = "Test in a new project";
+/// The card of [`TEST_NEW_BUTTON`].
+pub const TEST_NEW_CARD: &str = "This mat has no free spot for the peel test. So it goes into a new project with the same machine, mat and material, and the same cut settings. Load a spare piece there, then press Send: nothing is cut before that. Your design stays open in its tab.";
+/// Why a test button is dimmed: not even the empty mat can hold the test.
+pub const MAT_TOO_SMALL: &str =
+    "This mat is too small for the test, even when it is empty. Pick a larger mat.";
+
+/// The button of a test that can go to `room`: `here` with room (and for
+/// any other refusal, which the click explains), `new` when only a new
+/// project has room, dimmed when no mat of this size has.
+pub fn test_button<'a>(
+    room: TestRoom,
+    here: HintButton<'a>,
+    new: HintButton<'a>,
+) -> HintButton<'a> {
+    match room {
+        TestRoom::Here => here,
+        TestRoom::NewProject => new,
+        TestRoom::Nowhere => HintButton {
+            why: here.why.or(Some(MAT_TOO_SMALL)),
+            ..here
+        },
+    }
+}
+
+/// [`test_button`] of the peel test, with `card` for the one that cuts it
+/// on this mat.
+pub fn peel_button(room: TestRoom, card: &str) -> HintButton<'_> {
+    test_button(
+        room,
+        HintButton {
+            label: TEST_CUT_BUTTON,
+            card,
+            why: None,
+        },
+        HintButton {
+            label: TEST_NEW_BUTTON,
+            card: TEST_NEW_CARD,
+            why: None,
+        },
+    )
+}
+
+/// What a click on [`peel_button`] does.
+pub fn peel_action(room: TestRoom, doc_id: u64) -> Action {
+    match room {
+        TestRoom::NewProject => Action::TestInNewProject {
+            doc_id,
+            test: MatTest::Peel,
+        },
+        _ => Action::CutTheTest { doc_id },
+    }
+}
+
+/// The notice after a test went into a new project.
+pub fn in_new_project(test: &MatTest, material: &str) -> String {
+    let what = match test {
+        MatTest::Peel => "peel test",
+        MatTest::Ladder { .. } => "force ladder",
+    };
+    format!("The {what} for {material} is in a new project. Load a spare piece, then press Send.")
+}
 
 /// The id that folds the test cut card of `material` to its one-line
 /// hint (in `Preferences.hidden_tips`, like a hidden tip): set by the
@@ -660,17 +721,14 @@ pub fn test_cut_line(material: &str) -> String {
     format!("First time on {material}?")
 }
 
-/// The card of that line's link: the button's own.
-pub const TEST_CUT_LINE_CARD: &str = TEST_CUT_CARD;
-
 /// "Start with a test cut" in the Job panel's Machine and material
 /// section and in the Cut panel, for a material the cut log has never
 /// seen, while the document has something on the mat. The full card shows
 /// once per material; its X or the first Send folds it to one line with
 /// the same button, and that line's X hides the tip for good (Settings
 /// shows it again). The button is Cut the test ([`Action::CutTheTest`]);
-/// it is dimmed, with the reason, when the mat has no room for the peel
-/// test.
+/// when the mat has no room for a test, its button opens a new project
+/// for it ([`Action::TestInNewProject`]) and says so.
 pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     let Some(tc) = &snap.test_cut else {
         return;
@@ -690,35 +748,27 @@ pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
         .as_ref()
         .map_or(snap.step().material_id.as_str(), |m| m.name.as_str());
     let fold = test_cut_fold_id(&snap.step().material_id);
-    let why = (!tc.room).then_some(NO_ROOM);
+    let button = peel_button(tc.peel, TEST_CUT_CARD);
     let backing = snap.material.as_ref().is_none_or(|m| m.backing);
     if super::inspector::blocks::tip_hidden(&ctx, &fold) {
-        if test_cut_folded(ui, name, backing, why, t) {
-            actions.push(Action::CutTheTest {
-                doc_id: snap.doc_id,
-            });
+        if test_cut_folded(ui, name, backing, button, t) {
+            actions.push(peel_action(tc.peel, snap.doc_id));
         }
         return;
     }
     let text = test_cut_text(name, backing);
     ui.add_space(metrics::SPACE_4);
     let issue = format!("You have not cut {name} yet. Cut the peel test first, then the design.");
-    let button = super::inspector::blocks::HintButton {
-        label: TEST_CUT_BUTTON,
-        card: TEST_CUT_CARD,
-        why,
-    };
     // The force ladder finds the force itself; an export machine has no
     // force to find.
     let export = snap
         .material
         .as_ref()
         .is_some_and(|m| m.source == ValueSource::NoMachine);
-    let ladder = super::inspector::blocks::HintButton {
-        label: super::materials_window::text::LADDER,
-        card: super::materials_window::text::LADDER_HINT,
-        why: export.then_some(flatcraft_engine::materials::LADDER_NEEDS_MACHINE),
-    };
+    let ladder = super::materials_window::text::ladder_button(
+        tc.ladder,
+        export.then_some(flatcraft_engine::materials::LADDER_NEEDS_MACHINE),
+    );
     let clicked = super::inspector::blocks::hint_card(
         ui,
         t,
@@ -728,19 +778,21 @@ pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
         &[button, ladder],
     );
     match clicked {
-        Some(0) => actions.push(Action::CutTheTest {
-            doc_id: snap.doc_id,
-        }),
+        Some(0) => actions.push(peel_action(tc.peel, snap.doc_id)),
         Some(1) if !export => {
-            let id = snap
-                .material
-                .as_ref()
-                .map_or_else(|| snap.step().material_id.clone(), |m| m.id.clone());
-            actions.push(Action::run(
-                snap.doc_id,
-                "materials.force_ladder",
-                serde_json::json!({ "id": id }),
-            ));
+            let doc_id = snap.doc_id;
+            let test = MatTest::Ladder {
+                material: snap
+                    .material
+                    .as_ref()
+                    .map_or_else(|| snap.step().material_id.clone(), |m| m.id.clone()),
+                machine: None,
+                narrow: false,
+            };
+            actions.push(match tc.ladder {
+                TestRoom::NewProject => Action::TestInNewProject { doc_id, test },
+                _ => Action::CutTheLadder { doc_id, test },
+            });
         }
         _ => {}
     }
@@ -749,7 +801,13 @@ pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
 /// The folded test cut hint: one dimmed line with the button as a link
 /// and an X that hides the tip for good. Returns whether the link was
 /// clicked.
-fn test_cut_folded(ui: &mut Ui, name: &str, backing: bool, why: Option<&str>, t: &Tokens) -> bool {
+fn test_cut_folded(
+    ui: &mut Ui,
+    name: &str,
+    backing: bool,
+    button: HintButton<'_>,
+    t: &Tokens,
+) -> bool {
     use super::inspector::blocks;
     ui.add_space(metrics::SPACE_4);
     let mut clicked = false;
@@ -770,16 +828,16 @@ fn test_cut_folded(ui: &mut Ui, name: &str, backing: bool, why: Option<&str>, t:
             false,
         );
         let link = ui.add_enabled(
-            why.is_none(),
+            button.why.is_none(),
             egui::Button::new(
-                RichText::new(TEST_CUT_BUTTON)
+                RichText::new(button.label)
                     .font(metrics::secondary())
                     .color(t.prepare_ink),
             )
             .frame(false),
         );
-        super::settings::set_name(ui, &link, TEST_CUT_BUTTON);
-        super::groups::card(&link, TEST_CUT_BUTTON, TEST_CUT_LINE_CARD, why, false);
+        super::settings::set_name(ui, &link, button.label);
+        super::groups::card(&link, button.label, button.card, button.why, false);
         clicked = link.clicked();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if blocks::hide_tip_button(ui, t) {
@@ -790,53 +848,154 @@ fn test_cut_folded(ui: &mut Ui, name: &str, backing: bool, why: Option<&str>, t:
     clicked
 }
 
-/// The key of [`TestCutCache`]: the document, its revision, and the
-/// plotter and material the room is measured with.
+/// The page of the peel test, laid out once.
+static PEEL_PAGE: std::sync::LazyLock<kurbo::Vec2> =
+    std::sync::LazyLock::new(flatcraft_engine::patterns::peel_page);
+
+/// What the page of a force ladder depends on: the document and its
+/// revision, the material data, the presets, the blade in the machine, the
+/// material and the machine asked for.
+type LadderKey = (
+    u64,
+    u64,
+    u64,
+    u64,
+    Option<String>,
+    String,
+    Option<MachineId>,
+);
+
+/// The pages of the force ladders the engine would add to the active
+/// document (the plain one and "Narrow it down"), laid out again only when
+/// what they depend on changed: it is too much for every frame.
+#[derive(Debug, Clone, Default)]
+pub struct LadderPages {
+    memo: [Option<(LadderKey, Option<kurbo::Vec2>)>; 2],
+    /// How often a page was laid out (for tests).
+    pub builds: u64,
+}
+
+impl LadderPages {
+    /// The page, mm; `None` when the engine refuses the ladder for another
+    /// reason than room.
+    pub fn get(
+        &mut self,
+        s: &Session,
+        material: &str,
+        machine: Option<&MachineId>,
+        narrow: bool,
+    ) -> Option<kurbo::Vec2> {
+        let doc = s.doc();
+        let plotter = flatcraft_device::imitated_or_self(&doc.document.job.plotter_id);
+        let cuts_on = machine.or_else(|| s.machines.for_profile(plotter).map(|m| &m.id));
+        let key = (
+            doc.id(),
+            doc.revision(),
+            s.materials_revision(),
+            s.profiles.revision(),
+            cuts_on.and_then(|m| s.machine_blade(m)),
+            material.to_string(),
+            machine.cloned(),
+        );
+        let memo = &mut self.memo[usize::from(narrow)];
+        if let Some((k, page)) = memo
+            && *k == key
+        {
+            return *page;
+        }
+        let page = flatcraft_engine::materials::ladder_page(s, material, machine, narrow).ok();
+        self.builds += 1;
+        *memo = Some((key, page));
+        page
+    }
+}
+
+/// The key of [`TestCutCache`]: the document, its revision, the plotter
+/// and material the room is measured with, and the pages of the tests.
 type RoomKey = (
     u64,
     u64,
-    Option<flatcraft_device::PlotterProfile>,
+    Option<PlotterProfile>,
     Option<MaterialProfile>,
+    [Option<kurbo::Vec2>; 2],
 );
 
-/// Whether the mat has room for the peel test's page, measured once per
-/// document revision, plotter and material: finding the spot builds a job
-/// input (a copy of the document), which is too much for every frame.
+/// Where two tests can go from the open document, measured once per
+/// document revision, plotter, material and page: the search is too much
+/// for every frame.
 #[derive(Debug, Clone, Default)]
 pub struct TestCutCache {
-    key: Option<RoomKey>,
-    room: bool,
+    memo: Option<(RoomKey, [TestRoom; 2])>,
     /// How often the room was measured (for tests).
     pub builds: u64,
 }
 
 impl TestCutCache {
-    /// The cached answer for this key, or `measure`'s new one.
-    pub fn room(
+    /// Where the tests on `pages` can go. Without a page, a plotter or a
+    /// material the answer is [`TestRoom::Here`]: the button says why when
+    /// it runs. While the shapes are still built (not `settled`) their
+    /// boxes may be old, so that answer is not kept.
+    pub fn rooms(
         &mut self,
-        doc_id: u64,
-        revision: u64,
-        plotter: &Option<flatcraft_device::PlotterProfile>,
-        material: &Option<MaterialProfile>,
-        measure: impl FnOnce() -> bool,
-    ) -> bool {
-        let fresh = self.key.as_ref().is_some_and(|(d, r, p, m)| {
-            *d == doc_id && *r == revision && p == plotter && m == material
-        });
-        if !fresh {
-            self.room = measure();
-            self.builds += 1;
-            self.key = Some((doc_id, revision, plotter.clone(), material.clone()));
+        snap: &Snapshot,
+        pages: [Option<kurbo::Vec2>; 2],
+        settled: bool,
+    ) -> [TestRoom; 2] {
+        if settled
+            && let Some(((d, r, p, m, pg), rooms)) = &self.memo
+            && *d == snap.doc_id
+            && *r == snap.doc_rev
+            && *p == snap.plotter
+            && *m == snap.material
+            && *pg == pages
+        {
+            return *rooms;
         }
-        self.room
+        let rooms = match &snap.plotter {
+            Some(p) if snap.material.is_some() => {
+                let taken = snap.taken_boxes();
+                pages.map(|page| {
+                    page.map_or(TestRoom::Here, |page| room_for(p, &snap.job, &taken, page))
+                })
+            }
+            _ => [TestRoom::Here; 2],
+        };
+        if settled {
+            self.builds += 1;
+            self.memo = Some((
+                (
+                    snap.doc_id,
+                    snap.doc_rev,
+                    snap.plotter.clone(),
+                    snap.material.clone(),
+                    pages,
+                ),
+                rooms,
+            ));
+        }
+        rooms
     }
 }
 
-/// Whether the Job card offers a test cut (see [`test_cut_hint`]).
+/// Whether the Job card offers a test cut (see [`test_cut_hint`]), and
+/// where each test can go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TestCut {
-    /// The mat has a free spot for the peel test's page.
-    pub room: bool,
+    pub peel: TestRoom,
+    pub ladder: TestRoom,
+}
+
+impl TestCut {
+    /// Measures both tests, the ladder on its `page`.
+    pub fn of(
+        snap: &Snapshot,
+        ladder: Option<kurbo::Vec2>,
+        cache: &mut TestCutCache,
+        settled: bool,
+    ) -> Self {
+        let [peel, ladder] = cache.rooms(snap, [Some(*PEEL_PAGE), ladder], settled);
+        Self { peel, ladder }
+    }
 }
 
 /// The left-out card's heading.

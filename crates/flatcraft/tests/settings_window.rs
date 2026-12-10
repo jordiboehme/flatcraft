@@ -647,7 +647,7 @@ fn the_keyboard_page_lists_the_drag_modifiers() {
     } else {
         assert_eq!(h.get_all_by_label(cmd).count(), 2);
     }
-    h.get_by_label("While moving or resizing: hold to place freely, without snapping");
+    h.get_by_label("While moving, resizing or drawing a shape or a frame: hold to place freely, without snapping");
     h.get_by_label("Start a drag on the empty mat: draw a lasso, it selects all it touches");
     h.get_by_label("While dragging a corner handle: rotate instead of resize");
     h.get_by_label("Drag just outside a corner of the selection: rotate it");
