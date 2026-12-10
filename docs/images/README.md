@@ -76,7 +76,7 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
 
 | File | What it shows |
 |---|---|
-| `prepare.png` | Prepare, Layout tab, nothing selected; the `make-something` sample: stencil headline with Auto bridges, planets with outlines, a rocket, a Centre line text, a peel test and an Auto-copy row of stars; the Job card shows your setting for light cardstock and FlatCraft's suggestion |
+| `prepare.png` | Prepare, Layout tab, nothing selected; the `make-something` sample: stencil headline with Auto bridges, planets with outlines, a rocket, a Centre line text and an Auto-copy row of stars; the Job card shows your setting for light cardstock and FlatCraft's suggestion |
 | `cut.png` | Cut, with the cut order, the start arrows and the travel |
 | `simulation.png` | Cut with the simulation open on File Output: "Your plotter: Not graded", the grade with FlatCraft's correction, the numbers and the three cut orders |
 | `home.png` | Home with the samples |

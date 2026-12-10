@@ -963,7 +963,7 @@ const CENTRE_LINE: &str = "ONE SMALL CUT FOR A MAKER";
 /// The showcase of the hero screenshot: a stencil headline held by Auto
 /// bridges, two ringed planets wearing linked outlines, a little rocket,
 /// a row of stars made by an Auto-copy group, a line of text drawn as
-/// Centre line and a peel test in the corner, on cardstock.
+/// Centre line, on cardstock.
 fn make_something(s: &Session) {
     run(s, "job.set_material", json!({ "id": "cardstock-light" }));
     // Both lines of the headline as wide as each other: each line is
@@ -1054,20 +1054,12 @@ fn make_something(s: &Session) {
         "object.move",
         json!({ "ids": [tagline], "dx_mm": left - x0 }),
     );
-    // A peel test in the bottom left corner, then a row of stars beside it.
-    let test = run(s, "tools.test_patterns", json!({ "preset": "peel_test" }))["id"]
-        .as_u64()
-        .unwrap();
-    run(
-        s,
-        "object.move",
-        json!({ "ids": [test], "x_mm": left, "y_mm": 266.0 }),
-    );
-    let star = import(s, "Star", &star(92.0, 277.0, 8.0));
+    // A row of stars fills the bottom, from the left margin to the right one.
+    let star = import(s, "Star", &star(left + 8.0, 277.0, 8.0));
     run(
         s,
         "group.auto_copy",
-        json!({ "id": star, "frame": { "x": 84.0, "y": 267.0, "w": right - 84.0, "h": 20.0 }, "layout": "grid", "across": "spread", "down": "middle", "spacing_mm": 6.0, "name": "Stars" }),
+        json!({ "id": star, "frame": { "x": left, "y": 267.0, "w": right - left, "h": 20.0 }, "layout": "grid", "across": "spread", "down": "middle", "spacing_mm": 6.0, "name": "Stars" }),
     );
     run(s, "object.select", json!({ "ids": [] }));
 }
@@ -1458,6 +1450,20 @@ fn every_sample_loads_plans_without_warnings_and_fits_the_default_mat() {
         let job = flatcraft_engine::job::build(&st).unwrap();
         assert!(job.warnings.is_empty(), "{}: {:?}", sample.id, job.warnings);
     }
+}
+
+/// A sample shows a design only. A test pattern in it would bring the
+/// test sheet guide into the Cut panel of a person who added none.
+#[test]
+fn the_make_something_sample_has_no_test_pattern() {
+    let (_dir, s) = open("make-something");
+    let st = s.lock().unwrap();
+    let objects = &st.doc().document.objects;
+    assert!(!objects.is_empty());
+    assert!(
+        objects.iter().all(|o| o.test_pattern.is_none()),
+        "make-something holds a test pattern"
+    );
 }
 
 #[test]
