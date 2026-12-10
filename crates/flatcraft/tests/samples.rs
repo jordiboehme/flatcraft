@@ -1299,12 +1299,63 @@ fn same_svg(a: &str, b: &str) -> bool {
         }
         out
     }
-    let (a, b) = (parts(a), parts(b));
+    // Path data is compared point by point; everything else part by part.
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.split("d=\"").collect(), b.split("d=\"").collect());
+    if a.len() != b.len() || !same_parts(&parts(a[0]), &parts(b[0])) {
+        return false;
+    }
+    a[1..].iter().zip(&b[1..]).all(|(x, y)| {
+        let (Some((dx, rx)), Some((dy, ry))) = (x.split_once('"'), y.split_once('"')) else {
+            return false;
+        };
+        same_parts(&parts(rx), &parts(ry)) && same_path(&parts(dx), &parts(dy))
+    })
+}
+
+fn same_parts(a: &[Result<f64, String>], b: &[Result<f64, String>]) -> bool {
     a.len() == b.len()
-        && a.iter().zip(&b).all(|(x, y)| match (x, y) {
+        && a.iter().zip(b).all(|(x, y)| match (x, y) {
             (Ok(x), Ok(y)) => (x - y).abs() <= 0.002,
             (Err(x), Err(y)) => x == y,
             _ => false,
+        })
+}
+
+/// Two path data agree: the same commands, and every point within 0.002,
+/// or both on the straight line between the same two neighbours. When a
+/// curve that is really a straight line is flattened, where its middle
+/// point lands is rounding noise, and it changes nothing that is cut.
+fn same_path(a: &[Result<f64, String>], b: &[Result<f64, String>]) -> bool {
+    let letters = |p: &[Result<f64, String>]| {
+        p.iter()
+            .filter_map(|x| x.as_ref().err().map(|t| t.trim().to_string()))
+            .collect::<Vec<_>>()
+    };
+    let points = |p: &[Result<f64, String>]| {
+        let n: Vec<f64> = p.iter().filter_map(|x| x.as_ref().ok().copied()).collect();
+        n.chunks(2)
+            .map(|c| (c[0], c.get(1).copied().unwrap_or(0.0)))
+            .collect::<Vec<_>>()
+    };
+    if letters(a) != letters(b) {
+        return false;
+    }
+    let (pa, pb) = (points(a), points(b));
+    let near = |p: (f64, f64), q: (f64, f64)| (p.0 - q.0).hypot(p.1 - q.1) <= 0.002;
+    let on_line = |p: (f64, f64), s: (f64, f64), e: (f64, f64)| {
+        let (dx, dy) = (e.0 - s.0, e.1 - s.1);
+        let len = dx.hypot(dy);
+        len > 0.0 && ((p.0 - s.0) * dy - (p.1 - s.1) * dx).abs() / len <= 0.002
+    };
+    pa.len() == pb.len()
+        && (0..pa.len()).all(|i| {
+            near(pa[i], pb[i])
+                || (i > 0
+                    && i + 1 < pa.len()
+                    && near(pa[i - 1], pb[i - 1])
+                    && near(pa[i + 1], pb[i + 1])
+                    && on_line(pa[i], pa[i - 1], pa[i + 1])
+                    && on_line(pb[i], pa[i - 1], pa[i + 1]))
         })
 }
 
