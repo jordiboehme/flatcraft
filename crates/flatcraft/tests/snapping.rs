@@ -1855,8 +1855,7 @@ fn auto_group(s: &SharedSession, ids: &[u64], frame: kurbo::Rect, copy: bool) ->
 
 /// The frame of auto group `g`.
 fn frame_of(s: &SharedSession, g: u64) -> kurbo::Rect {
-    let g = s
-        .lock()
+    s.lock()
         .unwrap()
         .doc()
         .document
@@ -1865,8 +1864,7 @@ fn frame_of(s: &SharedSession, g: u64) -> kurbo::Rect {
         .find(|n| n.id.0 == g)
         .and_then(|n| n.auto_arrange.as_ref())
         .map(|a| a.frame)
-        .unwrap();
-    g
+        .unwrap()
 }
 
 /// Selects group `g` whole.
