@@ -836,6 +836,9 @@ pub struct FontsListParams {
 fn run_fonts_list(s: &mut Session, p: FontsListParams, _: Origin) -> Result<Value, CommandError> {
     let lib = s.fonts();
     let scan = s.font_scan();
+    // Asked before anything is read: a scan that ends meanwhile must not mark
+    // what was read before its end as complete.
+    let loading = lib.state() == LoadState::Loading || !scan.is_done();
     let query = p.query.as_deref().map(str::to_lowercase);
     let only = p.single_line_only.unwrap_or(false);
     let mut families = Vec::new();
@@ -869,7 +872,7 @@ fn run_fonts_list(s: &mut Session, p: FontsListParams, _: Origin) -> Result<Valu
     let (done, of) = scan.progress();
     Ok(json!({
         "families": families,
-        "loading": lib.state() == LoadState::Loading || !scan.is_done(),
+        "loading": loading,
         "scan": { "done": done, "of": of },
     }))
 }
