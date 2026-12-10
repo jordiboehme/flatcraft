@@ -555,25 +555,56 @@ pub fn snap_free_point(
 }
 
 /// Snaps the free `corner` of a box being drawn from `anchor` (its centre
-/// with `centre`): where it lands, and this frame's lines. While snapping
-/// is not active, `corner` and no lines.
+/// with `centre`), the objects of `dragged` no targets: where it lands, and
+/// this frame's lines. While snapping is not active, `corner` and no lines.
 pub fn snap_free_corner(
     snap: &Snapshot,
     st: &mut PrepareState,
     anchor: kurbo::Point,
     corner: kurbo::Point,
     centre: bool,
+    dragged: &[u64],
     mods: egui::Modifiers,
 ) -> kurbo::Point {
     if !active(st, mods) {
         st.snap_matches.clear();
         return corner;
     }
-    let cache = index(snap, st, &[], false);
+    let cache = index(snap, st, dragged, false);
     let scene = frame_scene(snap, st, &cache.index);
     let snapped = snapping::snap_corner(anchor, corner, centre, &scene);
     st.snap_matches = one_per_line(snapped.matches());
     corner + snapped.offset()
+}
+
+/// Snaps the free corner of the frame of a new Auto-arrange or Auto-copy
+/// group, drawn from `anchor` to the pointer at `raw`, as a shape's corner:
+/// where it lands, and this frame's lines. `members` go into the group and
+/// get new places there, so they are no targets. A drag too small for a
+/// frame is a click and stays one. A snap that would make the frame smaller
+/// than the smallest frame, or put it on the other side of the anchor, is
+/// refused, guide and all.
+pub fn snap_drawn_frame(
+    snap: &Snapshot,
+    st: &mut PrepareState,
+    members: &[u64],
+    anchor: kurbo::Point,
+    raw: kurbo::Point,
+    mods: egui::Modifiers,
+) -> kurbo::Point {
+    if super::auto_group::too_small(kurbo::Rect::from_points(anchor, raw)) {
+        st.snap_matches.clear();
+        return raw;
+    }
+    let at = snap_free_corner(snap, st, anchor, raw, false, members, mods);
+    let same_side =
+        (at.x < anchor.x) == (raw.x < anchor.x) && (at.y < anchor.y) == (raw.y < anchor.y);
+    if same_side && !super::auto_group::too_small(kurbo::Rect::from_points(anchor, at)) {
+        at
+    } else {
+        st.snap_matches.clear();
+        raw
+    }
 }
 
 /// The matches with each line once: a box of no width or height has its
@@ -745,7 +776,10 @@ pub fn draw(
         return;
     }
     let cache = st.snap_cache.as_deref();
-    let Some(moving) = snapped_box(st, cache).or_else(|| canvas::live_box(snap, st)) else {
+    let Some(moving) = snapped_box(st, cache)
+        .or_else(|| super::auto_group::drawn_frame(st))
+        .or_else(|| canvas::live_box(snap, st))
+    else {
         return;
     };
     draw_for(painter, view, snap, st, moving, mat_rgb, contrast);

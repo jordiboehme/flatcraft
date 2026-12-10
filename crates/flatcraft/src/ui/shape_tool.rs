@@ -201,7 +201,7 @@ fn free_end(
     }
     let centre = help::held(mods, PrepareKey::DrawFromCentre);
     let corner = free_corner(box_of(kind, anchor, raw, regular, centre), anchor, raw);
-    super::canvas_snap::snap_free_corner(snap, st, anchor, corner, centre, mods)
+    super::canvas_snap::snap_free_corner(snap, st, anchor, corner, centre, &[], mods)
 }
 
 /// The command that draws the shape of `d` from its press to `end` (the
