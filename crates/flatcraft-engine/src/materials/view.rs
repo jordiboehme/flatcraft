@@ -600,6 +600,27 @@ pub fn ladder_in_range(force: u8, step: u8, range: [u8; 2]) -> Result<Ladder, Co
     Err(CommandError::Refused(why))
 }
 
+/// The force ladder of [`add_force_ladder`] before it has a place.
+struct LadderPlan {
+    label: crate::commands::profiles::MaterialLabel,
+    pattern: TestPattern,
+    /// The page it needs, mm.
+    page: kurbo::Vec2,
+    /// The step's speed, when the material gives none.
+    speed: Option<u8>,
+}
+
+/// The page of the force ladder [`add_force_ladder`] would add, mm,
+/// refused for the same reasons, except that the mat has no room.
+pub fn ladder_page(
+    s: &Session,
+    id: &str,
+    machine: Option<&MachineId>,
+    narrow: bool,
+) -> Result<kurbo::Vec2, CommandError> {
+    plan_ladder(s, id, machine, narrow).map(|p| p.page)
+}
+
 /// Adds a force ladder for the material `id` to the active document: a new
 /// step named "Force ladder" at the end, with this material and no
 /// overrides, holding a test pattern with the force ladder alone (test
@@ -617,6 +638,60 @@ pub fn add_force_ladder(
     place: PlaceParam,
     narrow: bool,
 ) -> Result<(ObjectId, Ladder), CommandError> {
+    let LadderPlan {
+        label,
+        pattern,
+        page,
+        speed,
+    } = plan_ladder(s, id, machine, narrow)?;
+    let ladder = pattern.ladder;
+    // Found before anything changes, so a refusal adds nothing.
+    let at = match place {
+        PlaceParam::FreeSpot => crate::commands::tools::free_spot(s, &pattern, page)?,
+        PlaceParam::TopLeft => {
+            let area = crate::commands::cutting_area(s)?;
+            Point::new(area.x0, area.y0)
+        }
+    };
+    let doc = &s.doc().document;
+    let last = doc
+        .job
+        .steps
+        .last()
+        .map_or_else(|| doc.job.primary().id, |st| st.id);
+    let mut step = doc.job.new_step(last);
+    step.name = LADDER_STEP.into();
+    crate::commands::profiles::put_label(&mut step, &label);
+    step.tool = Tool::Blade;
+    step.speed = speed;
+    step.force = None;
+    step.passes = None;
+    step.blade_setting = None;
+    let step_id = step.id;
+    let active = doc.active_step();
+    let st = s.doc_mut();
+    let document = &mut st.document;
+    document.job.steps.push(step);
+    // Step ids are used again: the new step starts shown, and the active
+    // step stays the one that was active.
+    document.step_view.hidden.remove(&step_id);
+    document.step_view.active = active;
+    let new = document.take_id();
+    let mut o = crate::patterns::object::new_object(new, pattern, at);
+    o.step = step_id;
+    document.objects.push(o);
+    st.selection.clear();
+    st.selection.insert(new);
+    Ok((new, ladder))
+}
+
+/// The ladder for [`add_force_ladder`] and [`ladder_page`].
+fn plan_ladder(
+    s: &Session,
+    id: &str,
+    machine: Option<&MachineId>,
+    narrow: bool,
+) -> Result<LadderPlan, CommandError> {
     let label = crate::commands::profiles::material_label(s, id)?;
     let plotter = ladder_plotter(s, machine)?;
     let Some(t) = s.target(&plotter, machine) else {
@@ -658,44 +733,12 @@ pub fn add_force_ladder(
         crate::patterns::frontier(&pattern.tests, &pattern.ladder).min_height(),
     );
     let (_, layout) = crate::patterns::pattern_svg(&pattern);
-    // Found before anything changes, so a refusal adds nothing.
-    let at = match place {
-        PlaceParam::FreeSpot => crate::commands::tools::free_spot(s, &pattern, layout.page)?,
-        PlaceParam::TopLeft => {
-            let area = crate::commands::cutting_area(s)?;
-            Point::new(area.x0, area.y0)
-        }
-    };
-    let doc = &s.doc().document;
-    let last = doc
-        .job
-        .steps
-        .last()
-        .map_or_else(|| doc.job.primary().id, |st| st.id);
-    let mut step = doc.job.new_step(last);
-    step.name = LADDER_STEP.into();
-    crate::commands::profiles::put_label(&mut step, &label);
-    step.tool = Tool::Blade;
-    step.speed = speed;
-    step.force = None;
-    step.passes = None;
-    step.blade_setting = None;
-    let step_id = step.id;
-    let active = doc.active_step();
-    let st = s.doc_mut();
-    let document = &mut st.document;
-    document.job.steps.push(step);
-    // Step ids are used again: the new step starts shown, and the active
-    // step stays the one that was active.
-    document.step_view.hidden.remove(&step_id);
-    document.step_view.active = active;
-    let new = document.take_id();
-    let mut o = crate::patterns::object::new_object(new, pattern, at);
-    o.step = step_id;
-    document.objects.push(o);
-    st.selection.clear();
-    st.selection.insert(new);
-    Ok((new, ladder))
+    Ok(LadderPlan {
+        label,
+        pattern,
+        page: layout.page,
+        speed,
+    })
 }
 
 /// What the Job card's material lines show for a step: "Your setting" and
