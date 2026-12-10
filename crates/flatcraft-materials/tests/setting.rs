@@ -363,8 +363,13 @@ fn a_new_app_version_never_changes_an_active_setting() {
     let tree = tree_with(12, "too_deep");
     let product = tree.path().join("products/orafol/oracal-651-eu.toml");
     let text = std::fs::read_to_string(&product).unwrap();
-    assert!(text.contains("force = 9\n"));
-    std::fs::write(&product, text.replace("force = 9\n", "force = 6\n")).unwrap();
+    // Line by line: a Windows checkout may end the lines with \r\n.
+    assert!(text.lines().any(|l| l == "force = 9"));
+    let changed: Vec<&str> = text
+        .lines()
+        .map(|l| if l == "force = 9" { "force = 6" } else { l })
+        .collect();
+    std::fs::write(&product, changed.join("\n") + "\n").unwrap();
     let old = mats();
     let new = materials_of(tree.path());
     assert_eq!(new.material_ref(PRODUCT).unwrap().start[0].force, 6);
