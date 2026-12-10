@@ -5,13 +5,13 @@
 mod common;
 
 use common::{Dirs, dirs, import_svg, run, session};
-use flatcraft_core::document::{MAX_STEPS, Mirror, StepId, Tool};
+use flatcraft_core::document::{MAX_STEPS, Mirror, StepColour, StepId, Tool};
 use flatcraft_core::test_pattern::PatternTest;
 use flatcraft_engine::cutlog::CutEntry;
 use flatcraft_engine::machines::{self, MachineId, MachineKind};
-use flatcraft_engine::materials::LADDER_NEEDS_MACHINE;
+use flatcraft_engine::materials::{self, LADDER_NEEDS_MACHINE};
 use flatcraft_engine::session::{CommandError, Session};
-use flatcraft_engine::test_project::{MatTest, TestRoom, open, room, room_for};
+use flatcraft_engine::test_project::{MatTest, TestRoom, open, open_from_home, room, room_for};
 use flatcraft_materials::ValueSource;
 use flatcraft_materials::record::CutResult;
 use flatcraft_materials::setting::SettingState;
@@ -176,13 +176,135 @@ fn the_ladder_takes_the_job_but_no_overrides() {
     let doc = &s.doc().document;
     assert_eq!(doc.job.media_id, "mat-12x24");
     assert_eq!(doc.objects.len(), 1);
-    for st in &doc.job.steps {
-        assert_eq!(st.material_id, PAPER);
-        assert_eq!((st.speed, st.force, st.passes), (None, None, None));
-    }
-    let o = &doc.objects[0];
-    assert_eq!(o.id, made.object);
-    assert_eq!(o.step, doc.job.steps.last().unwrap().id);
+    only_the_ladder(&s, made.object.0);
+    let st = s.doc().document.job.primary();
+    assert_eq!(st.material_id, PAPER);
+    assert_eq!((st.speed, st.force, st.passes), (None, None, None));
+}
+
+/// One step, the ladder's, active, also after Undo.
+fn only_the_ladder(s: &Session, object: u64) {
+    let doc = &s.doc().document;
+    let names: Vec<_> = doc.job.steps.iter().map(|st| st.name.as_str()).collect();
+    assert_eq!(names, [materials::LADDER_STEP]);
+    let st = doc.job.primary();
+    assert_eq!(doc.active_step(), st.id);
+    assert_eq!(st.colour, StepColour::default());
+    assert_eq!(doc.objects.len(), 1);
+    assert_eq!((doc.objects[0].id.0, doc.objects[0].step), (object, st.id));
+    assert!(s.doc().dirty, "closing it asks");
+    assert!(!s.doc().undo.can_undo(), "no way back to an empty step");
+}
+
+#[test]
+fn undo_leaves_the_ladder_project_whole() {
+    let d = dirs();
+    let mut s = full(&d);
+    let made = open(&mut s, &ladder()).unwrap();
+    let _ = s.execute("edit.undo", json!({}), flatcraft_engine::Origin::User);
+    only_the_ladder(&s, made.object.0);
+}
+
+/// With no suggestion the engine sets the ladder's speed; the new project
+/// keeps it.
+#[test]
+fn the_ladder_step_is_the_one_the_command_makes() {
+    let d = dirs();
+    let mut s = full(&d);
+    let made = open(&mut s, &ladder()).unwrap();
+    let alone = s.doc().document.job.primary().clone();
+    assert_eq!(s.doc().id(), made.doc_id);
+    run(&mut s, "document.new", json!({}));
+    run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    run(&mut s, "materials.force_ladder", json!({ "id": PAPER }));
+    let last = s.doc().document.job.steps.last().unwrap();
+    assert_eq!(
+        (alone.speed, alone.tool, alone.blade_setting),
+        (last.speed, last.tool, last.blade_setting)
+    );
+}
+
+/// The label of a material that is not on this computer stays on the
+/// ladder's step, and the rating still reaches the design.
+#[test]
+fn a_missing_material_keeps_its_label_and_learns() {
+    let d = dirs();
+    let mut s = full(&d);
+    let st = s.doc_mut().document.job.primary_mut();
+    st.material_id = "own-from-elsewhere".into();
+    st.material_type = PAPER.into();
+    st.material_name = "Dad's paper".into();
+    let force = |s: &Session| {
+        let doc = &s.docs[0].document;
+        s.resolve_step(doc, doc.job.primary()).unwrap().force
+    };
+    let before = force(&s);
+    let made = open(&mut s, &ladder()).unwrap();
+    let st = s.doc().document.job.primary();
+    assert_eq!(
+        (
+            st.material_id.as_str(),
+            st.material_type.as_str(),
+            st.material_name.as_str()
+        ),
+        ("own-from-elsewhere", PAPER, "Dad's paper")
+    );
+    cut_and_rate(&mut s, made.object.0);
+    assert!(force(&s) > before, "{before} -> {}", force(&s));
+}
+
+/// The design's Mirror answer goes along for the same material: iron-on is
+/// not asked about again. Another material asks for itself.
+#[test]
+fn the_ladder_keeps_the_mirror_answer() {
+    let d = dirs();
+    let mut s = full(&d);
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "heat-transfer-vinyl" }),
+    );
+    run(&mut s, "job.set_mirror", json!({ "mirror": "layout" }));
+    let iron_on = MatTest::Ladder {
+        material: "heat-transfer-vinyl".into(),
+        machine: None,
+        narrow: false,
+    };
+    open(&mut s, &iron_on).unwrap();
+    assert_eq!(s.doc().document.job.mirror, Some(Mirror::Layout));
+    run(&mut s, "document.switch", json!({ "index": 0 }));
+    open(&mut s, &ladder()).unwrap();
+    assert_eq!(s.doc().document.job.mirror, None);
+}
+
+/// From Home the untouched document that is open takes the ladder, or a
+/// new one does; a failure leaves either as it was.
+#[test]
+fn a_ladder_from_home_is_alone_too() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = s.doc().id();
+    let machine = s.machines.for_profile("file-output-gpgl-cameo2").unwrap();
+    let test = |material: &str| MatTest::Ladder {
+        material: material.into(),
+        machine: Some(machine.id.clone()),
+        narrow: false,
+    };
+    let (good, bad) = (test(PAPER), test("nope"));
+    assert!(open_from_home(&mut s, &bad).is_err());
+    assert!(s.doc().is_pristine());
+    let made = open_from_home(&mut s, &good).unwrap();
+    assert_eq!((made.doc_id, s.docs.len()), (id, 1), "the open one");
+    only_the_ladder(&s, made.object.0);
+    assert!(open_from_home(&mut s, &bad).is_err());
+    assert_eq!((s.docs.len(), s.active), (1, 0));
+    let made = open_from_home(&mut s, &good).unwrap();
+    assert_eq!(s.docs.len(), 2, "a new one");
+    only_the_ladder(&s, made.object.0);
 }
 
 /// Whatever fails, no new project stays and the design is still active.
@@ -246,6 +368,31 @@ fn other_refusals_make_no_project() {
     assert_eq!(s.docs.len(), 1);
 }
 
+/// Cuts the ladder `object` and rates it: it works from force 20 on.
+fn cut_and_rate(s: &mut Session, object: u64) {
+    // A ladder far from the first guess, so the fit has to move.
+    run(
+        s,
+        "object.set_test_pattern",
+        json!({ "id": object, "ladder": { "start_force": 14, "step": 2, "count": 7 } }),
+    );
+    run(s, "job.send", json!({}));
+    let e: CutEntry = s.cut_log().entries.last().unwrap().clone();
+    let first = e.steps.iter().position(|st| st.ladder.is_some()).unwrap() as u32;
+    let squares: Vec<(u8, Option<CutResult>)> = (14u8..=26)
+        .step_by(2)
+        .map(|f| {
+            let r = if f < 20 {
+                CutResult::TooShallow
+            } else {
+                CutResult::Worked
+            };
+            (f, Some(r))
+        })
+        .collect();
+    s.record_ladder(&e.id, first, &squares, "").unwrap();
+}
+
 /// The rating of a ladder cut in the new project reaches the open design
 /// without a click: a step without own values resolves the new
 /// suggestion, and a step with overrides keeps them.
@@ -268,27 +415,7 @@ fn a_rated_ladder_reaches_the_open_design() {
     let before = values(&s);
     let design = look(&s);
     let made = open(&mut s, &ladder()).unwrap();
-    // A ladder far from the first guess, so the fit has to move.
-    run(
-        &mut s,
-        "object.set_test_pattern",
-        json!({ "id": made.object.0, "ladder": { "start_force": 14, "step": 2, "count": 7 } }),
-    );
-    run(&mut s, "job.send", json!({}));
-    let e: CutEntry = s.cut_log().entries.last().unwrap().clone();
-    let first = e.steps.iter().position(|st| st.ladder.is_some()).unwrap() as u32;
-    let squares: Vec<(u8, Option<CutResult>)> = (14u8..=26)
-        .step_by(2)
-        .map(|f| {
-            let r = if f < 20 {
-                CutResult::TooShallow
-            } else {
-                CutResult::Worked
-            };
-            (f, Some(r))
-        })
-        .collect();
-    s.record_ladder(&e.id, first, &squares, "").unwrap();
+    cut_and_rate(&mut s, made.object.0);
     let after = values(&s);
     assert!(after.0 > before.0, "{before:?} -> {after:?}");
     assert_ne!(after.1, ValueSource::Override);

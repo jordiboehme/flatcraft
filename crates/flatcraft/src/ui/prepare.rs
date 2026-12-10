@@ -3043,7 +3043,15 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let peel_on_mat = snap.objects.iter().any(|o| {
         flatcraft_engine::patterns::brings_peel(o.visible, o.is_cut(), o.test_pattern.as_ref())
     });
-    if wants_test_cut && !peel_on_mat {
+    // Neither does a project ask for one that cuts nothing but a test.
+    let mut cut = snap.objects.iter().filter(|o| o.visible && o.is_cut());
+    let only_tests = cut.clone().next().is_some()
+        && cut.all(|o| {
+            o.test_pattern
+                .as_ref()
+                .is_some_and(flatcraft_engine::patterns::is_test_cut)
+        });
+    if wants_test_cut && !peel_on_mat && !only_tests {
         let settled = !cache.building_for(doc_id);
         snap.test_cut = Some(super::materials::TestCut::of(
             &snap,

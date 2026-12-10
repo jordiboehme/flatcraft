@@ -176,6 +176,121 @@ fn a_full_mat_puts_the_ladder_in_a_new_project_and_sends_nothing() {
     assert_eq!(toasts(&h), [LADDER_TOAST]);
 }
 
+/// The Cut panel of a project that is only a test: no card about an empty
+/// document, none that asks for a test cut.
+fn panel_is_quiet(h: &mut AppHarness) {
+    app_mut(h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    wait_for_workers(h);
+    h.run_plan();
+    assert!(h.query_by_label("Empty document").is_none());
+    assert!(h.query_by_label(materials::TEST_CUT_TITLE).is_none());
+    assert!(
+        h.query_by_label(&materials::test_cut_line("Copy paper"))
+            .is_none()
+    );
+}
+
+/// Presses Send and returns the forces of the runs that were cut.
+fn send(h: &mut AppHarness, s: &SharedSession) -> Vec<u8> {
+    click(h, "Send to File Output");
+    wait_until(h, |a| {
+        a.sends.busy() || a.session.lock().unwrap().cut_log().entries.is_empty()
+    });
+    let g = s.lock().unwrap();
+    let e = g.cut_log().entries.last().unwrap().clone();
+    e.steps.iter().map(|st| st.force).collect()
+}
+
+#[test]
+fn the_ladder_project_is_ready_to_send() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    full(&s);
+    let mut h = tall(&dir, &s);
+    to_cut(&mut h);
+    click(&mut h, LADDER_NEW);
+    panel_is_quiet(&mut h);
+    let forces = {
+        let g = s.lock().unwrap();
+        let doc = &g.doc().document;
+        assert_eq!(doc.job.steps.len(), 1);
+        doc.objects[0]
+            .test_pattern
+            .as_ref()
+            .unwrap()
+            .ladder
+            .forces()
+    };
+    assert_eq!(forces.len(), 7);
+    assert_eq!(send(&mut h, &s), forces);
+}
+
+#[test]
+fn the_peel_project_is_ready_to_send() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    full(&s);
+    run(&s, "job.set_overrides", json!({ "force": 14 }));
+    let mut h = tall(&dir, &s);
+    to_cut(&mut h);
+    click(&mut h, PEEL_NEW);
+    panel_is_quiet(&mut h);
+    assert_eq!(send(&mut h, &s), [14]);
+}
+
+/// "Force only" alone on the mat is the test cut too, however it came.
+#[test]
+fn a_force_ladder_alone_asks_for_no_test_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    run(&s, "job.set_material", json!({ "id": "copy-paper" }));
+    run(
+        &s,
+        "tools.test_patterns",
+        json!({ "tests": ["force_ladder"] }),
+    );
+    let mut h = tall(&dir, &s);
+    to_cut(&mut h);
+    panel_is_quiet(&mut h);
+}
+
+/// A ladder next to a design is no test cut of its own: the card stays.
+#[test]
+fn a_ladder_beside_a_design_keeps_the_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "job.set_material", json!({ "id": "copy-paper" }));
+    run(&s, "materials.force_ladder", json!({ "id": "copy-paper" }));
+    let mut h = tall(&dir, &s);
+    to_cut(&mut h);
+    h.get_by_label(materials::TEST_CUT_TITLE);
+}
+
+/// From Home: the ladder alone, on the machine of the window.
+#[test]
+fn a_ladder_from_home_is_the_only_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    app_mut(&mut h).ui.workspace = Workspace::Home;
+    h.run_plan();
+    open_window(&mut h, "copy-paper");
+    click(&mut h, text::LADDER);
+    {
+        let g = s.lock().unwrap();
+        assert_eq!(g.docs.len(), 1, "the untouched document takes it");
+        let job = &g.doc().document.job;
+        assert_eq!(job.steps.len(), 1);
+        assert_eq!(job.steps[0].name, "Force ladder");
+        assert!(!g.doc().undo.can_undo());
+    }
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(toasts(&h), [text::ladder_project("Copy paper")]);
+    panel_is_quiet(&mut h);
+}
+
 /// The room is judged per test: the smaller peel test still goes on this
 /// mat, the ladder does not.
 #[test]

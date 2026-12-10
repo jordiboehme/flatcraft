@@ -688,11 +688,14 @@ impl Action {
     }
 }
 
-/// Where [`FlatCraftApp::cut_the_ladder`] put the ladder.
+/// Where a force ladder went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LadderIn {
     Document,
+    /// Beside the design, which has no room.
     NewProject,
+    /// A project started on Home.
+    Home,
 }
 
 /// A monotonic clock.
@@ -1787,6 +1790,18 @@ impl FlatCraftApp {
             json!({ "id": material, "machine": machine, "narrow": narrow }),
         )
         .map(|_| LadderIn::Document)
+    }
+
+    /// The force ladder `test` as a project of its own, from Home
+    /// ([`test_project::open_from_home`]), shown in Prepare. Returns
+    /// whether it worked; a refusal is a toast and leaves no project.
+    pub(crate) fn ladder_from_home(&mut self, test: &MatTest) -> bool {
+        let made = test_project::open_from_home(&mut lock(&self.session), test);
+        match made {
+            Ok(_) => self.ui.workspace = Workspace::Prepare,
+            Err(ref e) => self.toast(Toast::error(person_text(e))),
+        }
+        made.is_ok()
     }
 
     /// Whether only a new project has room for `test`.

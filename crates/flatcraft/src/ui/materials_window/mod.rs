@@ -1491,14 +1491,18 @@ impl FlatCraftApp {
                         Some(snap) => self.cut_the_ladder(snap.doc_id, &test),
                         // On Home a new untitled document takes it (or the
                         // empty one that is open).
-                        None => self
-                            .new_project_for(f.machine.as_ref())
-                            .and_then(|doc| self.cut_the_ladder(doc, &test)),
+                        None => self.ladder_from_home(&test).then_some(LadderIn::Home),
                     };
                     if let Some(done) = done {
-                        // A new project has its own notice.
-                        if done == LadderIn::Document {
-                            actions.push(Action::Info(text::ladder_added(name)));
+                        match done {
+                            LadderIn::Document => {
+                                actions.push(Action::Info(text::ladder_added(name)));
+                            }
+                            LadderIn::Home => {
+                                actions.push(Action::Info(text::ladder_project(name)));
+                            }
+                            // It has its own notice.
+                            LadderIn::NewProject => {}
                         }
                         self.save_notes(actions);
                         self.ui.materials.close();
@@ -1643,23 +1647,6 @@ impl FlatCraftApp {
                 }
             }
         }
-    }
-
-    /// A new document for a force ladder made on Home ([`Self::new_project`]),
-    /// cutting on the plotter of the window's `machine`, so the ladder
-    /// is for the machine whose numbers the window shows.
-    fn new_project_for(&mut self, machine: Option<&MachineId>) -> Option<u64> {
-        let doc = self.new_project()?;
-        let plotter = machine.and_then(|id| {
-            let s = lock(&self.session);
-            let m = s.machines.get(id)?;
-            let now = &s.doc().document.job.plotter_id;
-            (flatcraft_device::imitated_or_self(now) != m.profile_id).then(|| m.profile_id.clone())
-        });
-        if let Some(p) = plotter {
-            self.run_on(doc, "job.set_plotter", json!({ "id": p }))?;
-        }
-        Some(doc)
     }
 
     /// Saves what the notes field holds and was not saved yet (the window

@@ -386,6 +386,9 @@ pub const SAVE_CUT_HINT: &str =
 pub fn saved_setting(name: &str) -> String {
     format!("Saved as your setting for {name}. FlatCraft uses it every time on this machine.")
 }
+pub fn ladder_project(name: &str) -> String {
+    format!("This project is a force ladder for {name}. Cut it, then rate the squares.")
+}
 pub fn ladder_added(name: &str) -> String {
     format!(
         "A force ladder for {name} is the last step of the job now. Cut it, then rate the squares."
