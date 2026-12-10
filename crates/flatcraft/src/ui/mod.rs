@@ -5230,6 +5230,7 @@ fn prepare_keys(
     // is made, the selection stays.
     if st.frame_tool.is_some() && help::pressed(ctx, help::PrepareKey::ClearSelection) {
         st.frame_tool = None;
+        canvas_snap::forget(st);
         return;
     }
     // Escape while the Text tool waits for its click leaves it: the

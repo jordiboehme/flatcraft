@@ -2113,3 +2113,220 @@ fn a_text_resize_does_not_snap_past_its_size_limit() {
     let b = bounds(&s, text);
     assert!(near(b.width(), t.width() * 0.5), "{b:?} from {t:?}");
 }
+
+// ------------------------------------------------- drawing the frame of an auto group
+
+/// The window waits for the frame of a new Auto-arrange or Auto-copy
+/// (`copy`) group of `ids`, which are selected.
+fn start_frame(h: &mut AppHarness, s: &SharedSession, ids: &[u64], copy: bool) {
+    select(s, ids);
+    h.run_plan();
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(h), &ctx);
+    let tool = flatcraft::ui::auto_group::restart(&snap, ids, copy);
+    assert!(tool.is_some(), "the frame tool");
+    app_mut(h).ui.prepare.frame_tool = tool;
+    h.run_plan();
+}
+
+/// The frame being drawn, as the canvas shows it.
+fn drawn_frame(h: &AppHarness) -> kurbo::Rect {
+    let tool = app(h).ui.prepare.frame_tool.as_ref().expect("a frame tool");
+    let (a, b) = tool.drag.expect("a frame being drawn");
+    flatcraft::ui::auto_group::frame_of_drag(tool, a, b)
+}
+
+/// The frame of the only auto group.
+fn made_frame(h: &mut AppHarness, s: &SharedSession) -> kurbo::Rect {
+    common::wait_for_workers(h);
+    let g = s
+        .lock()
+        .unwrap()
+        .doc()
+        .document
+        .groups
+        .iter()
+        .find_map(|n| {
+            let a = n.auto_arrange.as_ref()?;
+            Some(a.frame)
+        });
+    g.expect("an auto group")
+}
+
+/// A square of 50 mm at 20,20 and a rig that shows 0 to 200 mm.
+fn frame_rig(dir: &tempfile::TempDir) -> (SharedSession, u64, AppHarness, CanvasView) {
+    let s = session(dir);
+    let id = import_square(&s);
+    let (h, v) = rig(dir, s.clone(), kurbo::Point::new(90.0, 70.0));
+    (s, id, h, v)
+}
+
+#[test]
+fn a_drawn_frame_snaps_its_free_corner_and_not_the_press() {
+    for copy in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, id, mut h, v) = frame_rig(&dir);
+        only(&mut h, Targets { grid: true, ..NONE });
+        start_frame(&mut h, &s, &[id], copy);
+        let to = mm(&v, 138.5, 101.5);
+        // The press 1.5 mm from grid lines stays there, as a shape's does.
+        drag_to(&mut h, mm(&v, 11.5, 11.5), to);
+        let live = drawn_frame(&h);
+        assert!(
+            near(live.x0, 11.5)
+                && near(live.y0, 11.5)
+                && near(live.x1, 140.0)
+                && near(live.y1, 100.0),
+            "{live:?}"
+        );
+        // The guide runs along the frame, not along the selected square.
+        let lines = teal_lines(&mut h);
+        let corner = v.mm_to_screen(kurbo::Point::new(140.0, 100.0));
+        let guide = lines
+            .iter()
+            .find(|p| (p[0].x - corner.x).abs() < 0.5 && (p[1].x - corner.x).abs() < 0.5)
+            .expect("a guide at x = 140 mm");
+        let top = v.mm_to_screen(kurbo::Point::new(0.0, 11.5)).y;
+        let (y0, y1) = (guide[0].y.min(guide[1].y), guide[0].y.max(guide[1].y));
+        assert!(
+            y0 <= top + 0.5 && y1 >= corner.y - 0.5,
+            "the guide runs along the frame: {guide:?}"
+        );
+        drop_at(&mut h, to);
+        assert!(app(&h).ui.prepare.snap_matches.is_empty());
+        assert!(app(&h).ui.prepare.snap_cache.is_none());
+        assert_eq!(made_frame(&mut h, &s), live, "the drop is the preview");
+    }
+}
+
+#[test]
+fn a_frame_drawn_with_the_key_held_or_snap_off_is_free() {
+    for snap_on in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, id, mut h, v) = frame_rig(&dir);
+        only(&mut h, Targets { grid: true, ..NONE });
+        app_mut(&mut h).ui.prepare.snapping.on = snap_on;
+        start_frame(&mut h, &s, &[id], false);
+        let to = mm(&v, 138.5, 101.5);
+        drag_to(&mut h, mm(&v, 11.5, 11.5), to);
+        if snap_on {
+            assert!(near(drawn_frame(&h).x1, 140.0), "{:?}", drawn_frame(&h));
+            // The key pressed mid-drag counts at once, pointer still.
+            h.event(egui::Event::ModifiersChanged(suspend()));
+            h.run_plan();
+        }
+        let live = drawn_frame(&h);
+        assert!(near(live.x1, 138.5) && near(live.y1, 101.5), "{live:?}");
+        assert!(app(&h).ui.prepare.snap_matches.is_empty());
+        drop_at(&mut h, to);
+        assert_eq!(made_frame(&mut h, &s), live);
+    }
+}
+
+#[test]
+fn a_drawn_frame_keeps_its_targets_for_the_whole_drag() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, mut h, v) = frame_rig(&dir);
+    snapping_on(&mut h);
+    start_frame(&mut h, &s, &[id], false);
+    drag_to(&mut h, mm(&v, 11.5, 11.5), mm(&v, 138.5, 101.5));
+    let first = app(&h).ui.prepare.snap_cache.clone().expect("targets");
+    h.hover_at(mm(&v, 148.5, 91.5));
+    h.run_plan();
+    let next = app(&h).ui.prepare.snap_cache.clone().expect("targets");
+    assert!(std::sync::Arc::ptr_eq(&first, &next), "built once per drag");
+}
+
+#[test]
+fn the_objects_of_a_drawn_frame_are_no_targets_and_others_are() {
+    for copy in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, id, mut h, v) = frame_rig(&dir);
+        // Its left edge at 72.5 mm, the right edge of the member at 70.
+        square_moved(&s, 52.5, 0.0);
+        only(
+            &mut h,
+            Targets {
+                object_edges: true,
+                ..NONE
+            },
+        );
+        start_frame(&mut h, &s, &[id], copy);
+        let to = mm(&v, 71.0, 120.0);
+        drag_to(&mut h, mm(&v, 5.0, 5.0), to);
+        assert!(near(drawn_frame(&h).x1, 72.5), "{:?}", drawn_frame(&h));
+    }
+}
+
+#[test]
+fn a_drawn_frame_takes_no_snap_that_makes_it_too_small_or_turns_it_over() {
+    // The press, the pointer and the left edge of an object (x, mm).
+    for (from, to, edge) in [
+        // The snap would leave 0.5 mm.
+        (100.0, 102.0, 100.5),
+        // The snap would put the frame on the other side of the press.
+        (100.0, 101.2, 98.5),
+        // Smaller than the smallest frame: a click, which the snap would
+        // make a frame of.
+        (100.0, 100.7, 102.0),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, id, mut h, v) = frame_rig(&dir);
+        square_moved(&s, edge - 20.0, 0.0);
+        only(
+            &mut h,
+            Targets {
+                object_edges: true,
+                ..NONE
+            },
+        );
+        start_frame(&mut h, &s, &[id], false);
+        drag_to(&mut h, mm(&v, from, 80.0), mm(&v, to, 120.0));
+        let tool = app(&h).ui.prepare.frame_tool.as_ref().unwrap();
+        let (_, end) = tool.drag.unwrap();
+        assert!(near(end.x, to), "{end:?}");
+        assert!(
+            app(&h).ui.prepare.snap_matches.is_empty(),
+            "no guide: {from} {to} {edge}"
+        );
+        if to - from < 1.0 {
+            assert_eq!(drawn_frame(&h), tool.suggestion);
+        }
+    }
+}
+
+#[test]
+fn a_cancelled_frame_leaves_no_guides_and_no_targets() {
+    for how in ["escape", "selection", "document"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, id, mut h, v) = frame_rig(&dir);
+        snapping_on(&mut h);
+        start_frame(&mut h, &s, &[id], false);
+        let to = mm(&v, 138.5, 101.5);
+        drag_to(&mut h, mm(&v, 11.5, 11.5), to);
+        assert!(!app(&h).ui.prepare.snap_matches.is_empty(), "it snaps");
+        match how {
+            "escape" => h.key_press(egui::Key::Escape),
+            "selection" => run(&s, "object.select", json!({ "ids": [] })),
+            _ => run(&s, "document.new", json!({})),
+        }
+        // One frame: nothing stale is left for it to draw.
+        h.step();
+        let p = &app(&h).ui.prepare;
+        assert!(p.frame_tool.is_none(), "{how}");
+        assert!(p.snap_matches.is_empty(), "{how}");
+        assert!(p.snap_cache.is_none(), "{how}");
+        drop_at(&mut h, to);
+        let none = s.lock().unwrap().doc().document.groups.is_empty();
+        assert!(none, "{how}: nothing is made");
+    }
+}
+
+#[test]
+fn the_cards_of_the_auto_groups_say_the_frame_snaps() {
+    use flatcraft::ui::auto_group::{CARD, COPY_CARD};
+    for card in [CARD, COPY_CARD] {
+        assert!(card.contains("snaps to the grid and to other objects"));
+        assert!(!card.contains('\u{2014}'));
+    }
+}
