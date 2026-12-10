@@ -9,7 +9,7 @@ rest of the code.
 
 | File | What it shows |
 | --- | --- |
-| make-something.flatcraft | The showcase of the README and website: "DOWNLOAD AND MAKE SOMETHING!" as a stencil (keep mode Stencil) held by Auto bridges, two ringed planets with linked 3 mm outlines, a little rocket, an Auto-copy group of stars, the line "ONE SMALL CUT FOR A MAKER" drawn as Centre line and a peel test, on cardstock. The headline is outlined lettering; the Centre line text stays a text object, since a centre line is drawn from the letters. |
+| make-something.flatcraft | The showcase of the README and website: "DOWNLOAD AND MAKE SOMETHING!" as a stencil (keep mode Stencil) held by Auto bridges, two ringed planets with linked 3 mm outlines, a little rocket, an Auto-copy group of stars, the line "ONE SMALL CUT FOR A MAKER" drawn as Centre line, on cardstock. It holds a design only, no test pattern. The headline is outlined lettering; the Centre line text stays a text object, since a centre line is drawn from the letters. |
 | pantry-labels.flatcraft | Linked copies in a rectangular pattern: 12 pantry labels with a rim, a groove and a blank panel, on vinyl, cut with the Outlines last strategy. |
 | iron-on-shirt.flatcraft | A striped sunset over "BORN TO MAKE" on heat transfer vinyl. The design is stored the right way round, and the job's mirror is Whole layout, so the cut is flipped (iron-on is cut from the back) and Cut asks nothing. |
 | stencil.flatcraft | The letters C, U and T cut out of the sheet on the mat, with keep mode Stencil: the sheet is kept and the letters fall out. The letters have no closed counters, so only the letters fall out. |
