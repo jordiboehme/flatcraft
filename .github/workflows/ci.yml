@@ -303,9 +303,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # --no-tests=fail: a filter or build mistake that selects no test
-      # fails instead of passing. .config/nextest.toml stops a hung test.
+      # fails instead of passing. --no-fail-fast: one failure does not hide
+      # the others on the same system. .config/nextest.toml stops a hung test.
       - name: cargo nextest run
-        run: cargo nextest run --workspace --locked --no-tests=fail
+        run: cargo nextest run --workspace --locked --no-tests=fail --no-fail-fast
 
       # nextest does not run doctests.
       - name: cargo test --doc
