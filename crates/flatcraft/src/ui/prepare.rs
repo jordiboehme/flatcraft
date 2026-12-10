@@ -379,8 +379,10 @@ pub enum Override {
 #[derive(Debug, Clone)]
 pub struct PrepareState {
     pub view: CanvasView,
-    /// Room for the peel test, per document revision (Job card hint).
+    /// Room for the peel test and the force ladder, per document revision (Job card hint).
     pub test_cut_cache: super::materials::TestCutCache,
+    /// The force ladder's page for the same hint.
+    pub ladder_pages: super::materials::LadderPages,
     /// Where the import report card stood this frame, if it shows: the
     /// notices go below it.
     pub report_rect: Option<Rect>,
@@ -731,6 +733,7 @@ impl Default for PrepareState {
         Self {
             view: CanvasView::default(),
             test_cut_cache: Default::default(),
+            ladder_pages: Default::default(),
             cards_cache: Default::default(),
             report_rect: None,
             pills_rect: None,
@@ -1921,6 +1924,21 @@ impl OutlineLinks {
 }
 
 impl Snapshot {
+    /// What a free spot keeps clear of, from the cut-aware box each shape
+    /// holds: every object counts, hidden, skipped and cut-alone ones too,
+    /// and the frames of the Auto-arrange groups, as for
+    /// `tools.test_patterns` with `place: free_spot`.
+    pub fn taken_boxes(&self) -> Vec<kurbo::Rect> {
+        self.objects
+            .iter()
+            .filter_map(ObjView::bounds)
+            .chain(flatcraft_engine::auto_group::taken_frames(
+                &self.tree,
+                |l| self.object(l.0).is_some_and(|o| o.visible),
+            ))
+            .collect()
+    }
+
     /// The step being edited: the active step, else the first.
     pub fn step(&self) -> &flatcraft_core::document::Step {
         self.job
@@ -2403,6 +2421,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let runner;
     let cache = &mut app.ui.prepare.cache;
     let test_cut_cache = &mut app.ui.prepare.test_cut_cache;
+    let ladder_pages = &mut app.ui.prepare.ladder_pages;
     let cards_cache = &mut app.ui.prepare.cards_cache;
     let inside = &mut app.ui.prepare.inside;
     let inside_view = &mut app.ui.prepare.inside_view;
@@ -2458,6 +2477,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let open: Vec<u64>;
     let cut_key: cutview::GeomKey;
     let wants_test_cut: bool;
+    let ladder_page: Option<kurbo::Vec2>;
     let cut_pending: Option<Result<Arc<CutGeometry>, JobInput>>;
     let want_scan = super::inspector::font_picker::wants_scan(ctx);
     // The time of each step shows in Cut only.
@@ -2723,6 +2743,10 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             s.materials.revision,
         );
         wants_test_cut = !cut_log.has_cut(&s.materials.data, &step_material_id);
+        ladder_page = material
+            .as_ref()
+            .filter(|_| wants_test_cut)
+            .and_then(|m| ladder_pages.get(&s, &m.id, None, false));
         let cut_now = match (&plotter, &whole_material) {
             (Some(_), Some(_)) => s.current_cut_geometry().map(Ok),
             _ => None,
@@ -3020,37 +3044,13 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         flatcraft_engine::patterns::brings_peel(o.visible, o.is_cut(), o.test_pattern.as_ref())
     });
     if wants_test_cut && !peel_on_mat {
-        let measure = || match &snap.plotter {
-            Some(p) if snap.material.is_some() => {
-                // Every object counts, hidden, skipped and cut-alone ones
-                // too, and the frames of the Auto-arrange groups, as for
-                // `tools.test_patterns` with `place: free_spot`.
-                let taken: Vec<kurbo::Rect> = snap
-                    .objects
-                    .iter()
-                    .filter_map(ObjView::bounds)
-                    .chain(flatcraft_engine::auto_group::taken_frames(
-                        &snap.tree,
-                        |l| snap.object(l.0).is_some_and(|o| o.visible),
-                    ))
-                    .collect();
-                flatcraft_engine::troubleshoot::free_spot_for(
-                    p,
-                    &snap.job,
-                    &taken,
-                    flatcraft_engine::patterns::peel_page(),
-                )
-                .is_some()
-            }
-            // Without a job the button says why when it runs.
-            _ => true,
-        };
-        let room = if cache.building_for(doc_id) {
-            measure()
-        } else {
-            test_cut_cache.room(doc_id, snap.doc_rev, &snap.plotter, &snap.material, measure)
-        };
-        snap.test_cut = Some(super::materials::TestCut { room });
+        let settled = !cache.building_for(doc_id);
+        snap.test_cut = Some(super::materials::TestCut::of(
+            &snap,
+            ladder_page,
+            test_cut_cache,
+            settled,
+        ));
     }
     match cut_pending {
         Some(Ok(geometry)) => cut_view.adopt(cut_key, geometry, &snap.objects),

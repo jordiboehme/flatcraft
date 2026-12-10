@@ -285,10 +285,10 @@ fn the_troubleshooter_cuts_the_test() {
     });
 }
 
-/// On a full mat the troubleshooter's Cut the test is dimmed, and its
-/// card says why: the no-room text of the peel test.
+/// On a full mat the troubleshooter's button opens a new project with the
+/// peel test, and nothing is sent.
 #[test]
-fn the_troubleshooters_cut_the_test_is_dimmed_without_room() {
+fn the_troubleshooter_tests_in_a_new_project_without_room() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let id = import_square(&s);
@@ -310,14 +310,21 @@ fn the_troubleshooters_cut_the_test_is_dimmed_without_room() {
     }
     open_from_send(&mut h);
     pick(&mut h, Symptom::NotThrough);
-    let label = flatcraft::ui::materials::TEST_CUT_BUTTON;
+    let label = flatcraft::ui::materials::TEST_NEW_BUTTON;
     h.get_by_role_and_label(Role::Button, label).scroll_to_me();
     h.run_plan();
-    let b = h.get_by_role_and_label(Role::Button, label);
-    assert!(b.accesskit_node().is_disabled());
-    b.hover();
-    h.run_plan();
-    h.get_by_label(flatcraft::ui::materials::NO_ROOM);
+    h.get_by_role_and_label(Role::Button, label).click();
+    for _ in 0..3 {
+        h.run_plan();
+    }
+    assert!(!app(&h).ui.troubleshoot.open);
+    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    assert!(!app(&h).sends.busy());
+    let g = s.lock().unwrap();
+    assert_eq!(g.docs.len(), 2);
+    assert_eq!(g.docs[0].document.objects.len(), 1, "the design stays");
+    assert!(g.doc().document.objects[0].test_pattern.is_some());
+    assert!(g.cut_log().entries.is_empty(), "nothing is sent");
 }
 
 #[test]

@@ -12,6 +12,7 @@
 use egui::{Align, Layout, RichText, Sense, Ui, Vec2};
 use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::materials::{self, CutPoint, CutValues, Detail, HiddenPoint, NarrowWhy};
+use flatcraft_engine::test_project::TestRoom;
 use flatcraft_materials::facts::{Band, CutIntent};
 use flatcraft_materials::layers::Kind;
 use flatcraft_materials::mapping;
@@ -94,6 +95,8 @@ pub struct Panel<'a> {
     /// Why no force ladder can be added now (an export, another machine
     /// than the job's, a full job).
     pub ladder_why: Option<&'a str>,
+    /// Where the ladder and the narrow one can go.
+    pub rooms: [TestRoom; 2],
 }
 
 /// The notes field while it is shown: the material it belongs to, the
@@ -567,11 +570,13 @@ fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
                 ) {
                     out.push(Do::SaveSetting);
                 }
-                if button(ui, text::LADDER, text::LADDER_HINT, p.ladder_why) {
+                let b = text::ladder_button(p.rooms[0], p.ladder_why);
+                if button(ui, b.label, b.card, b.why) {
                     out.push(Do::ForceLadder { narrow: false });
                 }
                 let narrow_why = p.ladder_why.or_else(|| p.narrow.map(text::narrow_why));
-                if button(ui, text::NARROW, text::NARROW_HINT, narrow_why) {
+                let b = text::narrow_button(p.rooms[1], narrow_why);
+                if button(ui, b.label, b.card, b.why) {
                     out.push(Do::ForceLadder { narrow: true });
                 }
                 let add_why = (!p.driven).then_some(text::ADD_NO_MACHINE);

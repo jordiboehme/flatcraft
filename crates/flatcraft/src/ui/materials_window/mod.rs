@@ -21,7 +21,8 @@
 //! [`materials::detail`], built again on the same changes. Its buttons
 //! for the job's values (Use this, Lower / Standard / Higher, Save as my
 //! setting) act only while the active step cuts that material on the
-//! window's machine; "Cut a force ladder" on Home makes a new document.
+//! window's machine; "Cut a force ladder" on Home, or with no room on the
+//! mat, makes a new document.
 //!
 //! "New material...", "Make my own copy", Edit..., Delete..., Link to...
 //! and Add a result... open small [`forms`] over the window, one at a
@@ -43,14 +44,17 @@ use flatcraft_engine::materials::{
     self, CutValues, Detail, HiddenPoint, NarrowWhy, Row, RowQuery, Shown,
 };
 use flatcraft_engine::session::Session;
+use flatcraft_engine::test_project::{MatTest, TestRoom};
 use flatcraft_materials::facts::MaterialGroup;
 use flatcraft_materials::mapping::Mapping;
 use serde_json::json;
 
 use self::detail::{JobContext, NotesEdit, Panel};
 use self::list::{Column, Conv, Units};
+use super::LadderIn;
 use super::groups::card;
 use super::icons::{self, Icon};
+use super::materials::{LadderPages, TestCutCache};
 use super::metrics;
 use super::prepare::Snapshot;
 use super::theme::Tokens;
@@ -145,6 +149,9 @@ struct Cache {
     /// The pinned material's details for the graph, while it is not the
     /// selected one.
     pinned: Option<(DetailKey, Option<Detail>)>,
+    /// The pages of the two ladders and where they can go.
+    ladder_pages: LadderPages,
+    rooms: TestCutCache,
 }
 
 /// The selected material's details and what they were built from.
@@ -194,6 +201,12 @@ struct Key {
 }
 
 impl MaterialsWindowState {
+    /// How often the ladders' pages and their room were worked out
+    /// (tests).
+    pub fn room_builds(&self) -> (u64, u64) {
+        (self.cache.ladder_pages.builds, self.cache.rooms.builds)
+    }
+
     /// Opens the window; `select` picks that material and scrolls to it.
     /// The search and the filters are cleared then, so the material shows
     /// in the list and in the detail panel.
@@ -1063,7 +1076,7 @@ fn draw(
     st: &mut MaterialsWindowState,
     f: &Frame,
     job: Option<&JobContext>,
-    ladder_why: Option<&str>,
+    (ladder_why, rooms): (Option<&str>, [TestRoom; 2]),
     t: &Tokens,
 ) -> Vec<Do> {
     let home = job.is_none();
@@ -1204,6 +1217,7 @@ fn draw(
                                 force_range: f.force_range,
                                 job,
                                 ladder_why,
+                                rooms,
                             };
                             egui::ScrollArea::vertical()
                                 .id_salt("flatcraft-materials-detail")
@@ -1347,7 +1361,7 @@ impl FlatCraftApp {
         if !self.ui.materials.open {
             return;
         }
-        let (f, job, ladder_why) = {
+        let (f, job, ladder_why, pages) = {
             let s = lock(&self.session);
             let f = frame(&s, &self.ui.materials);
             refresh(&s, &mut self.ui.materials, &f);
@@ -1358,7 +1372,22 @@ impl FlatCraftApp {
             }
             let job = snap.and_then(|snap| job_context(&s, snap.doc_id, snap.active_step));
             let ladder_why = ladder_why(&s, &f, job.as_ref());
-            (f, job, ladder_why)
+            // The room counts only where a ladder could go otherwise.
+            let shown = self.ui.materials.detail().map(|d| d.material.id.clone());
+            let pages = shown
+                .filter(|_| job.is_some() && ladder_why.is_none())
+                .map(|id| {
+                    let memo = &mut self.ui.materials.cache.ladder_pages;
+                    [false, true].map(|narrow| memo.get(&s, &id, f.machine.as_ref(), narrow))
+                });
+            (f, job, ladder_why, pages)
+        };
+        let rooms = match (snap, pages) {
+            (Some(snap), Some(pages)) => {
+                let settled = !self.ui.prepare.cache.building_for(snap.doc_id);
+                self.ui.materials.cache.rooms.rooms(snap, pages, settled)
+            }
+            _ => [TestRoom::Here; 2],
         };
         let t = self.tokens;
         let asked = draw(
@@ -1366,7 +1395,7 @@ impl FlatCraftApp {
             &mut self.ui.materials,
             &f,
             job.as_ref(),
-            ladder_why.as_deref(),
+            (ladder_why.as_deref(), rooms),
             &t,
         );
         // The form over the window, drawn after it so it is on top.
@@ -1449,20 +1478,28 @@ impl FlatCraftApp {
                 }
                 Do::ForceLadder { narrow } => {
                     let Some((id, name)) = &shown else { continue };
-                    let mut params = json!({ "id": id, "narrow": narrow });
-                    if let Some(m) = &f.machine {
-                        params["machine"] = json!(m.0);
-                    }
-                    // On Home a new untitled document takes it (or the
-                    // empty one that is open).
-                    let doc = match snap {
-                        Some(snap) => Some(snap.doc_id),
-                        None => self.new_project_for(f.machine.as_ref()),
+                    let test = MatTest::Ladder {
+                        material: id.clone(),
+                        machine: f.machine.clone(),
+                        narrow,
                     };
-                    if let Some(doc) = doc
-                        && self.run_on(doc, "materials.force_ladder", params).is_some()
-                    {
-                        actions.push(Action::Info(text::ladder_added(name)));
+                    let i = usize::from(narrow);
+                    let done = match snap {
+                        Some(snap) if rooms[i] == TestRoom::NewProject => self
+                            .test_in_new_project(snap.doc_id, &test)
+                            .then_some(LadderIn::NewProject),
+                        Some(snap) => self.cut_the_ladder(snap.doc_id, &test),
+                        // On Home a new untitled document takes it (or the
+                        // empty one that is open).
+                        None => self
+                            .new_project_for(f.machine.as_ref())
+                            .and_then(|doc| self.cut_the_ladder(doc, &test)),
+                    };
+                    if let Some(done) = done {
+                        // A new project has its own notice.
+                        if done == LadderIn::Document {
+                            actions.push(Action::Info(text::ladder_added(name)));
+                        }
                         self.save_notes(actions);
                         self.ui.materials.close();
                     }

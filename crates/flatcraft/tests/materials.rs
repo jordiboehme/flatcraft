@@ -454,42 +454,22 @@ fn a_pending_test_send_of_another_document_is_dropped() {
     assert!(listed_in(&dir.path().join("output")).is_empty());
 }
 
+/// The button follows the room: without any on this mat it opens a new
+/// project (`tests/test_project.rs`), and it is dimmed only when not even
+/// the empty mat can hold the test.
 #[test]
-fn cut_the_test_is_dimmed_without_room() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    // A square over nearly the whole cutting area leaves no free spot.
-    let id = import_square(&s);
-    s.lock()
-        .unwrap()
-        .execute(
-            "object.scale",
-            json!({ "ids": [id], "width_mm": 270.0, "anchor": "top_left" }),
-            Origin::User,
-        )
-        .unwrap();
-    let mut h = tall(&dir, &s);
-    to_cut(&mut h);
-    let b = h.get_by_role_and_label(Role::Button, materials::TEST_CUT_BUTTON);
-    assert!(b.accesskit_node().is_disabled());
-    b.hover();
-    h.run_plan();
-    h.get_by_label(materials::NO_ROOM);
-    // The engine's refusal, word for word: it names the peel test's page.
-    assert!(materials::NO_ROOM.contains("53 x 28 mm"));
+fn a_mat_too_small_for_the_test_dims_its_button() {
+    use flatcraft_engine::test_project::TestRoom;
+    let card = materials::TEST_CUT_CARD;
+    let here = materials::peel_button(TestRoom::Here, card);
+    assert_eq!((here.label, here.why), (materials::TEST_CUT_BUTTON, None));
+    let new = materials::peel_button(TestRoom::NewProject, card);
+    assert_eq!((new.label, new.why), (materials::TEST_NEW_BUTTON, None));
+    let none = materials::peel_button(TestRoom::Nowhere, card);
     assert_eq!(
-        materials::NO_ROOM,
-        flatcraft_engine::troubleshoot::no_free_spot(
-            "the peel test",
-            flatcraft_engine::patterns::peel_page()
-        )
+        (none.label, none.why),
+        (materials::TEST_CUT_BUTTON, Some(materials::MAT_TOO_SMALL))
     );
-    // Cut the test does nothing on a full mat but say why.
-    let doc = s.lock().unwrap().doc().id();
-    app_mut(&mut h).cut_the_test(doc);
-    h.run_plan();
-    assert!(patterns(&s).is_empty());
-    assert!(app(&h).ui.cut.pending_selected.is_none());
 }
 
 #[test]
@@ -513,7 +493,11 @@ fn the_new_texts_have_no_em_dash() {
         materials::PICKER_HINT,
         materials::NEVER_CUT_TEXT,
         materials::MIRROR_TEXT,
-        materials::NO_ROOM,
+        materials::TEST_NEW_BUTTON,
+        materials::TEST_NEW_CARD,
+        materials::MAT_TOO_SMALL,
+        flatcraft::ui::materials_window::text::LADDER_NEW_HINT,
+        flatcraft::ui::materials_window::text::NARROW_NEW_HINT,
         materials::TEST_CUT_TITLE,
         materials::TEST_CUT_BUTTON,
         materials::TEST_CUT_CARD,
@@ -661,7 +645,8 @@ fn the_new_texts_name_no_brand() {
         materials::PICKER_HINT.into(),
         materials::NEVER_CUT_TEXT.into(),
         materials::MIRROR_TEXT.into(),
-        materials::NO_ROOM.into(),
+        materials::TEST_NEW_CARD.into(),
+        materials::MAT_TOO_SMALL.into(),
         materials::TEST_CUT_TITLE.into(),
         materials::TEST_CUT_BUTTON.into(),
         materials::TEST_CUT_CARD.into(),

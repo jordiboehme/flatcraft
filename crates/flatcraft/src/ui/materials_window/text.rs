@@ -1,6 +1,10 @@
 //! Every card and line text of the Materials window (spec Part 5 and
 //! Part 9 copy, the rest in FlatCraft's voice). No em-dash anywhere.
 
+use flatcraft_engine::test_project::TestRoom;
+
+use crate::ui::inspector::blocks::HintButton;
+
 /// The window's title, the Window menu item and the shortcut row.
 pub const TITLE: &str = "Materials";
 /// The accessible name of the × at the top right.
@@ -231,6 +235,41 @@ pub const LADDER_HINT: &str = "A row of small squares, each pressing a little ha
 pub const NARROW: &str = "Narrow it down";
 pub const NARROW_HINT: &str =
     "One more ladder with smaller steps around the edge that is still fuzzy.";
+/// [`LADDER`] and [`NARROW`] while the mat has no room for the ladder.
+pub const LADDER_NEW: &str = "Ladder in a new project";
+pub const LADDER_NEW_HINT: &str = "This mat has no free spot for the force ladder: a row of small squares, each pressing a little harder. So it goes into a new project with the same machine, mat and material. Load a spare piece there, then press Send: nothing is cut before that. Your design stays open in its tab.";
+pub const NARROW_NEW: &str = "Narrow it in a new project";
+pub const NARROW_NEW_HINT: &str = "This mat has no free spot for one more ladder with smaller steps around the fuzzy edge. So it goes into a new project with the same machine, mat and material. Load a spare piece there, then press Send: nothing is cut before that. Your design stays open in its tab.";
+
+/// The force ladder's button for where it can go; `why` dims it.
+pub fn ladder_button(room: TestRoom, why: Option<&str>) -> HintButton<'_> {
+    either(
+        room,
+        why,
+        (LADDER, LADDER_HINT),
+        (LADDER_NEW, LADDER_NEW_HINT),
+    )
+}
+
+/// "Narrow it down"'s button, the same way.
+pub fn narrow_button(room: TestRoom, why: Option<&str>) -> HintButton<'_> {
+    either(
+        room,
+        why,
+        (NARROW, NARROW_HINT),
+        (NARROW_NEW, NARROW_NEW_HINT),
+    )
+}
+
+fn either<'a>(
+    room: TestRoom,
+    why: Option<&'a str>,
+    here: (&'a str, &'a str),
+    new: (&'a str, &'a str),
+) -> HintButton<'a> {
+    let button = |(label, card)| HintButton { label, card, why };
+    super::super::materials::test_button(room, button(here), button(new))
+}
 pub const ADD_RESULT: &str = "Add a result...";
 pub const ADD_RESULT_HINT: &str =
     "Write down a cut you made on your machine with another app. It counts as your own experience.";
