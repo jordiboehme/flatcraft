@@ -14,6 +14,7 @@ use flatcraft::ui::materials_window::text;
 use flatcraft_core::document::MAX_STEPS;
 use flatcraft_core::test_pattern::PatternTest;
 use flatcraft_engine::session::Origin;
+use flatcraft_engine::test_project::MatTest;
 use flatcraft_mcp::SharedSession;
 use serde_json::{Value, json};
 
@@ -263,6 +264,25 @@ fn a_full_job_never_becomes_a_new_project() {
     click(&mut h, text::LADDER);
     assert_eq!(s.lock().unwrap().docs.len(), 1);
     assert_eq!(toasts(&h), [flatcraft_engine::steps::TOO_MANY]);
+}
+
+/// When the test cannot be added, the reason shows and no project stays.
+#[test]
+fn a_failure_shows_the_reason_and_leaves_no_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    full(&s);
+    let mut h = tall(&dir, &s);
+    to_prepare(&mut h);
+    let before = look(&s, 0);
+    // A preset that went away: the new project is made, the test is not.
+    s.lock().unwrap().doc_mut().document.job.plotter_id = "gone".into();
+    assert!(!app_mut(&mut h).test_in_new_project(before.0, &MatTest::Peel));
+    assert_eq!(toasts(&h), ["no plotter preset with id 'gone'"]);
+    let g = s.lock().unwrap();
+    assert_eq!((g.docs.len(), g.active), (1, 0));
+    assert_eq!(g.doc().id(), before.0);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
 }
 
 fn open_window(h: &mut AppHarness, material: &str) {
