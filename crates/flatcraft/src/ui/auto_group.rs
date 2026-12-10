@@ -24,12 +24,13 @@ use serde_json::json;
 
 use super::Action;
 use super::canvas::{self, CanvasView};
+use super::canvas_snap;
 use super::prepare::{Drag, PrepareState, Snapshot};
 use super::theme::Tokens;
 use super::tools::Act;
 
 /// The hover card of the Auto-arrange group action.
-pub const CARD: &str = "Keeps the selected objects arranged inside a frame you draw. Add, remove or resize one and the others make room, all by themselves. Tetris that plays itself.";
+pub const CARD: &str = "Keeps the selected objects arranged inside a frame you draw. The frame snaps to the grid and to other objects while you draw it. Add, remove or resize one and the others make room, all by themselves. Tetris that plays itself.";
 
 /// What the canvas says while it waits for the frame.
 pub const FRAME_PROMPT: &str =
@@ -50,7 +51,7 @@ pub const GROUP_TITLE: &str = "Auto-arrange group";
 pub const GROUP_CARD: &str = "This group keeps its objects arranged inside its dashed frame. Select it and drag a handle of the frame to give them more or less room.";
 
 /// The hover card of the Auto-copy group action.
-pub const COPY_CARD: &str = "Fills a frame you draw with linked copies of the selected object or group, as many as fit. Resize the frame and copies come and go. Change one and they all follow. A sticker press in a box.";
+pub const COPY_CARD: &str = "Fills a frame you draw with linked copies of the selected object or group, as many as fit. The frame snaps to the grid and to other objects while you draw it. Resize the frame and copies come and go. Change one and they all follow. A sticker press in a box.";
 
 /// What the canvas says while it waits for the frame of an Auto-copy
 /// group.
@@ -108,7 +109,9 @@ pub struct FrameTool {
     /// one unit inside a new group.
     pub group_id: Option<u64>,
     pub suggestion: Rect,
-    /// Where the drag began and where the pointer is now, mm.
+    /// Where the drag began (as pressed, not snapped) and the free corner
+    /// now, snapped, mm. The preview, the guides, the copy badge and the
+    /// made frame all read it.
     pub drag: Option<(Point, Point)>,
     /// It makes an Auto-copy group of `source` instead.
     pub copies: bool,
@@ -177,15 +180,24 @@ pub fn restart(snap: &Snapshot, ids: &[u64], copies: bool) -> Option<FrameTool> 
     }
 }
 
+/// `r` is smaller than the smallest frame either way: a click, no frame.
+pub fn too_small(r: Rect) -> bool {
+    r.width() < MIN_FRAME_MM || r.height() < MIN_FRAME_MM
+}
+
+/// The frame being drawn with the frame tool now; `None` while the tool is
+/// off or waits for the press. Its snap targets stay for the whole drag.
+pub fn drawn_frame(st: &PrepareState) -> Option<Rect> {
+    let tool = st.frame_tool.as_ref()?;
+    let (a, b) = tool.drag?;
+    Some(frame_of_drag(tool, a, b))
+}
+
 /// The frame a drag from `a` to `b` draws: their box, or the suggestion
 /// when it is smaller than [`MIN_FRAME_MM`] either way (a click).
 pub fn frame_of_drag(st: &FrameTool, a: Point, b: Point) -> Rect {
     let r = Rect::from_points(a, b);
-    if r.width() < MIN_FRAME_MM || r.height() < MIN_FRAME_MM {
-        st.suggestion
-    } else {
-        r
-    }
+    if too_small(r) { st.suggestion } else { r }
 }
 
 /// The command the frame tool runs with `frame`: `group.auto_copy` of
@@ -194,7 +206,7 @@ pub fn frame_of_drag(st: &FrameTool, a: Point, b: Point) -> Rect {
 /// smaller than [`MIN_FRAME_MM`] either way counts as a click: the
 /// suggestion.
 pub fn frame_tool_action(st: &FrameTool, frame: Rect) -> Action {
-    let f = if frame.width() < MIN_FRAME_MM || frame.height() < MIN_FRAME_MM {
+    let f = if too_small(frame) {
         st.suggestion
     } else {
         frame
@@ -1222,12 +1234,14 @@ pub fn copy_badge_rect(at: Pos2, size: egui::Vec2, within: egui::Rect) -> egui::
     r.translate(egui::vec2(dx, dy))
 }
 
-/// The pointer while the frame tool waits: a drag draws the frame, a
-/// click takes the suggestion; either makes the group. Nothing else on
-/// the canvas takes the pointer meanwhile.
+/// The pointer while the frame tool waits: a drag draws the frame, its
+/// free corner snapped (`canvas_snap::snap_drawn_frame`), a click takes the
+/// suggestion; either makes the group. Nothing else on the canvas takes
+/// the pointer meanwhile.
 pub fn tool_pointer(
     ui: &egui::Ui,
     resp: &egui::Response,
+    snap: &Snapshot,
     st: &mut PrepareState,
     actions: &mut Vec<Action>,
 ) {
@@ -1245,9 +1259,18 @@ pub fn tool_pointer(
         let mm = to_mm(origin);
         tool.drag = Some((mm, mm));
     }
-    if let (Some((_, cur)), Some(p)) = (tool.drag.as_mut(), resp.interact_pointer_pos()) {
-        *cur = to_mm(p);
+    // Before the release below, so the frame made is the one shown.
+    if let (Some((anchor, _)), Some(p)) = (tool.drag, resp.interact_pointer_pos()) {
+        let members = tool.ids.clone();
+        let mods = ui.input(|i| i.modifiers);
+        let at = canvas_snap::snap_drawn_frame(snap, st, &members, anchor, to_mm(p), mods);
+        if let Some(tool) = st.frame_tool.as_mut() {
+            tool.drag = Some((anchor, at));
+        }
     }
+    let Some(tool) = st.frame_tool.as_ref() else {
+        return;
+    };
     let done = if resp.drag_stopped() {
         tool.drag.map(|(a, b)| Rect::from_points(a, b))
     } else if resp.clicked_by(egui::PointerButton::Primary) {
@@ -1258,6 +1281,7 @@ pub fn tool_pointer(
     if let Some(frame) = done
         && let Some(tool) = st.frame_tool.take()
     {
+        canvas_snap::forget(st);
         actions.push(frame_tool_action(&tool, frame));
     }
 }
