@@ -692,7 +692,9 @@ pub fn frame_drag_rect(start: Rect, handle: usize, current: Point) -> Rect {
     Rect::new(x0, y0, x1, y1)
 }
 
-/// The group and the live frame of a frame resize, if `d` is one.
+/// The group and the live frame of a frame resize, if `d` is one: the
+/// snapped frame of this frame, else the pointer's. The preview, the
+/// guides and the release all read it, so the drop is what was shown.
 pub fn live_frame(d: &Drag) -> Option<(u64, Rect)> {
     match d {
         Drag::FrameSize {
@@ -700,8 +702,12 @@ pub fn live_frame(d: &Drag) -> Option<(u64, Rect)> {
             handle,
             start,
             current,
+            snapped,
             ..
-        } => Some((*group, frame_drag_rect(*start, *handle, *current))),
+        } => Some((
+            *group,
+            snapped.unwrap_or_else(|| frame_drag_rect(*start, *handle, *current)),
+        )),
         _ => None,
     }
 }

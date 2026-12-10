@@ -160,10 +160,11 @@ pub enum Drag {
         /// pointer's.
         snapped: Option<f64>,
     },
-    /// A handle of the frame of one Auto-arrange group selected whole:
-    /// the edges it holds follow the pointer freely (see
-    /// `auto_group::frame_drag_rect`); the members show at their preview
-    /// places, and the release sends one `group.set_auto_arrange`.
+    /// A handle of the frame of one Auto-arrange or Auto-copy group
+    /// selected whole: the edges it holds follow the pointer (see
+    /// `auto_group::frame_drag_rect`), snapped like a side or corner
+    /// handle; the members show at their preview places, and the release
+    /// sends one `group.set_auto_arrange` (`group.set_auto_copy`).
     FrameSize {
         doc_id: u64,
         group: u64,
@@ -172,6 +173,10 @@ pub enum Drag {
         /// The frame when the drag began.
         start: kurbo::Rect,
         current: kurbo::Point,
+        /// The snapped frame of this frame (see
+        /// `canvas_snap::snap_frame_drag`), used instead of the
+        /// pointer's.
+        snapped: Option<kurbo::Rect>,
     },
     /// A point handle of one bridge selected on its own: point `index`
     /// follows the pointer (snapped as the Bridge tool snaps), and the
