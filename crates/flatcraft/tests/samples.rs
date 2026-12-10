@@ -1214,6 +1214,9 @@ fn differs(a: &serde_json::Value, b: &serde_json::Value, at: &str) -> Option<Str
                 None => Some(format!("{at}.{k} is missing")),
             })
         }
+        // A source's file name is the hash of its text; the texts are
+        // compared on their own.
+        _ if at.ends_with(".Svg.file") => None,
         _ => (a != b).then(|| format!("{at} differs")),
     }
 }
@@ -1230,12 +1233,79 @@ fn the_bundled_samples_are_the_designs_of_this_file() {
     for sample in &SAMPLES {
         let (_dir, s) = build(sample.id);
         let doc = s.lock().unwrap().doc().document.clone();
-        let value = flatcraft_core::project::to_value(&doc).unwrap();
-        let bundled = project_json(sample);
-        if let Some(d) = differs(&value, &bundled, sample.id) {
+        let ours = flatcraft_core::project::to_archive(&doc, None).unwrap();
+        let bundled = flatcraft_core::project::Archive::from_bytes(sample.bytes).unwrap();
+        if let Some(d) = differs(&ours.project, &bundled.project, sample.id) {
             panic!("{d}: run regenerate_samples");
         }
+        // A source file is named by the hash of its text, and the last
+        // written digit of a coordinate (sin, cos, font outlines) can differ
+        // between the maths libraries of two systems. So the texts are
+        // compared, with numbers within 0.002.
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        svg_files(&ours.project, &mut a);
+        svg_files(&bundled.project, &mut b);
+        assert_eq!(a.len(), b.len(), "{}: sources", sample.id);
+        for (x, y) in a.iter().zip(&b) {
+            let x = std::str::from_utf8(&ours.sources[x]).unwrap();
+            let y = std::str::from_utf8(&bundled.sources[y]).unwrap();
+            assert!(
+                same_svg(x, y),
+                "{}: {x} differs from {y}: run regenerate_samples",
+                sample.id
+            );
+        }
     }
+}
+
+/// Every `Svg.file` in a project.json, in order.
+fn svg_files(v: &serde_json::Value, out: &mut Vec<String>) {
+    use serde_json::Value;
+    match v {
+        Value::Object(m) => {
+            if let Some(Value::String(f)) = m.get("Svg").and_then(|s| s.get("file")) {
+                out.push(f.clone());
+            }
+            m.values().for_each(|x| svg_files(x, out));
+        }
+        Value::Array(a) => a.iter().for_each(|x| svg_files(x, out)),
+        _ => {}
+    }
+}
+
+/// Two SVG texts are the same, numbers within 0.002.
+fn same_svg(a: &str, b: &str) -> bool {
+    fn parts(s: &str) -> Vec<Result<f64, String>> {
+        let mut out: Vec<Result<f64, String>> = Vec::new();
+        let mut rest = s;
+        while !rest.is_empty() {
+            let n = rest
+                .char_indices()
+                .take_while(|&(i, c)| c.is_ascii_digit() || c == '.' || (i == 0 && c == '-'))
+                .count();
+            if n > 0
+                && let Ok(x) = rest[..n].parse::<f64>()
+            {
+                out.push(Ok(x));
+                rest = &rest[n..];
+                continue;
+            }
+            let c = rest.chars().next().unwrap();
+            match out.last_mut() {
+                Some(Err(t)) => t.push(c),
+                _ => out.push(Err(c.to_string())),
+            }
+            rest = &rest[c.len_utf8()..];
+        }
+        out
+    }
+    let (a, b) = (parts(a), parts(b));
+    a.len() == b.len()
+        && a.iter().zip(&b).all(|(x, y)| match (x, y) {
+            (Ok(x), Ok(y)) => (x - y).abs() <= 0.002,
+            (Err(x), Err(y)) => x == y,
+            _ => false,
+        })
 }
 
 #[test]
