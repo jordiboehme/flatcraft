@@ -31,7 +31,7 @@ usvg = "=0.50.0"
 # Text shaping, glyph outlines and right-to-left lines. They move together
 # with usvg, which uses the same versions.
 harfrust = "=0.15.0"
-skrifa = { version = "=0.49.0", default-features = false, features = ["std"] }
+skrifa = { version = "=0.50.0", default-features = false, features = ["std"] }
 unicode-bidi = "=0.3.18"
 resvg = "=0.50.0"
 tiny-skia = "=0.12.0"
