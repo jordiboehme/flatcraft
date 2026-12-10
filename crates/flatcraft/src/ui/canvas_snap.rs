@@ -252,6 +252,7 @@ pub fn snaps(drag: Option<&Drag>) -> bool {
             Drag::Move { .. }
                 | Drag::Scale { .. }
                 | Drag::PatternSize { .. }
+                | Drag::FrameSize { .. }
                 | Drag::BridgePoint { .. }
                 | Drag::LineEnd { .. }
         )
@@ -339,8 +340,9 @@ pub fn snap_move_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Modifi
 /// moves both axes, a side its own, and both when the shape is kept; the
 /// Keep rule of the drag (not equal factors) says whether both factors
 /// stay one. Linked copies of the dragged objects are no targets, since
-/// they scale along. Writes the drag's `snapped` and this frame's lines;
-/// while snapping is not active, neither.
+/// they scale along. A snap past the size limits of the texts in it is
+/// refused. Writes the drag's `snapped` and this frame's lines; while
+/// snapping is not active, neither.
 pub fn snap_scale_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Modifiers) {
     if no_snap_inside(st) {
         return;
@@ -373,11 +375,22 @@ pub fn snap_scale_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Modif
         min_factor: canvas::MIN_FACTOR,
     };
     let ids = ids.clone();
+    let limits = match d {
+        Drag::Scale { limits, .. } => *limits,
+        _ => None,
+    };
     // Built on the first frame, even with the key held (see `snap_move_drag`).
     let cache = st.snapping.on.then(|| index(snap, st, &ids, true));
     let result = cache
         .filter(|_| active(st, mods))
         .and_then(|c| snapping::snap_resize(&r, &frame_scene(snap, st, &c.index)));
+    // A snap past the size limits of the texts is refused, guide and all:
+    // the box stops at the limit (`canvas::drag_stretch`) and would not
+    // meet the line.
+    let result = result.filter(|s| {
+        let uniform = (s.fx - s.fy).abs() < 1e-12;
+        !uniform || limits.is_none_or(|(lo, hi)| (lo..=hi).contains(&s.fx))
+    });
     if let Some(Drag::Scale { snapped, .. }) = &mut st.drag {
         *snapped = result.as_ref().map(|s| (s.fx, s.fy));
     }
@@ -440,6 +453,83 @@ pub fn snap_pattern_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Mod
     let result = result.filter(|s| (min..=max).contains(&size_of(s)));
     if let Some(Drag::PatternSize { snapped, .. }) = &mut st.drag {
         *snapped = result.as_ref().map(size_of);
+    }
+    st.snap_matches = result.map_or_else(Vec::new, |s| one_per_line(s.matches.iter()));
+}
+
+/// Snaps a handle drag of the frame of an Auto-arrange or Auto-copy
+/// group for this frame: the edges the handle holds (a corner both axes,
+/// a side its own), to the lines of a move and to matching sizes, like a
+/// handle drag without Keep aspect. The members arrange again inside, so
+/// none of them is a target. A snap that would make the frame smaller
+/// than the smallest frame is refused, guide and all. Writes the drag's
+/// `snapped` frame and this frame's lines; while snapping is not active,
+/// neither.
+pub fn snap_frame_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Modifiers) {
+    let Some(Drag::FrameSize {
+        group,
+        handle,
+        start,
+        current,
+        ..
+    }) = &st.drag
+    else {
+        return;
+    };
+    let (group, handle, start) = (*group, *handle, *start);
+    let raw = super::auto_group::frame_drag_rect(start, handle, *current);
+    let (w, h) = (start.width(), start.height());
+    let moves_x = matches!(handle, 0..=3 | 5 | 7) && w > 1e-9;
+    let moves_y = matches!(handle, 0..=3 | 4 | 6) && h > 1e-9;
+    // The fixed side of each axis: the one the handle does not hold.
+    let anchor = kurbo::Point::new(
+        if matches!(handle, 0 | 3 | 7) {
+            start.x1
+        } else {
+            start.x0
+        },
+        if matches!(handle, 0 | 1 | 4) {
+            start.y1
+        } else {
+            start.y0
+        },
+    );
+    let members = snap.leaves_of(group);
+    // The members keep their size: linked copies outside the group stay
+    // where they are, so they count (not a resize of the members).
+    let cache = (st.snapping.on && (moves_x || moves_y)).then(|| index(snap, st, &members, false));
+    let r = Resize {
+        start,
+        anchor,
+        fx: if moves_x { raw.width() / w } else { 1.0 },
+        fy: if moves_y { raw.height() / h } else { 1.0 },
+        uniform: false,
+        centre: false,
+        moves_x,
+        moves_y,
+        min_factor: f64::MIN_POSITIVE,
+    };
+    let result = cache
+        .filter(|_| active(st, mods))
+        .and_then(|c| snapping::snap_resize(&r, &frame_scene(snap, st, &c.index)));
+    let frame_of = |s: &snapping::ResizeSnap| {
+        let along = |a: f64, e: f64, f: f64| a + f * (e - a);
+        kurbo::Rect::new(
+            along(anchor.x, start.x0, s.fx),
+            along(anchor.y, start.y0, s.fy),
+            along(anchor.x, start.x1, s.fx),
+            along(anchor.y, start.y1, s.fy),
+        )
+        .abs()
+    };
+    // The smallest frame the command takes, as the pointer's frame keeps it.
+    let min = flatcraft_core::auto_arrange::MIN_FRAME_MM - 1e-9;
+    let result = result.filter(|s| {
+        let f = frame_of(s);
+        f.width() >= min && f.height() >= min
+    });
+    if let Some(Drag::FrameSize { snapped, .. }) = &mut st.drag {
+        *snapped = result.as_ref().map(frame_of);
     }
     st.snap_matches = result.map_or_else(Vec::new, |s| one_per_line(s.matches.iter()));
 }

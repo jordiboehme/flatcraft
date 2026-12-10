@@ -2759,6 +2759,7 @@ fn a_hidden_source_shows_the_plain_preview_and_no_badge() {
         handle: 5,
         start: COPY_FRAME,
         current: kurbo::Point::new(240.0, 40.0),
+        snapped: None,
     });
     let sn = snap(&mut h);
     let (_, live, arranged) = sn.frame_preview.clone().expect("a preview");

@@ -287,6 +287,15 @@ pub(crate) fn drag_box(snap: &Snapshot, ids: &[u64]) -> Option<kurbo::Rect> {
 }
 
 /// The hover card of a side handle of a test pattern (the spec's text).
+/// What the cards of a test pattern's side and of an auto group's frame
+/// handle add: the dragged edges snap, and how to place them freely.
+pub static SNAPPING_HANDLE_NOTE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "The edges you drag snap to the grid and to other objects. {}",
+        super::help::suspend_sentence(super::help::Os::CURRENT)
+    )
+});
+
 pub const PATTERN_HANDLE_CARD: &str = "Drag to fit your piece. The tests keep their size and rearrange to use the least material; the other side follows.";
 
 /// The live page of a [`Drag::PatternSize`] on the mat (mm), the opposite
@@ -3031,14 +3040,22 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
         }
     };
     let (title, card, why) = match hit {
-        Hit::Handle(_) if grips(snap) == Grips::Sides => ("Side handle", PATTERN_HANDLE_CARD, None),
-        Hit::Handle(i) if grips(snap) == Grips::Frame => {
-            let ids: Vec<u64> = snap.selection.iter().copied().collect();
-            let card = auto_group::whole_alone(snap, &ids)
-                .map_or(auto_group::FRAME_HANDLE_CARD, |g| {
-                    auto_group::group_texts(snap, g).2
-                });
-            (corner(i), card, None)
+        // These handles snap like a resize: their cards say how not to.
+        Hit::Handle(i) if matches!(grips(snap), Grips::Sides | Grips::Frame) => {
+            let (title, card) = if grips(snap) == Grips::Sides {
+                ("Side handle", PATTERN_HANDLE_CARD)
+            } else {
+                let ids: Vec<u64> = snap.selection.iter().copied().collect();
+                let card = auto_group::whole_alone(snap, &ids)
+                    .map_or(auto_group::FRAME_HANDLE_CARD, |g| {
+                        auto_group::group_texts(snap, g).2
+                    });
+                (corner(i), card)
+            };
+            let card = format!("{card} {}", SNAPPING_HANDLE_NOTE.as_str());
+            let above = matches!(i, 0 | 1 | 4);
+            super::groups::card_at_pointer(resp, title, &card, None, above);
+            return;
         }
         Hit::Handle(i) if grips(snap) == Grips::Refused => (
             corner(i),
@@ -3616,6 +3633,7 @@ fn pointer(
                         handle: i,
                         start: b,
                         current: handle_points(b)[i],
+                        snapped: None,
                     })
                 }
                 Hit::Handle(i) if grips(snap) == Grips::Sides => {
@@ -3753,6 +3771,7 @@ fn pointer(
     // After Shift and Option, so the snap sees this frame's stretch.
     canvas_snap::snap_scale_drag(snap, st, mods);
     canvas_snap::snap_pattern_drag(snap, st, mods);
+    canvas_snap::snap_frame_drag(snap, st, mods);
     if let Some(
         Drag::Scale { handle, .. }
         | Drag::PatternSize { handle, .. }

@@ -1836,3 +1836,280 @@ fn cmd_still_picks_inside_a_group() {
     h.run_plan();
     assert_eq!(selection(&s), vec![b]);
 }
+
+// ------------------------------------------------- frames of auto groups
+
+/// Makes an Auto-copy group of `id` (`copy`) or an Auto-arrange group of
+/// `ids` with `frame`, nothing selected: its id.
+fn auto_group(s: &SharedSession, ids: &[u64], frame: kurbo::Rect, copy: bool) -> u64 {
+    let f = json!({ "x": frame.x0, "y": frame.y0, "w": frame.width(), "h": frame.height() });
+    let (id, params) = if copy {
+        ("group.auto_copy", json!({ "id": ids[0], "frame": f }))
+    } else {
+        ("group.auto_arrange", json!({ "ids": ids, "frame": f }))
+    };
+    let r = s.lock().unwrap().execute(id, params, Origin::User).unwrap();
+    run(s, "object.select", json!({ "ids": [] }));
+    r["group_id"].as_u64().unwrap()
+}
+
+/// The frame of auto group `g`.
+fn frame_of(s: &SharedSession, g: u64) -> kurbo::Rect {
+    s.lock()
+        .unwrap()
+        .doc()
+        .document
+        .groups
+        .iter()
+        .find(|n| n.id.0 == g)
+        .and_then(|n| n.auto_arrange.as_ref())
+        .map(|a| a.frame)
+        .unwrap()
+}
+
+/// Selects group `g` whole.
+fn select_whole(s: &SharedSession, g: u64) {
+    let leaves: Vec<u64> = s
+        .lock()
+        .unwrap()
+        .doc()
+        .document
+        .tree()
+        .leaves_of(ObjectId(g))
+        .into_iter()
+        .map(|l| l.0)
+        .collect();
+    select(s, &leaves);
+}
+
+/// The live frame of the frame resize in progress.
+fn live_frame(h: &AppHarness) -> kurbo::Rect {
+    let d = app(h).ui.prepare.drag.as_ref().expect("a frame resize");
+    flatcraft::ui::auto_group::live_frame(d)
+        .expect("a frame resize")
+        .1
+}
+
+const COPY_FRAME: kurbo::Rect = kurbo::Rect::new(10.0, 10.0, 125.0, 70.0);
+
+/// An Auto-copy group of the square in [`COPY_FRAME`], selected whole,
+/// and the rig around the frame.
+fn copy_rig(
+    dir: &tempfile::TempDir,
+    frame: kurbo::Rect,
+) -> (SharedSession, u64, AppHarness, CanvasView) {
+    let s = session(dir);
+    let g = auto_group(&s, &[import_square(&s)], frame, true);
+    select_whole(&s, g);
+    let (h, v) = rig(dir, s.clone(), kurbo::Point::new(75.0, 40.0));
+    (s, g, h, v)
+}
+
+#[test]
+fn one_handle_of_an_auto_copy_frame_snaps_its_width() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, g, mut h, v) = copy_rig(&dir, COPY_FRAME);
+    only(&mut h, Targets { grid: true, ..NONE });
+    // The right side to 138.5 mm: the grid line at 140 takes it.
+    drag(
+        &mut h,
+        mm(&v, COPY_FRAME.x1, 40.0),
+        mm(&v, 138.5, 40.0),
+        Modifiers::NONE,
+    );
+    let f = frame_of(&s, g);
+    assert!(
+        near(f.x1, 140.0) && near(f.x0, 10.0) && near(f.y0, 10.0) && near(f.y1, 70.0),
+        "{f:?}"
+    );
+}
+
+#[test]
+fn a_corner_of_an_auto_arrange_frame_snaps_both_edges() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let frame = kurbo::Rect::new(10.0, 10.0, 150.0, 90.0);
+    let g = auto_group(&s, &[import_square(&s)], frame, false);
+    select_whole(&s, g);
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(80.0, 50.0));
+    only(&mut h, Targets { grid: true, ..NONE });
+    drag(
+        &mut h,
+        mm(&v, 150.0, 90.0),
+        mm(&v, 158.5, 101.5),
+        Modifiers::NONE,
+    );
+    let f = frame_of(&s, g);
+    assert!(
+        near(f.x1, 160.0) && near(f.y1, 100.0) && near(f.x0, 10.0) && near(f.y0, 10.0),
+        "{f:?}"
+    );
+}
+
+#[test]
+fn a_frame_resize_shows_its_guide_and_drops_what_it_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, g, mut h, v) = copy_rig(&dir, COPY_FRAME);
+    snapping_on(&mut h);
+    drag_to(&mut h, mm(&v, COPY_FRAME.x1, 40.0), mm(&v, 138.5, 40.0));
+    let live = live_frame(&h);
+    assert!(near(live.x1, 140.0), "the preview snaps: {live:?}");
+    let x = v.mm_to_screen(kurbo::Point::new(140.0, 0.0)).x;
+    assert!(
+        upright_at(&teal_lines(&mut h), x),
+        "a vertical guide at x = 140 mm"
+    );
+    drop_at(&mut h, mm(&v, 138.5, 40.0));
+    common::wait_for_workers(&mut h);
+    assert_eq!(frame_of(&s, g), live, "the drop is the preview");
+    assert!(app(&h).ui.prepare.snap_matches.is_empty());
+}
+
+#[test]
+fn a_frame_resize_with_the_key_held_does_not_snap() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, g, mut h, v) = copy_rig(&dir, COPY_FRAME);
+    snapping_on(&mut h);
+    drag(
+        &mut h,
+        mm(&v, COPY_FRAME.x1, 40.0),
+        mm(&v, 138.5, 40.0),
+        suspend(),
+    );
+    let f = frame_of(&s, g);
+    assert!(near(f.x1, 138.5), "{f:?}");
+}
+
+#[test]
+fn the_members_of_a_resized_frame_are_no_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let frame = kurbo::Rect::new(10.0, 10.0, 150.0, 90.0);
+    let member = import_square(&s);
+    let g = auto_group(&s, &[member], frame, false);
+    let m = bounds(&s, member);
+    // An object below the frame, its left edge 2.5 mm right of the
+    // member's right edge.
+    let other = square_moved(&s, 0.0, 100.0);
+    let o = bounds(&s, other);
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [other], "dx_mm": m.x1 + 2.5 - o.x0, "dy_mm": 0.0 }),
+    );
+    select_whole(&s, g);
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(80.0, 70.0));
+    only(
+        &mut h,
+        Targets {
+            object_edges: true,
+            ..NONE
+        },
+    );
+    // The right side 1 mm from the member's edge, 1.5 mm from the
+    // other's: the member moves with the frame, so the other takes it.
+    drag(
+        &mut h,
+        mm(&v, frame.x1, 50.0),
+        mm(&v, m.x1 + 1.0, 50.0),
+        Modifiers::NONE,
+    );
+    let f = frame_of(&s, g);
+    assert!(near(f.x1, m.x1 + 2.5), "{f:?} member {m:?}");
+}
+
+#[test]
+fn a_frame_snap_below_the_smallest_frame_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let frame = kurbo::Rect::new(9.5, 10.0, 125.0, 70.0);
+    let (_s, _g, mut h, v) = copy_rig(&dir, frame);
+    only(&mut h, Targets { grid: true, ..NONE });
+    // Past the left side: the frame stops 1 mm wide at 10.5, and the grid
+    // line at 10 would make it 0.5 mm.
+    drag_to(&mut h, mm(&v, frame.x1, 40.0), mm(&v, 5.0, 40.0));
+    let live = live_frame(&h);
+    assert!(near(live.x1, 10.5), "{live:?}");
+    assert!(app(&h).ui.prepare.snap_matches.is_empty());
+}
+
+#[test]
+fn the_frame_handle_card_says_it_snaps() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, _g, mut h, v) = copy_rig(&dir, COPY_FRAME);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    common::wait_for_workers(&mut h);
+    h.hover_at(mm(&v, COPY_FRAME.x1, 40.0));
+    h.run_plan();
+    h.run_plan();
+    let note = flatcraft::ui::canvas::SNAPPING_HANDLE_NOTE.as_str();
+    assert!(!note.contains('\u{2014}'));
+    for text in [flatcraft::ui::auto_group::COPY_FRAME_HANDLE_CARD, note] {
+        assert!(
+            h.query_all_by_label_contains(text).next().is_some(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_text_resize_does_not_snap_past_its_size_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    s.lock()
+        .unwrap()
+        .set_fonts(flatcraft_import::text::testing::fixed_library());
+    // A 2 mm text: a handle drag may halve it at most (1 mm).
+    let text = s
+        .lock()
+        .unwrap()
+        .execute(
+            "object.text",
+            json!({ "text": "Hi", "at": { "x": 50.0, "y": 40.0 }, "size_mm": 2.0 }),
+            Origin::User,
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let t = bounds(&s, text);
+    // A square below it, its left edge where 0.4 of the text's width
+    // would end: a snap there would go below the limit.
+    let line = t.x0 + 0.4 * t.width();
+    let other = import_square(&s);
+    let o = bounds(&s, other);
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [other], "dx_mm": line - o.x0, "dy_mm": t.y1 + 1.0 - o.y0 }),
+    );
+    run(&s, "object.select", json!({ "ids": [text] }));
+    let (mut h, _) = rig(&dir, s.clone(), t.center());
+    let v = set_zoom(&mut h, 40.0, t.center());
+    only(
+        &mut h,
+        Targets {
+            object_edges: true,
+            ..NONE
+        },
+    );
+    // The right side's handle to just past the square's edge.
+    drag_to(
+        &mut h,
+        mm(&v, t.x1, t.center().y),
+        mm(&v, line + 0.05, t.center().y),
+    );
+    assert!(
+        matches!(
+            app(&h).ui.prepare.drag,
+            Some(flatcraft::ui::prepare::Drag::Scale { .. })
+        ),
+        "a handle drag"
+    );
+    assert!(
+        app(&h).ui.prepare.snap_matches.is_empty(),
+        "no guide the text cannot reach"
+    );
+    drop_at(&mut h, mm(&v, line + 0.05, t.center().y));
+    let b = bounds(&s, text);
+    assert!(near(b.width(), t.width() * 0.5), "{b:?} from {t:?}");
+}
