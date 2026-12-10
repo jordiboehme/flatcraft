@@ -180,7 +180,7 @@ pub enum PrepareKey {
     RotateOnCorner,
     /// Held while rotating: the angle snaps to 15 degree steps.
     SnapAngle,
-    /// Held while moving or resizing: no snapping, for as long as it is held.
+    /// Held while moving, resizing or drawing: no snapping, for as long as it is held.
     SuspendSnap,
     /// The Select tool: a drag on the empty canvas draws a selection box.
     SelectTool,
@@ -1005,7 +1005,7 @@ pub const SHORTCUTS: [Shortcut; 77] = [
         PrepareKey::SnapAngle,
     ),
     while_dragging(
-        "While moving or resizing: hold to place freely, without snapping",
+        "While moving, resizing or drawing a shape or a frame: hold to place freely, without snapping",
         PrepareKey::SuspendSnap,
     ),
     while_dragging(

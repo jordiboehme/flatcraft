@@ -2296,8 +2296,28 @@ fn a_drawn_frame_takes_no_snap_that_makes_it_too_small_or_turns_it_over() {
 }
 
 #[test]
+fn the_copy_badge_counts_the_snapped_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, mut h, v) = frame_rig(&dir);
+    only(&mut h, Targets { grid: true, ..NONE });
+    start_frame(&mut h, &s, &[id], true);
+    // Three squares with their gaps take 160 mm: the pointer's frame is
+    // 159.8 mm wide, the one snapped to the grid line at 180 is 161.5 mm.
+    let to = mm(&v, 178.3, 101.5);
+    drag_to(&mut h, mm(&v, 18.5, 18.5), to);
+    h.run_plan();
+    assert!(
+        painted_texts(&h).iter().any(|t| t == "3 copies"),
+        "{:?}",
+        painted_texts(&h)
+    );
+    drop_at(&mut h, to);
+    assert!(near(made_frame(&mut h, &s).x1, 180.0));
+}
+
+#[test]
 fn a_cancelled_frame_leaves_no_guides_and_no_targets() {
-    for how in ["escape", "selection", "document"] {
+    for how in ["escape", "tool", "selection", "document"] {
         let dir = tempfile::tempdir().unwrap();
         let (s, id, mut h, v) = frame_rig(&dir);
         snapping_on(&mut h);
@@ -2307,6 +2327,7 @@ fn a_cancelled_frame_leaves_no_guides_and_no_targets() {
         assert!(!app(&h).ui.prepare.snap_matches.is_empty(), "it snaps");
         match how {
             "escape" => h.key_press(egui::Key::Escape),
+            "tool" => h.key_press(egui::Key::R),
             "selection" => run(&s, "object.select", json!({ "ids": [] })),
             _ => run(&s, "document.new", json!({})),
         }
