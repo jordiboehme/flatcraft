@@ -105,6 +105,8 @@ None of these values was checked on a real cut yet. Glitter and flock iron-on ar
 
 The "Start with a test cut" hint shows for every material that has no cut in the cut log on this computer. Any send counts, a file export too.
 
+Its buttons put the peel test or a force ladder on a free spot of the mat. When the mat has no room for one, its button says "Test in a new project" or "Ladder in a new project". The new project has the same machine, mat and material, and the peel test also takes the step's own speed, force, passes and blade setting. A ladder project holds the ladder alone, as its only step. Nothing is cut by itself there: load a spare piece, then press Send. The design stays open in its tab. Once you rate the ladder, FlatCraft's suggestion follows, and a step of the design that cuts with the suggestion uses the new values. Your setting, or values you set by hand, stay as they are.
+
 Each type also carries one or two tips (which side goes up, how to weed). The picker shows them when you hover a material, and the Job card shows them under "Material tips". Your own notes on a material stay separate and are never overwritten.
 
 ## Per material

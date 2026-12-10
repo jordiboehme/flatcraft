@@ -381,7 +381,7 @@ pub fn free_spot_for(
     crate::placement::free_spot(area, taken, size, FREE_SPOT_GAP_MM)
 }
 
-fn cutting_area(
+pub(crate) fn cutting_area(
     plotter: &flatcraft_device::PlotterProfile,
     job: &flatcraft_core::document::JobSettings,
 ) -> Option<Rect> {

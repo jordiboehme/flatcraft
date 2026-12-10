@@ -12,6 +12,8 @@
 use crate::ui::metrics;
 use egui::{RichText, Ui};
 use flatcraft_engine::cutlog::CutEntry;
+use flatcraft_engine::patterns::peel_page;
+use flatcraft_engine::test_project::{TestRoom, room_for};
 use flatcraft_engine::troubleshoot::{self, Check, Checklist, Item, Symptom};
 
 use super::Action;
@@ -45,6 +47,8 @@ pub struct TroubleshootState {
     pub symptom: Option<Symptom>,
     /// The list shown, and what it was made from.
     cache: Option<(Key, Checklist)>,
+    /// Where the peel test of that list can go.
+    peel: Option<TestRoom>,
     builds: usize,
 }
 
@@ -121,6 +125,21 @@ impl TroubleshootState {
                 material: snap.material.clone(),
                 last_good: snap.last_good.clone(),
             };
+            // The list says whether the mat has room; without it, only a
+            // new project may have.
+            self.peel = list
+                .items
+                .iter()
+                .find(|i| i.check == Check::TestCut)
+                .map(|i| match i.blocked.is_empty() {
+                    true => TestRoom::Here,
+                    false => room_for(
+                        &input.plotter,
+                        &input.job,
+                        &input.taken_boxes(),
+                        peel_page(),
+                    ),
+                });
             self.builds += 1;
             self.cache = Some((key, list));
         }
@@ -172,6 +191,9 @@ pub fn show(
             }
             let doc_id = snap.doc_id;
             let material = snap.step().material_id.clone();
+            // Made first, so the room belongs to this list.
+            st.checklist(snap);
+            let peel = st.peel.unwrap_or(TestRoom::Here);
             let Some(list) = st.checklist(snap) else {
                 return;
             };
@@ -186,7 +208,7 @@ pub fn show(
                         if n > 0 {
                             ui.add_space(metrics::SPACE_8);
                         }
-                        if item_row(ui, n + 1, it, list, (doc_id, &material), t, actions) {
+                        if item_row(ui, n + 1, it, list, (doc_id, &material, peel), t, actions) {
                             close = true;
                         }
                     }
@@ -209,7 +231,7 @@ fn item_row(
     number: usize,
     it: &Item,
     list: &Checklist,
-    (doc_id, material): (u64, &str),
+    (doc_id, material, peel): (u64, &str, TestRoom),
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) -> bool {
@@ -249,14 +271,13 @@ fn item_row(
     ui.horizontal_wrapped(|ui| {
         // The test cut item's fix adds the peel test; in the window its
         // button is Cut the test, which also sends it, like the test cut
-        // card's.
+        // card's, or Test in a new project without room.
         if it.check == Check::TestCut {
-            let label = super::materials::TEST_CUT_BUTTON;
-            let why = it.blocked.first().map(|b| b.reason.as_str());
-            let r = ui.add_enabled(why.is_none(), egui::Button::new(label));
-            card(&r, label, TEST_CUT_CARD, why, false);
+            let b = super::materials::peel_button(peel, TEST_CUT_CARD);
+            let r = ui.add_enabled(b.why.is_none(), egui::Button::new(b.label));
+            card(&r, b.label, b.card, b.why, false);
             if r.clicked() {
-                actions.push(Action::CutTheTest { doc_id });
+                actions.push(super::materials::peel_action(peel, doc_id));
                 leave = true;
             }
             return;

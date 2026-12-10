@@ -179,6 +179,15 @@ pub fn peel_page() -> kurbo::Vec2 {
     f.for_height(f.min_height()).page
 }
 
+/// Whether `pattern` is nothing but a test cut: the peel test or the force
+/// ladder alone.
+pub fn is_test_cut(pattern: &flatcraft_core::test_pattern::TestPattern) -> bool {
+    use flatcraft_core::test_pattern::PatternTest;
+    pattern.tests.len() == 1
+        && (pattern.tests.contains(&PatternTest::Peel)
+            || pattern.tests.contains(&PatternTest::ForceLadder))
+}
+
 /// Whether an object (shown, cut, holding `pattern`) already brings the
 /// peel test: a test pattern with Peel on. Then the document has its test
 /// cut already, so nothing offers another one. `cut` is whether the object
