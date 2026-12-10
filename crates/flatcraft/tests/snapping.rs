@@ -2053,3 +2053,65 @@ fn the_frame_handle_card_says_it_snaps() {
         );
     }
 }
+
+#[test]
+fn a_text_resize_does_not_snap_past_its_size_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    s.lock()
+        .unwrap()
+        .set_fonts(flatcraft_import::text::testing::fixed_library());
+    // A 2 mm text: a handle drag may halve it at most (1 mm).
+    let text = s
+        .lock()
+        .unwrap()
+        .execute(
+            "object.text",
+            json!({ "text": "Hi", "at": { "x": 50.0, "y": 40.0 }, "size_mm": 2.0 }),
+            Origin::User,
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let t = bounds(&s, text);
+    // A square below it, its left edge where 0.4 of the text's width
+    // would end: a snap there would go below the limit.
+    let line = t.x0 + 0.4 * t.width();
+    let other = import_square(&s);
+    let o = bounds(&s, other);
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [other], "dx_mm": line - o.x0, "dy_mm": t.y1 + 1.0 - o.y0 }),
+    );
+    run(&s, "object.select", json!({ "ids": [text] }));
+    let (mut h, _) = rig(&dir, s.clone(), t.center());
+    let v = set_zoom(&mut h, 40.0, t.center());
+    only(
+        &mut h,
+        Targets {
+            object_edges: true,
+            ..NONE
+        },
+    );
+    // The right side's handle to just past the square's edge.
+    drag_to(
+        &mut h,
+        mm(&v, t.x1, t.center().y),
+        mm(&v, line + 0.05, t.center().y),
+    );
+    assert!(
+        matches!(
+            app(&h).ui.prepare.drag,
+            Some(flatcraft::ui::prepare::Drag::Scale { .. })
+        ),
+        "a handle drag"
+    );
+    assert!(
+        app(&h).ui.prepare.snap_matches.is_empty(),
+        "no guide the text cannot reach"
+    );
+    drop_at(&mut h, mm(&v, line + 0.05, t.center().y));
+    let b = bounds(&s, text);
+    assert!(near(b.width(), t.width() * 0.5), "{b:?} from {t:?}");
+}

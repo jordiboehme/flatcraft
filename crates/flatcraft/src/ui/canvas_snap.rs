@@ -340,8 +340,9 @@ pub fn snap_move_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Modifi
 /// moves both axes, a side its own, and both when the shape is kept; the
 /// Keep rule of the drag (not equal factors) says whether both factors
 /// stay one. Linked copies of the dragged objects are no targets, since
-/// they scale along. Writes the drag's `snapped` and this frame's lines;
-/// while snapping is not active, neither.
+/// they scale along. A snap past the size limits of the texts in it is
+/// refused. Writes the drag's `snapped` and this frame's lines; while
+/// snapping is not active, neither.
 pub fn snap_scale_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Modifiers) {
     if no_snap_inside(st) {
         return;
@@ -374,11 +375,22 @@ pub fn snap_scale_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Modif
         min_factor: canvas::MIN_FACTOR,
     };
     let ids = ids.clone();
+    let limits = match d {
+        Drag::Scale { limits, .. } => *limits,
+        _ => None,
+    };
     // Built on the first frame, even with the key held (see `snap_move_drag`).
     let cache = st.snapping.on.then(|| index(snap, st, &ids, true));
     let result = cache
         .filter(|_| active(st, mods))
         .and_then(|c| snapping::snap_resize(&r, &frame_scene(snap, st, &c.index)));
+    // A snap past the size limits of the texts is refused, guide and all:
+    // the box stops at the limit (`canvas::drag_stretch`) and would not
+    // meet the line.
+    let result = result.filter(|s| {
+        let uniform = (s.fx - s.fy).abs() < 1e-12;
+        !uniform || limits.is_none_or(|(lo, hi)| (lo..=hi).contains(&s.fx))
+    });
     if let Some(Drag::Scale { snapped, .. }) = &mut st.drag {
         *snapped = result.as_ref().map(|s| (s.fx, s.fy));
     }
