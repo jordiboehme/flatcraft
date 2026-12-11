@@ -259,6 +259,7 @@ section { padding: 88px 0; }
 .quote figcaption { font-family: var(--mono); font-size: 0.85rem; color: var(--mat-line); }
 .quote .quote-after { margin: 18px 0 0; padding-top: 14px; border-top: 1px dashed rgba(127, 224, 210, 0.35); font-size: 1rem; }
 .quote cite { font-style: normal; }
+.quote cite a { color: inherit; }
 
 /* ---------- Steps ---------- */
 .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; list-style: none; padding: 0; margin: 0; }
