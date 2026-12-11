@@ -221,7 +221,7 @@ section { padding: 88px 0; }
 }
 .menu-toggle { display: none; }
 
-@media (max-width: 900px) {
+@media (max-width: 1020px) {
   .menu-toggle { display: inline-grid; }
   .nav {
     display: none; position: absolute; left: 0; right: 0; top: 100%;
@@ -259,6 +259,7 @@ section { padding: 88px 0; }
 .quote figcaption { font-family: var(--mono); font-size: 0.85rem; color: var(--mat-line); }
 .quote .quote-after { margin: 18px 0 0; padding-top: 14px; border-top: 1px dashed rgba(127, 224, 210, 0.35); font-size: 1rem; }
 .quote cite { font-style: normal; }
+.quote cite a { color: inherit; }
 
 /* ---------- Steps ---------- */
 .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; list-style: none; padding: 0; margin: 0; }
@@ -276,6 +277,19 @@ section { padding: 88px 0; }
 /* Two films in one spotlight: stacked in the picture column. */
 .spot-shots { display: grid; gap: 20px; }
 .spot-shots > * { min-width: 0; }
+/* Maker Uplink: a line drawing on the mat, in the theme's colours. */
+.uplink-links { margin-top: 24px; gap: 12px 22px; }
+.uplink-art {
+  background-image: linear-gradient(var(--grid-major) 1px, transparent 1px), linear-gradient(90deg, var(--grid-major) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.uplink-art svg { width: 100%; }
+.uplink-art .line { fill: none; stroke: var(--text); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+.uplink-art rect, .uplink-art path:not(.cut):not(.wave) { fill: var(--surface); }
+.uplink-art .wave { stroke: var(--accent); }
+.uplink-art .box { stroke: var(--accent); }
+.uplink-art .cut { stroke: var(--cut-line); stroke-dasharray: 8 7; }
+.uplink-art .led { fill: var(--accent-fill); }
 
 /* ---------- Feature cards ---------- */
 .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
