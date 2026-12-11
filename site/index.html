@@ -80,6 +80,7 @@
         <a href="#bridges">Bridges</a>
         <a href="#agents">Agents</a>
         <a href="#simulator">Simulator</a>
+        <a href="#uplink">Uplink</a>
         <a href="https://github.com/jordiboehme/flatcraft#readme">Docs</a>
         <a class="nav-cta" href="#download">Download</a>
       </nav>
@@ -517,6 +518,41 @@
           </picture>
         </figure>
       </div>
+
+      <!-- Maker Uplink, the Wi-Fi box. Its own site has the installer and the details. -->
+      <div class="wrap spot flip" id="uplink">
+        <div class="spot-text">
+          <p class="eyebrow">Maker Uplink</p>
+          <h2>Every machine has its home.<br>It's not <span class="nw">your desk.</span></h2>
+          <p>A plotter belongs near the mats, the vinyl and some free space. Maker Uplink is our open-source Wi-Fi box for USB cutting plotters: a small ESP32 board that plugs into the machine. The machine stays, the job travels.</p>
+          <ol class="substeps">
+            <li><span class="step-num">01</span><div><h3>One small board.</h3><p>It sits at the plotter's USB port and brings it into your Wi-Fi. The parts list is in the repository.</p></div></li>
+            <li><span class="step-num">02</span><div><h3>Installed from the browser.</h3><p>Plug the board into your computer, click install and enter your Wi-Fi. No tools to download.</p></div></li>
+            <li><span class="step-num">03</span><div><h3>Friends with Home Assistant.</h3><p>It's built on ESPHome, so it shows up next to your lights and sensors.</p></div></li>
+          </ol>
+          <div class="btn-row uplink-links">
+            <a class="btn btn-secondary" href="https://uplink.flatcraft.diy">Meet Maker Uplink</a>
+            <a href="https://github.com/jordiboehme/maker-uplink">Source and parts list</a>
+          </div>
+        </div>
+        <figure class="shot uplink-art">
+          <svg viewBox="0 43 640 360" role="img" aria-label="A laptop on the left, radio waves in the middle and a cutting plotter on the right with a small box plugged into it">
+            <g class="line">
+              <rect x="62" y="150" width="150" height="100" rx="8"/>
+              <path d="M44 268h186l-10 14H54z"/>
+              <path class="cut" d="M137 170l9 19 21 3-15 15 4 21-19-10-19 10 4-21-15-15 21-3z"/>
+              <path class="wave" d="M262 220a34 34 0 0 0 0-48M284 238a62 62 0 0 0 0-84M306 256a90 90 0 0 0 0-120"/>
+              <rect x="352" y="172" width="54" height="42" rx="7" class="box"/>
+              <path d="M406 193h28"/>
+              <rect x="434" y="150" width="164" height="86" rx="12"/>
+              <path d="M452 190h128M500 176v28h22v-28z"/>
+              <path d="M458 236l-12 70h140l-12-70"/>
+              <path class="cut" d="M474 282h84"/>
+            </g>
+            <circle class="led" cx="379" cy="193" r="5"/>
+          </svg>
+        </figure>
+      </div>
     </section>
 
     <!-- 13. Test patterns -->
@@ -695,7 +731,6 @@
             <li>Cutting over USB, the Cameo 2 first</li>
             <li>A calibration and mat assistant</li>
             <li>A test cut assistant that finds your blade's real offset</li>
-            <li>Wi-Fi for USB plotters with a small ESP32 board</li>
           </ul>
           <p class="note">No dates. It ships when it cuts clean. Don't stop believin'.</p>
         </div>
@@ -851,6 +886,7 @@ cargo build --release
           <ul>
             <li><a href="#how">Features</a></li>
             <li><a href="#download">Downloads</a></li>
+            <li><a href="https://uplink.flatcraft.diy">Maker Uplink</a></li>
             <li><a href="https://github.com/jordiboehme/flatcraft/releases">Releases</a></li>
           </ul>
         </div>

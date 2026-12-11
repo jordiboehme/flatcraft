@@ -126,7 +126,7 @@ It's built in the open, one reviewed task at a time. Star the repo if you want t
 
 - **Cutting over USB** on a real plotter, the Silhouette Cameo 2 first, plus a calibration and mat assistant that measures your mat's grid for you.
 - **Know your blade:** a test cut assistant that finds your blade's real offset, and a short alignment stroke before each job, so the first cut starts as clean as the last.
-- **Wi-Fi for USB plotters:** a small ESP32 board with FlatCraft firmware plugs into your plotter's USB port and lets FlatCraft cut over Wi-Fi.
+- **Wi-Fi for USB plotters:** [Maker Uplink](https://github.com/jordiboehme/maker-uplink), a small ESP32 board, plugs into your plotter's USB port and lets FlatCraft cut over Wi-Fi.
 
 ## Install
 
