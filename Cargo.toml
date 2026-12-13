@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "MPL-2.0"
 repository = "https://github.com/jordiboehme/flatcraft"
@@ -22,35 +22,35 @@ rust-version = "1.100.1"
 
 [workspace.dependencies]
 kurbo = "=0.13.1"
-i_overlay = { version = "=9.2.1", default-features = false }
-serde = "=1.0.229"
+i_overlay = { version = "=9.3.0", default-features = false }
+serde = "=1.0.230"
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 base64 = "=0.23.1"
 thiserror = "=2.0.21"
-usvg = "=0.50.0"
+usvg = "=0.51.0"
 # Text shaping, glyph outlines and right-to-left lines. They move together
 # with usvg, which uses the same versions.
 harfrust = "=0.16.2"
 skrifa = { version = "=0.50.0", default-features = false, features = ["std"] }
 unicode-bidi = "=0.3.18"
-resvg = "=0.50.0"
+resvg = "=0.51.0"
 tiny-skia = "=0.12.0"
 image = { version = "=0.25.10", default-features = false }
 visioncortex = "=0.9.3"
-clipboard-rs = "=0.3.5"
-hayro-svg = "=0.9.0"
+clipboard-rs = "=0.3.6"
+hayro-svg = "=0.10.0"
 toml = "=1.2.3"
 directories = "=6.0.0"
 schemars = "=1.2.3"
-rmcp = { version = "=3.12.0", default-features = false }
-tokio = "=1.54.1"
+rmcp = { version = "=3.13.0", default-features = false }
+tokio = "=1.54.2"
 anyhow = "=1.0.105"
-eframe = { version = "=0.37.0", default-features = false }
-egui = { version = "=0.37.0", default-features = false }
-egui_kittest = "=0.37.0"
+eframe = { version = "=0.38.0", default-features = false }
+egui = { version = "=0.38.0", default-features = false }
+egui_kittest = "=0.38.0"
 rfd = "=0.18.0"
 clap = "=4.6.10"
-muda = "=0.22.0"
+muda = "=0.22.2"
 raw-window-handle = "=0.6.2"
 objc2 = { version = "=0.6.5", default-features = false }
 objc2-app-kit = { version = "=0.3.2", default-features = false }
@@ -60,7 +60,7 @@ tempfile = "=3.27.0"
 sha2 = "=0.11.3"
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 pdf-writer = "=0.15.0"
-jiff = { version = "=1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+jiff = { version = "=1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 windows-sys = { version = "=0.101.0", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }
 rustix = { version = "=1.1.6", default-features = false, features = ["fs", "std"] }
 # Build-time only, on Windows: puts the app icon into flatcraft.exe.

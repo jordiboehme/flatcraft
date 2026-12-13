@@ -1176,7 +1176,9 @@ fn tool_button(
 }
 
 /// The summary of Arrange.
-pub const ARRANGE_SUMMARY: &str = "align, order, group";
+/// Arrange has no state to sum up, so its folded header shows no summary:
+/// what it holds is in its hover card.
+pub const ARRANGE_SUMMARY: &str = "";
 
 fn arrange(
     ui: &mut Ui,
@@ -1783,7 +1785,7 @@ pub fn hint_issues<'a>(
 /// "1 hint", "3 hints", "none".
 pub fn hints_summary(n: usize) -> String {
     match n {
-        0 => "none".into(),
+        0 => NO_HINTS.into(),
         1 => "1 hint".into(),
         n => format!("{n} hints"),
     }
@@ -1798,8 +1800,9 @@ pub fn on_the_card(n: usize) -> String {
     }
 }
 
-/// What the Hints section says when there is nothing to tell.
-pub const NO_HINTS: &str = "Nothing to tell. These objects are good to go.";
+/// What the Hints section's header says when there is nothing to tell. It
+/// sits in the header's one line, so an empty Hints section is one row.
+pub const NO_HINTS: &str = "all good";
 /// While the objects are checked.
 pub const CHECKING: &str = "checking...";
 /// When there is nothing to check with.
@@ -1851,17 +1854,26 @@ fn hints(ui: &mut Ui, st: &PrepareState, snap: &Snapshot, t: &Tokens, actions: &
     } else {
         hints_summary(issues.len() + on_card + resets.len())
     };
-    let live = if view.checking { CHECKING } else { "" };
+    // Nothing to tell says so in the header's line too, so the section
+    // is one row and adds nothing to read.
+    let all_good = !view.no_profiles
+        && !view.failed
+        && on_card == 0
+        && view.issues.is_some_and(|_| issues.is_empty())
+        && resets.is_empty();
+    let live = if view.checking {
+        CHECKING
+    } else if all_good {
+        NO_HINTS
+    } else {
+        ""
+    };
     blocks::section_live(ui, HINTS, "Hints", HINTS_CARD, &summary, live, true, |ui| {
         // What the last check found when there is no card to show.
         let status = if view.no_profiles {
             NO_PROFILES
         } else if view.failed {
             CANNOT_CHECK
-        } else if on_card > 0 {
-            ""
-        } else if view.issues.is_some_and(|_| issues.is_empty()) && resets.is_empty() {
-            NO_HINTS
         } else {
             ""
         };

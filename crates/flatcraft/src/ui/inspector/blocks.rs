@@ -638,9 +638,10 @@ fn header_row(
         if !shown.is_empty() {
             let room = rect.right() - t.right() - metrics::SPACE_16;
             if room > metrics::SPACE_12 {
+                let fitted = fit_parts(p, shown, metrics::secondary(), room);
                 let r = one_line(
                     p,
-                    shown,
+                    &fitted,
                     metrics::secondary(),
                     dim,
                     egui::pos2(rect.right(), rect.center().y),
@@ -668,6 +669,41 @@ fn header_row(
     };
     groups::card(&resp, title, &text, None, false);
     open
+}
+
+/// A summary of parts ("blade 3 · overcut 0.5 mm · track enhancing") that
+/// fits `width`: whole parts from the front, then "..." for the rest, so
+/// a header never ends in half a number. Text that fits, or whose first
+/// part alone does not, comes back as it is (and is cut short on its
+/// line as before). The whole summary is in the header's hover card.
+pub(crate) fn fit_parts(p: &egui::Painter, text: &str, font: FontId, width: f32) -> String {
+    const SEP: &str = " \u{b7} ";
+    let wide = |s: &str| {
+        p.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    };
+    if wide(text) <= width {
+        return text.to_string();
+    }
+    let parts: Vec<&str> = text.split(SEP).collect();
+    let mut kept = String::new();
+    for (i, part) in parts.iter().enumerate() {
+        let next = if i == 0 {
+            (*part).to_string()
+        } else {
+            format!("{kept}{SEP}{part}")
+        };
+        if wide(&format!("{next}{SEP}...")) > width {
+            break;
+        }
+        kept = next;
+    }
+    if kept.is_empty() {
+        text.to_string()
+    } else {
+        format!("{kept}{SEP}...")
+    }
 }
 
 /// The tokens of the theme `ui` draws in.
@@ -1476,4 +1512,37 @@ pub fn tone_card(
         return None;
     }
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `fit_parts` at `width` points, in the summary font.
+    fn fit(text: &str, width: f32) -> String {
+        let ctx = egui::Context::default();
+        let mut out = String::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            out = fit_parts(ui.painter(), text, metrics::secondary(), width);
+        });
+        output.textures_delta.clear();
+        out
+    }
+
+    #[test]
+    fn fit_parts_drops_whole_parts() {
+        let text = "blade 3 \u{b7} overcut 0.5 mm \u{b7} track enhancing";
+        assert_eq!(fit(text, 1000.0), text);
+        let short = fit(text, 120.0);
+        assert!(short.ends_with(" \u{b7} ..."), "{short}");
+        let kept = short.trim_end_matches(" \u{b7} ...");
+        assert!(text.starts_with(kept), "{short}");
+        assert!(
+            kept.split(" \u{b7} ")
+                .all(|p| text.split(" \u{b7} ").any(|q| q == p))
+        );
+        // A first part that does not fit alone comes back whole, to be
+        // cut short on its line.
+        assert_eq!(fit("X 30.5", 5.0), "X 30.5");
+    }
 }

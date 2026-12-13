@@ -200,7 +200,8 @@ pub const PNG_MAX_PX: f64 = 4096.0;
 /// background, with that resolution written in. `None` when the SVG
 /// cannot be read or drawn.
 pub fn png_of(svg: &str) -> Option<Vec<u8>> {
-    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
+    let tree =
+        usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default()).ok()?;
     // usvg's sizes are CSS pixels, 96 to the inch.
     let size = tree.size();
     let (w_in, h_in) = (

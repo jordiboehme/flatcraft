@@ -225,14 +225,14 @@ jobs:
       - name: Install cargo-about
         id: about
         continue-on-error: true
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-about@0.9.3
           fallback: none
 
       - name: Install cargo-about (second try)
         if: ${{ steps.about.outcome == 'failure' }}
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-about@0.9.3
           fallback: none

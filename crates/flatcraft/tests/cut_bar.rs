@@ -925,7 +925,7 @@ fn open_in_materials_opens_the_material() {
         assert!(h.query_by_label(name).is_some(), "{name}");
     }
     // The material's lines sit in the list too.
-    assert!(h.query_by_label_contains("FlatCraft suggests:").is_some());
+    assert!(h.query_by_label_contains("Suggested:").is_some());
     let b = h.get_by_role_and_label(Role::Button, cut_bar::EDIT_MATERIAL);
     assert!(!b.accesskit_node().is_disabled());
     let card = cut_bar::edit_material_card("Copy paper");

@@ -19,7 +19,7 @@ use super::super::inside::{self, EDIT_SHAPES};
 use super::super::prepare::{InsideView, ObjView, PrepareState, ShapeCounts, Snapshot};
 use super::super::settings::set_name;
 use super::super::tools::Setting;
-use super::super::{Action, groups};
+use super::super::{Action, groups, metrics};
 use super::blocks;
 
 /// The section's id (its open state is remembered under it).
@@ -46,8 +46,8 @@ pub const SHAPES_EDITED_CARD: &str = "Some shapes of this object were changed or
 pub const RESET_ALL: &str = "Reset all";
 pub const RESET_ALL_CARD: &str = "Put every shape of this object back as the picture or file has it, and show the hidden ones again. One step to undo.";
 
-/// The Shapes line while the shapes of a big object are still read.
-pub const READING: &str = "Shapes: still being read";
+/// The Shapes row's value while the shapes of a big object are still read.
+pub const READING: &str = "still being read";
 
 /// The card of the Shapes line for an object with `n` shapes and no
 /// changes.
@@ -167,10 +167,10 @@ fn body(ui: &mut Ui, snap: &Snapshot, v: &InsideView, actions: &mut Vec<Action>)
     });
 }
 
-/// What the Shapes line says: "Shapes: 5", with changes "Shapes: 5 · 2
-/// moved · 1 hidden" (only the parts that are not 0).
+/// The value of the Shapes row: "5", with changes "5 · 2 moved · 1
+/// hidden" (only the parts that are not 0). The row's label says Shapes.
 pub fn row_text(c: ShapeCounts) -> String {
-    let mut parts = vec![format!("{SHAPES}: {}", c.count)];
+    let mut parts = vec![c.count.to_string()];
     if c.edited > 0 {
         parts.push(format!("{} moved", c.edited));
     }
@@ -208,23 +208,34 @@ pub fn shapes_row(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: 
     };
     let counts = o.shapes;
     let changed = counts.is_some_and(|c| c.edited > 0 || c.hidden > 0);
-    match counts {
+    let (value, card) = match counts {
         // Its shapes are still being read: no count to show yet.
-        None => blocks::text_line(ui, SHAPES, READING, inside::EDIT_READING),
-        Some(c) if changed => {
-            blocks::text_line(ui, SHAPES, &row_text(c), Setting::ShapesEdited.card())
-        }
-        Some(c) => blocks::text_line(ui, SHAPES, &row_text(c), &shapes_card(c.count)),
+        None => (READING.to_string(), inside::EDIT_READING.to_string()),
+        Some(c) if changed => (row_text(c), Setting::ShapesEdited.card().to_string()),
+        Some(c) => (row_text(c), shapes_card(c.count)),
     };
     let why = inside::can_enter(snap, &ids).err();
     let mut enter = false;
     let mut reset = false;
-    blocks::buttons_line(ui, |ui| {
-        enter = button(ui, EDIT_SHAPES, inside::edit_shapes_card(snap, &ids), why).clicked();
-        if changed {
-            reset = button(ui, RESET_ALL, RESET_ALL_CARD, None).clicked();
-        }
+    // One row in the section's columns: the count, then Edit shapes.
+    // Reset all, only after changes, gets a row of its own under it, so
+    // the count is never cut short by a second button.
+    blocks::row(ui, SHAPES, &card, None, |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            enter = button(ui, EDIT_SHAPES, inside::edit_shapes_card(snap, &ids), why).clicked();
+            count(ui, &value)
+        })
+        .inner
     });
+    if changed {
+        let r = blocks::row(ui, "", RESET_ALL_CARD, None, |ui| {
+            let r = button(ui, RESET_ALL, RESET_ALL_CARD, None);
+            reset = r.clicked();
+            r
+        });
+        // The row names its widget after its label, which is empty here.
+        set_name(ui, &r.widget, RESET_ALL);
+    }
     if enter && why.is_none() {
         inside::enter(st, snap.doc_id, id, Vec::new());
     }
@@ -235,6 +246,29 @@ pub fn shapes_row(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: 
             json!({ "id": id, "show": true }),
         ));
     }
+}
+
+/// The count of the Shapes row, in the space left of its button: a read-
+/// only value, cut short on its one line.
+fn count(ui: &mut Ui, value: &str) -> egui::Response {
+    let size = egui::vec2(ui.available_width(), metrics::CONTROL);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let ink = blocks::tokens(ui).text;
+    blocks::one_line(
+        ui.painter(),
+        value,
+        metrics::body(),
+        ink,
+        egui::pos2(rect.left() + metrics::SPACE_4, rect.center().y),
+        rect.width() - metrics::SPACE_4,
+        egui::Align::LEFT,
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, SHAPES));
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_read_only();
+        node.set_value(value);
+    });
+    resp
 }
 
 /// A text button named `name` with its card, dimmed with `why`.

@@ -721,8 +721,26 @@ pub fn test_cut_line(material: &str) -> String {
     format!("First time on {material}?")
 }
 
-/// "Start with a test cut" in the Job panel's Machine and material
-/// section and in the Cut panel, for a material the cut log has never
+/// Whether a test cut is due: the material is new to the cut log, the
+/// document has something on the mat (an empty one has nothing to test
+/// the cut for yet), your setting is not active ("Save as my setting"
+/// promised no test cut then) and the person did not hide the tip.
+pub fn test_cut_due(ctx: &egui::Context, snap: &Snapshot) -> bool {
+    snap.test_cut.is_some()
+        && !snap.objects.is_empty()
+        && !matches!(snap.setting, SettingState::Active(_))
+        && !super::inspector::blocks::tip_hidden(ctx, TEST_CUT_TIP)
+}
+
+/// The line the Job card's Material row adds to its card while a test cut
+/// is due: the card itself is in the Cut panel only, so Prepare stays calm.
+pub fn test_cut_note(name: &str) -> String {
+    format!(
+        "First time on {name}? The Cut panel offers a test cut, so you can check the values before the design."
+    )
+}
+
+/// "Start with a test cut" in the Cut panel, for a material the cut log has never
 /// seen, while the document has something on the mat. The full card shows
 /// once per material; its X or the first Send folds it to one line with
 /// the same button, and that line's X hides the tip for good (Settings
@@ -730,19 +748,13 @@ pub fn test_cut_line(material: &str) -> String {
 /// when the mat has no room for a test, its button opens a new project
 /// for it ([`Action::TestInNewProject`]) and says so.
 pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
+    let ctx = ui.ctx().clone();
+    if !test_cut_due(&ctx, snap) {
+        return;
+    }
     let Some(tc) = &snap.test_cut else {
         return;
     };
-    // An empty document has nothing to test the cut for yet, and with
-    // your setting active no test cut is needed ("Save as my setting"
-    // promised that).
-    if snap.objects.is_empty() || matches!(snap.setting, SettingState::Active(_)) {
-        return;
-    }
-    let ctx = ui.ctx().clone();
-    if super::inspector::blocks::tip_hidden(&ctx, TEST_CUT_TIP) {
-        return;
-    }
     let name = snap
         .material
         .as_ref()

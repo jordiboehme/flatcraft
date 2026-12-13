@@ -77,7 +77,7 @@ One Rust app. No account, no cloud, no subscription. Where we're going, we don't
 
 ### A look inside
 
-![FlatCraft's Prepare workspace in the Light theme with the Make something sample. The Layout tab of the ribbon is on top, the Objects list on the left, the Job panel on the right with Machine, Mat and Material, then your setting with FlatCraft's suggestion under it, then the cut values, and the pink Go to Cut button at its foot. On the 12 x 12 inch mat "DOWNLOAD AND MAKE SOMETHING!" is cut as a stencil, with Auto bridges holding the middles of letters like O, A and D. Below it two ringed planets wear 3 mm outlines and a little rocket flies towards them, over the line "ONE SMALL CUT FOR A MAKER" drawn as Centre line. A row of stars made by an Auto-copy group fills the bottom.](docs/images/prepare.png)
+![FlatCraft's Prepare workspace in the Light theme with the Make something sample. The Layout tab of the ribbon is on top, the Objects list on the left, the Job panel on the right with Machine, Mat and Material, then your setting and FlatCraft's suggestion on one line each, the folded sections Cut values, Order, Weeding, Material tips and Advanced with their values, and the pink Go to Cut button at its foot. On the 12 x 12 inch mat "DOWNLOAD AND MAKE SOMETHING!" is cut as a stencil, with Auto bridges holding the middles of letters like O, A and D. Below it two ringed planets wear 3 mm outlines and a little rocket flies towards them, over the line "ONE SMALL CUT FOR A MAKER" drawn as Centre line. A row of stars made by an Auto-copy group fills the bottom.](docs/images/prepare.png)
 
 *Prepare: the bundled Make something sample. A stencil headline held by Auto bridges, planets in linked outlines, a rocket, a Centre line text and a row of Auto-copy stars. Load it, place it, cut it.*
 
@@ -116,9 +116,9 @@ One Rust app. No account, no cloud, no subscription. Where we're going, we don't
 
 ## Status
 
-Early. 0.1.1 is the current release.
+Early. 0.1.2 is the current release.
 
-FlatCraft 0.1.1 prepares every job up to the blade: import, arrange, pick a machine and a material, check the cut and play it on a knife simulator first. The simulator grades the job. A plotter that steers the knife itself (the Cameo 2 with `FC18`) gets no grade of its own, so FlatCraft shows the grade with its own correction next to it. The job goes to File Output, byte for byte what the plotter would get, or out as a file for your cutter's own app: Cricut Design Space, Silhouette Studio or ScanNCut. Cutting over USB comes next.
+FlatCraft 0.1.2 prepares every job up to the blade: import, arrange, pick a machine and a material, check the cut and play it on a knife simulator first. The simulator grades the job. A plotter that steers the knife itself (the Cameo 2 with `FC18`) gets no grade of its own, so FlatCraft shows the grade with its own correction next to it. The job goes to File Output, byte for byte what the plotter would get, or out as a file for your cutter's own app: Cricut Design Space, Silhouette Studio or ScanNCut. Cutting over USB comes next.
 
 It's built in the open, one reviewed task at a time. Star the repo if you want to see it cut. Don't stop believin'.
 

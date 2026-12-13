@@ -291,7 +291,7 @@ fn right_click_removes_a_recent_project() {
 fn shown(h: &common::AppHarness, path: &Path) -> Option<(String, [usize; 2])> {
     let id = flatcraft_engine::thumbnails::project_id(path);
     match app(h).ui.home.thumbs.get(&id)? {
-        (v, flatcraft::ui::home::Thumb::Ready(tex)) => Some((v.clone(), tex.size())),
+        (v, flatcraft::ui::home::Thumb::Ready(tex)) => Some((v.clone(), tex.resolution())),
         _ => None,
     }
 }

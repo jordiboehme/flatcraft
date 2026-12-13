@@ -488,6 +488,9 @@ pub struct PrepareState {
     pub inside_view: Option<super::inside::ViewCache>,
     /// The groups folded open in the Objects panel, with their document.
     pub open_groups: BTreeSet<(u64, u64)>,
+    /// The Bridges rows folded open in the Objects panel: the document and
+    /// the group the bridges are in (`None` at the top level).
+    pub open_bridges: BTreeSet<(u64, Option<u64>)>,
     /// The steps folded away in the Objects panel (document, step id).
     pub folded_steps: BTreeSet<(u64, u32)>,
     /// The step heading being renamed in place, and the name typed so far.
@@ -780,6 +783,7 @@ impl Default for PrepareState {
             under: None,
             under_memo: Default::default(),
             open_groups: BTreeSet::new(),
+            open_bridges: BTreeSet::new(),
             folded_steps: BTreeSet::new(),
             step_rename: None,
             remove_step: None,

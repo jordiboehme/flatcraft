@@ -430,7 +430,7 @@ fn row(ui: &mut Ui, fonts: &FontLibrary, family: &Family, selected: bool, tk: &T
     let left = rect.left() + metrics::SPACE_8;
     match name_texture(ui.ctx(), fonts, family, tk.text) {
         Some(tex) => {
-            let size = tex.size_vec2() / ui.ctx().pixels_per_point();
+            let size = tex.resolution_vec2() / ui.ctx().pixels_per_point();
             let at = egui::pos2(left, rect.center().y - size.y / 2.0);
             p.image(
                 tex.id(),
@@ -688,9 +688,9 @@ mod tests {
             Color32::BLACK,
         )
         .expect("drawn");
-        assert_eq!(img.size[1], 28);
-        assert!(img.size[0] > 100, "{:?}", img.size);
-        assert!(img.pixels.iter().any(|p| p.a() == 255));
+        assert_eq!(img.resolution()[1], 28);
+        assert!(img.resolution()[0] > 100, "{:?}", img.resolution());
+        assert!(img.pixels().iter().any(|p| p.a() == 255));
     }
 
     #[test]
@@ -699,22 +699,27 @@ mod tests {
         let hebrew = family(&lib, "IBM Plex Sans Hebrew");
         let full = render(&lib, &hebrew, 16, 28, 400, Color32::BLACK).expect("drawn");
         let short = render(&lib, &hebrew, 16, 28, 60, Color32::BLACK).expect("drawn");
-        assert!(short.size[0] <= 60, "{:?}", short.size);
+        assert!(short.resolution()[0] <= 60, "{:?}", short.resolution());
         // Ink up to its right end: the dots, not a letter cut in half.
         let ink = |img: &ColorImage, x: usize| {
-            (0..img.size[1]).any(|y| img.pixels[y * img.size[0] + x].a() > 0)
+            (0..img.resolution()[1]).any(|y| img.pixels()[y * img.resolution()[0] + x].a() > 0)
         };
-        let last_ink = (0..short.size[0]).rev().find(|x| ink(&short, *x)).unwrap();
+        let last_ink = (0..short.resolution()[0])
+            .rev()
+            .find(|x| ink(&short, *x))
+            .unwrap();
         assert!(
-            last_ink + 4 >= short.size[0] - 1,
+            last_ink + 4 >= short.resolution()[0] - 1,
             "{last_ink} of {}",
-            short.size[0]
+            short.resolution()[0]
         );
         // Dots are low: no ink in the top half of the last columns.
-        let top =
-            |x: usize| (0..short.size[1] / 2).any(|y| short.pixels[y * short.size[0] + x].a() > 0);
+        let top = |x: usize| {
+            (0..short.resolution()[1] / 2)
+                .any(|y| short.pixels()[y * short.resolution()[0] + x].a() > 0)
+        };
         assert!(!top(last_ink));
-        assert!(full.size[0] > short.size[0]);
+        assert!(full.resolution()[0] > short.resolution()[0]);
     }
 
     #[test]

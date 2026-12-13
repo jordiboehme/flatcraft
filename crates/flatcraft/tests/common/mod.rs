@@ -37,11 +37,22 @@ pub fn session(dir: &tempfile::TempDir) -> SharedSession {
         .unwrap();
     // Window tests drag to exact numbers, so snapping starts off; the
     // snapping tests switch it on.
+    // The Job card's Cut values and Order start folded; the window tests
+    // type into their fields, so they start open here, as they stay once
+    // a person opened them. `the_job_card_opens_machine_and_material_only`
+    // checks the folded start.
+    let panel_sections = [
+        (flatcraft::ui::inspector::job::VALUES.to_string(), true),
+        (flatcraft::ui::inspector::job::ORDER.to_string(), true),
+    ]
+    .into_iter()
+    .collect();
     let prefs = Preferences {
         snap: SnapPrefs {
             on: false,
             ..SnapPrefs::default()
         },
+        panel_sections,
         ..Preferences::default()
     };
     Arc::new(Mutex::new(Session::new(

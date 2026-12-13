@@ -2533,7 +2533,7 @@ fn outside_the_shapes_row_says_what_changed_and_reset_all_is_one_step() {
     select(&s, &[donkey]);
     h.run_plan();
     let texts = painted_texts(&h);
-    assert!(texts.iter().any(|t| t == "Shapes: 3"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "3"), "{texts:?}");
     assert!(h.query_by_label(inside::EDIT_SHAPES).is_some());
     assert!(h.query_by_label(shape::RESET_ALL).is_none());
     assert!(card_says(&mut h, shape::SHAPES, &shape::shapes_card(3)));
@@ -2545,7 +2545,10 @@ fn outside_the_shapes_row_says_what_changed_and_reset_all_is_one_step() {
     // A one-shape square: no row.
     select(&s, &[square]);
     h.run_plan();
-    assert!(!painted_texts(&h).iter().any(|t| t.starts_with("Shapes:")));
+    assert!(
+        h.query_by_role_and_label(Role::TextInput, shape::SHAPES)
+            .is_none()
+    );
     assert!(h.query_by_label(inside::EDIT_SHAPES).is_none());
 
     run(
@@ -2564,7 +2567,7 @@ fn outside_the_shapes_row_says_what_changed_and_reset_all_is_one_step() {
     assert!(
         texts
             .iter()
-            .any(|t| t == "Shapes: 3 \u{b7} 1 moved \u{b7} 1 hidden"),
+            .any(|t| t == "3 \u{b7} 1 moved \u{b7} 1 hidden"),
         "{texts:?}"
     );
     assert!(card_says(&mut h, shape::SHAPES, shape::SHAPES_EDITED_CARD));
@@ -2599,7 +2602,7 @@ fn outside_the_shapes_row_says_what_changed_and_reset_all_is_one_step() {
             .is_none()
     );
     let texts = painted_texts(&h);
-    assert!(texts.iter().any(|t| t == "Shapes: 3"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "3"), "{texts:?}");
 }
 
 #[test]
@@ -2643,7 +2646,7 @@ fn the_shapes_row_waits_while_a_big_design_is_read() {
     }
     h.run_plan();
     let texts = painted_texts(&h);
-    assert!(texts.iter().any(|t| t == "Shapes: 1200"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "1200"), "{texts:?}");
     assert!(!disabled(&h, inside::EDIT_SHAPES));
 }
 

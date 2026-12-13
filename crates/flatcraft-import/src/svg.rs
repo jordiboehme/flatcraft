@@ -92,6 +92,37 @@ pub fn import_svg(
     import_svg_capped(bytes, fonts, MAX_INPUT_BYTES)
 }
 
+/// The fonts of the import, noting when text asked for a font that no
+/// installed one matches (usvg then drops that text without a word).
+struct MissingFont {
+    fonts: usvg::FontdbResolver,
+    missed: std::sync::atomic::AtomicBool,
+}
+
+impl usvg::FontResolver for MissingFont {
+    fn select_font(&self, font: &usvg::Font) -> Option<usvg::FontKey> {
+        let key = self.fonts.select_font(font);
+        if key.is_none() {
+            self.missed
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        key
+    }
+
+    fn select_fallback(
+        &self,
+        c: char,
+        font: &usvg::Font,
+        used: &[usvg::FontKey],
+    ) -> Option<usvg::FontKey> {
+        self.fonts.select_fallback(c, font, used)
+    }
+
+    fn load(&self, key: usvg::FontKey) -> Option<usvg::FontData> {
+        self.fonts.load(key)
+    }
+}
+
 pub(crate) fn import_svg_capped(
     bytes: &[u8],
     fonts: Arc<usvg::fontdb::Database>,
@@ -99,24 +130,19 @@ pub(crate) fn import_svg_capped(
 ) -> Result<SvgImport, ImportError> {
     let bytes = plain_bytes(bytes, cap)?;
     // usvg drops text silently when no installed font matches; count it.
-    let missing_font = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let missed = missing_font.clone();
-    let select = usvg::FontResolver::default_font_selector();
-    let mut opt = usvg::Options {
-        fontdb: fonts,
-        ..usvg::Options::default()
+    let fonts = MissingFont {
+        fonts: usvg::FontdbResolver::new(move || fonts),
+        missed: std::sync::atomic::AtomicBool::new(false),
     };
-    opt.font_resolver.select_font = Box::new(move |font, db| {
-        let id = select(font, db);
-        if id.is_none() {
-            missed.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        id
-    });
+    let mut resolvers = usvg::Resolvers {
+        font: &fonts,
+        ..usvg::Resolvers::default()
+    };
     // Never read files named by `<image href>`.
-    opt.image_href_resolver.resolve_string = Box::new(|_, _| None);
-    let tree =
-        usvg::Tree::from_data(&bytes, &opt).map_err(|e| ImportError::Parse(e.to_string()))?;
+    resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
+    let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default(), &resolvers)
+        .map_err(|e| ImportError::Parse(e.to_string()))?;
+    let missing_font = fonts.missed.load(std::sync::atomic::Ordering::Relaxed);
 
     let mut walk = Walk::default();
     walk_group(tree.root(), None, &mut walk);
@@ -133,7 +159,7 @@ pub(crate) fn import_svg_capped(
             count: walk.unusable,
         });
     }
-    if missing_font.load(std::sync::atomic::Ordering::Relaxed) {
+    if missing_font {
         warnings.push(ImportWarning::TextSkipped);
     }
     if walk.paths.is_empty() {

@@ -48,7 +48,7 @@ fn the_simple_path_pick_send_rate_shows_your_setting() {
     );
 
     // One suggestion, no setting yet.
-    assert_eq!(lines_starting(&h, "FlatCraft suggests"), 1);
+    assert_eq!(lines_starting(&h, "Suggested:"), 1);
     assert_eq!(lines_starting(&h, "Your setting:"), 0);
 
     // Send to File Output.
