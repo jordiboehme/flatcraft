@@ -1343,7 +1343,7 @@ fn draw(
         // the note beside it.
         let top = screen(0.0, -p.size_mm);
         let bottom = screen(0.0, 0.0);
-        painter.line_segment([top, bottom], thin(t.text));
+        caret_line(&painter, top, bottom);
         painter.text(
             top + egui::vec2(metrics::SPACE_4, 0.0),
             egui::Align2::LEFT_TOP,
@@ -1351,7 +1351,7 @@ fn draw(
             super::fonts::medium(metrics::TEXT_SECONDARY),
             t.text_dim,
         );
-        return Rect::from_two_pos(top, bottom).expand2(egui::vec2(metrics::HAIRLINE, 0.0));
+        return Rect::from_two_pos(top, bottom).expand2(egui::vec2(CARET_HALO_WIDTH / 2.0, 0.0));
     };
     // The composition sits at the caret, laid out with the words.
     let (lay, caret) = match &typing.preedit {
@@ -1396,7 +1396,7 @@ fn draw(
     }
     if let Some(pre) = &typing.preedit {
         for r in lay.selection_boxes(typing.caret..typing.caret + pre.len()) {
-            painter.line_segment([screen(r.x0, r.y1), screen(r.x1, r.y1)], thin(t.text));
+            caret_line(&painter, screen(r.x0, r.y1), screen(r.x1, r.y1));
         }
     }
     let (index, x) = lay.caret(caret);
@@ -1405,8 +1405,22 @@ fn draw(
         .get(index)
         .map_or((-p.size_mm, 0.0), |l| (l.top, l.bottom));
     let (top, bottom) = (screen(x, top), screen(x, bottom));
-    painter.line_segment([top, bottom], thin(t.text));
-    Rect::from_two_pos(top, bottom).expand2(egui::vec2(metrics::HAIRLINE, 0.0))
+    caret_line(&painter, top, bottom);
+    Rect::from_two_pos(top, bottom).expand2(egui::vec2(CARET_HALO_WIDTH / 2.0, 0.0))
+}
+
+/// The caret: a dark line with a light edge, so it shows on any mat and
+/// paper, in both themes (the theme's text colour is white in dark mode,
+/// on a white mat).
+pub const CARET_INK: egui::Color32 = egui::Color32::from_rgb(0x11, 0x11, 0x11);
+/// The caret's light edge.
+pub const CARET_HALO: egui::Color32 = egui::Color32::WHITE;
+const CARET_WIDTH: f32 = 1.5;
+const CARET_HALO_WIDTH: f32 = 3.5;
+
+fn caret_line(painter: &egui::Painter, top: egui::Pos2, bottom: egui::Pos2) {
+    painter.line_segment([top, bottom], Stroke::new(CARET_HALO_WIDTH, CARET_HALO));
+    painter.line_segment([top, bottom], Stroke::new(CARET_WIDTH, CARET_INK));
 }
 
 /// How faint the letter outline behind a Centre line text is.
@@ -1574,6 +1588,26 @@ pub fn draw_hint(painter: &egui::Painter, rect: egui::Rect, t: &Tokens) {
 
 #[cfg(test)]
 mod tests {
+
+    /// The caret shows on a white mat and on a black one, whatever the
+    /// theme: its ink on the light mats, its edge on the dark ones.
+    #[test]
+    fn the_caret_shows_on_any_mat() {
+        use flatcraft_core::colour::contrast_ratio;
+        let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
+        for mat in [
+            [255, 255, 255],
+            [0, 0, 0],
+            [0x2B, 0xB3, 0xA3],
+            [0x9E, 0xC9, 0xE8],
+        ] {
+            let best = contrast_ratio(rgb(super::CARET_INK), mat)
+                .max(contrast_ratio(rgb(super::CARET_HALO), mat));
+            assert!(best >= 3.0, "{mat:?}: {best}");
+        }
+        assert!(contrast_ratio(rgb(super::CARET_INK), rgb(super::CARET_HALO)) >= 4.5);
+    }
+
     use super::*;
 
     #[test]
