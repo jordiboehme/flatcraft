@@ -74,6 +74,9 @@ fn shot_session(dir: &tempfile::TempDir, theme: Theme) -> SharedSession {
         let mut g = s.lock().unwrap();
         g.prefs.theme = theme;
         g.prefs.snap.on = true;
+        // The panels' sections as a new install opens them (the window
+        // tests open Cut values and Order to type into them).
+        g.prefs.panel_sections.clear();
         // The shipped fonts and one test font, never this computer's: no
         // shot shows a font only this machine has.
         g.set_fonts(FontLibrary::fixed(vec![testing::fixture_font(
@@ -95,7 +98,7 @@ fn open_sample(s: &SharedSession, id: &str) {
 /// The rocket (71 mm at 300 dpi), traced from a PNG and placed at `x`, `y`.
 /// The link to the temp file is dropped, so no path shows anywhere.
 fn add_rocket(dir: &tempfile::TempDir, s: &SharedSession, x: f64, y: f64) -> u64 {
-    let tree = usvg::Tree::from_str(ROCKET_SVG, &usvg::Options::default()).unwrap();
+    let tree = usvg::Tree::from_str(ROCKET_SVG, &usvg::Options::default(), &usvg::Resolvers::default()).unwrap();
     let mut pixmap = tiny_skia::Pixmap::new(840, 840).unwrap();
     resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());
     let png = dir.path().join("Rocket.png");
