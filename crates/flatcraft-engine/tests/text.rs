@@ -755,6 +755,30 @@ fn the_name_follows_the_words_until_renamed() {
 }
 
 #[test]
+fn a_long_name_ends_at_a_whole_word() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "ONE SMALL CUT FOR A MAKER", json!({}));
+    assert_eq!(state_of(&mut s, id)["name"], "ONE SMALL CUT FOR A...");
+}
+
+#[test]
+fn a_name_from_0_1_still_follows_the_words() {
+    // FlatCraft 0.1 cut a long first line at 24 characters, anywhere. A
+    // text saved with that name still has its words' own name.
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "ONE SMALL CUT FOR A MAKER", json!({}));
+    run(
+        &mut s,
+        "object.rename",
+        json!({ "id": id, "name": "ONE SMALL CUT FOR A MAKE" }),
+    );
+    set(&mut s, id, json!({ "text": "ONE GIANT LEAP" }));
+    assert_eq!(state_of(&mut s, id)["name"], "ONE GIANT LEAP");
+}
+
+#[test]
 fn a_text_opens_unchanged_without_its_font() {
     let d = dirs();
     let mut a = text_session(&d);

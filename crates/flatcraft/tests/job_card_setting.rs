@@ -164,7 +164,7 @@ fn without_a_setting_only_the_suggestion_line() {
     let s = session(&dir);
     let mut h = tall(&dir, &s);
     job_panel(&mut h, &s);
-    let line = "FlatCraft suggests: speed 5, force 10 (about 70 g), 1 pass · Starting guess";
+    let line = "Suggested: speed 5 · force 10 · 1 pass";
     assert_eq!(job::suggestion_line(&suggestion(&s)), line);
     h.get_by_label(line);
     assert!(!line_starting(&h, "Your setting:"));
@@ -229,7 +229,7 @@ fn with_a_setting_both_lines_and_use_this() {
     };
     assert_eq!(
         job::setting_line(&setting),
-        "Your setting: speed 5 · force 16 · 1 pass · blade 2"
+        "Your setting: speed 5 · force 16 · 1 pass"
     );
     let first = h.get_by_label(&job::setting_line(&setting)).rect();
     let second = h
@@ -366,7 +366,7 @@ fn values_set_by_hand_show_this_job_and_back_to_my_setting() {
     );
     assert_eq!(undo_steps(&s), before + 1, "one undo step");
     assert!(!line_starting(&h, "This job:"));
-    h.get_by_label("Your setting: speed 5 · force 16 · 1 pass · blade 2");
+    h.get_by_label("Your setting: speed 5 · force 16 · 1 pass");
 }
 
 #[test]
@@ -404,7 +404,7 @@ fn the_reason_line_after_a_setting_ended() {
     assert!(matches!(lines(&s).setting, SettingState::Ended { .. }));
     h.get_by_label(reason);
     assert!(!line_starting(&h, "Your setting:"));
-    assert!(line_starting(&h, "FlatCraft suggests:"));
+    assert!(line_starting(&h, "Suggested:"));
     assert!(card_says(&mut h, Role::Label, reason, job::ENDED_HINT));
 }
 
@@ -419,7 +419,7 @@ fn export_machines_show_neither_line() {
     );
     let mut h = tall(&dir, &s);
     job_panel(&mut h, &s);
-    assert!(!line_starting(&h, "FlatCraft suggests:"));
+    assert!(!line_starting(&h, "Suggested:"));
     assert!(!line_starting(&h, "Your setting:"));
     assert!(!line_starting(&h, "This job:"));
     assert!(h.query_by_label(text::USE_THIS).is_none());
@@ -644,6 +644,7 @@ fn the_test_cut_hint_has_a_force_ladder_button() {
     import_square(&s);
     let mut h = tall(&dir, &s);
     job_panel(&mut h, &s);
+    to_cut(&mut h);
     h.get_by_label(materials::TEST_CUT_TITLE);
     assert!(!disabled(&h, text::LADDER));
     assert!(card_says(
@@ -677,6 +678,51 @@ fn the_test_cut_hint_has_a_force_ladder_button() {
 }
 
 #[test]
+fn the_test_cut_card_waits_in_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = tall(&dir, &s);
+    job_panel(&mut h, &s);
+    // Prepare stays calm: no card, the Material row's card says it waits.
+    assert!(h.query_by_label(materials::TEST_CUT_TITLE).is_none());
+    let ctx = h.ctx.clone();
+    let name = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx)
+        .material
+        .expect("a material")
+        .name;
+    assert!(card_says(
+        &mut h,
+        Role::ComboBox,
+        "Material",
+        &materials::test_cut_note(&name)
+    ));
+    to_cut(&mut h);
+    h.get_by_label(materials::TEST_CUT_TITLE);
+}
+
+#[test]
+fn the_material_lines_fit_one_line_each() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    save_setting(&s, "copy-paper", 16, Some(2));
+    let mut h = tall(&dir, &s);
+    job_panel(&mut h, &s);
+    // The default panel width, as a person sees it.
+    let setting = match lines(&s).setting {
+        SettingState::Active(s) => s,
+        other => panic!("no setting: {other:?}"),
+    };
+    for line in [
+        job::setting_line(&setting),
+        job::suggestion_line(&suggestion(&s)),
+    ] {
+        let r = h.get_by_label(&line).rect();
+        assert!(r.height() < 24.0, "{line} wraps: {r:?}");
+    }
+}
+
+#[test]
 fn the_suggestion_card_names_the_type_setting() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
@@ -692,7 +738,8 @@ fn the_suggestion_card_names_the_type_setting() {
     let hint = "You have a setting for Adhesive vinyl (permanent): speed 5, force 10.";
     assert_eq!(lines(&s).type_hint.as_deref(), Some(hint));
     let card = job::suggestion_card(&sug, lines(&s).type_hint.as_deref());
-    assert!(card.starts_with(text::SUGGESTION_HINT), "{card}");
+    assert!(card.starts_with(&job::suggestion_detail(&sug)), "{card}");
+    assert!(card.contains(text::SUGGESTION_HINT), "{card}");
     assert!(card.contains(&sug.based_on), "{card}");
     assert!(card.ends_with(hint), "{card}");
     assert!(card_says(
@@ -786,7 +833,7 @@ fn without_a_suggestion_use_this_is_dimmed_with_the_reason() {
     assert!(lines(&s).suggestion.is_none());
     let mut h = tall(&dir, &s);
     job_panel(&mut h, &s);
-    assert!(!line_starting(&h, "FlatCraft suggests:"));
+    assert!(!line_starting(&h, "Suggested:"));
     assert!(disabled(&h, text::USE_THIS));
     assert!(card_says(
         &mut h,
@@ -831,6 +878,7 @@ fn no_test_cut_hint_while_your_setting_is_active() {
     import_square(&s);
     let mut h = tall(&dir, &s);
     job_panel(&mut h, &s);
+    to_cut(&mut h);
     h.get_by_label(materials::TEST_CUT_TITLE);
     save_setting(&s, "copy-paper", 12, None);
     h.run_plan();

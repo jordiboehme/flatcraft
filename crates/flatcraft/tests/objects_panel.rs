@@ -574,3 +574,63 @@ fn filtered_survives_a_long_rail_summary_cut_short() {
     assert!(left.ends_with("..."), "cut short: {left}");
     assert!(left.starts_with("4 objects · filtered"), "{left}");
 }
+
+/// The left edges of the kind icons named `kind` in the Objects list.
+fn icon_lefts(h: &AppHarness, kind: &str) -> Vec<f32> {
+    let c = app(h).ui.prepare.canvas_rect;
+    h.query_all_by_role_and_label(Role::Image, kind)
+        .map(|n| n.rect().left())
+        .filter(|x| *x < c.left())
+        .collect()
+}
+
+#[test]
+fn icons_of_a_level_share_a_column() {
+    // The group Badge (folded) and the objects circle and label, all at the
+    // top level: the objects keep the slot of the group's fold arrow, so
+    // every icon stands in one column.
+    let (_dir, _s, h, _sc) = prepare_at(1440.0);
+    let group = icon_lefts(&h, "Group");
+    let objects = icon_lefts(&h, "SVG");
+    assert_eq!(group.len(), 1, "{group:?}");
+    assert_eq!(objects.len(), 2, "{objects:?}");
+    for x in objects {
+        assert!((x - group[0]).abs() < 0.5, "{x} vs {}", group[0]);
+    }
+}
+
+#[test]
+fn bridges_share_one_row() {
+    let (_dir, s, mut h, _sc) = prepare_at(1440.0);
+    let bridge = |y: f64| {
+        exec(
+            &s,
+            "object.add_bridge",
+            json!({ "points_mm": [[10.0, y], [40.0, y]], "width_mm": 2.0 }),
+        )["id"]
+            .as_u64()
+            .unwrap()
+    };
+    let (a, b) = (bridge(30.0), bridge(40.0));
+    exec(&s, "object.select", json!({ "ids": [] }));
+    h.run_plan();
+    // Folded: one row, "Bridges" and the count, no row per bridge.
+    let name = objects::bridges_name(2);
+    assert!(row(&h, &name));
+    assert_eq!(icon_lefts(&h, "Bridge").len(), 1);
+    // The arrow shows each bridge under it.
+    h.get_by_label("Show the bridges").click();
+    h.run_plan();
+    assert_eq!(icon_lefts(&h, "Bridge").len(), 3);
+    // A click on the row selects them all.
+    h.get_by_role_and_label(Role::Button, &name).click();
+    h.run_plan();
+    let mut sel = selection(&s);
+    sel.sort_unstable();
+    assert_eq!(sel, [a.min(b), a.max(b)]);
+    // One bridge keeps a row of its own.
+    exec(&s, "object.delete", json!({ "ids": [b] }));
+    h.run_plan();
+    assert!(!row(&h, &name));
+    assert_eq!(icon_lefts(&h, "Bridge").len(), 1);
+}

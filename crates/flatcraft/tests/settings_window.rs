@@ -687,7 +687,9 @@ fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
     h.hover_at(egui::pos2(1.0, 1.0));
     h.run_plan();
     click(&mut h, "OK");
-    // The X of the test cut tip, with its card.
+    // The X of the test cut tip, with its card, in the Cut panel.
+    common::app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    h.run_plan();
     h.get_by_label(TEST_CUT_TITLE);
     // A target big enough to hit, even with a small icon.
     let x = h.get_by_role_and_label(Role::Button, HIDE_TIP).rect();
@@ -745,7 +747,8 @@ fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
     // And after a restart.
     drop(h);
     let mut h = harness(&dir, &s);
-    to_prepare(&mut h);
+    common::app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    h.run_plan();
     assert!(h.query_by_label(TEST_CUT_TITLE).is_none());
     // An id of a tip that no longer exists counts for nothing.
     s.lock()

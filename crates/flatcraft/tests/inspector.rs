@@ -1399,7 +1399,6 @@ fn every_object_section_has_a_plain_card() {
         object::HINTS_CARD,
         object::HEADING_CARD,
         object::STROKES_ALL_LINES,
-        object::NO_HINTS,
         &object::on_the_card(1),
         &object::on_the_card(2),
     ] {
@@ -2281,4 +2280,57 @@ fn go_to_cut_is_pinned_at_the_foot_of_prepare() {
         .click();
     h.run_plan();
     assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Cut);
+}
+
+#[test]
+fn the_job_card_opens_machine_and_material_only() {
+    let dir = tempfile::tempdir().unwrap();
+    // A new install: no section was opened or folded yet.
+    let (_s, h) = window(&dir, 1400.0, |s| {
+        s.lock().unwrap().prefs.panel_sections.clear();
+    });
+    assert!(has(&h, "Machine"));
+    assert!(has(&h, "Material"));
+    // Cut values and Order start folded, their values in the summary.
+    assert!(!has(&h, "Speed"));
+    assert!(!has(&h, "Strategy"));
+    assert!(painted_text(&h, "Quality"));
+    for title in ["Cut values", "Order"] {
+        assert_eq!(
+            h.get_by_label(title).accesskit_node().data().is_expanded(),
+            Some(false),
+            "{title}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_hints_section_is_one_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = window(&dir, 1400.0, |_| {});
+    let id = selection_all(&s)[0];
+    run(&s, "object.select", json!({ "ids": [id] }));
+    for _ in 0..200 {
+        h.run_plan();
+        if snap(&mut h).selection.contains(&id) && painted_text(&h, object::NO_HINTS) {
+            break;
+        }
+    }
+    // "all good" sits on the header's line; nothing is under it.
+    let header = the(&h, "Hints");
+    let line = painted(&h)
+        .into_iter()
+        .find_map(|s| match s {
+            Shape::Text(t) if t.galley.text() == object::NO_HINTS => Some(t.visual_bounding_rect()),
+            _ => None,
+        })
+        .expect("all good is painted");
+    assert!(
+        header.y_range().contains(line.center().y),
+        "{header:?} {line:?}"
+    );
+    assert!(!painted_text(
+        &h,
+        "Nothing to tell. These objects are good to go."
+    ));
 }

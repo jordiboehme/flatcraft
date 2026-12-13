@@ -42,6 +42,7 @@ flatcraft/src/ui/objects.rs | let cut = objs.iter().any(|o| o.cut_enabled); | 1 
 flatcraft/src/ui/objects.rs | let (hint, name) = if o.cut_enabled { | 1 | An object row's Cut toggle names what a click on the person's switch does.
 flatcraft/src/ui/objects.rs | !o.cut_enabled, | 1 | An object row's Cut toggle shows the person's switch as on or off.
 flatcraft/src/ui/objects.rs | json!({ "ids": ids, "cut": !o.cut_enabled }), | 1 | toggle_cut flips the person's switch with object.set_cut.
+flatcraft/src/ui/objects.rs | if over || selected || !o.cut_enabled || !o.visible { | 1 | An object row covers its name end while its Cut toggle shows, which it does while the person's switch is off.
 flatcraft/src/ui/rails.rs | let skipped = snap.objects.iter().filter(|o| !o.cut_enabled).count(); | 1 | The Objects rail counts the person's skips; greyed originals are not skipped.
 flatcraft/src/ui/app_bar.rs | cut_enabled: o.cut_enabled, | 1 | Export's dimming reads the person's switch (the box overrides it), greyed apart.
 flatcraft/src/ui/export_dialog.rs | pub cut_enabled: bool, | 1 | Exportable holds the person's switch, which "Include objects that are not cut" overrides.

@@ -2322,11 +2322,11 @@ fn a_text_has_its_icon_and_its_words_as_name() {
     make_text(&s, "Happy birthday, dear friend", 20.0, 40.0, json!({}));
     let (mut h, _) = rig(&dir, s.clone());
     settle(&mut h);
-    assert_eq!(texts(&s)[0]["name"], "Happy birthday, dear fri");
+    assert_eq!(texts(&s)[0]["name"], "Happy birthday, dear...");
     // The row in the layers list, left of the canvas.
     let left = app(&h).ui.prepare.canvas_rect.left();
     assert!(
-        h.query_all_by_label("Happy birthday, dear fri")
+        h.query_all_by_label("Happy birthday, dear...")
             .any(|n| n.rect().right() <= left)
     );
     assert_eq!(image_count(&h, "Text"), 1);

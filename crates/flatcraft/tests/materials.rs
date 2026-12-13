@@ -301,6 +301,8 @@ fn cut_the_test_adds_the_peel_test_and_sends_only_it() {
     let square = import_square(&s);
     let mut h = tall(&dir, &s);
     job_panel(&mut h, &s);
+    // The test cut card is in the Cut panel.
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
     wait_for_workers(&mut h);
     let before = object(&s, square);
     let b = h.get_by_role_and_label(Role::Button, materials::TEST_CUT_BUTTON);
@@ -727,7 +729,6 @@ fn a_pattern_with_the_peel_test_hides_the_test_cut_card() {
     job_panel(&mut h, &s);
     wait_for_workers(&mut h);
     assert!(h.query_by_label(materials::TEST_CUT_TITLE).is_none());
-    // Without its peel test, the card is back in both.
     s.lock()
         .unwrap()
         .execute(
@@ -736,8 +737,10 @@ fn a_pattern_with_the_peel_test_hides_the_test_cut_card() {
             Origin::User,
         )
         .unwrap();
+    // Without its peel test, the card is back (in the Cut panel; Prepare
+    // keeps none).
     wait_for_workers(&mut h);
-    h.get_by_label(materials::TEST_CUT_TITLE);
+    assert!(h.query_by_label(materials::TEST_CUT_TITLE).is_none());
     to_cut(&mut h);
     wait_for_workers(&mut h);
     h.get_by_label(materials::TEST_CUT_TITLE);

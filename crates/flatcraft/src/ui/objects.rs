@@ -1127,9 +1127,34 @@ fn tree_rows(
     depth: usize,
 ) {
     let parent_id = parent.map(flatcraft_core::document::ObjectId);
+    let bridges = bridges_in(snap, shown, step, parent);
     for node in snap.tree.children(parent_id) {
         let id = node.0;
         if !passes(shown, id) || !in_step(snap, step, id) {
+            continue;
+        }
+        // Two or more bridges share one Bridges row, where the first is.
+        if bridges.contains(&id) {
+            if bridges.first() == Some(&id) {
+                bridges_row(
+                    ui,
+                    st,
+                    snap,
+                    parent,
+                    &bridges,
+                    depth,
+                    shown.is_some(),
+                    t,
+                    actions,
+                );
+                if shows_bridges(st, snap, shown, parent) {
+                    for b in &bridges {
+                        if let Some(o) = snap.object(*b) {
+                            object_row(ui, st, snap, o, depth + 1, t, actions);
+                        }
+                    }
+                }
+            }
             continue;
         }
         if snap.is_group(id) {
@@ -1140,6 +1165,179 @@ fn tree_rows(
         } else if let Some(o) = snap.object(id) {
             object_row(ui, st, snap, o, depth, t, actions);
         }
+    }
+}
+
+/// The bridges among the children of `parent` that the list shows, in
+/// order, when there are two or more: they share one Bridges row. One
+/// bridge keeps a row of its own.
+fn bridges_in(
+    snap: &Snapshot,
+    shown: Option<&BTreeSet<u64>>,
+    step: Option<u32>,
+    parent: Option<u64>,
+) -> Vec<u64> {
+    let ids: Vec<u64> = snap
+        .tree
+        .children(parent.map(flatcraft_core::document::ObjectId))
+        .into_iter()
+        .map(|n| n.0)
+        .filter(|id| passes(shown, *id) && in_step(snap, step, *id))
+        .filter(|id| snap.object(*id).is_some_and(|o| o.is_bridge()))
+        .collect();
+    if ids.len() >= 2 { ids } else { Vec::new() }
+}
+
+/// Whether the Bridges row in `parent` shows its bridges: when the person
+/// folded it open, and always while a filter is on (as groups do).
+fn shows_bridges(
+    st: &PrepareState,
+    snap: &Snapshot,
+    shown: Option<&BTreeSet<u64>>,
+    parent: Option<u64>,
+) -> bool {
+    shown.is_some() || st.open_bridges.contains(&(snap.doc_id, parent))
+}
+
+/// The name of a Bridges row, as screen readers read it.
+pub fn bridges_name(n: usize) -> String {
+    format!("Bridges, {n} bridges")
+}
+
+/// The card of a Bridges row.
+pub const BRIDGES_ROW_HINT: &str = "The bridges here, in one row so the list stays short. A bridge holds a part that would fall out, such as the middle of an O. Click to select them all, click the arrow to see each one.";
+
+/// One row for the bridges of `parent`: the fold arrow, the bridge icon,
+/// "Bridges" and their count. A click selects them all (Cmd or Ctrl+click
+/// adds them or takes them out); the arrow shows each bridge under it.
+#[allow(clippy::too_many_arguments)]
+fn bridges_row(
+    ui: &mut Ui,
+    st: &mut PrepareState,
+    snap: &Snapshot,
+    parent: Option<u64>,
+    bridges: &[u64],
+    depth: usize,
+    filtering: bool,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    use flatcraft_core::document::ObjectId;
+    let doc_id = snap.doc_id;
+    let open = filtering || st.open_bridges.contains(&(doc_id, parent));
+    let selected = bridges.iter().all(|b| snap.selection.contains(b));
+    let (rect, row) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), ROW_HEIGHT),
+        egui::Sense::click(),
+    );
+    let label = bridges_name(bridges.len());
+    row.widget_info(|| {
+        egui::WidgetInfo::selected(egui::accesskit::Role::Button, true, selected, label.clone())
+    });
+    if ui.is_rect_visible(rect) {
+        let fill = if selected {
+            t.accent_prepare.gamma_multiply(0.22)
+        } else if row.contains_pointer() {
+            t.surface
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        ui.painter().rect_filled(rect, t.radius, fill);
+    }
+    let left = rect.left() + depth as f32 * INDENT;
+    let arrow = egui::Rect::from_center_size(
+        egui::pos2(
+            left + ROW_INSET + metrics::ICON_COMPACT / 2.0,
+            rect.center().y,
+        ),
+        egui::Vec2::splat(metrics::ICON_BUTTON),
+    );
+    let fold = ui.interact(
+        arrow,
+        ui.make_persistent_id(("bridges-fold", doc_id, parent)),
+        egui::Sense::click(),
+    );
+    let fold_name = if open {
+        "Fold the bridges"
+    } else {
+        "Show the bridges"
+    };
+    fold.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::accesskit::Role::Button, !filtering, fold_name)
+    });
+    super::groups::card(
+        &fold,
+        fold_name,
+        if filtering {
+            FOLD_WHILE_FILTERING
+        } else if open {
+            "Folds the bridges back into one row. They stay as they are."
+        } else {
+            "Shows each bridge under this row, so you can pick, hide or rename one alone."
+        },
+        None,
+        false,
+    );
+    if fold.clicked() && !filtering {
+        if open {
+            st.open_bridges.remove(&(doc_id, parent));
+        } else {
+            st.open_bridges.insert((doc_id, parent));
+        }
+    }
+    let chevron = if open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    let tex = icons::texture_colored(ui.ctx(), chevron, metrics::ICON_COMPACT, t.text_dim);
+    let tint = if filtering {
+        egui::Color32::WHITE.gamma_multiply(0.4)
+    } else {
+        egui::Color32::WHITE
+    };
+    ui.painter().image(
+        tex.id(),
+        egui::Rect::from_center_size(arrow.center(), egui::Vec2::splat(metrics::ICON_COMPACT)),
+        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        tint,
+    );
+    let mut text = rect;
+    text.set_left(rect.left() + icon_start(depth));
+    text.set_right(rect.right() - 2.0 * TOGGLE - metrics::SPACE_8);
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(text)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            badge(ui, Icon::Bridge, "Bridge", t.text_dim);
+            ui.add(egui::Label::new(RichText::new("Bridges").color(t.text)).selectable(false));
+            ui.add(
+                egui::Label::new(RichText::new(format!("{}", bridges.len())).color(t.text_dim))
+                    .selectable(false),
+            );
+        },
+    );
+    super::groups::card(&row, "Bridges", BRIDGES_ROW_HINT, None, false);
+    if row.clicked() {
+        let mods = ui.input(|i| i.modifiers);
+        st.list_anchor = None;
+        st.entered = parent.map(|g| (doc_id, g));
+        let ids: Vec<u64> = if mods.command {
+            let current: Vec<ObjectId> = snap.selection.iter().map(|i| ObjectId(*i)).collect();
+            let unit: Vec<ObjectId> = bridges.iter().map(|b| ObjectId(*b)).collect();
+            flatcraft_engine::lasso::combine(
+                &current,
+                &[unit],
+                flatcraft_engine::lasso::Mode::Toggle,
+            )
+            .into_iter()
+            .map(|i| i.0)
+            .collect()
+        } else {
+            bridges.to_vec()
+        };
+        actions.push(Action::run(doc_id, "object.select", json!({ "ids": ids })));
     }
 }
 
@@ -1187,12 +1385,21 @@ pub fn list_rows(snap: &Snapshot, st: &PrepareState) -> Vec<u64> {
         parent: Option<u64>,
         out: &mut Vec<u64>,
     ) {
+        let bridges = bridges_in(snap, shown, step, parent);
         for node in snap
             .tree
             .children(parent.map(flatcraft_core::document::ObjectId))
         {
             let id = node.0;
             if !passes(shown, id) || !in_step(snap, step, id) {
+                continue;
+            }
+            // The Bridges row is no object: its bridges are rows only
+            // while it is open.
+            if bridges.contains(&id) {
+                if bridges.first() == Some(&id) && shows_bridges(st, snap, shown, parent) {
+                    out.extend(&bridges);
+                }
                 continue;
             }
             if snap.is_group(id) {
@@ -1528,7 +1735,9 @@ fn group_row(
     }
     let mut left = rect;
     left.set_left(rect.left() + depth as f32 * INDENT);
-    left.set_right(rect.right() - 2.0 * TOGGLE - metrics::SPACE_8);
+    // The name runs to the row's end; the toggles cover its end only while
+    // they show ([`cover_for_toggles`]), so it never moves.
+    left.set_right(rect.right() - ROW_INSET);
     // The fold arrow, a button of its own.
     let arrow = egui::Rect::from_center_size(
         egui::pos2(
@@ -1590,7 +1799,7 @@ fn group_row(
         tint,
     );
     let mut text = left;
-    text.set_left(arrow.right() + metrics::SPACE_2);
+    text.set_left(rect.left() + icon_start(depth));
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(text.shrink2(egui::vec2(0.0, 0.0)))
@@ -1618,6 +1827,9 @@ fn group_row(
             );
         },
     );
+    if over || selected || !cut || !visible {
+        cover_for_toggles(ui, rect, selected, over, t);
+    }
     let toggle_rect = |i: f32| {
         egui::Rect::from_center_size(
             egui::pos2(
@@ -1727,6 +1939,43 @@ const TOGGLE: f32 = metrics::ICON_BUTTON;
 /// Room between a row's edge (its highlight) and its content.
 const ROW_INSET: f32 = metrics::SPACE_4;
 
+/// Covers the end of a row where its two toggles show, in the row's own
+/// colour, so a long name runs under them instead of being cut short for
+/// buttons that are not there. Painted after the name, before the toggles.
+fn cover_for_toggles(ui: &Ui, rect: Rect, selected: bool, over: bool, t: &Tokens) {
+    let cover = Rect::from_min_max(
+        egui::pos2(rect.right() - 2.0 * TOGGLE - metrics::SPACE_8, rect.top()),
+        rect.max,
+    );
+    let corners = egui::CornerRadius {
+        nw: 0,
+        sw: 0,
+        ne: t.radius,
+        se: t.radius,
+    };
+    let p = ui.painter();
+    p.rect_filled(cover, corners, t.panel);
+    let fill = if selected {
+        t.accent_prepare.gamma_multiply(0.22)
+    } else if over {
+        t.surface
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    p.rect_filled(cover, corners, fill);
+}
+
+/// Where a row's kind icon starts, from the row's left edge, at `depth`:
+/// past the slot of a group's fold arrow, also on rows without one, so
+/// every icon and name of a level stands in one column.
+fn icon_start(depth: usize) -> f32 {
+    depth as f32 * INDENT
+        + ROW_INSET
+        + metrics::ICON_COMPACT / 2.0
+        + metrics::ICON_BUTTON / 2.0
+        + metrics::SPACE_2
+}
+
 /// One row: a highlight when selected, the kind icon and the name, marks,
 /// and the two toggles on the right.
 fn object_row(
@@ -1774,11 +2023,12 @@ fn object_row(
     }
     // The kind, the name and the marks; members sit under their group,
     // past its fold arrow.
+    // Its icon stands in the column of its level's group icons.
     let mut left = rect;
-    if depth > 0 {
-        left.set_left(rect.left() + depth as f32 * INDENT + metrics::ICON_COMPACT);
-    }
-    left.set_right(rect.right() - 2.0 * TOGGLE - metrics::SPACE_8);
+    left.set_left(rect.left() + icon_start(depth) - ROW_INSET);
+    // The name runs to the row's end; the toggles cover its end only while
+    // they show ([`cover_for_toggles`]), so it never moves.
+    left.set_right(rect.right() - ROW_INSET);
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(left.shrink2(egui::vec2(ROW_INSET, 0.0)))
@@ -1826,6 +2076,9 @@ fn object_row(
             }
         },
     );
+    if over || selected || !o.cut_enabled || !o.visible {
+        cover_for_toggles(ui, rect, selected, over, t);
+    }
     // The toggles come after the row, so they win their clicks.
     let toggle_rect = |i: f32| {
         egui::Rect::from_center_size(

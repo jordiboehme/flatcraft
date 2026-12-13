@@ -403,7 +403,18 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
             }
             let mut picked = None;
             let mut browse = false;
-            blocks::row(ui, "Material", &materials::picker_card(snap), None, |ui| {
+            // A material new to the cut log gets its test cut card in
+            // the Cut panel; here the Material row's card says so.
+            let mut material_card = materials::picker_card(snap);
+            if materials::test_cut_due(ui.ctx(), snap) {
+                let name = snap
+                    .material
+                    .as_ref()
+                    .map_or(snap.step().material_id.as_str(), |m| m.name.as_str());
+                material_card.push_str("\n\n");
+                material_card.push_str(&materials::test_cut_note(name));
+            }
+            blocks::row(ui, "Material", &material_card, None, |ui| {
                 // The picker, and the button that opens the material in
                 // the Materials window.
                 ui.horizontal(|ui| {
@@ -447,7 +458,6 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
                 });
             }
             material_lines(ui, snap, t, actions);
-            materials::test_cut_hint(ui, snap, t, actions);
         },
         None,
     );
@@ -487,7 +497,7 @@ fn values(
         "Cut values",
         "How the blade cuts this material: speed, force (how hard the blade presses) and passes (how often it cuts each line). They start at the material's values; a changed one gets an orange dot and an arrow that puts the material's value back.",
         &summary,
-        true,
+        false,
         |ui| {
             let (Some(plotter), Some(material), Some(base)) =
                 (&snap.plotter, &snap.material, &snap.material_default)
@@ -651,7 +661,7 @@ fn order(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         "Order",
         "In which order the shapes are cut. The plan in the Cut workspace follows it.",
         strategy_name(current),
-        true,
+        false,
         |ui| {
             let all = [
                 CutStrategy::Quality,
@@ -1053,19 +1063,18 @@ fn some_text(s: Option<&str>) -> Option<&str> {
     s.map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// The first words of a text for a one-line summary: up to six words,
-/// then "...".
-fn first_words(text: &str) -> String {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    if words.len() <= 6 {
-        words.join(" ")
-    } else {
-        format!("{}...", words[..6].join(" "))
-    }
+/// How many tips a material's tips text holds: one per sentence.
+pub fn tip_count(tips: &str) -> usize {
+    let ends = tips
+        .split(['.', '!', '?'])
+        .filter(|s| s.chars().any(char::is_alphanumeric))
+        .count();
+    ends.max(1)
 }
 
-/// The summary of the Material tips section: the first words of the
-/// material's tips, and whether there are notes of your own.
+/// The summary of the Material tips section: how many tips the material
+/// has ("3 tips"), and whether there are notes of your own. A count, not
+/// the first words: a sentence cut short on the header is noise.
 pub fn tips_summary(snap: &Snapshot) -> String {
     let mut parts = Vec::new();
     if let Some(tips) = snap
@@ -1073,7 +1082,10 @@ pub fn tips_summary(snap: &Snapshot) -> String {
         .as_ref()
         .and_then(|m| some_text(Some(m.tips.as_str())))
     {
-        parts.push(first_words(tips));
+        parts.push(match tip_count(tips) {
+            1 => "1 tip".to_string(),
+            n => format!("{n} tips"),
+        });
     }
     let notes = snap
         .plotter
@@ -1355,30 +1367,50 @@ fn now_values(snap: &Snapshot, m: &flatcraft_materials::MaterialProfile) -> CutV
 
 // ---------------------------------------------------------------- lines
 
-/// "Your setting: speed 5 · force 10 · 1 pass · blade 1".
+/// "Your setting: speed 5 · force 10 · 1 pass": one line in the default
+/// panel width. The blade setting is in the Advanced summary and in the
+/// line's card ([`setting_card`]).
 pub fn setting_line(s: &YourSetting) -> String {
-    let mut line = format!(
+    format!(
         "Your setting: speed {} · force {} · {}",
         s.speed,
         s.force,
         passes_word(s.passes)
-    );
-    if let Some(d) = s.blade_depth {
-        line.push_str(&format!(" · blade {d}"));
-    }
-    line
+    )
 }
 
-/// "FlatCraft suggests: speed 5, force 11 (about 77 g), 1 pass · A few
-/// cuts". A machine without a force mapping has no grams to name.
+/// The card of the setting line: the blade setting, then what a setting is.
+pub fn setting_card(s: &YourSetting) -> String {
+    let hint = super::super::materials_window::text::SETTING_HINT;
+    match s.blade_depth {
+        Some(d) => format!("With blade setting {d}. {hint}"),
+        None => hint.to_string(),
+    }
+}
+
+/// "Suggested: speed 5 · force 11 · 1 pass": one line in the default
+/// panel width. The grams and how sure FlatCraft is are in its card
+/// ([`suggestion_detail`]).
 pub fn suggestion_line(s: &Suggestion) -> String {
+    format!(
+        "Suggested: speed {} · force {} · {}",
+        s.speed,
+        s.force,
+        passes_word(s.passes)
+    )
+}
+
+/// The whole suggestion for its card: "FlatCraft suggests speed 5, force
+/// 11 (about 77 g), 1 pass. How sure: A few cuts." A machine without a
+/// force mapping has no grams to name.
+pub fn suggestion_detail(s: &Suggestion) -> String {
     let grams = if s.grams > 0.0 {
         format!(" (about {:.0} g)", s.grams)
     } else {
         String::new()
     };
     format!(
-        "FlatCraft suggests: speed {}, force {}{grams}, {} · {}",
+        "FlatCraft suggests speed {}, force {}{grams}, {}. How sure: {}.",
         s.speed,
         s.force,
         passes_word(s.passes),
@@ -1415,7 +1447,11 @@ pub fn this_job_text(now: &CutValues, base: &flatcraft_materials::MaterialProfil
 /// The card of the suggestion line: what a suggestion is, what this one
 /// is based on, and last the type's setting when there is one.
 pub fn suggestion_card(s: &Suggestion, type_hint: Option<&str>) -> String {
-    let mut card = super::super::materials_window::text::SUGGESTION_HINT.to_string();
+    let mut card = format!(
+        "{} {}",
+        suggestion_detail(s),
+        super::super::materials_window::text::SUGGESTION_HINT
+    );
     if !s.based_on.trim().is_empty() {
         card.push(' ');
         card.push_str(s.based_on.trim());
@@ -1510,7 +1546,7 @@ pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Ve
             &setting_line(s),
             t.text,
             text::SETTING_TITLE,
-            text::SETTING_HINT,
+            &setting_card(s),
         );
     }
     if let SettingState::Ended { reason, .. } = &snap.setting {

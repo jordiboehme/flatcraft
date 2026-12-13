@@ -1218,8 +1218,10 @@ fn a_simulator_send_leaves_the_test_cut_card_whole() {
         "copy-paper"
     ));
     common::select_none(&s);
-    common::to_prepare(&mut h);
-    common::show_job(&mut h);
+    // The send left the Cut screen in the simulation: back to the job,
+    // where the card is.
+    h.get_by_label(flatcraft::ui::cut::BACK_TO_JOB).click();
+    h.run_plan();
     h.get_by_label(TEST_CUT_TITLE);
     assert!(
         h.query_by_label(&flatcraft::ui::materials::test_cut_line("Copy paper"))

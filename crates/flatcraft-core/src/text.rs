@@ -181,14 +181,41 @@ impl Text {
     }
 }
 
-/// The name a text gets from its words: the first line, trimmed, its first
-/// 24 characters, or "Text" when that is empty.
+/// The most characters of the words a text's name keeps.
+const AUTO_NAME_CHARS: usize = 24;
+
+/// The name a text gets from its words: the first line, trimmed, or "Text"
+/// when that is empty. A line longer than 24 characters is cut after its
+/// last whole word that fits, with "..." ("ONE SMALL CUT FOR A..."), so a
+/// name never ends in half a word; one word longer than that is cut at 24
+/// characters, with "...".
 pub fn auto_name(string: &str) -> String {
+    let first = string.split('\n').next().unwrap_or("").trim();
+    if first.is_empty() {
+        return "Text".into();
+    }
+    if first.chars().count() <= AUTO_NAME_CHARS {
+        return first.into();
+    }
+    let head: String = first.chars().take(AUTO_NAME_CHARS + 1).collect();
+    // The last space within the first 24 characters (or right after them,
+    // when the 24th ends a word) ends the last whole word.
+    let cut = match head.rfind(char::is_whitespace) {
+        Some(i) if !head[..i].trim_end().is_empty() => head[..i].trim_end().to_string(),
+        _ => first.chars().take(AUTO_NAME_CHARS).collect(),
+    };
+    format!("{cut}...")
+}
+
+/// The name 0.1 gave a text from its words: the first line's first 24
+/// characters, cut anywhere. A text saved with it still has the words'
+/// own name, so the name keeps following the words.
+pub fn auto_name_0_1(string: &str) -> String {
     let first = string.split('\n').next().unwrap_or("").trim();
     if first.is_empty() {
         "Text".into()
     } else {
-        first.chars().take(24).collect()
+        first.chars().take(AUTO_NAME_CHARS).collect()
     }
 }
 
@@ -373,12 +400,39 @@ mod tests {
     fn the_auto_name_is_the_first_line() {
         assert_eq!(
             auto_name("  Happy birthday, dear friend\nline 2"),
-            "Happy birthday, dear fri"
+            "Happy birthday, dear..."
+        );
+        assert_eq!(
+            auto_name("ONE SMALL CUT FOR A MAKER"),
+            "ONE SMALL CUT FOR A..."
+        );
+        // Exactly 24 characters stay whole.
+        assert_eq!(
+            auto_name("ONE SMALL CUT FOR A MAKE"),
+            "ONE SMALL CUT FOR A MAKE"
+        );
+        // The 24th character ends a word: that word stays.
+        assert_eq!(
+            auto_name("ONE SMALL CUT FOR A MAKE IT"),
+            "ONE SMALL CUT FOR A MAKE..."
+        );
+        assert_eq!(
+            auto_name("Supercalifragilisticexpialidocious"),
+            "Supercalifragilisticexpi..."
         );
         assert_eq!(auto_name(""), "Text");
         assert_eq!(auto_name("\n\nx"), "Text");
         assert_eq!(auto_name("   "), "Text");
         assert_eq!(auto_name("שלום"), "שלום");
+    }
+
+    #[test]
+    fn the_0_1_name_is_the_first_24_characters() {
+        assert_eq!(
+            auto_name_0_1("ONE SMALL CUT FOR A MAKER"),
+            "ONE SMALL CUT FOR A MAKE"
+        );
+        assert_eq!(auto_name_0_1(""), "Text");
     }
 
     #[test]
