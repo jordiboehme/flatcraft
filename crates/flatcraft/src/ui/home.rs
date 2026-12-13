@@ -946,7 +946,7 @@ fn picture(
     painter.rect_filled(tile, t.ribbon_radius, t.surface);
     match thumb {
         Some(Thumb::Ready(tex)) => {
-            let [w, h] = tex.size();
+            let [w, h] = tex.resolution();
             let s = (THUMB_BOX - 4.0) / (w.max(h) as f32);
             let img = Rect::from_center_size(tile.center(), Vec2::new(w as f32 * s, h as f32 * s));
             painter.image(
@@ -1360,7 +1360,7 @@ fn sample_card(
         t.rail,
     );
     if let Thumb::Ready(tex) = thumb {
-        let [w, h] = tex.size();
+        let [w, h] = tex.resolution();
         let room = pic.shrink(10.0);
         let s = (room.width() / w as f32).min(room.height() / h as f32);
         let img = Rect::from_center_size(room.center(), Vec2::new(w as f32 * s, h as f32 * s));

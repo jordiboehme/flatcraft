@@ -202,14 +202,15 @@ fn outlined_with(body: &str, fill: bool) -> String {
     for font in PLEX {
         fonts.load_font_data(font.to_vec());
     }
-    let options = usvg::Options {
-        fontdb: std::sync::Arc::new(fonts),
-        ..usvg::Options::default()
+    let fonts = usvg::FontdbResolver::new(move || fonts);
+    let resolvers = usvg::Resolvers {
+        font: &fonts,
+        ..usvg::Resolvers::default()
     };
     let page = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 300 300">{body}</svg>"#
     );
-    let tree = usvg::Tree::from_str(&page, &options).unwrap();
+    let tree = usvg::Tree::from_str(&page, &usvg::Options::default(), &resolvers).unwrap();
     let mut out = String::new();
     walk(tree.root(), false, fill, &mut out);
     out
@@ -1885,7 +1886,7 @@ fn sample_pictures_come_from_the_sample_files() {
             panic!("{} has no picture: {thumb:?}", sample.id);
         };
         // The picture in the sample file: the mat's larger side is 512 px.
-        let [w, h] = tex.size();
+        let [w, h] = tex.resolution();
         assert_eq!(w.max(h), flatcraft_core::project::THUMBNAIL_PX as usize);
         assert!(
             flatcraft_core::project::thumbnail_from_bytes(sample.bytes)

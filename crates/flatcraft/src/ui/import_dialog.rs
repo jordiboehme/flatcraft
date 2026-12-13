@@ -797,7 +797,7 @@ fn preview_box(ui: &mut Ui, d: &TraceDialog, t: &Tokens) {
         .map(|(w, h)| (w / h) as f32)
         .or_else(|| {
             d.thumbnail.as_ref().map(|tex| {
-                let s = tex.size_vec2();
+                let s = tex.resolution_vec2();
                 s.x / s.y.max(1.0)
             })
         })

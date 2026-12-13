@@ -253,7 +253,7 @@ mod tests {
     }
 
     fn tree(svg: &str) -> usvg::Tree {
-        usvg::Tree::from_str(svg, &usvg::Options::default()).unwrap()
+        usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default()).unwrap()
     }
 
     #[test]

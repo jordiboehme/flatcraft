@@ -580,8 +580,8 @@ pub fn styled_svg(icon: Icon, pal: &Palette) -> String {
 pub fn rasterize(icon: Icon, px: u32, pal: &Palette) -> ColorImage {
     let px = px.max(1);
     let svg = snap_strokes(&styled_svg(icon, pal), px);
-    let tree =
-        usvg::Tree::from_str(&svg, &usvg::Options::default()).expect("vendored Lucide SVGs parse");
+    let tree = usvg::Tree::from_str(&svg, &usvg::Options::default(), &usvg::Resolvers::default())
+        .expect("vendored Lucide SVGs parse");
     let mut pixmap = tiny_skia::Pixmap::new(px, px).expect("icon size is not zero");
     let size = tree.size();
     let transform =
@@ -670,7 +670,7 @@ mod tests {
     const TEAL: Color32 = Color32::from_rgb(0x2B, 0xB3, 0xA3);
 
     fn lit(img: &ColorImage) -> Vec<(u8, u8, u8)> {
-        img.pixels
+        img.pixels()
             .iter()
             .filter(|p| p.a() == 255)
             .map(|p| (p.r(), p.g(), p.b()))
@@ -703,7 +703,14 @@ mod tests {
                 let svg = styled_svg(icon, &pal);
                 assert!(svg.contains("stroke-linecap=\"square\""), "{icon:?}");
                 assert!(svg.contains("stroke-linejoin=\"miter\""), "{icon:?}");
-                assert!(usvg::Tree::from_str(&svg, &usvg::Options::default()).is_ok());
+                assert!(
+                    usvg::Tree::from_str(
+                        &svg,
+                        &usvg::Options::default(),
+                        &usvg::Resolvers::default()
+                    )
+                    .is_ok()
+                );
                 let Some((paper, accent)) = super::super::tools::icon_roles(icon) else {
                     continue;
                 };
