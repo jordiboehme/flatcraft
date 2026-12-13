@@ -190,7 +190,7 @@ fn licenses_link_shows_the_list_and_back_returns() {
     h.run_plan();
     h.get_by_label("Third-party licenses");
     h.get_by_label(about::THIRD_PARTY);
-    assert!(about::THIRD_PARTY.contains("egui 0.37.0 - MIT OR Apache-2.0"));
+    assert!(about::THIRD_PARTY.contains("egui 0.38.0 - MIT OR Apache-2.0"));
     h.get_by_role_and_label(Role::Button, "Back").click();
     h.run_plan();
     assert!(h.query_by_label("Third-party licenses").is_none());
