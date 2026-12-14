@@ -844,3 +844,27 @@ fn a_plotter_gone_before_anything_is_refused_without_reset() {
     assert_eq!(*r.calls.lock().unwrap(), ["read"]);
     assert!(r.log.writes().is_empty());
 }
+
+#[test]
+fn a_read_error_before_anything_is_refused_without_reset() {
+    // R20: a drain error that is not Gone, before anything was written, is a
+    // plain refusal with the link's detail. Nothing left, so no reset.
+    let (fake, log) = FakePlotter::new(vec![FakeEvent::FailReadAfter {
+        questions: 0,
+        kind: LinkError::NothingSent("pipe error".into()),
+    }]);
+    let mut r = rig(fake, log);
+    let e = send(
+        &mut r,
+        &c12_job(3),
+        &mut ByteLog::new(),
+        &mut Ctl::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        TransportError::Refused("Reading from the plotter failed (pipe error).".into())
+    );
+    assert_eq!(*r.calls.lock().unwrap(), ["read"]);
+    assert!(r.log.writes().is_empty());
+}

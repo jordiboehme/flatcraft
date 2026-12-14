@@ -17,7 +17,7 @@ use serde_json::Value;
 
 const STATUS_QUESTION: &[u8] = b"\x1b\x05";
 /// The exact number of vector files; a file that goes missing is noticed.
-const VECTOR_COUNT: usize = 37;
+const VECTOR_COUNT: usize = 38;
 /// No vector needs more steps; a driver that loops forever fails here.
 const MAX_STEPS: usize = 100_000;
 
@@ -67,6 +67,11 @@ fn script(v: &Value) -> Script {
             events.push(FakeEvent::status(s.as_str().unwrap()));
         } else if let Some(questions) = n("flood_after_questions") {
             events.push(FakeEvent::FloodAfter { questions });
+        } else if let Some(questions) = n("fail_read_after_questions") {
+            events.push(FakeEvent::FailReadAfter {
+                questions,
+                kind: kind(e["kind"].as_str().unwrap()),
+            });
         } else if let Some(s) = e.get("late_status") {
             events.push(FakeEvent::LateStatus(s.as_str().unwrap().into()));
         } else if e.get("no_reply").is_some() {

@@ -13,8 +13,8 @@ const ETX: u8 = 0x03;
 
 /// One scripted event. Status answers, no-replies and late answers form one queue, used in
 /// order. Of several failure events (`FailWriteAfter`, `GoneAfter`) only the
-/// first in the script counts, and of several `FloodAfter` too; the others
-/// never fire and stay in
+/// first in the script counts, and of several `FloodAfter` and several
+/// `FailReadAfter` too; the others never fire and stay in
 /// [`FakePlotter::unused_events`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FakeEvent {
@@ -36,6 +36,10 @@ pub enum FakeEvent {
     /// sending: every read that finds no answer waiting returns `1` ETX,
     /// without end. `0` floods from the start.
     FloodAfter { questions: usize },
+    /// Once this many status questions were written, the next read that
+    /// finds no answer waiting fails with `kind`, once. Later reads work
+    /// as before. `0` fails the first such read.
+    FailReadAfter { questions: usize, kind: LinkError },
 }
 
 impl FakeEvent {
@@ -88,6 +92,8 @@ pub struct FakePlotter {
     flood_after: Option<usize>,
     /// Whether the flood has started.
     flooding: bool,
+    /// The `FailReadAfter` count and error, until it fires.
+    read_failure: Option<(usize, LinkError)>,
     /// Status questions seen so far.
     questions: usize,
     /// The failure that counts (the first in the script), until it fires,
@@ -106,6 +112,7 @@ impl FakePlotter {
         let mut failure = None;
         let mut ignored = Vec::new();
         let mut flood_after = None;
+        let mut read_failure = None;
         for ev in script {
             match ev {
                 FakeEvent::Status(_) | FakeEvent::NoReply | FakeEvent::LateStatus(_) => {
@@ -113,6 +120,10 @@ impl FakePlotter {
                 }
                 FakeEvent::FloodAfter { .. } if flood_after.is_some() => ignored.push(ev),
                 FakeEvent::FloodAfter { questions } => flood_after = Some(questions),
+                FakeEvent::FailReadAfter { .. } if read_failure.is_some() => ignored.push(ev),
+                FakeEvent::FailReadAfter { questions, kind } => {
+                    read_failure = Some((questions, kind));
+                }
                 FakeEvent::FailWriteAfter { .. } | FakeEvent::GoneAfter { .. }
                     if failure.is_some() =>
                 {
@@ -140,6 +151,7 @@ impl FakePlotter {
             late: None,
             flood_after,
             flooding: false,
+            read_failure,
             questions: 0,
             failure,
             ignored,
@@ -157,8 +169,9 @@ impl FakePlotter {
 
     /// The script entries that were never used, as they were scripted: status
     /// answers, no-replies and late answers nobody asked for, a failure that
-    /// never fired, a flood that never started, and the failure and flood
-    /// events after the first. A failure that fired is not listed.
+    /// never fired, a flood that never started, a read failure that never
+    /// fired, and the failure, flood and read failure events after the
+    /// first. A failure that fired is not listed.
     pub fn unused_events(&self) -> Vec<FakeEvent> {
         let mut left: Vec<FakeEvent> = self.answers.iter().cloned().collect();
         if let Some((_, _, event)) = &self.failure {
@@ -166,6 +179,12 @@ impl FakePlotter {
         }
         if let (Some(questions), false) = (self.flood_after, self.flooding) {
             left.push(FakeEvent::FloodAfter { questions });
+        }
+        if let Some((questions, kind)) = &self.read_failure {
+            left.push(FakeEvent::FailReadAfter {
+                questions: *questions,
+                kind: kind.clone(),
+            });
         }
         left.extend(self.ignored.iter().cloned());
         left
@@ -265,6 +284,16 @@ impl Link for FakePlotter {
             return Err(LinkError::NothingSent(
                 "This link cannot read replies.".into(),
             ));
+        }
+        if self.out.is_empty()
+            && self.late.is_none()
+            && self
+                .read_failure
+                .as_ref()
+                .is_some_and(|(n, _)| self.questions >= *n)
+        {
+            let (_, kind) = self.read_failure.take().unwrap();
+            return Err(kind);
         }
         if self.out.is_empty() {
             if let Some(text) = self.late.take() {

@@ -395,3 +395,37 @@ fn a_link_error_gives_its_detail() {
     assert_eq!(LinkError::Gone.detail(), "");
     assert_eq!(LinkError::Timeout.detail(), "");
 }
+
+#[test]
+fn a_read_failure_fires_once_after_n_questions() {
+    let kind = LinkError::NothingSent("pipe error".into());
+    let (mut fake, _log) = FakePlotter::new(vec![
+        FakeEvent::status("0"),
+        FakeEvent::FailReadAfter {
+            questions: 1,
+            kind: kind.clone(),
+        },
+        FakeEvent::FailReadAfter {
+            questions: 0,
+            kind: LinkError::Gone,
+        },
+    ]);
+    let mut buf = [0u8; 8];
+    // Before the first question a read finds nothing, as usual.
+    assert_eq!(fake.read(&mut buf, T), Err(LinkError::Timeout));
+    fake.write(b"\x1b\x05", T).unwrap();
+    // The answer waiting is read first.
+    let mut pending = Vec::new();
+    assert_eq!(read_reply(&mut fake, &mut pending, T).unwrap(), "0");
+    // The next read that finds nothing fails, once.
+    assert_eq!(fake.read(&mut buf, T), Err(kind));
+    assert_eq!(fake.read(&mut buf, T), Err(LinkError::Timeout));
+    // Only the first read failure counts.
+    assert_eq!(
+        fake.unused_events(),
+        [FakeEvent::FailReadAfter {
+            questions: 0,
+            kind: LinkError::Gone,
+        }]
+    );
+}
