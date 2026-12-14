@@ -54,5 +54,7 @@
     "\u001b\u0005"
   ],
   "waited_ms": 1950,
-  "result": "failed"
+  "result": "failed",
+  "bytes_out": 60,
+  "needs_reset": true
 }

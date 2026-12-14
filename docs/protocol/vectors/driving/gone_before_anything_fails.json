@@ -11,5 +11,7 @@
   ],
   "writes": [],
   "waited_ms": 0,
-  "result": "failed"
+  "result": "failed",
+  "bytes_out": 0,
+  "needs_reset": true
 }

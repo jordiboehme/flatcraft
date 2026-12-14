@@ -63,8 +63,10 @@ The driver hands out one step at a time:
 | `NoMedia` | The pre-send status was `2`. | none |
 | `NotReady(text)` | The pre-send status was anything but `0` or `2`. | none |
 | `NoAnswer` | The pre-send status question got no answer in time. | none |
-| `Stopped` | The person pressed Stop (section 8). | any |
+| `Stopped` | The person pressed Stop before the write with `H` went out (sections 7 and 8). | any |
 | `Failed(text)` | Anything else: a link error, no ready within the limit, a job this link cannot carry. | any |
+
+`needs_reset()` says whether a `Stopped` or `Failed` leaves the machine in need of a reset (section 8).
 
 The loop tells the driver what happened with these calls:
 
@@ -81,6 +83,7 @@ The driver also reports:
 | `bytes_out()` | How many bytes of the job it has handed out in `Write` steps so far. Status questions do not count. |
 | `progress()` | `bytes_out / job length`, from 0.0 to 1.0. |
 | `end_confirmed()` | `true` only when the driver saw the ready status `0` after `H` (section 7). |
+| `needs_reset()` | `true` when the plotter may hold a part of something, so the machine must be reset before anything else is sent to it (section 8). Always `false` after `Done`. |
 
 A write that the loop does not report as failed counts as done when the loop asks for the next step.
 
@@ -124,7 +127,7 @@ answer. The answer is compared as the exact string: no trimming. gpgl §4.
 | `2` exactly | `Refused(NoMedia)`. | FlatCraft rule; meaning [M] | gpgl §4 |
 | anything else: `1`, `3`, `4`, `    0` (four spaces, then `0`, the answer after a registration mark search), an empty answer, any other text | `Refused(NotReady(text))` with the text "The plotter is not ready. Check that the head is parked on the left." | FlatCraft rule; meanings [M] / [1] | gpgl §4, §7 (head parked left) |
 | `link_failed(Timeout)` (the question went out whole, no answer within `STATUS_ANSWER`) | `Refused(NoAnswer)`. Only the two status bytes went out, so the machine needs no reset. | FlatCraft rule | D |
-| `link_failed` with any other error, a failed write of the question included (section 3) | `Refused(Failed(text))`. No job byte went out, but a part of the question may have. | FlatCraft rule | D, gpgl §7 |
+| `link_failed` with any other error, a failed write of the question included (section 3) | `Refused(Failed(text))`. No job byte went out, but a part of the question may have: `needs_reset()` says so (section 8). | FlatCraft rule | D, gpgl §7 |
 
 ## 5. Pacing: how the job is cut into writes
 
@@ -185,13 +188,18 @@ What a run-out wait means:
 ## 7. The end
 
 The last write ends with `H` `ETX`: every job that is sent completely ends with `H` (FlatCraft rule,
-gpgl §7). After it:
+gpgl §7). Once that write went out whole, the outcome is `Done`, whatever happens next (FlatCraft rule,
+D). The write went out whole when the loop asks for the next step, or calls `stop()`, without reporting it
+as failed. If the write with `H` itself fails, that is a failure like any other write (section 8). After
+it:
 
 | Case | Then | Conf. | Source |
 |---|---|---|---|
 | `can_read` true | A ready wait (section 6). `0`: `Done` with `end_confirmed()` true. Run out: `Done` with `end_confirmed()` false. | FlatCraft rule | D |
-| `can_read` false | `Done` with `end_confirmed()` false. | FlatCraft rule | D |
-| A link error other than `Timeout` during this wait | `Refused(Failed(text))`, as every link error after the pre-send check (section 8). The whole job was sent, but the plotter is gone or broken mid-move. | FlatCraft rule | D |
+| `can_read` false | `Done` at once, with `end_confirmed()` false. | FlatCraft rule | D |
+| A link error other than `Timeout` during this wait (a failed question write included) | `Done` with `end_confirmed()` false and `needs_reset()` false. No further question is sent. | FlatCraft rule | D |
+| `stop()` during this wait, or right after the write with `H` | `Done` with `end_confirmed()` false and `needs_reset()` false. No further question is sent. | FlatCraft rule | D |
+| A `next()` while a question of this wait is open (a loop error) | `Done` with `end_confirmed()` false. | FlatCraft rule | D |
 
 The status during the end wait keeps the next job's start check from coming while the knife still moves.
 FlatCraft asks the person "Has the machine stopped?" before the next job when `end_confirmed()` is false.
@@ -201,9 +209,9 @@ Whether the Cameo 2 answers the status while it moves is an open hardware questi
 
 | Event | Then | Conf. | Source |
 |---|---|---|---|
-| `stop()` | From now on `next()` returns `Refused(Stopped)`, every time. Not even `H` is written, and no status question either. | FlatCraft rule | gpgl §7 (failure stop), D |
+| `stop()` | From now on `next()` returns `Refused(Stopped)`, every time. Not even `H` is written, and no status question either. After the write with `H` went out: `Done` instead (section 7). | FlatCraft rule | gpgl §7 (failure stop), D |
 | `link_failed` after a `Write` | `Refused(Failed(text))` from now on. The write may have reached the plotter in part, so nothing is ever sent again: no `H`, no retry, no status question. | FlatCraft rule | gpgl §7 (never resend, failure stop) |
-| `link_failed` after `AskStatus` | Pre-send: section 4. In a ready wait: `Timeout` (no answer to a question that went out whole) keeps waiting (section 6), any other error is `Refused(Failed(text))`. A failed write of the question is never a `Timeout` here (section 3), so after it no status question follows. | FlatCraft rule | gpgl §7, D |
+| `link_failed` after `AskStatus` | Pre-send: section 4. In a ready wait between chunks: `Timeout` (no answer to a question that went out whole) keeps waiting (section 6), any other error is `Refused(Failed(text))`. In the end wait: section 7. A failed write of the question is never a `Timeout` here (section 3), so after it no status question follows. | FlatCraft rule | gpgl §7, D |
 
 Further rules, all FlatCraft rule:
 
@@ -211,8 +219,8 @@ Further rules, all FlatCraft rule:
   example the `0` after `H`, or `2` before the start), a `stop()`, or a refusal at build (below). From then
   on every `next()` returns that same `Done` or `Refused`. The first end wins: a later `stop()`, `reply` or
   `link_failed` changes nothing. So a `stop()` that comes after the `0` following `H`, but before `next()`
-  returned `Done`, still gives `Done`. On a send-only link no call decides the end before `next()` returns
-  `Done`, so a `stop()` after the last write gives `Refused(Stopped)`.
+  returned `Done`, still gives `Done` with `end_confirmed()` true. A `stop()` after the write with `H`
+  went out decides `Done` too (section 7), on a send-only link as well.
 - A job this link cannot carry (sections 5 and 10) is refused from the start: the driver has ended before
   its first step, so a `stop()` before that step changes nothing and the first step is still
   `Refused(Failed(text))`.
@@ -221,7 +229,27 @@ Further rules, all FlatCraft rule:
   a loop error: `Refused(Failed(text))`.
 - After `Stopped` or `Failed` with job bytes sent, the plotter still cuts what is in its buffer, so the knife
   may move on for a moment. FlatCraft marks the machine "needs a reset" and sends nothing more to it, not
-  even `ESC 0x05`, until the person turned it off and on (D). That mark lives outside the driver.
+  even `ESC 0x05`, until the person turned it off and on (D). That mark lives outside the driver; the
+  driver says when it is needed with `needs_reset()`.
+
+### When the machine needs a reset
+
+`needs_reset()` is `true` when the driver ended with `Refused(Failed)` or `Refused(Stopped)` and one of
+these is true. FlatCraft rule, D, gpgl §7 (never resend, failure stop):
+
+1. A write the driver asked for, a job write or a status question, failed with an error other than
+   `NothingSent`, `Busy` or `Denied`. Those three say that no byte left. `Timeout`, `MaybePartial`
+   and `Gone` count, because a part may be in the plotter: a lone `ESC` of a status question can merge
+   with the next bytes. A `link_failed` with any other error than these three counts the same way,
+   except a `Timeout` that answers an open status question (no answer came, section 3).
+2. `bytes_out()` is above 0: a part of the job went out.
+
+In every other case it is `false`: after `Done`, after `NoMedia`, `NotReady` and `NoAnswer`, after a stop
+before any job byte, and after a refusal at build. So a failed pre-send question whose write may have sent
+a part gives `Refused(Failed)` with `bytes_out()` 0 and `needs_reset()` true.
+
+FlatCraft maps `Refused(Failed)` and `Refused(Stopped)` to "needs a reset" when `needs_reset()` is true,
+and to a plain refusal otherwise.
 
 ## 9. Pause
 
@@ -237,7 +265,7 @@ Some links cannot read replies (for example a Windows printer driver that gives 
 
 | Dialect | Then |
 |---|---|
-| Cameo12 | No status questions at all. The writes of section 5 follow each other, then `Done` with `end_confirmed()` false. The person confirms "Is the plotter ready, head on the left?" before the start instead of the pre-send check. |
+| Cameo12 | No status questions at all. The writes of section 5 follow each other. The last write that went out whole is `Done` at once, with `end_confirmed()` false. The person confirms "Is the plotter ready, head on the left?" before the start instead of the pre-send check. |
 | Cameo3+, Cameo4+ | `Refused(Failed(text))` as the very first step, nothing sent: their pacing needs the ready status between chunks. |
 
 ## 11. Values

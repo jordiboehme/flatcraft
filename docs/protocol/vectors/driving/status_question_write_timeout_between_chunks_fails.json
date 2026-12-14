@@ -19,5 +19,7 @@
     "\u001b"
   ],
   "waited_ms": 0,
-  "result": "failed"
+  "result": "failed",
+  "bytes_out": 60,
+  "needs_reset": true
 }

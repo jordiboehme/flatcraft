@@ -55,5 +55,7 @@
   ],
   "waited_ms": 1950,
   "result": "done",
+  "bytes_out": 115,
+  "needs_reset": false,
   "end_confirmed": false
 }

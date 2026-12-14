@@ -13,5 +13,7 @@
     "\u001b\u0005"
   ],
   "waited_ms": 0,
-  "result": "no_media"
+  "result": "no_media",
+  "bytes_out": 0,
+  "needs_reset": false
 }

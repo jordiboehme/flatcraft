@@ -1,5 +1,5 @@
 {
-  "description": "Cameo12, the whole job is written, then the plotter is gone at the first end status question: failed.",
+  "description": "Cameo12, Stop right after the write with H: the job is complete, so done, end not confirmed, no further question.",
   "dialect": "Cameo12",
   "can_read": true,
   "max_write": 4096,
@@ -9,7 +9,10 @@
       "status": "0"
     },
     {
-      "gone_after": 117
+      "status": "0"
+    },
+    {
+      "stop_after_bytes": 115
     }
   ],
   "writes": [
@@ -17,5 +20,8 @@
     "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003"
   ],
   "waited_ms": 0,
-  "result": "failed"
+  "result": "done",
+  "bytes_out": 115,
+  "needs_reset": false,
+  "end_confirmed": false
 }

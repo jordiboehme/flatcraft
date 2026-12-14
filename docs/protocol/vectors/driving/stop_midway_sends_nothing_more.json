@@ -17,5 +17,7 @@
     "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003"
   ],
   "waited_ms": 0,
-  "result": "stopped"
+  "result": "stopped",
+  "bytes_out": 63,
+  "needs_reset": true
 }

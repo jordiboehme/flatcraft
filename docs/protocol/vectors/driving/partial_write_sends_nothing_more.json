@@ -19,5 +19,7 @@
     "M200,200\u0003D200,400,400,400,400,200,2"
   ],
   "waited_ms": 0,
-  "result": "failed"
+  "result": "failed",
+  "bytes_out": 115,
+  "needs_reset": true
 }

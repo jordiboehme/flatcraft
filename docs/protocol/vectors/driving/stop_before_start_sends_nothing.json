@@ -14,5 +14,7 @@
   ],
   "writes": [],
   "waited_ms": 0,
-  "result": "stopped"
+  "result": "stopped",
+  "bytes_out": 0,
+  "needs_reset": false
 }

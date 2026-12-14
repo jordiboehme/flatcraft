@@ -1,0 +1,23 @@
+{
+  "description": "The write of the pre-send status question fails after 1 byte: failed with no job byte sent, but a lone ESC may be in the plotter, so it needs a reset.",
+  "dialect": "Cameo12",
+  "can_read": true,
+  "max_write": 4096,
+  "job": "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003",
+  "plotter": [
+    {
+      "status": "0"
+    },
+    {
+      "fail_write_after": 1,
+      "kind": "maybe_partial"
+    }
+  ],
+  "writes": [
+    "\u001b"
+  ],
+  "waited_ms": 0,
+  "result": "failed",
+  "bytes_out": 0,
+  "needs_reset": true
+}

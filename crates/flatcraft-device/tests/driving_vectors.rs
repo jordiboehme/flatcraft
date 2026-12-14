@@ -14,7 +14,7 @@ use serde_json::Value;
 
 const STATUS_QUESTION: &[u8] = b"\x1b\x05";
 /// The exact number of vector files; a file that goes missing is noticed.
-const VECTOR_COUNT: usize = 22;
+const VECTOR_COUNT: usize = 25;
 /// No vector needs more steps; a driver that loops forever fails here.
 const MAX_STEPS: usize = 100_000;
 
@@ -97,6 +97,7 @@ struct Outcome {
     end: Step,
     waited: Duration,
     end_confirmed: bool,
+    needs_reset: bool,
 }
 
 /// The reference loop of driving.md section 3 over the scripted plotter.
@@ -109,6 +110,10 @@ fn run(
     let mut pending = Vec::new();
     let mut waited = Duration::ZERO;
     let mut stopped = false;
+    // After a stop or a failed status question: an end step only (Done is
+    // allowed once the whole job is written, R12). After a failed job write:
+    // a refusal only.
+    let mut must_end = false;
     let mut must_refuse = false;
     for _ in 0..MAX_STEPS {
         if let Some(n) = stop_after
@@ -117,17 +122,27 @@ fn run(
         {
             driver.stop();
             stopped = true;
-            must_refuse = true;
+            must_end = true;
         }
         let step = driver.next();
+        if must_end {
+            assert!(
+                matches!(step, Step::Refused(_) | Step::Done),
+                "{label}: a step after a stop or a failed question: {step:?}"
+            );
+        }
         if must_refuse {
             assert!(
                 matches!(step, Step::Refused(_)),
-                "{label}: a step after a stop or a failed write: {step:?}"
+                "{label}: a step after a failed write: {step:?}"
             );
         }
         if stopped {
-            assert!(matches!(step, Step::Refused(Refusal::Stopped)), "{label}");
+            // R12: a stop after the whole job is written still ends with Done.
+            assert!(
+                matches!(step, Step::Refused(Refusal::Stopped) | Step::Done),
+                "{label}: {step:?} after a stop"
+            );
         }
         match step {
             Step::Write(b) => {
@@ -147,7 +162,7 @@ fn run(
                         e => e,
                     };
                     driver.link_failed(&e);
-                    must_refuse = true;
+                    must_end = true;
                     continue;
                 }
                 match read_reply(link, &mut pending, STATUS_ANSWER) {
@@ -171,6 +186,7 @@ fn run(
                     end,
                     waited,
                     end_confirmed: driver.end_confirmed(),
+                    needs_reset: driver.needs_reset(),
                 };
             }
         }
@@ -216,6 +232,16 @@ fn check_vector(file: &Path) {
         out.waited.as_millis(),
         u128::from(v["waited_ms"].as_u64().expect("waited_ms")),
         "{label}: waited_ms"
+    );
+    assert_eq!(
+        Some(out.needs_reset),
+        v["needs_reset"].as_bool(),
+        "{label}: needs_reset"
+    );
+    assert_eq!(
+        driver.bytes_out() as u64,
+        v["bytes_out"].as_u64().expect("bytes_out"),
+        "{label}: bytes_out"
     );
     let result = v["result"].as_str().unwrap();
     assert_eq!(result_name(&out.end), result, "{label}: {:?}", out.end);

@@ -74,7 +74,8 @@ pub trait Driver: Send {
     fn reply(&mut self, text: &str);
     /// The last write or status question failed.
     fn link_failed(&mut self, e: &LinkError);
-    /// The person pressed Stop: from now on only `Refused(Stopped)`.
+    /// The person pressed Stop: from now on only `Refused(Stopped)`, or
+    /// `Done` once the write with `H` went out (driving.md section 7).
     fn stop(&mut self);
     /// `bytes_out / job length`, from 0.0 to 1.0.
     fn progress(&self) -> f64;
@@ -82,4 +83,9 @@ pub trait Driver: Send {
     fn bytes_out(&self) -> usize;
     /// Whether the ready status `0` came after `H`.
     fn end_confirmed(&self) -> bool;
+    /// Whether the plotter may hold a part of something and needs a reset
+    /// (driving.md section 8): a write that failed other than with
+    /// `NothingSent`, `Busy` or `Denied`, or a stop or failure after job bytes.
+    /// Always false after `Done`.
+    fn needs_reset(&self) -> bool;
 }

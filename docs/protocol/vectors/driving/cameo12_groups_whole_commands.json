@@ -21,5 +21,7 @@
   ],
   "waited_ms": 0,
   "result": "done",
+  "bytes_out": 115,
+  "needs_reset": false,
   "end_confirmed": true
 }

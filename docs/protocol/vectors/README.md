@@ -41,6 +41,8 @@ case. The runner is `crates/flatcraft-device/tests/driving_vectors.rs`; it check
   "writes": [ "\u001b\u0005", "\u001b\u0004...H\u0003", "\u001b\u0005" ],
   "waited_ms": 0,
   "result": "done",
+  "bytes_out": 115,
+  "needs_reset": false,
   "end_confirmed": true
 }
 ```
@@ -56,6 +58,8 @@ case. The runner is `crates/flatcraft-device/tests/driving_vectors.rs`; it check
 | `writes` | Every write the plotter received, in order, one string per write. A status question is its own write `"\u001b\u0005"`. When a write fails part way, the part that arrived is the last entry. |
 | `waited_ms` | The sum of all `Wait` steps, in milliseconds. |
 | `result` | How the run ends: `done`, `no_media`, `not_ready`, `no_answer`, `stopped` or `failed` (the step `Done`, or the kind of `Refused`). |
+| `bytes_out` | What `bytes_out()` returns at the end: the job bytes handed out in `Write` steps, status questions not counted. |
+| `needs_reset` | What `needs_reset()` returns at the end (`driving.md` section 8). Every vector states it. |
 | `end_confirmed` | Only when `result` is `done`: what `end_confirmed()` returns at the end. |
 
 ### The plotter script
@@ -81,10 +85,11 @@ The entries are read in order. Status answers and no-answers form one queue.
 
 The runner builds the driver from `dialect`, `can_read` and `max_write`, runs the reference loop of
 `driving.md` section 3 over the scripted plotter (a `Wait` does not sleep, it is only added to `waited_ms`)
-and compares `writes`, `waited_ms`, `result` and `end_confirmed`. It also checks:
+and compares `writes`, `waited_ms`, `result`, `bytes_out`, `needs_reset` and `end_confirmed`. It also checks:
 
-- After a `Refused` step, after `stop()`, after a failed `Write` and after a failed write of a status
-  question, every later step is `Refused`, many
+- After `stop()` and after a failed write of a status question, the next step is `Done` or `Refused`
+  (`Done` once the write with `H` went out, `driving.md` section 7). After a failed `Write` and after a
+  `Refused` step, every later step is `Refused`, many
   times over, never `Write` and never `AskStatus`. The scripted plotter drops writes after a failure, so
   this check is made on the steps, not on the recorded writes.
 - When `result` is `done`, the job writes joined (all writes but the status questions) are the job, exactly.

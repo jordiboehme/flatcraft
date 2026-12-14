@@ -58,6 +58,11 @@ struct GpglDriver {
     phase: Phase,
     /// The time counted in the current ready wait.
     waited: Duration,
+    /// The write with `H` is known to have gone out whole (R12).
+    home_written: bool,
+    /// A write or status question failed in a way that may have left a part
+    /// in the plotter (R11).
+    write_failed: bool,
     end_confirmed: bool,
 }
 
@@ -111,12 +116,26 @@ impl GpglDriver {
             paced,
             phase,
             waited: Duration::ZERO,
+            home_written: false,
+            write_failed: false,
             end_confirmed: false,
         }
     }
 
     fn end(&mut self, step: Step) {
         self.phase = Phase::Ended(step);
+    }
+
+    /// Section 7 (R12): the whole job is written, so the end is `Done`
+    /// whatever comes next; it is confirmed only by a `0`.
+    fn after_home(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::ReadyAsk { end: true }
+                | Phase::ReadyOpen { end: true }
+                | Phase::ReadyPause { end: true }
+                | Phase::Finish
+        )
     }
 
     fn start_wait(&mut self, end: bool) {
@@ -151,7 +170,11 @@ impl Driver for GpglDriver {
                 self.phase = Phase::PreOpen;
                 Step::AskStatus
             }
-            Phase::PreOpen | Phase::ReadyOpen { .. } => {
+            Phase::ReadyOpen { end: true } => {
+                self.end(Step::Done);
+                Step::Done
+            }
+            Phase::PreOpen | Phase::ReadyOpen { end: false } => {
                 self.end(failed(LOOP_ERROR));
                 self.next()
             }
@@ -172,6 +195,8 @@ impl Driver for GpglDriver {
                 Step::Write(bytes)
             }
             Phase::ReadyAsk { end } => {
+                // A next() after the write with H means that write went out whole.
+                self.home_written |= end;
                 self.phase = Phase::ReadyOpen { end };
                 Step::AskStatus
             }
@@ -212,8 +237,29 @@ impl Driver for GpglDriver {
     }
 
     fn link_failed(&mut self, e: &LinkError) {
+        if matches!(self.phase, Phase::Ended(_)) {
+            return;
+        }
+        let question_open = matches!(self.phase, Phase::PreOpen | Phase::ReadyOpen { .. });
+        let no_answer = question_open && *e == LinkError::Timeout;
+        let nothing_left = matches!(
+            e,
+            LinkError::NothingSent(_) | LinkError::Busy(_) | LinkError::Denied(_)
+        );
+        if !no_answer && !nothing_left {
+            self.write_failed = true;
+        }
+        // R12: after the write with H went out, a failure only leaves the end unconfirmed.
+        let home_out = self.home_written
+            || matches!(
+                self.phase,
+                Phase::ReadyOpen { end: true } | Phase::ReadyPause { end: true }
+            );
+        if home_out && !no_answer {
+            self.end(Step::Done);
+            return;
+        }
         match (&self.phase, e) {
-            (Phase::Ended(_), _) => {}
             (Phase::PreOpen, LinkError::Timeout) => self.end(Step::Refused(Refusal::NoAnswer)),
             (Phase::ReadyOpen { end }, LinkError::Timeout) => {
                 let end = *end;
@@ -225,7 +271,10 @@ impl Driver for GpglDriver {
     }
 
     fn stop(&mut self) {
-        if !matches!(self.phase, Phase::Ended(_)) {
+        if self.after_home() {
+            // Between steps after the write with H: it went out whole (R12).
+            self.end(Step::Done);
+        } else if !matches!(self.phase, Phase::Ended(_)) {
             self.end(Step::Refused(Refusal::Stopped));
         }
     }
@@ -243,6 +292,15 @@ impl Driver for GpglDriver {
 
     fn end_confirmed(&self) -> bool {
         self.end_confirmed
+    }
+
+    fn needs_reset(&self) -> bool {
+        match self.phase {
+            Phase::Ended(Step::Refused(Refusal::Failed(_) | Refusal::Stopped)) => {
+                self.write_failed || self.bytes_out > 0
+            }
+            _ => false,
+        }
     }
 }
 
@@ -482,25 +540,51 @@ mod tests {
     }
 
     #[test]
-    fn a_link_error_in_the_end_wait_is_a_failure() {
+    fn a_link_error_in_the_end_wait_is_done_unconfirmed() {
+        // R12: the whole job is written, so the outcome is Done.
         let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.next();
         d.reply("0");
         d.next();
         assert_eq!(d.next(), Step::AskStatus);
-        d.link_failed(&LinkError::Gone);
-        assert_eq!(d.next(), failed(&LinkError::Gone.to_string()));
+        d.link_failed(&LinkError::MaybePartial("x".into()));
+        assert_eq!(d.next(), Step::Done);
         assert!(!d.end_confirmed());
+        assert!(!d.needs_reset());
     }
 
     #[test]
-    fn stop_in_the_end_wait_refuses_with_stopped() {
+    fn a_failed_write_with_home_is_a_failure_that_needs_a_reset() {
+        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        d.next();
+        d.reply("0");
+        assert!(matches!(d.next(), Step::Write(_)));
+        d.link_failed(&LinkError::Gone);
+        assert_eq!(d.next(), failed(&LinkError::Gone.to_string()));
+        assert!(d.needs_reset());
+    }
+
+    #[test]
+    fn a_stop_in_the_end_wait_is_done_unconfirmed() {
         let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.next();
         d.reply("0");
         d.next();
         d.stop();
-        assert_eq!(d.next(), Step::Refused(Refusal::Stopped));
+        assert_eq!(d.next(), Step::Done);
+        assert!(!d.end_confirmed());
+        assert!(!d.needs_reset());
+
+        // Also after a few unanswered questions.
+        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        d.next();
+        d.reply("0");
+        d.next();
+        assert_eq!(d.next(), Step::AskStatus);
+        d.reply("1");
+        assert_eq!(d.next(), Step::Wait(READY_POLL));
+        d.stop();
+        assert_eq!(d.next(), Step::Done);
     }
 
     #[test]
@@ -533,11 +617,68 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_after_the_last_send_only_write_is_stopped() {
+    fn a_stop_after_the_last_send_only_write_is_done() {
         let mut d = driver(GpglDialect::Cameo12, 1, false, 4096);
         assert!(matches!(d.next(), Step::Write(_)));
         d.stop();
+        assert_eq!(d.next(), Step::Done);
+        assert!(!d.end_confirmed());
+        assert!(!d.needs_reset());
+    }
+
+    #[test]
+    fn needs_reset_follows_r11() {
+        // Refusals before any byte of the job, and no failed write: no reset.
+        for text in ["2", "1", "    0"] {
+            let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+            d.next();
+            d.reply(text);
+            d.next();
+            assert!(!d.needs_reset(), "{text:?}");
+        }
+        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        d.next();
+        d.link_failed(&LinkError::Timeout);
+        assert_eq!(d.next(), Step::Refused(Refusal::NoAnswer));
+        assert!(!d.needs_reset());
+        // A stop before any job byte: no reset.
+        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        d.stop();
+        assert!(!d.needs_reset());
+        // A failed question write with nothing sent, busy or denied: no reset.
+        for e in [
+            LinkError::NothingSent("x".into()),
+            LinkError::Busy("x".into()),
+            LinkError::Denied("x".into()),
+        ] {
+            let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+            d.next();
+            d.link_failed(&e);
+            assert!(matches!(d.next(), Step::Refused(Refusal::Failed(_))));
+            assert!(!d.needs_reset(), "{e:?}");
+            assert_eq!(d.bytes_out(), 0);
+        }
+        // A part of the pre-send question may be in the plotter: reset, no job byte.
+        for e in [LinkError::MaybePartial("x".into()), LinkError::Gone] {
+            let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+            d.next();
+            d.link_failed(&e);
+            d.next();
+            assert!(d.needs_reset(), "{e:?}");
+            assert_eq!(d.bytes_out(), 0);
+        }
+        // A stop after job bytes: reset.
+        let mut d = driver(GpglDialect::Cameo4Plus, 3, true, 64);
+        d.next();
+        d.reply("0");
+        d.next();
+        d.stop();
         assert_eq!(d.next(), Step::Refused(Refusal::Stopped));
+        assert!(d.needs_reset());
+        // A refusal at build: no reset.
+        let mut d = driver(GpglDialect::Cameo4Plus, 1, false, 4096);
+        d.next();
+        assert!(!d.needs_reset());
     }
 
     #[test]
@@ -681,10 +822,19 @@ mod tests {
                     d.stop();
                     let got = d.next();
                     let ended_already = matches!(peek, Step::Done | Step::Refused(_)) && got == peek;
-                    prop_assert!(
-                        got == Step::Refused(Refusal::Stopped) || ended_already,
-                        "{:?} after a stop, the twin said {:?}", got, peek
-                    );
+                    if sent == j.bytes {
+                        // R12: the whole job, H included, is out: Done.
+                        prop_assert_eq!(&got, &Step::Done);
+                        prop_assert!(!d.needs_reset());
+                    } else {
+                        prop_assert!(
+                            got == Step::Refused(Refusal::Stopped) || ended_already,
+                            "{:?} after a stop, the twin said {:?}", got, peek
+                        );
+                        if got == Step::Refused(Refusal::Stopped) {
+                            prop_assert_eq!(d.needs_reset(), !sent.is_empty());
+                        }
+                    }
                     for _ in 0..20 {
                         prop_assert_eq!(d.next(), got.clone());
                     }
@@ -735,9 +885,25 @@ mod tests {
                 }
             }
             if failed_any {
-                let end = refuses_forever(d.as_mut());
-                if failed_on.is_some() {
-                    prop_assert!(matches!(end, Step::Refused(Refusal::Failed(_))), "{:?}", end);
+                let job_out = d.bytes_out() == j.bytes.len();
+                if job_out && failed_on.is_none() {
+                    // R12: a failed question after H leaves the end unconfirmed, Done.
+                    for _ in 0..20 {
+                        prop_assert_eq!(d.next(), Step::Done);
+                    }
+                    prop_assert!(!d.end_confirmed());
+                    prop_assert!(!d.needs_reset());
+                } else {
+                    let end = refuses_forever(d.as_mut());
+                    if failed_on.is_some() {
+                        prop_assert!(matches!(end, Step::Refused(Refusal::Failed(_))), "{:?}", end);
+                    }
+                    // R11.
+                    let nothing_left = matches!(
+                        error,
+                        LinkError::NothingSent(_) | LinkError::Busy(_) | LinkError::Denied(_)
+                    );
+                    prop_assert_eq!(d.needs_reset(), !nothing_left || d.bytes_out() > 0);
                 }
             }
         }
