@@ -469,8 +469,8 @@ fn default_flatten_tolerance() -> f64 {
 impl PlotterProfile {
     /// Checks the values against sane limits ([`flatcraft_core::limits`]):
     /// device units per mm (above 0), the x and y scale ([`SCALE_RANGE`]),
-    /// the flatten tolerance, and the blade offset and pivot threshold of
-    /// host knife compensation. The text says what to fix.
+    /// the flatten tolerance, the number of tool holders (1 or 2), and the
+    /// blade offset and pivot threshold of host knife compensation. The text says what to fix.
     ///
     /// [`SCALE_RANGE`]: flatcraft_core::limits::SCALE_RANGE
     pub fn validate_values(&self) -> Result<(), String> {
@@ -484,6 +484,12 @@ impl PlotterProfile {
         // The rest is plotter language: an export machine has none of it.
         if !matches!(self.protocol, Protocol::Gpgl { .. }) {
             return Ok(());
+        }
+        if !(1..=2).contains(&self.holders) {
+            return Err(format!(
+                "a plotter has 1 or 2 tool holders (got {})",
+                self.holders
+            ));
         }
         if !(self.units_per_mm.is_finite() && self.units_per_mm > 0.0) {
             return Err(format!(

@@ -1250,3 +1250,31 @@ fn a_mat_ignores_the_roll_width() {
         p.cutting_area("mat-12x12")
     );
 }
+
+#[test]
+fn holders_outside_one_or_two_are_refused_on_load() {
+    let d = tempdir().unwrap();
+    for (id, holders) in [("h0", 0), ("h2", 2), ("h3", 3)] {
+        write(
+            d.path(),
+            "plotters",
+            id,
+            &format!(
+                "id = \"{id}\"\nname = \"{id}\"\ninherits = \"silhouette-cameo-2\"\nholders = {holders}\n"
+            ),
+        );
+    }
+    let s = ProfileStore::load(d.path()).unwrap();
+    assert_eq!(s.plotter("h2").unwrap().holders, 2);
+    for id in ["h0", "h3"] {
+        assert!(
+            matches!(s.plotter(id), Err(ProfileError::Invalid { .. })),
+            "{id}: {:?}",
+            s.plotter(id)
+        );
+    }
+    let mut p = s.plotter("silhouette-cameo-2").unwrap();
+    p.holders = 3;
+    let reason = p.validate_values().unwrap_err();
+    assert!(reason.contains("tool holders"), "{reason}");
+}
