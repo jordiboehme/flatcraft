@@ -769,3 +769,53 @@ fn a_plotter_gone_before_a_ready_question_needs_a_reset() {
         ["read", "write", "read", "write", "read"]
     );
 }
+
+#[test]
+fn a_plotter_that_keeps_sending_before_the_start_is_refused() {
+    // R19: the drain gives up after 64 reads and the question is never
+    // written; nothing left, so no reset.
+    let (fake, log) = FakePlotter::new(vec![FakeEvent::FloodAfter { questions: 0 }]);
+    let mut r = rig(fake, log);
+    let e = send(
+        &mut r,
+        &c12_job(3),
+        &mut ByteLog::new(),
+        &mut Ctl::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        TransportError::Refused(
+            "The plotter keeps sending data, so FlatCraft cannot ask it for its status.".into()
+        )
+    );
+    assert!(r.log.writes().is_empty());
+    assert_eq!(*r.calls.lock().unwrap(), ["read"; 64]);
+}
+
+#[test]
+fn a_plotter_that_keeps_sending_between_chunks_needs_a_reset() {
+    let (fake, log) = FakePlotter::new(vec![
+        FakeEvent::status("0"),
+        FakeEvent::FloodAfter { questions: 1 },
+    ]);
+    let mut r = rig(fake, log);
+    let e = send(
+        &mut r,
+        &c4_job(60),
+        &mut ByteLog::new(),
+        &mut Ctl::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "The plotter keeps sending data, so FlatCraft cannot ask it for its status.{RESET}"
+        )
+    );
+    let writes = r.log.writes();
+    assert_eq!(writes.len(), 2, "the status check and the first chunk only");
+    let calls = r.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 3 + 1 + 64, "{calls:?}");
+    assert!(calls[4..].iter().all(|c| *c == "read"));
+}

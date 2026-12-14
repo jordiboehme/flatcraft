@@ -7,16 +7,17 @@ use std::time::Duration;
 
 use flatcraft_device::GpglDialect;
 use flatcraft_device::driver::{
-    DRAIN, Driver, DriverConfig, Refusal, STATUS_ANSWER, Step, gpgl_driver,
+    DRAIN, DRAIN_READS_MAX, Driver, DriverConfig, Refusal, STATUS_ANSWER, STILL_SENDING, Step,
+    gpgl_driver,
 };
 use flatcraft_device::gpgl::{CheckedJob, EmittedJob};
 use flatcraft_device::link::fake::{FakeEvent, FakePlotter};
-use flatcraft_device::link::{Link, LinkError, drain, read_reply};
+use flatcraft_device::link::{Drained, Link, LinkError, drain, read_reply};
 use serde_json::Value;
 
 const STATUS_QUESTION: &[u8] = b"\x1b\x05";
 /// The exact number of vector files; a file that goes missing is noticed.
-const VECTOR_COUNT: usize = 32;
+const VECTOR_COUNT: usize = 34;
 /// No vector needs more steps; a driver that loops forever fails here.
 const MAX_STEPS: usize = 100_000;
 
@@ -56,6 +57,8 @@ fn script(v: &Value) -> (Vec<FakeEvent>, Option<usize>) {
         let n = |k: &str| e[k].as_u64().map(|n| n as usize);
         if let Some(s) = e.get("status") {
             events.push(FakeEvent::status(s.as_str().unwrap()));
+        } else if let Some(questions) = n("flood_after_questions") {
+            events.push(FakeEvent::FloodAfter { questions });
         } else if let Some(s) = e.get("late_status") {
             events.push(FakeEvent::LateStatus(s.as_str().unwrap().into()));
         } else if e.get("no_reply").is_some() {
@@ -163,7 +166,15 @@ fn run(
             Step::AskStatus => {
                 // R17: a late answer to an earlier question is dropped first.
                 pending.clear();
-                if let Err(e) = drain(link, DRAIN) {
+                // R19: a plotter that keeps sending is never asked.
+                let failed = match drain(link, DRAIN, DRAIN_READS_MAX) {
+                    Ok(Drained::Quiet(_)) => None,
+                    Ok(Drained::StillSending(_)) => {
+                        Some(LinkError::NothingSent(STILL_SENDING.into()))
+                    }
+                    Err(e) => Some(e),
+                };
+                if let Some(e) = failed {
                     driver.link_failed(&e);
                     must_end = true;
                     continue;

@@ -100,6 +100,8 @@ loop:
     AskStatus:     drop the unread reply bytes the loop holds
                    read until a read finds nothing within DRAIN (20 ms); drop what came
                    on an error e other than Timeout: driver.link_failed(e); continue
+                   when the 64th read (DRAIN_READS_MAX) still brought data:
+                       driver.link_failed(NothingSent); continue    the question is not written
                    link.write(ESC 0x05)                     as one write of exactly these 2 bytes
                    on error e: driver.link_failed(e'); continue
                                                             e' is MaybePartial when e is Timeout, else e
@@ -117,6 +119,12 @@ loop:
   question: a late `0` in a ready wait would let the next chunk go before the plotter is ready. The
   bytes the loop still holds from earlier reads are dropped too. A drain error other than `Timeout` is
   reported like any failed read. FlatCraft rule; `DRAIN` = 20 ms is a FlatCraft choice (provisional), D.
+- The drain reads at most `DRAIN_READS_MAX` = 64 times. If the 64th read still brings data, the plotter
+  keeps sending, and the loop does not write the status question. It reports `NothingSent` with the text
+  "The plotter keeps sending data, so FlatCraft cannot ask it for its status.", because the question
+  never left. Before the start that is `Refused(Failed)` without a reset. In a ready wait between chunks
+  job bytes are out, so the machine needs a reset (section 8). After `H` it is `Done` with
+  `end_confirmed()` false (section 7). FlatCraft choice (provisional), D.
 - `link_failed(Timeout)` always means "the answer did not come": the status question went out whole and
   nothing came back. A write of `ESC 0x05` that times out may have sent a lone `ESC` (gpgl §7, never
   resend), so the loop reports it as `MaybePartial`, and the driver ends with `Refused(Failed(text))`:
@@ -315,6 +323,7 @@ Some links cannot read replies (for example a Windows printer driver that gives 
 |---|---|---|---|
 | `STATUS_ANSWER` | 3 s | FlatCraft choice (provisional) | D ("a few seconds") |
 | `DRAIN` | 20 ms per read while draining before a status question (section 3) | FlatCraft choice (provisional) | D |
+| `DRAIN_READS_MAX` | 64 reads at most in one drain (section 3) | FlatCraft choice (provisional) | D |
 | `CHUNK_MAX` | 1024 bytes | [1] | S 2.2 (IS-G) |
 | `READY_POLL` | 50 ms | [1] | S 2.2 (IS-G) |
 | `READY_LIMIT` | 120 s per wait | [1] | S 2.2 (IS-G) |

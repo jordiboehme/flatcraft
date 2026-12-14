@@ -343,3 +343,28 @@ fn a_late_answer_comes_after_the_read_that_timed_out() {
     assert_eq!(read_reply(&mut fake, &mut pending, T).unwrap(), "0");
     assert!(fake.unused_events().is_empty());
 }
+
+#[test]
+fn a_flooding_fake_keeps_sending_after_n_questions() {
+    let (mut fake, _log) = FakePlotter::new(vec![
+        FakeEvent::status("0"),
+        FakeEvent::FloodAfter { questions: 1 },
+    ]);
+    let mut buf = [0u8; 8];
+    assert_eq!(fake.read(&mut buf, T), Err(LinkError::Timeout));
+    assert_eq!(
+        fake.unused_events(),
+        [
+            FakeEvent::status("0"),
+            FakeEvent::FloodAfter { questions: 1 }
+        ],
+        "the flood has not started"
+    );
+    fake.write(b"\x1b\x05", T).unwrap();
+    let mut pending = Vec::new();
+    assert_eq!(read_reply(&mut fake, &mut pending, T).unwrap(), "0");
+    for _ in 0..100 {
+        assert!(fake.read(&mut buf, T).unwrap() > 0);
+    }
+    assert!(fake.unused_events().is_empty());
+}

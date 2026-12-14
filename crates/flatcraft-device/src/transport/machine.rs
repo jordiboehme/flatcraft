@@ -13,9 +13,12 @@ use std::time::Duration;
 
 use super::{Checkpoint, RunControl, SendReport, Transport, TransportError};
 use crate::bytelog::{ByteLog, Dir};
-use crate::driver::{DRAIN, Driver, DriverConfig, Refusal, STATUS_ANSWER, Step, gpgl_driver};
+use crate::driver::{
+    DRAIN, DRAIN_READS_MAX, Driver, DriverConfig, Refusal, STATUS_ANSWER, STILL_SENDING, Step,
+    gpgl_driver,
+};
 use crate::gpgl::CheckedJob;
-use crate::link::{Link, LinkError, drain, read_reply};
+use crate::link::{Drained, Link, LinkError, drain, read_reply};
 
 /// The status question: `ESC 0x05`, always one write of these two bytes.
 const STATUS_QUESTION: &[u8] = &[0x1b, 0x05];
@@ -159,10 +162,18 @@ fn needs_reset(why: &str) -> TransportError {
 
 /// R15: the error for the driver's refusal. `failure` is why this loop saw
 /// the link fail, when it did; it words a reset better than the driver can.
-fn refused(r: Refusal, reset: bool, failure: Option<String>) -> TransportError {
+/// `still_sending`: the drain never got quiet (R19); that text is shown
+/// alone, not the driver's "could not be reached".
+fn refused(
+    r: Refusal,
+    reset: bool,
+    failure: Option<String>,
+    still_sending: bool,
+) -> TransportError {
     match r {
         Refusal::Stopped => TransportError::Stopped,
         Refusal::Failed(text) if reset => needs_reset(&failure.unwrap_or(text)),
+        Refusal::Failed(_) if still_sending => TransportError::Refused(STILL_SENDING.into()),
         Refusal::Failed(text) | Refusal::NotReady(text) => TransportError::Refused(text),
         Refusal::NoMedia => TransportError::Refused(NO_MEDIA.into()),
         Refusal::NoAnswer => TransportError::Refused(NO_ANSWER.into()),
@@ -177,6 +188,8 @@ fn refused(r: Refusal, reset: bool, failure: Option<String>) -> TransportError {
 ///   between steps (section 9).
 /// - Before each status question the loop drops what it still holds and
 ///   drains the input, so a late answer is never taken for this one (R17).
+///   A drain that never gets quiet within `DRAIN_READS_MAX` reads ends the
+///   job without the question (R19).
 /// - A failed write or read is reported with `link_failed` before anything
 ///   else.
 /// - After a stop or a failed write or read, no call reaches the link
@@ -193,6 +206,8 @@ fn drive(
     // Why the link failed (a write, or a read other than "no answer"): the
     // plotter may hold a part.
     let mut failure: Option<String> = None;
+    // The plotter kept sending, so the status question was not written (R19).
+    let mut still_sending = false;
     loop {
         if !stopped && failure.is_none() && ctl.checkpoint() == Checkpoint::Stop {
             driver.stop();
@@ -216,9 +231,21 @@ fn drive(
             },
             Step::AskStatus => {
                 pending.clear();
-                match drain(link, DRAIN) {
-                    Ok(stale) if !stale.is_empty() => log.push(Dir::In, &stale),
-                    Ok(_) => {}
+                match drain(link, DRAIN, DRAIN_READS_MAX) {
+                    Ok(Drained::Quiet(stale)) => {
+                        if !stale.is_empty() {
+                            log.push(Dir::In, &stale);
+                        }
+                    }
+                    Ok(Drained::StillSending(stale)) => {
+                        // R19: the question is never written, so nothing of
+                        // it left: NothingSent.
+                        log.push(Dir::In, &stale);
+                        driver.link_failed(&LinkError::NothingSent(STILL_SENDING.into()));
+                        failure = Some(STILL_SENDING.into());
+                        still_sending = true;
+                        continue;
+                    }
                     Err(e) => {
                         driver.link_failed(&e);
                         failure = Some(read_failure(&e));
@@ -267,7 +294,9 @@ fn drive(
                     end_confirmed: driver.end_confirmed(),
                 });
             }
-            Step::Refused(r) => return Err(refused(r, driver.needs_reset(), failure)),
+            Step::Refused(r) => {
+                return Err(refused(r, driver.needs_reset(), failure, still_sending));
+            }
         }
     }
 }

@@ -133,19 +133,34 @@ pub fn read_reply(
     }
 }
 
-/// Reads and returns whatever is waiting, until a read finds nothing within
-/// `timeout` (a `Timeout`, or a read of 0 bytes). The loop calls it before
-/// each status question, so a late answer to an earlier question is never
-/// taken as the answer to this one (driving.md section 3). Any other error
-/// is passed on.
-pub fn drain(link: &mut dyn Link, timeout: Duration) -> Result<Vec<u8>, LinkError> {
+/// What a drain found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Drained {
+    /// A read found nothing: the input is quiet. The bytes read before.
+    Quiet(Vec<u8>),
+    /// Every one of the reads allowed returned data: the plotter keeps
+    /// sending. The bytes read.
+    StillSending(Vec<u8>),
+}
+
+/// Reads and drops whatever is waiting, until a read finds nothing within
+/// `timeout` (a `Timeout`, or a read of 0 bytes), at most `max_reads` times.
+/// The loop calls it before each status question, so a late answer to an
+/// earlier question is never taken as the answer to this one (driving.md
+/// section 3). Any other error is passed on.
+pub fn drain(
+    link: &mut dyn Link,
+    timeout: Duration,
+    max_reads: usize,
+) -> Result<Drained, LinkError> {
     let mut scratch = [0u8; 256];
     let mut got = Vec::new();
-    loop {
+    for _ in 0..max_reads {
         match link.read(&mut scratch, timeout) {
-            Ok(0) | Err(LinkError::Timeout) => return Ok(got),
+            Ok(0) | Err(LinkError::Timeout) => return Ok(Drained::Quiet(got)),
             Ok(n) => got.extend_from_slice(&scratch[..n]),
             Err(e) => return Err(e),
         }
     }
+    Ok(Drained::StillSending(got))
 }

@@ -13,7 +13,8 @@ const ETX: u8 = 0x03;
 
 /// One scripted event. Status answers, no-replies and late answers form one queue, used in
 /// order. Of several failure events (`FailWriteAfter`, `GoneAfter`) only the
-/// first in the script counts; the others never fire and stay in
+/// first in the script counts, and of several `FloodAfter` too; the others
+/// never fire and stay in
 /// [`FakePlotter::unused_events`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FakeEvent {
@@ -30,6 +31,10 @@ pub enum FakeEvent {
     /// ends with `Timeout`, and the text (with ETX) arrives right after, so
     /// the next read finds it.
     LateStatus(String),
+    /// Once this many status questions were written, the plotter keeps
+    /// sending: every read that finds no answer waiting returns `1` ETX,
+    /// without end. `0` floods from the start.
+    FloodAfter { questions: usize },
 }
 
 impl FakeEvent {
@@ -78,6 +83,12 @@ pub struct FakePlotter {
     answers: VecDeque<FakeEvent>,
     /// A late answer that arrives after the next read that finds nothing.
     late: Option<String>,
+    /// The `FloodAfter` count, while its flood has not started yet.
+    flood_after: Option<usize>,
+    /// Whether the flood has started.
+    flooding: bool,
+    /// Status questions seen so far.
+    questions: usize,
     /// The failure that counts (the first in the script), until it fires,
     /// with the event as it was scripted.
     failure: Option<(usize, LinkError, FakeEvent)>,
@@ -93,11 +104,14 @@ impl FakePlotter {
         let mut answers = VecDeque::new();
         let mut failure = None;
         let mut ignored = Vec::new();
+        let mut flood_after = None;
         for ev in script {
             match ev {
                 FakeEvent::Status(_) | FakeEvent::NoReply | FakeEvent::LateStatus(_) => {
                     answers.push_back(ev);
                 }
+                FakeEvent::FloodAfter { .. } if flood_after.is_some() => ignored.push(ev),
+                FakeEvent::FloodAfter { questions } => flood_after = Some(questions),
                 FakeEvent::FailWriteAfter { .. } | FakeEvent::GoneAfter { .. }
                     if failure.is_some() =>
                 {
@@ -123,6 +137,9 @@ impl FakePlotter {
             },
             answers,
             late: None,
+            flood_after,
+            flooding: false,
+            questions: 0,
             failure,
             ignored,
             out: VecDeque::new(),
@@ -138,13 +155,16 @@ impl FakePlotter {
     }
 
     /// The script entries that were never used, as they were scripted: status
-    /// answers, no-replies and late answers nobody asked for, a failure that never fired,
-    /// and the failure events after the first. A failure that fired is not
-    /// listed.
+    /// answers, no-replies and late answers nobody asked for, a failure that
+    /// never fired, a flood that never started, and the failure and flood
+    /// events after the first. A failure that fired is not listed.
     pub fn unused_events(&self) -> Vec<FakeEvent> {
         let mut left: Vec<FakeEvent> = self.answers.iter().cloned().collect();
         if let Some((_, _, event)) = &self.failure {
             left.push(event.clone());
+        }
+        if let (Some(questions), false) = (self.flood_after, self.flooding) {
+            left.push(FakeEvent::FloodAfter { questions });
         }
         left.extend(self.ignored.iter().cloned());
         left
@@ -208,6 +228,9 @@ impl Link for FakePlotter {
             st.last = kept.last().copied();
         }
         for pair in seen.windows(2) {
+            if pair == [ESC, ENQ] {
+                self.questions += 1;
+            }
             if pair == [ESC, ENQ]
                 && let Some(answer) = self.answers.pop_front()
             {
@@ -243,7 +266,12 @@ impl Link for FakePlotter {
                 self.out.extend(text.bytes());
                 self.out.push_back(ETX);
             }
-            return Err(LinkError::Timeout);
+            if self.flood_after.is_some_and(|n| self.questions >= n) {
+                self.flooding = true;
+                self.out.extend([b'1', ETX]);
+            } else {
+                return Err(LinkError::Timeout);
+            }
         }
         let n = buf.len().min(self.out.len());
         for slot in buf.iter_mut().take(n) {
