@@ -870,3 +870,24 @@ fn a_read_error_before_anything_is_refused_without_reset() {
     assert_eq!(*r.calls.lock().unwrap(), ["read"]);
     assert!(r.log.writes().is_empty());
 }
+
+#[test]
+fn a_stop_before_any_job_byte_needs_no_reset() {
+    // Before the pre-send question: nothing at all went out.
+    let job = c4_job(60);
+    let mut r = fake(vec![FakeEvent::status("0")]);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::stop_at(1)).unwrap_err();
+    assert_eq!(e, TransportError::StoppedNothingSent);
+    assert!(r.log.writes().is_empty());
+    // After the pre-send answer, before the first chunk: only the question
+    // went out, whole, and it was answered.
+    let mut r = fake(vec![FakeEvent::status("0")]);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::stop_at(2)).unwrap_err();
+    assert_eq!(e, TransportError::StoppedNothingSent);
+    assert_eq!(r.log.writes(), vec![ESC_ENQ.to_vec()]);
+    assert_eq!(e.to_string(), "The job was stopped.");
+    // After the first chunk: the plotter may hold part of the job.
+    let mut r = fake(vec![FakeEvent::status("0"), FakeEvent::status("0")]);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::stop_at(3)).unwrap_err();
+    assert_eq!(e, TransportError::Stopped);
+}

@@ -401,6 +401,7 @@ Do the items in order. Stop at the first surprise and write it down.
     - Does the head stop? How many seconds does it keep cutting after the click? How many squares more?
     - Expected: the plotter may go on for a while, FlatCraft says so and asks for a reset, and the machine shows "needs a reset".
     - Switch the plotter off and on. Expected: the Machines panel clears the mark by itself within a few seconds.
+    - Also press Stop right after you confirm the start check, before the knife moves. Expected: the job ends as "Stopped" and the machine gets no reset mark, since nothing of the job left. The next job starts as usual.
 11. Unplug in the middle: start the job and pull the cable while it cuts.
     - Expected: the job fails with the "unplugged or switched off" text, and the machine needs a reset.
     - Plug in again: does the mark clear (the plotter was away and back)? Does a job work afterwards?

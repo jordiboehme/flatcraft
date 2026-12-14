@@ -375,6 +375,62 @@ fn stop_and_failure_keep_the_mark() {
     assert!(r.watched());
 }
 
+/// A rig whose job is stopped by `stop_on(rig, job)` while it is sent.
+fn stopped_job(r: &mut Rig, stop_on: impl FnOnce(&Rig, Arc<AtomicU64>)) -> JobState {
+    let job = Arc::new(AtomicU64::new(0));
+    stop_on(r, Arc::clone(&job));
+    let id = r.send(Origin::User);
+    job.store(id.0, Ordering::SeqCst);
+    r.start_and_finish(id)
+}
+
+#[test]
+fn a_stop_before_any_job_byte_ends_without_a_mark() {
+    // The stop comes while the link is being opened, with an open that
+    // writes nothing (nusb) and one that sends the probe (Windows).
+    for writes in [false, true] {
+        let mut r = rig();
+        r.finder.set_open_writes(writes);
+        let end = stopped_job(&mut r, |r, job| {
+            let runner = Arc::clone(&r.s.jobs);
+            r.finder
+                .on_open(move |_| runner.stop(JobId(job.load(Ordering::SeqCst))));
+        });
+        assert_eq!(end, JobState::Stopped, "open writes: {writes}");
+        assert!(
+            !contains(&r.written(), ESC_ENQ),
+            "nothing of the job went out"
+        );
+        assert!(!r.marked_on_disk(), "a plain stop, open writes: {writes}");
+        assert!(!r.watched());
+        r.finder.on_open(|_| {});
+        let id = r.send(Origin::User);
+        assert_eq!(r.start_and_finish(id), JobState::Done, "the next job runs");
+    }
+
+    // The stop comes with the pre-send question, before its answer: the
+    // question goes out whole and is answered, no job byte follows.
+    let mut r = rig();
+    let end = stopped_job(&mut r, |r, job| {
+        let runner = Arc::clone(&r.s.jobs);
+        r.finder.on_write(PORT, move |bytes| {
+            if bytes == ESC_ENQ {
+                runner.stop(JobId(job.load(Ordering::SeqCst)));
+            }
+        });
+    });
+    assert_eq!(end, JobState::Stopped);
+    assert_eq!(r.written(), ESC_ENQ, "only the status question");
+    assert!(!r.marked_on_disk(), "a plain stop");
+    assert!(
+        !r.s.machines.get(&r.machine).unwrap().needs_reset,
+        "the session shows no mark"
+    );
+    r.finder.on_write(PORT, |_| {});
+    let id = r.send(Origin::User);
+    assert_eq!(r.start_and_finish(id), JobState::Done, "the next job runs");
+}
+
 #[test]
 fn away_and_back_clears_the_mark() {
     let mut r = rig_with(Setup {

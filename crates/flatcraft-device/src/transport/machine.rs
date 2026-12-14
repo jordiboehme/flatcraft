@@ -162,7 +162,8 @@ fn needs_reset(why: &str) -> TransportError {
     TransportError::NeedsReset(why)
 }
 
-/// R15: the error for the driver's refusal. `failure` is why this loop saw
+/// R15: the error for the driver's refusal. A stop with nothing in the
+/// plotter is a plain stop (Jordi, 2026-12-14). `failure` is why this loop saw
 /// the link fail, when it did; it words a reset better than the driver can.
 /// `plain` is this loop's text when the status question was never written
 /// (R19, R20); it is shown alone, not the driver's "could not be reached".
@@ -173,7 +174,8 @@ fn refused(
     plain: Option<String>,
 ) -> TransportError {
     match r {
-        Refusal::Stopped => TransportError::Stopped,
+        Refusal::Stopped if reset => TransportError::Stopped,
+        Refusal::Stopped => TransportError::StoppedNothingSent,
         Refusal::Failed(text) if reset => needs_reset(&failure.unwrap_or(text)),
         Refusal::Failed(text) => TransportError::Refused(plain.unwrap_or(text)),
         Refusal::NotReady(text) => TransportError::Refused(text),

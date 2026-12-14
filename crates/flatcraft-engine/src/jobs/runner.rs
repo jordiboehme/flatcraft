@@ -1543,7 +1543,9 @@ impl JobRunner {
                 }
                 match sent {
                     Ok(report) => Ok((report.files, report.end_confirmed)),
-                    Err(TransportError::Stopped) => Err(StepEnd::Stopped),
+                    Err(TransportError::Stopped | TransportError::StoppedNothingSent) => {
+                        Err(StepEnd::Stopped)
+                    }
                     Err(e) => Err(StepEnd::Failed(e.to_string())),
                 }
             }

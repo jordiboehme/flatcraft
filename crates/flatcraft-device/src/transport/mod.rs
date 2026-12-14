@@ -36,8 +36,16 @@ pub enum TransportError {
     Io(String),
     #[error("{0}")]
     NotAvailable(String),
+    /// The person stopped the job, and the plotter may hold part of it
+    /// (or a transport that cannot tell): FlatCraft keeps it marked as
+    /// needing a reset.
     #[error("The job was stopped.")]
     Stopped,
+    /// The person stopped the job before any of it left, and nothing that
+    /// could stay in the plotter was sent (the driver's `needs_reset()` is
+    /// false): a plain stop, no reset is needed.
+    #[error("The job was stopped.")]
+    StoppedNothingSent,
     /// The plotter may hold part of what was sent (job bytes, or a part of a
     /// status question), so nothing more may go to it until it was turned
     /// off and on. The text says why, as whole sentences that end with a

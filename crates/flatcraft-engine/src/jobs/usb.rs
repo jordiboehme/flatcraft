@@ -14,9 +14,11 @@
 //! by the person in the window. Each step after the first saves it again
 //! before its first byte, in case it was cleared between the steps.
 //!
-//! A stop asked while the link is being opened (before any byte) ends the
-//! job as stopped and keeps the mark: the open may have sent part of a
-//! status question (R15, R22).
+//! A stop before any byte of the job left (also one asked while the link
+//! is being opened, or before the answer to the pre-send question) ends
+//! the job as a plain stop: the driver says no reset is needed, so the
+//! mark saved before the open goes again, as after a clean end. An open
+//! that may have sent part of its probe and failed keeps the mark (R22).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -514,8 +516,11 @@ impl Transport for UsbSend {
         self.clean = false;
         let sent = inner.send_job(job, name, log, ctl);
         match &sent {
-            // The driver says no reset is needed (R15).
-            Ok(_) | Err(TransportError::Refused(_)) => self.clean = true,
+            // The driver says no reset is needed (R15): also a stop before
+            // anything of the job left (Jordi, 2026-12-14).
+            Ok(_) | Err(TransportError::Refused(_) | TransportError::StoppedNothingSent) => {
+                self.clean = true;
+            }
             // A stop, a failure, and anything else: the plotter may hold
             // part of the job. The mark is saved again, in case anything
             // cleared it while the job ran.

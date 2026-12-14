@@ -315,8 +315,8 @@ In every other case it is `false`: after `Done`, after `NoMedia`, `NotReady` and
 before any job byte, and after a refusal at build. So a failed pre-send question whose write may have sent
 a part gives `Refused(Failed)` with `bytes_out()` 0 and `needs_reset()` true.
 
-FlatCraft maps `Refused(Failed)` and `Refused(Stopped)` to "needs a reset" when `needs_reset()` is true,
-and to a plain refusal otherwise.
+FlatCraft maps `Refused(Failed)` and `Refused(Stopped)` to "needs a reset" when `needs_reset()` is true.
+Otherwise `Refused(Failed)` is a plain refusal and `Refused(Stopped)` a plain stop, without a reset.
 
 ## 9. Pause
 
