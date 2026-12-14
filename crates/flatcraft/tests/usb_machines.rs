@@ -209,8 +209,25 @@ fn held_usb_job() -> (
     JobId,
     std::sync::mpsc::Sender<()>,
 ) {
+    held_usb_job_beside(Vec::new())
+}
+
+/// [`held_usb_job`] with the plotters `others` on the bus as well.
+#[allow(clippy::type_complexity)]
+fn held_usb_job_beside(
+    others: Vec<Found>,
+) -> (
+    tempfile::TempDir,
+    SharedSession,
+    AppHarness,
+    MachineId,
+    JobId,
+    std::sync::mpsc::Sender<()>,
+) {
     let dir = tempfile::tempdir().unwrap();
-    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    let mut on_bus = vec![plotter(CAMEO_2, Some("SER1"), "usb-1")];
+    on_bus.extend(others);
+    let bus = finder(on_bus);
     let (inside_tx, inside_rx) = std::sync::mpsc::channel::<()>();
     let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
     let held = Mutex::new(Some((inside_tx, go_rx)));
@@ -617,7 +634,7 @@ fn the_start_check_asks_if_the_plotter_stopped() {
 }
 
 #[test]
-fn the_plotter_picker_saves_the_serial_and_keeps_the_mark() {
+fn the_plotter_picker_saves_the_serial_and_waits_for_a_reset() {
     use flatcraft_engine::jobs::usb::SEVERAL;
     let dir = tempfile::tempdir().unwrap();
     let bus = finder(vec![
@@ -659,19 +676,56 @@ fn the_plotter_picker_saves_the_serial_and_keeps_the_mark() {
             .as_deref(),
         Some("SER2")
     );
-    // A new pick keeps a reset mark: the plotter it was on may still hold
-    // part of a job.
+    // With a reset mark the choice waits: the plotter it is on may still
+    // hold part of a job, and its watch follows that plotter.
     let mut all = Machines::read(dir.path()).unwrap();
     all.mark_needs_reset(dir.path(), &ids[0]).unwrap();
     next_poll(&mut h, &clock);
-    h.get_by_role_and_label(Role::ComboBox, manage::PLOTTER)
-        .click();
-    h.run_plan();
-    h.get_by_label("SER1").click();
+    let combo = h.get_by_role_and_label(Role::ComboBox, manage::PLOTTER);
+    assert!(combo.accesskit_node().is_disabled(), "dimmed while marked");
+    assert!(card_says(&mut h, manage::PLOTTER, manage::PLOTTER_MARKED));
+    // A pick from a frame drawn before the mark is refused.
+    app_mut(&mut h).pick_plotter(&ids[0], Some("SER1".into()));
     h.run_plan();
     let m = stored_one(dir.path(), &ids[0]);
-    assert_eq!(m.serial.as_deref(), Some("SER1"));
+    assert_eq!(m.serial.as_deref(), Some("SER2"), "refused");
     assert!(m.needs_reset, "the mark stays");
+    assert!(
+        app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text == manage::PLOTTER_MARKED)
+    );
+}
+
+#[test]
+fn the_plotter_choice_waits_while_a_job_is_sent() {
+    let (dir, s, mut h, machine, id, go) =
+        held_usb_job_beside(vec![plotter(CAMEO_2, Some("SER2"), "usb-2")]);
+    open_manage(&mut h);
+    h.get_by_role_and_label(Role::Button, "Cameo").click();
+    h.run_plan();
+    let combo = h.get_by_role_and_label(Role::ComboBox, manage::PLOTTER);
+    assert!(combo.accesskit_node().is_disabled(), "dimmed while sending");
+    assert!(card_says(&mut h, manage::PLOTTER, manage::PLOTTER_BUSY));
+    // A pick from a frame drawn before the job started is refused.
+    app_mut(&mut h).pick_plotter(&machine, Some("SER2".into()));
+    h.run_plan();
+    assert_eq!(
+        stored_one(dir.path(), &machine).serial.as_deref(),
+        Some("SER1"),
+        "refused"
+    );
+    assert!(
+        app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text == manage::PLOTTER_BUSY)
+    );
+    go.send(()).unwrap();
+    assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
 }
 
 #[test]

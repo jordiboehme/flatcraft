@@ -129,6 +129,8 @@ pub fn texts() -> Vec<String> {
         SEVERAL_CARD.into(),
         super::manage_machines::PLOTTER_HINT.into(),
         super::manage_machines::ANY_PLOTTER.into(),
+        super::manage_machines::PLOTTER_BUSY.into(),
+        super::manage_machines::PLOTTER_MARKED.into(),
         NO_PLOTTER_FOUND.into(),
         NO_PLOTTER_DESC.into(),
         not_connected_card(true),

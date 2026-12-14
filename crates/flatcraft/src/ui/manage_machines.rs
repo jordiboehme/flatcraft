@@ -5,7 +5,8 @@
 //! for a plotter FlatCraft drives its blade (a choice when the machine file
 //! lists more than one) with "I put in a new blade" and the metres since.
 //! A machine over USB has a Plotter choice: the plotter it is, by serial,
-//! from the ones of its model plugged in now (the person's pick only).
+//! from the ones of its model plugged in now (the person's pick only,
+//! dimmed with why while its job is being sent or it needs a reset).
 //! "Add machine" opens a menu grouped by kind: under "Plotter over USB"
 //! the plotters plugged in now (a model nobody has cut with yet marked
 //! "Untested", one FlatCraft does not know dimmed, one already in the list
@@ -21,9 +22,10 @@
 //! one-dialog rule, and so does its Remove question. Every change is
 //! stored at once through [`Machines::update`] under the session lock
 //! (the session lock first, then the machines' write lock); the runner
-//! is called with the session lock released, but for the reset's check
-//! inside the write (`FlatCraftApp::clear_reset_mark`, lock order:
-//! session, machines write, runner). FlatCraft never makes
+//! is called with the session lock released, but for the checks inside
+//! the write of the reset and of the Plotter choice
+//! (`FlatCraftApp::clear_reset_mark`, `FlatCraftApp::pick_plotter`; lock
+//! order: session, machines write, runner). FlatCraft never makes
 //! a folder here: Choose... opens the system's folder picker, where new
 //! folders are made.
 
@@ -111,6 +113,11 @@ pub const BLADE: &str = "Blade";
 pub const PLOTTER: &str = "Plotter";
 /// The card of [`PLOTTER`].
 pub const PLOTTER_HINT: &str = "The plotter on USB that is this machine, by its serial number. FlatCraft sends this machine's jobs to that plotter only. Pick another one after you swap plotters, or when several of this model are plugged in. Plotters without a serial number cannot be told apart, so they are not listed: connect only one of them at a time.";
+/// Why [`PLOTTER`] is dimmed while a job of the machine is being sent.
+pub const PLOTTER_BUSY: &str =
+    "A job is going to this plotter now. You can pick another plotter once the job ends.";
+/// Why [`PLOTTER`] is dimmed while the machine waits for a reset.
+pub const PLOTTER_MARKED: &str = "This plotter needs a reset first. Turn it off and on, or press \"I turned it off and on\", then pick another plotter.";
 /// The Plotter row of a machine with no serial: any one plotter of its
 /// model that is plugged in alone.
 pub const ANY_PLOTTER: &str = "The one plugged in";
@@ -290,6 +297,8 @@ struct PlotterRow {
     /// The serials of the plotters of its model plugged in now that no
     /// other machine has.
     choices: Vec<String>,
+    /// Why the choice waits: a job is being sent, or a reset mark.
+    why: Option<&'static str>,
 }
 
 /// The Blade row of a machine.
@@ -427,6 +436,13 @@ fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
             plotter: ids.map(|_| PlotterRow {
                 current: serial_of(m.serial.as_ref()).map(str::to_string),
                 choices: Vec::new(),
+                why: if sending {
+                    Some(PLOTTER_BUSY)
+                } else if reset {
+                    Some(PLOTTER_MARKED)
+                } else {
+                    None
+                },
             }),
         });
     }
@@ -929,23 +945,28 @@ fn plotter_ui(ui: &mut Ui, t: &Tokens, row: &Row, p: &PlotterRow, out: &mut Vec<
                 .is_none_or(|c| !c.eq_ignore_ascii_case(x))
         };
         if p.choices.iter().any(|x| differs(x)) {
-            let r = egui::ComboBox::from_id_salt(("flatcraft-manage-plotter", &row.id.0))
-                .selected_text(shown)
-                .width(metrics::SETTINGS_COMBO_WIDTH)
-                .show_ui(ui, |ui| {
-                    for x in &p.choices {
-                        if ui.selectable_label(!differs(x), x).clicked() && differs(x) {
-                            out.push(Do::PickPlotter(row.id.clone(), Some(x.clone())));
-                        }
-                    }
-                });
-            set_name(ui, &r.response, PLOTTER);
-            card(&r.response, PLOTTER, PLOTTER_HINT, None, false);
+            let r = ui
+                .add_enabled_ui(p.why.is_none(), |ui| {
+                    egui::ComboBox::from_id_salt(("flatcraft-manage-plotter", &row.id.0))
+                        .selected_text(shown)
+                        .width(metrics::SETTINGS_COMBO_WIDTH)
+                        .show_ui(ui, |ui| {
+                            for x in &p.choices {
+                                if ui.selectable_label(!differs(x), x).clicked() && differs(x) {
+                                    out.push(Do::PickPlotter(row.id.clone(), Some(x.clone())));
+                                }
+                            }
+                        })
+                        .response
+                })
+                .inner;
+            set_name(ui, &r, PLOTTER);
+            card(&r, PLOTTER, PLOTTER_HINT, p.why, false);
         } else {
             let r =
                 ui.add(egui::Label::new(RichText::new(shown).color(t.text)).sense(Sense::hover()));
             set_name(ui, &r, PLOTTER);
-            card(&r, PLOTTER, PLOTTER_HINT, None, false);
+            card(&r, PLOTTER, PLOTTER_HINT, p.why, false);
         }
     });
 }
@@ -1321,16 +1342,36 @@ impl FlatCraftApp {
 
     /// The Plotter choice: machine `id` is the plotter with `serial` from
     /// now on (the person's pick only, never an agent's: a machine pointed
-    /// at another plotter sends its cuts there). A reset mark stays.
-    fn pick_plotter(&mut self, id: &MachineId, serial: Option<String>) {
-        // A reset mark keeps watching the plotter the machine was on: that
-        // is the one that may hold part of a job.
-        let written = {
+    /// at another plotter sends its cuts there).
+    ///
+    /// Refused while a job of the machine is being sent (the jobs queued
+    /// behind it would go to the new plotter with the old one's setup) and
+    /// while the machine has a reset mark (the mark's watch follows the
+    /// plotter it was on, and after a restart the new serial: the old
+    /// plotter would no longer be guarded). Both are checked inside the
+    /// machines write, like [`FlatCraftApp::clear_reset_mark`], so a pick
+    /// from a frame drawn before the job or the mark is refused too.
+    pub fn pick_plotter(&mut self, id: &MachineId, serial: Option<String>) {
+        let (refused, written) = {
             let mut s = lock(&self.session);
             let dir = s.config_dir.clone();
-            s.machines.set_serial(&dir, id, serial)
+            let runner = Arc::clone(&s.jobs);
+            let mut refused = None;
+            let (fresh, written) = Machines::update(&dir, &s.machines, |all| {
+                if runner.sending_on(id) {
+                    refused = Some(PLOTTER_BUSY);
+                } else if all.get(id).is_some_and(|m| m.needs_reset) {
+                    refused = Some(PLOTTER_MARKED);
+                } else {
+                    all.put_serial(id, serial);
+                }
+            });
+            s.machines = fresh;
+            (refused, written)
         };
-        if let Err(e) = written {
+        if let Some(why) = refused {
+            self.toast(Toast::warning(why));
+        } else if let Err(e) = written {
             self.toast(Toast::error(format!(
                 "FlatCraft could not save which plotter this machine is: {e}"
             )));

@@ -517,15 +517,18 @@ impl Machines {
         id: &MachineId,
         serial: Option<String>,
     ) -> io::Result<()> {
-        let serial = serial.filter(|s| !s.trim().is_empty());
-        let set = |m: &mut Machines| {
-            if let Some(m) = m.list.iter_mut().find(|m| &m.id == id) {
-                m.serial = serial;
-            }
-        };
-        let (fresh, written) = Self::update(config_dir, self, set);
+        let (fresh, written) = Self::update(config_dir, self, |m| m.put_serial(id, serial));
         *self = fresh;
         written
+    }
+
+    /// [`Machines::set_serial`] in this copy only, for a caller that writes
+    /// through [`Machines::update`] itself (to check something under its
+    /// lock first).
+    pub fn put_serial(&mut self, id: &MachineId, serial: Option<String>) {
+        if let Some(m) = self.list.iter_mut().find(|m| &m.id == id) {
+            m.serial = serial.filter(|s| !s.trim().is_empty());
+        }
     }
 
     /// Sets the folder of the machine `id`: it saves there from now on
