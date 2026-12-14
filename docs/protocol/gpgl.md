@@ -100,8 +100,9 @@ Example: the mat point x = 10.5 mm, y = 10 mm is sent as `200,210`.
 ## 3. Command table
 
 Dialects: **Cameo12** is the form for the Cameo 1 and Cameo 2. **Cameo3+** is the form for the
-Cameo 3 and later. FlatCraft M1 emits Cameo12 only. Section 10 has the exact job bytes of the Cameo3+ and
-Cameo4+ dialects (0.2.0).
+Cameo 3 and later. FlatCraft M1 emits Cameo12 only. Since 0.2.0 FlatCraft splits the later machines in two
+dialects, **Cameo3+** (the Cameo 3) and **Cameo4+** (the Cameo 4 line); section 10 has their exact job bytes,
+values and allowlist, and wins over the Cameo3+ column below where they differ.
 
 | Command | Cameo12 syntax | Cameo3+ syntax | Meaning | Valid range (Cameo 2) | Conf. | Source |
 |---|---|---|---|---|---|---|
@@ -115,9 +116,9 @@ Cameo4+ dialects (0.2.0).
 | Speed | `!<s>` | `!<s>,<tool>` | Cutting speed | 1-10 | [M] | R |
 | Force | `FX<f>` | `FX<f>,<tool>` | Blade force | 1-33 | [M] | R |
 | Blade offset | `FC<p>` | `FC<p>,<q>,<tool>` | Firmware blade offset compensation. `FC0` = no compensation (pen, or host does it). `FC18` is the common knife value. | unknown. FlatCraft limits FC to 0-100 until captures say more. | [M] | R, K |
-| Lift | `FE0,0` | not recorded | Lift setting between paths and at corners | FlatCraft sends `FE0,0` only | [M] | R, K |
+| Lift | `FE0,0` | `FE<l>,<tool>`; FlatCraft sends `FE0,1` (section 10) | Lift setting between paths and at corners | FlatCraft sends `FE0,0` only | [M] | R, K |
 | Corner sharpening | `FF<s>,<e>,<tool>` | same | Sharpen corners, start and end values | FlatCraft sends `FF0,0,0` only | [M] | R, K |
-| Track enhancing | `FY0` = on, `FY1` = off | same | Feed roller track enhancing. Said to need force 19 or more. Meaning disputed. | 0 or 1 | [1] | R |
+| Track enhancing | `FY0` = on, `FY1` = off | `FY0` = on only; `FY1` is never sent there (section 10) | Feed roller track enhancing. Said to need force 19 or more. Meaning disputed. | 0 or 1 | [1] | R |
 | Orientation | `FN0` | same | Portrait orientation | FlatCraft sends `FN0` only | [M] | R |
 | Orientation (TB50) | `TB50,0` / `TB50,1` | same | Portrait / landscape | 0 or 1 | [M] | R |
 | Work area upper-left | `\<y>,<x>` | same | Sets the upper-left corner of the work area | units | [M] | R |
