@@ -557,3 +557,53 @@ fn a_listing_taken_outside_the_watch_counts_like_a_poll() {
     assert!(w.take_listing(Ok(vec![here])));
     assert!(w.seen_away_and_back(&m));
 }
+
+#[test]
+fn update_waits_for_another_process_that_writes_the_machines() {
+    // Another FlatCraft process holds the machines file lock (OS file locks
+    // belong to the open handle, so a handle of the test is "another
+    // process") while it reads, changes and writes the file. Our update
+    // waits, then reads what it wrote: its change is kept (M9).
+    let dir = tempfile::tempdir().unwrap();
+    let mut seeded = Machines::seeded(None);
+    let id = seeded.list[0].id.clone();
+    seeded.save(dir.path()).unwrap();
+    let lock_path = dir.path().join(flatcraft_engine::locks::MACHINES_LOCK);
+    let other = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    other.lock().unwrap();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let (path, id) = (dir.path(), id.clone());
+        let base = seeded.clone();
+        scope.spawn(move || {
+            let (_, written) = Machines::update(path, &base, |m| {
+                m.rename(&id, "Ours").unwrap();
+            });
+            written.unwrap();
+            done_tx.send(()).unwrap();
+        });
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(300))
+                .is_err(),
+            "the update waits for the lock"
+        );
+        // The other process writes its mark, then lets go.
+        seeded.list[0].needs_reset = true;
+        seeded.save(dir.path()).unwrap();
+        drop(other);
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the update goes on once the lock is free");
+    });
+    let now = Machines::read(dir.path()).unwrap();
+    let m = now.get(&id).unwrap();
+    assert_eq!(m.name, "Ours");
+    assert!(m.needs_reset, "the other process's mark is kept");
+}

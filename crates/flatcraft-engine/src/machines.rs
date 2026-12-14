@@ -368,6 +368,12 @@ impl Machines {
     /// Every write of the machines in this process goes through here,
     /// one at a time ([`WRITE_LOCK`]): the window's Add and the runner's
     /// remembered folder and last use never drop each other's change.
+    /// Across processes the machines file lock
+    /// ([`crate::locks::MachinesFileLock`]) is held from the read to the
+    /// write, so a reset mark another FlatCraft saves meanwhile is never
+    /// written over. Lock order: `WRITE_LOCK`, then the file lock. A lock
+    /// file that cannot be made or locked (a file system without locks)
+    /// leaves only the in-process lock, with a warning.
     pub fn update(
         config_dir: &Path,
         current: &Machines,
@@ -376,6 +382,9 @@ impl Machines {
         let _one_at_a_time = WRITE_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _across_processes = crate::locks::MachinesFileLock::wait(config_dir)
+            .inspect_err(|e| eprintln!("warning: cannot lock {FILE_NAME} for a change: {e}"))
+            .ok();
         let path = config_dir.join(FILE_NAME);
         // A file whose presence cannot be checked counts as there.
         let stored = match path.try_exists().unwrap_or(true) {
