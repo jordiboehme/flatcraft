@@ -28,6 +28,9 @@ pub const STILL_SENDING: &str =
     "The plotter keeps sending data, so FlatCraft cannot ask it for its status.";
 /// The most bytes of one chunk on Cameo3+ and Cameo4+ (driving.md section 5).
 pub const CHUNK_MAX: usize = 1024;
+/// The most bytes of one Cameo12 write (driving.md section 5): a stop is
+/// seen between writes, so it answers after at most one small write.
+pub const CAMEO12_MAX: usize = 256;
 /// The wait between two status questions while waiting for ready.
 pub const READY_POLL: Duration = Duration::from_millis(50);
 /// How long one wait for ready may take at most (driving.md section 6).

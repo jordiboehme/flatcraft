@@ -10,7 +10,8 @@ use crate::gpgl::CheckedJob;
 use crate::link::LinkError;
 
 use super::{
-    CHUNK_MAX, DRAIN, Driver, DriverConfig, READY_LIMIT, READY_POLL, Refusal, STATUS_ANSWER, Step,
+    CAMEO12_MAX, CHUNK_MAX, DRAIN, Driver, DriverConfig, READY_LIMIT, READY_POLL, Refusal,
+    STATUS_ANSWER, Step,
 };
 
 const ETX: u8 = 0x03;
@@ -103,7 +104,7 @@ impl GpglDriver {
         let limit = if paced {
             CHUNK_MAX.min(cfg.max_write)
         } else {
-            cfg.max_write
+            CAMEO12_MAX.min(cfg.max_write)
         };
         let grouped = group_writes(job, limit);
         let phase = if paced && !cfg.can_read {

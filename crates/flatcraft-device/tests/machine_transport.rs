@@ -503,10 +503,12 @@ fn a_send_only_cameo12_link_asks_nothing() {
 #[test]
 fn a_failed_write_is_logged_only_when_bytes_may_have_left() {
     let job = c12_job(200);
+    // Cameo12 writes carry at most 256 bytes: 300 bytes in, the second
+    // job write fails part way.
     let (fake, log) = FakePlotter::new(vec![
         FakeEvent::status("0"),
         FakeEvent::FailWriteAfter {
-            bytes: 1500,
+            bytes: 300,
             kind: LinkError::MaybePartial(String::new()),
         },
     ]);
@@ -523,7 +525,7 @@ fn a_failed_write_is_logged_only_when_bytes_may_have_left() {
     let (fake, log) = FakePlotter::new(vec![
         FakeEvent::status("0"),
         FakeEvent::FailWriteAfter {
-            bytes: 1500,
+            bytes: 300,
             kind: LinkError::NothingSent(String::new()),
         },
     ]);

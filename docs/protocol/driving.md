@@ -164,7 +164,7 @@ or below the limit of the dialect. FlatCraft rule (a command is never split, gpg
 
 | Dialect | Limit per write | Between writes | Conf. | Source |
 |---|---|---|---|---|
-| Cameo12 | `max_write` | Nothing. The next write follows at once. Plain blocking writes are enough; the plotter holds the write back while its buffer is full. | [1] | gpgl §1 (flow control, write size), S 2.2 |
+| Cameo12 | `min(CAMEO12_MAX, max_write)` with `CAMEO12_MAX` = 256 bytes | Nothing. The next write follows at once. Plain blocking writes are enough; the plotter holds the write back while its buffer is full. | [1] for the plain writes; the limit is a FlatCraft rule | gpgl §1 (flow control, write size), S 2.2; D |
 | Cameo3+, Cameo4+ | `min(CHUNK_MAX, max_write)` with `CHUNK_MAX` = 1024 bytes | After every write except the last, wait for ready (section 6). | [1] (one sender, used on all models it lists) | S 2.2 (IS-G) |
 
 - The limit is inclusive: a write of exactly the limit is allowed, and so is a segment of exactly the
@@ -180,6 +180,13 @@ or below the limit of the dialect. FlatCraft rule (a command is never split, gpg
   gives 193, a roll longer than 50 m (7 digits) on a 24 inch width gives 225.
 - So a link must offer a `max_write` of at least 256 bytes. That covers any media shorter than 5000 m (8
   digits) and narrower than 5 m (5 digits): 241 bytes at most. FlatCraft rule.
+- Why Cameo12 writes at most 256 bytes. A stop is seen only between two writes, and a write that the
+  plotter holds back (its buffer is full) returns only after the plotter has worked through about as
+  many bytes. With small writes the stop answers after at most one small write. 256 bytes is the floor
+  above, so it still carries every command FlatCraft emits (241 bytes at most). The time a Cameo 2
+  needs for 256 bytes is not measured yet: `docs/capture.md` Part 10 times a stop on a dense job and
+  cuts long strokes past the plotter's buffer, and the write timeout (section 11) is decided from that.
+  FlatCraft rule (provisional), D. The vector `cameo12_writes_are_at_most_256_bytes` pins it.
 - A segment longer than the limit makes the job impossible on this link: the driver refuses with
   `Refused(Failed(text))` as its very first step, before the status question. Nothing at all is sent.
   FlatCraft rule.
@@ -336,9 +343,10 @@ Some links cannot read replies (for example a Windows printer driver that gives 
 | `DRAIN` | 20 ms per read while draining before a status question (section 3). Each question of a ready wait counts 20 ms for its drain (section 6). | FlatCraft choice (provisional) | D |
 | `DRAIN_READS_MAX` | 64 reads at most in one drain (section 3) | FlatCraft choice (provisional) | D |
 | `CHUNK_MAX` | 1024 bytes | [1] | S 2.2 (IS-G) |
+| `CAMEO12_MAX` | 256 bytes per Cameo12 write (section 5) | FlatCraft rule (provisional) | D |
 | `READY_POLL` | 50 ms | [1] | S 2.2 (IS-G) |
 | `READY_LIMIT` | 120 s per wait | [1] | S 2.2 (IS-G) |
-| Write timeout of the link | about 30 s | [M] | gpgl §1 |
+| Write timeout of the link | about 30 s; to be checked by `docs/capture.md` Part 10 (long strokes past the buffer) | [M] | gpgl §1 |
 
 ## 12. Texts FlatCraft shows
 
