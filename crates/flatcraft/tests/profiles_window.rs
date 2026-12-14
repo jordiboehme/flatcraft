@@ -1309,3 +1309,20 @@ fn an_export_preset_shows_its_protocol_with_a_card() {
     let card = flatcraft::ui::tools::Setting::Protocol.card();
     assert!(card.contains("export preset"), "{card}");
 }
+
+/// The Cameo3Plus dialect makes Cameo 3 bytes only, so its label says so
+/// (the Cameo 4 line is a dialect of its own).
+#[test]
+fn the_cameo3_dialect_is_named_cameo_3() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    save_as_my_cameo(&mut h);
+    h.get_by_role_and_label(Role::ComboBox, "Dialect").click();
+    h.run_plan();
+    assert!(h.query_by_label("Cameo 3").is_some());
+    assert!(h.query_by_label("Cameo 3 and later").is_none());
+    let card = flatcraft::ui::tools::Setting::Dialect.card();
+    assert!(!card.contains("Cameo 3 and later"), "{card}");
+    assert!(!card.contains("cannot be built yet"), "{card}");
+}
