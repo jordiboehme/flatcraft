@@ -30,7 +30,9 @@ pub enum Step {
     Write(Vec<u8>),
     /// Write `ESC 0x05` as one write, read one reply (at most
     /// [`STATUS_ANSWER`]) and hand it to [`Driver::reply`] or
-    /// [`Driver::link_failed`].
+    /// [`Driver::link_failed`]. A write of the question that times out is
+    /// reported as `MaybePartial`, never `Timeout`: `Timeout` means only
+    /// "no answer came" (driving.md section 3).
     AskStatus,
     /// Let this time pass, then ask for the next step.
     Wait(Duration),

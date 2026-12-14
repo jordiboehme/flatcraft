@@ -66,7 +66,7 @@ The entries are read in order. Status answers and no-answers form one queue.
 |---|---|
 | `{"status": "0"}` | The answer to the next status question. The plotter adds the ETX. Spaces in the text are kept. |
 | `{"no_reply": true}` | The next status question gets no answer: the read ends with `Timeout`. |
-| `{"fail_write_after": n, "kind": k}` | The write that would take the total of received bytes above `n` keeps only the bytes up to `n` and fails with `k`: `nothing_sent`, `maybe_partial`, `gone` or `timeout`. From then on every write and read fails with `gone`. |
+| `{"fail_write_after": n, "kind": k}` | The write that would take the total of received bytes above `n` keeps only the bytes up to `n` and fails with `k`: `maybe_partial`, `gone` or `timeout`. A write of the status question that fails with `timeout` reaches the driver as `maybe_partial` (`driving.md` section 3). From then on every write and read fails with `gone`. |
 | `{"gone_after": n}` | The same as `fail_write_after` with the kind `gone`. |
 | `{"stop_after_bytes": n}` | Not a plotter event: the runner calls `stop()` once, before the first `next()` at which `bytes_out()` is `n` or more. `stop_after_bytes: 0` stops before the first step. |
 
@@ -83,7 +83,8 @@ The runner builds the driver from `dialect`, `can_read` and `max_write`, runs th
 `driving.md` section 3 over the scripted plotter (a `Wait` does not sleep, it is only added to `waited_ms`)
 and compares `writes`, `waited_ms`, `result` and `end_confirmed`. It also checks:
 
-- After a `Refused` step, after `stop()` and after a failed `Write`, every later step is `Refused`, many
+- After a `Refused` step, after `stop()`, after a failed `Write` and after a failed write of a status
+  question, every later step is `Refused`, many
   times over, never `Write` and never `AskStatus`. The scripted plotter drops writes after a failure, so
   this check is made on the steps, not on the recorded writes.
 - When `result` is `done`, the job writes joined (all writes but the status questions) are the job, exactly.

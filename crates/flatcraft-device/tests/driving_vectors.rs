@@ -14,7 +14,7 @@ use serde_json::Value;
 
 const STATUS_QUESTION: &[u8] = b"\x1b\x05";
 /// The exact number of vector files; a file that goes missing is noticed.
-const VECTOR_COUNT: usize = 20;
+const VECTOR_COUNT: usize = 22;
 /// No vector needs more steps; a driver that loops forever fails here.
 const MAX_STEPS: usize = 100_000;
 
@@ -36,7 +36,6 @@ fn text(b: &[u8]) -> String {
 
 fn kind(name: &str) -> LinkError {
     match name {
-        "nothing_sent" => LinkError::NothingSent("scripted".into()),
         "maybe_partial" => LinkError::MaybePartial("scripted".into()),
         "gone" => LinkError::Gone,
         "timeout" => LinkError::Timeout,
@@ -139,7 +138,16 @@ fn run(
             }
             Step::AskStatus => {
                 if let Err(e) = link.write(STATUS_QUESTION, STATUS_ANSWER) {
+                    // A question that timed out may have gone out in part: it is
+                    // never reported as "no answer" (driving.md section 3).
+                    let e = match e {
+                        LinkError::Timeout => {
+                            LinkError::MaybePartial("the status question timed out".into())
+                        }
+                        e => e,
+                    };
                     driver.link_failed(&e);
+                    must_refuse = true;
                     continue;
                 }
                 match read_reply(link, &mut pending, STATUS_ANSWER) {

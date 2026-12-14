@@ -95,7 +95,8 @@ loop:
     Write(bytes):  link.write(bytes)
                    on error e: driver.link_failed(e)
     AskStatus:     link.write(ESC 0x05)                     as one write of exactly these 2 bytes
-                   on error e: driver.link_failed(e); continue
+                   on error e: driver.link_failed(e'); continue
+                                                            e' is MaybePartial when e is Timeout, else e
                    read one reply up to ETX, waiting at most STATUS_ANSWER (3 s)
                    on a reply: driver.reply(text)           text without ETX, spaces kept
                    on error e: driver.link_failed(e)        no reply in time is the error Timeout
@@ -105,6 +106,10 @@ loop:
 ```
 
 - A read that returns 0 bytes counts as `Timeout`. FlatCraft rule.
+- `link_failed(Timeout)` always means "the answer did not come": the status question went out whole and
+  nothing came back. A write of `ESC 0x05` that times out may have sent a lone `ESC` (gpgl §7, never
+  resend), so the loop reports it as `MaybePartial`, and the driver ends with `Refused(Failed(text))`:
+  nothing more is sent, not even another status question. FlatCraft rule.
 - While the job is paused, the loop simply does not call `next()` (section 9).
 - `stop()` may be called at any time between steps.
 
@@ -118,8 +123,8 @@ answer. The answer is compared as the exact string: no trimming. gpgl §4.
 | `0` exactly | Start the job (section 5). | FlatCraft rule; meaning [M] | gpgl §4 |
 | `2` exactly | `Refused(NoMedia)`. | FlatCraft rule; meaning [M] | gpgl §4 |
 | anything else: `1`, `3`, `4`, `    0` (four spaces, then `0`, the answer after a registration mark search), an empty answer, any other text | `Refused(NotReady(text))` with the text "The plotter is not ready. Check that the head is parked on the left." | FlatCraft rule; meanings [M] / [1] | gpgl §4, §7 (head parked left) |
-| `link_failed(Timeout)` (no answer within `STATUS_ANSWER`) | `Refused(NoAnswer)`. Only the two status bytes went out, so the machine needs no reset. | FlatCraft rule | D |
-| `link_failed` with any other error | `Refused(Failed(text))`. | FlatCraft rule | D |
+| `link_failed(Timeout)` (the question went out whole, no answer within `STATUS_ANSWER`) | `Refused(NoAnswer)`. Only the two status bytes went out, so the machine needs no reset. | FlatCraft rule | D |
+| `link_failed` with any other error, a failed write of the question included (section 3) | `Refused(Failed(text))`. No job byte went out, but a part of the question may have. | FlatCraft rule | D, gpgl §7 |
 
 ## 5. Pacing: how the job is cut into writes
 
@@ -198,7 +203,7 @@ Whether the Cameo 2 answers the status while it moves is an open hardware questi
 |---|---|---|---|
 | `stop()` | From now on `next()` returns `Refused(Stopped)`, every time. Not even `H` is written, and no status question either. | FlatCraft rule | gpgl §7 (failure stop), D |
 | `link_failed` after a `Write` | `Refused(Failed(text))` from now on. The write may have reached the plotter in part, so nothing is ever sent again: no `H`, no retry, no status question. | FlatCraft rule | gpgl §7 (never resend, failure stop) |
-| `link_failed` after `AskStatus` | Pre-send: section 4. In a ready wait: `Timeout` keeps waiting (section 6), any other error is `Refused(Failed(text))`. | FlatCraft rule | D |
+| `link_failed` after `AskStatus` | Pre-send: section 4. In a ready wait: `Timeout` (no answer to a question that went out whole) keeps waiting (section 6), any other error is `Refused(Failed(text))`. A failed write of the question is never a `Timeout` here (section 3), so after it no status question follows. | FlatCraft rule | gpgl §7, D |
 
 Further rules, all FlatCraft rule:
 
