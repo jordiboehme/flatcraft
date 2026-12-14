@@ -342,8 +342,7 @@ Command 8 (`\\0,0`) is a single backslash `0x5c` followed by `0,0`. The job has 
 | Rule | Conf. | Source |
 |---|---|---|
 | `TB50,0` is included. Rule from the brief: include it only if the sources support it as [M]. The research lists both `FN0` and `TB50,0` in the typical Cameo 2 job, marked [M]. So it stays. Whether Studio sends it is open question 5. | [M] | R |
-| No `FG` inside the job bytes. The job file is the same bytes a File Output writes, and it has no reply channel. | FlatCraft choice (provisional) | - |
-| The safety check refuses `FG` inside a job, on every dialect. The plotter answers `FG`, and nobody reads that answer inside a job, so it would wait in the plotter's reply buffer. The driver's next status question (`driving.md` section 6) would then read the `FG` answer as the status. `FG` stays allowed as a fragment, a single query of the connection whose answer is read. | FlatCraft rule | - |
+| No `FG` inside the job bytes, and the safety check refuses it there. The plotter answers `FG`, and nobody reads that answer inside a job: a job file has no reply channel, and over USB the answer would wait in the plotter's reply buffer until the driver's next status question (`driving.md` section 6) reads it as the status. The Cameo3+ and Cameo4+ lists never had `FG`; only the Cameo12 list changed, where `FG` is now allowed in a fragment only (a single query of the connection whose answer is read). | FlatCraft rule | - |
 | No `FW` media preset. FlatCraft sets the work area with `\` and `Z` instead. | FlatCraft choice (provisional) | - |
 | Work area is `\0,0` and `Z<media height units>,<media width units>`, so media coordinates go to the device without an offset. | FlatCraft choice (provisional) | - |
 | `L0`, `FE0,0`, `FF0,0,0` are sent with these fixed values. | FlatCraft choice (provisional) | - |
@@ -536,5 +535,5 @@ tokens, and ends with `H`. `<n>` is as in section 9's rules.
 - `TJ0` and `TJ3` on Cameo4+ only.
 
 Everything else is refused: the Cameo12 forms (`!5`, `FX10`, `FC18`, `FE0,0`, `FF0,0,0`), `FY1`, any other
-`TG`, `J` or `TJ` value, `FG` (a query, never inside a job, section 9) and `FB` and `TB72` (forbidden). The shared vectors are
-`docs/protocol/vectors/safety/cameo3plus.json` and `cameo4plus.json`.
+`TG`, `J` or `TJ` value, `FG` (a query, never inside a job, section 9) and `FB` and `TB72` (forbidden).
+The shared vectors are `docs/protocol/vectors/safety/cameo3plus.json` and `cameo4plus.json`.

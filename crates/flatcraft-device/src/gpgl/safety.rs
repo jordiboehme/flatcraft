@@ -10,7 +10,9 @@
 //! - One of the commands FlatCraft emits, closed by ETX (`0x03`), with nothing else in it:
 //!   `!<n>` (speed 1-10), `FX<n>` (force 1-33), `FC<n>` (blade offset 0-100), `FY0`, `FY1`,
 //!   `FN0`, `TB50,0`, `TB50,1`, `\<n>,<n>`, `Z<n>,<n>`, `L0`, `FE0,0`, `FF0,0,0`, `M<n>,<n>`,
-//!   `D<n>,<n>` with more `,<n>,<n>` pairs, `H` and `FG`.
+//!   `D<n>,<n>` with more `,<n>,<n>` pairs and `H`. `FG` (firmware version query) is allowed
+//!   in a fragment only: in a job it is refused, because its answer would wait in the plotter
+//!   until the driver's next status question reads it as the status.
 //!
 //! `<n>` is one or more ASCII digits with no sign, no spaces and no leading zeros ("0" itself
 //! is fine), at most `i32::MAX`. Bytes after the last ETX are rejected.
