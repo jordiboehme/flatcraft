@@ -345,7 +345,8 @@ impl DocState {
     pub fn placed_bounds_all(&mut self, min_width: crate::cutgeom::Knife) -> Vec<Option<Rect>> {
         let cache = &mut self.bounds_cache;
         let objects = &self.document.objects;
-        cache.retain(|id, _| objects.iter().any(|o| o.id == *id));
+        let alive: std::collections::HashSet<_> = objects.iter().map(|o| o.id).collect();
+        cache.retain(|id, _| alive.contains(id));
         objects
             .iter()
             .map(|o| {

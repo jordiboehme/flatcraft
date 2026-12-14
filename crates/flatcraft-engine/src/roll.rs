@@ -97,20 +97,24 @@ impl RollExtent {
     }
 }
 
-/// The roll of the active document; `None` on a mat.
+/// The roll of the active document; `None` on a mat. The window asks for
+/// it every frame, so it looks the plotter up once.
 pub fn extent(s: &mut Session) -> Option<RollExtent> {
-    if !crate::commands::on_roll(s) {
-        return None;
-    }
-    let limit = crate::commands::cutting_area(s).ok()?;
-    let used = crate::commands::used_area(s).ok()?;
     let job = &s.doc().document.job;
     let plotter = s.profiles.plotter(&job.plotter_id).ok()?;
     let (media, _) = crate::commands::effective_media(&plotter, job).ok()?;
+    if !media.is_roll() {
+        return None;
+    }
+    let limit = plotter.cutting_area_for(&media.id, job.roll_width_mm)?;
+    let max_width_mm = media.grid.width_mm;
+    let reach = weed_reach(job);
+    let knife = crate::commands::knife_of_plotter(&plotter);
+    let bottom = crate::commands::design_bottom_with(s, knife);
     Some(RollExtent {
         width_mm: limit.x1 + limit.x0,
-        max_width_mm: media.grid.width_mm,
-        used,
+        max_width_mm,
+        used: used_area(limit, bottom.map(|b| b + reach)),
         limit,
     })
 }

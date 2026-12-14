@@ -303,11 +303,7 @@ fn shown_media(
     let Some(limit) = plotter.cutting_area_for(&m.id, doc.job.roll_width_mm) else {
         return m;
     };
-    let knife = crate::cutgeom::Knife {
-        tolerance_mm: plotter.flatten_tolerance_mm,
-        min_width_mm: crate::report::min_width_mm(plotter.blade_offset_mm),
-    };
-    let bottom = crate::roll::document_bottom(doc, knife);
+    let bottom = crate::roll::document_bottom(doc, crate::commands::knife_of_plotter(plotter));
     let reach = crate::roll::weed_reach(&doc.job);
     let used = crate::roll::used_area(limit, bottom.map(|b| b + reach));
     // The roll keeps its inset on every side.

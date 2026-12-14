@@ -470,11 +470,16 @@ pub fn knife_of(s: &Session) -> Knife {
 /// plotter is unknown.
 pub fn knife_for(profiles: &flatcraft_device::ProfileStore, plotter_id: &str) -> Knife {
     match profiles.plotter(plotter_id) {
-        Ok(p) => Knife {
-            tolerance_mm: p.flatten_tolerance_mm,
-            min_width_mm: crate::report::min_width_mm(p.blade_offset_mm),
-        },
+        Ok(p) => knife_of_plotter(&p),
         Err(_) => Knife::default(),
+    }
+}
+
+/// The knife of `plotter`: its flatten tolerance and narrowest filled shape.
+pub fn knife_of_plotter(plotter: &PlotterProfile) -> Knife {
+    Knife {
+        tolerance_mm: plotter.flatten_tolerance_mm,
+        min_width_mm: crate::report::min_width_mm(plotter.blade_offset_mm),
     }
 }
 
@@ -672,6 +677,11 @@ pub(crate) fn onto_roll(s: &mut Session, id: ObjectId) {
 /// ones waiting under a full Auto group).
 pub(crate) fn design_bottom(s: &mut Session) -> Option<f64> {
     let knife = knife_of(s);
+    design_bottom_with(s, knife)
+}
+
+/// [`design_bottom`] with the knife `knife` (see [`knife_of`]).
+pub(crate) fn design_bottom_with(s: &mut Session, knife: Knife) -> Option<f64> {
     let bounds = s.doc_mut().placed_bounds_all(knife);
     let doc = &s.doc().document;
     let waiting = doc.overflow_leaves();
