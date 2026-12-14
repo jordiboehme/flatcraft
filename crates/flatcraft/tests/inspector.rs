@@ -2193,7 +2193,8 @@ fn prepare_lists_your_machines_like_the_cut_bar() {
     assert!(has(&h, "Machine") && !has(&h, "Plotter"));
     h.get_by_label("Machine").click();
     h.run_plan();
-    // A USB kind is listed, dimmed: it cannot cut yet.
+    // A USB kind is listed, dimmed: a plotter over USB is added in Manage
+    // machines, where FlatCraft sees which plotter it is.
     assert!(
         h.get_by_label("Add Silhouette Cameo 2")
             .accesskit_node()
