@@ -343,6 +343,41 @@ fn an_unknown_silhouette_is_listed_but_dimmed() {
     h.get_by_role_and_label(Role::Button, &name).click();
     h.run_plan();
     assert_eq!(stored(dir.path()).len(), before, "nothing added");
+    // A line asks to report the model by its id, and a link opens the
+    // plotter form of the issue tracker with the id filled in.
+    if h.query_by_label(&name).is_none() {
+        open_add_menu(&mut h);
+    }
+    let ask = usb_ui::unknown_report(0x0b4d, 0x11ff);
+    assert_eq!(
+        ask,
+        "Tell us about it with its id 0b4d:11ff, so a later FlatCraft can learn it."
+    );
+    assert!(h.query_by_label(&ask).is_some(), "the line shows");
+    assert_eq!(usb_ui::REPORT_MODEL, "Report this model");
+    assert!(card_says(
+        &mut h,
+        usb_ui::REPORT_MODEL,
+        usb_ui::REPORT_MODEL_CARD
+    ));
+    let url = usb_ui::report_url(0x0b4d, 0x11ff);
+    assert!(
+        url.starts_with(flatcraft::ui::help::PLOTTER_URL) && url.ends_with("&usb=0b4d%3A11ff"),
+        "{url}"
+    );
+    let opened = common::capture(&mut h, |h| {
+        h.get_by_role_and_label(Role::Link, usb_ui::REPORT_MODEL)
+            .click();
+        h.run_plan();
+    });
+    assert_eq!(opened.urls(), [url]);
+    for t in [
+        ask.as_str(),
+        usb_ui::REPORT_MODEL,
+        usb_ui::REPORT_MODEL_CARD,
+    ] {
+        assert!(!t.contains('\u{2014}'), "{t}");
+    }
 }
 
 #[test]

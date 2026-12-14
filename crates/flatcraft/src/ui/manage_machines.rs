@@ -266,6 +266,8 @@ enum Do {
     PickPlotter(MachineId, Option<String>),
     NewBlade(MachineId),
     PickBlade(MachineId, String),
+    /// Opens a web page (the plotter form of the issue tracker).
+    OpenUrl(String),
 }
 
 /// One machine as the dialog shows it.
@@ -322,6 +324,8 @@ struct Offer {
 struct UsbOffer {
     /// The preset's name, or [`super::devices::unknown_model`].
     label: String,
+    /// Its USB vendor and product id.
+    ids: (u16, u16),
     /// The preset to add it with; `None` for a model FlatCraft does not
     /// know.
     preset: Option<String>,
@@ -508,6 +512,7 @@ fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
             };
             UsbOffer {
                 label,
+                ids: (f.vid, f.pid),
                 preset: profile.as_ref().map(|p| p.id.clone()),
                 untested: profile.as_ref().is_some_and(|p| !p.tested),
                 taken_by: serial.as_ref().and_then(|x| {
@@ -1120,8 +1125,9 @@ fn heading(ui: &mut Ui, t: &Tokens, kind: MachineKind) {
 
 /// The plotters on USB in the Add machine menu: each one plugged in now,
 /// "Untested" beside a model nobody has cut with yet; a model FlatCraft
-/// does not know, and one already in the list, dimmed; "No plotter found"
-/// with what to do while there is none.
+/// does not know dimmed, with a line that asks to report its id and a
+/// link to the plotter form; one already in the list dimmed; "No plotter
+/// found" with what to do while there is none.
 fn usb_offers(ui: &mut Ui, t: &Tokens, usb: &[UsbOffer], out: &mut Vec<Do>) {
     use super::devices as d;
     if usb.is_empty() {
@@ -1171,6 +1177,22 @@ fn usb_offers(ui: &mut Ui, t: &Tokens, usb: &[UsbOffer], out: &mut Vec<Do>) {
                 card(&u, d::UNTESTED, d::UNTESTED_CARD, None, true);
             }
         });
+        if o.preset.is_none() {
+            let (vid, pid) = o.ids;
+            ui.add(
+                egui::Label::new(
+                    RichText::new(d::unknown_report(vid, pid))
+                        .font(metrics::caption())
+                        .color(t.text_dim),
+                )
+                .wrap(),
+            );
+            let link = ui.link(RichText::new(d::REPORT_MODEL).font(metrics::caption()));
+            card(&link, d::REPORT_MODEL, d::REPORT_MODEL_CARD, None, true);
+            if link.clicked() {
+                out.push(Do::OpenUrl(d::report_url(vid, pid)));
+            }
+        }
     }
 }
 
@@ -1215,6 +1237,7 @@ impl FlatCraftApp {
                 Do::AddUsb(preset, serial) => self.manage_add(&preset, Some(serial)),
                 Do::Remove(id) => self.ask_remove(&id),
                 Do::Reset(id) => self.clear_reset_mark(&id),
+                Do::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
                 Do::PickPlotter(id, serial) => self.pick_plotter(&id, serial),
                 Do::NewBlade(id) => {
                     let done = lock(&self.session).mark_new_blade(&id);

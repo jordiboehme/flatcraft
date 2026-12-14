@@ -36,6 +36,28 @@ pub fn unknown_model(vid: u16, pid: u16) -> String {
     format!("Unknown Silhouette ({vid:04x}:{pid:04x})")
 }
 
+/// The line under a Silhouette plotter of a model FlatCraft does not know:
+/// its id, to report it.
+pub fn unknown_report(vid: u16, pid: u16) -> String {
+    format!("Tell us about it with its id {vid:04x}:{pid:04x}, so a later FlatCraft can learn it.")
+}
+
+/// The link under [`unknown_report`] that opens the plotter form of the
+/// issue tracker ([`report_url`]).
+pub const REPORT_MODEL: &str = "Report this model";
+/// The card of [`REPORT_MODEL`].
+pub const REPORT_MODEL_CARD: &str = "Opens the plotter form of FlatCraft's issue tracker on GitHub in your browser, with this plotter's id filled in. Add the model name printed on the plotter and send it. You need a free GitHub account. With the id, a later FlatCraft can learn to talk to this model.";
+
+/// The plotter form of the issue tracker with the USB id `vid:pid` filled
+/// in (the field id of `.github/ISSUE_TEMPLATE/plotter_support.yml`).
+pub fn report_url(vid: u16, pid: u16) -> String {
+    format!(
+        "{}&usb={}",
+        super::help::PLOTTER_URL,
+        super::help::encode(&format!("{vid:04x}:{pid:04x}"))
+    )
+}
+
 /// The card of a plotter found on USB, to add it as a machine.
 pub fn add_card(name: &str) -> String {
     format!(
@@ -127,6 +149,9 @@ pub fn texts() -> Vec<String> {
         UNTESTED_CARD.into(),
         UNKNOWN_WHY.into(),
         unknown_model(0x0b4d, 0x1234),
+        unknown_report(0x0b4d, 0x1234),
+        REPORT_MODEL.into(),
+        REPORT_MODEL_CARD.into(),
         add_card("Silhouette Cameo 2"),
         already_added("Cameo"),
         same_model_added("Cameo"),
