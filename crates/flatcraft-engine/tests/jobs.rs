@@ -46,6 +46,9 @@ struct ScriptState {
     blocked: HashMap<String, usize>,
     /// Machines whose next send fails after its first unit, with this text.
     fail: HashMap<String, String>,
+    /// Machines whose next send ends without the plotter saying it is done
+    /// (`end_confirmed` false).
+    unconfirmed: std::collections::HashSet<String>,
 }
 
 #[derive(Clone, Default)]
@@ -75,6 +78,11 @@ impl Fake {
         }
     }
 
+    fn unconfirm_next(&self, machine: &str) {
+        let mut st = self.0.state.lock().unwrap();
+        st.unconfirmed.insert(machine.into());
+    }
+
     fn fail_next(&self, machine: &str, why: &str) {
         let mut st = self.0.state.lock().unwrap();
         st.fail.insert(machine.into(), why.into());
@@ -98,11 +106,14 @@ impl Transport for FakeTransport {
         _log: &mut ByteLog,
         ctl: &mut dyn RunControl,
     ) -> Result<SendReport, TransportError> {
-        let fail = {
+        let (fail, unconfirmed) = {
             let mut st = self.script.state.lock().unwrap();
             st.sent
                 .push((self.machine.clone(), name.to_string(), job.bytes.clone()));
-            st.fail.remove(&self.machine)
+            (
+                st.fail.remove(&self.machine),
+                st.unconfirmed.remove(&self.machine),
+            )
         };
         // Says it started, so a waiting test wakes up.
         ctl.progress(0.0);
@@ -134,6 +145,7 @@ impl Transport for FakeTransport {
                 .map(|f| f.join(format!("{name}.gpgl")))
                 .collect(),
             bytes_sent: job.bytes.len(),
+            end_confirmed: !unconfirmed,
         })
     }
 }
@@ -1318,6 +1330,49 @@ fn machine_changes_list_only_what_differs() {
     // nothing to do by hand.
     assert!(check.hand_actions.is_empty(), "{:?}", check.hand_actions);
     b.s.jobs.cancel(id);
+}
+
+#[test]
+fn a_step_after_an_unconfirmed_end_waits_and_asks_if_it_stopped() {
+    use flatcraft_engine::jobs::check::HAS_IT_STOPPED;
+    let mut b = bench();
+    let mut two = b.blade_step(2, "Second pass");
+    two.pause_before = false;
+    b.push_step(two);
+    b.fake.unconfirm_next("Bench");
+    let id = b.submit("Bench", "twice");
+    let first = b.wait_waiting(id);
+    assert!(!first.hand_actions.iter().any(|a| a == HAS_IT_STOPPED));
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    // Step 2 would start by itself, but the plotter never said step 1 was
+    // done: it waits, and asks that first.
+    let check = b.wait_check(id, 1);
+    assert_eq!(check.hand_actions, [HAS_IT_STOPPED]);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_done(id);
+    // Answered: the next job on the machine does not ask again.
+    let id = b.submit("Bench", "again");
+    let check = b.wait_waiting(id);
+    assert!(!check.hand_actions.iter().any(|a| a == HAS_IT_STOPPED));
+    // A cancel at the question keeps it for the next check.
+    b.s.jobs.cancel(id);
+    b.fake.unconfirm_next("Bench");
+    let id = b.submit("Bench", "third");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    assert_eq!(b.wait_check(id, 1).hand_actions, [HAS_IT_STOPPED]);
+    b.s.jobs.stop(id);
+    b.wait_state(id, "stopped", |s| *s == JobState::Stopped);
+    for name in ["fourth", "fifth"] {
+        let id = b.submit("Bench", name);
+        let check = b.wait_waiting(id);
+        assert_eq!(
+            check.hand_actions.first().map(String::as_str),
+            Some(HAS_IT_STOPPED),
+            "{name}"
+        );
+        b.s.jobs.cancel(id);
+    }
 }
 
 #[test]

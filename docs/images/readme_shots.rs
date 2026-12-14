@@ -65,10 +65,23 @@ fn run(s: &SharedSession, id: &str, params: Value) -> Value {
 
 /// A session in `theme`, with the host preset in its config dir.
 fn shot_session(dir: &tempfile::TempDir, theme: Theme) -> SharedSession {
+    shot_session_on(dir, theme, None)
+}
+
+/// [`shot_session`] on the fake USB bus `bus` (an empty one without it;
+/// never the real ports).
+fn shot_session_on(
+    dir: &tempfile::TempDir,
+    theme: Theme,
+    bus: Option<Arc<dyn flatcraft_device::link::Finder>>,
+) -> SharedSession {
     let plotters = dir.path().join("profiles").join("plotters");
     std::fs::create_dir_all(&plotters).unwrap();
     std::fs::write(plotters.join("host.toml"), HOST_PRESET).unwrap();
-    let s = session(dir);
+    let s = match bus {
+        Some(bus) => common::session_on(dir, bus),
+        None => session(dir),
+    };
     {
         // Snapping starts on, as in a new install; the app reads it when it is built.
         let mut g = s.lock().unwrap();
@@ -291,19 +304,55 @@ fn home(theme: Theme, name: &str) {
     save(&mut h, name);
 }
 
-/// The Machines panel as 0.1.0 has it: File Output, which asks where to
-/// save each file, and a Cricut export machine, both ready for a job.
-/// (A test file picker answers at once, so a job that waits for a folder
-/// cannot be held for the shot.)
+/// The Machines panel: a Cameo 2 on USB, connected (a fake plotter on a
+/// fake bus: no shot lists the real USB ports), File Output, which asks
+/// where to save each file, and a Cricut export machine, all ready for a
+/// job. (A test file picker answers at once, so a job that waits for a
+/// folder cannot be held for the shot.)
 fn machines(theme: Theme, out: Out) {
+    use flatcraft_device::link::Found;
+    use flatcraft_device::link::fake::FakeFinder;
     let dir = tempfile::tempdir().unwrap();
-    let s = shot_session(&dir, theme);
+    let cameo = Found {
+        vid: 0x0b4d,
+        pid: 0x112b,
+        serial: Some("SHOT".into()),
+        port: "usb-shot".into(),
+    };
+    let bus: Arc<dyn flatcraft_device::link::Finder> =
+        Arc::new(FakeFinder::new(vec![(cameo, Vec::new())]));
+    let s = shot_session_on(&dir, theme, Some(bus));
     rocket_tags(&dir, &s, None);
     file_output_asks(&s);
+    {
+        let mut g = s.lock().unwrap();
+        let config = g.config_dir.clone();
+        let info = flatcraft_device::PresetInfo {
+            id: "silhouette-cameo-2".into(),
+            name: "Cameo 2".into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: false,
+            import_hint: None,
+        };
+        let (fresh, written) =
+            flatcraft_engine::machines::Machines::update(&config, &g.machines, |m| {
+                let id = m.add_with_serial(&info, false, Some("SHOT".into()));
+                // First in the list, as the plotter a person adds first.
+                let at = m.list.iter().position(|x| x.id == id).unwrap();
+                let cameo = m.list.remove(at);
+                m.list.insert(0, cameo);
+            });
+        written.unwrap();
+        g.machines = fresh;
+    }
     held::add_machine(&s, "cricut-design-space-svg", "Cricut", None);
     let path = dir.path().join("Rocket tags.flatcraft");
     run(&s, "project.save", json!({ "path": path }));
     let mut h = harness(&dir, s.clone());
+    // The window polls the fake bus, so the Cameo 2 shows connected.
+    app_mut(&mut h).devices.mode = flatcraft::ui::devices::Polling::Inline;
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     settle(&mut h);
     app_mut(&mut h).ui.machines.open = true;

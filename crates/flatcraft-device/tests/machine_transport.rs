@@ -1,0 +1,893 @@
+//! The transport that drives a plotter through a link: the real version of
+//! the reference loop of `docs/protocol/driving.md` section 3, over the
+//! scripted plotter. Nothing here sleeps.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use flatcraft_device::gpgl::{CheckedJob, EmittedJob};
+use flatcraft_device::link::fake::{FakeEvent, FakeLog, FakePlotter};
+use flatcraft_device::link::{Link, LinkError, LinkInfo};
+use flatcraft_device::transport::MachineTransport;
+use flatcraft_device::{
+    ByteLog, Checkpoint, Dir, GpglDialect, RunControl, Transport, TransportError,
+};
+
+const ESC_ENQ: &[u8] = &[0x1b, 0x05];
+const ETX: u8 = 0x03;
+
+const C12_HEAD: &str = "\x1b\x04!5\x03FX10\x03FC18\x03FY1\x03FN0\x03TB50,0\x03\\0,0\x03Z6096,6096\x03L0\x03FE0,0\x03FF0,0,0\x03M200,200\x03";
+const C4_HEAD: &str = "\x1b\x04TG1\x03FN0\x03TB50,0\x03\\0,0\x03Z6604,6096\x03J1\x03FX10,1\x03TJ0\x03!5,1\x03FC0,1,1\x03FE0,1\x03FF0,0,1\x03FF0,0,1\x03FX10,1\x03TJ3\x03FC18,1,1\x03L0\x03M200,200\x03";
+const D: &str = "D200,600,600,600,600,200,200,200\x03";
+
+fn checked(bytes: Vec<u8>, dialect: GpglDialect) -> CheckedJob {
+    CheckedJob::check(EmittedJob {
+        bytes,
+        listing: vec![],
+        collapsed: vec![],
+        dialect,
+    })
+    .unwrap()
+}
+
+/// A Cameo 1/2 job: the head, `n` draws and `H`.
+fn c12_job(n: usize) -> CheckedJob {
+    let text = format!("{C12_HEAD}{}H\x03", D.repeat(n));
+    checked(text.into_bytes(), GpglDialect::Cameo12)
+}
+
+/// A Cameo 4 job: the head, `n` draws and `H`. 60 draws make three chunks.
+fn c4_job(n: usize) -> CheckedJob {
+    let text = format!("{C4_HEAD}{}H\x03", D.repeat(n));
+    checked(text.into_bytes(), GpglDialect::Cameo4Plus)
+}
+
+/// Counts every call that reaches the link, also the ones a fake that is
+/// gone refuses without recording. So "nothing more goes out" means no
+/// call at all, not only no recorded byte.
+///
+/// Each status question is three calls: the drain read before it (R17),
+/// the write of `ESC 0x05` and the read of its reply.
+struct Counted {
+    inner: FakePlotter,
+    calls: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl Link for Counted {
+    fn write(&mut self, bytes: &[u8], timeout: Duration) -> Result<(), LinkError> {
+        self.calls.lock().unwrap().push("write");
+        self.inner.write(bytes, timeout)
+    }
+    fn read(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize, LinkError> {
+        self.calls.lock().unwrap().push("read");
+        self.inner.read(buf, timeout)
+    }
+    fn info(&self) -> &LinkInfo {
+        self.inner.info()
+    }
+}
+
+/// A transport over the fake that never sleeps: it only adds up the waits.
+struct Rig {
+    transport: MachineTransport,
+    log: FakeLog,
+    calls: Arc<Mutex<Vec<&'static str>>>,
+    slept: Arc<Mutex<Duration>>,
+}
+
+fn rig(fake: FakePlotter, log: FakeLog) -> Rig {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let slept = Arc::new(Mutex::new(Duration::ZERO));
+    let sum = slept.clone();
+    let link = Counted {
+        inner: fake,
+        calls: calls.clone(),
+    };
+    let transport = MachineTransport::with_sleeper(
+        Box::new(link),
+        Box::new(move |d| *sum.lock().unwrap() += d),
+    );
+    Rig {
+        transport,
+        log,
+        calls,
+        slept,
+    }
+}
+
+fn fake(script: Vec<FakeEvent>) -> Rig {
+    let (fake, log) = FakePlotter::new(script);
+    rig(fake, log)
+}
+
+/// A control that records progress and stops at one checkpoint.
+#[derive(Default)]
+struct Ctl {
+    progress: Vec<f64>,
+    checkpoints: usize,
+    /// The checkpoint (counted from 1) that answers Stop, and every later one.
+    stop_at: Option<usize>,
+}
+
+impl Ctl {
+    fn stop_at(n: usize) -> Self {
+        Ctl {
+            stop_at: Some(n),
+            ..Ctl::default()
+        }
+    }
+}
+
+impl RunControl for Ctl {
+    fn progress(&mut self, done: f64) {
+        self.progress.push(done);
+    }
+    fn checkpoint(&mut self) -> Checkpoint {
+        self.checkpoints += 1;
+        match self.stop_at {
+            Some(n) if self.checkpoints >= n => Checkpoint::Stop,
+            _ => Checkpoint::Go,
+        }
+    }
+}
+
+fn send(
+    rig: &mut Rig,
+    job: &CheckedJob,
+    log: &mut ByteLog,
+    ctl: &mut Ctl,
+) -> Result<flatcraft_device::SendReport, TransportError> {
+    rig.transport.send_job(job, "job", log, ctl)
+}
+
+fn outs(log: &ByteLog) -> Vec<Vec<u8>> {
+    log.entries()
+        .filter(|e| e.dir == Dir::Out)
+        .map(|e| e.bytes.clone())
+        .collect()
+}
+
+#[test]
+fn a_ready_plotter_gets_the_job_and_home() {
+    let job = c12_job(3);
+    let mut r = fake(vec![FakeEvent::status("0"), FakeEvent::status("0")]);
+    let report = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::default()).unwrap();
+    let writes = r.log.writes();
+    assert_eq!(
+        writes.first().unwrap(),
+        ESC_ENQ,
+        "the status check comes first"
+    );
+    assert_eq!(
+        writes.last().unwrap(),
+        ESC_ENQ,
+        "the end wait asks once more"
+    );
+    let job_bytes: Vec<u8> = writes[1..writes.len() - 1].concat();
+    assert_eq!(job_bytes, job.bytes);
+    assert!(job_bytes.ends_with(b"H\x03"));
+    assert_eq!(report.bytes_sent, job.bytes.len());
+    assert!(report.end_confirmed);
+    assert!(report.files.is_empty());
+}
+
+#[test]
+fn progress_reaches_one() {
+    let job = c4_job(60);
+    let mut r = fake(vec![FakeEvent::status("0"); 4]);
+    let mut ctl = Ctl::default();
+    send(&mut r, &job, &mut ByteLog::new(), &mut ctl).unwrap();
+    assert_eq!(ctl.progress.len(), 3, "one report per job write");
+    assert!(ctl.progress.windows(2).all(|w| w[0] < w[1]));
+    assert_eq!(*ctl.progress.last().unwrap(), 1.0);
+}
+
+#[test]
+fn stop_at_a_checkpoint_sends_nothing_more() {
+    // Cameo 4, three chunks. Steps: AskStatus, Write, AskStatus, Write, ...
+    // The first three checkpoints go: the status check, the first chunk and
+    // the ready question after it. The fourth stops before the second chunk.
+    let job = c4_job(60);
+    let mut r = fake(vec![FakeEvent::status("0"), FakeEvent::status("0")]);
+    let mut ctl = Ctl::stop_at(4);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut ctl).unwrap_err();
+    assert_eq!(e, TransportError::Stopped);
+    let writes = r.log.writes();
+    assert_eq!(writes.len(), 3, "{writes:?}");
+    assert_eq!(writes[0], ESC_ENQ);
+    assert_eq!(writes[2], ESC_ENQ);
+    assert!(!r.log.written().ends_with(b"H\x03"));
+    assert_eq!(
+        *r.calls.lock().unwrap(),
+        ["read", "write", "read", "write", "read", "write", "read"],
+        "no call reaches the link after the stop"
+    );
+    assert_eq!(ctl.checkpoints, 4, "no checkpoint after the stop");
+}
+
+#[test]
+fn no_media_is_refused_without_reset() {
+    let mut r = fake(vec![FakeEvent::status("2")]);
+    let e = send(
+        &mut r,
+        &c12_job(3),
+        &mut ByteLog::new(),
+        &mut Ctl::default(),
+    )
+    .unwrap_err();
+    assert_eq!(e, TransportError::Refused("Load the material.".into()));
+    assert_eq!(r.log.writes(), vec![ESC_ENQ.to_vec()]);
+}
+
+#[test]
+fn a_plotter_that_is_not_ready_is_refused() {
+    let mut r = fake(vec![FakeEvent::status("1")]);
+    let e = send(
+        &mut r,
+        &c12_job(3),
+        &mut ByteLog::new(),
+        &mut Ctl::default(),
+    )
+    .unwrap_err();
+    let TransportError::Refused(text) = &e else {
+        panic!("{e:?}");
+    };
+    assert_eq!(
+        text,
+        "The plotter is not ready. Check that the head is parked on the left."
+    );
+    assert_eq!(r.log.writes(), vec![ESC_ENQ.to_vec()]);
+}
+
+#[test]
+fn a_plotter_that_does_not_answer_is_refused() {
+    let mut r = fake(vec![FakeEvent::NoReply]);
+    let e = send(
+        &mut r,
+        &c12_job(3),
+        &mut ByteLog::new(),
+        &mut Ctl::default(),
+    )
+    .unwrap_err();
+    let TransportError::Refused(text) = &e else {
+        panic!("{e:?}");
+    };
+    assert!(text.starts_with("The plotter did not answer"), "{text}");
+    assert!(!text.contains('\u{2014}'));
+    assert_eq!(r.log.writes(), vec![ESC_ENQ.to_vec()]);
+}
+
+#[test]
+fn a_partial_write_needs_a_reset() {
+    let job = c12_job(200);
+    let (fake, log) = FakePlotter::new(vec![
+        FakeEvent::status("0"),
+        FakeEvent::FailWriteAfter {
+            bytes: 3000,
+            kind: LinkError::MaybePartial("cable".into()),
+        },
+    ]);
+    let mut r = rig(fake.with_max_write(1024), log);
+    let mut ctl = Ctl::default();
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut ctl).unwrap_err();
+    let TransportError::NeedsReset(_) = &e else {
+        panic!("{e:?}");
+    };
+    let text = e.to_string();
+    assert!(text.contains("turn it off and on"), "{text}");
+    assert!(!text.contains('\u{2014}'));
+    assert_eq!(r.log.written().len(), 3000);
+    assert!(!r.log.written().ends_with(b"H\x03"));
+    // The status check, then writes until the one that failed: nothing after.
+    let calls = r.calls.lock().unwrap().clone();
+    let writes = calls.iter().filter(|c| **c == "write").count();
+    assert_eq!(calls.last(), Some(&"write"), "{calls:?}");
+    assert_eq!(writes, r.log.writes().len(), "{calls:?}");
+}
+
+#[test]
+fn every_write_is_in_the_byte_log() {
+    let job = c4_job(60);
+    let mut r = fake(vec![FakeEvent::status("0"); 4]);
+    let mut log = ByteLog::new();
+    send(&mut r, &job, &mut log, &mut Ctl::default()).unwrap();
+    assert_eq!(outs(&log), r.log.writes());
+    let ins: Vec<Vec<u8>> = log
+        .entries()
+        .filter(|e| e.dir == Dir::In)
+        .map(|e| e.bytes.clone())
+        .collect();
+    assert_eq!(ins, vec![b"0\x03".to_vec(); 4], "each reply with its ETX");
+}
+
+#[test]
+fn a_checkpoint_never_splits_a_command() {
+    // About 1 MB of short draws. A stop comes at checkpoint 5000, in the
+    // middle of the job.
+    let draw = "D100,200\x03";
+    let n = 1_000_000 / draw.len();
+    let text = format!("\x1b\x04M100,100\x03{}H\x03", draw.repeat(n));
+    let job = checked(text.into_bytes(), GpglDialect::Cameo12);
+    let (fake, log) = FakePlotter::new(vec![FakeEvent::status("0")]);
+    let mut r = rig(fake.with_max_write(64), log);
+    let mut ctl = Ctl::stop_at(5000);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut ctl).unwrap_err();
+    assert_eq!(e, TransportError::Stopped);
+    let writes = r.log.writes();
+    assert_eq!(writes.len(), 4999);
+    for w in &writes {
+        assert!(w.len() <= 64);
+        assert!(w == ESC_ENQ || w.last() == Some(&ETX), "{w:?}");
+    }
+
+    // The whole job goes out in whole commands too.
+    let job_text = format!("\x1b\x04M100,100\x03{}H\x03", draw.repeat(n));
+    let job = checked(job_text.into_bytes(), GpglDialect::Cameo12);
+    let (fake, log) = FakePlotter::new(vec![FakeEvent::status("0"), FakeEvent::status("0")]);
+    let mut r = rig(fake.with_max_write(64), log);
+    let report = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::default()).unwrap();
+    assert_eq!(report.bytes_sent, job.bytes.len());
+    for w in r.log.writes() {
+        assert!(w.len() <= 64);
+        assert!(w == ESC_ENQ || w.last() == Some(&ETX), "{w:?}");
+    }
+}
+
+#[test]
+fn unplugging_mid_job_needs_a_reset() {
+    let job = c12_job(200);
+    let (fake, log) = FakePlotter::new(vec![
+        FakeEvent::status("0"),
+        FakeEvent::GoneAfter { bytes: 2000 },
+    ]);
+    let mut r = rig(fake.with_max_write(512), log);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::default()).unwrap_err();
+    assert!(matches!(e, TransportError::NeedsReset(_)), "{e:?}");
+    assert!(
+        e.to_string().starts_with("The plotter was unplugged"),
+        "{e}"
+    );
+    let calls = r.calls.lock().unwrap().clone();
+    assert_eq!(calls.last(), Some(&"write"), "{calls:?}");
+    assert_eq!(r.log.written().len(), 2000);
+}
+
+#[test]
+fn unplugging_from_a_write_hook_needs_a_reset() {
+    // The cable is pulled while the third write goes out: that write still
+    // arrives, the next one finds the plotter gone.
+    let job = c12_job(200);
+    let (fake, log) = FakePlotter::new(vec![FakeEvent::status("0")]);
+    let pull = log.clone();
+    let mut n = 0;
+    let fake = fake.with_max_write(512).with_write_hook(move |_| {
+        n += 1;
+        if n == 3 {
+            pull.unplug();
+        }
+    });
+    let mut r = rig(fake, log);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::default()).unwrap_err();
+    assert!(matches!(e, TransportError::NeedsReset(_)), "{e:?}");
+    assert_eq!(r.log.writes().len(), 3);
+    assert_eq!(
+        r.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| **c == "write")
+            .count(),
+        4,
+        "one write found the plotter gone, none came after it"
+    );
+}
+
+#[test]
+fn a_busy_plotter_on_the_first_write_is_refused() {
+    let (fake, log) = FakePlotter::new(vec![FakeEvent::FailWriteAfter {
+        bytes: 0,
+        kind: LinkError::Busy(String::new()),
+    }]);
+    let mut r = rig(fake, log);
+    let mut log = ByteLog::new();
+    let e = send(&mut r, &c12_job(3), &mut log, &mut Ctl::default()).unwrap_err();
+    let TransportError::Refused(text) = &e else {
+        panic!("{e:?}");
+    };
+    assert!(
+        text.starts_with("Another program is using the plotter."),
+        "{text}"
+    );
+    assert!(r.log.writes().is_empty());
+    assert_eq!(*r.calls.lock().unwrap(), ["read", "write"]);
+    assert!(log.is_empty(), "nothing left, so nothing is logged");
+}
+
+#[test]
+fn a_cameo4_that_never_gets_ready_needs_a_reset() {
+    // Ready before the start, then "1" until the 120 s of the ready wait
+    // after the first chunk are used up: 1715 questions, 1714 waits, each
+    // question with its drain of 20 ms counted (R21).
+    let mut script = vec![FakeEvent::status("0")];
+    script.extend(std::iter::repeat_n(FakeEvent::status("1"), 1715));
+    let mut r = fake(script);
+    let e = send(
+        &mut r,
+        &c4_job(60),
+        &mut ByteLog::new(),
+        &mut Ctl::default(),
+    )
+    .unwrap_err();
+    let TransportError::NeedsReset(text) = &e else {
+        panic!("{e:?}");
+    };
+    assert!(text.contains("2 minutes"), "{text}");
+    assert_eq!(*r.slept.lock().unwrap(), Duration::from_millis(1714 * 50));
+    let writes = r.log.writes();
+    assert_eq!(writes.len(), 1 + 1 + 1715);
+    assert_eq!(writes.last().unwrap(), ESC_ENQ);
+}
+
+#[test]
+fn a_cameo4_that_never_answers_needs_a_reset() {
+    // No answer to any question after the first chunk: 40 questions of 3 s
+    // and 39 waits, all counted, none slept for real.
+    let mut r = fake(vec![FakeEvent::status("0")]);
+    let e = send(
+        &mut r,
+        &c4_job(60),
+        &mut ByteLog::new(),
+        &mut Ctl::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(e, TransportError::NeedsReset(_)), "{e:?}");
+    assert_eq!(
+        *r.slept.lock().unwrap(),
+        Duration::from_millis(39 * 50),
+        "only the waits sleep"
+    );
+    assert_eq!(r.log.writes().len(), 1 + 1 + 40);
+}
+
+#[test]
+fn stop_during_a_cameo4_ready_wait_sends_nothing_more() {
+    // Not ready after the first chunk; the stop comes during the waits.
+    // Checkpoints: status check, chunk 1, then one per question and wait.
+    let mut script = vec![FakeEvent::status("0")];
+    script.extend(std::iter::repeat_n(FakeEvent::status("1"), 10));
+    let mut r = fake(script);
+    let mut ctl = Ctl::stop_at(8);
+    let e = send(&mut r, &c4_job(60), &mut ByteLog::new(), &mut ctl).unwrap_err();
+    assert_eq!(e, TransportError::Stopped);
+    // Questions at checkpoints 3, 5 and 7, waits at 4 and 6.
+    let writes = r.log.writes();
+    assert_eq!(writes.len(), 2 + 3, "{writes:?}");
+    assert_eq!(writes.last().unwrap(), ESC_ENQ);
+    assert_eq!(*r.slept.lock().unwrap(), Duration::from_millis(100));
+    let calls = r.calls.lock().unwrap().clone();
+    assert_eq!(calls.last(), Some(&"read"), "{calls:?}");
+    assert_eq!(calls.len(), 3 + 1 + 3 * 3);
+}
+
+#[test]
+fn stop_after_home_is_done_unconfirmed() {
+    // Cameo 1/2 with one job write: status check, the write with H, then
+    // the end wait. The stop comes at the checkpoint of the end question.
+    let job = c12_job(3);
+    let mut r = fake(vec![FakeEvent::status("0")]);
+    let mut ctl = Ctl::stop_at(3);
+    let report = send(&mut r, &job, &mut ByteLog::new(), &mut ctl).unwrap();
+    assert!(!report.end_confirmed);
+    assert_eq!(report.bytes_sent, job.bytes.len());
+    let writes = r.log.writes();
+    assert_eq!(writes.len(), 2);
+    assert!(writes[1].ends_with(b"H\x03"));
+    assert_eq!(*r.calls.lock().unwrap(), ["read", "write", "read", "write"]);
+}
+
+#[test]
+fn a_send_only_cameo12_link_asks_nothing() {
+    let job = c12_job(50);
+    let (fake, log) = FakePlotter::new(vec![]);
+    let mut r = rig(fake.with_can_read(false).with_max_write(512), log);
+    let mut bytes = ByteLog::new();
+    let report = send(&mut r, &job, &mut bytes, &mut Ctl::default()).unwrap();
+    assert!(!report.end_confirmed);
+    assert_eq!(report.bytes_sent, job.bytes.len());
+    assert_eq!(r.log.written(), job.bytes);
+    assert!(r.log.writes().iter().all(|w| w != ESC_ENQ));
+    assert!(r.calls.lock().unwrap().iter().all(|c| *c == "write"));
+    assert!(bytes.entries().all(|e| e.dir == Dir::Out));
+}
+
+#[test]
+fn a_failed_write_is_logged_only_when_bytes_may_have_left() {
+    let job = c12_job(200);
+    // Cameo12 writes carry at most 256 bytes: 300 bytes in, the second
+    // job write fails part way.
+    let (fake, log) = FakePlotter::new(vec![
+        FakeEvent::status("0"),
+        FakeEvent::FailWriteAfter {
+            bytes: 300,
+            kind: LinkError::MaybePartial(String::new()),
+        },
+    ]);
+    let mut r = rig(fake.with_max_write(1024), log);
+    let mut bytes = ByteLog::new();
+    send(&mut r, &job, &mut bytes, &mut Ctl::default()).unwrap_err();
+    // The failed write may have gone out in part: it is in the log whole.
+    let out = outs(&bytes);
+    let arrived = r.log.writes();
+    assert_eq!(out.len(), 3);
+    assert_eq!(out[..2], arrived[..2]);
+    assert!(out[2].starts_with(&arrived[2]) && out[2].len() > arrived[2].len());
+
+    let (fake, log) = FakePlotter::new(vec![
+        FakeEvent::status("0"),
+        FakeEvent::FailWriteAfter {
+            bytes: 300,
+            kind: LinkError::NothingSent(String::new()),
+        },
+    ]);
+    let mut r = rig(fake.with_max_write(1024), log);
+    let mut bytes = ByteLog::new();
+    let e = send(&mut r, &job, &mut bytes, &mut Ctl::default()).unwrap_err();
+    assert!(
+        matches!(e, TransportError::NeedsReset(_)),
+        "job bytes went out before: {e:?}"
+    );
+    assert_eq!(
+        outs(&bytes).len(),
+        2,
+        "a write that sent nothing is not logged"
+    );
+}
+
+#[test]
+fn a_status_question_cut_off_before_the_start_needs_a_reset() {
+    // The write of ESC 0x05 times out after the ESC: a lone ESC may be in
+    // the plotter. That is a failed write, never "no answer" (R13).
+    let (fake, log) = FakePlotter::new(vec![FakeEvent::FailWriteAfter {
+        bytes: 1,
+        kind: LinkError::Timeout,
+    }]);
+    let mut r = rig(fake, log);
+    let mut bytes = ByteLog::new();
+    let e = send(&mut r, &c12_job(3), &mut bytes, &mut Ctl::default()).unwrap_err();
+    assert!(matches!(e, TransportError::NeedsReset(_)), "{e:?}");
+    assert_eq!(
+        *r.calls.lock().unwrap(),
+        ["read", "write"],
+        "no reply read, no retry"
+    );
+    assert_eq!(r.log.writes(), vec![vec![0x1b]]);
+    assert_eq!(
+        outs(&bytes),
+        vec![ESC_ENQ.to_vec()],
+        "the question may have left"
+    );
+}
+
+#[test]
+fn a_status_question_cut_off_between_chunks_ends_the_job() {
+    let job = c4_job(60);
+    // The first chunk's length, from a clean run.
+    let mut clean = fake(vec![FakeEvent::status("0"); 4]);
+    send(&mut clean, &job, &mut ByteLog::new(), &mut Ctl::default()).unwrap();
+    let first = clean.log.writes()[1].len();
+
+    let (fake, log) = FakePlotter::new(vec![
+        FakeEvent::status("0"),
+        FakeEvent::FailWriteAfter {
+            bytes: 2 + first + 1,
+            kind: LinkError::Timeout,
+        },
+    ]);
+    let mut r = rig(fake, log);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::default()).unwrap_err();
+    assert!(matches!(e, TransportError::NeedsReset(_)), "{e:?}");
+    assert_eq!(
+        *r.calls.lock().unwrap(),
+        ["read", "write", "read", "write", "read", "write"],
+        "nothing after the cut-off question"
+    );
+    assert_eq!(r.log.writes().last().unwrap(), &vec![0x1b]);
+    // The driver itself ended the job (it was told of a cut-off write, not
+    // of a missing answer); the loop's guard did not have to step in.
+    assert!(
+        e.to_string()
+            .starts_with("The status question to the plotter was cut off."),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_busy_first_job_write_is_refused_without_reset() {
+    // R18: no byte of the busy write left, so nothing of the job is in the
+    // plotter. The person sees the busy text alone, with no reset sentence.
+    let (fake, log) = FakePlotter::new(vec![
+        FakeEvent::status("0"),
+        FakeEvent::FailWriteAfter {
+            bytes: 2,
+            kind: LinkError::Busy(String::new()),
+        },
+    ]);
+    let mut r = rig(fake, log);
+    let e = send(
+        &mut r,
+        &c12_job(3),
+        &mut ByteLog::new(),
+        &mut Ctl::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        TransportError::Refused(LinkError::Busy(String::new()).to_string())
+    );
+    assert_eq!(*r.calls.lock().unwrap(), ["read", "write", "read", "write"]);
+}
+
+#[test]
+fn a_late_answer_is_not_taken_for_the_next_one() {
+    // R17: the answer to the first ready question comes too late. A late
+    // "0" must not release the second chunk: the next question gets "1".
+    let job = c4_job(60);
+    let mut r = fake(vec![
+        FakeEvent::status("0"),
+        FakeEvent::LateStatus("0".into()),
+        FakeEvent::status("1"),
+        FakeEvent::status("0"),
+        FakeEvent::status("0"),
+        FakeEvent::status("0"),
+    ]);
+    let mut bytes = ByteLog::new();
+    let report = send(&mut r, &job, &mut bytes, &mut Ctl::default()).unwrap();
+    assert!(report.end_confirmed);
+    let questions: Vec<bool> = r.log.writes().iter().map(|w| w == ESC_ENQ).collect();
+    assert_eq!(
+        questions,
+        [true, false, true, true, true, false, true, false, true],
+        "chunk 2 waits for a real ready"
+    );
+    assert_eq!(*r.slept.lock().unwrap(), Duration::from_millis(100));
+    // The drained late answer is in the byte log as it came in.
+    let ins: Vec<Vec<u8>> = bytes
+        .entries()
+        .filter(|e| e.dir == Dir::In)
+        .map(|e| e.bytes.clone())
+        .collect();
+    assert_eq!(ins.len(), 6, "{ins:?}");
+}
+
+const RESET: &str = " The plotter may hold part of what was sent, so turn it off and on before you send anything else.";
+
+/// The full text a failing job write gives, after one good job write.
+fn failed_job_write(kind: LinkError) -> String {
+    let job = c12_job(200);
+    let (fake, log) = FakePlotter::new(vec![
+        FakeEvent::status("0"),
+        FakeEvent::FailWriteAfter { bytes: 1500, kind },
+    ]);
+    let mut r = rig(fake.with_max_write(1024), log);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::default()).unwrap_err();
+    assert!(matches!(e, TransportError::NeedsReset(_)), "{e:?}");
+    e.to_string()
+}
+
+#[test]
+fn the_reset_text_of_a_cut_off_question_names_no_job() {
+    let (fake, log) = FakePlotter::new(vec![FakeEvent::FailWriteAfter {
+        bytes: 1,
+        kind: LinkError::Timeout,
+    }]);
+    let mut r = rig(fake, log);
+    let e = send(
+        &mut r,
+        &c12_job(3),
+        &mut ByteLog::new(),
+        &mut Ctl::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        format!("The status question to the plotter was cut off.{RESET}")
+    );
+}
+
+#[test]
+fn the_reset_text_of_a_partial_write_says_it_once() {
+    assert_eq!(
+        failed_job_write(LinkError::MaybePartial("broken pipe".into())),
+        format!("The connection to the plotter failed while sending (broken pipe).{RESET}")
+    );
+    assert_eq!(
+        failed_job_write(LinkError::MaybePartial("Broken pipe.".into())),
+        format!("The connection to the plotter failed while sending (Broken pipe).{RESET}")
+    );
+    assert_eq!(
+        failed_job_write(LinkError::MaybePartial(String::new())),
+        format!("The connection to the plotter failed while sending.{RESET}")
+    );
+}
+
+#[test]
+fn the_reset_text_of_an_unplugged_plotter_reads_in_order() {
+    assert_eq!(
+        failed_job_write(LinkError::Gone),
+        format!(
+            "The plotter was unplugged or switched off while FlatCraft was sending. Check the USB cable.{RESET}"
+        )
+    );
+}
+
+#[test]
+fn the_reset_text_of_a_ready_wait_run_out_ends_once() {
+    let mut script = vec![FakeEvent::status("0")];
+    script.extend(std::iter::repeat_n(FakeEvent::status("1"), 1715));
+    let mut r = fake(script);
+    let e = send(
+        &mut r,
+        &c4_job(60),
+        &mut ByteLog::new(),
+        &mut Ctl::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "The plotter did not get ready again within 2 minutes, so FlatCraft sent nothing more.{RESET}"
+        )
+    );
+}
+
+#[test]
+fn a_plotter_gone_before_a_ready_question_needs_a_reset() {
+    // The cable is pulled during the first chunk: the drain before the
+    // ready question finds the plotter gone, and nothing is written after.
+    let (fake, log) = FakePlotter::new(vec![FakeEvent::status("0")]);
+    let pull = log.clone();
+    let mut n = 0;
+    let fake = fake.with_write_hook(move |_| {
+        n += 1;
+        if n == 2 {
+            pull.unplug();
+        }
+    });
+    let mut r = rig(fake, log);
+    let e = send(
+        &mut r,
+        &c4_job(60),
+        &mut ByteLog::new(),
+        &mut Ctl::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "The plotter was unplugged or switched off while FlatCraft was sending. Check the USB cable.{RESET}"
+        )
+    );
+    assert_eq!(
+        *r.calls.lock().unwrap(),
+        ["read", "write", "read", "write", "read"]
+    );
+}
+
+#[test]
+fn a_plotter_that_keeps_sending_before_the_start_is_refused() {
+    // R19: the drain gives up after 64 reads and the question is never
+    // written; nothing left, so no reset.
+    let (fake, log) = FakePlotter::new(vec![FakeEvent::FloodAfter { questions: 0 }]);
+    let mut r = rig(fake, log);
+    let e = send(
+        &mut r,
+        &c12_job(3),
+        &mut ByteLog::new(),
+        &mut Ctl::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        TransportError::Refused(
+            "The plotter keeps sending data, so FlatCraft cannot ask it for its status.".into()
+        )
+    );
+    assert!(r.log.writes().is_empty());
+    assert_eq!(*r.calls.lock().unwrap(), ["read"; 64]);
+}
+
+#[test]
+fn a_plotter_that_keeps_sending_between_chunks_needs_a_reset() {
+    let (fake, log) = FakePlotter::new(vec![
+        FakeEvent::status("0"),
+        FakeEvent::FloodAfter { questions: 1 },
+    ]);
+    let mut r = rig(fake, log);
+    let e = send(
+        &mut r,
+        &c4_job(60),
+        &mut ByteLog::new(),
+        &mut Ctl::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "The plotter keeps sending data, so FlatCraft cannot ask it for its status.{RESET}"
+        )
+    );
+    let writes = r.log.writes();
+    assert_eq!(writes.len(), 2, "the status check and the first chunk only");
+    let calls = r.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 3 + 1 + 64, "{calls:?}");
+    assert!(calls[4..].iter().all(|c| *c == "read"));
+}
+
+#[test]
+fn a_plotter_gone_before_anything_is_refused_without_reset() {
+    // R20: the drain before the first question finds the plotter gone.
+    // Nothing at all was written, so there is nothing to reset.
+    let (fake, log) = FakePlotter::new(vec![]);
+    log.unplug();
+    let mut r = rig(fake, log);
+    let e = send(
+        &mut r,
+        &c12_job(3),
+        &mut ByteLog::new(),
+        &mut Ctl::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        TransportError::Refused(
+            "The plotter was unplugged or switched off. Check the USB cable.".into()
+        )
+    );
+    assert_eq!(*r.calls.lock().unwrap(), ["read"]);
+    assert!(r.log.writes().is_empty());
+}
+
+#[test]
+fn a_read_error_before_anything_is_refused_without_reset() {
+    // R20: a drain error that is not Gone, before anything was written, is a
+    // plain refusal with the link's detail. Nothing left, so no reset.
+    let (fake, log) = FakePlotter::new(vec![FakeEvent::FailReadAfter {
+        questions: 0,
+        kind: LinkError::NothingSent("pipe error".into()),
+    }]);
+    let mut r = rig(fake, log);
+    let e = send(
+        &mut r,
+        &c12_job(3),
+        &mut ByteLog::new(),
+        &mut Ctl::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        TransportError::Refused("Reading from the plotter failed (pipe error).".into())
+    );
+    assert_eq!(*r.calls.lock().unwrap(), ["read"]);
+    assert!(r.log.writes().is_empty());
+}
+
+#[test]
+fn a_stop_before_any_job_byte_needs_no_reset() {
+    // Before the pre-send question: nothing at all went out.
+    let job = c4_job(60);
+    let mut r = fake(vec![FakeEvent::status("0")]);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::stop_at(1)).unwrap_err();
+    assert_eq!(e, TransportError::StoppedNothingSent);
+    assert!(r.log.writes().is_empty());
+    // After the pre-send answer, before the first chunk: only the question
+    // went out, whole, and it was answered.
+    let mut r = fake(vec![FakeEvent::status("0")]);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::stop_at(2)).unwrap_err();
+    assert_eq!(e, TransportError::StoppedNothingSent);
+    assert_eq!(r.log.writes(), vec![ESC_ENQ.to_vec()]);
+    assert_eq!(e.to_string(), "The job was stopped.");
+    // After the first chunk: the plotter may hold part of the job.
+    let mut r = fake(vec![FakeEvent::status("0"), FakeEvent::status("0")]);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::stop_at(3)).unwrap_err();
+    assert_eq!(e, TransportError::Stopped);
+}

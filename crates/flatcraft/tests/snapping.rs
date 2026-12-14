@@ -2351,3 +2351,29 @@ fn the_cards_of_the_auto_groups_say_the_frame_snaps() {
         assert!(!card.contains('\u{2014}'));
     }
 }
+
+#[test]
+fn the_end_of_a_roll_does_not_pull() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    run(&s, "job.set_media", json!({ "id": "no-mat" }));
+    let id = import_square(&s);
+    // The square ends at 70, so the used roll ends at 80. That end moves
+    // with the design and is no edge to line up with.
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(45.0, 45.0));
+    only(
+        &mut h,
+        Targets {
+            mat_edges: true,
+            ..NONE
+        },
+    );
+    drag(
+        &mut h,
+        mm(&v, 45.0, 45.0),
+        mm(&v, 45.0, 54.0),
+        Modifiers::NONE,
+    );
+    let b = bounds(&s, id);
+    assert!(near(b.y1, 79.0), "{b:?}");
+}

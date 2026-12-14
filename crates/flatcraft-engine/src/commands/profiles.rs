@@ -241,7 +241,7 @@ fn run_set_media(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, Comma
             known.join(", ")
         )));
     };
-    let area = plotter.cutting_area(&media.id);
+    let area = plotter.cutting_area_for(&media.id, s.doc().document.job.roll_width_mm);
     s.doc_mut().document.job.media_id = media.id.clone();
     Ok(json!({
         "media_id": media.id,
@@ -258,7 +258,75 @@ command!(
     mutates: true,
     params: IdParams,
     run: run_set_media,
-    description: "Sets the media (mat or sheet size) of the active document. The id must be one of the plotter's media (see profiles.get on the plotter). Returns {media_id, width_mm, height_mm, cutting_area_mm: {x0,y0,x1,y1}}; the origin is the 0,0 of the grid printed on the mat, y down. cutting_area_mm is the grid, minus a 5 mm safety margin while the mat is not calibrated.",
+    description: "Sets the media (mat or sheet size) of the active document. The id must be one of the plotter's media (see profiles.get on the plotter). Returns {media_id, width_mm, height_mm, cutting_area_mm: {x0,y0,x1,y1}}; the origin is the 0,0 of the grid printed on the mat, y down. cutting_area_mm is the grid, minus a 5 mm safety margin while the mat is not calibrated. On a roll (kind Roll) the width is the job's roll width (see job.set_roll_width) and cutting_area_mm runs down to the machine's longest feed; document.state gives the part the design uses.",
+);
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RollWidthParams {
+    /// The width of the roll in mm, between 10 mm and the machine's widest roll; null means the widest roll.
+    #[serde(deserialize_with = "present")]
+    pub width_mm: Option<Option<f64>>,
+}
+
+/// The refusal for a roll wider than the machine takes.
+pub fn roll_too_wide(max_mm: f64) -> String {
+    format!("This machine takes rolls up to {max_mm} mm.")
+}
+
+/// The refusal for a roll narrower than [`flatcraft_device::ROLL_MIN_WIDTH_MM`].
+pub fn roll_too_narrow() -> String {
+    format!(
+        "A roll is at least {} mm wide.",
+        flatcraft_device::ROLL_MIN_WIDTH_MM
+    )
+}
+
+/// The refusal when the job's media is not a roll.
+pub const NOT_A_ROLL: &str = "The mat is not a roll. Pick the Roll first (job.set_media).";
+
+fn run_set_roll_width(
+    s: &mut Session,
+    p: RollWidthParams,
+    _: Origin,
+) -> Result<Value, CommandError> {
+    let job = &s.doc().document.job;
+    let plotter = s
+        .profiles
+        .plotter(&job.plotter_id)
+        .map_err(super::profile_error)?;
+    let (media, _) = super::effective_media(&plotter, job)?;
+    if !media.is_roll() {
+        return Err(CommandError::Refused(NOT_A_ROLL.into()));
+    }
+    let max = media.grid.width_mm;
+    let width = p.width_mm.flatten();
+    if let Some(w) = width {
+        if !w.is_finite() || w > max {
+            return Err(CommandError::Refused(roll_too_wide(max)));
+        }
+        if w < flatcraft_device::ROLL_MIN_WIDTH_MM {
+            return Err(CommandError::Refused(roll_too_narrow()));
+        }
+    }
+    let media_id = media.id.clone();
+    s.doc_mut().document.job.roll_width_mm = width;
+    let area = plotter.cutting_area_for(&media_id, width);
+    Ok(json!({
+        "width_mm": width.unwrap_or(max),
+        "max_width_mm": max,
+        "cutting_area_mm": area.map(super::rect_json),
+    }))
+}
+
+command!(
+    JobSetRollWidth,
+    id: "job.set_roll_width",
+    title: "Set roll width",
+    mutates: true,
+    params: RollWidthParams,
+    run: run_set_roll_width,
+    description: "Sets how wide the roll of the active document is, in one undo step, while its media is a roll (document.state mat.kind roll). width_mm: the width in mm, from 10 mm to the machine's widest roll (mat.roll.max_width_mm); null means the widest roll. A roll is as wide as this and as long as the design: the cutting area ends 10 mm below the lowest object (at least 50 mm long) and may grow down to the machine's longest feed (limit_area_mm in document.state). Saved with the project. Refused, and nothing changes: media that is not a roll (\"The mat is not a roll. Pick the Roll first (job.set_media).\"), a width above the widest roll (\"This machine takes rolls up to 304.8 mm.\" with the machine's number), a width below 10 mm (\"A roll is at least 10 mm wide.\"). Returns {width_mm (the width now, the widest roll for null), max_width_mm, cutting_area_mm: {x0,y0,x1,y1} (the limit area)}.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

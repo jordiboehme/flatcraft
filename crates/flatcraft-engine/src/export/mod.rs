@@ -359,7 +359,7 @@ pub fn collect_steps(
         .first()
         .ok_or_else(|| CommandError::Failed("the job has no steps".into()))?;
     let (media, _) = crate::commands::effective_media(&first.plotter, &first.job)?;
-    let area = first.plotter.cutting_area(&media.id);
+    let area = crate::job::plan_area(first, media).ok();
     let no_area = || CommandError::Failed("the mat has no cutting area".into());
     let mut objects = Vec::new();
     let mut weeds = Vec::new();

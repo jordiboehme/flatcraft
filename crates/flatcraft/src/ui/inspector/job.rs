@@ -288,8 +288,19 @@ pub fn go_to_cut(ui: &mut Ui, w: f32, t: &Tokens, actions: &mut Vec<Action>) {
     }
 }
 
+/// The label of the Roll width row.
+pub const ROLL_WIDTH: &str = "Roll width";
+
+/// The card of the Roll width row, for a machine whose widest roll is
+/// `max_mm`.
+pub fn roll_width_card(max_mm: f64) -> String {
+    format!(
+        "How wide the material on the roll is. FlatCraft cuts across this width and as far down as your design goes. This machine takes rolls up to {max_mm} mm."
+    )
+}
+
 /// The card of the Mat row.
-pub const MAT_CARD: &str = "The carrier sheet the material sits on, or no mat. Its printed grid is where FlatCraft's 0,0 is, and the grid is the area that can be cut.";
+pub const MAT_CARD: &str = "The carrier sheet the material sits on, or the Roll when the material goes in without one. A mat's printed grid is where FlatCraft's 0,0 is, and the grid is the area that can be cut. A roll starts at its top edge, takes the Roll width below and is as long as your design.";
 /// The card of the Strategy row.
 pub const STRATEGY_CARD: &str = "The order this document cuts in. Quality cleans up the corners, Fast keeps the travel short, and Outlines last cuts every outline after the holes and inner pieces. New documents take it from Settings, Cutting.";
 
@@ -364,7 +375,11 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
         true,
         |ui| {
             use super::super::cut_bar;
-            blocks::labels(ui, &["Machine", "Mat", "Material"]);
+            if snap.roll.is_some() {
+                blocks::labels(ui, &["Machine", "Mat", ROLL_WIDTH, "Material"]);
+            } else {
+                blocks::labels(ui, &["Machine", "Mat", "Material"]);
+            }
             let mut picked = None;
             let machine_card = format!("{} Now: {machine_name}.", cut_bar::MACHINE_CARD);
             blocks::row(ui, "Machine", &machine_card, None, |ui| {
@@ -400,6 +415,9 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
             });
             if let Some(id) = picked {
                 run(actions, snap, "job.set_media", json!({ "id": id }));
+            }
+            if let Some(roll) = snap.roll {
+                roll_width_row(ui, snap, roll, actions);
             }
             let mut picked = None;
             let mut browse = false;
@@ -761,6 +779,52 @@ pub fn weeding_summary(snap: &Snapshot, sheet_kept: bool) -> String {
 
 /// A millimetre field of the weeding rows. Returns the typed value when it
 /// changed, and the reset when its arrow was clicked (with a `source`).
+/// The Roll width row: the job's roll width, from 10 mm to the machine's
+/// widest roll (`job.set_roll_width`). Shown only on a roll.
+fn roll_width_row(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    roll: flatcraft_engine::roll::RollExtent,
+    actions: &mut Vec<Action>,
+) {
+    let (lo, hi) = (flatcraft_device::ROLL_MIN_WIDTH_MM, roll.max_width_mm);
+    let value = roll.width_mm;
+    let mut v = value;
+    let mut typed = false;
+    let card = format!("{} {}", roll_width_card(hi), calc::hint(Kind::Length));
+    blocks::row(ui, ROLL_WIDTH, &card, None, |ui| {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let unit = ui
+            .painter()
+            .layout_no_wrap("mm".into(), font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+            .ceil();
+        let w = ui.available_width() - unit - ui.spacing().item_spacing.x;
+        let spec = Number::new(Field::new(Kind::Length).range(lo, hi))
+            .decimals(0, 2)
+            .unit("mm")
+            .width(w);
+        let (r, t) = calc::number(ui, "flatcraft-roll-width", true, &mut v, &spec);
+        typed = t;
+        r
+    });
+    if typed && v != value {
+        // The widest roll is the default: it is not written.
+        let width = if (v - hi).abs() < 1e-9 {
+            Value::Null
+        } else {
+            json!(v)
+        };
+        run(
+            actions,
+            snap,
+            "job.set_roll_width",
+            json!({ "width_mm": width }),
+        );
+    }
+}
+
 fn weed_mm(
     ui: &mut Ui,
     label: &str,

@@ -1,0 +1,33 @@
+id = "silhouette-cameo-4-plus"
+name = "Silhouette Cameo 4 Plus"
+vendor = "Silhouette"
+model = "Cameo 4 Plus"
+protocol = { Gpgl = { dialect = "Cameo4Plus" } }
+transport = { Usb = { vid = 0x0b4d, pid = 0x1138 } }
+tested = false
+units_per_mm = 20.0
+scale_x = 1.0
+scale_y = 1.0
+knife_compensation = { Firmware = { fc = 18 } }
+# Closed shapes are cut counter-clockwise, as seen on the canvas.
+ring_direction = "ccw"
+blade_offset_mm = 0.25
+holders = 2
+speed_range = [1, 30]
+force_range = [1, 33]
+passes_range = [1, 20]
+flatten_tolerance_mm = 0.01
+media = [
+  { id = "mat-15x15", name = "Mat 15x15", kind = "Mat", width_mm = 381.0, height_mm = 381.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 372.0, height_mm = 381.0 }, mat_code = 8 },
+  # The roll length 3000 is not in research table 1.1. It is taken as for the Cameo 4.
+  { id = "no-mat", name = "Roll", kind = "Roll", width_mm = 372.0, height_mm = 3000.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 372.0, height_mm = 3000.0 } },
+]
+
+[axis]
+mirror_x = false
+mirror_y = false
+
+[capabilities]
+track_enhancing = true
+registration_marks = false
+auto_blade = false

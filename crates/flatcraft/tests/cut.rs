@@ -150,7 +150,8 @@ fn send_line_says_what_is_ready_or_missing() {
     // A fresh document: nothing to cut yet.
     to_cut(&mut h);
     assert_eq!(send_line(&mut h), cut::NOTHING_TO_SEND);
-    // A planned job, on file and then on USB, with two passes.
+    // A planned job, on file and then on USB (no machine of it yet), with
+    // two passes.
     import_square(&s);
     h.run_plan();
     assert_eq!(send_line(&mut h), cut::READY_FILE);
@@ -158,7 +159,7 @@ fn send_line_says_what_is_ready_or_missing() {
     run(&s, "job.set_overrides", json!({ "passes": 2 }));
     run(&s, "job.set_weeding", json!({ "box": true }));
     h.run_plan();
-    assert_eq!(send_line(&mut h), cut::USB_SOON);
+    assert_eq!(send_line(&mut h), cut::NO_MACHINE);
     // Passes by hand are a change against the material's one pass.
     assert_eq!(common::field_text(&h, "Passes (modified)"), "2");
     let texts = painted_texts(&h);

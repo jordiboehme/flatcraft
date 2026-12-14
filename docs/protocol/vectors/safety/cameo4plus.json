@@ -1,0 +1,255 @@
+{
+  "dialect": "Cameo4Plus",
+  "cases": [
+    {
+      "name": "section 10 golden job, two holders",
+      "bytes": "\u001b\u0004TG1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J1\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003H\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "section 10 job, one holder (no J1)",
+      "bytes": "\u001b\u0004TG1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003H\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "section 10 job, track enhancing on (FY0)",
+      "bytes": "\u001b\u0004TG1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J1\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003FY0\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003H\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "roll (TG0)",
+      "bytes": "\u001b\u0004TG0\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J1\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003H\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "mat 12x24 (TG2)",
+      "bytes": "\u001b\u0004TG2\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J1\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003H\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "mat 15x15 (TG8)",
+      "bytes": "\u001b\u0004TG8\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J1\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003H\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "mat 24x24 (TG9)",
+      "bytes": "\u001b\u0004TG9\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J1\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003H\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "host compensation (FC0,1,1 twice)",
+      "bytes": "\u001b\u0004TG1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J1\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC0,1,1\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003H\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "top speed 30",
+      "bytes": "\u001b\u0004!30,1\u0003H\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "top force 40",
+      "bytes": "\u001b\u0004FX40,1\u0003H\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "FC100,1,1",
+      "bytes": "\u001b\u0004FC100,1,1\u0003H\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "init as the only token before H",
+      "bytes": "\u001b\u0004H\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "speed 31 unrecognised",
+      "bytes": "\u001b\u0004!31,1\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "force 41 unrecognised",
+      "bytes": "\u001b\u0004FX41,1\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "speed 11 ok on Cameo4+",
+      "bytes": "\u001b\u0004!11,1\u0003H\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "force 34 ok on Cameo4+",
+      "bytes": "\u001b\u0004FX34,1\u0003H\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "TJ0 and TJ3",
+      "bytes": "\u001b\u0004TJ0\u0003TJ3\u0003H\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "speed 0 unrecognised",
+      "bytes": "\u001b\u0004!0,1\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "force 0 unrecognised",
+      "bytes": "\u001b\u0004FX0,1\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "FC101,1,1 unrecognised",
+      "bytes": "\u001b\u0004FC101,1,1\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "speed for tool 2 unrecognised",
+      "bytes": "\u001b\u0004!5,2\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "FC18,18,1 unrecognised",
+      "bytes": "\u001b\u0004FC18,18,1\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "Cameo12 speed form !5 unrecognised",
+      "bytes": "\u001b\u0004TG1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J1\u0003FX10,1\u0003TJ0\u0003!5\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "Cameo12 force form FX10 unrecognised",
+      "bytes": "\u001b\u0004FX10\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "Cameo12 FC18 form unrecognised",
+      "bytes": "\u001b\u0004FC18\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "Cameo12 FE0,0 form unrecognised",
+      "bytes": "\u001b\u0004FE0,0\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "Cameo12 FF0,0,0 form unrecognised",
+      "bytes": "\u001b\u0004FF0,0,0\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "FY1 unrecognised (AutoBlade reset)",
+      "bytes": "\u001b\u0004TG1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J1\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003FY1\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "TG3 unrecognised",
+      "bytes": "\u001b\u0004TG3\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J1\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "TG11 unrecognised",
+      "bytes": "\u001b\u0004TG11\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J1\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "J2 unrecognised",
+      "bytes": "\u001b\u0004TG1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J2\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "J0 unrecognised",
+      "bytes": "\u001b\u0004J0\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "TJ1 unrecognised",
+      "bytes": "\u001b\u0004TJ1\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "TF1,1 unrecognised",
+      "bytes": "\u001b\u0004TF1,1\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "TB50,1 unrecognised",
+      "bytes": "\u001b\u0004TB50,1\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "FG unrecognised in a job",
+      "bytes": "\u001b\u0004FG\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "BE1 unrecognised",
+      "bytes": "\u001b\u0004BE1\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "tool query ESC 0x15 unrecognised",
+      "bytes": "\u001b\u0004\u001b\u0015H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "status query after init",
+      "bytes": "\u001b\u0004\u001b\u0005H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "init twice",
+      "bytes": "\u001b\u0004\u001b\u0004H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "init not first",
+      "bytes": "TG1\u0003\u001b\u0004H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "FB1 forbidden",
+      "bytes": "\u001b\u0004FB1\u0003H\u0003",
+      "result": "forbidden"
+    },
+    {
+      "name": "FB1 in the section 10 job",
+      "bytes": "\u001b\u0004TG1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J1\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003FB1\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003H\u0003",
+      "result": "forbidden"
+    },
+    {
+      "name": "TB72,1 forbidden",
+      "bytes": "\u001b\u0004TB72,1\u0003H\u0003",
+      "result": "forbidden"
+    },
+    {
+      "name": "TB072 forbidden",
+      "bytes": "\u001b\u0004TB072\u0003H\u0003",
+      "result": "forbidden"
+    },
+    {
+      "name": "job without H",
+      "bytes": "\u001b\u0004TG1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J1\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003",
+      "result": "not_terminated"
+    },
+    {
+      "name": "job with H not last",
+      "bytes": "\u001b\u0004H\u0003M1,1\u0003",
+      "result": "not_terminated"
+    },
+    {
+      "name": "bytes after the last ETX",
+      "bytes": "\u001b\u0004TG1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J1\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003H\u0003H",
+      "result": "unrecognised"
+    },
+    {
+      "name": "an empty job (no bytes) is refused",
+      "bytes": "",
+      "result": "not_terminated"
+    },
+    {
+      "name": "fg_inside_a_job_is_refused",
+      "bytes": "\u001b\u0004FG\u0003TG1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J1\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003H\u0003",
+      "result": "unrecognised"
+    }
+  ]
+}

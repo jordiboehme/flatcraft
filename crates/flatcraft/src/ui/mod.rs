@@ -18,6 +18,7 @@ pub mod cut;
 pub mod cut_bar;
 pub mod cutview;
 pub mod debug;
+pub mod devices;
 pub mod dialog;
 pub mod export_dialog;
 pub mod files;
@@ -788,6 +789,9 @@ pub struct FlatCraftApp {
     /// It also keeps this window's token, which the clipboard marker of
     /// its Copy and Cut carries ([`sysclip::ClipWorker::token`]).
     pub sysclip: sysclip::ClipWorker,
+    /// The poll of the plotters on USB (see [`devices`]); off until
+    /// [`Self::with_device_polling`].
+    pub devices: devices::DevicePoll,
     /// The macOS menu bar; it must live as long as the app.
     #[cfg(target_os = "macos")]
     menu: Option<menu::AppMenu>,
@@ -856,9 +860,19 @@ impl FlatCraftApp {
             awake: crate::awake::KeepAwake::default(),
             os_quit: None,
             autosave: autosave::Autosave::default(),
+            devices: devices::DevicePoll::default(),
             #[cfg(target_os = "macos")]
             menu: None,
         }
+    }
+
+    /// Lists the plotters on USB about every [`devices::POLL_EVERY`], as
+    /// `mode` says. Only `main` asks for the worker poll; the tests that
+    /// poll list on the frame thread, on a session with a fake finder.
+    /// Without it the window never lists USB.
+    pub fn with_device_polling(mut self, mode: devices::Polling) -> Self {
+        self.devices.mode = mode;
+        self
     }
 
     /// Uses `c` as the system clipboard (`main`: the real one; tests: a
@@ -1906,7 +1920,8 @@ impl FlatCraftApp {
                 .into_iter()
                 .chain(s.profiles.developer_plotters())
                 .find(|p| p.id == preset_id && !p.simulator);
-            // Plotters over USB wait for USB support.
+            // A plotter over USB is added in Manage machines, where FlatCraft
+            // sees which plotter it is (its serial).
             let usb = s.profiles.plotter(preset_id).is_ok_and(|p| {
                 flatcraft_engine::machines::kind(&p) == flatcraft_engine::machines::MachineKind::Usb
             });
@@ -1925,9 +1940,18 @@ impl FlatCraftApp {
             })
         };
         let Some((Some(id), written)) = added else {
-            self.toast(Toast::error(format!(
-                "The plotter preset '{preset_id}' is gone, so no machine was added."
-            )));
+            let usb = lock(&self.session)
+                .profiles
+                .plotter(preset_id)
+                .is_ok_and(|p| {
+                    flatcraft_engine::machines::kind(&p)
+                        == flatcraft_engine::machines::MachineKind::Usb
+                });
+            self.toast(Toast::error(if usb {
+                crate::ui::manage_machines::USB_WHY.to_owned()
+            } else {
+                format!("The plotter preset '{preset_id}' is gone, so no machine was added.")
+            }));
             return;
         };
         if let Err(e) = written {
@@ -4343,7 +4367,7 @@ impl FlatCraftApp {
 
 /// The text of a command error for a person. Missing things and refusals
 /// read without their "Not found: " or "Refused: " prefix, so a refusal
-/// shows as "Cutting over USB is coming soon. ..."
+/// shows as "The plotter is not connected. ..."
 pub fn person_text(e: &CommandError) -> String {
     match e {
         CommandError::NotFound(m) | CommandError::Refused(m) => m.clone(),
@@ -4485,6 +4509,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_sends(&ctx);
     app.pump_simulator_sends();
     app.pump_machines();
+    app.pump_devices(&ctx);
     app.pump_jobs_list();
     // A cut's "How did it go?" waits until no other dialog is open (the
     // jobs list is a window it may show over); held-back questions come

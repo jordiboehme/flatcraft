@@ -89,6 +89,13 @@ pub struct Check {
     /// it imitates).
     pub model: String,
     pub connected: bool,
+    /// Why a USB job cannot start on the plotter now, as it was when the
+    /// check opened: it needs a reset, or another FlatCraft window or an
+    /// agent is sending to it. `None` (null) when nothing stands in the way.
+    pub blocked: Option<String>,
+    /// A plotter over USB of a model nobody has cut with in FlatCraft yet
+    /// (its preset is not `tested`): the window marks it "Untested".
+    pub untested: bool,
     /// The developer's test machine: it moves nothing and is always ready.
     pub test_machine: bool,
     /// 0-based.
@@ -390,6 +397,9 @@ pub struct JobView {
     pub cut_log_entry: Option<String>,
     /// Why the cut log entry of a job that ran could not be written.
     pub cut_log_error: Option<String>,
+    /// Why the job cannot be paused (a job on a USB plotter), or `None`.
+    #[serde(skip)]
+    pub pause_refused: Option<&'static str>,
     /// When the job ended, RFC 3339 UTC.
     pub ended_at: Option<String>,
 }

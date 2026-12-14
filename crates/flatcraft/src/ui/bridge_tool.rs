@@ -500,7 +500,7 @@ pub fn point_action(snap: &Snapshot, d: &Drag) -> Option<Action> {
     ))
 }
 
-/// Draws every shown bridge as its band: where the last cut build found
+/// Draws every shown bridge (visible, and its step not hidden) as its band: where the last cut build found
 /// it holds, filled in the accent colour, and the band outlined dashed. A
 /// bridge that changed since, or is being dragged, shows the outline only
 /// until the next build. `place` gives a move or turn drag's offset.
@@ -518,7 +518,7 @@ pub fn draw_bridges(
     for o in snap
         .objects
         .iter()
-        .filter(|o| o.visible && !skip.contains(&o.id))
+        .filter(|o| o.shown() && !skip.contains(&o.id))
     {
         let Some(b) = &o.bridge else { continue };
         let moved = place(o.id);

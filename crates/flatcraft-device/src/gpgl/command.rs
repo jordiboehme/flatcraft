@@ -6,10 +6,29 @@
 use super::meaning;
 use crate::profile::GpglDialect;
 
-/// Cutting speed limits for the Cameo 2 (gpgl.md section 3).
-pub const SPEED_RANGE: [u8; 2] = [1, 10];
-/// Blade force limits for the Cameo 2 (gpgl.md section 3).
-pub const FORCE_RANGE: [u8; 2] = [1, 33];
+/// The protocol speed limits of `dialect` (gpgl.md sections 3 and 10): 1-10, and 1-30 on
+/// Cameo4+. A plotter preset can only narrow them.
+pub fn speed_range(dialect: GpglDialect) -> [u8; 2] {
+    match dialect {
+        GpglDialect::Cameo12 | GpglDialect::Cameo3Plus => [1, 10],
+        GpglDialect::Cameo4Plus => [1, 30],
+    }
+}
+
+/// The protocol force limits of `dialect` (gpgl.md sections 3 and 10): 1-33, and 1-40 on
+/// Cameo4+, where only presets of the Alpha models allow more than 33.
+pub fn force_range(dialect: GpglDialect) -> [u8; 2] {
+    match dialect {
+        GpglDialect::Cameo12 | GpglDialect::Cameo3Plus => [1, 33],
+        GpglDialect::Cameo4Plus => [1, 40],
+    }
+}
+
+/// The `TG` mat codes of Cameo3+ and Cameo4+ (gpgl.md section 10): 0 roll, 1 mat 12x12,
+/// 2 mat 12x24, 8 mat 15x15, 9 mat 24x24.
+pub const MAT_CODES: [u8; 5] = [0, 1, 2, 8, 9];
+/// The `TJ` values Cameo4+ jobs send (gpgl.md section 10).
+pub const ACCELERATIONS: [u8; 2] = [0, 3];
 /// FlatCraft's FC limit until captures say more (gpgl.md section 3, notes on FC).
 pub const FC_RANGE: [u16; 2] = [0, 100];
 /// At most this many points in one `D` command (gpgl.md section 9).
@@ -70,6 +89,12 @@ pub enum GpglCommand {
     Draw(Vec<DevPoint>),
     /// `H`
     Home,
+    /// `TG<n>`: the mat code (Cameo3+ and Cameo4+ only).
+    MatType(u8),
+    /// `J1`: tool holder 1 (Cameo3+ and Cameo4+ only).
+    ToolHolder1,
+    /// `TJ<n>`: acceleration, 0 or 3 (Cameo4+ only).
+    Acceleration(u8),
 }
 
 /// Rounds a length to 0.01 mm for messages.
@@ -113,14 +138,22 @@ pub enum EmitError {
         profile: &'static str,
         geometry: &'static str,
     },
-    #[error(
-        "this GPGL dialect is not supported yet, FlatCraft only speaks the Cameo 1 and 2 dialect"
-    )]
+    /// A command that the dialect does not have, for example `FY1` on a Cameo 3 or later.
+    #[error("this command is not part of the GPGL dialect of the plotter")]
     DialectNotSupported,
     /// An export machine reached the GPGL emitter. Internal: export jobs
     /// never go through it.
     #[error("internal error: this machine writes a file for other software, not GPGL")]
     NotGpgl,
+    #[error(
+        "mat '{id}' ({} x {} mm grid) has no mat code on a Cameo 3 or later, only the roll and the 12x12, 12x24, 15x15 and 24x24 inch mats do",
+        mm2(*.width_mm), mm2(*.height_mm)
+    )]
+    NoMatCode {
+        id: String,
+        width_mm: f64,
+        height_mm: f64,
+    },
     #[error("media '{id}' is not part of this plotter profile")]
     UnknownMedia { id: String },
     #[error("the job has no path with at least 2 points, there is nothing to cut")]
@@ -158,36 +191,46 @@ impl GpglCommand {
     ///
     /// Every value is checked against the gpgl.md limits here too, so a hand-built command
     /// can never produce out-of-range bytes.
+    ///
+    /// Cameo3+ and Cameo4+ send speed, force, blade offset, lift and corners in their tool
+    /// argument forms, always for tool 1 (gpgl.md section 10). A command that is not part of
+    /// `dialect` gives [`EmitError::DialectNotSupported`].
     pub fn to_bytes(&self, dialect: GpglDialect) -> Result<Vec<u8>, EmitError> {
-        if dialect != GpglDialect::Cameo12 {
-            return Err(EmitError::DialectNotSupported);
-        }
+        let tool = dialect != GpglDialect::Cameo12;
+        let not_here = || Err(EmitError::DialectNotSupported);
         let text: Vec<u8> = match self {
             GpglCommand::Init => return Ok(vec![ESC, 0x04]),
             GpglCommand::StatusQuery => return Ok(vec![ESC, 0x05]),
             GpglCommand::FirmwareQuery => b"FG".to_vec(),
             GpglCommand::Speed(s) => {
-                check_range(
-                    "speed",
-                    (*s).into(),
-                    SPEED_RANGE[0].into(),
-                    SPEED_RANGE[1].into(),
-                )?;
-                format!("!{s}").into_bytes()
+                let [min, max] = speed_range(dialect);
+                check_range("speed", (*s).into(), min.into(), max.into())?;
+                if tool {
+                    format!("!{s},1").into_bytes()
+                } else {
+                    format!("!{s}").into_bytes()
+                }
             }
             GpglCommand::Force(f) => {
-                check_range(
-                    "force",
-                    (*f).into(),
-                    FORCE_RANGE[0].into(),
-                    FORCE_RANGE[1].into(),
-                )?;
-                format!("FX{f}").into_bytes()
+                let [min, max] = force_range(dialect);
+                check_range("force", (*f).into(), min.into(), max.into())?;
+                if tool {
+                    format!("FX{f},1").into_bytes()
+                } else {
+                    format!("FX{f}").into_bytes()
+                }
             }
             GpglCommand::BladeOffset(fc) => {
                 check_range("fc", (*fc).into(), FC_RANGE[0].into(), FC_RANGE[1].into())?;
-                format!("FC{fc}").into_bytes()
+                if tool {
+                    format!("FC{fc},1,1").into_bytes()
+                } else {
+                    format!("FC{fc}").into_bytes()
+                }
             }
+            // `FY1` is never sent on Cameo3+ or Cameo4+: one sender uses it there as an
+            // AutoBlade reset (gpgl.md section 10).
+            GpglCommand::TrackEnhancing(false) if tool => return not_here(),
             GpglCommand::TrackEnhancing(on) => if *on { b"FY0" } else { b"FY1" }.to_vec(),
             GpglCommand::OrientationPortrait => b"FN0".to_vec(),
             GpglCommand::Tb50(mode) => match mode {
@@ -207,7 +250,9 @@ impl GpglCommand {
                 v
             }
             GpglCommand::LineTypeSolid => b"L0".to_vec(),
+            GpglCommand::LiftBetweenPaths if tool => b"FE0,1".to_vec(),
             GpglCommand::LiftBetweenPaths => b"FE0,0".to_vec(),
+            GpglCommand::CornerDefault if tool => b"FF0,0,1".to_vec(),
             GpglCommand::CornerDefault => b"FF0,0,0".to_vec(),
             GpglCommand::Move(p) => {
                 check_point(p)?;
@@ -230,20 +275,39 @@ impl GpglCommand {
                 v
             }
             GpglCommand::Home => b"H".to_vec(),
+            GpglCommand::MatType(n) if tool && MAT_CODES.contains(n) => {
+                format!("TG{n}").into_bytes()
+            }
+            GpglCommand::ToolHolder1 if tool => b"J1".to_vec(),
+            GpglCommand::Acceleration(n)
+                if dialect == GpglDialect::Cameo4Plus && ACCELERATIONS.contains(n) =>
+            {
+                format!("TJ{n}").into_bytes()
+            }
+            GpglCommand::MatType(_) | GpglCommand::ToolHolder1 | GpglCommand::Acceleration(_) => {
+                return not_here();
+            }
         };
         let mut out = text;
         out.push(ETX);
         Ok(out)
     }
 
-    /// A short meaning for the job listing. The texts are shared with the decoder.
-    pub fn describe(&self) -> String {
+    /// A short meaning for the job listing in `dialect`. The texts are shared with the decoder.
+    pub fn describe(&self, dialect: GpglDialect) -> String {
+        let tool = i64::from(dialect != GpglDialect::Cameo12);
         match self {
             GpglCommand::Init => meaning::INIT.into(),
             GpglCommand::StatusQuery => meaning::STATUS_QUERY.into(),
             GpglCommand::FirmwareQuery => meaning::FIRMWARE_QUERY.into(),
+            // The tool forms send tool 1 and, for FC, the second value 1 (gpgl.md section 10).
+            GpglCommand::Speed(s) if tool == 1 => meaning::speed_for_tool((*s).into(), 1),
             GpglCommand::Speed(s) => meaning::speed((*s).into()),
+            GpglCommand::Force(f) if tool == 1 => meaning::force_for_tool((*f).into(), 1),
             GpglCommand::Force(f) => meaning::force((*f).into()),
+            GpglCommand::BladeOffset(fc) if tool == 1 => {
+                meaning::blade_offset_for_tool((*fc).into(), 1, 1)
+            }
             GpglCommand::BladeOffset(fc) => meaning::blade_offset((*fc).into()),
             GpglCommand::TrackEnhancing(on) => meaning::track_enhancing(*on).into(),
             GpglCommand::OrientationPortrait => meaning::ORIENTATION_PORTRAIT.into(),
@@ -255,11 +319,14 @@ impl GpglCommand {
                 meaning::work_area_lower_right(p.y.into(), p.x.into())
             }
             GpglCommand::LineTypeSolid => meaning::LINE_SOLID.into(),
-            GpglCommand::LiftBetweenPaths => meaning::lift(&[0, 0]),
-            GpglCommand::CornerDefault => meaning::corner(0, 0, 0),
+            GpglCommand::LiftBetweenPaths => meaning::lift(&[0, tool]),
+            GpglCommand::CornerDefault => meaning::corner(0, 0, tool),
             GpglCommand::Move(p) => meaning::move_to(p.y.into(), p.x.into()),
             GpglCommand::Draw(points) => meaning::draw(points.len()),
             GpglCommand::Home => meaning::HOME.into(),
+            GpglCommand::MatType(n) => meaning::mat_type((*n).into()),
+            GpglCommand::ToolHolder1 => meaning::tool_holder(1),
+            GpglCommand::Acceleration(n) => meaning::acceleration((*n).into()),
         }
     }
 }

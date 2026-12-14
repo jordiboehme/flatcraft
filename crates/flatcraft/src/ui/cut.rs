@@ -2130,9 +2130,6 @@ pub fn sim_status_line(st: &CutState, snap: &Snapshot) -> String {
 /// The card of the Send button.
 pub const SEND_CARD: &str = "Sends this job to the machine named on the button. A plotter cuts it, File Output and the export machines write it as a file, and a Simulator only plays it: nothing is cut then. When the machine is busy, the job waits its turn in the machine's queue.";
 
-/// Why Send is dimmed for a plotter on USB.
-pub use flatcraft_engine::job::USB_NOT_AVAILABLE as USB_SOON;
-
 /// Why Send is dimmed when something is missing.
 pub const NO_PLOTTER: &str = "Pick a machine first, in the Cut bar.";
 pub const NO_MAT: &str = "Pick a mat first, in the Cut bar under Machine.";
@@ -2154,8 +2151,9 @@ pub const SEND_REST: std::time::Duration = std::time::Duration::from_secs(1);
 /// Why the job cannot be sent now, or `Ok` when it can: a plotter, a mat
 /// and a material are picked, the plan of the latest change is ready and
 /// has no problem (the plan of the snapshot's own input, never an older
-/// one), no send of it runs or just went out, and the plotter is not on
-/// USB (that comes later).
+/// one), no send of it runs or just went out, and a machine sends it (a
+/// simulator needs none). Whether a plotter on USB is plugged in is said
+/// by the start check and the Machines panel, not here.
 pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
     let Some(p) = &snap.plotter else {
         return Err(NO_PLOTTER);
@@ -2199,9 +2197,6 @@ pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
     }
     if let Some(why) = snap.send_rest {
         return Err(why);
-    }
-    if matches!(p.transport, TransportSpec::Usb { .. }) {
-        return Err(USB_SOON);
     }
     if p.transport != TransportSpec::Simulator && snap.choice.machine.is_none() {
         return Err(NO_MACHINE);
@@ -2292,7 +2287,7 @@ pub fn written_to(dir: &std::path::Path) -> String {
 /// Every line the Send button's line can show, for its fixed height.
 /// (The lines with a number or a folder in them take the height of one
 /// of these; a long folder is shortened in the middle.)
-pub const SEND_LINES: [&str; 16] = [
+pub const SEND_LINES: [&str; 15] = [
     READY_FILE,
     READY_SIMULATOR,
     READY_PLOTTER,
@@ -2308,7 +2303,6 @@ pub const SEND_LINES: [&str; 16] = [
     PLANNING_SEND,
     SENDING,
     SENT_JUST_NOW,
-    USB_SOON,
 ];
 
 /// The line under a Send button that can be pressed: the queue of the
@@ -2583,10 +2577,6 @@ pub fn selected_gate(_st: &CutState, snap: &Snapshot) -> Result<(), &'static str
     }
     if p.transport == TransportSpec::Simulator {
         return Err(SIMULATOR_WHOLE);
-    }
-    // USB before the machine, as the Send button says it.
-    if matches!(p.transport, TransportSpec::Usb { .. }) {
-        return Err(USB_SOON);
     }
     if snap.choice.machine.is_none() {
         return Err(NO_MACHINE);
@@ -3101,7 +3091,7 @@ fn cut_canvas(
     }
     if st.fit_pending {
         if let Some(m) = &snap.mat {
-            st.view = CanvasView::fit(snap.mat_rect(m), canvas::fit_rect(rect));
+            st.view = CanvasView::fit(snap.view_rect(m), canvas::fit_rect(rect));
         }
         st.fit_pending = false;
     }
@@ -3610,11 +3600,13 @@ mod tests {
     fn plan() -> Arc<JobResult> {
         let dir = tempfile::tempdir().unwrap();
         let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
-        let mut s = flatcraft_engine::Session::new(
+        // A fake bus: no test reaches the real USB ports.
+        let mut s = flatcraft_engine::Session::with_finder(
             profiles,
             flatcraft_engine::Preferences::default(),
             false,
             dir.path().to_path_buf(),
+            Arc::new(flatcraft_device::link::fake::FakeFinder::new(Vec::new())),
         );
         s.execute(
             "object.import_svg",

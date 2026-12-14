@@ -160,7 +160,7 @@ pub fn index(
         snap.doc_rev,
         dragged.to_vec(),
         resize,
-        TargetIndex::new(candidates, snap.area),
+        TargetIndex::new(candidates, snap.placement_area()),
     );
     cache.start_box = canvas::drag_box(snap, &moving);
     cache.hidden.clone_from(&snap.step_view.hidden);
@@ -866,7 +866,7 @@ pub fn draw_for(
                     }
                 }
                 (Kind::MatEdge, _) => {
-                    if let Some(a) = snap.area {
+                    if let Some(a) = snap.placement_area() {
                         span = join(span, across(axis, a));
                     }
                 }

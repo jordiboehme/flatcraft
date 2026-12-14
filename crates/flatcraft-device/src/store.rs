@@ -24,7 +24,7 @@ const PLOTTER_REPLACE_KEYS: &[&str] = &[
 const LEGACY_PLOTTER_KEYS: &[&str] = &["margins"];
 /// Keys a preset sets for itself, never inherited or compared with its
 /// parent. Notes belong to one preset: a child starts without them.
-const META_KEYS: &[&str] = &["id", "name", "inherits", NOTES_KEY];
+const META_KEYS: &[&str] = &["id", "name", "inherits", "tested", NOTES_KEY];
 
 const NOTES_KEY: &str = "notes";
 
@@ -523,6 +523,11 @@ fn id_of(t: &Table) -> Option<&str> {
 }
 
 impl ProfileStore {
+    /// The folder the user presets are loaded from ([`ProfileStore::load`]).
+    pub fn user_dir(&self) -> &Path {
+        &self.user_dir
+    }
+
     /// Load the system presets and the user presets under `user_dir`
     /// (`plotters/*.toml`). A missing dir is fine.
     pub fn load(user_dir: &Path) -> Result<Self, ProfileError> {
@@ -926,6 +931,35 @@ impl ProfileStore {
         Ok(merged)
     }
 
+    /// The `tested` mark of the system preset that `id` is or inherits from, only while the
+    /// resolved protocol and transport are still those of that preset: a copy aimed at another
+    /// plotter is not the model that was tested. A user preset without a shipped ancestor is
+    /// untested. (A chain that loops never gets here: resolving it failed first.)
+    fn shipped_tested(&self, id: &str, resolved: &Table) -> bool {
+        let mut at = id;
+        for _ in 0..=self.map(Kind::Plotter).len() {
+            let Some(e) = self.map(Kind::Plotter).get(at) else {
+                return false;
+            };
+            if e.system {
+                if e.table.get("tested").and_then(Value::as_bool) != Some(true) {
+                    return false;
+                }
+                let Ok(root) = self.resolve_table(Kind::Plotter, at, &mut Vec::new()) else {
+                    return false;
+                };
+                return ["protocol", "transport"]
+                    .iter()
+                    .all(|k| root.get(*k) == resolved.get(*k));
+            }
+            match e.table.get("inherits").and_then(Value::as_str) {
+                Some(parent) => at = parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
     fn resolve<T: DeserializeOwned>(&self, kind: Kind, id: &str) -> Result<T, ProfileError> {
         #[cfg(test)]
         tests::RESOLVES.with(|n| n.set(n.get() + 1));
@@ -938,6 +972,10 @@ impl ProfileStore {
         }
         if kind == Kind::Plotter {
             require_gpgl_keys(id, &table)?;
+            // `tested` is never read from a user file: it is the value of the shipped preset
+            // at the root of the inheritance chain, false when there is none.
+            let tested = self.shipped_tested(id, &table);
+            table.insert("tested".into(), Value::Boolean(tested));
         }
         table
             .try_into()

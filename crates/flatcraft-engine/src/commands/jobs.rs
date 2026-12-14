@@ -44,9 +44,20 @@ fn view(runner: &JobRunner, id: JobId) -> Result<JobView, CommandError> {
     runner.get(id).ok_or_else(|| not_found(id))
 }
 
+/// Whether an agent may start cuts for the control `command`, with the
+/// preference read from the file now (fail closed, see
+/// [`crate::gate::agent_cuts_now`]). Only an agent's `jobs.start` reads
+/// it; the others never ask.
+pub fn agent_cuts_now(config_dir: &std::path::Path, origin: Origin, command: &str) -> bool {
+    origin == Origin::Agent
+        && command == "jobs.start"
+        && crate::gate::agent_cuts_now(config_dir).unwrap_or(false)
+}
+
 /// Runs the control `command` (see [`controls`]) on the job in `params`
 /// and returns the job as `jobs.get` does. `allow_agent_cuts` is the
-/// preference as it is now. Call it without the session lock.
+/// preference as it is now ([`agent_cuts_now`]). Call it without the
+/// session lock.
 pub fn control(
     runner: &JobRunner,
     command: &str,
@@ -83,7 +94,12 @@ pub fn control(
                 runner.start(id, origin, allow_agent_cuts)?;
             }
         }
-        "jobs.pause" => runner.pause(id),
+        "jobs.pause" => {
+            runner
+                .can_pause(id)
+                .map_err(|t| CommandError::Refused(t.into()))?;
+            runner.pause(id);
+        }
         "jobs.stop" => runner.stop(id),
         "jobs.cancel" => runner.cancel(id),
         other => return Err(CommandError::UnknownCommand(other.to_string())),
@@ -102,7 +118,7 @@ command!(
     mutates: false,
     params: JobParams,
     run: run_get,
-    description: "One job of this session's job runner, with everything the window shows. Returns {id, name, machine_id, machine (its name), state (preparing, queued, waiting, running, paused, done, failed, stopped or cancelled), steps: [{name, state (pending, running, done, failed or stopped), estimate_s (the step's estimated time in seconds), mirror (off, layout or each_group: how the run is cut mirrored, see job.set_mirror; on an export machine the file is not flipped and this says how to mirror it in the other app)}], estimate_s (the whole job's, the sum of its steps'; estimates are left out while the job is prepared), files (written so far), and by state: check (waiting: the start check the person sees, see below), step (0-based), progress (0 to 1) and left_s (running; step and progress while paused), reason (failed), ended_at and cut_log_entry (a job that ran; see job.history)}. A job on a file or export machine with no usable folder waits with check.reason.kind folder and message \"Waiting for you: pick a folder\": the person picks the folder at the window, jobs.start does not answer it, jobs.cancel removes it. check is {reason: {kind: start, next_step, resume, after_failure (with reason: why the job before it on this machine failed) or folder}, job, machine, model, connected, step_index (0-based), step_count, step_name, mat, mat_stays_loaded (the mat is still in from the step before: do not move it), material, values (the material line with the values and where they come from, like \"Copy paper: speed 5, force 10, 1 pass, blade 2 (suggestion)\"), source (setting: your setting, the person's own values that worked; suggestion: FlatCraft's suggestion; override: set by hand in the job; no_machine: an export, the other app sets them; no_data), speed, force, passes, tool: {kind: blade (with setting, the number to turn the blade cap to, or null) or pen}, hand_actions: [text] (\"Do this now\": what the person does by hand before this step, in order: the step's note, the tool swap, the blade cap, the material, the mat; against the step before, or for the first step against what the machine held before; a resume check lists only the step's note), machine_changes: [{what: force, speed, passes or strategy, from, to}] (\"FlatCraft changes on its own\": only what differs, nothing for the person to do), note (the step's note), hidden (the step is hidden in the window; it is still cut), info: [text] (lines that ask nothing: a hidden step that is still cut, a step left out because it has nothing to cut, objects mirrored by hand in a cut that mirrors them again, and on an export machine that the file is written the right way round), mirror (layout or each_group when the step is cut mirrored, null otherwise; the window's material line then says \"Cut mirrored (whole layout).\" or \"Cut mirrored (each group in place).\")}. A later step whose pause is off (steps.set pause_before) and that has no hand actions starts by itself after the step before, with no check. Read the check, and tell the person what it says, before you run jobs.start.",
+    description: "One job of this session's job runner, with everything the window shows. Returns {id, name, machine_id, machine (its name), state (preparing, queued, waiting, running, paused, done, failed, stopped or cancelled), steps: [{name, state (pending, running, done, failed or stopped), estimate_s (the step's estimated time in seconds), mirror (off, layout or each_group: how the run is cut mirrored, see job.set_mirror; on an export machine the file is not flipped and this says how to mirror it in the other app)}], estimate_s (the whole job's, the sum of its steps'; estimates are left out while the job is prepared), files (written so far), and by state: check (waiting: the start check the person sees, see below), step (0-based), progress (0 to 1) and left_s (running; step and progress while paused), reason (failed), ended_at and cut_log_entry (a job that ran; see job.history)}. A job on a file or export machine with no usable folder waits with check.reason.kind folder and message \"Waiting for you: pick a folder\": the person picks the folder at the window, jobs.start does not answer it, jobs.cancel removes it. check is {reason: {kind: start, next_step, resume, after_failure (with reason: why the job before it on this machine failed) or folder}, job, machine, model, connected, blocked (a USB plotter: why the job cannot start now, as it was when the check opened: it needs a reset, or another FlatCraft window or agent is sending to it; the person deals with it before the start; null when nothing blocks), step_index (0-based), step_count, step_name, mat, mat_stays_loaded (the mat is still in from the step before: do not move it), material, values (the material line with the values and where they come from, like \"Copy paper: speed 5, force 10, 1 pass, blade 2 (suggestion)\"), source (setting: your setting, the person's own values that worked; suggestion: FlatCraft's suggestion; override: set by hand in the job; no_machine: an export, the other app sets them; no_data), speed, force, passes, tool: {kind: blade (with setting, the number to turn the blade cap to, or null) or pen}, hand_actions: [text] (\"Do this now\": what the person does by hand before this step, in order: the step's note, the tool swap, the blade cap, the material, the mat; against the step before, or for the first step against what the machine held before; a resume check lists only the step's note), machine_changes: [{what: force, speed, passes or strategy, from, to}] (\"FlatCraft changes on its own\": only what differs, nothing for the person to do), note (the step's note), hidden (the step is hidden in the window; it is still cut), info: [text] (lines that ask nothing: a hidden step that is still cut, a step left out because it has nothing to cut, between the steps of a USB job that the plotter must stay on, objects mirrored by hand in a cut that mirrors them again, and on an export machine that the file is written the right way round), mirror (layout or each_group when the step is cut mirrored, null otherwise; the window's material line then says \"Cut mirrored (whole layout).\" or \"Cut mirrored (each group in place).\")}. A later step whose pause is off (steps.set pause_before) and that has no hand actions starts by itself after the step before, with no check. Read the check, and tell the person what it says, before you run jobs.start.",
 );
 
 fn run_list(s: &mut Session, _: super::NoParams, _: Origin) -> Result<Value, CommandError> {
@@ -178,7 +194,7 @@ fn run_control(
         command,
         json!({ "id": p.id }),
         origin,
-        s.prefs.allow_agent_cuts,
+        agent_cuts_now(&s.config_dir, origin, command),
     )
 }
 
@@ -215,7 +231,7 @@ command!(
     mutates: false,
     params: JobParams,
     run: run_pause,
-    description: "Pauses a running job at its next safe point. Always allowed. Continue it with jobs.start. Returns the job as jobs.get does.",
+    description: "Pauses a running job at its next safe point. Always allowed, except for a job on a USB plotter: pausing a real plotter waits for its hardware check, so that is refused (stop it with jobs.stop instead). Continue it with jobs.start. Returns the job as jobs.get does.",
 );
 
 command!(

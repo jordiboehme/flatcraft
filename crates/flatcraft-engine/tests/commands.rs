@@ -765,7 +765,7 @@ fn document_state_reports_mat() {
     assert_eq!(m["grid"]["height_mm"].as_f64(), Some(304.8));
     run(&mut s, "job.set_media", json!({ "id": "no-mat" }));
     let state = run(&mut s, "document.state", json!({}));
-    assert_eq!(state["mat"]["kind"], "no_mat");
+    assert_eq!(state["mat"]["kind"], "roll");
 }
 
 #[test]
@@ -4245,4 +4245,32 @@ fn machines_set_folder_refuses_an_always_ask_machine() {
         stored_save_to(&dir),
         flatcraft_engine::machines::SaveTo::Ask
     );
+}
+
+#[test]
+fn job_send_description_has_no_coming_soon() {
+    for id in ["job.send", "machines.list", "jobs.pause"] {
+        let d = registry::get(id).unwrap().description();
+        assert!(!d.contains("coming soon"), "{id}");
+        assert!(!d.contains("not there yet"), "{id}");
+    }
+    let send = registry::get("job.send").unwrap().description();
+    for part in [
+        "Allow agents to start cuts",
+        "cannot clear",
+        "Pause is not offered on a USB plotter",
+    ] {
+        assert!(send.contains(part), "job.send says: {part}");
+    }
+    let list = registry::get("machines.list").unwrap().description();
+    for part in [
+        "connected",
+        "plotter (usb",
+        "needs_reset",
+        "tested",
+        "cannot clear",
+        "no start check",
+    ] {
+        assert!(list.contains(part), "machines.list says: {part}");
+    }
 }

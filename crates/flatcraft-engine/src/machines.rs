@@ -135,6 +135,15 @@ pub struct Machine {
     /// writes its dates, so the two compare as text).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_blade_at: Option<String>,
+    /// The serial number of the USB plotter this machine belongs to. Once
+    /// saved it is binding: FlatCraft never cuts on another plotter. `None`
+    /// for a machine that is not USB, or one added before it was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+    /// True after a failed send that left the plotter in an unknown state:
+    /// it needs to be switched off and on before the next job.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_reset: bool,
 }
 
 /// True if a machine of `profile` saves files (File Output, an export).
@@ -288,6 +297,8 @@ impl Machines {
             remembered: Remembered::default(),
             blade: None,
             new_blade_at: None,
+            serial: None,
+            needs_reset: false,
         });
         m
     }
@@ -326,22 +337,12 @@ impl Machines {
         })
     }
 
-    /// Writes the machines crash-safely. A file there that does not parse
-    /// is copied to `machines.toml.bak` first, so a hand edit is not lost.
+    /// Writes the machines crash-safely, over whatever file is there. The
+    /// app writes only through [`Machines::update`], which never writes
+    /// over a file it cannot read; tests call this to set up a config dir.
     pub fn save(&self, config_dir: &Path) -> io::Result<()> {
         std::fs::create_dir_all(config_dir)?;
         let path = config_dir.join(FILE_NAME);
-        if let Ok(text) = std::fs::read_to_string(&path)
-            && toml::from_str::<Machines>(&text).is_err()
-        {
-            let backup = config_dir.join(format!("{FILE_NAME}.bak"));
-            eprintln!(
-                "warning: {} was broken. FlatCraft keeps a copy as {} and writes a new one.",
-                path.display(),
-                backup.display()
-            );
-            flatcraft_device::fsio::write_atomic(&backup, text.as_bytes())?;
-        }
         let text = toml::to_string_pretty(self).map_err(io::Error::other)?;
         flatcraft_device::fsio::write_atomic(&path, text.as_bytes())
     }
@@ -349,12 +350,20 @@ impl Machines {
     /// Changes only what `change` touches: re-reads the file, applies
     /// `change`, writes it and returns the fresh copy, so a change another
     /// FlatCraft process stored meanwhile is kept. `current` is the base
-    /// when the file is missing or broken. The returned copy holds the
-    /// change even when writing failed.
+    /// when the file is missing. A file that is there but cannot be read is
+    /// never written over (it may hold a reset mark this copy lacks): the
+    /// error comes back and nothing is written. The returned copy holds the
+    /// change even when writing failed or was refused.
     ///
     /// Every write of the machines in this process goes through here,
     /// one at a time ([`WRITE_LOCK`]): the window's Add and the runner's
     /// remembered folder and last use never drop each other's change.
+    /// Across processes the machines file lock
+    /// ([`crate::locks::MachinesFileLock`]) is held from the read to the
+    /// write, so a reset mark another FlatCraft saves meanwhile is never
+    /// written over. Lock order: `WRITE_LOCK`, then the file lock. A lock
+    /// file that cannot be made or locked (a file system without locks)
+    /// leaves only the in-process lock, with a warning.
     pub fn update(
         config_dir: &Path,
         current: &Machines,
@@ -363,15 +372,28 @@ impl Machines {
         let _one_at_a_time = WRITE_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let stored = config_dir
-            .join(FILE_NAME)
-            .try_exists()
-            .unwrap_or(false)
-            .then(|| Self::read(config_dir).ok())
-            .flatten();
-        let mut fresh = stored.unwrap_or_else(|| current.clone());
+        let _across_processes = crate::locks::MachinesFileLock::wait(config_dir)
+            .inspect_err(|e| eprintln!("warning: cannot lock {FILE_NAME} for a change: {e}"))
+            .ok();
+        let path = config_dir.join(FILE_NAME);
+        // A file whose presence cannot be checked counts as there.
+        let stored = match path.try_exists().unwrap_or(true) {
+            true => Some(Self::read(config_dir)),
+            false => None,
+        };
+        let (mut fresh, broken) = match stored {
+            Some(Ok(stored)) => (stored, None),
+            Some(Err(e)) => (current.clone(), Some(e)),
+            None => (current.clone(), None),
+        };
         change(&mut fresh);
-        let written = fresh.save(config_dir);
+        let written = match broken {
+            Some(e) => Err(io::Error::other(format!(
+                "{}, so FlatCraft does not write over it. Fix the file, or move it away to start a new one.",
+                e.lines().next().unwrap_or_default().trim_end_matches('.')
+            ))),
+            None => fresh.save(config_dir),
+        };
         (fresh, written)
     }
 
@@ -385,6 +407,22 @@ impl Machines {
     /// Adds a machine of the profile `profile`, named like the preset (with
     /// " 2", " 3" and so on when that name is taken), with no folder yet.
     pub fn add(&mut self, profile: &PresetInfo, saves_files: bool) -> MachineId {
+        self.add_with_serial(profile, saves_files, None)
+    }
+
+    /// Like [`Machines::add`], for a USB machine bound to the plotter with
+    /// `serial` (the one the person picked in the window). A blank serial,
+    /// and any serial for a machine that saves files, is dropped.
+    pub fn add_with_serial(
+        &mut self,
+        profile: &PresetInfo,
+        saves_files: bool,
+        serial: Option<String>,
+    ) -> MachineId {
+        // A file machine has no plotter, and a blank serial is none (R30).
+        let serial = serial
+            .filter(|s| !s.trim().is_empty())
+            .filter(|_| !saves_files);
         let mut name = profile.name.clone();
         let mut n = 2;
         while self.name_taken(&name, None) {
@@ -400,6 +438,8 @@ impl Machines {
             remembered: Remembered::default(),
             blade: None,
             new_blade_at: None,
+            serial,
+            needs_reset: false,
         });
         id
     }
@@ -440,6 +480,54 @@ impl Machines {
             }
         }
         best
+    }
+
+    /// Marks the machine `id` as needing a reset (the plotter off and on)
+    /// after a failed send, in the file and in this copy. Only the flag
+    /// changes.
+    pub fn mark_needs_reset(&mut self, config_dir: &Path, id: &MachineId) -> io::Result<()> {
+        self.set_needs_reset(config_dir, id, true)
+    }
+
+    /// Clears the reset mark of the machine `id`, in the file and in this
+    /// copy. Only the flag changes.
+    pub fn clear_reset(&mut self, config_dir: &Path, id: &MachineId) -> io::Result<()> {
+        self.set_needs_reset(config_dir, id, false)
+    }
+
+    fn set_needs_reset(&mut self, config_dir: &Path, id: &MachineId, on: bool) -> io::Result<()> {
+        let set = |m: &mut Machines| {
+            if let Some(m) = m.list.iter_mut().find(|m| &m.id == id) {
+                m.needs_reset = on;
+            }
+        };
+        let (fresh, written) = Self::update(config_dir, self, set);
+        *self = fresh;
+        written
+    }
+
+    /// Points the USB machine `id` at the plotter with `serial` (a blank
+    /// serial is none), in the file and in this copy. Only the serial
+    /// changes: a reset mark stays, because the plotter the machine was on
+    /// may still hold part of a job.
+    pub fn set_serial(
+        &mut self,
+        config_dir: &Path,
+        id: &MachineId,
+        serial: Option<String>,
+    ) -> io::Result<()> {
+        let (fresh, written) = Self::update(config_dir, self, |m| m.put_serial(id, serial));
+        *self = fresh;
+        written
+    }
+
+    /// [`Machines::set_serial`] in this copy only, for a caller that writes
+    /// through [`Machines::update`] itself (to check something under its
+    /// lock first).
+    pub fn put_serial(&mut self, id: &MachineId, serial: Option<String>) {
+        if let Some(m) = self.list.iter_mut().find(|m| &m.id == id) {
+            m.serial = serial.filter(|s| !s.trim().is_empty());
+        }
     }
 
     /// Sets the folder of the machine `id`: it saves there from now on

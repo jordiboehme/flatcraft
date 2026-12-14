@@ -55,7 +55,7 @@ fn run_align(s: &mut Session, p: AlignParams, _: Origin) -> Result<Value, Comman
     refuse_members(doc, &units)?;
     let mw = knife_of(s);
     let target = match p.relative_to {
-        AlignTarget::CuttingArea => cutting_area(s)?,
+        AlignTarget::CuttingArea => super::used_area(s)?,
         AlignTarget::Selection => common_box(&s.doc().document, &units, mw).unwrap_or(Rect::ZERO),
     };
     // A whole group lines up as one box; its members keep their places.

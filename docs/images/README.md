@@ -67,6 +67,9 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
   states: each one sets the window's input time to the next twentieth of a second and takes the
   frame once two renders at that time match, so the head stands where the playback puts it then
   and two runs give the same frames.
+- Every shot's session lists plotters through an empty fake USB bus (`common::session`), never the
+  real ports. The Machines shot puts one fake Cameo 2 on its bus (`common::session_on`) and lets
+  the window poll it on the frame thread, so the panel shows a Cameo 2 on USB as connected.
 - The Machines and start check shots turn on the Developer switch in their own temp config and use
   the test machine, its steps held at 42 % until the shot is done (`tests/common/held.rs`). They add a
   Cameo 2 (not connected) and a Cricut export machine; File Output asks where to save, so no temp
@@ -81,7 +84,7 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
 | `simulation.png` | Cut with the simulation open on File Output: "Your plotter: Not graded", the grade with FlatCraft's correction, the numbers and the three cut orders |
 | `home.png` | Home with the samples |
 | `cut-dark.png` | Cut in the Dark theme |
-| `machines.png` | The Machines panel over Cut: File Output, which asks where to save each file, and a Cricut export machine, both with nothing to do |
+| `machines.png` | The Machines panel over Cut: a Cameo 2 on USB, connected, File Output, which asks where to save each file, and a Cricut export machine, all with nothing to do |
 | `materials-list.png` | The Materials window over Prepare, its list on copy paper: your setting and the suggestion in the list, the details on the right |
 | `materials-graph.png` | The Materials window's graph on ORACAL 651 (EU): the shaded areas of the types and the product's rated cuts as marks |
 | `rating.png` | "How did it go?" over Cut after a job of permanent vinyl and a force ladder of copy paper: both questions answered, four squares rated |

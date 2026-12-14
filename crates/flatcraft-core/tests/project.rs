@@ -960,3 +960,32 @@ fn a_line_style_out_of_range_is_refused() {
         "The project file is not valid: 'Box' has a line style that is out of range."
     );
 }
+
+// ---------------------------------------------------------------- roll
+
+#[test]
+fn old_project_on_no_mat_loads_with_the_full_roll_width() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.flatcraft");
+    let json = project_with(OLD_OBJECT).replace(
+        r#""plotter_id":"cameo2","media_id":"a4""#,
+        r#""plotter_id":"silhouette-cameo-2","media_id":"no-mat""#,
+    );
+    write_project(&path, &json);
+    let doc = project::load(&path).unwrap();
+    assert_eq!(doc.job.media_id, "no-mat");
+    assert_eq!(doc.job.roll_width_mm, None);
+}
+
+#[test]
+fn roll_width_roundtrips_and_is_not_written_while_unset() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("roll.flatcraft");
+    write_project(&path, &project_with(OLD_OBJECT));
+    let mut doc = project::load(&path).unwrap();
+    project::save(&doc, &path).unwrap();
+    assert!(!project_text(&path).contains("roll_width_mm"));
+    doc.job.roll_width_mm = Some(210.0);
+    project::save(&doc, &path).unwrap();
+    assert_eq!(project::load(&path).unwrap().job.roll_width_mm, Some(210.0));
+}

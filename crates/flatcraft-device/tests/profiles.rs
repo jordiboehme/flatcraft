@@ -19,7 +19,7 @@ fn store() -> (tempfile::TempDir, ProfileStore) {
 #[test]
 fn system_presets_load() {
     let (_d, s) = store();
-    assert_eq!(s.plotters().len(), 7);
+    assert_eq!(s.plotters().len(), 31);
     assert!(s.plotters().iter().all(|p| p.system));
 }
 
@@ -127,7 +127,7 @@ fn builtin_mats_have_the_expected_sizes() {
     assert_eq!((m.width_mm, m.height_mm), (304.8, 635.0));
     assert_eq!((m.grid.width_mm, m.grid.height_mm), (304.8, 609.6));
     let m = get("no-mat");
-    assert_eq!(m.kind, MediaKind::NoMat);
+    assert_eq!(m.kind, MediaKind::Roll);
     assert_eq!((m.width_mm, m.height_mm), (304.8, 3000.0));
     assert_eq!((m.grid.width_mm, m.grid.height_mm), (304.8, 3000.0));
     assert!(p.media.iter().all(|m| !m.calibrated));
@@ -283,7 +283,7 @@ fn save_writes_only_differences_and_round_trips() {
 fn missing_user_dir_is_fine() {
     let d = tempdir().unwrap();
     let s = ProfileStore::load(&d.path().join("nope")).unwrap();
-    assert_eq!(s.plotters().len(), 7);
+    assert_eq!(s.plotters().len(), 31);
 }
 
 #[test]
@@ -374,6 +374,7 @@ fn mat(id: &str) -> Media {
         },
         calibrated: false,
         color: None,
+        mat_code: None,
     }
 }
 
@@ -456,7 +457,7 @@ fn user_media_merge_by_id() {
     assert_eq!(ids, vec!["mat-12x12", "no-mat", "a4"]);
     assert_eq!(p.media[0].name, "My mat");
     assert!(p.media[0].calibrated);
-    assert_eq!(p.media[1].name, "No mat");
+    assert_eq!(p.media[1].name, "Roll");
     assert_eq!(
         s.modified_plotter_fields("mine"),
         vec!["media.a4", "media.mat-12x12", "media.mat-12x24"]
@@ -1115,15 +1116,42 @@ fn simulator_entries_follow_real_plotters_in_the_list() {
             "brother-scanncut-svg",
             "cricut-design-space-svg",
             "file-output-gpgl-cameo2",
+            "silhouette-cameo-1",
+            "simulator:silhouette-cameo-1",
             "silhouette-cameo-2",
             "simulator:silhouette-cameo-2",
+            "silhouette-cameo-3",
+            "simulator:silhouette-cameo-3",
+            "silhouette-cameo-4",
+            "simulator:silhouette-cameo-4",
+            "silhouette-cameo-4-plus",
+            "simulator:silhouette-cameo-4-plus",
+            "silhouette-cameo-4-pro",
+            "simulator:silhouette-cameo-4-pro",
+            "silhouette-cameo-5",
+            "simulator:silhouette-cameo-5",
+            "silhouette-cameo-5-alpha",
+            "simulator:silhouette-cameo-5-alpha",
+            "silhouette-cameo-5-alpha-plus",
+            "simulator:silhouette-cameo-5-alpha-plus",
+            "silhouette-cameo-pro-mk2",
+            "simulator:silhouette-cameo-pro-mk2",
+            "silhouette-portrait-1",
+            "simulator:silhouette-portrait-1",
+            "silhouette-portrait-3",
+            "simulator:silhouette-portrait-3",
+            "silhouette-portrait-4",
+            "simulator:silhouette-portrait-4",
             "silhouette-studio-basic-dxf",
             "silhouette-studio-designer-svg",
             "mine",
             "simulator:mine",
         ]
     );
-    let sim = &list[4];
+    let sim = list
+        .iter()
+        .find(|p| p.id == "simulator:silhouette-cameo-2")
+        .unwrap();
     assert_eq!(sim.name, "Simulator (Silhouette Cameo 2)");
     assert!(sim.system && sim.simulator);
     assert!(
@@ -1200,4 +1228,81 @@ fn no_built_in_id_starts_like_a_user_preset() {
     for (id, _) in flatcraft_device::presets::PLOTTERS {
         assert!(!id.starts_with("user-"), "{id}");
     }
+}
+
+#[test]
+fn a_0_1_0_no_mat_preset_loads_as_a_roll() {
+    let d = tempdir().unwrap();
+    write(
+        d.path(),
+        "plotters",
+        "oldroll",
+        "id = \"oldroll\"\nname = \"O\"\ninherits = \"silhouette-cameo-2\"\n\
+         media = [{ id = \"r\", name = \"R\", kind = \"NoMat\", width_mm = 300.0, height_mm = 2000.0 }]\n",
+    );
+    let mut s = ProfileStore::load(d.path()).unwrap();
+    let p = s.plotter("oldroll").unwrap();
+    let m = p.media.iter().find(|m| m.id == "r").unwrap();
+    assert_eq!(m.kind, MediaKind::Roll);
+    assert!(m.is_roll());
+    s.save_user_plotter(&p, "silhouette-cameo-2").unwrap();
+    let text = fs::read_to_string(d.path().join("plotters/oldroll.toml")).unwrap();
+    assert!(text.contains("\"Roll\""), "{text}");
+    assert!(!text.contains("NoMat"), "{text}");
+}
+
+#[test]
+fn a_roll_area_takes_the_job_width() {
+    let (_d, s) = store();
+    let p = s.plotter("silhouette-cameo-2").unwrap();
+    let r = p.cutting_area_for("no-mat", Some(200.0)).unwrap();
+    assert_eq!(r, Rect::new(5.0, 5.0, 195.0, 2995.0));
+}
+
+#[test]
+fn a_roll_width_is_clamped_to_the_machine() {
+    let (_d, s) = store();
+    let p = s.plotter("silhouette-cameo-2").unwrap();
+    let x1 = |w| p.cutting_area_for("no-mat", w).unwrap().x1;
+    assert!((x1(Some(500.0)) - 299.8).abs() < 1e-9);
+    assert!((x1(Some(2.0)) - (ROLL_MIN_WIDTH_MM - 5.0)).abs() < 1e-9);
+    assert!((x1(None) - 299.8).abs() < 1e-9);
+}
+
+#[test]
+fn a_mat_ignores_the_roll_width() {
+    let (_d, s) = store();
+    let p = s.plotter("silhouette-cameo-2").unwrap();
+    assert_eq!(
+        p.cutting_area_for("mat-12x12", Some(100.0)),
+        p.cutting_area("mat-12x12")
+    );
+}
+
+#[test]
+fn holders_outside_one_or_two_are_refused_on_load() {
+    let d = tempdir().unwrap();
+    for (id, holders) in [("h0", 0), ("h2", 2), ("h3", 3)] {
+        write(
+            d.path(),
+            "plotters",
+            id,
+            &format!(
+                "id = \"{id}\"\nname = \"{id}\"\ninherits = \"silhouette-cameo-2\"\nholders = {holders}\n"
+            ),
+        );
+    }
+    let s = ProfileStore::load(d.path()).unwrap();
+    assert_eq!(s.plotter("h2").unwrap().holders, 2);
+    for id in ["h0", "h3"] {
+        assert!(
+            matches!(s.plotter(id), Err(ProfileError::Invalid { .. })),
+            "{id}: {:?}",
+            s.plotter(id)
+        );
+    }
+    let mut p = s.plotter("silhouette-cameo-2").unwrap();
+    p.holders = 3;
+    let reason = p.validate_values().unwrap_err();
+    assert!(reason.contains("tool holders"), "{reason}");
 }

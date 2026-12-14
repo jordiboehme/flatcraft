@@ -9,10 +9,11 @@ Status: provisional. Nothing here has been checked against our own USB captures 
 
 ### Where the facts come from
 
-This document was written from research notes, not from code. But the research behind source
-key R also looked at other open-source projects for the Silhouette plotters (inkscape-silhouette,
-robocut and py_silhouette). We can't rule out that this research read parts of their source code.
-So we treat every fact from R as provisional, whatever its mark says. A fact counts only after our
+This document was written from research notes, not from code. The research behind source key R
+also looked at other open-source projects for the Silhouette plotters (inkscape-silhouette,
+robocut and py_silhouette). Reading their source for facts is allowed for research (Jordi's ruling
+of 2026-12-14, `AGENTS.md` line 17), so that is no reason to doubt a fact. Facts from R are still
+provisional for another reason: none is confirmed by our own capture yet. A fact counts only after our
 own USB capture of the vendor software confirms it. Before FlatCraft sends a job to a real plotter
 (milestone M3), the emitter relies only on confirmed facts.
 
@@ -46,6 +47,9 @@ way FlatCraft uses it is our choice.
   https://github.com/Snow4DV/graphtec-gp-gl-manual. Not read directly for this version and not cited
   in any row yet. Facts from it reach this document only through R.
 - #n: issue n in https://github.com/fablabnbg/inkscape-silhouette/issues
+- S: FlatCraft research notes `docs/protocol/research/silhouette-gpgl.md` (2026-12-14), sections 4, 6.7, 6.8
+  and 9. Used only for section 10. S cites its own sources with file and line; the key IS-G there is
+  inkscape-silhouette `silhouette/Graphtec.py`.
 
 ### Notation
 
@@ -96,7 +100,9 @@ Example: the mat point x = 10.5 mm, y = 10 mm is sent as `200,210`.
 ## 3. Command table
 
 Dialects: **Cameo12** is the form for the Cameo 1 and Cameo 2. **Cameo3+** is the form for the
-Cameo 3 and later. FlatCraft M1 emits Cameo12 only.
+Cameo 3 and later. FlatCraft M1 emits Cameo12 only. Since 0.2.0 FlatCraft splits the later machines in two
+dialects, **Cameo3+** (the Cameo 3) and **Cameo4+** (the Cameo 4 line); section 10 has their exact job bytes,
+values and allowlist, and wins over the Cameo3+ column below where they differ.
 
 | Command | Cameo12 syntax | Cameo3+ syntax | Meaning | Valid range (Cameo 2) | Conf. | Source |
 |---|---|---|---|---|---|---|
@@ -110,9 +116,9 @@ Cameo 3 and later. FlatCraft M1 emits Cameo12 only.
 | Speed | `!<s>` | `!<s>,<tool>` | Cutting speed | 1-10 | [M] | R |
 | Force | `FX<f>` | `FX<f>,<tool>` | Blade force | 1-33 | [M] | R |
 | Blade offset | `FC<p>` | `FC<p>,<q>,<tool>` | Firmware blade offset compensation. `FC0` = no compensation (pen, or host does it). `FC18` is the common knife value. | unknown. FlatCraft limits FC to 0-100 until captures say more. | [M] | R, K |
-| Lift | `FE0,0` | not recorded | Lift setting between paths and at corners | FlatCraft sends `FE0,0` only | [M] | R, K |
+| Lift | `FE0,0` | `FE<l>,<tool>`; FlatCraft sends `FE0,1` (section 10) | Lift setting between paths and at corners | FlatCraft sends `FE0,0` only | [M] | R, K |
 | Corner sharpening | `FF<s>,<e>,<tool>` | same | Sharpen corners, start and end values | FlatCraft sends `FF0,0,0` only | [M] | R, K |
-| Track enhancing | `FY0` = on, `FY1` = off | same | Feed roller track enhancing. Said to need force 19 or more. Meaning disputed. | 0 or 1 | [1] | R |
+| Track enhancing | `FY0` = on, `FY1` = off | `FY0` = on only; `FY1` is never sent there (section 10) | Feed roller track enhancing. Said to need force 19 or more. Meaning disputed. | 0 or 1 | [1] | R |
 | Orientation | `FN0` | same | Portrait orientation | FlatCraft sends `FN0` only | [M] | R |
 | Orientation (TB50) | `TB50,0` / `TB50,1` | same | Portrait / landscape | 0 or 1 | [M] | R |
 | Work area upper-left | `\<y>,<x>` | same | Sets the upper-left corner of the work area | units | [M] | R |
@@ -336,7 +342,7 @@ Command 8 (`\\0,0`) is a single backslash `0x5c` followed by `0,0`. The job has 
 | Rule | Conf. | Source |
 |---|---|---|
 | `TB50,0` is included. Rule from the brief: include it only if the sources support it as [M]. The research lists both `FN0` and `TB50,0` in the typical Cameo 2 job, marked [M]. So it stays. Whether Studio sends it is open question 5. | [M] | R |
-| No `FG` inside the job bytes. The job file is the same bytes a File Output writes, and it has no reply channel. | FlatCraft choice (provisional) | - |
+| No `FG` inside the job bytes, and the safety check refuses it there. The plotter answers `FG`, and nobody reads that answer inside a job: a job file has no reply channel, and over USB the answer would wait in the plotter's reply buffer until the driver's next status question (`driving.md` section 6) reads it as the status. The Cameo3+ and Cameo4+ lists never had `FG`; only the Cameo12 list changed, where `FG` is now allowed in a fragment only (a single query of the connection whose answer is read). | FlatCraft rule | - |
 | No `FW` media preset. FlatCraft sets the work area with `\` and `Z` instead. | FlatCraft choice (provisional) | - |
 | Work area is `\0,0` and `Z<media height units>,<media width units>`, so media coordinates go to the device without an offset. | FlatCraft choice (provisional) | - |
 | `L0`, `FE0,0`, `FF0,0,0` are sent with these fixed values. | FlatCraft choice (provisional) | - |
@@ -349,3 +355,191 @@ Command 8 (`\\0,0`) is a single backslash `0x5c` followed by `0,0`. The job has 
 | The emitter knows what the points are: tip paths (the blade tip's own path), host-compensated axis paths with an offset, or a host calibration pattern. Tip paths need a firmware or "none" profile. Axis paths and calibration patterns need a host profile, and axis paths must use the profile's own offset (within 1e-9 mm). Any other pair is an error before anything is emitted, so the offset is never compensated twice. | FlatCraft rule | - |
 | A host profile needs an offset above 0 and at most 2 mm (a finite number) and a pivot threshold of 0 to 90 degrees. Otherwise the profile is invalid and nothing is emitted. | FlatCraft rule | - |
 | Within one path, a point that rounds to the same device `y,x` as the point before it (the `M` point included) is left out: it would only send a zero-length move. A path that has fewer than 2 points left after this is skipped and reported like any short path. Points that already lie on device units are sent unchanged. | FlatCraft rule | - |
+
+## 10. Cameo3+ and Cameo4+ job sequences, exact bytes
+
+Status: provisional. Nothing in this section was sent to a Cameo 3 or later by FlatCraft yet. Every fact
+comes from S sections 6.7 and 6.8, which rest on one sender (inkscape-silhouette, IS-G) and, for the
+Cameo4+ order, one Studio capture (S section 6.4). So every row is `[1]` at best.
+
+This section is the reference for the golden tests `cameo3plus_job_bytes_match_section_10` and
+`cameo4plus_job_bytes_match_section_10` (`crates/flatcraft-device/tests/emit_dialects.rs`). If code and this
+section disagree, this section wins: the implementer stops and reports.
+
+### Dialects
+
+- **Cameo3+** (`GpglDialect::Cameo3Plus`): the Cameo 3. S section 6.7.
+- **Cameo4+** (`GpglDialect::Cameo4Plus`): the Cameo 4 line (Cameo 4, 4 Plus, 4 Pro, 5, 5 Plus, Alpha,
+  Alpha Plus, Pro MK-II, Portrait 3, 4). S section 6.8.
+
+Both send speed, force and blade offset in the tool argument form (`!<s>,1`, `FX<f>,1`, `FC<p>,1,1`),
+always for tool 1. The Cameo12 forms (`!<s>`, `FX<f>`, `FC<p>`) are not part of these dialects.
+
+### Values
+
+| Value | Cameo3+ | Cameo4+ | Conf. | Source |
+|---|---|---|---|---|
+| Speed `!<s>,1` | 1-10 | 1-30 | Cameo3+ 1-10: [M] (S: two code sources). Cameo4+ 1-30: [1] (one source, IS-G:1178-1181) | S section 4, 9 |
+| Force `FX<f>,1` | 1-33 | 1-33, up to 40 when the plotter preset allows it (Alpha models only) | [1] | S section 4, 6.8 (IS-G:1166-1171) |
+| Blade offset `FC<p>,1,1` | 0-100 | 0-100 | FlatCraft choice (provisional), as section 3 | S section 4, 9 |
+| Mat code `TG<n>` | 0 roll, 1 mat 12x12, 2 mat 12x24, 8 mat 15x15, 9 mat 24x24 (inches) | same | [M] | S section 4 |
+
+The protocol range is the outer limit. The plotter preset's `speed_range` and `force_range` can only narrow
+it, never widen it. A force above 33 is allowed only by a preset whose `force_range` goes above 33, and
+only Alpha presets do that (FlatCraft rule).
+
+How FlatCraft picks the mat code (FlatCraft rule): a roll sends `TG0`. A mat sends the code of its grid
+size in whole inches, width (across the carriage) x height (feed direction), each within 0.1 mm of a whole
+inch: 12x12 gives `TG1`, 12x24 `TG2`, 15x15 `TG8`, 24x24 `TG9`. Any other mat is an error before anything
+is emitted, so a job never cuts with a wrong mat code. Cameo12 sends no `TG`.
+
+A mat may carry its own `mat_code` (FlatCraft rule, optional, saved with the mat): one of 0, 1, 2, 8, 9.
+When it is set, it is the `TG` code and the grid size is not looked at; any other value is an error. A
+15 in or 24 in mat uses it, because its grid is only as wide as the machine cuts (for example 372 mm on
+a Cameo 4 Plus), which is not the whole 15 in of the mat. Without `mat_code` the grid size gives the code
+as above.
+
+### The order
+
+S lists the setup in this order. FlatCraft sends the rows marked "sent"; the others are left out, with the
+reason.
+
+| # | Cameo3+ (S 6.7) | Cameo4+ (S 6.8) | FlatCraft | Conf. | Source |
+|---|---|---|---|---|---|
+| 1 | `ESC 0x04` | same | sent | [M] | S 2.5, 6.7 |
+| 2 | `FG`, `TB71`, `FA`, `TC` (queries with replies) | `FG`, `TB71`, `FA` | not sent: a query needs a reply and belongs to the connection, not to the job bytes (as section 9 for `FG`) | [1] | S 6.7 |
+| 3 | `TG<mat>` | same | sent | [1] | S 6.7 (IS-G:1036-1069) |
+| 4 | `FN0` | same | sent | [1] | S 6.7 |
+| 5 | `TB50,0` | same | sent | [1] | S 6.7 |
+| 6 | `\0,0` | same | sent | [1] | S 6.7 |
+| 7 | `Z<h>,<w>` | same | sent, media height and width in units as section 9 | [1] | S 6.7 |
+| 8 | - | `ESC 0x15` tool query | not sent: it needs a reply. The driver may ask it before the job. | [1] | S 6.8 (IS-G:927-941) |
+| 9 | `J1` | `J1` on two-holder models only | sent only when the plotter preset has `holders = 2`, on both dialects (FlatCraft choice (provisional)) | [1] | S 6.7, 6.8 (IS-G:1159-1160) |
+| 10 | `!<s>,1` | `FX<f>,1` | sent | [1] | S 6.7 (IS-G:1211-1226), 6.8 (IS-G:1165-1181) |
+| 11 | `FX<f>,1` | `TJ0` | sent | [1] | same |
+| 12 | `FE0,1` | `!<s>,1` | sent | [1] | same; S 6.8 |
+| 13 | `FF0,0,1` | `FC0,1,1` | sent | [1] | S 6.7 (IS-G:1240-1250); S 6.8 (IS-G:1185) |
+| 14 | `FF0,0,1` | `FE0,1` | sent | [1] | S 6.7; S 6.8 (IS-G:1188-1197) |
+| 15 | `FC0,1,1` | `FF0,0,1` | sent | [1] | S 6.7 (IS-G:1258-1264); S 6.8 |
+| 16 | `FC<p>,1,1` | `FF0,0,1` | sent | [1] | same |
+| 17 | - | `FX<f>,1` again | sent | [1] | S 6.8 (IS-G:1199-1205) |
+| 18 | - | `TJ3` | sent | [1] | S 6.8 (IS-G:1199-1205) |
+| 19 | - | `FC<p>,1,1` | sent | [1] | S 6.8 (IS-G:1206-1210) |
+| 20 | `TF<d>,1` with an AutoBlade | same | not sent: FlatCraft sets no AutoBlade depth yet | [1] | S 6.7, 6.8 (IS-G:1270-1284) |
+| 21 | `FY0` only when track enhancing is on, else no `FY` | same | sent as S says | [M] that `FY1` is never sent there | S 4, 6.7, 9 |
+| 22 | - | - | `L0`, sent (FlatCraft choice (provisional), as in section 9; S shows `L0` only in the end block) | [M] for the command | S 4 |
+| 23 | `M` / `D` | same, plain `D` (no `BE`) | sent, exactly as section 9 | [1] | S 6.5, 6.8 |
+| 24 | end `L0`, `\0,0`, `M0,0`, `J0`, `FN0`, `TB50,0` | same | not sent: FlatCraft ends every completely sent job with `H` (FlatCraft rule, section 7). S section 9 keeps `H` too. | [1] | S 6.7, 9 |
+
+Notes:
+
+- `FE0,1`: lift off, tool 1. `FF0,0,1` twice: corner sharpening off (start 0, end 0), tool 1. S gives the
+  forms `FE<l>,1`, `FF<s>,0,1`, `FF<s>,<e>,1`; FlatCraft sends 0 for every value, as `FE0,0` and `FF0,0,0`
+  on Cameo12. [1] S 4, 6.7
+- `FC0,1,1` then `FC<p>,1,1`: the second value `q` is 1 as in Studio and IS-G (S section 9 leaves it open).
+  `p` is the firmware blade offset (`FC18` by default), or 0 for host compensation, "none" and a pen, as in
+  section 9. With `p` = 0 the job sends `FC0,1,1` twice. [1] S 4, 9
+- `FY1` is never sent on Cameo3+ or Cameo4+: one sender uses it as an AutoBlade reset there. [1] S 4, 9
+- `TJ0` and `TJ3` are on Cameo4+ only. Their meaning is acceleration (S section 4, [1]). FlatCraft sends
+  them with these fixed values.
+- Mid-job `TF`, `TC`, `ESC 0x15` and `BE` are never sent. `ESC 0x05` is never part of a job (section 4).
+- `FB` and `TB72` are forbidden on every dialect (section 6).
+
+### Test input
+
+FlatCraft choice (provisional), chosen for the golden tests:
+
+- Profile: the built-in File Output (GPGL Cameo 2) preset with its dialect set to Cameo3+ or Cameo4+ and
+  `holders = 2`
+- Media: its Mat 12x12: physical 304.8 x 330.2 mm (width x height) = `Z6604,6096`, grid 304.8 x 304.8 mm at
+  0,0, so `TG1`
+- Speed 5, force 10
+- Blade offset: firmware, `FC18`
+- Track enhancing: off, so no `FY`
+- Path (x, y in mm): (10,10), (30,10), (30,30), (10,30), (10,10): a 20 mm square
+
+Points in device units (`y,x`): `200,200`, `200,600`, `600,600`, `600,200`, `200,200`.
+
+### Exact bytes, Cameo3+
+
+| # | Bytes (hex-escaped ASCII) | Meaning | Conf. | Source |
+|---|---|---|---|---|
+| 1 | `\x1b\x04` | Init | [M] | S |
+| 2 | `TG1\x03` | Mat 12x12 | [1] | S |
+| 3 | `FN0\x03` | Portrait | [1] | S |
+| 4 | `TB50,0\x03` | Portrait (TB50 form) | [1] | S |
+| 5 | `\\0,0\x03` | Work area upper-left | [1] | S |
+| 6 | `Z6604,6096\x03` | Work area lower-right = media height, width | [1] | S |
+| 7 | `J1\x03` | Tool holder 1 (two holders) | [1] | S |
+| 8 | `!5,1\x03` | Speed 5, tool 1 | [1] | S |
+| 9 | `FX10,1\x03` | Force 10, tool 1 | [1] | S |
+| 10 | `FE0,1\x03` | Lift off, tool 1 | [1] | S |
+| 11 | `FF0,0,1\x03` | Corner sharpening off, tool 1 | [1] | S |
+| 12 | `FF0,0,1\x03` | Corner sharpening off, tool 1 | [1] | S |
+| 13 | `FC0,1,1\x03` | Blade offset 0, tool 1 | [1] | S |
+| 14 | `FC18,1,1\x03` | Firmware blade offset 18, tool 1 | [1] | S |
+| 15 | `L0\x03` | Solid line. FlatCraft choice (provisional). | [M] | S |
+| 16 | `M200,200\x03` | Move to the first point | [1] | S, section 9 |
+| 17 | `D200,600,600,600,600,200,200,200\x03` | Cut the other 4 points | [1] | S, section 9 |
+| 18 | `H\x03` | Home. FlatCraft rule. | [M] | section 7 |
+
+```text
+\x1b\x04TG1\x03FN0\x03TB50,0\x03\\0,0\x03Z6604,6096\x03J1\x03!5,1\x03FX10,1\x03FE0,1\x03FF0,0,1\x03FF0,0,1\x03FC0,1,1\x03FC18,1,1\x03L0\x03M200,200\x03D200,600,600,600,600,200,200,200\x03H\x03
+```
+
+### Exact bytes, Cameo4+
+
+| # | Bytes (hex-escaped ASCII) | Meaning | Conf. | Source |
+|---|---|---|---|---|
+| 1 | `\x1b\x04` | Init | [M] | S |
+| 2 | `TG1\x03` | Mat 12x12 | [1] | S |
+| 3 | `FN0\x03` | Portrait | [1] | S |
+| 4 | `TB50,0\x03` | Portrait (TB50 form) | [1] | S |
+| 5 | `\\0,0\x03` | Work area upper-left | [1] | S |
+| 6 | `Z6604,6096\x03` | Work area lower-right = media height, width | [1] | S |
+| 7 | `J1\x03` | Tool holder 1 (two holders) | [1] | S |
+| 8 | `FX10,1\x03` | Force 10, tool 1 | [1] | S |
+| 9 | `TJ0\x03` | Acceleration 0 | [1] | S |
+| 10 | `!5,1\x03` | Speed 5, tool 1 | [1] | S |
+| 11 | `FC0,1,1\x03` | Blade offset 0, tool 1 | [1] | S |
+| 12 | `FE0,1\x03` | Lift off, tool 1 | [1] | S |
+| 13 | `FF0,0,1\x03` | Corner sharpening off, tool 1 | [1] | S |
+| 14 | `FF0,0,1\x03` | Corner sharpening off, tool 1 | [1] | S |
+| 15 | `FX10,1\x03` | Force 10, tool 1, again | [1] | S |
+| 16 | `TJ3\x03` | Acceleration 3 | [1] | S |
+| 17 | `FC18,1,1\x03` | Firmware blade offset 18, tool 1 | [1] | S |
+| 18 | `L0\x03` | Solid line. FlatCraft choice (provisional). | [M] | S |
+| 19 | `M200,200\x03` | Move to the first point | [1] | S, section 9 |
+| 20 | `D200,600,600,600,600,200,200,200\x03` | Cut the other 4 points | [1] | S, section 9 |
+| 21 | `H\x03` | Home. FlatCraft rule. | [M] | section 7 |
+
+```text
+\x1b\x04TG1\x03FN0\x03TB50,0\x03\\0,0\x03Z6604,6096\x03J1\x03FX10,1\x03TJ0\x03!5,1\x03FC0,1,1\x03FE0,1\x03FF0,0,1\x03FF0,0,1\x03FX10,1\x03TJ3\x03FC18,1,1\x03L0\x03M200,200\x03D200,600,600,600,600,200,200,200\x03H\x03
+```
+
+### Variants
+
+| Change to the test input | Change to the bytes | Conf. | Source |
+|---|---|---|---|
+| `holders = 1` | no `J1` row | [1] | S 6.8 |
+| `holders` other than 1 or 2 | error, nothing is emitted (FlatCraft rule) | FlatCraft rule | - |
+| Track enhancing on | `FY0\x03` right before `L0` | [M] | S 4, 6.7 |
+| Host compensation, none or a pen | `FC0,1,1` in place of `FC18,1,1` | [1] | S 4 |
+| Roll | `TG0` | [M] | S 4 |
+| A mat that is not 12x12, 12x24, 15x15 or 24x24 inches | error, nothing is emitted (FlatCraft rule) | FlatCraft rule | - |
+
+### Safety allowlist (Cameo3+ and Cameo4+)
+
+The safety check (`check_safe_for`) accepts a job of these dialects only when it parses completely as these
+tokens, and ends with `H`. `<n>` is as in section 9's rules.
+
+- `ESC 0x04` as the very first token only. `ESC 0x05`, `ESC 0x15` and any other ESC byte never.
+- `TG0`, `TG1`, `TG2`, `TG8`, `TG9`, `FN0`, `TB50,0`, `\<n>,<n>`, `Z<n>,<n>`, `J1`, `FE0,1`, `FF0,0,1`,
+  `FY0`, `L0`, `M<n>,<n>`, `D<n>,<n>[,<n>,<n>...]`, `H`.
+- `!<n>,1` with `<n>` in the dialect's speed range, `FX<n>,1` with `<n>` in its force range (1-33, 1-40 on
+  Cameo4+), `FC<n>,1,1` with `<n>` 0-100.
+- `TJ0` and `TJ3` on Cameo4+ only.
+
+Everything else is refused: the Cameo12 forms (`!5`, `FX10`, `FC18`, `FE0,0`, `FF0,0,0`), `FY1`, any other
+`TG`, `J` or `TJ` value, `FG` (a query, never inside a job, section 9) and `FB` and `TB72` (forbidden).
+The shared vectors are `docs/protocol/vectors/safety/cameo3plus.json` and `cameo4plus.json`.

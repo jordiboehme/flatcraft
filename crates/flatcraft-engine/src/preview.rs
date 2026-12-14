@@ -289,6 +289,45 @@ fn check_px(max_px: u32) -> Result<(), CommandError> {
     Ok(())
 }
 
+/// The media as the image shows it: a roll cut to the used length of the
+/// design (see [`crate::roll`]) and to the job's width, a mat as it is.
+fn shown_media(
+    plotter: &flatcraft_device::PlotterProfile,
+    doc: &flatcraft_core::document::Document,
+    media: &flatcraft_device::Media,
+) -> flatcraft_device::Media {
+    let mut m = media.clone();
+    if !m.is_roll() {
+        return m;
+    }
+    let Some(limit) = plotter.cutting_area_for(&m.id, doc.job.roll_width_mm) else {
+        return m;
+    };
+    let bottom = crate::roll::document_bottom(doc, crate::commands::knife_of_plotter(plotter));
+    let reach = crate::roll::weed_reach(&doc.job);
+    let used = crate::roll::used_area(limit, bottom.map(|b| b + reach));
+    // The roll keeps its inset on every side.
+    m.grid.width_mm = used.x1 + limit.x0;
+    m.grid.height_mm = used.y1 + limit.y0;
+    m.width_mm = m.grid.width_mm + m.grid.origin_x_mm;
+    m.height_mm = m.grid.height_mm + m.grid.origin_y_mm;
+    m
+}
+
+/// The cutting area as the image shows it: on a roll the used part.
+fn shown_area(media: &flatcraft_device::Media, area: kurbo::Rect) -> kurbo::Rect {
+    if media.is_roll() {
+        kurbo::Rect::new(
+            area.x0,
+            area.y0,
+            area.x1.min(media.grid.width_mm),
+            area.y1.min(media.grid.height_mm - area.y0),
+        )
+    } else {
+        area
+    }
+}
+
 /// The canvas, path or simulation view of `doc`.
 fn draw(
     plotter: &flatcraft_device::PlotterProfile,
@@ -298,11 +337,13 @@ fn draw(
     mat_light: [u8; 3],
 ) -> Result<Vec<u8>, CommandError> {
     let (media, _) = crate::commands::effective_media(plotter, &doc.job)?;
+    let media = &shown_media(plotter, doc, media);
     // An image has no theme: a mat without a colour of its own takes the
     // light theme's default from the preferences.
     let mat_colour = media.color_or(mat_light);
     let area = plotter
-        .cutting_area(&media.id)
+        .cutting_area_for(&media.id, doc.job.roll_width_mm)
+        .map(|a| shown_area(media, a))
         .ok_or_else(|| failed("no cutting area"))?;
 
     // The larger side is exactly max_px.

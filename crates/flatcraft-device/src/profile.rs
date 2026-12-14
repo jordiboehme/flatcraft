@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 pub enum GpglDialect {
     Cameo12,
     Cameo3Plus,
+    Cameo4Plus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,9 +147,15 @@ pub enum MediaKind {
     /// A sticky cutting mat with a printed grid.
     #[default]
     Mat,
-    /// Material fed without a mat.
-    NoMat,
+    /// Material fed from a roll or as a loose sheet, without a mat. Its
+    /// grid is the widest roll and the longest feed the machine takes; the
+    /// job sets the width it uses. Files of 0.1 call it `NoMat`.
+    #[serde(alias = "NoMat")]
+    Roll,
 }
+
+/// The narrowest roll a job may set, in mm.
+pub const ROLL_MIN_WIDTH_MM: f64 = 10.0;
 
 /// The grid printed on a mat. Its origin is measured in mm from the mat's top-left corner in
 /// the unmirrored physical frame (before any axis mirror).
@@ -161,6 +168,18 @@ pub struct Grid {
     pub height_mm: f64,
 }
 
+/// Why `code` cannot be the `TG` code of a medium of `kind`: it must be one of the mat codes, and
+/// 0 is the roll's code, so a mat never has it.
+fn check_mat_code(kind: MediaKind, code: u8) -> Result<(), String> {
+    if !crate::gpgl::command::MAT_CODES.contains(&code) {
+        return Err(format!("the mat code must be 1, 2, 8 or 9 (got {code})"));
+    }
+    if code == 0 && kind != MediaKind::Roll {
+        return Err("the mat code 0 is the roll's, a mat has 1, 2, 8 or 9".into());
+    }
+    Ok(())
+}
+
 /// The mat field a [`MediaError`] is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaField {
@@ -170,6 +189,7 @@ pub enum MediaField {
     OriginY,
     GridWidth,
     GridHeight,
+    MatCode,
 }
 
 /// Why a mat is invalid, and which field to fix. `reason` reads on its own
@@ -234,6 +254,11 @@ impl Media {
         if g.height_mm <= 0.0 {
             return err(F::GridHeight, "the grid size must be above 0".into());
         }
+        if let Some(code) = self.mat_code
+            && let Err(reason) = check_mat_code(self.kind, code)
+        {
+            return err(F::MatCode, reason);
+        }
         let outside = "the grid (origin plus size) must lie inside the physical mat";
         if g.origin_x_mm + g.width_mm > self.width_mm {
             return err(F::GridWidth, outside.into());
@@ -270,9 +295,19 @@ pub struct Media {
         serialize_with = "hex_color::serialize_opt"
     )]
     pub color: Option<[u8; 3]>,
+    /// The `TG` mat code (Cameo 3 and later) when the grid size cannot give it, for example
+    /// a 15 in mat whose grid is only as wide as the machine cuts. `None` (also in every file
+    /// of 0.1.0): the code comes from the grid size in whole inches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mat_code: Option<u8>,
 }
 
 impl Media {
+    /// True for material fed without a mat (a roll).
+    pub fn is_roll(&self) -> bool {
+        self.kind == MediaKind::Roll
+    }
+
     /// The mat's own colour, or `default` when it has none.
     pub fn color_or(&self, default: [u8; 3]) -> [u8; 3] {
         self.color.unwrap_or(default)
@@ -334,6 +369,8 @@ struct MediaFile {
     calibrated: bool,
     #[serde(default)]
     color: Option<String>,
+    #[serde(default)]
+    mat_code: Option<u8>,
 }
 
 impl TryFrom<MediaFile> for Media {
@@ -344,6 +381,9 @@ impl TryFrom<MediaFile> for Media {
             Some(c) => Some(hex_color::parse(c)?),
             None => None,
         };
+        if let Some(code) = f.mat_code {
+            check_mat_code(f.kind, code).map_err(|r| format!("mat '{}': {r}", f.id))?;
+        }
         let grid = f.grid.unwrap_or(Grid {
             origin_x_mm: 0.0,
             origin_y_mm: 0.0,
@@ -359,6 +399,7 @@ impl TryFrom<MediaFile> for Media {
             grid,
             calibrated: f.calibrated,
             color,
+            mat_code: f.mat_code,
         })
     }
 }
@@ -407,6 +448,17 @@ pub struct PlotterProfile {
     pub speed_range: [u8; 2],
     #[serde(default = "default_force_range")]
     pub force_range: [u8; 2],
+    /// True for a model that has been cut on and checked by FlatCraft's author. Only a shipped
+    /// preset says so: a user preset takes the value of the shipped preset it inherits from
+    /// (the store ignores a `tested` key in a user file), and a file without the key is
+    /// untested.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tested: bool,
+    /// How many tool holders the plotter has, 1 or 2. On a two-holder plotter a Cameo3+ or
+    /// Cameo4+ job picks holder 1 with `J1` (gpgl.md section 10). Files of 0.1 have no such
+    /// key: 1.
+    #[serde(default = "one_holder")]
+    pub holders: u8,
     /// The pass counts a job may use.
     #[serde(default = "default_passes_range")]
     pub passes_range: [u32; 2],
@@ -430,8 +482,14 @@ pub struct PlotterProfile {
     pub notes: Option<String>,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
 fn one() -> f64 {
     1.0
+}
+fn one_holder() -> u8 {
+    1
 }
 fn default_speed_range() -> [u8; 2] {
     [1, 10]
@@ -449,8 +507,8 @@ fn default_flatten_tolerance() -> f64 {
 impl PlotterProfile {
     /// Checks the values against sane limits ([`flatcraft_core::limits`]):
     /// device units per mm (above 0), the x and y scale ([`SCALE_RANGE`]),
-    /// the flatten tolerance, and the blade offset and pivot threshold of
-    /// host knife compensation. The text says what to fix.
+    /// the flatten tolerance, the number of tool holders (1 or 2), and the
+    /// blade offset and pivot threshold of host knife compensation. The text says what to fix.
     ///
     /// [`SCALE_RANGE`]: flatcraft_core::limits::SCALE_RANGE
     pub fn validate_values(&self) -> Result<(), String> {
@@ -464,6 +522,12 @@ impl PlotterProfile {
         // The rest is plotter language: an export machine has none of it.
         if !matches!(self.protocol, Protocol::Gpgl { .. }) {
             return Ok(());
+        }
+        if !(1..=2).contains(&self.holders) {
+            return Err(format!(
+                "a plotter has 1 or 2 tool holders (got {})",
+                self.holders
+            ));
         }
         if !(self.units_per_mm.is_finite() && self.units_per_mm > 0.0) {
             return Err(format!(
@@ -515,7 +579,21 @@ impl PlotterProfile {
     /// grid for a calibrated mat, the grid minus [`UNCALIBRATED_MARGIN_MM`] on every side
     /// otherwise.
     pub fn cutting_area(&self, media_id: &str) -> Option<Rect> {
+        self.cutting_area_for(media_id, None)
+    }
+
+    /// The cutting area of `media_id` for a job that cuts a roll
+    /// `roll_width_mm` wide: on a roll the grid width becomes that width,
+    /// held between [`ROLL_MIN_WIDTH_MM`] and the widest roll; `None` is the
+    /// widest roll. A mat ignores the width.
+    pub fn cutting_area_for(&self, media_id: &str, roll_width_mm: Option<f64>) -> Option<Rect> {
         let m = self.media.iter().find(|m| m.id == media_id)?;
+        let width = match roll_width_mm {
+            Some(w) if m.is_roll() && w.is_finite() => {
+                w.clamp(ROLL_MIN_WIDTH_MM.min(m.grid.width_mm), m.grid.width_mm)
+            }
+            _ => m.grid.width_mm,
+        };
         let inset = if m.calibrated {
             0.0
         } else {
@@ -524,7 +602,7 @@ impl PlotterProfile {
         Some(Rect::new(
             inset,
             inset,
-            m.grid.width_mm - inset,
+            width - inset,
             m.grid.height_mm - inset,
         ))
     }

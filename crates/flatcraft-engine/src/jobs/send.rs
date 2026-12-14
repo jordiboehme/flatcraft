@@ -38,6 +38,11 @@ use crate::unlocked::Planned;
 /// ended.
 pub const NOT_FINISHED: &str = "The job was stopped before it finished.";
 
+/// Refusal of a USB send on a mat the plotter does not list: the job would
+/// be planned on another mat, whose grid origin differs.
+pub const FALLBACK_MAT: &str =
+    "This plotter does not have the mat of this project. Pick a mat on the Job card first.";
+
 /// Refusal of a send to a machine id nobody has.
 fn unknown_machine(id: &str) -> CommandError {
     CommandError::NotFound(format!(
@@ -106,6 +111,8 @@ fn simulator_machine(profile: &PlotterProfile) -> Machine {
         remembered: Default::default(),
         blade: None,
         new_blade_at: None,
+        serial: None,
+        needs_reset: false,
     }
 }
 
@@ -172,24 +179,34 @@ fn file_folder(s: &Session, machine: &Machine, origin: Origin) -> Result<(), Com
 }
 
 /// What may not be sent, at the click, in this order: the gate (an
-/// agent's knife job without the person), USB (not there yet), a preset
-/// without a machine, and where a file machine saves ([`file_folder`]).
-/// Returns the machine.
+/// agent's knife job without the person, with the preference read from
+/// the file now), a preset without a machine, a USB plotter that does not
+/// have the document's mat ([`FALLBACK_MAT`]), and where a file machine
+/// saves ([`file_folder`]). Whether the plotter is connected and needs a
+/// reset is asked when the job runs, after its start check. Returns the
+/// machine.
 fn refusals(
     s: &Session,
     machine: Option<Machine>,
     profile: &PlotterProfile,
+    media_id: &str,
     origin: Origin,
 ) -> Result<Machine, CommandError> {
     if let GateDecision::Refuse(reason) =
-        gate::check_send(origin, &profile.transport, &s.prefs, s.has_ui)
+        gate::check_send_now(origin, &profile.transport, &s.config_dir, s.has_ui)
     {
         return Err(CommandError::Refused(reason));
     }
-    if matches!(profile.transport, TransportSpec::Usb { .. }) {
-        return Err(CommandError::Refused(job::USB_NOT_AVAILABLE.into()));
-    }
     let machine = machine.ok_or_else(|| no_machine(profile))?;
+    // Another mat has another grid origin: the knife would cut elsewhere
+    // than the person placed the design.
+    if matches!(profile.transport, TransportSpec::Usb { .. })
+        && profile
+            .media_or_first(media_id)
+            .is_none_or(|(_, fell_back)| fell_back)
+    {
+        return Err(CommandError::Refused(FALLBACK_MAT.into()));
+    }
     match &profile.transport {
         TransportSpec::Usb { .. } | TransportSpec::Simulator | TransportSpec::Test => Ok(machine),
         TransportSpec::File { .. } => {
@@ -236,7 +253,8 @@ pub fn click(
             crate::unlocked::SIMULATOR_WHOLE.into(),
         ));
     }
-    let machine = refusals(s, machine, &profile, origin)?;
+    let media_id = s.docs[index].document.job.media_id.clone();
+    let machine = refusals(s, machine, &profile, &media_id, origin)?;
     // A one-off send is checked on what it cuts.
     let narrowed = match &only {
         Some(ids) => {
@@ -452,6 +470,9 @@ fn reply(
         r.sent = Some(flatcraft_device::SendReport {
             files: view.files.clone(),
             bytes_sent: value["bytes_sent"].as_u64().unwrap_or(0) as usize,
+            // Only an instant (file) machine gets here, and a file
+            // transport always ends confirmed.
+            end_confirmed: true,
         });
         Arc::new(r)
     });

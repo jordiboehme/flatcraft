@@ -1677,8 +1677,9 @@ pub struct MachineChoice {
     pub simulators: Vec<PresetInfo>,
     /// The kinds you have no machine of, to add one.
     pub add: Vec<PresetInfo>,
-    /// The ids in `add` of plotters over USB: listed, dimmed, never added
-    /// until USB support comes.
+    /// The ids in `add` of plotters over USB: listed and dimmed, because
+    /// Manage machines adds the very plotter that is plugged in
+    /// ([`super::manage_machines::USB_WHY`]).
     pub add_usb: Vec<String>,
     /// How many jobs of the machine are not finished: a send now queues
     /// behind them.

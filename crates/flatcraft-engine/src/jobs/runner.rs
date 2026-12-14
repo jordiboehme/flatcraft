@@ -47,14 +47,20 @@ pub const ONLY_THE_PERSON_PICKS: &str = "Only the person picks a folder for a jo
 /// and nobody answered.
 pub const NEEDS_FOLDER: &str = "This machine asks where to save each file, and nobody picked a place, so nothing was written. Send it again from the FlatCraft window.";
 
+/// Why a job on a USB plotter cannot be paused.
+pub const PAUSE_WAITS: &str =
+    "FlatCraft cannot pause a USB plotter yet. Use Stop if the knife must halt now.";
+
 /// Failure of a job whose machine was removed before it ran.
 pub const MACHINE_GONE: &str = "The machine of this job was removed, so nothing was sent.";
 
 /// The highest `-<n>` suffix tried for an export file name.
 const MAX_SUFFIX: u32 = 10_000;
 
-/// Opens the transport a step is sent through: one per step, so each step
-/// is its own complete run.
+/// Opens the transport a job is sent through. A file or test machine gets
+/// one per step, so each step is its own complete run; a USB plotter's is
+/// opened at the first step and held for the whole job (one connection),
+/// then dropped at the end, after a stop or after a failure.
 pub trait TransportFactory: Send + Sync {
     /// The transport of `machine` with the profile `profile`. `folder` is
     /// where a file machine writes, already resolved, checked and opened by
@@ -67,6 +73,37 @@ pub trait TransportFactory: Send + Sync {
         folder: Option<OutputFolder>,
         estimate_s: f64,
     ) -> Result<Box<dyn Transport + Send>, TransportError>;
+
+    /// Whether the plotter of `machine` (with the profile `profile`) is
+    /// there now, for the start check. It may list the USB ports, so the
+    /// runner asks without holding its state lock. By default only the test
+    /// machine is.
+    fn connected(&self, _machine: &MachineId, profile: &PlotterProfile) -> bool {
+        machines::kind(profile) == MachineKind::Test
+    }
+
+    /// What the start check says about the plotter of `machine`: whether
+    /// it is there, what stands in the way of a start, and whether the
+    /// link may be send-only. Like [`TransportFactory::connected`] it may
+    /// list the USB ports. By default only `connected` is known.
+    fn plotter_state(&self, machine: &MachineId, profile: &PlotterProfile) -> PlotterState {
+        PlotterState {
+            connected: self.connected(machine, profile),
+            ..PlotterState::default()
+        }
+    }
+}
+
+/// What the start check says about a plotter ([`TransportFactory::plotter_state`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlotterState {
+    /// The plotter is there now.
+    pub connected: bool,
+    /// Why a job cannot start on it now, in plain words with what to do.
+    pub blocked: Option<String>,
+    /// Its link may turn out to be send-only: the start check asks
+    /// whether the plotter is ready ([`check::READY_HEAD_LEFT`]).
+    pub may_be_send_only: bool,
 }
 
 /// The folder a file step writes into: resolved once, checked (for an
@@ -99,8 +136,10 @@ pub enum FolderStage {
     Opened,
 }
 
-/// The real transports: File Output into the job's folder (opened by the
-/// runner), the test machine on the wall clock. USB is not there yet.
+/// The transports that need no plotter: File Output into the job's folder
+/// (opened by the runner) and the test machine on the wall clock. A session
+/// sends to USB plotters through [`super::usb::PlotterTransports`], which
+/// hands everything else to this one.
 pub struct DeviceTransports;
 
 impl TransportFactory for DeviceTransports {
@@ -124,7 +163,7 @@ impl TransportFactory for DeviceTransports {
                 Box::new(flatcraft_device::RealClock),
             ))),
             TransportSpec::Usb { .. } => Err(TransportError::NotAvailable(
-                crate::job::USB_NOT_AVAILABLE.into(),
+                "internal: this job runner cannot reach USB plotters, so nothing was sent.".into(),
             )),
             TransportSpec::Simulator => Err(TransportError::NotAvailable(
                 "The Simulator plays a job in the Simulate view; it takes nothing to send.".into(),
@@ -188,6 +227,9 @@ struct Entry {
     cut_log_error: Option<String>,
     /// When the job ended, RFC 3339 UTC.
     ended_at: Option<String>,
+    /// The job holds the connection to its USB plotter, from its first
+    /// step until it ends.
+    holds_plotter: bool,
 }
 
 impl Entry {
@@ -215,6 +257,11 @@ impl Entry {
             cut_log_entry: self.cut_log_entry.clone(),
             cut_log_error: self.cut_log_error.clone(),
             ended_at: self.ended_at.clone(),
+            pause_refused: self
+                .job
+                .as_ref()
+                .filter(|j| machines::kind(&j.profile) == MachineKind::Usb)
+                .map(|_| PAUSE_WAITS),
         }
     }
 
@@ -238,6 +285,11 @@ struct Inner {
     after_failure: HashMap<MachineId, String>,
     /// What each machine holds after the last step that ran on it.
     setups: HashMap<MachineId, Setup>,
+    /// Machines whose last step ended without the plotter saying it was
+    /// done (`SendReport::end_confirmed` false): the knife may still move,
+    /// so their next check asks first ([`check::HAS_IT_STOPPED`]). Kept in
+    /// memory only: after a restart the question is gone (a known limit).
+    unconfirmed: HashSet<MachineId>,
 }
 
 impl Inner {
@@ -301,6 +353,31 @@ impl Drop for WorkerGuard<'_> {
         });
         if waiting {
             self.runner.ensure_worker(&mut g, &self.machine);
+        }
+    }
+}
+
+/// The connection a job holds to its USB plotter, across its steps.
+/// Dropped on every way out of [`JobRunner::run`]: the link closes first
+/// (a USB plotter's mark is settled then), then the job no longer counts
+/// as sending (`JobRunner::sending_on`). Never dropped with the runner's
+/// state lock held.
+struct HeldLink<'a> {
+    runner: &'a JobRunner,
+    id: JobId,
+    link: Option<Box<dyn Transport + Send>>,
+}
+
+impl Drop for HeldLink<'_> {
+    fn drop(&mut self) {
+        drop(self.link.take());
+        let was = self
+            .runner
+            .lock()
+            .entry(self.id)
+            .map(|e| std::mem::replace(&mut e.holds_plotter, false));
+        if was == Some(true) {
+            self.runner.changed();
         }
     }
 }
@@ -476,6 +553,7 @@ impl JobRunner {
             cut_log_entry: None,
             cut_log_error: None,
             ended_at: None,
+            holds_plotter: false,
         }
     }
 
@@ -719,8 +797,25 @@ impl JobRunner {
         }
     }
 
-    /// Pauses a running job at the transport's next checkpoint.
+    /// Whether job `id` may be paused: not a job on a USB plotter
+    /// ([`PAUSE_WAITS`]). For a job that is not there it says yes; the
+    /// pause then does nothing.
+    pub fn can_pause(&self, id: JobId) -> Result<(), &'static str> {
+        let refused = self
+            .lock()
+            .jobs
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| e.view().pause_refused);
+        refused.map_or(Ok(()), Err)
+    }
+
+    /// Pauses a running job at its next safe point. A job on a USB plotter
+    /// is not paused ([`JobRunner::can_pause`]).
     pub fn pause(&self, id: JobId) {
+        if self.can_pause(id).is_err() {
+            return;
+        }
         {
             let mut g = self.lock();
             let Some(e) = g.entry(id) else { return };
@@ -739,6 +834,23 @@ impl JobRunner {
     /// Resumes a paused job. On a knife machine the start check comes
     /// first, since the mat may have been touched.
     pub fn resume(&self, id: JobId) {
+        // Whether the plotter is there is asked before the state lock: it
+        // may list the USB ports.
+        let connected = {
+            let g = self.lock();
+            let Some(job) = g
+                .jobs
+                .iter()
+                .find(|e| e.id == id)
+                .and_then(|e| e.job.clone())
+            else {
+                return;
+            };
+            drop(g);
+            machines::kind(&job.profile)
+                .moves_a_knife()
+                .then(|| self.transports.connected(&job.machine, &job.profile))
+        };
         {
             let mut g = self.lock();
             let Some(e) = g.entry(id) else { return };
@@ -750,7 +862,7 @@ impl JobRunner {
                 let before = job.previous.clone();
                 let name = e.machine_name.clone();
                 let i = e.step;
-                let connected = machines::kind(&job.profile) == MachineKind::Test;
+                let connected = connected.unwrap_or(false);
                 let mut c = check::build(CheckReason::Resume, &job, &name, connected, i, &before);
                 // A resume goes on with the same step: nothing changes,
                 // but the step's note (its first hand action) is said
@@ -869,6 +981,17 @@ impl JobRunner {
             .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(f));
     }
 
+    /// Tests only: ends job `id` as cancelled whatever its state, as no
+    /// public call does for a job that ran a step. It reaches the early
+    /// exits of a worker (`run`), which must let go of the plotter too.
+    #[doc(hidden)]
+    pub fn force_cancel(&self, id: JobId) {
+        if let Some(e) = self.lock().entry(id) {
+            e.state = JobState::Cancelled;
+        }
+        self.changed();
+    }
+
     /// Tests only: `f` runs on a worker while it opens the folder of a
     /// file step, once the folder is checked and once it is opened.
     #[doc(hidden)]
@@ -964,6 +1087,17 @@ impl JobRunner {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(Arc::from(f));
+    }
+
+    /// True while a job on `machine` is being sent: a step runs or is
+    /// paused in the middle, or the job holds its USB connection (also
+    /// while it waits for the person between its steps).
+    pub fn sending_on(&self, machine: &MachineId) -> bool {
+        self.lock().jobs.iter().any(|e| {
+            &e.machine == machine
+                && (e.holds_plotter
+                    || matches!(e.state, JobState::Running { .. } | JobState::Paused { .. }))
+        })
     }
 
     /// True while a job is preparing, queued, waiting, running or paused.
@@ -1114,6 +1248,13 @@ impl JobRunner {
         i: usize,
         folder: bool,
     ) -> Result<bool, ()> {
+        // Asked before the state lock: it may list the USB ports.
+        let plotter = if folder {
+            PlotterState::default()
+        } else {
+            self.transports.plotter_state(&job.machine, &job.profile)
+        };
+        let unconfirmed;
         {
             let mut g = self.lock();
             let reason = if folder {
@@ -1140,9 +1281,22 @@ impl JobRunner {
             if e.stop {
                 return Err(());
             }
-            let connected = machines::kind(&job.profile) == MachineKind::Test;
-            let c = check::build(reason, job, &e.machine_name, connected, i, &before);
+            let mut c = check::build(reason, job, &e.machine_name, plotter.connected, i, &before);
+            c.blocked = plotter.blocked;
             e.go = false;
+            if i == 0 && plotter.may_be_send_only {
+                // The link may not answer (spec answer 2): the person looks.
+                c.hand_actions.insert(0, check::READY_HEAD_LEFT.to_string());
+            }
+            unconfirmed = !folder && g.unconfirmed.contains(&job.machine);
+            if unconfirmed {
+                // The knife may still move from the step before: that
+                // comes first.
+                c.hand_actions.insert(0, check::HAS_IT_STOPPED.to_string());
+            }
+            let Some(e) = g.entry(id) else {
+                return Ok(false);
+            };
             e.state = JobState::Waiting(c);
         }
         self.changed();
@@ -1159,6 +1313,10 @@ impl JobRunner {
             }
             if e.go {
                 e.go = false;
+                if unconfirmed {
+                    // The person said it has stopped.
+                    g.unconfirmed.remove(&job.machine);
+                }
                 return Ok(true);
             }
             g = self.wait(g);
@@ -1172,6 +1330,14 @@ impl JobRunner {
         let machine = self.machine(&job.machine);
         let mut end = JobEnd::Done;
         let mut ran = false;
+        // The connection to a USB plotter, held across the job's steps. On
+        // every way out of here (an early return too) it is closed, and
+        // then the job no longer counts as sending.
+        let mut held = HeldLink {
+            runner: self,
+            id,
+            link: None,
+        };
         'steps: {
             // A job queued for a machine that was removed meanwhile (a send
             // that raced Manage machines) sends and writes nothing. The
@@ -1203,7 +1369,11 @@ impl JobRunner {
                 // check between its steps, as a knife machine shows it. A
                 // later step whose pause is off and that asks nothing of
                 // the person starts by itself.
-                if (knife || (plays && i > 0)) && !check::starts_by_itself(job, i) {
+                // A step never starts by itself while the plotter may
+                // still move from the step before.
+                let unconfirmed = self.lock().unconfirmed.contains(&job.machine);
+                if (knife || (plays && i > 0)) && (!check::starts_by_itself(job, i) || unconfirmed)
+                {
                     match self.wait_for_start(id, job, i, false) {
                         Ok(true) => {}
                         Ok(false) => {
@@ -1242,7 +1412,7 @@ impl JobRunner {
                 self.changed();
                 ran = true;
                 let sent = catch_unwind(AssertUnwindSafe(|| {
-                    self.send_step(id, job, i, machine.as_ref())
+                    self.send_step(id, job, i, machine.as_ref(), &mut held.link)
                 }))
                 .unwrap_or_else(|_| {
                     Err(StepEnd::Failed(
@@ -1251,13 +1421,17 @@ impl JobRunner {
                 });
                 let mut g = self.lock();
                 let Some(e) = g.entry(id) else { return };
+                e.holds_plotter = held.link.is_some();
                 match sent {
-                    Ok(files) => {
+                    Ok((files, end_confirmed)) => {
                         e.steps[i].1 = StepState::Done;
                         e.files.extend(files);
                         // A pause asked after the step's last checkpoint ends
                         // with the step.
                         e.pause = false;
+                        if !end_confirmed {
+                            g.unconfirmed.insert(job.machine.clone());
+                        }
                     }
                     Err(StepEnd::Stopped) => {
                         e.steps[i].1 = StepState::Stopped;
@@ -1272,6 +1446,9 @@ impl JobRunner {
                 }
             }
         }
+        // The job is over: the connection closes before it is shown as
+        // ended (a USB plotter's mark is settled then).
+        drop(held);
         if let JobEnd::Failed { reason } = &end
             && knife
         {
@@ -1302,19 +1479,21 @@ impl JobRunner {
     }
 
     /// Sends step `i` of job `id`, outside the state lock. Returns the
-    /// files written.
+    /// files written and whether the plotter said it was done
+    /// (`SendReport::end_confirmed`).
     fn send_step(
         &self,
         id: JobId,
         job: &FrozenJob,
         i: usize,
         machine: Option<&Machine>,
-    ) -> Result<Vec<PathBuf>, StepEnd> {
+        held: &mut Option<Box<dyn Transport + Send>>,
+    ) -> Result<(Vec<PathBuf>, bool), StepEnd> {
         let step = &job.steps[i];
         match &step.payload {
-            Payload::Simulate(_) => Ok(Vec::new()),
+            Payload::Simulate(_) => Ok((Vec::new(), true)),
             // The first step wrote the one file with a layer per step.
-            Payload::Export(_) if i > 0 => Ok(Vec::new()),
+            Payload::Export(_) if i > 0 => Ok((Vec::new(), true)),
             Payload::Export(bytes) => {
                 let TransportSpec::File { extension } = &job.profile.transport else {
                     return Err(StepEnd::Failed(
@@ -1329,7 +1508,7 @@ impl JobRunner {
                     bytes,
                 )
                 .map_err(|e| StepEnd::Failed(e.to_string()))?;
-                Ok(vec![path])
+                Ok((vec![path], true))
             }
             Payload::Gpgl(checked) => {
                 let machine = machine.ok_or_else(|| StepEnd::Failed(MACHINE_GONE.into()))?;
@@ -1339,10 +1518,19 @@ impl JobRunner {
                     }
                     _ => None,
                 };
-                let mut transport = self
-                    .transports
-                    .open(machine, &job.profile, folder, step.estimate_s)
-                    .map_err(|e| StepEnd::Failed(e.to_string()))?;
+                let whole_job = matches!(job.profile.transport, TransportSpec::Usb { .. });
+                let mut own = None;
+                let slot = if whole_job { held } else { &mut own };
+                if slot.is_none() {
+                    *slot = Some(
+                        self.transports
+                            .open(machine, &job.profile, folder, step.estimate_s)
+                            .map_err(|e| StepEnd::Failed(e.to_string()))?,
+                    );
+                }
+                let Some(transport) = slot.as_mut() else {
+                    unreachable!("opened above")
+                };
                 let name = step_file_name(job, i);
                 let mut log = ByteLog::new();
                 let mut ctl = Control { runner: self, id };
@@ -1354,8 +1542,10 @@ impl JobRunner {
                     }
                 }
                 match sent {
-                    Ok(report) => Ok(report.files),
-                    Err(TransportError::Stopped) => Err(StepEnd::Stopped),
+                    Ok(report) => Ok((report.files, report.end_confirmed)),
+                    Err(TransportError::Stopped | TransportError::StoppedNothingSent) => {
+                        Err(StepEnd::Stopped)
+                    }
                     Err(e) => Err(StepEnd::Failed(e.to_string())),
                 }
             }

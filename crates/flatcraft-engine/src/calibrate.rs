@@ -181,7 +181,7 @@ pub fn prepare(
     }
     if send
         && let GateDecision::Refuse(reason) =
-            gate::check_send(origin, &plotter.transport, &s.prefs, s.has_ui)
+            gate::check_send_now(origin, &plotter.transport, &s.config_dir, s.has_ui)
     {
         return Err(CommandError::Refused(reason));
     }
@@ -340,7 +340,7 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
     }
     let (media, mat_warning) = crate::commands::effective_media(plotter, &job_input.job)?;
     let area = plotter
-        .cutting_area(&media.id)
+        .cutting_area_for(&media.id, job_input.job.roll_width_mm)
         .ok_or_else(|| CommandError::Failed("the mat has no cutting area".into()))?;
     let base = job::pipeline_settings(job_input, media, area)?;
     let Compensation::Host(host) = base.compensation else {

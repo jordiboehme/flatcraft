@@ -1272,7 +1272,8 @@ fn reconnect_asks_for_the_moved_file() {
 }
 
 /// The File menu's Send item follows the Send button's gate: dimmed while
-/// the button is (here: a plotter on USB), enabled on File Output.
+/// the button is (here: a plotter preset no machine uses), enabled on File
+/// Output.
 #[test]
 fn the_send_item_follows_the_send_buttons_gate() {
     let dir = tempfile::tempdir().unwrap();
@@ -1298,7 +1299,7 @@ fn the_send_item_follows_the_send_buttons_gate() {
     h.run_plan();
     assert!(
         !leaf(&model(&mut h), &Cmd::SendToFile).enabled,
-        "USB: not yet"
+        "a preset no machine uses"
     );
 }
 

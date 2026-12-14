@@ -1,0 +1,35 @@
+id = "silhouette-cameo-pro-mk2"
+name = "Silhouette Cameo Pro MK-II"
+vendor = "Silhouette"
+model = "Cameo Pro MK-II"
+protocol = { Gpgl = { dialect = "Cameo4Plus" } }
+transport = { Usb = { vid = 0x0b4d, pid = 0x1146 } }
+tested = false
+units_per_mm = 20.0
+scale_x = 1.0
+scale_y = 1.0
+knife_compensation = { Firmware = { fc = 18 } }
+# Closed shapes are cut counter-clockwise, as seen on the canvas.
+ring_direction = "ccw"
+blade_offset_mm = 0.25
+holders = 2
+speed_range = [1, 30]
+force_range = [1, 33]
+passes_range = [1, 20]
+flatten_tolerance_mm = 0.01
+# The research gives a roll length of 18290 mm; a profile takes at most 10000 mm, so the roll is 10000.
+media = [
+  { id = "mat-24x24", name = "Mat 24x24", kind = "Mat", width_mm = 609.6, height_mm = 609.6, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 609.0, height_mm = 609.6 }, mat_code = 9 },
+  { id = "no-mat", name = "Roll", kind = "Roll", width_mm = 609.0, height_mm = 10000.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 609.0, height_mm = 10000.0 } },
+]
+
+[axis]
+mirror_x = false
+mirror_y = false
+
+[capabilities]
+track_enhancing = true
+# The research row (1.1) lists no registration marks for the Pro MK-II; the fact that mark
+# search was merged for it is outside table 1.1 and section 7, so it stays off.
+registration_marks = false
+auto_blade = false

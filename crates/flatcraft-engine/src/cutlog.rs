@@ -72,7 +72,7 @@ pub struct EntryRating {
 pub enum Target {
     /// File Output: the files written.
     File { files: Vec<PathBuf> },
-    /// A plotter on USB (when USB cutting lands).
+    /// A plotter on USB.
     Usb,
     /// The developer's test machine: it cut nothing, so no material reader
     /// counts it and nobody is asked how it went.

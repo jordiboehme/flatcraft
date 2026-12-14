@@ -1,0 +1,110 @@
+{
+  "dialect": "Cameo12",
+  "cases": [
+    {
+      "name": "section 9 square job",
+      "bytes": "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "init as the only token before H",
+      "bytes": "\u001b\u0004H\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "init before H inside the job",
+      "bytes": "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003\u001b\u0004H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "init twice at the start",
+      "bytes": "\u001b\u0004\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "init not first",
+      "bytes": "!5\u0003\u001b\u0004FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "status query at the start",
+      "bytes": "\u001b\u0005\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "status query after init",
+      "bytes": "\u001b\u0004\u001b\u0005!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "status query in the middle",
+      "bytes": "\u001b\u0004!5\u0003FX10\u0003\u001b\u0005FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "status query at the end",
+      "bytes": "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003\u001b\u0005",
+      "result": "unrecognised"
+    },
+    {
+      "name": "FB1 forbidden",
+      "bytes": "\u001b\u0004FB1\u0003H\u0003",
+      "result": "forbidden"
+    },
+    {
+      "name": "FB1 in the section 9 job",
+      "bytes": "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FB1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003",
+      "result": "forbidden"
+    },
+    {
+      "name": "TB72 forbidden",
+      "bytes": "\u001b\u0004TB72\u0003H\u0003",
+      "result": "forbidden"
+    },
+    {
+      "name": "TB72,1 forbidden",
+      "bytes": "\u001b\u0004TB72,1\u0003H\u0003",
+      "result": "forbidden"
+    },
+    {
+      "name": "TB072 forbidden",
+      "bytes": "\u001b\u0004TB072\u0003H\u0003",
+      "result": "forbidden"
+    },
+    {
+      "name": "speed 11 unrecognised",
+      "bytes": "\u001b\u0004!11\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "job without H",
+      "bytes": "\u001b\u0004!5\u0003FX10\u0003M200,200\u0003D200,400\u0003",
+      "result": "not_terminated"
+    },
+    {
+      "name": "job with H not last",
+      "bytes": "\u001b\u0004H\u0003M1,1\u0003",
+      "result": "not_terminated"
+    },
+    {
+      "name": "bytes after the last ETX",
+      "bytes": "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003H",
+      "result": "unrecognised"
+    },
+    {
+      "name": "trailing byte after H",
+      "bytes": "\u001b\u0004H\u0003\u0000",
+      "result": "unrecognised"
+    },
+    {
+      "name": "an empty job (no bytes) is refused",
+      "bytes": "",
+      "result": "not_terminated"
+    },
+    {
+      "name": "fg_inside_a_job_is_refused",
+      "bytes": "\u001b\u0004FG\u0003!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003",
+      "result": "unrecognised"
+    }
+  ]
+}

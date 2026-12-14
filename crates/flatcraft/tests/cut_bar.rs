@@ -394,11 +394,10 @@ fn send_reason_shows_under_the_button() {
     assert!(!send_state(&h, "Send to File Output", cut::NO_MATERIAL));
     run(&s, "job.set_material", json!({ "id": "copy-paper" }));
     h.run_plan();
-    // USB: not yet, said plainly, with no plan name.
+    // A plotter on USB without a machine of it: Send says to add one.
     run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
     h.run_plan();
-    assert!(!send_state(&h, "Send to Cameo 2", cut::USB_SOON));
-    assert!(!cut::USB_SOON.contains("milestone"));
+    assert!(!send_state(&h, "Send to Cameo 2", cut::NO_MACHINE));
     // The simulator can be sent to.
     run(
         &s,
@@ -1119,7 +1118,6 @@ fn cut_texts_have_no_em_dash() {
         cut::NO_MATERIAL,
         cut::FIX_FIRST,
         cut::NOTHING_TO_SEND,
-        cut::USB_SOON,
         cut::READY_FILE,
         cut::READY_SIMULATOR,
         cut::READY_PLOTTER,

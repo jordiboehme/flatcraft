@@ -25,6 +25,21 @@ pub fn blade_offset(fc: i64) -> String {
     }
 }
 
+/// `!<s>,<tool>`, the Cameo3+ and Cameo4+ form (gpgl.md section 10).
+pub fn speed_for_tool(v: i64, tool: i64) -> String {
+    format!("speed {v}, tool {tool}")
+}
+
+/// `FX<f>,<tool>`, the Cameo3+ and Cameo4+ form.
+pub fn force_for_tool(v: i64, tool: i64) -> String {
+    format!("force {v}, tool {tool}")
+}
+
+/// `FC<p>,<q>,<tool>`, the Cameo3+ and Cameo4+ form.
+pub fn blade_offset_for_tool(fc: i64, q: i64, tool: i64) -> String {
+    format!("{}, second value {q}, tool {tool}", blade_offset(fc))
+}
+
 pub fn track_enhancing(on: bool) -> &'static str {
     if on {
         "track enhancing on"
@@ -68,6 +83,29 @@ pub fn draw(points: usize) -> String {
     } else {
         format!("draw through {points} points")
     }
+}
+
+/// `TG<n>`, the mat code of Cameo3+ and Cameo4+ (gpgl.md sections 3 and 10).
+pub fn mat_type(n: i64) -> String {
+    let what = match n {
+        0 => "roll, no mat",
+        1 => "mat 12x12 inches",
+        2 => "mat 12x24 inches",
+        8 => "mat 15x15 inches",
+        9 => "mat 24x24 inches",
+        _ => "unknown code",
+    };
+    format!("mat type {n} ({what})")
+}
+
+/// `J<n>`, the tool holder (gpgl.md section 3).
+pub fn tool_holder(n: i64) -> String {
+    format!("tool holder {n}")
+}
+
+/// `TJ<n>`, acceleration on Cameo4+ (gpgl.md section 10).
+pub fn acceleration(n: i64) -> String {
+    format!("acceleration {n}")
 }
 
 pub fn forbidden(what: &str) -> String {

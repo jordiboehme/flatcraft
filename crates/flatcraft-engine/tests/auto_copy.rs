@@ -2705,3 +2705,24 @@ fn breaking_an_outside_copy_linked_with_a_lone_source_works() {
     assert_eq!(undo_len(&s), steps + 1);
     assert_eq!(members(&s, g), vec![a]);
 }
+
+#[test]
+fn as_many_as_fit_on_a_roll_stays_inside_its_frame() {
+    // A roll is as long as the design, but "as many as fit" fills the
+    // group's own frame: switching to the roll changes nothing, and a new
+    // group on the roll fills its frame as on a mat.
+    let d = dirs();
+    let mut s = session(&d);
+    let id = rect(&mut s, "Tag", 10.0, 10.0, 20.0, 20.0);
+    let frame = Rect::new(10.0, 10.0, 110.0, 60.0);
+    let r = copy_group(&mut s, id, frame, None);
+    let g = group_id(&r);
+    let before = members(&s, g).len();
+    assert!(before > 1 && before < 500, "{before}");
+    run(&mut s, "job.set_media", json!({ "id": "no-mat" }));
+    assert_eq!(members(&s, g).len(), before);
+    assert_eq!(settings(&s, g).copies.unwrap().count, None);
+    let id2 = rect(&mut s, "Tag 2", 10.0, 200.0, 20.0, 20.0);
+    let r2 = copy_group(&mut s, id2, Rect::new(10.0, 200.0, 110.0, 250.0), None);
+    assert_eq!(members(&s, group_id(&r2)).len(), before);
+}

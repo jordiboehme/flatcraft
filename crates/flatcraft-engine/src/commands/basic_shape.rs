@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::object::bounds_json;
 use super::{
-    command, cutting_area, ids_json, knife_of, normalize_deg, placed_bounds, resolve_ids, translate,
+    command, ids_json, knife_of, normalize_deg, placed_bounds, resolve_ids, translate, used_area,
 };
 use crate::basic_shape as shape;
 use crate::session::{CommandError, Origin, Session};
@@ -250,11 +250,12 @@ fn run_add(s: &mut Session, p: AddBasicShapeParams, _: Origin) -> Result<Value, 
             None => crate::steps::active(doc),
         }
     };
+    let centred = p.center_mm.is_none() && (p.x_mm.is_none() || p.y_mm.is_none());
     let centre = match (p.center_mm, p.x_mm, p.y_mm) {
         (Some([x, y]), _, _) => Point::new(x, y),
         // Left out, a side is centred in the cutting area.
         (None, Some(_), Some(_)) => Point::ORIGIN,
-        _ => cutting_area(s)?.center(),
+        _ => used_area(s)?.center(),
     };
     let knife = knife_of(s);
     let doc = &mut s.doc_mut().document;
@@ -272,6 +273,9 @@ fn run_add(s: &mut Session, p: AddBasicShapeParams, _: Origin) -> Result<Value, 
         translate(&mut o, Vec2::new(dx, dy));
     }
     doc.objects.push(o);
+    if centred {
+        super::onto_roll(s, id);
+    }
     let st = s.doc_mut();
     st.selection.clear();
     st.selection.insert(id);

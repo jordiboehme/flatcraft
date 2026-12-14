@@ -206,10 +206,12 @@ pub fn read_capture(path: &Path) -> Result<Capture, String> {
     })
 }
 
-/// The device line: there is no live device yet.
+/// The device line: what the job's plotter preset sends to.
 pub fn device_status(transport: Option<&TransportSpec>) -> &'static str {
     match transport {
-        Some(TransportSpec::Usb { .. }) => "No device (cutting over USB is coming soon)",
+        Some(TransportSpec::Usb { .. }) => {
+            "A plotter on USB: the byte log shows what goes down the cable"
+        }
         Some(TransportSpec::Simulator) => "No device (Simulator)",
         _ => "No device (File Output)",
     }
@@ -409,7 +411,14 @@ mod tests {
             .unwrap();
         let prefs = flatcraft_engine::prefs::Preferences::default();
         let session = std::sync::Arc::new(std::sync::Mutex::new(
-            flatcraft_engine::session::Session::new(profiles, prefs, true, dir.path().into()),
+            // A fake bus: no test reaches the real USB ports.
+            flatcraft_engine::session::Session::with_finder(
+                profiles,
+                prefs,
+                true,
+                dir.path().into(),
+                std::sync::Arc::new(flatcraft_device::link::fake::FakeFinder::new(Vec::new())),
+            ),
         ));
         let entry = |b: u8| LogEntry {
             t_ms: 7,

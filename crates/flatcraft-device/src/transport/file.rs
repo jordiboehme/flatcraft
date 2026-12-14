@@ -264,6 +264,7 @@ impl Transport for FileTransport {
                 .map(|n| self.shown(&self.dir.join(n)))
                 .collect(),
             bytes_sent: job.bytes.len(),
+            end_confirmed: true,
         })
     }
 }

@@ -1,0 +1,33 @@
+id = "silhouette-portrait-3"
+name = "Silhouette Portrait 3"
+vendor = "Silhouette"
+model = "Portrait 3"
+protocol = { Gpgl = { dialect = "Cameo4Plus" } }
+transport = { Usb = { vid = 0x0b4d, pid = 0x113a } }
+tested = false
+units_per_mm = 20.0
+scale_x = 1.0
+scale_y = 1.0
+knife_compensation = { Firmware = { fc = 18 } }
+# Closed shapes are cut counter-clockwise, as seen on the canvas.
+ring_direction = "ccw"
+blade_offset_mm = 0.25
+speed_range = [1, 30]
+force_range = [1, 33]
+passes_range = [1, 20]
+flatten_tolerance_mm = 0.01
+# The research gives a roll length of 18290 mm; a profile takes at most 10000 mm, so the roll is 10000.
+media = [
+  { id = "no-mat", name = "Roll", kind = "Roll", width_mm = 203.0, height_mm = 10000.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 203.0, height_mm = 10000.0 } },
+]
+
+[axis]
+mirror_x = false
+mirror_y = false
+
+[capabilities]
+track_enhancing = true
+registration_marks = false
+# The research lists AutoBlade Type B, but FlatCraft does not send the AutoBlade depth (TF) yet,
+# so this stays false until it does.
+auto_blade = false

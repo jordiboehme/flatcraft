@@ -265,8 +265,8 @@ fn hide_builtin_mat() {
     use_plotter(&mut h, &s, "user-my-cameo");
     h.get_by_role_and_label(Role::ComboBox, "Mat").click();
     h.run_plan();
-    // The popup is open: "No mat" is only listed there.
-    assert!(h.query_by_label("No mat").is_some());
+    // The popup is open: "Roll" is only listed there.
+    assert!(h.query_by_label("Roll").is_some());
     assert!(h.query_by_label("Mat 12x24").is_none());
 }
 
@@ -559,7 +559,7 @@ fn save_as_a_taken_name_gets_the_next_id() {
     click(&mut h, "Save as user preset...");
     type_into(&mut h, "Preset name", "My Cameo");
     assert!(store(&s).plotter("user-my-cameo-2").is_ok());
-    assert_eq!(presets(&s), 8);
+    assert_eq!(presets(&s), 20);
 }
 
 #[test]
@@ -580,7 +580,7 @@ fn add_copy_rename_and_delete_own_mats() {
 
     let p = store(&s).plotter("user-my-cameo").unwrap();
     let names: Vec<&str> = p.media.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(names, ["Mat 12x12", "Mat 12x24", "No mat", "Scrap mat"]);
+    assert_eq!(names, ["Mat 12x12", "Mat 12x24", "Roll", "Scrap mat"]);
     let t = plotter_toml(&dir, "user-my-cameo");
     let media = t["media"].as_array().unwrap();
     assert_eq!(media.len(), 1);
@@ -600,7 +600,7 @@ fn invalid_field_blocks_save_and_save_as() {
     assert!(disabled(&h, "Save preset"));
     assert!(disabled(&h, "Save as user preset..."));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
-    assert_eq!(presets(&s), 7);
+    assert_eq!(presets(&s), 19);
 }
 
 #[test]
@@ -1073,7 +1073,7 @@ fn copy_mat_says_why_it_is_dimmed() {
     assert!(h.query_by_label(PICK_A_MAT).is_none());
     // Hide the other built-in mats, add one of your own and delete it:
     // no mat is picked any more.
-    for mat in ["Mat 12x12", "No mat"] {
+    for mat in ["Mat 12x12", "Roll"] {
         h.get_by_role_and_label(Role::Button, mat).click();
         h.run_plan();
         click(&mut h, "Hidden");
@@ -1308,4 +1308,54 @@ fn an_export_preset_shows_its_protocol_with_a_card() {
     assert!(h.query_by_label("Dialect").is_some());
     let card = flatcraft::ui::tools::Setting::Protocol.card();
     assert!(card.contains("export preset"), "{card}");
+}
+
+/// The Cameo3Plus dialect makes Cameo 3 bytes only, so its label says so
+/// (the Cameo 4 line is a dialect of its own).
+#[test]
+fn the_cameo3_dialect_is_named_cameo_3() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    save_as_my_cameo(&mut h);
+    h.get_by_role_and_label(Role::ComboBox, "Dialect").click();
+    h.run_plan();
+    assert!(h.query_by_label("Cameo 3").is_some());
+    assert!(h.query_by_label("Cameo 3 and later").is_none());
+    let card = flatcraft::ui::tools::Setting::Dialect.card();
+    assert!(!card.contains("Cameo 3 and later"), "{card}");
+    assert!(!card.contains("cannot be built yet"), "{card}");
+}
+
+#[test]
+fn resizing_the_grid_of_a_mat_drops_its_mat_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Plotters");
+    click(&mut h, "Silhouette Cameo 4 Plus");
+    click(&mut h, "Save as user preset...");
+    type_into(&mut h, "Preset name", "My Plus");
+    page(&mut h, "Mats");
+    click(&mut h, "Mat 15x15");
+    let code = |h: &AppHarness| {
+        app(h)
+            .ui
+            .profiles
+            .plotter
+            .as_ref()
+            .unwrap()
+            .edit
+            .media
+            .iter()
+            .find(|m| m.id == "mat-15x15")
+            .unwrap()
+            .mat_code
+    };
+    assert_eq!(code(&h), Some(8), "selecting the mat changes nothing");
+    // Another field leaves it alone.
+    type_into(&mut h, "Mat name", "Big mat");
+    assert_eq!(code(&h), Some(8));
+    type_into(&mut h, "Grid width (mm)", "300");
+    assert_eq!(code(&h), None, "a resized grid has no code of its own");
 }

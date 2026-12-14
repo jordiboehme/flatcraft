@@ -1,14 +1,14 @@
-//! Builds a complete job (gpgl.md section 9).
+//! Builds a complete job (gpgl.md section 9 for Cameo12, section 10 for Cameo3+ and Cameo4+).
 //!
 //! Every check runs before any byte is built, so an error never leaves partial output.
 
 use kurbo::Point;
 
-use super::command::{FC_RANGE, FORCE_RANGE, MAX_DRAW_POINTS, SPEED_RANGE};
+use super::command::{FC_RANGE, MAT_CODES, MAX_DRAW_POINTS, force_range, speed_range};
 use super::decode::render_raw;
 use super::quantize::to_device_f64;
 use super::{DevPoint, EmitError, GpglCommand, Tb50Mode};
-use crate::profile::{GpglDialect, KnifeCompensation, Media, PlotterProfile, Protocol};
+use crate::profile::{GpglDialect, KnifeCompensation, Media, MediaKind, PlotterProfile, Protocol};
 
 /// One path to cut, in app millimetres (origin = the 0,0 of the grid printed on the mat).
 #[derive(Debug, Clone, PartialEq)]
@@ -97,6 +97,8 @@ pub struct EmittedJob {
     /// in order: paths with fewer than 2 points, and paths whose points all
     /// round to one device point (gpgl.md section 9).
     pub collapsed: Vec<usize>,
+    /// The dialect the bytes were written for; the safety check uses its allowlist.
+    pub dialect: GpglDialect,
 }
 
 /// Checks `value` against both the profile range and the protocol range. The profile can only
@@ -190,6 +192,41 @@ fn quantize_path(
         .collect()
 }
 
+/// How close a mat's grid must be to a whole inch for its `TG` code.
+const INCH_MATCH_MM: f64 = 0.1;
+
+/// The `TG` code of `media` (gpgl.md section 10): 0 for a roll, else the mat's own `mat_code`
+/// when it has one, else the code of the grid size in whole inches, width x height. A mat
+/// without a code, or with one outside the five codes, is an error.
+fn mat_code(media: &Media) -> Result<u8, EmitError> {
+    if media.kind == MediaKind::Roll {
+        return Ok(0);
+    }
+    let no_code = || EmitError::NoMatCode {
+        id: media.id.clone(),
+        width_mm: media.grid.width_mm,
+        height_mm: media.grid.height_mm,
+    };
+    if let Some(code) = media.mat_code {
+        return MAT_CODES
+            .contains(&code)
+            .then_some(code)
+            .ok_or_else(no_code);
+    }
+    let inches = |mm: f64| {
+        let i = (mm / 25.4).round();
+        ((mm - i * 25.4).abs() <= INCH_MATCH_MM).then_some(i)
+    };
+    let code = match (inches(media.grid.width_mm), inches(media.grid.height_mm)) {
+        (Some(12.0), Some(12.0)) => Some(1),
+        (Some(12.0), Some(24.0)) => Some(2),
+        (Some(15.0), Some(15.0)) => Some(8),
+        (Some(24.0), Some(24.0)) => Some(9),
+        _ => None,
+    };
+    code.ok_or_else(no_code)
+}
+
 /// Emits the whole job for `paths` on the media `media_id` of `plotter`.
 ///
 /// `geometry` says what the points are; it must fit the plotter's knife
@@ -205,8 +242,13 @@ pub fn emit_job(
     let Protocol::Gpgl { dialect } = plotter.protocol else {
         return Err(EmitError::NotGpgl);
     };
-    if dialect != GpglDialect::Cameo12 {
-        return Err(EmitError::DialectNotSupported);
+    if !(1..=2).contains(&plotter.holders) {
+        return Err(EmitError::InvalidProfile {
+            reason: format!(
+                "a plotter has 1 or 2 tool holders (got {})",
+                plotter.holders
+            ),
+        });
     }
     let fc = check_compensation(plotter.knife_compensation, geometry)?;
     if !(FC_RANGE[0]..=FC_RANGE[1]).contains(&fc) {
@@ -224,8 +266,22 @@ pub fn emit_job(
         .ok_or_else(|| EmitError::UnknownMedia {
             id: media_id.to_string(),
         })?;
-    check_setting("speed", settings.speed, plotter.speed_range, SPEED_RANGE)?;
-    check_setting("force", settings.force, plotter.force_range, FORCE_RANGE)?;
+    let mat_code = match dialect {
+        GpglDialect::Cameo12 => None,
+        GpglDialect::Cameo3Plus | GpglDialect::Cameo4Plus => Some(mat_code(media)?),
+    };
+    check_setting(
+        "speed",
+        settings.speed,
+        plotter.speed_range,
+        speed_range(dialect),
+    )?;
+    check_setting(
+        "force",
+        settings.force,
+        plotter.force_range,
+        force_range(dialect),
+    )?;
     let height = media_units(media.height_mm, plotter.units_per_mm, "height")?;
     let width = media_units(media.width_mm, plotter.units_per_mm, "width")?;
 
@@ -247,29 +303,79 @@ pub fn emit_job(
         return Err(EmitError::EmptyJob);
     }
 
-    let mut commands: Vec<(GpglCommand, Option<&str>)> = vec![
-        (GpglCommand::Init, None),
-        (GpglCommand::Speed(settings.speed), None),
-        (GpglCommand::Force(settings.force), None),
-        (GpglCommand::BladeOffset(fc), None),
-        (GpglCommand::TrackEnhancing(settings.track_enhancing), None),
-        (GpglCommand::OrientationPortrait, None),
-        (GpglCommand::Tb50(Tb50Mode::Portrait), None),
-        (
-            GpglCommand::WorkAreaUpperLeft(DevPoint { y: 0, x: 0 }),
-            None,
-        ),
-        (
-            GpglCommand::WorkAreaLowerRight(DevPoint {
-                y: height,
-                x: width,
-            }),
-            None,
-        ),
-        (GpglCommand::LineTypeSolid, None),
-        (GpglCommand::LiftBetweenPaths, None),
-        (GpglCommand::CornerDefault, None),
+    let work_area = [
+        GpglCommand::WorkAreaUpperLeft(DevPoint { y: 0, x: 0 }),
+        GpglCommand::WorkAreaLowerRight(DevPoint {
+            y: height,
+            x: width,
+        }),
     ];
+    // Only Cameo3+ and Cameo4+ have a mat code.
+    let setup: Vec<GpglCommand> = match mat_code {
+        // gpgl.md section 9.
+        None => [
+            GpglCommand::Init,
+            GpglCommand::Speed(settings.speed),
+            GpglCommand::Force(settings.force),
+            GpglCommand::BladeOffset(fc),
+            GpglCommand::TrackEnhancing(settings.track_enhancing),
+            GpglCommand::OrientationPortrait,
+            GpglCommand::Tb50(Tb50Mode::Portrait),
+        ]
+        .into_iter()
+        .chain(work_area)
+        .chain([
+            GpglCommand::LineTypeSolid,
+            GpglCommand::LiftBetweenPaths,
+            GpglCommand::CornerDefault,
+        ])
+        .collect(),
+        // gpgl.md section 10.
+        Some(code) => {
+            let mut v = vec![
+                GpglCommand::Init,
+                GpglCommand::MatType(code),
+                GpglCommand::OrientationPortrait,
+                GpglCommand::Tb50(Tb50Mode::Portrait),
+            ];
+            v.extend(work_area);
+            if plotter.holders == 2 {
+                v.push(GpglCommand::ToolHolder1);
+            }
+            if dialect == GpglDialect::Cameo4Plus {
+                v.extend([
+                    GpglCommand::Force(settings.force),
+                    GpglCommand::Acceleration(0),
+                    GpglCommand::Speed(settings.speed),
+                    GpglCommand::BladeOffset(0),
+                    GpglCommand::LiftBetweenPaths,
+                    GpglCommand::CornerDefault,
+                    GpglCommand::CornerDefault,
+                    GpglCommand::Force(settings.force),
+                    GpglCommand::Acceleration(3),
+                    GpglCommand::BladeOffset(fc),
+                ]);
+            } else {
+                v.extend([
+                    GpglCommand::Speed(settings.speed),
+                    GpglCommand::Force(settings.force),
+                    GpglCommand::LiftBetweenPaths,
+                    GpglCommand::CornerDefault,
+                    GpglCommand::CornerDefault,
+                    GpglCommand::BladeOffset(0),
+                    GpglCommand::BladeOffset(fc),
+                ]);
+            }
+            // `FY0` only when track enhancing is on; `FY1` is never sent here.
+            if settings.track_enhancing {
+                v.push(GpglCommand::TrackEnhancing(true));
+            }
+            v.push(GpglCommand::LineTypeSolid);
+            v
+        }
+    };
+    let mut commands: Vec<(GpglCommand, Option<&str>)> =
+        setup.into_iter().map(|c| (c, None)).collect();
     for (points, note) in &cut {
         commands.push((GpglCommand::Move(points[0]), Some(note)));
         for chunk in points[1..].chunks(MAX_DRAW_POINTS) {
@@ -285,7 +391,7 @@ pub fn emit_job(
         let text = b.strip_suffix(&[0x03]).unwrap_or(&b);
         listing.push(ListingLine {
             command: render_raw(text),
-            note: note.map_or_else(|| cmd.describe(), str::to_string),
+            note: note.map_or_else(|| cmd.describe(dialect), str::to_string),
         });
         bytes.extend_from_slice(&b);
     }
@@ -293,5 +399,6 @@ pub fn emit_job(
         bytes,
         listing,
         collapsed,
+        dialect,
     })
 }

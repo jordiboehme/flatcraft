@@ -3,9 +3,11 @@
 
 pub mod bytelog;
 pub mod capture;
+pub mod driver;
 /// Crash-safe writes; they live in `flatcraft-core` so project files use them too.
 pub use flatcraft_core::fsio;
 pub mod gpgl;
+pub mod link;
 pub mod presets;
 pub mod profile;
 pub mod store;
@@ -17,11 +19,11 @@ pub use flatcraft_core::geometry::RingDirection;
 pub use profile::{
     AxisMapping, Capabilities, DEFAULT_MAT_COLOR_DARK, DEFAULT_MAT_COLOR_LIGHT, GpglDialect, Grid,
     KnifeCompensation, Media, MediaError, MediaField, MediaKind, PlotterProfile, Protocol,
-    SIMULATOR_PREFIX, TransportSpec, UNCALIBRATED_MARGIN_MM, hex_colour, imitated,
-    imitated_or_self, parse_hex_colour, simulator_id,
+    ROLL_MIN_WIDTH_MM, SIMULATOR_PREFIX, TransportSpec, UNCALIBRATED_MARGIN_MM, hex_colour,
+    imitated, imitated_or_self, parse_hex_colour, simulator_id,
 };
 pub use store::{PRESET_NOTES_FILE, PresetDiagnostic, PresetInfo, ProfileError, ProfileStore};
 pub use transport::{
-    Checkpoint, Clock, FileTransport, NoControl, RealClock, RunControl, SendReport, TestTransport,
-    Transport, TransportError,
+    Checkpoint, Clock, FileTransport, MachineTransport, NoControl, RealClock, RunControl,
+    SendReport, TestTransport, Transport, TransportError,
 };

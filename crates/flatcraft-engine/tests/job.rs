@@ -507,14 +507,15 @@ fn agent_job_names_never_reach_the_config_dir() {
     assert!(!d.config.path().join("mcp-token").exists());
     // Only FlatCraft's own cut log, which every completed send adds to,
     // with its lock file and the job pictures, and the machines the test
-    // saved.
+    // saved, with the lock file their writes take.
     assert_eq!(
         files(d.config.path()),
         [
             flatcraft_engine::cutlog::THUMBNAIL_DIR,
             flatcraft_engine::cutlog::FILE,
             flatcraft_engine::cutlog::LOCK_FILE,
-            flatcraft_engine::machines::FILE_NAME
+            flatcraft_engine::machines::FILE_NAME,
+            flatcraft_engine::locks::MACHINES_LOCK
         ],
         "{:?}",
         files(d.config.path())
@@ -661,8 +662,19 @@ fn user_usb_allowed() {
 
 // ---------------------------------------------------------------- USB and confirmation
 
+/// The refusal of a send to a USB plotter preset no machine uses.
+fn assert_no_usb_machine(e: &CommandError) {
+    let CommandError::Refused(text) = e else {
+        panic!("{e}")
+    };
+    assert!(
+        text.starts_with("No machine uses the plotter preset"),
+        "{text}"
+    );
+}
+
 #[test]
-fn usb_send_reports_not_available_in_m1() {
+fn a_usb_send_without_a_usb_machine_is_refused() {
     let d = dirs();
     let mut s = session(&d);
     import_square(&mut s, "square");
@@ -672,12 +684,10 @@ fn usb_send_reports_not_available_in_m1() {
         json!({ "id": "silhouette-cameo-2" }),
     );
     let e = s.execute("job.send", json!({}), Origin::User).unwrap_err();
-    assert_eq!(
-        e,
-        CommandError::Refused(flatcraft_engine::job::USB_NOT_AVAILABLE.into())
-    );
+    assert_no_usb_machine(&e);
     assert!(files(d.out.path()).is_empty());
     assert!(s.jobs.byte_log().is_empty());
+    assert!(s.jobs.jobs().is_empty());
 }
 
 #[test]
@@ -698,10 +708,12 @@ fn agent_headless_usb_send_is_refused_by_the_gate() {
 }
 
 #[test]
-fn agent_with_pref_reaches_the_usb_transport() {
+fn agent_with_pref_passes_the_usb_gate() {
     let d = dirs();
     let mut p = prefs(&d);
     p.allow_agent_cuts = true;
+    // The gate reads the preference from the file.
+    p.save(d.config.path()).unwrap();
     let mut s = session_with(&d, p, false);
     import_square(&mut s, "square");
     run(
@@ -710,10 +722,8 @@ fn agent_with_pref_reaches_the_usb_transport() {
         json!({ "id": "silhouette-cameo-2" }),
     );
     let e = s.execute("job.send", json!({}), Origin::Agent).unwrap_err();
-    assert_eq!(
-        e,
-        CommandError::Refused(flatcraft_engine::job::USB_NOT_AVAILABLE.into())
-    );
+    // Past the gate: the next refusal is the missing machine.
+    assert_no_usb_machine(&e);
 }
 
 #[test]
@@ -734,14 +744,11 @@ fn agent_cannot_self_confirm() {
     assert!(s.jobs.byte_log().is_empty());
     assert!(files(d.out.path()).is_empty());
 
-    // Without it, nothing reaches a device that is not there yet.
+    // Without it, nothing reaches a plotter no machine is for.
     let e = s
         .execute("job.send", json!({ "name": "wait" }), Origin::Agent)
         .unwrap_err();
-    assert_eq!(
-        e,
-        CommandError::Refused(flatcraft_engine::job::USB_NOT_AVAILABLE.into())
-    );
+    assert_no_usb_machine(&e);
     assert!(s.jobs.byte_log().is_empty());
     assert!(files(d.out.path()).is_empty());
 

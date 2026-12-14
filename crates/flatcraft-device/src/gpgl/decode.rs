@@ -116,16 +116,14 @@ fn text_meaning(cmd: &[u8]) -> Option<String> {
     if let Some(rest) = s.strip_prefix("FX") {
         return match args(rest)?.as_slice() {
             [f] => Some(meaning::force(*f)),
-            [f, t] => Some(format!("force {f}, tool {t} (Cameo 3 and later form)")),
+            [f, t] => Some(meaning::force_for_tool(*f, *t)),
             _ => None,
         };
     }
     if let Some(rest) = s.strip_prefix("FC") {
         return match args(rest)?.as_slice() {
             [p] => Some(meaning::blade_offset(*p)),
-            [p, q, t] => Some(format!(
-                "blade offset {p},{q}, tool {t} (Cameo 3 and later form)"
-            )),
+            [p, q, t] => Some(meaning::blade_offset_for_tool(*p, *q, *t)),
             _ => None,
         };
     }
@@ -145,7 +143,7 @@ fn text_meaning(cmd: &[u8]) -> Option<String> {
     if let Some(rest) = s.strip_prefix('!') {
         return match args(rest)?.as_slice() {
             [v] => Some(meaning::speed(*v)),
-            [v, t] => Some(format!("speed {v}, tool {t} (Cameo 3 and later form)")),
+            [v, t] => Some(meaning::speed_for_tool(*v, *t)),
             _ => None,
         };
     }
@@ -178,16 +176,16 @@ fn text_meaning(cmd: &[u8]) -> Option<String> {
         return Some(format!("line type {}", one(rest)?));
     }
     if let Some(rest) = s.strip_prefix('J') {
-        return Some(format!(
-            "tool select {} (Cameo 3 and later only)",
-            one(rest)?
-        ));
+        return Some(meaning::tool_holder(one(rest)?));
     }
     if s.starts_with("TF") {
         return Some("auto blade depth (Cameo 3 and later only)".into());
     }
-    if s.starts_with("TG") {
-        return Some("mat type (Cameo 3 and later only)".into());
+    if let Some(rest) = s.strip_prefix("TG") {
+        return Some(meaning::mat_type(one(rest)?));
+    }
+    if let Some(rest) = s.strip_prefix("TJ") {
+        return Some(meaning::acceleration(one(rest)?));
     }
     if s.starts_with("BE") {
         return Some("binary draw (Cameo 4 and Portrait 3 only)".into());
@@ -257,6 +255,34 @@ mod tests {
         assert_eq!(decode(b"\xff\xfe\x03")[0].raw, "\\xff\\xfe");
         assert_eq!(decode(b"H")[0].meaning, "home (no ETX, not complete)");
         assert_eq!(decode(b"\x1b\x05")[0].meaning, "status query");
+    }
+
+    #[test]
+    fn mat_tool_and_acceleration_commands_are_explained() {
+        let d = decode(b"TG0\x03TG1\x03TG2\x03TG8\x03TG9\x03TG3\x03J1\x03TJ0\x03TJ3\x03TJ\x03");
+        let m: Vec<&str> = d.iter().map(|c| c.meaning.as_str()).collect();
+        assert_eq!(
+            m,
+            [
+                "mat type 0 (roll, no mat)",
+                "mat type 1 (mat 12x12 inches)",
+                "mat type 2 (mat 12x24 inches)",
+                "mat type 8 (mat 15x15 inches)",
+                "mat type 9 (mat 24x24 inches)",
+                "mat type 3 (unknown code)",
+                "tool holder 1",
+                "acceleration 0",
+                "acceleration 3",
+                "unknown",
+            ]
+        );
+    }
+
+    #[test]
+    fn bare_tg_j_and_tj_are_unknown() {
+        for raw in [&b"TG\x03"[..], b"J\x03", b"TJ\x03"] {
+            assert_eq!(decode(raw)[0].meaning, "unknown", "{raw:?}");
+        }
     }
 
     #[test]

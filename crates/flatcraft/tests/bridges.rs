@@ -1282,3 +1282,39 @@ fn the_stencil_card_offers_add_bridges_and_auto_bridges() {
     wait_until(&mut h, landing);
     assert_eq!(bridges(&s).len(), 8);
 }
+
+/// The bridges' accent fill on the canvas, counted in vertices.
+fn bridge_fill(h: &AppHarness) -> usize {
+    let fill = app(h).tokens.accent_prepare.gamma_multiply(0.35);
+    painted(h)
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Mesh(m) if m.vertices.iter().all(|x| x.color == fill) => {
+                Some(m.vertices.len())
+            }
+            _ => None,
+        })
+        .sum()
+}
+
+/// A hidden step hides its bridges like its other objects: no band, no
+/// point handles. Hiding the bridge's group did that already.
+#[test]
+fn a_hidden_step_hides_its_bridges() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    o_ring(&dir, &s, "stencil");
+    let b = add_bridge(&s, &BENT, 2.0);
+    select(&s, &[b]);
+    let (mut h, _v) = rig(&dir, s.clone());
+    wait_until(&mut h, landing);
+    assert!(bridge_fill(&h) > 0, "the bridge is drawn");
+    assert_eq!(round_handles(&h).len(), 3);
+    run(&s, "steps.show", json!({ "id": 1, "hidden": true }));
+    h.run_plan();
+    assert_eq!(bridge_fill(&h), 0, "a bridge of a hidden step is drawn");
+    assert!(round_handles(&h).is_empty(), "a hidden bridge has handles");
+    run(&s, "steps.show", json!({ "id": 1, "hidden": false }));
+    h.run_plan();
+    assert!(bridge_fill(&h) > 0, "shown again");
+}

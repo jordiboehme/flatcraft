@@ -101,6 +101,32 @@ pub fn title(c: &Check) -> String {
     }
 }
 
+/// The line under the machine's name: the model, whether it is
+/// connected, and what stands in the way of a start.
+pub fn plug_line(c: &Check) -> String {
+    if c.test_machine {
+        return TEST_MACHINE_LINE.to_string();
+    }
+    let plug = if c.connected {
+        "connected"
+    } else {
+        "not connected"
+    };
+    match c.blocked.as_deref() {
+        None => format!("{}, {plug}", c.model),
+        Some(flatcraft_engine::jobs::usb::SENDING_ELSEWHERE) => {
+            format!("{}, {plug}, {SENDING_ELSEWHERE_WORDS}", c.model)
+        }
+        Some(_) => format!("{}, {plug}, {NEEDS_RESET_WORDS}", c.model),
+    }
+}
+
+/// The end of [`plug_line`] for a plotter that needs a reset.
+pub const NEEDS_RESET_WORDS: &str = "needs a reset";
+
+/// The end of [`plug_line`] while another FlatCraft sends to the plotter.
+pub const SENDING_ELSEWHERE_WORDS: &str = "another FlatCraft window is sending to it";
+
 /// The lead of `c`.
 pub fn lead(c: &Check) -> String {
     match &c.reason {
@@ -353,6 +379,7 @@ pub fn show(
         .about(open.job.0.wrapping_mul(1024) + c.step_index as u64)
         .primary(start_label(&c))
         .primary_hint(start_hint(&c))
+        .primary_blocked(c.blocked.clone())
         .cancel(NOT_NOW)
         .cancel_hint(NOT_NOW_HINT)
         // Enter and Escape are "Not now"; the start button takes a click,
@@ -400,13 +427,7 @@ pub fn show(
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
             {
-                let connected = if c.test_machine {
-                    TEST_MACHINE_LINE.to_string()
-                } else if c.connected {
-                    format!("{}, connected", c.model)
-                } else {
-                    format!("{}, not connected", c.model)
-                };
+                let connected = plug_line(&c);
                 let [machine, mat, material, tool] = ticked;
                 line(
                     ui,
@@ -415,7 +436,21 @@ pub fn show(
                     "Machine",
                     &c.machine,
                     Some(&connected),
-                    |_| {},
+                    |ui| {
+                        // A model nobody has cut with in FlatCraft yet.
+                        if c.untested {
+                            use super::devices::{UNTESTED, UNTESTED_CARD};
+                            let r = ui.add(
+                                egui::Label::new(
+                                    RichText::new(UNTESTED)
+                                        .font(metrics::caption())
+                                        .color(t.warn_text),
+                                )
+                                .sense(egui::Sense::hover()),
+                            );
+                            card(&r, UNTESTED, UNTESTED_CARD, None, false);
+                        }
+                    },
                 );
                 let stays = c.mat_stays_loaded.then_some(MAT_STAYS);
                 line(ui, t, mat, "Mat", &c.mat, stays, |ui| {
@@ -487,6 +522,56 @@ fn check_of(runner: &JobRunner, id: JobId, c: Check) -> StartCheck {
 }
 
 impl super::FlatCraftApp {
+    /// What stands in the way of starting job `job` now, by the reset
+    /// marks as this window knows them (they follow the file at every
+    /// poll): its machine's own, and one of another machine that may reach
+    /// the same plotter. So a mark cleared while the check is open gives
+    /// Start back. Never call it while holding the session lock.
+    fn start_blocked(&self, job: JobId) -> Option<String> {
+        use flatcraft_engine::jobs::usb::{NEEDS_RESET, SENDING_ELSEWHERE, needs_reset_of};
+        let runner = Arc::clone(&super::lock(&self.session).jobs);
+        // Lock order: session, then the runner.
+        let machine = runner.get(job)?.machine;
+        let mine = |id: &flatcraft_engine::machines::MachineId| self.devices.sending.contains(id);
+        if self.devices.elsewhere.contains(&machine) {
+            return Some(SENDING_ELSEWHERE.to_string());
+        }
+        let s = super::lock(&self.session);
+        let m = s.machines.get(&machine)?;
+        if m.needs_reset && !mine(&m.id) {
+            return Some(NEEDS_RESET.to_string());
+        }
+        // Another machine with a mark that may reach the same plotter, as
+        // the runner asks it at the open.
+        let profile = s.profiles.plotter(&m.profile_id).ok()?;
+        let others: Vec<_> = s
+            .machines
+            .list
+            .iter()
+            .filter(|o| o.id != m.id && o.needs_reset && !mine(&o.id))
+            .map(|o| (o, s.profiles.plotter(&o.profile_id).ok()))
+            .collect();
+        if others.is_empty() {
+            return None;
+        }
+        // Lock order: session, then the watch. No listing runs here.
+        let watch = flatcraft_engine::devices::lock(&s.devices);
+        // A plotter that is not there now: the start says so itself.
+        let found = watch.plotter_for(m, &profile).ok()?;
+        let reaching: Vec<_> = others
+            .iter()
+            .filter(|(o, p)| watch.may_be_plotter_of(o, p.as_ref(), &found))
+            .map(|(o, _)| *o)
+            .collect();
+        if reaching
+            .iter()
+            .any(|o| self.devices.elsewhere.contains(&o.id))
+        {
+            return Some(SENDING_ELSEWHERE.to_string());
+        }
+        reaching.first().map(|o| needs_reset_of(&o.name))
+    }
+
     /// Opens the start check of the first job that waits at one, keeps
     /// the open one current, and drops it when its job no longer waits.
     /// One dialog at a time: while another dialog is open, the open check
@@ -595,9 +680,16 @@ impl super::FlatCraftApp {
         }
         let now = (self.clock)();
         let keyboard = super::lock(&self.session).prefs.keyboard_start;
+        let blocked = self
+            .ui
+            .start_check
+            .open
+            .as_ref()
+            .and_then(|o| self.start_blocked(o.job));
         let Some(open) = &mut self.ui.start_check.open else {
             return;
         };
+        open.check.blocked = blocked;
         let Some(answer) = show(ctx, open, &t, now, keyboard) else {
             return;
         };

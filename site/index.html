@@ -383,7 +383,7 @@
             <li><span class="step-num">02</span><div><h3>Kiss cut, weed, cut through.</h3><p>Kiss cut the stickers, weed them and put on transfer tape. Then cut a border around each one, through the backing.</p></div></li>
             <li><span class="step-num">03</span><div><h3>One shape, two steps.</h3><p>Project into step puts a live copy of a shape into another step. Move or resize the art, and its border follows. Detach it when it should go its own way.</p></div></li>
           </ol>
-          <p class="spot-note">The step you work on sits on top and the others fade back, so stacked shapes stay easy to grab. The Simulator plays the steps with a pause card between them: what you do by hand ("Turn the blade cap from 3 to 6.") and what FlatCraft changes on its own. On a plotter, the pause comes with USB cutting. Pit stop, tool swap, back in the race.</p>
+          <p class="spot-note">The step you work on sits on top and the others fade back, so stacked shapes stay easy to grab. The Simulator plays the steps with a pause card between them: what you do by hand ("Turn the blade cap from 3 to 6.") and what FlatCraft changes on its own. On a plotter, the start check stops between the steps and says the same. Pit stop, tool swap, back in the race.</p>
         </div>
         <figure class="shot">
           <picture>
@@ -444,13 +444,13 @@
         <div>
           <p class="eyebrow">AI agents / Model Context Protocol</p>
           <h2 id="agents-title">Let an agent prepare the job.</h2>
-          <p class="lead">FlatCraft has a built-in <a href="https://modelcontextprotocol.io">MCP</a> server. An agent can import, trace, arrange, pick the material and send the job to File Output or to your cutter's app, with the same commands you use.</p>
+          <p class="lead">FlatCraft has a built-in <a href="https://modelcontextprotocol.io">MCP</a> server. An agent can import, trace, arrange, pick the material and send the job to your plotter, to File Output or to your cutter's app, with the same commands you use.</p>
           <div class="btn-row">
             <a class="btn btn-ghost" href="https://github.com/jordiboehme/flatcraft#ai-agents-mcp">Set up an agent</a>
           </div>
           <div class="callout">
             <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#hand"/></svg>
-            <p>Agents are optional. FlatCraft works fine without one, and an agent can't change your preferences. When USB cutting comes, a real cut started by an agent will wait for your click. No HAL&nbsp;9000 moments.</p>
+            <p>Agents are optional. FlatCraft works fine without one, and an agent can't change your preferences. A real cut started by an agent waits for your click. No HAL&nbsp;9000 moments.</p>
           </div>
         </div>
         <div>
@@ -504,7 +504,7 @@
         <div class="spot-text">
           <p class="eyebrow">Machines and jobs</p>
           <h2 id="machines-title">Send it.<br>Keep <span class="nw">working.</span></h2>
-          <p>File Output and every export target is a machine with its own queue, like printers. Send a job and go on with the next design. The Machines panel shows what each machine is doing, from anywhere in the app.</p>
+          <p>Your plotter on USB, File Output and every export target is a machine with its own queue, like printers. Send a job and go on with the next design. The Machines panel shows what each machine is doing and whether your plotter is connected, from anywhere in the app.</p>
           <ol class="substeps">
             <li><span class="step-num">01</span><div><h3>Your plotter, even if FlatCraft can't drive it.</h3><p>Export machines write files for Cricut Design Space, Silhouette Studio Basic and ScanNCut.</p></div></li>
             <li><span class="step-num">02</span><div><h3>A queue that waits for you.</h3><p>A job that needs a folder waits until you pick one, or until you cancel it. Quitting with jobs asks first.</p></div></li>
@@ -514,7 +514,7 @@
         <figure class="shot">
           <picture>
             <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/machines-dark.png">
-            <img src="assets/shots/machines-light.png" width="1440" height="900" loading="lazy" alt="The Machines panel next to the Cut screen: File Output, which asks where to save each file, and a Cricut export machine, both ready for a job">
+            <img src="assets/shots/machines-light.png" width="1440" height="900" loading="lazy" alt="The Machines panel next to the Cut screen: a Cameo 2 on USB, connected and never used, File Output, which asks where to save each file, and a Cricut export machine, all ready for a job">
           </picture>
         </figure>
       </div>
@@ -735,7 +735,6 @@
         <div class="next">
           <h3>Next on the bench</h3>
           <ul>
-            <li>Cutting over USB, the Cameo 2 first</li>
             <li>A calibration and mat assistant</li>
             <li>A test cut assistant that finds your blade's real offset</li>
           </ul>
@@ -844,6 +843,7 @@
             </ol>
             <p class="note">FlatCraft needs libxkbcommon and OpenGL (Mesa), and the desktop's file chooser portal for Open and Save. Most desktops have them. On a minimal Debian or Ubuntu:</p>
             <pre><code>sudo apt install libxkbcommon-x11-0 libgl1 libegl1 xdg-desktop-portal-gtk</code></pre>
+            <p class="note">To cut over USB, Linux needs a udev rule that lets you use the plotter. FlatCraft shows the rule in the Machines panel while the plotter is not found: put it into <code>/etc/udev/rules.d/70-silhouette.rules</code>, run <code>sudo udevadm control --reload-rules</code>, then plug the plotter in again.</p>
           </article>
         </div>
 
@@ -851,6 +851,7 @@
           <h3>Works with</h3>
           <p>A project goes to any of your machines:</p>
           <ul>
+            <li><strong>Silhouette plotters over USB:</strong> FlatCraft drives them itself. The Cameo 2 is tested; the other models should work and say "Untested" until someone has cut with them.</li>
             <li><strong>Simulator:</strong> grades the cut before any material is lost.</li>
             <li><strong>File Output:</strong> the exact bytes for your plotter, plus a readable listing.</li>
             <li><strong>Cricut Design Space:</strong> an SVG, ready to upload.</li>

@@ -879,7 +879,13 @@ impl Limits {
     pub fn of(input: &JobInput) -> Self {
         let area = crate::commands::effective_media(&input.plotter, &input.job)
             .ok()
-            .and_then(|(m, _)| input.plotter.cutting_area(&m.id));
+            .and_then(|(m, _)| {
+                // The limit area: on a roll an object below the design is
+                // inside as long as the machine can feed that far.
+                input
+                    .plotter
+                    .cutting_area_for(&m.id, input.job.roll_width_mm)
+            });
         Self {
             area,
             tolerance_mm: input.plotter.flatten_tolerance_mm,

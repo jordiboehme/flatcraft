@@ -220,6 +220,8 @@ fn check(reason: CheckReason, tool: ToolLine) -> Check {
         machine: "Workbench test".into(),
         model: "Test machine".into(),
         connected: true,
+        blocked: None,
+        untested: false,
         test_machine: true,
         step_index: 0,
         step_count: 1,
@@ -536,7 +538,12 @@ fn not_now_keeps_the_job_waiting() {
     headless.lock().unwrap().has_ui = false;
     import_square(&headless);
     let machine = test_machine(&headless);
-    headless.lock().unwrap().prefs.allow_agent_cuts = true;
+    // The send gate reads the preference from the file.
+    headless
+        .lock()
+        .unwrap()
+        .update_prefs(|p| p.allow_agent_cuts = true)
+        .unwrap();
     let mut h2 = harness(&dir, headless.clone(), false);
     let r = flatcraft_engine::unlocked::execute(
         &headless,
@@ -880,6 +887,7 @@ impl flatcraft_device::Transport for InstantTransport {
         Ok(flatcraft_device::SendReport {
             files: Vec::new(),
             bytes_sent: job.bytes.len(),
+            end_confirmed: true,
         })
     }
 }

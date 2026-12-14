@@ -139,6 +139,7 @@ impl Transport for TestTransport {
         Ok(SendReport {
             files: vec![],
             bytes_sent: 0,
+            end_confirmed: true,
         })
     }
 }

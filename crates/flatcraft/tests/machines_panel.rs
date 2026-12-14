@@ -15,7 +15,7 @@ use common::{
     session,
 };
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::machines_panel as panel;
 use flatcraft::ui::{Workspace, metrics, start_check, toasts};
 use flatcraft_device::PresetInfo;
@@ -162,6 +162,7 @@ impl flatcraft_device::Transport for HeldTransport {
         Ok(flatcraft_device::SendReport {
             files: Vec::new(),
             bytes_sent: job.bytes.len(),
+            end_confirmed: true,
         })
     }
 }
@@ -891,6 +892,7 @@ fn the_outcome_question_waits_for_the_stop_question() {
     app_mut(&mut h).ui.machines.stop = Some(panel::StopAsk {
         job: id,
         name: job(&s, id).name,
+        plotter: false,
     });
     h.run_plan();
     assert!(h.query_by_label(&title).is_none());
@@ -1243,4 +1245,101 @@ fn turning_developer_off_keeps_a_queued_test_job_in_the_jobs_list() {
     );
     runner(&s).stop(running);
     runner(&s).cancel(queued);
+}
+
+/// A window whose session reaches one scripted Cameo 2 on USB (a fake
+/// finder, never the real ports), with a USB machine "Cameo" bound to it
+/// and a square on the mat. The first job write is held until `go` is
+/// sent.
+fn usb_window() -> (
+    tempfile::TempDir,
+    SharedSession,
+    AppHarness,
+    MachineId,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    use flatcraft_device::link::fake::{FakeEvent, FakeFinder};
+    use flatcraft_device::link::{Finder, Found};
+    let dir = tempfile::tempdir().unwrap();
+    let mut machines = Machines::seeded(None);
+    let info = PresetInfo {
+        id: "silhouette-cameo-2".into(),
+        name: "Cameo".into(),
+        system: true,
+        inherits: None,
+        simulator: false,
+        developer: false,
+        import_hint: None,
+    };
+    let machine = machines.add_with_serial(&info, false, Some("SER1".into()));
+    machines.save(dir.path()).unwrap();
+    let plotter = Found {
+        vid: 0x0b4d,
+        pid: 0x112b,
+        serial: Some("SER1".into()),
+        port: "usb-1".into(),
+    };
+    let finder = Arc::new(FakeFinder::new(vec![(
+        plotter,
+        vec![FakeEvent::status("0"), FakeEvent::status("0")],
+    )]));
+    let (inside_tx, inside_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(Some((inside_tx, go_rx)));
+    finder.on_write("usb-1", move |bytes| {
+        if bytes != [0x1b, 0x05]
+            && let Some((inside, go)) = held.lock().unwrap().take()
+        {
+            inside.send(()).unwrap();
+            go.recv().unwrap();
+        }
+    });
+    let profiles = flatcraft_device::ProfileStore::load(&dir.path().join("profiles")).unwrap();
+    let s: SharedSession = Arc::new(Mutex::new(flatcraft_engine::session::Session::with_finder(
+        profiles,
+        flatcraft_engine::prefs::Preferences::default(),
+        true,
+        dir.path().to_path_buf(),
+        finder as Arc<dyn Finder>,
+    )));
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    import_square(&s);
+    let h = harness_with(&dir, s.clone(), |a| a);
+    (dir, s, h, machine, inside_rx, go_tx)
+}
+
+#[test]
+fn pause_is_dimmed_for_a_usb_job() {
+    let (_d, s, mut h, machine, inside, go) = usb_window();
+    let id = send(&s, &machine, Origin::User);
+    runner(&s).wait_settled(id);
+    runner(&s).start(id, Origin::User, false).unwrap();
+    inside.recv().unwrap();
+    h.run_plan();
+    assert!(matches!(job(&s, id).state, JobState::Running { .. }));
+    open_panel(&mut h);
+    let pause = h.get_by_role_and_label(Role::Button, panel::PAUSE);
+    assert!(pause.accesskit_node().is_disabled(), "dimmed, still shown");
+    // Its card says why and what to do.
+    let before = h
+        .query_all_by_label_contains(flatcraft_engine::jobs::runner::PAUSE_WAITS)
+        .count();
+    h.get_by_role_and_label(Role::Button, panel::PAUSE).hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(flatcraft_engine::jobs::runner::PAUSE_WAITS)
+            .count()
+            > before,
+        "the card gives the reason"
+    );
+    // Stop stays offered.
+    assert!(
+        !h.get_by_role_and_label(Role::Button, panel::STOP)
+            .accesskit_node()
+            .is_disabled()
+    );
+    go.send(()).unwrap();
+    assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
 }

@@ -14,7 +14,7 @@ use flatcraft_core::transform::Transform;
 use flatcraft_device::gpgl::{
     CheckedJob, CutSettings, EmitError, EmitPath, EmittedJob, GeometryKind, emit_job,
 };
-use flatcraft_device::{KnifeCompensation, MediaKind, PlotterProfile, SendReport, TransportError};
+use flatcraft_device::{KnifeCompensation, PlotterProfile, SendReport, TransportError};
 use flatcraft_materials::MaterialProfile;
 use flatcraft_materials::facts::CornerModeSpec;
 use flatcraft_path::{
@@ -40,9 +40,6 @@ pub const DEFAULT_NAME: &str = "flatcraft-job";
 
 /// Longest job name, in characters.
 pub const MAX_NAME_LEN: usize = 100;
-
-/// Refusal of every USB send: cutting over USB does not exist yet.
-pub const USB_NOT_AVAILABLE: &str = "FlatCraft cannot cut over USB yet. To cut today, add your cutter's own app under Machine. Or play the job on the Simulator.";
 
 /// Result of the last job build.
 #[derive(Debug, Clone, PartialEq)]
@@ -361,6 +358,7 @@ fn emit_error(e: EmitError) -> CommandError {
         EmitError::OutOfRange { .. }
         | EmitError::CoordinateOutOfRange { .. }
         | EmitError::UnknownMedia { .. }
+        | EmitError::NoMatCode { .. }
         | EmitError::EmptyJob => CommandError::Refused(text),
         EmitError::CompensationMismatch { profile, geometry } => {
             let fix = if geometry == GeometryKind::HostCalibration.describe() {
@@ -1602,7 +1600,7 @@ pub(crate) fn pipeline_settings(
         // The alignment stroke is not set yet.
         alignment_stroke: None,
         // Without a mat the feed motor moves the sheet: cut it in bands.
-        monotonic_feed: media.kind == MediaKind::NoMat,
+        monotonic_feed: media.is_roll(),
         // Half a plotter step: anything shorter moves no motor at all.
         min_cut_mm: 0.5 / plotter.units_per_mm,
         weed: job.primary().weed,
@@ -1657,6 +1655,30 @@ pub(crate) enum PlanUnits {
 }
 
 /// [`build_classified`], with host compensation planned for `units`.
+/// The sheet a job is planned on: the cutting area, and on a roll its used
+/// part (see [`crate::roll`]).
+pub(crate) fn plan_area(
+    input: &JobInput,
+    media: &flatcraft_device::Media,
+) -> Result<kurbo::Rect, CommandError> {
+    let limit = input
+        .plotter
+        .cutting_area_for(&media.id, input.job.roll_width_mm)
+        .ok_or_else(|| CommandError::Failed("the mat has no cutting area".into()))?;
+    if !media.is_roll() {
+        return Ok(limit);
+    }
+    let bottom = crate::roll::design_bottom(
+        input
+            .objects
+            .iter()
+            .filter(|o| o.visible && o.overflow_of.is_none())
+            .filter_map(|o| crate::report::object_bounds(input, o)),
+    );
+    let reach = crate::roll::weed_reach(&input.job);
+    Ok(crate::roll::used_area(limit, bottom.map(|b| b + reach)))
+}
+
 pub(crate) fn build_planned(input: &JobInput, units: PlanUnits) -> Result<JobResult, BuildFailure> {
     build_planned_with(input, units, |_| {})
 }
@@ -1679,9 +1701,7 @@ pub(crate) fn build_planned_with(
     let cut = input.cut_geometry();
     let (media, mat_warning) = crate::commands::effective_media(plotter, job)?;
     let media_id = media.id.clone();
-    let area = plotter
-        .cutting_area(&media_id)
-        .ok_or_else(|| CommandError::Failed("the mat has no cutting area".into()))?;
+    let area = plan_area(input, media)?;
     let names: std::collections::BTreeMap<ObjectId, &str> =
         objects.iter().map(|o| (o.id, o.name.as_str())).collect();
 
@@ -2579,6 +2599,7 @@ mod tests {
             bytes: b"FB1\x03H\x03".to_vec(),
             listing: vec![],
             collapsed: vec![],
+            dialect: flatcraft_device::GpglDialect::Cameo12,
         };
         let e = checked(bad).unwrap_err();
         assert!(matches!(e, CommandError::Failed(_)), "{e}");
@@ -2587,12 +2608,14 @@ mod tests {
             bytes: b"\x1b\x04".to_vec(),
             listing: vec![],
             collapsed: vec![],
+            dialect: flatcraft_device::GpglDialect::Cameo12,
         };
         assert!(checked(unterminated).is_err());
         let good = EmittedJob {
             bytes: b"\x1b\x04H\x03".to_vec(),
             listing: vec![],
             collapsed: vec![],
+            dialect: flatcraft_device::GpglDialect::Cameo12,
         };
         checked(good).unwrap();
     }

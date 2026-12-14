@@ -345,7 +345,8 @@ impl DocState {
     pub fn placed_bounds_all(&mut self, min_width: crate::cutgeom::Knife) -> Vec<Option<Rect>> {
         let cache = &mut self.bounds_cache;
         let objects = &self.document.objects;
-        cache.retain(|id, _| objects.iter().any(|o| o.id == *id));
+        let alive: std::collections::HashSet<_> = objects.iter().map(|o| o.id).collect();
+        cache.retain(|id, _| alive.contains(id));
         objects
             .iter()
             .map(|o| {
@@ -739,6 +740,11 @@ pub struct Session {
     /// The job runner: queues and workers per machine, outside the
     /// session lock. Scratch sessions share it.
     pub jobs: Arc<crate::jobs::JobRunner>,
+    /// The plotters connected over USB, shared with the job runner, which
+    /// lists and opens through it on its own threads. Never hold it while
+    /// holding the runner's state, and never during a listing or an open
+    /// ([`crate::devices::DeviceWatch::finder`]).
+    pub devices: Arc<Mutex<crate::devices::DeviceWatch>>,
     pub has_ui: bool,
     /// Directory of the preferences and user presets. Agents may not write here.
     pub config_dir: PathBuf,
@@ -877,7 +883,24 @@ impl Session {
         has_ui: bool,
         config_dir: PathBuf,
     ) -> Self {
+        let finder: Arc<dyn flatcraft_device::link::Finder> =
+            Arc::from(flatcraft_device::link::system_finder());
+        Self::with_finder(profiles, prefs, has_ui, config_dir, finder)
+    }
+
+    /// [`Session::new`] with the plotters `finder` lists and opens (tests
+    /// pass a fake; [`Session::new`] the real USB ports). Nothing is listed
+    /// before a USB job runs or [`Session::poll_devices`] is called.
+    pub fn with_finder(
+        profiles: ProfileStore,
+        prefs: Preferences,
+        has_ui: bool,
+        config_dir: PathBuf,
+        finder: Arc<dyn flatcraft_device::link::Finder>,
+    ) -> Self {
+        let devices = Arc::new(Mutex::new(crate::devices::DeviceWatch::shared(finder)));
         let arranged_profiles = profiles.revision();
+        let profiles_dir = profiles.user_dir().to_path_buf();
         let materials = crate::materials::MaterialsState::load(&config_dir);
         let mut s = Self {
             docs: Vec::new(),
@@ -886,9 +909,14 @@ impl Session {
             prefs,
             machines: Machines::load(&config_dir),
             jobs: crate::jobs::JobRunner::with_config_dir(
-                Box::new(crate::jobs::runner::DeviceTransports),
+                Box::new(crate::jobs::usb::PlotterTransports::new(
+                    Arc::clone(&devices),
+                    config_dir.clone(),
+                    profiles_dir,
+                )),
                 config_dir.clone(),
             ),
+            devices,
             has_ui,
             config_dir,
             last_agent_activity: None,
@@ -928,6 +956,7 @@ impl Session {
             prefs: self.prefs.clone(),
             machines: self.machines.clone(),
             jobs: Arc::clone(&self.jobs),
+            devices: Arc::clone(&self.devices),
             has_ui: self.has_ui,
             config_dir: self.config_dir.clone(),
             last_agent_activity: None,
@@ -1004,6 +1033,81 @@ impl Session {
     /// machines in this session's config dir.
     pub fn use_transports(&mut self, transports: Box<dyn crate::jobs::TransportFactory>) {
         self.jobs = crate::jobs::JobRunner::with_config_dir(transports, self.config_dir.clone());
+    }
+
+    /// Lists the connected plotters now and follows the reset marks
+    /// ([`Session::take_device_listing`]). The listing runs without
+    /// holding the watch, but under `&mut self`: a caller that holds the
+    /// session lock should list on its own (`self.devices` gives the
+    /// finder) and hand the listing to [`Session::take_device_listing`].
+    ///
+    /// No listing ever clears a mark: only the person does, in the window.
+    pub fn poll_devices(&mut self) {
+        let finder = crate::devices::lock(&self.devices).finder();
+        let listing = finder.try_find();
+        self.take_device_listing(listing);
+    }
+
+    /// Takes a listing of the connected plotters made before (the window
+    /// lists on a worker thread, without the session lock) and follows the
+    /// reset marks: the plotter of every machine marked "needs a reset" is
+    /// watched (also a mark saved before this session started), so the
+    /// window can say when it saw that plotter go away and come back
+    /// ([`crate::devices::DeviceWatch::seen_away_and_back`]). That never
+    /// clears a mark (Jordi, 2026-12-14): a re-plug of the cable looks the
+    /// same as a switch off and on, but does not reset a plotter on its own
+    /// power. The marks in [`Session::machines`] follow the file. A failed
+    /// listing changes nothing.
+    ///
+    /// Every call reads `machines.toml`: the runner, and another FlatCraft,
+    /// save the marks in the file only, so this session's copy cannot say
+    /// whether a mark is there to watch.
+    pub fn take_device_listing(
+        &mut self,
+        listing: Result<Vec<flatcraft_device::link::Found>, flatcraft_device::link::LinkError>,
+    ) {
+        use crate::devices::lock;
+        // The file and the profiles are read before the watch is taken:
+        // the watch is held for work in memory only (lock order: session,
+        // watch, runner).
+        let Ok(saved) = Machines::read(&self.config_dir) else {
+            // The marks cannot be read: the listing is still taken.
+            lock(&self.devices).take_listing(listing);
+            return;
+        };
+        let marked: Vec<(&crate::machines::Machine, flatcraft_device::PlotterProfile)> = saved
+            .list
+            .iter()
+            .filter(|m| m.needs_reset)
+            .filter_map(|m| {
+                let profile = self.profiles.plotter(&m.profile_id).ok()?;
+                (profile.id == m.profile_id).then_some((m, profile))
+            })
+            .collect();
+        {
+            let mut watch = lock(&self.devices);
+            if !watch.take_listing(listing) {
+                return;
+            }
+            for m in saved.list.iter().filter(|m| !m.needs_reset) {
+                watch.unwatch(&m.id);
+            }
+            for (m, profile) in &marked {
+                if !watch.is_watched(&m.id) {
+                    watch.watch_for_reset(m, profile);
+                }
+            }
+        }
+        // The window and machines.list read the marks from here: take the
+        // ones the runner saved.
+        let differs = saved.list.iter().any(|m| {
+            self.machines
+                .get(&m.id)
+                .is_some_and(|mine| mine.needs_reset != m.needs_reset)
+        });
+        if differs {
+            self.machines = saved;
+        }
     }
 
     /// The gate every save of this session passes, so two saves never

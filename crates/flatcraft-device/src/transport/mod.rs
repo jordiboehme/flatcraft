@@ -1,6 +1,7 @@
 //! Transports deliver an emitted job to a plotter or to files.
 
 pub mod file;
+pub mod machine;
 pub mod test_machine;
 
 use std::path::PathBuf;
@@ -11,13 +12,20 @@ use crate::bytelog::ByteLog;
 use crate::gpgl::{CheckedJob, SafetyError};
 
 pub use file::FileTransport;
+pub use machine::MachineTransport;
 pub use test_machine::{Clock, RealClock, TestTransport};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendReport {
     /// Files written, if the transport writes files.
     pub files: Vec<PathBuf>,
+    /// Job bytes that went out. Status questions do not count.
     pub bytes_sent: usize,
+    /// Whether the plotter said it was ready again after the job ended.
+    /// When `false`, the knife may still move: FlatCraft asks the person
+    /// whether the machine has stopped before it sends the next job.
+    /// Transports that do not drive a plotter set `true`.
+    pub end_confirmed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -28,8 +36,29 @@ pub enum TransportError {
     Io(String),
     #[error("{0}")]
     NotAvailable(String),
+    /// The person stopped the job, and the plotter may hold part of it
+    /// (or a transport that cannot tell): FlatCraft keeps it marked as
+    /// needing a reset.
     #[error("The job was stopped.")]
     Stopped,
+    /// The person stopped the job before any of it left, and nothing that
+    /// could stay in the plotter was sent (the driver's `needs_reset()` is
+    /// false): a plain stop, no reset is needed.
+    #[error("The job was stopped.")]
+    StoppedNothingSent,
+    /// The plotter may hold part of what was sent (job bytes, or a part of a
+    /// status question), so nothing more may go to it until it was turned
+    /// off and on. The text says why, as whole sentences that end with a
+    /// period; the shown message adds what to do.
+    #[error(
+        "{0} The plotter may hold part of what was sent, so turn it off and on before you send anything else."
+    )]
+    NeedsReset(String),
+    /// The plotter did not take the job, and nothing that could stay in the
+    /// plotter was sent: no job byte, and no part of a status question. The
+    /// text is for the person.
+    #[error("{0}")]
+    Refused(String),
 }
 
 /// What a transport does at a checkpoint.

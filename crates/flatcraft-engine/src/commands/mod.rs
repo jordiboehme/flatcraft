@@ -470,11 +470,16 @@ pub fn knife_of(s: &Session) -> Knife {
 /// plotter is unknown.
 pub fn knife_for(profiles: &flatcraft_device::ProfileStore, plotter_id: &str) -> Knife {
     match profiles.plotter(plotter_id) {
-        Ok(p) => Knife {
-            tolerance_mm: p.flatten_tolerance_mm,
-            min_width_mm: crate::report::min_width_mm(p.blade_offset_mm),
-        },
+        Ok(p) => knife_of_plotter(&p),
         Err(_) => Knife::default(),
+    }
+}
+
+/// The knife of `plotter`: its flatten tolerance and narrowest filled shape.
+pub fn knife_of_plotter(plotter: &PlotterProfile) -> Knife {
+    Knife {
+        tolerance_mm: plotter.flatten_tolerance_mm,
+        min_width_mm: crate::report::min_width_mm(plotter.blade_offset_mm),
     }
 }
 
@@ -609,14 +614,84 @@ pub(crate) fn normalize_deg(deg: f64) -> f64 {
 
 /// The cutting area of the active document's plotter and media (the
 /// plotter's first mat when the document's mat is gone, see
-/// [`effective_media`]).
+/// [`effective_media`]). On a roll it is the limit area: the job's roll
+/// width by the longest feed (see [`crate::roll`]). Placement and the
+/// "outside the cutting area" checks use it.
 pub(crate) fn cutting_area(s: &Session) -> Result<Rect, CommandError> {
     let job = &s.doc().document.job;
     let plotter = s.profiles.plotter(&job.plotter_id).map_err(profile_error)?;
     let (media, _) = effective_media(&plotter, job)?;
     plotter
-        .cutting_area(&media.id)
+        .cutting_area_for(&media.id, job.roll_width_mm)
         .ok_or_else(|| CommandError::Failed("the mat has no cutting area".into()))
+}
+
+/// True when the active document's media is a roll.
+pub(crate) fn on_roll(s: &Session) -> bool {
+    let job = &s.doc().document.job;
+    s.profiles
+        .plotter(&job.plotter_id)
+        .ok()
+        .and_then(|p| effective_media(&p, job).ok().map(|(m, _)| m.is_roll()))
+        .unwrap_or(false)
+}
+
+/// The used area: on a roll the part of [`cutting_area`] the design takes
+/// (see [`crate::roll::used_area`]), on a mat the cutting area itself.
+/// What is shown, planned and centred on.
+pub(crate) fn used_area(s: &mut Session) -> Result<Rect, CommandError> {
+    let limit = cutting_area(s)?;
+    if !on_roll(s) {
+        return Ok(limit);
+    }
+    let reach = crate::roll::weed_reach(&s.doc().document.job);
+    Ok(crate::roll::used_area(
+        limit,
+        design_bottom(s).map(|b| b + reach),
+    ))
+}
+
+/// On a roll, moves object `id` down so its top is not above the roll's
+/// top edge: something new centred on a short used length can be taller
+/// than it.
+pub(crate) fn onto_roll(s: &mut Session, id: ObjectId) {
+    if !on_roll(s) {
+        return;
+    }
+    let Ok(limit) = cutting_area(s) else {
+        return;
+    };
+    let knife = knife_of(s);
+    let doc = &mut s.doc_mut().document;
+    let Some(o) = doc.objects.iter_mut().find(|o| o.id == id) else {
+        return;
+    };
+    if let Some(b) = placed_bounds(o, knife)
+        && b.y0 < limit.y0
+    {
+        translate(o, Vec2::new(0.0, limit.y0 - b.y0));
+    }
+}
+
+/// The lowest point of the visible objects that are cut or drawn (not the
+/// ones waiting under a full Auto group).
+pub(crate) fn design_bottom(s: &mut Session) -> Option<f64> {
+    let knife = knife_of(s);
+    design_bottom_with(s, knife)
+}
+
+/// [`design_bottom`] with the knife `knife` (see [`knife_of`]).
+pub(crate) fn design_bottom_with(s: &mut Session, knife: Knife) -> Option<f64> {
+    let bounds = s.doc_mut().placed_bounds_all(knife);
+    let doc = &s.doc().document;
+    let waiting = doc.overflow_leaves();
+    crate::roll::design_bottom(
+        doc.objects
+            .iter()
+            .zip(bounds)
+            .filter(|(o, _)| crate::roll::counts(o, &waiting))
+            .filter_map(|(_, b)| b),
+    )
 }
 
 /// The mat a job uses: the document's mat, or the plotter's first mat when

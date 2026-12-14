@@ -1158,7 +1158,8 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                             dialect,
                             &[
                                 (GpglDialect::Cameo12, "Cameo 1 and 2"),
-                                (GpglDialect::Cameo3Plus, "Cameo 3 and later"),
+                                (GpglDialect::Cameo3Plus, "Cameo 3"),
+                                (GpglDialect::Cameo4Plus, "Cameo 4"),
                             ],
                         )
                     });
@@ -1524,6 +1525,7 @@ fn mats(
                     },
                     calibrated: false,
                     color: None,
+                    mat_code: None,
                 });
                 *selected = Some(id);
             }
@@ -1655,6 +1657,7 @@ fn mats(
             ui.end_row();
         }
     };
+    let grid_before = (m.grid.width_mm, m.grid.height_mm);
     // The drawing goes beside the fields when there is room, else under them.
     let layout = if ui.available_width() >= 540.0 {
         egui::Layout::left_to_right(egui::Align::Min)
@@ -1676,7 +1679,7 @@ fn mats(
                             ui,
                             "mat-kind",
                             &mut m.kind,
-                            &[(MediaKind::Mat, "Mat"), (MediaKind::NoMat, "No mat")],
+                            &[(MediaKind::Mat, "Mat"), (MediaKind::Roll, "Roll")],
                         )
                     });
                     f.row(
@@ -1727,6 +1730,12 @@ fn mats(
                         |ui| num(ui, true, &mut m.grid.height_mm, 2, NumKind::Length),
                     );
                     show_problem(ui, MediaField::GridHeight);
+                    // A mat code was set for the old grid size. A resized grid derives its
+                    // code again (or has none), never keeps a code that was meant for another
+                    // mat.
+                    if (m.grid.width_mm, m.grid.height_mm) != grid_before {
+                        m.mat_code = None;
+                    }
                     f.check(
                         ui,
                         "Calibrated",

@@ -211,6 +211,7 @@ impl flatcraft_device::Transport for HeldTransport {
         Ok(flatcraft_device::SendReport {
             files: Vec::new(),
             bytes_sent: job.bytes.len(),
+            end_confirmed: true,
         })
     }
 }
@@ -427,7 +428,7 @@ fn where_to_save_switches_between_ask_and_folder() {
 }
 
 #[test]
-fn usb_kind_is_dimmed_with_a_reason() {
+fn usb_group_lists_plotters_not_presets() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = window(&dir, &s);
@@ -440,19 +441,25 @@ fn usb_kind_is_dimmed_with_a_reason() {
     }
     assert!(h.query_by_label(manage::DEVELOPER).is_none());
     assert!(h.query_by_label("Test machine").is_none());
-    // The USB plotter is there, dimmed, and says why.
-    let usb = h.get_by_role_and_label(Role::Button, "Silhouette Cameo 2");
-    assert!(usb.accesskit_node().is_disabled());
-    usb.hover();
+    // The USB group lists the plotters plugged in, not the presets: with
+    // none (this window does not poll), it says so, dimmed, and what to
+    // do (tests/usb_machines.rs adds a plotter found on a fake bus).
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Silhouette Cameo 2")
+            .is_none()
+    );
+    let none = h.get_by_role_and_label(Role::Button, flatcraft::ui::devices::NO_PLOTTER_FOUND);
+    assert!(none.accesskit_node().is_disabled());
+    none.hover();
     h.run_plan();
     assert!(
-        h.query_all_by_label_contains(manage::USB_WHY)
+        h.query_all_by_label_contains("Plug the plotter in")
             .next()
             .is_some(),
-        "the card says why"
+        "the card says what to do"
     );
     let before = stored(&dir).len();
-    h.get_by_role_and_label(Role::Button, "Silhouette Cameo 2")
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::devices::NO_PLOTTER_FOUND)
         .click();
     h.run_plan();
     assert_eq!(stored(&dir).len(), before);

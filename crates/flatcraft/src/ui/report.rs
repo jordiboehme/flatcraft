@@ -365,7 +365,7 @@ fn beside_view(snap: &Snapshot, ids: &[u64]) -> Option<Option<(placement::Beside
         }
         objects.push((ObjectId(o.id), o.visible, b));
     }
-    let Some(area) = snap.area else {
+    let Some(area) = snap.placement_area() else {
         return Some(None);
     };
     let moving: Vec<ObjectId> = moving.into_iter().map(ObjectId).collect();

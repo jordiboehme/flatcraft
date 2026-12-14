@@ -633,6 +633,8 @@ fn add_result_is_refused_for_an_export_machine() {
         remembered: Remembered::default(),
         blade: None,
         new_blade_at: None,
+        serial: None,
+        needs_reset: false,
     });
     let r = AddedResult {
         material: PAPER.into(),
