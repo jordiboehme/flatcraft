@@ -131,21 +131,18 @@ impl DeviceWatch {
         }
     }
 
-    /// Starts watching the plotter of `m` for a switch off and on: by its
-    /// saved serial, else by the port of the one plotter connected now (with
-    /// none or several connected there is nothing to follow). Calling it again
-    /// starts over.
-    pub fn watch_for_reset(&mut self, m: &Machine) {
-        let who = match &m.serial {
-            Some(s) => Some(Who::Serial(s.clone())),
-            None => match self.found.as_slice() {
-                [one] => Some(Who::Port(one.port.clone())),
-                _ => None,
-            },
-        };
-        self.watched = who.map(|who| Watched {
+    /// Starts watching the plotter of `m` (whose profile is `profile`) for a
+    /// switch off and on. The plotter is the one [`DeviceWatch::plotter_for`]
+    /// picks, watched by its serial, or by its port when it reports none. When
+    /// no plotter can be picked (none, several, or the wrong serial) nothing is
+    /// watched. Calling it again starts over.
+    pub fn watch_for_reset(&mut self, m: &Machine, profile: &PlotterProfile) {
+        self.watched = self.plotter_for(m, profile).ok().map(|f| Watched {
             machine: m.id.clone(),
-            who,
+            who: match f.serial {
+                Some(s) => Who::Serial(s),
+                None => Who::Port(f.port),
+            },
             gone: false,
             back: false,
         });

@@ -229,11 +229,12 @@ fn serials_compare_ignoring_case() {
 
 #[test]
 fn away_and_back_is_seen() {
+    let p = profile("silhouette-cameo-2");
     let m = machine(Some("A"));
     let here = found(CAMEO2, Some("A"), "p1");
     let (mut w, f) = watch(std::slice::from_ref(&here));
     assert!(!w.seen_away_and_back(&m), "never watched");
-    w.watch_for_reset(&m);
+    w.watch_for_reset(&m, &p);
     w.poll();
     assert!(!w.seen_away_and_back(&m), "present, then present");
     f.set(vec![]);
@@ -246,7 +247,7 @@ fn away_and_back_is_seen() {
     w.poll();
     assert!(w.seen_away_and_back(&m), "present, gone, back");
     // Watching again starts over.
-    w.watch_for_reset(&m);
+    w.watch_for_reset(&m, &p);
     assert!(!w.seen_away_and_back(&m));
     w.poll();
     assert!(!w.seen_away_and_back(&m));
@@ -254,10 +255,11 @@ fn away_and_back_is_seen() {
 
 #[test]
 fn away_and_back_without_a_serial_follows_the_port() {
+    let p = profile("silhouette-cameo-2");
     let m = machine(None);
     let here = found(CAMEO2, None, "usb-1");
     let (mut w, f) = watch(std::slice::from_ref(&here));
-    w.watch_for_reset(&m);
+    w.watch_for_reset(&m, &p);
     f.set(vec![]);
     w.poll();
     f.set(vec![here]);
@@ -267,4 +269,21 @@ fn away_and_back_without_a_serial_follows_the_port() {
     let mut other = machine(None);
     other.id = MachineId("m-2".into());
     assert!(!w.seen_away_and_back(&other));
+}
+
+#[test]
+fn another_model_going_and_coming_is_not_the_plotter_of_the_machine() {
+    let p = profile("silhouette-cameo-2");
+    let m = machine(None);
+    let other = Found {
+        pid: 0x1121,
+        ..found(CAMEO2, None, "usb-9")
+    };
+    let (mut w, f) = watch(std::slice::from_ref(&other));
+    w.watch_for_reset(&m, &p);
+    f.set(vec![]);
+    w.poll();
+    f.set(vec![other]);
+    w.poll();
+    assert!(!w.seen_away_and_back(&m));
 }
