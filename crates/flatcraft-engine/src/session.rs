@@ -1037,8 +1037,9 @@ impl Session {
     /// plotter of every machine marked "needs a reset" is watched (also a
     /// mark saved before this session started, or one whose plotter was
     /// gone when the send failed), and a mark whose plotter was seen away
-    /// and back (switched off and on, or unplugged) is cleared. The window
-    /// calls it on a timer. The listing runs without holding the watch.
+    /// and back (switched off and on, or unplugged) is cleared. The marks
+    /// in [`Session::machines`] follow the file. The window calls it on a
+    /// timer. The listing runs without holding the watch.
     pub fn poll_devices(&mut self) {
         use crate::devices::lock;
         let finder = lock(&self.devices).finder();
@@ -1074,6 +1075,16 @@ impl Session {
         }
         drop(watch);
         if back.is_empty() {
+            // The window and machines.list read the marks from here: take
+            // the ones the runner saved.
+            let differs = saved.list.iter().any(|m| {
+                self.machines
+                    .get(&m.id)
+                    .is_some_and(|mine| mine.needs_reset != m.needs_reset)
+            });
+            if differs {
+                self.machines = saved;
+            }
             return;
         }
         let mut machines = saved;

@@ -383,8 +383,16 @@ fn away_and_back_clears_the_mark() {
     let id = r.send(Origin::User);
     r.start_and_finish(id);
     assert!(r.marked_on_disk());
+    assert!(
+        !r.s.machines.get(&r.machine).unwrap().needs_reset,
+        "not read yet"
+    );
     r.s.poll_devices();
     assert!(r.marked_on_disk(), "still there: not away yet");
+    assert!(
+        r.s.machines.get(&r.machine).unwrap().needs_reset,
+        "the session shows the mark the runner saved"
+    );
     r.finder.unplug(PORT);
     r.s.poll_devices();
     assert!(r.marked_on_disk(), "away, not back");
