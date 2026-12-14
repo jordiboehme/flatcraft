@@ -127,58 +127,59 @@ pub fn read_len_for(packet: usize) -> usize {
     MAX_WRITE.div_ceil(packet) * packet
 }
 
-/// Whether the count of bytes sent before a cancelled (timed out) write can
-/// be trusted. On Linux it is the URB's `actual_length` from the kernel. On
-/// macOS nusb passes on the length IOKit reports for an aborted transfer,
-/// and FlatCraft has no source that says it is exact, so a 0 there may hide
-/// bytes that left.
-pub const CANCEL_COUNT_TRUSTED: bool = cfg!(target_os = "linux");
+/// Whether the count of bytes sent by a failed write can be trusted. On
+/// Linux it is the URB's `actual_length` from the kernel. On macOS nusb
+/// takes every OUT count from the IOKit completion callback, and FlatCraft
+/// has no source that says it is exact for a failed transfer, so a 0 there
+/// may hide bytes that left.
+pub const COUNT_TRUSTED: bool = cfg!(target_os = "linux");
 
 /// The link error for a finished OUT transfer of `len` bytes, of which
-/// `actual` went out. A timeout ends as `Cancelled` with the bytes sent so
-/// far (nusb `Endpoint::transfer_blocking`). `Disconnected` is `Gone`; any
-/// other failure is `NothingSent` with 0 bytes out, else `MaybePartial`.
-/// A cancelled write with 0 bytes counted is `MaybePartial` when the count
-/// is not `cancel_count_trusted`: unknown is the unsafe side.
+/// `actual` were counted as sent. A timeout ends as `Cancelled` with the
+/// bytes sent so far (nusb `Endpoint::transfer_blocking`).
+/// - `Disconnected` is `Gone`.
+/// - Any other failure with bytes counted is `MaybePartial`.
+/// - With 0 counted it is `NothingSent` when `count_trusted`, else
+///   `MaybePartial`: an unknown count is the unsafe side.
+///
+/// The detail is a plain clause, without brackets, so it reads well inside
+/// the transport's "(...)".
 pub fn write_outcome(
     actual: usize,
     status: Result<(), TransferError>,
     len: usize,
-    cancel_count_trusted: bool,
+    count_trusted: bool,
 ) -> Result<(), LinkError> {
     let why = match status {
-        Err(TransferError::Cancelled) if actual == 0 && !cancel_count_trusted => {
-            return Err(LinkError::MaybePartial(format!(
-                "The plotter took no more data in time, and this system cannot tell how many of the {len} bytes left."
-            )));
-        }
         Ok(()) if actual >= len => return Ok(()),
-        Ok(()) => "The plotter took only part of the data".to_string(),
         Err(TransferError::Disconnected) => return Err(LinkError::Gone),
-        Err(TransferError::Cancelled) => "The plotter took no more data in time".to_string(),
-        Err(e) => format!("The USB transfer failed: {}", plain_detail(&e.to_string())),
+        Ok(()) => "the plotter took only part of the data".to_string(),
+        Err(TransferError::Cancelled) => "the plotter took no more data in time".to_string(),
+        Err(e) => plain_detail(&e.to_string()),
     };
-    if actual == 0 {
-        Err(LinkError::NothingSent(format!("{why}.")))
+    if actual > 0 {
+        Err(LinkError::MaybePartial(format!(
+            "{why}, after {actual} of {len} bytes"
+        )))
+    } else if count_trusted {
+        Err(LinkError::NothingSent(why))
     } else {
         Err(LinkError::MaybePartial(format!(
-            "{why}, after {actual} of {len} bytes."
+            "{why}, and this system cannot tell how many of the {len} bytes left"
         )))
     }
 }
 
 /// The result of a finished IN transfer that received `actual` bytes. A
-/// timeout ends as `Cancelled`; the bytes that came before it are kept.
+/// timeout ends as `Cancelled`; the bytes that came before it are kept. The
+/// detail of a failure is nusb's plain text.
 pub fn read_outcome(actual: usize, status: Result<(), TransferError>) -> Result<usize, LinkError> {
     match status {
         Ok(()) => Ok(actual),
         Err(_) if actual > 0 => Ok(actual),
         Err(TransferError::Cancelled) => Err(LinkError::Timeout),
         Err(TransferError::Disconnected) => Err(LinkError::Gone),
-        Err(e) => Err(LinkError::NothingSent(format!(
-            "Reading from the USB port failed: {}.",
-            plain_detail(&e.to_string())
-        ))),
+        Err(e) => Err(LinkError::NothingSent(plain_detail(&e.to_string()))),
     }
 }
 
@@ -214,15 +215,25 @@ pub fn open_error(kind: ErrorKind, detail: &str, linux: bool) -> LinkError {
     match kind {
         ErrorKind::Busy if linux => LinkError::Busy(detail.into()),
         ErrorKind::Busy => {
-            LinkError::Busy(format!("or another driver on this Mac holds it: {detail}"))
+            LinkError::Busy(format!("another driver on this Mac may hold it: {detail}"))
         }
         ErrorKind::PermissionDenied => LinkError::Denied(denied_detail(linux)),
         ErrorKind::Disconnected => LinkError::Gone,
         ErrorKind::NotFound => LinkError::NothingSent(format!(
-            "The plotter has no USB interface FlatCraft can use ({detail})."
+            "the plotter has no USB interface FlatCraft can use: {detail}"
         )),
-        _ => LinkError::NothingSent(format!("Opening the USB port failed ({detail}).")),
+        _ => LinkError::NothingSent(format!("opening the USB port failed: {detail}")),
     }
+}
+
+/// Whether `candidate`, found on the bus now, is the plotter `want` names:
+/// the same vendor, product and port, and the same serial number when
+/// `want` has one.
+pub fn same_plotter(want: &Found, candidate: &Found) -> bool {
+    candidate.vid == want.vid
+        && candidate.pid == want.pid
+        && candidate.port == want.port
+        && (want.serial.is_none() || candidate.serial == want.serial)
 }
 
 /// Moves up to `buf.len()` bytes from `stash` into `buf`.
@@ -277,7 +288,7 @@ impl Finder for NusbFinder {
             .map_err(|e| nusb_error(&e))?
             .find(|d| {
                 let f = found_of(d);
-                SILHOUETTE_VENDORS.contains(&f.vid) && f.vid == found.vid && f.port == found.port
+                SILHOUETTE_VENDORS.contains(&f.vid) && same_plotter(found, &f)
             })
             .ok_or(LinkError::Gone)?;
         Ok(Box::new(NusbLink::open(&info)?))
@@ -372,12 +383,7 @@ impl Link for NusbLink {
         let done = self
             .out
             .transfer_blocking(Buffer::from(bytes.to_vec()), timeout);
-        write_outcome(
-            done.actual_len,
-            done.status,
-            bytes.len(),
-            CANCEL_COUNT_TRUSTED,
-        )
+        write_outcome(done.actual_len, done.status, bytes.len(), COUNT_TRUSTED)
     }
 
     fn read(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize, LinkError> {
@@ -533,12 +539,24 @@ mod tests {
         // 0 bytes counted may still hide bytes that left.
         let e = write_outcome(0, Err(TransferError::Cancelled), 4096, false).unwrap_err();
         assert!(matches!(e, LinkError::MaybePartial(_)), "{e:?}");
-        // Other failures come through the normal completion, with an exact
-        // count, on every system.
-        let e = write_outcome(0, Err(TransferError::Fault), 4096, false).unwrap_err();
-        assert!(matches!(e, LinkError::NothingSent(_)), "{e:?}");
-        let e = write_outcome(0, Err(TransferError::Fault), 4096, true).unwrap_err();
-        assert!(matches!(e, LinkError::NothingSent(_)), "{e:?}");
+        // On macOS every OUT completion takes its count from the same IOKit
+        // callback, so no failure with 0 counted is trusted there.
+        for status in [
+            Err(TransferError::Fault),
+            Err(TransferError::Stall),
+            Err(TransferError::Unknown(5)),
+            Err(TransferError::InvalidArgument),
+            Ok(()),
+        ] {
+            let e = write_outcome(0, status, 4096, false).unwrap_err();
+            assert!(matches!(e, LinkError::MaybePartial(_)), "{status:?}: {e:?}");
+            let e = write_outcome(0, status, 4096, true).unwrap_err();
+            assert!(matches!(e, LinkError::NothingSent(_)), "{status:?}: {e:?}");
+        }
+        assert_eq!(
+            write_outcome(0, Err(TransferError::Disconnected), 9, false),
+            Err(LinkError::Gone)
+        );
         // A plotter that went away is Gone, sent or not.
         assert_eq!(
             write_outcome(0, Err(TransferError::Disconnected), 9, true),
@@ -577,10 +595,10 @@ mod tests {
             open_error(ErrorKind::Busy, "interface is busy (errno 16)", true),
             LinkError::Busy("interface is busy (errno 16)".into())
         );
-        let LinkError::Busy(mac) = open_error(ErrorKind::Busy, "exclusive access", false) else {
-            panic!("busy on a Mac is Busy");
-        };
-        assert!(mac.contains("another driver"), "{mac}");
+        assert_eq!(
+            open_error(ErrorKind::Busy, "exclusive access", false).to_string(),
+            "Another program is using the plotter. Close Silhouette Studio or the other FlatCraft window and try again. (another driver on this Mac may hold it: exclusive access)"
+        );
         assert_eq!(
             open_error(ErrorKind::Disconnected, "gone", true),
             LinkError::Gone
@@ -593,6 +611,69 @@ mod tests {
             let e = open_error(kind, "why", true);
             assert!(matches!(e, LinkError::NothingSent(_)), "{kind:?}: {e:?}");
             assert!(e.detail().contains("why"), "{e:?}");
+            assert!(!e.detail().contains('('), "no brackets: {e:?}");
+        }
+    }
+
+    fn found_at(pid: u16, serial: Option<&str>, port: &str) -> Found {
+        Found {
+            vid: 0x0b4d,
+            pid,
+            serial: serial.map(str::to_string),
+            port: port.into(),
+        }
+    }
+
+    #[test]
+    fn open_takes_only_the_same_plotter() {
+        let want = found_at(0x1121, Some("A1"), "20-1.3");
+        assert!(same_plotter(&want, &found_at(0x1121, Some("A1"), "20-1.3")));
+        assert!(!same_plotter(
+            &want,
+            &found_at(0x1121, Some("B2"), "20-1.3")
+        ));
+        assert!(!same_plotter(&want, &found_at(0x1121, None, "20-1.3")));
+        assert!(!same_plotter(
+            &want,
+            &found_at(0x1122, Some("A1"), "20-1.3")
+        ));
+        assert!(!same_plotter(
+            &want,
+            &found_at(0x1121, Some("A1"), "20-1.4")
+        ));
+        let mut other_vid = found_at(0x1121, Some("A1"), "20-1.3");
+        other_vid.vid = 0x3844;
+        assert!(!same_plotter(&want, &other_vid));
+        // Without a serial, vid, pid and port decide.
+        let want = found_at(0x1121, None, "20-1.3");
+        assert!(same_plotter(&want, &found_at(0x1121, Some("A1"), "20-1.3")));
+        assert!(same_plotter(&want, &found_at(0x1121, None, "20-1.3")));
+    }
+
+    #[test]
+    fn the_transport_texts_read_as_one_sentence() {
+        use crate::transport::machine::{read_failure, write_failure};
+        let e = read_outcome(0, Err(TransferError::Stall)).unwrap_err();
+        assert_eq!(
+            read_failure(&e),
+            "Reading the plotter's answer failed (endpoint stalled)."
+        );
+        let e = write_outcome(1, Err(TransferError::Stall), 2, true).unwrap_err();
+        assert_eq!(
+            write_failure(&e),
+            "The connection to the plotter failed while sending (endpoint stalled, after 1 of 2 bytes)."
+        );
+        let e = write_outcome(0, Err(TransferError::Cancelled), 9, false).unwrap_err();
+        assert_eq!(
+            write_failure(&e),
+            "The connection to the plotter failed while sending (the plotter took no more data in time, and this system cannot tell how many of the 9 bytes left)."
+        );
+        for e in [
+            write_outcome(0, Err(TransferError::Fault), 9, true).unwrap_err(),
+            read_outcome(0, Err(TransferError::Stall)).unwrap_err(),
+            open_error(ErrorKind::Other, "failed to open device, errno 5", true),
+        ] {
+            assert!(!e.detail().contains('('), "{e:?}");
         }
     }
 
@@ -671,8 +752,8 @@ mod tests {
     #[test]
     #[ignore = "needs a Silhouette plotter on USB"]
     fn a_connected_cameo_answers_status() {
-        use crate::driver::{DRAIN, DRAIN_READS_MAX, STATUS_ANSWER};
-        use crate::link::{drain, read_reply};
+        use crate::driver::{DRAIN, DRAIN_READS_MAX, STATUS_ANSWER, STILL_SENDING};
+        use crate::link::{Drained, drain, read_reply};
         use crate::transport::machine::WRITE_TIMEOUT;
 
         let finder = NusbFinder;
@@ -683,7 +764,12 @@ mod tests {
         println!("info: {:?}", link.info());
         assert!(link.info().max_write >= 256);
         assert!(link.info().can_read, "a Cameo 2 can answer");
-        drain(link.as_mut(), DRAIN, DRAIN_READS_MAX).expect("the input drains");
+        // As in the transport (R19): a plotter that keeps sending is never
+        // asked.
+        match drain(link.as_mut(), DRAIN, DRAIN_READS_MAX).expect("the input drains") {
+            Drained::Quiet(_) => {}
+            Drained::StillSending(_) => panic!("{STILL_SENDING} Nothing was sent."),
+        }
         link.write(b"\x1b\x05", WRITE_TIMEOUT)
             .expect("the status question goes out");
         let mut pending = Vec::new();

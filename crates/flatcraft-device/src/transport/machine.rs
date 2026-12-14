@@ -122,7 +122,7 @@ fn with_detail(base: &str, detail: &str) -> String {
 }
 
 /// Why the plotter may hold a part, after a write failed with `e`.
-fn write_failure(e: &LinkError) -> String {
+pub(crate) fn write_failure(e: &LinkError) -> String {
     match e {
         LinkError::Gone => GONE.into(),
         LinkError::Timeout => format!(
@@ -138,7 +138,7 @@ fn write_failure(e: &LinkError) -> String {
 
 /// Why the plotter may hold a part, after a drain or a reply read failed
 /// with `e`. The loop never passes a `Timeout` here: that is "no answer".
-fn read_failure(e: &LinkError) -> String {
+pub(crate) fn read_failure(e: &LinkError) -> String {
     if *e == LinkError::Gone {
         GONE.into()
     } else {
