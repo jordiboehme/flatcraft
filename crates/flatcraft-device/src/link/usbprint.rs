@@ -309,6 +309,29 @@ pub fn same_usbprint_plotter(want: &Found, candidate: &Found) -> bool {
     same_plotter_by(want, candidate, |a, b| a.eq_ignore_ascii_case(b))
 }
 
+/// The plotter the open goes on with: `want` as listed now. The open
+/// lists again before it writes the probe, so a plotter missing from that
+/// listing, or a listing that failed, sent nothing (`NothingSent`, not
+/// `Gone`, which would keep a reset mark). A refused access stays as it is.
+pub fn plotter_to_open(
+    want: &Found,
+    listing: Result<Vec<Found>, LinkError>,
+) -> Result<Found, LinkError> {
+    let gone = || {
+        LinkError::NothingSent(
+            "The plotter was not there any more when FlatCraft opened it.".into(),
+        )
+    };
+    match listing {
+        Ok(now) => now
+            .into_iter()
+            .find(|f| same_usbprint_plotter(want, f))
+            .ok_or_else(gone),
+        Err(e @ (LinkError::Denied(_) | LinkError::Busy(_))) => Err(e),
+        Err(_) => Err(gone()),
+    }
+}
+
 /// What the read loop does after one read: `Ok(Some(n))` got bytes,
 /// `Ok(None)` read again, `Err` stops. `expired`: the read's deadline has
 /// passed.
@@ -390,8 +413,8 @@ mod sys {
     use super::super::{Finder, Found, Link, LinkError, LinkInfo, take_from};
     use super::{
         CANCEL_WAIT, Finish, MAX_WRITE, PROBE, READ_LEN, Settle, USBPRINT_INTERFACE, code,
-        found_from_device_path, open_error, probe, read_step, same_usbprint_plotter, settle,
-        stuck_error, timeout_ms, windows_detail, write_outcome,
+        found_from_device_path, open_error, plotter_to_open, probe, read_step, settle, stuck_error,
+        timeout_ms, windows_detail, write_outcome,
     };
     use crate::driver::STATUS_ANSWER;
 
@@ -642,11 +665,8 @@ mod sys {
         /// path, case ignored as Windows does. Opening sends the probe of R22,
         /// nothing else.
         fn open(&self, found: &Found) -> Result<Box<dyn Link>, LinkError> {
-            let now = self
-                .try_find()?
-                .into_iter()
-                .find(|f| same_usbprint_plotter(found, f))
-                .ok_or(LinkError::Gone)?;
+            // Nothing is written yet: a missing plotter sent nothing.
+            let now = plotter_to_open(found, self.try_find())?;
             Ok(Box::new(UsbPrintLink::open(&now)?))
         }
 
@@ -854,6 +874,27 @@ mod tests {
             found_from_device_path(r"\\?\usb#x#vid_0b4d&pid_112b#{guid}"),
             None
         );
+    }
+
+    #[test]
+    fn a_plotter_missing_before_the_probe_is_nothing_sent() {
+        // The open lists again before it writes the probe: a plotter that is
+        // not there, or a listing that failed, sent nothing.
+        let want = found_from_device_path(CAMEO2).unwrap();
+        let upper = found_from_device_path(&CAMEO2.to_ascii_uppercase()).unwrap();
+        assert_eq!(plotter_to_open(&want, Ok(vec![upper.clone()])), Ok(upper));
+        assert!(matches!(
+            plotter_to_open(&want, Ok(Vec::new())),
+            Err(LinkError::NothingSent(_))
+        ));
+        assert!(matches!(
+            plotter_to_open(&want, Err(LinkError::Gone)),
+            Err(LinkError::NothingSent(_))
+        ));
+        assert!(matches!(
+            plotter_to_open(&want, Err(LinkError::Denied("no".into()))),
+            Err(LinkError::Denied(_))
+        ));
     }
 
     #[test]
