@@ -414,11 +414,21 @@ fn a_plotter_that_is_off_can_be_watched_by_its_saved_serial() {
     let m = machine(Some("A"));
     let (mut w, f) = watch(&[]);
     w.watch_for_reset(&m, &p);
+    assert!(w.is_watched(&m.id));
     w.poll();
     assert!(!w.seen_away_and_back(&m), "still off");
     f.set(vec![found(CAMEO2, Some("A"), "p1")]);
     w.poll();
-    assert!(w.seen_away_and_back(&m), "switched on");
+    assert!(
+        !w.seen_away_and_back(&m),
+        "only switched on: it was never seen away"
+    );
+    // Seen there, then away, then back: that counts.
+    f.set(vec![]);
+    w.poll();
+    f.set(vec![found(CAMEO2, Some("A"), "p1")]);
+    w.poll();
+    assert!(w.seen_away_and_back(&m), "seen away and back");
 }
 
 #[test]

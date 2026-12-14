@@ -1,6 +1,6 @@
 //! The window side of USB: a plotter found on USB is added in Manage
 //! machines, the Machines panel says whether it is connected and whether
-//! it needs a reset (with "I turned it off and on"), an untested model is
+//! it needs a reset (with "I turned it off and on again"), an untested model is
 //! marked, and Pause and Stop say that the plotter may go on for a moment.
 //!
 //! Every session here lists plotters through a `FakeFinder`
@@ -567,6 +567,39 @@ fn needs_reset_shows_the_button_and_it_clears() {
             .next()
             .is_none()
     );
+}
+
+#[test]
+fn a_plotter_only_switched_on_is_not_away_and_back() {
+    // FlatCraft starts with a mark while the plotter is off. Switching it
+    // on is no "away and back": FlatCraft never saw it go away.
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    bus.unplug("usb-1");
+    let (s, ids) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", Some("SER1"))]);
+    let mut all = Machines::read(dir.path()).unwrap();
+    all.mark_needs_reset(dir.path(), &ids[0]).unwrap();
+    let (mut h, clock) = window(&dir, &s);
+    open_panel(&mut h);
+    next_poll(&mut h, &clock);
+    bus.plug_in("usb-1");
+    next_poll(&mut h, &clock);
+    next_poll(&mut h, &clock);
+    let line = |h: &AppHarness| {
+        h.query_all_by_label_contains(usb_ui::BACK_AGAIN)
+            .next()
+            .is_some()
+    };
+    assert!(!line(&h), "only switched on: FlatCraft never saw it away");
+    assert!(stored_one(dir.path(), &ids[0]).needs_reset);
+    // Now it really goes away and comes back while marked.
+    bus.unplug("usb-1");
+    next_poll(&mut h, &clock);
+    assert!(!line(&h), "away, not back yet");
+    bus.plug_in("usb-1");
+    next_poll(&mut h, &clock);
+    assert!(line(&h), "seen away and back");
+    assert!(stored_one(dir.path(), &ids[0]).needs_reset, "still marked");
 }
 
 #[test]

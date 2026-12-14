@@ -57,7 +57,7 @@ fn same_ids(f: &Found, (vid, pid): (u16, u16)) -> bool {
     }
 }
 
-/// How the plotter being watched for a reset is recognised.
+/// How the plotter being watched is recognised.
 #[derive(Debug, Clone)]
 enum Who {
     Serial(String),
@@ -71,7 +71,11 @@ struct Watched {
     /// The USB ids of the model: no other model is ever the watched plotter.
     ids: (u16, u16),
     who: Who,
-    /// A poll did not find the plotter.
+    /// The plotter was there at some point since the watch began: in the
+    /// listing then, at a later poll, or it is the plotter a send went to.
+    /// Only a plotter that was there can be seen going away.
+    seen: bool,
+    /// A poll did not find the plotter after it was there.
     gone: bool,
     /// A poll found it again after it was gone.
     back: bool,
@@ -173,7 +177,8 @@ impl DeviceWatch {
                 if w.gone {
                     w.back = true;
                 }
-            } else {
+                w.seen = true;
+            } else if w.seen {
                 w.gone = true;
                 w.back = false;
             }
@@ -216,13 +221,15 @@ impl DeviceWatch {
         }
     }
 
-    /// Starts watching the plotter of `m` (whose profile is `profile`) for a
-    /// switch off and on. Calling it again starts over for `m`; the watches
-    /// of other machines stay.
+    /// Starts watching the plotter of `m` (whose profile is `profile`) for
+    /// going away and coming back, for the window's hint (it never clears a
+    /// mark). Calling it again starts over for `m`; the watches of other
+    /// machines stay.
     ///
     /// - With a saved serial, the plotter with that serial is watched, also
-    ///   when it is not connected right now (it counts as gone, so switching
-    ///   it on is seen).
+    ///   when it is not connected right now. Only a plotter seen there can be
+    ///   seen going away: one that is only switched on later is no "away and
+    ///   back" until it went away again.
     /// - Without a saved serial, the plotter [`DeviceWatch::plotter_for`]
     ///   picks is watched, by its serial or, when it reports none, by its
     ///   port. When none can be picked (none, or several) nothing is watched
@@ -232,19 +239,28 @@ impl DeviceWatch {
     pub fn watch_for_reset(&mut self, m: &Machine, profile: &PlotterProfile) {
         debug_assert_eq!(profile.id, m.profile_id, "the profile of another machine");
         let picked = self.plotter_for(m, profile).ok();
-        self.watch(m, profile, picked.as_ref());
+        self.watch(m, profile, picked.as_ref(), false);
     }
 
     /// Like [`DeviceWatch::watch_for_reset`], for the plotter `plotter` the
     /// last send of `m` went to: without a saved serial that plotter is
     /// watched, by its serial or its port, also when the list no longer
-    /// holds it.
+    /// holds it. That plotter was there (the send reached it), so a list
+    /// that misses it counts as gone.
     pub fn watch_plotter(&mut self, m: &Machine, profile: &PlotterProfile, plotter: &Found) {
         debug_assert_eq!(profile.id, m.profile_id, "the profile of another machine");
-        self.watch(m, profile, Some(plotter));
+        self.watch(m, profile, Some(plotter), true);
     }
 
-    fn watch(&mut self, m: &Machine, profile: &PlotterProfile, plotter: Option<&Found>) {
+    /// `was_there`: the plotter is known to have been connected (a send
+    /// reached it), whatever the last listing says.
+    fn watch(
+        &mut self,
+        m: &Machine,
+        profile: &PlotterProfile,
+        plotter: Option<&Found>,
+        was_there: bool,
+    ) {
         self.unwatch(&m.id);
         let Some(ids) = ids_of(profile) else { return };
         let saved = m.serial.as_deref().filter(|s| !s.trim().is_empty());
@@ -261,10 +277,13 @@ impl DeviceWatch {
             machine: m.id.clone(),
             ids,
             who,
+            seen: false,
             gone: false,
             back: false,
         };
-        w.gone = !self.found.iter().any(|f| w.is(f));
+        let here = self.found.iter().any(|f| w.is(f));
+        w.seen = here || was_there;
+        w.gone = !here && was_there;
         self.watched.push(w);
     }
 
@@ -320,13 +339,17 @@ impl DeviceWatch {
         self.watched.retain(|w| &w.machine != id);
     }
 
-    /// True while the plotter of the machine `id` is watched for a reset.
+    /// True while the plotter of the machine `id` is watched (the machine
+    /// has a reset mark; the watch serves the window's hint only).
     pub fn is_watched(&self, id: &MachineId) -> bool {
         self.watched.iter().any(|w| &w.machine == id)
     }
 
-    /// True if, since `watch_for_reset(m)`, a poll missed the plotter and a
-    /// later poll found it again. False for a machine never watched.
+    /// True if, since the watch of `m` began ([`DeviceWatch::watch_for_reset`]
+    /// or [`DeviceWatch::watch_plotter`]), the plotter was there, a poll
+    /// missed it and a later poll found it again. A plotter that was off
+    /// when the watch began and was only switched on does not count. False
+    /// for a machine never watched. It never clears a mark.
     pub fn seen_away_and_back(&self, m: &Machine) -> bool {
         self.watched.iter().any(|w| w.machine == m.id && w.back)
     }
