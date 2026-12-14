@@ -337,22 +337,12 @@ impl Machines {
         })
     }
 
-    /// Writes the machines crash-safely. A file there that does not parse
-    /// is copied to `machines.toml.bak` first, so a hand edit is not lost.
+    /// Writes the machines crash-safely, over whatever file is there. The
+    /// app writes only through [`Machines::update`], which never writes
+    /// over a file it cannot read; tests call this to set up a config dir.
     pub fn save(&self, config_dir: &Path) -> io::Result<()> {
         std::fs::create_dir_all(config_dir)?;
         let path = config_dir.join(FILE_NAME);
-        if let Ok(text) = std::fs::read_to_string(&path)
-            && toml::from_str::<Machines>(&text).is_err()
-        {
-            let backup = config_dir.join(format!("{FILE_NAME}.bak"));
-            eprintln!(
-                "warning: {} was broken. FlatCraft keeps a copy as {} and writes a new one.",
-                path.display(),
-                backup.display()
-            );
-            flatcraft_device::fsio::write_atomic(&backup, text.as_bytes())?;
-        }
         let text = toml::to_string_pretty(self).map_err(io::Error::other)?;
         flatcraft_device::fsio::write_atomic(&path, text.as_bytes())
     }
