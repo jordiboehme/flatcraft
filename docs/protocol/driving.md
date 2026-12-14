@@ -315,7 +315,9 @@ These are FlatCraft's texts. The vectors check the kind of result only, so the b
 
 | Case | Text |
 |---|---|
+| `NoMedia` | The plotter has no material loaded. Load the material. |
 | `NotReady` | The plotter is not ready. Check that the head is parked on the left. |
+| `NoAnswer` | The plotter did not answer, so nothing was sent. Check that it is switched on and connected, then try again. |
 | `Failed`, link error | The text of the link error, for example "The plotter is gone. Check the USB cable and the power switch, then connect again." |
 | `Failed`, no ready between chunks | The plotter did not get ready again within 2 minutes, so FlatCraft sent nothing more. |
 | `Failed`, a command too long for the link | One command of this job is longer than this connection can carry in one write, so nothing was sent. |

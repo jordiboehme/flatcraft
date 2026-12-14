@@ -134,6 +134,7 @@ impl Transport for FakeTransport {
                 .map(|f| f.join(format!("{name}.gpgl")))
                 .collect(),
             bytes_sent: job.bytes.len(),
+            end_confirmed: true,
         })
     }
 }

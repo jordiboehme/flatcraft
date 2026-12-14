@@ -24,6 +24,6 @@ pub use profile::{
 };
 pub use store::{PRESET_NOTES_FILE, PresetDiagnostic, PresetInfo, ProfileError, ProfileStore};
 pub use transport::{
-    Checkpoint, Clock, FileTransport, NoControl, RealClock, RunControl, SendReport, TestTransport,
-    Transport, TransportError,
+    Checkpoint, Clock, FileTransport, MachineTransport, NoControl, RealClock, RunControl,
+    SendReport, TestTransport, Transport, TransportError,
 };

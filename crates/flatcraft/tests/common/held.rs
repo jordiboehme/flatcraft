@@ -154,6 +154,7 @@ impl flatcraft_device::Transport for HeldTransport {
         Ok(flatcraft_device::SendReport {
             files: Vec::new(),
             bytes_sent: job.bytes.len(),
+            end_confirmed: true,
         })
     }
 }

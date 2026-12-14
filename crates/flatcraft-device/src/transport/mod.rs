@@ -1,6 +1,7 @@
 //! Transports deliver an emitted job to a plotter or to files.
 
 pub mod file;
+pub mod machine;
 pub mod test_machine;
 
 use std::path::PathBuf;
@@ -11,13 +12,20 @@ use crate::bytelog::ByteLog;
 use crate::gpgl::{CheckedJob, SafetyError};
 
 pub use file::FileTransport;
+pub use machine::MachineTransport;
 pub use test_machine::{Clock, RealClock, TestTransport};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendReport {
     /// Files written, if the transport writes files.
     pub files: Vec<PathBuf>,
+    /// Job bytes that went out. Status questions do not count.
     pub bytes_sent: usize,
+    /// Whether the plotter said it was ready again after the job ended.
+    /// When `false`, the knife may still move: FlatCraft asks the person
+    /// whether the machine has stopped before it sends the next job.
+    /// Transports that do not drive a plotter set `true`.
+    pub end_confirmed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -30,6 +38,15 @@ pub enum TransportError {
     NotAvailable(String),
     #[error("The job was stopped.")]
     Stopped,
+    /// Part of the job may have reached the plotter, so nothing more may be
+    /// sent to it until it was turned off and on.
+    #[error(
+        "{0} Part of the job may have reached the plotter, so turn the plotter off and on before you send anything else."
+    )]
+    NeedsReset(String),
+    /// The plotter could not take the job; nothing of the job was sent.
+    #[error("{0}")]
+    Refused(String),
 }
 
 /// What a transport does at a checkpoint.

@@ -452,6 +452,9 @@ fn reply(
         r.sent = Some(flatcraft_device::SendReport {
             files: view.files.clone(),
             bytes_sent: value["bytes_sent"].as_u64().unwrap_or(0) as usize,
+            // Only an instant (file) machine gets here, and a file
+            // transport always ends confirmed.
+            end_confirmed: true,
         });
         Arc::new(r)
     });

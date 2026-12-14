@@ -880,6 +880,7 @@ impl flatcraft_device::Transport for InstantTransport {
         Ok(flatcraft_device::SendReport {
             files: Vec::new(),
             bytes_sent: job.bytes.len(),
+            end_confirmed: true,
         })
     }
 }
