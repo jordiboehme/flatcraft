@@ -374,29 +374,39 @@ Do the items in order. Stop at the first surprise and write it down.
    - Expected: the reply is `0` (ready). Write down what you get if it is not.
    - Run the ignored test `cargo test -p flatcraft-device a_connected_cameo_answers_status -- --ignored`. It must pass.
    - Does the answer come inside 3 seconds? Time it. (This is the answer time the driver waits for.)
+   - gpgl.md section 8, question 1: write down the descriptors. Run `system_profiler SPUSBDataType` and note the product id (is it `0x112b`?), the endpoints and the `wMaxPacketSize` of each. Ask the plotter `FG` once (for example by a one-line test in a scratch program on the same link) and note the firmware string.
 2. Open, claim, write, read: is anything printed about the interface or a driver? Does a second run right after the first still work (the claim was let go)?
-3. Status during a move:
-   - Send the small square from FlatCraft (a Cameo 2 machine, the start check confirmed).
-   - While the head moves, run `usb_status` in a second terminal. Expected: it fails with a busy text, because FlatCraft holds the plotter. Write down what you see; the job must not be disturbed.
-   - Does the Cameo 2 answer a status question while it moves? (The job asks between the chunks on newer models only. For the Cameo 2 this tells us whether it ever could.)
-4. `H` without a mat: switch the plotter on with no mat or media loaded and send the job.
-   - Expected: FlatCraft says there is no media and sends nothing. The machine gets no reset mark.
-   - Then load media after the job started to wait: does the end `H` return the head home?
-5. The force limit: send a job with force 33 and then force 34 (set it by hand in the preset).
-   - Expected: 33 cuts. Write down what FlatCraft does with 34 (refuse or limit it).
+3. A second program while FlatCraft holds the plotter (a small item on its own): start a job and, while it is sending, run `usb_status` in a second terminal. Expected: it fails with the busy text. Write down what you see. The job must not be disturbed.
+4. Status during a move (driving.md section 7, "The end"):
+   - Send the small square from FlatCraft (a Cameo 2 machine, the start check confirmed) and let it end clean.
+   - Look at the next check card. Expected: no "Has the machine stopped?" line. FlatCraft asks that only when the plotter did not answer ready after the job's `H`.
+   - If the line does come, the Cameo 2 does not answer a status question while it moves. Write that down. It is not a defect: it is what the line is for.
+   - gpgl.md section 8, question 12: is a status of `4` ever real on the Cameo 2? Note every status reply you see in this item and in the next ones (`0` ready, `1` moving, `2` no media, `3` paused, `4` the state after a cancel, from one source).
+5. No media: switch the plotter on with no mat or media loaded and send the job.
+   - The Cameo 2 should answer status `2`. Expected: the job is refused with the no-media text, nothing is sent, and the machine gets no reset mark.
+   - Write down the exact status the plotter gives.
+6. `H` at the end (separate item): load media, send the small square and watch the end. Does `H` bring the head home, and does the plotter answer `0` after it?
+7. The force limit: send a job with force 33, then one with force 34 (set it by hand in the preset).
+   - Expected: 33 cuts. 34 is refused before anything is sent.
    - Does the plotter really cut harder at 33 than at 20 (a peel test)?
-6. `FY`: a job with "track enhancing" on and one off. Does the plotter move differently (the head sweeps the media first, or not)? Write down the difference. (FlatCraft sends `FY0` before the cut with track enhancing on, else nothing.)
-7. A stop in the middle:
-   - Start a long job (a grid of many small squares, so the job takes a while). While it cuts, press Stop in FlatCraft.
-   - Does the head stop? How many seconds does it keep cutting after the click? How many squares more?
-   - Expected: the plotter may go on for a while, FlatCraft says so and asks for a reset, and the machine shows "needs a reset".
-   - Switch the plotter off and on. Expected: the Machines panel clears the mark by itself within a few seconds.
-8. Unplug in the middle: start the job and pull the cable while it cuts.
-   - Expected: the job fails with the "unplugged or switched off" text, and the machine needs a reset.
-   - Plug in again: does the mark clear (the plotter was away and back)? Does a job work afterwards?
-9. Pause: with a job running, would Pause have been safe? Hold the knife and watch whether the Cameo 2 keeps the rest of the job in its own buffer. This decides if pause is offered for USB later. Do not enable it in the code on this evidence alone.
-10. Write timeout: send a job, then switch the plotter off while it receives (the buffer is full). On macOS a write that timed out is always taken as "maybe partly sent", even with 0 bytes counted. Does the system report a byte count for the aborted write? If it is exact, FlatCraft could say "nothing was sent" more often.
-11. Several plotters: with two Silhouette plotters plugged in, does the "Plotter" choice in Manage machines list both with their serials? Does a plotter without a serial show a number?
+8. The `FC` limit (gpgl.md section 8, question 4): cut the same small square with `FC0`, `FC18` and a high value such as `FC100` (raise the value by hand in the preset if needed).
+   - Write down whether the plotter takes each value (any error, any beep, any status other than `0` after the job).
+   - Write down how the corners change: sharper, rounder, or the same. Measure one corner of each square.
+   - What does 18 mean physically?
+9. `FY` (gpgl.md section 8, questions 9 and 10): the Cameo 2 dialect always sends `FY`: `FY1` with track enhancing off and `FY0` with it on. Cut the small square with track enhancing on and off.
+   - Does the plotter move differently (the head sweeps the media first, or not)? Write down the difference.
+   - Does Silhouette Studio change the same bytes when you turn track enhancing on and off? (That needs a capture, see Part 6.)
+10. A stop in the middle:
+    - Start a long job (a grid of many small squares, so the job takes a while). While it cuts, press Stop in FlatCraft.
+    - Does the head stop? How many seconds does it keep cutting after the click? How many squares more?
+    - Expected: the plotter may go on for a while, FlatCraft says so and asks for a reset, and the machine shows "needs a reset".
+    - Switch the plotter off and on. Expected: the Machines panel clears the mark by itself within a few seconds.
+11. Unplug in the middle: start the job and pull the cable while it cuts.
+    - Expected: the job fails with the "unplugged or switched off" text, and the machine needs a reset.
+    - Plug in again: does the mark clear (the plotter was away and back)? Does a job work afterwards?
+12. Pause: with a job running, would Pause have been safe? Hold the knife and watch whether the Cameo 2 keeps the rest of the job in its own buffer. This decides if pause is offered for USB later. Do not enable it in the code on this evidence alone.
+13. Write timeout: send a job, then switch the plotter off while it receives (the buffer is full). On macOS a write that timed out is always taken as "maybe partly sent", even with 0 bytes counted. Does the system report a byte count for the aborted write? If it is exact, FlatCraft could say "nothing was sent" more often.
+14. Several plotters: with two Silhouette plotters plugged in, does the "Plotter" choice in Manage machines list both with their serials? Does a plotter without a serial show a number?
 
 ### 10.2 Linux
 
@@ -411,8 +421,8 @@ Do the items in order. Stop at the first surprise and write it down.
    Put them into `/etc/udev/rules.d/70-silhouette.rules`, run `sudo udevadm control --reload-rules`, plug in again. Expected: no `sudo` needed after that.
 3. Run `usb_status` as in 10.1, item 1.
 4. The kernel `usblp` driver: after FlatCraft opened the plotter, is `usblp` detached and attached again when FlatCraft lets go? Check `dmesg` and `ls /dev/usb/lp*`. Does `usblp` print to the plotter by itself in between?
-5. The write timeout of 10.1, item 10: on Linux the kernel counts the bytes of an aborted transfer. Does it say 0 when nothing left?
-6. Repeat the stop and the unplug of 10.1, items 7 and 8.
+5. The write timeout of 10.1, item 13: on Linux the kernel counts the bytes of an aborted transfer. Does it say 0 when nothing left?
+6. Repeat the stop and the unplug of 10.1, items 10 and 11.
 
 ### 10.3 Windows
 
@@ -440,4 +450,4 @@ Do the items in order. Stop at the first surprise and write it down.
 
 - Everything as expected: tick the item and note the date.
 - A different answer: write it into `docs/protocol/gpgl.md` (open questions) or `docs/protocol/driving.md` with your source, and open an issue. Do not change the driver on a guess.
-- Pause (10.1, item 9) and Windows send-only (10.3, item 3) change what the 0.2.0 notes promise. Settle them before the release.
+- Pause (10.1, item 12) and Windows send-only (10.3, item 3) change what the 0.2.0 notes promise. Settle them before the release.
