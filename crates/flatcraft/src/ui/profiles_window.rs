@@ -1159,6 +1159,7 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                             &[
                                 (GpglDialect::Cameo12, "Cameo 1 and 2"),
                                 (GpglDialect::Cameo3Plus, "Cameo 3"),
+                                (GpglDialect::Cameo4Plus, "Cameo 4"),
                             ],
                         )
                     });

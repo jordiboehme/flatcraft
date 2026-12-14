@@ -14,6 +14,21 @@ pub mod usbprint;
 /// models) and Silhouette America (newer models).
 pub const SILHOUETTE_VENDORS: [u16; 2] = [0x0b4d, 0x3844];
 
+/// The udev rule that lets a signed-in person use a Silhouette plotter on
+/// Linux, one line per vendor. Here and not in the Linux link, so the
+/// window can show it on every system it is built for.
+pub fn udev_rule() -> String {
+    SILHOUETTE_VENDORS
+        .iter()
+        .map(|vid| {
+            format!(
+                r#"SUBSYSTEM=="usb", ATTRS{{idVendor}}=="{vid:04x}", MODE="0660", TAG+="uaccess""#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// How long one write may take (driving.md section 11, gpgl.md section 1).
 /// The status question gets the same time: while the plotter's buffer is
 /// full it holds back every write, and a question cut off by a timeout

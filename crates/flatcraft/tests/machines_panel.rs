@@ -892,6 +892,7 @@ fn the_outcome_question_waits_for_the_stop_question() {
     app_mut(&mut h).ui.machines.stop = Some(panel::StopAsk {
         job: id,
         name: job(&s, id).name,
+        plotter: false,
     });
     h.run_plan();
     assert!(h.query_by_label(&title).is_none());

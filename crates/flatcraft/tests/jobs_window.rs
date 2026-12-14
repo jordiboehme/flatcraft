@@ -667,6 +667,7 @@ fn rate_opens_the_outcome_dialog_for_that_job() {
     app_mut(&mut h).ui.machines.stop = Some(panel::StopAsk {
         job: JobId(999),
         name: "Elsewhere".into(),
+        plotter: false,
     });
     in_window(&h, Some(Role::Button), jw::RATE)[0].click();
     h.run_plan();
@@ -1090,6 +1091,7 @@ fn a_held_back_question_waits_for_manage_or_stop_with_the_list_behind() {
     app_mut(&mut h).ui.machines.stop = Some(panel::StopAsk {
         job: JobId(999),
         name: "Elsewhere".into(),
+        plotter: false,
     });
     app_mut(&mut h).ui.outcome_next.push_back(q);
     h.run_plan();

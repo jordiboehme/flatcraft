@@ -179,7 +179,10 @@ fn run_window(
                 .with_awake(flatcraft::awake::system())
                 // Copy and Cut give other apps the objects too. Only here:
                 // no test reaches the real clipboard.
-                .with_system_clipboard(flatcraft::ui::sysclip::NativeClipboard::default());
+                .with_system_clipboard(flatcraft::ui::sysclip::NativeClipboard::default())
+                // The plotters on USB are listed every two seconds, on a
+                // worker thread. Only here: no test lists the real ports.
+                .with_device_polling(flatcraft::ui::devices::Polling::Worker);
             // The folder picker of a machine without a folder starts here.
             if let Some(documents) = flatcraft_engine::prefs::documents_dir() {
                 app = app.with_documents_dir(documents);

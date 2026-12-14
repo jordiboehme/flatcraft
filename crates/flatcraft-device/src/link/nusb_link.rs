@@ -186,19 +186,7 @@ pub fn read_outcome(actual: usize, status: Result<(), TransferError>) -> Result<
     }
 }
 
-/// The udev rule that lets a signed-in person use a Silhouette plotter on
-/// Linux, one line per vendor.
-pub fn udev_rule() -> String {
-    SILHOUETTE_VENDORS
-        .iter()
-        .map(|vid| {
-            format!(
-                r#"SUBSYSTEM=="usb", ATTRS{{idVendor}}=="{vid:04x}", MODE="0660", TAG+="uaccess""#
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
+pub use super::udev_rule;
 
 /// The text for a refused access. On Linux: the udev rule to add. On a Mac:
 /// another driver holds the plotter.

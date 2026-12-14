@@ -1035,21 +1035,38 @@ impl Session {
         self.jobs = crate::jobs::JobRunner::with_config_dir(transports, self.config_dir.clone());
     }
 
-    /// Lists the connected plotters now and settles the reset marks: the
-    /// plotter of every machine marked "needs a reset" is watched (also a
-    /// mark saved before this session started, or one whose plotter was
-    /// gone when the send failed), and a mark whose plotter was seen away
-    /// and back (switched off and on, or unplugged) is cleared. The marks
-    /// in [`Session::machines`] follow the file. The listing runs without
-    /// holding the watch.
+    /// Lists the connected plotters now and settles the reset marks
+    /// ([`Session::take_device_listing`]). The listing runs without
+    /// holding the watch, but under `&mut self`: a caller that holds the
+    /// session lock should list on its own (`self.devices` gives the
+    /// finder) and hand the listing to [`Session::take_device_listing`].
     ///
-    /// The window will call it on a timer (Task 11). A headless session
-    /// never polls, so a mark set there clears only when a later job ends
-    /// cleanly (which the mark itself refuses) or the window clears it.
-    pub fn poll_devices(&mut self) {
-        use crate::devices::lock;
-        let finder = lock(&self.devices).finder();
+    /// A headless session never polls, so a mark set there clears only
+    /// when a later job ends cleanly (which the mark itself refuses) or
+    /// the window clears it.
+    pub fn poll_devices(&mut self) -> Vec<crate::machines::MachineId> {
+        let finder = crate::devices::lock(&self.devices).finder();
         let listing = finder.try_find();
+        self.take_device_listing(listing)
+    }
+
+    /// Takes a listing of the connected plotters made before (the window
+    /// lists on a worker thread, without the session lock) and settles the
+    /// reset marks: the plotter of every machine marked "needs a reset" is
+    /// watched (also a mark saved before this session started, or one
+    /// whose plotter was gone when the send failed), and a mark whose
+    /// plotter was seen away and back (switched off and on, unplugged, or
+    /// asleep and awake: they look the same) is cleared. The marks in
+    /// [`Session::machines`] follow the file. A failed listing changes
+    /// nothing.
+    ///
+    /// Returns the machines whose mark was cleared because their plotter
+    /// went away and came back.
+    pub fn take_device_listing(
+        &mut self,
+        listing: Result<Vec<flatcraft_device::link::Found>, flatcraft_device::link::LinkError>,
+    ) -> Vec<crate::machines::MachineId> {
+        use crate::devices::lock;
         // The file and the runner are read before the watch is taken: the
         // watch is held for work in memory only (lock order: session,
         // watch, runner).
@@ -1075,11 +1092,11 @@ impl Session {
         let mut watch = lock(&self.devices);
         if !watch.take_listing(listing) {
             // A failed listing says nothing about the plotters.
-            return;
+            return Vec::new();
         }
         // The marks as saved now: the runner sets them in the file.
         let Ok(saved) = &saved else {
-            return;
+            return Vec::new();
         };
         for m in saved.list.iter().filter(|m| !m.needs_reset) {
             watch.unwatch(&m.id);
@@ -1104,12 +1121,16 @@ impl Session {
             if differs {
                 self.machines = saved.clone();
             }
-            return;
+            return Vec::new();
         }
         let mut machines = saved.clone();
+        let mut cleared = Vec::new();
         for id in back {
             match machines.clear_reset(&self.config_dir, &id) {
-                Ok(()) => lock(&self.devices).unwatch(&id),
+                Ok(()) => {
+                    lock(&self.devices).unwatch(&id);
+                    cleared.push(id);
+                }
                 // The mark stays: the next poll tries again.
                 Err(e) => eprintln!("warning: cannot clear the reset mark: {e}"),
             }
@@ -1118,6 +1139,7 @@ impl Session {
         if let Ok(now) = Machines::read(&self.config_dir) {
             self.machines = now;
         }
+        cleared
     }
 
     /// The gate every save of this session passes, so two saves never

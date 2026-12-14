@@ -1,0 +1,441 @@
+//! Plotters over USB in the window: the poll that lists them about every
+//! [`POLL_EVERY`], and the texts the Machines panel, Manage machines and
+//! the start check show about them.
+//!
+//! The poll never blocks a frame and never lists under the session lock:
+//! the finder is taken from the session (a moment under the session lock
+//! and the device watch), the listing runs on a worker thread
+//! ([`Polling::Worker`]), and a later frame hands the result to
+//! `Session::take_device_listing` under the session lock. Only `main`
+//! turns polling on: a window that is not told to poll never lists USB.
+
+use std::collections::HashSet;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use flatcraft_device::link::{Found, LinkError};
+use flatcraft_engine::machines::MachineId;
+
+// ---------------------------------------------------------------- texts
+
+/// The mark of a plotter model nobody has cut with in FlatCraft yet.
+pub const UNTESTED: &str = "Untested";
+/// The card of [`UNTESTED`].
+pub const UNTESTED_CARD: &str = "Nobody has cut with this model in FlatCraft yet. It speaks the same language as the models we know, so it should work. Try a test cut first, and tell us how it went.";
+/// Why a Silhouette plotter of a model FlatCraft does not know cannot be
+/// added.
+pub const UNKNOWN_WHY: &str = "FlatCraft does not know this model yet.";
+
+/// The name of a Silhouette plotter of a model FlatCraft does not know.
+pub fn unknown_model(vid: u16, pid: u16) -> String {
+    format!("Unknown Silhouette ({vid:04x}:{pid:04x})")
+}
+
+/// The card of a plotter found on USB, to add it as a machine.
+pub fn add_card(name: &str) -> String {
+    format!(
+        "Adds the plotter that is plugged in now as a machine called {name}. FlatCraft remembers which plotter it is, so its jobs never go to another one. You can rename it."
+    )
+}
+
+/// Why a plotter found on USB is not offered: a machine of the list is
+/// that plotter already.
+pub fn already_added(name: &str) -> String {
+    format!("This plotter is in your list already, as {name}.")
+}
+
+/// The dimmed entry of "Plotter over USB" while no plotter is found.
+pub const NO_PLOTTER_FOUND: &str = "No plotter found";
+
+/// What to do when FlatCraft sees no plotter on USB. On Linux it adds the
+/// udev rule that lets a signed-in person use the plotter.
+pub fn not_connected_card(linux: bool) -> String {
+    let mut text = String::from(
+        "FlatCraft does not see this plotter on USB right now. Plug the plotter in and switch it on: FlatCraft looks every two seconds, and the dot turns green once it is there.",
+    );
+    if linux {
+        text.push_str(&format!(
+            " On Linux, a plotter that is plugged in can still be out of reach until a udev rule lets you use it. Put these lines into /etc/udev/rules.d/70-silhouette.rules:\n{}\nThen run \"sudo udevadm control --reload-rules\". Then plug the plotter in again.",
+            flatcraft_device::link::udev_rule()
+        ));
+    }
+    text
+}
+
+/// [`not_connected_card`] for this computer.
+pub fn not_connected_here() -> String {
+    not_connected_card(cfg!(target_os = "linux"))
+}
+
+/// The card of a plotter that is connected.
+pub const CONNECTED_CARD: &str = "The plotter is plugged in and switched on, and FlatCraft sees it on USB. A job sent now goes down the cable.";
+
+/// The button that clears the reset mark of a plotter.
+pub const RESET_BUTTON: &str = "I turned it off and on";
+/// The card of [`RESET_BUTTON`].
+pub const RESET_HINT: &str = "Click this once you have switched the plotter off and on again. A stopped or broken job can leave part of itself in the plotter, and switching it off empties that, so the next job starts clean. FlatCraft also notices on its own when the plotter goes away and comes back.";
+/// Why [`RESET_BUTTON`] is dimmed: a job of the machine holds the plotter.
+pub const RESET_BUSY: &str = "A job is going to this plotter right now. Wait until it ends, or stop it, and switch the plotter off and on after that.";
+/// The line of a machine whose reset mark went because FlatCraft saw its
+/// plotter go away and come back (that is all it can see: a plotter that
+/// was switched off and on looks the same as one that slept and woke up).
+pub const BACK_AGAIN: &str =
+    "FlatCraft saw the plotter go away and come back, so it no longer waits for a reset.";
+
+/// The message when the reset mark of `name` went on its own.
+pub fn back_again(name: &str) -> String {
+    format!(
+        "{name}: FlatCraft saw the plotter go away and come back, so it is ready for the next job."
+    )
+}
+
+/// The line the Stop question adds for a plotter over USB.
+pub const STOP_PLOTTER: &str = "The plotter may still cut for a moment.";
+
+/// Every text of this module and of the USB parts of the window, for the
+/// tests of the wording.
+pub fn texts() -> Vec<String> {
+    vec![
+        UNTESTED.into(),
+        UNTESTED_CARD.into(),
+        UNKNOWN_WHY.into(),
+        unknown_model(0x0b4d, 0x1234),
+        add_card("Silhouette Cameo 2"),
+        already_added("Cameo"),
+        NO_PLOTTER_FOUND.into(),
+        not_connected_card(true),
+        not_connected_card(false),
+        CONNECTED_CARD.into(),
+        RESET_BUTTON.into(),
+        RESET_HINT.into(),
+        RESET_BUSY.into(),
+        BACK_AGAIN.into(),
+        back_again("Cameo"),
+        STOP_PLOTTER.into(),
+        super::machines_panel::PAUSE_HINT.into(),
+        super::machines_panel::connected(None),
+        super::machines_panel::connected(Some("2 days ago")),
+        super::manage_machines::USB_WHY.into(),
+        super::debug::device_status(Some(&flatcraft_device::TransportSpec::Usb {
+            vid: 0x0b4d,
+            pid: 0x112b,
+        }))
+        .into(),
+        flatcraft_engine::jobs::usb::NEEDS_RESET.into(),
+        flatcraft_engine::jobs::usb::NOT_CONNECTED.into(),
+        flatcraft_engine::jobs::usb::SEVERAL.into(),
+        flatcraft_engine::jobs::runner::PAUSE_WAITS.into(),
+    ]
+}
+
+// ---------------------------------------------------------------- polling
+
+/// How often the window lists the plotters on USB.
+pub const POLL_EVERY: Duration = Duration::from_secs(2);
+
+/// Whether and how the window lists the plotters on USB.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Polling {
+    /// Never (the default: tests and the screenshots, unless they ask).
+    #[default]
+    Off,
+    /// On a worker thread, one listing at a time (`main`).
+    Worker,
+    /// On the frame thread, so a poll lands in the frame that asked for it
+    /// (tests, with a fake finder only).
+    Inline,
+}
+
+/// The window's state of the USB poll.
+#[derive(Debug, Default)]
+pub struct DevicePoll {
+    pub mode: Polling,
+    /// When the last listing started, by the window's clock.
+    pub(crate) last: Option<Instant>,
+    /// The listing that runs on the worker thread.
+    pub(crate) pending: Option<Receiver<Result<Vec<Found>, LinkError>>>,
+    /// List at the next frame (Manage machines opened).
+    pub(crate) soon: bool,
+    /// Manage machines was open at the last frame.
+    manage_open: bool,
+    /// The machines whose reset mark went because their plotter went away
+    /// and came back, for [`BACK_AGAIN`] until their next job.
+    pub back_again: HashSet<MachineId>,
+    /// The machines with a reset mark whose job holds the plotter now
+    /// (`JobRunner::sending_on`): their reset button is dimmed.
+    pub sending: HashSet<MachineId>,
+}
+
+impl DevicePoll {
+    /// Whether a listing is due at `now`.
+    pub(crate) fn due(&self, now: Instant) -> bool {
+        self.mode != Polling::Off
+            && self.pending.is_none()
+            && (self.soon
+                || self
+                    .last
+                    .is_none_or(|t| now.saturating_duration_since(t) >= POLL_EVERY))
+    }
+
+    /// The finished listing of the worker, if any. A worker that died
+    /// gives nothing, and the next poll starts a new one.
+    pub(crate) fn finished(&mut self) -> Option<Result<Vec<Found>, LinkError>> {
+        let rx = self.pending.as_ref()?;
+        match rx.try_recv() {
+            Ok(listing) => {
+                self.pending = None;
+                Some(listing)
+            }
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                self.pending = None;
+                None
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- app
+
+impl super::FlatCraftApp {
+    /// Runs the USB poll: takes a finished listing, starts the next one
+    /// when it is due, and notes which marked machines a job holds now.
+    /// Never call it while holding the session lock.
+    pub(crate) fn pump_devices(&mut self, ctx: &egui::Context) {
+        // The reset button waits while a job holds the plotter. The
+        // runner is asked with the session lock released.
+        let (runner, marked) = {
+            let s = super::lock(&self.session);
+            let marked: Vec<MachineId> = s
+                .machines
+                .list
+                .iter()
+                .filter(|m| m.needs_reset)
+                .map(|m| m.id.clone())
+                .collect();
+            (std::sync::Arc::clone(&s.jobs), marked)
+        };
+        self.devices.sending = marked
+            .into_iter()
+            .filter(|id| runner.sending_on(id))
+            .collect();
+        // "Away and back" is said until the machine has a job again.
+        if !self.devices.back_again.is_empty() {
+            let jobs = self.ui.machines.jobs();
+            self.devices
+                .back_again
+                .retain(|id| !jobs.iter().any(|j| &j.machine == id && j.state.is_active()));
+        }
+        // Manage machines lists what is plugged in now.
+        let manage = self.ui.manage.open;
+        if manage && !self.devices.manage_open {
+            self.devices.soon = true;
+        }
+        self.devices.manage_open = manage;
+        if let Some(listing) = self.devices.finished() {
+            self.take_listing(listing);
+        }
+        let now = (self.clock)();
+        if self.devices.due(now) {
+            self.devices.last = Some(now);
+            self.devices.soon = false;
+            // A moment under the session lock and the watch (lock order:
+            // session, watch); the listing itself runs without either.
+            let finder = {
+                let s = super::lock(&self.session);
+                flatcraft_engine::devices::lock(&s.devices).finder()
+            };
+            match self.devices.mode {
+                Polling::Inline => {
+                    let listing = finder.try_find();
+                    self.take_listing(listing);
+                }
+                Polling::Worker => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let repaint = ctx.clone();
+                    let started = std::thread::Builder::new()
+                        .name("flatcraft-usb-list".into())
+                        .spawn(move || {
+                            let _ = tx.send(finder.try_find());
+                            repaint.request_repaint();
+                        });
+                    // A thread that cannot start: the next poll tries again.
+                    if started.is_ok() {
+                        self.devices.pending = Some(rx);
+                    }
+                }
+                Polling::Off => {}
+            }
+        }
+        if self.devices.mode != Polling::Off {
+            ctx.request_repaint_after(POLL_EVERY);
+        }
+    }
+
+    /// Hands a listing to the session, which settles the reset marks, and
+    /// says which marks went because the plotter went away and came back.
+    fn take_listing(&mut self, listing: Result<Vec<Found>, LinkError>) {
+        let gone: Vec<(MachineId, String)> = {
+            let mut s = super::lock(&self.session);
+            let cleared = s.take_device_listing(listing);
+            cleared
+                .into_iter()
+                .map(|id| {
+                    let name = s
+                        .machines
+                        .get(&id)
+                        .map_or_else(String::new, |m| m.name.clone());
+                    (id, name)
+                })
+                .collect()
+        };
+        for (id, name) in gone {
+            self.devices.back_again.insert(id);
+            self.toast(super::Toast::info(back_again(&name)));
+        }
+    }
+
+    /// "I turned it off and on": clears the reset mark of machine `id`, in
+    /// the file and in the session, and stops watching its plotter. The
+    /// person's click only, never an agent's. Nothing while a job of the
+    /// machine holds the plotter. A mark that could not be cleared in the
+    /// file stays shown.
+    pub(crate) fn clear_reset_mark(&mut self, id: &MachineId) {
+        let runner = std::sync::Arc::clone(&super::lock(&self.session).jobs);
+        if runner.sending_on(id) {
+            self.toast(super::Toast::warning(RESET_BUSY));
+            return;
+        }
+        let failed = {
+            let mut s = super::lock(&self.session);
+            let dir = s.config_dir.clone();
+            let mut fresh = s.machines.clone();
+            match fresh.clear_reset(&dir, id) {
+                Ok(()) => {
+                    s.machines = fresh;
+                    flatcraft_engine::devices::lock(&s.devices).unwatch(id);
+                    None
+                }
+                Err(e) => {
+                    // As saved: a clear that was not written is not done.
+                    if let Ok(now) = flatcraft_engine::machines::Machines::read(&dir) {
+                        s.machines = now;
+                    }
+                    Some(e.to_string())
+                }
+            }
+        };
+        self.devices.back_again.remove(id);
+        if let Some(e) = failed {
+            self.toast(super::Toast::error(format!(
+                "FlatCraft could not store that the plotter was switched off and on, so it still waits for a reset: {e}"
+            )));
+        }
+    }
+}
+
+/// The system preset of the USB device `vid:pid`
+/// (`flatcraft_device::presets::preset_for`), remembered: the presets are
+/// built in, and the lists that ask are drawn every frame.
+pub(crate) fn preset_of(vid: u16, pid: u16) -> Option<&'static str> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock, PoisonError};
+    type Memo = Mutex<HashMap<(u16, u16), Option<&'static str>>>;
+    static MEMO: OnceLock<Memo> = OnceLock::new();
+    *MEMO
+        .get_or_init(Memo::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry((vid, pid))
+        .or_insert_with(|| flatcraft_device::presets::preset_for(vid, pid))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::{Arc, Mutex};
+
+    use flatcraft_device::link::{Finder, Found, Link, LinkError};
+
+    use super::Polling;
+    use crate::ui::{FlatCraftApp, lock};
+
+    /// A fake bus whose listing waits until the test lets it go, as a slow
+    /// USB listing would.
+    struct SlowBus {
+        go: Mutex<Receiver<()>>,
+        started: Mutex<Sender<()>>,
+    }
+
+    fn cameo() -> Found {
+        Found {
+            vid: 0x0b4d,
+            pid: 0x112b,
+            serial: Some("SLOW".into()),
+            port: "usb-slow".into(),
+        }
+    }
+
+    impl Finder for SlowBus {
+        fn find(&self) -> Vec<Found> {
+            self.started.lock().unwrap().send(()).unwrap();
+            self.go.lock().unwrap().recv().unwrap();
+            vec![cameo()]
+        }
+
+        fn open(&self, _: &Found) -> Result<Box<dyn Link>, LinkError> {
+            Err(LinkError::NothingSent(
+                "a listing test opens nothing".into(),
+            ))
+        }
+    }
+
+    #[test]
+    fn the_worker_lists_without_holding_up_a_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let profiles = flatcraft_device::ProfileStore::load(&dir.path().join("profiles")).unwrap();
+        flatcraft_engine::machines::Machines::seeded(None)
+            .save(dir.path())
+            .unwrap();
+        let (go, go_rx) = channel();
+        let (started_tx, started) = channel();
+        let bus = SlowBus {
+            go: Mutex::new(go_rx),
+            started: Mutex::new(started_tx),
+        };
+        let session = Arc::new(Mutex::new(flatcraft_engine::session::Session::with_finder(
+            profiles,
+            flatcraft_engine::prefs::Preferences::default(),
+            true,
+            dir.path().into(),
+            Arc::new(bus),
+        )));
+        let ctx = egui::Context::default();
+        let mut app = FlatCraftApp::new(&ctx, session.clone(), dir.path().into())
+            .with_device_polling(Polling::Worker);
+        // The frame starts the listing and goes on while it waits.
+        app.pump_devices(&ctx);
+        started.recv().unwrap();
+        assert!(app.devices.pending.is_some());
+        // The session is free meanwhile, and nothing was taken yet.
+        let found = |s: &flatcraft_mcp::SharedSession| {
+            flatcraft_engine::devices::lock(&lock(s).devices)
+                .found()
+                .to_vec()
+        };
+        assert!(found(&session).is_empty());
+        // Frames go on; no second listing starts while one runs.
+        app.pump_devices(&ctx);
+        app.pump_devices(&ctx);
+        assert!(started.try_recv().is_err());
+        go.send(()).unwrap();
+        let start = std::time::Instant::now();
+        while found(&session).is_empty() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.pump_devices(&ctx);
+        }
+        assert_eq!(found(&session), vec![cameo()]);
+        assert!(app.devices.pending.is_none());
+    }
+}

@@ -12,7 +12,10 @@
 //! job with its progress, its steps and Pause, Resume or Stop; the queue
 //! with Cancel; after a file job, the button that shows the file. A job
 //! that waits for the person offers the way back to its question: the
-//! start check, or the folder picker. Stop asks first.
+//! start check, or the folder picker. Stop asks first. A plotter over USB
+//! says whether it is connected (by the window's last poll, see
+//! [`super::devices`]), and one that needs a reset says so and offers
+//! "I turned it off and on".
 //!
 //! The jobs are read from the runner only when it changed
 //! ([`JobRunner::revision`]); a job that ended makes the window read
@@ -53,7 +56,8 @@ pub const MANAGE: &str = super::manage_machines::OPEN;
 const MANAGE_HINT: &str = super::manage_machines::OPEN_HINT;
 const ALL_JOBS_HINT: &str = "Opens the list of every job, also the ones that ended before this start of FlatCraft, with their files and ratings.";
 pub const PAUSE: &str = "Pause";
-const PAUSE_HINT: &str = "Holds the job at the next safe point, between two commands. The machine keeps the mat. Resume goes on from there.";
+/// The card of Pause.
+pub const PAUSE_HINT: &str = "Pause stops sending. The plotter still finishes what it already has, so the knife may move a little longer.";
 pub const RESUME: &str = "Resume";
 const RESUME_HINT: &str = "Goes on with the paused job. On a machine with a knife, the start check comes first, since the mat may have been touched.";
 pub const STOP: &str = "Stop";
@@ -86,8 +90,7 @@ const SHOW_HINT: &str =
 const SHOWS_WHY: &str = super::jobs_window::MISSING;
 /// The meta line of a job's machine that is no longer in the list.
 pub const GONE: &str = "This machine is no longer in your list. Its job can still be stopped.";
-const DOT_HINT: &str =
-    "Magenta: cutting. Amber: waiting for you. Green: ready. An empty ring: not connected.";
+const DOT_HINT: &str = "Magenta: cutting. Amber: waiting for you, also a plotter that needs a reset. Green: ready. An empty ring: not connected.";
 
 /// The indicator's name and text for `c`: the title while nothing is
 /// going on, else what cuts and what waits.
@@ -120,6 +123,15 @@ pub fn not_connected(last_used: Option<&str>) -> String {
     match last_used {
         Some(when) => format!("Not connected, last used {when}"),
         None => "Not connected, never used".to_string(),
+    }
+}
+
+/// The meta line of a plotter that is connected, with when it was used
+/// last.
+pub fn connected(last_used: Option<&str>) -> String {
+    match last_used {
+        Some(when) => format!("Connected, last used {when}"),
+        None => "Connected, never used".to_string(),
     }
 }
 
@@ -162,6 +174,8 @@ pub struct Counts {
 pub struct StopAsk {
     pub job: JobId,
     pub name: String,
+    /// The job goes to a plotter over USB, which may go on for a moment.
+    pub plotter: bool,
 }
 
 /// The Machines panel's state in the window.
@@ -250,6 +264,8 @@ enum Do {
     Reveal(PathBuf),
     Manage,
     AllJobs,
+    /// "I turned it off and on" for this machine.
+    Reset(MachineId),
 }
 
 /// What a button of a job asks for.
@@ -316,6 +332,48 @@ pub(crate) enum Status {
     Waiting,
     Ready,
     NotConnected,
+    /// A plotter over USB that waits for a switch off and on.
+    NeedsReset,
+}
+
+/// How a plotter over USB is, by the last poll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Plug {
+    Connected,
+    NotConnected,
+    /// Several plotters of its model and no saved serial.
+    Several,
+    /// It waits for a switch off and on.
+    NeedsReset,
+}
+
+impl Plug {
+    /// The plug of machine `m` (on `profile`) by the watch's last listing.
+    /// No listing runs here.
+    pub(crate) fn of(
+        watch: &flatcraft_engine::devices::DeviceWatch,
+        m: &Machine,
+        profile: &flatcraft_device::PlotterProfile,
+    ) -> Self {
+        use flatcraft_engine::devices::PlotterPick;
+        if m.needs_reset {
+            return Plug::NeedsReset;
+        }
+        match watch.plotter_for(m, profile) {
+            Ok(_) => Plug::Connected,
+            Err(PlotterPick::SeveralConnected) => Plug::Several,
+            Err(PlotterPick::NotConnected | PlotterPick::WrongSerial) => Plug::NotConnected,
+        }
+    }
+
+    /// The dot of a machine with this plug and no job.
+    pub(crate) fn status(self) -> Status {
+        match self {
+            Plug::Connected => Status::Ready,
+            Plug::NotConnected | Plug::Several => Status::NotConnected,
+            Plug::NeedsReset => Status::NeedsReset,
+        }
+    }
 }
 
 /// One machine as its card shows it.
@@ -325,6 +383,14 @@ struct Card {
     tag: String,
     meta: String,
     status: Status,
+    /// The card of the meta line: what "Connected" or "Not connected"
+    /// means and what to do.
+    meta_card: Option<(&'static str, String)>,
+    /// A plotter that waits for a reset: the reason the button is dimmed
+    /// (a job holds the plotter), or `None` when it can be pressed.
+    reset: Option<Option<&'static str>>,
+    /// Its reset mark went because the plotter went away and came back.
+    back_again: bool,
     /// The active jobs, oldest first: the first is the current one.
     jobs: Vec<JobView>,
     /// The file the machine's newest done job wrote, if that is its
@@ -358,6 +424,8 @@ fn ago(last_used: &str, now: std::time::SystemTime) -> Option<String> {
 fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
     let now = (app.wall_clock)();
     let s = lock(&app.session);
+    // Lock order: session, watch. Only the last listing is read here.
+    let watch = flatcraft_engine::devices::lock(&s.devices);
     let developer = s.prefs.developer;
     let mut out = Vec::new();
     let mut seen: HashSet<&MachineId> = HashSet::new();
@@ -380,12 +448,28 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
             .find(|j| !j.state.is_active())
             .filter(|j| j.state == JobState::Done)
             .and_then(|j| j.files.first().cloned());
+        // A job that holds the plotter keeps a mark of its own while it
+        // runs: the card shows the job, not a reset (Manage machines shows
+        // the dimmed button then).
+        let sending = app.devices.sending.contains(&m.id);
+        let plug = (kind == MachineKind::Usb).then(|| match Plug::of(&watch, m, &profile) {
+            Plug::NeedsReset if sending => Plug::Connected,
+            plug => plug,
+        });
+        let reset = (plug == Some(Plug::NeedsReset)).then_some(None);
+        let (meta, meta_card) = match plug {
+            Some(plug) => usb_meta(m, plug, now),
+            None => (meta(m, kind, &profile, &s.materials.data, now), None),
+        };
         out.push(Card {
             id: m.id.clone(),
             name: m.name.clone(),
             tag: tag(kind, &profile),
-            meta: meta(m, kind, &profile, &s.materials.data, now),
-            status: status_of(&active, kind == MachineKind::Usb),
+            meta,
+            status: status_of(&active, plug.map_or(Status::Ready, Plug::status)),
+            meta_card,
+            reset,
+            back_again: app.devices.back_again.contains(&m.id),
             jobs: active,
             file,
         });
@@ -406,7 +490,10 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
             name: active[0].machine_name.clone(),
             tag: String::new(),
             meta: GONE.to_string(),
-            status: status_of(&active, false),
+            status: status_of(&active, Status::Ready),
+            meta_card: None,
+            reset: None,
+            back_again: false,
             jobs: active,
             file: None,
         });
@@ -422,9 +509,9 @@ fn active_of(mine: &[&JobView]) -> Vec<JobView> {
         .collect()
 }
 
-/// The status of a machine with the jobs `active`; `usb` for a plotter
-/// that is not connected while it has no job.
-pub(crate) fn status_of(active: &[JobView], usb: bool) -> Status {
+/// The status of a machine with the jobs `active`; `idle` while it has no
+/// job that runs or waits (a plotter over USB: by its [`Plug`]).
+pub(crate) fn status_of(active: &[JobView], idle: Status) -> Status {
     if active
         .iter()
         .any(|j| matches!(j.state, JobState::Running { .. }))
@@ -435,15 +522,38 @@ pub(crate) fn status_of(active: &[JobView], usb: bool) -> Status {
         .any(|j| matches!(j.state, JobState::Waiting(_) | JobState::Paused { .. }))
     {
         Status::Waiting
-    } else if usb {
-        Status::NotConnected
     } else {
-        Status::Ready
+        idle
     }
 }
 
-/// The meta line of machine `m`: where a file machine saves, when a
-/// plotter was used last, what the test machine cut last.
+/// The meta line of a plotter over USB with the plug `plug`, and the card
+/// of the line: whether it is connected (and when it was used last), that
+/// it needs a reset, or that several of its model are connected.
+fn usb_meta(
+    m: &Machine,
+    plug: Plug,
+    now: std::time::SystemTime,
+) -> (String, Option<(&'static str, String)>) {
+    use flatcraft_engine::jobs::usb::{NEEDS_RESET, SEVERAL};
+    let last = m.remembered.last_used.as_deref().and_then(|w| ago(w, now));
+    match plug {
+        Plug::NeedsReset => (NEEDS_RESET.to_string(), None),
+        Plug::Several => (SEVERAL.to_string(), None),
+        Plug::Connected => (
+            connected(last.as_deref()),
+            Some(("Connected", super::devices::CONNECTED_CARD.to_string())),
+        ),
+        Plug::NotConnected => (
+            not_connected(last.as_deref()),
+            Some(("Not connected", super::devices::not_connected_here())),
+        ),
+    }
+}
+
+/// The meta line of machine `m` that is not a plotter over USB
+/// ([`usb_meta`]): where a file machine saves, what the test machine cut
+/// last.
 fn meta(
     m: &Machine,
     kind: MachineKind,
@@ -452,13 +562,7 @@ fn meta(
     now: std::time::SystemTime,
 ) -> String {
     match kind {
-        MachineKind::Usb => not_connected(
-            m.remembered
-                .last_used
-                .as_deref()
-                .and_then(|w| ago(w, now))
-                .as_deref(),
-        ),
+        MachineKind::Usb => usb_meta(m, Plug::NotConnected, now).0,
         MachineKind::File | MachineKind::Export => match &m.saving() {
             SaveTo::Ask => "Asks where to save each file".to_string(),
             SaveTo::Remember(None) => "Asks where to save at the first send".to_string(),
@@ -503,7 +607,7 @@ pub(crate) fn dot(ui: &mut Ui, t: &Tokens, status: Status) {
     let c = rect.center();
     let fill = match status {
         Status::Cutting => Some(t.accent_cut),
-        Status::Waiting => Some(t.warn),
+        Status::Waiting | Status::NeedsReset => Some(t.warn),
         Status::Ready => Some(t.ok),
         Status::NotConnected => None,
     };
@@ -521,6 +625,7 @@ pub(crate) fn dot(ui: &mut Ui, t: &Tokens, status: Status) {
         Status::Waiting => "Waiting for you",
         Status::Ready => "Ready",
         Status::NotConnected => "Not connected",
+        Status::NeedsReset => "Needs a reset",
     };
     card(&r, name, DOT_HINT, None, false);
 }
@@ -766,7 +871,35 @@ fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, ou
                     );
                 });
             });
-            ui.add(egui::Label::new(RichText::new(&c.meta).color(t.text_dim)).wrap());
+            let ink = if c.reset.is_some() {
+                t.warn_text
+            } else {
+                t.text_dim
+            };
+            let meta = ui.add(
+                egui::Label::new(RichText::new(&c.meta).color(ink))
+                    .wrap()
+                    .sense(egui::Sense::hover()),
+            );
+            if let Some((title, text)) = &c.meta_card {
+                card(&meta, title, text, None, false);
+            }
+            if c.back_again {
+                ui.add(
+                    egui::Label::new(RichText::new(super::devices::BACK_AGAIN).color(t.text_dim))
+                        .wrap(),
+                );
+            }
+            if let Some(why) = c.reset
+                && button(
+                    ui,
+                    super::devices::RESET_BUTTON,
+                    super::devices::RESET_HINT,
+                    why,
+                )
+            {
+                out.push(Do::Reset(c.id.clone()));
+            }
             match c.jobs.split_first() {
                 Some((head, rest)) => {
                     let tex = panel.thumb(ui.ctx(), head);
@@ -783,7 +916,7 @@ fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, ou
                         }
                     }
                 }
-                None if !dim => {
+                None if !dim && c.reset.is_none() => {
                     ui.label(RichText::new(NO_JOB).color(t.text_dim));
                 }
                 None => {}
@@ -964,6 +1097,7 @@ impl FlatCraftApp {
                     self.ui.machines.open = false;
                     self.ui.jobs.show();
                 }
+                Do::Reset(id) => self.clear_reset_mark(&id),
             }
         }
         ctx.request_repaint();
@@ -986,11 +1120,19 @@ impl FlatCraftApp {
             return;
         }
         let id = ask.job;
+        let plotter = {
+            let s = lock(&self.session);
+            s.machines
+                .get(&now.machine)
+                .and_then(|m| s.profiles.plotter(&m.profile_id).ok())
+                .is_some_and(|p| machines::kind(&p) == MachineKind::Usb)
+        };
         let ask_stop = |app: &mut Self| {
             if !super::dialog_open(app) {
                 app.ui.machines.stop = Some(StopAsk {
                     job: id,
                     name: now.name.clone(),
+                    plotter,
                 });
             }
         };
@@ -1032,10 +1174,14 @@ impl FlatCraftApp {
         }
         let t = self.tokens;
         // Enter and Escape keep going: only a click stops the job.
-        let answer = Dialog::new("flatcraft-stop-job", Kind::Warning, stop_title(&ask.name))
+        let mut dialog = Dialog::new("flatcraft-stop-job", Kind::Warning, stop_title(&ask.name))
             .about(ask.job.0)
             .safe_default()
-            .body(STOP_BODY)
+            .body(STOP_BODY);
+        if ask.plotter {
+            dialog = dialog.body(super::devices::STOP_PLOTTER);
+        }
+        let answer = dialog
             .primary(STOP_CONFIRM)
             .primary_hint(STOP_CONFIRM_HINT)
             .cancel(KEEP_GOING)

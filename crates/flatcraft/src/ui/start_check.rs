@@ -415,7 +415,21 @@ pub fn show(
                     "Machine",
                     &c.machine,
                     Some(&connected),
-                    |_| {},
+                    |ui| {
+                        // A model nobody has cut with in FlatCraft yet.
+                        if c.untested {
+                            use super::devices::{UNTESTED, UNTESTED_CARD};
+                            let r = ui.add(
+                                egui::Label::new(
+                                    RichText::new(UNTESTED)
+                                        .font(metrics::caption())
+                                        .color(t.warn_text),
+                                )
+                                .sense(egui::Sense::hover()),
+                            );
+                            card(&r, UNTESTED, UNTESTED_CARD, None, false);
+                        }
+                    },
                 );
                 let stays = c.mat_stays_loaded.then_some(MAT_STAYS);
                 line(ui, t, mat, "Mat", &c.mat, stays, |ui| {

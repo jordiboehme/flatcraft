@@ -220,6 +220,7 @@ fn check(reason: CheckReason, tool: ToolLine) -> Check {
         machine: "Workbench test".into(),
         model: "Test machine".into(),
         connected: true,
+        untested: false,
         test_machine: true,
         step_index: 0,
         step_count: 1,

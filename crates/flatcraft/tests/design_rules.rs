@@ -1311,8 +1311,6 @@ fn the_release_texts_say_what_is_true() {
         "{}",
         cut::READY_FILE
     );
-    let usb = flatcraft::ui::cut::USB_SOON;
-    assert!(usb.contains("your cutter's own app"), "{usb}");
     assert!(!cut::NO_PLOTTER.contains("plotter"), "{}", cut::NO_PLOTTER);
     assert!(
         !cut_bar::PICK_FIRST.contains("plotter"),
@@ -1345,7 +1343,6 @@ fn the_release_texts_say_what_is_true() {
         mat,
         device,
         cut::READY_FILE,
-        usb,
         cut::NO_PLOTTER,
         cut_bar::PICK_FIRST,
         cut_bar::ADD_CARD,

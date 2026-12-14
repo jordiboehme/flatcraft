@@ -27,8 +27,21 @@ use serde_json::json;
 pub type AppHarness = Harness<'static, Option<FlatCraftApp>>;
 
 /// A session on a tempdir config dir. Output never goes to the real
-/// Documents folder.
+/// Documents folder, and the plotters on USB are an empty fake bus: no
+/// window test lists or opens the real USB ports (a send to a USB machine
+/// lists them for its start check).
 pub fn session(dir: &tempfile::TempDir) -> SharedSession {
+    session_on(
+        dir,
+        Arc::new(flatcraft_device::link::fake::FakeFinder::new(Vec::new())),
+    )
+}
+
+/// [`session`] on the fake bus `bus`.
+pub fn session_on(
+    dir: &tempfile::TempDir,
+    bus: Arc<dyn flatcraft_device::link::Finder>,
+) -> SharedSession {
     let profiles = ProfileStore::load(&dir.path().join("profiles")).unwrap();
     // A send never makes the folder: it is there.
     std::fs::create_dir_all(dir.path().join("output")).unwrap();
@@ -55,11 +68,12 @@ pub fn session(dir: &tempfile::TempDir) -> SharedSession {
         panel_sections,
         ..Preferences::default()
     };
-    Arc::new(Mutex::new(Session::new(
+    Arc::new(Mutex::new(Session::with_finder(
         profiles,
         prefs,
         true,
         dir.path().to_path_buf(),
+        bus,
     )))
 }
 

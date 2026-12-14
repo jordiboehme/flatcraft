@@ -339,6 +339,10 @@ pub fn build(
         machine: machine.to_string(),
         model: job.profile.model.clone(),
         connected,
+        untested: matches!(
+            job.profile.transport,
+            flatcraft_device::TransportSpec::Usb { .. }
+        ) && !job.profile.tested,
         test_machine: job.profile.transport == flatcraft_device::TransportSpec::Test,
         step_index: i,
         step_count: job.steps.len(),

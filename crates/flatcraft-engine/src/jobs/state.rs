@@ -89,6 +89,9 @@ pub struct Check {
     /// it imitates).
     pub model: String,
     pub connected: bool,
+    /// A plotter over USB of a model nobody has cut with in FlatCraft yet
+    /// (its preset is not `tested`): the window marks it "Untested".
+    pub untested: bool,
     /// The developer's test machine: it moves nothing and is always ready.
     pub test_machine: bool,
     /// 0-based.

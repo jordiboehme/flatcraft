@@ -1,0 +1,681 @@
+//! The window side of USB: a plotter found on USB is added in Manage
+//! machines, the Machines panel says whether it is connected and whether
+//! it needs a reset (with "I turned it off and on"), an untested model is
+//! marked, and Pause and Stop say that the plotter may go on for a moment.
+//!
+//! Every session here lists plotters through a `FakeFinder`
+//! (`Session::with_finder`), never the real USB ports, and the window
+//! lists them on the frame thread (`Polling::Inline`), so a poll lands in
+//! the frame that asked for it.
+
+mod common;
+use common::RunPlan;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::{AppHarness, app, app_mut, harness_with, import_square};
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use flatcraft::ui::devices::{self as usb_ui, Polling};
+use flatcraft::ui::{machines_panel as panel, manage_machines as manage};
+use flatcraft_device::PresetInfo;
+use flatcraft_device::link::fake::{FakeEvent, FakeFinder};
+use flatcraft_device::link::{Finder, Found};
+use flatcraft_engine::jobs::JobId;
+use flatcraft_engine::jobs::state::JobState;
+use flatcraft_engine::machines::{Machine, MachineId, Machines};
+use flatcraft_engine::session::{Origin, Session};
+use flatcraft_mcp::SharedSession;
+use serde_json::{Value, json};
+
+// ---------------------------------------------------------------- helpers
+
+fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
+    s.lock()
+        .unwrap()
+        .execute(cmd, params, Origin::User)
+        .unwrap()
+}
+
+/// A plotter on the fake bus.
+fn plotter(pid: u16, serial: Option<&str>, port: &str) -> Found {
+    Found {
+        vid: 0x0b4d,
+        pid,
+        serial: serial.map(str::to_string),
+        port: port.into(),
+    }
+}
+
+const CAMEO_2: u16 = 0x112b;
+const CAMEO_4: u16 = 0x1137;
+
+/// A fake bus with `plotters`, each answering "ready" a few times.
+fn finder(plotters: Vec<Found>) -> Arc<FakeFinder> {
+    Arc::new(FakeFinder::new(
+        plotters
+            .into_iter()
+            .map(|f| (f, vec![FakeEvent::status("0"); 4]))
+            .collect(),
+    ))
+}
+
+/// A session on a tempdir that reaches the plotters of `bus` only, with
+/// File Output and the USB machines `usb` (preset id, name, serial).
+fn usb_session(
+    dir: &tempfile::TempDir,
+    bus: &Arc<FakeFinder>,
+    usb: &[(&str, &str, Option<&str>)],
+) -> (SharedSession, Vec<MachineId>) {
+    std::fs::create_dir_all(dir.path().join("output")).unwrap();
+    let mut machines = Machines::seeded(Some(dir.path().join("output")));
+    let ids = usb
+        .iter()
+        .map(|(preset, name, serial)| {
+            let info = PresetInfo {
+                id: (*preset).into(),
+                name: (*name).into(),
+                system: true,
+                inherits: None,
+                simulator: false,
+                developer: false,
+                import_hint: None,
+            };
+            machines.add_with_serial(&info, false, serial.map(str::to_string))
+        })
+        .collect();
+    machines.save(dir.path()).unwrap();
+    let profiles = flatcraft_device::ProfileStore::load(&dir.path().join("profiles")).unwrap();
+    let s = Session::with_finder(
+        profiles,
+        flatcraft_engine::prefs::Preferences::default(),
+        true,
+        dir.path().to_path_buf(),
+        Arc::clone(bus) as Arc<dyn Finder>,
+    );
+    (Arc::new(Mutex::new(s)), ids)
+}
+
+/// The window's clock, moved by hand.
+type Clock = Arc<Mutex<Instant>>;
+
+/// A window that polls the fake bus on the frame thread, on `clock`.
+fn window(dir: &tempfile::TempDir, s: &SharedSession) -> (AppHarness, Clock) {
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let c = clock.clone();
+    let mut h = harness_with(dir, s.clone(), move |a| {
+        a.with_clock(move || *c.lock().unwrap())
+            .with_device_polling(Polling::Inline)
+    });
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    h.run_plan();
+    (h, clock)
+}
+
+/// Moves the clock past the poll interval and lets the window poll.
+fn next_poll(h: &mut AppHarness, clock: &Clock) {
+    *clock.lock().unwrap() += usb_ui::POLL_EVERY + Duration::from_millis(1);
+    h.run_plan();
+    h.run_plan();
+}
+
+fn stored(dir: &Path) -> Vec<Machine> {
+    Machines::read(dir).unwrap().list
+}
+
+fn stored_one(dir: &Path, id: &MachineId) -> Machine {
+    stored(dir).into_iter().find(|m| &m.id == id).unwrap()
+}
+
+fn open_panel(h: &mut AppHarness) {
+    if !app(h).ui.machines.open {
+        app_mut(h).ui.machines.open = true;
+        h.run_plan();
+    }
+}
+
+fn open_manage(h: &mut AppHarness) {
+    app_mut(h).ui.manage.show();
+    h.run_plan();
+    h.run_plan();
+}
+
+fn open_add_menu(h: &mut AppHarness) {
+    h.get_by_label(manage::ADD).click();
+    h.run_plan();
+}
+
+/// Hovers the widget `label` (the first one: a card shown before repeats
+/// its label in its title) and says whether a card with `text` shows.
+fn card_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    // Away first, so the card of the widget hovered before goes.
+    h.input_mut()
+        .events
+        .push(egui::Event::PointerMoved(egui::pos2(1.0, 1.0)));
+    h.run_plan();
+    let before = h.query_all_by_label_contains(text).count();
+    h.query_all_by_label(label)
+        .next()
+        .unwrap_or_else(|| panic!("no {label}"))
+        .hover();
+    h.run_plan();
+    h.run_plan();
+    h.query_all_by_label_contains(text).count() > before
+}
+
+/// Steps frames until `done` holds; fails after 10 s.
+fn step_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> bool) {
+    let start = Instant::now();
+    while !done(h) {
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A send of the person's to `machine`. Returns the job.
+fn send(s: &SharedSession, machine: &MachineId) -> JobId {
+    let s2 = s.clone();
+    let m = machine.0.clone();
+    let r = std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(
+            &s2,
+            "job.send",
+            json!({ "machine_id": m }),
+            Origin::User,
+        )
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    JobId(r["job_id"].as_u64().unwrap())
+}
+
+fn runner(s: &SharedSession) -> Arc<flatcraft_engine::jobs::JobRunner> {
+    s.lock().unwrap().jobs.clone()
+}
+
+/// A session whose Cameo 2 machine "Cameo" (serial SER1) is on the bus,
+/// with a square on the mat and the first job write held until `go`.
+#[allow(clippy::type_complexity)]
+fn held_usb_job() -> (
+    tempfile::TempDir,
+    SharedSession,
+    AppHarness,
+    MachineId,
+    JobId,
+    std::sync::mpsc::Sender<()>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    let (inside_tx, inside_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(Some((inside_tx, go_rx)));
+    bus.on_write("usb-1", move |bytes| {
+        if bytes != [0x1b, 0x05]
+            && let Some((inside, go)) = held.lock().unwrap().take()
+        {
+            inside.send(()).unwrap();
+            go.recv().unwrap();
+        }
+    });
+    let (s, ids) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", Some("SER1"))]);
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    import_square(&s);
+    let (mut h, _clock) = window(&dir, &s);
+    let id = send(&s, &ids[0]);
+    runner(&s).wait_settled(id);
+    runner(&s).start(id, Origin::User, false).unwrap();
+    inside_rx.recv().unwrap();
+    h.run_plan();
+    (dir, s, h, ids[0].clone(), id, go_tx)
+}
+
+// ---------------------------------------------------------------- tests
+
+#[test]
+fn add_lists_the_connected_plotters() {
+    // Nothing on the bus: the group says what to do.
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(Vec::new());
+    let (s, _) = usb_session(&dir, &bus, &[]);
+    let (mut h, clock) = window(&dir, &s);
+    open_manage(&mut h);
+    open_add_menu(&mut h);
+    h.get_by_label(manage::USB);
+    let none = h.get_by_role_and_label(Role::Button, usb_ui::NO_PLOTTER_FOUND);
+    assert!(none.accesskit_node().is_disabled());
+    assert!(card_says(&mut h, usb_ui::NO_PLOTTER_FOUND, "Plug"));
+    // No preset is offered as a plotter over USB any more.
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Silhouette Cameo 2")
+            .is_none()
+    );
+    drop(h);
+    let _ = clock;
+
+    // A Cameo 2 on the bus: listed by its preset's name, and added with
+    // its serial.
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER9"), "usb-9")]);
+    let (s, _) = usb_session(&dir, &bus, &[]);
+    let (mut h, _clock) = window(&dir, &s);
+    open_manage(&mut h);
+    open_add_menu(&mut h);
+    let cameo = h.get_by_role_and_label(Role::Button, "Silhouette Cameo 2");
+    assert!(!cameo.accesskit_node().is_disabled());
+    assert!(h.query_by_label(usb_ui::NO_PLOTTER_FOUND).is_none());
+    let before = stored(dir.path()).len();
+    h.get_by_role_and_label(Role::Button, "Silhouette Cameo 2")
+        .click();
+    h.run_plan();
+    let all = stored(dir.path());
+    assert_eq!(all.len(), before + 1);
+    let added = all.last().unwrap();
+    assert_eq!(added.profile_id, "silhouette-cameo-2");
+    assert_eq!(added.serial.as_deref(), Some("SER9"));
+    assert!(added.save_to.is_none(), "a plotter saves no files");
+    assert!(!added.needs_reset);
+    // Picked at once, and connected in the list.
+    assert_eq!(app(&h).ui.manage.selected.as_ref(), Some(&added.id));
+    // The same plotter cannot be added twice: the menu's entry (after the
+    // list's row of the new machine) is dimmed and says why.
+    open_add_menu(&mut h);
+    let again = h
+        .query_all_by_role_and_label(Role::Button, "Silhouette Cameo 2")
+        .last()
+        .unwrap();
+    assert!(again.accesskit_node().is_disabled());
+    again.hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(&usb_ui::already_added("Silhouette Cameo 2"))
+            .next()
+            .is_some()
+    );
+}
+
+#[test]
+fn an_unknown_silhouette_is_listed_but_dimmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![plotter(0x11ff, Some("X1"), "usb-7")]);
+    let (s, _) = usb_session(&dir, &bus, &[]);
+    let (mut h, _clock) = window(&dir, &s);
+    open_manage(&mut h);
+    open_add_menu(&mut h);
+    let name = usb_ui::unknown_model(0x0b4d, 0x11ff);
+    assert_eq!(name, "Unknown Silhouette (0b4d:11ff)");
+    let b = h.get_by_role_and_label(Role::Button, &name);
+    assert!(b.accesskit_node().is_disabled(), "listed, dimmed");
+    assert!(card_says(&mut h, &name, usb_ui::UNKNOWN_WHY));
+    assert_eq!(
+        usb_ui::UNKNOWN_WHY,
+        "FlatCraft does not know this model yet."
+    );
+    let before = stored(dir.path()).len();
+    h.get_by_role_and_label(Role::Button, &name).click();
+    h.run_plan();
+    assert_eq!(stored(dir.path()).len(), before, "nothing added");
+}
+
+#[test]
+fn an_untested_model_says_so_in_add_card_and_check() {
+    assert_eq!(usb_ui::UNTESTED, "Untested");
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![
+        plotter(CAMEO_4, Some("C4"), "usb-4"),
+        plotter(CAMEO_2, Some("C2"), "usb-2"),
+    ]);
+    let (s, _) = usb_session(&dir, &bus, &[]);
+    let (mut h, _clock) = window(&dir, &s);
+    open_manage(&mut h);
+    open_add_menu(&mut h);
+    // The Cameo 4 is marked, the Cameo 2 (tested) is not.
+    assert_eq!(h.query_all_by_label(usb_ui::UNTESTED).count(), 1);
+    assert!(card_says(&mut h, usb_ui::UNTESTED, usb_ui::UNTESTED_CARD));
+    assert!(card_says(
+        &mut h,
+        "Silhouette Cameo 4",
+        usb_ui::UNTESTED_CARD
+    ));
+    h.get_by_role_and_label(Role::Button, "Silhouette Cameo 4")
+        .click();
+    h.run_plan();
+    let cameo4 = stored(dir.path())
+        .into_iter()
+        .find(|m| m.profile_id == "silhouette-cameo-4")
+        .expect("added");
+    // Close Manage machines, send a job: the start check says it too.
+    app_mut(&mut h).ui.manage.open = false;
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-4" }));
+    import_square(&s);
+    h.run_plan();
+    let id = send(&s, &cameo4.id);
+    runner(&s).wait_settled(id);
+    step_until(&mut h, "the start check opens", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    h.run_plan();
+    let check = app(&h).ui.start_check.open.as_ref().unwrap().check.clone();
+    assert!(check.untested, "the check carries it");
+    assert!(check.connected);
+    h.get_by_label(usb_ui::UNTESTED);
+    assert!(card_says(&mut h, usb_ui::UNTESTED, usb_ui::UNTESTED_CARD));
+    runner(&s).cancel(id);
+}
+
+#[test]
+fn the_card_shows_connected_and_not_connected() {
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    let (s, ids) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", Some("SER1"))]);
+    let (mut h, clock) = window(&dir, &s);
+    open_panel(&mut h);
+    // The first poll ran at the window's start: it is there.
+    h.get_by_label(&panel::connected(None));
+    assert!(h.query_by_label(&panel::not_connected(None)).is_none());
+    assert!(card_says(&mut h, &panel::connected(None), "USB"));
+    // Unplugged: the next poll sees it.
+    bus.unplug("usb-1");
+    next_poll(&mut h, &clock);
+    h.get_by_label(&panel::not_connected(None));
+    assert!(h.query_by_label(&panel::connected(None)).is_none());
+    assert!(card_says(
+        &mut h,
+        &panel::not_connected(None),
+        "Plug the plotter in"
+    ));
+    // Back again.
+    bus.plug_in("usb-1");
+    next_poll(&mut h, &clock);
+    h.get_by_label(&panel::connected(None));
+    // Its card says Linux needs the udev rule (shown on Linux only).
+    let linux = usb_ui::not_connected_card(true);
+    assert!(
+        linux.contains(&flatcraft_device::link::udev_rule()),
+        "{linux}"
+    );
+    assert!(linux.contains("Then plug the plotter in again."), "{linux}");
+    assert!(!usb_ui::not_connected_card(false).contains("udev"));
+    // The Manage machines list shows the same dot.
+    let _ = ids;
+}
+
+#[test]
+fn needs_reset_shows_the_button_and_it_clears() {
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![
+        plotter(CAMEO_2, Some("SER1"), "usb-1"),
+        plotter(CAMEO_4, Some("SER4"), "usb-4"),
+    ]);
+    let (s, ids) = usb_session(
+        &dir,
+        &bus,
+        &[
+            ("silhouette-cameo-2", "Cameo", Some("SER1")),
+            ("silhouette-cameo-4", "Big Cameo", Some("SER4")),
+        ],
+    );
+    for id in &ids {
+        let mut all = Machines::read(dir.path()).unwrap();
+        all.mark_needs_reset(dir.path(), id).unwrap();
+    }
+    let (mut h, clock) = window(&dir, &s);
+    open_panel(&mut h);
+    // Both say so, each with the button.
+    assert_eq!(
+        h.query_all_by_label(flatcraft_engine::jobs::usb::NEEDS_RESET)
+            .count(),
+        2
+    );
+    assert_eq!(
+        h.query_all_by_role_and_label(Role::Button, usb_ui::RESET_BUTTON)
+            .count(),
+        2
+    );
+    assert!(card_says(&mut h, usb_ui::RESET_BUTTON, usb_ui::RESET_HINT));
+    // The person's click clears the first one at once.
+    h.query_all_by_role_and_label(Role::Button, usb_ui::RESET_BUTTON)
+        .next()
+        .unwrap()
+        .click();
+    h.run_plan();
+    assert!(!stored_one(dir.path(), &ids[0]).needs_reset);
+    assert!(stored_one(dir.path(), &ids[1]).needs_reset);
+    assert!(!s.lock().unwrap().machines.get(&ids[0]).unwrap().needs_reset);
+    assert_eq!(
+        h.query_all_by_role_and_label(Role::Button, usb_ui::RESET_BUTTON)
+            .count(),
+        1
+    );
+    // The second plotter goes away and comes back: its mark goes on its
+    // own, and the panel says what FlatCraft saw.
+    bus.unplug("usb-4");
+    next_poll(&mut h, &clock);
+    assert!(stored_one(dir.path(), &ids[1]).needs_reset);
+    bus.plug_in("usb-4");
+    next_poll(&mut h, &clock);
+    assert!(!stored_one(dir.path(), &ids[1]).needs_reset);
+    assert!(
+        h.query_by_role_and_label(Role::Button, usb_ui::RESET_BUTTON)
+            .is_none()
+    );
+    assert!(
+        h.query_all_by_label_contains(usb_ui::BACK_AGAIN)
+            .next()
+            .is_some(),
+        "it says the plotter went away and came back"
+    );
+    assert!(!usb_ui::BACK_AGAIN.contains("was reset"));
+}
+
+#[test]
+fn the_reset_button_waits_while_a_job_holds_the_plotter() {
+    let (dir, s, mut h, machine, id, go) = held_usb_job();
+    // The job's own mark is on disk while it sends.
+    assert!(stored_one(dir.path(), &machine).needs_reset);
+    open_manage(&mut h);
+    h.get_by_role_and_label(Role::Button, "Cameo").click();
+    h.run_plan();
+    let b = h.get_by_role_and_label(Role::Button, usb_ui::RESET_BUTTON);
+    assert!(b.accesskit_node().is_disabled(), "dimmed, still shown");
+    assert!(card_says(&mut h, usb_ui::RESET_BUTTON, usb_ui::RESET_BUSY));
+    h.get_by_role_and_label(Role::Button, usb_ui::RESET_BUTTON)
+        .click();
+    h.run_plan();
+    assert!(stored_one(dir.path(), &machine).needs_reset, "kept");
+    go.send(()).unwrap();
+    assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
+}
+
+#[test]
+fn a_machine_without_its_preset_can_be_reset_in_manage_machines() {
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(Vec::new());
+    let (s, ids) = usb_session(&dir, &bus, &[("gone-plotter", "Old cutter", Some("OLD"))]);
+    let mut all = Machines::read(dir.path()).unwrap();
+    all.mark_needs_reset(dir.path(), &ids[0]).unwrap();
+    let (mut h, _clock) = window(&dir, &s);
+    open_manage(&mut h);
+    h.get_by_role_and_label(Role::Button, "Old cutter").click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, usb_ui::RESET_BUTTON)
+        .click();
+    h.run_plan();
+    assert!(!stored_one(dir.path(), &ids[0]).needs_reset);
+}
+
+#[test]
+fn pause_and_stop_say_the_plotter_may_go_on() {
+    assert_eq!(
+        panel::PAUSE_HINT,
+        "Pause stops sending. The plotter still finishes what it already has, so the knife may move a little longer."
+    );
+    let (_dir, s, mut h, _machine, id, go) = held_usb_job();
+    open_panel(&mut h);
+    let pause = h.get_by_role_and_label(Role::Button, panel::PAUSE);
+    assert!(pause.accesskit_node().is_disabled());
+    assert!(card_says(
+        &mut h,
+        panel::PAUSE,
+        flatcraft_engine::jobs::runner::PAUSE_WAITS
+    ));
+    assert!(card_says(&mut h, panel::PAUSE, panel::PAUSE_HINT));
+    // Stop asks first, and says the plotter may go on for a moment.
+    h.get_by_role_and_label(Role::Button, panel::STOP).click();
+    h.run_plan();
+    h.get_by_label(usb_ui::STOP_PLOTTER);
+    assert_eq!(
+        usb_ui::STOP_PLOTTER,
+        "The plotter may still cut for a moment."
+    );
+    h.get_by_role_and_label(Role::Button, panel::KEEP_GOING)
+        .click();
+    h.run_plan();
+    go.send(()).unwrap();
+    assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
+}
+
+#[test]
+fn the_start_check_asks_if_the_plotter_stopped() {
+    // A send-only plotter never says it is done: the next check asks.
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    bus.send_only("usb-1");
+    let (s, ids) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", Some("SER1"))]);
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    import_square(&s);
+    let (mut h, _clock) = window(&dir, &s);
+    let first = send(&s, &ids[0]);
+    runner(&s).wait_settled(first);
+    runner(&s).start(first, Origin::User, false).unwrap();
+    assert_eq!(
+        runner(&s).wait_finished(first).unwrap().state,
+        JobState::Done
+    );
+    app_mut(&mut h).ui.start_check.open = None;
+    h.run_plan();
+    let second = send(&s, &ids[0]);
+    runner(&s).wait_settled(second);
+    step_until(&mut h, "the start check opens", |h| {
+        app(h)
+            .ui
+            .start_check
+            .open
+            .as_ref()
+            .is_some_and(|o| o.job == second)
+    });
+    h.run_plan();
+    h.get_by_label_contains(flatcraft_engine::jobs::check::HAS_IT_STOPPED);
+    runner(&s).cancel(second);
+}
+
+/// The phrases of the time USB was not there yet.
+const SOON: [&str; 11] = [
+    "usb cutting comes",
+    "comes with usb cutting",
+    "cutting over usb comes next",
+    "usb is coming",
+    "over usb yet",
+    "usb yet",
+    "usb support, which comes",
+    "usb cutting is not there",
+    "usb is not there",
+    "until usb",
+    "usb comes later",
+];
+
+/// The files of the window and the README.
+fn texts() -> Vec<(PathBuf, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut out = Vec::new();
+    let mut dirs = vec![root.join("src")];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push((p.clone(), std::fs::read_to_string(&p).unwrap()));
+            }
+        }
+    }
+    for readme in ["../../README.md", "../../docs/images/README.md"] {
+        let p = root.join(readme);
+        out.push((p.clone(), std::fs::read_to_string(&p).unwrap()));
+    }
+    out
+}
+
+#[test]
+fn no_text_says_usb_is_coming() {
+    for (path, text) in texts() {
+        let lower = text.to_lowercase().replace('\n', " ");
+        let lower = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+        for phrase in SOON {
+            assert!(
+                !lower.contains(phrase),
+                "{} still says \"{phrase}\"",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn usb_texts_have_no_em_dash() {
+    let all = usb_ui::texts();
+    assert!(all.len() > 10, "{all:?}");
+    for text in all {
+        assert!(!text.contains('\u{2014}'), "{text}");
+        assert!(!text.contains("Task"), "{text}");
+        assert!(!text.to_lowercase().contains("milestone"), "{text}");
+    }
+}
+
+/// No window test can reach the real USB ports: every session of the
+/// window's code and tests lists plotters through a fake finder (only
+/// `main` builds a session on the real ports), and only `main` turns the
+/// worker poll on. The patterns are put together here, so this file does
+/// not match itself.
+#[test]
+fn no_window_test_reaches_the_real_usb_ports() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let real_session = format!("{}::{}(", "Session", "new");
+    let worker = format!("{}::{}", "Polling", "Worker");
+    let mut files = Vec::new();
+    let mut dirs = vec![root.join("src"), root.join("tests")];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                files.push(p);
+            }
+        }
+    }
+    // The screenshots are a window test too.
+    files.push(root.join("../../docs/images/readme_shots.rs"));
+    for p in files {
+        let text = std::fs::read_to_string(&p).unwrap();
+        let main = p.ends_with("src/main.rs");
+        if !main {
+            assert!(
+                !text.contains(&real_session),
+                "{} builds a session on the real USB ports: use Session::with_finder with a FakeFinder",
+                p.display()
+            );
+        }
+        let allowed = main || p.ends_with("src/ui/devices.rs");
+        assert!(
+            allowed || !text.contains(&worker),
+            "{} lists the real USB ports on a worker",
+            p.display()
+        );
+    }
+}
