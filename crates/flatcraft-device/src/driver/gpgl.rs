@@ -65,6 +65,9 @@ struct GpglDriver {
     write_failed: bool,
     /// A `Write` or `AskStatus` was handed out and its outcome is not known yet.
     step_open: bool,
+    /// The length of the open `Write`, 0 when none is open. A failure with
+    /// `NothingSent`, `Busy` or `Denied` takes it back from `bytes_out` (R18).
+    open_write: usize,
     /// A `stop()` came while a step was open; it waits for the outcome
     /// (driving.md section 3).
     stop_held: bool,
@@ -124,6 +127,7 @@ impl GpglDriver {
             home_written: false,
             write_failed: false,
             step_open: false,
+            open_write: 0,
             stop_held: false,
             end_confirmed: false,
         }
@@ -190,6 +194,7 @@ impl GpglDriver {
                 let bytes = self.writes[self.sent_writes].clone();
                 self.sent_writes += 1;
                 self.bytes_out += bytes.len();
+                self.open_write = bytes.len();
                 let last = self.sent_writes == self.writes.len();
                 if last {
                     if self.can_read {
@@ -254,7 +259,10 @@ impl GpglDriver {
             e,
             LinkError::NothingSent(_) | LinkError::Busy(_) | LinkError::Denied(_)
         );
-        if !no_answer && !nothing_left {
+        if nothing_left {
+            // No byte of the open write left (R18).
+            self.bytes_out -= std::mem::take(&mut self.open_write);
+        } else if !no_answer {
             self.write_failed = true;
         }
         // R12: after the write with H went out, a failure only leaves the end unconfirmed.
@@ -291,6 +299,8 @@ impl GpglDriver {
 
 impl Driver for GpglDriver {
     fn next(&mut self) -> Step {
+        // A next() means the open write, if any, went out whole.
+        self.open_write = 0;
         if std::mem::take(&mut self.step_open) && std::mem::take(&mut self.stop_held) {
             // The open step ends here. After a Write, a next() means the write
             // went out whole. While a question is still open it is a loop error,
@@ -317,6 +327,7 @@ impl Driver for GpglDriver {
     fn link_failed(&mut self, e: &LinkError) {
         self.step_open = false;
         self.on_link_failed(e);
+        self.open_write = 0;
         if std::mem::take(&mut self.stop_held) {
             self.apply_stop();
         }

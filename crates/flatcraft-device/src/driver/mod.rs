@@ -81,7 +81,8 @@ pub trait Driver: Send {
     fn stop(&mut self);
     /// `bytes_out / job length`, from 0.0 to 1.0.
     fn progress(&self) -> f64;
-    /// Job bytes handed out in `Write` steps so far.
+    /// Job bytes handed out in `Write` steps so far, less a write that
+    /// failed with `NothingSent`, `Busy` or `Denied` (no byte of it left).
     fn bytes_out(&self) -> usize;
     /// Whether the ready status `0` came after `H`.
     fn end_confirmed(&self) -> bool;

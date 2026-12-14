@@ -58,7 +58,7 @@ case. The runner is `crates/flatcraft-device/tests/driving_vectors.rs`; it check
 | `writes` | Every write the plotter received, in order, one string per write. A status question is its own write `"\u001b\u0005"`. When a write fails part way, the part that arrived is the last entry. |
 | `waited_ms` | The sum of all `Wait` steps, in milliseconds. |
 | `result` | How the run ends: `done`, `no_media`, `not_ready`, `no_answer`, `stopped` or `failed` (the step `Done`, or the kind of `Refused`). |
-| `bytes_out` | What `bytes_out()` returns at the end: the job bytes handed out in `Write` steps, status questions not counted. |
+| `bytes_out` | What `bytes_out()` returns at the end: the job bytes handed out in `Write` steps, status questions not counted, and a job write that failed with `nothing_sent`, `busy` or `denied` taken back. |
 | `needs_reset` | What `needs_reset()` returns at the end (`driving.md` section 8). Every vector states it. |
 | `end_confirmed` | Only when `result` is `done`: what `end_confirmed()` returns at the end. |
 
@@ -70,7 +70,7 @@ The entries are read in order. Status answers and no-answers form one queue.
 |---|---|
 | `{"status": "0"}` | The answer to the next status question. The plotter adds the ETX. Spaces in the text are kept. |
 | `{"no_reply": true}` | The next status question gets no answer: the read ends with `Timeout`. |
-| `{"fail_write_after": n, "kind": k}` | The write that would take the total of received bytes above `n` keeps only the bytes up to `n` and fails with `k`: `maybe_partial`, `gone` or `timeout`. A write of the status question that fails with `timeout` reaches the driver as `maybe_partial` (`driving.md` section 3). From then on every write and read fails with `gone`. |
+| `{"fail_write_after": n, "kind": k}` | The write that would take the total of received bytes above `n` keeps only the bytes up to `n` and fails with `k`: `maybe_partial`, `gone`, `timeout`, `nothing_sent`, `busy` or `denied`. A write of the status question that fails with `timeout` reaches the driver as `maybe_partial` (`driving.md` section 3). From then on every write and read fails with `gone`. |
 | `{"gone_after": n}` | The same as `fail_write_after` with the kind `gone`. |
 | `{"stop_after_bytes": n}` | Not a plotter event: the runner calls `stop()` once, before the first `next()` at which `bytes_out()` is `n` or more. `stop_after_bytes: 0` stops before the first step. |
 

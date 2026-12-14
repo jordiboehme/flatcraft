@@ -587,3 +587,29 @@ fn a_status_question_cut_off_between_chunks_ends_the_job() {
         "{e}"
     );
 }
+
+#[test]
+fn a_busy_first_job_write_is_refused_without_reset() {
+    // R18: no byte of the busy write left, so nothing of the job is in the
+    // plotter. The person sees the busy text alone, with no reset sentence.
+    let (fake, log) = FakePlotter::new(vec![
+        FakeEvent::status("0"),
+        FakeEvent::FailWriteAfter {
+            bytes: 2,
+            kind: LinkError::Busy(String::new()),
+        },
+    ]);
+    let mut r = rig(fake, log);
+    let e = send(
+        &mut r,
+        &c12_job(3),
+        &mut ByteLog::new(),
+        &mut Ctl::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        TransportError::Refused(LinkError::Busy(String::new()).to_string())
+    );
+    assert_eq!(*r.calls.lock().unwrap(), ["write", "read", "write"]);
+}

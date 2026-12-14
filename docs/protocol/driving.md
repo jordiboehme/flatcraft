@@ -80,7 +80,7 @@ The driver also reports:
 
 | Query | Meaning |
 |---|---|
-| `bytes_out()` | How many bytes of the job it has handed out in `Write` steps so far. Status questions do not count. |
+| `bytes_out()` | How many bytes of the job it has handed out in `Write` steps so far. Status questions do not count. A write that `link_failed` reports with `NothingSent`, `Busy` or `Denied` is taken back: no byte of it left (section 8). |
 | `progress()` | `bytes_out / job length`, from 0.0 to 1.0. |
 | `end_confirmed()` | `true` only when the driver saw the ready status `0` after `H` (section 7). |
 | `needs_reset()` | `true` when the plotter may hold a part of something, so the machine must be reset before anything else is sent to it (section 8). Always `false` after `Done`. |
@@ -273,7 +273,9 @@ these is true. FlatCraft rule, D, gpgl §7 (never resend, failure stop):
    and `Gone` count, because a part may be in the plotter: a lone `ESC` of a status question can merge
    with the next bytes. A `link_failed` with any other error than these three counts the same way,
    except a `Timeout` that answers an open status question (no answer came, section 3).
-2. `bytes_out()` is above 0: a part of the job went out.
+2. `bytes_out()` is above 0: a part of the job went out. A job write that failed with `NothingSent`, `Busy` or
+   `Denied` is not counted, because no byte of it left. So `Busy` on the first job write after the ready
+   status gives `Refused(Failed)` with `needs_reset()` false. FlatCraft rule, D (R18).
 
 In every other case it is `false`: after `Done`, after `NoMedia`, `NotReady` and `NoAnswer`, after a stop
 before any job byte, and after a refusal at build. So a failed pre-send question whose write may have sent

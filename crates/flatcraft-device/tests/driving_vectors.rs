@@ -14,7 +14,7 @@ use serde_json::Value;
 
 const STATUS_QUESTION: &[u8] = b"\x1b\x05";
 /// The exact number of vector files; a file that goes missing is noticed.
-const VECTOR_COUNT: usize = 29;
+const VECTOR_COUNT: usize = 31;
 /// No vector needs more steps; a driver that loops forever fails here.
 const MAX_STEPS: usize = 100_000;
 
@@ -39,6 +39,9 @@ fn kind(name: &str) -> LinkError {
         "maybe_partial" => LinkError::MaybePartial("scripted".into()),
         "gone" => LinkError::Gone,
         "timeout" => LinkError::Timeout,
+        "nothing_sent" => LinkError::NothingSent("scripted".into()),
+        "busy" => LinkError::Busy("scripted".into()),
+        "denied" => LinkError::Denied("scripted".into()),
         other => panic!("unknown failure kind {other}"),
     }
 }
