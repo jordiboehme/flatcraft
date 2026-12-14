@@ -47,6 +47,30 @@ fn only_the_cameo_2_is_tested() {
     assert!(!store.plotter("file-output-gpgl-cameo2").unwrap().tested);
 }
 
+/// True when a grid from `origin` and `width` reaches further than the machine cuts. The table
+/// says "304 mm" for the Cameo 2 and the Cameo 1, which are 12 in (304.8 mm) machines: 304.8 is
+/// allowed on a row whose cell says 304, and nowhere else. Everything else is compared exactly.
+fn overreach(origin: f64, width: f64, cut: f64) -> bool {
+    let allowed = if cut == 304.0 { 304.8 } else { cut };
+    origin + width > allowed + 1e-9
+}
+
+#[test]
+fn the_overreach_guard_catches_a_grid_that_is_too_wide() {
+    // Values the old 1 mm slack let through.
+    assert!(overreach(0.0, 609.6, 609.0), "Pro MK-II");
+    assert!(overreach(0.0, 203.2, 203.0), "Portrait 3");
+    assert!(overreach(0.0, 372.9, 372.0), "Cameo 4 Plus");
+    assert!(overreach(9.0, 296.0, 304.0), "Cameo 1");
+    assert!(overreach(0.0, 304.9, 304.0), "a 304 cell allows 304.8 only");
+    assert!(overreach(0.0, 304.9, 304.8));
+    // What the presets have.
+    assert!(!overreach(0.0, 304.8, 304.0));
+    assert!(!overreach(9.0, 295.0, 304.0));
+    assert!(!overreach(0.0, 372.0, 372.0));
+    assert!(!overreach(0.0, 609.0, 609.0));
+}
+
 /// Copied from research section 1.1: id, vid:pid, dialect, holders, speed max, force max,
 /// cut width (mm), left margin (mm), roll length (mm).
 #[allow(clippy::type_complexity)]
@@ -117,6 +141,8 @@ const TABLE: &[(&str, (u16, u16), GpglDialect, u8, u8, u8, f64, f64, f64)] = {
             33,
             372.0,
             0.0,
+            // Not in the table: no length is given. 3000 as the Cameo 4 ("As Cameo 4 plus a
+            // 15 in profile", Reason column).
             3000.0,
         ),
         (
@@ -128,6 +154,8 @@ const TABLE: &[(&str, (u16, u16), GpglDialect, u8, u8, u8, f64, f64, f64)] = {
             33,
             600.0,
             0.0,
+            // Not in the table: no length is given. 3000 as the Cameo 4 ("As Cameo 4", Reason
+            // column).
             3000.0,
         ),
         (
@@ -145,7 +173,7 @@ const TABLE: &[(&str, (u16, u16), GpglDialect, u8, u8, u8, f64, f64, f64)] = {
             "silhouette-cameo-5-alpha",
             (0x3844, 0x0001),
             Cameo4Plus,
-            2,
+            1,
             30,
             40,
             330.2,
@@ -156,7 +184,7 @@ const TABLE: &[(&str, (u16, u16), GpglDialect, u8, u8, u8, f64, f64, f64)] = {
             "silhouette-cameo-5-alpha-plus",
             (0x3844, 0x0002),
             Cameo4Plus,
-            2,
+            1,
             30,
             40,
             372.0,
@@ -213,18 +241,18 @@ fn ids_match_the_research_table() {
         let roll = p.media.iter().find(|m| m.id == "no-mat").expect(id);
         assert_eq!(roll.kind, MediaKind::Roll, "{id}");
         assert_eq!(roll.grid.origin_x_mm, margin, "{id} left margin");
-        // The table says "304 mm" for a 12 in (304.8 mm) machine: within 1 mm. The Cameo 1's
-        // 9 mm left margin is taken off the 12 in width.
-        let expected = if margin > 0.0 { width - margin } else { width };
+        // One-sided: the grid may be smaller than what the machine cuts, never larger. The
+        // Cameo 1's 9 mm left margin is taken off the width.
         assert!(
-            (roll.grid.width_mm - expected).abs() <= 1.0,
-            "{id} width {} vs {expected}",
+            !overreach(roll.grid.origin_x_mm, roll.grid.width_mm, width),
+            "{id} width {} + {} vs {width}",
+            roll.grid.origin_x_mm,
             roll.grid.width_mm
         );
         // A roll is at most 10000 mm here (profile.rs MAX_SIZE_MM); the table has 18290 mm for
         // three models. The top margin (Cameo 1: 1 mm) comes off the grid, not the roll.
         assert!(
-            (roll.grid.height_mm + roll.grid.origin_y_mm - length.min(10000.0)).abs() <= 1.0,
+            roll.grid.height_mm + roll.grid.origin_y_mm <= length.min(10000.0) + 1e-9,
             "{id} length"
         );
         // The dialect's protocol ranges allow the preset's ranges.
@@ -365,9 +393,8 @@ fn no_medium_has_a_grid_wider_than_the_model_cuts() {
     for &(id, _, _, _, _, _, width, _, _) in TABLE {
         let p = system().plotter(id).unwrap();
         for m in &p.media {
-            // "304 mm" in the table is the 12 in (304.8 mm) machine: within 1 mm.
             assert!(
-                m.grid.origin_x_mm + m.grid.width_mm <= width + 1.0,
+                !overreach(m.grid.origin_x_mm, m.grid.width_mm, width),
                 "{id} {}: grid {} + {} vs {width}",
                 m.id,
                 m.grid.origin_x_mm,
@@ -407,4 +434,112 @@ grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 304.8, height_mm = 304
     )
     .unwrap();
     assert_eq!(m.mat_code, None);
+}
+
+fn mat_with(code: Option<u8>, kind: MediaKind) -> Media {
+    let mut m: Media = toml::from_str(
+        r#"id = "m"
+name = "M"
+kind = "Mat"
+width_mm = 381.0
+height_mm = 381.0
+grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 372.0, height_mm = 381.0 }
+"#,
+    )
+    .unwrap();
+    m.mat_code = code;
+    m.kind = kind;
+    m
+}
+
+#[test]
+fn a_mat_code_must_be_a_mat_code() {
+    // Valid: none, 1, 2, 8, 9 on a mat.
+    for c in [None, Some(1), Some(2), Some(8), Some(9)] {
+        mat_with(c, MediaKind::Mat).validate().unwrap();
+    }
+    // 0 is the roll's code, 3 is no code at all.
+    for c in [0, 3, 4, 10, 255] {
+        let e = mat_with(Some(c), MediaKind::Mat).validate().unwrap_err();
+        assert_eq!(e.field, MediaField::MatCode, "{c}");
+    }
+    // The same at load, from a file.
+    for (c, ok) in [(8, true), (9, true), (0, false), (3, false)] {
+        let text = format!(
+            "id = \"m\"\nname = \"M\"\nkind = \"Mat\"\nwidth_mm = 381.0\nheight_mm = 381.0\nmat_code = {c}\n"
+        );
+        assert_eq!(toml::from_str::<Media>(&text).is_ok(), ok, "{c}");
+    }
+    // A user preset with a bad code is refused when it is saved.
+    let d = tempfile::tempdir().unwrap();
+    let mut s = ProfileStore::load(d.path()).unwrap();
+    let mut p = s.plotter("silhouette-cameo-4-plus").unwrap();
+    p.id = "mine".into();
+    p.name = "Mine".into();
+    p.media
+        .iter_mut()
+        .find(|m| m.id == "mat-15x15")
+        .unwrap()
+        .mat_code = Some(0);
+    assert!(s.save_user_plotter(&p, "silhouette-cameo-4-plus").is_err());
+}
+
+#[test]
+fn a_user_copy_keeps_its_mat_code_through_the_store() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = ProfileStore::load(d.path()).unwrap();
+    let mut p = s.plotter("silhouette-cameo-4-plus").unwrap();
+    p.id = "mine".into();
+    p.name = "Mine".into();
+    p.scale_x = 1.01;
+    s.save_user_plotter(&p, "silhouette-cameo-4-plus").unwrap();
+    let again = ProfileStore::load(d.path()).unwrap();
+    let q = again.plotter("mine").unwrap();
+    let m = q.media.iter().find(|m| m.id == "mat-15x15").unwrap();
+    assert_eq!(m.mat_code, Some(8));
+    assert_eq!(m.grid.width_mm, 372.0);
+    // A copy whose own mat entry carries the code keeps it too.
+    p.id = "mine2".into();
+    p.media
+        .iter_mut()
+        .find(|m| m.id == "mat-15x15")
+        .unwrap()
+        .name = "Renamed".into();
+    s.save_user_plotter(&p, "silhouette-cameo-4-plus").unwrap();
+    let again = ProfileStore::load(d.path()).unwrap();
+    let m = again
+        .plotter("mine2")
+        .unwrap()
+        .media
+        .into_iter()
+        .find(|m| m.id == "mat-15x15")
+        .unwrap();
+    assert_eq!((m.name.as_str(), m.mat_code), ("Renamed", Some(8)));
+}
+
+#[test]
+fn a_copy_is_tested_only_with_the_protocol_and_transport_of_the_cameo_2() {
+    let files = |extra: &str| {
+        store_with(&[(
+            "mine.toml",
+            format!("id = \"mine\"\nname = \"Mine\"\ninherits = \"silhouette-cameo-2\"\n{extra}"),
+        )])
+    };
+    let (_d, s) = files("blade_offset_mm = 0.3\n");
+    assert!(
+        s.plotter("mine").unwrap().tested,
+        "other fields do not matter"
+    );
+    let (_d, s) = files("transport = { Usb = { vid = 0x0b4d, pid = 0x1121 } }\n");
+    assert!(!s.plotter("mine").unwrap().tested, "another USB id");
+    let (_d, s) = files("transport = { File = { extension = \"gpgl\" } }\n");
+    assert!(!s.plotter("mine").unwrap().tested, "another transport");
+    let (_d, s) = files("protocol = { Gpgl = { dialect = \"Cameo4Plus\" } }\n");
+    assert!(!s.plotter("mine").unwrap().tested, "another protocol");
+    // A copy of a copy, with the change one level down.
+    let (_d, s) = store_with(&[
+        ("a.toml", "id = \"a\"\nname = \"A\"\ninherits = \"silhouette-cameo-2\"\ntransport = { Usb = { vid = 0x0b4d, pid = 0x1121 } }\n".into()),
+        ("b.toml", "id = \"b\"\nname = \"B\"\ninherits = \"a\"\n".into()),
+    ]);
+    assert!(!s.plotter("b").unwrap().tested);
 }

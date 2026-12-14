@@ -926,17 +926,26 @@ impl ProfileStore {
         Ok(merged)
     }
 
-    /// The `tested` mark of the system preset that `id` is or inherits from. A user preset
-    /// without a shipped ancestor is untested. (A chain that loops never gets here: resolving
-    /// it failed first.)
-    fn shipped_tested(&self, id: &str) -> bool {
+    /// The `tested` mark of the system preset that `id` is or inherits from, only while the
+    /// resolved protocol and transport are still those of that preset: a copy aimed at another
+    /// plotter is not the model that was tested. A user preset without a shipped ancestor is
+    /// untested. (A chain that loops never gets here: resolving it failed first.)
+    fn shipped_tested(&self, id: &str, resolved: &Table) -> bool {
         let mut at = id;
         for _ in 0..=self.map(Kind::Plotter).len() {
             let Some(e) = self.map(Kind::Plotter).get(at) else {
                 return false;
             };
             if e.system {
-                return e.table.get("tested").and_then(Value::as_bool) == Some(true);
+                if e.table.get("tested").and_then(Value::as_bool) != Some(true) {
+                    return false;
+                }
+                let Ok(root) = self.resolve_table(Kind::Plotter, at, &mut Vec::new()) else {
+                    return false;
+                };
+                return ["protocol", "transport"]
+                    .iter()
+                    .all(|k| root.get(*k) == resolved.get(*k));
             }
             match e.table.get("inherits").and_then(Value::as_str) {
                 Some(parent) => at = parent,
@@ -960,7 +969,7 @@ impl ProfileStore {
             require_gpgl_keys(id, &table)?;
             // `tested` is never read from a user file: it is the value of the shipped preset
             // at the root of the inheritance chain, false when there is none.
-            let tested = self.shipped_tested(id);
+            let tested = self.shipped_tested(id, &table);
             table.insert("tested".into(), Value::Boolean(tested));
         }
         table

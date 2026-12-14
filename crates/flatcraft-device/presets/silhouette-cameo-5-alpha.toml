@@ -12,7 +12,9 @@ knife_compensation = { Firmware = { fc = 18 } }
 # Closed shapes are cut counter-clockwise, as seen on the canvas.
 ring_direction = "ccw"
 blade_offset_mm = 0.25
-holders = 2
+# One holder (the default). The research (1.4) lists the Cameo 4, 4 Plus, 4 Pro, 5, 5 Plus and
+# Pro MK-II as dual carriage, not the Alpha, and 6.8 only says J1 is for two-holder models. So
+# no J1 goes out until a source names the Alpha as dual carriage.
 speed_range = [1, 30]
 force_range = [1, 40]
 passes_range = [1, 20]

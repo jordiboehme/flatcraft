@@ -29,5 +29,7 @@ mirror_y = false
 
 [capabilities]
 track_enhancing = true
-registration_marks = true
+# The research row (1.1) lists no registration marks for the Pro MK-II; the fact that mark
+# search was merged for it is outside table 1.1 and section 7, so it stays off.
+registration_marks = false
 auto_blade = false

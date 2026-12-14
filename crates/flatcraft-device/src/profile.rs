@@ -168,6 +168,18 @@ pub struct Grid {
     pub height_mm: f64,
 }
 
+/// Why `code` cannot be the `TG` code of a medium of `kind`: it must be one of the mat codes, and
+/// 0 is the roll's code, so a mat never has it.
+fn check_mat_code(kind: MediaKind, code: u8) -> Result<(), String> {
+    if !crate::gpgl::command::MAT_CODES.contains(&code) {
+        return Err(format!("the mat code must be 1, 2, 8 or 9 (got {code})"));
+    }
+    if code == 0 && kind != MediaKind::Roll {
+        return Err("the mat code 0 is the roll's, a mat has 1, 2, 8 or 9".into());
+    }
+    Ok(())
+}
+
 /// The mat field a [`MediaError`] is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaField {
@@ -177,6 +189,7 @@ pub enum MediaField {
     OriginY,
     GridWidth,
     GridHeight,
+    MatCode,
 }
 
 /// Why a mat is invalid, and which field to fix. `reason` reads on its own
@@ -240,6 +253,11 @@ impl Media {
         }
         if g.height_mm <= 0.0 {
             return err(F::GridHeight, "the grid size must be above 0".into());
+        }
+        if let Some(code) = self.mat_code
+            && let Err(reason) = check_mat_code(self.kind, code)
+        {
+            return err(F::MatCode, reason);
         }
         let outside = "the grid (origin plus size) must lie inside the physical mat";
         if g.origin_x_mm + g.width_mm > self.width_mm {
@@ -363,6 +381,9 @@ impl TryFrom<MediaFile> for Media {
             Some(c) => Some(hex_color::parse(c)?),
             None => None,
         };
+        if let Some(code) = f.mat_code {
+            check_mat_code(f.kind, code).map_err(|r| format!("mat '{}': {r}", f.id))?;
+        }
         let grid = f.grid.unwrap_or(Grid {
             origin_x_mm: 0.0,
             origin_y_mm: 0.0,

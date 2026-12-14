@@ -1656,6 +1656,7 @@ fn mats(
             ui.end_row();
         }
     };
+    let grid_before = (m.grid.width_mm, m.grid.height_mm);
     // The drawing goes beside the fields when there is room, else under them.
     let layout = if ui.available_width() >= 540.0 {
         egui::Layout::left_to_right(egui::Align::Min)
@@ -1728,6 +1729,12 @@ fn mats(
                         |ui| num(ui, true, &mut m.grid.height_mm, 2, NumKind::Length),
                     );
                     show_problem(ui, MediaField::GridHeight);
+                    // A mat code was set for the old grid size. A resized grid derives its
+                    // code again (or has none), never keeps a code that was meant for another
+                    // mat.
+                    if (m.grid.width_mm, m.grid.height_mm) != grid_before {
+                        m.mat_code = None;
+                    }
                     f.check(
                         ui,
                         "Calibrated",

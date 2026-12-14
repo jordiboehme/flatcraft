@@ -1326,3 +1326,36 @@ fn the_cameo3_dialect_is_named_cameo_3() {
     assert!(!card.contains("Cameo 3 and later"), "{card}");
     assert!(!card.contains("cannot be built yet"), "{card}");
 }
+
+#[test]
+fn resizing_the_grid_of_a_mat_drops_its_mat_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Plotters");
+    click(&mut h, "Silhouette Cameo 4 Plus");
+    click(&mut h, "Save as user preset...");
+    type_into(&mut h, "Preset name", "My Plus");
+    page(&mut h, "Mats");
+    click(&mut h, "Mat 15x15");
+    let code = |h: &AppHarness| {
+        app(h)
+            .ui
+            .profiles
+            .plotter
+            .as_ref()
+            .unwrap()
+            .edit
+            .media
+            .iter()
+            .find(|m| m.id == "mat-15x15")
+            .unwrap()
+            .mat_code
+    };
+    assert_eq!(code(&h), Some(8), "selecting the mat changes nothing");
+    // Another field leaves it alone.
+    type_into(&mut h, "Mat name", "Big mat");
+    assert_eq!(code(&h), Some(8));
+    type_into(&mut h, "Grid width (mm)", "300");
+    assert_eq!(code(&h), None, "a resized grid has no code of its own");
+}
