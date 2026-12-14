@@ -590,7 +590,9 @@ const SOON: [&str; 12] = [
     "cutting over usb, the cameo 2 first",
 ];
 
-/// The files of the window, the README and the website.
+/// The files of the window and the README. The website is not read: CI
+/// counts `site/` as documentation, so no test may read it
+/// (`tests/ci_paths.rs`).
 fn texts() -> Vec<(PathBuf, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
@@ -605,11 +607,7 @@ fn texts() -> Vec<(PathBuf, String)> {
             }
         }
     }
-    for readme in [
-        "../../README.md",
-        "../../docs/images/README.md",
-        "../../site/index.html",
-    ] {
+    for readme in ["../../README.md", "../../docs/images/README.md"] {
         let p = root.join(readme);
         out.push((p.clone(), std::fs::read_to_string(&p).unwrap()));
     }
