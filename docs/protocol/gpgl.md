@@ -379,7 +379,7 @@ always for tool 1. The Cameo12 forms (`!<s>`, `FX<f>`, `FC<p>`) are not part of 
 
 | Value | Cameo3+ | Cameo4+ | Conf. | Source |
 |---|---|---|---|---|
-| Speed `!<s>,1` | 1-10 | 1-30 | [M] (S: two code sources for 1-10, IS-G:1178-1181 for 1-30) | S section 4, 9 |
+| Speed `!<s>,1` | 1-10 | 1-30 | Cameo3+ 1-10: [M] (S: two code sources). Cameo4+ 1-30: [1] (one source, IS-G:1178-1181) | S section 4, 9 |
 | Force `FX<f>,1` | 1-33 | 1-33, up to 40 when the plotter preset allows it (Alpha models only) | [1] | S section 4, 6.8 (IS-G:1166-1171) |
 | Blade offset `FC<p>,1,1` | 0-100 | 0-100 | FlatCraft choice (provisional), as section 3 | S section 4, 9 |
 | Mat code `TG<n>` | 0 roll, 1 mat 12x12, 2 mat 12x24, 8 mat 15x15, 9 mat 24x24 (inches) | same | [M] | S section 4 |
