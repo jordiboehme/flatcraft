@@ -291,14 +291,11 @@ impl GpglDriver {
 
 impl Driver for GpglDriver {
     fn next(&mut self) -> Step {
-        if std::mem::take(&mut self.step_open) {
-            // The open step ends here. A next() after a Write means the write
-            // went out whole; a held stop takes effect now. (A next() while a
-            // question is open is a loop error, handled below.)
-            let question_open = matches!(self.phase, Phase::PreOpen | Phase::ReadyOpen { .. });
-            if std::mem::take(&mut self.stop_held) && !question_open {
-                self.apply_stop();
-            }
+        if std::mem::take(&mut self.step_open) && std::mem::take(&mut self.stop_held) {
+            // The open step ends here. After a Write, a next() means the write
+            // went out whole. While a question is still open it is a loop error,
+            // but the held stop wins: nothing more is written either way.
+            self.apply_stop();
         }
         let step = self.step();
         self.step_open = matches!(step, Step::Write(_) | Step::AskStatus);
@@ -743,6 +740,52 @@ mod tests {
     }
 
     #[test]
+    fn a_command_longer_than_chunk_max_is_refused_on_a_big_link() {
+        // One D of 150 points: 1201 bytes with its ETX, over CHUNK_MAX, while the
+        // link would take 4096 bytes in one write.
+        let long_d = format!("D{}\x03", vec!["600,600"; 150].join(","));
+        assert!(long_d.len() > CHUNK_MAX);
+        for (dialect, head) in [
+            (GpglDialect::Cameo3Plus, C3_HEAD),
+            (GpglDialect::Cameo4Plus, C4_HEAD),
+        ] {
+            let j = CheckedJob::check(EmittedJob {
+                bytes: format!("{head}{long_d}H\x03").into_bytes(),
+                listing: vec![],
+                collapsed: vec![],
+                dialect,
+            })
+            .unwrap();
+            let mut d = gpgl_driver(&j, reads());
+            assert_eq!(d.next(), failed(COMMAND_TOO_LONG), "{dialect:?}");
+            assert_eq!(d.bytes_out(), 0);
+            assert!(!d.needs_reset());
+        }
+    }
+
+    #[test]
+    fn a_held_stop_wins_over_a_loop_error() {
+        // Stop comes while the pre-send question is open, then the loop asks for
+        // a step without giving the answer: Stopped, not the loop error.
+        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        assert_eq!(d.next(), Step::AskStatus);
+        d.stop();
+        assert_eq!(d.next(), Step::Refused(Refusal::Stopped));
+        assert_eq!(d.next(), Step::Refused(Refusal::Stopped));
+        assert_eq!(d.bytes_out(), 0);
+        assert!(!d.needs_reset());
+        // The same in a ready wait between chunks: Stopped, with a reset.
+        let mut d = driver(GpglDialect::Cameo4Plus, 3, true, 64);
+        d.next();
+        d.reply("0");
+        assert!(matches!(d.next(), Step::Write(_)));
+        assert_eq!(d.next(), Step::AskStatus);
+        d.stop();
+        assert_eq!(d.next(), Step::Refused(Refusal::Stopped));
+        assert!(d.needs_reset());
+    }
+
+    #[test]
     fn needs_reset_follows_r11() {
         // Refusals before any byte of the job, and no failed write: no reset.
         for text in ["2", "1", "    0"] {
@@ -970,17 +1013,24 @@ mod tests {
             max_write in 48usize..3000,
             fail_at in 0usize..400,
             error in errors(),
+            can_read in any::<bool>(),
         ) {
             let j = job(dialect, cuts);
-            let mut d = gpgl_driver(&j, DriverConfig { can_read: true, max_write });
+            let mut d = gpgl_driver(&j, DriverConfig { can_read, max_write });
             let mut calls = 0;
             let mut failed_on = None;
             let mut failed_any = false;
+            // A Timeout on a question is "no answer came", not a failure: it is
+            // injected once and the run goes on.
+            let mut no_answer_at: Option<usize> = None;
+            let mut last = Step::Done;
             for _ in 0..100_000 {
-                match d.next() {
+                let step = d.next();
+                last = step.clone();
+                match step {
                     Step::Write(b) => {
                         calls += 1;
-                        if calls > fail_at {
+                        if calls > fail_at && no_answer_at.is_none() {
                             d.link_failed(&error);
                             failed_on = Some(b);
                             failed_any = true;
@@ -994,11 +1044,28 @@ mod tests {
                             failed_any = true;
                             break;
                         }
-                        d.reply("0");
+                        if calls > fail_at && no_answer_at.is_none() {
+                            no_answer_at = Some(d.bytes_out());
+                            d.link_failed(&LinkError::Timeout);
+                        } else {
+                            d.reply("0");
+                        }
                     }
                     Step::Wait(_) => {}
                     _ => break,
                 }
+            }
+            if let Some(out) = no_answer_at {
+                prop_assert!(!failed_any);
+                if out == 0 {
+                    // Before the start: refused with no answer, nothing to reset.
+                    prop_assert_eq!(&last, &Step::Refused(Refusal::NoAnswer));
+                } else {
+                    // In a ready wait: the driver waits and asks again, then goes on.
+                    prop_assert_eq!(&last, &Step::Done);
+                    prop_assert!(d.end_confirmed());
+                }
+                prop_assert!(!d.needs_reset());
             }
             if failed_any {
                 let job_out = d.bytes_out() == j.bytes.len();

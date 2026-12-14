@@ -208,11 +208,15 @@ What a run-out wait means:
 
 ## 7. The end
 
-The last write ends with `H` `ETX`: every job that is sent completely ends with `H` (FlatCraft rule,
-gpgl §7). Once that write went out whole, the outcome is `Done`, whatever happens next (FlatCraft rule,
-D). The write went out whole when the loop asks for the next step without reporting it as failed
-(section 3; a `stop()` during that write waits for its outcome). If the write with `H` itself fails, that is a failure like any other write (section 8). After
-it:
+The last write ends with `H` `ETX`. Every job that is sent completely ends with `H` (FlatCraft rule,
+gpgl §7).
+
+Once that write went out whole, the outcome is `Done`, whatever happens next (FlatCraft rule, D). The
+write went out whole when the loop asks for the next step and has not reported it as failed (section 3).
+A `stop()` during that write waits for its outcome. If the write with `H` itself fails, that is a failure
+like any other write (section 8).
+
+After the write with `H`:
 
 | Case | Then | Conf. | Source |
 |---|---|---|---|
@@ -248,7 +252,9 @@ Further rules, all FlatCraft rule:
   `Refused(Failed(text))`.
 - A `reply` when no status question is open is ignored; it does not finish an open `Write`.
 - A `next()` while a status question is still open (the loop called neither `reply` nor `link_failed`) is
-  a loop error: `Refused(Failed(text))`.
+  a loop error: `Refused(Failed(text))`. In the wait after `H` it is `Done` (section 7). A `stop()` held
+  during that question wins over the loop error: `Refused(Stopped)`, or `Done` after `H`. Nothing more is
+  written either way.
 - After `Stopped` or `Failed` with job bytes sent, the plotter still cuts what is in its buffer, so the knife
   may move on for a moment. FlatCraft marks the machine "needs a reset" and sends nothing more to it, not
   even `ESC 0x05`, until the person turned it off and on (D). That mark lives outside the driver; the

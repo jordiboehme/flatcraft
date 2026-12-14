@@ -80,6 +80,9 @@ The entries are read in order. Status answers and no-answers form one queue.
   2-byte status questions included. `stop_after_bytes` counts `bytes_out()`, the job bytes handed out in
   `Write` steps only.
 - Only the first `fail_write_after` or `gone_after` entry counts.
+- Every entry of the script is used by the run: each answer and no-answer is taken by a status question,
+  the failure fires and the stop is called. The runner checks this, so a vector never scripts something
+  that does not happen.
 
 ### The runner
 

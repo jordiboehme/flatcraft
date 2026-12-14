@@ -14,7 +14,7 @@ use serde_json::Value;
 
 const STATUS_QUESTION: &[u8] = b"\x1b\x05";
 /// The exact number of vector files; a file that goes missing is noticed.
-const VECTOR_COUNT: usize = 28;
+const VECTOR_COUNT: usize = 29;
 /// No vector needs more steps; a driver that loops forever fails here.
 const MAX_STEPS: usize = 100_000;
 
@@ -98,6 +98,8 @@ struct Outcome {
     waited: Duration,
     end_confirmed: bool,
     needs_reset: bool,
+    /// `stop()` was called by the `stop_after_bytes` entry.
+    stopped: bool,
 }
 
 /// The reference loop of driving.md section 3 over the scripted plotter.
@@ -187,6 +189,7 @@ fn run(
                     waited,
                     end_confirmed: driver.end_confirmed(),
                     needs_reset: driver.needs_reset(),
+                    stopped,
                 };
             }
         }
@@ -219,6 +222,19 @@ fn check_vector(file: &Path) {
         },
     );
     let out = run(driver.as_mut(), &mut fake, stop_after, &label);
+
+    // Every script entry is used: no answer nobody asked for, no failure that
+    // never fired, no stop that never came.
+    assert_eq!(
+        fake.unused_events(),
+        vec![],
+        "{label}: unused plotter events"
+    );
+    assert_eq!(
+        out.stopped,
+        stop_after.is_some(),
+        "{label}: stop_after_bytes unused"
+    );
 
     let want: Vec<String> = v["writes"]
         .as_array()
