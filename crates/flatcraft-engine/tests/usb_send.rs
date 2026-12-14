@@ -1839,3 +1839,27 @@ fn a_sending_lock_that_cannot_be_made_says_why() {
     assert!(r.finder.opens().is_empty());
     assert!(!r.marked_on_disk());
 }
+
+#[test]
+fn a_failed_listing_breaks_a_row_of_sightings() {
+    // "Sending elsewhere" seen, then a listing that failed, then seen
+    // again: not two listings in a row, so the away-and-back seen before
+    // still counts once the other window lets go.
+    let mut r = rig_with(Setup {
+        marked: true,
+        ..Setup::default()
+    });
+    r.s.poll_devices();
+    r.finder.unplug(PORT);
+    r.s.poll_devices();
+    r.finder.plug_in(PORT);
+    let other = hold_sending_lock(r.config.path(), &r.machine);
+    assert!(r.s.poll_devices().is_empty());
+    assert!(
+        r.s.take_device_listing(Err(LinkError::NothingSent("cannot list".into())))
+            .is_empty()
+    );
+    assert!(r.s.poll_devices().is_empty());
+    drop(other);
+    assert_eq!(r.s.poll_devices(), vec![r.machine.clone()]);
+}

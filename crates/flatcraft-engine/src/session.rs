@@ -1110,11 +1110,17 @@ impl Session {
         };
         let mut watch = lock(&self.devices);
         if !watch.take_listing(listing) {
-            // A failed listing says nothing about the plotters.
+            // A failed listing says nothing about the plotters. It breaks a
+            // row of "sending elsewhere" sightings: two in a row means two
+            // listings that looked.
+            drop(watch);
+            self.elsewhere_seen.clear();
             return Vec::new();
         }
         // The marks as saved now: the runner sets them in the file.
         let Ok(saved) = &saved else {
+            drop(watch);
+            self.elsewhere_seen.clear();
             return Vec::new();
         };
         for m in saved.list.iter().filter(|m| !m.needs_reset) {

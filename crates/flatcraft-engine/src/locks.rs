@@ -96,6 +96,9 @@ impl SendingLock {
                     let mut held = held();
                     if held.contains(&path) {
                         // Another job of this process took it meanwhile.
+                        // Unlocked before the file closes (Windows).
+                        drop(held);
+                        let _ = file.unlock();
                         return Ok(None);
                     }
                     held.push(path.clone());
