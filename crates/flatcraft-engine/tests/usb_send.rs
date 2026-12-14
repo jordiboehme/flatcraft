@@ -1289,12 +1289,14 @@ fn machines_list_shows_a_usb_plotter() {
     assert_eq!(m["needs_reset"], false);
     assert_eq!(m["tested"], true);
     assert_eq!(m["ready"], true);
-    // Unplugged: the next call sees it.
+    // Unplugged: a call after the listing went stale sees it.
     r.finder.unplug(PORT);
+    r.s.devices.lock().unwrap().expire_listing();
     let m = listed(&mut r);
     assert_eq!(m["connected"], false);
     assert_eq!(m["ready"], false);
     r.finder.plug_in(PORT);
+    r.s.devices.lock().unwrap().expire_listing();
     assert_eq!(listed(&mut r)["ready"], true);
     // The other machines keep their shape and get null.
     let all = run(&mut r.s, "machines.list", json!({}));
@@ -1331,4 +1333,79 @@ fn ready_is_false_for_a_marked_machine() {
     assert_eq!(m["connected"], true);
     assert_eq!(m["needs_reset"], true);
     assert_eq!(m["ready"], false);
+}
+
+#[test]
+fn machines_list_sees_a_mark_only_the_runner_saved() {
+    // No window: nothing polls and the session's own copy of the machines
+    // never hears of the mark the runner saves in the file.
+    let mut r = rig_with(Setup {
+        has_ui: false,
+        plotters: vec![(
+            plotter(PORT, Some(SERIAL)),
+            vec![FakeEvent::status("0"), FakeEvent::GoneAfter { bytes: 10 }],
+        )],
+        ..Setup::default()
+    });
+    assert_eq!(listed(&mut r)["ready"], true);
+    let id = r.send(Origin::User);
+    r.start_and_finish(id);
+    assert!(r.marked_on_disk());
+    r.s.devices.lock().unwrap().expire_listing();
+    let m = listed(&mut r);
+    assert_eq!(m["needs_reset"], true);
+    assert_eq!(m["ready"], false);
+}
+
+#[test]
+fn machines_list_lists_the_usb_ports_once_in_a_row() {
+    let mut r = rig();
+    listed(&mut r);
+    listed(&mut r);
+    assert_eq!(r.finder.listings(), 1, "a fresh listing is reused");
+    r.s.devices.lock().unwrap().expire_listing();
+    listed(&mut r);
+    assert_eq!(r.finder.listings(), 2, "a stale one is made again");
+}
+
+#[test]
+fn machines_list_says_why_a_plotter_is_not_connected() {
+    // Found: no reason.
+    let mut r = rig();
+    assert!(listed(&mut r)["plotter"].is_null());
+    // Not found.
+    let mut r = rig_with(Setup {
+        plotters: vec![],
+        ..Setup::default()
+    });
+    assert_eq!(listed(&mut r)["plotter"], "not found");
+    // Only another plotter (another serial) of the model.
+    let mut r = rig_with(Setup {
+        plotters: vec![(plotter(PORT, Some("OTHER")), ready())],
+        ..Setup::default()
+    });
+    let m = listed(&mut r);
+    assert_eq!(m["connected"], false);
+    assert_eq!(m["plotter"], "other serial");
+    // No saved serial and two plotters of the model.
+    let mut r = rig_with(Setup {
+        serial: None,
+        plotters: vec![
+            (plotter(PORT, Some("A")), ready()),
+            (plotter("usb-2", Some("B")), ready()),
+        ],
+        ..Setup::default()
+    });
+    let m = listed(&mut r);
+    assert_eq!(m["connected"], false);
+    assert_eq!(m["plotter"], "several");
+    // Not a USB machine.
+    let all = run(&mut r.s, "machines.list", json!({}));
+    let file = all["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["kind"] == "file")
+        .unwrap();
+    assert!(file["plotter"].is_null());
 }

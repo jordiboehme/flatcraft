@@ -347,6 +347,8 @@ pub struct FakeFinder {
     setup: Mutex<std::collections::HashMap<String, PortSetup>>,
     /// Every `open` call, by port, in order, also the ones that failed.
     opens: Mutex<Vec<String>>,
+    /// How many times the plotters were listed.
+    listings: std::sync::atomic::AtomicUsize,
 }
 
 impl FakeFinder {
@@ -357,7 +359,13 @@ impl FakeFinder {
             away: Mutex::default(),
             setup: Mutex::default(),
             opens: Mutex::default(),
+            listings: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// How many times the plotters were listed (`find`, so also `try_find`).
+    pub fn listings(&self) -> usize {
+        self.listings.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The log of the most recent fake opened for `port`.
@@ -421,6 +429,8 @@ impl FakeFinder {
 
 impl Finder for FakeFinder {
     fn find(&self) -> Vec<Found> {
+        self.listings
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let away = self.away.lock().unwrap();
         self.plotters
             .iter()

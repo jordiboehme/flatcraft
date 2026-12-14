@@ -4263,7 +4263,14 @@ fn job_send_description_has_no_coming_soon() {
         assert!(send.contains(part), "job.send says: {part}");
     }
     let list = registry::get("machines.list").unwrap().description();
-    for part in ["connected", "needs_reset", "tested", "cannot clear"] {
+    for part in [
+        "connected",
+        "plotter (usb",
+        "needs_reset",
+        "tested",
+        "cannot clear",
+        "no start check",
+    ] {
         assert!(list.contains(part), "machines.list says: {part}");
     }
 }

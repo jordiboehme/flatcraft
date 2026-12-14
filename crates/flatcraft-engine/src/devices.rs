@@ -4,6 +4,7 @@
 //! runner opens through [`DeviceWatch::finder`].
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use flatcraft_device::link::{Finder, Found, LinkError, same_plotter};
 use flatcraft_device::presets::preset_for;
@@ -93,7 +94,13 @@ pub struct DeviceWatch {
     watched: Vec<Watched>,
     /// The plotters a job of this process holds open now, one job each.
     held: Vec<Found>,
+    /// When the last good listing was taken.
+    listed_at: Option<Instant>,
 }
+
+/// How long a listing counts as current. The window lists every 2 s, so a
+/// command that asks within that time does not list again.
+pub const LISTING_FRESH: Duration = Duration::from_secs(2);
 
 impl std::fmt::Debug for DeviceWatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -120,7 +127,19 @@ impl DeviceWatch {
             found: Vec::new(),
             watched: Vec::new(),
             held: Vec::new(),
+            listed_at: None,
         }
+    }
+
+    /// Whether the last good listing is younger than [`LISTING_FRESH`].
+    pub fn listing_is_fresh(&self) -> bool {
+        self.listed_at.is_some_and(|t| t.elapsed() < LISTING_FRESH)
+    }
+
+    /// Makes the last listing count as stale, so the next
+    /// [`DeviceWatch::listing_is_fresh`] says no (tests; nobody waits 2 s).
+    pub fn expire_listing(&mut self) {
+        self.listed_at = None;
     }
 
     /// The finder, to list or open without holding the watch: an open may
@@ -147,6 +166,7 @@ impl DeviceWatch {
             return false;
         };
         self.found = found;
+        self.listed_at = Some(Instant::now());
         for w in &mut self.watched {
             if self.found.iter().any(|f| w.is(f)) {
                 if w.gone {
