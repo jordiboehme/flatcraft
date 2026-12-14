@@ -359,3 +359,85 @@ The recordings contain only your plotter traffic, but delete the pcapng files af
 - [ ] `cargo xtask capture` run, files in `tests/fixtures/captures/`, no doubled commands
 
 And at the very end: **SIP back on and Full Security** (Part 9). "With great power comes great responsibility."
+
+## Part 10: the hardware check of USB cutting
+
+This part is not a capture. No Wireshark and no lowered security. It is the list of things nobody could check without a real plotter while FlatCraft learned to cut over USB. Run it on the Cameo 2 with a cut-safe setup: copy paper on the mat, a shallow blade, the smallest square from the test patterns. Write every answer in your note file, with the macOS version, the plotter's firmware (`FG`) and the cable.
+
+Do the items in order. Stop at the first surprise and write it down.
+
+### 10.1 macOS, Cameo 2 (first)
+
+1. Access and status:
+   - Plug in the Cameo 2, switch it on and quit Silhouette Studio.
+   - Run `cargo run -p flatcraft-device --example usb_status`. It must list the plotter, open it, send only `ESC 0x05` and print the reply.
+   - Expected: the reply is `0` (ready). Write down what you get if it is not.
+   - Run the ignored test `cargo test -p flatcraft-device a_connected_cameo_answers_status -- --ignored`. It must pass.
+   - Does the answer come inside 3 seconds? Time it. (This is the answer time the driver waits for.)
+2. Open, claim, write, read: is anything printed about the interface or a driver? Does a second run right after the first still work (the claim was let go)?
+3. Status during a move:
+   - Send the small square from FlatCraft (a Cameo 2 machine, the start check confirmed).
+   - While the head moves, run `usb_status` in a second terminal. Expected: it fails with a busy text, because FlatCraft holds the plotter. Write down what you see; the job must not be disturbed.
+   - Does the Cameo 2 answer a status question while it moves? (The job asks between the chunks on newer models only. For the Cameo 2 this tells us whether it ever could.)
+4. `H` without a mat: switch the plotter on with no mat or media loaded and send the job.
+   - Expected: FlatCraft says there is no media and sends nothing. The machine gets no reset mark.
+   - Then load media after the job started to wait: does the end `H` return the head home?
+5. The force limit: send a job with force 33 and then force 34 (set it by hand in the preset).
+   - Expected: 33 cuts. Write down what FlatCraft does with 34 (refuse or limit it).
+   - Does the plotter really cut harder at 33 than at 20 (a peel test)?
+6. `FY`: a job with "track enhancing" on and one off. Does the plotter move differently (the head sweeps the media first, or not)? Write down the difference. (FlatCraft sends `FY0` before the cut with track enhancing on, else nothing.)
+7. A stop in the middle:
+   - Start a long job (a grid of many small squares, so the job takes a while). While it cuts, press Stop in FlatCraft.
+   - Does the head stop? How many seconds does it keep cutting after the click? How many squares more?
+   - Expected: the plotter may go on for a while, FlatCraft says so and asks for a reset, and the machine shows "needs a reset".
+   - Switch the plotter off and on. Expected: the Machines panel clears the mark by itself within a few seconds.
+8. Unplug in the middle: start the job and pull the cable while it cuts.
+   - Expected: the job fails with the "unplugged or switched off" text, and the machine needs a reset.
+   - Plug in again: does the mark clear (the plotter was away and back)? Does a job work afterwards?
+9. Pause: with a job running, would Pause have been safe? Hold the knife and watch whether the Cameo 2 keeps the rest of the job in its own buffer. This decides if pause is offered for USB later. Do not enable it in the code on this evidence alone.
+10. Write timeout: send a job, then switch the plotter off while it receives (the buffer is full). On macOS a write that timed out is always taken as "maybe partly sent", even with 0 bytes counted. Does the system report a byte count for the aborted write? If it is exact, FlatCraft could say "nothing was sent" more often.
+11. Several plotters: with two Silhouette plotters plugged in, does the "Plotter" choice in Manage machines list both with their serials? Does a plotter without a serial show a number?
+
+### 10.2 Linux
+
+1. Plug in the Cameo 2 on a machine without the udev rule. Expected: the plotter is not found, or opening it is refused, and the Machines panel shows the rule text.
+2. Add the rule exactly as shown in the panel. It is these lines (one per Silhouette vendor id):
+
+   ```
+   SUBSYSTEM=="usb", ATTRS{idVendor}=="0b4d", MODE="0660", TAG+="uaccess"
+   SUBSYSTEM=="usb", ATTRS{idVendor}=="3844", MODE="0660", TAG+="uaccess"
+   ```
+
+   Put them into `/etc/udev/rules.d/70-silhouette.rules`, run `sudo udevadm control --reload-rules`, plug in again. Expected: no `sudo` needed after that.
+3. Run `usb_status` as in 10.1, item 1.
+4. The kernel `usblp` driver: after FlatCraft opened the plotter, is `usblp` detached and attached again when FlatCraft lets go? Check `dmesg` and `ls /dev/usb/lp*`. Does `usblp` print to the plotter by itself in between?
+5. The write timeout of 10.1, item 10: on Linux the kernel counts the bytes of an aborted transfer. Does it say 0 when nothing left?
+6. Repeat the stop and the unplug of 10.1, items 7 and 8.
+
+### 10.3 Windows
+
+1. Run `cargo run -p flatcraft-device --example usb_status`. It must list the Cameo 2 (and a Cameo 4 if you have one).
+   - Write down the printed port. It looks like `\\?\usb#vid_0b4d&pid_112b#...#{28d78fad-...}`. Is a usbprint path ever not under `usb#`, or does it carry `&mi_`?
+2. The serial: Windows may lowercase the path. Does the path hold the plotter's real serial (compare with the label or Device Manager), or an id with `&`? Does the same plotter keep its path after a replug into the same socket and after a reboot?
+3. The probe: FlatCraft sends one `ESC 0x05` when it opens the plotter.
+   - Does the Cameo 2 answer through usbprint? If yes, status works like on the Mac. If not, open must give "send only" within about 3 seconds, and a job must still go out without the status check.
+   - This decides whether Windows is send-only for the Cameo 2 in 0.2.0.
+4. Reads:
+   - Does `ReadFile` on usbprint wait for data, or return at once with 0 bytes? Either way `read` must give the reply or time out after the given time.
+   - Does a cancelled read lose reply bytes?
+   - Does a read ever end with error 121 (semaphore timeout)? FlatCraft treats that as no answer and asks again.
+   - Is the retry after an empty read (every 10 ms) fine?
+5. Cancel and byte count:
+   - Does a write timeout end through the cancel within 5 seconds? (Fill the plotter's buffer with a long job to test.)
+   - Does the stuck path ever happen? If it does, the link answers "gone" from then on.
+   - What byte count comes back after a cancel? A write that does not finish whole counts as maybe partly sent.
+6. Errors:
+   - With Silhouette Studio holding the plotter, what does Windows report: a sharing violation or access denied? The text must name Silhouette Studio.
+   - Pull the cable during a read and during a write. Which error code comes? Error 31 (general failure) is not taken as "gone" today. Write down which one you see.
+7. Timing: do the 20 ms drain reads behave with the Windows timer resolution? Does a full job cut on the Cameo 2?
+
+### 10.4 What to do with the answers
+
+- Everything as expected: tick the item and note the date.
+- A different answer: write it into `docs/protocol/gpgl.md` (open questions) or `docs/protocol/driving.md` with your source, and open an issue. Do not change the driver on a guess.
+- Pause (10.1, item 9) and Windows send-only (10.3, item 3) change what the 0.2.0 notes promise. Settle them before the release.
