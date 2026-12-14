@@ -29,10 +29,16 @@ fn a_new_config_dir_has_file_output_with_no_folder_yet() {
     // FlatCraft makes no folder on its own: the first send picks one.
     assert_eq!(first.saving(), SaveTo::Remember(None));
     assert_eq!(save_folder(first), Err(NeedsAsk::NoFolderYet));
+    // Only machines.toml, and the lock file its writes take.
+    let mut names: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
     assert_eq!(
-        std::fs::read_dir(dir.path()).unwrap().count(),
-        1,
-        "only machines.toml"
+        names,
+        ["machines.toml", flatcraft_engine::locks::MACHINES_LOCK],
+        "no folder"
     );
     assert!(
         first.id.0.starts_with("m-") && first.id.0.len() == 18,
