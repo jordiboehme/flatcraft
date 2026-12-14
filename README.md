@@ -117,7 +117,7 @@ One Rust app. No account, no cloud, no subscription. Where we're going, we don't
 
 ## Status
 
-Early. 0.1.2 is the current release.
+Early. 0.2.0 is the current release.
 
 FlatCraft prepares every job and cuts it: import, arrange, pick a machine and a material, check the cut and play it on a knife simulator first. The simulator grades the job. A plotter that steers the knife itself (the Cameo 2 with `FC18`) gets no grade of its own, so FlatCraft shows the grade with its own correction next to it. The job goes over USB to a Silhouette plotter (the Cameo 2 is tested, the other models are marked "Untested"), to File Output, byte for byte what the plotter would get, or out as a file for your cutter's own app: Cricut Design Space, Silhouette Studio or ScanNCut.
 
