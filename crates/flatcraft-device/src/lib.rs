@@ -3,6 +3,7 @@
 
 pub mod bytelog;
 pub mod capture;
+pub mod driver;
 /// Crash-safe writes; they live in `flatcraft-core` so project files use them too.
 pub use flatcraft_core::fsio;
 pub mod gpgl;

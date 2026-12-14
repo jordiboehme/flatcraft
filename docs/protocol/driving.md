@@ -202,8 +202,15 @@ Whether the Cameo 2 answers the status while it moves is an open hardware questi
 
 Further rules, all FlatCraft rule:
 
-- Once the driver returned `Done` or `Refused`, it returns that same step for every later `next()`. The
-  first end wins: a later `stop()`, `reply` or `link_failed` changes nothing.
+- The driver has ended as soon as a call decides the end: a `reply` or `link_failed` that ends it (for
+  example the `0` after `H`, or `2` before the start), a `stop()`, or a refusal at build (below). From then
+  on every `next()` returns that same `Done` or `Refused`. The first end wins: a later `stop()`, `reply` or
+  `link_failed` changes nothing. So a `stop()` that comes after the `0` following `H`, but before `next()`
+  returned `Done`, still gives `Done`. On a send-only link no call decides the end before `next()` returns
+  `Done`, so a `stop()` after the last write gives `Refused(Stopped)`.
+- A job this link cannot carry (sections 5 and 10) is refused from the start: the driver has ended before
+  its first step, so a `stop()` before that step changes nothing and the first step is still
+  `Refused(Failed(text))`.
 - A `reply` when no status question is open is ignored.
 - A `next()` while a status question is still open (the loop called neither `reply` nor `link_failed`) is
   a loop error: `Refused(Failed(text))`.

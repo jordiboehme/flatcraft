@@ -1,0 +1,83 @@
+//! The middle layer of USB cutting: a driver speaks a plotter's protocol
+//! with no I/O and no clock. A loop asks it for the next [`Step`], does
+//! that step on a [`Link`](crate::link::Link) and tells it what came back.
+//!
+//! Clean-room: written only from `docs/protocol/driving.md`, which is the
+//! contract (with the vectors in `docs/protocol/vectors/driving/`).
+
+use std::time::Duration;
+
+use crate::link::LinkError;
+
+pub mod gpgl;
+
+pub use gpgl::gpgl_driver;
+
+/// How long the loop waits for the answer to one status question
+/// (driving.md section 11, a FlatCraft choice).
+pub const STATUS_ANSWER: Duration = Duration::from_secs(3);
+/// The most bytes of one chunk on Cameo3+ and Cameo4+ (driving.md section 5).
+pub const CHUNK_MAX: usize = 1024;
+/// The wait between two status questions while waiting for ready.
+pub const READY_POLL: Duration = Duration::from_millis(50);
+/// How long one wait for ready may take at most (driving.md section 6).
+pub const READY_LIMIT: Duration = Duration::from_secs(120);
+
+/// What the loop is to do next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// Write these bytes as one write.
+    Write(Vec<u8>),
+    /// Write `ESC 0x05` as one write, read one reply (at most
+    /// [`STATUS_ANSWER`]) and hand it to [`Driver::reply`] or
+    /// [`Driver::link_failed`].
+    AskStatus,
+    /// Let this time pass, then ask for the next step.
+    Wait(Duration),
+    /// The job is complete.
+    Done,
+    /// Nothing (more) may be sent.
+    Refused(Refusal),
+}
+
+/// Why nothing (more) may be sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The pre-send status said no media is loaded.
+    NoMedia,
+    /// The pre-send status was not ready; the text is for the person.
+    NotReady(String),
+    /// The pre-send status question got no answer in time.
+    NoAnswer,
+    /// The person pressed Stop.
+    Stopped,
+    /// Anything else; the text is for the person.
+    Failed(String),
+}
+
+/// The link facts a driver needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DriverConfig {
+    /// The link can read replies; `false` is a send-only link.
+    pub can_read: bool,
+    /// The most bytes one write may carry.
+    pub max_write: usize,
+}
+
+/// One job's protocol state machine (driving.md section 2).
+pub trait Driver: Send {
+    /// The next step. After `Done` or `Refused` it returns that same step forever.
+    fn next(&mut self) -> Step;
+    /// The answer to the open status question, without ETX, spaces kept.
+    fn reply(&mut self, text: &str);
+    /// The last write or status question failed.
+    fn link_failed(&mut self, e: &LinkError);
+    /// The person pressed Stop: from now on only `Refused(Stopped)`.
+    fn stop(&mut self);
+    /// `bytes_out / job length`, from 0.0 to 1.0.
+    fn progress(&self) -> f64;
+    /// Job bytes handed out in `Write` steps so far.
+    fn bytes_out(&self) -> usize;
+    /// Whether the ready status `0` came after `H`.
+    fn end_confirmed(&self) -> bool;
+}
