@@ -459,6 +459,32 @@ fn the_reset_mark_is_saved() {
 }
 
 #[test]
+fn set_serial_points_the_machine_at_another_plotter_and_keeps_its_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ms = Machines::seeded(None);
+    let id = ms.add_with_serial(&info("silhouette-cameo-2"), false, None);
+    ms.save(dir.path()).unwrap();
+    ms.mark_needs_reset(dir.path(), &id).unwrap();
+    // Another FlatCraft stored a change meanwhile: it is kept.
+    let mut other = Machines::read(dir.path()).unwrap();
+    other.rename(&id, "Shop cutter").unwrap();
+    other.save(dir.path()).unwrap();
+    ms.set_serial(dir.path(), &id, Some("SER2".into())).unwrap();
+    let stored = Machines::read(dir.path()).unwrap();
+    let m = stored.get(&id).unwrap();
+    assert_eq!(m.serial.as_deref(), Some("SER2"));
+    assert!(m.needs_reset, "a new serial keeps the reset mark");
+    assert_eq!(m.name, "Shop cutter");
+    assert_eq!(ms.get(&id).unwrap().serial.as_deref(), Some("SER2"));
+    // A blank serial is none.
+    ms.set_serial(dir.path(), &id, Some("  ".into())).unwrap();
+    assert_eq!(
+        Machines::read(dir.path()).unwrap().get(&id).unwrap().serial,
+        None
+    );
+}
+
+#[test]
 fn a_file_machine_gets_no_serial() {
     let mut ms = Machines::default();
     let id = ms.add_with_serial(&info("file-output-gpgl-cameo2"), true, Some("S1".into()));

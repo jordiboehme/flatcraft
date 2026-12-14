@@ -507,6 +507,27 @@ impl Machines {
         written
     }
 
+    /// Points the USB machine `id` at the plotter with `serial` (a blank
+    /// serial is none), in the file and in this copy. Only the serial
+    /// changes: a reset mark stays, because the plotter the machine was on
+    /// may still hold part of a job.
+    pub fn set_serial(
+        &mut self,
+        config_dir: &Path,
+        id: &MachineId,
+        serial: Option<String>,
+    ) -> io::Result<()> {
+        let serial = serial.filter(|s| !s.trim().is_empty());
+        let set = |m: &mut Machines| {
+            if let Some(m) = m.list.iter_mut().find(|m| &m.id == id) {
+                m.serial = serial;
+            }
+        };
+        let (fresh, written) = Self::update(config_dir, self, set);
+        *self = fresh;
+        written
+    }
+
     /// Sets the folder of the machine `id`: it saves there from now on
     /// ("remember" with that folder), in the file and in this copy.
     pub fn set_folder(
