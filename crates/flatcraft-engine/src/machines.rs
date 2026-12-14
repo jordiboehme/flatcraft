@@ -135,6 +135,15 @@ pub struct Machine {
     /// writes its dates, so the two compare as text).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_blade_at: Option<String>,
+    /// The serial number of the USB plotter this machine belongs to. Once
+    /// saved it is binding: FlatCraft never cuts on another plotter. `None`
+    /// for a machine that is not USB, or one added before it was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+    /// True after a failed send that left the plotter in an unknown state:
+    /// it needs to be switched off and on before the next job.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_reset: bool,
 }
 
 /// True if a machine of `profile` saves files (File Output, an export).
@@ -288,6 +297,8 @@ impl Machines {
             remembered: Remembered::default(),
             blade: None,
             new_blade_at: None,
+            serial: None,
+            needs_reset: false,
         });
         m
     }
@@ -385,6 +396,17 @@ impl Machines {
     /// Adds a machine of the profile `profile`, named like the preset (with
     /// " 2", " 3" and so on when that name is taken), with no folder yet.
     pub fn add(&mut self, profile: &PresetInfo, saves_files: bool) -> MachineId {
+        self.add_with_serial(profile, saves_files, None)
+    }
+
+    /// Like [`Machines::add`], for a USB machine bound to the plotter with
+    /// `serial` (the one the person picked in the window).
+    pub fn add_with_serial(
+        &mut self,
+        profile: &PresetInfo,
+        saves_files: bool,
+        serial: Option<String>,
+    ) -> MachineId {
         let mut name = profile.name.clone();
         let mut n = 2;
         while self.name_taken(&name, None) {
@@ -400,6 +422,8 @@ impl Machines {
             remembered: Remembered::default(),
             blade: None,
             new_blade_at: None,
+            serial,
+            needs_reset: false,
         });
         id
     }
@@ -440,6 +464,22 @@ impl Machines {
             }
         }
         best
+    }
+
+    /// Marks the machine `id` as needing a reset (the plotter off and on)
+    /// after a failed send. Only the flag changes; the caller saves.
+    pub fn mark_needs_reset(&mut self, id: &MachineId) {
+        if let Some(m) = self.list.iter_mut().find(|m| &m.id == id) {
+            m.needs_reset = true;
+        }
+    }
+
+    /// Clears the reset mark of the machine `id`. Only the flag changes;
+    /// the caller saves.
+    pub fn clear_reset(&mut self, id: &MachineId) {
+        if let Some(m) = self.list.iter_mut().find(|m| &m.id == id) {
+            m.needs_reset = false;
+        }
     }
 
     /// Sets the folder of the machine `id`: it saves there from now on
