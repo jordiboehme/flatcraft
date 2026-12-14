@@ -282,8 +282,12 @@ impl DeviceWatch {
     }
 
     /// The job that held `f` ([`DeviceWatch::hold`]) let go of it. Compared
-    /// as [`DeviceWatch::hold`] compares: since a hold refuses a second one
-    /// on the same plotter, at most one entry matches.
+    /// as [`DeviceWatch::hold`] compares. `same_plotter` is not symmetric
+    /// (an entry without a serial matches a plotter with one, not the other
+    /// way round), so a later entry may also match `f`. But no entry taken
+    /// before `f`'s own matches it (that hold would have been refused), and
+    /// the holds are scanned in the order they were taken: each release
+    /// finds its own entry first.
     pub fn release(&mut self, f: &Found) {
         if let Some(i) = self.held.iter().position(|h| same_plotter(h, f)) {
             self.held.remove(i);

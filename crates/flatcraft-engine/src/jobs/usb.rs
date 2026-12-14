@@ -131,16 +131,19 @@ impl PlotterTransports {
             return None;
         }
         // A store that cannot be read knows no profile: every plotter may
-        // be theirs.
+        // be theirs. The store is read and the profiles resolved before
+        // the watch is taken, which is then held for work in memory only.
         let store = ProfileStore::load(&self.profiles_dir).ok();
+        let profiles: Vec<Option<PlotterProfile>> = others
+            .iter()
+            .map(|o| store.as_ref().and_then(|s| s.plotter(&o.profile_id).ok()))
+            .collect();
         let watch = lock(&self.devices);
         others
             .iter()
-            .find(|o| {
-                let profile = store.as_ref().and_then(|s| s.plotter(&o.profile_id).ok());
-                watch.may_be_plotter_of(o, profile.as_ref(), found)
-            })
-            .map(|o| o.name.clone())
+            .zip(&profiles)
+            .find(|(o, profile)| watch.may_be_plotter_of(o, profile.as_ref(), found))
+            .map(|(o, _)| o.name.clone())
     }
 
     /// Lists the plotters now (without holding the watch) and picks the
