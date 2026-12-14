@@ -127,21 +127,36 @@ pub fn read_len_for(packet: usize) -> usize {
     MAX_WRITE.div_ceil(packet) * packet
 }
 
+/// Whether the count of bytes sent before a cancelled (timed out) write can
+/// be trusted. On Linux it is the URB's `actual_length` from the kernel. On
+/// macOS nusb passes on the length IOKit reports for an aborted transfer,
+/// and FlatCraft has no source that says it is exact, so a 0 there may hide
+/// bytes that left.
+pub const CANCEL_COUNT_TRUSTED: bool = cfg!(target_os = "linux");
+
 /// The link error for a finished OUT transfer of `len` bytes, of which
 /// `actual` went out. A timeout ends as `Cancelled` with the bytes sent so
 /// far (nusb `Endpoint::transfer_blocking`). `Disconnected` is `Gone`; any
 /// other failure is `NothingSent` with 0 bytes out, else `MaybePartial`.
+/// A cancelled write with 0 bytes counted is `MaybePartial` when the count
+/// is not `cancel_count_trusted`: unknown is the unsafe side.
 pub fn write_outcome(
     actual: usize,
     status: Result<(), TransferError>,
     len: usize,
+    cancel_count_trusted: bool,
 ) -> Result<(), LinkError> {
     let why = match status {
+        Err(TransferError::Cancelled) if actual == 0 && !cancel_count_trusted => {
+            return Err(LinkError::MaybePartial(format!(
+                "The plotter took no more data in time, and this system cannot tell how many of the {len} bytes left."
+            )));
+        }
         Ok(()) if actual >= len => return Ok(()),
         Ok(()) => "The plotter took only part of the data".to_string(),
         Err(TransferError::Disconnected) => return Err(LinkError::Gone),
         Err(TransferError::Cancelled) => "The plotter took no more data in time".to_string(),
-        Err(e) => format!("The USB transfer failed: {e}"),
+        Err(e) => format!("The USB transfer failed: {}", plain_detail(&e.to_string())),
     };
     if actual == 0 {
         Err(LinkError::NothingSent(format!("{why}.")))
@@ -161,7 +176,8 @@ pub fn read_outcome(actual: usize, status: Result<(), TransferError>) -> Result<
         Err(TransferError::Cancelled) => Err(LinkError::Timeout),
         Err(TransferError::Disconnected) => Err(LinkError::Gone),
         Err(e) => Err(LinkError::NothingSent(format!(
-            "Reading from the USB port failed: {e}."
+            "Reading from the USB port failed: {}.",
+            plain_detail(&e.to_string())
         ))),
     }
 }
@@ -197,9 +213,9 @@ pub fn denied_detail(linux: bool) -> String {
 pub fn open_error(kind: ErrorKind, detail: &str, linux: bool) -> LinkError {
     match kind {
         ErrorKind::Busy if linux => LinkError::Busy(detail.into()),
-        ErrorKind::Busy => LinkError::Busy(format!(
-            "{detail}. On a Mac this can also be another driver that holds the plotter"
-        )),
+        ErrorKind::Busy => {
+            LinkError::Busy(format!("or another driver on this Mac holds it: {detail}"))
+        }
         ErrorKind::PermissionDenied => LinkError::Denied(denied_detail(linux)),
         ErrorKind::Disconnected => LinkError::Gone,
         ErrorKind::NotFound => LinkError::NothingSent(format!(
@@ -218,8 +234,19 @@ pub fn take_from(stash: &mut VecDeque<u8>, buf: &mut [u8]) -> usize {
     n
 }
 
+/// nusb's error text without its brackets: "interface is busy (errno 16)"
+/// becomes "interface is busy, errno 16", so it reads well inside the
+/// brackets of `LinkError`'s own text.
+pub fn plain_detail(text: &str) -> String {
+    text.replace(" (", ", ").replace(['(', ')'], "")
+}
+
 fn nusb_error(e: &nusb::Error) -> LinkError {
-    open_error(e.kind(), &e.to_string(), cfg!(target_os = "linux"))
+    open_error(
+        e.kind(),
+        &plain_detail(&e.to_string()),
+        cfg!(target_os = "linux"),
+    )
 }
 
 /// Finds Silhouette plotters on USB and opens them, with `nusb`.
@@ -345,7 +372,12 @@ impl Link for NusbLink {
         let done = self
             .out
             .transfer_blocking(Buffer::from(bytes.to_vec()), timeout);
-        write_outcome(done.actual_len, done.status, bytes.len())
+        write_outcome(
+            done.actual_len,
+            done.status,
+            bytes.len(),
+            CANCEL_COUNT_TRUSTED,
+        )
     }
 
     fn read(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize, LinkError> {
@@ -481,31 +513,39 @@ mod tests {
 
     #[test]
     fn a_timed_out_write_with_bytes_sent_is_maybe_partial() {
-        let e = write_outcome(64, Err(TransferError::Cancelled), 4096).unwrap_err();
+        let e = write_outcome(64, Err(TransferError::Cancelled), 4096, true).unwrap_err();
         assert!(matches!(e, LinkError::MaybePartial(_)), "{e:?}");
         assert!(e.detail().contains("64 of 4096"), "{e}");
         // Any other failure with bytes out is partial too.
-        let e = write_outcome(1, Err(TransferError::Stall), 2).unwrap_err();
+        let e = write_outcome(1, Err(TransferError::Stall), 2, true).unwrap_err();
         assert!(matches!(e, LinkError::MaybePartial(_)), "{e:?}");
         // Success that is short is never taken as complete.
-        let e = write_outcome(10, Ok(()), 20).unwrap_err();
+        let e = write_outcome(10, Ok(()), 20, true).unwrap_err();
         assert!(matches!(e, LinkError::MaybePartial(_)), "{e:?}");
-        assert_eq!(write_outcome(20, Ok(()), 20), Ok(()));
+        assert_eq!(write_outcome(20, Ok(()), 20, true), Ok(()));
     }
 
     #[test]
     fn a_timed_out_write_with_none_sent_is_nothing_sent() {
-        let e = write_outcome(0, Err(TransferError::Cancelled), 4096).unwrap_err();
+        let e = write_outcome(0, Err(TransferError::Cancelled), 4096, true).unwrap_err();
         assert!(matches!(e, LinkError::NothingSent(_)), "{e:?}");
-        let e = write_outcome(0, Err(TransferError::Fault), 4096).unwrap_err();
+        // Where the count after a cancel is not known to be exact (macOS),
+        // 0 bytes counted may still hide bytes that left.
+        let e = write_outcome(0, Err(TransferError::Cancelled), 4096, false).unwrap_err();
+        assert!(matches!(e, LinkError::MaybePartial(_)), "{e:?}");
+        // Other failures come through the normal completion, with an exact
+        // count, on every system.
+        let e = write_outcome(0, Err(TransferError::Fault), 4096, false).unwrap_err();
+        assert!(matches!(e, LinkError::NothingSent(_)), "{e:?}");
+        let e = write_outcome(0, Err(TransferError::Fault), 4096, true).unwrap_err();
         assert!(matches!(e, LinkError::NothingSent(_)), "{e:?}");
         // A plotter that went away is Gone, sent or not.
         assert_eq!(
-            write_outcome(0, Err(TransferError::Disconnected), 9),
+            write_outcome(0, Err(TransferError::Disconnected), 9, true),
             Err(LinkError::Gone)
         );
         assert_eq!(
-            write_outcome(5, Err(TransferError::Disconnected), 9),
+            write_outcome(5, Err(TransferError::Disconnected), 9, true),
             Err(LinkError::Gone)
         );
     }
@@ -557,6 +597,22 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_text_has_no_brackets_in_brackets() {
+        let detail =
+            plain_detail("could not open interface for exclusive access (error 0xe00002c5)");
+        assert_eq!(
+            detail,
+            "could not open interface for exclusive access, error 0xe00002c5"
+        );
+        let text = open_error(ErrorKind::Busy, &detail, false).to_string();
+        assert_eq!(text.matches('(').count(), 1, "{text}");
+        assert!(
+            text.ends_with("exclusive access, error 0xe00002c5)"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_read_maps_timeouts_and_keeps_early_bytes() {
         assert_eq!(read_outcome(2, Ok(())), Ok(2));
         assert_eq!(read_outcome(0, Ok(())), Ok(0));
@@ -572,6 +628,8 @@ mod tests {
         );
         let e = read_outcome(0, Err(TransferError::Stall)).unwrap_err();
         assert!(matches!(e, LinkError::NothingSent(_)), "{e:?}");
+        let e = read_outcome(0, Err(TransferError::Unknown(5))).unwrap_err();
+        assert!(!e.detail().contains('('), "{e:?}");
     }
 
     #[test]
