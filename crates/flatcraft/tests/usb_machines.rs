@@ -575,7 +575,7 @@ fn the_start_check_asks_if_the_plotter_stopped() {
 }
 
 /// The phrases of the time USB was not there yet.
-const SOON: [&str; 11] = [
+const SOON: [&str; 12] = [
     "usb cutting comes",
     "comes with usb cutting",
     "cutting over usb comes next",
@@ -587,9 +587,10 @@ const SOON: [&str; 11] = [
     "usb is not there",
     "until usb",
     "usb comes later",
+    "cutting over usb, the cameo 2 first",
 ];
 
-/// The files of the window and the README.
+/// The files of the window, the README and the website.
 fn texts() -> Vec<(PathBuf, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
@@ -604,7 +605,11 @@ fn texts() -> Vec<(PathBuf, String)> {
             }
         }
     }
-    for readme in ["../../README.md", "../../docs/images/README.md"] {
+    for readme in [
+        "../../README.md",
+        "../../docs/images/README.md",
+        "../../site/index.html",
+    ] {
         let p = root.join(readme);
         out.push((p.clone(), std::fs::read_to_string(&p).unwrap()));
     }
