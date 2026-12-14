@@ -142,3 +142,9 @@ fn fit_shows_the_used_roll() {
     let m = sn.mat.clone().unwrap();
     assert_eq!(sn.view_rect(&m), sn.mat_rect(&m));
 }
+
+#[test]
+fn the_mat_card_names_the_roll() {
+    assert!(job::MAT_CARD.contains("roll"), "{}", job::MAT_CARD);
+    assert!(!job::MAT_CARD.contains("no mat"), "{}", job::MAT_CARD);
+}
