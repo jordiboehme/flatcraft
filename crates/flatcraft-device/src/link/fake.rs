@@ -331,6 +331,8 @@ struct PortSetup {
     send_only: bool,
     /// Handed to every fake opened for the port.
     hook: Option<SharedHook>,
+    /// The most bytes one write may carry, else 4096.
+    max_write: Option<usize>,
 }
 
 /// Lists given plotters and opens a scripted fake for each. A plotter can be
@@ -400,6 +402,12 @@ impl FakeFinder {
         self.port(port, |p| p.hook = Some(hook));
     }
 
+    /// The fakes opened for `port` from now on take at most `max_write`
+    /// bytes in one write.
+    pub fn max_write(&self, port: &str, max_write: usize) {
+        self.port(port, |p| p.max_write = Some(max_write));
+    }
+
     fn port(&self, port: &str, change: impl FnOnce(&mut PortSetup)) {
         change(
             self.setup
@@ -430,13 +438,14 @@ impl Finder for FakeFinder {
         let Some((_, script)) = self.plotters.iter().find(|(f, _)| f.port == found.port) else {
             return Err(not_connected());
         };
-        let (open_error, send_only, hook) = {
+        let (open_error, send_only, hook, max_write) = {
             let setup = self.setup.lock().unwrap();
             let p = setup.get(&found.port);
             (
                 p.and_then(|p| p.open_error.clone()),
                 p.is_some_and(|p| p.send_only),
                 p.and_then(|p| p.hook.clone()),
+                p.and_then(|p| p.max_write).unwrap_or(4096),
             )
         };
         if let Some(e) = open_error {
@@ -448,7 +457,7 @@ impl Finder for FakeFinder {
             pid: found.pid,
             serial: found.serial.clone(),
             can_read: !send_only,
-            max_write: 4096,
+            max_write,
         });
         if let Some(hook) = hook {
             fake = fake.with_write_hook(move |bytes| hook(bytes));

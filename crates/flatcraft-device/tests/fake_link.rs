@@ -169,7 +169,7 @@ fn the_finder_lists_and_opens_fakes() {
 }
 
 #[test]
-fn the_finder_can_unplug_refuse_the_open_be_send_only_and_hook_writes() {
+fn the_finder_can_unplug_refuse_the_open_be_send_only_limit_writes_and_hook_them() {
     let found = Found {
         vid: 0x0b4d,
         pid: 0x1121,
@@ -194,8 +194,10 @@ fn the_finder_can_unplug_refuse_the_open_be_send_only_and_hook_writes() {
     let s = Arc::clone(&seen);
     finder.on_write("usb:2", move |b| s.lock().unwrap().push(b.to_vec()));
     finder.send_only("usb:2");
+    finder.max_write("usb:2", 64);
     let mut link = finder.open(&found).unwrap();
     assert!(!link.info().can_read);
+    assert_eq!(link.info().max_write, 64);
     link.write(b"hi", T).unwrap();
     assert_eq!(*seen.lock().unwrap(), vec![b"hi".to_vec()]);
     assert_eq!(finder.opens(), ["usb:2", "usb:2", "usb:2"]);
