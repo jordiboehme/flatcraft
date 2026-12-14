@@ -64,23 +64,23 @@ fn run_all(only: Option<&str>) -> usize {
 
 #[test]
 fn cameo12_safety_vectors_hold() {
-    assert_eq!(run_all(Some("Cameo12")), 20);
+    assert_eq!(run_all(Some("Cameo12")), 21);
 }
 
 #[test]
 fn cameo3plus_safety_vectors_hold() {
-    assert_eq!(run_all(Some("Cameo3Plus")), 50);
+    assert_eq!(run_all(Some("Cameo3Plus")), 51);
 }
 
 #[test]
 fn cameo4plus_safety_vectors_hold() {
-    assert_eq!(run_all(Some("Cameo4Plus")), 49);
+    assert_eq!(run_all(Some("Cameo4Plus")), 50);
 }
 
 #[test]
 fn every_vector_file_has_its_own_test() {
     // A new file needs a test with its exact count above.
-    assert_eq!(run_all(None), 20 + 50 + 49);
+    assert_eq!(run_all(None), 21 + 51 + 50);
 }
 
 #[test]

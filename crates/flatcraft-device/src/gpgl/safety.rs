@@ -184,8 +184,14 @@ fn reject(offset: usize, token: &[u8]) -> SafetyError {
     }
 }
 
+/// Commands of the Cameo12 list that a job never carries: `FG` asks the firmware
+/// version, and its reply would wait in the plotter until the driver's next status
+/// question reads it as the status (gpgl.md section 9). It stays allowed in fragments.
+const NEVER_IN_A_JOB: &[&[u8]] = &[b"FG"];
+
 /// Parses all of `bytes` into allowlisted tokens, or names the first token that is not.
-/// In a job (`job` true) `ESC 0x04` is allowed only at offset 0 and `ESC 0x05` never.
+/// In a job (`job` true) `ESC 0x04` is allowed only at offset 0, `ESC 0x05` never, and
+/// no command of [`NEVER_IN_A_JOB`].
 fn tokenize(bytes: &[u8], job: bool, dialect: GpglDialect) -> Result<Vec<Token<'_>>, SafetyError> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -205,7 +211,7 @@ fn tokenize(bytes: &[u8], job: bool, dialect: GpglDialect) -> Result<Vec<Token<'
             return Err(reject(i, &bytes[i..]));
         };
         let cmd = &bytes[i..i + len];
-        if !allowed(cmd, dialect) {
+        if !allowed(cmd, dialect) || (job && NEVER_IN_A_JOB.contains(&cmd)) {
             return Err(reject(i, cmd));
         }
         out.push(Token::Command(cmd));
@@ -355,13 +361,27 @@ mod tests {
     fn allowlisted_tokens_pass() {
         assert_eq!(
             check_safe(
-                b"\x1b\x04FG\x03!10\x03FX33\x03FC0\x03FC100\x03FY0\x03FY1\x03FN0\x03TB50,0\x03TB50,1\x03\\0,0\x03Z12192,6096\x03L0\x03FE0,0\x03FF0,0,0\x03M0,2147483647\x03D1,2,3,4\x03H\x03"
+                b"\x1b\x04!10\x03FX33\x03FC0\x03FC100\x03FY0\x03FY1\x03FN0\x03TB50,0\x03TB50,1\x03\\0,0\x03Z12192,6096\x03L0\x03FE0,0\x03FF0,0,0\x03M0,2147483647\x03D1,2,3,4\x03H\x03"
             ),
             Ok(())
         );
         assert_eq!(check_safe_fragment(b""), Ok(()));
         assert_eq!(check_safe_fragment(b"\x1b\x05"), Ok(()));
         assert_eq!(check_safe_fragment(b"\x1b\x04\x1b\x05\x1b\x04"), Ok(()));
+    }
+
+    #[test]
+    fn fg_is_allowed_in_a_fragment_but_never_in_a_job() {
+        assert_eq!(check_safe_fragment(b"FG\x03"), Ok(()));
+        for d in DIALECTS {
+            assert!(
+                matches!(
+                    check_safe_for(b"\x1b\x04FG\x03H\x03", d),
+                    Err(SafetyError::Unrecognised { offset: 2, .. })
+                ),
+                "{d:?}"
+            );
+        }
     }
 
     #[test]
@@ -567,7 +587,7 @@ mod tests {
         } else {
             // The whole fixed Cameo12 list; its only lift form is FE0,0 (gpgl.md sections 3 and 9).
             vec![
-                b"FN0", b"TB50,0", b"TB50,1", b"FY0", b"FY1", b"L0", b"FE0,0", b"FF0,0,0", b"FG",
+                b"FN0", b"TB50,0", b"TB50,1", b"FY0", b"FY1", b"L0", b"FE0,0", b"FF0,0,0",
             ]
         };
         if dialect == GpglDialect::Cameo4Plus {
@@ -634,6 +654,7 @@ mod tests {
             tokenize(bytes, true, dialect).map_err(|e| TestCaseError::fail(e.to_string()))?;
         prop_assert_eq!(encode(&tokens), bytes.to_vec());
         prop_assert!(only_allowlisted(&tokens, dialect));
+        prop_assert!(!tokens.contains(&Token::Command(&b"FG"[..])), "FG in a job");
         for (i, t) in tokens.iter().enumerate() {
             match t {
                 Token::Esc(0x04) => prop_assert_eq!(i, 0),

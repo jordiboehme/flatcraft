@@ -245,6 +245,11 @@
       "name": "an empty job (no bytes) is refused",
       "bytes": "",
       "result": "not_terminated"
+    },
+    {
+      "name": "fg_inside_a_job_is_refused",
+      "bytes": "\u001b\u0004FG\u0003TG1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J1\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003H\u0003",
+      "result": "unrecognised"
     }
   ]
 }
