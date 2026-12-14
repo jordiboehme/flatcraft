@@ -1,0 +1,119 @@
+//! The bottom layer of USB cutting: a `Link` moves bytes and nothing else,
+//! a `Finder` lists the plotters that are connected.
+
+use std::fmt;
+use std::time::Duration;
+
+pub mod fake;
+
+/// The end-of-text byte that closes every reply.
+const ETX: u8 = 0x03;
+
+/// Why a link call failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkError {
+    /// The call failed and no byte of it reached the plotter.
+    NothingSent(String),
+    /// The call failed and some of its bytes may have reached the plotter.
+    MaybePartial(String),
+    /// The plotter is gone (unplugged or switched off).
+    Gone,
+    /// Nothing happened within the time given.
+    Timeout,
+    /// Another program holds the plotter.
+    Busy(String),
+    /// The system refused access to the plotter.
+    Denied(String),
+}
+
+impl fmt::Display for LinkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LinkError::NothingSent(d) => {
+                write!(
+                    f,
+                    "The plotter could not be reached and nothing was sent. {d}"
+                )
+            }
+            LinkError::MaybePartial(d) => write!(
+                f,
+                "The connection to the plotter failed while sending. Part of the data may have arrived. {d}"
+            ),
+            LinkError::Gone => write!(
+                f,
+                "The plotter is gone. Check the USB cable and the power switch, then connect again."
+            ),
+            LinkError::Timeout => write!(f, "The plotter did not answer in time."),
+            LinkError::Busy(d) => {
+                write!(
+                    f,
+                    "Another program is using the plotter. Close Silhouette Studio or the other FlatCraft window and try again."
+                )?;
+                if d.is_empty() {
+                    Ok(())
+                } else {
+                    write!(f, " ({d})")
+                }
+            }
+            LinkError::Denied(d) => {
+                write!(f, "The system does not allow access to the plotter. {d}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LinkError {}
+
+/// What an open link knows about its plotter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkInfo {
+    pub vid: u16,
+    pub pid: u16,
+    pub serial: Option<String>,
+    /// Whether the plotter can answer (some cannot be read from).
+    pub can_read: bool,
+    /// The most bytes one write may carry.
+    pub max_write: usize,
+}
+
+/// A plotter found on the bus, not yet opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub vid: u16,
+    pub pid: u16,
+    pub serial: Option<String>,
+    /// A system-specific name that identifies the port.
+    pub port: String,
+}
+
+/// Moves bytes to and from one plotter.
+pub trait Link: Send {
+    fn write(&mut self, bytes: &[u8], timeout: Duration) -> Result<(), LinkError>;
+    fn read(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize, LinkError>;
+    fn info(&self) -> &LinkInfo;
+}
+
+/// Lists connected plotters and opens them.
+pub trait Finder: Send + Sync {
+    fn find(&self) -> Vec<Found>;
+    fn open(&self, found: &Found) -> Result<Box<dyn Link>, LinkError>;
+}
+
+/// Reads one reply: the text before the first ETX, spaces kept.
+/// Bytes after that ETX stay in `pending` for the next call.
+pub fn read_reply(
+    link: &mut dyn Link,
+    pending: &mut Vec<u8>,
+    timeout: Duration,
+) -> Result<String, LinkError> {
+    let mut scratch = [0u8; 256];
+    loop {
+        if let Some(i) = pending.iter().position(|&b| b == ETX) {
+            let text = String::from_utf8_lossy(&pending[..i]).into_owned();
+            pending.drain(..=i);
+            return Ok(text);
+        }
+        let n = link.read(&mut scratch, timeout)?;
+        pending.extend_from_slice(&scratch[..n]);
+    }
+}

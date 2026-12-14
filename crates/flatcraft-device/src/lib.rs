@@ -6,6 +6,7 @@ pub mod capture;
 /// Crash-safe writes; they live in `flatcraft-core` so project files use them too.
 pub use flatcraft_core::fsio;
 pub mod gpgl;
+pub mod link;
 pub mod presets;
 pub mod profile;
 pub mod store;
