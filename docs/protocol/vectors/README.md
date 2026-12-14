@@ -6,7 +6,7 @@ Both FlatCraft and the Maker Uplink box run these files against their own code. 
 
 ## Folders
 
-- `safety/` - the structural safety check. One file per GPGL dialect (`cameo12.json`). The runner is `crates/flatcraft-device/tests/safety_vectors.rs`.
+- `safety/` - the structural safety check. One file per GPGL dialect (`cameo12.json`, `cameo3plus.json`, `cameo4plus.json`). The runner checks the exact number of cases in each file, so a case that goes missing is noticed: a new case also changes that number. The runner is `crates/flatcraft-device/tests/safety_vectors.rs`.
 
 ## File shape
 
