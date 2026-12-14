@@ -180,7 +180,7 @@ pub fn serial_from_device_path(path: &str) -> Option<String> {
     };
     let usb = bus.to_ascii_lowercase().ends_with("usb");
     let one_interface = ids.to_ascii_lowercase().contains("&mi_");
-    let made_up = instance.is_empty() || instance.contains('&');
+    let made_up = instance.trim().is_empty() || instance.contains('&');
     (usb && class.starts_with('{') && ids_of_segment(ids).is_some() && !one_interface && !made_up)
         .then(|| instance.to_string())
 }
@@ -374,10 +374,10 @@ mod sys {
     };
     use windows_sys::Win32::Foundation::{
         ERROR_ACCESS_DENIED, ERROR_DEV_NOT_EXIST, ERROR_DEVICE_NOT_CONNECTED, ERROR_DEVICE_REMOVED,
-        ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_SUCH_DEVICE, ERROR_OPERATION_ABORTED,
-        ERROR_PATH_NOT_FOUND, ERROR_SEM_TIMEOUT, ERROR_SHARING_VIOLATION, GENERIC_READ,
-        GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, STATUS_PENDING, WAIT_OBJECT_0,
-        WAIT_TIMEOUT,
+        ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_MORE_ITEMS, ERROR_NO_SUCH_DEVICE,
+        ERROR_OPERATION_ABORTED, ERROR_PATH_NOT_FOUND, ERROR_SEM_TIMEOUT, ERROR_SHARING_VIOLATION,
+        GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, STATUS_PENDING,
+        WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, ReadFile, WriteFile,
@@ -446,9 +446,9 @@ mod sys {
         }
     }
 
-    /// The device paths of every usbprint interface that is present.
-    /// A system that does not list them gives an empty list.
-    fn interface_paths() -> Vec<String> {
+    /// The device paths of every usbprint interface that is present. A
+    /// listing that fails is an error, not an empty list.
+    fn interface_paths() -> Result<Vec<String>, LinkError> {
         // SAFETY: the GUID lives in a constant; a null enumerator and a null
         // window are allowed.
         let set = unsafe {
@@ -460,7 +460,7 @@ mod sys {
             )
         };
         if set == INVALID_HANDLE_VALUE as HDEVINFO {
-            return Vec::new();
+            return Err(LinkError::NothingSent(detail_of(last_error())));
         }
         let set = DevInfo(set);
         let mut paths = Vec::new();
@@ -475,14 +475,19 @@ mod sys {
                 SetupDiEnumDeviceInterfaces(set.0, ptr::null(), &USBPRINT, index, &mut data)
             };
             if ok == 0 {
-                // ERROR_NO_MORE_ITEMS, or a failure: the list ends here.
-                break;
+                // ERROR_NO_MORE_ITEMS ends the list; any other error is a
+                // failed listing.
+                let e = last_error();
+                if e == ERROR_NO_MORE_ITEMS {
+                    break;
+                }
+                return Err(LinkError::NothingSent(detail_of(e)));
             }
             if let Some(path) = interface_path(&set, &data) {
                 paths.push(path);
             }
         }
-        paths
+        Ok(paths)
     }
 
     /// The device path of one interface: ask for the size, then for the
@@ -623,10 +628,14 @@ mod sys {
     impl Finder for UsbPrintFinder {
         /// Every usbprint device of a Silhouette vendor, every product id.
         fn find(&self) -> Vec<Found> {
-            interface_paths()
+            self.try_find().unwrap_or_default()
+        }
+
+        fn try_find(&self) -> Result<Vec<Found>, LinkError> {
+            Ok(interface_paths()?
                 .iter()
                 .filter_map(|p| found_from_device_path(p))
-                .collect()
+                .collect())
         }
 
         /// Opens the plotter only when it is still the same one on the same
@@ -634,7 +643,7 @@ mod sys {
         /// nothing else.
         fn open(&self, found: &Found) -> Result<Box<dyn Link>, LinkError> {
             let now = self
-                .find()
+                .try_find()?
                 .into_iter()
                 .find(|f| same_usbprint_plotter(found, f))
                 .ok_or(LinkError::Gone)?;
@@ -955,6 +964,7 @@ mod tests {
         for bad in [
             "",
             r"\\?\usb#vid_0b4d&pid_112b##{guid}",
+            r"\\?\usb#vid_0b4d&pid_112b# #{guid}",
             r"\\?\usb#vid_0b4d&pid_112b#A1",
             r"\\?\hid#vid_0b4d&pid_112b#A1#{guid}",
             r"\\?\usb#vid_0b4d#A1#{guid}",

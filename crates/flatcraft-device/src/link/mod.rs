@@ -113,6 +113,13 @@ pub struct LinkInfo {
     pub max_write: usize,
 }
 
+/// A serial number as FlatCraft keeps it: a blank one (empty or only
+/// whitespace) is no serial at all, so two plotters that report nothing are
+/// never taken for the same one.
+pub fn clean_serial(serial: Option<&str>) -> Option<String> {
+    serial.filter(|s| !s.trim().is_empty()).map(str::to_string)
+}
+
 /// A plotter found on the bus, not yet opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
@@ -133,6 +140,12 @@ pub trait Link: Send {
 /// Lists connected plotters and opens them.
 pub trait Finder: Send + Sync {
     fn find(&self) -> Vec<Found>;
+    /// Like [`Finder::find`], but a listing that failed is an error and not
+    /// an empty list. A caller that tracks plotters over time (the device
+    /// watch) uses it, so a failed listing is never taken for "unplugged".
+    fn try_find(&self) -> Result<Vec<Found>, LinkError> {
+        Ok(self.find())
+    }
     fn open(&self, found: &Found) -> Result<Box<dyn Link>, LinkError>;
 }
 
@@ -252,6 +265,28 @@ mod tests {
             serial: serial.map(str::to_string),
             port: port.into(),
         }
+    }
+
+    #[test]
+    fn a_blank_serial_is_no_serial() {
+        assert_eq!(clean_serial(None), None);
+        assert_eq!(clean_serial(Some("")), None);
+        assert_eq!(clean_serial(Some("  \t")), None);
+        assert_eq!(clean_serial(Some("A1 ")), Some("A1 ".into()));
+    }
+
+    #[test]
+    fn try_find_defaults_to_find() {
+        struct One;
+        impl Finder for One {
+            fn find(&self) -> Vec<Found> {
+                vec![found_at(0x112b, None, "p")]
+            }
+            fn open(&self, _: &Found) -> Result<Box<dyn Link>, LinkError> {
+                Err(LinkError::Gone)
+            }
+        }
+        assert_eq!(One.try_find().unwrap().len(), 1);
     }
 
     #[test]

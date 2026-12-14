@@ -244,7 +244,7 @@ fn found_of(d: &nusb::DeviceInfo) -> Found {
     Found {
         vid: d.vendor_id(),
         pid: d.product_id(),
-        serial: d.serial_number().map(str::to_string),
+        serial: super::clean_serial(d.serial_number()),
         port: port_name(d.bus_id(), d.port_chain(), d.device_address()),
     }
 }
@@ -253,10 +253,12 @@ impl Finder for NusbFinder {
     /// The connected Silhouette plotters. A system that does not let
     /// FlatCraft list devices gives an empty list; the open says why.
     fn find(&self) -> Vec<Found> {
-        match nusb::list_devices().wait() {
-            Ok(devices) => silhouettes(devices.map(|d| found_of(&d))),
-            Err(_) => Vec::new(),
-        }
+        self.try_find().unwrap_or_default()
+    }
+
+    fn try_find(&self) -> Result<Vec<Found>, LinkError> {
+        let devices = nusb::list_devices().wait().map_err(|e| nusb_error(&e))?;
+        Ok(silhouettes(devices.map(|d| found_of(&d))))
     }
 
     fn open(&self, found: &Found) -> Result<Box<dyn Link>, LinkError> {
@@ -330,7 +332,7 @@ impl NusbLink {
         let info = LinkInfo {
             vid: d.vendor_id(),
             pid: d.product_id(),
-            serial: d.serial_number().map(str::to_string),
+            serial: super::clean_serial(d.serial_number()),
             can_read: input.is_some(),
             max_write: max_write_for(out.max_packet_size()),
         };
