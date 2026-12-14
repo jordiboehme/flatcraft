@@ -770,6 +770,11 @@ pub struct JobSettings {
     /// written while false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mirror_for_plain: bool,
+    /// The width of the roll this job cuts from, in mm. `None` is the
+    /// machine's widest roll. Only read while the media is a roll. Not
+    /// written while unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roll_width_mm: Option<f64>,
 }
 
 impl JobSettings {
@@ -785,6 +790,7 @@ impl JobSettings {
             steps: vec![Step::new(StepId(1), FIRST_STEP_NAME, material_id)],
             mirror: None,
             mirror_for_plain: false,
+            roll_width_mm: None,
         }
     }
 
