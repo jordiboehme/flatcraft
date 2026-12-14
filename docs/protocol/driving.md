@@ -97,7 +97,10 @@ loop:
     step = driver.next()
     Write(bytes):  link.write(bytes)
                    on error e: driver.link_failed(e)
-    AskStatus:     link.write(ESC 0x05)                     as one write of exactly these 2 bytes
+    AskStatus:     drop the unread reply bytes the loop holds
+                   read until a read finds nothing within DRAIN (20 ms); drop what came
+                   on an error e other than Timeout: driver.link_failed(e); continue
+                   link.write(ESC 0x05)                     as one write of exactly these 2 bytes
                    on error e: driver.link_failed(e'); continue
                                                             e' is MaybePartial when e is Timeout, else e
                    read one reply up to ETX, waiting at most STATUS_ANSWER (3 s)
@@ -109,6 +112,11 @@ loop:
 ```
 
 - A read that returns 0 bytes counts as `Timeout`. FlatCraft rule.
+- The drain before each status question drops a late answer to an earlier question (one that came after
+  its `STATUS_ANSWER` ran out). Without it, that late answer would be read as the answer to the new
+  question: a late `0` in a ready wait would let the next chunk go before the plotter is ready. The
+  bytes the loop still holds from earlier reads are dropped too. A drain error other than `Timeout` is
+  reported like any failed read. FlatCraft rule; `DRAIN` = 20 ms is a FlatCraft choice (provisional), D.
 - `link_failed(Timeout)` always means "the answer did not come": the status question went out whole and
   nothing came back. A write of `ESC 0x05` that times out may have sent a lone `ESC` (gpgl §7, never
   resend), so the loop reports it as `MaybePartial`, and the driver ends with `Refused(Failed(text))`:
@@ -306,6 +314,7 @@ Some links cannot read replies (for example a Windows printer driver that gives 
 | Name | Value | Conf. | Source |
 |---|---|---|---|
 | `STATUS_ANSWER` | 3 s | FlatCraft choice (provisional) | D ("a few seconds") |
+| `DRAIN` | 20 ms per read while draining before a status question (section 3) | FlatCraft choice (provisional) | D |
 | `CHUNK_MAX` | 1024 bytes | [1] | S 2.2 (IS-G) |
 | `READY_POLL` | 50 ms | [1] | S 2.2 (IS-G) |
 | `READY_LIMIT` | 120 s per wait | [1] | S 2.2 (IS-G) |

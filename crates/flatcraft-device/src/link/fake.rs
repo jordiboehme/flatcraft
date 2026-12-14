@@ -11,7 +11,7 @@ const ESC: u8 = 0x1b;
 const ENQ: u8 = 0x05;
 const ETX: u8 = 0x03;
 
-/// One scripted event. Status answers and no-replies form one queue, used in
+/// One scripted event. Status answers, no-replies and late answers form one queue, used in
 /// order. Of several failure events (`FailWriteAfter`, `GoneAfter`) only the
 /// first in the script counts; the others never fire and stay in
 /// [`FakePlotter::unused_events`].
@@ -26,6 +26,10 @@ pub enum FakeEvent {
     GoneAfter { bytes: usize },
     /// The next status question gets no answer (a `Timeout`).
     NoReply,
+    /// The next status question gets its answer too late: the read for it
+    /// ends with `Timeout`, and the text (with ETX) arrives right after, so
+    /// the next read finds it.
+    LateStatus(String),
 }
 
 impl FakeEvent {
@@ -70,8 +74,10 @@ type Hook = Box<dyn FnMut(&[u8]) + Send>;
 pub struct FakePlotter {
     log: FakeLog,
     info: LinkInfo,
-    /// Status answers and no-replies, in order.
-    answers: VecDeque<Option<String>>,
+    /// Status answers, no-replies and late answers, in order.
+    answers: VecDeque<FakeEvent>,
+    /// A late answer that arrives after the next read that finds nothing.
+    late: Option<String>,
     /// The failure that counts (the first in the script), until it fires,
     /// with the event as it was scripted.
     failure: Option<(usize, LinkError, FakeEvent)>,
@@ -89,8 +95,9 @@ impl FakePlotter {
         let mut ignored = Vec::new();
         for ev in script {
             match ev {
-                FakeEvent::Status(s) => answers.push_back(Some(s)),
-                FakeEvent::NoReply => answers.push_back(None),
+                FakeEvent::Status(_) | FakeEvent::NoReply | FakeEvent::LateStatus(_) => {
+                    answers.push_back(ev);
+                }
                 FakeEvent::FailWriteAfter { .. } | FakeEvent::GoneAfter { .. }
                     if failure.is_some() =>
                 {
@@ -115,6 +122,7 @@ impl FakePlotter {
                 max_write: 4096,
             },
             answers,
+            late: None,
             failure,
             ignored,
             out: VecDeque::new(),
@@ -130,18 +138,11 @@ impl FakePlotter {
     }
 
     /// The script entries that were never used, as they were scripted: status
-    /// answers and no-replies nobody asked for, a failure that never fired,
+    /// answers, no-replies and late answers nobody asked for, a failure that never fired,
     /// and the failure events after the first. A failure that fired is not
     /// listed.
     pub fn unused_events(&self) -> Vec<FakeEvent> {
-        let mut left: Vec<FakeEvent> = self
-            .answers
-            .iter()
-            .map(|a| match a {
-                Some(text) => FakeEvent::Status(text.clone()),
-                None => FakeEvent::NoReply,
-            })
-            .collect();
+        let mut left: Vec<FakeEvent> = self.answers.iter().cloned().collect();
         if let Some((_, _, event)) = &self.failure {
             left.push(event.clone());
         }
@@ -208,10 +209,16 @@ impl Link for FakePlotter {
         }
         for pair in seen.windows(2) {
             if pair == [ESC, ENQ]
-                && let Some(Some(text)) = self.answers.pop_front()
+                && let Some(answer) = self.answers.pop_front()
             {
-                self.out.extend(text.bytes());
-                self.out.push_back(ETX);
+                match answer {
+                    FakeEvent::Status(text) => {
+                        self.out.extend(text.bytes());
+                        self.out.push_back(ETX);
+                    }
+                    FakeEvent::LateStatus(text) => self.late = Some(text),
+                    _ => {}
+                }
             }
         }
         if let Some(kind) = failed {
@@ -232,6 +239,10 @@ impl Link for FakePlotter {
             ));
         }
         if self.out.is_empty() {
+            if let Some(text) = self.late.take() {
+                self.out.extend(text.bytes());
+                self.out.push_back(ETX);
+            }
             return Err(LinkError::Timeout);
         }
         let n = buf.len().min(self.out.len());

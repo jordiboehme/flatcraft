@@ -38,13 +38,17 @@ pub enum TransportError {
     NotAvailable(String),
     #[error("The job was stopped.")]
     Stopped,
-    /// Part of the job may have reached the plotter, so nothing more may be
-    /// sent to it until it was turned off and on.
+    /// The plotter may hold part of what was sent (job bytes, or a part of a
+    /// status question), so nothing more may go to it until it was turned
+    /// off and on. The text says why, as whole sentences that end with a
+    /// period; the shown message adds what to do.
     #[error(
-        "{0} Part of the job may have reached the plotter, so turn the plotter off and on before you send anything else."
+        "{0} The plotter may hold part of what was sent, so turn it off and on before you send anything else."
     )]
     NeedsReset(String),
-    /// The plotter could not take the job; nothing of the job was sent.
+    /// The plotter did not take the job, and nothing that could stay in the
+    /// plotter was sent: no job byte, and no part of a status question. The
+    /// text is for the person.
     #[error("{0}")]
     Refused(String),
 }

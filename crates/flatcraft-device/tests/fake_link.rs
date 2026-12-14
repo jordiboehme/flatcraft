@@ -330,3 +330,16 @@ fn unused_events_reports_a_failure_as_it_was_configured() {
     assert_eq!(fake.write(b"ab", T), Err(LinkError::Gone));
     assert!(fake.unused_events().is_empty());
 }
+
+#[test]
+fn a_late_answer_comes_after_the_read_that_timed_out() {
+    let (mut fake, _log) = FakePlotter::new(vec![FakeEvent::LateStatus("0".into())]);
+    let mut pending = Vec::new();
+    fake.write(b"\x1b\x05", T).unwrap();
+    assert_eq!(
+        read_reply(&mut fake, &mut pending, T),
+        Err(LinkError::Timeout)
+    );
+    assert_eq!(read_reply(&mut fake, &mut pending, T).unwrap(), "0");
+    assert!(fake.unused_events().is_empty());
+}

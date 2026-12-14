@@ -6,15 +6,17 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flatcraft_device::GpglDialect;
-use flatcraft_device::driver::{Driver, DriverConfig, Refusal, STATUS_ANSWER, Step, gpgl_driver};
+use flatcraft_device::driver::{
+    DRAIN, Driver, DriverConfig, Refusal, STATUS_ANSWER, Step, gpgl_driver,
+};
 use flatcraft_device::gpgl::{CheckedJob, EmittedJob};
 use flatcraft_device::link::fake::{FakeEvent, FakePlotter};
-use flatcraft_device::link::{Link, LinkError, read_reply};
+use flatcraft_device::link::{Link, LinkError, drain, read_reply};
 use serde_json::Value;
 
 const STATUS_QUESTION: &[u8] = b"\x1b\x05";
 /// The exact number of vector files; a file that goes missing is noticed.
-const VECTOR_COUNT: usize = 31;
+const VECTOR_COUNT: usize = 32;
 /// No vector needs more steps; a driver that loops forever fails here.
 const MAX_STEPS: usize = 100_000;
 
@@ -54,6 +56,8 @@ fn script(v: &Value) -> (Vec<FakeEvent>, Option<usize>) {
         let n = |k: &str| e[k].as_u64().map(|n| n as usize);
         if let Some(s) = e.get("status") {
             events.push(FakeEvent::status(s.as_str().unwrap()));
+        } else if let Some(s) = e.get("late_status") {
+            events.push(FakeEvent::LateStatus(s.as_str().unwrap().into()));
         } else if e.get("no_reply").is_some() {
             events.push(FakeEvent::NoReply);
         } else if let Some(bytes) = n("fail_write_after") {
@@ -157,6 +161,13 @@ fn run(
                 }
             }
             Step::AskStatus => {
+                // R17: a late answer to an earlier question is dropped first.
+                pending.clear();
+                if let Err(e) = drain(link, DRAIN) {
+                    driver.link_failed(&e);
+                    must_end = true;
+                    continue;
+                }
                 if let Err(e) = link.write(STATUS_QUESTION, STATUS_ANSWER) {
                     // A question that timed out may have gone out in part: it is
                     // never reported as "no answer" (driving.md section 3).

@@ -132,3 +132,20 @@ pub fn read_reply(
         pending.extend_from_slice(&scratch[..n]);
     }
 }
+
+/// Reads and returns whatever is waiting, until a read finds nothing within
+/// `timeout` (a `Timeout`, or a read of 0 bytes). The loop calls it before
+/// each status question, so a late answer to an earlier question is never
+/// taken as the answer to this one (driving.md section 3). Any other error
+/// is passed on.
+pub fn drain(link: &mut dyn Link, timeout: Duration) -> Result<Vec<u8>, LinkError> {
+    let mut scratch = [0u8; 256];
+    let mut got = Vec::new();
+    loop {
+        match link.read(&mut scratch, timeout) {
+            Ok(0) | Err(LinkError::Timeout) => return Ok(got),
+            Ok(n) => got.extend_from_slice(&scratch[..n]),
+            Err(e) => return Err(e),
+        }
+    }
+}

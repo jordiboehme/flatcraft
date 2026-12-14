@@ -13,9 +13,9 @@ use std::time::Duration;
 
 use super::{Checkpoint, RunControl, SendReport, Transport, TransportError};
 use crate::bytelog::{ByteLog, Dir};
-use crate::driver::{Driver, DriverConfig, Refusal, STATUS_ANSWER, Step, gpgl_driver};
+use crate::driver::{DRAIN, Driver, DriverConfig, Refusal, STATUS_ANSWER, Step, gpgl_driver};
 use crate::gpgl::CheckedJob;
-use crate::link::{Link, LinkError, read_reply};
+use crate::link::{Link, LinkError, drain, read_reply};
 
 /// The status question: `ESC 0x05`, always one write of these two bytes.
 const STATUS_QUESTION: &[u8] = &[0x1b, 0x05];
@@ -91,20 +91,83 @@ fn log_failed_write(log: &mut ByteLog, bytes: &[u8], e: &LinkError) {
     }
 }
 
-/// The text of a refusal for a person.
-fn refusal_text(r: Refusal) -> String {
-    match r {
-        Refusal::NoMedia => "Load the material.".into(),
-        Refusal::NotReady(text) | Refusal::Failed(text) => text,
-        Refusal::NoAnswer => "The plotter did not answer, so nothing was sent. Check that it is switched on and connected, then try again.".into(),
-        Refusal::Stopped => "The job was stopped.".into(),
-    }
-}
+/// The texts of the refusals that carry none of their own.
+const NO_MEDIA: &str = "Load the material.";
+const NO_ANSWER: &str = "The plotter did not answer, so nothing was sent. Check that it is switched on and connected, then try again.";
+/// Why: the plotter went away during a send.
+const GONE: &str =
+    "The plotter was unplugged or switched off while FlatCraft was sending. Check the USB cable.";
+/// Why: the status question may have gone out in part.
+const QUESTION_CUT_OFF: &str = "The status question to the plotter was cut off.";
 
 /// The text when the driver asks for more after this loop has ended the
 /// conversation. It never happens with a correct driver.
 const LOOP_GUARD: &str =
     "FlatCraft sent nothing more to the plotter after a stop or a failed write.";
+
+/// `base` as one sentence, with the link's detail in brackets when there is
+/// one: "The connection failed (broken pipe)."
+fn with_detail(base: &str, detail: &str) -> String {
+    let detail = detail.trim().trim_end_matches('.').trim_end();
+    if detail.is_empty() {
+        format!("{base}.")
+    } else {
+        format!("{base} ({detail}).")
+    }
+}
+
+/// Why the plotter may hold a part, after a write failed with `e`.
+fn write_failure(e: &LinkError) -> String {
+    match e {
+        LinkError::Gone => GONE.into(),
+        LinkError::Timeout => format!(
+            "The plotter took no data for {} seconds while FlatCraft was sending.",
+            WRITE_TIMEOUT.as_secs()
+        ),
+        LinkError::MaybePartial(d)
+        | LinkError::NothingSent(d)
+        | LinkError::Busy(d)
+        | LinkError::Denied(d) => {
+            with_detail("The connection to the plotter failed while sending", d)
+        }
+    }
+}
+
+/// Why the plotter may hold a part, after a read failed with `e` (never a
+/// `Timeout`: that is "no answer", not a failure).
+fn read_failure(e: &LinkError) -> String {
+    match e {
+        LinkError::Gone => GONE.into(),
+        LinkError::Timeout => "The plotter did not answer in time.".into(),
+        LinkError::MaybePartial(d)
+        | LinkError::NothingSent(d)
+        | LinkError::Busy(d)
+        | LinkError::Denied(d) => with_detail("Reading the plotter's answer failed", d),
+    }
+}
+
+/// A reset error whose text ends with exactly one period.
+fn needs_reset(why: &str) -> TransportError {
+    let why = why.trim();
+    let why = if why.ends_with(['.', '!', '?']) {
+        why.to_string()
+    } else {
+        format!("{why}.")
+    };
+    TransportError::NeedsReset(why)
+}
+
+/// R15: the error for the driver's refusal. `failure` is why this loop saw
+/// the link fail, when it did; it words a reset better than the driver can.
+fn refused(r: Refusal, reset: bool, failure: Option<String>) -> TransportError {
+    match r {
+        Refusal::Stopped => TransportError::Stopped,
+        Refusal::Failed(text) if reset => needs_reset(&failure.unwrap_or(text)),
+        Refusal::Failed(text) | Refusal::NotReady(text) => TransportError::Refused(text),
+        Refusal::NoMedia => TransportError::Refused(NO_MEDIA.into()),
+        Refusal::NoAnswer => TransportError::Refused(NO_ANSWER.into()),
+    }
+}
 
 /// The reference loop of driving.md section 3.
 ///
@@ -112,8 +175,12 @@ const LOOP_GUARD: &str =
 ///   its outcome: a step the driver handed out is always done and reported.
 ///   So a stop waits for the step in hand, and a pause holds the loop
 ///   between steps (section 9).
-/// - A failed write is reported with `link_failed` before anything else.
-/// - After a stop or a failed write, no call reaches the link again.
+/// - Before each status question the loop drops what it still holds and
+///   drains the input, so a late answer is never taken for this one (R17).
+/// - A failed write or read is reported with `link_failed` before anything
+///   else.
+/// - After a stop or a failed write or read, no call reaches the link
+///   again, and only `Done` or `Refused` may follow.
 fn drive(
     driver: &mut dyn Driver,
     link: &mut dyn Link,
@@ -123,16 +190,17 @@ fn drive(
 ) -> Result<SendReport, TransportError> {
     let mut pending = Vec::new();
     let mut stopped = false;
-    // A write failed: the plotter may hold a part of it.
-    let mut broken = false;
+    // Why the link failed (a write, or a read other than "no answer"): the
+    // plotter may hold a part.
+    let mut failure: Option<String> = None;
     loop {
-        if !stopped && !broken && ctl.checkpoint() == Checkpoint::Stop {
+        if !stopped && failure.is_none() && ctl.checkpoint() == Checkpoint::Stop {
             driver.stop();
             stopped = true;
         }
         let step = driver.next();
-        if (stopped || broken) && matches!(step, Step::Write(_) | Step::AskStatus) {
-            return Err(TransportError::NeedsReset(LOOP_GUARD.into()));
+        if (stopped || failure.is_some()) && !matches!(step, Step::Done | Step::Refused(_)) {
+            return Err(needs_reset(LOOP_GUARD));
         }
         match step {
             Step::Write(bytes) => match link.write(&bytes, WRITE_TIMEOUT) {
@@ -142,22 +210,36 @@ fn drive(
                 }
                 Err(e) => {
                     driver.link_failed(&e);
-                    broken = true;
+                    failure = Some(write_failure(&e));
                     log_failed_write(log, &bytes, &e);
                 }
             },
             Step::AskStatus => {
+                pending.clear();
+                match drain(link, DRAIN) {
+                    Ok(stale) if !stale.is_empty() => log.push(Dir::In, &stale),
+                    Ok(_) => {}
+                    Err(e) => {
+                        driver.link_failed(&e);
+                        failure = Some(read_failure(&e));
+                        continue;
+                    }
+                }
                 if let Err(e) = link.write(STATUS_QUESTION, WRITE_TIMEOUT) {
                     // A question that timed out may have sent a lone ESC: it
                     // is a failed write, never "no answer" (section 3).
-                    let e = match e {
-                        LinkError::Timeout => {
-                            LinkError::MaybePartial("The status question was cut off.".into())
+                    let (e, why) = match e {
+                        LinkError::Timeout => (
+                            LinkError::MaybePartial(QUESTION_CUT_OFF.into()),
+                            QUESTION_CUT_OFF.to_string(),
+                        ),
+                        e => {
+                            let why = write_failure(&e);
+                            (e, why)
                         }
-                        e => e,
                     };
                     driver.link_failed(&e);
-                    broken = true;
+                    failure = Some(why);
                     log_failed_write(log, STATUS_QUESTION, &e);
                     continue;
                 }
@@ -169,7 +251,12 @@ fn drive(
                         raw.push(ETX);
                         log.push(Dir::In, &raw);
                     }
-                    Err(e) => driver.link_failed(&e),
+                    // No answer in time: the driver counts it and goes on.
+                    Err(LinkError::Timeout) => driver.link_failed(&LinkError::Timeout),
+                    Err(e) => {
+                        driver.link_failed(&e);
+                        failure = Some(read_failure(&e));
+                    }
                 }
             }
             Step::Wait(d) => sleep(d),
@@ -180,11 +267,7 @@ fn drive(
                     end_confirmed: driver.end_confirmed(),
                 });
             }
-            Step::Refused(Refusal::Stopped) => return Err(TransportError::Stopped),
-            Step::Refused(r @ Refusal::Failed(_)) if driver.needs_reset() => {
-                return Err(TransportError::NeedsReset(refusal_text(r)));
-            }
-            Step::Refused(r) => return Err(TransportError::Refused(refusal_text(r))),
+            Step::Refused(r) => return Err(refused(r, driver.needs_reset(), failure)),
         }
     }
 }
@@ -195,18 +278,39 @@ mod tests {
     use crate::link::LinkInfo;
     use crate::transport::NoControl;
 
-    /// A link whose every write fails as if the cable were pulled.
+    /// A link whose writes or reads fail as if the cable were pulled, and
+    /// that counts every call.
     struct Broken {
         info: LinkInfo,
-        writes: usize,
+        writes_fail: bool,
+        calls: usize,
+    }
+
+    fn broken(writes_fail: bool) -> Broken {
+        Broken {
+            info: LinkInfo {
+                vid: 0,
+                pid: 0,
+                serial: None,
+                can_read: true,
+                max_write: 4096,
+            },
+            writes_fail,
+            calls: 0,
+        }
     }
 
     impl Link for Broken {
         fn write(&mut self, _: &[u8], _: Duration) -> Result<(), LinkError> {
-            self.writes += 1;
-            Err(LinkError::Gone)
+            self.calls += 1;
+            if self.writes_fail {
+                Err(LinkError::Gone)
+            } else {
+                Ok(())
+            }
         }
         fn read(&mut self, _: &mut [u8], _: Duration) -> Result<usize, LinkError> {
+            self.calls += 1;
             Err(LinkError::Gone)
         }
         fn info(&self) -> &LinkInfo {
@@ -214,12 +318,13 @@ mod tests {
         }
     }
 
-    /// A driver that ignores every failure and keeps asking to write.
-    struct Rogue;
+    /// A driver that ignores every failure and stop and hands out the same
+    /// step forever.
+    struct Rogue(Step);
 
     impl Driver for Rogue {
         fn next(&mut self) -> Step {
-            Step::Write(b"H\x03".to_vec())
+            self.0.clone()
         }
         fn reply(&mut self, _: &str) {}
         fn link_failed(&mut self, _: &LinkError) {}
@@ -238,60 +343,68 @@ mod tests {
         }
     }
 
+    struct StopNow;
+
+    impl RunControl for StopNow {
+        fn progress(&mut self, _: f64) {}
+        fn checkpoint(&mut self) -> Checkpoint {
+            Checkpoint::Stop
+        }
+    }
+
+    fn run(step: Step, link: &mut Broken, ctl: &mut dyn RunControl) -> TransportError {
+        let mut sleep: Sleeper = Box::new(|_| {});
+        drive(&mut Rogue(step), link, &mut sleep, &mut ByteLog::new(), ctl).unwrap_err()
+    }
+
     #[test]
     fn nothing_more_goes_out_after_a_failed_write_whatever_the_driver_says() {
-        let mut link = Broken {
-            info: LinkInfo {
-                vid: 0,
-                pid: 0,
-                serial: None,
-                can_read: true,
-                max_write: 4096,
-            },
-            writes: 0,
-        };
-        let mut sleep: Sleeper = Box::new(|_| {});
-        let e = drive(
-            &mut Rogue,
-            &mut link,
-            &mut sleep,
-            &mut ByteLog::new(),
-            &mut NoControl,
-        )
-        .unwrap_err();
-        assert_eq!(link.writes, 1);
+        let mut link = broken(true);
+        let e = run(Step::Write(b"H\x03".to_vec()), &mut link, &mut NoControl);
+        assert_eq!(link.calls, 1);
+        assert_eq!(e, TransportError::NeedsReset(LOOP_GUARD.into()));
+    }
+
+    #[test]
+    fn nothing_more_goes_out_after_a_failed_read_whatever_the_driver_says() {
+        // The drain before the question finds the plotter gone.
+        let mut link = broken(false);
+        let e = run(Step::AskStatus, &mut link, &mut NoControl);
+        assert_eq!(link.calls, 1);
+        assert_eq!(e, TransportError::NeedsReset(LOOP_GUARD.into()));
+    }
+
+    #[test]
+    fn a_wait_after_a_failure_ends_the_loop() {
+        // A rogue driver that only ever waits would spin forever.
+        let mut link = broken(true);
+        let mut ctl = StopNow;
+        let e = run(Step::Wait(Duration::from_millis(50)), &mut link, &mut ctl);
+        assert_eq!(link.calls, 0);
         assert_eq!(e, TransportError::NeedsReset(LOOP_GUARD.into()));
     }
 
     #[test]
     fn nothing_goes_out_after_a_stop_whatever_the_driver_says() {
-        struct StopNow;
-        impl RunControl for StopNow {
-            fn progress(&mut self, _: f64) {}
-            fn checkpoint(&mut self) -> Checkpoint {
-                Checkpoint::Stop
-            }
-        }
-        let mut link = Broken {
-            info: LinkInfo {
-                vid: 0,
-                pid: 0,
-                serial: None,
-                can_read: true,
-                max_write: 4096,
-            },
-            writes: 0,
-        };
-        let mut sleep: Sleeper = Box::new(|_| {});
-        let e = drive(
-            &mut Rogue,
-            &mut link,
-            &mut sleep,
-            &mut ByteLog::new(),
-            &mut StopNow,
-        )
-        .unwrap_err();
-        assert_eq!(link.writes, 0);
-        assert!(matches!(e, TransportError::NeedsReset(_)), "{e:?}");
+        let mut link = broken(true);
+        let e = run(Step::Write(b"H\x03".to_vec()), &mut link, &mut StopNow);
+        assert_eq!(link.calls, 0);
+        assert_eq!(e, TransportError::NeedsReset(LOOP_GUARD.into()));
+    }
+
+    #[test]
+    fn a_reset_text_ends_with_one_period() {
+        assert_eq!(
+            needs_reset("the plotter went away"),
+            TransportError::NeedsReset("the plotter went away.".into())
+        );
+        assert_eq!(
+            needs_reset("It stopped. "),
+            TransportError::NeedsReset("It stopped.".into())
+        );
+        assert_eq!(
+            with_detail("The connection failed", " broken pipe. "),
+            "The connection failed (broken pipe)."
+        );
     }
 }

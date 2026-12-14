@@ -64,12 +64,13 @@ case. The runner is `crates/flatcraft-device/tests/driving_vectors.rs`; it check
 
 ### The plotter script
 
-The entries are read in order. Status answers and no-answers form one queue.
+The entries are read in order. Status answers, no-answers and late answers form one queue.
 
 | Entry | Meaning |
 |---|---|
 | `{"status": "0"}` | The answer to the next status question. The plotter adds the ETX. Spaces in the text are kept. |
 | `{"no_reply": true}` | The next status question gets no answer: the read ends with `Timeout`. |
+| `{"late_status": "0"}` | The next status question gets this answer too late: its read ends with `Timeout`, and the answer arrives right after, so the next read finds it. The reference loop drains it before the next question (`driving.md` section 3). |
 | `{"fail_write_after": n, "kind": k}` | The write that would take the total of received bytes above `n` keeps only the bytes up to `n` and fails with `k`: `maybe_partial`, `gone`, `timeout`, `nothing_sent`, `busy` or `denied`. A write of the status question that fails with `timeout` reaches the driver as `maybe_partial` (`driving.md` section 3). From then on every write and read fails with `gone`. |
 | `{"gone_after": n}` | The same as `fail_write_after` with the kind `gone`. |
 | `{"stop_after_bytes": n}` | Not a plotter event: the runner calls `stop()` once, before the first `next()` at which `bytes_out()` is `n` or more. `stop_after_bytes: 0` stops before the first step. |

@@ -16,6 +16,9 @@ pub use gpgl::gpgl_driver;
 /// How long the loop waits for the answer to one status question
 /// (driving.md section 11, a FlatCraft choice).
 pub const STATUS_ANSWER: Duration = Duration::from_secs(3);
+/// How long one read waits while the loop drains stale input before a status
+/// question (driving.md section 3, a FlatCraft choice).
+pub const DRAIN: Duration = Duration::from_millis(20);
 /// The most bytes of one chunk on Cameo3+ and Cameo4+ (driving.md section 5).
 pub const CHUNK_MAX: usize = 1024;
 /// The wait between two status questions while waiting for ready.
