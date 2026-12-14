@@ -31,6 +31,7 @@ pub mod projection;
 pub mod recovery;
 pub mod registry;
 pub mod report;
+pub mod roll;
 pub mod session;
 pub mod shapes;
 pub mod simulate;

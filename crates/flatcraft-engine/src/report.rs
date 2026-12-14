@@ -879,7 +879,7 @@ impl Limits {
     pub fn of(input: &JobInput) -> Self {
         let area = crate::commands::effective_media(&input.plotter, &input.job)
             .ok()
-            .and_then(|(m, _)| input.plotter.cutting_area(&m.id));
+            .and_then(|(m, _)| crate::job::plan_area(input, m).ok());
         Self {
             area,
             tolerance_mm: input.plotter.flatten_tolerance_mm,

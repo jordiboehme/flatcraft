@@ -19,7 +19,7 @@ use super::object::{
     import_only_issues, report_of,
 };
 use super::text::{chars_json, check_text, empty_object, find_face};
-use super::{arrange_bounds, check_node, command, cutting_area, knife_of, object_mut, translate};
+use super::{arrange_bounds, check_node, command, knife_of, object_mut, translate, used_area};
 use crate::auto_group::copies::ONLY_OWN;
 use crate::offset::num;
 use crate::paste::rich::FontFacts;
@@ -401,9 +401,9 @@ fn run_paste_data(s: &mut Session, p: PasteDataParams, _: Origin) -> Result<Valu
     let target = match (at, p.kind) {
         (Some(at), _) => Some((at, p.anchor)),
         (None, PasteKind::Svg | PasteKind::Pdf) => None,
-        (None, PasteKind::Image | PasteKind::Text) => cutting_area(s)
-            .ok()
-            .map(|a| (a.center(), PasteAnchor::Centre)),
+        (None, PasteKind::Image | PasteKind::Text) => {
+            used_area(s).ok().map(|a| (a.center(), PasteAnchor::Centre))
+        }
     };
     if let Some((target, anchor)) = target {
         place_block(s, id, target, anchor)?;

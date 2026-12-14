@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::object::blade_offset_in;
 use super::sources::{project_dir, relink_for_save, restore_links};
-use super::{NoParams, command, cutting_area, ids_json, point_arr, rect_json};
+use super::{NoParams, command, ids_json, point_arr, rect_json, used_area};
 use crate::offset::links::Links;
 use crate::session::{CommandError, DocState, Origin, Session};
 use crate::shapes::Reset;
@@ -227,7 +227,7 @@ fn mat_json(s: &Session) -> (Value, Option<String>) {
 
 fn run_state(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandError> {
     let (mat, mat_warning) = mat_json(s);
-    let area = cutting_area(s).ok().map(rect_json).unwrap_or(Value::Null);
+    let area = used_area(s).ok().map(rect_json).unwrap_or(Value::Null);
     let mw = super::knife_of(s);
     let bounds = s.doc_mut().placed_bounds_all(mw);
     let st = s.doc();

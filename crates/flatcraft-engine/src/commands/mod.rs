@@ -609,14 +609,53 @@ pub(crate) fn normalize_deg(deg: f64) -> f64 {
 
 /// The cutting area of the active document's plotter and media (the
 /// plotter's first mat when the document's mat is gone, see
-/// [`effective_media`]).
+/// [`effective_media`]). On a roll it is the limit area: the job's roll
+/// width by the longest feed (see [`crate::roll`]). Placement and the
+/// "outside the cutting area" checks use it.
 pub(crate) fn cutting_area(s: &Session) -> Result<Rect, CommandError> {
     let job = &s.doc().document.job;
     let plotter = s.profiles.plotter(&job.plotter_id).map_err(profile_error)?;
     let (media, _) = effective_media(&plotter, job)?;
     plotter
-        .cutting_area(&media.id)
+        .cutting_area_for(&media.id, job.roll_width_mm)
         .ok_or_else(|| CommandError::Failed("the mat has no cutting area".into()))
+}
+
+/// True when the active document's media is a roll.
+pub(crate) fn on_roll(s: &Session) -> bool {
+    let job = &s.doc().document.job;
+    s.profiles
+        .plotter(&job.plotter_id)
+        .ok()
+        .and_then(|p| effective_media(&p, job).ok().map(|(m, _)| m.is_roll()))
+        .unwrap_or(false)
+}
+
+/// The used area: on a roll the part of [`cutting_area`] the design takes
+/// (see [`crate::roll::used_area`]), on a mat the cutting area itself.
+/// What is shown, planned and centred on.
+pub(crate) fn used_area(s: &mut Session) -> Result<Rect, CommandError> {
+    let limit = cutting_area(s)?;
+    if !on_roll(s) {
+        return Ok(limit);
+    }
+    Ok(crate::roll::used_area(limit, design_bottom(s)))
+}
+
+/// The lowest point of the visible objects that are cut or drawn (not the
+/// ones waiting under a full Auto group).
+pub(crate) fn design_bottom(s: &mut Session) -> Option<f64> {
+    let knife = knife_of(s);
+    let bounds = s.doc_mut().placed_bounds_all(knife);
+    let doc = &s.doc().document;
+    let waiting = doc.overflow_leaves();
+    crate::roll::design_bottom(
+        doc.objects
+            .iter()
+            .zip(bounds)
+            .filter(|(o, _)| o.visible && !waiting.contains_key(&o.id))
+            .filter_map(|(_, b)| b),
+    )
 }
 
 /// The mat a job uses: the document's mat, or the plotter's first mat when

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::object::bounds_json;
 use super::{
-    command, cutting_area, ids_json, knife_of, normalize_deg, placed_bounds, resolve_ids, translate,
+    command, ids_json, knife_of, normalize_deg, placed_bounds, resolve_ids, translate, used_area,
 };
 use crate::basic_shape as shape;
 use crate::session::{CommandError, Origin, Session};
@@ -254,7 +254,7 @@ fn run_add(s: &mut Session, p: AddBasicShapeParams, _: Origin) -> Result<Value, 
         (Some([x, y]), _, _) => Point::new(x, y),
         // Left out, a side is centred in the cutting area.
         (None, Some(_), Some(_)) => Point::ORIGIN,
-        _ => cutting_area(s)?.center(),
+        _ => used_area(s)?.center(),
     };
     let knife = knife_of(s);
     let doc = &mut s.doc_mut().document;

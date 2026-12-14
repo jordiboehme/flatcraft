@@ -14,7 +14,7 @@ use flatcraft_core::transform::Transform;
 use flatcraft_device::gpgl::{
     CheckedJob, CutSettings, EmitError, EmitPath, EmittedJob, GeometryKind, emit_job,
 };
-use flatcraft_device::{KnifeCompensation, MediaKind, PlotterProfile, SendReport, TransportError};
+use flatcraft_device::{KnifeCompensation, PlotterProfile, SendReport, TransportError};
 use flatcraft_materials::MaterialProfile;
 use flatcraft_materials::facts::CornerModeSpec;
 use flatcraft_path::{
@@ -1602,7 +1602,7 @@ pub(crate) fn pipeline_settings(
         // The alignment stroke is not set yet.
         alignment_stroke: None,
         // Without a mat the feed motor moves the sheet: cut it in bands.
-        monotonic_feed: media.kind == MediaKind::Roll,
+        monotonic_feed: media.is_roll(),
         // Half a plotter step: anything shorter moves no motor at all.
         min_cut_mm: 0.5 / plotter.units_per_mm,
         weed: job.primary().weed,
@@ -1657,6 +1657,29 @@ pub(crate) enum PlanUnits {
 }
 
 /// [`build_classified`], with host compensation planned for `units`.
+/// The sheet a job is planned on: the cutting area, and on a roll its used
+/// part (see [`crate::roll`]).
+pub(crate) fn plan_area(
+    input: &JobInput,
+    media: &flatcraft_device::Media,
+) -> Result<kurbo::Rect, CommandError> {
+    let limit = input
+        .plotter
+        .cutting_area_for(&media.id, input.job.roll_width_mm)
+        .ok_or_else(|| CommandError::Failed("the mat has no cutting area".into()))?;
+    if !media.is_roll() {
+        return Ok(limit);
+    }
+    let bottom = crate::roll::design_bottom(
+        input
+            .objects
+            .iter()
+            .filter(|o| o.visible && o.overflow_of.is_none())
+            .filter_map(|o| crate::report::object_bounds(input, o)),
+    );
+    Ok(crate::roll::used_area(limit, bottom))
+}
+
 pub(crate) fn build_planned(input: &JobInput, units: PlanUnits) -> Result<JobResult, BuildFailure> {
     build_planned_with(input, units, |_| {})
 }
@@ -1679,9 +1702,7 @@ pub(crate) fn build_planned_with(
     let cut = input.cut_geometry();
     let (media, mat_warning) = crate::commands::effective_media(plotter, job)?;
     let media_id = media.id.clone();
-    let area = plotter
-        .cutting_area(&media_id)
-        .ok_or_else(|| CommandError::Failed("the mat has no cutting area".into()))?;
+    let area = plan_area(input, media)?;
     let names: std::collections::BTreeMap<ObjectId, &str> =
         objects.iter().map(|o| (o.id, o.name.as_str())).collect();
 

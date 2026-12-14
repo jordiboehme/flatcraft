@@ -387,7 +387,7 @@ pub(crate) fn cutting_area(
 ) -> Option<Rect> {
     crate::commands::effective_media(plotter, job)
         .ok()
-        .and_then(|(m, _)| plotter.cutting_area(&m.id))
+        .and_then(|(m, _)| plotter.cutting_area_for(&m.id, job.roll_width_mm))
 }
 
 /// "1 pass", "3 passes".
@@ -728,7 +728,7 @@ fn mat(input: &JobInput) -> Item {
         Some((_, MediaKind::Roll, _)) => item(
             Check::Mat,
             "Rollers",
-            "There is no mat: the rollers move the sheet itself. Feed it in straight and check that both rollers sit on the material.".into(),
+            "This is a roll: the rollers move the sheet itself. Feed it in straight and check that both rollers sit on the material.".into(),
             "Without a mat nothing sticks the material down, so only the rollers hold it.",
         ),
         Some((name, MediaKind::Mat, _)) => item(
@@ -1140,7 +1140,7 @@ fn position(input: &JobInput) -> Item {
         Some((_, MediaKind::Roll, _)) => item(
             Check::Position,
             "Position",
-            "There is no mat: the rollers move the sheet, so a sheet that goes in at a slant cuts at a slant. Feed it in straight.".into(),
+            "This is a roll: the rollers move the sheet, so a sheet that goes in at a slant cuts at a slant. Feed it in straight.".into(),
             hint,
         ),
         other => {

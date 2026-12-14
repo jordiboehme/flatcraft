@@ -241,7 +241,7 @@ fn run_set_media(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, Comma
             known.join(", ")
         )));
     };
-    let area = plotter.cutting_area(&media.id);
+    let area = plotter.cutting_area_for(&media.id, s.doc().document.job.roll_width_mm);
     s.doc_mut().document.job.media_id = media.id.clone();
     Ok(json!({
         "media_id": media.id,
