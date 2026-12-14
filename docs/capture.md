@@ -407,6 +407,18 @@ Do the items in order. Stop at the first surprise and write it down.
 12. Pause: with a job running, would Pause have been safe? Hold the knife and watch whether the Cameo 2 keeps the rest of the job in its own buffer. This decides if pause is offered for USB later. Do not enable it in the code on this evidence alone.
 13. Write timeout: send a job, then switch the plotter off while it receives (the buffer is full). On macOS a write that timed out is always taken as "maybe partly sent", even with 0 bytes counted. Does the system report a byte count for the aborted write? If it is exact, FlatCraft could say "nothing was sent" more often.
 14. Several plotters: with two Silhouette plotters plugged in, does the "Plotter" choice in Manage machines list both with their serials? Does a plotter without a serial show a number?
+15. Stop time on a dense job (driving.md section 5: Cameo12 writes carry at most 256 bytes):
+    - Make a dense job (a grid of many small squares or a long line of small text) and cut it at speed 1. Press Stop in the middle and time how long it takes until FlatCraft says the job stopped.
+    - Do the same at speed 10.
+    - Write down both times. The goal is about a second. Also write down how long the knife keeps moving after the click.
+16. Long strokes past the buffer (decides the write timeout, driving.md section 11):
+    - Make a job of long straight strokes (for example 20 lines across the whole mat), larger than the plotter's buffer, and cut it at speed 1 to the end.
+    - Watch for a write timeout: does the job fail with "maybe partly sent" or "needs a reset" while the plotter is still cutting fine?
+    - Write down the longest time one write waited, if the byte log or a stopwatch shows it. The write timeout (30 s today) is decided from this item: if a healthy write can take longer, it must grow.
+17. Re-plug only the cable after a stop:
+    - Start a job, press Stop in the middle and wait until the plotter is still. Pull the USB cable and plug it in again. Leave the plotter switched on.
+    - FlatCraft sees the plotter go away and come back and clears the mark. Now send a small job (one square).
+    - Does it cut clean, or does the plotter first do something odd (a part of the old job, a jump, a stuck head)? Write down what you see. This decides whether a re-plug may clear the mark, or whether it should only offer the button.
 
 ### 10.2 Linux
 
