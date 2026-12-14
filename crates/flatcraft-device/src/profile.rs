@@ -277,6 +277,11 @@ pub struct Media {
         serialize_with = "hex_color::serialize_opt"
     )]
     pub color: Option<[u8; 3]>,
+    /// The `TG` mat code (Cameo 3 and later) when the grid size cannot give it, for example
+    /// a 15 in mat whose grid is only as wide as the machine cuts. `None` (also in every file
+    /// of 0.1.0): the code comes from the grid size in whole inches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mat_code: Option<u8>,
 }
 
 impl Media {
@@ -346,6 +351,8 @@ struct MediaFile {
     calibrated: bool,
     #[serde(default)]
     color: Option<String>,
+    #[serde(default)]
+    mat_code: Option<u8>,
 }
 
 impl TryFrom<MediaFile> for Media {
@@ -371,6 +378,7 @@ impl TryFrom<MediaFile> for Media {
             grid,
             calibrated: f.calibrated,
             color,
+            mat_code: f.mat_code,
         })
     }
 }

@@ -30,4 +30,6 @@ mirror_y = false
 [capabilities]
 track_enhancing = true
 registration_marks = false
-auto_blade = true
+# The research lists AutoBlade Type A, but FlatCraft does not send the AutoBlade depth (TF) yet,
+# so this stays false until it does.
+auto_blade = false

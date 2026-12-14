@@ -4,7 +4,7 @@
 
 use kurbo::Point;
 
-use super::command::{FC_RANGE, MAX_DRAW_POINTS, force_range, speed_range};
+use super::command::{FC_RANGE, MAT_CODES, MAX_DRAW_POINTS, force_range, speed_range};
 use super::decode::render_raw;
 use super::quantize::to_device_f64;
 use super::{DevPoint, EmitError, GpglCommand, Tb50Mode};
@@ -195,11 +195,23 @@ fn quantize_path(
 /// How close a mat's grid must be to a whole inch for its `TG` code.
 const INCH_MATCH_MM: f64 = 0.1;
 
-/// The `TG` code of `media` (gpgl.md section 10): 0 for a roll, else the code of the grid
-/// size in whole inches, width x height. A mat without a code is an error.
+/// The `TG` code of `media` (gpgl.md section 10): 0 for a roll, else the mat's own `mat_code`
+/// when it has one, else the code of the grid size in whole inches, width x height. A mat
+/// without a code, or with one outside the five codes, is an error.
 fn mat_code(media: &Media) -> Result<u8, EmitError> {
     if media.kind == MediaKind::Roll {
         return Ok(0);
+    }
+    let no_code = || EmitError::NoMatCode {
+        id: media.id.clone(),
+        width_mm: media.grid.width_mm,
+        height_mm: media.grid.height_mm,
+    };
+    if let Some(code) = media.mat_code {
+        return MAT_CODES
+            .contains(&code)
+            .then_some(code)
+            .ok_or_else(no_code);
     }
     let inches = |mm: f64| {
         let i = (mm / 25.4).round();
@@ -212,11 +224,7 @@ fn mat_code(media: &Media) -> Result<u8, EmitError> {
         (Some(24.0), Some(24.0)) => Some(9),
         _ => None,
     };
-    code.ok_or_else(|| EmitError::NoMatCode {
-        id: media.id.clone(),
-        width_mm: media.grid.width_mm,
-        height_mm: media.grid.height_mm,
-    })
+    code.ok_or_else(no_code)
 }
 
 /// Emits the whole job for `paths` on the media `media_id` of `plotter`.

@@ -1524,6 +1524,7 @@ fn mats(
                     },
                     calibrated: false,
                     color: None,
+                    mat_code: None,
                 });
                 *selected = Some(id);
             }

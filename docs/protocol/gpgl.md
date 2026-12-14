@@ -393,6 +393,12 @@ size in whole inches, width (across the carriage) x height (feed direction), eac
 inch: 12x12 gives `TG1`, 12x24 `TG2`, 15x15 `TG8`, 24x24 `TG9`. Any other mat is an error before anything
 is emitted, so a job never cuts with a wrong mat code. Cameo12 sends no `TG`.
 
+A mat may carry its own `mat_code` (FlatCraft rule, optional, saved with the mat): one of 0, 1, 2, 8, 9.
+When it is set, it is the `TG` code and the grid size is not looked at; any other value is an error. A
+15 in or 24 in mat uses it, because its grid is only as wide as the machine cuts (for example 372 mm on
+a Cameo 4 Plus), which is not the whole 15 in of the mat. Without `mat_code` the grid size gives the code
+as above.
+
 ### The order
 
 S lists the setup in this order. FlatCraft sends the rows marked "sent"; the others are left out, with the

@@ -374,6 +374,7 @@ fn mat(id: &str) -> Media {
         },
         calibrated: false,
         color: None,
+        mat_code: None,
     }
 }
 

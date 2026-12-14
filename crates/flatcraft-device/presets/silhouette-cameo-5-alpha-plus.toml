@@ -18,7 +18,7 @@ force_range = [1, 40]
 passes_range = [1, 20]
 flatten_tolerance_mm = 0.01
 media = [
-  { id = "mat-15x15", name = "Mat 15x15", kind = "Mat", width_mm = 381.0, height_mm = 381.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 381.0, height_mm = 381.0 } },
+  { id = "mat-15x15", name = "Mat 15x15", kind = "Mat", width_mm = 381.0, height_mm = 381.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 372.0, height_mm = 381.0 }, mat_code = 8 },
   { id = "no-mat", name = "Roll", kind = "Roll", width_mm = 372.0, height_mm = 3000.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 372.0, height_mm = 3000.0 } },
 ]
 

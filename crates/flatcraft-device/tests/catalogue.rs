@@ -359,3 +359,52 @@ fn preset_for_finds_every_preset_and_nothing_else() {
     // The Cameo 5 Plus has no preset yet.
     assert_eq!(preset_for(0x0b4d, 0x1141), None);
 }
+
+#[test]
+fn no_medium_has_a_grid_wider_than_the_model_cuts() {
+    for &(id, _, _, _, _, _, width, _, _) in TABLE {
+        let p = system().plotter(id).unwrap();
+        for m in &p.media {
+            // "304 mm" in the table is the 12 in (304.8 mm) machine: within 1 mm.
+            assert!(
+                m.grid.origin_x_mm + m.grid.width_mm <= width + 1.0,
+                "{id} {}: grid {} + {} vs {width}",
+                m.id,
+                m.grid.origin_x_mm,
+                m.grid.width_mm
+            );
+        }
+    }
+}
+
+#[test]
+fn a_mat_of_15_or_24_inches_carries_its_mat_code() {
+    let store = system();
+    for (id, mat, code) in [
+        ("silhouette-cameo-4-plus", "mat-15x15", 8),
+        ("silhouette-cameo-5-alpha-plus", "mat-15x15", 8),
+        ("silhouette-cameo-4-pro", "mat-24x24", 9),
+        ("silhouette-cameo-pro-mk2", "mat-24x24", 9),
+    ] {
+        let p = store.plotter(id).unwrap();
+        let m = p.media.iter().find(|m| m.id == mat).unwrap();
+        assert_eq!(m.mat_code, Some(code), "{id}");
+    }
+}
+
+/// A media entry of 0.1.0 (no `mat_code`) still loads.
+#[test]
+fn a_0_1_0_media_entry_has_no_mat_code() {
+    let m: Media = toml::from_str(
+        r#"id = "mat-12x12"
+name = "Mat 12x12"
+kind = "Mat"
+width_mm = 304.8
+height_mm = 330.2
+calibrated = false
+grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 304.8, height_mm = 304.8 }
+"#,
+    )
+    .unwrap();
+    assert_eq!(m.mat_code, None);
+}

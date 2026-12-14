@@ -181,6 +181,7 @@ fn mat(id: &str, w: f64, h: f64) -> Media {
         },
         calibrated: false,
         color: None,
+        mat_code: None,
     }
 }
 
@@ -188,6 +189,41 @@ fn tg(job: &EmittedJob) -> String {
     let t = text(job);
     let start = t.find("TG").unwrap();
     t[start..start + t[start..].find('\x03').unwrap()].to_string()
+}
+
+#[test]
+fn a_set_mat_code_wins_over_the_grid() {
+    for d in [GpglDialect::Cameo3Plus, GpglDialect::Cameo4Plus] {
+        let mut p = plotter(d);
+        // A 15x15 inch mat whose grid is only 372 mm wide (the machine cuts 372 mm).
+        let mut m = mat("m15-372", 372.0, 381.0);
+        assert!(
+            emit(
+                &{
+                    let mut q = p.clone();
+                    q.media.push(m.clone());
+                    q
+                },
+                "m15-372",
+                &settings()
+            )
+            .is_err(),
+            "no code from a 372 mm grid"
+        );
+        m.mat_code = Some(8);
+        p.media.push(m);
+        let job = emit(&p, "m15-372", &settings()).unwrap();
+        assert_eq!(tg(&job), "TG8", "{d:?}");
+        CheckedJob::check(job).unwrap();
+        // A code that is not one of the five is refused.
+        let mut bad = mat("bad", 372.0, 381.0);
+        bad.mat_code = Some(3);
+        p.media.push(bad);
+        assert!(matches!(
+            emit(&p, "bad", &settings()).unwrap_err(),
+            EmitError::NoMatCode { .. }
+        ));
+    }
 }
 
 #[test]

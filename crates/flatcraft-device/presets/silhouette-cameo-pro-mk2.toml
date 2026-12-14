@@ -17,8 +17,9 @@ speed_range = [1, 30]
 force_range = [1, 33]
 passes_range = [1, 20]
 flatten_tolerance_mm = 0.01
+# The research gives a roll length of 18290 mm; a profile takes at most 10000 mm, so the roll is 10000.
 media = [
-  { id = "mat-24x24", name = "Mat 24x24", kind = "Mat", width_mm = 609.6, height_mm = 609.6, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 609.6, height_mm = 609.6 } },
+  { id = "mat-24x24", name = "Mat 24x24", kind = "Mat", width_mm = 609.6, height_mm = 609.6, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 609.0, height_mm = 609.6 }, mat_code = 9 },
   { id = "no-mat", name = "Roll", kind = "Roll", width_mm = 609.0, height_mm = 10000.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 609.0, height_mm = 10000.0 } },
 ]
 
