@@ -72,6 +72,19 @@ impl fmt::Display for LinkError {
     }
 }
 
+impl LinkError {
+    /// The system's detail text, empty for `Gone` and `Timeout`, which carry none.
+    pub fn detail(&self) -> &str {
+        match self {
+            LinkError::NothingSent(d)
+            | LinkError::MaybePartial(d)
+            | LinkError::Busy(d)
+            | LinkError::Denied(d) => d,
+            LinkError::Gone | LinkError::Timeout => "",
+        }
+    }
+}
+
 impl std::error::Error for LinkError {}
 
 /// What an open link knows about its plotter.

@@ -368,3 +368,30 @@ fn a_flooding_fake_keeps_sending_after_n_questions() {
     }
     assert!(fake.unused_events().is_empty());
 }
+
+#[test]
+fn a_write_that_sends_nothing_keeps_no_byte() {
+    // NothingSent, Busy and Denied say that no byte left: the fake keeps
+    // none of that write, whatever the limit.
+    for kind in [
+        LinkError::NothingSent(String::new()),
+        LinkError::Busy(String::new()),
+        LinkError::Denied(String::new()),
+    ] {
+        let (mut fake, log) = FakePlotter::new(vec![FakeEvent::FailWriteAfter {
+            bytes: 5,
+            kind: kind.clone(),
+        }]);
+        fake.write(b"abc", T).unwrap();
+        assert_eq!(fake.write(b"defgh", T), Err(kind.clone()));
+        assert_eq!(log.writes(), vec![b"abc".to_vec()], "{kind:?}");
+    }
+}
+
+#[test]
+fn a_link_error_gives_its_detail() {
+    assert_eq!(LinkError::MaybePartial("pipe".into()).detail(), "pipe");
+    assert_eq!(LinkError::Busy("pid 7".into()).detail(), "pid 7");
+    assert_eq!(LinkError::Gone.detail(), "");
+    assert_eq!(LinkError::Timeout.detail(), "");
+}

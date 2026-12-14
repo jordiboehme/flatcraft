@@ -406,9 +406,10 @@ fn a_busy_plotter_on_the_first_write_is_refused() {
 #[test]
 fn a_cameo4_that_never_gets_ready_needs_a_reset() {
     // Ready before the start, then "1" until the 120 s of the ready wait
-    // after the first chunk are used up: 2401 questions, 2400 waits.
+    // after the first chunk are used up: 1715 questions, 1714 waits, each
+    // question with its drain of 20 ms counted (R21).
     let mut script = vec![FakeEvent::status("0")];
-    script.extend(std::iter::repeat_n(FakeEvent::status("1"), 2401));
+    script.extend(std::iter::repeat_n(FakeEvent::status("1"), 1715));
     let mut r = fake(script);
     let e = send(
         &mut r,
@@ -421,9 +422,9 @@ fn a_cameo4_that_never_gets_ready_needs_a_reset() {
         panic!("{e:?}");
     };
     assert!(text.contains("2 minutes"), "{text}");
-    assert_eq!(*r.slept.lock().unwrap(), Duration::from_secs(120));
+    assert_eq!(*r.slept.lock().unwrap(), Duration::from_millis(1714 * 50));
     let writes = r.log.writes();
-    assert_eq!(writes.len(), 1 + 1 + 2401);
+    assert_eq!(writes.len(), 1 + 1 + 1715);
     assert_eq!(writes.last().unwrap(), ESC_ENQ);
 }
 
@@ -720,7 +721,7 @@ fn the_reset_text_of_an_unplugged_plotter_reads_in_order() {
 #[test]
 fn the_reset_text_of_a_ready_wait_run_out_ends_once() {
     let mut script = vec![FakeEvent::status("0")];
-    script.extend(std::iter::repeat_n(FakeEvent::status("1"), 2401));
+    script.extend(std::iter::repeat_n(FakeEvent::status("1"), 1715));
     let mut r = fake(script);
     let e = send(
         &mut r,

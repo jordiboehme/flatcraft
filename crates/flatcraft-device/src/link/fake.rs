@@ -21,7 +21,8 @@ pub enum FakeEvent {
     /// The answer to the next status question (the fake adds the ETX).
     Status(String),
     /// The write that crosses `bytes` total bytes fails with `kind`. The
-    /// bytes up to the limit are recorded; every later call fails with `Gone`.
+    /// bytes up to the limit are recorded, none when `kind` is `NothingSent`,
+    /// `Busy` or `Denied` (no byte left); every later call fails with `Gone`.
     FailWriteAfter { bytes: usize, kind: LinkError },
     /// Like `FailWriteAfter` with `Gone`.
     GoneAfter { bytes: usize },
@@ -210,7 +211,11 @@ impl Link for FakePlotter {
         if let Some((limit, kind, _)) = &self.failure
             && st.total + bytes.len() > *limit
         {
-            take = limit.saturating_sub(st.total);
+            // NothingSent, Busy and Denied say that no byte of the write left.
+            take = match kind {
+                LinkError::NothingSent(_) | LinkError::Busy(_) | LinkError::Denied(_) => 0,
+                _ => limit.saturating_sub(st.total),
+            };
             failed = Some(kind.clone());
         }
         let kept = &bytes[..take];

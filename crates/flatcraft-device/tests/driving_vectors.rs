@@ -17,7 +17,7 @@ use serde_json::Value;
 
 const STATUS_QUESTION: &[u8] = b"\x1b\x05";
 /// The exact number of vector files; a file that goes missing is noticed.
-const VECTOR_COUNT: usize = 34;
+const VECTOR_COUNT: usize = 36;
 /// No vector needs more steps; a driver that loops forever fails here.
 const MAX_STEPS: usize = 100_000;
 
@@ -194,7 +194,12 @@ fn run(
                 }
                 match read_reply(link, &mut pending, STATUS_ANSWER) {
                     Ok(text) => driver.reply(&text),
-                    Err(e) => driver.link_failed(&e),
+                    Err(e) => {
+                        // No answer in time is not a failure; any other read
+                        // error ends the run, as in MachineTransport.
+                        must_end |= e != LinkError::Timeout;
+                        driver.link_failed(&e);
+                    }
                 }
             }
             Step::Wait(d) => waited += d,

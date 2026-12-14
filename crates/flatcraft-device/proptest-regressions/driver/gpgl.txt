@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc ce38fe07fdbd240e923bdde9fffc17a6950e5cfa00e25fc4c1278eb0d6ec32d1 # shrinks to dialect = Cameo3Plus, cuts = 90, max_write = 48, fail_at = 1, error = Busy("x"), can_read = true
+cc 6f86fc35f37736796064a4e4847dfd4a8096960c60f842f89cec57cc2a4f03d9 # shrinks to dialect = Cameo12, cuts = 5, max_write = 48, fail_at = 1, error = Busy("x"), can_read = false

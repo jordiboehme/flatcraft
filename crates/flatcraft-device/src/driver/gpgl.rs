@@ -10,7 +10,7 @@ use crate::gpgl::CheckedJob;
 use crate::link::LinkError;
 
 use super::{
-    CHUNK_MAX, Driver, DriverConfig, READY_LIMIT, READY_POLL, Refusal, STATUS_ANSWER, Step,
+    CHUNK_MAX, DRAIN, Driver, DriverConfig, READY_LIMIT, READY_POLL, Refusal, STATUS_ANSWER, Step,
 };
 
 const ETX: u8 = 0x03;
@@ -210,6 +210,8 @@ impl GpglDriver {
             Phase::ReadyAsk { end } => {
                 // A next() after the write with H means that write went out whole.
                 self.home_written |= end;
+                // The loop drains the input before each question (R21).
+                self.waited += DRAIN;
                 self.phase = Phase::ReadyOpen { end };
                 Step::AskStatus
             }
@@ -463,10 +465,12 @@ mod tests {
         let mut d = driver(GpglDialect::Cameo4Plus, 0, true, 64);
         let (end, run) = drive(d.as_mut(), |q| Some(if q == 1 { "0" } else { "1" }));
         assert_eq!(end, failed(NO_READY_BETWEEN_CHUNKS));
-        // The pre-send question, then 2401 questions with 2400 waits of 50 ms.
-        assert_eq!(run.questions, 1 + 2401);
-        assert_eq!(run.waits, 2400);
-        assert_eq!(run.waited, READY_LIMIT);
+        // The pre-send question, then 1715 questions with 1714 waits of
+        // 50 ms. Each question also counts its drain of 20 ms (R21):
+        // 1715 x 20 + 1714 x 50 = 120000 ms.
+        assert_eq!(run.questions, 1 + 1715);
+        assert_eq!(run.waits, 1714);
+        assert_eq!(run.waited, Duration::from_millis(1714 * 50));
         assert_eq!(run.writes.len(), 1);
         assert!(d.bytes_out() > 0);
     }
@@ -477,8 +481,49 @@ mod tests {
         let (end, run) = drive(d.as_mut(), |q| Some(if q == 1 { "0" } else { "1" }));
         assert_eq!(end, Step::Done);
         assert!(!d.end_confirmed());
-        assert_eq!(run.questions, 1 + 2401);
-        assert_eq!(run.waited, READY_LIMIT);
+        assert_eq!(run.questions, 1 + 1715);
+        assert_eq!(run.waited, Duration::from_millis(1714 * 50));
+    }
+
+    #[test]
+    fn a_write_that_sent_nothing_is_taken_back() {
+        // R18: Cameo 1/2 in writes of at most 64 bytes.
+        for e in [
+            LinkError::NothingSent("x".into()),
+            LinkError::Busy("x".into()),
+            LinkError::Denied("x".into()),
+        ] {
+            let mut d = driver(GpglDialect::Cameo12, 3, true, 64);
+            assert_eq!(d.next(), Step::AskStatus);
+            d.reply("0");
+            let Step::Write(first) = d.next() else {
+                panic!("a write");
+            };
+            let Step::Write(second) = d.next() else {
+                panic!("a write");
+            };
+            assert_eq!(d.bytes_out(), first.len() + second.len());
+            d.link_failed(&e);
+            assert_eq!(d.bytes_out(), first.len(), "{e:?}");
+            assert!(d.needs_reset(), "the first write is in the plotter");
+
+            let mut d = driver(GpglDialect::Cameo12, 3, true, 64);
+            assert_eq!(d.next(), Step::AskStatus);
+            d.reply("0");
+            assert!(matches!(d.next(), Step::Write(_)));
+            d.link_failed(&e);
+            assert_eq!(d.bytes_out(), 0);
+            assert!(!d.needs_reset(), "{e:?}");
+        }
+        // A write that may have sent a part stays counted.
+        let mut d = driver(GpglDialect::Cameo12, 3, true, 64);
+        assert_eq!(d.next(), Step::AskStatus);
+        d.reply("0");
+        let Step::Write(first) = d.next() else {
+            panic!("a write");
+        };
+        d.link_failed(&LinkError::MaybePartial("x".into()));
+        assert_eq!(d.bytes_out(), first.len());
     }
 
     #[test]
@@ -537,14 +582,15 @@ mod tests {
 
     #[test]
     fn each_ready_wait_counts_from_zero() {
-        // Every wait takes 100 s of "1" answers (2000 of them), more than 120 s in all.
+        // Every wait counts about 105 s: 1500 "1" answers, each with its drain
+        // of 20 ms and a wait of 50 ms (R21). More than 120 s in all.
         let mut d = driver(GpglDialect::Cameo4Plus, 10, true, 64);
         let mut busy = 0;
         let (end, run) = drive(d.as_mut(), |q| {
             if q == 1 {
                 return Some("0");
             }
-            if busy < 2000 {
+            if busy < 1500 {
                 busy += 1;
                 Some("1")
             } else {
@@ -1036,7 +1082,8 @@ mod tests {
             dialect in dialects(),
             cuts in 0usize..120,
             max_write in 48usize..3000,
-            fail_at in 0usize..400,
+            // Half the cases fail early, so job writes fail often too.
+            fail_at in prop_oneof![0usize..24, 0usize..400],
             error in errors(),
             can_read in any::<bool>(),
         ) {
@@ -1045,6 +1092,8 @@ mod tests {
             let mut calls = 0;
             let mut failed_on = None;
             let mut failed_any = false;
+            // Job bytes of the writes that went out whole, summed here.
+            let mut sent = 0usize;
             // A Timeout on a question is "no answer came", not a failure: it is
             // injected once and the run goes on.
             let mut no_answer_at: Option<usize> = None;
@@ -1061,6 +1110,7 @@ mod tests {
                             failed_any = true;
                             break;
                         }
+                        sent += b.len();
                     }
                     Step::AskStatus => {
                         calls += 1;
@@ -1093,6 +1143,13 @@ mod tests {
                 prop_assert!(!d.needs_reset());
             }
             if failed_any {
+                // R18: the failed write counts only when a part may have left.
+                let nothing_left = matches!(
+                    error,
+                    LinkError::NothingSent(_) | LinkError::Busy(_) | LinkError::Denied(_)
+                );
+                let want = sent + failed_on.as_ref().filter(|_| !nothing_left).map_or(0, Vec::len);
+                prop_assert_eq!(d.bytes_out(), want);
                 let job_out = d.bytes_out() == j.bytes.len();
                 if job_out && failed_on.is_none() {
                     // R12: a failed question after H leaves the end unconfirmed, Done.
@@ -1107,10 +1164,6 @@ mod tests {
                         prop_assert!(matches!(end, Step::Refused(Refusal::Failed(_))), "{:?}", end);
                     }
                     // R11.
-                    let nothing_left = matches!(
-                        error,
-                        LinkError::NothingSent(_) | LinkError::Busy(_) | LinkError::Denied(_)
-                    );
                     prop_assert_eq!(d.needs_reset(), !nothing_left || d.bytes_out() > 0);
                 }
             }

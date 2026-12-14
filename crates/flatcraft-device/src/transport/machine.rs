@@ -127,25 +127,20 @@ fn write_failure(e: &LinkError) -> String {
             "The plotter took no data for {} seconds while FlatCraft was sending.",
             WRITE_TIMEOUT.as_secs()
         ),
-        LinkError::MaybePartial(d)
-        | LinkError::NothingSent(d)
-        | LinkError::Busy(d)
-        | LinkError::Denied(d) => {
-            with_detail("The connection to the plotter failed while sending", d)
-        }
+        other => with_detail(
+            "The connection to the plotter failed while sending",
+            other.detail(),
+        ),
     }
 }
 
-/// Why the plotter may hold a part, after a read failed with `e` (never a
-/// `Timeout`: that is "no answer", not a failure).
+/// Why the plotter may hold a part, after a drain or a reply read failed
+/// with `e`. The loop never passes a `Timeout` here: that is "no answer".
 fn read_failure(e: &LinkError) -> String {
-    match e {
-        LinkError::Gone => GONE.into(),
-        LinkError::Timeout => "The plotter did not answer in time.".into(),
-        LinkError::MaybePartial(d)
-        | LinkError::NothingSent(d)
-        | LinkError::Busy(d)
-        | LinkError::Denied(d) => with_detail("Reading the plotter's answer failed", d),
+    if *e == LinkError::Gone {
+        GONE.into()
+    } else {
+        with_detail("Reading the plotter's answer failed", e.detail())
     }
 }
 

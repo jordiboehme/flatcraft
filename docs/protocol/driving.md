@@ -203,7 +203,8 @@ write (the one with `H`) on every dialect (section 7). It runs like this:
 The driver has no clock (FlatCraft rule, D). It counts the time of a wait in whole milliseconds, like this:
 
 1. At the start of the wait the count is 0.
-2. `next()` returns `AskStatus`.
+2. `next()` returns `AskStatus`, and 20 is added (`DRAIN`): the loop drains the input before each question
+   (section 3), and a quiet drain takes at least that long. FlatCraft rule, D (R21).
 3. `reply("0")`: the wait is over.
 4. `reply` with any other text: nothing is added. `link_failed(Timeout)`: add 3000.
    `link_failed` with any other error: the wait is over. Between chunks that is `Refused(Failed(text))`;
@@ -211,8 +212,10 @@ The driver has no clock (FlatCraft rule, D). It counts the time of a wait in who
 5. After step 4 without ready: if the count is 120000 or more, the wait has run out. Otherwise `next()`
    returns `Wait(50 ms)`, 50 is added, and it goes on with step 2.
 
-So a plotter that answers `1` again and again is asked 2401 times with 2400 waits in between (120 s). A
-plotter that never answers is asked 40 times with 39 waits in between (40 x 3000 + 39 x 50 = 121950 ms).
+So a plotter that answers `1` again and again is asked 1715 times with 1714 waits in between
+(1715 x 20 + 1714 x 50 = 120000 ms). A plotter that never answers is asked 40 times with 39 waits in between
+(40 x 20 + 40 x 3000 + 39 x 50 = 122750 ms). Counting the drains keeps the count close to the real
+time of about 120 s.
 The real time may be longer (the writes themselves take time); the count is what decides.
 
 What a run-out wait means:
@@ -322,7 +325,7 @@ Some links cannot read replies (for example a Windows printer driver that gives 
 | Name | Value | Conf. | Source |
 |---|---|---|---|
 | `STATUS_ANSWER` | 3 s | FlatCraft choice (provisional) | D ("a few seconds") |
-| `DRAIN` | 20 ms per read while draining before a status question (section 3) | FlatCraft choice (provisional) | D |
+| `DRAIN` | 20 ms per read while draining before a status question (section 3). Each question of a ready wait counts 20 ms for its drain (section 6). | FlatCraft choice (provisional) | D |
 | `DRAIN_READS_MAX` | 64 reads at most in one drain (section 3) | FlatCraft choice (provisional) | D |
 | `CHUNK_MAX` | 1024 bytes | [1] | S 2.2 (IS-G) |
 | `READY_POLL` | 50 ms | [1] | S 2.2 (IS-G) |
