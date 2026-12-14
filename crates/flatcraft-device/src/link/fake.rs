@@ -319,10 +319,32 @@ impl Link for FakePlotter {
     }
 }
 
-/// Lists given plotters and opens a scripted fake for each.
+/// A write hook a [`FakeFinder`] hands to every fake it opens for a port.
+pub type SharedHook = Arc<dyn Fn(&[u8]) + Send + Sync>;
+
+/// How a [`FakeFinder`] treats one port, besides its script.
+#[derive(Default)]
+struct PortSetup {
+    /// `open` fails with this error.
+    open_error: Option<LinkError>,
+    /// The fakes opened cannot read replies (a send-only link).
+    send_only: bool,
+    /// Handed to every fake opened for the port.
+    hook: Option<SharedHook>,
+}
+
+/// Lists given plotters and opens a scripted fake for each. A plotter can be
+/// unplugged and plugged in again ([`FakeFinder::unplug`]), and a port can
+/// be set to refuse the open, to be send-only or to call a hook on each
+/// write.
 pub struct FakeFinder {
     plotters: Vec<(Found, Vec<FakeEvent>)>,
     opened: Mutex<Vec<(String, FakeLog)>>,
+    /// Ports that are not listed now (unplugged or switched off).
+    away: Mutex<std::collections::HashSet<String>>,
+    setup: Mutex<std::collections::HashMap<String, PortSetup>>,
+    /// Every `open` call, by port, in order, also the ones that failed.
+    opens: Mutex<Vec<String>>,
 }
 
 impl FakeFinder {
@@ -330,6 +352,9 @@ impl FakeFinder {
         FakeFinder {
             plotters,
             opened: Mutex::new(Vec::new()),
+            away: Mutex::default(),
+            setup: Mutex::default(),
+            opens: Mutex::default(),
         }
     }
 
@@ -342,27 +367,92 @@ impl FakeFinder {
             .find(|(p, _)| p == port)
             .map(|(_, l)| l.clone())
     }
+
+    /// The ports `open` was called for, in order, also the opens that failed.
+    pub fn opens(&self) -> Vec<String> {
+        self.opens.lock().unwrap().clone()
+    }
+
+    /// The plotter on `port` is not listed from now on, and cannot be opened.
+    pub fn unplug(&self, port: &str) {
+        self.away.lock().unwrap().insert(port.to_string());
+    }
+
+    /// The plotter on `port` is listed again.
+    pub fn plug_in(&self, port: &str) {
+        self.away.lock().unwrap().remove(port);
+    }
+
+    /// Every later `open` of `port` fails with `error`; `None` lets it open again.
+    pub fn fail_open(&self, port: &str, error: Option<LinkError>) {
+        self.port(port, |p| p.open_error = error);
+    }
+
+    /// The fakes opened for `port` from now on cannot read replies.
+    pub fn send_only(&self, port: &str) {
+        self.port(port, |p| p.send_only = true);
+    }
+
+    /// Every fake opened for `port` from now on calls `hook` with the bytes
+    /// of each write, before the write is recorded.
+    pub fn on_write(&self, port: &str, hook: impl Fn(&[u8]) + Send + Sync + 'static) {
+        let hook: SharedHook = Arc::new(hook);
+        self.port(port, |p| p.hook = Some(hook));
+    }
+
+    fn port(&self, port: &str, change: impl FnOnce(&mut PortSetup)) {
+        change(
+            self.setup
+                .lock()
+                .unwrap()
+                .entry(port.to_string())
+                .or_default(),
+        );
+    }
 }
 
 impl Finder for FakeFinder {
     fn find(&self) -> Vec<Found> {
-        self.plotters.iter().map(|(f, _)| f.clone()).collect()
+        let away = self.away.lock().unwrap();
+        self.plotters
+            .iter()
+            .filter(|(f, _)| !away.contains(&f.port))
+            .map(|(f, _)| f.clone())
+            .collect()
     }
 
     fn open(&self, found: &Found) -> Result<Box<dyn Link>, LinkError> {
+        self.opens.lock().unwrap().push(found.port.clone());
+        let not_connected = || LinkError::NothingSent("That plotter is not connected.".into());
+        if self.away.lock().unwrap().contains(&found.port) {
+            return Err(not_connected());
+        }
         let Some((_, script)) = self.plotters.iter().find(|(f, _)| f.port == found.port) else {
-            return Err(LinkError::NothingSent(
-                "That plotter is not connected.".into(),
-            ));
+            return Err(not_connected());
         };
+        let (open_error, send_only, hook) = {
+            let setup = self.setup.lock().unwrap();
+            let p = setup.get(&found.port);
+            (
+                p.and_then(|p| p.open_error.clone()),
+                p.is_some_and(|p| p.send_only),
+                p.and_then(|p| p.hook.clone()),
+            )
+        };
+        if let Some(e) = open_error {
+            return Err(e);
+        }
         let (fake, log) = FakePlotter::new(script.clone());
-        let fake = fake.with_info(LinkInfo {
+        let mut fake = fake.with_info(LinkInfo {
             vid: found.vid,
             pid: found.pid,
             serial: found.serial.clone(),
-            can_read: true,
+            can_read: !send_only,
             max_write: 4096,
         });
+        if let Some(hook) = hook {
+            fake = fake.with_write_hook(move |bytes| hook(bytes));
+        }
         self.opened.lock().unwrap().push((found.port.clone(), log));
         Ok(Box::new(fake))
     }

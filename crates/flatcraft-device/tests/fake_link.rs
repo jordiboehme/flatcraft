@@ -169,6 +169,39 @@ fn the_finder_lists_and_opens_fakes() {
 }
 
 #[test]
+fn the_finder_can_unplug_refuse_the_open_be_send_only_and_hook_writes() {
+    let found = Found {
+        vid: 0x0b4d,
+        pid: 0x1121,
+        serial: None,
+        port: "usb:2".into(),
+    };
+    let finder = FakeFinder::new(vec![(found.clone(), vec![FakeEvent::status("0")])]);
+    finder.unplug("usb:2");
+    assert!(finder.find().is_empty());
+    assert!(matches!(
+        finder.open(&found),
+        Err(LinkError::NothingSent(_))
+    ));
+    finder.plug_in("usb:2");
+    assert_eq!(finder.find(), vec![found.clone()]);
+
+    finder.fail_open("usb:2", Some(LinkError::Busy("held".into())));
+    assert!(matches!(finder.open(&found), Err(LinkError::Busy(_))));
+    finder.fail_open("usb:2", None);
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s = Arc::clone(&seen);
+    finder.on_write("usb:2", move |b| s.lock().unwrap().push(b.to_vec()));
+    finder.send_only("usb:2");
+    let mut link = finder.open(&found).unwrap();
+    assert!(!link.info().can_read);
+    link.write(b"hi", T).unwrap();
+    assert_eq!(*seen.lock().unwrap(), vec![b"hi".to_vec()]);
+    assert_eq!(finder.opens(), ["usb:2", "usb:2", "usb:2"]);
+}
+
+#[test]
 fn a_read_of_zero_bytes_is_a_timeout() {
     let mut link = Chunks::new(&[b"", b"", b"0\x03"]);
     let mut pending = Vec::new();
