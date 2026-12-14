@@ -393,8 +393,11 @@ fn stopped_job(r: &mut Rig, stop_on: impl FnOnce(&Rig, Arc<AtomicU64>)) -> JobSt
 
 #[test]
 fn a_stop_before_any_job_byte_ends_without_a_mark() {
-    // The stop comes while the link is being opened, with an open that
-    // writes nothing (nusb) and one that sends the probe (Windows).
+    // The stop comes while the link is being opened: with an open that
+    // writes nothing (nusb), and with an open that saves the mark first
+    // (Windows, `set_open_writes`). The fake open sends no probe bytes, so
+    // the second case covers only "mark saved before the open, then
+    // cleared by the plain stop", not a probe that went out.
     for writes in [false, true] {
         let mut r = rig();
         r.finder.set_open_writes(writes);

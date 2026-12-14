@@ -411,7 +411,7 @@ struct Card {
     /// means and what to do.
     meta_card: Option<(&'static str, String)>,
     /// A plotter that waits for a reset: the card offers "I turned it off
-    /// and on".
+    /// and on again".
     reset: bool,
     /// A plotter of a model nobody has cut with in FlatCraft yet.
     untested: bool,
