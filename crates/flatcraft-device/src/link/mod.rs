@@ -153,10 +153,20 @@ pub fn system_finder() -> Box<dyn Finder> {
 /// the same vendor, product and port, and the same serial number when
 /// `want` has one.
 pub fn same_plotter(want: &Found, candidate: &Found) -> bool {
+    same_plotter_by(want, candidate, |a, b| a == b)
+}
+
+/// [`same_plotter`] with the link's own rule for comparing the port and
+/// the serial (Windows ignores case in device paths).
+pub fn same_plotter_by(want: &Found, candidate: &Found, eq: impl Fn(&str, &str) -> bool) -> bool {
     candidate.vid == want.vid
         && candidate.pid == want.pid
-        && candidate.port == want.port
-        && (want.serial.is_none() || candidate.serial == want.serial)
+        && eq(&candidate.port, &want.port)
+        && match (&want.serial, &candidate.serial) {
+            (None, _) => true,
+            (Some(w), Some(c)) => eq(w, c),
+            (Some(_), None) => false,
+        }
 }
 
 /// Moves up to `buf.len()` bytes from `stash` into `buf`.

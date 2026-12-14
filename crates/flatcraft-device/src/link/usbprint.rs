@@ -28,7 +28,7 @@
 
 use std::time::Duration;
 
-use super::{Found, LinkError, SILHOUETTE_VENDORS};
+use super::{Found, LinkError, SILHOUETTE_VENDORS, same_plotter_by};
 
 /// The device interface class of usbprint, `GUID_DEVINTERFACE_USBPRINT`
 /// `{28d78fad-5a12-11d1-ae5b-0000f803a8c2}` (research/silhouette-gpgl.md
@@ -130,8 +130,14 @@ pub enum Finish {
 /// The vendor and product id in a device path, case ignored:
 /// `\\?\usb#vid_0b4d&pid_112b#...` gives `(0x0b4d, 0x112b)`. A composite
 /// device's interface (`...&pid_112b&mi_00#...`) gives its device's ids.
+/// Only segment 1 of a path on the `usb` bus counts, as for the serial.
 pub fn vid_pid_from_device_path(path: &str) -> Option<(u16, u16)> {
-    path.split('#').find_map(ids_of_segment)
+    let mut segments = path.split('#');
+    let bus = segments.next()?;
+    if !bus.to_ascii_lowercase().ends_with("usb") {
+        return None;
+    }
+    ids_of_segment(segments.next()?)
 }
 
 /// `(vid, pid)` from a segment `vid_XXXX&pid_XXXX`, optionally followed by
@@ -297,6 +303,33 @@ pub fn read_outcome(actual: usize, finish: Finish, detail: &str) -> Result<usize
     }
 }
 
+/// Whether `candidate`, listed now, is the plotter `want` names, with
+/// Windows' rule that device paths ignore case.
+pub fn same_usbprint_plotter(want: &Found, candidate: &Found) -> bool {
+    same_plotter_by(want, candidate, |a, b| a.eq_ignore_ascii_case(b))
+}
+
+/// What the read loop does after one read: `Ok(Some(n))` got bytes,
+/// `Ok(None)` read again, `Err` stops. `expired`: the read's deadline has
+/// passed.
+///
+/// A read that brought nothing (an empty read, or the driver's own
+/// timeout, error 121, R25) is tried again until the deadline; then it is
+/// `Timeout`. Any other failure stops at once.
+pub fn read_step(
+    count: usize,
+    finish: Finish,
+    detail: &str,
+    expired: bool,
+) -> Result<Option<usize>, LinkError> {
+    match read_outcome(count, finish, detail) {
+        Ok(n) if n > 0 => Ok(Some(n)),
+        Ok(_) | Err(LinkError::Timeout) if expired => Err(LinkError::Timeout),
+        Ok(_) | Err(LinkError::Timeout) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// The probe on open (R22): `write` is the result of writing [`PROBE`];
 /// `read` reads once with `STATUS_ANSWER` and is called only when the write
 /// went out. `Ok(true)`: the plotter answered, the link can read.
@@ -354,11 +387,11 @@ mod sys {
     use windows_sys::core::{BOOL, GUID};
 
     use super::super::WRITE_TIMEOUT;
-    use super::super::{Finder, Found, Link, LinkError, LinkInfo, same_plotter, take_from};
+    use super::super::{Finder, Found, Link, LinkError, LinkInfo, take_from};
     use super::{
         CANCEL_WAIT, Finish, MAX_WRITE, PROBE, READ_LEN, Settle, USBPRINT_INTERFACE, code,
-        found_from_device_path, open_error, probe, read_outcome, settle, stuck_error, timeout_ms,
-        windows_detail, write_outcome,
+        found_from_device_path, open_error, probe, read_step, same_usbprint_plotter, settle,
+        stuck_error, timeout_ms, windows_detail, write_outcome,
     };
     use crate::driver::STATUS_ANSWER;
 
@@ -522,6 +555,12 @@ mod sys {
     /// - `Settle::Stuck`: Windows may still write into both. `run` leaks the
     ///   `OVERLAPPED` on purpose, and the caller must leak the buffer and
     ///   never use the link again.
+    ///
+    /// One manual-reset event serves every operation of the link and is
+    /// never reset here: ReadFile and WriteFile set the `OVERLAPPED`'s
+    /// hEvent to nonsignaled when they start an operation (Microsoft's
+    /// WriteFile page, "Synchronization and File Position"), so a signal
+    /// left from the operation before cannot end this wait early.
     fn run(
         file: HANDLE,
         event: HANDLE,
@@ -545,7 +584,8 @@ mod sys {
                 return (0, Settle::Ended(Finish::Refused(code)));
             }
         }
-        // SAFETY: the event handle is open for the life of the link.
+        // SAFETY: the event handle is open for the life of the link. The
+        // start call above reset it, so only this operation can signal it.
         let waited = unsafe { WaitForSingleObject(event, timeout_ms(timeout)) };
         let cancelled = waited != WAIT_OBJECT_0;
         if cancelled {
@@ -590,12 +630,12 @@ mod sys {
         }
 
         /// Opens the plotter only when it is still the same one on the same
-        /// path. Opening sends the probe of R22, nothing else.
+        /// path, case ignored as Windows does. Opening sends the probe of R22, nothing else.
         fn open(&self, found: &Found) -> Result<Box<dyn Link>, LinkError> {
             let now = self
                 .find()
                 .into_iter()
-                .find(|f| same_plotter(found, f))
+                .find(|f| same_usbprint_plotter(found, f))
                 .ok_or(LinkError::Gone)?;
             Ok(Box::new(UsbPrintLink::open(&now)?))
         }
@@ -690,6 +730,8 @@ mod sys {
 
     impl Link for UsbPrintLink {
         fn write(&mut self, bytes: &[u8], timeout: Duration) -> Result<(), LinkError> {
+            // A broken link answers Gone to everything, first (R24).
+            let event = self.event()?;
             if bytes.len() > self.info.max_write {
                 return Err(LinkError::NothingSent(format!(
                     "A write of {} bytes is longer than the {} bytes this link takes.",
@@ -697,7 +739,6 @@ mod sys {
                     self.info.max_write
                 )));
             }
-            let event = self.event()?;
             if bytes.is_empty() {
                 return Ok(());
             }
@@ -728,8 +769,9 @@ mod sys {
         }
 
         /// Reads what the plotter sent, waiting up to `timeout`. A read the
-        /// driver completes with nothing is tried again until the time is
-        /// up; then it is a `Timeout`.
+        /// driver completes with nothing, or ends with its own timeout
+        /// (error 121), is tried again until the time is up; then it is a
+        /// `Timeout` (`read_step`).
         fn read(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize, LinkError> {
             let event = self.event()?;
             if self.stash.is_empty() {
@@ -759,13 +801,10 @@ mod sys {
                             return Err(stuck_error(false, 0));
                         }
                     };
-                    let n = read_outcome(count, finish, &detail_for(finish))?;
-                    if n > 0 {
+                    let expired = deadline.is_some_and(|d| Instant::now() >= d);
+                    if let Some(n) = read_step(count, finish, &detail_for(finish), expired)? {
                         self.stash.extend(&self.read_buf[..n]);
                         break;
-                    }
-                    if deadline.is_some_and(|d| Instant::now() >= d) {
-                        return Err(LinkError::Timeout);
                     }
                     thread::sleep(EMPTY_READ_PAUSE.min(left));
                 }
@@ -784,6 +823,79 @@ mod tests {
     use super::*;
 
     const CAMEO2: &str = r"\\?\usb#vid_0b4d&pid_112b#A1B2C3#{28d78fad-5a12-11d1-ae5b-0000f803a8c2}";
+
+    #[test]
+    fn a_non_usb_path_with_ids_is_no_silhouette() {
+        assert_eq!(
+            found_from_device_path(r"\\?\hid#vid_0b4d&pid_112b#x#{guid}"),
+            None
+        );
+        assert_eq!(
+            found_from_device_path(r"\\?\usb#x#vid_0b4d&pid_112b#{guid}"),
+            None
+        );
+    }
+
+    #[test]
+    fn usbprint_paths_and_serials_ignore_case() {
+        let want = found_from_device_path(CAMEO2).unwrap();
+        let upper = found_from_device_path(&CAMEO2.to_ascii_uppercase()).unwrap();
+        assert!(same_usbprint_plotter(&want, &upper));
+        let lower = found_from_device_path(&CAMEO2.to_ascii_lowercase()).unwrap();
+        assert!(same_usbprint_plotter(&want, &lower));
+        // Still a different plotter when the path or serial really differs.
+        let other = found_from_device_path(
+            r"\\?\usb#vid_0b4d&pid_112b#ZZ9#{28d78fad-5a12-11d1-ae5b-0000f803a8c2}",
+        )
+        .unwrap();
+        assert!(!same_usbprint_plotter(&want, &other));
+        let mut other_pid = want.clone();
+        other_pid.pid = 0x1121;
+        assert!(!same_usbprint_plotter(&want, &other_pid));
+        let mut no_serial = want.clone();
+        no_serial.serial = None;
+        assert!(!same_usbprint_plotter(&want, &no_serial));
+        assert!(same_usbprint_plotter(&no_serial, &want));
+        // The macOS and Linux rule keeps its case.
+        assert!(!super::super::same_plotter(&want, &upper));
+    }
+
+    #[test]
+    fn the_read_loop_goes_round_until_its_deadline() {
+        // Bytes end the loop.
+        assert_eq!(read_step(3, Finish::Done, "", false), Ok(Some(3)));
+        assert_eq!(read_step(3, Finish::TimedOut, "", true), Ok(Some(3)));
+        // Nothing yet, time left: read again. Error 121 is "nothing" (R25).
+        assert_eq!(read_step(0, Finish::Done, "", false), Ok(None));
+        assert_eq!(
+            read_step(0, Finish::Failed(code::SEM_TIMEOUT), "x", false),
+            Ok(None)
+        );
+        assert_eq!(
+            read_step(0, Finish::Refused(code::SEM_TIMEOUT), "x", false),
+            Ok(None)
+        );
+        // Nothing and the time is up: Timeout.
+        assert_eq!(
+            read_step(0, Finish::Done, "", true),
+            Err(LinkError::Timeout)
+        );
+        assert_eq!(
+            read_step(0, Finish::Failed(code::SEM_TIMEOUT), "x", true),
+            Err(LinkError::Timeout)
+        );
+        assert_eq!(
+            read_step(0, Finish::TimedOut, "", true),
+            Err(LinkError::Timeout)
+        );
+        // Real failures stop at once.
+        assert_eq!(
+            read_step(0, Finish::Failed(code::DEVICE_REMOVED), "", false),
+            Err(LinkError::Gone)
+        );
+        let e = read_step(0, Finish::Failed(31), "x", false).unwrap_err();
+        assert!(matches!(e, LinkError::NothingSent(_)), "{e:?}");
+    }
 
     #[test]
     fn the_ids_come_from_the_device_path() {
@@ -813,6 +925,9 @@ mod tests {
             r"\\?\usb#vid_0b4d&pid_112b5#x#{guid}",
             r"\\?\usb#pid_112b&vid_0b4d#x#{guid}",
             r"\\?\hid#something#x#{guid}",
+            // Ids only count in segment 1 of a usb path.
+            r"\\?\hid#vid_0b4d&pid_112b#x#{guid}",
+            r"\\?\usb#junk#vid_0b4d&pid_112b#{guid}",
         ] {
             assert_eq!(vid_pid_from_device_path(bad), None, "{bad}");
         }
