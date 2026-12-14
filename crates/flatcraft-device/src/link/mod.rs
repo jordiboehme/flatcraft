@@ -5,6 +5,12 @@ use std::fmt;
 use std::time::Duration;
 
 pub mod fake;
+#[cfg(not(windows))]
+pub mod nusb_link;
+
+/// The USB vendor ids of Silhouette plotters: Graphtec America (older
+/// models) and Silhouette America (newer models).
+pub const SILHOUETTE_VENDORS: [u16; 2] = [0x0b4d, 0x3844];
 
 /// The end-of-text byte that closes every reply.
 const ETX: u8 = 0x03;
@@ -120,6 +126,36 @@ pub trait Link: Send {
 pub trait Finder: Send + Sync {
     fn find(&self) -> Vec<Found>;
     fn open(&self, found: &Found) -> Result<Box<dyn Link>, LinkError>;
+}
+
+/// The finder for the real USB ports of this computer: `nusb` on macOS and
+/// Linux. On Windows it finds nothing until the usbprint link is there.
+pub fn system_finder() -> Box<dyn Finder> {
+    #[cfg(not(windows))]
+    {
+        Box::new(nusb_link::NusbFinder)
+    }
+    #[cfg(windows)]
+    {
+        Box::new(NoFinder)
+    }
+}
+
+/// A finder that finds nothing.
+#[cfg(windows)]
+struct NoFinder;
+
+#[cfg(windows)]
+impl Finder for NoFinder {
+    fn find(&self) -> Vec<Found> {
+        Vec::new()
+    }
+
+    fn open(&self, _found: &Found) -> Result<Box<dyn Link>, LinkError> {
+        Err(LinkError::NothingSent(
+            "FlatCraft cannot talk to USB plotters on Windows yet.".into(),
+        ))
+    }
 }
 
 /// Reads one reply: the text before the first ETX, spaces kept.
