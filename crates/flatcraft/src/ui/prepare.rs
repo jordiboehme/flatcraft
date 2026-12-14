@@ -2007,7 +2007,7 @@ impl Snapshot {
         let (Some(id), None) = (ids.next(), ids.next()) else {
             return None;
         };
-        self.object(*id).filter(|o| o.is_bridge() && o.visible)
+        self.object(*id).filter(|o| o.is_bridge() && o.shown())
     }
 
     /// The one line selected on its own, shown and not inside an
