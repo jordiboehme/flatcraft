@@ -175,6 +175,10 @@ pub fn texts() -> Vec<String> {
 /// How often the window lists the plotters on USB.
 pub const POLL_EVERY: Duration = Duration::from_secs(2);
 
+/// How often the window asks the lock files whether another FlatCraft
+/// sends to a marked machine ([`DevicePoll::elsewhere`]).
+pub const ELSEWHERE_EVERY: Duration = Duration::from_millis(500);
+
 /// Whether and how the window lists the plotters on USB.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Polling {
@@ -212,6 +216,10 @@ pub struct DevicePoll {
     /// holds their sending lock (`flatcraft_engine::locks`). The mark is
     /// that job's own, so no view offers a reset for them.
     pub elsewhere: HashSet<MachineId>,
+    /// When [`DevicePoll::elsewhere`] was asked last, by the window's
+    /// clock, and for which marked machines: it is asked again after
+    /// [`ELSEWHERE_EVERY`], or at once when those machines change.
+    elsewhere_asked: Option<(Instant, Vec<MachineId>)>,
 }
 
 impl DevicePoll {
@@ -270,8 +278,22 @@ impl super::FlatCraftApp {
         };
         self.devices.sending = sending;
         // A job of another process holds the machine's sending lock. Asked
-        // with no lock held: it opens a small file per marked machine.
-        self.devices.elsewhere = flatcraft_engine::locks::sending_elsewhere_of(&dir, &others);
+        // with no lock held, and not at every frame: it opens a small file
+        // per marked machine.
+        let now = (self.clock)();
+        let due = match &self.devices.elsewhere_asked {
+            Some((at, of)) => {
+                *of != others || now.saturating_duration_since(*at) >= ELSEWHERE_EVERY
+            }
+            None => true,
+        };
+        if due {
+            self.devices.elsewhere = flatcraft_engine::locks::sending_elsewhere_of(&dir, &others);
+            self.devices.elsewhere_asked = Some((now, others));
+        }
+        if !self.devices.elsewhere.is_empty() {
+            ctx.request_repaint_after(ELSEWHERE_EVERY);
+        }
         // "Away and back" is said until the machine has a job again.
         if !self.devices.back_again.is_empty() {
             let jobs = self.ui.machines.jobs();

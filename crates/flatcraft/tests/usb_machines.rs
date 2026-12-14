@@ -935,7 +935,7 @@ fn a_job_sent_by_another_window_shows_no_reset() {
     all.mark_needs_reset(dir.path(), &ids[0]).unwrap();
     // Another window sends to it: the mark is that job's own.
     let other = hold_sending_lock(dir.path(), &ids[0]);
-    let (mut h, _clock) = window(&dir, &s);
+    let (mut h, clock) = window(&dir, &s);
     open_panel(&mut h);
     h.run_plan();
     assert!(
@@ -964,12 +964,63 @@ fn a_job_sent_by_another_window_shows_no_reset() {
         "it says why"
     );
     // That job crashed and left its mark: now it is a reset to ask for.
+    // The window looks at the lock file at most every ELSEWHERE_EVERY,
+    // not at every frame.
     drop(other);
     app_mut(&mut h).ui.manage.open = false;
     open_panel(&mut h);
     h.run_plan();
+    assert!(
+        h.query_all_by_label(SENDING_ELSEWHERE).next().is_some(),
+        "not looked at again yet"
+    );
+    *clock.lock().unwrap() += usb_ui::ELSEWHERE_EVERY;
+    h.run_plan();
     assert!(h.query_all_by_label(NEEDS_RESET).next().is_some());
     assert!(h.query_by_label(usb_ui::RESET_BUTTON).is_some());
+}
+
+#[test]
+fn the_start_check_follows_a_mark_of_another_machine_on_the_plotter() {
+    use flatcraft_engine::jobs::usb::needs_reset_of;
+    // "Cameo" (marked) and "Cameo B" (no serial) reach the one plotter.
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    let (s, ids) = usb_session(
+        &dir,
+        &bus,
+        &[
+            ("silhouette-cameo-2", "Cameo", Some("SER1")),
+            ("silhouette-cameo-2", "Cameo B", None),
+        ],
+    );
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    import_square(&s);
+    let mut all = Machines::read(dir.path()).unwrap();
+    all.mark_needs_reset(dir.path(), &ids[0]).unwrap();
+    let (mut h, clock) = window(&dir, &s);
+    let id = send(&s, &ids[1]);
+    runner(&s).wait_settled(id);
+    step_until(&mut h, "the start check opens", |h| {
+        app(h)
+            .ui
+            .start_check
+            .open
+            .as_ref()
+            .is_some_and(|o| o.job == id)
+    });
+    *clock.lock().unwrap() += Duration::from_secs(1);
+    h.run_plan();
+    let start = h.get_by_role_and_label(Role::Button, "Start cutting");
+    assert!(start.accesskit_node().is_disabled(), "Start is dimmed");
+    assert!(card_says(&mut h, "Start cutting", &needs_reset_of("Cameo")));
+    // The person switched the plotter off and on and cleared Cameo's mark.
+    app_mut(&mut h).clear_reset_mark(&ids[0]);
+    h.run_plan();
+    h.run_plan();
+    let start = h.get_by_role_and_label(Role::Button, "Start cutting");
+    assert!(!start.accesskit_node().is_disabled(), "Start is back");
+    runner(&s).cancel(id);
 }
 
 #[test]

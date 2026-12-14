@@ -522,30 +522,54 @@ fn check_of(runner: &JobRunner, id: JobId, c: Check) -> StartCheck {
 }
 
 impl super::FlatCraftApp {
-    /// What stands in the way of starting job `job` now, by its machine's
-    /// reset mark as this window knows it (the marks follow the file at
-    /// every poll), so a mark cleared while the check is open gives Start
-    /// back. A mark of another machine on the same plotter is known only
-    /// to the runner's check `c`. Never call it while holding the session
-    /// lock.
-    fn start_blocked(&self, job: JobId, c: &Check) -> Option<String> {
-        use flatcraft_engine::jobs::usb::{NEEDS_RESET, SENDING_ELSEWHERE};
+    /// What stands in the way of starting job `job` now, by the reset
+    /// marks as this window knows them (they follow the file at every
+    /// poll): its machine's own, and one of another machine that may reach
+    /// the same plotter. So a mark cleared while the check is open gives
+    /// Start back. Never call it while holding the session lock.
+    fn start_blocked(&self, job: JobId) -> Option<String> {
+        use flatcraft_engine::jobs::usb::{NEEDS_RESET, SENDING_ELSEWHERE, needs_reset_of};
         let runner = Arc::clone(&super::lock(&self.session).jobs);
         // Lock order: session, then the runner.
         let machine = runner.get(job)?.machine;
+        let mine = |id: &flatcraft_engine::machines::MachineId| self.devices.sending.contains(id);
         if self.devices.elsewhere.contains(&machine) {
             return Some(SENDING_ELSEWHERE.to_string());
         }
-        let marked = super::lock(&self.session)
-            .machines
-            .get(&machine)
-            .is_some_and(|m| m.needs_reset);
-        if marked && !self.devices.sending.contains(&machine) {
+        let s = super::lock(&self.session);
+        let m = s.machines.get(&machine)?;
+        if m.needs_reset && !mine(&m.id) {
             return Some(NEEDS_RESET.to_string());
         }
-        c.blocked
-            .clone()
-            .filter(|b| b != NEEDS_RESET && b != SENDING_ELSEWHERE)
+        // Another machine with a mark that may reach the same plotter, as
+        // the runner asks it at the open.
+        let profile = s.profiles.plotter(&m.profile_id).ok()?;
+        let others: Vec<_> = s
+            .machines
+            .list
+            .iter()
+            .filter(|o| o.id != m.id && o.needs_reset && !mine(&o.id))
+            .map(|o| (o, s.profiles.plotter(&o.profile_id).ok()))
+            .collect();
+        if others.is_empty() {
+            return None;
+        }
+        // Lock order: session, then the watch. No listing runs here.
+        let watch = flatcraft_engine::devices::lock(&s.devices);
+        // A plotter that is not there now: the start says so itself.
+        let found = watch.plotter_for(m, &profile).ok()?;
+        let reaching: Vec<_> = others
+            .iter()
+            .filter(|(o, p)| watch.may_be_plotter_of(o, p.as_ref(), &found))
+            .map(|(o, _)| *o)
+            .collect();
+        if reaching
+            .iter()
+            .any(|o| self.devices.elsewhere.contains(&o.id))
+        {
+            return Some(SENDING_ELSEWHERE.to_string());
+        }
+        reaching.first().map(|o| needs_reset_of(&o.name))
     }
 
     /// Opens the start check of the first job that waits at one, keeps
@@ -661,7 +685,7 @@ impl super::FlatCraftApp {
             .start_check
             .open
             .as_ref()
-            .and_then(|o| self.start_blocked(o.job, &o.check));
+            .and_then(|o| self.start_blocked(o.job));
         let Some(open) = &mut self.ui.start_check.open else {
             return;
         };
