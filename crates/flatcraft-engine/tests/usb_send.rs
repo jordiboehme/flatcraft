@@ -428,16 +428,20 @@ fn an_agent_cannot_clear_the_mark() {
         .collect();
     machine_commands.sort_unstable();
     assert_eq!(machine_commands, ["machines.list", "machines.set_folder"]);
-    for (id, params) in [
-        ("machines.list", json!({})),
-        (
+    r.s.execute("machines.list", json!({}), Origin::Agent)
+        .unwrap();
+    let e =
+        r.s.execute(
             "machines.set_folder",
-            json!({ "id": r.machine.0, "folder": r.config.path() }),
-        ),
-    ] {
-        let _ = r.s.execute(id, params, Origin::Agent);
-        assert!(r.marked_on_disk(), "{id}");
-    }
+            json!({ "machine_id": r.machine.0, "folder": r.config.path() }),
+            Origin::Agent,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&e, CommandError::Refused(t) if t.contains("does not save files")),
+        "{e}"
+    );
+    assert!(r.marked_on_disk());
     let id = r.send(Origin::Agent);
     assert_eq!(failed(&r.start_and_finish(id)), NEEDS_RESET);
     assert!(r.marked_on_disk());

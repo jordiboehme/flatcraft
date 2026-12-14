@@ -536,7 +536,12 @@ fn not_now_keeps_the_job_waiting() {
     headless.lock().unwrap().has_ui = false;
     import_square(&headless);
     let machine = test_machine(&headless);
-    headless.lock().unwrap().prefs.allow_agent_cuts = true;
+    // The send gate reads the preference from the file.
+    headless
+        .lock()
+        .unwrap()
+        .update_prefs(|p| p.allow_agent_cuts = true)
+        .unwrap();
     let mut h2 = harness(&dir, headless.clone(), false);
     let r = flatcraft_engine::unlocked::execute(
         &headless,
