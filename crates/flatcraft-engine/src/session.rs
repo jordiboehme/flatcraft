@@ -1060,6 +1060,10 @@ impl Session {
     /// [`Session::machines`] follow the file. A failed listing changes
     /// nothing.
     ///
+    /// Every call reads `machines.toml`: the runner, and another FlatCraft,
+    /// save the marks in the file only, so this session's copy cannot say
+    /// whether a mark is there to watch.
+    ///
     /// Returns the machines whose mark was cleared because their plotter
     /// went away and came back.
     pub fn take_device_listing(

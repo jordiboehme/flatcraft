@@ -249,6 +249,12 @@ fn add_lists_the_connected_plotters() {
     let none = h.get_by_role_and_label(Role::Button, usb_ui::NO_PLOTTER_FOUND);
     assert!(none.accesskit_node().is_disabled());
     assert!(card_says(&mut h, usb_ui::NO_PLOTTER_FOUND, "Plug"));
+    // Once, not twice.
+    assert_eq!(
+        h.query_all_by_label_contains("Plug the plotter in").count(),
+        1,
+        "the card says what to do once"
+    );
     // No preset is offered as a plotter over USB any more.
     assert!(
         h.query_by_role_and_label(Role::Button, "Silhouette Cameo 2")
@@ -349,8 +355,25 @@ fn an_untested_model_says_so_in_add_card_and_check() {
         .into_iter()
         .find(|m| m.profile_id == "silhouette-cameo-4")
         .expect("added");
-    // Close Manage machines, send a job: the start check says it too.
+    // Add the Cameo 2 as well: a tested model, never marked.
+    open_add_menu(&mut h);
+    h.query_all_by_role_and_label(Role::Button, "Silhouette Cameo 2")
+        .last()
+        .unwrap()
+        .click();
+    h.run_plan();
+    h.run_plan();
+    // The Cameo 4's row in Manage machines says it, the Cameo 2's not.
+    assert_eq!(h.query_all_by_label(usb_ui::UNTESTED).count(), 1);
+    assert!(card_says(&mut h, usb_ui::UNTESTED, usb_ui::UNTESTED_CARD));
+    // The machine cards in the Machines panel: the same.
     app_mut(&mut h).ui.manage.open = false;
+    h.run_plan();
+    open_panel(&mut h);
+    assert_eq!(h.query_all_by_label(usb_ui::UNTESTED).count(), 1);
+    assert!(card_says(&mut h, usb_ui::UNTESTED, usb_ui::UNTESTED_CARD));
+    app_mut(&mut h).ui.machines.open = false;
+    // Close Manage machines, send a job: the start check says it too.
     run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-4" }));
     import_square(&s);
     h.run_plan();
@@ -474,22 +497,41 @@ fn needs_reset_shows_the_button_and_it_clears() {
 }
 
 #[test]
-fn the_reset_button_waits_while_a_job_holds_the_plotter() {
+fn a_running_usb_job_shows_no_reset() {
     let (dir, s, mut h, machine, id, go) = held_usb_job();
-    // The job's own mark is on disk while it sends.
+    // The job's own mark is on disk while it sends (so a crash leaves it).
     assert!(stored_one(dir.path(), &machine).needs_reset);
+    // Neither view says the plotter needs a reset: it does not, the job
+    // runs fine.
+    let no_reset = |h: &AppHarness| {
+        h.query_all_by_label_contains(flatcraft_engine::jobs::usb::NEEDS_RESET)
+            .next()
+            .is_none()
+            && h.query_by_label(usb_ui::RESET_BUTTON).is_none()
+    };
+    open_panel(&mut h);
+    assert!(no_reset(&h), "the panel during a healthy job");
+    app_mut(&mut h).ui.machines.open = false;
     open_manage(&mut h);
     h.get_by_role_and_label(Role::Button, "Cameo").click();
     h.run_plan();
-    let b = h.get_by_role_and_label(Role::Button, usb_ui::RESET_BUTTON);
-    assert!(b.accesskit_node().is_disabled(), "dimmed, still shown");
-    assert!(card_says(&mut h, usb_ui::RESET_BUTTON, usb_ui::RESET_BUSY));
-    h.get_by_role_and_label(Role::Button, usb_ui::RESET_BUTTON)
-        .click();
+    assert!(no_reset(&h), "Manage machines during a healthy job");
+    // A click from a frame drawn before the job started finds the job
+    // holding the plotter: the job's mark stays.
+    app_mut(&mut h).clear_reset_mark(&machine);
     h.run_plan();
     assert!(stored_one(dir.path(), &machine).needs_reset, "kept");
+    assert!(
+        s.lock()
+            .unwrap()
+            .machines
+            .get(&machine)
+            .unwrap()
+            .needs_reset
+    );
     go.send(()).unwrap();
     assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
+    assert!(!stored_one(dir.path(), &machine).needs_reset);
 }
 
 #[test]
@@ -574,6 +616,114 @@ fn the_start_check_asks_if_the_plotter_stopped() {
     runner(&s).cancel(second);
 }
 
+#[test]
+fn the_plotter_picker_saves_the_serial_and_keeps_the_mark() {
+    use flatcraft_engine::jobs::usb::SEVERAL;
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![
+        plotter(CAMEO_2, Some("SER1"), "usb-1"),
+        plotter(CAMEO_2, Some("SER2"), "usb-2"),
+        plotter(CAMEO_2, None, "usb-3"),
+    ]);
+    let (s, ids) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", None)]);
+    let (mut h, clock) = window(&dir, &s);
+    // Several of its model and no serial: the panel says so, with a card.
+    open_panel(&mut h);
+    h.get_by_label(SEVERAL);
+    assert!(card_says(&mut h, SEVERAL, usb_ui::SEVERAL_CARD));
+    assert!(usb_ui::SEVERAL_CARD.contains("only one of them at a time"));
+    app_mut(&mut h).ui.machines.open = false;
+    // Manage machines: the Plotter choice lists the ones with a serial.
+    open_manage(&mut h);
+    h.get_by_role_and_label(Role::Button, "Cameo").click();
+    h.run_plan();
+    assert!(card_says(&mut h, manage::PLOTTER, manage::PLOTTER_HINT));
+    assert!(manage::PLOTTER_HINT.contains("only one of them at a time"));
+    h.get_by_role_and_label(Role::ComboBox, manage::PLOTTER)
+        .click();
+    h.run_plan();
+    assert!(h.query_by_label("usb-3").is_none(), "no serial, not listed");
+    h.get_by_label("SER2").click();
+    h.run_plan();
+    assert_eq!(
+        stored_one(dir.path(), &ids[0]).serial.as_deref(),
+        Some("SER2")
+    );
+    assert_eq!(
+        s.lock()
+            .unwrap()
+            .machines
+            .get(&ids[0])
+            .unwrap()
+            .serial
+            .as_deref(),
+        Some("SER2")
+    );
+    // A new pick keeps a reset mark: the plotter it was on may still hold
+    // part of a job.
+    let mut all = Machines::read(dir.path()).unwrap();
+    all.mark_needs_reset(dir.path(), &ids[0]).unwrap();
+    next_poll(&mut h, &clock);
+    h.get_by_role_and_label(Role::ComboBox, manage::PLOTTER)
+        .click();
+    h.run_plan();
+    h.get_by_label("SER1").click();
+    h.run_plan();
+    let m = stored_one(dir.path(), &ids[0]);
+    assert_eq!(m.serial.as_deref(), Some("SER1"));
+    assert!(m.needs_reset, "the mark stays");
+}
+
+#[test]
+fn a_second_plotter_without_a_serial_is_not_added_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![plotter(CAMEO_2, None, "usb-1")]);
+    let (s, _) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", None)]);
+    let (mut h, _clock) = window(&dir, &s);
+    open_manage(&mut h);
+    open_add_menu(&mut h);
+    let entry = h.get_by_role_and_label(Role::Button, "Silhouette Cameo 2");
+    assert!(entry.accesskit_node().is_disabled());
+    // (The list's row of "Cameo" names its preset too: hover the entry.)
+    entry.hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(&usb_ui::same_model_added("Cameo"))
+            .next()
+            .is_some()
+    );
+    let before = stored(dir.path()).len();
+    h.get_by_role_and_label(Role::Button, "Silhouette Cameo 2")
+        .click();
+    h.run_plan();
+    assert_eq!(stored(dir.path()).len(), before, "nothing added");
+}
+
+#[test]
+fn the_cut_bar_never_adds_a_plotter_over_usb() {
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(Vec::new());
+    let (s, _) = usb_session(&dir, &bus, &[]);
+    let (mut h, _clock) = window(&dir, &s);
+    let before = stored(dir.path()).len();
+    let doc_id = s.lock().unwrap().doc().id();
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(
+        &ctx,
+        vec![flatcraft::ui::Action::AddMachine {
+            doc_id,
+            preset_id: "silhouette-cameo-2".into(),
+        }],
+    );
+    h.run_plan();
+    assert_eq!(stored(dir.path()).len(), before, "nothing added");
+    assert!(
+        app(&h).ui.toasts.iter().any(|t| t.text == manage::USB_WHY),
+        "it says where a plotter over USB is added"
+    );
+}
+
 /// The phrases of the time USB was not there yet.
 const SOON: [&str; 12] = [
     "usb cutting comes",
@@ -590,7 +740,7 @@ const SOON: [&str; 12] = [
     "cutting over usb, the cameo 2 first",
 ];
 
-/// The files of the window and the README. The website is not read: CI
+/// The files of the window, the README and docs/. The website is not read: CI
 /// counts `site/` as documentation, so no test may read it
 /// (`tests/ci_paths.rs`).
 fn texts() -> Vec<(PathBuf, String)> {
@@ -607,11 +757,31 @@ fn texts() -> Vec<(PathBuf, String)> {
             }
         }
     }
-    for readme in ["../../README.md", "../../docs/images/README.md"] {
-        let p = root.join(readme);
-        out.push((p.clone(), std::fs::read_to_string(&p).unwrap()));
+    out.push(read(root.join("../../README.md")));
+    // Every text under docs/, but the history: the plans and research
+    // notes say what was true when they were written.
+    let docs = root.join("../../docs");
+    let history = [docs.join("superpowers"), docs.join("protocol/research")];
+    let mut dirs = vec![docs.clone()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if history.iter().any(|h| p.starts_with(h)) {
+                continue;
+            }
+            if p.is_dir() {
+                dirs.push(p);
+            } else if let Ok(text) = std::fs::read_to_string(&p) {
+                out.push((p, text));
+            }
+        }
     }
     out
+}
+
+fn read(p: PathBuf) -> (PathBuf, String) {
+    let text = std::fs::read_to_string(&p).unwrap();
+    (p, text)
 }
 
 #[test]

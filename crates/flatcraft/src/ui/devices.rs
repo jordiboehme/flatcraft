@@ -6,8 +6,12 @@
 //! the finder is taken from the session (a moment under the session lock
 //! and the device watch), the listing runs on a worker thread
 //! ([`Polling::Worker`]), and a later frame hands the result to
-//! `Session::take_device_listing` under the session lock. Only `main`
-//! turns polling on: a window that is not told to poll never lists USB.
+//! `Session::take_device_listing` under the session lock. That call reads
+//! `machines.toml` once per poll, on the frame thread: the runner (or
+//! another FlatCraft) saves the reset marks in the file only, so the
+//! session's copy cannot tell whether there is one to watch. It is a small
+//! file, read about every two seconds. Only `main` turns polling on: a
+//! window that is not told to poll never lists USB.
 
 use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -44,8 +48,25 @@ pub fn already_added(name: &str) -> String {
     format!("This plotter is in your list already, as {name}.")
 }
 
+/// Why a plotter without a serial number is not offered: a machine of its
+/// model without a serial is in the list already, and FlatCraft cannot
+/// tell two such plotters apart.
+pub fn same_model_added(name: &str) -> String {
+    format!(
+        "Your machine {name} is this model already. This plotter has no serial number, so FlatCraft cannot tell it from another one of its kind. Use {name} for it, and connect only one of them at a time."
+    )
+}
+
+/// The card of [`flatcraft_engine::jobs::usb::SEVERAL`] in the Machines
+/// panel.
+pub const SEVERAL_CARD: &str = "More than one plotter of this model is plugged in, and FlatCraft does not know which one is this machine. Pick it in Manage machines under Plotter. Plotters without a serial number cannot be told apart: connect only one of them at a time.";
+
 /// The dimmed entry of "Plotter over USB" while no plotter is found.
 pub const NO_PLOTTER_FOUND: &str = "No plotter found";
+/// The card of [`NO_PLOTTER_FOUND`], under what to do
+/// ([`not_connected_here`]).
+pub const NO_PLOTTER_DESC: &str =
+    "The plotters that are plugged in and switched on show up here, so you can add one.";
 
 /// What to do when FlatCraft sees no plotter on USB. On Linux it adds the
 /// udev rule that lets a signed-in person use the plotter.
@@ -74,8 +95,10 @@ pub const CONNECTED_CARD: &str = "The plotter is plugged in and switched on, and
 pub const RESET_BUTTON: &str = "I turned it off and on";
 /// The card of [`RESET_BUTTON`].
 pub const RESET_HINT: &str = "Click this once you have switched the plotter off and on again. A stopped or broken job can leave part of itself in the plotter, and switching it off empties that, so the next job starts clean. FlatCraft also notices on its own when the plotter goes away and comes back.";
-/// Why [`RESET_BUTTON`] is dimmed: a job of the machine holds the plotter.
-pub const RESET_BUSY: &str = "A job is going to this plotter right now. Wait until it ends, or stop it, and switch the plotter off and on after that.";
+/// A click on [`RESET_BUTTON`] from a frame drawn before a job of the
+/// machine started: the job holds the plotter, nothing is reset.
+pub const RESET_BUSY: &str =
+    "A job is going to this plotter right now, so FlatCraft leaves it alone.";
 /// The line of a machine whose reset mark went because FlatCraft saw its
 /// plotter go away and come back (that is all it can see: a plotter that
 /// was switched off and on looks the same as one that slept and woke up).
@@ -102,7 +125,12 @@ pub fn texts() -> Vec<String> {
         unknown_model(0x0b4d, 0x1234),
         add_card("Silhouette Cameo 2"),
         already_added("Cameo"),
+        same_model_added("Cameo"),
+        SEVERAL_CARD.into(),
+        super::manage_machines::PLOTTER_HINT.into(),
+        super::manage_machines::ANY_PLOTTER.into(),
         NO_PLOTTER_FOUND.into(),
+        NO_PLOTTER_DESC.into(),
         not_connected_card(true),
         not_connected_card(false),
         CONNECTED_CARD.into(),
@@ -161,8 +189,9 @@ pub struct DevicePoll {
     /// The machines whose reset mark went because their plotter went away
     /// and came back, for [`BACK_AGAIN`] until their next job.
     pub back_again: HashSet<MachineId>,
-    /// The machines with a reset mark whose job holds the plotter now
-    /// (`JobRunner::sending_on`): their reset button is dimmed.
+    /// The machines with a reset mark whose job is being sent now
+    /// (`JobRunner::sending_on`): the mark is the job's own, so no view
+    /// says they need a reset (`machines_panel::shows_reset`).
     pub sending: HashSet<MachineId>,
 }
 
@@ -202,8 +231,8 @@ impl super::FlatCraftApp {
     /// when it is due, and notes which marked machines a job holds now.
     /// Never call it while holding the session lock.
     pub(crate) fn pump_devices(&mut self, ctx: &egui::Context) {
-        // The reset button waits while a job holds the plotter. The
-        // runner is asked with the session lock released.
+        // A job that is being sent has a mark of its own: no reset is
+        // shown for it. The runner is asked with the session lock released.
         let (runner, marked) = {
             let s = super::lock(&self.session);
             let marked: Vec<MachineId> = s
@@ -297,34 +326,54 @@ impl super::FlatCraftApp {
 
     /// "I turned it off and on": clears the reset mark of machine `id`, in
     /// the file and in the session, and stops watching its plotter. The
-    /// person's click only, never an agent's. Nothing while a job of the
-    /// machine holds the plotter. A mark that could not be cleared in the
-    /// file stays shown.
-    pub(crate) fn clear_reset_mark(&mut self, id: &MachineId) {
-        let runner = std::sync::Arc::clone(&super::lock(&self.session).jobs);
-        if runner.sending_on(id) {
-            self.toast(super::Toast::warning(RESET_BUSY));
-            return;
-        }
-        let failed = {
+    /// person's click only, never an agent's. A mark that could not be
+    /// cleared in the file stays shown.
+    ///
+    /// Nothing changes while a job of the machine is being sent: the mark
+    /// is then the job's own. The button is not shown then, but a click
+    /// can come from a frame drawn just before the job started. So
+    /// `sending_on` is asked inside the write, under the lock every write
+    /// of `machines.toml` takes (`Machines::update`). A job is shown as
+    /// sending before it saves its mark, and it saves the mark through
+    /// that same lock. So either the job's mark is written after this
+    /// clear, or the job is sending when the clear looks, and the clear
+    /// leaves it. (Lock order: session, the machines write, the runner.
+    /// The runner never holds its own lock while it writes the machines.)
+    pub fn clear_reset_mark(&mut self, id: &MachineId) {
+        let (busy, failed) = {
             let mut s = super::lock(&self.session);
             let dir = s.config_dir.clone();
-            let mut fresh = s.machines.clone();
-            match fresh.clear_reset(&dir, id) {
+            let runner = std::sync::Arc::clone(&s.jobs);
+            let mut busy = false;
+            let (fresh, written) =
+                flatcraft_engine::machines::Machines::update(&dir, &s.machines, |all| {
+                    if runner.sending_on(id) {
+                        busy = true;
+                    } else if let Some(m) = all.list.iter_mut().find(|m| &m.id == id) {
+                        m.needs_reset = false;
+                    }
+                });
+            match written {
                 Ok(()) => {
                     s.machines = fresh;
-                    flatcraft_engine::devices::lock(&s.devices).unwatch(id);
-                    None
+                    if !busy {
+                        flatcraft_engine::devices::lock(&s.devices).unwatch(id);
+                    }
+                    (busy, None)
                 }
                 Err(e) => {
                     // As saved: a clear that was not written is not done.
                     if let Ok(now) = flatcraft_engine::machines::Machines::read(&dir) {
                         s.machines = now;
                     }
-                    Some(e.to_string())
+                    (busy, Some(e.to_string()))
                 }
             }
         };
+        if busy {
+            self.toast(super::Toast::info(RESET_BUSY));
+            return;
+        }
         self.devices.back_again.remove(id);
         if let Some(e) = failed {
             self.toast(super::Toast::error(format!(

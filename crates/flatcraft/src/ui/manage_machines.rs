@@ -4,21 +4,26 @@
 //! this folder" with Choose...), the import hint of an export preset, and
 //! for a plotter FlatCraft drives its blade (a choice when the machine file
 //! lists more than one) with "I put in a new blade" and the metres since.
+//! A machine over USB has a Plotter choice: the plotter it is, by serial,
+//! from the ones of its model plugged in now (the person's pick only).
 //! "Add machine" opens a menu grouped by kind: under "Plotter over USB"
 //! the plotters plugged in now (a model nobody has cut with yet marked
-//! "Untested", one FlatCraft does not know dimmed), then the file and
+//! "Untested", one FlatCraft does not know dimmed, one already in the list
+//! or a second one without a serial dimmed), then the file and
 //! export kinds, and the developer's kinds only with the Developer switch
 //! on. "Remove" asks first when the machine has queued jobs and cancels
 //! them, and is dimmed while a job runs on it. A plotter that needs a
 //! reset shows "I turned it off and on" here too, also when its preset is
-//! missing.
+//! missing, but never while its job is being sent (that job's own mark).
 //!
 //! It opens from the Machines panel's footer and from the Machines row
 //! in Settings (over the Settings window). It counts as a dialog for the
 //! one-dialog rule, and so does its Remove question. Every change is
 //! stored at once through [`Machines::update`] under the session lock
 //! (the session lock first, then the machines' write lock); the runner
-//! is only called with the session lock released. FlatCraft never makes
+//! is called with the session lock released, but for the reset's check
+//! inside the write (`FlatCraftApp::clear_reset_mark`, lock order:
+//! session, machines write, runner). FlatCraft never makes
 //! a folder here: Choose... opens the system's folder picker, where new
 //! folders are made.
 
@@ -102,6 +107,13 @@ const TEST_NOTE: &str =
     "Pretends to cut, with real timing, and writes nothing. No knife moves, no file appears.";
 /// The Blade row of a machine FlatCraft drives.
 pub const BLADE: &str = "Blade";
+/// The Plotter row of a USB machine: which plotter on USB it is.
+pub const PLOTTER: &str = "Plotter";
+/// The card of [`PLOTTER`].
+pub const PLOTTER_HINT: &str = "The plotter on USB that is this machine, by its serial number. FlatCraft sends this machine's jobs to that plotter only. Pick another one after you swap plotters, or when several of this model are plugged in. Plotters without a serial number cannot be told apart, so they are not listed: connect only one of them at a time.";
+/// The Plotter row of a machine with no serial: any one plotter of its
+/// model that is plugged in alone.
+pub const ANY_PLOTTER: &str = "The one plugged in";
 /// The card of the blade's name when the machine takes only one blade.
 pub const BLADE_HINT: &str = "The blade in this machine. Your settings belong to a blade: FlatCraft uses the settings you made with the blade that is in the machine.";
 /// The card of the blade choice.
@@ -243,6 +255,8 @@ enum Do {
     Remove(MachineId),
     /// "I turned it off and on".
     Reset(MachineId),
+    /// The Plotter choice: the serial of the plotter that is the machine.
+    PickPlotter(MachineId, Option<String>),
     NewBlade(MachineId),
     PickBlade(MachineId, String),
 }
@@ -261,9 +275,21 @@ struct Row {
     blade: Option<BladeRow>,
     /// A job runs on it, is paused, or ran a step: Remove waits.
     busy: bool,
-    /// It waits for a reset: `Some` with the reason the button is dimmed
-    /// (a job holds the plotter), or `Some(None)` when it can be pressed.
-    reset: Option<Option<&'static str>>,
+    /// It waits for a reset ([`machines_panel::shows_reset`]).
+    reset: bool,
+    /// A plotter of a model nobody has cut with in FlatCraft yet.
+    untested: bool,
+    /// The Plotter choice of a machine over USB.
+    plotter: Option<PlotterRow>,
+}
+
+/// The Plotter row of a machine over USB.
+struct PlotterRow {
+    /// The serial the machine is bound to, `None` for any one plugged in.
+    current: Option<String>,
+    /// The serials of the plotters of its model plugged in now that no
+    /// other machine has.
+    choices: Vec<String>,
 }
 
 /// The Blade row of a machine.
@@ -294,6 +320,30 @@ struct UsbOffer {
     untested: bool,
     /// The machine of the list that is this plotter already.
     taken_by: Option<String>,
+    /// A plotter without a serial: the machine of its model without a
+    /// serial that is in the list already.
+    same_model: Option<String>,
+}
+
+/// True if the plotter `f` is of the model with USB ids `ids`: the same
+/// ids, or ids of the same system preset (a model with two product ids).
+fn same_model(f: &flatcraft_device::link::Found, (vid, pid): (u16, u16)) -> bool {
+    use super::devices::preset_of;
+    (f.vid, f.pid) == (vid, pid)
+        || preset_of(f.vid, f.pid).is_some_and(|a| preset_of(vid, pid) == Some(a))
+}
+
+/// The USB ids of `profile`'s model, `None` for a profile not on USB.
+fn usb_ids(profile: &flatcraft_device::PlotterProfile) -> Option<(u16, u16)> {
+    match profile.transport {
+        flatcraft_device::TransportSpec::Usb { vid, pid } => Some((vid, pid)),
+        _ => None,
+    }
+}
+
+/// A serial that is set and not blank.
+fn serial_of(serial: Option<&String>) -> Option<&str> {
+    serial.map(String::as_str).filter(|x| !x.trim().is_empty())
 }
 
 /// Whether job `j` started on its machine: it runs, is paused, or ran a
@@ -318,6 +368,13 @@ fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
         .filter(|p| !p.simulator)
         .collect();
     let log = s.cut_log();
+    let found: Vec<&flatcraft_device::link::Found> = watch
+        .found()
+        .iter()
+        .filter(|f| flatcraft_device::link::SILHOUETTE_VENDORS.contains(&f.vid))
+        .collect();
+    // The machines over USB: name, serial and the USB ids of their model.
+    let mut usb_machines: Vec<(&machines::Machine, (u16, u16))> = Vec::new();
     let mut rows = Vec::new();
     for m in &s.machines.list {
         let profile = s.profiles.plotter(&m.profile_id).ok();
@@ -334,18 +391,23 @@ fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
         let info = infos.iter().find(|p| p.id == m.profile_id);
         let active: Vec<JobView> = mine.iter().map(|j| (*j).clone()).collect();
         let sending = app.devices.sending.contains(&m.id);
+        let reset = machines_panel::shows_reset(m, sending);
         let idle = match &profile {
             Some(p) if kind == Some(MachineKind::Usb) => {
-                match machines_panel::Plug::of(&watch, m, p) {
-                    machines_panel::Plug::NeedsReset if sending => Status::Ready,
-                    plug => plug.status(),
-                }
+                machines_panel::Plug::of(&watch, m, p, sending).status()
             }
             Some(_) => Status::Ready,
             // A machine whose preset is gone reaches no plotter.
-            None if m.needs_reset => Status::NeedsReset,
+            None if reset => Status::NeedsReset,
             None => Status::NotConnected,
         };
+        let ids = profile
+            .as_ref()
+            .filter(|_| kind == Some(MachineKind::Usb))
+            .and_then(usb_ids);
+        if let Some(ids) = ids {
+            usb_machines.push((m, ids));
+        }
         rows.push(Row {
             id: m.id.clone(),
             name: m.name.clone(),
@@ -360,10 +422,35 @@ fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
             status: machines_panel::status_of(&active, idle),
             blade: blade_row(&s, &log, m),
             busy: mine.iter().any(|j| started(j)),
-            reset: m
-                .needs_reset
-                .then(|| sending.then_some(super::devices::RESET_BUSY)),
+            reset,
+            untested: kind == Some(MachineKind::Usb) && profile.as_ref().is_some_and(|p| !p.tested),
+            plotter: ids.map(|_| PlotterRow {
+                current: serial_of(m.serial.as_ref()).map(str::to_string),
+                choices: Vec::new(),
+            }),
         });
+    }
+    // The Plotter choices: the plotters of each machine's model plugged in
+    // now, with a serial that no other machine has.
+    for row in &mut rows {
+        let Some(plotter) = &mut row.plotter else {
+            continue;
+        };
+        let Some((_, ids)) = usb_machines.iter().find(|(m, _)| m.id == row.id) else {
+            continue;
+        };
+        for f in found.iter().filter(|f| same_model(f, *ids)) {
+            let Some(x) = serial_of(f.serial.as_ref()) else {
+                continue;
+            };
+            let other = usb_machines.iter().any(|(m, _)| {
+                m.id != row.id
+                    && serial_of(m.serial.as_ref()).is_some_and(|y| y.eq_ignore_ascii_case(x))
+            });
+            if !other && !plotter.choices.iter().any(|c| c.eq_ignore_ascii_case(x)) {
+                plotter.choices.push(x.to_string());
+            }
+        }
     }
     let mut offers = Vec::new();
     for p in infos {
@@ -378,11 +465,6 @@ fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
         }
     }
     // The plotters plugged in now, by the last poll.
-    let found: Vec<&flatcraft_device::link::Found> = watch
-        .found()
-        .iter()
-        .filter(|f| flatcraft_device::link::SILHOUETTE_VENDORS.contains(&f.vid))
-        .collect();
     let preset = |f: &flatcraft_device::link::Found| super::devices::preset_of(f.vid, f.pid);
     let usb = found
         .iter()
@@ -421,6 +503,16 @@ fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
                                 .is_some_and(|y| y.eq_ignore_ascii_case(x))
                         })
                         .map(|m| m.name.clone())
+                }),
+                // Two plotters without a serial cannot be told apart: no
+                // second machine of the model without one.
+                same_model: serial.is_none().then_some(()).and_then(|()| {
+                    usb_machines
+                        .iter()
+                        .find(|(m, ids)| {
+                            serial_of(m.serial.as_ref()).is_none() && same_model(f, *ids)
+                        })
+                        .map(|(m, _)| m.name.clone())
                 }),
                 serial,
             }
@@ -670,6 +762,13 @@ fn list_row(ui: &mut Ui, t: &Tokens, r: &Row, on: bool) -> bool {
                     .font(metrics::secondary())
                     .color(t.text_dim),
             );
+            if r.untested {
+                ui.label(
+                    RichText::new(super::devices::UNTESTED)
+                        .font(metrics::caption())
+                        .color(t.warn_text),
+                );
+            }
         });
     });
     let rect = inner.response.rect.expand(metrics::SPACE_4);
@@ -689,16 +788,18 @@ fn list_row(ui: &mut Ui, t: &Tokens, r: &Row, on: bool) -> bool {
     ui.painter()
         .set(bg, egui::Shape::rect_filled(rect, t.radius, fill));
     let kind = r.kind.map_or(PRESET_GONE, group_name);
-    card(
-        &resp,
-        &r.name,
-        &format!(
-            "{kind}: {}. Click to see and change it on the right.",
-            r.preset
-        ),
-        None,
-        true,
+    let mut text = format!(
+        "{kind}: {}. Click to see and change it on the right.",
+        r.preset
     );
+    if r.untested {
+        text = format!(
+            "{text} {}: {}",
+            super::devices::UNTESTED,
+            super::devices::UNTESTED_CARD
+        );
+    }
+    card(&resp, &r.name, &text, None, true);
     resp.clicked()
 }
 
@@ -763,7 +864,13 @@ fn details_ui(
             None => row.preset.clone(),
         };
         ui.add(egui::Label::new(RichText::new(kind).color(t.text)).wrap());
+        if row.untested {
+            machines_panel::untested(ui, t);
+        }
     });
+    if let Some(p) = &row.plotter {
+        plotter_ui(ui, t, row, p, out);
+    }
     if let Some(b) = &row.blade {
         blade_ui(ui, t, row, b, out);
     }
@@ -783,7 +890,7 @@ fn details_ui(
             ui.add(egui::Label::new(RichText::new(hint).color(t.text_dim)).wrap());
         });
     }
-    if let Some(why) = row.reset {
+    if row.reset {
         ui.horizontal_top(|ui| {
             label(ui, t, "Reset");
             ui.vertical(|ui| {
@@ -794,23 +901,53 @@ fn details_ui(
                     )
                     .wrap(),
                 );
-                let b = ui.add_enabled(
-                    why.is_none(),
-                    egui::Button::new(super::devices::RESET_BUTTON),
-                );
+                let b = ui.button(super::devices::RESET_BUTTON);
                 card(
                     &b,
                     super::devices::RESET_BUTTON,
                     super::devices::RESET_HINT,
-                    why,
+                    None,
                     false,
                 );
-                if b.clicked() && why.is_none() {
+                if b.clicked() {
                     out.push(Do::Reset(row.id.clone()));
                 }
             });
         });
     }
+}
+
+/// The Plotter row of a machine over USB: the serial of its plotter, a
+/// choice of the ones of its model plugged in now.
+fn plotter_ui(ui: &mut Ui, t: &Tokens, row: &Row, p: &PlotterRow, out: &mut Vec<Do>) {
+    ui.horizontal_top(|ui| {
+        label(ui, t, PLOTTER);
+        let shown = p.current.as_deref().unwrap_or(ANY_PLOTTER);
+        let differs = |x: &str| {
+            p.current
+                .as_deref()
+                .is_none_or(|c| !c.eq_ignore_ascii_case(x))
+        };
+        if p.choices.iter().any(|x| differs(x)) {
+            let r = egui::ComboBox::from_id_salt(("flatcraft-manage-plotter", &row.id.0))
+                .selected_text(shown)
+                .width(metrics::SETTINGS_COMBO_WIDTH)
+                .show_ui(ui, |ui| {
+                    for x in &p.choices {
+                        if ui.selectable_label(!differs(x), x).clicked() && differs(x) {
+                            out.push(Do::PickPlotter(row.id.clone(), Some(x.clone())));
+                        }
+                    }
+                });
+            set_name(ui, &r.response, PLOTTER);
+            card(&r.response, PLOTTER, PLOTTER_HINT, None, false);
+        } else {
+            let r =
+                ui.add(egui::Label::new(RichText::new(shown).color(t.text)).sense(Sense::hover()));
+            set_name(ui, &r, PLOTTER);
+            card(&r, PLOTTER, PLOTTER_HINT, None, false);
+        }
+    });
 }
 
 /// The Blade row: the blade (a combo with two or more, else its name),
@@ -967,12 +1104,21 @@ fn usb_offers(ui: &mut Ui, t: &Tokens, usb: &[UsbOffer], out: &mut Vec<Do>) {
     use super::devices as d;
     if usb.is_empty() {
         let b = ui.add_enabled(false, egui::Button::new(d::NO_PLOTTER_FOUND).frame(false));
-        let what = d::not_connected_here();
-        card(&b, d::NO_PLOTTER_FOUND, &what, Some(&what), true);
+        card(
+            &b,
+            d::NO_PLOTTER_FOUND,
+            d::NO_PLOTTER_DESC,
+            Some(&d::not_connected_here()),
+            true,
+        );
         return;
     }
     for o in usb {
-        let taken = o.taken_by.as_deref().map(d::already_added);
+        let taken = o
+            .taken_by
+            .as_deref()
+            .map(d::already_added)
+            .or_else(|| o.same_model.as_deref().map(d::same_model_added));
         let why = match (&o.preset, &taken) {
             (None, _) => Some(d::UNKNOWN_WHY),
             (Some(_), Some(t)) => Some(t.as_str()),
@@ -1047,6 +1193,7 @@ impl FlatCraftApp {
                 Do::AddUsb(preset, serial) => self.manage_add(&preset, Some(serial)),
                 Do::Remove(id) => self.ask_remove(&id),
                 Do::Reset(id) => self.clear_reset_mark(&id),
+                Do::PickPlotter(id, serial) => self.pick_plotter(&id, serial),
                 Do::NewBlade(id) => {
                     let done = lock(&self.session).mark_new_blade(&id);
                     if let Err(e) = done {
@@ -1170,6 +1317,24 @@ impl FlatCraftApp {
             }
         }
         self.reload_machines();
+    }
+
+    /// The Plotter choice: machine `id` is the plotter with `serial` from
+    /// now on (the person's pick only, never an agent's: a machine pointed
+    /// at another plotter sends its cuts there). A reset mark stays.
+    fn pick_plotter(&mut self, id: &MachineId, serial: Option<String>) {
+        // A reset mark keeps watching the plotter the machine was on: that
+        // is the one that may hold part of a job.
+        let written = {
+            let mut s = lock(&self.session);
+            let dir = s.config_dir.clone();
+            s.machines.set_serial(&dir, id, serial)
+        };
+        if let Err(e) = written {
+            self.toast(Toast::error(format!(
+                "FlatCraft could not save which plotter this machine is: {e}"
+            )));
+        }
     }
 
     /// Add machine: a machine of preset `preset_id`, picked at once. A
