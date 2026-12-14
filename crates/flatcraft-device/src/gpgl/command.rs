@@ -300,8 +300,14 @@ impl GpglCommand {
             GpglCommand::Init => meaning::INIT.into(),
             GpglCommand::StatusQuery => meaning::STATUS_QUERY.into(),
             GpglCommand::FirmwareQuery => meaning::FIRMWARE_QUERY.into(),
+            // The tool forms send tool 1 and, for FC, the second value 1 (gpgl.md section 10).
+            GpglCommand::Speed(s) if tool == 1 => meaning::speed_for_tool((*s).into(), 1),
             GpglCommand::Speed(s) => meaning::speed((*s).into()),
+            GpglCommand::Force(f) if tool == 1 => meaning::force_for_tool((*f).into(), 1),
             GpglCommand::Force(f) => meaning::force((*f).into()),
+            GpglCommand::BladeOffset(fc) if tool == 1 => {
+                meaning::blade_offset_for_tool((*fc).into(), 1, 1)
+            }
             GpglCommand::BladeOffset(fc) => meaning::blade_offset((*fc).into()),
             GpglCommand::TrackEnhancing(on) => meaning::track_enhancing(*on).into(),
             GpglCommand::OrientationPortrait => meaning::ORIENTATION_PORTRAIT.into(),
@@ -318,9 +324,9 @@ impl GpglCommand {
             GpglCommand::Move(p) => meaning::move_to(p.y.into(), p.x.into()),
             GpglCommand::Draw(points) => meaning::draw(points.len()),
             GpglCommand::Home => meaning::HOME.into(),
-            GpglCommand::MatType(n) => format!("mat type {n}"),
-            GpglCommand::ToolHolder1 => "tool holder 1".into(),
-            GpglCommand::Acceleration(n) => format!("acceleration {n}"),
+            GpglCommand::MatType(n) => meaning::mat_type((*n).into()),
+            GpglCommand::ToolHolder1 => meaning::tool_holder(1),
+            GpglCommand::Acceleration(n) => meaning::acceleration((*n).into()),
         }
     }
 }

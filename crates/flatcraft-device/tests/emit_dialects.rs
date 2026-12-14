@@ -4,12 +4,46 @@ use flatcraft_device::gpgl::*;
 use flatcraft_device::*;
 use kurbo::Point;
 
-/// The built-in File Output preset as shipped, with `dialect` and two tool holders: the section 10
-/// test input.
+/// The section 10 test input as fixed values: the File Output (GPGL Cameo 2) plotter with its Mat
+/// 12x12 (physical 304.8 x 330.2 mm, grid 304.8 x 304.8 mm at 0,0), firmware blade offset FC18,
+/// speed 1-10 and force 1-33. Fixed here, so an edit of a shipped preset cannot change the golden
+/// bytes while section 10 stays the same.
+const SECTION_10_PLOTTER: &str = r#"id = "section-10"
+name = "Section 10 test input"
+vendor = "Silhouette"
+model = "Cameo 2"
+protocol = { Gpgl = { dialect = "Cameo12" } }
+transport = { File = { extension = "gpgl" } }
+units_per_mm = 20.0
+scale_x = 1.0
+scale_y = 1.0
+knife_compensation = { Firmware = { fc = 18 } }
+ring_direction = "ccw"
+blade_offset_mm = 0.25
+material_machine = "silhouette-cameo-2"
+speed_range = [1, 10]
+force_range = [1, 33]
+passes_range = [1, 20]
+flatten_tolerance_mm = 0.01
+media = [
+  { id = "mat-12x12", name = "Mat 12x12", kind = "Mat", width_mm = 304.8, height_mm = 330.2, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 304.8, height_mm = 304.8 } },
+  { id = "mat-12x24", name = "Mat 12x24", kind = "Mat", width_mm = 304.8, height_mm = 635.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 304.8, height_mm = 609.6 } },
+  { id = "no-mat", name = "No mat", kind = "NoMat", width_mm = 304.8, height_mm = 3000.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 304.8, height_mm = 3000.0 } },
+]
+
+[axis]
+mirror_x = false
+mirror_y = false
+
+[capabilities]
+track_enhancing = true
+registration_marks = false
+auto_blade = false
+"#;
+
+/// The section 10 test input with `dialect` and two tool holders.
 fn plotter(dialect: GpglDialect) -> PlotterProfile {
-    let d = tempfile::tempdir().unwrap();
-    let s = ProfileStore::load(d.path()).unwrap();
-    let mut p = s.plotter("file-output-gpgl-cameo2").unwrap();
+    let mut p: PlotterProfile = toml::from_str(SECTION_10_PLOTTER).unwrap();
     p.protocol = Protocol::Gpgl { dialect };
     p.holders = 2;
     p
@@ -344,7 +378,9 @@ fn dialect_commands_stay_in_their_dialect() {
     );
 }
 
-/// The Cameo 2 preset as shipped in 0.1.0, which has no `holders` key.
+/// The Cameo 2 preset exactly as shipped in 0.1.0
+/// (`git show v0.1.0:crates/flatcraft-device/presets/silhouette-cameo-2.toml`),
+/// which has no `holders` key.
 const CAMEO2_0_1_0: &str = r#"id = "silhouette-cameo-2"
 name = "Silhouette Cameo 2"
 vendor = "Silhouette"
@@ -355,6 +391,7 @@ units_per_mm = 20.0
 scale_x = 1.0
 scale_y = 1.0
 knife_compensation = { Firmware = { fc = 18 } }
+# Closed shapes are cut counter-clockwise, as seen on the canvas.
 ring_direction = "ccw"
 blade_offset_mm = 0.25
 material_machine = "silhouette-cameo-2"
@@ -364,6 +401,7 @@ passes_range = [1, 20]
 flatten_tolerance_mm = 0.01
 media = [
   { id = "mat-12x12", name = "Mat 12x12", kind = "Mat", width_mm = 304.8, height_mm = 330.2, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 304.8, height_mm = 304.8 } },
+  { id = "mat-12x24", name = "Mat 12x24", kind = "Mat", width_mm = 304.8, height_mm = 635.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 304.8, height_mm = 609.6 } },
   { id = "no-mat", name = "No mat", kind = "NoMat", width_mm = 304.8, height_mm = 3000.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 304.8, height_mm = 3000.0 } },
 ]
 
@@ -392,4 +430,44 @@ fn a_0_1_0_profile_without_holders_has_one() {
     let s = ProfileStore::load(d.path()).unwrap();
     assert_eq!(s.plotter("old").unwrap().holders, 1);
     assert_eq!(s.plotter("silhouette-cameo-2").unwrap().holders, 1);
+}
+
+#[test]
+fn the_decoder_names_tg_j_and_tj_as_the_listing_does() {
+    let job = emit(&plotter(GpglDialect::Cameo4Plus), "mat-12x12", &settings()).unwrap();
+    let decoded = decode::decode(&job.bytes);
+    assert_eq!(decoded.len(), job.listing.len());
+    let mut seen = Vec::new();
+    for (d, l) in decoded.iter().zip(&job.listing) {
+        assert_eq!(d.raw, l.command);
+        if ["TG", "J", "TJ"].iter().any(|p| l.command.starts_with(p)) {
+            assert_eq!(d.meaning, l.note, "{}", l.command);
+            seen.push(l.command.clone());
+        }
+    }
+    assert_eq!(seen, ["TG1", "J1", "TJ0", "TJ3"]);
+}
+
+#[test]
+fn the_decoder_and_the_listing_agree_on_every_setup_command() {
+    // M and D lines carry the path note in the listing, so they are left out.
+    for dialect in [GpglDialect::Cameo3Plus, GpglDialect::Cameo4Plus] {
+        let job = emit(&plotter(dialect), "mat-12x12", &settings()).unwrap();
+        for (d, l) in decode::decode(&job.bytes).iter().zip(&job.listing) {
+            if l.command.starts_with('M') || l.command.starts_with('D') {
+                continue;
+            }
+            assert_eq!(d.meaning, l.note, "{dialect:?} {}", l.command);
+        }
+    }
+    let job = emit(&plotter(GpglDialect::Cameo4Plus), "mat-12x12", &settings()).unwrap();
+    let notes: Vec<&str> = job.listing.iter().map(|l| l.note.as_str()).collect();
+    for want in [
+        "speed 5, tool 1",
+        "force 10, tool 1",
+        "blade offset 0 (no firmware compensation), second value 1, tool 1",
+        "blade offset 18 (firmware compensation), second value 1, tool 1",
+    ] {
+        assert!(notes.contains(&want), "{want} missing in {notes:?}");
+    }
 }
