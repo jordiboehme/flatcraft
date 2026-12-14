@@ -59,7 +59,7 @@ pub const SENDING_ELSEWHERE: &str = "Another FlatCraft window or an agent is sen
 
 /// A USB send when the machine's sending lock cannot be made or locked:
 /// the send fails closed, since the lock guards the reset mark.
-pub const SENDING_LOCK_FAILED: &str = "FlatCraft could not lock a file in its settings folder, so nothing was sent. The drive of that folder may not support file locks. Move the settings folder to a drive of this computer, or tell us in an issue.";
+pub const SENDING_LOCK_FAILED: &str = "FlatCraft could not lock a file in its settings folder, so nothing was sent. The drive of that folder may not support file locks. Copy the settings folder to a folder on a drive of this computer. Then start FlatCraft with FLATCRAFT_CONFIG_DIR set to that folder. If that does not help, tell us in an issue.";
 
 /// A USB send to a plotter that another job of this FlatCraft holds open.
 pub const PLOTTER_IN_USE: &str =
