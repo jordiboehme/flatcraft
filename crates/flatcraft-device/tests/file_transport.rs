@@ -59,6 +59,7 @@ fn only_checked_jobs_reach_a_transport() {
             bytes: bad.to_vec(),
             listing: vec![],
             collapsed: vec![],
+            dialect: GpglDialect::Cameo12,
         };
         assert!(CheckedJob::check(job).is_err());
     }
@@ -66,6 +67,7 @@ fn only_checked_jobs_reach_a_transport() {
         bytes: b"\x1b\x04!5\x03".to_vec(),
         listing: vec![],
         collapsed: vec![],
+        dialect: GpglDialect::Cameo12,
     })
     .unwrap_err();
     assert_eq!(e, SafetyError::NotTerminated);

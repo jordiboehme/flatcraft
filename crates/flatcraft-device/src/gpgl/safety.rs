@@ -4,8 +4,9 @@
 //! emitter. A byte string is accepted only when it parses completely, from the first to the
 //! last byte, as a sequence of these tokens:
 //!
-//! - `ESC 0x04` (init) or `ESC 0x05` (status query). Any other byte after ESC, or a lone ESC,
-//!   is rejected.
+//! - `ESC 0x04` (init), only as the very first token of a job. `ESC 0x05` (status query) never
+//!   belongs in a job: the driver asks status itself. A fragment ([`check_safe_fragment`])
+//!   may hold both. Any other byte after ESC, or a lone ESC, is rejected.
 //! - One of the commands FlatCraft emits, closed by ETX (`0x03`), with nothing else in it:
 //!   `!<n>` (speed 1-10), `FX<n>` (force 1-33), `FC<n>` (blade offset 0-100), `FY0`, `FY1`,
 //!   `FN0`, `TB50,0`, `TB50,1`, `\<n>,<n>`, `Z<n>,<n>`, `L0`, `FE0,0`, `FF0,0,0`, `M<n>,<n>`,
@@ -18,6 +19,9 @@
 //! (signs, spaces and leading zeros ignored), is reported as [`SafetyError::Forbidden`].
 //! Every other rejection is [`SafetyError::Unrecognised`].
 //!
+//! The command list above is the Cameo 1 and 2 dialect. [`check_safe_for`] takes the list of a
+//! dialect; the lists of the later dialects are not there yet, so they are refused whole.
+//!
 //! [`check_safe`] also requires the raw bytes to end with exactly `H` + ETX. A
 //! [`CheckedJob`] is a job that passed it; transports take only that.
 //! [`check_safe_fragment`] uses the same allowlist without that rule.
@@ -25,6 +29,7 @@
 use super::command::{FC_RANGE, FORCE_RANGE, SPEED_RANGE};
 use super::decode::{render_raw, tb_code};
 use super::emit::EmittedJob;
+use crate::profile::GpglDialect;
 
 const ESC: u8 = 0x1b;
 const ETX: u8 = 0x03;
@@ -130,13 +135,14 @@ fn reject(offset: usize, token: &[u8]) -> SafetyError {
 }
 
 /// Parses all of `bytes` into allowlisted tokens, or names the first token that is not.
-fn tokenize(bytes: &[u8]) -> Result<Vec<Token<'_>>, SafetyError> {
+/// In a job (`job` true) `ESC 0x04` is allowed only at offset 0 and `ESC 0x05` never.
+fn tokenize(bytes: &[u8], job: bool) -> Result<Vec<Token<'_>>, SafetyError> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == ESC {
             match bytes.get(i + 1) {
-                Some(&code @ (0x04 | 0x05)) => {
+                Some(&code @ (0x04 | 0x05)) if !job || (code == 0x04 && i == 0) => {
                     out.push(Token::Esc(code));
                     i += 2;
                 }
@@ -158,10 +164,19 @@ fn tokenize(bytes: &[u8]) -> Result<Vec<Token<'_>>, SafetyError> {
     Ok(out)
 }
 
-/// Checks a complete job: every byte belongs to an allowlisted token, and the raw bytes end
-/// with exactly `H` + ETX.
+/// Checks a complete job for the Cameo 1 and 2 dialect: [`check_safe_for`] with `Cameo12`.
 pub fn check_safe(bytes: &[u8]) -> Result<(), SafetyError> {
-    let tokens = tokenize(bytes)?;
+    check_safe_for(bytes, GpglDialect::Cameo12)
+}
+
+/// Checks a complete job against the allowlist of `dialect`: every byte belongs to an
+/// allowlisted token, and the raw bytes end with exactly `H` + ETX. A dialect without a list
+/// yet refuses every job as `Unrecognised` at offset 0.
+pub fn check_safe_for(bytes: &[u8], dialect: GpglDialect) -> Result<(), SafetyError> {
+    if dialect != GpglDialect::Cameo12 {
+        return Err(reject(0, bytes));
+    }
+    let tokens = tokenize(bytes, true)?;
     if !bytes.ends_with(b"H\x03") || tokens.last() != Some(&Token::Command(b"H")) {
         return Err(SafetyError::NotTerminated);
     }
@@ -174,17 +189,23 @@ pub fn check_safe(bytes: &[u8]) -> Result<(), SafetyError> {
 ///
 /// ```compile_fail
 /// use flatcraft_device::gpgl::{CheckedJob, EmittedJob};
-/// let job = EmittedJob { bytes: b"FB1\x03H\x03".to_vec(), listing: vec![], collapsed: vec![] };
+/// use flatcraft_device::GpglDialect;
+/// let job = EmittedJob { bytes: b"FB1\x03H\x03".to_vec(), listing: vec![], collapsed: vec![], dialect: GpglDialect::Cameo12 };
 /// let _ = CheckedJob(job);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckedJob(EmittedJob);
 
 impl CheckedJob {
-    /// Runs [`check_safe`] on the job's bytes.
+    /// Runs [`check_safe_for`] on the job's bytes with the job's dialect.
     pub fn check(job: EmittedJob) -> Result<Self, SafetyError> {
-        check_safe(&job.bytes)?;
+        check_safe_for(&job.bytes, job.dialect)?;
         Ok(Self(job))
+    }
+
+    /// The dialect the job was checked for.
+    pub fn dialect(&self) -> GpglDialect {
+        self.0.dialect
     }
 }
 
@@ -199,7 +220,7 @@ impl std::ops::Deref for CheckedJob {
 
 /// Like [`check_safe`] but without the `H` rule, for short sequences such as a status query.
 pub fn check_safe_fragment(bytes: &[u8]) -> Result<(), SafetyError> {
-    tokenize(bytes).map(|_| ())
+    tokenize(bytes, false).map(|_| ())
 }
 
 #[cfg(test)]
@@ -270,6 +291,10 @@ mod tests {
             b"D1,,2\x03H\x03",
             b"\x1b",
             b"H\x1b\x05\x03",
+            b"\x1b\x04\x1b\x04H\x03",
+            b"\x1b\x05H\x03",
+            b"\x1b\x04\x1b\x05H\x03",
+            b"M1,1\x03\x1b\x04H\x03",
         ] {
             assert!(
                 matches!(check_safe(bad), Err(SafetyError::Unrecognised { .. })),
@@ -283,25 +308,40 @@ mod tests {
     fn allowlisted_tokens_pass() {
         assert_eq!(
             check_safe(
-                b"\x1b\x04\x1b\x05FG\x03!10\x03FX33\x03FC0\x03FC100\x03FY0\x03FY1\x03FN0\x03TB50,0\x03TB50,1\x03\\0,0\x03Z12192,6096\x03L0\x03FE0,0\x03FF0,0,0\x03M0,2147483647\x03D1,2,3,4\x03H\x03"
+                b"\x1b\x04FG\x03!10\x03FX33\x03FC0\x03FC100\x03FY0\x03FY1\x03FN0\x03TB50,0\x03TB50,1\x03\\0,0\x03Z12192,6096\x03L0\x03FE0,0\x03FF0,0,0\x03M0,2147483647\x03D1,2,3,4\x03H\x03"
             ),
             Ok(())
         );
         assert_eq!(check_safe_fragment(b""), Ok(()));
         assert_eq!(check_safe_fragment(b"\x1b\x05"), Ok(()));
+        assert_eq!(check_safe_fragment(b"\x1b\x04\x1b\x05\x1b\x04"), Ok(()));
     }
 
     #[test]
     fn job_must_end_with_home() {
         assert_eq!(check_safe(b""), Err(SafetyError::NotTerminated));
         assert_eq!(check_safe(b"M1,1\x03"), Err(SafetyError::NotTerminated));
-        assert_eq!(
+        assert!(matches!(
             check_safe(b"H\x03\x1b\x05"),
-            Err(SafetyError::NotTerminated)
-        );
-        assert_eq!(
+            Err(SafetyError::Unrecognised { offset: 2, .. })
+        ));
+        assert!(matches!(
             check_safe(b"H\x03\x1b\x04"),
-            Err(SafetyError::NotTerminated)
+            Err(SafetyError::Unrecognised { offset: 2, .. })
+        ));
+    }
+
+    #[test]
+    fn later_dialects_are_refused_until_they_have_a_list() {
+        for d in [GpglDialect::Cameo3Plus, GpglDialect::Cameo4Plus] {
+            assert!(matches!(
+                check_safe_for(b"\x1b\x04H\x03", d),
+                Err(SafetyError::Unrecognised { offset: 0, .. })
+            ));
+        }
+        assert_eq!(
+            check_safe_for(b"\x1b\x04H\x03", GpglDialect::Cameo12),
+            Ok(())
         );
     }
 
@@ -367,7 +407,7 @@ mod tests {
         fn accepted_bytes_are_only_allowlisted_tokens(
             bytes in prop::collection::vec(any::<u8>(), 0..64)
         ) {
-            if let Ok(tokens) = tokenize(&bytes) {
+            if let Ok(tokens) = tokenize(&bytes, false) {
                 prop_assert_eq!(encode(&tokens), bytes.clone());
                 prop_assert!(only_allowlisted(&tokens));
             }
@@ -375,7 +415,7 @@ mod tests {
 
         #[test]
         fn accepted_fragments_are_only_allowlisted_tokens(bytes in fragments()) {
-            if let Ok(tokens) = tokenize(&bytes) {
+            if let Ok(tokens) = tokenize(&bytes, false) {
                 prop_assert_eq!(encode(&tokens), bytes.clone());
                 prop_assert!(only_allowlisted(&tokens));
             }

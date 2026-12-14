@@ -2601,6 +2601,7 @@ mod tests {
             bytes: b"FB1\x03H\x03".to_vec(),
             listing: vec![],
             collapsed: vec![],
+            dialect: flatcraft_device::GpglDialect::Cameo12,
         };
         let e = checked(bad).unwrap_err();
         assert!(matches!(e, CommandError::Failed(_)), "{e}");
@@ -2609,12 +2610,14 @@ mod tests {
             bytes: b"\x1b\x04".to_vec(),
             listing: vec![],
             collapsed: vec![],
+            dialect: flatcraft_device::GpglDialect::Cameo12,
         };
         assert!(checked(unterminated).is_err());
         let good = EmittedJob {
             bytes: b"\x1b\x04H\x03".to_vec(),
             listing: vec![],
             collapsed: vec![],
+            dialect: flatcraft_device::GpglDialect::Cameo12,
         };
         checked(good).unwrap();
     }

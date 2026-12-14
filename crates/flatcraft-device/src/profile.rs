@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 pub enum GpglDialect {
     Cameo12,
     Cameo3Plus,
+    Cameo4Plus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

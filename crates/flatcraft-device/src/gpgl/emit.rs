@@ -97,6 +97,8 @@ pub struct EmittedJob {
     /// in order: paths with fewer than 2 points, and paths whose points all
     /// round to one device point (gpgl.md section 9).
     pub collapsed: Vec<usize>,
+    /// The dialect the bytes were written for; the safety check uses its allowlist.
+    pub dialect: GpglDialect,
 }
 
 /// Checks `value` against both the profile range and the protocol range. The profile can only
@@ -293,5 +295,6 @@ pub fn emit_job(
         bytes,
         listing,
         collapsed,
+        dialect,
     })
 }

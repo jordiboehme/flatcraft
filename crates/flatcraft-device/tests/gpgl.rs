@@ -892,7 +892,7 @@ fn check_safe_rejects_fb_and_tb72() {
         &b"FB1,2\x03H\x03"[..],
         b"TB72,1\x03H\x03",
         b"\x1b\x04FB1\x03H\x03",
-        b"\x1b\x04\x1b\x05TB72\x03H\x03",
+        b"\x1b\x04TB72\x03H\x03",
         b"M1,1\x03FB1",
     ] {
         assert!(
@@ -948,10 +948,10 @@ fn check_safe_requires_home() {
     assert_eq!(check_safe(b"M1,1\x03"), Err(SafetyError::NotTerminated));
     assert!(check_safe(b"H\x03M1,1").is_err());
     assert!(check_safe(b"H").is_err());
-    assert_eq!(
+    assert!(matches!(
         check_safe(b"H\x03\x1b\x05"),
-        Err(SafetyError::NotTerminated)
-    );
+        Err(SafetyError::Unrecognised { offset: 2, .. })
+    ));
     assert_eq!(check_safe(b"M1,1\x03H\x03"), Ok(()));
     assert_eq!(check_safe_fragment(b"\x1b\x05"), Ok(()));
     assert_eq!(check_safe_fragment(b"M1,1\x03"), Ok(()));
