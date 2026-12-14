@@ -1953,7 +1953,7 @@ fn without_a_mat_the_pattern_follows_the_cutting_area() {
     let mut s = session(&dir);
     run(&mut s, "job.set_media", json!({ "id": "no-mat" }));
     let state = run(&mut s, "document.state", json!({}));
-    assert_eq!(state["mat"]["kind"], "no_mat");
+    assert_eq!(state["mat"]["kind"], "roll");
     let width = area_of(&mut s).width();
     let r = run(&mut s, "tools.test_patterns", json!({}));
     assert_eq!(r["width_mm"].as_f64().unwrap(), width, "{r}");

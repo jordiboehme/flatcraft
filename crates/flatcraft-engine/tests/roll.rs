@@ -116,3 +116,78 @@ fn a_wide_roll_width_is_clamped_after_a_machine_change() {
     let r = run(&mut s, "job.preview", json!({}));
     assert_eq!(r["ready"], true, "{r}");
 }
+
+/// The text of a refusal of `id`.
+fn refused(s: &mut flatcraft_engine::Session, id: &str, params: Value) -> String {
+    match s.execute(id, params, flatcraft_engine::Origin::User) {
+        Ok(v) => panic!("{id} was not refused: {v}"),
+        Err(flatcraft_engine::CommandError::Refused(why)) => why,
+        Err(e) => panic!("{id}: not a refusal: {e:?}"),
+    }
+}
+
+#[test]
+fn set_roll_width_changes_the_area() {
+    let d = dirs();
+    let mut s = roll_session(&d);
+    let r = run(&mut s, "job.set_roll_width", json!({ "width_mm": 210 }));
+    assert_eq!(r["width_mm"], 210.0, "{r}");
+    assert_eq!(r["max_width_mm"], 304.8, "{r}");
+    assert!(near(rect_of(&r["cutting_area_mm"]).x1, 205.0), "{r}");
+    assert_eq!(s.doc().document.job.roll_width_mm, Some(210.0));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.doc().document.job.roll_width_mm, None);
+    run(&mut s, "job.set_roll_width", json!({ "width_mm": 210 }));
+    let r = run(&mut s, "job.set_roll_width", json!({ "width_mm": null }));
+    assert_eq!(r["width_mm"], 304.8, "{r}");
+    assert_eq!(s.doc().document.job.roll_width_mm, None);
+}
+
+#[test]
+fn set_roll_width_refuses_too_wide_and_too_narrow() {
+    let d = dirs();
+    let mut s = roll_session(&d);
+    let why = refused(&mut s, "job.set_roll_width", json!({ "width_mm": 400 }));
+    assert_eq!(why, "This machine takes rolls up to 304.8 mm.");
+    let why = refused(&mut s, "job.set_roll_width", json!({ "width_mm": 5 }));
+    assert_eq!(why, "A roll is at least 10 mm wide.");
+    assert_eq!(s.doc().document.job.roll_width_mm, None);
+}
+
+#[test]
+fn set_roll_width_on_a_mat_is_refused() {
+    let d = dirs();
+    let mut s = session(&d);
+    run(&mut s, "job.set_media", json!({ "id": "mat-12x12" }));
+    let why = refused(&mut s, "job.set_roll_width", json!({ "width_mm": 200 }));
+    assert_eq!(
+        why,
+        "The mat is not a roll. Pick the Roll first (job.set_media)."
+    );
+    assert_eq!(s.doc().document.job.roll_width_mm, None);
+}
+
+#[test]
+fn document_state_shows_the_roll() {
+    let d = dirs();
+    let mut s = roll_session(&d);
+    square_at(&mut s, 10.0, 100.0);
+    let st = run(&mut s, "document.state", json!({}));
+    assert_eq!(st["mat"]["kind"], "roll", "{st}");
+    let used = rect_of(&st["cutting_area_mm"]);
+    let roll = &st["mat"]["roll"];
+    assert!(
+        near(roll["used_length_mm"].as_f64().unwrap(), used.height()),
+        "{st}"
+    );
+    assert_eq!(roll["max_width_mm"], 304.8, "{st}");
+    assert_eq!(roll["width_mm"], 304.8, "{st}");
+    assert_eq!(roll["longest_feed_mm"], 3000.0, "{st}");
+    assert!(near(rect_of(&st["limit_area_mm"]).y1, 2995.0), "{st}");
+    // On a mat both areas are the same and there is no roll.
+    run(&mut s, "job.set_media", json!({ "id": "mat-12x12" }));
+    let st = run(&mut s, "document.state", json!({}));
+    assert_eq!(st["mat"]["kind"], "mat");
+    assert!(st["mat"].get("roll").is_none(), "{st}");
+    assert_eq!(st["cutting_area_mm"], st["limit_area_mm"]);
+}

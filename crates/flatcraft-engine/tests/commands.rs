@@ -765,7 +765,7 @@ fn document_state_reports_mat() {
     assert_eq!(m["grid"]["height_mm"].as_f64(), Some(304.8));
     run(&mut s, "job.set_media", json!({ "id": "no-mat" }));
     let state = run(&mut s, "document.state", json!({}));
-    assert_eq!(state["mat"]["kind"], "no_mat");
+    assert_eq!(state["mat"]["kind"], "roll");
 }
 
 #[test]
