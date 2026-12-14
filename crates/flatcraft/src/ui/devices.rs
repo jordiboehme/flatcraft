@@ -291,7 +291,15 @@ impl super::FlatCraftApp {
             self.devices.elsewhere = flatcraft_engine::locks::sending_elsewhere_of(&dir, &others);
             self.devices.elsewhere_asked = Some((now, others));
         }
-        if !self.devices.elsewhere.is_empty() {
+        // While a machine is marked, its lock file is asked again soon: a
+        // job another window starts (or ends) shows within that time, not
+        // only at the next poll.
+        if self
+            .devices
+            .elsewhere_asked
+            .as_ref()
+            .is_some_and(|(_, of)| !of.is_empty())
+        {
             ctx.request_repaint_after(ELSEWHERE_EVERY);
         }
         // "Away and back" is said until the machine has a job again.
