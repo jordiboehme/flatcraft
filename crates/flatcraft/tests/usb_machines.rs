@@ -337,7 +337,7 @@ fn an_unknown_silhouette_is_listed_but_dimmed() {
     assert!(card_says(&mut h, &name, usb_ui::UNKNOWN_WHY));
     assert_eq!(
         usb_ui::UNKNOWN_WHY,
-        "FlatCraft does not know this model yet."
+        "FlatCraft does not know this model yet. Report it with the link below."
     );
     let before = stored(dir.path()).len();
     h.get_by_role_and_label(Role::Button, &name).click();

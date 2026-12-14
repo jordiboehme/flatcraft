@@ -29,7 +29,8 @@ pub const UNTESTED: &str = "Untested";
 pub const UNTESTED_CARD: &str = "Nobody has cut with this model in FlatCraft yet. It speaks the same language as the models we know, so it should work. Try a test cut first, and tell us how it went.";
 /// Why a Silhouette plotter of a model FlatCraft does not know cannot be
 /// added.
-pub const UNKNOWN_WHY: &str = "FlatCraft does not know this model yet.";
+pub const UNKNOWN_WHY: &str =
+    "FlatCraft does not know this model yet. Report it with the link below.";
 
 /// The name of a Silhouette plotter of a model FlatCraft does not know.
 pub fn unknown_model(vid: u16, pid: u16) -> String {
