@@ -1,12 +1,14 @@
 //! The bottom layer of USB cutting: a `Link` moves bytes and nothing else,
 //! a `Finder` lists the plotters that are connected.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::time::Duration;
 
 pub mod fake;
 #[cfg(not(windows))]
 pub mod nusb_link;
+pub mod usbprint;
 
 /// The USB vendor ids of Silhouette plotters: Graphtec America (older
 /// models) and Silhouette America (newer models).
@@ -129,7 +131,7 @@ pub trait Finder: Send + Sync {
 }
 
 /// The finder for the real USB ports of this computer: `nusb` on macOS and
-/// Linux. On Windows it finds nothing until the usbprint link is there.
+/// Linux, the usbprint printer driver on Windows.
 pub fn system_finder() -> Box<dyn Finder> {
     #[cfg(not(windows))]
     {
@@ -137,25 +139,34 @@ pub fn system_finder() -> Box<dyn Finder> {
     }
     #[cfg(windows)]
     {
-        Box::new(NoFinder)
+        Box::new(usbprint::UsbPrintFinder)
     }
 }
 
-/// A finder that finds nothing.
-#[cfg(windows)]
-struct NoFinder;
+/// Whether `candidate`, found on the bus now, is the plotter `want` names:
+/// the same vendor, product and port, and the same serial number when
+/// `want` has one.
+pub fn same_plotter(want: &Found, candidate: &Found) -> bool {
+    candidate.vid == want.vid
+        && candidate.pid == want.pid
+        && candidate.port == want.port
+        && (want.serial.is_none() || candidate.serial == want.serial)
+}
 
-#[cfg(windows)]
-impl Finder for NoFinder {
-    fn find(&self) -> Vec<Found> {
-        Vec::new()
+/// Moves up to `buf.len()` bytes from `stash` into `buf`.
+pub fn take_from(stash: &mut VecDeque<u8>, buf: &mut [u8]) -> usize {
+    let n = buf.len().min(stash.len());
+    for (slot, b) in buf.iter_mut().zip(stash.drain(..n)) {
+        *slot = b;
     }
+    n
+}
 
-    fn open(&self, _found: &Found) -> Result<Box<dyn Link>, LinkError> {
-        Err(LinkError::NothingSent(
-            "FlatCraft cannot talk to USB plotters on Windows yet.".into(),
-        ))
-    }
+/// A system error text without its brackets: "interface is busy (errno 16)"
+/// becomes "interface is busy, errno 16", so it reads well inside the
+/// brackets of `LinkError`'s own text.
+pub fn plain_detail(text: &str) -> String {
+    text.replace(" (", ", ").replace(['(', ')'], "")
 }
 
 /// Reads one reply: the text before the first ETX, spaces kept.
@@ -212,4 +223,55 @@ pub fn drain(
         }
     }
     Ok(Drained::StillSending(got))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found_at(pid: u16, serial: Option<&str>, port: &str) -> Found {
+        Found {
+            vid: 0x0b4d,
+            pid,
+            serial: serial.map(str::to_string),
+            port: port.into(),
+        }
+    }
+
+    #[test]
+    fn open_takes_only_the_same_plotter() {
+        let want = found_at(0x1121, Some("A1"), "20-1.3");
+        assert!(same_plotter(&want, &found_at(0x1121, Some("A1"), "20-1.3")));
+        assert!(!same_plotter(
+            &want,
+            &found_at(0x1121, Some("B2"), "20-1.3")
+        ));
+        assert!(!same_plotter(&want, &found_at(0x1121, None, "20-1.3")));
+        assert!(!same_plotter(
+            &want,
+            &found_at(0x1122, Some("A1"), "20-1.3")
+        ));
+        assert!(!same_plotter(
+            &want,
+            &found_at(0x1121, Some("A1"), "20-1.4")
+        ));
+        let mut other_vid = found_at(0x1121, Some("A1"), "20-1.3");
+        other_vid.vid = 0x3844;
+        assert!(!same_plotter(&want, &other_vid));
+        // Without a serial, vid, pid and port decide.
+        let want = found_at(0x1121, None, "20-1.3");
+        assert!(same_plotter(&want, &found_at(0x1121, Some("A1"), "20-1.3")));
+        assert!(same_plotter(&want, &found_at(0x1121, None, "20-1.3")));
+    }
+
+    #[test]
+    fn a_reply_longer_than_the_buffer_is_kept_for_the_next_read() {
+        let mut stash: VecDeque<u8> = b"0\x031\x03".iter().copied().collect();
+        let mut buf = [0u8; 3];
+        assert_eq!(take_from(&mut stash, &mut buf), 3);
+        assert_eq!(&buf, b"0\x031");
+        assert_eq!(take_from(&mut stash, &mut buf), 1);
+        assert_eq!(buf[0], 0x03);
+        assert_eq!(take_from(&mut stash, &mut buf), 0);
+    }
 }

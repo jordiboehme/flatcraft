@@ -22,7 +22,10 @@ use nusb::descriptors::TransferType;
 use nusb::transfer::{Buffer, Bulk, In, Out, TransferError};
 use nusb::{Endpoint, ErrorKind, MaybeFuture};
 
-use super::{Finder, Found, Link, LinkError, LinkInfo, SILHOUETTE_VENDORS};
+use super::{
+    Finder, Found, Link, LinkError, LinkInfo, SILHOUETTE_VENDORS, plain_detail, same_plotter,
+    take_from,
+};
 
 /// USB interface class 7: printer (gpgl.md section 1).
 const PRINTER_CLASS: u8 = 7;
@@ -224,32 +227,6 @@ pub fn open_error(kind: ErrorKind, detail: &str, linux: bool) -> LinkError {
         )),
         _ => LinkError::NothingSent(format!("opening the USB port failed: {detail}")),
     }
-}
-
-/// Whether `candidate`, found on the bus now, is the plotter `want` names:
-/// the same vendor, product and port, and the same serial number when
-/// `want` has one.
-pub fn same_plotter(want: &Found, candidate: &Found) -> bool {
-    candidate.vid == want.vid
-        && candidate.pid == want.pid
-        && candidate.port == want.port
-        && (want.serial.is_none() || candidate.serial == want.serial)
-}
-
-/// Moves up to `buf.len()` bytes from `stash` into `buf`.
-pub fn take_from(stash: &mut VecDeque<u8>, buf: &mut [u8]) -> usize {
-    let n = buf.len().min(stash.len());
-    for (slot, b) in buf.iter_mut().zip(stash.drain(..n)) {
-        *slot = b;
-    }
-    n
-}
-
-/// nusb's error text without its brackets: "interface is busy (errno 16)"
-/// becomes "interface is busy, errno 16", so it reads well inside the
-/// brackets of `LinkError`'s own text.
-pub fn plain_detail(text: &str) -> String {
-    text.replace(" (", ", ").replace(['(', ')'], "")
 }
 
 fn nusb_error(e: &nusb::Error) -> LinkError {
@@ -615,41 +592,6 @@ mod tests {
         }
     }
 
-    fn found_at(pid: u16, serial: Option<&str>, port: &str) -> Found {
-        Found {
-            vid: 0x0b4d,
-            pid,
-            serial: serial.map(str::to_string),
-            port: port.into(),
-        }
-    }
-
-    #[test]
-    fn open_takes_only_the_same_plotter() {
-        let want = found_at(0x1121, Some("A1"), "20-1.3");
-        assert!(same_plotter(&want, &found_at(0x1121, Some("A1"), "20-1.3")));
-        assert!(!same_plotter(
-            &want,
-            &found_at(0x1121, Some("B2"), "20-1.3")
-        ));
-        assert!(!same_plotter(&want, &found_at(0x1121, None, "20-1.3")));
-        assert!(!same_plotter(
-            &want,
-            &found_at(0x1122, Some("A1"), "20-1.3")
-        ));
-        assert!(!same_plotter(
-            &want,
-            &found_at(0x1121, Some("A1"), "20-1.4")
-        ));
-        let mut other_vid = found_at(0x1121, Some("A1"), "20-1.3");
-        other_vid.vid = 0x3844;
-        assert!(!same_plotter(&want, &other_vid));
-        // Without a serial, vid, pid and port decide.
-        let want = found_at(0x1121, None, "20-1.3");
-        assert!(same_plotter(&want, &found_at(0x1121, Some("A1"), "20-1.3")));
-        assert!(same_plotter(&want, &found_at(0x1121, None, "20-1.3")));
-    }
-
     #[test]
     fn the_transport_texts_read_as_one_sentence() {
         use crate::transport::machine::{read_failure, write_failure};
@@ -727,17 +669,6 @@ mod tests {
             assert!(n >= 4096, "{packet}");
         }
         assert_eq!(read_len_for(0), 4096);
-    }
-
-    #[test]
-    fn a_reply_longer_than_the_buffer_is_kept_for_the_next_read() {
-        let mut stash: VecDeque<u8> = b"0\x031\x03".iter().copied().collect();
-        let mut buf = [0u8; 3];
-        assert_eq!(take_from(&mut stash, &mut buf), 3);
-        assert_eq!(&buf, b"0\x031");
-        assert_eq!(take_from(&mut stash, &mut buf), 1);
-        assert_eq!(buf[0], 0x03);
-        assert_eq!(take_from(&mut stash, &mut buf), 0);
     }
 
     #[test]

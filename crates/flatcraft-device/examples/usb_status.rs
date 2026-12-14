@@ -1,5 +1,6 @@
 //! Lists the Silhouette plotters on USB, opens the first and asks it for its
-//! status. It sends only the status question `ESC 0x05`, never a job.
+//! status. It sends only the status question `ESC 0x05`, never a job. On
+//! Windows, opening the plotter also sends that question once, as a probe.
 //!
 //! Run: `cargo run -p flatcraft-device --example usb_status`
 
@@ -33,7 +34,11 @@ fn main() {
     };
     println!("Opened: {:?}", link.info());
     if !link.info().can_read {
-        println!("This plotter cannot answer over USB, so nothing was sent.");
+        // On Windows the open already sent one status question as a probe
+        // (R22) and got no answer, so "nothing was sent" would not be true.
+        println!(
+            "This connection cannot read the plotter's answers, so FlatCraft does not ask for the status."
+        );
         return;
     }
     // As in the transport (R19): a plotter that keeps sending is never asked.

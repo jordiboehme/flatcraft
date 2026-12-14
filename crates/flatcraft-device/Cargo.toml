@@ -18,6 +18,17 @@ thiserror.workspace = true
 [target.'cfg(not(windows))'.dependencies]
 nusb.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# The usbprint link: SetupDi to list the plotters, overlapped file I/O to talk to them.
+windows-sys = { workspace = true, features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 proptest.workspace = true
 tempfile.workspace = true
