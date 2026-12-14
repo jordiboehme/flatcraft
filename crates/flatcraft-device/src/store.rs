@@ -523,6 +523,11 @@ fn id_of(t: &Table) -> Option<&str> {
 }
 
 impl ProfileStore {
+    /// The folder the user presets are loaded from ([`ProfileStore::load`]).
+    pub fn user_dir(&self) -> &Path {
+        &self.user_dir
+    }
+
     /// Load the system presets and the user presets under `user_dir`
     /// (`plotters/*.toml`). A missing dir is fine.
     pub fn load(user_dir: &Path) -> Result<Self, ProfileError> {

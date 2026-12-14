@@ -360,8 +360,10 @@ impl Machines {
     /// Changes only what `change` touches: re-reads the file, applies
     /// `change`, writes it and returns the fresh copy, so a change another
     /// FlatCraft process stored meanwhile is kept. `current` is the base
-    /// when the file is missing or broken. The returned copy holds the
-    /// change even when writing failed.
+    /// when the file is missing. A file that is there but cannot be read is
+    /// never written over (it may hold a reset mark this copy lacks): the
+    /// error comes back and nothing is written. The returned copy holds the
+    /// change even when writing failed or was refused.
     ///
     /// Every write of the machines in this process goes through here,
     /// one at a time ([`WRITE_LOCK`]): the window's Add and the runner's
@@ -374,15 +376,25 @@ impl Machines {
         let _one_at_a_time = WRITE_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let stored = config_dir
-            .join(FILE_NAME)
-            .try_exists()
-            .unwrap_or(false)
-            .then(|| Self::read(config_dir).ok())
-            .flatten();
-        let mut fresh = stored.unwrap_or_else(|| current.clone());
+        let path = config_dir.join(FILE_NAME);
+        // A file whose presence cannot be checked counts as there.
+        let stored = match path.try_exists().unwrap_or(true) {
+            true => Some(Self::read(config_dir)),
+            false => None,
+        };
+        let (mut fresh, broken) = match stored {
+            Some(Ok(stored)) => (stored, None),
+            Some(Err(e)) => (current.clone(), Some(e)),
+            None => (current.clone(), None),
+        };
         change(&mut fresh);
-        let written = fresh.save(config_dir);
+        let written = match broken {
+            Some(e) => Err(io::Error::other(format!(
+                "{}, so FlatCraft does not write over it. Fix the file, or move it away to start a new one.",
+                e.lines().next().unwrap_or_default().trim_end_matches('.')
+            ))),
+            None => fresh.save(config_dir),
+        };
         (fresh, written)
     }
 

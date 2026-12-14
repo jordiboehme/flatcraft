@@ -390,6 +390,9 @@ pub struct JobView {
     pub cut_log_entry: Option<String>,
     /// Why the cut log entry of a job that ran could not be written.
     pub cut_log_error: Option<String>,
+    /// Why the job cannot be paused (a job on a USB plotter), or `None`.
+    #[serde(skip)]
+    pub pause_refused: Option<&'static str>,
     /// When the job ended, RFC 3339 UTC.
     pub ended_at: Option<String>,
 }

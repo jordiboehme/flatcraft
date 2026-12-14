@@ -181,7 +181,7 @@ pub fn prepare(
     }
     if send
         && let GateDecision::Refuse(reason) =
-            gate::check_send(origin, &plotter.transport, &s.prefs, s.has_ui)
+            gate::check_send_now(origin, &plotter.transport, &s.config_dir, s.has_ui)
     {
         return Err(CommandError::Refused(reason));
     }

@@ -15,7 +15,9 @@ use flatcraft_engine::jobs::check::HAS_IT_STOPPED;
 use flatcraft_engine::jobs::runner::AGENT_START_REFUSAL;
 use flatcraft_engine::jobs::runner::PAUSE_WAITS;
 use flatcraft_engine::jobs::send::FALLBACK_MAT;
-use flatcraft_engine::jobs::usb::{MACHINES_UNREADABLE, NEEDS_RESET, NOT_CONNECTED, SEVERAL};
+use flatcraft_engine::jobs::usb::{
+    MACHINES_UNREADABLE, NEEDS_RESET, NOT_CONNECTED, PLOTTER_IN_USE, SEVERAL,
+};
 use flatcraft_engine::jobs::{JobId, JobState, Payload, StepState};
 use flatcraft_engine::machines::{MachineId, Machines};
 use flatcraft_engine::prefs::Preferences;
@@ -997,4 +999,196 @@ fn a_broken_machines_file_refuses_the_send_before_any_byte() {
     assert!(!text.contains('\u{2014}'));
     assert!(r.finder.opens().is_empty());
     assert!(r.written().is_empty());
+}
+
+// ------------------------------------------------------------ fix round 1
+
+/// Adds a second Cameo 2 machine with `serial` to the saved machines.
+fn second_machine(serial: Option<&'static str>) -> Box<dyn FnOnce(&std::path::Path)> {
+    Box::new(move |dir| {
+        let mut m = Machines::read(dir).unwrap();
+        let mut second = info(CAMEO2);
+        second.name = "Cameo B".into();
+        m.add_with_serial(&second, false, serial.map(Into::into));
+        m.save(dir).unwrap();
+    })
+}
+
+impl Rig {
+    /// The other Cameo 2 machine ([`second_machine`]).
+    fn other(&self) -> MachineId {
+        self.s
+            .machines
+            .list
+            .iter()
+            .find(|m| m.name == "Cameo B")
+            .unwrap()
+            .id
+            .clone()
+    }
+
+    /// `job.send` by the person to `machine`.
+    fn send_to(&mut self, machine: &MachineId) -> JobId {
+        let r = self
+            .s
+            .execute("job.send", json!({ "machine_id": machine.0 }), Origin::User)
+            .unwrap_or_else(|e| panic!("job.send failed: {e}"));
+        JobId(r["job_id"].as_u64().unwrap())
+    }
+
+    fn marked(&self, id: &MachineId) -> bool {
+        Machines::read(self.config.path())
+            .unwrap()
+            .get(id)
+            .unwrap()
+            .needs_reset
+    }
+}
+
+/// A hook that holds the first job write until the test lets go.
+fn hold_first_write(r: &Rig) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (inside_tx, inside_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(Some((inside_tx, go_rx)));
+    r.finder.on_write(PORT, move |bytes| {
+        if bytes != ESC_ENQ
+            && let Some((inside, go)) = held.lock().unwrap().take()
+        {
+            inside.send(()).unwrap();
+            go.recv().unwrap();
+        }
+    });
+    (inside_rx, go_tx)
+}
+
+#[test]
+fn the_mark_holds_between_steps() {
+    let mut r = rig_with(Setup {
+        plotters: vec![(plotter(PORT, Some(SERIAL)), ready_for(2))],
+        ..Setup::default()
+    });
+    two_steps(&mut r);
+    // Every write, with how many status questions went before it and
+    // whether the mark was on disk then.
+    let seen = Arc::new(Mutex::new(Vec::<(usize, bool)>::new()));
+    {
+        let (seen, dir, id) = (
+            Arc::clone(&seen),
+            r.config.path().to_path_buf(),
+            r.machine.clone(),
+        );
+        let questions = std::sync::atomic::AtomicUsize::new(0);
+        r.finder.on_write(PORT, move |bytes| {
+            let n = if bytes == ESC_ENQ {
+                questions.fetch_add(1, Ordering::SeqCst)
+            } else {
+                questions.load(Ordering::SeqCst)
+            };
+            let marked = Machines::read(&dir).unwrap().get(&id).unwrap().needs_reset;
+            seen.lock().unwrap().push((n, marked));
+        });
+    }
+    let id = r.send(Origin::User);
+    r.waiting(id);
+    r.s.jobs.start(id, Origin::User, false).unwrap();
+    // Between the steps: the job holds the connection.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match r.s.jobs.wait_settled(id).unwrap().state {
+            JobState::Waiting(c) if c.step_index == 1 => break,
+            s if s.is_active() => std::thread::yield_now(),
+            s => panic!("did not wait between the steps: {s:?}"),
+        }
+        assert!(std::time::Instant::now() < deadline);
+    }
+    assert!(r.marked_on_disk());
+    assert!(r.s.jobs.sending_on(&r.machine), "it holds the plotter");
+    // Away and back meanwhile does not clear it.
+    r.s.poll_devices();
+    r.finder.unplug(PORT);
+    r.s.poll_devices();
+    r.finder.plug_in(PORT);
+    r.s.poll_devices();
+    assert!(
+        r.marked_on_disk(),
+        "a poll leaves it while the job holds the plotter"
+    );
+    // Cleared by hand (the window's button): step 2 saves it again first.
+    let mut m = Machines::read(r.config.path()).unwrap();
+    m.clear_reset(r.config.path(), &r.machine).unwrap();
+    assert!(!r.marked_on_disk());
+    r.s.jobs.start(id, Origin::User, false).unwrap();
+    assert_eq!(r.s.jobs.wait_finished(id).unwrap().state, JobState::Done);
+    let seen = seen.lock().unwrap().clone();
+    let step2: Vec<_> = seen.iter().filter(|(n, _)| *n >= 2).collect();
+    assert!(!step2.is_empty());
+    assert!(
+        step2.iter().all(|(_, marked)| *marked),
+        "every write of step 2 sees the mark: {seen:?}"
+    );
+    assert!(!r.marked_on_disk(), "the clean end clears it");
+}
+
+#[test]
+fn a_marked_machine_guards_its_plotter_for_other_machines() {
+    // A (marked) and B share the one plotter: B has no serial, or A has
+    // none.
+    for (a, b) in [(Some(SERIAL), None), (None, Some(SERIAL)), (None, None)] {
+        let mut r = rig_with(Setup {
+            serial: a,
+            marked: true,
+            before_session: second_machine(b),
+            ..Setup::default()
+        });
+        let other = r.other();
+        assert!(!r.marked(&other));
+        let id = r.send_to(&other);
+        assert_eq!(failed(&r.start_and_finish(id)), NEEDS_RESET, "{a:?} {b:?}");
+        assert!(r.finder.opens().is_empty(), "{a:?} {b:?}");
+        assert!(r.written().is_empty());
+    }
+}
+
+#[test]
+fn a_plotter_held_by_a_job_is_refused_to_another() {
+    let mut r = rig_with(Setup {
+        before_session: second_machine(None),
+        ..Setup::default()
+    });
+    let other = r.other();
+    let (inside, go) = hold_first_write(&r);
+    let a = r.send(Origin::User);
+    r.waiting(a);
+    r.s.jobs.start(a, Origin::User, false).unwrap();
+    inside.recv().unwrap();
+    let b = r.send_to(&other);
+    assert_eq!(failed(&r.start_and_finish(b)), PLOTTER_IN_USE);
+    assert!(!PLOTTER_IN_USE.contains('\u{2014}'));
+    assert_eq!(r.finder.opens().len(), 1, "B never opened it");
+    assert!(!r.marked(&other));
+    go.send(()).unwrap();
+    assert_eq!(r.s.jobs.wait_finished(a).unwrap().state, JobState::Done);
+    // Released at the end: B's next job runs.
+    let b = r.send_to(&other);
+    assert_eq!(r.start_and_finish(b), JobState::Done);
+}
+
+#[test]
+fn a_broken_machines_file_is_not_written_over() {
+    let mut r = rig();
+    let path = r.config.path().join("machines.toml");
+    std::fs::write(&path, "this is [not toml").unwrap();
+    let e = r.s.mark_new_blade(&r.machine).unwrap_err();
+    assert!(e.contains("machines.toml"), "{e}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "this is [not toml");
+    assert!(!r.config.path().join("machines.toml.bak").exists());
+    // Machines::update itself.
+    let (_, written) = Machines::update(r.config.path(), &r.s.machines, |m| m.list.clear());
+    assert!(written.is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "this is [not toml");
+    // A missing file: the caller's copy is the base, as before.
+    std::fs::remove_file(&path).unwrap();
+    let (fresh, written) = Machines::update(r.config.path(), &r.s.machines, |_| {});
+    written.unwrap();
+    assert!(fresh.get(&r.machine).is_some());
 }

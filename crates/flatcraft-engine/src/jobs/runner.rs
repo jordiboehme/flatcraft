@@ -48,7 +48,8 @@ pub const ONLY_THE_PERSON_PICKS: &str = "Only the person picks a folder for a jo
 pub const NEEDS_FOLDER: &str = "This machine asks where to save each file, and nobody picked a place, so nothing was written. Send it again from the FlatCraft window.";
 
 /// Why a job on a USB plotter cannot be paused.
-pub const PAUSE_WAITS: &str = "A job on a USB plotter cannot be paused yet: pausing a real plotter waits for its hardware check. Use Stop if the knife must halt now.";
+pub const PAUSE_WAITS: &str =
+    "FlatCraft cannot pause a USB plotter yet. Use Stop if the knife must halt now.";
 
 /// Failure of a job whose machine was removed before it ran.
 pub const MACHINE_GONE: &str = "The machine of this job was removed, so nothing was sent.";
@@ -203,6 +204,9 @@ struct Entry {
     cut_log_error: Option<String>,
     /// When the job ended, RFC 3339 UTC.
     ended_at: Option<String>,
+    /// The job holds the connection to its USB plotter, from its first
+    /// step until it ends.
+    holds_plotter: bool,
 }
 
 impl Entry {
@@ -230,6 +234,11 @@ impl Entry {
             cut_log_entry: self.cut_log_entry.clone(),
             cut_log_error: self.cut_log_error.clone(),
             ended_at: self.ended_at.clone(),
+            pause_refused: self
+                .job
+                .as_ref()
+                .filter(|j| machines::kind(&j.profile) == MachineKind::Usb)
+                .map(|_| PAUSE_WAITS),
         }
     }
 
@@ -255,7 +264,8 @@ struct Inner {
     setups: HashMap<MachineId, Setup>,
     /// Machines whose last step ended without the plotter saying it was
     /// done (`SendReport::end_confirmed` false): the knife may still move,
-    /// so their next check asks first ([`check::HAS_IT_STOPPED`]).
+    /// so their next check asks first ([`check::HAS_IT_STOPPED`]). Kept in
+    /// memory only: after a restart the question is gone (a known limit).
     unconfirmed: HashSet<MachineId>,
 }
 
@@ -495,6 +505,7 @@ impl JobRunner {
             cut_log_entry: None,
             cut_log_error: None,
             ended_at: None,
+            holds_plotter: false,
         }
     }
 
@@ -738,18 +749,17 @@ impl JobRunner {
         }
     }
 
-    /// Pauses a running job at the transport's next checkpoint.
-    /// Whether job `id` may be paused: not on a USB plotter
-    /// ([`PAUSE_WAITS`]), where pause is offered only after its hardware
-    /// check. A job that is not there may (the pause does nothing).
+    /// Whether job `id` may be paused: not a job on a USB plotter
+    /// ([`PAUSE_WAITS`]). For a job that is not there it says yes; the
+    /// pause then does nothing.
     pub fn can_pause(&self, id: JobId) -> Result<(), &'static str> {
-        let usb = self.lock().jobs.iter().any(|e| {
-            e.id == id
-                && e.job
-                    .as_ref()
-                    .is_some_and(|j| machines::kind(&j.profile) == MachineKind::Usb)
-        });
-        if usb { Err(PAUSE_WAITS) } else { Ok(()) }
+        let refused = self
+            .lock()
+            .jobs
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| e.view().pause_refused);
+        refused.map_or(Ok(()), Err)
     }
 
     /// Pauses a running job at its next safe point. A job on a USB plotter
@@ -1020,12 +1030,14 @@ impl JobRunner {
             .push(Arc::from(f));
     }
 
-    /// True while a step of a job on `machine` is being sent: it runs or
-    /// is paused in the middle.
+    /// True while a job on `machine` is being sent: a step runs or is
+    /// paused in the middle, or the job holds its USB connection (also
+    /// while it waits for the person between its steps).
     pub fn sending_on(&self, machine: &MachineId) -> bool {
         self.lock().jobs.iter().any(|e| {
             &e.machine == machine
-                && matches!(e.state, JobState::Running { .. } | JobState::Paused { .. })
+                && (e.holds_plotter
+                    || matches!(e.state, JobState::Running { .. } | JobState::Paused { .. }))
         })
     }
 
@@ -1335,6 +1347,7 @@ impl JobRunner {
                 });
                 let mut g = self.lock();
                 let Some(e) = g.entry(id) else { return };
+                e.holds_plotter = held.is_some();
                 match sent {
                     Ok((files, end_confirmed)) => {
                         e.steps[i].1 = StepState::Done;
@@ -1362,6 +1375,9 @@ impl JobRunner {
         // The job is over: the connection closes before it is shown as
         // ended (a USB plotter's mark is settled then).
         drop(held);
+        if let Some(e) = self.lock().entry(id) {
+            e.holds_plotter = false;
+        }
         if let JobEnd::Failed { reason } = &end
             && knife
         {

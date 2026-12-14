@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use flatcraft_device::link::{Finder, Found, LinkError};
+use flatcraft_device::link::{Finder, Found, LinkError, same_plotter};
 use flatcraft_device::presets::preset_for;
 use flatcraft_device::{PlotterProfile, TransportSpec};
 
@@ -91,6 +91,8 @@ pub struct DeviceWatch {
     finder: Arc<dyn Finder>,
     found: Vec<Found>,
     watched: Vec<Watched>,
+    /// The plotters a job of this process holds open now, one job each.
+    held: Vec<Found>,
 }
 
 impl std::fmt::Debug for DeviceWatch {
@@ -98,6 +100,7 @@ impl std::fmt::Debug for DeviceWatch {
         f.debug_struct("DeviceWatch")
             .field("found", &self.found)
             .field("watched", &self.watched)
+            .field("held", &self.held)
             .finish_non_exhaustive()
     }
 }
@@ -116,6 +119,7 @@ impl DeviceWatch {
             finder,
             found: Vec::new(),
             watched: Vec::new(),
+            held: Vec::new(),
         }
     }
 
@@ -241,6 +245,47 @@ impl DeviceWatch {
         };
         w.gone = !self.found.iter().any(|f| w.is(f));
         self.watched.push(w);
+    }
+
+    /// Whether `f` may be the plotter of the machine `m`, whose profile is
+    /// `profile` (`None`: it could not be read). It errs on the side of
+    /// yes: the plotter a watch follows for `m`; the one with `m`'s saved
+    /// serial; without a saved serial, any plotter of `m`'s model; and any
+    /// plotter at all when the profile is unknown.
+    pub fn may_be_plotter_of(
+        &self,
+        m: &Machine,
+        profile: Option<&PlotterProfile>,
+        f: &Found,
+    ) -> bool {
+        if self.watched.iter().any(|w| w.machine == m.id && w.is(f)) {
+            return true;
+        }
+        if let Some(saved) = m.serial.as_deref().filter(|s| !s.trim().is_empty()) {
+            return serial_of(f).is_some_and(|s| s.eq_ignore_ascii_case(saved));
+        }
+        match profile {
+            None => true,
+            Some(p) => ids_of(p).is_some_and(|ids| same_ids(f, ids)),
+        }
+    }
+
+    /// Notes that a job holds the plotter `f` now. False when another job
+    /// holds it already ([`flatcraft_device::link::same_plotter`]); the
+    /// caller then must not open it. [`DeviceWatch::release`] ends it.
+    pub fn hold(&mut self, f: &Found) -> bool {
+        if self.held.iter().any(|h| same_plotter(h, f)) {
+            return false;
+        }
+        self.held.push(f.clone());
+        true
+    }
+
+    /// The job that held `f` ([`DeviceWatch::hold`]) let go of it.
+    pub fn release(&mut self, f: &Found) {
+        if let Some(i) = self.held.iter().position(|h| h == f) {
+            self.held.remove(i);
+        }
     }
 
     /// Stops watching the plotter of the machine `id` (its mark was cleared).

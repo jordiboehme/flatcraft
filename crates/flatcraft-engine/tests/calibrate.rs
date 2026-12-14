@@ -730,3 +730,24 @@ fn a_series_is_not_sent_to_the_simulator() {
     assert_eq!(v["tiles"].as_array().unwrap().len(), OFFSETS.len());
     assert!(v["sent"].is_null());
 }
+
+#[test]
+fn agent_usb_offset_series_reads_the_preference_from_the_file() {
+    // Headless, with "Allow agents to start cuts" on only in memory: the
+    // file says off, so the series is refused at the gate.
+    let d = dirs();
+    let mut s = usb_host_session(&d, false);
+    s.prefs.allow_agent_cuts = true;
+    let s = Arc::new(Mutex::new(s));
+    let e = unlocked::execute(
+        &s,
+        "tools.offset_series",
+        json!({ "offsets_mm": OFFSETS, "send": true }),
+        Origin::Agent,
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        CommandError::Refused(flatcraft_engine::gate::HEADLESS_REFUSAL.into())
+    );
+}

@@ -634,7 +634,7 @@ pub(crate) fn job_buttons(ui: &mut Ui, j: &JobView) -> Vec<JobAsk> {
     let mut ask = |verb| out.push(JobAsk::new(verb, j));
     ui.horizontal(|ui| match &j.state {
         JobState::Running { .. } => {
-            if button(ui, PAUSE, PAUSE_HINT, None) {
+            if button(ui, PAUSE, PAUSE_HINT, j.pause_refused) {
                 ask(JobVerb::Pause);
             }
             if button(ui, STOP, STOP_HINT, None) {

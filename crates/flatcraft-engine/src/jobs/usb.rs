@@ -6,11 +6,17 @@
 //! after a failure.
 //!
 //! The mark says "the plotter may hold part of a job": while it is set
-//! nothing is sent to that plotter, not even a status question. It is
-//! cleared only when the connection closes after every step ended cleanly
-//! (or the plotter refused before anything of a step went out), when the plotter was seen away and back
-//! ([`crate::session::Session::poll_devices`]), or by the person in the
-//! window.
+//! nothing is sent to that plotter, not even a status question, also not
+//! from another machine that reaches the same plotter. It is cleared only
+//! when the connection closes after every step ended cleanly (or the
+//! plotter refused before anything of a step went out), when the plotter
+//! was seen away and back ([`crate::session::Session::poll_devices`]), or
+//! by the person in the window. Each step after the first saves it again
+//! before its first byte, in case it was cleared between the steps.
+//!
+//! A stop asked while the link is being opened (before any byte) ends the
+//! job as stopped and keeps the mark: the open may have sent part of a
+//! status question (R15, R22).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -19,8 +25,8 @@ use flatcraft_device::bytelog::ByteLog;
 use flatcraft_device::gpgl::CheckedJob;
 use flatcraft_device::link::{Found, LinkError};
 use flatcraft_device::{
-    MachineTransport, PlotterProfile, RunControl, SendReport, Transport, TransportError,
-    TransportSpec,
+    MachineTransport, PlotterProfile, ProfileStore, RunControl, SendReport, Transport,
+    TransportError, TransportSpec,
 };
 
 use super::runner::{DeviceTransports, MACHINE_GONE, OutputFolder, TransportFactory};
@@ -30,12 +36,16 @@ use crate::machines::{Machine, MachineId, Machines};
 /// A USB send to a machine whose plotter needs a reset.
 pub const NEEDS_RESET: &str = "This plotter needs a reset: a job was stopped or broke off. Turn the plotter off and on, then try again.";
 
-/// A USB send while no plotter of the machine is connected.
 /// The start of the failure when `machines.toml` is there but cannot be
 /// read: the reset mark could be in it, so nothing is sent (fail closed).
 pub const MACHINES_UNREADABLE: &str =
     "FlatCraft cannot read its machines file, so nothing was sent.";
 
+/// A USB send to a plotter that another job of this FlatCraft holds open.
+pub const PLOTTER_IN_USE: &str =
+    "Another job is using this plotter. Wait for it to end, then try again.";
+
+/// A USB send while no plotter of the machine is connected.
 pub const NOT_CONNECTED: &str = "The plotter is not connected. Plug it in and switch it on.";
 
 /// A USB send to a machine without a saved serial while several plotters
@@ -59,29 +69,64 @@ fn pick_text(p: PlotterPick) -> &'static str {
 pub struct PlotterTransports {
     devices: Arc<Mutex<DeviceWatch>>,
     config_dir: PathBuf,
+    /// Where the user presets are, so the profiles of the other machines
+    /// are read as saved now.
+    profiles_dir: PathBuf,
 }
 
 impl PlotterTransports {
-    pub fn new(devices: Arc<Mutex<DeviceWatch>>, config_dir: PathBuf) -> Self {
+    pub fn new(
+        devices: Arc<Mutex<DeviceWatch>>,
+        config_dir: PathBuf,
+        profiles_dir: PathBuf,
+    ) -> Self {
         Self {
             devices,
             config_dir,
+            profiles_dir,
         }
     }
 
-    /// The machine `id` as saved now, so a mark or a serial set since the
-    /// job started counts. A file that cannot be read refuses the send.
-    fn machine_now(&self, id: &MachineId) -> Result<Machine, TransportError> {
-        let all = Machines::read(&self.config_dir).map_err(|e| {
+    /// The machines as saved now. A file that cannot be read refuses the
+    /// send.
+    fn machines_now(&self) -> Result<Machines, TransportError> {
+        Machines::read(&self.config_dir).map_err(|e| {
             // The parser's first line names the file and the place.
             let why = e.lines().next().unwrap_or_default().trim_end_matches('.');
             TransportError::Refused(format!(
                 "{MACHINES_UNREADABLE} {why}. Fix the file, then send again."
             ))
-        })?;
-        all.get(id)
+        })
+    }
+
+    /// The machine `id` as saved now, so a mark or a serial set since the
+    /// job started counts. A file that cannot be read refuses the send.
+    fn machine_now(&self, id: &MachineId) -> Result<Machine, TransportError> {
+        self.machines_now()?
+            .get(id)
             .cloned()
             .ok_or_else(|| TransportError::Refused(MACHINE_GONE.into()))
+    }
+
+    /// Whether another machine of `all` that needs a reset may reach the
+    /// plotter `found`: the mark guards the plotter, not only its machine.
+    fn marked_by_another(&self, all: &Machines, m: &Machine, found: &Found) -> bool {
+        let others: Vec<&Machine> = all
+            .list
+            .iter()
+            .filter(|o| o.id != m.id && o.needs_reset)
+            .collect();
+        if others.is_empty() {
+            return false;
+        }
+        // A store that cannot be read knows no profile: every plotter may
+        // be theirs.
+        let store = ProfileStore::load(&self.profiles_dir).ok();
+        let watch = lock(&self.devices);
+        others.iter().any(|o| {
+            let profile = store.as_ref().and_then(|s| s.plotter(&o.profile_id).ok());
+            watch.may_be_plotter_of(o, profile.as_ref(), found)
+        })
     }
 
     /// Lists the plotters now (without holding the watch) and picks the
@@ -98,13 +143,19 @@ impl PlotterTransports {
     }
 
     /// Steps 1 to 5 of a USB send (see the module docs): pick the plotter,
-    /// refuse on the mark, open the link, save the mark, hand the link on.
+    /// hold it for this job, refuse on a mark (of this machine or of
+    /// another that reaches the same plotter), open the link, save the
+    /// mark, hand the link on.
     fn open_usb(
         &self,
         machine: &MachineId,
         profile: &PlotterProfile,
     ) -> Result<Box<dyn Transport + Send>, TransportError> {
-        let m = self.machine_now(machine)?;
+        let all = self.machines_now()?;
+        let m = all
+            .get(machine)
+            .cloned()
+            .ok_or_else(|| TransportError::Refused(MACHINE_GONE.into()))?;
         // The plotter picking reads the model from the profile the machine
         // names: never one of another machine.
         if m.profile_id != profile.id {
@@ -116,7 +167,10 @@ impl PlotterTransports {
         let found = self
             .pick(&m, profile)
             .map_err(|t| TransportError::Refused(t.into()))?;
-        if m.needs_reset {
+        // One job at a time on a plotter, whichever machine reaches it.
+        let hold = Hold::take(&self.devices, &found)
+            .ok_or_else(|| TransportError::Refused(PLOTTER_IN_USE.into()))?;
+        if m.needs_reset || self.marked_by_another(&all, &m, &found) {
             return Err(TransportError::Refused(NEEDS_RESET.into()));
         }
         let finder = lock(&self.devices).finder();
@@ -138,19 +192,49 @@ impl PlotterTransports {
         // The mark is on disk before the first byte, so a crash or a kill
         // while sending leaves it set. Without it nothing is sent.
         if let Err(why) = save_mark(&self.config_dir, &m.id, true) {
-            return Err(TransportError::Refused(format!(
-                "FlatCraft could not save that a job is going to the plotter, so nothing was sent: {why}."
-            )));
+            return Err(TransportError::Refused(not_marked(&why)));
         }
         Ok(Box::new(UsbSend {
             inner: Some(MachineTransport::new(link)),
             clean: true,
+            sent_steps: 0,
             devices: Arc::clone(&self.devices),
             config_dir: self.config_dir.clone(),
             machine: m,
             profile: profile.clone(),
             found,
+            _hold: hold,
         }))
+    }
+}
+
+/// The refusal when the mark could not be saved before a step.
+fn not_marked(why: &str) -> String {
+    format!(
+        "FlatCraft could not save that a job is going to the plotter, so nothing was sent: {}.",
+        why.trim_end_matches('.')
+    )
+}
+
+/// A plotter held by one job ([`DeviceWatch::hold`]), let go when this is
+/// dropped: at the end of the job, after a stop, a failure or a panic.
+struct Hold {
+    devices: Arc<Mutex<DeviceWatch>>,
+    found: Found,
+}
+
+impl Hold {
+    fn take(devices: &Arc<Mutex<DeviceWatch>>, found: &Found) -> Option<Self> {
+        lock(devices).hold(found).then(|| Self {
+            devices: Arc::clone(devices),
+            found: found.clone(),
+        })
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        lock(&self.devices).release(&self.found);
     }
 }
 
@@ -221,12 +305,9 @@ impl TransportFactory for PlotterTransports {
     }
 }
 
-/// A send over an open link: [`MachineTransport`], then step 6 of the
-/// module docs. A clean end, or a refusal before anything of the job went
-/// out, clears the mark; a stop and a failure keep it and watch the plotter
-/// for a switch off and on.
 /// The connection to the plotter for one job: every step is sent through
-/// it, and dropping it closes the link and settles the mark.
+/// it (step 6 of the module docs), and dropping it closes the link, settles
+/// the mark and lets go of the plotter.
 struct UsbSend {
     /// `None` once closed.
     inner: Option<MachineTransport>,
@@ -234,11 +315,15 @@ struct UsbSend {
     /// went out. False from the start of a send until it ends, so a crash in
     /// the middle keeps the mark.
     clean: bool,
+    /// The steps sent through it so far.
+    sent_steps: usize,
     devices: Arc<Mutex<DeviceWatch>>,
     config_dir: PathBuf,
     machine: Machine,
     profile: PlotterProfile,
     found: Found,
+    /// Dropped last, after the link is closed.
+    _hold: Hold,
 }
 
 impl Transport for UsbSend {
@@ -259,6 +344,14 @@ impl Transport for UsbSend {
             // nothing more goes out on this connection.
             return Err(TransportError::NeedsReset(NEEDS_RESET.into()));
         }
+        // The mark may have been cleared while the job waited between its
+        // steps: it is on disk again before this step's first byte.
+        if self.sent_steps > 0
+            && let Err(why) = save_mark(&self.config_dir, &self.machine.id, true)
+        {
+            return Err(TransportError::Refused(not_marked(&why)));
+        }
+        self.sent_steps += 1;
         self.clean = false;
         let sent = inner.send_job(job, name, log, ctl);
         match &sent {

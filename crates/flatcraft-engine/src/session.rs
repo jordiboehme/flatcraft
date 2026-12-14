@@ -900,6 +900,7 @@ impl Session {
     ) -> Self {
         let devices = Arc::new(Mutex::new(crate::devices::DeviceWatch::shared(finder)));
         let arranged_profiles = profiles.revision();
+        let profiles_dir = profiles.user_dir().to_path_buf();
         let materials = crate::materials::MaterialsState::load(&config_dir);
         let mut s = Self {
             docs: Vec::new(),
@@ -911,6 +912,7 @@ impl Session {
                 Box::new(crate::jobs::usb::PlotterTransports::new(
                     Arc::clone(&devices),
                     config_dir.clone(),
+                    profiles_dir,
                 )),
                 config_dir.clone(),
             ),
@@ -1038,8 +1040,12 @@ impl Session {
     /// mark saved before this session started, or one whose plotter was
     /// gone when the send failed), and a mark whose plotter was seen away
     /// and back (switched off and on, or unplugged) is cleared. The marks
-    /// in [`Session::machines`] follow the file. The window calls it on a
-    /// timer. The listing runs without holding the watch.
+    /// in [`Session::machines`] follow the file. The listing runs without
+    /// holding the watch.
+    ///
+    /// The window will call it on a timer (Task 11). A headless session
+    /// never polls, so a mark set there clears only when a later job ends
+    /// cleanly (which the mark itself refuses) or the window clears it.
     pub fn poll_devices(&mut self) {
         use crate::devices::lock;
         let finder = lock(&self.devices).finder();
