@@ -281,9 +281,11 @@ impl DeviceWatch {
         true
     }
 
-    /// The job that held `f` ([`DeviceWatch::hold`]) let go of it.
+    /// The job that held `f` ([`DeviceWatch::hold`]) let go of it. Compared
+    /// as [`DeviceWatch::hold`] compares: since a hold refuses a second one
+    /// on the same plotter, at most one entry matches.
     pub fn release(&mut self, f: &Found) {
-        if let Some(i) = self.held.iter().position(|h| h == f) {
+        if let Some(i) = self.held.iter().position(|h| same_plotter(h, f)) {
             self.held.remove(i);
         }
     }

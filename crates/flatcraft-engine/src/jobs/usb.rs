@@ -36,6 +36,16 @@ use crate::machines::{Machine, MachineId, Machines};
 /// A USB send to a machine whose plotter needs a reset.
 pub const NEEDS_RESET: &str = "This plotter needs a reset: a job was stopped or broke off. Turn the plotter off and on, then try again.";
 
+/// A USB send to a plotter that another machine, `name`, marked as needing
+/// a reset. That machine may never be watched (its preset is gone, or it
+/// has no serial while two plotters are connected), so the text also says
+/// how to get rid of it.
+pub fn needs_reset_of(name: &str) -> String {
+    format!(
+        "\"{name}\" on this plotter needs a reset: a job there was stopped or broke off. Turn the plotter off and on, then try again. If that machine is gone, remove it in Manage machines."
+    )
+}
+
 /// The start of the failure when `machines.toml` is there but cannot be
 /// read: the reset mark could be in it, so nothing is sent (fail closed).
 pub const MACHINES_UNREADABLE: &str =
@@ -108,25 +118,29 @@ impl PlotterTransports {
             .ok_or_else(|| TransportError::Refused(MACHINE_GONE.into()))
     }
 
-    /// Whether another machine of `all` that needs a reset may reach the
-    /// plotter `found`: the mark guards the plotter, not only its machine.
-    fn marked_by_another(&self, all: &Machines, m: &Machine, found: &Found) -> bool {
+    /// The name of another machine of `all` that needs a reset and may
+    /// reach the plotter `found`: the mark guards the plotter, not only its
+    /// machine.
+    fn marked_by_another(&self, all: &Machines, m: &Machine, found: &Found) -> Option<String> {
         let others: Vec<&Machine> = all
             .list
             .iter()
             .filter(|o| o.id != m.id && o.needs_reset)
             .collect();
         if others.is_empty() {
-            return false;
+            return None;
         }
         // A store that cannot be read knows no profile: every plotter may
         // be theirs.
         let store = ProfileStore::load(&self.profiles_dir).ok();
         let watch = lock(&self.devices);
-        others.iter().any(|o| {
-            let profile = store.as_ref().and_then(|s| s.plotter(&o.profile_id).ok());
-            watch.may_be_plotter_of(o, profile.as_ref(), found)
-        })
+        others
+            .iter()
+            .find(|o| {
+                let profile = store.as_ref().and_then(|s| s.plotter(&o.profile_id).ok());
+                watch.may_be_plotter_of(o, profile.as_ref(), found)
+            })
+            .map(|o| o.name.clone())
     }
 
     /// Lists the plotters now (without holding the watch) and picks the
@@ -170,8 +184,11 @@ impl PlotterTransports {
         // One job at a time on a plotter, whichever machine reaches it.
         let hold = Hold::take(&self.devices, &found)
             .ok_or_else(|| TransportError::Refused(PLOTTER_IN_USE.into()))?;
-        if m.needs_reset || self.marked_by_another(&all, &m, &found) {
+        if m.needs_reset {
             return Err(TransportError::Refused(NEEDS_RESET.into()));
+        }
+        if let Some(other) = self.marked_by_another(&all, &m, &found) {
+            return Err(TransportError::Refused(needs_reset_of(&other)));
         }
         let finder = lock(&self.devices).finder();
         let link = match finder.open(&found) {

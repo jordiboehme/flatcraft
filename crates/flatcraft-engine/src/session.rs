@@ -1050,33 +1050,46 @@ impl Session {
         use crate::devices::lock;
         let finder = lock(&self.devices).finder();
         let listing = finder.try_find();
+        // The file and the runner are read before the watch is taken: the
+        // watch is held for work in memory only (lock order: session,
+        // watch, runner).
+        let saved = Machines::read(&self.config_dir);
+        let marked: Vec<(
+            &crate::machines::Machine,
+            flatcraft_device::PlotterProfile,
+            bool,
+        )> = match &saved {
+            Ok(saved) => saved
+                .list
+                .iter()
+                .filter(|m| m.needs_reset)
+                .filter_map(|m| {
+                    let profile = self.profiles.plotter(&m.profile_id).ok()?;
+                    // A job that is being sent set the mark itself: only
+                    // its own end clears it.
+                    (profile.id == m.profile_id).then(|| (m, profile, self.jobs.sending_on(&m.id)))
+                })
+                .collect(),
+            Err(_) => Vec::new(),
+        };
         let mut watch = lock(&self.devices);
         if !watch.take_listing(listing) {
             // A failed listing says nothing about the plotters.
             return;
         }
         // The marks as saved now: the runner sets them in the file.
-        let Ok(saved) = Machines::read(&self.config_dir) else {
+        let Ok(saved) = &saved else {
             return;
         };
+        for m in saved.list.iter().filter(|m| !m.needs_reset) {
+            watch.unwatch(&m.id);
+        }
         let mut back = Vec::new();
-        for m in &saved.list {
-            if !m.needs_reset {
-                watch.unwatch(&m.id);
-                continue;
-            }
-            let Ok(profile) = self.profiles.plotter(&m.profile_id) else {
-                continue;
-            };
-            if profile.id != m.profile_id {
-                continue;
-            }
-            // A job that is being sent set the mark itself: only its own
-            // end clears it.
-            if watch.seen_away_and_back(m) && !self.jobs.sending_on(&m.id) {
+        for (m, profile, sending) in &marked {
+            if watch.seen_away_and_back(m) && !sending {
                 back.push(m.id.clone());
             } else if !watch.is_watched(&m.id) {
-                watch.watch_for_reset(m, &profile);
+                watch.watch_for_reset(m, profile);
             }
         }
         drop(watch);
@@ -1089,11 +1102,11 @@ impl Session {
                     .is_some_and(|mine| mine.needs_reset != m.needs_reset)
             });
             if differs {
-                self.machines = saved;
+                self.machines = saved.clone();
             }
             return;
         }
-        let mut machines = saved;
+        let mut machines = saved.clone();
         for id in back {
             match machines.clear_reset(&self.config_dir, &id) {
                 Ok(()) => lock(&self.devices).unwatch(&id),

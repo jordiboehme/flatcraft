@@ -16,7 +16,7 @@ use flatcraft_engine::jobs::runner::AGENT_START_REFUSAL;
 use flatcraft_engine::jobs::runner::PAUSE_WAITS;
 use flatcraft_engine::jobs::send::FALLBACK_MAT;
 use flatcraft_engine::jobs::usb::{
-    MACHINES_UNREADABLE, NEEDS_RESET, NOT_CONNECTED, PLOTTER_IN_USE, SEVERAL,
+    MACHINES_UNREADABLE, NEEDS_RESET, NOT_CONNECTED, PLOTTER_IN_USE, SEVERAL, needs_reset_of,
 };
 use flatcraft_engine::jobs::{JobId, JobState, Payload, StepState};
 use flatcraft_engine::machines::{MachineId, Machines};
@@ -1143,7 +1143,11 @@ fn a_marked_machine_guards_its_plotter_for_other_machines() {
         let other = r.other();
         assert!(!r.marked(&other));
         let id = r.send_to(&other);
-        assert_eq!(failed(&r.start_and_finish(id)), NEEDS_RESET, "{a:?} {b:?}");
+        assert_eq!(
+            failed(&r.start_and_finish(id)),
+            needs_reset_of("Cameo"),
+            "{a:?} {b:?}"
+        );
         assert!(r.finder.opens().is_empty(), "{a:?} {b:?}");
         assert!(r.written().is_empty());
     }
@@ -1191,4 +1195,70 @@ fn a_broken_machines_file_is_not_written_over() {
     let (fresh, written) = Machines::update(r.config.path(), &r.s.machines, |_| {});
     written.unwrap();
     assert!(fresh.get(&r.machine).is_some());
+}
+
+// ------------------------------------------------------------ fix round 2
+
+#[test]
+fn a_mark_of_another_machine_names_it() {
+    let mut r = rig_with(Setup {
+        marked: true,
+        before_session: second_machine(None),
+        ..Setup::default()
+    });
+    let other = r.other();
+    let id = r.send_to(&other);
+    let end = r.start_and_finish(id);
+    let text = failed(&end);
+    assert_eq!(text, needs_reset_of("Cameo"));
+    assert!(text.contains("\"Cameo\""), "{text}");
+    assert!(text.contains("Manage machines"), "{text}");
+    assert!(!text.contains('\u{2014}'));
+    // The marked machine itself gets the usual text.
+    let id = r.send(Origin::User);
+    assert_eq!(failed(&r.start_and_finish(id)), NEEDS_RESET);
+}
+
+#[test]
+fn a_failed_open_lets_go_of_the_plotter() {
+    for e in [
+        LinkError::Busy("Silhouette Studio".into()),
+        LinkError::NothingSent("no route".into()),
+    ] {
+        let mut r = rig();
+        r.finder.fail_open(PORT, Some(e.clone()));
+        let id = r.send(Origin::User);
+        assert!(matches!(r.start_and_finish(id), JobState::Failed(_)));
+        assert!(!r.marked_on_disk(), "{e:?}");
+        r.finder.fail_open(PORT, None);
+        let id = r.send(Origin::User);
+        assert_eq!(r.start_and_finish(id), JobState::Done, "{e:?}");
+    }
+}
+
+#[test]
+fn a_panic_in_the_send_lets_go_of_the_plotter() {
+    let mut r = rig();
+    let panics = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    {
+        let panics = Arc::clone(&panics);
+        r.finder.on_write(PORT, move |bytes| {
+            if bytes != ESC_ENQ && panics.swap(false, Ordering::SeqCst) {
+                panic!("a write that crashes");
+            }
+        });
+    }
+    let id = r.send(Origin::User);
+    let end = r.start_and_finish(id);
+    assert!(failed(&end).contains("crashed"), "{end:?}");
+    assert!(r.marked_on_disk(), "a crash in the middle keeps the mark");
+    // The person switched the plotter off and on and cleared it.
+    let mut m = Machines::read(r.config.path()).unwrap();
+    m.clear_reset(r.config.path(), &r.machine).unwrap();
+    let id = r.send(Origin::User);
+    assert_eq!(
+        r.start_and_finish(id),
+        JobState::Done,
+        "the hold was let go"
+    );
 }
