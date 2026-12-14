@@ -464,3 +464,70 @@ fn a_file_machine_gets_no_serial() {
     let id = ms.add_with_serial(&info("file-output-gpgl-cameo2"), true, Some("S1".into()));
     assert_eq!(ms.get(&id).unwrap().serial, None);
 }
+
+#[test]
+fn two_machines_are_watched_at_once() {
+    let p = profile("silhouette-cameo-2");
+    let a = machine(Some("A"));
+    let mut b = machine(Some("B"));
+    b.id = MachineId("m-2".into());
+    let (pa, pb) = (
+        found(CAMEO2, Some("A"), "p1"),
+        found(CAMEO2, Some("B"), "p2"),
+    );
+    let (mut w, f) = watch(&[pa.clone(), pb.clone()]);
+    w.watch_for_reset(&a, &p);
+    w.watch_for_reset(&b, &p);
+    assert!(w.is_watched(&a.id) && w.is_watched(&b.id));
+    f.set(vec![]);
+    w.poll();
+    f.set(vec![pa]);
+    w.poll();
+    assert!(w.seen_away_and_back(&a));
+    assert!(!w.seen_away_and_back(&b), "B is still away");
+    f.set(vec![found(CAMEO2, Some("A"), "p1"), pb]);
+    w.poll();
+    assert!(w.seen_away_and_back(&b));
+    w.unwatch(&a.id);
+    assert!(!w.is_watched(&a.id) && !w.seen_away_and_back(&a));
+    assert!(w.is_watched(&b.id), "the other watch stays");
+}
+
+#[test]
+fn the_plotter_a_send_went_to_is_watched_even_when_the_list_lost_it() {
+    let p = profile("silhouette-cameo-2");
+    let m = machine(None);
+    let sent_to = found(CAMEO2, None, "usb-1");
+    // The list was taken after the plotter went away: plotter_for finds
+    // nothing, but the send knows its plotter.
+    let (mut w, f) = watch(&[]);
+    w.watch_for_reset(&m, &p);
+    assert!(!w.is_watched(&m.id), "nothing to pick");
+    w.watch_plotter(&m, &p, &sent_to);
+    assert!(w.is_watched(&m.id));
+    f.set(vec![sent_to]);
+    w.poll();
+    assert!(w.seen_away_and_back(&m), "it was away when the watch began");
+    // Another model is never the plotter of the machine.
+    let mut w2 = watch(&[]).0;
+    w2.watch_plotter(&m, &p, &found(0x1121, None, "usb-1"));
+    assert!(!w2.is_watched(&m.id));
+}
+
+#[test]
+fn a_listing_taken_outside_the_watch_counts_like_a_poll() {
+    let p = profile("silhouette-cameo-2");
+    let m = machine(Some("A"));
+    let here = found(CAMEO2, Some("A"), "p1");
+    let (mut w, _f) = watch(std::slice::from_ref(&here));
+    w.watch_for_reset(&m, &p);
+    assert!(!w.take_listing(Err(LinkError::NothingSent("x".into()))));
+    assert_eq!(
+        w.found(),
+        std::slice::from_ref(&here),
+        "a failed listing changes nothing"
+    );
+    assert!(w.take_listing(Ok(vec![])));
+    assert!(w.take_listing(Ok(vec![here])));
+    assert!(w.seen_away_and_back(&m));
+}

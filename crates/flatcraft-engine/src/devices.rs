@@ -1,8 +1,11 @@
 //! The device watch: which Silhouette plotters are connected right now, which
 //! one belongs to a machine, and whether a plotter was switched off and on.
-//! It only lists plotters (`Finder::try_find`), it never opens one.
+//! It only lists plotters (`Finder::try_find`), it never opens one; the
+//! runner opens through [`DeviceWatch::finder`].
 
-use flatcraft_device::link::{Finder, Found};
+use std::sync::Arc;
+
+use flatcraft_device::link::{Finder, Found, LinkError};
 use flatcraft_device::presets::preset_for;
 use flatcraft_device::{PlotterProfile, TransportSpec};
 
@@ -76,33 +79,65 @@ impl Watched {
     }
 }
 
-/// Tracks the connected plotters between polls.
+/// Tracks the connected plotters between polls, and the plotters of the
+/// machines that wait for a reset, one watch per machine.
 pub struct DeviceWatch {
-    finder: Box<dyn Finder>,
+    finder: Arc<dyn Finder>,
     found: Vec<Found>,
-    watched: Option<Watched>,
+    watched: Vec<Watched>,
+}
+
+impl std::fmt::Debug for DeviceWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceWatch")
+            .field("found", &self.found)
+            .field("watched", &self.watched)
+            .finish_non_exhaustive()
+    }
 }
 
 impl DeviceWatch {
+    /// A watch that lists through `finder`. Nothing is listed before the
+    /// first poll.
     pub fn new(finder: Box<dyn Finder>) -> Self {
+        Self::shared(Arc::from(finder))
+    }
+
+    /// [`DeviceWatch::new`] with a finder the caller keeps too (tests read
+    /// their fake's logs through it).
+    pub fn shared(finder: Arc<dyn Finder>) -> Self {
         DeviceWatch {
             finder,
             found: Vec::new(),
-            watched: None,
+            watched: Vec::new(),
         }
     }
 
-    /// Lists the connected plotters now and notes whether the watched one
+    /// The finder, to list or open without holding the watch: an open may
+    /// take seconds.
+    pub fn finder(&self) -> Arc<dyn Finder> {
+        Arc::clone(&self.finder)
+    }
+
+    /// Lists the connected plotters now and notes whether the watched ones
     /// went away or came back. A listing that fails (`Finder::try_find`) is
     /// ignored: the list and the watch stay as they were, so it is never taken
     /// for a plotter that went away.
     pub fn poll(&mut self) {
+        let listing = self.finder.try_find();
+        self.take_listing(listing);
+    }
+
+    /// [`DeviceWatch::poll`] with a listing taken before, without holding
+    /// the watch (`DeviceWatch::finder`). Returns false for a failed listing,
+    /// which changes nothing.
+    pub fn take_listing(&mut self, listing: Result<Vec<Found>, LinkError>) -> bool {
         // A failed listing says nothing about the plotters: change nothing.
-        let Ok(found) = self.finder.try_find() else {
-            return;
+        let Ok(found) = listing else {
+            return false;
         };
         self.found = found;
-        if let Some(w) = &mut self.watched {
+        for w in &mut self.watched {
             if self.found.iter().any(|f| w.is(f)) {
                 if w.gone {
                     w.back = true;
@@ -112,6 +147,7 @@ impl DeviceWatch {
                 w.back = false;
             }
         }
+        true
     }
 
     /// The plotters the last poll found.
@@ -150,7 +186,8 @@ impl DeviceWatch {
     }
 
     /// Starts watching the plotter of `m` (whose profile is `profile`) for a
-    /// switch off and on. Calling it again starts over.
+    /// switch off and on. Calling it again starts over for `m`; the watches
+    /// of other machines stay.
     ///
     /// - With a saved serial, the plotter with that serial is watched, also
     ///   when it is not connected right now (it counts as gone, so switching
@@ -163,35 +200,56 @@ impl DeviceWatch {
     /// Only a plotter of the profile's model is ever the watched one.
     pub fn watch_for_reset(&mut self, m: &Machine, profile: &PlotterProfile) {
         debug_assert_eq!(profile.id, m.profile_id, "the profile of another machine");
-        self.watched = ids_of(profile).and_then(|ids| {
-            let saved = m.serial.as_deref().filter(|s| !s.trim().is_empty());
-            let who = match saved {
+        let picked = self.plotter_for(m, profile).ok();
+        self.watch(m, profile, picked.as_ref());
+    }
+
+    /// Like [`DeviceWatch::watch_for_reset`], for the plotter `plotter` the
+    /// last send of `m` went to: without a saved serial that plotter is
+    /// watched, by its serial or its port, also when the list no longer
+    /// holds it.
+    pub fn watch_plotter(&mut self, m: &Machine, profile: &PlotterProfile, plotter: &Found) {
+        debug_assert_eq!(profile.id, m.profile_id, "the profile of another machine");
+        self.watch(m, profile, Some(plotter));
+    }
+
+    fn watch(&mut self, m: &Machine, profile: &PlotterProfile, plotter: Option<&Found>) {
+        self.unwatch(&m.id);
+        let Some(ids) = ids_of(profile) else { return };
+        let saved = m.serial.as_deref().filter(|s| !s.trim().is_empty());
+        let who = match (saved, plotter) {
+            (Some(s), _) => Who::Serial(s.to_string()),
+            // Only a plotter of the profile's model.
+            (None, Some(f)) if same_ids(f, ids) => match serial_of(f) {
                 Some(s) => Who::Serial(s.to_string()),
-                None => {
-                    let f = self.plotter_for(m, profile).ok()?;
-                    match serial_of(&f) {
-                        Some(s) => Who::Serial(s.to_string()),
-                        None => Who::Port(f.port),
-                    }
-                }
-            };
-            let mut w = Watched {
-                machine: m.id.clone(),
-                ids,
-                who,
-                gone: false,
-                back: false,
-            };
-            w.gone = !self.found.iter().any(|f| w.is(f));
-            Some(w)
-        });
+                None => Who::Port(f.port.clone()),
+            },
+            (None, _) => return,
+        };
+        let mut w = Watched {
+            machine: m.id.clone(),
+            ids,
+            who,
+            gone: false,
+            back: false,
+        };
+        w.gone = !self.found.iter().any(|f| w.is(f));
+        self.watched.push(w);
+    }
+
+    /// Stops watching the plotter of the machine `id` (its mark was cleared).
+    pub fn unwatch(&mut self, id: &MachineId) {
+        self.watched.retain(|w| &w.machine != id);
+    }
+
+    /// True while the plotter of the machine `id` is watched for a reset.
+    pub fn is_watched(&self, id: &MachineId) -> bool {
+        self.watched.iter().any(|w| &w.machine == id)
     }
 
     /// True if, since `watch_for_reset(m)`, a poll missed the plotter and a
     /// later poll found it again. False for a machine never watched.
     pub fn seen_away_and_back(&self, m: &Machine) -> bool {
-        self.watched
-            .as_ref()
-            .is_some_and(|w| w.machine == m.id && w.back)
+        self.watched.iter().any(|w| w.machine == m.id && w.back)
     }
 }
