@@ -14,6 +14,12 @@ pub mod usbprint;
 /// models) and Silhouette America (newer models).
 pub const SILHOUETTE_VENDORS: [u16; 2] = [0x0b4d, 0x3844];
 
+/// How long one write may take (driving.md section 11, gpgl.md section 1).
+/// The status question gets the same time: while the plotter's buffer is
+/// full it holds back every write, and a question cut off by a timeout
+/// would end the job with a reset.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// The end-of-text byte that closes every reply.
 const ETX: u8 = 0x03;
 

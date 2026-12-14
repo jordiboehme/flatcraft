@@ -5,8 +5,7 @@
 //! Run: `cargo run -p flatcraft-device --example usb_status`
 
 use flatcraft_device::driver::{DRAIN, DRAIN_READS_MAX, STATUS_ANSWER, STILL_SENDING};
-use flatcraft_device::link::{Drained, drain, read_reply, system_finder};
-use flatcraft_device::transport::machine::WRITE_TIMEOUT;
+use flatcraft_device::link::{Drained, WRITE_TIMEOUT, drain, read_reply, system_finder};
 
 fn main() {
     let finder = system_finder();

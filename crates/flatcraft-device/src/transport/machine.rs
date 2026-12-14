@@ -18,17 +18,12 @@ use crate::driver::{
     gpgl_driver,
 };
 use crate::gpgl::CheckedJob;
-use crate::link::{Drained, Link, LinkError, drain, read_reply};
+use crate::link::{Drained, Link, LinkError, WRITE_TIMEOUT, drain, read_reply};
 
 /// The status question: `ESC 0x05`, always one write of these two bytes.
 const STATUS_QUESTION: &[u8] = &[0x1b, 0x05];
 /// The end of a reply, kept in the byte log as the plotter sent it.
 const ETX: u8 = 0x03;
-/// How long one write may take (driving.md section 11, gpgl.md section 1).
-/// The status question gets the same time: while the plotter's buffer is
-/// full it holds back every write, and a question cut off by a timeout
-/// would end the job with a reset.
-pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Lets time pass for a `Wait` step.
 pub type Sleeper = Box<dyn FnMut(Duration) + Send>;

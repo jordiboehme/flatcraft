@@ -684,8 +684,7 @@ mod tests {
     #[ignore = "needs a Silhouette plotter on USB"]
     fn a_connected_cameo_answers_status() {
         use crate::driver::{DRAIN, DRAIN_READS_MAX, STATUS_ANSWER, STILL_SENDING};
-        use crate::link::{Drained, drain, read_reply};
-        use crate::transport::machine::WRITE_TIMEOUT;
+        use crate::link::{Drained, WRITE_TIMEOUT, drain, read_reply};
 
         let finder = NusbFinder;
         let found = finder.find();

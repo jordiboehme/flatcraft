@@ -60,6 +60,56 @@ pub mod code {
     pub const IO_PENDING: u32 = 997;
     pub const DEVICE_NOT_CONNECTED: u32 = 1167;
     pub const DEVICE_REMOVED: u32 = 1617;
+    pub const SEM_TIMEOUT: u32 = 121;
+    pub const WAIT_TIMEOUT: u32 = 258;
+}
+
+/// How long the link waits for a cancelled operation to end (R24).
+pub const CANCEL_WAIT: Duration = Duration::from_secs(5);
+
+/// What the wait for an overlapped operation found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settle {
+    /// The operation ended this way; Windows no longer uses its buffer or
+    /// its `OVERLAPPED`.
+    Ended(Finish),
+    /// It did not end within [`CANCEL_WAIT`] after the cancel. Windows may
+    /// still use its buffer and its `OVERLAPPED`.
+    Stuck,
+}
+
+/// Decides how an overlapped operation ended from the bounded wait for it
+/// (GetOverlappedResultEx):
+/// - `ok`: the wait returned TRUE;
+/// - `error`: GetLastError when it returned FALSE;
+/// - `cancelled`: FlatCraft cancelled it because its time ran out;
+/// - `pending`: the `OVERLAPPED` still says STATUS_PENDING
+///   (HasOverlappedIoCompleted false) after the wait.
+///
+/// An `OVERLAPPED` that is still pending is stuck whatever the wait said:
+/// only an ended operation lets go of its memory.
+pub fn settle(ok: bool, error: u32, cancelled: bool, pending: bool) -> Settle {
+    if pending || (!ok && error == code::WAIT_TIMEOUT) {
+        return Settle::Stuck;
+    }
+    Settle::Ended(match (ok, error) {
+        (true, _) => Finish::Done,
+        (false, code::OPERATION_ABORTED) if cancelled => Finish::TimedOut,
+        (false, c) => Finish::Failed(c),
+    })
+}
+
+/// The error for an operation that did not end after its cancel (R24). A
+/// write may have sent part of its bytes; a read gives up on the plotter.
+/// Either way the link is broken from then on and answers `Gone`.
+pub fn stuck_error(write: bool, len: usize) -> LinkError {
+    if write {
+        LinkError::MaybePartial(format!(
+            "the printer driver did not stop the write when asked, so Windows cannot tell how many of the {len} bytes left"
+        ))
+    } else {
+        LinkError::Gone
+    }
 }
 
 /// How an overlapped read or write ended.
@@ -236,6 +286,10 @@ pub fn read_outcome(actual: usize, finish: Finish, detail: &str) -> Result<usize
         Finish::Done => Ok(actual),
         _ if actual > 0 => Ok(actual),
         Finish::TimedOut => Err(LinkError::Timeout),
+        // R25: the driver's own "no data in time".
+        Finish::Refused(code::SEM_TIMEOUT) | Finish::Failed(code::SEM_TIMEOUT) => {
+            Err(LinkError::Timeout)
+        }
         Finish::Refused(c) | Finish::Failed(c) if is_gone(c) => Err(LinkError::Gone),
         Finish::Refused(_) | Finish::Failed(_) => Err(LinkError::NothingSent(format!(
             "reading from the plotter failed: {detail}"
@@ -288,23 +342,25 @@ mod sys {
     use windows_sys::Win32::Foundation::{
         ERROR_ACCESS_DENIED, ERROR_DEV_NOT_EXIST, ERROR_DEVICE_NOT_CONNECTED, ERROR_DEVICE_REMOVED,
         ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_SUCH_DEVICE, ERROR_OPERATION_ABORTED,
-        ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE, GetLastError,
-        HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+        ERROR_PATH_NOT_FOUND, ERROR_SEM_TIMEOUT, ERROR_SHARING_VIOLATION, GENERIC_READ,
+        GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, STATUS_PENDING, WAIT_OBJECT_0,
+        WAIT_TIMEOUT,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, ReadFile, WriteFile,
     };
-    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResultEx, OVERLAPPED};
     use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
     use windows_sys::core::{BOOL, GUID};
 
+    use super::super::WRITE_TIMEOUT;
     use super::super::{Finder, Found, Link, LinkError, LinkInfo, same_plotter, take_from};
     use super::{
-        Finish, MAX_WRITE, PROBE, READ_LEN, USBPRINT_INTERFACE, code, found_from_device_path,
-        open_error, probe, read_outcome, timeout_ms, windows_detail, write_outcome,
+        CANCEL_WAIT, Finish, MAX_WRITE, PROBE, READ_LEN, Settle, USBPRINT_INTERFACE, code,
+        found_from_device_path, open_error, probe, read_outcome, settle, stuck_error, timeout_ms,
+        windows_detail, write_outcome,
     };
     use crate::driver::STATUS_ANSWER;
-    use crate::transport::machine::WRITE_TIMEOUT;
 
     // The pure mapping uses its own copies of the codes; they must match.
     const _: () = {
@@ -318,6 +374,8 @@ mod sys {
         assert!(code::IO_PENDING == ERROR_IO_PENDING);
         assert!(code::DEVICE_NOT_CONNECTED == ERROR_DEVICE_NOT_CONNECTED);
         assert!(code::DEVICE_REMOVED == ERROR_DEVICE_REMOVED);
+        assert!(code::SEM_TIMEOUT == ERROR_SEM_TIMEOUT);
+        assert!(code::WAIT_TIMEOUT == WAIT_TIMEOUT);
     };
 
     const USBPRINT: GUID = GUID::from_u128(USBPRINT_INTERFACE);
@@ -453,58 +511,70 @@ mod sys {
     }
 
     /// Runs one overlapped read or write that `start` begins with the
-    /// `OVERLAPPED` it is given, and returns how it ended and the bytes
-    /// counted.
+    /// `OVERLAPPED` it is given, and returns the bytes counted and how it
+    /// settled.
     ///
-    /// It returns only when Windows is done with the operation: completed,
-    /// or cancelled with CancelIoEx and then waited for with
-    /// GetOverlappedResult (bWait TRUE). So the `OVERLAPPED` on this stack
-    /// and the buffer `start` passed are never used by Windows after it
-    /// returns.
+    /// Every wait is bounded. When the time is up, the operation is
+    /// cancelled with CancelIoEx and waited for once more, at most
+    /// [`CANCEL_WAIT`] (R24):
+    /// - `Settle::Ended`: Windows is done with the operation, so it no
+    ///   longer uses the `OVERLAPPED` or the buffer `start` passed.
+    /// - `Settle::Stuck`: Windows may still write into both. `run` leaks the
+    ///   `OVERLAPPED` on purpose, and the caller must leak the buffer and
+    ///   never use the link again.
     fn run(
         file: HANDLE,
         event: HANDLE,
         timeout: Duration,
         start: impl FnOnce(*mut OVERLAPPED) -> BOOL,
-    ) -> (usize, Finish) {
-        let mut overlapped = OVERLAPPED {
+    ) -> (usize, Settle) {
+        // On the heap, so it can outlive this call if the driver never lets
+        // go of it. One raw pointer is used for every call, so no Rust
+        // reference to it exists while Windows may write into it.
+        let ov = Box::into_raw(Box::new(OVERLAPPED {
             hEvent: event,
             ..Default::default()
-        };
-        // One raw pointer for every call, so no Rust reference to the struct
-        // exists while Windows may write into it.
-        let ov = ptr::addr_of_mut!(overlapped);
+        }));
         if start(ov) == 0 {
             let code = last_error();
             if code != ERROR_IO_PENDING {
                 // Not started, so nothing is pending.
-                return (0, Finish::Refused(code));
+                // SAFETY: `ov` came from Box::into_raw above and Windows does
+                // not hold it: the operation never started.
+                drop(unsafe { Box::from_raw(ov) });
+                return (0, Settle::Ended(Finish::Refused(code)));
             }
         }
-        // Pending, or done at once: the result comes from
-        // GetOverlappedResult either way.
         // SAFETY: the event handle is open for the life of the link.
         let waited = unsafe { WaitForSingleObject(event, timeout_ms(timeout)) };
         let cancelled = waited != WAIT_OBJECT_0;
         if cancelled {
-            // SAFETY: the file is open and `overlapped` names the operation
-            // started above. If it finished meanwhile, this fails with
-            // ERROR_NOT_FOUND and the wait below returns at once.
+            // SAFETY: the file is open and `ov` names the operation started
+            // above. If it finished meanwhile, this fails with ERROR_NOT_FOUND
+            // and the wait below returns at once.
             unsafe { CancelIoEx(file, ov) };
         }
         let mut count = 0u32;
-        // SAFETY: bWait TRUE returns only when the operation is complete,
-        // so after this Windows no longer touches `overlapped` or the buffer.
-        let ok = unsafe { GetOverlappedResult(file, ov, &mut count, 1) };
-        let finish = if ok != 0 {
-            Finish::Done
-        } else {
-            match last_error() {
-                ERROR_OPERATION_ABORTED if cancelled => Finish::TimedOut,
-                code => Finish::Failed(code),
-            }
-        };
-        (count as usize, finish)
+        // SAFETY: `ov` is the live OVERLAPPED of this operation; the wait
+        // is bounded and not alertable.
+        let ok = unsafe { GetOverlappedResultEx(file, ov, &mut count, timeout_ms(CANCEL_WAIT), 0) };
+        let error = if ok == 0 { last_error() } else { 0 };
+        // HasOverlappedIoCompleted: the operation is done once Internal is
+        // no longer STATUS_PENDING. Read volatile, as Windows writes it.
+        // SAFETY: `ov` points to the live, aligned OVERLAPPED from above.
+        let internal = unsafe { ptr::read_volatile(ptr::addr_of!((*ov).Internal)) };
+        let pending = internal == STATUS_PENDING as usize;
+        let settled = settle(ok != 0, error, cancelled, pending);
+        if settled == Settle::Stuck {
+            // Leaked on purpose (R24): the driver did not end the operation,
+            // so Windows may still write into this OVERLAPPED. Freeing it
+            // would let that write land in memory Rust has given away.
+            return (0, Settle::Stuck);
+        }
+        // SAFETY: the operation has ended (Internal is no longer pending),
+        // so Windows no longer uses `ov`, which came from Box::into_raw.
+        drop(unsafe { Box::from_raw(ov) });
+        (count as usize, settled)
     }
 
     /// Finds Silhouette plotters behind the usbprint driver and opens them.
@@ -535,7 +605,10 @@ mod sys {
     pub struct UsbPrintLink {
         file: OwnedHandle,
         /// The manual-reset event every overlapped operation signals.
-        event: OwnedHandle,
+        /// `None` once an operation got stuck (R24): the link is broken and
+        /// every call answers `Gone`. The event is then leaked with the
+        /// operation, as Windows may still signal it.
+        event: Option<OwnedHandle>,
         /// Where the driver puts what it reads; heap memory, so it does not
         /// move while a read is pending.
         read_buf: Vec<u8>,
@@ -580,7 +653,7 @@ mod sys {
             let event = unsafe { OwnedHandle::from_raw_handle(raw) };
             let mut link = UsbPrintLink {
                 file,
-                event,
+                event: Some(event),
                 read_buf: vec![0; READ_LEN],
                 stash: VecDeque::new(),
                 info: LinkInfo {
@@ -600,6 +673,21 @@ mod sys {
         }
     }
 
+    impl UsbPrintLink {
+        /// The event, or `Gone` when an earlier operation got stuck.
+        fn event(&self) -> Result<HANDLE, LinkError> {
+            self.event
+                .as_ref()
+                .map(|e| e.as_raw_handle())
+                .ok_or(LinkError::Gone)
+        }
+
+        /// Marks the link broken after a stuck operation (R24).
+        fn break_link(&mut self) {
+            mem::forget(self.event.take());
+        }
+    }
+
     impl Link for UsbPrintLink {
         fn write(&mut self, bytes: &[u8], timeout: Duration) -> Result<(), LinkError> {
             if bytes.len() > self.info.max_write {
@@ -609,42 +697,68 @@ mod sys {
                     self.info.max_write
                 )));
             }
+            let event = self.event()?;
             if bytes.is_empty() {
                 return Ok(());
             }
             let file = self.file.as_raw_handle();
-            let len = bytes.len() as u32;
-            let (count, finish) = run(file, self.event.as_raw_handle(), timeout, |overlapped| {
-                // SAFETY: `bytes` is borrowed for this whole call and `run`
-                // returns only when Windows is done with it; the count comes
-                // from GetOverlappedResult, so lpNumberOfBytesWritten is null
-                // as overlapped I/O requires.
-                unsafe { WriteFile(file, bytes.as_ptr(), len, ptr::null_mut(), overlapped) }
+            // A copy the link owns, so it can be leaked if the write gets
+            // stuck; the caller's slice cannot be.
+            let data: Box<[u8]> = bytes.into();
+            let source = data.as_ptr();
+            let len = data.len() as u32;
+            let (count, settled) = run(file, event, timeout, |overlapped| {
+                // SAFETY: `data` lives until `run` returned Ended, or is
+                // leaked when it returns Stuck, so Windows never reads freed
+                // memory. The count comes from GetOverlappedResultEx, so
+                // lpNumberOfBytesWritten is null as overlapped I/O requires.
+                unsafe { WriteFile(file, source, len, ptr::null_mut(), overlapped) }
             });
-            write_outcome(count, finish, bytes.len(), &detail_for(finish))
+            match settled {
+                Settle::Ended(finish) => {
+                    write_outcome(count, finish, data.len(), &detail_for(finish))
+                }
+                Settle::Stuck => {
+                    // Leaked on purpose (R24): Windows may still read it.
+                    Box::leak(data);
+                    self.break_link();
+                    Err(stuck_error(true, bytes.len()))
+                }
+            }
         }
 
         /// Reads what the plotter sent, waiting up to `timeout`. A read the
         /// driver completes with nothing is tried again until the time is
         /// up; then it is a `Timeout`.
         fn read(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize, LinkError> {
+            let event = self.event()?;
             if self.stash.is_empty() {
                 // A timeout too long for a clock reading has no deadline.
                 let deadline = Instant::now().checked_add(timeout);
                 let file = self.file.as_raw_handle();
-                let event = self.event.as_raw_handle();
                 loop {
                     let left =
                         deadline.map_or(timeout, |d| d.saturating_duration_since(Instant::now()));
                     let target = self.read_buf.as_mut_ptr();
                     let len = self.read_buf.len() as u32;
-                    let (count, finish) = run(file, event, left, |overlapped| {
-                        // SAFETY: `read_buf` is owned by the link, is not
-                        // touched until `run` returns, and `run` returns only
-                        // when Windows is done with it; the count comes from
-                        // GetOverlappedResult, so lpNumberOfBytesRead is null.
+                    let (count, settled) = run(file, event, left, |overlapped| {
+                        // SAFETY: `read_buf` is owned by the link and not
+                        // touched until `run` returns; it stays alive after
+                        // Ended, and is leaked after Stuck, so Windows never
+                        // writes into freed memory. The count comes from
+                        // GetOverlappedResultEx, so lpNumberOfBytesRead is null.
                         unsafe { ReadFile(file, target, len, ptr::null_mut(), overlapped) }
                     });
+                    let finish = match settled {
+                        Settle::Ended(finish) => finish,
+                        Settle::Stuck => {
+                            // Leaked on purpose (R24): Windows may still
+                            // write into it.
+                            mem::forget(mem::take(&mut self.read_buf));
+                            self.break_link();
+                            return Err(stuck_error(false, 0));
+                        }
+                    };
                     let n = read_outcome(count, finish, &detail_for(finish))?;
                     if n > 0 {
                         self.stash.extend(&self.read_buf[..n]);
@@ -930,6 +1044,71 @@ mod tests {
         let e =
             read_outcome(0, Finish::Refused(1), "Incorrect function, Windows error 1").unwrap_err();
         assert!(matches!(e, LinkError::NothingSent(_)), "{e:?}");
+    }
+
+    #[test]
+    fn a_read_the_driver_ended_with_a_semaphore_timeout_is_a_timeout() {
+        // R25: ERROR_SEM_TIMEOUT (121) on a read is "no answer in time".
+        assert_eq!(
+            read_outcome(0, Finish::Failed(code::SEM_TIMEOUT), "x"),
+            Err(LinkError::Timeout)
+        );
+        assert_eq!(
+            read_outcome(0, Finish::Refused(code::SEM_TIMEOUT), "x"),
+            Err(LinkError::Timeout)
+        );
+        // Bytes that came before it are still a reply.
+        assert_eq!(
+            read_outcome(2, Finish::Failed(code::SEM_TIMEOUT), "x"),
+            Ok(2)
+        );
+    }
+
+    #[test]
+    fn an_operation_that_ended_is_settled() {
+        assert_eq!(settle(true, 0, false, false), Settle::Ended(Finish::Done));
+        // The cancel came too late: it completed normally.
+        assert_eq!(settle(true, 0, true, false), Settle::Ended(Finish::Done));
+        assert_eq!(
+            settle(false, code::OPERATION_ABORTED, true, false),
+            Settle::Ended(Finish::TimedOut)
+        );
+        // Aborted without a cancel of ours is a failure.
+        assert_eq!(
+            settle(false, code::OPERATION_ABORTED, false, false),
+            Settle::Ended(Finish::Failed(code::OPERATION_ABORTED))
+        );
+        assert_eq!(
+            settle(false, 31, true, false),
+            Settle::Ended(Finish::Failed(31))
+        );
+    }
+
+    #[test]
+    fn an_operation_that_did_not_end_after_its_cancel_is_stuck() {
+        // R24: the bounded wait ran out.
+        assert_eq!(settle(false, code::WAIT_TIMEOUT, true, true), Settle::Stuck);
+        assert_eq!(
+            settle(false, code::WAIT_TIMEOUT, true, false),
+            Settle::Stuck
+        );
+        assert_eq!(
+            settle(false, code::WAIT_TIMEOUT, false, true),
+            Settle::Stuck
+        );
+        // Whatever the wait said, an OVERLAPPED still pending is in use.
+        assert_eq!(settle(false, 31, true, true), Settle::Stuck);
+        assert_eq!(settle(true, 0, true, true), Settle::Stuck);
+    }
+
+    #[test]
+    fn a_stuck_write_may_be_partial_and_a_stuck_read_is_gone() {
+        let e = stuck_error(true, 4096);
+        assert!(matches!(e, LinkError::MaybePartial(_)), "{e:?}");
+        assert!(e.detail().contains("4096"), "{e}");
+        assert!(!e.detail().contains('('), "plain clause: {e}");
+        assert!(!e.to_string().contains('\u{2014}'), "no em-dash: {e}");
+        assert_eq!(stuck_error(false, 4096), LinkError::Gone);
     }
 
     #[test]
