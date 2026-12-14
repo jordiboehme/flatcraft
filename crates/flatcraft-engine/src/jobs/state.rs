@@ -89,6 +89,10 @@ pub struct Check {
     /// it imitates).
     pub model: String,
     pub connected: bool,
+    /// Why a USB job cannot start on the plotter now, as it was when the
+    /// check opened: it needs a reset, or another FlatCraft window or an
+    /// agent is sending to it. `None` (null) when nothing stands in the way.
+    pub blocked: Option<String>,
     /// A plotter over USB of a model nobody has cut with in FlatCraft yet
     /// (its preset is not `tested`): the window marks it "Untested".
     pub untested: bool,

@@ -18,6 +18,16 @@ pub const LEAVE_MAT: &str = "Leave the mat in the machine.";
 /// knife may still move.
 pub const HAS_IT_STOPPED: &str = "Has the machine stopped? The plotter did not say it was done, so wait until it is still before you go on.";
 
+/// The first hand action of the start check of a USB job when the link
+/// may turn out to be send-only (Windows, spec answer 2): FlatCraft may not
+/// be able to ask the plotter, so the person looks.
+pub const READY_HEAD_LEFT: &str = "Is the plotter ready, head on the left? FlatCraft may not be able to ask the plotter here, so check it yourself: the mat or the material is loaded and the head is parked on the left.";
+
+/// The line of the check between the steps of a USB job: the job holds
+/// its connection across the steps, and a plotter switched off and on
+/// breaks it.
+pub const STAY_ON: &str = "Keep the plotter switched on until the job ends. Switching it off between the steps ends the job.";
+
 /// What a machine holds after step `i` of `job` ran.
 pub fn setup_after(job: &FrozenJob, i: usize) -> Setup {
     let s = &job.steps[i];
@@ -328,10 +338,17 @@ pub fn build(
                 .then(|| crate::mirror::EXPORT_LINE.to_string()),
             )
             .collect()
-    } else if step.hidden {
-        vec![hidden_line(&step.step.name)]
     } else {
-        Vec::new()
+        let usb = matches!(
+            job.profile.transport,
+            flatcraft_device::TransportSpec::Usb { .. }
+        );
+        // A USB job holds its connection across the steps.
+        (step.hidden)
+            .then(|| hidden_line(&step.step.name))
+            .into_iter()
+            .chain(usb.then(|| STAY_ON.to_string()))
+            .collect()
     };
     Check {
         reason,
@@ -339,6 +356,7 @@ pub fn build(
         machine: machine.to_string(),
         model: job.profile.model.clone(),
         connected,
+        blocked: None,
         untested: matches!(
             job.profile.transport,
             flatcraft_device::TransportSpec::Usb { .. }

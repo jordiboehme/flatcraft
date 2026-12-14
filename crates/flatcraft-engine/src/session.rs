@@ -1087,8 +1087,13 @@ impl Session {
                 .filter_map(|m| {
                     let profile = self.profiles.plotter(&m.profile_id).ok()?;
                     // A job that is being sent set the mark itself: only
-                    // its own end clears it.
-                    (profile.id == m.profile_id).then(|| (m, profile, self.jobs.sending_on(&m.id)))
+                    // its own end clears it, also when another FlatCraft
+                    // process sends it.
+                    (profile.id == m.profile_id).then(|| {
+                        let sending = self.jobs.sending_on(&m.id)
+                            || crate::locks::sending_elsewhere(&self.config_dir, &m.id);
+                        (m, profile, sending)
+                    })
                 })
                 .collect(),
             Err(_) => Vec::new(),

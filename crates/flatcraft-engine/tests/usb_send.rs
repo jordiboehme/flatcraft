@@ -11,12 +11,13 @@ use std::sync::{Arc, Mutex};
 use flatcraft_device::ProfileStore;
 use flatcraft_device::link::fake::{FakeEvent, FakeFinder};
 use flatcraft_device::link::{Finder, Found, LinkError};
-use flatcraft_engine::jobs::check::HAS_IT_STOPPED;
+use flatcraft_engine::jobs::check::{HAS_IT_STOPPED, READY_HEAD_LEFT, STAY_ON};
 use flatcraft_engine::jobs::runner::AGENT_START_REFUSAL;
 use flatcraft_engine::jobs::runner::PAUSE_WAITS;
 use flatcraft_engine::jobs::send::FALLBACK_MAT;
 use flatcraft_engine::jobs::usb::{
-    MACHINES_UNREADABLE, NEEDS_RESET, NOT_CONNECTED, PLOTTER_IN_USE, SEVERAL, needs_reset_of,
+    MACHINES_UNREADABLE, NEEDS_RESET, NOT_CONNECTED, PLOTTER_IN_USE, SENDING_ELSEWHERE, SEVERAL,
+    needs_reset_of,
 };
 use flatcraft_engine::jobs::{JobId, JobState, Payload, StepState};
 use flatcraft_engine::machines::{MachineId, Machines};
@@ -664,6 +665,8 @@ fn a_busy_plotter_is_refused_without_a_mark() {
 #[test]
 fn an_open_that_may_have_sent_a_probe_keeps_the_mark() {
     let mut r = rig();
+    // Only an open that writes (the Windows probe) can send part of one.
+    r.finder.set_open_writes(true);
     r.finder
         .fail_open(PORT, Some(LinkError::MaybePartial("probe cut off".into())));
     let id = r.send(Origin::User);
@@ -1424,4 +1427,312 @@ fn machines_list_keeps_the_session_mark_when_the_file_lacks_the_machine() {
     let m = listed(&mut r);
     assert_eq!(m["needs_reset"], true);
     assert_eq!(m["ready"], false);
+}
+
+// ------------------------------------------------------------ final review
+
+/// Holds the sending lock of machine `id` from a handle of its own, as
+/// another FlatCraft process does while it sends (OS file locks belong to
+/// the open handle, so this thread counts as another process).
+fn hold_sending_lock(config: &std::path::Path, id: &MachineId) -> std::fs::File {
+    let path = flatcraft_engine::locks::sending_lock_path(config, id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .unwrap();
+    f.lock().unwrap();
+    f
+}
+
+/// Whether a handle of its own can take the sending lock of `id` now.
+fn sending_lock_free(config: &std::path::Path, id: &MachineId) -> bool {
+    let path = flatcraft_engine::locks::sending_lock_path(config, id);
+    let Ok(f) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+    else {
+        return true;
+    };
+    match f.try_lock() {
+        Ok(()) => true,
+        Err(std::fs::TryLockError::WouldBlock) => false,
+        Err(std::fs::TryLockError::Error(e)) => panic!("{e}"),
+    }
+}
+
+#[test]
+fn a_mark_of_a_job_sent_by_another_process_is_not_a_reset() {
+    let mut r = rig_with(Setup {
+        marked: true,
+        ..Setup::default()
+    });
+    let other = hold_sending_lock(r.config.path(), &r.machine);
+    let id = r.send(Origin::User);
+    let check = r.waiting(id);
+    assert_eq!(check.blocked.as_deref(), Some(SENDING_ELSEWHERE));
+    r.s.jobs.start(id, Origin::User, false).unwrap();
+    let end = r.s.jobs.wait_finished(id).unwrap().state;
+    assert_eq!(failed(&end), SENDING_ELSEWHERE);
+    assert!(!SENDING_ELSEWHERE.contains('\u{2014}'));
+    assert!(r.finder.opens().is_empty(), "not even opened");
+    assert!(r.marked_on_disk(), "the other job's guard stays");
+    // That job ended and left its mark (it crashed): a reset now.
+    drop(other);
+    let id = r.send(Origin::User);
+    assert_eq!(r.waiting(id).blocked.as_deref(), Some(NEEDS_RESET));
+    r.s.jobs.start(id, Origin::User, false).unwrap();
+    assert_eq!(
+        failed(&r.s.jobs.wait_finished(id).unwrap().state),
+        NEEDS_RESET
+    );
+}
+
+#[test]
+fn the_sending_lock_is_held_until_the_mark_is_settled() {
+    let mut r = rig();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    {
+        let (seen, dir, id) = (
+            Arc::clone(&seen),
+            r.config.path().to_path_buf(),
+            r.machine.clone(),
+        );
+        r.finder.on_write(PORT, move |_| {
+            seen.lock().unwrap().push((
+                sending_lock_free(&dir, &id),
+                flatcraft_engine::locks::sending_elsewhere(&dir, &id),
+            ));
+        });
+    }
+    let id = r.send(Origin::User);
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+    let seen = seen.lock().unwrap();
+    assert!(!seen.is_empty());
+    assert!(
+        seen.iter().all(|(free, _)| !free),
+        "another process cannot take it while the job is sent: {seen:?}"
+    );
+    assert!(
+        seen.iter().all(|(_, elsewhere)| !elsewhere),
+        "this process knows the lock is its own: {seen:?}"
+    );
+    assert!(sending_lock_free(r.config.path(), &r.machine));
+    assert!(!r.marked_on_disk());
+}
+
+#[test]
+fn away_and_back_leaves_the_mark_of_a_job_sent_elsewhere() {
+    let mut r = rig_with(Setup {
+        marked: true,
+        ..Setup::default()
+    });
+    let other = hold_sending_lock(r.config.path(), &r.machine);
+    r.s.poll_devices();
+    r.finder.unplug(PORT);
+    r.s.poll_devices();
+    r.finder.plug_in(PORT);
+    assert!(r.s.poll_devices().is_empty());
+    assert!(r.marked_on_disk(), "the job that sends decides");
+    drop(other);
+    r.finder.unplug(PORT);
+    r.s.poll_devices();
+    r.finder.plug_in(PORT);
+    assert_eq!(r.s.poll_devices(), vec![r.machine.clone()]);
+    assert!(!r.marked_on_disk());
+}
+
+#[test]
+fn machines_list_says_when_another_process_sends() {
+    let mut r = rig_with(Setup {
+        marked: true,
+        ..Setup::default()
+    });
+    let entry = |r: &mut Rig| {
+        let v = run(&mut r.s, "machines.list", json!({}));
+        v["machines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == r.machine.0)
+            .cloned()
+            .unwrap()
+    };
+    let other = hold_sending_lock(r.config.path(), &r.machine);
+    let m = entry(&mut r);
+    assert_eq!(m["needs_reset"], false, "{m}");
+    assert_eq!(m["ready"], false, "{m}");
+    assert_eq!(m["plotter"], "sending elsewhere", "{m}");
+    drop(other);
+    let m = entry(&mut r);
+    assert_eq!(m["needs_reset"], true, "{m}");
+    assert_eq!(m["ready"], false, "{m}");
+    assert_eq!(m["plotter"], Value::Null, "{m}");
+}
+
+#[test]
+fn a_mark_of_another_machine_sent_elsewhere_is_not_a_reset() {
+    let mut r = rig_with(Setup {
+        marked: true,
+        before_session: second_machine(None),
+        ..Setup::default()
+    });
+    let _other = hold_sending_lock(r.config.path(), &r.machine);
+    let b = r.other();
+    let id = r.send_to(&b);
+    assert_eq!(failed(&r.start_and_finish(id)), SENDING_ELSEWHERE);
+    assert!(r.finder.opens().is_empty());
+    assert!(!r.marked(&b));
+}
+
+#[test]
+fn a_job_of_another_process_on_the_machine_refuses_the_send() {
+    // Not marked (yet): the other process holds the lock from before it
+    // saves its mark.
+    let mut r = rig();
+    let _other = hold_sending_lock(r.config.path(), &r.machine);
+    let id = r.send(Origin::User);
+    assert_eq!(failed(&r.start_and_finish(id)), SENDING_ELSEWHERE);
+    assert!(r.finder.opens().is_empty());
+    assert!(!r.marked_on_disk(), "nothing was sent: no mark");
+}
+
+#[test]
+fn an_open_that_sends_nothing_keeps_no_mark_when_the_plotter_is_gone() {
+    // nusb sends nothing at the open: a plotter gone by then is a plain
+    // refusal (M1).
+    let mut r = rig();
+    r.finder.fail_open(PORT, Some(LinkError::Gone));
+    let id = r.send(Origin::User);
+    let end = r.start_and_finish(id);
+    assert_eq!(failed(&end), LinkError::Gone.to_string());
+    assert!(!r.marked_on_disk());
+    assert!(!r.watched());
+    r.finder.fail_open(PORT, None);
+    let id = r.send(Origin::User);
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+}
+
+#[test]
+fn an_open_that_writes_saves_the_mark_first() {
+    // Windows: the open sends the probe (R22), so the mark is on disk
+    // before it (M3), and a plain refusal clears it again.
+    for (e, kept) in [
+        (LinkError::Busy("Silhouette Studio".into()), false),
+        (LinkError::Denied("no access".into()), false),
+        (LinkError::NothingSent("no route".into()), false),
+        (LinkError::Gone, true),
+        (LinkError::MaybePartial("probe cut off".into()), true),
+        (LinkError::Timeout, true),
+    ] {
+        let mut r = rig();
+        r.finder.set_open_writes(true);
+        let at_open = Arc::new(Mutex::new(Vec::new()));
+        {
+            let (at_open, dir, id) = (
+                Arc::clone(&at_open),
+                r.config.path().to_path_buf(),
+                r.machine.clone(),
+            );
+            r.finder.on_open(move |_| {
+                let marked = Machines::read(&dir).unwrap().get(&id).unwrap().needs_reset;
+                at_open.lock().unwrap().push(marked);
+            });
+        }
+        r.finder.fail_open(PORT, Some(e.clone()));
+        let id = r.send(Origin::User);
+        assert!(matches!(r.start_and_finish(id), JobState::Failed(_)));
+        assert_eq!(*at_open.lock().unwrap(), vec![true], "{e:?}");
+        assert_eq!(r.marked_on_disk(), kept, "{e:?}");
+        assert_eq!(r.watched(), kept, "{e:?}");
+        // A good open with the mark saved first runs and clears it.
+        let mut r = rig();
+        r.finder.set_open_writes(true);
+        let id = r.send(Origin::User);
+        assert_eq!(r.start_and_finish(id), JobState::Done);
+        assert!(!r.marked_on_disk());
+    }
+}
+
+#[test]
+fn a_link_that_may_be_send_only_asks_whether_the_plotter_is_ready() {
+    let mut r = rig();
+    let id = r.send(Origin::User);
+    assert!(
+        !r.waiting(id)
+            .hand_actions
+            .iter()
+            .any(|a| a == READY_HEAD_LEFT),
+        "a finder that can always ask says nothing"
+    );
+    r.s.jobs.cancel(id);
+    // Windows: the finder knows only at the open whether replies come.
+    r.finder.set_may_be_send_only(true);
+    r.finder.send_only(PORT);
+    let id = r.send(Origin::User);
+    let check = r.waiting(id);
+    assert_eq!(
+        check.hand_actions.first().map(String::as_str),
+        Some(READY_HEAD_LEFT),
+        "{check:?}"
+    );
+    assert!(!READY_HEAD_LEFT.contains('\u{2014}'));
+    r.s.jobs.start(id, Origin::User, false).unwrap();
+    assert_eq!(r.s.jobs.wait_finished(id).unwrap().state, JobState::Done);
+    // The next start check asks both, "has it stopped?" first.
+    let id = r.send(Origin::User);
+    let check = r.waiting(id);
+    assert_eq!(
+        check.hand_actions[..2],
+        [HAS_IT_STOPPED.to_string(), READY_HEAD_LEFT.to_string()],
+        "{check:?}"
+    );
+    r.s.jobs.cancel(id);
+}
+
+#[test]
+fn the_start_check_shows_a_reset_mark() {
+    let mut r = rig();
+    let id = r.send(Origin::User);
+    assert_eq!(r.waiting(id).blocked, None);
+    let v =
+        r.s.execute("jobs.get", json!({ "id": id.0 }), Origin::Agent)
+            .unwrap();
+    assert_eq!(v["check"]["blocked"], Value::Null, "{v}");
+    r.s.jobs.cancel(id);
+    let mut m = Machines::read(r.config.path()).unwrap();
+    m.mark_needs_reset(r.config.path(), &r.machine).unwrap();
+    let id = r.send(Origin::User);
+    assert_eq!(r.waiting(id).blocked.as_deref(), Some(NEEDS_RESET));
+    let v =
+        r.s.execute("jobs.get", json!({ "id": id.0 }), Origin::Agent)
+            .unwrap();
+    assert_eq!(v["check"]["blocked"], NEEDS_RESET, "{v}");
+    r.s.jobs.cancel(id);
+}
+
+#[test]
+fn the_check_between_the_steps_of_a_usb_job_says_to_keep_the_plotter_on() {
+    let mut r = rig_with(Setup {
+        plotters: vec![(plotter(PORT, Some(SERIAL)), ready_for(2))],
+        ..Setup::default()
+    });
+    two_steps(&mut r);
+    let id = r.send(Origin::User);
+    assert!(!r.waiting(id).info.iter().any(|l| l == STAY_ON));
+    r.s.jobs.start(id, Origin::User, false).unwrap();
+    let check = loop {
+        match r.s.jobs.wait_settled(id).unwrap().state {
+            JobState::Waiting(c) if c.step_index == 1 => break c,
+            s if s.is_active() => std::thread::yield_now(),
+            s => panic!("ended: {s:?}"),
+        }
+    };
+    assert!(check.info.iter().any(|l| l == STAY_ON), "{check:?}");
+    assert!(!STAY_ON.contains('\u{2014}'));
+    r.s.jobs.stop(id);
 }

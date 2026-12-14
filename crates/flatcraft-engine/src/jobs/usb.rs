@@ -29,8 +29,9 @@ use flatcraft_device::{
     TransportError, TransportSpec,
 };
 
-use super::runner::{DeviceTransports, MACHINE_GONE, OutputFolder, TransportFactory};
+use super::runner::{DeviceTransports, MACHINE_GONE, OutputFolder, PlotterState, TransportFactory};
 use crate::devices::{DeviceWatch, PlotterPick, lock};
+use crate::locks::{self, SendingLock};
 use crate::machines::{Machine, MachineId, Machines};
 
 /// A USB send to a machine whose plotter needs a reset.
@@ -50,6 +51,11 @@ pub fn needs_reset_of(name: &str) -> String {
 /// read: the reset mark could be in it, so nothing is sent (fail closed).
 pub const MACHINES_UNREADABLE: &str =
     "FlatCraft cannot read its machines file, so nothing was sent.";
+
+/// A USB send, the start check and the Machines panel while another
+/// FlatCraft process (a second window, or the server an agent runs) is
+/// sending to this plotter: its reset mark is that job's own.
+pub const SENDING_ELSEWHERE: &str = "Another FlatCraft window or an agent is sending to this plotter right now. Wait until that job ends, then try again.";
 
 /// A USB send to a plotter that another job of this FlatCraft holds open.
 pub const PLOTTER_IN_USE: &str =
@@ -118,14 +124,17 @@ impl PlotterTransports {
             .ok_or_else(|| TransportError::Refused(MACHINE_GONE.into()))
     }
 
-    /// The name of another machine of `all` that needs a reset and may
-    /// reach the plotter `found`: the mark guards the plotter, not only its
-    /// machine.
-    fn marked_by_another(&self, all: &Machines, m: &Machine, found: &Found) -> Option<String> {
+    /// Another machine of `all` whose mark may stand in the way of a send
+    /// to the plotter `found`: the mark guards the plotter, not only its
+    /// machine. A machine whose job another FlatCraft process is sending
+    /// counts as [`Blocked::SendingElsewhere`]; one whose job this process
+    /// sends holds a plotter of its own ([`Hold`] refuses the same one).
+    fn marked_by_another(&self, all: &Machines, m: &Machine, found: &Found) -> Option<Blocked> {
         let others: Vec<&Machine> = all
             .list
             .iter()
             .filter(|o| o.id != m.id && o.needs_reset)
+            .filter(|o| !locks::sending_here(&self.config_dir, &o.id))
             .collect();
         if others.is_empty() {
             return None;
@@ -138,12 +147,26 @@ impl PlotterTransports {
             .iter()
             .map(|o| store.as_ref().and_then(|s| s.plotter(&o.profile_id).ok()))
             .collect();
-        let watch = lock(&self.devices);
-        others
-            .iter()
-            .zip(&profiles)
-            .find(|(o, profile)| watch.may_be_plotter_of(o, profile.as_ref(), found))
-            .map(|(o, _)| o.name.clone())
+        let reaching: Vec<&Machine> = {
+            let watch = lock(&self.devices);
+            others
+                .iter()
+                .zip(&profiles)
+                .filter(|(o, profile)| watch.may_be_plotter_of(o, profile.as_ref(), found))
+                .map(|(o, _)| *o)
+                .collect()
+        };
+        // The lock files are asked with the watch let go.
+        let first = reaching.first()?;
+        Some(
+            match reaching
+                .iter()
+                .any(|o| locks::sending_elsewhere(&self.config_dir, &o.id))
+            {
+                true => Blocked::SendingElsewhere,
+                false => Blocked::MarkedBy(first.name.clone()),
+            },
+        )
     }
 
     /// Lists the plotters now (without holding the watch) and picks the
@@ -160,19 +183,16 @@ impl PlotterTransports {
     }
 
     /// Steps 1 to 5 of a USB send (see the module docs): pick the plotter,
-    /// hold it for this job, refuse on a mark (of this machine or of
-    /// another that reaches the same plotter), open the link, save the
-    /// mark, hand the link on.
+    /// hold it for this job, take the machine's sending lock, refuse on a
+    /// mark (of this machine or of another that reaches the same plotter),
+    /// open the link and save the mark (before the open when the open
+    /// writes, else after it), hand the link on.
     fn open_usb(
         &self,
         machine: &MachineId,
         profile: &PlotterProfile,
     ) -> Result<Box<dyn Transport + Send>, TransportError> {
-        let all = self.machines_now()?;
-        let m = all
-            .get(machine)
-            .cloned()
-            .ok_or_else(|| TransportError::Refused(MACHINE_GONE.into()))?;
+        let m = self.machine_now(machine)?;
         // The plotter picking reads the model from the profile the machine
         // names: never one of another machine.
         if m.profile_id != profile.id {
@@ -187,21 +207,54 @@ impl PlotterTransports {
         // One job at a time on a plotter, whichever machine reaches it.
         let hold = Hold::take(&self.devices, &found)
             .ok_or_else(|| TransportError::Refused(PLOTTER_IN_USE.into()))?;
+        // One process at a time on a machine: held from before the mark is
+        // saved until it is settled, so another FlatCraft process never
+        // takes this job's own mark for a reset to ask for.
+        let sending = match SendingLock::take(&self.config_dir, &m.id) {
+            Ok(Some(l)) => l,
+            Ok(None) => return Err(TransportError::Refused(SENDING_ELSEWHERE.into())),
+            Err(e) => {
+                return Err(TransportError::Refused(format!(
+                    "FlatCraft could not lock the machine for this job, so nothing was sent: {}.",
+                    plain(&e.to_string())
+                )));
+            }
+        };
+        // Read again under the lock: a job of another process may have
+        // ended meanwhile. A mark of this machine is now nobody's job: a
+        // reset to ask for.
+        let all = self.machines_now()?;
+        let m = all
+            .get(machine)
+            .cloned()
+            .ok_or_else(|| TransportError::Refused(MACHINE_GONE.into()))?;
         if m.needs_reset {
             return Err(TransportError::Refused(NEEDS_RESET.into()));
         }
-        if let Some(other) = self.marked_by_another(&all, &m, &found) {
-            return Err(TransportError::Refused(needs_reset_of(&other)));
+        if let Some(b) = self.marked_by_another(&all, &m, &found) {
+            return Err(TransportError::Refused(b.text()));
         }
         let finder = lock(&self.devices).finder();
+        // An open that writes (the Windows probe, R22) may leave part of a
+        // status question in the plotter: the mark goes on disk first.
+        let writes = finder.open_writes();
+        if writes && let Err(why) = save_mark(&self.config_dir, &m.id, true) {
+            return Err(TransportError::Refused(not_marked(&why)));
+        }
         let link = match finder.open(&found) {
             Ok(link) => link,
-            // Nothing reached the plotter: a plain refusal, no mark.
+            // An open that writes nothing sent nothing (nusb): a plain
+            // refusal, also when the plotter went away meanwhile.
+            Err(e) if !writes => return Err(TransportError::Refused(e.to_string())),
+            // Nothing reached the plotter: a plain refusal, the mark goes.
             Err(e @ (LinkError::Busy(_) | LinkError::Denied(_) | LinkError::NothingSent(_))) => {
+                if let Err(why) = save_mark(&self.config_dir, &m.id, false) {
+                    eprintln!("warning: cannot clear the reset mark: {why}");
+                }
                 return Err(TransportError::Refused(e.to_string()));
             }
-            // The open may have sent part of a status question (the
-            // Windows probe, R22): the plotter needs a reset.
+            // The probe may have gone out in part: the plotter needs a
+            // reset.
             Err(e) => {
                 if let Err(why) = keep_mark(&self.devices, &self.config_dir, &m, profile, &found) {
                     eprintln!("warning: cannot save that the plotter needs a reset: {why}");
@@ -211,7 +264,7 @@ impl PlotterTransports {
         };
         // The mark is on disk before the first byte, so a crash or a kill
         // while sending leaves it set. Without it nothing is sent.
-        if let Err(why) = save_mark(&self.config_dir, &m.id, true) {
+        if !writes && let Err(why) = save_mark(&self.config_dir, &m.id, true) {
             return Err(TransportError::Refused(not_marked(&why)));
         }
         Ok(Box::new(UsbSend {
@@ -224,8 +277,52 @@ impl PlotterTransports {
             profile: profile.clone(),
             found,
             _hold: hold,
+            _sending: sending,
         }))
     }
+}
+
+/// What stands in the way of a USB job on a plotter with a reset mark.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Blocked {
+    /// The machine's plotter needs a reset ([`NEEDS_RESET`]).
+    NeedsReset,
+    /// Another machine, by name, that reaches the same plotter needs a
+    /// reset ([`needs_reset_of`]).
+    MarkedBy(String),
+    /// Another FlatCraft process is sending to it ([`SENDING_ELSEWHERE`]).
+    SendingElsewhere,
+}
+
+impl Blocked {
+    /// The text of a refusal, with what to do.
+    pub fn text(&self) -> String {
+        match self {
+            Self::NeedsReset => NEEDS_RESET.into(),
+            Self::MarkedBy(name) => needs_reset_of(name),
+            Self::SendingElsewhere => SENDING_ELSEWHERE.into(),
+        }
+    }
+}
+
+/// What the reset mark of machine `m` means now: nothing without a mark,
+/// [`Blocked::SendingElsewhere`] while another FlatCraft process holds the
+/// machine's sending lock, else [`Blocked::NeedsReset`]. A job of this
+/// process is the runner's to know (`JobRunner::sending_on`).
+pub fn mark_state(config_dir: &Path, m: &Machine) -> Option<Blocked> {
+    if !m.needs_reset {
+        return None;
+    }
+    Some(if locks::sending_elsewhere(config_dir, &m.id) {
+        Blocked::SendingElsewhere
+    } else {
+        Blocked::NeedsReset
+    })
+}
+
+/// A system text without its last period, to sit inside a sentence.
+fn plain(text: &str) -> &str {
+    text.trim().trim_end_matches('.')
 }
 
 /// The refusal when the mark could not be saved before a step.
@@ -314,13 +411,42 @@ impl TransportFactory for PlotterTransports {
     }
 
     fn connected(&self, machine: &MachineId, profile: &PlotterProfile) -> bool {
-        match profile.transport {
-            TransportSpec::Usb { .. } => self
-                .machine_now(machine)
-                .ok()
-                .filter(|m| m.profile_id == profile.id)
-                .is_some_and(|m| self.pick(&m, profile).is_ok()),
-            _ => DeviceTransports.connected(machine, profile),
+        self.plotter_state(machine, profile).connected
+    }
+
+    /// For a USB machine: whether its plotter is there, what mark stands
+    /// in the way (of this machine, or of another machine that reaches the
+    /// same plotter), and whether the finder's links may be send-only.
+    fn plotter_state(&self, machine: &MachineId, profile: &PlotterProfile) -> PlotterState {
+        if !matches!(profile.transport, TransportSpec::Usb { .. }) {
+            return PlotterState {
+                connected: DeviceTransports.connected(machine, profile),
+                ..PlotterState::default()
+            };
+        }
+        let may_be_send_only = lock(&self.devices).finder().may_be_send_only();
+        let Ok(all) = self.machines_now() else {
+            return PlotterState {
+                may_be_send_only,
+                ..PlotterState::default()
+            };
+        };
+        let Some(m) = all.get(machine).filter(|m| m.profile_id == profile.id) else {
+            return PlotterState {
+                may_be_send_only,
+                ..PlotterState::default()
+            };
+        };
+        let found = self.pick(m, profile).ok();
+        let blocked = mark_state(&self.config_dir, m).or_else(|| {
+            found
+                .as_ref()
+                .and_then(|f| self.marked_by_another(&all, m, f))
+        });
+        PlotterState {
+            connected: found.is_some(),
+            blocked: blocked.map(|b| b.text()),
+            may_be_send_only,
         }
     }
 }
@@ -342,8 +468,10 @@ struct UsbSend {
     machine: Machine,
     profile: PlotterProfile,
     found: Found,
-    /// Dropped last, after the link is closed.
+    /// Dropped after the link is closed and the mark settled.
     _hold: Hold,
+    /// The machine's sending lock: let go last, once the mark is settled.
+    _sending: SendingLock,
 }
 
 impl Transport for UsbSend {

@@ -81,6 +81,29 @@ pub trait TransportFactory: Send + Sync {
     fn connected(&self, _machine: &MachineId, profile: &PlotterProfile) -> bool {
         machines::kind(profile) == MachineKind::Test
     }
+
+    /// What the start check says about the plotter of `machine`: whether
+    /// it is there, what stands in the way of a start, and whether the
+    /// link may be send-only. Like [`TransportFactory::connected`] it may
+    /// list the USB ports. By default only `connected` is known.
+    fn plotter_state(&self, machine: &MachineId, profile: &PlotterProfile) -> PlotterState {
+        PlotterState {
+            connected: self.connected(machine, profile),
+            ..PlotterState::default()
+        }
+    }
+}
+
+/// What the start check says about a plotter ([`TransportFactory::plotter_state`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlotterState {
+    /// The plotter is there now.
+    pub connected: bool,
+    /// Why a job cannot start on it now, in plain words with what to do.
+    pub blocked: Option<String>,
+    /// Its link may turn out to be send-only: the start check asks
+    /// whether the plotter is ready ([`check::READY_HEAD_LEFT`]).
+    pub may_be_send_only: bool,
 }
 
 /// The folder a file step writes into: resolved once, checked (for an
@@ -1190,7 +1213,11 @@ impl JobRunner {
         folder: bool,
     ) -> Result<bool, ()> {
         // Asked before the state lock: it may list the USB ports.
-        let connected = !folder && self.transports.connected(&job.machine, &job.profile);
+        let plotter = if folder {
+            PlotterState::default()
+        } else {
+            self.transports.plotter_state(&job.machine, &job.profile)
+        };
         let unconfirmed;
         {
             let mut g = self.lock();
@@ -1218,8 +1245,13 @@ impl JobRunner {
             if e.stop {
                 return Err(());
             }
-            let mut c = check::build(reason, job, &e.machine_name, connected, i, &before);
+            let mut c = check::build(reason, job, &e.machine_name, plotter.connected, i, &before);
+            c.blocked = plotter.blocked;
             e.go = false;
+            if i == 0 && plotter.may_be_send_only {
+                // The link may not answer (spec answer 2): the person looks.
+                c.hand_actions.insert(0, check::READY_HEAD_LEFT.to_string());
+            }
             unconfirmed = !folder && g.unconfirmed.contains(&job.machine);
             if unconfirmed {
                 // The knife may still move from the step before: that
