@@ -127,7 +127,7 @@ fn builtin_mats_have_the_expected_sizes() {
     assert_eq!((m.width_mm, m.height_mm), (304.8, 635.0));
     assert_eq!((m.grid.width_mm, m.grid.height_mm), (304.8, 609.6));
     let m = get("no-mat");
-    assert_eq!(m.kind, MediaKind::NoMat);
+    assert_eq!(m.kind, MediaKind::Roll);
     assert_eq!((m.width_mm, m.height_mm), (304.8, 3000.0));
     assert_eq!((m.grid.width_mm, m.grid.height_mm), (304.8, 3000.0));
     assert!(p.media.iter().all(|m| !m.calibrated));
@@ -456,7 +456,7 @@ fn user_media_merge_by_id() {
     assert_eq!(ids, vec!["mat-12x12", "no-mat", "a4"]);
     assert_eq!(p.media[0].name, "My mat");
     assert!(p.media[0].calibrated);
-    assert_eq!(p.media[1].name, "No mat");
+    assert_eq!(p.media[1].name, "Roll");
     assert_eq!(
         s.modified_plotter_fields("mine"),
         vec!["media.a4", "media.mat-12x12", "media.mat-12x24"]
@@ -1200,4 +1200,53 @@ fn no_built_in_id_starts_like_a_user_preset() {
     for (id, _) in flatcraft_device::presets::PLOTTERS {
         assert!(!id.starts_with("user-"), "{id}");
     }
+}
+
+#[test]
+fn a_0_1_0_no_mat_preset_loads_as_a_roll() {
+    let d = tempdir().unwrap();
+    write(
+        d.path(),
+        "plotters",
+        "oldroll",
+        "id = \"oldroll\"\nname = \"O\"\ninherits = \"silhouette-cameo-2\"\n\
+         media = [{ id = \"r\", name = \"R\", kind = \"NoMat\", width_mm = 300.0, height_mm = 2000.0 }]\n",
+    );
+    let mut s = ProfileStore::load(d.path()).unwrap();
+    let p = s.plotter("oldroll").unwrap();
+    let m = p.media.iter().find(|m| m.id == "r").unwrap();
+    assert_eq!(m.kind, MediaKind::Roll);
+    assert!(m.is_roll());
+    s.save_user_plotter(&p, "silhouette-cameo-2").unwrap();
+    let text = fs::read_to_string(d.path().join("plotters/oldroll.toml")).unwrap();
+    assert!(text.contains("\"Roll\""), "{text}");
+    assert!(!text.contains("NoMat"), "{text}");
+}
+
+#[test]
+fn a_roll_area_takes_the_job_width() {
+    let (_d, s) = store();
+    let p = s.plotter("silhouette-cameo-2").unwrap();
+    let r = p.cutting_area_for("no-mat", Some(200.0)).unwrap();
+    assert_eq!(r, Rect::new(5.0, 5.0, 195.0, 2995.0));
+}
+
+#[test]
+fn a_roll_width_is_clamped_to_the_machine() {
+    let (_d, s) = store();
+    let p = s.plotter("silhouette-cameo-2").unwrap();
+    let x1 = |w| p.cutting_area_for("no-mat", w).unwrap().x1;
+    assert!((x1(Some(500.0)) - 299.8).abs() < 1e-9);
+    assert!((x1(Some(2.0)) - (ROLL_MIN_WIDTH_MM - 5.0)).abs() < 1e-9);
+    assert!((x1(None) - 299.8).abs() < 1e-9);
+}
+
+#[test]
+fn a_mat_ignores_the_roll_width() {
+    let (_d, s) = store();
+    let p = s.plotter("silhouette-cameo-2").unwrap();
+    assert_eq!(
+        p.cutting_area_for("mat-12x12", Some(100.0)),
+        p.cutting_area("mat-12x12")
+    );
 }

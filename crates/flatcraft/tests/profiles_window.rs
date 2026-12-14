@@ -265,8 +265,8 @@ fn hide_builtin_mat() {
     use_plotter(&mut h, &s, "user-my-cameo");
     h.get_by_role_and_label(Role::ComboBox, "Mat").click();
     h.run_plan();
-    // The popup is open: "No mat" is only listed there.
-    assert!(h.query_by_label("No mat").is_some());
+    // The popup is open: "Roll" is only listed there.
+    assert!(h.query_by_label("Roll").is_some());
     assert!(h.query_by_label("Mat 12x24").is_none());
 }
 
@@ -580,7 +580,7 @@ fn add_copy_rename_and_delete_own_mats() {
 
     let p = store(&s).plotter("user-my-cameo").unwrap();
     let names: Vec<&str> = p.media.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(names, ["Mat 12x12", "Mat 12x24", "No mat", "Scrap mat"]);
+    assert_eq!(names, ["Mat 12x12", "Mat 12x24", "Roll", "Scrap mat"]);
     let t = plotter_toml(&dir, "user-my-cameo");
     let media = t["media"].as_array().unwrap();
     assert_eq!(media.len(), 1);
@@ -1073,7 +1073,7 @@ fn copy_mat_says_why_it_is_dimmed() {
     assert!(h.query_by_label(PICK_A_MAT).is_none());
     // Hide the other built-in mats, add one of your own and delete it:
     // no mat is picked any more.
-    for mat in ["Mat 12x12", "No mat"] {
+    for mat in ["Mat 12x12", "Roll"] {
         h.get_by_role_and_label(Role::Button, mat).click();
         h.run_plan();
         click(&mut h, "Hidden");

@@ -725,7 +725,7 @@ fn mat(input: &JobInput) -> Item {
     let hint =
         "The mat's grip (its tack) is what holds the material still while the knife pulls on it.";
     match media_name_kind(input) {
-        Some((_, MediaKind::NoMat, _)) => item(
+        Some((_, MediaKind::Roll, _)) => item(
             Check::Mat,
             "Rollers",
             "There is no mat: the rollers move the sheet itself. Feed it in straight and check that both rollers sit on the material.".into(),
@@ -1137,7 +1137,7 @@ fn scale(input: &JobInput) -> Item {
 fn position(input: &JobInput) -> Item {
     let hint = "FlatCraft measures every position from the 0,0 of the grid printed on the mat, x to the right and y down.";
     match media_name_kind(input) {
-        Some((_, MediaKind::NoMat, _)) => item(
+        Some((_, MediaKind::Roll, _)) => item(
             Check::Position,
             "Position",
             "There is no mat: the rollers move the sheet, so a sheet that goes in at a slant cuts at a slant. Feed it in straight.".into(),

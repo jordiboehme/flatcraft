@@ -146,9 +146,15 @@ pub enum MediaKind {
     /// A sticky cutting mat with a printed grid.
     #[default]
     Mat,
-    /// Material fed without a mat.
-    NoMat,
+    /// Material fed from a roll or as a loose sheet, without a mat. Its
+    /// grid is the widest roll and the longest feed the machine takes; the
+    /// job sets the width it uses. Files of 0.1 call it `NoMat`.
+    #[serde(alias = "NoMat")]
+    Roll,
 }
+
+/// The narrowest roll a job may set, in mm.
+pub const ROLL_MIN_WIDTH_MM: f64 = 10.0;
 
 /// The grid printed on a mat. Its origin is measured in mm from the mat's top-left corner in
 /// the unmirrored physical frame (before any axis mirror).
@@ -273,6 +279,11 @@ pub struct Media {
 }
 
 impl Media {
+    /// True for material fed without a mat (a roll).
+    pub fn is_roll(&self) -> bool {
+        self.kind == MediaKind::Roll
+    }
+
     /// The mat's own colour, or `default` when it has none.
     pub fn color_or(&self, default: [u8; 3]) -> [u8; 3] {
         self.color.unwrap_or(default)
@@ -515,7 +526,21 @@ impl PlotterProfile {
     /// grid for a calibrated mat, the grid minus [`UNCALIBRATED_MARGIN_MM`] on every side
     /// otherwise.
     pub fn cutting_area(&self, media_id: &str) -> Option<Rect> {
+        self.cutting_area_for(media_id, None)
+    }
+
+    /// The cutting area of `media_id` for a job that cuts a roll
+    /// `roll_width_mm` wide: on a roll the grid width becomes that width,
+    /// held between [`ROLL_MIN_WIDTH_MM`] and the widest roll; `None` is the
+    /// widest roll. A mat ignores the width.
+    pub fn cutting_area_for(&self, media_id: &str, roll_width_mm: Option<f64>) -> Option<Rect> {
         let m = self.media.iter().find(|m| m.id == media_id)?;
+        let width = match roll_width_mm {
+            Some(w) if m.is_roll() && w.is_finite() => {
+                w.clamp(ROLL_MIN_WIDTH_MM.min(m.grid.width_mm), m.grid.width_mm)
+            }
+            _ => m.grid.width_mm,
+        };
         let inset = if m.calibrated {
             0.0
         } else {
@@ -524,7 +549,7 @@ impl PlotterProfile {
         Some(Rect::new(
             inset,
             inset,
-            m.grid.width_mm - inset,
+            width - inset,
             m.grid.height_mm - inset,
         ))
     }

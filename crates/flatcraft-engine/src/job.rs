@@ -1602,7 +1602,7 @@ pub(crate) fn pipeline_settings(
         // The alignment stroke is not set yet.
         alignment_stroke: None,
         // Without a mat the feed motor moves the sheet: cut it in bands.
-        monotonic_feed: media.kind == MediaKind::NoMat,
+        monotonic_feed: media.kind == MediaKind::Roll,
         // Half a plotter step: anything shorter moves no motor at all.
         min_cut_mm: 0.5 / plotter.units_per_mm,
         weed: job.primary().weed,

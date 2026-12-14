@@ -17,8 +17,8 @@ pub use flatcraft_core::geometry::RingDirection;
 pub use profile::{
     AxisMapping, Capabilities, DEFAULT_MAT_COLOR_DARK, DEFAULT_MAT_COLOR_LIGHT, GpglDialect, Grid,
     KnifeCompensation, Media, MediaError, MediaField, MediaKind, PlotterProfile, Protocol,
-    SIMULATOR_PREFIX, TransportSpec, UNCALIBRATED_MARGIN_MM, hex_colour, imitated,
-    imitated_or_self, parse_hex_colour, simulator_id,
+    ROLL_MIN_WIDTH_MM, SIMULATOR_PREFIX, TransportSpec, UNCALIBRATED_MARGIN_MM, hex_colour,
+    imitated, imitated_or_self, parse_hex_colour, simulator_id,
 };
 pub use store::{PRESET_NOTES_FILE, PresetDiagnostic, PresetInfo, ProfileError, ProfileStore};
 pub use transport::{

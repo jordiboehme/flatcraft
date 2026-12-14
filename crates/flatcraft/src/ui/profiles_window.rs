@@ -1676,7 +1676,7 @@ fn mats(
                             ui,
                             "mat-kind",
                             &mut m.kind,
-                            &[(MediaKind::Mat, "Mat"), (MediaKind::NoMat, "No mat")],
+                            &[(MediaKind::Mat, "Mat"), (MediaKind::Roll, "Roll")],
                         )
                     });
                     f.row(

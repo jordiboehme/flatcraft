@@ -208,7 +208,7 @@ fn mat_json(s: &Session) -> (Value, Option<String>) {
         "name": m.name,
         "kind": match m.kind {
             MediaKind::Mat => "mat",
-            MediaKind::NoMat => "no_mat",
+            MediaKind::Roll => "no_mat",
         },
         "width_mm": m.width_mm,
         "height_mm": m.height_mm,
