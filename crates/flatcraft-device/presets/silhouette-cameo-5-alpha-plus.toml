@@ -1,0 +1,32 @@
+id = "silhouette-cameo-5-alpha-plus"
+name = "Silhouette Cameo 5 Alpha Plus"
+vendor = "Silhouette"
+model = "Cameo 5 Alpha Plus"
+protocol = { Gpgl = { dialect = "Cameo4Plus" } }
+transport = { Usb = { vid = 0x3844, pid = 0x0002 } }
+tested = false
+units_per_mm = 20.0
+scale_x = 1.0
+scale_y = 1.0
+knife_compensation = { Firmware = { fc = 18 } }
+# Closed shapes are cut counter-clockwise, as seen on the canvas.
+ring_direction = "ccw"
+blade_offset_mm = 0.25
+holders = 2
+speed_range = [1, 30]
+force_range = [1, 40]
+passes_range = [1, 20]
+flatten_tolerance_mm = 0.01
+media = [
+  { id = "mat-15x15", name = "Mat 15x15", kind = "Mat", width_mm = 381.0, height_mm = 381.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 381.0, height_mm = 381.0 } },
+  { id = "no-mat", name = "Roll", kind = "Roll", width_mm = 372.0, height_mm = 3000.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 372.0, height_mm = 3000.0 } },
+]
+
+[axis]
+mirror_x = false
+mirror_y = false
+
+[capabilities]
+track_enhancing = true
+registration_marks = true
+auto_blade = false

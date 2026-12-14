@@ -19,7 +19,7 @@ fn store() -> (tempfile::TempDir, ProfileStore) {
 #[test]
 fn system_presets_load() {
     let (_d, s) = store();
-    assert_eq!(s.plotters().len(), 7);
+    assert_eq!(s.plotters().len(), 31);
     assert!(s.plotters().iter().all(|p| p.system));
 }
 
@@ -283,7 +283,7 @@ fn save_writes_only_differences_and_round_trips() {
 fn missing_user_dir_is_fine() {
     let d = tempdir().unwrap();
     let s = ProfileStore::load(&d.path().join("nope")).unwrap();
-    assert_eq!(s.plotters().len(), 7);
+    assert_eq!(s.plotters().len(), 31);
 }
 
 #[test]
@@ -1115,15 +1115,42 @@ fn simulator_entries_follow_real_plotters_in_the_list() {
             "brother-scanncut-svg",
             "cricut-design-space-svg",
             "file-output-gpgl-cameo2",
+            "silhouette-cameo-1",
+            "simulator:silhouette-cameo-1",
             "silhouette-cameo-2",
             "simulator:silhouette-cameo-2",
+            "silhouette-cameo-3",
+            "simulator:silhouette-cameo-3",
+            "silhouette-cameo-4",
+            "simulator:silhouette-cameo-4",
+            "silhouette-cameo-4-plus",
+            "simulator:silhouette-cameo-4-plus",
+            "silhouette-cameo-4-pro",
+            "simulator:silhouette-cameo-4-pro",
+            "silhouette-cameo-5",
+            "simulator:silhouette-cameo-5",
+            "silhouette-cameo-5-alpha",
+            "simulator:silhouette-cameo-5-alpha",
+            "silhouette-cameo-5-alpha-plus",
+            "simulator:silhouette-cameo-5-alpha-plus",
+            "silhouette-cameo-pro-mk2",
+            "simulator:silhouette-cameo-pro-mk2",
+            "silhouette-portrait-1",
+            "simulator:silhouette-portrait-1",
+            "silhouette-portrait-3",
+            "simulator:silhouette-portrait-3",
+            "silhouette-portrait-4",
+            "simulator:silhouette-portrait-4",
             "silhouette-studio-basic-dxf",
             "silhouette-studio-designer-svg",
             "mine",
             "simulator:mine",
         ]
     );
-    let sim = &list[4];
+    let sim = list
+        .iter()
+        .find(|p| p.id == "simulator:silhouette-cameo-2")
+        .unwrap();
     assert_eq!(sim.name, "Simulator (Silhouette Cameo 2)");
     assert!(sim.system && sim.simulator);
     assert!(

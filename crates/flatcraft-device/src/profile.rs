@@ -419,6 +419,12 @@ pub struct PlotterProfile {
     pub speed_range: [u8; 2],
     #[serde(default = "default_force_range")]
     pub force_range: [u8; 2],
+    /// True for a model that has been cut on and checked by FlatCraft's author. Only a shipped
+    /// preset says so: a user preset takes the value of the shipped preset it inherits from
+    /// (the store ignores a `tested` key in a user file), and a file without the key is
+    /// untested.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tested: bool,
     /// How many tool holders the plotter has, 1 or 2. On a two-holder plotter a Cameo3+ or
     /// Cameo4+ job picks holder 1 with `J1` (gpgl.md section 10). Files of 0.1 have no such
     /// key: 1.
@@ -447,6 +453,9 @@ pub struct PlotterProfile {
     pub notes: Option<String>,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
 fn one() -> f64 {
     1.0
 }

@@ -4,6 +4,7 @@ vendor = "Silhouette"
 model = "Cameo 2"
 protocol = { Gpgl = { dialect = "Cameo12" } }
 transport = { Usb = { vid = 0x0b4d, pid = 0x112b } }
+tested = true
 units_per_mm = 20.0
 scale_x = 1.0
 scale_y = 1.0
