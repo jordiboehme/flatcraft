@@ -22,3 +22,68 @@ Both FlatCraft and the Maker Uplink box run these files against their own code. 
 - `dialect` is the name of a `GpglDialect`: `Cameo12`, `Cameo3Plus` or `Cameo4Plus`.
 - `bytes` is text. Each character is one byte, code 0 to 255. ESC (0x1b) is written `\u001b` and ETX (0x03) is written `\u0003`.
 - `result` is one of `ok`, `forbidden`, `unrecognised` or `not_terminated`. These are the outcomes of the safety check for a complete job.
+
+## Driving vectors
+
+`driving/` holds one file per case for the driver contract (`../driving.md`). The file name is the name of the
+case. The runner is `crates/flatcraft-device/tests/driving_vectors.rs`; it checks the exact number of files.
+
+### File shape
+
+```json
+{
+  "description": "what the case shows",
+  "dialect": "Cameo12",
+  "can_read": true,
+  "max_write": 4096,
+  "job": "\u001b\u0004...H\u0003",
+  "plotter": [ { "status": "0" }, { "stop_after_bytes": 1 } ],
+  "writes": [ "\u001b\u0005", "\u001b\u0004...H\u0003", "\u001b\u0005" ],
+  "waited_ms": 0,
+  "result": "done",
+  "end_confirmed": true
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `description` | Plain words, for people. |
+| `dialect` | `Cameo12`, `Cameo3Plus` or `Cameo4Plus`. |
+| `can_read` | Whether the link can read replies. `false` is a send-only link (`driving.md` section 10). |
+| `max_write` | The most bytes one write may carry on the link. Required, there is no default. The scripted plotter fails a longer write with `NothingSent`, so a driver that ignores it cannot pass. |
+| `job` | The job bytes, written as in the safety vectors (one character per byte, code 0 to 255). Every job passes the safety check of its dialect. |
+| `plotter` | The script of the plotter, see below. |
+| `writes` | Every write the plotter received, in order, one string per write. A status question is its own write `"\u001b\u0005"`. When a write fails part way, the part that arrived is the last entry. |
+| `waited_ms` | The sum of all `Wait` steps, in milliseconds. |
+| `result` | How the run ends: `done`, `no_media`, `not_ready`, `no_answer`, `stopped` or `failed` (the step `Done`, or the kind of `Refused`). |
+| `end_confirmed` | Only when `result` is `done`: what `end_confirmed()` returns at the end. |
+
+### The plotter script
+
+The entries are read in order. Status answers and no-answers form one queue.
+
+| Entry | Meaning |
+|---|---|
+| `{"status": "0"}` | The answer to the next status question. The plotter adds the ETX. Spaces in the text are kept. |
+| `{"no_reply": true}` | The next status question gets no answer: the read ends with `Timeout`. |
+| `{"fail_write_after": n, "kind": k}` | The write that would take the total of received bytes above `n` keeps only the bytes up to `n` and fails with `k`: `nothing_sent`, `maybe_partial`, `gone` or `timeout`. From then on every write and read fails with `gone`. |
+| `{"gone_after": n}` | The same as `fail_write_after` with the kind `gone`. |
+| `{"stop_after_bytes": n}` | Not a plotter event: the runner calls `stop()` once, before the first `next()` at which `bytes_out()` is `n` or more. `stop_after_bytes: 0` stops before the first step. |
+
+- A status question is a write that is exactly `ESC 0x05`. It takes the next entry of the answer queue. When
+  the queue is empty, the question gets no answer.
+- The two counters differ: `fail_write_after` and `gone_after` count every byte the plotter received, the
+  2-byte status questions included. `stop_after_bytes` counts `bytes_out()`, the job bytes handed out in
+  `Write` steps only.
+- Only the first `fail_write_after` or `gone_after` entry counts.
+
+### The runner
+
+The runner builds the driver from `dialect`, `can_read` and `max_write`, runs the reference loop of
+`driving.md` section 3 over the scripted plotter (a `Wait` does not sleep, it is only added to `waited_ms`)
+and compares `writes`, `waited_ms`, `result` and `end_confirmed`. It also checks:
+
+- After a `Refused` step, after `stop()` and after a failed `Write`, every later step is `Refused`, many
+  times over, never `Write` and never `AskStatus`. The scripted plotter drops writes after a failure, so
+  this check is made on the steps, not on the recorded writes.
+- When `result` is `done`, the job writes joined (all writes but the status questions) are the job, exactly.

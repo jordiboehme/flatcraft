@@ -1,0 +1,258 @@
+# Driving a GPGL plotter (the driver contract)
+
+This document says how FlatCraft hands a checked GPGL job to a plotter over a connection that moves bytes:
+when it asks the status, how it cuts the job into writes, how long it waits, and when it stops for good.
+It is written from `gpgl.md` (sections 1, 4, 7, 9 and 10) and the research notes
+`research/silhouette-gpgl.md` (sections 2.2 and 5), in our own words. No code of other projects was read
+or copied to write it.
+
+It is a contract. FlatCraft's Rust driver (`crates/flatcraft-device/src/driver/`) is written from it, and
+the Maker Uplink box's own driver (C++) is written from it too. Both run the same test vectors
+(`vectors/driving/`, described in `vectors/README.md`). A change to a rule here is a change to this
+document and to the vectors first. If code and this document disagree, this document wins: the implementer
+stops and reports.
+
+Status: provisional. Nothing here was checked on a real plotter yet.
+
+## 0. How to read this document
+
+Confidence marks are the ones of `gpgl.md` section 0: `[M]` several sources agree, `[1]` one source only,
+`[I]` an inference of the research, "FlatCraft choice (provisional)" and "FlatCraft rule".
+
+Source keys:
+
+- `gpgl §n`: section n of `gpgl.md`, which carries its own sources.
+- `S n`: section n of `research/silhouette-gpgl.md`. `IS-G` there is the inkscape-silhouette sender.
+- `D`: the USB cutting design (2026-12-14) and Jordi's rulings on it. These are FlatCraft rules and
+  choices, not device facts.
+
+Notation is that of `gpgl.md`: bytes as hex-escaped ASCII, `ETX` = `0x03`, `ESC` = `0x1b`.
+
+## 1. The layers
+
+| Layer | Job | Conf. | Source |
+|---|---|---|---|
+| Checked job | The bytes of one job, already through the safety check of its dialect (`gpgl §10`, safety allowlist). It starts with `ESC 0x04` and ends with `H` `ETX`. Every byte after the first two belongs to a command that ends with `ETX`. | FlatCraft rule | gpgl §6, §9, §10 |
+| Driver | A state machine with no I/O and no clock. It is asked for the next step, and is told what came back. One driver per job. | FlatCraft choice (provisional) | D |
+| Loop | Asks the driver for steps and does them on the link (section 3). | FlatCraft choice (provisional) | D |
+| Link | Moves bytes: `write` all of them or fail, `read` what is there. Knows `can_read` and `max_write`. | FlatCraft choice (provisional) | D |
+
+The driver is built from the job and two facts of the link:
+
+| Setting | Meaning |
+|---|---|
+| `can_read` | The link can read the plotter's replies. `false` means send-only (section 10). |
+| `max_write` | The most bytes one write may carry on this link (for example 64 on the Maker Uplink box, 4096 on a computer). |
+
+## 2. Steps, results and calls
+
+The driver hands out one step at a time:
+
+| Step | What the loop does |
+|---|---|
+| `Write(bytes)` | Writes these bytes as one write. |
+| `AskStatus` | Asks the plotter for its status (section 3). |
+| `Wait(d)` | Lets the time `d` pass, then asks for the next step. |
+| `Done` | The job is complete. The loop ends. |
+| `Refused(why)` | Nothing (more) may be sent. The loop ends. |
+
+`why` is one of:
+
+| Refusal | When | Bytes of the job sent |
+|---|---|---|
+| `NoMedia` | The pre-send status was `2`. | none |
+| `NotReady(text)` | The pre-send status was anything but `0` or `2`. | none |
+| `NoAnswer` | The pre-send status question got no answer in time. | none |
+| `Stopped` | The person pressed Stop (section 8). | any |
+| `Failed(text)` | Anything else: a link error, no ready within the limit, a job this link cannot carry. | any |
+
+The loop tells the driver what happened with these calls:
+
+| Call | Meaning |
+|---|---|
+| `reply(text)` | The answer to the open status question, the text before `ETX`, spaces kept. |
+| `link_failed(error)` | The last write or status question failed with this link error. |
+| `stop()` | The person pressed Stop. |
+
+The driver also reports:
+
+| Query | Meaning |
+|---|---|
+| `bytes_out()` | How many bytes of the job it has handed out in `Write` steps so far. Status questions do not count. |
+| `progress()` | `bytes_out / job length`, from 0.0 to 1.0. |
+| `end_confirmed()` | `true` only when the driver saw the ready status `0` after `H` (section 7). |
+
+A write that the loop does not report as failed counts as done when the loop asks for the next step.
+
+## 3. The reference loop
+
+This is the whole loop. Both drivers are tested with this loop over a scripted plotter, and the real
+transports do the same with real waits. FlatCraft rule, D.
+
+```text
+loop:
+    step = driver.next()
+    Write(bytes):  link.write(bytes)
+                   on error e: driver.link_failed(e)
+    AskStatus:     link.write(ESC 0x05)                     as one write of exactly these 2 bytes
+                   on error e: driver.link_failed(e); continue
+                   read one reply up to ETX, waiting at most STATUS_ANSWER (3 s)
+                   on a reply: driver.reply(text)           text without ETX, spaces kept
+                   on error e: driver.link_failed(e)        no reply in time is the error Timeout
+    Wait(d):       let d pass (the test loop does not sleep)
+    Done:          end
+    Refused(why):  end
+```
+
+- A read that returns 0 bytes counts as `Timeout`. FlatCraft rule.
+- While the job is paused, the loop simply does not call `next()` (section 9).
+- `stop()` may be called at any time between steps.
+
+## 4. The pre-send check
+
+When `can_read` is true, the first step is always `AskStatus`. Nothing of the job goes out before the
+answer. The answer is compared as the exact string: no trimming. gpgl §4.
+
+| Answer | Then | Conf. | Source |
+|---|---|---|---|
+| `0` exactly | Start the job (section 5). | FlatCraft rule; meaning [M] | gpgl §4 |
+| `2` exactly | `Refused(NoMedia)`. | FlatCraft rule; meaning [M] | gpgl §4 |
+| anything else: `1`, `3`, `4`, `    0` (four spaces, then `0`, the answer after a registration mark search), an empty answer, any other text | `Refused(NotReady(text))` with the text "The plotter is not ready. Check that the head is parked on the left." | FlatCraft rule; meanings [M] / [1] | gpgl §4, §7 (head parked left) |
+| `link_failed(Timeout)` (no answer within `STATUS_ANSWER`) | `Refused(NoAnswer)`. Only the two status bytes went out, so the machine needs no reset. | FlatCraft rule | D |
+| `link_failed` with any other error | `Refused(Failed(text))`. | FlatCraft rule | D |
+
+## 5. Pacing: how the job is cut into writes
+
+The job is first split into segments: each segment ends right after an `ETX`. The first segment is
+`ESC 0x04` plus the first command, so the init is the first byte of the first write. A segment is never
+split over two writes. Writes are filled greedily: a write takes segments in order while the total stays at
+or below the limit of the dialect. FlatCraft rule (a command is never split, gpgl §7 "Failure stop"); D.
+
+| Dialect | Limit per write | Between writes | Conf. | Source |
+|---|---|---|---|---|
+| Cameo12 | `max_write` | Nothing. The next write follows at once. Plain blocking writes are enough; the plotter holds the write back while its buffer is full. | [1] | gpgl §1 (flow control, write size), S 2.2 |
+| Cameo3+, Cameo4+ | `min(CHUNK_MAX, max_write)` with `CHUNK_MAX` = 1024 bytes | After every write except the last, wait for ready (section 6). | [1] (one sender, used on all models it lists) | S 2.2 (IS-G) |
+
+- A segment longer than the limit makes the job impossible on this link: the driver refuses with
+  `Refused(Failed(text))` as its very first step, before the status question. Nothing at all is sent.
+  FlatCraft rule.
+- The Cameo3+ dialect (the Cameo 3) uses the Cameo4+ pacing: the research found it working on every model,
+  and the whole-job write is only known to work for Cameo12. FlatCraft choice (provisional), D; S 2.2 [I].
+- Counter-evidence for the record: `gpgl §1` notes a report where 1 KB writes followed by a ready poll
+  stalled (#216). The research resolves it for the later models: one sender packs up to 1 KB per write and
+  waits for ready between chunks on every model it lists, the Cameo 5 Alpha included (S 2.2). For Cameo12
+  FlatCraft keeps plain writes with no poll in between.
+
+## 6. Waiting for ready
+
+A ready wait follows each write except the last on Cameo3+ and Cameo4+ (section 5), and follows the last
+write (the one with `H`) on every dialect (section 7). It runs like this:
+
+| Rule | Value | Conf. | Source |
+|---|---|---|---|
+| Ask the status | `AskStatus` | [1] | S 2.2 |
+| Ready | exactly `0`; nothing else counts, spaces included | [M] | gpgl §4, S 5 |
+| Between two questions | `Wait(READY_POLL)`, `READY_POLL` = 50 ms | [1] | S 2.2 (IS-G) |
+| How long at most | `READY_LIMIT` = 120 s for each wait, counted from the start of that wait | [1] | S 2.2 (IS-G, "up to 120 s after each chunk") |
+| No answer to a question | `STATUS_ANSWER` = 3 s, the loop's read timeout | FlatCraft choice (provisional) | D |
+
+The driver has no clock (FlatCraft rule, D). It counts the time of a wait in whole milliseconds, like this:
+
+1. At the start of the wait the count is 0.
+2. `next()` returns `AskStatus`.
+3. `reply("0")`: the wait is over.
+4. `reply` with any other text: nothing is added. `link_failed(Timeout)`: add 3000.
+   `link_failed` with any other error: the wait is over with `Refused(Failed(text))`.
+5. After step 4 without ready: if the count is 120000 or more, the wait has run out. Otherwise `next()`
+   returns `Wait(50 ms)`, 50 is added, and it goes on with step 2.
+
+So a plotter that answers `1` again and again is asked 2401 times with 2400 waits in between (120 s). A
+plotter that never answers is asked 40 times with 39 waits in between (40 x 3000 + 39 x 50 = 121950 ms).
+The real time may be longer (the writes themselves take time); the count is what decides.
+
+What a run-out wait means:
+
+| Wait | Run out means | Conf. | Source |
+|---|---|---|---|
+| Between chunks (Cameo3+, Cameo4+) | `Refused(Failed(text))`. Part of the job is in the plotter; the machine needs a reset. | FlatCraft rule | D |
+| After `H` (the end) | `Done`, with `end_confirmed()` false (section 7). | FlatCraft rule | D |
+
+## 7. The end
+
+The last write ends with `H` `ETX`: every job that is sent completely ends with `H` (FlatCraft rule,
+gpgl §7). After it:
+
+| Case | Then | Conf. | Source |
+|---|---|---|---|
+| `can_read` true | A ready wait (section 6). `0`: `Done` with `end_confirmed()` true. Run out: `Done` with `end_confirmed()` false. | FlatCraft rule | D |
+| `can_read` false | `Done` with `end_confirmed()` false. | FlatCraft rule | D |
+| A link error other than `Timeout` during this wait | `Refused(Failed(text))`, as every link error after the pre-send check (section 8). The whole job was sent, but the plotter is gone or broken mid-move. | FlatCraft rule | D |
+
+The status during the end wait keeps the next job's start check from coming while the knife still moves.
+FlatCraft asks the person "Has the machine stopped?" before the next job when `end_confirmed()` is false.
+Whether the Cameo 2 answers the status while it moves is an open hardware question (gpgl §8).
+
+## 8. Stop and failure
+
+| Event | Then | Conf. | Source |
+|---|---|---|---|
+| `stop()` | From now on `next()` returns `Refused(Stopped)`, every time. Not even `H` is written, and no status question either. | FlatCraft rule | gpgl §7 (failure stop), D |
+| `link_failed` after a `Write` | `Refused(Failed(text))` from now on. The write may have reached the plotter in part, so nothing is ever sent again: no `H`, no retry, no status question. | FlatCraft rule | gpgl §7 (never resend, failure stop) |
+| `link_failed` after `AskStatus` | Pre-send: section 4. In a ready wait: `Timeout` keeps waiting (section 6), any other error is `Refused(Failed(text))`. | FlatCraft rule | D |
+
+Further rules, all FlatCraft rule:
+
+- Once the driver returned `Done` or `Refused`, it returns that same step for every later `next()`. The
+  first end wins: a later `stop()`, `reply` or `link_failed` changes nothing.
+- A `reply` when no status question is open is ignored.
+- A `next()` while a status question is still open (the loop called neither `reply` nor `link_failed`) is
+  a loop error: `Refused(Failed(text))`.
+- After `Stopped` or `Failed` with job bytes sent, the plotter still cuts what is in its buffer, so the knife
+  may move on for a moment. FlatCraft marks the machine "needs a reset" and sends nothing more to it, not
+  even `ESC 0x05`, until the person turned it off and on (D). That mark lives outside the driver.
+
+## 9. Pause
+
+Pause is not part of the driver. The loop simply does not call `next()` while the job is paused, so no new
+write goes out. What is already in the plotter's buffer is still cut, and the plotter holds back its last
+command until the next one comes (gpgl §7, look-ahead). So pause means "no new moves", not "the knife stops
+now". FlatCraft rule, D.
+
+## 10. Send-only links
+
+Some links cannot read replies (for example a Windows printer driver that gives no replies). Then
+`can_read` is false. FlatCraft rule, D.
+
+| Dialect | Then |
+|---|---|
+| Cameo12 | No status questions at all. The writes of section 5 follow each other, then `Done` with `end_confirmed()` false. The person confirms "Is the plotter ready, head on the left?" before the start instead of the pre-send check. |
+| Cameo3+, Cameo4+ | `Refused(Failed(text))` as the very first step, nothing sent: their pacing needs the ready status between chunks. |
+
+## 11. Values
+
+| Name | Value | Conf. | Source |
+|---|---|---|---|
+| `STATUS_ANSWER` | 3 s | FlatCraft choice (provisional) | D ("a few seconds") |
+| `CHUNK_MAX` | 1024 bytes | [1] | S 2.2 (IS-G) |
+| `READY_POLL` | 50 ms | [1] | S 2.2 (IS-G) |
+| `READY_LIMIT` | 120 s per wait | [1] | S 2.2 (IS-G) |
+| Write timeout of the link | about 30 s | [M] | gpgl §1 |
+
+## 12. Texts FlatCraft shows
+
+These are FlatCraft's texts. The vectors check the kind of result only, so the box may word its own.
+
+| Case | Text |
+|---|---|
+| `NotReady` | The plotter is not ready. Check that the head is parked on the left. |
+| `Failed`, link error | The text of the link error, for example "The plotter is gone. Check the USB cable and the power switch, then connect again." |
+| `Failed`, no ready between chunks | The plotter did not get ready again within 2 minutes, so FlatCraft sent nothing more. |
+| `Failed`, a command too long for the link | One command of this job is longer than this connection can carry in one write, so nothing was sent. |
+| `Failed`, send-only and Cameo3+ or Cameo4+ | This plotter has to answer between parts of the job, and this connection cannot read its answers, so nothing was sent. |
+| `Failed`, loop error | The driver was asked for a step while it still waited for an answer. |
+
+## 13. Test vectors
+
+`vectors/driving/` holds one JSON file per case. `vectors/README.md` describes the shape and the runner.
+FlatCraft's runner is `crates/flatcraft-device/tests/driving_vectors.rs`; it uses the loop of section 3
+over a scripted plotter and never sleeps.

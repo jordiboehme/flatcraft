@@ -1,0 +1,26 @@
+{
+  "description": "Cameo4+ with 64 bytes per write, the plotter is gone in the middle of the second chunk: nothing more is sent.",
+  "dialect": "Cameo4Plus",
+  "can_read": true,
+  "max_write": 64,
+  "job": "\u001b\u0004TG1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J1\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003L0\u0003M200,200\u0003D200,600,600,600,600,200,200,200\u0003H\u0003",
+  "plotter": [
+    {
+      "status": "0"
+    },
+    {
+      "status": "0"
+    },
+    {
+      "gone_after": 100
+    }
+  ],
+  "writes": [
+    "\u001b\u0005",
+    "\u001b\u0004TG1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6604,6096\u0003J1\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003",
+    "\u001b\u0005",
+    "FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC1"
+  ],
+  "waited_ms": 0,
+  "result": "failed"
+}
