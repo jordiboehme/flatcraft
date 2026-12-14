@@ -6,7 +6,8 @@
 //! the finder is taken from the session (a moment under the session lock
 //! and the device watch), the listing runs on a worker thread
 //! ([`Polling::Worker`]), and a later frame hands the result to
-//! `Session::take_device_listing` under the session lock. That call reads
+//! `Session::take_device_listing` under the session lock, which never
+//! clears a reset mark: only the person's click does. That call reads
 //! `machines.toml` once per poll, on the frame thread: the runner (or
 //! another FlatCraft) saves the reset marks in the file only, so the
 //! session's copy cannot tell whether there is one to watch. It is a small
@@ -91,10 +92,12 @@ pub fn not_connected_here() -> String {
 /// The card of a plotter that is connected.
 pub const CONNECTED_CARD: &str = "The plotter is plugged in and switched on, and FlatCraft sees it on USB. A job sent now goes down the cable.";
 
-/// The button that clears the reset mark of a plotter.
-pub const RESET_BUTTON: &str = "I turned it off and on";
-/// The card of [`RESET_BUTTON`].
-pub const RESET_HINT: &str = "Click this once you have switched the plotter off and on again. A stopped or broken job can leave part of itself in the plotter, and switching it off empties that, so the next job starts clean. FlatCraft also notices on its own when the plotter goes away and comes back.";
+/// The button that clears the reset mark of a plotter. Only the person's
+/// click clears a mark: FlatCraft cannot tell a switch off and on from a
+/// re-plug of the cable.
+pub const RESET_BUTTON: &str = "I turned it off and on again";
+/// The card of [`RESET_BUTTON`], with a nod to the help desk classic.
+pub const RESET_HINT: &str = "Have you tried turning it off and on again? The oldest trick of every IT help desk is the right one here. A stopped or broken job can leave part of itself in the plotter. Switching the plotter off empties it, so the next job starts clean. Click this once you have switched the plotter off and on. Pulling the cable out and in is not enough: the plotter keeps its own power. FlatCraft cannot tell the two apart, so it asks you.";
 /// A click on [`RESET_BUTTON`] from a frame drawn before a job of the
 /// machine started: the job holds the plotter, nothing is reset.
 pub const RESET_BUSY: &str =
@@ -106,18 +109,12 @@ pub const SENDING_ELSEWHERE_CARD: &str = "Another FlatCraft window, or the FlatC
 /// sends to the plotter: the mark is that job's own guard, nothing changes.
 pub const RESET_ELSEWHERE: &str = "Another FlatCraft window or an agent is sending to this plotter right now, so FlatCraft leaves its mark alone.";
 
-/// The line of a machine whose reset mark went because FlatCraft saw its
-/// plotter go away and come back (that is all it can see: a plotter that
-/// was switched off and on looks the same as one that slept and woke up).
+/// The line of a machine with a reset mark whose plotter FlatCraft saw go
+/// away and come back. That may be a switch off and on, or only a re-plug
+/// of the cable or a sleep and wake: they look the same, so the mark stays
+/// and the line points at [`RESET_BUTTON`] below it.
 pub const BACK_AGAIN: &str =
-    "FlatCraft saw the plotter go away and come back, so it no longer waits for a reset.";
-
-/// The message when the reset mark of `name` went on its own.
-pub fn back_again(name: &str) -> String {
-    format!(
-        "{name}: FlatCraft saw the plotter go away and come back, so it is ready for the next job."
-    )
-}
+    "FlatCraft saw the plotter go away and come back. If you switched it off and on, say so below.";
 
 /// The line the Stop question adds for a plotter over USB.
 pub const STOP_PLOTTER: &str = "The plotter may still cut for a moment.";
@@ -149,7 +146,6 @@ pub fn texts() -> Vec<String> {
         RESET_ELSEWHERE.into(),
         SENDING_ELSEWHERE_CARD.into(),
         BACK_AGAIN.into(),
-        back_again("Cameo"),
         STOP_PLOTTER.into(),
         super::machines_panel::PAUSE_HINT.into(),
         super::machines_panel::connected(None),
@@ -204,9 +200,6 @@ pub struct DevicePoll {
     pub(crate) soon: bool,
     /// Manage machines was open at the last frame.
     manage_open: bool,
-    /// The machines whose reset mark went because their plotter went away
-    /// and came back, for [`BACK_AGAIN`] until their next job.
-    pub back_again: HashSet<MachineId>,
     /// The machines with a reset mark whose job is being sent now
     /// (`JobRunner::sending_on`): the mark is the job's own, so no view
     /// says they need a reset (`machines_panel::shows_reset`).
@@ -302,13 +295,6 @@ impl super::FlatCraftApp {
         {
             ctx.request_repaint_after(ELSEWHERE_EVERY);
         }
-        // "Away and back" is said until the machine has a job again.
-        if !self.devices.back_again.is_empty() {
-            let jobs = self.ui.machines.jobs();
-            self.devices
-                .back_again
-                .retain(|id| !jobs.iter().any(|j| &j.machine == id && j.state.is_active()));
-        }
         // Manage machines lists what is plugged in now.
         let manage = self.ui.manage.open;
         if manage && !self.devices.manage_open {
@@ -355,30 +341,13 @@ impl super::FlatCraftApp {
         }
     }
 
-    /// Hands a listing to the session, which settles the reset marks, and
-    /// says which marks went because the plotter went away and came back.
+    /// Hands a listing to the session, which follows the reset marks
+    /// (it never clears one).
     fn take_listing(&mut self, listing: Result<Vec<Found>, LinkError>) {
-        let gone: Vec<(MachineId, String)> = {
-            let mut s = super::lock(&self.session);
-            let cleared = s.take_device_listing(listing);
-            cleared
-                .into_iter()
-                .map(|id| {
-                    let name = s
-                        .machines
-                        .get(&id)
-                        .map_or_else(String::new, |m| m.name.clone());
-                    (id, name)
-                })
-                .collect()
-        };
-        for (id, name) in gone {
-            self.devices.back_again.insert(id);
-            self.toast(super::Toast::info(back_again(&name)));
-        }
+        super::lock(&self.session).take_device_listing(listing);
     }
 
-    /// "I turned it off and on": clears the reset mark of machine `id`, in
+    /// "I turned it off and on again": clears the reset mark of machine `id`, in
     /// the file and in the session, and stops watching its plotter. The
     /// person's click only, never an agent's. A mark that could not be
     /// cleared in the file stays shown.
@@ -433,7 +402,6 @@ impl super::FlatCraftApp {
             self.toast(super::Toast::info(why));
             return;
         }
-        self.devices.back_again.remove(id);
         if let Some(e) = failed {
             self.toast(super::Toast::error(format!(
                 "FlatCraft could not store that the plotter was switched off and on, so it still waits for a reset: {e}"

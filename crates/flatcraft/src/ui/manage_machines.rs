@@ -14,7 +14,7 @@
 //! export kinds, and the developer's kinds only with the Developer switch
 //! on. "Remove" asks first when the machine has queued jobs and cancels
 //! them, and is dimmed while a job runs on it. A plotter that needs a
-//! reset shows "I turned it off and on" here too, also when its preset is
+//! reset shows "I turned it off and on again" here too, also when its preset is
 //! missing, but never while its job is being sent (that job's own mark).
 //!
 //! It opens from the Machines panel's footer and from the Machines row
@@ -117,7 +117,7 @@ pub const PLOTTER_HINT: &str = "The plotter on USB that is this machine, by its 
 pub const PLOTTER_BUSY: &str =
     "A job is going to this plotter now. You can pick another plotter once the job ends.";
 /// Why [`PLOTTER`] is dimmed while the machine waits for a reset.
-pub const PLOTTER_MARKED: &str = "This plotter needs a reset first. Turn it off and on, or press \"I turned it off and on\", then pick another plotter.";
+pub const PLOTTER_MARKED: &str = "This plotter needs a reset first. Switch it off and on, press \"I turned it off and on again\", then pick another plotter.";
 /// The Plotter row of a machine with no serial: any one plotter of its
 /// model that is plugged in alone.
 pub const ANY_PLOTTER: &str = "The one plugged in";
@@ -260,7 +260,7 @@ enum Do {
     /// A plotter found on USB: its preset and its serial.
     AddUsb(String, Option<String>),
     Remove(MachineId),
-    /// "I turned it off and on".
+    /// "I turned it off and on again".
     Reset(MachineId),
     /// The Plotter choice: the serial of the plotter that is the machine.
     PickPlotter(MachineId, Option<String>),

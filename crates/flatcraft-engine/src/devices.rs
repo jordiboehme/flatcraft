@@ -1,5 +1,6 @@
 //! The device watch: which Silhouette plotters are connected right now, which
-//! one belongs to a machine, and whether a plotter was switched off and on.
+//! one belongs to a machine, and whether a plotter went away and came back
+//! (a hint for the window only: it never clears a reset mark).
 //! It only lists plotters (`Finder::try_find`), it never opens one; the
 //! runner opens through [`DeviceWatch::finder`].
 

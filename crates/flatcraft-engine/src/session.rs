@@ -745,11 +745,6 @@ pub struct Session {
     /// holding the runner's state, and never during a listing or an open
     /// ([`crate::devices::DeviceWatch::finder`]).
     pub devices: Arc<Mutex<crate::devices::DeviceWatch>>,
-    /// The marked machines whose job another FlatCraft process sent at the
-    /// last listing ([`Session::take_device_listing`]): seen at two
-    /// listings in a row, their watch starts afresh. Once only may be a
-    /// probe of another window that met this one's.
-    elsewhere_seen: std::collections::HashSet<crate::machines::MachineId>,
     pub has_ui: bool,
     /// Directory of the preferences and user presets. Agents may not write here.
     pub config_dir: PathBuf,
@@ -922,7 +917,6 @@ impl Session {
                 config_dir.clone(),
             ),
             devices,
-            elsewhere_seen: std::collections::HashSet::new(),
             has_ui,
             config_dir,
             last_agent_activity: None,
@@ -963,7 +957,6 @@ impl Session {
             machines: self.machines.clone(),
             jobs: Arc::clone(&self.jobs),
             devices: Arc::clone(&self.devices),
-            elsewhere_seen: self.elsewhere_seen.clone(),
             has_ui: self.has_ui,
             config_dir: self.config_dir.clone(),
             last_agent_activity: None,
@@ -1042,142 +1035,79 @@ impl Session {
         self.jobs = crate::jobs::JobRunner::with_config_dir(transports, self.config_dir.clone());
     }
 
-    /// Lists the connected plotters now and settles the reset marks
+    /// Lists the connected plotters now and follows the reset marks
     /// ([`Session::take_device_listing`]). The listing runs without
     /// holding the watch, but under `&mut self`: a caller that holds the
     /// session lock should list on its own (`self.devices` gives the
     /// finder) and hand the listing to [`Session::take_device_listing`].
     ///
-    /// A headless session never polls, so a mark set there clears only
-    /// when a later job ends cleanly (which the mark itself refuses) or
-    /// the window clears it.
-    pub fn poll_devices(&mut self) -> Vec<crate::machines::MachineId> {
+    /// No listing ever clears a mark: only the person does, in the window.
+    pub fn poll_devices(&mut self) {
         let finder = crate::devices::lock(&self.devices).finder();
         let listing = finder.try_find();
-        self.take_device_listing(listing)
+        self.take_device_listing(listing);
     }
 
     /// Takes a listing of the connected plotters made before (the window
-    /// lists on a worker thread, without the session lock) and settles the
+    /// lists on a worker thread, without the session lock) and follows the
     /// reset marks: the plotter of every machine marked "needs a reset" is
-    /// watched (also a mark saved before this session started, or one
-    /// whose plotter was gone when the send failed), and a mark whose
-    /// plotter was seen away and back (switched off and on, unplugged, or
-    /// asleep and awake: they look the same) is cleared. The marks in
-    /// [`Session::machines`] follow the file. A failed listing changes
-    /// nothing.
+    /// watched (also a mark saved before this session started), so the
+    /// window can say when it saw that plotter go away and come back
+    /// ([`crate::devices::DeviceWatch::seen_away_and_back`]). That never
+    /// clears a mark (Jordi, 2026-12-14): a re-plug of the cable looks the
+    /// same as a switch off and on, but does not reset a plotter on its own
+    /// power. The marks in [`Session::machines`] follow the file. A failed
+    /// listing changes nothing.
     ///
     /// Every call reads `machines.toml`: the runner, and another FlatCraft,
     /// save the marks in the file only, so this session's copy cannot say
     /// whether a mark is there to watch.
-    ///
-    /// Returns the machines whose mark was cleared because their plotter
-    /// went away and came back.
     pub fn take_device_listing(
         &mut self,
         listing: Result<Vec<flatcraft_device::link::Found>, flatcraft_device::link::LinkError>,
-    ) -> Vec<crate::machines::MachineId> {
+    ) {
         use crate::devices::lock;
-        // The file and the runner are read before the watch is taken: the
-        // watch is held for work in memory only (lock order: session,
+        // The file and the profiles are read before the watch is taken:
+        // the watch is held for work in memory only (lock order: session,
         // watch, runner).
-        let saved = Machines::read(&self.config_dir);
-        // (machine, profile, its job is sent by this process, by another)
-        let marked: Vec<(
-            &crate::machines::Machine,
-            flatcraft_device::PlotterProfile,
-            bool,
-            bool,
-        )> = match &saved {
-            Ok(saved) => saved
-                .list
-                .iter()
-                .filter(|m| m.needs_reset)
-                .filter_map(|m| {
-                    let profile = self.profiles.plotter(&m.profile_id).ok()?;
-                    // A job that is being sent set the mark itself: only
-                    // its own end clears it, also when another FlatCraft
-                    // process sends it.
-                    (profile.id == m.profile_id).then(|| {
-                        let here = self.jobs.sending_on(&m.id);
-                        let elsewhere =
-                            !here && crate::locks::sending_elsewhere(&self.config_dir, &m.id);
-                        (m, profile, here, elsewhere)
-                    })
-                })
-                .collect(),
-            Err(_) => Vec::new(),
+        let Ok(saved) = Machines::read(&self.config_dir) else {
+            // The marks cannot be read: the listing is still taken.
+            lock(&self.devices).take_listing(listing);
+            return;
         };
-        let mut watch = lock(&self.devices);
-        if !watch.take_listing(listing) {
-            // A failed listing says nothing about the plotters. It breaks a
-            // row of "sending elsewhere" sightings: two in a row means two
-            // listings that looked.
-            drop(watch);
-            self.elsewhere_seen.clear();
-            return Vec::new();
-        }
-        // The marks as saved now: the runner sets them in the file.
-        let Ok(saved) = &saved else {
-            drop(watch);
-            self.elsewhere_seen.clear();
-            return Vec::new();
-        };
-        for m in saved.list.iter().filter(|m| !m.needs_reset) {
-            watch.unwatch(&m.id);
-        }
-        let mut back = Vec::new();
-        let mut elsewhere_now = std::collections::HashSet::new();
-        for (m, profile, sending, elsewhere) in &marked {
-            if *elsewhere {
-                // That job's own end decides, and an away and back seen
-                // meanwhile (maybe the glitch that broke it) is no reset:
-                // the watch starts afresh once the job let go. Seen once
-                // only, it may be another window's probe: the watch stays.
-                if self.elsewhere_seen.contains(&m.id) {
-                    watch.unwatch(&m.id);
+        let marked: Vec<(&crate::machines::Machine, flatcraft_device::PlotterProfile)> = saved
+            .list
+            .iter()
+            .filter(|m| m.needs_reset)
+            .filter_map(|m| {
+                let profile = self.profiles.plotter(&m.profile_id).ok()?;
+                (profile.id == m.profile_id).then_some((m, profile))
+            })
+            .collect();
+        {
+            let mut watch = lock(&self.devices);
+            if !watch.take_listing(listing) {
+                return;
+            }
+            for m in saved.list.iter().filter(|m| !m.needs_reset) {
+                watch.unwatch(&m.id);
+            }
+            for (m, profile) in &marked {
+                if !watch.is_watched(&m.id) {
+                    watch.watch_for_reset(m, profile);
                 }
-                elsewhere_now.insert(m.id.clone());
-                continue;
-            }
-            if watch.seen_away_and_back(m) && !sending {
-                back.push(m.id.clone());
-            } else if !watch.is_watched(&m.id) {
-                watch.watch_for_reset(m, profile);
             }
         }
-        drop(watch);
-        self.elsewhere_seen = elsewhere_now;
-        if back.is_empty() {
-            // The window and machines.list read the marks from here: take
-            // the ones the runner saved.
-            let differs = saved.list.iter().any(|m| {
-                self.machines
-                    .get(&m.id)
-                    .is_some_and(|mine| mine.needs_reset != m.needs_reset)
-            });
-            if differs {
-                self.machines = saved.clone();
-            }
-            return Vec::new();
+        // The window and machines.list read the marks from here: take the
+        // ones the runner saved.
+        let differs = saved.list.iter().any(|m| {
+            self.machines
+                .get(&m.id)
+                .is_some_and(|mine| mine.needs_reset != m.needs_reset)
+        });
+        if differs {
+            self.machines = saved;
         }
-        let mut machines = saved.clone();
-        let mut cleared = Vec::new();
-        for id in back {
-            match machines.clear_reset(&self.config_dir, &id) {
-                Ok(()) => {
-                    lock(&self.devices).unwatch(&id);
-                    cleared.push(id);
-                }
-                // The mark stays: the next poll tries again.
-                Err(e) => eprintln!("warning: cannot clear the reset mark: {e}"),
-            }
-        }
-        // As saved: a clear that could not be written is not shown as done.
-        if let Ok(now) = Machines::read(&self.config_dir) {
-            self.machines = now;
-        }
-        cleared
     }
 
     /// The gate every save of this session passes, so two saves never

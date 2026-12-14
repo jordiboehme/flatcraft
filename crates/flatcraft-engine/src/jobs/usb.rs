@@ -9,10 +9,11 @@
 //! nothing is sent to that plotter, not even a status question, also not
 //! from another machine that reaches the same plotter. It is cleared only
 //! when the connection closes after every step ended cleanly (or the
-//! plotter refused before anything of a step went out), when the plotter
-//! was seen away and back ([`crate::session::Session::poll_devices`]), or
-//! by the person in the window. Each step after the first saves it again
-//! before its first byte, in case it was cleared between the steps.
+//! plotter refused before anything of a step went out), or by the person
+//! in the window ("I turned it off and on again"). A plotter seen away and
+//! back never clears it: a re-plug looks the same as a switch off and on.
+//! Each step after the first saves it again before its first byte, in case
+//! it was cleared between the steps.
 //!
 //! A stop before any byte of the job left (also one asked while the link
 //! is being opened, or before the answer to the pre-send question) ends
@@ -37,7 +38,7 @@ use crate::locks::{self, SendingLock};
 use crate::machines::{Machine, MachineId, Machines};
 
 /// A USB send to a machine whose plotter needs a reset.
-pub const NEEDS_RESET: &str = "This plotter needs a reset: a job was stopped or broke off. Turn the plotter off and on, then try again.";
+pub const NEEDS_RESET: &str = "This plotter needs a reset: a job was stopped or broke off. Switch the plotter off and on, then click \"I turned it off and on again\" in the FlatCraft window.";
 
 /// A USB send to a plotter that another machine, `name`, marked as needing
 /// a reset. That machine may never be watched (its preset is gone, or it
@@ -45,7 +46,7 @@ pub const NEEDS_RESET: &str = "This plotter needs a reset: a job was stopped or 
 /// how to get rid of it.
 pub fn needs_reset_of(name: &str) -> String {
     format!(
-        "\"{name}\" on this plotter needs a reset: a job there was stopped or broke off. Turn the plotter off and on, then try again. If that machine is gone, remove it in Manage machines."
+        "\"{name}\" on this plotter needs a reset: a job there was stopped or broke off. Switch the plotter off and on, then click \"I turned it off and on again\" for {name} in the FlatCraft window. If that machine is gone, remove it in Manage machines."
     )
 }
 

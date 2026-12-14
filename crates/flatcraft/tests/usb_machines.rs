@@ -492,17 +492,29 @@ fn needs_reset_shows_the_button_and_it_clears() {
             .count(),
         1
     );
-    // The second plotter goes away and comes back: its mark goes on its
-    // own, and the panel says what FlatCraft saw.
+    // The second plotter goes away and comes back (a re-plug looks the
+    // same as a switch off and on): the mark stays, and the card says what
+    // FlatCraft saw and points at the button.
+    assert!(
+        h.query_all_by_label_contains(usb_ui::BACK_AGAIN)
+            .next()
+            .is_none(),
+        "nothing seen yet"
+    );
     bus.unplug("usb-4");
     next_poll(&mut h, &clock);
-    assert!(stored_one(dir.path(), &ids[1]).needs_reset);
     bus.plug_in("usb-4");
     next_poll(&mut h, &clock);
-    assert!(!stored_one(dir.path(), &ids[1]).needs_reset);
     assert!(
-        h.query_by_role_and_label(Role::Button, usb_ui::RESET_BUTTON)
-            .is_none()
+        stored_one(dir.path(), &ids[1]).needs_reset,
+        "the mark stays"
+    );
+    assert!(s.lock().unwrap().machines.get(&ids[1]).unwrap().needs_reset);
+    assert_eq!(
+        h.query_all_by_role_and_label(Role::Button, usb_ui::RESET_BUTTON)
+            .count(),
+        1,
+        "the button is still offered"
     );
     assert!(
         h.query_all_by_label_contains(usb_ui::BACK_AGAIN)
@@ -510,7 +522,37 @@ fn needs_reset_shows_the_button_and_it_clears() {
             .is_some(),
         "it says the plotter went away and came back"
     );
-    assert!(!usb_ui::BACK_AGAIN.contains("was reset"));
+    // The person's click clears it, and the line goes with the mark.
+    h.get_by_role_and_label(Role::Button, usb_ui::RESET_BUTTON)
+        .click();
+    h.run_plan();
+    assert!(!stored_one(dir.path(), &ids[1]).needs_reset);
+    assert!(
+        h.query_all_by_label_contains(usb_ui::BACK_AGAIN)
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
+fn the_reset_button_says_it_like_the_help_desk() {
+    assert_eq!(usb_ui::RESET_BUTTON, "I turned it off and on again");
+    assert!(
+        usb_ui::RESET_HINT.contains("Have you tried turning it off and on again?"),
+        "{}",
+        usb_ui::RESET_HINT
+    );
+    // It still says plainly what the button does and why a re-plug is
+    // not enough.
+    assert!(usb_ui::RESET_HINT.contains("Click this"));
+    assert!(usb_ui::RESET_HINT.contains("cable"));
+    assert!(!usb_ui::RESET_HINT.contains("on its own"));
+    assert!(
+        usb_ui::BACK_AGAIN.contains(usb_ui::RESET_BUTTON) || usb_ui::BACK_AGAIN.contains("below")
+    );
+    for t in [usb_ui::RESET_BUTTON, usb_ui::RESET_HINT, usb_ui::BACK_AGAIN] {
+        assert!(!t.contains('\u{2014}'), "{t}");
+    }
 }
 
 #[test]

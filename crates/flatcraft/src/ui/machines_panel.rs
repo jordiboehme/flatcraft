@@ -15,7 +15,7 @@
 //! start check, or the folder picker. Stop asks first. A plotter over USB
 //! says whether it is connected (by the window's last poll, see
 //! [`super::devices`]), an untested model says "Untested", and one that
-//! needs a reset says so and offers "I turned it off and on" (never while
+//! needs a reset says so and offers "I turned it off and on again" (never while
 //! its job is being sent: that job saves a mark of its own, see
 //! [`shows_reset`]).
 //!
@@ -267,7 +267,7 @@ enum Do {
     Reveal(PathBuf),
     Manage,
     AllJobs,
-    /// "I turned it off and on" for this machine.
+    /// "I turned it off and on again" for this machine.
     Reset(MachineId),
 }
 
@@ -415,7 +415,8 @@ struct Card {
     reset: bool,
     /// A plotter of a model nobody has cut with in FlatCraft yet.
     untested: bool,
-    /// Its reset mark went because the plotter went away and came back.
+    /// It needs a reset, and FlatCraft saw its plotter go away and come
+    /// back: the card says so above the button ([`super::devices::BACK_AGAIN`]).
     back_again: bool,
     /// The active jobs, oldest first: the first is the current one.
     jobs: Vec<JobView>,
@@ -492,7 +493,7 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
             meta_card,
             reset,
             untested: kind == MachineKind::Usb && !profile.tested,
-            back_again: app.devices.back_again.contains(&m.id),
+            back_again: reset && watch.seen_away_and_back(m),
             jobs: active,
             file,
         });

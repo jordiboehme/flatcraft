@@ -199,6 +199,13 @@ impl Rig {
         self.s.devices.lock().unwrap().is_watched(&self.machine)
     }
 
+    /// Whether FlatCraft saw the machine's plotter go away and come back
+    /// since it began to watch it (the window's hint).
+    fn seen_away_and_back(&self) -> bool {
+        let m = self.s.machines.get(&self.machine).unwrap().clone();
+        self.s.devices.lock().unwrap().seen_away_and_back(&m)
+    }
+
     /// The bytes the plotter got, all writes joined.
     fn written(&self) -> Vec<u8> {
         self.finder
@@ -432,7 +439,7 @@ fn a_stop_before_any_job_byte_ends_without_a_mark() {
 }
 
 #[test]
-fn away_and_back_clears_the_mark() {
+fn away_and_back_leaves_the_mark() {
     let mut r = rig_with(Setup {
         plotters: vec![(
             plotter(PORT, Some(SERIAL)),
@@ -448,34 +455,40 @@ fn away_and_back_clears_the_mark() {
         "not read yet"
     );
     r.s.poll_devices();
-    assert!(r.marked_on_disk(), "still there: not away yet");
     assert!(
         r.s.machines.get(&r.machine).unwrap().needs_reset,
         "the session shows the mark the runner saved"
     );
+    // A re-plug looks the same as a switch off and on, and does not reset
+    // a plotter on its own power: the mark stays. FlatCraft only notes
+    // what it saw, for the window's hint.
     r.finder.unplug(PORT);
     r.s.poll_devices();
-    assert!(r.marked_on_disk(), "away, not back");
     r.finder.plug_in(PORT);
     r.s.poll_devices();
-    assert!(!r.marked_on_disk(), "away and back");
-    assert!(!r.s.machines.get(&r.machine).unwrap().needs_reset);
-    assert!(!r.watched());
+    assert!(r.marked_on_disk(), "away and back is no reset");
+    assert!(r.s.machines.get(&r.machine).unwrap().needs_reset);
+    assert!(r.seen_away_and_back());
+    let opens = r.finder.opens().len();
+    let id = r.send(Origin::User);
+    assert_eq!(failed(&r.start_and_finish(id)), NEEDS_RESET);
+    assert_eq!(r.finder.opens().len(), opens, "nothing was sent");
 
-    // A mark that was saved before the app started is watched too.
+    // A mark that was saved before the app started is watched too, and
+    // stays the same way.
     let mut r = rig_with(Setup {
         marked: true,
         ..Setup::default()
     });
     r.s.poll_devices();
     assert!(r.watched());
+    assert!(!r.seen_away_and_back());
     r.finder.unplug(PORT);
     r.s.poll_devices();
     r.finder.plug_in(PORT);
     r.s.poll_devices();
-    assert!(!r.marked_on_disk());
-    let id = r.send(Origin::User);
-    assert_eq!(r.start_and_finish(id), JobState::Done);
+    assert!(r.marked_on_disk());
+    assert!(r.seen_away_and_back());
 }
 
 #[test]
@@ -1592,14 +1605,14 @@ fn away_and_back_leaves_the_mark_of_a_job_sent_elsewhere() {
     r.finder.unplug(PORT);
     r.s.poll_devices();
     r.finder.plug_in(PORT);
-    assert!(r.s.poll_devices().is_empty());
+    r.s.poll_devices();
     assert!(r.marked_on_disk(), "the job that sends decides");
     drop(other);
     r.finder.unplug(PORT);
     r.s.poll_devices();
     r.finder.plug_in(PORT);
-    assert_eq!(r.s.poll_devices(), vec![r.machine.clone()]);
-    assert!(!r.marked_on_disk());
+    r.s.poll_devices();
+    assert!(r.marked_on_disk(), "and away and back is no reset either");
 }
 
 #[test]
@@ -1830,55 +1843,6 @@ fn an_early_exit_between_the_steps_lets_go_of_the_plotter() {
 }
 
 #[test]
-fn away_and_back_while_another_process_sends_does_not_count_later() {
-    // The plotter goes away and comes back while another process sends
-    // (a cable glitch that breaks that job). That job keeps its mark and
-    // lets go: this process must not take the earlier away-and-back as a
-    // reset.
-    let mut r = rig_with(Setup {
-        marked: true,
-        ..Setup::default()
-    });
-    let other = hold_sending_lock(r.config.path(), &r.machine);
-    r.s.poll_devices();
-    r.finder.unplug(PORT);
-    r.s.poll_devices();
-    r.finder.plug_in(PORT);
-    r.s.poll_devices();
-    drop(other);
-    assert!(r.s.poll_devices().is_empty());
-    assert!(r.marked_on_disk(), "no new away and back since that job");
-    // A real switch off and on now clears it.
-    r.finder.unplug(PORT);
-    r.s.poll_devices();
-    r.finder.plug_in(PORT);
-    assert_eq!(r.s.poll_devices(), vec![r.machine.clone()]);
-}
-
-#[test]
-fn one_colliding_probe_keeps_an_away_and_back_already_seen() {
-    // The plotter went away and came back; at the next poll a probe of
-    // another window holds the lock for a moment. That alone must not
-    // drop what was seen.
-    let mut r = rig_with(Setup {
-        marked: true,
-        ..Setup::default()
-    });
-    r.s.poll_devices();
-    r.finder.unplug(PORT);
-    r.s.poll_devices();
-    r.finder.plug_in(PORT);
-    let other = hold_sending_lock(r.config.path(), &r.machine);
-    assert!(
-        r.s.poll_devices().is_empty(),
-        "it looks like a job meanwhile"
-    );
-    drop(other);
-    assert_eq!(r.s.poll_devices(), vec![r.machine.clone()]);
-    assert!(!r.marked_on_disk());
-}
-
-#[test]
 fn a_sending_lock_that_cannot_be_made_says_why() {
     let mut r = rig();
     // A file where the lock folder should be: no lock file can be made.
@@ -1894,28 +1858,4 @@ fn a_sending_lock_that_cannot_be_made_says_why() {
     assert!(!text.contains('\u{2014}'));
     assert!(r.finder.opens().is_empty());
     assert!(!r.marked_on_disk());
-}
-
-#[test]
-fn a_failed_listing_breaks_a_row_of_sightings() {
-    // "Sending elsewhere" seen, then a listing that failed, then seen
-    // again: not two listings in a row, so the away-and-back seen before
-    // still counts once the other window lets go.
-    let mut r = rig_with(Setup {
-        marked: true,
-        ..Setup::default()
-    });
-    r.s.poll_devices();
-    r.finder.unplug(PORT);
-    r.s.poll_devices();
-    r.finder.plug_in(PORT);
-    let other = hold_sending_lock(r.config.path(), &r.machine);
-    assert!(r.s.poll_devices().is_empty());
-    assert!(
-        r.s.take_device_listing(Err(LinkError::NothingSent("cannot list".into())))
-            .is_empty()
-    );
-    assert!(r.s.poll_devices().is_empty());
-    drop(other);
-    assert_eq!(r.s.poll_devices(), vec![r.machine.clone()]);
 }
