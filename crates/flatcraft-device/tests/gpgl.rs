@@ -813,23 +813,25 @@ fn unknown_media_is_refused() {
 }
 
 #[test]
-fn cameo3_dialect_is_refused() {
+fn cameo3_dialect_has_its_own_bytes() {
+    // The exact bytes are in tests/emit_dialects.rs (gpgl.md section 10).
     let mut p = file_output();
     p.protocol = Protocol::Gpgl {
         dialect: GpglDialect::Cameo3Plus,
     };
-    let err = emit_job(
+    let job = emit_job(
         &[path(&[(10., 10.), (20., 10.)])],
         GeometryKind::Tip,
         &p,
         "mat-12x12",
         &settings(),
     )
-    .unwrap_err();
-    assert_eq!(err, EmitError::DialectNotSupported);
+    .unwrap();
+    assert_eq!(job.dialect, GpglDialect::Cameo3Plus);
+    assert!(job.bytes.starts_with(b"\x1b\x04TG1\x03"));
     assert_eq!(
         GpglCommand::Home.to_bytes(GpglDialect::Cameo3Plus),
-        Err(EmitError::DialectNotSupported)
+        Ok(b"H\x03".to_vec())
     );
 }
 

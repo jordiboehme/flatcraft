@@ -419,6 +419,11 @@ pub struct PlotterProfile {
     pub speed_range: [u8; 2],
     #[serde(default = "default_force_range")]
     pub force_range: [u8; 2],
+    /// How many tool holders the plotter has, 1 or 2. On a two-holder plotter a Cameo3+ or
+    /// Cameo4+ job picks holder 1 with `J1` (gpgl.md section 10). Files of 0.1 have no such
+    /// key: 1.
+    #[serde(default = "one_holder")]
+    pub holders: u8,
     /// The pass counts a job may use.
     #[serde(default = "default_passes_range")]
     pub passes_range: [u32; 2],
@@ -444,6 +449,9 @@ pub struct PlotterProfile {
 
 fn one() -> f64 {
     1.0
+}
+fn one_holder() -> u8 {
+    1
 }
 fn default_speed_range() -> [u8; 2] {
     [1, 10]

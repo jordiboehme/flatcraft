@@ -361,6 +361,7 @@ fn emit_error(e: EmitError) -> CommandError {
         EmitError::OutOfRange { .. }
         | EmitError::CoordinateOutOfRange { .. }
         | EmitError::UnknownMedia { .. }
+        | EmitError::NoMatCode { .. }
         | EmitError::EmptyJob => CommandError::Refused(text),
         EmitError::CompensationMismatch { profile, geometry } => {
             let fix = if geometry == GeometryKind::HostCalibration.describe() {
