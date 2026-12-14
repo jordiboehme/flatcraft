@@ -27,6 +27,13 @@ pub fn kind_name(kind: MachineKind) -> &'static str {
 /// yet.
 pub const NO_FOLDER_YET: &str = "no folder yet";
 
+/// What `machines.list` says about a USB machine.
+struct UsbView {
+    pick: Result<Found, PlotterPick>,
+    needs_reset: bool,
+    tested: bool,
+}
+
 fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandError> {
     let jobs = s.jobs.jobs();
     // A session without the window never polls, so a USB machine is listed
@@ -72,20 +79,22 @@ fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandErr
                     .as_ref()
                     .and_then(|d| d.get(&m.id))
                     .map_or(m.needs_reset, |d| d.needs_reset);
-                Some((pick, marked && !sending, p.tested))
+                Some(UsbView {
+                    pick,
+                    needs_reset: marked && !sending,
+                    tested: p.tested,
+                })
             }
             _ => None,
         };
         let ready = match (kind, &usb) {
             (Some(MachineKind::File | MachineKind::Export), _) => machines::save_folder(m).is_ok(),
             (Some(MachineKind::Test), _) => true,
-            (_, Some((pick, needs_reset, _))) => pick.is_ok() && !needs_reset,
+            (_, Some(u)) => u.pick.is_ok() && !u.needs_reset,
             // An unknown profile cannot run.
             _ => false,
         };
-        let usb_field = |pick: fn(&(Result<Found, PlotterPick>, bool, bool)) -> Value| {
-            usb.as_ref().map_or(Value::Null, pick)
-        };
+        let usb_field = |pick: fn(&UsbView) -> Value| usb.as_ref().map_or(Value::Null, pick);
         let (save_mode, folder) = match (&m.saving(), saves) {
             (_, false) => (Value::Null, Value::Null),
             (SaveTo::Ask, true) => (json!("ask"), Value::Null),
@@ -104,15 +113,15 @@ fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandErr
             "kind": kind.map_or("unknown", kind_name),
             "profile_id": m.profile_id,
             "ready": ready,
-            "connected": usb_field(|u| json!(u.0.is_ok())),
-            "plotter": usb_field(|u| match u.0 {
+            "connected": usb_field(|u| json!(u.pick.is_ok())),
+            "plotter": usb_field(|u| match u.pick {
                 Ok(_) => Value::Null,
                 Err(PlotterPick::NotConnected) => json!("not found"),
                 Err(PlotterPick::SeveralConnected) => json!("several"),
                 Err(PlotterPick::WrongSerial) => json!("other serial"),
             }),
-            "needs_reset": usb_field(|u| json!(u.1)),
-            "tested": usb_field(|u| json!(u.2)),
+            "needs_reset": usb_field(|u| json!(u.needs_reset)),
+            "tested": usb_field(|u| json!(u.tested)),
             "save_mode": save_mode,
             "folder": folder,
             "queue": queue,
