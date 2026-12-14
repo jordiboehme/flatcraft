@@ -679,7 +679,7 @@ pub(crate) fn design_bottom(s: &mut Session) -> Option<f64> {
         doc.objects
             .iter()
             .zip(bounds)
-            .filter(|(o, _)| o.visible && !waiting.contains_key(&o.id))
+            .filter(|(o, _)| crate::roll::counts(o, &waiting))
             .filter_map(|(_, b)| b),
     )
 }

@@ -243,3 +243,30 @@ fn a_weed_box_margin_lengthens_the_roll() {
         used(&mut s)
     );
 }
+
+#[test]
+fn the_preview_image_is_as_long_as_the_used_roll() {
+    let d = dirs();
+    let mut s = roll_session(&d);
+    // A turned ellipse: the box of its turned frame reaches lower than
+    // what is cut, so a loose rule makes the image longer than the roll.
+    run(
+        &mut s,
+        "object.add_basic_shape",
+        json!({ "kind": "ellipse", "settings": { "width_mm": 80, "height_mm": 20 },
+                "center_mm": [150, 300], "rotation_deg": 45 }),
+    );
+    let used = used(&mut s);
+    let png = flatcraft_engine::preview::render_png(
+        &s,
+        flatcraft_engine::preview::PreviewKind::Canvas,
+        2000,
+    )
+    .unwrap();
+    let img = image::load_from_memory(&png).unwrap();
+    // The roll keeps its 5 mm inset, the image's long side is 2000 px.
+    let height_mm = used.y1 + 5.0;
+    let want_w = (304.8 * 2000.0 / height_mm).round() as u32;
+    assert_eq!(img.height(), 2000);
+    assert_eq!(img.width(), want_w, "used {used:?}");
+}

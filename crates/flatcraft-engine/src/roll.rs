@@ -46,6 +46,36 @@ pub fn design_bottom(bounds: impl IntoIterator<Item = Rect>) -> Option<f64> {
     bounds.into_iter().map(|b| b.y1).reduce(f64::max)
 }
 
+/// Whether object `o` makes the roll longer: it is shown, and it does not
+/// wait under a full Auto group (`waiting` is
+/// `Document::overflow_leaves`). Every measure of the design's end uses
+/// this rule with the box of what is cut, so the window, the plan and the
+/// preview image agree on the length.
+pub(crate) fn counts(
+    o: &flatcraft_core::document::Object,
+    waiting: &std::collections::BTreeMap<
+        flatcraft_core::document::ObjectId,
+        flatcraft_core::document::ObjectId,
+    >,
+) -> bool {
+    o.visible && !waiting.contains_key(&o.id)
+}
+
+/// The lowest point of what is cut of `doc` (see [`counts`]), with the
+/// knife `knife`. For a document outside a session.
+pub fn document_bottom(
+    doc: &flatcraft_core::document::Document,
+    knife: crate::cutgeom::Knife,
+) -> Option<f64> {
+    let waiting = doc.overflow_leaves();
+    design_bottom(
+        doc.objects
+            .iter()
+            .filter(|o| counts(o, &waiting))
+            .filter_map(|o| crate::commands::placed_bounds(o, knife)),
+    )
+}
+
 /// The roll of the active document, for the window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RollExtent {
