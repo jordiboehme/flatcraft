@@ -2059,6 +2059,10 @@ pub(crate) fn draw_mat(
     painter.rect_filled(rect, 0.0, t.bg);
     let mat_rgb = mat_rgb(snap);
     let contrast = rgb(contrast_colour(mat_rgb));
+    if let Some(r) = snap.roll {
+        draw_roll(painter, rect, view, r, mat_rgb, contrast);
+        return (mat_rgb, contrast);
+    }
     if let Some(m) = &snap.mat {
         painter.rect_filled(
             view.rect_to_screen(snap.mat_rect(m)),
@@ -2072,6 +2076,42 @@ pub(crate) fn draw_mat(
         }
     }
     (mat_rgb, contrast)
+}
+
+/// A roll: no printed grid. The part the design uses in the mat colour
+/// (its uncalibrated band around it in the margin colour), below it a
+/// faded strip one view high to show the roll goes on, and a dashed line
+/// where the cut ends.
+fn draw_roll(
+    painter: &egui::Painter,
+    rect: Rect,
+    view: &CanvasView,
+    r: flatcraft_engine::roll::RollExtent,
+    mat_rgb: [u8; 3],
+    contrast: Color32,
+) {
+    let margin = rgb(margin_colour(mat_rgb));
+    let inset = r.used.x0;
+    let sheet = kurbo::Rect::new(0.0, 0.0, r.width_mm, r.used.y1 + inset);
+    painter.rect_filled(view.rect_to_screen(sheet), 0.0, margin);
+    painter.rect_filled(view.rect_to_screen(r.used), 0.0, rgb(mat_rgb));
+    let view_mm = f64::from(rect.height() / view.px_per_mm.max(f32::EPSILON));
+    let end = (sheet.y1 + view_mm).min(r.limit.y1 + inset);
+    if end > sheet.y1 {
+        let strip = kurbo::Rect::new(0.0, sheet.y1, r.width_mm, end);
+        painter.rect_filled(view.rect_to_screen(strip), 0.0, margin.gamma_multiply(0.5));
+    }
+    let y = r.used.y1;
+    let pts = [
+        view.mm_to_screen(kurbo::Point::new(0.0, y)),
+        view.mm_to_screen(kurbo::Point::new(r.width_mm, y)),
+    ];
+    painter.extend(egui::Shape::dashed_line(
+        &pts,
+        Stroke::new(1.0, contrast),
+        6.0,
+        4.0,
+    ));
 }
 
 /// Where [`draw_objects`] draws.

@@ -7,6 +7,8 @@
 
 use kurbo::Rect;
 
+use crate::session::Session;
+
 /// Roll left below the lowest object, so the end of the design clears the
 /// rollers and the material can be cut off.
 pub const ROLL_FEED_OUT_MM: f64 = 10.0;
@@ -32,4 +34,43 @@ pub fn used_area(limit: Rect, design_bottom_mm: Option<f64>) -> Rect {
 /// The lowest point of `bounds`, `None` when there are none.
 pub fn design_bottom(bounds: impl IntoIterator<Item = Rect>) -> Option<f64> {
     bounds.into_iter().map(|b| b.y1).reduce(f64::max)
+}
+
+/// The roll of the active document, for the window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RollExtent {
+    /// The job's roll width.
+    pub width_mm: f64,
+    /// The widest roll the machine takes.
+    pub max_width_mm: f64,
+    /// The part of the roll the design uses (see [`used_area`]).
+    pub used: Rect,
+    /// How far it may grow: the roll width by the longest feed.
+    pub limit: Rect,
+}
+
+impl RollExtent {
+    /// How much of the roll the job uses, from its top edge: the end of
+    /// the used area.
+    pub fn used_length_mm(&self) -> f64 {
+        self.used.y1
+    }
+}
+
+/// The roll of the active document; `None` on a mat.
+pub fn extent(s: &mut Session) -> Option<RollExtent> {
+    if !crate::commands::on_roll(s) {
+        return None;
+    }
+    let limit = crate::commands::cutting_area(s).ok()?;
+    let used = crate::commands::used_area(s).ok()?;
+    let job = &s.doc().document.job;
+    let plotter = s.profiles.plotter(&job.plotter_id).ok()?;
+    let (media, _) = crate::commands::effective_media(&plotter, job).ok()?;
+    Some(RollExtent {
+        width_mm: limit.x1 + limit.x0,
+        max_width_mm: media.grid.width_mm,
+        used,
+        limit,
+    })
 }

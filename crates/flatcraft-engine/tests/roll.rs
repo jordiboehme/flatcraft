@@ -177,7 +177,7 @@ fn document_state_shows_the_roll() {
     let used = rect_of(&st["cutting_area_mm"]);
     let roll = &st["mat"]["roll"];
     assert!(
-        near(roll["used_length_mm"].as_f64().unwrap(), used.height()),
+        near(roll["used_length_mm"].as_f64().unwrap(), used.y1),
         "{st}"
     );
     assert_eq!(roll["max_width_mm"], 304.8, "{st}");

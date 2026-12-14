@@ -1722,8 +1722,10 @@ pub struct Snapshot {
     /// Everything that draws on the mat or picks a contrast colour from it
     /// reads this, never `Media::color`.
     pub mat_colour: [u8; 3],
-    /// The cutting area, in mm.
+    /// The cutting area, in mm: on a roll the part the design uses.
     pub area: Option<kurbo::Rect>,
+    /// The roll, when the media is one.
+    pub roll: Option<flatcraft_engine::roll::RollExtent>,
     /// Set when the document's mat is gone and the plotter's first mat is
     /// used instead.
     pub mat_warning: Option<String>,
@@ -2374,11 +2376,21 @@ impl Snapshot {
 /// Mat label and list of the Cut bar), not in a pill that cannot be fixed.
 pub fn mat_card(snap: &Snapshot) -> String {
     let card = super::inspector::job::MAT_CARD;
-    if snap.uncalibrated_mat() {
+    let mut card = if snap.uncalibrated_mat() {
         format!("{card} {UNCALIBRATED_NOTE}")
     } else {
         card.to_string()
+    };
+    if let Some(r) = snap.roll {
+        card.push(' ');
+        card.push_str(&roll_used_line(r.used_length_mm()));
     }
+    card
+}
+
+/// How much of the roll the job uses, in the Mat row's card.
+pub fn roll_used_line(len_mm: f64) -> String {
+    format!("Uses {} mm of the roll.", len_mm.round())
 }
 
 /// What an uncalibrated mat means, in the mat's card.
@@ -2491,6 +2503,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let mut snap = {
         let mut s = lock(&app.session);
         open = s.docs.iter().map(|d| d.id()).collect();
+        let roll = flatcraft_engine::roll::extent(&mut s);
         let st = s.doc();
         let doc_id = st.id();
         let job = st.document.job.clone();
@@ -2544,7 +2557,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         let area = shown_plotter
             .as_ref()
             .zip(effective.as_ref())
-            .and_then(|(p, (m, _))| p.cutting_area(&m.id));
+            .and_then(|(p, (m, _))| p.cutting_area(&m.id))
+            .map(|a| roll.map_or(a, |r| r.used));
         let (mat, mat_warning) = effective.unzip();
         let dark = ctx.global_style().visuals.dark_mode;
         let mat_colour = mat.as_ref().map_or_else(
@@ -2946,6 +2960,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             mat,
             mat_colour,
             area,
+            roll,
             mat_warning,
             profile_problem,
             auto_reload: s.prefs.auto_reload,
