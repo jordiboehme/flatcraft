@@ -212,10 +212,7 @@ fn no_media_is_refused_without_reset() {
         &mut Ctl::default(),
     )
     .unwrap_err();
-    assert_eq!(
-        e,
-        TransportError::Refused("The plotter has no material loaded. Load the material.".into())
-    );
+    assert_eq!(e, TransportError::Refused("Load the material.".into()));
     assert_eq!(r.log.writes(), vec![ESC_ENQ.to_vec()]);
 }
 
@@ -534,5 +531,59 @@ fn a_failed_write_is_logged_only_when_bytes_may_have_left() {
         outs(&bytes).len(),
         2,
         "a write that sent nothing is not logged"
+    );
+}
+
+#[test]
+fn a_status_question_cut_off_before_the_start_needs_a_reset() {
+    // The write of ESC 0x05 times out after the ESC: a lone ESC may be in
+    // the plotter. That is a failed write, never "no answer" (R13).
+    let (fake, log) = FakePlotter::new(vec![FakeEvent::FailWriteAfter {
+        bytes: 1,
+        kind: LinkError::Timeout,
+    }]);
+    let mut r = rig(fake, log);
+    let mut bytes = ByteLog::new();
+    let e = send(&mut r, &c12_job(3), &mut bytes, &mut Ctl::default()).unwrap_err();
+    assert!(matches!(e, TransportError::NeedsReset(_)), "{e:?}");
+    assert_eq!(*r.calls.lock().unwrap(), ["write"], "no read, no retry");
+    assert_eq!(r.log.writes(), vec![vec![0x1b]]);
+    assert_eq!(
+        outs(&bytes),
+        vec![ESC_ENQ.to_vec()],
+        "the question may have left"
+    );
+}
+
+#[test]
+fn a_status_question_cut_off_between_chunks_ends_the_job() {
+    let job = c4_job(60);
+    // The first chunk's length, from a clean run.
+    let mut clean = fake(vec![FakeEvent::status("0"); 4]);
+    send(&mut clean, &job, &mut ByteLog::new(), &mut Ctl::default()).unwrap();
+    let first = clean.log.writes()[1].len();
+
+    let (fake, log) = FakePlotter::new(vec![
+        FakeEvent::status("0"),
+        FakeEvent::FailWriteAfter {
+            bytes: 2 + first + 1,
+            kind: LinkError::Timeout,
+        },
+    ]);
+    let mut r = rig(fake, log);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::default()).unwrap_err();
+    assert!(matches!(e, TransportError::NeedsReset(_)), "{e:?}");
+    assert_eq!(
+        *r.calls.lock().unwrap(),
+        ["write", "read", "write", "write"],
+        "nothing after the cut-off question"
+    );
+    assert_eq!(r.log.writes().last().unwrap(), &vec![0x1b]);
+    // The driver itself ended the job (it was told of a cut-off write, not
+    // of a missing answer); the loop's guard did not have to step in.
+    assert!(
+        e.to_string()
+            .starts_with("The connection to the plotter failed while sending."),
+        "{e}"
     );
 }

@@ -315,7 +315,7 @@ These are FlatCraft's texts. The vectors check the kind of result only, so the b
 
 | Case | Text |
 |---|---|
-| `NoMedia` | The plotter has no material loaded. Load the material. |
+| `NoMedia` | Load the material. |
 | `NotReady` | The plotter is not ready. Check that the head is parked on the left. |
 | `NoAnswer` | The plotter did not answer, so nothing was sent. Check that it is switched on and connected, then try again. |
 | `Failed`, link error | The text of the link error, for example "The plotter is gone. Check the USB cable and the power switch, then connect again." |

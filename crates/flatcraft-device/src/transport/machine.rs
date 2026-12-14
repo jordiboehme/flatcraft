@@ -94,7 +94,7 @@ fn log_failed_write(log: &mut ByteLog, bytes: &[u8], e: &LinkError) {
 /// The text of a refusal for a person.
 fn refusal_text(r: Refusal) -> String {
     match r {
-        Refusal::NoMedia => "The plotter has no material loaded. Load the material.".into(),
+        Refusal::NoMedia => "Load the material.".into(),
         Refusal::NotReady(text) | Refusal::Failed(text) => text,
         Refusal::NoAnswer => "The plotter did not answer, so nothing was sent. Check that it is switched on and connected, then try again.".into(),
         Refusal::Stopped => "The job was stopped.".into(),
