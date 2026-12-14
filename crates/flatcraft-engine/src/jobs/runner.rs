@@ -357,6 +357,31 @@ impl Drop for WorkerGuard<'_> {
     }
 }
 
+/// The connection a job holds to its USB plotter, across its steps.
+/// Dropped on every way out of [`JobRunner::run`]: the link closes first
+/// (a USB plotter's mark is settled then), then the job no longer counts
+/// as sending (`JobRunner::sending_on`). Never dropped with the runner's
+/// state lock held.
+struct HeldLink<'a> {
+    runner: &'a JobRunner,
+    id: JobId,
+    link: Option<Box<dyn Transport + Send>>,
+}
+
+impl Drop for HeldLink<'_> {
+    fn drop(&mut self) {
+        drop(self.link.take());
+        let was = self
+            .runner
+            .lock()
+            .entry(self.id)
+            .map(|e| std::mem::replace(&mut e.holds_plotter, false));
+        if was == Some(true) {
+            self.runner.changed();
+        }
+    }
+}
+
 /// How a step ended, when not done.
 enum StepEnd {
     Stopped,
@@ -956,6 +981,17 @@ impl JobRunner {
             .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(f));
     }
 
+    /// Tests only: ends job `id` as cancelled whatever its state, as no
+    /// public call does for a job that ran a step. It reaches the early
+    /// exits of a worker (`run`), which must let go of the plotter too.
+    #[doc(hidden)]
+    pub fn force_cancel(&self, id: JobId) {
+        if let Some(e) = self.lock().entry(id) {
+            e.state = JobState::Cancelled;
+        }
+        self.changed();
+    }
+
     /// Tests only: `f` runs on a worker while it opens the folder of a
     /// file step, once the folder is checked and once it is opened.
     #[doc(hidden)]
@@ -1294,8 +1330,14 @@ impl JobRunner {
         let machine = self.machine(&job.machine);
         let mut end = JobEnd::Done;
         let mut ran = false;
-        // The connection to a USB plotter, held across the job's steps.
-        let mut held: Option<Box<dyn Transport + Send>> = None;
+        // The connection to a USB plotter, held across the job's steps. On
+        // every way out of here (an early return too) it is closed, and
+        // then the job no longer counts as sending.
+        let mut held = HeldLink {
+            runner: self,
+            id,
+            link: None,
+        };
         'steps: {
             // A job queued for a machine that was removed meanwhile (a send
             // that raced Manage machines) sends and writes nothing. The
@@ -1370,7 +1412,7 @@ impl JobRunner {
                 self.changed();
                 ran = true;
                 let sent = catch_unwind(AssertUnwindSafe(|| {
-                    self.send_step(id, job, i, machine.as_ref(), &mut held)
+                    self.send_step(id, job, i, machine.as_ref(), &mut held.link)
                 }))
                 .unwrap_or_else(|_| {
                     Err(StepEnd::Failed(
@@ -1379,7 +1421,7 @@ impl JobRunner {
                 });
                 let mut g = self.lock();
                 let Some(e) = g.entry(id) else { return };
-                e.holds_plotter = held.is_some();
+                e.holds_plotter = held.link.is_some();
                 match sent {
                     Ok((files, end_confirmed)) => {
                         e.steps[i].1 = StepState::Done;
@@ -1407,9 +1449,6 @@ impl JobRunner {
         // The job is over: the connection closes before it is shown as
         // ended (a USB plotter's mark is settled then).
         drop(held);
-        if let Some(e) = self.lock().entry(id) {
-            e.holds_plotter = false;
-        }
         if let JobEnd::Failed { reason } = &end
             && knife
         {

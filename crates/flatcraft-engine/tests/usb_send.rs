@@ -1736,3 +1736,36 @@ fn the_check_between_the_steps_of_a_usb_job_says_to_keep_the_plotter_on() {
     assert!(!STAY_ON.contains('\u{2014}'));
     r.s.jobs.stop(id);
 }
+
+#[test]
+fn an_early_exit_between_the_steps_lets_go_of_the_plotter() {
+    // A job that ends by an early exit of the worker (here: cancelled while
+    // it waits between its steps) closes its connection and is no longer
+    // "sending" (M7).
+    let mut r = rig_with(Setup {
+        plotters: vec![(plotter(PORT, Some(SERIAL)), ready_for(2))],
+        ..Setup::default()
+    });
+    two_steps(&mut r);
+    let id = r.send(Origin::User);
+    r.waiting(id);
+    r.s.jobs.start(id, Origin::User, false).unwrap();
+    loop {
+        match r.s.jobs.wait_settled(id).unwrap().state {
+            JobState::Waiting(c) if c.step_index == 1 => break,
+            s if s.is_active() => std::thread::yield_now(),
+            s => panic!("ended: {s:?}"),
+        }
+    }
+    assert!(r.s.jobs.sending_on(&r.machine), "it holds the plotter");
+    r.s.jobs.force_cancel(id);
+    let start = std::time::Instant::now();
+    while !sending_lock_free(r.config.path(), &r.machine) || r.s.jobs.sending_on(&r.machine) {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "still sending: no hidden reset for good"
+        );
+        std::thread::yield_now();
+    }
+    assert!(!r.marked_on_disk(), "step 1 ended cleanly");
+}
