@@ -254,7 +254,10 @@ Further rules, all FlatCraft rule:
 - A `next()` while a status question is still open (the loop called neither `reply` nor `link_failed`) is
   a loop error: `Refused(Failed(text))`. In the wait after `H` it is `Done` (section 7). A `stop()` held
   during that question wins over the loop error: `Refused(Stopped)`, or `Done` after `H`. Nothing more is
-  written either way.
+  written either way. No vector pins these loop-error rules, because the reference loop never makes a
+  loop error. A driver must keep them all the same. FlatCraft's unit tests for them are
+  `a_step_asked_while_a_question_is_open_is_a_loop_error`, `a_held_stop_wins_over_a_loop_error` and
+  `a_loop_error_in_the_wait_after_home_is_done` in `crates/flatcraft-device/src/driver/gpgl.rs`.
 - After `Stopped` or `Failed` with job bytes sent, the plotter still cuts what is in its buffer, so the knife
   may move on for a moment. FlatCraft marks the machine "needs a reset" and sends nothing more to it, not
   even `ESC 0x05`, until the person turned it off and on (D). That mark lives outside the driver; the

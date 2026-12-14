@@ -565,8 +565,9 @@ mod tests {
                 b"FN0", b"TB50,0", b"J1", b"FE0,1", b"FF0,0,1", b"FY0", b"L0",
             ]
         } else {
+            // The whole fixed Cameo12 list; its only lift form is FE0,0 (gpgl.md sections 3 and 9).
             vec![
-                b"FN0", b"TB50,0", b"FY0", b"FY1", b"L0", b"FE0,0", b"FF0,0,0",
+                b"FN0", b"TB50,0", b"TB50,1", b"FY0", b"FY1", b"L0", b"FE0,0", b"FF0,0,0", b"FG",
             ]
         };
         if dialect == GpglDialect::Cameo4Plus {
@@ -589,6 +590,9 @@ mod tests {
                 .boxed(),
             (coord(), coord())
                 .prop_map(|(y, x)| format!("Z{y},{x}").into_bytes())
+                .boxed(),
+            (coord(), coord())
+                .prop_map(|(y, x)| format!("\\{y},{x}").into_bytes())
                 .boxed(),
             prop::collection::vec((coord(), coord()), 1..17)
                 .prop_map(|pts| {

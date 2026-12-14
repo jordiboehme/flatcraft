@@ -279,6 +279,13 @@ mod tests {
     }
 
     #[test]
+    fn bare_tg_j_and_tj_are_unknown() {
+        for raw in [&b"TG\x03"[..], b"J\x03", b"TJ\x03"] {
+            assert_eq!(decode(raw)[0].meaning, "unknown", "{raw:?}");
+        }
+    }
+
+    #[test]
     fn known_commands_are_explained() {
         let d = decode(b"FC0\x03TB50,1\x03Z6096,6096\x03D1,2,3,4\x03TB71\x03FG\x03");
         let m: Vec<&str> = d.iter().map(|c| c.meaning.as_str()).collect();

@@ -786,6 +786,20 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_error_in_the_wait_after_home_is_done() {
+        // driving.md section 8: a next() while the end question is open is Done (R12).
+        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        d.next();
+        d.reply("0");
+        assert!(matches!(d.next(), Step::Write(_)));
+        assert_eq!(d.next(), Step::AskStatus);
+        assert_eq!(d.next(), Step::Done);
+        assert_eq!(d.next(), Step::Done);
+        assert!(!d.end_confirmed());
+        assert!(!d.needs_reset());
+    }
+
+    #[test]
     fn needs_reset_follows_r11() {
         // Refusals before any byte of the job, and no failed write: no reset.
         for text in ["2", "1", "    0"] {

@@ -96,3 +96,10 @@ and compares `writes`, `waited_ms`, `result`, `bytes_out`, `needs_reset` and `en
   times over, never `Write` and never `AskStatus`. The scripted plotter drops writes after a failure, so
   this check is made on the steps, not on the recorded writes.
 - When `result` is `done`, the job writes joined (all writes but the status questions) are the job, exactly.
+
+The vector format cannot express a loop error (a `next()` while a status question is still open), because
+the reference loop never makes one. So no vector pins the loop-error rules of `driving.md` section 8: a
+loop error is `Refused(Failed)`, `Done` in the wait after `H`, and a stop held during that question wins
+over it. A driver must keep these rules all the same. FlatCraft pins them with the unit tests
+`a_step_asked_while_a_question_is_open_is_a_loop_error`, `a_held_stop_wins_over_a_loop_error` and
+`a_loop_error_in_the_wait_after_home_is_done` in `crates/flatcraft-device/src/driver/gpgl.rs`.
