@@ -101,6 +101,8 @@ pub trait Finder: Send + Sync {
 
 /// Reads one reply: the text before the first ETX, spaces kept.
 /// Bytes after that ETX stay in `pending` for the next call.
+/// A read of 0 bytes counts as `Timeout`, so a link that keeps returning
+/// nothing cannot hold the caller forever.
 pub fn read_reply(
     link: &mut dyn Link,
     pending: &mut Vec<u8>,
@@ -114,6 +116,9 @@ pub fn read_reply(
             return Ok(text);
         }
         let n = link.read(&mut scratch, timeout)?;
+        if n == 0 {
+            return Err(LinkError::Timeout);
+        }
         pending.extend_from_slice(&scratch[..n]);
     }
 }

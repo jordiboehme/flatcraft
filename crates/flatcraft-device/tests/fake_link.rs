@@ -167,3 +167,40 @@ fn the_finder_lists_and_opens_fakes() {
         Err(LinkError::NothingSent(_))
     ));
 }
+
+#[test]
+fn a_read_of_zero_bytes_is_a_timeout() {
+    let mut link = Chunks::new(&[b"", b"", b"0\x03"]);
+    let mut pending = Vec::new();
+    assert_eq!(
+        read_reply(&mut link, &mut pending, T),
+        Err(LinkError::Timeout)
+    );
+}
+
+#[test]
+fn a_write_longer_than_max_write_sends_nothing() {
+    let (fake, log) = FakePlotter::new(vec![FakeEvent::status("0")]);
+    let mut fake = fake.with_max_write(4);
+    assert_eq!(fake.info().max_write, 4);
+    assert!(matches!(
+        fake.write(b"abcde", T),
+        Err(LinkError::NothingSent(_))
+    ));
+    assert!(log.writes().is_empty());
+    // The link stays usable: the refused write never reached the plotter.
+    fake.write(b"abcd", T).unwrap();
+    assert_eq!(log.written(), b"abcd");
+}
+
+#[test]
+fn a_send_only_fake_cannot_read() {
+    let (fake, _log) = FakePlotter::new(vec![FakeEvent::status("0")]);
+    let mut fake = fake.with_can_read(false);
+    assert!(!fake.info().can_read);
+    fake.write(b"\x1b\x05", T).unwrap();
+    assert!(matches!(
+        fake.read(&mut [0u8; 4], T),
+        Err(LinkError::NothingSent(_))
+    ));
+}

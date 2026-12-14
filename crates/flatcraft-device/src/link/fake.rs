@@ -112,12 +112,32 @@ impl FakePlotter {
         self.info = info;
         self
     }
+
+    /// The most bytes one write may carry; a longer write fails with
+    /// `NothingSent` and is not recorded.
+    pub fn with_max_write(mut self, max_write: usize) -> Self {
+        self.info.max_write = max_write;
+        self
+    }
+
+    /// Whether replies can be read; when not, every read fails with `NothingSent`.
+    pub fn with_can_read(mut self, can_read: bool) -> Self {
+        self.info.can_read = can_read;
+        self
+    }
 }
 
 impl Link for FakePlotter {
     fn write(&mut self, bytes: &[u8], _timeout: Duration) -> Result<(), LinkError> {
         if self.log.0.lock().unwrap().gone {
             return Err(LinkError::Gone);
+        }
+        if bytes.len() > self.info.max_write {
+            return Err(LinkError::NothingSent(format!(
+                "A write of {} bytes is longer than the {} bytes this link takes.",
+                bytes.len(),
+                self.info.max_write
+            )));
         }
         if let Some(hook) = self.hook.as_mut() {
             hook(bytes);
@@ -154,6 +174,11 @@ impl Link for FakePlotter {
     fn read(&mut self, buf: &mut [u8], _timeout: Duration) -> Result<usize, LinkError> {
         if self.log.0.lock().unwrap().gone {
             return Err(LinkError::Gone);
+        }
+        if !self.info.can_read {
+            return Err(LinkError::NothingSent(
+                "This link cannot read replies.".into(),
+            ));
         }
         if self.out.is_empty() {
             return Err(LinkError::Timeout);
