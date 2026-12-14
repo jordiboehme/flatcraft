@@ -313,3 +313,20 @@ fn unplug_pulls_the_cable_between_jobs() {
     assert_eq!(fake.read(&mut [0u8; 4], T), Err(LinkError::Gone));
     assert_eq!(log.written(), b"H\x03");
 }
+
+#[test]
+fn unused_events_reports_a_failure_as_it_was_configured() {
+    let gone_as_fail = FakeEvent::FailWriteAfter {
+        bytes: 9,
+        kind: LinkError::Gone,
+    };
+    let (fake, _log) = FakePlotter::new(vec![gone_as_fail.clone()]);
+    assert_eq!(fake.unused_events(), vec![gone_as_fail]);
+    // A failure that fired is not listed.
+    let (mut fake, _log) = FakePlotter::new(vec![FakeEvent::FailWriteAfter {
+        bytes: 1,
+        kind: LinkError::Gone,
+    }]);
+    assert_eq!(fake.write(b"ab", T), Err(LinkError::Gone));
+    assert!(fake.unused_events().is_empty());
+}

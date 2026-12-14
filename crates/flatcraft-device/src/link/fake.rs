@@ -72,8 +72,9 @@ pub struct FakePlotter {
     info: LinkInfo,
     /// Status answers and no-replies, in order.
     answers: VecDeque<Option<String>>,
-    /// The failure that counts (the first in the script), until it fires.
-    failure: Option<(usize, LinkError)>,
+    /// The failure that counts (the first in the script), until it fires,
+    /// with the event as it was scripted.
+    failure: Option<(usize, LinkError, FakeEvent)>,
     /// Later failure events: they never fire.
     ignored: Vec<FakeEvent>,
     out: VecDeque<u8>,
@@ -95,8 +96,12 @@ impl FakePlotter {
                 {
                     ignored.push(ev);
                 }
-                FakeEvent::FailWriteAfter { bytes, kind } => failure = Some((bytes, kind)),
-                FakeEvent::GoneAfter { bytes } => failure = Some((bytes, LinkError::Gone)),
+                FakeEvent::FailWriteAfter { bytes, ref kind } => {
+                    failure = Some((bytes, kind.clone(), ev.clone()));
+                }
+                FakeEvent::GoneAfter { bytes } => {
+                    failure = Some((bytes, LinkError::Gone, ev.clone()));
+                }
             }
         }
         let log = FakeLog::default();
@@ -124,9 +129,10 @@ impl FakePlotter {
         self
     }
 
-    /// The script entries that were never used: status answers and
-    /// no-replies nobody asked for, a failure that never fired, and the
-    /// failure events after the first.
+    /// The script entries that were never used, as they were scripted: status
+    /// answers and no-replies nobody asked for, a failure that never fired,
+    /// and the failure events after the first. A failure that fired is not
+    /// listed.
     pub fn unused_events(&self) -> Vec<FakeEvent> {
         let mut left: Vec<FakeEvent> = self
             .answers
@@ -136,14 +142,8 @@ impl FakePlotter {
                 None => FakeEvent::NoReply,
             })
             .collect();
-        if let Some((bytes, kind)) = &self.failure {
-            left.push(match kind {
-                LinkError::Gone => FakeEvent::GoneAfter { bytes: *bytes },
-                kind => FakeEvent::FailWriteAfter {
-                    bytes: *bytes,
-                    kind: kind.clone(),
-                },
-            });
+        if let Some((_, _, event)) = &self.failure {
+            left.push(event.clone());
         }
         left.extend(self.ignored.iter().cloned());
         left
@@ -186,7 +186,7 @@ impl Link for FakePlotter {
         let mut st = self.log.0.lock().unwrap();
         let mut take = bytes.len();
         let mut failed = None;
-        if let Some((limit, kind)) = &self.failure
+        if let Some((limit, kind, _)) = &self.failure
             && st.total + bytes.len() > *limit
         {
             take = limit.saturating_sub(st.total);
