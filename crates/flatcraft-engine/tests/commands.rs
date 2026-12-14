@@ -4246,3 +4246,24 @@ fn machines_set_folder_refuses_an_always_ask_machine() {
         flatcraft_engine::machines::SaveTo::Ask
     );
 }
+
+#[test]
+fn job_send_description_has_no_coming_soon() {
+    for id in ["job.send", "machines.list", "jobs.pause"] {
+        let d = registry::get(id).unwrap().description();
+        assert!(!d.contains("coming soon"), "{id}");
+        assert!(!d.contains("not there yet"), "{id}");
+    }
+    let send = registry::get("job.send").unwrap().description();
+    for part in [
+        "Allow agents to start cuts",
+        "cannot clear",
+        "Pause is not offered on a USB plotter",
+    ] {
+        assert!(send.contains(part), "job.send says: {part}");
+    }
+    let list = registry::get("machines.list").unwrap().description();
+    for part in ["connected", "needs_reset", "tested", "cannot clear"] {
+        assert!(list.contains(part), "machines.list says: {part}");
+    }
+}

@@ -27,6 +27,18 @@ pub const NO_FOLDER_YET: &str = "no folder yet";
 
 fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandError> {
     let jobs = s.jobs.jobs();
+    // A headless session never polls, so a USB machine is listed against a
+    // fresh listing taken now (one USB enumeration, no open, no write). A
+    // failed listing leaves the last one in place.
+    if s.machines.list.iter().any(|m| {
+        s.profiles
+            .plotter(&m.profile_id)
+            .is_ok_and(|p| machines::kind(&p) == MachineKind::Usb)
+    }) {
+        let finder = crate::devices::lock(&s.devices).finder();
+        let listing = finder.try_find();
+        crate::devices::lock(&s.devices).take_listing(listing);
+    }
     let mut list = Vec::new();
     for m in &s.machines.list {
         let profile = s.profiles.plotter(&m.profile_id).ok();
@@ -37,12 +49,25 @@ fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandErr
             continue;
         }
         let saves = matches!(kind, Some(MachineKind::File | MachineKind::Export));
-        let ready = match kind {
-            Some(MachineKind::File | MachineKind::Export) => machines::save_folder(m).is_ok(),
-            Some(MachineKind::Test) => true,
-            // USB cutting is not there yet; an unknown profile cannot run.
-            Some(MachineKind::Usb) | None => false,
+        // The window's rule (`shows_reset`): while a job of the machine is
+        // being sent, the mark on disk is the job's own safety net.
+        let sending = s.jobs.sending_on(&m.id);
+        let usb = match (&profile, kind) {
+            (Some(p), Some(MachineKind::Usb)) => {
+                let connected = crate::devices::lock(&s.devices).plotter_for(m, p).is_ok();
+                Some((connected, m.needs_reset && !sending, p.tested))
+            }
+            _ => None,
         };
+        let ready = match (kind, usb) {
+            (Some(MachineKind::File | MachineKind::Export), _) => machines::save_folder(m).is_ok(),
+            (Some(MachineKind::Test), _) => true,
+            (_, Some((connected, needs_reset, _))) => connected && !needs_reset,
+            // An unknown profile cannot run.
+            _ => false,
+        };
+        let usb_field =
+            |pick: fn((bool, bool, bool)) -> bool| usb.map_or(Value::Null, |u| json!(pick(u)));
         let (save_mode, folder) = match (&m.saving(), saves) {
             (_, false) => (Value::Null, Value::Null),
             (SaveTo::Ask, true) => (json!("ask"), Value::Null),
@@ -61,6 +86,9 @@ fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandErr
             "kind": kind.map_or("unknown", kind_name),
             "profile_id": m.profile_id,
             "ready": ready,
+            "connected": usb_field(|u| u.0),
+            "needs_reset": usb_field(|u| u.1),
+            "tested": usb_field(|u| u.2),
             "save_mode": save_mode,
             "folder": folder,
             "queue": queue,
@@ -76,7 +104,7 @@ command!(
     mutates: false,
     params: NoParams,
     run: run_list,
-    description: "The machines jobs are sent to (job.send machine_id). The person adds and removes machines in the window; an agent may only set the folder of a file machine that remembers its folder (machines.set_folder). Returns {machines: [{id, name, kind (usb: a plotter over USB; file: plotter commands written to a file; export: an SVG or DXF file for other cutting software; test: the developer's test machine, listed only while the developer preference is on; unknown: its plotter preset is missing), profile_id (its plotter preset, see profiles.get), ready (a job sent now runs without a folder from you: a file or export machine whose remembered folder exists, the test machine; USB cutting is not there yet), save_mode (file and export machines: \"remember\", it saves into the folder used last, or \"ask\", it asks where to save each file; null for the others), folder (file and export machines that remember: the folder, which may no longer exist, or \"no folder yet\"; null otherwise; set one the person gave you with machines.set_folder), queue (its jobs that are not finished)}]}.",
+    description: "The machines jobs are sent to (job.send machine_id). The person adds and removes machines in the window; an agent may only set the folder of a file machine that remembers its folder (machines.set_folder). Returns {machines: [{id, name, kind (usb: a plotter over USB; file: plotter commands written to a file; export: an SVG or DXF file for other cutting software; test: the developer's test machine, listed only while the developer preference is on; unknown: its plotter preset is missing), profile_id (its plotter preset, see profiles.get), ready (a job sent now can run with nothing from you but the start check: a file or export machine whose remembered folder exists, the test machine, a USB plotter that is connected and does not need a reset), connected (usb: the plotter of this machine is plugged in and switched on, by a listing taken at this call; null for the others), needs_reset (usb: a job was stopped or broke off, so FlatCraft sends nothing more to that plotter until the person has switched it off and on. An agent cannot clear this and cannot point the machine at another plotter; only the person can. null for the others), tested (usb: false means the plotter model says \"Untested\": nobody has cut with it yet, so suggest a test cut first; true: it was tested on hardware; null for the others), save_mode (file and export machines: \"remember\", it saves into the folder used last, or \"ask\", it asks where to save each file; null for the others), folder (file and export machines that remember: the folder, which may no longer exist, or \"no folder yet\"; null otherwise; set one the person gave you with machines.set_folder), queue (its jobs that are not finished)}]}.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

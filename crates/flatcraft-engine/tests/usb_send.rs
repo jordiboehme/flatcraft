@@ -1103,6 +1103,10 @@ fn the_mark_holds_between_steps() {
     }
     assert!(r.marked_on_disk());
     assert!(r.s.jobs.sending_on(&r.machine), "it holds the plotter");
+    // The mark is the job's own safety net, not a reset to ask for.
+    let m = listed(&mut r);
+    assert_eq!(m["needs_reset"], false);
+    assert_eq!(m["ready"], true);
     // Away and back meanwhile does not clear it.
     r.s.poll_devices();
     r.finder.unplug(PORT);
@@ -1261,4 +1265,70 @@ fn a_panic_in_the_send_lets_go_of_the_plotter() {
         JobState::Done,
         "the hold was let go"
     );
+}
+
+/// The USB machine of `machines.list`.
+fn listed(r: &mut Rig) -> Value {
+    let list = run(&mut r.s, "machines.list", json!({}));
+    list["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == json!(r.machine))
+        .cloned()
+        .unwrap()
+}
+
+#[test]
+fn machines_list_shows_a_usb_plotter() {
+    let mut r = rig();
+    // No poll ran: the list takes its own listing.
+    let m = listed(&mut r);
+    assert_eq!(m["kind"], "usb");
+    assert_eq!(m["connected"], true);
+    assert_eq!(m["needs_reset"], false);
+    assert_eq!(m["tested"], true);
+    assert_eq!(m["ready"], true);
+    // Unplugged: the next call sees it.
+    r.finder.unplug(PORT);
+    let m = listed(&mut r);
+    assert_eq!(m["connected"], false);
+    assert_eq!(m["ready"], false);
+    r.finder.plug_in(PORT);
+    assert_eq!(listed(&mut r)["ready"], true);
+    // The other machines keep their shape and get null.
+    let all = run(&mut r.s, "machines.list", json!({}));
+    let file = all["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["kind"] == "file")
+        .unwrap();
+    assert!(file["connected"].is_null() && file["needs_reset"].is_null());
+    assert!(file["tested"].is_null());
+    assert!(r.finder.opens().is_empty(), "listing opens nothing");
+}
+
+#[test]
+fn machines_list_marks_an_untested_model() {
+    let mut r = rig_with(Setup {
+        preset: "silhouette-portrait-1",
+        plotters: vec![],
+        ..Setup::default()
+    });
+    let m = listed(&mut r);
+    assert_eq!(m["tested"], false);
+    assert_eq!(m["connected"], false);
+}
+
+#[test]
+fn ready_is_false_for_a_marked_machine() {
+    let mut r = rig_with(Setup {
+        marked: true,
+        ..Setup::default()
+    });
+    let m = listed(&mut r);
+    assert_eq!(m["connected"], true);
+    assert_eq!(m["needs_reset"], true);
+    assert_eq!(m["ready"], false);
 }
