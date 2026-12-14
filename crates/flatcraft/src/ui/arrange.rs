@@ -443,7 +443,7 @@ impl PlanKey {
             keys,
             objects,
             chosen,
-            area: snap.area?,
+            area: snap.placement_area()?,
             spacing_mm,
             allow_turning,
         })

@@ -31,6 +31,16 @@ pub fn used_area(limit: Rect, design_bottom_mm: Option<f64>) -> Rect {
     )
 }
 
+/// How far a weed box reaches below the design: the largest box margin of
+/// the steps with a weed box, 0 without one.
+pub fn weed_reach(job: &flatcraft_core::document::JobSettings) -> f64 {
+    job.steps
+        .iter()
+        .filter(|s| s.weed.weed_box)
+        .map(|s| s.weed.margin_mm)
+        .fold(0.0, f64::max)
+}
+
 /// The lowest point of `bounds`, `None` when there are none.
 pub fn design_bottom(bounds: impl IntoIterator<Item = Rect>) -> Option<f64> {
     bounds.into_iter().map(|b| b.y1).reduce(f64::max)

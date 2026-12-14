@@ -639,7 +639,33 @@ pub(crate) fn used_area(s: &mut Session) -> Result<Rect, CommandError> {
     if !on_roll(s) {
         return Ok(limit);
     }
-    Ok(crate::roll::used_area(limit, design_bottom(s)))
+    let reach = crate::roll::weed_reach(&s.doc().document.job);
+    Ok(crate::roll::used_area(
+        limit,
+        design_bottom(s).map(|b| b + reach),
+    ))
+}
+
+/// On a roll, moves object `id` down so its top is not above the roll's
+/// top edge: something new centred on a short used length can be taller
+/// than it.
+pub(crate) fn onto_roll(s: &mut Session, id: ObjectId) {
+    if !on_roll(s) {
+        return;
+    }
+    let Ok(limit) = cutting_area(s) else {
+        return;
+    };
+    let knife = knife_of(s);
+    let doc = &mut s.doc_mut().document;
+    let Some(o) = doc.objects.iter_mut().find(|o| o.id == id) else {
+        return;
+    };
+    if let Some(b) = placed_bounds(o, knife)
+        && b.y0 < limit.y0
+    {
+        translate(o, Vec2::new(0.0, limit.y0 - b.y0));
+    }
 }
 
 /// The lowest point of the visible objects that are cut or drawn (not the

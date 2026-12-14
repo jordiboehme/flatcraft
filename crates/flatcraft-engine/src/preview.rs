@@ -308,7 +308,8 @@ fn shown_media(
             .affine(o.local_bounds)
             .transform_rect_bbox(o.local_bounds)
     }));
-    let used = crate::roll::used_area(limit, bottom);
+    let reach = crate::roll::weed_reach(&doc.job);
+    let used = crate::roll::used_area(limit, bottom.map(|b| b + reach));
     // The roll keeps its inset on every side.
     m.grid.width_mm = used.x1 + limit.x0;
     m.grid.height_mm = used.y1 + limit.y0;

@@ -3101,7 +3101,7 @@ fn cut_canvas(
     }
     if st.fit_pending {
         if let Some(m) = &snap.mat {
-            st.view = CanvasView::fit(snap.mat_rect(m), canvas::fit_rect(rect));
+            st.view = CanvasView::fit(snap.view_rect(m), canvas::fit_rect(rect));
         }
         st.fit_pending = false;
     }

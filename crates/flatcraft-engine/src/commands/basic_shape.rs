@@ -250,6 +250,7 @@ fn run_add(s: &mut Session, p: AddBasicShapeParams, _: Origin) -> Result<Value, 
             None => crate::steps::active(doc),
         }
     };
+    let centred = p.center_mm.is_none() && (p.x_mm.is_none() || p.y_mm.is_none());
     let centre = match (p.center_mm, p.x_mm, p.y_mm) {
         (Some([x, y]), _, _) => Point::new(x, y),
         // Left out, a side is centred in the cutting area.
@@ -272,6 +273,9 @@ fn run_add(s: &mut Session, p: AddBasicShapeParams, _: Origin) -> Result<Value, 
         translate(&mut o, Vec2::new(dx, dy));
     }
     doc.objects.push(o);
+    if centred {
+        super::onto_roll(s, id);
+    }
     let st = s.doc_mut();
     st.selection.clear();
     st.selection.insert(id);

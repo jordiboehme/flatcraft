@@ -114,3 +114,31 @@ fn a_roll_draws_an_end_line_and_no_grid() {
     let at_100 = view.mm_to_screen(kurbo::Point::new(0.0, 100.0)).y;
     assert_eq!(segments_at(&h, at_100, x0, x1), 0);
 }
+
+fn snap(h: &mut AppHarness) -> flatcraft::ui::prepare::Snapshot {
+    let ctx = h.ctx.clone();
+    flatcraft::ui::prepare::snapshot(app_mut(h), &ctx)
+}
+
+#[test]
+fn arranging_on_a_roll_may_use_the_whole_roll() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = window(&dir, "no-mat");
+    let sn = snap(&mut h);
+    assert!((sn.placement_area().unwrap().y1 - 2995.0).abs() < 1e-6);
+    assert!((sn.area.unwrap().y1 - 422.0).abs() < 1e-6);
+}
+
+#[test]
+fn fit_shows_the_used_roll() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = window(&dir, "no-mat");
+    let sn = snap(&mut h);
+    let r = sn.view_rect(sn.mat.as_ref().unwrap());
+    assert!((r.y1 - 427.0).abs() < 1e-6, "{r:?}");
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = window(&dir, "mat-12x12");
+    let sn = snap(&mut h);
+    let m = sn.mat.clone().unwrap();
+    assert_eq!(sn.view_rect(&m), sn.mat_rect(&m));
+}

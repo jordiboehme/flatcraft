@@ -1540,7 +1540,7 @@ pub fn show(
     }
     if st.fit_pending {
         if let Some(m) = &snap.mat {
-            st.view = CanvasView::fit(snap.mat_rect(m), fit_rect(rect));
+            st.view = CanvasView::fit(snap.view_rect(m), fit_rect(rect));
         }
         st.fit_pending = false;
     }

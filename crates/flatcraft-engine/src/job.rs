@@ -1677,7 +1677,8 @@ pub(crate) fn plan_area(
             .filter(|o| o.visible && o.overflow_of.is_none())
             .filter_map(|o| crate::report::object_bounds(input, o)),
     );
-    Ok(crate::roll::used_area(limit, bottom))
+    let reach = crate::roll::weed_reach(&input.job);
+    Ok(crate::roll::used_area(limit, bottom.map(|b| b + reach)))
 }
 
 pub(crate) fn build_planned(input: &JobInput, units: PlanUnits) -> Result<JobResult, BuildFailure> {

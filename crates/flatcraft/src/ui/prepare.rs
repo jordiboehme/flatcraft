@@ -1982,6 +1982,21 @@ impl Snapshot {
         media_rect(m)
     }
 
+    /// What Fit shows: the mat, or on a roll the part the design uses with
+    /// the roll's band around it.
+    pub fn view_rect(&self, m: &Media) -> kurbo::Rect {
+        match self.roll {
+            Some(r) => kurbo::Rect::new(0.0, 0.0, r.width_mm, r.used.y1 + r.used.y0),
+            None => self.mat_rect(m),
+        }
+    }
+
+    /// Where Arrange and Place beside may put things: the cutting area, and
+    /// on a roll as far down as the machine feeds (the engine's own rule).
+    pub fn placement_area(&self) -> Option<kurbo::Rect> {
+        self.roll.map(|r| r.limit).or(self.area)
+    }
+
     pub fn selected(&self) -> impl Iterator<Item = &ObjView> {
         self.objects
             .iter()

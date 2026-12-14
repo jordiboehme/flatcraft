@@ -407,6 +407,9 @@ fn run_paste_data(s: &mut Session, p: PasteDataParams, _: Origin) -> Result<Valu
     };
     if let Some((target, anchor)) = target {
         place_block(s, id, target, anchor)?;
+        if at.is_none() {
+            super::onto_roll(s, id);
+        }
     } else if let (None, Some(origin)) = (at, origin) {
         place_page(s, id, origin)?;
     }

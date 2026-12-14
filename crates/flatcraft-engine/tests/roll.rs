@@ -191,3 +191,55 @@ fn document_state_shows_the_roll() {
     assert!(st["mat"].get("roll").is_none(), "{st}");
     assert_eq!(st["cutting_area_mm"], st["limit_area_mm"]);
 }
+
+// ---------------------------------------------------------------- review fixes
+
+#[test]
+fn a_hidden_object_below_the_design_is_not_outside() {
+    let d = dirs();
+    let mut s = roll_session(&d);
+    square_at(&mut s, 50.0, 100.0);
+    let low = square_at(&mut s, 50.0, 400.0);
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [low], "visible": false }),
+    );
+    let r = run(&mut s, "document.check", json!({}));
+    let outside = r["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["code"] == "outside_area");
+    assert!(!outside, "{r}");
+}
+
+#[test]
+fn a_tall_new_shape_starts_inside_an_empty_roll() {
+    let d = dirs();
+    let mut s = roll_session(&d);
+    let v = run(
+        &mut s,
+        "object.add_basic_shape",
+        json!({ "kind": "rectangle", "settings": { "width_mm": 30, "height_mm": 120 } }),
+    );
+    let b = rect_of(&v["bounds_mm"]);
+    assert!(b.y0 >= 5.0 - 1e-6, "{b:?}");
+}
+
+#[test]
+fn a_weed_box_margin_lengthens_the_roll() {
+    let d = dirs();
+    let mut s = roll_session(&d);
+    square_at(&mut s, 50.0, 100.0);
+    run(
+        &mut s,
+        "job.set_weeding",
+        json!({ "box": true, "margin_mm": 30.0 }),
+    );
+    assert!(
+        near(used(&mut s).y1, 120.0 + 30.0 + 10.0),
+        "{:?}",
+        used(&mut s)
+    );
+}
