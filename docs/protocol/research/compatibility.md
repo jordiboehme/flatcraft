@@ -1,9 +1,9 @@
 # Cutter compatibility list
 
 Research summary, 2026-12-14. One row per machine (or per series that shares one entry), taken from
-the six research notes in this folder and FlatCraft's File Output presets
-(`crates/flatcraft-device/presets/*.toml`). Nothing here is confirmed on hardware by FlatCraft
-yet; `docs/protocol/gpgl.md` (Cameo 2) is the baseline FlatCraft emits today. Sources and confidence marks are in the linked notes; this list only
+the six research notes in this folder and FlatCraft's machine presets
+(`crates/flatcraft-device/presets/*.toml`). Apart from the Cameo 2, nothing here is confirmed on
+hardware by FlatCraft yet; `docs/protocol/gpgl.md` (Cameo 2) is the baseline FlatCraft emits today. Sources and confidence marks are in the linked notes; this list only
 summarises them.
 
 ## What the columns mean
@@ -14,7 +14,9 @@ is not counted as driven by FlatCraft.
 **Today** - how the machine gets a FlatCraft design now:
 
 - **direct (File Output)**: FlatCraft writes the plotter's own commands (Silhouette Cameo 2: a
-  `.gpgl` file today, USB in 0.2.0).
+  `.gpgl` file, and USB since 0.2.0).
+- **direct (USB)**: FlatCraft has a USB preset for this machine and sends the job over the cable
+  (since 0.2.0). The maker's app still works as well.
 - **file export (Silhouette Studio, Design Space, CanvasWorkspace)**: FlatCraft has a built-in
   machine preset that writes a file the maker's app opens and cuts: "Silhouette Studio Basic
   (DXF)" and "Silhouette Studio Designer (SVG)" for Silhouette and Craft ROBO CC machines,
@@ -27,6 +29,9 @@ is not counted as driven by FlatCraft.
 **Direct drive** - FlatCraft sending the job to the machine itself:
 
 - **supported**: works today.
+- **untested**: FlatCraft has a USB preset and drives the machine, but nobody has tested it on
+  this machine yet. The machine list marks it "Untested" and asks for a test cut first and a
+  report on GitHub.
 - **planned**: documented well enough; only a profile or a small dialect step away (for HP-GL
   machines: once the HP-GL emitter exists).
 - **possible**: the protocol is known or likely, but a capture, a USB ID or a tester is needed
@@ -53,14 +58,15 @@ Per row of the table below (a row can cover several sizes or a series); 181 rows
 
 | Today | Rows |
 |---|---|
-| direct | 1 |
-| file export | 55 |
+| direct | 13 |
+| file export | 43 |
 | no | 125 |
 
 | Direct drive | Rows |
 |---|---|
 | supported | 1 |
-| planned | 36 |
+| untested | 12 |
+| planned | 24 |
 | possible | 92 |
 | out | 51 |
 | - | 1 |
@@ -71,7 +77,10 @@ Ready to paste. Plain English, no em-dashes.
 
 **FlatCraft drives it**
 
-- Silhouette Cameo 2: FlatCraft writes the cut job itself (USB in 0.2.0).
+- Silhouette Cameo 2: FlatCraft writes the cut job itself and sends it over USB (since 0.2.0).
+- Untested so far: Silhouette Cameo 1, 3, 4, 4 Plus and 4 Pro, Cameo 5, 5 Alpha and 5 Alpha
+  Plus, Cameo Pro MK-II, Portrait 1, 3 and 4. Please make a test cut first and tell us how it
+  went.
 
 **Works today through the maker's app**
 
@@ -87,8 +96,7 @@ Ready to paste. Plain English, no em-dashes.
 
 **Direct drive planned**
 
-- Silhouette Cameo 1, 3, 4, 4 Plus and 4 Pro, Cameo 5, 5 Alpha and 5 Alpha Plus, Cameo Pro
-  MK-II, Portrait 1 to 4.
+- Silhouette Portrait 2.
 - Roland CAMM-1 cutters: PNC-900, PNC-950, PNC-1200, PNC-1850, CM-300, CM-400, CM-500, CX-24 to
   CX-500, GX-24, GX-300 to GX-640 and GS-24.
 - USCutter MH (MK1 and MK2) and LaserPoint, Refine MH and RH360, Redsail RS-C series, Creation
@@ -260,23 +268,23 @@ Sorted by manufacturer, then model. "[I]" marks an inference copied from the not
 | SignWarehouse | Vinyl Express Q60, Q75, Q100, Q130, Q160, Qe60 | 2000s-2010s | Graphtec GP-GL, [graphtec-gpgl.md 1](graphtec-gpgl.md#1-models-table) | USB, RS-232 [I] | no | possible | GP-GL strings work on a Q160 (forum); Graphtec origin forum-level only. |
 | Silhouette | "Joy" (no such product) | - | none, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | n/a | no | out | No such Silhouette product; Joy is a Cricut line. |
 | Silhouette | Alta (3D printer) | - | none, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | n/a | no | out | FDM 3D printer, not a cutter. |
-| Silhouette | Cameo 1 (original Cameo), 12 in | 2011 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:1121`, printer class; file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | planned | Cameo 2 bytes, new PID, 9 mm left margin. |
-| Silhouette | Cameo 2 ("the new Silhouette CAMEO", CAMEO-2), 12 in | 2014 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:112b`, printer class; file (`.gpgl`); file (DXF or SVG for Silhouette Studio) | direct (File Output) | supported | FlatCraft drives it: File Output GPGL today, direct USB in 0.2.0. |
-| Silhouette | Cameo 3, 12 in | 2015 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:112f`, printer class; Bluetooth SPP; file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | planned | Cameo3+ dialect: tool argument, `J`, `TF`. |
-| Silhouette | Cameo 4 Plus, 15 in | 2020 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:1138` (tables only); Bluetooth; file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | planned | Cameo4+, 15 in profile. |
-| Silhouette | Cameo 4 Pro, 24 in | 2020 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:1139` (tables only); Bluetooth; file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | planned | Cameo4+, 600 mm cuttable. |
-| Silhouette | Cameo 4, 12 in | 2019 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:1137`, printer class; Bluetooth; file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | planned | Cameo4+ dialect. |
-| Silhouette | Cameo 5 Alpha Plus, 15 in | 2025 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `3844:0002`; Bluetooth; file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | planned | As Alpha. |
-| Silhouette | Cameo 5 Alpha, 12 in | 2025 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `3844:0001`; Bluetooth SPP, BLE; file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | planned | Cameo4+, new VID, force 1-40. |
+| Silhouette | Cameo 1 (original Cameo), 12 in | 2011 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:1121`, printer class; file (DXF or SVG for Silhouette Studio) | direct (USB); file export (Silhouette Studio) | untested | USB preset in 0.2.0, not tested on this machine yet. Cameo 2 bytes, new PID, 9 mm left margin. |
+| Silhouette | Cameo 2 ("the new Silhouette CAMEO", CAMEO-2), 12 in | 2014 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:112b`, printer class; file (`.gpgl`); file (DXF or SVG for Silhouette Studio) | direct (File Output) | supported | FlatCraft drives it: File Output GPGL, and direct USB since 0.2.0. |
+| Silhouette | Cameo 3, 12 in | 2015 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:112f`, printer class; Bluetooth SPP; file (DXF or SVG for Silhouette Studio) | direct (USB); file export (Silhouette Studio) | untested | USB preset in 0.2.0, not tested on this machine yet. Cameo3+ dialect: tool argument, `J`, `TF`. |
+| Silhouette | Cameo 4 Plus, 15 in | 2020 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:1138` (tables only); Bluetooth; file (DXF or SVG for Silhouette Studio) | direct (USB); file export (Silhouette Studio) | untested | USB preset in 0.2.0, not tested on this machine yet. Cameo4+, 15 in profile. |
+| Silhouette | Cameo 4 Pro, 24 in | 2020 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:1139` (tables only); Bluetooth; file (DXF or SVG for Silhouette Studio) | direct (USB); file export (Silhouette Studio) | untested | USB preset in 0.2.0, not tested on this machine yet. Cameo4+, 600 mm cuttable. |
+| Silhouette | Cameo 4, 12 in | 2019 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:1137`, printer class; Bluetooth; file (DXF or SVG for Silhouette Studio) | direct (USB); file export (Silhouette Studio) | untested | USB preset in 0.2.0, not tested on this machine yet. Cameo4+ dialect. |
+| Silhouette | Cameo 5 Alpha Plus, 15 in | 2025 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `3844:0002`; Bluetooth; file (DXF or SVG for Silhouette Studio) | direct (USB); file export (Silhouette Studio) | untested | USB preset in 0.2.0, not tested on this machine yet. As Alpha. |
+| Silhouette | Cameo 5 Alpha, 12 in | 2025 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `3844:0001`; Bluetooth SPP, BLE; file (DXF or SVG for Silhouette Studio) | direct (USB); file export (Silhouette Studio) | untested | USB preset in 0.2.0, not tested on this machine yet. Cameo4+, new VID, force 1-40. |
 | Silhouette | Cameo 5 Plus, 15 in | 2023 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:1141` (tables only); Bluetooth; file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | possible | PID needs an `lsusb`. |
-| Silhouette | Cameo 5, 12 in | 2023 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:1140`; Bluetooth SPP, BLE; file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | planned | Plain `M`/`D` cut proven by Sillinux. |
-| Silhouette | Cameo Pro MK-II, 24 in | 2025 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:1146`; Bluetooth; file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | planned | Cameo4+; heat pen and power tools out of scope. |
+| Silhouette | Cameo 5, 12 in | 2023 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:1140`; Bluetooth SPP, BLE; file (DXF or SVG for Silhouette Studio) | direct (USB); file export (Silhouette Studio) | untested | USB preset in 0.2.0, not tested on this machine yet. Plain `M`/`D` cut proven by Sillinux. |
+| Silhouette | Cameo Pro MK-II, 24 in | 2025 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:1146`; Bluetooth; file (DXF or SVG for Silhouette Studio) | direct (USB); file export (Silhouette Studio) | untested | USB preset in 0.2.0, not tested on this machine yet. Cameo4+; heat pen and power tools out of scope. |
 | Silhouette | Curio 2, 12x12 in flatbed | 2023 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB (PID unknown); Bluetooth; file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | possible | No PID, no protocol report. |
 | Silhouette | Curio, 8.5 in flatbed | 2015 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:112c`; file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | possible | Platform height and tools need a capture. |
-| Silhouette | Portrait 1, 8 in | 2012 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:1123`, printer class; file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | planned | Cameo 2 bytes, 206 mm width. |
+| Silhouette | Portrait 1, 8 in | 2012 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:1123`, printer class; file (DXF or SVG for Silhouette Studio) | direct (USB); file export (Silhouette Studio) | untested | USB preset in 0.2.0, not tested on this machine yet. Cameo 2 bytes, 206 mm width. |
 | Silhouette | Portrait 2, 8 in | 2017 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:1132`; BLE on some units; file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | planned | Manual blade first, AutoBlade `J1`+`TF` later. |
-| Silhouette | Portrait 3, 8 in | 2019 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:113a`; Bluetooth; file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | planned | Cameo4+, one holder. |
-| Silhouette | Portrait 4, 8.5 in | 2023 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:113f` (or `0b4d:113b`, one owner); Bluetooth; file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | planned | Cameo4+, one holder. |
+| Silhouette | Portrait 3, 8 in | 2019 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:113a`; Bluetooth; file (DXF or SVG for Silhouette Studio) | direct (USB); file export (Silhouette Studio) | untested | USB preset in 0.2.0, not tested on this machine yet. Cameo4+, one holder. |
+| Silhouette | Portrait 4, 8.5 in | 2023 | Silhouette GPGL, [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:113f` (or `0b4d:113b`, one owner); Bluetooth; file (DXF or SVG for Silhouette Studio) | direct (USB); file export (Silhouette Studio) | untested | USB preset in 0.2.0, not tested on this machine yet. Cameo4+, one holder. |
 | Silhouette | SD (SD 1; a rebadged Graphtec CC330), about 8 in | 2008-2010 | Silhouette GPGL, Craft ROBO class [I], [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:111c`; file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | possible | Craft ROBO class, needs a tester. |
 | Silhouette | SD 2, about 8 in | unknown | Silhouette GPGL, Craft ROBO class [I], [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB `0b4d:111d`; file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | possible | Only a PID known. |
 | Silver Bullet | Silver Bullet cutters | - | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB serial, RS-232 | no | possible | Likely HP-GL; needs one confirmation. |
