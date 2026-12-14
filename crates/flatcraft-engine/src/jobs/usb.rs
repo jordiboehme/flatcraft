@@ -57,6 +57,10 @@ pub const MACHINES_UNREADABLE: &str =
 /// sending to this plotter: its reset mark is that job's own.
 pub const SENDING_ELSEWHERE: &str = "Another FlatCraft window or an agent is sending to this plotter right now. Wait until that job ends, then try again.";
 
+/// A USB send when the machine's sending lock cannot be made or locked:
+/// the send fails closed, since the lock guards the reset mark.
+pub const SENDING_LOCK_FAILED: &str = "FlatCraft could not lock a file in its settings folder, so nothing was sent. The drive of that folder may not support file locks. Move the settings folder to a drive of this computer, or tell us in an issue.";
+
 /// A USB send to a plotter that another job of this FlatCraft holds open.
 pub const PLOTTER_IN_USE: &str =
     "Another job is using this plotter. Wait for it to end, then try again.";
@@ -213,9 +217,10 @@ impl PlotterTransports {
         let sending = match SendingLock::take(&self.config_dir, &m.id) {
             Ok(Some(l)) => l,
             Ok(None) => return Err(TransportError::Refused(SENDING_ELSEWHERE.into())),
+            // Fail closed: the lock guards the reset mark.
             Err(e) => {
                 return Err(TransportError::Refused(format!(
-                    "FlatCraft could not lock the machine for this job, so nothing was sent: {}.",
+                    "{SENDING_LOCK_FAILED} ({})",
                     plain(&e.to_string())
                 )));
             }
@@ -276,8 +281,8 @@ impl PlotterTransports {
             machine: m,
             profile: profile.clone(),
             found,
-            _hold: hold,
             _sending: sending,
+            _hold: hold,
         }))
     }
 }
@@ -469,10 +474,15 @@ struct UsbSend {
     machine: Machine,
     profile: PlotterProfile,
     found: Found,
-    /// Dropped after the link is closed and the mark settled.
-    _hold: Hold,
-    /// The machine's sending lock: let go last, once the mark is settled.
+    /// The machine's sending lock, let go once the link is closed and the
+    /// mark settled. Fields drop in this order: the lock goes before the
+    /// plotter's [`Hold`]. While this process holds the lock,
+    /// `marked_by_another` skips this machine's mark (it is the job's own),
+    /// so a job of another machine on the same plotter must still meet the
+    /// Hold then, and gets `PLOTTER_IN_USE`.
     _sending: SendingLock,
+    /// Let go last.
+    _hold: Hold,
 }
 
 impl Transport for UsbSend {

@@ -16,8 +16,8 @@ use flatcraft_engine::jobs::runner::AGENT_START_REFUSAL;
 use flatcraft_engine::jobs::runner::PAUSE_WAITS;
 use flatcraft_engine::jobs::send::FALLBACK_MAT;
 use flatcraft_engine::jobs::usb::{
-    MACHINES_UNREADABLE, NEEDS_RESET, NOT_CONNECTED, PLOTTER_IN_USE, SENDING_ELSEWHERE, SEVERAL,
-    needs_reset_of,
+    MACHINES_UNREADABLE, NEEDS_RESET, NOT_CONNECTED, PLOTTER_IN_USE, SENDING_ELSEWHERE,
+    SENDING_LOCK_FAILED, SEVERAL, needs_reset_of,
 };
 use flatcraft_engine::jobs::{JobId, JobState, Payload, StepState};
 use flatcraft_engine::machines::{MachineId, Machines};
@@ -1797,4 +1797,45 @@ fn away_and_back_while_another_process_sends_does_not_count_later() {
     r.s.poll_devices();
     r.finder.plug_in(PORT);
     assert_eq!(r.s.poll_devices(), vec![r.machine.clone()]);
+}
+
+#[test]
+fn one_colliding_probe_keeps_an_away_and_back_already_seen() {
+    // The plotter went away and came back; at the next poll a probe of
+    // another window holds the lock for a moment. That alone must not
+    // drop what was seen.
+    let mut r = rig_with(Setup {
+        marked: true,
+        ..Setup::default()
+    });
+    r.s.poll_devices();
+    r.finder.unplug(PORT);
+    r.s.poll_devices();
+    r.finder.plug_in(PORT);
+    let other = hold_sending_lock(r.config.path(), &r.machine);
+    assert!(
+        r.s.poll_devices().is_empty(),
+        "it looks like a job meanwhile"
+    );
+    drop(other);
+    assert_eq!(r.s.poll_devices(), vec![r.machine.clone()]);
+    assert!(!r.marked_on_disk());
+}
+
+#[test]
+fn a_sending_lock_that_cannot_be_made_says_why() {
+    let mut r = rig();
+    // A file where the lock folder should be: no lock file can be made.
+    std::fs::write(
+        r.config.path().join(flatcraft_engine::locks::LOCKS_DIR),
+        "x",
+    )
+    .unwrap();
+    let id = r.send(Origin::User);
+    let end = r.start_and_finish(id);
+    let text = failed(&end);
+    assert!(text.starts_with(SENDING_LOCK_FAILED), "{text}");
+    assert!(!text.contains('\u{2014}'));
+    assert!(r.finder.opens().is_empty());
+    assert!(!r.marked_on_disk());
 }

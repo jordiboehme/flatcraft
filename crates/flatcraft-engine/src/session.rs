@@ -745,6 +745,11 @@ pub struct Session {
     /// holding the runner's state, and never during a listing or an open
     /// ([`crate::devices::DeviceWatch::finder`]).
     pub devices: Arc<Mutex<crate::devices::DeviceWatch>>,
+    /// The marked machines whose job another FlatCraft process sent at the
+    /// last listing ([`Session::take_device_listing`]): seen at two
+    /// listings in a row, their watch starts afresh. Once only may be a
+    /// probe of another window that met this one's.
+    elsewhere_seen: std::collections::HashSet<crate::machines::MachineId>,
     pub has_ui: bool,
     /// Directory of the preferences and user presets. Agents may not write here.
     pub config_dir: PathBuf,
@@ -917,6 +922,7 @@ impl Session {
                 config_dir.clone(),
             ),
             devices,
+            elsewhere_seen: std::collections::HashSet::new(),
             has_ui,
             config_dir,
             last_agent_activity: None,
@@ -957,6 +963,7 @@ impl Session {
             machines: self.machines.clone(),
             jobs: Arc::clone(&self.jobs),
             devices: Arc::clone(&self.devices),
+            elsewhere_seen: self.elsewhere_seen.clone(),
             has_ui: self.has_ui,
             config_dir: self.config_dir.clone(),
             last_agent_activity: None,
@@ -1114,12 +1121,17 @@ impl Session {
             watch.unwatch(&m.id);
         }
         let mut back = Vec::new();
+        let mut elsewhere_now = std::collections::HashSet::new();
         for (m, profile, sending, elsewhere) in &marked {
             if *elsewhere {
                 // That job's own end decides, and an away and back seen
                 // meanwhile (maybe the glitch that broke it) is no reset:
-                // the watch starts afresh once the job let go.
-                watch.unwatch(&m.id);
+                // the watch starts afresh once the job let go. Seen once
+                // only, it may be another window's probe: the watch stays.
+                if self.elsewhere_seen.contains(&m.id) {
+                    watch.unwatch(&m.id);
+                }
+                elsewhere_now.insert(m.id.clone());
                 continue;
             }
             if watch.seen_away_and_back(m) && !sending {
@@ -1129,6 +1141,7 @@ impl Session {
             }
         }
         drop(watch);
+        self.elsewhere_seen = elsewhere_now;
         if back.is_empty() {
             // The window and machines.list read the marks from here: take
             // the ones the runner saved.

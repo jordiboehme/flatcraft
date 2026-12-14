@@ -77,8 +77,8 @@ const TAKE_PAUSE: Duration = Duration::from_millis(10);
 #[derive(Debug)]
 pub struct SendingLock {
     path: PathBuf,
-    /// Holds the OS lock until it is closed.
-    _file: File,
+    /// Holds the OS lock until it is unlocked.
+    file: File,
 }
 
 impl SendingLock {
@@ -99,7 +99,7 @@ impl SendingLock {
                         return Ok(None);
                     }
                     held.push(path.clone());
-                    return Ok(Some(Self { path, _file: file }));
+                    return Ok(Some(Self { path, file }));
                 }
                 Err(TryLockError::WouldBlock) if n + 1 < TAKE_TRIES => {
                     std::thread::sleep(TAKE_PAUSE);
@@ -114,8 +114,10 @@ impl SendingLock {
 
 impl Drop for SendingLock {
     fn drop(&mut self) {
+        // Unlocked before the file closes: Windows may let go of a lock
+        // that is only closed a while later.
+        let _ = self.file.unlock();
         held().retain(|p| p != &self.path);
-        // The file closes after this, and the OS lock goes with it.
     }
 }
 
@@ -139,18 +141,41 @@ pub fn sending_elsewhere(config_dir: &Path, id: &MachineId) -> bool {
     let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) else {
         return false;
     };
-    match file.try_lock() {
-        // Free: closing the file lets go at once.
-        Ok(()) => false,
-        Err(TryLockError::WouldBlock) => true,
-        Err(TryLockError::Error(_)) => false,
+    // Another window's probe holds the lock for a moment only: a few
+    // short tries tell it from a job.
+    for n in 0..PROBE_TRIES {
+        match file.try_lock() {
+            Ok(()) => {
+                // Unlocked at once, before the file closes (Windows).
+                let _ = file.unlock();
+                return false;
+            }
+            Err(TryLockError::WouldBlock) if n + 1 < PROBE_TRIES => {
+                std::thread::sleep(PROBE_PAUSE);
+            }
+            Err(TryLockError::WouldBlock) => return true,
+            Err(TryLockError::Error(_)) => return false,
+        }
     }
+    false
 }
+
+/// How often and how long [`sending_elsewhere`] tries again when the lock
+/// is busy, at most about 20 ms in all.
+const PROBE_TRIES: u32 = 5;
+const PROBE_PAUSE: Duration = Duration::from_millis(5);
 
 /// The lock of `machines.toml`, held around a read-change-write of it.
 #[derive(Debug)]
 pub struct MachinesFileLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for MachinesFileLock {
+    fn drop(&mut self) {
+        // Unlocked before the file closes (Windows).
+        let _ = self.file.unlock();
+    }
 }
 
 impl MachinesFileLock {
@@ -159,7 +184,7 @@ impl MachinesFileLock {
     pub fn wait(config_dir: &Path) -> io::Result<Self> {
         let file = open_lock_file(&config_dir.join(MACHINES_LOCK))?;
         file.lock()?;
-        Ok(Self { _file: file })
+        Ok(Self { file })
     }
 }
 
