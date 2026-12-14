@@ -630,7 +630,8 @@ mod sys {
         }
 
         /// Opens the plotter only when it is still the same one on the same
-        /// path, case ignored as Windows does. Opening sends the probe of R22, nothing else.
+        /// path, case ignored as Windows does. Opening sends the probe of R22,
+        /// nothing else.
         fn open(&self, found: &Found) -> Result<Box<dyn Link>, LinkError> {
             let now = self
                 .find()
