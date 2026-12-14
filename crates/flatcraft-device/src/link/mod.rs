@@ -26,18 +26,28 @@ pub enum LinkError {
     Denied(String),
 }
 
+/// Writes `text`, then ` detail` when there is a detail, so an empty detail
+/// leaves no trailing space.
+fn with_detail(f: &mut fmt::Formatter<'_>, text: &str, detail: &str) -> fmt::Result {
+    if detail.is_empty() {
+        f.write_str(text)
+    } else {
+        write!(f, "{text} {detail}")
+    }
+}
+
 impl fmt::Display for LinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LinkError::NothingSent(d) => {
-                write!(
-                    f,
-                    "The plotter could not be reached and nothing was sent. {d}"
-                )
-            }
-            LinkError::MaybePartial(d) => write!(
+            LinkError::NothingSent(d) => with_detail(
                 f,
-                "The connection to the plotter failed while sending. Part of the data may have arrived. {d}"
+                "The plotter could not be reached and nothing was sent.",
+                d,
+            ),
+            LinkError::MaybePartial(d) => with_detail(
+                f,
+                "The connection to the plotter failed while sending. Part of the data may have arrived.",
+                d,
             ),
             LinkError::Gone => write!(
                 f,
@@ -56,7 +66,7 @@ impl fmt::Display for LinkError {
                 }
             }
             LinkError::Denied(d) => {
-                write!(f, "The system does not allow access to the plotter. {d}")
+                with_detail(f, "The system does not allow access to the plotter.", d)
             }
         }
     }

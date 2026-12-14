@@ -204,3 +204,112 @@ fn a_send_only_fake_cannot_read() {
         Err(LinkError::NothingSent(_))
     ));
 }
+
+#[test]
+fn link_error_texts_have_no_trailing_space_without_a_detail() {
+    for e in [
+        LinkError::NothingSent(String::new()),
+        LinkError::MaybePartial(String::new()),
+        LinkError::Denied(String::new()),
+        LinkError::Busy(String::new()),
+    ] {
+        let text = e.to_string();
+        assert!(!text.ends_with(' '), "{text:?}");
+        assert!(text.ends_with('.'), "{text:?}");
+    }
+    assert_eq!(
+        LinkError::NothingSent("No such device.".into()).to_string(),
+        "The plotter could not be reached and nothing was sent. No such device."
+    );
+    assert_eq!(
+        LinkError::Denied("Add the udev rule.".into()).to_string(),
+        "The system does not allow access to the plotter. Add the udev rule."
+    );
+    assert_eq!(
+        LinkError::MaybePartial("Cable pulled.".into()).to_string(),
+        "The connection to the plotter failed while sending. Part of the data may have arrived. Cable pulled."
+    );
+}
+
+#[test]
+fn the_busy_text_names_the_other_program() {
+    assert_eq!(
+        LinkError::Busy(String::new()).to_string(),
+        "Another program is using the plotter. Close Silhouette Studio or the other FlatCraft window and try again."
+    );
+    assert_eq!(
+        LinkError::Busy("claimed by usblp".into()).to_string(),
+        "Another program is using the plotter. Close Silhouette Studio or the other FlatCraft window and try again. (claimed by usblp)"
+    );
+}
+
+#[test]
+fn of_two_failure_events_the_first_wins() {
+    let (mut fake, log) = FakePlotter::new(vec![
+        FakeEvent::FailWriteAfter {
+            bytes: 5,
+            kind: LinkError::MaybePartial("first".into()),
+        },
+        FakeEvent::GoneAfter { bytes: 2 },
+    ]);
+    fake.write(b"abcd", T).unwrap();
+    assert_eq!(
+        fake.write(b"efg", T),
+        Err(LinkError::MaybePartial("first".into()))
+    );
+    assert_eq!(log.written(), b"abcde");
+    // The second failure never fires; it is reported as unused.
+    assert_eq!(
+        fake.unused_events(),
+        vec![FakeEvent::GoneAfter { bytes: 2 }]
+    );
+}
+
+#[test]
+fn a_write_that_ends_exactly_on_the_limit_succeeds() {
+    let kind = LinkError::Timeout;
+    let (mut fake, log) = FakePlotter::new(vec![FakeEvent::FailWriteAfter {
+        bytes: 4,
+        kind: kind.clone(),
+    }]);
+    fake.write(b"abcd", T).unwrap();
+    assert_eq!(fake.write(b"e", T), Err(kind));
+    assert_eq!(log.written(), b"abcd");
+    assert_eq!(log.writes().len(), 1);
+    assert!(fake.unused_events().is_empty());
+}
+
+#[test]
+fn a_status_question_split_over_two_writes_is_answered() {
+    let (mut fake, log) = FakePlotter::new(vec![FakeEvent::status("0")]);
+    fake.write(b"L0\x03\x1b", T).unwrap();
+    fake.write(b"\x05", T).unwrap();
+    let mut pending = Vec::new();
+    assert_eq!(read_reply(&mut fake, &mut pending, T).unwrap(), "0");
+    assert_eq!(log.written(), b"L0\x03\x1b\x05");
+    assert!(fake.unused_events().is_empty());
+}
+
+#[test]
+fn unused_events_lists_what_the_script_still_holds() {
+    let (mut fake, _log) = FakePlotter::new(vec![
+        FakeEvent::status("0"),
+        FakeEvent::NoReply,
+        FakeEvent::GoneAfter { bytes: 100 },
+    ]);
+    fake.write(b"\x1b\x05", T).unwrap();
+    assert_eq!(
+        fake.unused_events(),
+        vec![FakeEvent::NoReply, FakeEvent::GoneAfter { bytes: 100 }]
+    );
+}
+
+#[test]
+fn unplug_pulls_the_cable_between_jobs() {
+    let (mut fake, log) = FakePlotter::new(vec![FakeEvent::status("0")]);
+    fake.write(b"H\x03", T).unwrap();
+    log.unplug();
+    assert_eq!(fake.write(b"\x1b\x05", T), Err(LinkError::Gone));
+    assert_eq!(fake.read(&mut [0u8; 4], T), Err(LinkError::Gone));
+    assert_eq!(log.written(), b"H\x03");
+}

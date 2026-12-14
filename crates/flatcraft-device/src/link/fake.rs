@@ -11,7 +11,10 @@ const ESC: u8 = 0x1b;
 const ENQ: u8 = 0x05;
 const ETX: u8 = 0x03;
 
-/// One scripted event.
+/// One scripted event. Status answers and no-replies form one queue, used in
+/// order. Of several failure events (`FailWriteAfter`, `GoneAfter`) only the
+/// first in the script counts; the others never fire and stay in
+/// [`FakePlotter::unused_events`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FakeEvent {
     /// The answer to the next status question (the fake adds the ETX).
@@ -36,6 +39,8 @@ struct State {
     writes: Vec<Vec<u8>>,
     total: usize,
     gone: bool,
+    /// The last recorded byte, so an `ESC 0x05` split over two writes is seen.
+    last: Option<u8>,
 }
 
 /// A shared view of what a fake recorded; it stays usable after the fake
@@ -53,6 +58,11 @@ impl FakeLog {
     pub fn written(&self) -> Vec<u8> {
         self.0.lock().unwrap().writes.concat()
     }
+
+    /// Pulls the cable: every later write and read fails with `Gone`.
+    pub fn unplug(&self) {
+        self.0.lock().unwrap().gone = true;
+    }
 }
 
 type Hook = Box<dyn FnMut(&[u8]) + Send>;
@@ -62,7 +72,10 @@ pub struct FakePlotter {
     info: LinkInfo,
     /// Status answers and no-replies, in order.
     answers: VecDeque<Option<String>>,
+    /// The failure that counts (the first in the script), until it fires.
     failure: Option<(usize, LinkError)>,
+    /// Later failure events: they never fire.
+    ignored: Vec<FakeEvent>,
     out: VecDeque<u8>,
     hook: Option<Hook>,
 }
@@ -72,16 +85,18 @@ impl FakePlotter {
     pub fn new(script: Vec<FakeEvent>) -> (FakePlotter, FakeLog) {
         let mut answers = VecDeque::new();
         let mut failure = None;
+        let mut ignored = Vec::new();
         for ev in script {
             match ev {
                 FakeEvent::Status(s) => answers.push_back(Some(s)),
                 FakeEvent::NoReply => answers.push_back(None),
-                FakeEvent::FailWriteAfter { bytes, kind } => {
-                    failure.get_or_insert((bytes, kind));
+                FakeEvent::FailWriteAfter { .. } | FakeEvent::GoneAfter { .. }
+                    if failure.is_some() =>
+                {
+                    ignored.push(ev);
                 }
-                FakeEvent::GoneAfter { bytes } => {
-                    failure.get_or_insert((bytes, LinkError::Gone));
-                }
+                FakeEvent::FailWriteAfter { bytes, kind } => failure = Some((bytes, kind)),
+                FakeEvent::GoneAfter { bytes } => failure = Some((bytes, LinkError::Gone)),
             }
         }
         let log = FakeLog::default();
@@ -96,6 +111,7 @@ impl FakePlotter {
             },
             answers,
             failure,
+            ignored,
             out: VecDeque::new(),
             hook: None,
         };
@@ -106,6 +122,31 @@ impl FakePlotter {
     pub fn with_write_hook(mut self, hook: impl FnMut(&[u8]) + Send + 'static) -> Self {
         self.hook = Some(Box::new(hook));
         self
+    }
+
+    /// The script entries that were never used: status answers and
+    /// no-replies nobody asked for, a failure that never fired, and the
+    /// failure events after the first.
+    pub fn unused_events(&self) -> Vec<FakeEvent> {
+        let mut left: Vec<FakeEvent> = self
+            .answers
+            .iter()
+            .map(|a| match a {
+                Some(text) => FakeEvent::Status(text.clone()),
+                None => FakeEvent::NoReply,
+            })
+            .collect();
+        if let Some((bytes, kind)) = &self.failure {
+            left.push(match kind {
+                LinkError::Gone => FakeEvent::GoneAfter { bytes: *bytes },
+                kind => FakeEvent::FailWriteAfter {
+                    bytes: *bytes,
+                    kind: kind.clone(),
+                },
+            });
+        }
+        left.extend(self.ignored.iter().cloned());
+        left
     }
 
     pub fn with_info(mut self, info: LinkInfo) -> Self {
@@ -152,11 +193,20 @@ impl Link for FakePlotter {
             failed = Some(kind.clone());
         }
         let kept = &bytes[..take];
+        // The previous write's last byte joins this one, so a status question
+        // split over two writes is seen too.
+        let seen: Vec<u8> = st
+            .last
+            .iter()
+            .copied()
+            .chain(kept.iter().copied())
+            .collect();
         if !kept.is_empty() {
             st.writes.push(kept.to_vec());
             st.total += kept.len();
+            st.last = kept.last().copied();
         }
-        for pair in kept.windows(2) {
+        for pair in seen.windows(2) {
             if pair == [ESC, ENQ]
                 && let Some(Some(text)) = self.answers.pop_front()
             {
@@ -166,6 +216,7 @@ impl Link for FakePlotter {
         }
         if let Some(kind) = failed {
             st.gone = true;
+            self.failure = None;
             return Err(kind);
         }
         Ok(())
