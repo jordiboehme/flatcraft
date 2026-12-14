@@ -348,6 +348,9 @@ pub(crate) enum Plug {
     Several,
     /// It waits for a switch off and on.
     NeedsReset,
+    /// Another FlatCraft window or an agent is sending to it: its reset
+    /// mark is that job's own.
+    SendingElsewhere,
 }
 
 /// Whether the window says that machine `m` needs a reset. A job that is
@@ -361,16 +364,21 @@ pub(crate) fn shows_reset(m: &Machine, sending: bool) -> bool {
 
 impl Plug {
     /// The plug of machine `m` (on `profile`) by the watch's last listing;
-    /// `sending` while a job of `m` is being sent ([`shows_reset`]). No
-    /// listing runs here.
+    /// `sending` while a job of `m` is being sent ([`shows_reset`]),
+    /// `elsewhere` while another FlatCraft process sends one
+    /// ([`super::devices::DevicePoll::elsewhere`]). No listing runs here.
     pub(crate) fn of(
         watch: &flatcraft_engine::devices::DeviceWatch,
         m: &Machine,
         profile: &flatcraft_device::PlotterProfile,
         sending: bool,
+        elsewhere: bool,
     ) -> Self {
         use flatcraft_engine::devices::PlotterPick;
-        if shows_reset(m, sending) {
+        if m.needs_reset && elsewhere && !sending {
+            return Plug::SendingElsewhere;
+        }
+        if shows_reset(m, sending || elsewhere) {
             return Plug::NeedsReset;
         }
         match watch.plotter_for(m, profile) {
@@ -386,6 +394,8 @@ impl Plug {
             Plug::Connected => Status::Ready,
             Plug::NotConnected | Plug::Several => Status::NotConnected,
             Plug::NeedsReset => Status::NeedsReset,
+            // It cuts, from another window.
+            Plug::SendingElsewhere => Status::Cutting,
         }
     }
 }
@@ -465,7 +475,9 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
             .filter(|j| j.state == JobState::Done)
             .and_then(|j| j.files.first().cloned());
         let sending = app.devices.sending.contains(&m.id);
-        let plug = (kind == MachineKind::Usb).then(|| Plug::of(&watch, m, &profile, sending));
+        let elsewhere = app.devices.elsewhere.contains(&m.id);
+        let plug =
+            (kind == MachineKind::Usb).then(|| Plug::of(&watch, m, &profile, sending, elsewhere));
         let reset = plug == Some(Plug::NeedsReset);
         let (meta, meta_card) = match plug {
             Some(plug) => usb_meta(m, plug, now),
@@ -547,10 +559,17 @@ fn usb_meta(
     plug: Plug,
     now: std::time::SystemTime,
 ) -> (String, Option<(&'static str, String)>) {
-    use flatcraft_engine::jobs::usb::{NEEDS_RESET, SEVERAL};
+    use flatcraft_engine::jobs::usb::{NEEDS_RESET, SENDING_ELSEWHERE, SEVERAL};
     let last = m.remembered.last_used.as_deref().and_then(|w| ago(w, now));
     match plug {
         Plug::NeedsReset => (NEEDS_RESET.to_string(), None),
+        Plug::SendingElsewhere => (
+            SENDING_ELSEWHERE.to_string(),
+            Some((
+                "Sending elsewhere",
+                super::devices::SENDING_ELSEWHERE_CARD.to_string(),
+            )),
+        ),
         Plug::Several => (
             SEVERAL.to_string(),
             Some(("Which plotter?", super::devices::SEVERAL_CARD.to_string())),

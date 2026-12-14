@@ -906,3 +906,106 @@ fn no_window_test_reaches_the_real_usb_ports() {
         );
     }
 }
+
+// ---------------------------------------------------------------- final review
+
+/// Holds the sending lock of machine `id` from a handle of its own, as
+/// another FlatCraft process does while it sends to that machine.
+fn hold_sending_lock(dir: &Path, id: &MachineId) -> std::fs::File {
+    let path = flatcraft_engine::locks::sending_lock_path(dir, id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .unwrap();
+    f.lock().unwrap();
+    f
+}
+
+#[test]
+fn a_job_sent_by_another_window_shows_no_reset() {
+    use flatcraft_engine::jobs::usb::{NEEDS_RESET, SENDING_ELSEWHERE};
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    let (s, ids) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", Some("SER1"))]);
+    let mut all = Machines::read(dir.path()).unwrap();
+    all.mark_needs_reset(dir.path(), &ids[0]).unwrap();
+    // Another window sends to it: the mark is that job's own.
+    let other = hold_sending_lock(dir.path(), &ids[0]);
+    let (mut h, _clock) = window(&dir, &s);
+    open_panel(&mut h);
+    h.run_plan();
+    assert!(
+        h.query_all_by_label(SENDING_ELSEWHERE).next().is_some(),
+        "the panel says another window is sending"
+    );
+    assert!(h.query_all_by_label(NEEDS_RESET).next().is_none());
+    assert!(h.query_by_label(usb_ui::RESET_BUTTON).is_none());
+    // Manage machines says the same, with no button.
+    app_mut(&mut h).ui.machines.open = false;
+    open_manage(&mut h);
+    h.get_by_role_and_label(Role::Button, "Cameo").click();
+    h.run_plan();
+    assert!(h.query_by_label(usb_ui::RESET_BUTTON).is_none());
+    assert!(h.query_all_by_label(NEEDS_RESET).next().is_none());
+    // A click from a frame drawn before leaves the other job's guard.
+    app_mut(&mut h).clear_reset_mark(&ids[0]);
+    h.run_plan();
+    assert!(stored_one(dir.path(), &ids[0]).needs_reset, "kept");
+    assert!(
+        app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text == usb_ui::RESET_ELSEWHERE),
+        "it says why"
+    );
+    // That job crashed and left its mark: now it is a reset to ask for.
+    drop(other);
+    app_mut(&mut h).ui.manage.open = false;
+    open_panel(&mut h);
+    h.run_plan();
+    assert!(h.query_all_by_label(NEEDS_RESET).next().is_some());
+    assert!(h.query_by_label(usb_ui::RESET_BUTTON).is_some());
+}
+
+#[test]
+fn the_start_check_dims_start_while_the_plotter_needs_a_reset() {
+    use flatcraft_engine::jobs::usb::NEEDS_RESET;
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    let (s, ids) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", Some("SER1"))]);
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    import_square(&s);
+    let mut all = Machines::read(dir.path()).unwrap();
+    all.mark_needs_reset(dir.path(), &ids[0]).unwrap();
+    let (mut h, clock) = window(&dir, &s);
+    let id = send(&s, &ids[0]);
+    runner(&s).wait_settled(id);
+    step_until(&mut h, "the start check opens", |h| {
+        app(h)
+            .ui
+            .start_check
+            .open
+            .as_ref()
+            .is_some_and(|o| o.job == id)
+    });
+    // Past the quiet moment of a check that opened by itself.
+    *clock.lock().unwrap() += Duration::from_secs(1);
+    h.run_plan();
+    h.get_by_label_contains("needs a reset");
+    let start = h.get_by_role_and_label(Role::Button, "Start cutting");
+    assert!(start.accesskit_node().is_disabled(), "Start is dimmed");
+    assert!(card_says(&mut h, "Start cutting", NEEDS_RESET));
+    // The person switched the plotter off and on and says so: Start is
+    // there again.
+    app_mut(&mut h).clear_reset_mark(&ids[0]);
+    h.run_plan();
+    h.run_plan();
+    let start = h.get_by_role_and_label(Role::Button, "Start cutting");
+    assert!(!start.accesskit_node().is_disabled(), "Start is back");
+    runner(&s).cancel(id);
+}

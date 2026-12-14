@@ -99,6 +99,13 @@ pub const RESET_HINT: &str = "Click this once you have switched the plotter off 
 /// machine started: the job holds the plotter, nothing is reset.
 pub const RESET_BUSY: &str =
     "A job is going to this plotter right now, so FlatCraft leaves it alone.";
+/// The card of a plotter that another FlatCraft process sends to.
+pub const SENDING_ELSEWHERE_CARD: &str = "Another FlatCraft window, or the FlatCraft an agent runs, is cutting with this plotter right now. This window leaves the plotter alone until that job ends. Like two DJs on one deck: one at a time.";
+
+/// A click on [`RESET_BUTTON`] while another FlatCraft window or an agent
+/// sends to the plotter: the mark is that job's own guard, nothing changes.
+pub const RESET_ELSEWHERE: &str = "Another FlatCraft window or an agent is sending to this plotter right now, so FlatCraft leaves its mark alone.";
+
 /// The line of a machine whose reset mark went because FlatCraft saw its
 /// plotter go away and come back (that is all it can see: a plotter that
 /// was switched off and on looks the same as one that slept and woke up).
@@ -139,6 +146,8 @@ pub fn texts() -> Vec<String> {
         RESET_BUTTON.into(),
         RESET_HINT.into(),
         RESET_BUSY.into(),
+        RESET_ELSEWHERE.into(),
+        SENDING_ELSEWHERE_CARD.into(),
         BACK_AGAIN.into(),
         back_again("Cameo"),
         STOP_PLOTTER.into(),
@@ -152,6 +161,9 @@ pub fn texts() -> Vec<String> {
         }))
         .into(),
         flatcraft_engine::jobs::usb::NEEDS_RESET.into(),
+        flatcraft_engine::jobs::usb::SENDING_ELSEWHERE.into(),
+        flatcraft_engine::jobs::check::READY_HEAD_LEFT.into(),
+        flatcraft_engine::jobs::check::STAY_ON.into(),
         flatcraft_engine::jobs::usb::NOT_CONNECTED.into(),
         flatcraft_engine::jobs::usb::SEVERAL.into(),
         flatcraft_engine::jobs::runner::PAUSE_WAITS.into(),
@@ -195,6 +207,11 @@ pub struct DevicePoll {
     /// (`JobRunner::sending_on`): the mark is the job's own, so no view
     /// says they need a reset (`machines_panel::shows_reset`).
     pub sending: HashSet<MachineId>,
+    /// The machines with a reset mark whose job another FlatCraft process
+    /// (a second window, or the server an agent runs) is sending now: it
+    /// holds their sending lock (`flatcraft_engine::locks`). The mark is
+    /// that job's own, so no view offers a reset for them.
+    pub elsewhere: HashSet<MachineId>,
 }
 
 impl DevicePoll {
@@ -235,7 +252,7 @@ impl super::FlatCraftApp {
     pub(crate) fn pump_devices(&mut self, ctx: &egui::Context) {
         // A job that is being sent has a mark of its own: no reset is
         // shown for it. The runner is asked with the session lock released.
-        let (runner, marked) = {
+        let (runner, marked, dir) = {
             let s = super::lock(&self.session);
             let marked: Vec<MachineId> = s
                 .machines
@@ -244,12 +261,17 @@ impl super::FlatCraftApp {
                 .filter(|m| m.needs_reset)
                 .map(|m| m.id.clone())
                 .collect();
-            (std::sync::Arc::clone(&s.jobs), marked)
+            (std::sync::Arc::clone(&s.jobs), marked, s.config_dir.clone())
         };
-        self.devices.sending = marked
-            .into_iter()
-            .filter(|id| runner.sending_on(id))
-            .collect();
+        let (sending, others): (HashSet<MachineId>, Vec<MachineId>) = {
+            let (a, b): (Vec<MachineId>, Vec<MachineId>) =
+                marked.into_iter().partition(|id| runner.sending_on(id));
+            (a.into_iter().collect(), b)
+        };
+        self.devices.sending = sending;
+        // A job of another process holds the machine's sending lock. Asked
+        // with no lock held: it opens a small file per marked machine.
+        self.devices.elsewhere = flatcraft_engine::locks::sending_elsewhere_of(&dir, &others);
         // "Away and back" is said until the machine has a job again.
         if !self.devices.back_again.is_empty() {
             let jobs = self.ui.machines.jobs();
@@ -346,11 +368,16 @@ impl super::FlatCraftApp {
             let mut s = super::lock(&self.session);
             let dir = s.config_dir.clone();
             let runner = std::sync::Arc::clone(&s.jobs);
-            let mut busy = false;
+            let mut busy = None;
+            // Another FlatCraft process takes the machine's sending lock
+            // before it saves its mark, and saves it under the machines
+            // file lock this write holds: so it is asked here too.
             let (fresh, written) =
                 flatcraft_engine::machines::Machines::update(&dir, &s.machines, |all| {
                     if runner.sending_on(id) {
-                        busy = true;
+                        busy = Some(RESET_BUSY);
+                    } else if flatcraft_engine::locks::sending_elsewhere(&dir, id) {
+                        busy = Some(RESET_ELSEWHERE);
                     } else if let Some(m) = all.list.iter_mut().find(|m| &m.id == id) {
                         m.needs_reset = false;
                     }
@@ -358,7 +385,7 @@ impl super::FlatCraftApp {
             match written {
                 Ok(()) => {
                     s.machines = fresh;
-                    if !busy {
+                    if busy.is_none() {
                         flatcraft_engine::devices::lock(&s.devices).unwatch(id);
                     }
                     (busy, None)
@@ -372,8 +399,8 @@ impl super::FlatCraftApp {
                 }
             }
         };
-        if busy {
-            self.toast(super::Toast::info(RESET_BUSY));
+        if let Some(why) = busy {
+            self.toast(super::Toast::info(why));
             return;
         }
         self.devices.back_again.remove(id);

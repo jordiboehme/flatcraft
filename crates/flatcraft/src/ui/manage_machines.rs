@@ -400,10 +400,11 @@ fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
         let info = infos.iter().find(|p| p.id == m.profile_id);
         let active: Vec<JobView> = mine.iter().map(|j| (*j).clone()).collect();
         let sending = app.devices.sending.contains(&m.id);
-        let reset = machines_panel::shows_reset(m, sending);
+        let elsewhere = app.devices.elsewhere.contains(&m.id);
+        let reset = machines_panel::shows_reset(m, sending || elsewhere);
         let idle = match &profile {
             Some(p) if kind == Some(MachineKind::Usb) => {
-                machines_panel::Plug::of(&watch, m, p, sending).status()
+                machines_panel::Plug::of(&watch, m, p, sending, elsewhere).status()
             }
             Some(_) => Status::Ready,
             // A machine whose preset is gone reaches no plotter.
@@ -436,7 +437,7 @@ fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
             plotter: ids.map(|_| PlotterRow {
                 current: serial_of(m.serial.as_ref()).map(str::to_string),
                 choices: Vec::new(),
-                why: if sending {
+                why: if sending || elsewhere {
                     Some(PLOTTER_BUSY)
                 } else if reset {
                     Some(PLOTTER_MARKED)
@@ -1358,7 +1359,7 @@ impl FlatCraftApp {
             let runner = Arc::clone(&s.jobs);
             let mut refused = None;
             let (fresh, written) = Machines::update(&dir, &s.machines, |all| {
-                if runner.sending_on(id) {
+                if runner.sending_on(id) || flatcraft_engine::locks::sending_elsewhere(&dir, id) {
                     refused = Some(PLOTTER_BUSY);
                 } else if all.get(id).is_some_and(|m| m.needs_reset) {
                     refused = Some(PLOTTER_MARKED);
