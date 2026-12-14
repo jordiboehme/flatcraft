@@ -17,7 +17,7 @@ use serde_json::Value;
 
 const STATUS_QUESTION: &[u8] = b"\x1b\x05";
 /// The exact number of vector files; a file that goes missing is noticed.
-const VECTOR_COUNT: usize = 36;
+const VECTOR_COUNT: usize = 37;
 /// No vector needs more steps; a driver that loops forever fails here.
 const MAX_STEPS: usize = 100_000;
 
@@ -49,10 +49,18 @@ fn kind(name: &str) -> LinkError {
     }
 }
 
-/// The plotter events, and the `stop_after_bytes` value if there is one.
-fn script(v: &Value) -> (Vec<FakeEvent>, Option<usize>) {
+/// The plotter script: its events, the `stop_after_bytes` value if there is
+/// one, and whether the plotter is gone from the start (`unplugged`).
+struct Script {
+    events: Vec<FakeEvent>,
+    stop_after: Option<usize>,
+    unplugged: bool,
+}
+
+fn script(v: &Value) -> Script {
     let mut events = Vec::new();
     let mut stop = None;
+    let mut unplugged = false;
     for e in v.as_array().expect("plotter is a list") {
         let n = |k: &str| e[k].as_u64().map(|n| n as usize);
         if let Some(s) = e.get("status") {
@@ -72,11 +80,17 @@ fn script(v: &Value) -> (Vec<FakeEvent>, Option<usize>) {
             events.push(FakeEvent::GoneAfter { bytes });
         } else if let Some(bytes) = n("stop_after_bytes") {
             stop = Some(bytes);
+        } else if e.get("unplugged").is_some() {
+            unplugged = true;
         } else {
             panic!("unknown plotter entry {e}");
         }
     }
-    (events, stop)
+    Script {
+        events,
+        stop_after: stop,
+        unplugged,
+    }
 }
 
 fn result_name(step: &Step) -> &'static str {
@@ -172,7 +186,9 @@ fn run(
                     Ok(Drained::StillSending(_)) => {
                         Some(LinkError::NothingSent(STILL_SENDING.into()))
                     }
-                    Err(e) => Some(e),
+                    // R20: the question was never written, so nothing of
+                    // it left.
+                    Err(e) => Some(LinkError::NothingSent(e.to_string())),
                 };
                 if let Some(e) = failed {
                     driver.link_failed(&e);
@@ -241,8 +257,15 @@ fn check_vector(file: &Path) {
         dialect,
     })
     .unwrap_or_else(|e| panic!("{label}: the job fails the safety check: {e:?}"));
-    let (events, stop_after) = script(&v["plotter"]);
+    let Script {
+        events,
+        stop_after,
+        unplugged,
+    } = script(&v["plotter"]);
     let (fake, log) = FakePlotter::new(events);
+    if unplugged {
+        log.unplug();
+    }
     let mut fake = fake.with_max_write(max_write).with_can_read(can_read);
     let mut driver = gpgl_driver(
         &job,

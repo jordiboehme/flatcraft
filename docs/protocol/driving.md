@@ -99,7 +99,8 @@ loop:
                    on error e: driver.link_failed(e)
     AskStatus:     drop the unread reply bytes the loop holds
                    read until a read finds nothing within DRAIN (20 ms); drop what came
-                   on an error e other than Timeout: driver.link_failed(e); continue
+                   on an error e other than Timeout:
+                       driver.link_failed(NothingSent); continue    the question is not written
                    when the 64th read (DRAIN_READS_MAX) still brought data:
                        driver.link_failed(NothingSent); continue    the question is not written
                    link.write(ESC 0x05)                     as one write of exactly these 2 bytes
@@ -118,7 +119,9 @@ loop:
   its `STATUS_ANSWER` ran out). Without it, that late answer would be read as the answer to the new
   question: a late `0` in a ready wait would let the next chunk go before the plotter is ready. The
   bytes the loop still holds from earlier reads are dropped too. A drain error other than `Timeout` is
-  reported like any failed read. FlatCraft rule; `DRAIN` = 20 ms is a FlatCraft choice (provisional), D.
+  reported as `NothingSent` (with the error's text), because the status question was never written: a
+  read cannot leave a part of anything in the plotter. FlatCraft rule (R20); `DRAIN` = 20 ms is a
+  FlatCraft choice (provisional), D.
 - The drain reads at most `DRAIN_READS_MAX` = 64 times. If the 64th read still brings data, the plotter
   keeps sending, and the loop does not write the status question. It reports `NothingSent` with the text
   "The plotter keeps sending data, so FlatCraft cannot ask it for its status.", because the question
@@ -295,6 +298,11 @@ these is true. FlatCraft rule, D, gpgl §7 (never resend, failure stop):
 2. `bytes_out()` is above 0: a part of the job went out. A job write that failed with `NothingSent`, `Busy` or
    `Denied` is not counted, because no byte of it left. So `Busy` on the first job write after the ready
    status gives `Refused(Failed)` with `needs_reset()` false. FlatCraft rule, D (R18).
+
+A read error before anything at all was written on the connection (the drain before the first status
+question, section 3) is a plain refusal: the loop reports it as `NothingSent`, so `needs_reset()` is false.
+Once anything was written, a question or job bytes, rules 1 and 2 hold as before: a failed reply read
+after a written question still counts under rule 1. FlatCraft rule, D (R20).
 
 In every other case it is `false`: after `Done`, after `NoMedia`, `NotReady` and `NoAnswer`, after a stop
 before any job byte, and after a refusal at build. So a failed pre-send question whose write may have sent

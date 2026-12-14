@@ -1,5 +1,5 @@
 {
-  "description": "The plotter is gone at the first status question: failed, nothing recorded.",
+  "description": "The plotter is gone when the first status question is written: the write of the question fails with gone, nothing is recorded, and since a part of the question may have left, the machine needs a reset (R11).",
   "dialect": "Cameo12",
   "can_read": true,
   "max_write": 4096,

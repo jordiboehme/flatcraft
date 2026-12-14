@@ -486,6 +486,18 @@ mod tests {
     }
 
     #[test]
+    fn a_question_that_was_never_written_needs_no_reset() {
+        // R19 and R20: the loop could not write the first question (the
+        // drain failed or never got quiet) and reports NothingSent.
+        let mut d = driver(GpglDialect::Cameo12, 1, true, 4096);
+        assert_eq!(d.next(), Step::AskStatus);
+        d.link_failed(&LinkError::NothingSent("drain".into()));
+        assert!(matches!(d.next(), Step::Refused(Refusal::Failed(_))));
+        assert!(!d.needs_reset());
+        assert_eq!(d.bytes_out(), 0);
+    }
+
+    #[test]
     fn a_write_that_sent_nothing_is_taken_back() {
         // R18: Cameo 1/2 in writes of at most 64 bytes.
         for e in [

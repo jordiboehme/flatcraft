@@ -820,3 +820,27 @@ fn a_plotter_that_keeps_sending_between_chunks_needs_a_reset() {
     assert_eq!(calls.len(), 3 + 1 + 64, "{calls:?}");
     assert!(calls[4..].iter().all(|c| *c == "read"));
 }
+
+#[test]
+fn a_plotter_gone_before_anything_is_refused_without_reset() {
+    // R20: the drain before the first question finds the plotter gone.
+    // Nothing at all was written, so there is nothing to reset.
+    let (fake, log) = FakePlotter::new(vec![]);
+    log.unplug();
+    let mut r = rig(fake, log);
+    let e = send(
+        &mut r,
+        &c12_job(3),
+        &mut ByteLog::new(),
+        &mut Ctl::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        TransportError::Refused(
+            "The plotter was unplugged or switched off. Check the USB cable.".into()
+        )
+    );
+    assert_eq!(*r.calls.lock().unwrap(), ["read"]);
+    assert!(r.log.writes().is_empty());
+}

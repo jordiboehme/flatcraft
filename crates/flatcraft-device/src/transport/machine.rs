@@ -100,6 +100,8 @@ const NO_ANSWER: &str = "The plotter did not answer, so nothing was sent. Check 
 /// Why: the plotter went away during a send.
 const GONE: &str =
     "The plotter was unplugged or switched off while FlatCraft was sending. Check the USB cable.";
+/// The plotter was gone before anything was written (R20).
+const GONE_BEFORE: &str = "The plotter was unplugged or switched off. Check the USB cable.";
 /// Why: the status question may have gone out in part.
 const QUESTION_CUT_OFF: &str = "The status question to the plotter was cut off.";
 
@@ -144,6 +146,16 @@ fn read_failure(e: &LinkError) -> String {
     }
 }
 
+/// What the person sees when the drain before a status question failed and
+/// nothing needs a reset (R20).
+fn drain_failure(e: &LinkError) -> String {
+    if *e == LinkError::Gone {
+        GONE_BEFORE.into()
+    } else {
+        with_detail("Reading from the plotter failed", e.detail())
+    }
+}
+
 /// A reset error whose text ends with exactly one period.
 fn needs_reset(why: &str) -> TransportError {
     let why = why.trim();
@@ -157,19 +169,19 @@ fn needs_reset(why: &str) -> TransportError {
 
 /// R15: the error for the driver's refusal. `failure` is why this loop saw
 /// the link fail, when it did; it words a reset better than the driver can.
-/// `still_sending`: the drain never got quiet (R19); that text is shown
-/// alone, not the driver's "could not be reached".
+/// `plain` is this loop's text when the status question was never written
+/// (R19, R20); it is shown alone, not the driver's "could not be reached".
 fn refused(
     r: Refusal,
     reset: bool,
     failure: Option<String>,
-    still_sending: bool,
+    plain: Option<String>,
 ) -> TransportError {
     match r {
         Refusal::Stopped => TransportError::Stopped,
         Refusal::Failed(text) if reset => needs_reset(&failure.unwrap_or(text)),
-        Refusal::Failed(_) if still_sending => TransportError::Refused(STILL_SENDING.into()),
-        Refusal::Failed(text) | Refusal::NotReady(text) => TransportError::Refused(text),
+        Refusal::Failed(text) => TransportError::Refused(plain.unwrap_or(text)),
+        Refusal::NotReady(text) => TransportError::Refused(text),
         Refusal::NoMedia => TransportError::Refused(NO_MEDIA.into()),
         Refusal::NoAnswer => TransportError::Refused(NO_ANSWER.into()),
     }
@@ -201,8 +213,9 @@ fn drive(
     // Why the link failed (a write, or a read other than "no answer"): the
     // plotter may hold a part.
     let mut failure: Option<String> = None;
-    // The plotter kept sending, so the status question was not written (R19).
-    let mut still_sending = false;
+    // The drain failed or never got quiet, so the status question was not
+    // written (R19, R20): the text shown when no reset is needed.
+    let mut plain: Option<String> = None;
     loop {
         if !stopped && failure.is_none() && ctl.checkpoint() == Checkpoint::Stop {
             driver.stop();
@@ -238,12 +251,14 @@ fn drive(
                         log.push(Dir::In, &stale);
                         driver.link_failed(&LinkError::NothingSent(STILL_SENDING.into()));
                         failure = Some(STILL_SENDING.into());
-                        still_sending = true;
+                        plain = Some(STILL_SENDING.into());
                         continue;
                     }
                     Err(e) => {
-                        driver.link_failed(&e);
+                        // R20: the same, the question was never written.
+                        driver.link_failed(&LinkError::NothingSent(e.to_string()));
                         failure = Some(read_failure(&e));
+                        plain = Some(drain_failure(&e));
                         continue;
                     }
                 }
@@ -290,7 +305,7 @@ fn drive(
                 });
             }
             Step::Refused(r) => {
-                return Err(refused(r, driver.needs_reset(), failure, still_sending));
+                return Err(refused(r, driver.needs_reset(), failure, plain));
             }
         }
     }
