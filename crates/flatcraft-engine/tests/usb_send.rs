@@ -1409,3 +1409,19 @@ fn machines_list_says_why_a_plotter_is_not_connected() {
         .unwrap();
     assert!(file["plotter"].is_null());
 }
+
+#[test]
+fn machines_list_keeps_the_session_mark_when_the_file_lacks_the_machine() {
+    let mut r = rig_with(Setup {
+        marked: true,
+        ..Setup::default()
+    });
+    // The file is readable but does not know this machine (another FlatCraft
+    // rewrote it): the session's own copy of the mark counts.
+    Machines::seeded(Some(r._out.path().to_path_buf()))
+        .save(r.config.path())
+        .unwrap();
+    let m = listed(&mut r);
+    assert_eq!(m["needs_reset"], true);
+    assert_eq!(m["ready"], false);
+}
