@@ -3,8 +3,8 @@
 //!
 //! Run: `cargo run -p flatcraft-device --example usb_status`
 
-use flatcraft_device::driver::{DRAIN, DRAIN_READS_MAX, STATUS_ANSWER};
-use flatcraft_device::link::{drain, read_reply, system_finder};
+use flatcraft_device::driver::{DRAIN, DRAIN_READS_MAX, STATUS_ANSWER, STILL_SENDING};
+use flatcraft_device::link::{Drained, drain, read_reply, system_finder};
 use flatcraft_device::transport::machine::WRITE_TIMEOUT;
 
 fn main() {
@@ -36,9 +36,17 @@ fn main() {
         println!("This plotter cannot answer over USB, so nothing was sent.");
         return;
     }
-    if let Err(e) = drain(link.as_mut(), DRAIN, DRAIN_READS_MAX) {
-        println!("Reading from the plotter failed, so nothing was sent: {e}");
-        return;
+    // As in the transport (R19): a plotter that keeps sending is never asked.
+    match drain(link.as_mut(), DRAIN, DRAIN_READS_MAX) {
+        Ok(Drained::Quiet(_)) => {}
+        Ok(Drained::StillSending(_)) => {
+            println!("{STILL_SENDING} Nothing was sent.");
+            return;
+        }
+        Err(e) => {
+            println!("Reading from the plotter failed, so nothing was sent: {e}");
+            return;
+        }
     }
     if let Err(e) = link.write(b"\x1b\x05", WRITE_TIMEOUT) {
         println!("Sending the status question failed: {e}");
@@ -46,7 +54,9 @@ fn main() {
     }
     let mut pending = Vec::new();
     match read_reply(link.as_mut(), &mut pending, STATUS_ANSWER) {
-        Ok(text) => println!("Status: {text:?} (0 ready, 1 moving, 2 no media loaded, 3 paused)"),
+        Ok(text) => println!(
+            "Status: {text:?} (0 ready, 1 moving, 2 no media loaded, 3 paused, 4 after a cancel)"
+        ),
         Err(e) => println!("No status: {e}"),
     }
 }
