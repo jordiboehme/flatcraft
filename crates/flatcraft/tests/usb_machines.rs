@@ -907,7 +907,7 @@ fn no_window_test_reaches_the_real_usb_ports() {
     }
 }
 
-// ---------------------------------------------------------------- final review
+// ---------------------------------------------------------------- other windows, reset state in the start check
 
 /// Holds the sending lock of machine `id` from a handle of its own, as
 /// another FlatCraft process does while it sends to that machine.

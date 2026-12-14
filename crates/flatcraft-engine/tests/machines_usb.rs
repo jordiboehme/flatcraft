@@ -563,7 +563,7 @@ fn update_waits_for_another_process_that_writes_the_machines() {
     // Another FlatCraft process holds the machines file lock (OS file locks
     // belong to the open handle, so a handle of the test is "another
     // process") while it reads, changes and writes the file. Our update
-    // waits, then reads what it wrote: its change is kept (M9).
+    // waits, then reads what it wrote: its change is kept.
     let dir = tempfile::tempdir().unwrap();
     let mut seeded = Machines::seeded(None);
     let id = seeded.list[0].id.clone();

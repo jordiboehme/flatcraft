@@ -1429,7 +1429,7 @@ fn machines_list_keeps_the_session_mark_when_the_file_lacks_the_machine() {
     assert_eq!(m["ready"], false);
 }
 
-// ------------------------------------------------------------ final review
+// ------------------------------------------------------------ other processes, opens that write, early exits
 
 /// Holds the sending lock of machine `id` from a handle of its own, as
 /// another FlatCraft process does while it sends (OS file locks belong to
@@ -1604,7 +1604,7 @@ fn a_job_of_another_process_on_the_machine_refuses_the_send() {
 #[test]
 fn an_open_that_sends_nothing_keeps_no_mark_when_the_plotter_is_gone() {
     // nusb sends nothing at the open: a plotter gone by then is a plain
-    // refusal (M1).
+    // refusal.
     let mut r = rig();
     r.finder.fail_open(PORT, Some(LinkError::Gone));
     let id = r.send(Origin::User);
@@ -1620,7 +1620,7 @@ fn an_open_that_sends_nothing_keeps_no_mark_when_the_plotter_is_gone() {
 #[test]
 fn an_open_that_writes_saves_the_mark_first() {
     // Windows: the open sends the probe (R22), so the mark is on disk
-    // before it (M3), and a plain refusal clears it again.
+    // before it, and a plain refusal clears it again.
     for (e, kept) in [
         (LinkError::Busy("Silhouette Studio".into()), false),
         (LinkError::Denied("no access".into()), false),
@@ -1733,6 +1733,9 @@ fn the_check_between_the_steps_of_a_usb_job_says_to_keep_the_plotter_on() {
         }
     };
     assert!(check.info.iter().any(|l| l == STAY_ON), "{check:?}");
+    // The job's own mark is on disk between the steps: no reset to ask for.
+    assert!(r.marked_on_disk());
+    assert_eq!(check.blocked, None, "{check:?}");
     assert!(!STAY_ON.contains('\u{2014}'));
     r.s.jobs.stop(id);
 }
@@ -1741,7 +1744,7 @@ fn the_check_between_the_steps_of_a_usb_job_says_to_keep_the_plotter_on() {
 fn an_early_exit_between_the_steps_lets_go_of_the_plotter() {
     // A job that ends by an early exit of the worker (here: cancelled while
     // it waits between its steps) closes its connection and is no longer
-    // "sending" (M7).
+    // "sending".
     let mut r = rig_with(Setup {
         plotters: vec![(plotter(PORT, Some(SERIAL)), ready_for(2))],
         ..Setup::default()
@@ -1768,4 +1771,30 @@ fn an_early_exit_between_the_steps_lets_go_of_the_plotter() {
         std::thread::yield_now();
     }
     assert!(!r.marked_on_disk(), "step 1 ended cleanly");
+}
+
+#[test]
+fn away_and_back_while_another_process_sends_does_not_count_later() {
+    // The plotter goes away and comes back while another process sends
+    // (a cable glitch that breaks that job). That job keeps its mark and
+    // lets go: this process must not take the earlier away-and-back as a
+    // reset.
+    let mut r = rig_with(Setup {
+        marked: true,
+        ..Setup::default()
+    });
+    let other = hold_sending_lock(r.config.path(), &r.machine);
+    r.s.poll_devices();
+    r.finder.unplug(PORT);
+    r.s.poll_devices();
+    r.finder.plug_in(PORT);
+    r.s.poll_devices();
+    drop(other);
+    assert!(r.s.poll_devices().is_empty());
+    assert!(r.marked_on_disk(), "no new away and back since that job");
+    // A real switch off and on now clears it.
+    r.finder.unplug(PORT);
+    r.s.poll_devices();
+    r.finder.plug_in(PORT);
+    assert_eq!(r.s.poll_devices(), vec![r.machine.clone()]);
 }

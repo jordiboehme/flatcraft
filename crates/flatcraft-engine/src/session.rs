@@ -1075,9 +1075,11 @@ impl Session {
         // watch is held for work in memory only (lock order: session,
         // watch, runner).
         let saved = Machines::read(&self.config_dir);
+        // (machine, profile, its job is sent by this process, by another)
         let marked: Vec<(
             &crate::machines::Machine,
             flatcraft_device::PlotterProfile,
+            bool,
             bool,
         )> = match &saved {
             Ok(saved) => saved
@@ -1090,9 +1092,10 @@ impl Session {
                     // its own end clears it, also when another FlatCraft
                     // process sends it.
                     (profile.id == m.profile_id).then(|| {
-                        let sending = self.jobs.sending_on(&m.id)
-                            || crate::locks::sending_elsewhere(&self.config_dir, &m.id);
-                        (m, profile, sending)
+                        let here = self.jobs.sending_on(&m.id);
+                        let elsewhere =
+                            !here && crate::locks::sending_elsewhere(&self.config_dir, &m.id);
+                        (m, profile, here, elsewhere)
                     })
                 })
                 .collect(),
@@ -1111,7 +1114,14 @@ impl Session {
             watch.unwatch(&m.id);
         }
         let mut back = Vec::new();
-        for (m, profile, sending) in &marked {
+        for (m, profile, sending, elsewhere) in &marked {
+            if *elsewhere {
+                // That job's own end decides, and an away and back seen
+                // meanwhile (maybe the glitch that broke it) is no reset:
+                // the watch starts afresh once the job let go.
+                watch.unwatch(&m.id);
+                continue;
+            }
             if watch.seen_away_and_back(m) && !sending {
                 back.push(m.id.clone());
             } else if !watch.is_watched(&m.id) {

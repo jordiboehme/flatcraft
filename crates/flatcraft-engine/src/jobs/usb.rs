@@ -307,10 +307,11 @@ impl Blocked {
 
 /// What the reset mark of machine `m` means now: nothing without a mark,
 /// [`Blocked::SendingElsewhere`] while another FlatCraft process holds the
-/// machine's sending lock, else [`Blocked::NeedsReset`]. A job of this
-/// process is the runner's to know (`JobRunner::sending_on`).
+/// machine's sending lock, else [`Blocked::NeedsReset`]. While a job of
+/// this process holds the lock (between its steps too) the mark is that
+/// job's own: nothing.
 pub fn mark_state(config_dir: &Path, m: &Machine) -> Option<Blocked> {
-    if !m.needs_reset {
+    if !m.needs_reset || locks::sending_here(config_dir, &m.id) {
         return None;
     }
     Some(if locks::sending_elsewhere(config_dir, &m.id) {
