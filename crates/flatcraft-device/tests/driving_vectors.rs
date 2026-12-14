@@ -14,7 +14,7 @@ use serde_json::Value;
 
 const STATUS_QUESTION: &[u8] = b"\x1b\x05";
 /// The exact number of vector files; a file that goes missing is noticed.
-const VECTOR_COUNT: usize = 25;
+const VECTOR_COUNT: usize = 28;
 /// No vector needs more steps; a driver that loops forever fails here.
 const MAX_STEPS: usize = 100_000;
 

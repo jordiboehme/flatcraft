@@ -52,7 +52,7 @@ case. The runner is `crates/flatcraft-device/tests/driving_vectors.rs`; it check
 | `description` | Plain words, for people. |
 | `dialect` | `Cameo12`, `Cameo3Plus` or `Cameo4Plus`. |
 | `can_read` | Whether the link can read replies. `false` is a send-only link (`driving.md` section 10). |
-| `max_write` | The most bytes one write may carry on the link. Required, there is no default. The scripted plotter fails a longer write with `NothingSent`, so a driver that ignores it cannot pass. |
+| `max_write` | The most bytes one write may carry on the link (`driving.md` sections 1 and 5; the limit is inclusive). Required, there is no default. Some vectors use small values below the 256 bytes a real link must offer, to show the grouping. The scripted plotter fails a longer write with `NothingSent`, so a driver that ignores it cannot pass. |
 | `job` | The job bytes, written as in the safety vectors (one character per byte, code 0 to 255). Every job passes the safety check of its dialect. |
 | `plotter` | The script of the plotter, see below. |
 | `writes` | Every write the plotter received, in order, one string per write. A status question is its own write `"\u001b\u0005"`. When a write fails part way, the part that arrived is the last entry. |

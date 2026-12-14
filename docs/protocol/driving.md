@@ -42,7 +42,7 @@ The driver is built from the job and two facts of the link:
 | Setting | Meaning |
 |---|---|
 | `can_read` | The link can read the plotter's replies. `false` means send-only (section 10). |
-| `max_write` | The most bytes one write may carry on this link (for example 64 on the Maker Uplink box, 4096 on a computer). |
+| `max_write` | The most bytes one write may carry on this link: the size of the link's transfer buffer for one write, not the USB packet size (the link splits a write into packets itself; a Cameo 3 has 64-byte packets, research S 2.1). A link offers at least 256 bytes (section 5). A computer's USB link offers 4096. |
 
 ## 2. Steps, results and calls
 
@@ -114,7 +114,14 @@ loop:
   resend), so the loop reports it as `MaybePartial`, and the driver ends with `Refused(Failed(text))`:
   nothing more is sent, not even another status question. FlatCraft rule.
 - While the job is paused, the loop simply does not call `next()` (section 9).
-- `stop()` may be called at any time between steps.
+- A step is finished only when its outcome was given: a `Write` is finished when the loop asks for the
+  next step (the write went out whole) or calls `link_failed`; an `AskStatus` is finished when the loop
+  calls `reply` or `link_failed`. FlatCraft rule.
+- `stop()` may come at any time, also from another thread or while a write or a status question is still
+  running. A `stop()` that arrives while a step is not finished waits until that step is finished, and
+  only then takes effect. So a write that fails after a Stop was pressed is a failure (with a reset,
+  section 8), not a stop. The loop either holds the Stop until the step is finished, or hands it to the
+  driver at once: the driver holds it itself in the same way. Both give the same result. FlatCraft rule.
 
 ## 4. The pre-send check
 
@@ -141,6 +148,19 @@ or below the limit of the dialect. FlatCraft rule (a command is never split, gpg
 | Cameo12 | `max_write` | Nothing. The next write follows at once. Plain blocking writes are enough; the plotter holds the write back while its buffer is full. | [1] | gpgl §1 (flow control, write size), S 2.2 |
 | Cameo3+, Cameo4+ | `min(CHUNK_MAX, max_write)` with `CHUNK_MAX` = 1024 bytes | After every write except the last, wait for ready (section 6). | [1] (one sender, used on all models it lists) | S 2.2 (IS-G) |
 
+- The limit is inclusive: a write of exactly the limit is allowed, and so is a segment of exactly the
+  limit (the vectors `cameo12_write_of_exactly_max_write`, `cameo12_command_of_exactly_max_write_is_sent`
+  and `cameo4plus_chunk_of_exactly_1024_bytes` pin this).
+- How long a command can be. The longest command FlatCraft's emitter makes is a `D` with 16 points
+  (at most 16 points per `D`, gpgl §9, FlatCraft choice (provisional)). Its coordinates are whole numbers
+  from 0 to the media height (y) and width (x) in units, with no sign and no leading zeros (gpgl §2). So it
+  has at most `33 + 16 x (Dy + Dx)` bytes with its `ETX`, where `Dy` and `Dx` are the digit counts of the
+  media height and width in units: `D`, 16 pairs `y,x`, 15 commas between the pairs and `ETX`. Every other
+  command of a job is shorter (`Z<h>,<w>` and `M<y>,<x>` have `3 + Dy + Dx` bytes, the setup commands at most 11).
+  Examples: the 12x12 mat (`Z6604,6096`, 4 and 4 digits) gives 161 bytes, a 24x24 mat (5 and 5 digits)
+  gives 193, a roll longer than 50 m (7 digits) on a 24 inch width gives 225.
+- So a link must offer a `max_write` of at least 256 bytes. That covers any media shorter than 5000 m (8
+  digits) and narrower than 5 m (5 digits): 241 bytes at most. FlatCraft rule.
 - A segment longer than the limit makes the job impossible on this link: the driver refuses with
   `Refused(Failed(text))` as its very first step, before the status question. Nothing at all is sent.
   FlatCraft rule.
@@ -170,7 +190,8 @@ The driver has no clock (FlatCraft rule, D). It counts the time of a wait in who
 2. `next()` returns `AskStatus`.
 3. `reply("0")`: the wait is over.
 4. `reply` with any other text: nothing is added. `link_failed(Timeout)`: add 3000.
-   `link_failed` with any other error: the wait is over with `Refused(Failed(text))`.
+   `link_failed` with any other error: the wait is over. Between chunks that is `Refused(Failed(text))`;
+   in the wait after `H` it is `Done` with `end_confirmed()` false (section 7).
 5. After step 4 without ready: if the count is 120000 or more, the wait has run out. Otherwise `next()`
    returns `Wait(50 ms)`, 50 is added, and it goes on with step 2.
 
@@ -189,8 +210,8 @@ What a run-out wait means:
 
 The last write ends with `H` `ETX`: every job that is sent completely ends with `H` (FlatCraft rule,
 gpgl §7). Once that write went out whole, the outcome is `Done`, whatever happens next (FlatCraft rule,
-D). The write went out whole when the loop asks for the next step, or calls `stop()`, without reporting it
-as failed. If the write with `H` itself fails, that is a failure like any other write (section 8). After
+D). The write went out whole when the loop asks for the next step without reporting it as failed
+(section 3; a `stop()` during that write waits for its outcome). If the write with `H` itself fails, that is a failure like any other write (section 8). After
 it:
 
 | Case | Then | Conf. | Source |
@@ -198,7 +219,7 @@ it:
 | `can_read` true | A ready wait (section 6). `0`: `Done` with `end_confirmed()` true. Run out: `Done` with `end_confirmed()` false. | FlatCraft rule | D |
 | `can_read` false | `Done` at once, with `end_confirmed()` false. | FlatCraft rule | D |
 | A link error other than `Timeout` during this wait (a failed question write included) | `Done` with `end_confirmed()` false and `needs_reset()` false. No further question is sent. | FlatCraft rule | D |
-| `stop()` during this wait, or right after the write with `H` | `Done` with `end_confirmed()` false and `needs_reset()` false. No further question is sent. | FlatCraft rule | D |
+| `stop()` during this wait, or during the write with `H` when that write then goes out whole | `Done` with `end_confirmed()` false and `needs_reset()` false. No further question is sent. | FlatCraft rule | D |
 | A `next()` while a question of this wait is open (a loop error) | `Done` with `end_confirmed()` false. | FlatCraft rule | D |
 
 The status during the end wait keeps the next job's start check from coming while the knife still moves.
@@ -216,7 +237,8 @@ Whether the Cameo 2 answers the status while it moves is an open hardware questi
 Further rules, all FlatCraft rule:
 
 - The driver has ended as soon as a call decides the end: a `reply` or `link_failed` that ends it (for
-  example the `0` after `H`, or `2` before the start), a `stop()`, or a refusal at build (below). From then
+  example the `0` after `H`, or `2` before the start), a `stop()` once it takes effect (section 3), or a
+  refusal at build (below). From then
   on every `next()` returns that same `Done` or `Refused`. The first end wins: a later `stop()`, `reply` or
   `link_failed` changes nothing. So a `stop()` that comes after the `0` following `H`, but before `next()`
   returned `Done`, still gives `Done` with `end_confirmed()` true. A `stop()` after the write with `H`
@@ -224,7 +246,7 @@ Further rules, all FlatCraft rule:
 - A job this link cannot carry (sections 5 and 10) is refused from the start: the driver has ended before
   its first step, so a `stop()` before that step changes nothing and the first step is still
   `Refused(Failed(text))`.
-- A `reply` when no status question is open is ignored.
+- A `reply` when no status question is open is ignored; it does not finish an open `Write`.
 - A `next()` while a status question is still open (the loop called neither `reply` nor `link_failed`) is
   a loop error: `Refused(Failed(text))`.
 - After `Stopped` or `Failed` with job bytes sent, the plotter still cuts what is in its buffer, so the knife
