@@ -349,7 +349,16 @@ pub struct FakeFinder {
     opens: Mutex<Vec<String>>,
     /// How many times the plotters were listed.
     listings: std::sync::atomic::AtomicUsize,
+    /// What [`Finder::open_writes`] says.
+    open_writes: std::sync::atomic::AtomicBool,
+    /// What [`Finder::may_be_send_only`] says.
+    may_be_send_only: std::sync::atomic::AtomicBool,
+    /// Called at the start of every `open`, with the port.
+    open_hook: Mutex<Option<OpenHook>>,
 }
+
+/// A hook a [`FakeFinder`] calls at the start of every `open`.
+pub type OpenHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl FakeFinder {
     pub fn new(plotters: Vec<(Found, Vec<FakeEvent>)>) -> Self {
@@ -360,7 +369,29 @@ impl FakeFinder {
             setup: Mutex::default(),
             opens: Mutex::default(),
             listings: std::sync::atomic::AtomicUsize::new(0),
+            open_writes: std::sync::atomic::AtomicBool::new(false),
+            may_be_send_only: std::sync::atomic::AtomicBool::new(false),
+            open_hook: Mutex::default(),
         }
+    }
+
+    /// From now on [`Finder::open_writes`] says `on`: the finder acts like
+    /// one whose open sends a probe (Windows).
+    pub fn set_open_writes(&self, on: bool) {
+        self.open_writes
+            .store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// From now on [`Finder::may_be_send_only`] says `on`.
+    pub fn set_may_be_send_only(&self, on: bool) {
+        self.may_be_send_only
+            .store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Every later `open` calls `hook` with the port first, also an open
+    /// that fails.
+    pub fn on_open(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+        *self.open_hook.lock().unwrap() = Some(Arc::new(hook));
     }
 
     /// How many times the plotters were listed (`find`, so also `try_find`).
@@ -439,7 +470,20 @@ impl Finder for FakeFinder {
             .collect()
     }
 
+    fn open_writes(&self) -> bool {
+        self.open_writes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn may_be_send_only(&self) -> bool {
+        self.may_be_send_only
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn open(&self, found: &Found) -> Result<Box<dyn Link>, LinkError> {
+        let hook = self.open_hook.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook(&found.port);
+        }
         self.opens.lock().unwrap().push(found.port.clone());
         let not_connected = || LinkError::NothingSent("That plotter is not connected.".into());
         if self.away.lock().unwrap().contains(&found.port) {

@@ -649,6 +649,16 @@ mod sys {
                 .ok_or(LinkError::Gone)?;
             Ok(Box::new(UsbPrintLink::open(&now)?))
         }
+
+        /// The open sends the probe of R22.
+        fn open_writes(&self) -> bool {
+            true
+        }
+
+        /// The probe decides at the open whether replies can be read.
+        fn may_be_send_only(&self) -> bool {
+            true
+        }
     }
 
     /// An open Silhouette plotter behind the usbprint driver.

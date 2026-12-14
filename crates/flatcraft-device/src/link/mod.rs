@@ -162,6 +162,21 @@ pub trait Finder: Send + Sync {
         Ok(self.find())
     }
     fn open(&self, found: &Found) -> Result<Box<dyn Link>, LinkError>;
+
+    /// Whether `open` may write bytes to the plotter before it hands the
+    /// link over (the Windows probe of R22). A failed open of such a finder
+    /// may have left part of a status question in the plotter; one of a
+    /// finder that writes nothing on open sent nothing.
+    fn open_writes(&self) -> bool {
+        false
+    }
+
+    /// Whether a link of this finder may turn out to be send-only (it is
+    /// known only once it is open): the start check then asks the person
+    /// whether the plotter is ready (spec answer 2).
+    fn may_be_send_only(&self) -> bool {
+        false
+    }
 }
 
 /// The finder for the real USB ports of this computer: `nusb` on macOS and
