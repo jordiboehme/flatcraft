@@ -1,12 +1,14 @@
-//! Sending a step to a plotter over USB: the plotter of the machine is
+//! Sending a job to a plotter over USB: the plotter of the machine is
 //! picked from a fresh listing, the reset mark is checked and then saved
-//! before the first byte, and the end of the send decides whether the mark
-//! goes again.
+//! before the first byte, and the end of the job decides whether the mark
+//! goes again. One connection is held for the whole job, across its steps
+//! (the runner keeps the transport); it closes at the end, after a stop or
+//! after a failure.
 //!
 //! The mark says "the plotter may hold part of a job": while it is set
 //! nothing is sent to that plotter, not even a status question. It is
-//! cleared only when a send ends cleanly (or the plotter refused before
-//! anything of the job went out), when the plotter was seen away and back
+//! cleared only when the connection closes after every step ended cleanly
+//! (or the plotter refused before anything of a step went out), when the plotter was seen away and back
 //! ([`crate::session::Session::poll_devices`]), or by the person in the
 //! window.
 
@@ -29,6 +31,11 @@ use crate::machines::{Machine, MachineId, Machines};
 pub const NEEDS_RESET: &str = "This plotter needs a reset: a job was stopped or broke off. Turn the plotter off and on, then try again.";
 
 /// A USB send while no plotter of the machine is connected.
+/// The start of the failure when `machines.toml` is there but cannot be
+/// read: the reset mark could be in it, so nothing is sent (fail closed).
+pub const MACHINES_UNREADABLE: &str =
+    "FlatCraft cannot read its machines file, so nothing was sent.";
+
 pub const NOT_CONNECTED: &str = "The plotter is not connected. Plug it in and switch it on.";
 
 /// A USB send to a machine without a saved serial while several plotters
@@ -66,8 +73,10 @@ impl PlotterTransports {
     /// job started counts. A file that cannot be read refuses the send.
     fn machine_now(&self, id: &MachineId) -> Result<Machine, TransportError> {
         let all = Machines::read(&self.config_dir).map_err(|e| {
+            // The parser's first line names the file and the place.
+            let why = e.lines().next().unwrap_or_default().trim_end_matches('.');
             TransportError::Refused(format!(
-                "FlatCraft cannot read its machines file, so nothing was sent: {e}."
+                "{MACHINES_UNREADABLE} {why}. Fix the file, then send again."
             ))
         })?;
         all.get(id)
@@ -134,7 +143,8 @@ impl PlotterTransports {
             )));
         }
         Ok(Box::new(UsbSend {
-            inner: MachineTransport::new(link),
+            inner: Some(MachineTransport::new(link)),
+            clean: true,
             devices: Arc::clone(&self.devices),
             config_dir: self.config_dir.clone(),
             machine: m,
@@ -215,8 +225,15 @@ impl TransportFactory for PlotterTransports {
 /// module docs. A clean end, or a refusal before anything of the job went
 /// out, clears the mark; a stop and a failure keep it and watch the plotter
 /// for a switch off and on.
+/// The connection to the plotter for one job: every step is sent through
+/// it, and dropping it closes the link and settles the mark.
 struct UsbSend {
-    inner: MachineTransport,
+    /// `None` once closed.
+    inner: Option<MachineTransport>,
+    /// Every step so far ended cleanly or was refused before anything of it
+    /// went out. False from the start of a send until it ends, so a crash in
+    /// the middle keeps the mark.
+    clean: bool,
     devices: Arc<Mutex<DeviceWatch>>,
     config_dir: PathBuf,
     machine: Machine,
@@ -232,17 +249,21 @@ impl Transport for UsbSend {
         log: &mut ByteLog,
         ctl: &mut dyn RunControl,
     ) -> Result<SendReport, TransportError> {
-        let sent = self.inner.send_job(job, name, log, ctl);
+        let Some(inner) = self.inner.as_mut() else {
+            return Err(TransportError::Io(
+                "internal: the connection to the plotter is closed.".into(),
+            ));
+        };
+        if !self.clean {
+            // A step before may have left part of a job in the plotter:
+            // nothing more goes out on this connection.
+            return Err(TransportError::NeedsReset(NEEDS_RESET.into()));
+        }
+        self.clean = false;
+        let sent = inner.send_job(job, name, log, ctl);
         match &sent {
             // The driver says no reset is needed (R15).
-            Ok(_) | Err(TransportError::Refused(_)) => {
-                match save_mark(&self.config_dir, &self.machine.id, false) {
-                    Ok(()) => lock(&self.devices).unwatch(&self.machine.id),
-                    // The mark stays: the next send asks for a reset, the
-                    // safe side.
-                    Err(why) => eprintln!("warning: cannot clear the reset mark: {why}"),
-                }
-            }
+            Ok(_) | Err(TransportError::Refused(_)) => self.clean = true,
             // A stop, a failure, and anything else: the plotter may hold
             // part of the job. The mark is saved again, in case anything
             // cleared it while the job ran.
@@ -254,5 +275,20 @@ impl Transport for UsbSend {
             }
         }
         sent
+    }
+}
+
+impl Drop for UsbSend {
+    /// Closes the link, then clears the mark when every step ended cleanly.
+    fn drop(&mut self) {
+        drop(self.inner.take());
+        if !self.clean {
+            return;
+        }
+        match save_mark(&self.config_dir, &self.machine.id, false) {
+            Ok(()) => lock(&self.devices).unwatch(&self.machine.id),
+            // The mark stays: the next send asks for a reset, the safe side.
+            Err(why) => eprintln!("warning: cannot clear the reset mark: {why}"),
+        }
     }
 }

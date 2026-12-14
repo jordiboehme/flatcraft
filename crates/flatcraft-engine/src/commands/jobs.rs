@@ -94,7 +94,12 @@ pub fn control(
                 runner.start(id, origin, allow_agent_cuts)?;
             }
         }
-        "jobs.pause" => runner.pause(id),
+        "jobs.pause" => {
+            runner
+                .can_pause(id)
+                .map_err(|t| CommandError::Refused(t.into()))?;
+            runner.pause(id);
+        }
         "jobs.stop" => runner.stop(id),
         "jobs.cancel" => runner.cancel(id),
         other => return Err(CommandError::UnknownCommand(other.to_string())),
@@ -226,7 +231,7 @@ command!(
     mutates: false,
     params: JobParams,
     run: run_pause,
-    description: "Pauses a running job at its next safe point. Always allowed. Continue it with jobs.start. Returns the job as jobs.get does.",
+    description: "Pauses a running job at its next safe point. Always allowed, except for a job on a USB plotter: pausing a real plotter waits for its hardware check, so that is refused (stop it with jobs.stop instead). Continue it with jobs.start. Returns the job as jobs.get does.",
 );
 
 command!(

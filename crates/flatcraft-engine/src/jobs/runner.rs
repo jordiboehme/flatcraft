@@ -47,14 +47,19 @@ pub const ONLY_THE_PERSON_PICKS: &str = "Only the person picks a folder for a jo
 /// and nobody answered.
 pub const NEEDS_FOLDER: &str = "This machine asks where to save each file, and nobody picked a place, so nothing was written. Send it again from the FlatCraft window.";
 
+/// Why a job on a USB plotter cannot be paused.
+pub const PAUSE_WAITS: &str = "A job on a USB plotter cannot be paused yet: pausing a real plotter waits for its hardware check. Use Stop if the knife must halt now.";
+
 /// Failure of a job whose machine was removed before it ran.
 pub const MACHINE_GONE: &str = "The machine of this job was removed, so nothing was sent.";
 
 /// The highest `-<n>` suffix tried for an export file name.
 const MAX_SUFFIX: u32 = 10_000;
 
-/// Opens the transport a step is sent through: one per step, so each step
-/// is its own complete run.
+/// Opens the transport a job is sent through. A file or test machine gets
+/// one per step, so each step is its own complete run; a USB plotter's is
+/// opened at the first step and held for the whole job (one connection),
+/// then dropped at the end, after a stop or after a failure.
 pub trait TransportFactory: Send + Sync {
     /// The transport of `machine` with the profile `profile`. `folder` is
     /// where a file machine writes, already resolved, checked and opened by
@@ -734,7 +739,25 @@ impl JobRunner {
     }
 
     /// Pauses a running job at the transport's next checkpoint.
+    /// Whether job `id` may be paused: not on a USB plotter
+    /// ([`PAUSE_WAITS`]), where pause is offered only after its hardware
+    /// check. A job that is not there may (the pause does nothing).
+    pub fn can_pause(&self, id: JobId) -> Result<(), &'static str> {
+        let usb = self.lock().jobs.iter().any(|e| {
+            e.id == id
+                && e.job
+                    .as_ref()
+                    .is_some_and(|j| machines::kind(&j.profile) == MachineKind::Usb)
+        });
+        if usb { Err(PAUSE_WAITS) } else { Ok(()) }
+    }
+
+    /// Pauses a running job at its next safe point. A job on a USB plotter
+    /// is not paused ([`JobRunner::can_pause`]).
     pub fn pause(&self, id: JobId) {
+        if self.can_pause(id).is_err() {
+            return;
+        }
         {
             let mut g = self.lock();
             let Some(e) = g.entry(id) else { return };
@@ -1227,6 +1250,8 @@ impl JobRunner {
         let machine = self.machine(&job.machine);
         let mut end = JobEnd::Done;
         let mut ran = false;
+        // The connection to a USB plotter, held across the job's steps.
+        let mut held: Option<Box<dyn Transport + Send>> = None;
         'steps: {
             // A job queued for a machine that was removed meanwhile (a send
             // that raced Manage machines) sends and writes nothing. The
@@ -1301,7 +1326,7 @@ impl JobRunner {
                 self.changed();
                 ran = true;
                 let sent = catch_unwind(AssertUnwindSafe(|| {
-                    self.send_step(id, job, i, machine.as_ref())
+                    self.send_step(id, job, i, machine.as_ref(), &mut held)
                 }))
                 .unwrap_or_else(|_| {
                     Err(StepEnd::Failed(
@@ -1334,6 +1359,9 @@ impl JobRunner {
                 }
             }
         }
+        // The job is over: the connection closes before it is shown as
+        // ended (a USB plotter's mark is settled then).
+        drop(held);
         if let JobEnd::Failed { reason } = &end
             && knife
         {
@@ -1372,6 +1400,7 @@ impl JobRunner {
         job: &FrozenJob,
         i: usize,
         machine: Option<&Machine>,
+        held: &mut Option<Box<dyn Transport + Send>>,
     ) -> Result<(Vec<PathBuf>, bool), StepEnd> {
         let step = &job.steps[i];
         match &step.payload {
@@ -1402,10 +1431,19 @@ impl JobRunner {
                     }
                     _ => None,
                 };
-                let mut transport = self
-                    .transports
-                    .open(machine, &job.profile, folder, step.estimate_s)
-                    .map_err(|e| StepEnd::Failed(e.to_string()))?;
+                let whole_job = matches!(job.profile.transport, TransportSpec::Usb { .. });
+                let mut own = None;
+                let slot = if whole_job { held } else { &mut own };
+                if slot.is_none() {
+                    *slot = Some(
+                        self.transports
+                            .open(machine, &job.profile, folder, step.estimate_s)
+                            .map_err(|e| StepEnd::Failed(e.to_string()))?,
+                    );
+                }
+                let Some(transport) = slot.as_mut() else {
+                    unreachable!("opened above")
+                };
                 let name = step_file_name(job, i);
                 let mut log = ByteLog::new();
                 let mut ctl = Control { runner: self, id };

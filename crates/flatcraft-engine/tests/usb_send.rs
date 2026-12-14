@@ -13,9 +13,10 @@ use flatcraft_device::link::fake::{FakeEvent, FakeFinder};
 use flatcraft_device::link::{Finder, Found, LinkError};
 use flatcraft_engine::jobs::check::HAS_IT_STOPPED;
 use flatcraft_engine::jobs::runner::AGENT_START_REFUSAL;
+use flatcraft_engine::jobs::runner::PAUSE_WAITS;
 use flatcraft_engine::jobs::send::FALLBACK_MAT;
-use flatcraft_engine::jobs::usb::{NEEDS_RESET, NOT_CONNECTED, SEVERAL};
-use flatcraft_engine::jobs::{JobId, JobState, Payload};
+use flatcraft_engine::jobs::usb::{MACHINES_UNREADABLE, NEEDS_RESET, NOT_CONNECTED, SEVERAL};
+use flatcraft_engine::jobs::{JobId, JobState, Payload, StepState};
 use flatcraft_engine::machines::{MachineId, Machines};
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::registry;
@@ -736,32 +737,27 @@ fn a_missing_or_ambiguous_plotter_is_refused_without_a_mark() {
 
 #[test]
 fn a_mark_is_not_cleared_while_its_job_is_sent() {
-    // Paused in the middle: the link is open and the plotter may hold part
-    // of the job. Away and back meanwhile does not clear the mark.
-    let mut r = rig_with(Setup {
-        svg: grid_svg(),
-        ..Setup::default()
-    });
-    r.finder.max_write(PORT, 64);
-    let job = Arc::new(AtomicU64::new(0));
+    // The plotter is held in the middle of a write: the link is open and
+    // the plotter may hold part of the job. Away and back meanwhile does
+    // not clear the mark.
+    let mut r = rig();
+    let (inside_tx, inside_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
     {
-        let (job, runner) = (Arc::clone(&job), Arc::clone(&r.s.jobs));
-        let once = std::sync::atomic::AtomicBool::new(false);
+        let held = Mutex::new(Some((inside_tx, go_rx)));
         r.finder.on_write(PORT, move |bytes| {
-            if bytes != ESC_ENQ && !once.swap(true, Ordering::SeqCst) {
-                runner.pause(JobId(job.load(Ordering::SeqCst)));
+            if bytes != ESC_ENQ
+                && let Some((inside, go)) = held.lock().unwrap().take()
+            {
+                inside.send(()).unwrap();
+                go.recv().unwrap();
             }
         });
     }
     let id = r.send(Origin::User);
-    job.store(id.0, Ordering::SeqCst);
     r.waiting(id);
     r.s.jobs.start(id, Origin::User, false).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !matches!(r.s.jobs.get(id).unwrap().state, JobState::Paused { .. }) {
-        assert!(std::time::Instant::now() < deadline, "never paused");
-        std::thread::yield_now();
-    }
+    inside_rx.recv().unwrap();
     assert!(r.marked_on_disk());
     r.s.poll_devices();
     r.finder.unplug(PORT);
@@ -769,9 +765,9 @@ fn a_mark_is_not_cleared_while_its_job_is_sent() {
     r.finder.plug_in(PORT);
     r.s.poll_devices();
     assert!(r.marked_on_disk(), "its own end decides");
-    r.s.jobs.stop(id);
-    assert_eq!(r.s.jobs.wait_finished(id).unwrap().state, JobState::Stopped);
-    assert!(r.marked_on_disk());
+    go_tx.send(()).unwrap();
+    assert_eq!(r.s.jobs.wait_finished(id).unwrap().state, JobState::Done);
+    assert!(!r.marked_on_disk());
 }
 
 #[test]
@@ -798,4 +794,207 @@ fn a_failure_saves_the_mark_again() {
     assert!(matches!(r.start_and_finish(id), JobState::Failed(_)));
     assert!(r.marked_on_disk());
     assert!(r.watched());
+}
+
+const OTHER_SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="60" y="60" width="20" height="20"/></svg>"#;
+
+/// Puts a second square into a second step (blade).
+fn two_steps(r: &mut Rig) {
+    let piece = run(
+        &mut r.s,
+        "object.import_svg",
+        json!({ "svg": OTHER_SQUARE, "name": "piece" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let step = run(&mut r.s, "steps.add", json!({ "tool": "blade" }))["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut r.s,
+        "object.set_step",
+        json!({ "ids": [piece], "step": step }),
+    );
+}
+
+impl Rig {
+    /// The bytes of step `i` of job `id`, as frozen at the click.
+    fn step_bytes(&self, id: JobId, i: usize) -> Vec<u8> {
+        let job = self.s.jobs.frozen(id).unwrap();
+        match &job.steps[i].payload {
+            Payload::Gpgl(c) => c.bytes.clone(),
+            other => panic!("not GPGL: {other:?}"),
+        }
+    }
+
+    /// The person confirms every check of job `id`; the job once it ended.
+    fn confirm_all(&self, id: JobId) -> JobState {
+        // A confirmed check shows until the runner moves on: each step's
+        // check is confirmed once.
+        let mut confirmed = None;
+        loop {
+            let v = self.s.jobs.wait_settled(id).unwrap();
+            match v.state {
+                JobState::Waiting(c) if confirmed != Some(c.step_index) => {
+                    self.s.jobs.start(id, Origin::User, false).unwrap();
+                    confirmed = Some(c.step_index);
+                }
+                s if s.is_active() => std::thread::yield_now(),
+                s => return s,
+            }
+        }
+    }
+}
+
+/// Status answers for `n` steps on one link: ready before and after each.
+fn ready_for(n: usize) -> Vec<FakeEvent> {
+    (0..2 * n).map(|_| FakeEvent::status("0")).collect()
+}
+
+#[test]
+fn a_two_step_job_opens_the_plotter_once() {
+    let mut r = rig_with(Setup {
+        plotters: vec![(plotter(PORT, Some(SERIAL)), ready_for(2))],
+        ..Setup::default()
+    });
+    two_steps(&mut r);
+    let id = r.send(Origin::User);
+    assert_eq!(r.s.jobs.frozen(id).unwrap().steps.len(), 2);
+    assert_eq!(r.confirm_all(id), JobState::Done);
+    assert_eq!(r.finder.opens().len(), 1, "one connection for the job");
+    let mut want = Vec::new();
+    for i in 0..2 {
+        want.extend_from_slice(ESC_ENQ);
+        want.extend(r.step_bytes(id, i));
+        want.extend_from_slice(ESC_ENQ);
+    }
+    assert_eq!(r.written(), want);
+    assert!(!r.marked_on_disk());
+    assert!(!r.watched());
+}
+
+#[test]
+fn a_failure_in_step_one_sends_nothing_of_step_two() {
+    let mut r = rig_with(Setup {
+        plotters: vec![(
+            plotter(PORT, Some(SERIAL)),
+            vec![FakeEvent::status("0"), FakeEvent::GoneAfter { bytes: 10 }],
+        )],
+        ..Setup::default()
+    });
+    two_steps(&mut r);
+    let id = r.send(Origin::User);
+    assert!(matches!(r.confirm_all(id), JobState::Failed(_)));
+    let step2 = r.step_bytes(id, 1);
+    let written = r.written();
+    assert!(written.len() <= 2 + 10, "{} bytes", written.len());
+    assert!(!contains(&written, &step2));
+    assert_eq!(r.finder.opens().len(), 1);
+    assert!(r.marked_on_disk());
+}
+
+#[test]
+fn a_failure_in_step_two_keeps_the_mark() {
+    // The length of step 1 on the wire, from the same design.
+    let mut probe = rig_with(Setup {
+        plotters: vec![(plotter(PORT, Some(SERIAL)), ready_for(2))],
+        ..Setup::default()
+    });
+    two_steps(&mut probe);
+    let pid = probe.send(Origin::User);
+    let first = 2 + probe.step_bytes(pid, 0).len() + 2;
+
+    let mut r = rig_with(Setup {
+        plotters: vec![(
+            plotter(PORT, Some(SERIAL)),
+            vec![
+                FakeEvent::status("0"),
+                FakeEvent::status("0"),
+                FakeEvent::status("0"),
+                FakeEvent::GoneAfter {
+                    bytes: first + 2 + 10,
+                },
+            ],
+        )],
+        ..Setup::default()
+    });
+    two_steps(&mut r);
+    let id = r.send(Origin::User);
+    assert_eq!(r.step_bytes(id, 0).len() + 4, first);
+    let end = r.confirm_all(id);
+    assert!(failed(&end).contains("turn it off and on"), "{end:?}");
+    let v = r.s.jobs.get(id).unwrap();
+    assert_eq!(v.steps[0].1, StepState::Done);
+    assert_eq!(r.finder.opens().len(), 1);
+    assert!(r.marked_on_disk(), "a failure in step 2 keeps the mark");
+    assert!(r.watched());
+}
+
+#[test]
+fn pause_is_refused_for_a_usb_job() {
+    let mut r = rig_with(Setup {
+        prefs: Preferences {
+            allow_agent_cuts: true,
+            ..Preferences::default()
+        },
+        ..Setup::default()
+    });
+    let (inside_tx, inside_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    {
+        let held = Mutex::new(Some((inside_tx, go_rx)));
+        r.finder.on_write(PORT, move |bytes| {
+            if bytes != ESC_ENQ
+                && let Some((inside, go)) = held.lock().unwrap().take()
+            {
+                inside.send(()).unwrap();
+                go.recv().unwrap();
+            }
+        });
+    }
+    let id = r.send(Origin::User);
+    r.waiting(id);
+    r.s.jobs.start(id, Origin::User, false).unwrap();
+    inside_rx.recv().unwrap();
+    assert_eq!(r.s.jobs.can_pause(id), Err(PAUSE_WAITS));
+    // The person's pause does nothing.
+    r.s.jobs.pause(id);
+    assert!(matches!(
+        r.s.jobs.get(id).unwrap().state,
+        JobState::Running { .. }
+    ));
+    // An agent's is refused, through both paths.
+    let params = json!({ "id": id.0 });
+    let e =
+        r.s.execute("jobs.pause", params.clone(), Origin::Agent)
+            .unwrap_err();
+    assert_eq!(e, CommandError::Refused(PAUSE_WAITS.into()));
+    assert!(!PAUSE_WAITS.contains('\u{2014}'));
+    let Rig {
+        s, _out, config, ..
+    } = r;
+    let shared = Mutex::new(s);
+    let e = flatcraft_engine::unlocked::execute(&shared, "jobs.pause", params, Origin::Agent)
+        .unwrap_err();
+    assert_eq!(e, CommandError::Refused(PAUSE_WAITS.into()));
+    go_tx.send(()).unwrap();
+    let s = shared.into_inner().unwrap();
+    assert_eq!(s.jobs.wait_finished(id).unwrap().state, JobState::Done);
+    drop(config);
+}
+
+#[test]
+fn a_broken_machines_file_refuses_the_send_before_any_byte() {
+    let mut r = rig();
+    let id = r.send(Origin::User);
+    r.waiting(id);
+    std::fs::write(r.config.path().join("machines.toml"), "this is [not toml").unwrap();
+    r.s.jobs.start(id, Origin::User, false).unwrap();
+    let end = r.s.jobs.wait_finished(id).unwrap().state;
+    let text = failed(&end);
+    assert!(text.starts_with(MACHINES_UNREADABLE), "{text}");
+    assert!(text.contains("machines.toml"), "{text}");
+    assert!(!text.contains('\u{2014}'));
+    assert!(r.finder.opens().is_empty());
+    assert!(r.written().is_empty());
 }
