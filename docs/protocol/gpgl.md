@@ -9,10 +9,11 @@ Status: provisional. Nothing here has been checked against our own USB captures 
 
 ### Where the facts come from
 
-This document was written from research notes, not from code. But the research behind source
-key R also looked at other open-source projects for the Silhouette plotters (inkscape-silhouette,
-robocut and py_silhouette). We can't rule out that this research read parts of their source code.
-So we treat every fact from R as provisional, whatever its mark says. A fact counts only after our
+This document was written from research notes, not from code. The research behind source key R
+also looked at other open-source projects for the Silhouette plotters (inkscape-silhouette,
+robocut and py_silhouette). Reading their source for facts is allowed for research (Jordi's ruling
+of 2026-12-14, `AGENTS.md` line 17), so that is no reason to doubt a fact. Facts from R are still
+provisional for another reason: none is confirmed by our own capture yet. A fact counts only after our
 own USB capture of the vendor software confirms it. Before FlatCraft sends a job to a real plotter
 (milestone M3), the emitter relies only on confirmed facts.
 
