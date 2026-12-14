@@ -2130,8 +2130,9 @@ pub fn sim_status_line(st: &CutState, snap: &Snapshot) -> String {
 /// The card of the Send button.
 pub const SEND_CARD: &str = "Sends this job to the machine named on the button. A plotter cuts it, File Output and the export machines write it as a file, and a Simulator only plays it: nothing is cut then. When the machine is busy, the job waits its turn in the machine's queue.";
 
-/// Why Send is dimmed for a plotter on USB.
-pub use flatcraft_engine::job::USB_NOT_AVAILABLE as USB_SOON;
+/// Why Send is dimmed for a plotter on USB. The engine sends over USB
+/// now; the window goes with it in its own step, which removes this.
+pub const USB_SOON: &str = "FlatCraft cannot cut over USB yet. To cut today, add your cutter's own app under Machine. Or play the job on the Simulator.";
 
 /// Why Send is dimmed when something is missing.
 pub const NO_PLOTTER: &str = "Pick a machine first, in the Cut bar.";

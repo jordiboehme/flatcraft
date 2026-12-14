@@ -7,6 +7,7 @@ pub mod freeze;
 pub mod runner;
 pub mod send;
 pub mod state;
+pub mod usb;
 
 pub use freeze::{freeze, snapshot_of};
 pub use runner::{JobRunner, TransportFactory};

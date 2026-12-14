@@ -1311,7 +1311,7 @@ fn the_release_texts_say_what_is_true() {
         "{}",
         cut::READY_FILE
     );
-    let usb = flatcraft_engine::job::USB_NOT_AVAILABLE;
+    let usb = flatcraft::ui::cut::USB_SOON;
     assert!(usb.contains("your cutter's own app"), "{usb}");
     assert!(!cut::NO_PLOTTER.contains("plotter"), "{}", cut::NO_PLOTTER);
     assert!(

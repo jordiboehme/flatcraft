@@ -44,9 +44,20 @@ fn view(runner: &JobRunner, id: JobId) -> Result<JobView, CommandError> {
     runner.get(id).ok_or_else(|| not_found(id))
 }
 
+/// Whether an agent may start cuts for the control `command`, with the
+/// preference read from the file now (fail closed, see
+/// [`crate::gate::agent_cuts_now`]). Only an agent's `jobs.start` reads
+/// it; the others never ask.
+pub fn agent_cuts_now(config_dir: &std::path::Path, origin: Origin, command: &str) -> bool {
+    origin == Origin::Agent
+        && command == "jobs.start"
+        && crate::gate::agent_cuts_now(config_dir).unwrap_or(false)
+}
+
 /// Runs the control `command` (see [`controls`]) on the job in `params`
 /// and returns the job as `jobs.get` does. `allow_agent_cuts` is the
-/// preference as it is now. Call it without the session lock.
+/// preference as it is now ([`agent_cuts_now`]). Call it without the
+/// session lock.
 pub fn control(
     runner: &JobRunner,
     command: &str,
@@ -178,7 +189,7 @@ fn run_control(
         command,
         json!({ "id": p.id }),
         origin,
-        s.prefs.allow_agent_cuts,
+        agent_cuts_now(&s.config_dir, origin, command),
     )
 }
 

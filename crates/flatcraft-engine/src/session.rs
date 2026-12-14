@@ -740,6 +740,11 @@ pub struct Session {
     /// The job runner: queues and workers per machine, outside the
     /// session lock. Scratch sessions share it.
     pub jobs: Arc<crate::jobs::JobRunner>,
+    /// The plotters connected over USB, shared with the job runner, which
+    /// lists and opens through it on its own threads. Never hold it while
+    /// holding the runner's state, and never during a listing or an open
+    /// ([`crate::devices::DeviceWatch::finder`]).
+    pub devices: Arc<Mutex<crate::devices::DeviceWatch>>,
     pub has_ui: bool,
     /// Directory of the preferences and user presets. Agents may not write here.
     pub config_dir: PathBuf,
@@ -878,6 +883,22 @@ impl Session {
         has_ui: bool,
         config_dir: PathBuf,
     ) -> Self {
+        let finder: Arc<dyn flatcraft_device::link::Finder> =
+            Arc::from(flatcraft_device::link::system_finder());
+        Self::with_finder(profiles, prefs, has_ui, config_dir, finder)
+    }
+
+    /// [`Session::new`] with the plotters `finder` lists and opens (tests
+    /// pass a fake; [`Session::new`] the real USB ports). Nothing is listed
+    /// before a USB job runs or [`Session::poll_devices`] is called.
+    pub fn with_finder(
+        profiles: ProfileStore,
+        prefs: Preferences,
+        has_ui: bool,
+        config_dir: PathBuf,
+        finder: Arc<dyn flatcraft_device::link::Finder>,
+    ) -> Self {
+        let devices = Arc::new(Mutex::new(crate::devices::DeviceWatch::shared(finder)));
         let arranged_profiles = profiles.revision();
         let materials = crate::materials::MaterialsState::load(&config_dir);
         let mut s = Self {
@@ -887,9 +908,13 @@ impl Session {
             prefs,
             machines: Machines::load(&config_dir),
             jobs: crate::jobs::JobRunner::with_config_dir(
-                Box::new(crate::jobs::runner::DeviceTransports),
+                Box::new(crate::jobs::usb::PlotterTransports::new(
+                    Arc::clone(&devices),
+                    config_dir.clone(),
+                )),
                 config_dir.clone(),
             ),
+            devices,
             has_ui,
             config_dir,
             last_agent_activity: None,
@@ -929,6 +954,7 @@ impl Session {
             prefs: self.prefs.clone(),
             machines: self.machines.clone(),
             jobs: Arc::clone(&self.jobs),
+            devices: Arc::clone(&self.devices),
             has_ui: self.has_ui,
             config_dir: self.config_dir.clone(),
             last_agent_activity: None,
@@ -1005,6 +1031,63 @@ impl Session {
     /// machines in this session's config dir.
     pub fn use_transports(&mut self, transports: Box<dyn crate::jobs::TransportFactory>) {
         self.jobs = crate::jobs::JobRunner::with_config_dir(transports, self.config_dir.clone());
+    }
+
+    /// Lists the connected plotters now and settles the reset marks: the
+    /// plotter of every machine marked "needs a reset" is watched (also a
+    /// mark saved before this session started, or one whose plotter was
+    /// gone when the send failed), and a mark whose plotter was seen away
+    /// and back (switched off and on, or unplugged) is cleared. The window
+    /// calls it on a timer. The listing runs without holding the watch.
+    pub fn poll_devices(&mut self) {
+        use crate::devices::lock;
+        let finder = lock(&self.devices).finder();
+        let listing = finder.try_find();
+        let mut watch = lock(&self.devices);
+        if !watch.take_listing(listing) {
+            // A failed listing says nothing about the plotters.
+            return;
+        }
+        // The marks as saved now: the runner sets them in the file.
+        let Ok(saved) = Machines::read(&self.config_dir) else {
+            return;
+        };
+        let mut back = Vec::new();
+        for m in &saved.list {
+            if !m.needs_reset {
+                watch.unwatch(&m.id);
+                continue;
+            }
+            let Ok(profile) = self.profiles.plotter(&m.profile_id) else {
+                continue;
+            };
+            if profile.id != m.profile_id {
+                continue;
+            }
+            // A job that is being sent set the mark itself: only its own
+            // end clears it.
+            if watch.seen_away_and_back(m) && !self.jobs.sending_on(&m.id) {
+                back.push(m.id.clone());
+            } else if !watch.is_watched(&m.id) {
+                watch.watch_for_reset(m, &profile);
+            }
+        }
+        drop(watch);
+        if back.is_empty() {
+            return;
+        }
+        let mut machines = saved;
+        for id in back {
+            match machines.clear_reset(&self.config_dir, &id) {
+                Ok(()) => lock(&self.devices).unwatch(&id),
+                // The mark stays: the next poll tries again.
+                Err(e) => eprintln!("warning: cannot clear the reset mark: {e}"),
+            }
+        }
+        // As saved: a clear that could not be written is not shown as done.
+        if let Ok(now) = Machines::read(&self.config_dir) {
+            self.machines = now;
+        }
     }
 
     /// The gate every save of this session passes, so two saves never

@@ -13,6 +13,11 @@ use super::state::{
 /// said only along with another hand action: alone it asks nothing.
 pub const LEAVE_MAT: &str = "Leave the mat in the machine.";
 
+/// The first hand action after a step on a plotter that did not say it was
+/// done (no ready answer after the job's end, or a send-only link): the
+/// knife may still move.
+pub const HAS_IT_STOPPED: &str = "Has the machine stopped? The plotter did not say it was done, so wait until it is still before you go on.";
+
 /// What a machine holds after step `i` of `job` ran.
 pub fn setup_after(job: &FrozenJob, i: usize) -> Setup {
     let s = &job.steps[i];

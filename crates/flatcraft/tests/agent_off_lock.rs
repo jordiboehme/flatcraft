@@ -718,7 +718,7 @@ fn a_queued_simulator_send_never_becomes_a_real_send() {
         assert!(
             !texts
                 .iter()
-                .any(|t| t == flatcraft_engine::job::USB_NOT_AVAILABLE || t.starts_with("Sent")),
+                .any(|t| t == flatcraft::ui::cut::USB_SOON || t.starts_with("Sent")),
             "{real}: {texts:?}"
         );
         let out = dir.path().join("output");

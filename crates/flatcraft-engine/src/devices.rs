@@ -3,13 +3,19 @@
 //! It only lists plotters (`Finder::try_find`), it never opens one; the
 //! runner opens through [`DeviceWatch::finder`].
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use flatcraft_device::link::{Finder, Found, LinkError};
 use flatcraft_device::presets::preset_for;
 use flatcraft_device::{PlotterProfile, TransportSpec};
 
 use crate::machines::{Machine, MachineId};
+
+/// The watch behind `devices`, also when a thread panicked while holding it:
+/// its state is a list and flags, always whole.
+pub fn lock(devices: &Mutex<DeviceWatch>) -> MutexGuard<'_, DeviceWatch> {
+    devices.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Why no single plotter could be picked for a machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

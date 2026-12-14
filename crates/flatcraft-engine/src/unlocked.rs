@@ -241,11 +241,13 @@ fn execute_on(
         return send(session, doc, params, origin, None);
     }
     if crate::commands::jobs::controls(id) {
-        let (runner, allow) = {
+        let (runner, config_dir) = {
             let mut s = lock(session);
             begin(&mut s, origin);
-            (std::sync::Arc::clone(&s.jobs), s.prefs.allow_agent_cuts)
+            (std::sync::Arc::clone(&s.jobs), s.config_dir.clone())
         };
+        // Read from the file, off the lock.
+        let allow = crate::commands::jobs::agent_cuts_now(&config_dir, origin, id);
         return crate::commands::jobs::control(&runner, id, params, origin, allow);
     }
     let Some(what) = stale_policy(id) else {

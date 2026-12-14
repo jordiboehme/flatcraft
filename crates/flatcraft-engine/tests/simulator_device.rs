@@ -5,7 +5,7 @@ use std::path::Path;
 
 use flatcraft_device::{ProfileStore, TransportSpec};
 use flatcraft_engine::gate::{GateDecision, check_send};
-use flatcraft_engine::job::{self, USB_NOT_AVAILABLE};
+use flatcraft_engine::job;
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_materials::resolved::NO_DATA;
@@ -285,12 +285,20 @@ fn the_simulator_plans_exactly_what_its_plotter_would_get() {
 }
 
 #[test]
-fn usb_error_has_no_plan_name() {
-    assert!(
-        !USB_NOT_AVAILABLE.contains("milestone"),
-        "{USB_NOT_AVAILABLE}"
-    );
-    assert!(USB_NOT_AVAILABLE.contains("cannot cut over USB yet"));
+fn usb_texts_have_no_plan_name() {
+    use flatcraft_engine::jobs::{check, send, usb};
+    for text in [
+        usb::NEEDS_RESET,
+        usb::NOT_CONNECTED,
+        usb::SEVERAL,
+        send::FALLBACK_MAT,
+        check::HAS_IT_STOPPED,
+        flatcraft_engine::gate::PREFS_UNREADABLE,
+    ] {
+        assert!(!text.contains("milestone"), "{text}");
+        assert!(!text.contains("Task"), "{text}");
+        assert!(!text.contains('\u{2014}'), "no em-dash: {text}");
+    }
     let d = dirs();
     let mut s = session_with(&d, false);
     with_square(&mut s);
@@ -300,11 +308,11 @@ fn usb_error_has_no_plan_name() {
         json!({ "id": "silhouette-cameo-2" }),
     );
     let e = s.execute("job.send", json!({}), Origin::User).unwrap_err();
-    assert_eq!(e, CommandError::Refused(USB_NOT_AVAILABLE.into()));
     let CommandError::Refused(text) = e else {
-        unreachable!()
+        panic!("{e}")
     };
     assert!(!text.contains("milestone"), "{text}");
+    assert!(!text.contains("cannot cut over USB yet"), "{text}");
 }
 
 #[test]

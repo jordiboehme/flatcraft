@@ -1,0 +1,789 @@
+//! Sending over USB: `job.send`, the start check and the runner drive a
+//! scripted plotter (`FakeFinder`, `FakePlotter`), with the reset mark
+//! saved before the first byte and cleared only by a clean end, a plotter
+//! seen away and back, or the person.
+
+mod common;
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use flatcraft_device::ProfileStore;
+use flatcraft_device::link::fake::{FakeEvent, FakeFinder};
+use flatcraft_device::link::{Finder, Found, LinkError};
+use flatcraft_engine::jobs::check::HAS_IT_STOPPED;
+use flatcraft_engine::jobs::runner::AGENT_START_REFUSAL;
+use flatcraft_engine::jobs::send::FALLBACK_MAT;
+use flatcraft_engine::jobs::usb::{NEEDS_RESET, NOT_CONNECTED, SEVERAL};
+use flatcraft_engine::jobs::{JobId, JobState, Payload};
+use flatcraft_engine::machines::{MachineId, Machines};
+use flatcraft_engine::prefs::Preferences;
+use flatcraft_engine::registry;
+use flatcraft_engine::session::{CommandError, Origin, Session};
+use serde_json::{Value, json};
+
+const PORT: &str = "usb-1";
+const SERIAL: &str = "SER1";
+const CAMEO2: &str = "silhouette-cameo-2";
+const ESC_ENQ: &[u8] = &[0x1b, 0x05];
+
+const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="30" height="30"/></svg>"#;
+
+/// Many squares: a job long enough for several writes of 64 bytes.
+fn grid_svg() -> String {
+    let mut rects = String::new();
+    for i in 0..6 {
+        for j in 0..6 {
+            rects.push_str(&format!(
+                r#"<rect x="{}" y="{}" width="8" height="8"/>"#,
+                10 + i * 12,
+                10 + j * 12
+            ));
+        }
+    }
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">{rects}</svg>"#
+    )
+}
+
+fn plotter(port: &str, serial: Option<&str>) -> Found {
+    Found {
+        vid: 0x0b4d,
+        pid: 0x112b,
+        serial: serial.map(Into::into),
+        port: port.into(),
+    }
+}
+
+/// A plotter that is ready before the job and after it.
+fn ready() -> Vec<FakeEvent> {
+    vec![FakeEvent::status("0"), FakeEvent::status("0")]
+}
+
+fn info(id: &str) -> flatcraft_device::PresetInfo {
+    flatcraft_device::PresetInfo {
+        id: id.into(),
+        name: "Cameo".into(),
+        system: true,
+        inherits: None,
+        simulator: false,
+        developer: false,
+        import_hint: None,
+    }
+}
+
+/// A session with one USB machine "Cameo" (a Cameo 2 bound to `SERIAL`
+/// unless `serial` says otherwise), a square on the mat, the document on
+/// the Cameo 2, and a fake finder that lists `plotters`.
+struct Rig {
+    config: tempfile::TempDir,
+    _out: tempfile::TempDir,
+    s: Session,
+    finder: Arc<FakeFinder>,
+    machine: MachineId,
+}
+
+struct Setup {
+    prefs: Preferences,
+    has_ui: bool,
+    serial: Option<&'static str>,
+    preset: &'static str,
+    plotters: Vec<(Found, Vec<FakeEvent>)>,
+    marked: bool,
+    svg: String,
+    before_session: Box<dyn FnOnce(&std::path::Path)>,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Setup {
+            prefs: Preferences::default(),
+            has_ui: false,
+            serial: Some(SERIAL),
+            preset: CAMEO2,
+            plotters: vec![(plotter(PORT, Some(SERIAL)), ready())],
+            marked: false,
+            svg: SQUARE.to_string(),
+            before_session: Box::new(|_| {}),
+        }
+    }
+}
+
+fn rig() -> Rig {
+    rig_with(Setup::default())
+}
+
+fn rig_with(setup: Setup) -> Rig {
+    let config = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut m = Machines::seeded(Some(out.path().to_path_buf()));
+    let machine = m.add_with_serial(&info(setup.preset), false, setup.serial.map(Into::into));
+    if setup.marked {
+        m.list
+            .iter_mut()
+            .find(|x| x.id == machine)
+            .unwrap()
+            .needs_reset = true;
+    }
+    m.save(config.path()).unwrap();
+    // The gate reads the preferences from the file.
+    setup.prefs.save(config.path()).unwrap();
+    (setup.before_session)(config.path());
+    let finder = Arc::new(FakeFinder::new(setup.plotters));
+    let profiles = ProfileStore::load(config.path()).unwrap();
+    let mut s = Session::with_finder(
+        profiles,
+        setup.prefs,
+        setup.has_ui,
+        config.path().to_path_buf(),
+        Arc::clone(&finder) as Arc<dyn Finder>,
+    );
+    run(&mut s, "job.set_plotter", json!({ "id": setup.preset }));
+    run(
+        &mut s,
+        "object.import_svg",
+        json!({ "svg": setup.svg, "name": "square" }),
+    );
+    Rig {
+        config,
+        _out: out,
+        s,
+        finder,
+        machine,
+    }
+}
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, params, Origin::User)
+        .unwrap_or_else(|e| panic!("{id} failed: {e}"))
+}
+
+impl Rig {
+    /// `job.send` by `origin`; the job id.
+    fn send(&mut self, origin: Origin) -> JobId {
+        let r = self
+            .s
+            .execute("job.send", json!({}), origin)
+            .unwrap_or_else(|e| panic!("job.send failed: {e}"));
+        JobId(r["job_id"].as_u64().unwrap_or_else(|| panic!("{r}")))
+    }
+
+    /// The job, once it waits at its check.
+    fn waiting(&self, id: JobId) -> flatcraft_engine::jobs::Check {
+        match self.s.jobs.wait_settled(id).unwrap().state {
+            JobState::Waiting(c) => c,
+            other => panic!("not waiting: {other:?}"),
+        }
+    }
+
+    /// The person confirms the check; the job once it ended.
+    fn start_and_finish(&self, id: JobId) -> JobState {
+        self.waiting(id);
+        self.s.jobs.start(id, Origin::User, false).unwrap();
+        self.s.jobs.wait_finished(id).unwrap().state
+    }
+
+    fn marked_on_disk(&self) -> bool {
+        Machines::read(self.config.path())
+            .unwrap()
+            .get(&self.machine)
+            .unwrap()
+            .needs_reset
+    }
+
+    fn watched(&self) -> bool {
+        self.s.devices.lock().unwrap().is_watched(&self.machine)
+    }
+
+    /// The bytes the plotter got, all writes joined.
+    fn written(&self) -> Vec<u8> {
+        self.finder
+            .log(PORT)
+            .map(|l| l.written())
+            .unwrap_or_default()
+    }
+
+    /// The bytes job `id` was frozen with at the click.
+    fn frozen_bytes(&self, id: JobId) -> Vec<u8> {
+        let job = self.s.jobs.frozen(id).unwrap();
+        match &job.steps[0].payload {
+            Payload::Gpgl(c) => c.bytes.clone(),
+            other => panic!("not GPGL: {other:?}"),
+        }
+    }
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+fn failed(state: &JobState) -> &str {
+    match state {
+        JobState::Failed(reason) => reason,
+        other => panic!("not failed: {other:?}"),
+    }
+}
+
+#[test]
+fn a_usb_job_reaches_the_plotter_after_the_start_check() {
+    let mut r = rig();
+    let id = r.send(Origin::User);
+    let check = r.waiting(id);
+    assert_eq!(check.machine, "Cameo");
+    assert!(
+        r.finder.opens().is_empty(),
+        "nothing is opened before the check is confirmed"
+    );
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+    let bytes = r.frozen_bytes(id);
+    assert!(bytes.ends_with(b"H\x03"), "the job ends with H");
+    // The status question, the job exactly as frozen, the status question.
+    assert_eq!(r.written(), [ESC_ENQ, &bytes, ESC_ENQ].concat());
+    assert!(!r.marked_on_disk(), "a clean end leaves no mark");
+}
+
+#[test]
+fn an_agent_cannot_confirm_a_usb_start_check() {
+    let mut r = rig_with(Setup {
+        has_ui: true,
+        ..Setup::default()
+    });
+    let id = r.send(Origin::Agent);
+    r.waiting(id);
+    let e =
+        r.s.execute("jobs.start", json!({ "id": id.0 }), Origin::Agent)
+            .unwrap_err();
+    assert_eq!(e, CommandError::Refused(AGENT_START_REFUSAL.into()));
+    assert!(r.finder.opens().is_empty());
+    // job.send has no way to confirm either.
+    let e =
+        r.s.execute("job.send", json!({ "confirmed": true }), Origin::Agent)
+            .unwrap_err();
+    assert!(matches!(e, CommandError::InvalidParams(_)), "{e}");
+    r.s.jobs.cancel(id);
+    assert!(r.written().is_empty());
+}
+
+#[test]
+fn needs_reset_refuses_before_any_byte() {
+    let mut r = rig_with(Setup {
+        marked: true,
+        ..Setup::default()
+    });
+    let id = r.send(Origin::User);
+    let end = r.start_and_finish(id);
+    assert_eq!(failed(&end), NEEDS_RESET);
+    assert!(r.finder.opens().is_empty(), "not even opened");
+    assert!(r.marked_on_disk());
+}
+
+#[test]
+fn the_reset_mark_is_saved_before_the_first_job_byte() {
+    let mut r = rig();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    {
+        let (seen, dir, id) = (
+            Arc::clone(&seen),
+            r.config.path().to_path_buf(),
+            r.machine.clone(),
+        );
+        r.finder.on_write(PORT, move |bytes| {
+            let marked = Machines::read(&dir).unwrap().get(&id).unwrap().needs_reset;
+            seen.lock().unwrap().push((bytes.to_vec(), marked));
+        });
+    }
+    let id = r.send(Origin::User);
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+    let seen = seen.lock().unwrap();
+    assert!(seen.len() >= 3, "{}", seen.len());
+    assert!(
+        seen.iter().all(|(_, marked)| *marked),
+        "every write, the first status question too, comes after the mark"
+    );
+    assert!(!r.marked_on_disk(), "and the clean end clears it");
+}
+
+#[test]
+fn done_clears_the_mark() {
+    let mut r = rig();
+    let id = r.send(Origin::User);
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+    assert!(!r.marked_on_disk());
+    assert!(!r.watched());
+    // A second job runs too.
+    let id = r.send(Origin::User);
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+    assert_eq!(r.finder.opens().len(), 2);
+}
+
+#[test]
+fn stop_and_failure_keep_the_mark() {
+    // The plotter is unplugged in the middle of the job.
+    let mut r = rig_with(Setup {
+        plotters: vec![(
+            plotter(PORT, Some(SERIAL)),
+            vec![FakeEvent::status("0"), FakeEvent::GoneAfter { bytes: 10 }],
+        )],
+        ..Setup::default()
+    });
+    let id = r.send(Origin::User);
+    let end = r.start_and_finish(id);
+    assert!(
+        failed(&end).contains("turn it off and on"),
+        "{}",
+        failed(&end)
+    );
+    assert!(r.marked_on_disk());
+    assert!(
+        r.watched(),
+        "the plotter is watched for a switch off and on"
+    );
+    // The next job is refused before any byte.
+    let opens = r.finder.opens().len();
+    let id = r.send(Origin::User);
+    assert_eq!(failed(&r.start_and_finish(id)), NEEDS_RESET);
+    assert_eq!(r.finder.opens().len(), opens);
+
+    // The person stops the job in the middle.
+    let mut r = rig_with(Setup {
+        svg: grid_svg(),
+        ..Setup::default()
+    });
+    r.finder.max_write(PORT, 64);
+    let job = Arc::new(AtomicU64::new(0));
+    {
+        let (job, runner) = (Arc::clone(&job), Arc::clone(&r.s.jobs));
+        r.finder.on_write(PORT, move |bytes| {
+            if bytes != ESC_ENQ {
+                runner.stop(JobId(job.load(Ordering::SeqCst)));
+            }
+        });
+    }
+    let id = r.send(Origin::User);
+    job.store(id.0, Ordering::SeqCst);
+    assert_eq!(r.start_and_finish(id), JobState::Stopped);
+    let written = r.written();
+    assert!(
+        !written.is_empty() && !contains(&written, b"H\x03"),
+        "stopped before H"
+    );
+    assert!(r.marked_on_disk(), "a stop keeps the mark");
+    assert!(r.watched());
+}
+
+#[test]
+fn away_and_back_clears_the_mark() {
+    let mut r = rig_with(Setup {
+        plotters: vec![(
+            plotter(PORT, Some(SERIAL)),
+            vec![FakeEvent::status("0"), FakeEvent::GoneAfter { bytes: 10 }],
+        )],
+        ..Setup::default()
+    });
+    let id = r.send(Origin::User);
+    r.start_and_finish(id);
+    assert!(r.marked_on_disk());
+    r.s.poll_devices();
+    assert!(r.marked_on_disk(), "still there: not away yet");
+    r.finder.unplug(PORT);
+    r.s.poll_devices();
+    assert!(r.marked_on_disk(), "away, not back");
+    r.finder.plug_in(PORT);
+    r.s.poll_devices();
+    assert!(!r.marked_on_disk(), "away and back");
+    assert!(!r.s.machines.get(&r.machine).unwrap().needs_reset);
+    assert!(!r.watched());
+
+    // A mark that was saved before the app started is watched too.
+    let mut r = rig_with(Setup {
+        marked: true,
+        ..Setup::default()
+    });
+    r.s.poll_devices();
+    assert!(r.watched());
+    r.finder.unplug(PORT);
+    r.s.poll_devices();
+    r.finder.plug_in(PORT);
+    r.s.poll_devices();
+    assert!(!r.marked_on_disk());
+    let id = r.send(Origin::User);
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+}
+
+#[test]
+fn an_agent_cannot_clear_the_mark() {
+    let mut r = rig_with(Setup {
+        marked: true,
+        prefs: Preferences {
+            allow_agent_cuts: true,
+            ..Preferences::default()
+        },
+        ..Setup::default()
+    });
+    // The machine commands an agent has: none of them clears the mark.
+    let mut machine_commands: Vec<&str> = registry::all()
+        .iter()
+        .map(|c| c.id())
+        .filter(|id| id.starts_with("machines."))
+        .collect();
+    machine_commands.sort_unstable();
+    assert_eq!(machine_commands, ["machines.list", "machines.set_folder"]);
+    for (id, params) in [
+        ("machines.list", json!({})),
+        (
+            "machines.set_folder",
+            json!({ "id": r.machine.0, "folder": r.config.path() }),
+        ),
+    ] {
+        let _ = r.s.execute(id, params, Origin::Agent);
+        assert!(r.marked_on_disk(), "{id}");
+    }
+    let id = r.send(Origin::Agent);
+    assert_eq!(failed(&r.start_and_finish(id)), NEEDS_RESET);
+    assert!(r.marked_on_disk());
+}
+
+#[test]
+fn a_fallback_mat_is_refused_for_usb() {
+    let mut r = rig();
+    r.s.doc_mut().document.job.media_id = "a-mat-nobody-has".into();
+    let e =
+        r.s.execute("job.send", json!({}), Origin::User)
+            .unwrap_err();
+    assert_eq!(e, CommandError::Refused(FALLBACK_MAT.into()));
+    assert!(r.s.jobs.jobs().is_empty(), "nothing queued");
+}
+
+/// An own material type with track enhancing on.
+fn track_type(config: &std::path::Path) {
+    let types = config.join(flatcraft_materials::own::OWN_DIR).join("types");
+    std::fs::create_dir_all(&types).unwrap();
+    std::fs::write(
+        types.join("own-track-foil.toml"),
+        "id = \"own-track-foil\"\nname = \"Track foil\"\ngroup = \"other\"\n\
+         cut_intent = \"kiss\"\nbacking = true\ncut_from_back = false\nmat_tack = \"light\"\n\
+         overcut_mm = 0.5\ncorner_mode = \"Arc\"\ntrack_enhancing = true\n\
+         reverse_alternate_passes = false\ntips = \"\"\n",
+    )
+    .unwrap();
+}
+
+/// A user preset like the Cameo 2 whose track enhancing capability is off.
+fn no_track_preset(config: &std::path::Path) {
+    let plotters = config.join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("no-track.toml"),
+        "id = \"no-track\"\nname = \"No track\"\ninherits = \"silhouette-cameo-2\"\n[capabilities]\ntrack_enhancing = false\n",
+    )
+    .unwrap();
+}
+
+/// The step cuts the track foil, with values set by hand (it has no data).
+fn use_track_foil(s: &mut Session) {
+    let step = &mut s.doc_mut().document.job.steps[0];
+    step.material_id = "own-track-foil".into();
+    step.material_type.clear();
+    step.material_name.clear();
+    run(
+        s,
+        "job.set_overrides",
+        json!({ "speed": 3, "force": 10, "passes": 1 }),
+    );
+}
+
+#[test]
+fn track_enhancing_is_refused_without_the_capability() {
+    // FY0 is track enhancing on; FY1 off.
+    let mut r = rig_with(Setup {
+        preset: "no-track",
+        before_session: Box::new(|c| {
+            track_type(c);
+            no_track_preset(c);
+        }),
+        ..Setup::default()
+    });
+    use_track_foil(&mut r.s);
+    let id = r.send(Origin::User);
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+    let written = r.written();
+    assert!(
+        !contains(&written, b"FY0"),
+        "never on without the capability"
+    );
+    assert!(contains(&written, b"FY1"));
+
+    // The same material on a plotter that has it turns it on: the test can
+    // see it.
+    let mut r = rig_with(Setup {
+        before_session: Box::new(track_type),
+        ..Setup::default()
+    });
+    use_track_foil(&mut r.s);
+    let id = r.send(Origin::User);
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+    assert!(contains(&r.written(), b"FY0"));
+}
+
+#[test]
+fn prefs_are_read_fresh_and_fail_closed() {
+    use flatcraft_engine::gate::{HEADLESS_REFUSAL, PREFS_UNREADABLE};
+    let allowed = Preferences {
+        allow_agent_cuts: true,
+        ..Preferences::default()
+    };
+    // Headless: the gate decides on the preference alone.
+    let mut r = rig_with(Setup {
+        prefs: allowed.clone(),
+        ..Setup::default()
+    });
+    let file = r.config.path().join("preferences.toml");
+    let id = r.send(Origin::Agent);
+    r.waiting(id);
+    assert!(r.s.prefs.allow_agent_cuts, "on in memory from here on");
+
+    // The file says off now (another FlatCraft changed it).
+    std::fs::write(&file, "allow_agent_cuts = false\n").unwrap();
+    let e =
+        r.s.execute("job.send", json!({}), Origin::Agent)
+            .unwrap_err();
+    assert_eq!(e, CommandError::Refused(HEADLESS_REFUSAL.into()));
+    let start = json!({ "id": id.0 });
+    let e =
+        r.s.execute("jobs.start", start.clone(), Origin::Agent)
+            .unwrap_err();
+    assert_eq!(e, CommandError::Refused(AGENT_START_REFUSAL.into()));
+
+    // The file cannot be read: agent cuts are off.
+    std::fs::write(&file, "allow_agent_cuts = [").unwrap();
+    let e =
+        r.s.execute("job.send", json!({}), Origin::Agent)
+            .unwrap_err();
+    assert_eq!(e, CommandError::Refused(PREFS_UNREADABLE.into()));
+    // The MCP server runs the controls off the session lock: the same.
+    let Rig {
+        s, finder, config, ..
+    } = r;
+    let shared = Mutex::new(s);
+    let e =
+        flatcraft_engine::unlocked::execute(&shared, "jobs.start", start.clone(), Origin::Agent)
+            .unwrap_err();
+    assert_eq!(e, CommandError::Refused(AGENT_START_REFUSAL.into()));
+    assert!(finder.opens().is_empty(), "nothing was opened");
+
+    // Fixed: the agent may start its job.
+    allowed.save(config.path()).unwrap();
+    flatcraft_engine::unlocked::execute(&shared, "jobs.start", start, Origin::Agent).unwrap();
+    let s = shared.into_inner().unwrap();
+    assert_eq!(s.jobs.wait_finished(id).unwrap().state, JobState::Done);
+    assert_eq!(s.jobs.jobs().len(), 1, "the refused sends queued nothing");
+}
+
+#[test]
+fn the_job_sent_is_the_one_seen() {
+    let mut r = rig();
+    let id = r.send(Origin::User);
+    let at_click = r.frozen_bytes(id);
+    r.waiting(id);
+    // An agent moves the square after the click.
+    let square = r.s.doc().document.objects[0].id.0;
+    r.s.execute(
+        "object.move",
+        json!({ "ids": [square], "dx_mm": 20.0, "dy_mm": 0.0 }),
+        Origin::Agent,
+    )
+    .unwrap();
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+    assert_eq!(r.written(), [ESC_ENQ, &at_click, ESC_ENQ].concat());
+    // The move does change the job: a send now plans other bytes.
+    let next = r.send(Origin::User);
+    assert_ne!(r.frozen_bytes(next), at_click);
+    r.s.jobs.cancel(next);
+}
+
+#[test]
+fn confirm_pending_records_last_sent() {
+    let mut r = rig();
+    let id = r.send(Origin::User);
+    let last =
+        r.s.doc()
+            .last_sent()
+            .cloned()
+            .expect("the queued job is the last sent one");
+    assert_eq!(last.job.bytes, r.frozen_bytes(id));
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+}
+
+#[test]
+fn the_start_check_says_connected() {
+    let mut r = rig();
+    let id = r.send(Origin::User);
+    assert!(r.waiting(id).connected);
+    let v =
+        r.s.execute("jobs.get", json!({ "id": id.0 }), Origin::Agent)
+            .unwrap();
+    assert_eq!(v["check"]["connected"], true, "{v}");
+    r.s.jobs.cancel(id);
+
+    r.finder.unplug(PORT);
+    let id = r.send(Origin::User);
+    assert!(!r.waiting(id).connected);
+    let end = r.start_and_finish(id);
+    assert_eq!(failed(&end), NOT_CONNECTED);
+    assert!(!r.marked_on_disk(), "nothing was sent: no mark");
+}
+
+#[test]
+fn a_busy_plotter_is_refused_without_a_mark() {
+    let mut r = rig();
+    let busy = LinkError::Busy("Silhouette Studio".into());
+    r.finder.fail_open(PORT, Some(busy.clone()));
+    let id = r.send(Origin::User);
+    let end = r.start_and_finish(id);
+    assert_eq!(failed(&end), busy.to_string());
+    assert!(r.written().is_empty());
+    assert!(!r.marked_on_disk());
+    assert!(!r.watched());
+}
+
+#[test]
+fn an_open_that_may_have_sent_a_probe_keeps_the_mark() {
+    let mut r = rig();
+    r.finder
+        .fail_open(PORT, Some(LinkError::MaybePartial("probe cut off".into())));
+    let id = r.send(Origin::User);
+    let end = r.start_and_finish(id);
+    assert!(
+        failed(&end).contains("turn it off and on"),
+        "{}",
+        failed(&end)
+    );
+    assert!(r.marked_on_disk());
+    assert!(r.watched());
+}
+
+#[test]
+fn no_ready_after_home_asks_has_it_stopped() {
+    let mut r = rig();
+    // A send-only link never says the job is done.
+    r.finder.send_only(PORT);
+    let id = r.send(Origin::User);
+    let check = r.waiting(id);
+    assert!(
+        check.hand_actions.iter().all(|a| a != HAS_IT_STOPPED),
+        "{:?}",
+        check.hand_actions
+    );
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+    assert!(!r.marked_on_disk(), "the job was sent whole");
+    let id = r.send(Origin::User);
+    let check = r.waiting(id);
+    assert_eq!(
+        check.hand_actions.first().map(String::as_str),
+        Some(HAS_IT_STOPPED),
+        "{check:?}"
+    );
+    r.s.jobs.cancel(id);
+}
+
+#[test]
+fn a_missing_or_ambiguous_plotter_is_refused_without_a_mark() {
+    // The saved serial is not connected, another Cameo 2 is.
+    let mut r = rig_with(Setup {
+        plotters: vec![(plotter(PORT, Some("OTHER")), ready())],
+        ..Setup::default()
+    });
+    let id = r.send(Origin::User);
+    assert_eq!(failed(&r.start_and_finish(id)), NOT_CONNECTED);
+    assert!(r.finder.opens().is_empty());
+    assert!(!r.marked_on_disk());
+
+    // No saved serial and two Cameo 2s.
+    let mut r = rig_with(Setup {
+        serial: None,
+        plotters: vec![
+            (plotter(PORT, Some("A")), ready()),
+            (plotter("usb-2", Some("B")), ready()),
+        ],
+        ..Setup::default()
+    });
+    let id = r.send(Origin::User);
+    assert_eq!(failed(&r.start_and_finish(id)), SEVERAL);
+    assert!(r.finder.opens().is_empty());
+    assert!(!r.marked_on_disk());
+
+    // No saved serial and one Cameo 2: that one.
+    let mut r = rig_with(Setup {
+        serial: None,
+        plotters: vec![(plotter(PORT, None), ready())],
+        ..Setup::default()
+    });
+    let id = r.send(Origin::User);
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+}
+
+#[test]
+fn a_mark_is_not_cleared_while_its_job_is_sent() {
+    // Paused in the middle: the link is open and the plotter may hold part
+    // of the job. Away and back meanwhile does not clear the mark.
+    let mut r = rig_with(Setup {
+        svg: grid_svg(),
+        ..Setup::default()
+    });
+    r.finder.max_write(PORT, 64);
+    let job = Arc::new(AtomicU64::new(0));
+    {
+        let (job, runner) = (Arc::clone(&job), Arc::clone(&r.s.jobs));
+        let once = std::sync::atomic::AtomicBool::new(false);
+        r.finder.on_write(PORT, move |bytes| {
+            if bytes != ESC_ENQ && !once.swap(true, Ordering::SeqCst) {
+                runner.pause(JobId(job.load(Ordering::SeqCst)));
+            }
+        });
+    }
+    let id = r.send(Origin::User);
+    job.store(id.0, Ordering::SeqCst);
+    r.waiting(id);
+    r.s.jobs.start(id, Origin::User, false).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !matches!(r.s.jobs.get(id).unwrap().state, JobState::Paused { .. }) {
+        assert!(std::time::Instant::now() < deadline, "never paused");
+        std::thread::yield_now();
+    }
+    assert!(r.marked_on_disk());
+    r.s.poll_devices();
+    r.finder.unplug(PORT);
+    r.s.poll_devices();
+    r.finder.plug_in(PORT);
+    r.s.poll_devices();
+    assert!(r.marked_on_disk(), "its own end decides");
+    r.s.jobs.stop(id);
+    assert_eq!(r.s.jobs.wait_finished(id).unwrap().state, JobState::Stopped);
+    assert!(r.marked_on_disk());
+}
+
+#[test]
+fn a_failure_saves_the_mark_again() {
+    // Something clears the mark while the job is sent; the failure sets it
+    // again.
+    let mut r = rig_with(Setup {
+        plotters: vec![(
+            plotter(PORT, Some(SERIAL)),
+            vec![FakeEvent::status("0"), FakeEvent::GoneAfter { bytes: 10 }],
+        )],
+        ..Setup::default()
+    });
+    {
+        let (dir, id) = (r.config.path().to_path_buf(), r.machine.clone());
+        r.finder.on_write(PORT, move |bytes| {
+            if bytes != ESC_ENQ {
+                let mut m = Machines::read(&dir).unwrap();
+                m.clear_reset(&dir, &id).unwrap();
+            }
+        });
+    }
+    let id = r.send(Origin::User);
+    assert!(matches!(r.start_and_finish(id), JobState::Failed(_)));
+    assert!(r.marked_on_disk());
+    assert!(r.watched());
+}

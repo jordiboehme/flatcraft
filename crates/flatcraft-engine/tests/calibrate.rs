@@ -421,10 +421,10 @@ fn agent_usb_offset_series_headless_is_refused() {
     .unwrap();
 }
 
-/// With a window, an agent's series for a USB plotter is refused at the
-/// click: cutting over USB is not there yet, and nothing is queued.
+/// With a window, an agent's series for a USB plotter no machine is for
+/// is refused at the click, and nothing is queued.
 #[test]
-fn agent_usb_offset_series_with_window_is_refused_until_usb_exists() {
+fn agent_usb_offset_series_without_a_usb_machine_is_refused() {
     let d = dirs();
     let s = Arc::new(Mutex::new(usb_host_session(&d, true)));
     let e = unlocked::execute(
@@ -434,9 +434,12 @@ fn agent_usb_offset_series_with_window_is_refused_until_usb_exists() {
         Origin::Agent,
     )
     .unwrap_err();
-    assert_eq!(
-        e,
-        CommandError::Refused(flatcraft_engine::job::USB_NOT_AVAILABLE.into())
+    let CommandError::Refused(text) = &e else {
+        panic!("{e}")
+    };
+    assert!(
+        text.starts_with("No machine uses the plotter preset"),
+        "{text}"
     );
     assert!(s.lock().unwrap().jobs.jobs().is_empty());
     assert!(files(d.out.path()).is_empty());
