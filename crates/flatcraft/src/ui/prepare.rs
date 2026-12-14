@@ -1991,7 +1991,7 @@ impl Snapshot {
         }
     }
 
-    /// Where Arrange and Place beside may put things: the cutting area, and
+    /// Where Arrange, Place beside and the mat-edge snap look: the cutting area, and
     /// on a roll as far down as the machine feeds (the engine's own rule).
     pub fn placement_area(&self) -> Option<kurbo::Rect> {
         self.roll.map(|r| r.limit).or(self.area)
