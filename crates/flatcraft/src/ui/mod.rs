@@ -1920,7 +1920,8 @@ impl FlatCraftApp {
                 .into_iter()
                 .chain(s.profiles.developer_plotters())
                 .find(|p| p.id == preset_id && !p.simulator);
-            // Plotters over USB wait for USB support.
+            // A plotter over USB is added in Manage machines, where FlatCraft
+            // sees which plotter it is (its serial).
             let usb = s.profiles.plotter(preset_id).is_ok_and(|p| {
                 flatcraft_engine::machines::kind(&p) == flatcraft_engine::machines::MachineKind::Usb
             });
@@ -1939,9 +1940,18 @@ impl FlatCraftApp {
             })
         };
         let Some((Some(id), written)) = added else {
-            self.toast(Toast::error(format!(
-                "The plotter preset '{preset_id}' is gone, so no machine was added."
-            )));
+            let usb = lock(&self.session)
+                .profiles
+                .plotter(preset_id)
+                .is_ok_and(|p| {
+                    flatcraft_engine::machines::kind(&p)
+                        == flatcraft_engine::machines::MachineKind::Usb
+                });
+            self.toast(Toast::error(if usb {
+                crate::ui::manage_machines::USB_WHY.to_owned()
+            } else {
+                format!("The plotter preset '{preset_id}' is gone, so no machine was added.")
+            }));
             return;
         };
         if let Err(e) = written {
