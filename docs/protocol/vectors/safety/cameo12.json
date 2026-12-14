@@ -95,6 +95,11 @@
       "name": "trailing byte after H",
       "bytes": "\u001b\u0004H\u0003\u0000",
       "result": "unrecognised"
+    },
+    {
+      "name": "an empty job (no bytes) is refused",
+      "bytes": "",
+      "result": "not_terminated"
     }
   ]
 }

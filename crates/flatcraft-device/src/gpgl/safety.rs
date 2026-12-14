@@ -553,6 +553,73 @@ mod tests {
         GpglDialect::Cameo4Plus,
     ];
 
+    /// One command of the dialect's own list (gpgl.md sections 9 and 10), without its ETX.
+    fn valid_command(dialect: GpglDialect) -> BoxedStrategy<Vec<u8>> {
+        let tool = dialect != GpglDialect::Cameo12;
+        let [s_min, s_max] = speed_range(dialect);
+        let [f_min, f_max] = force_range(dialect);
+        let tool_arg: &'static str = if tool { ",1" } else { "" };
+        let fc_arg: &'static str = if tool { ",1,1" } else { "" };
+        let mut fixed: Vec<&'static [u8]> = if tool {
+            vec![
+                b"FN0", b"TB50,0", b"J1", b"FE0,1", b"FF0,0,1", b"FY0", b"L0",
+            ]
+        } else {
+            vec![
+                b"FN0", b"TB50,0", b"FY0", b"FY1", b"L0", b"FE0,0", b"FF0,0,0",
+            ]
+        };
+        if dialect == GpglDialect::Cameo4Plus {
+            fixed.extend([&b"TJ0"[..], b"TJ3"]);
+        }
+        let coord = || 0u32..20_000;
+        let mut arms: Vec<BoxedStrategy<Vec<u8>>> = vec![
+            prop::sample::select(fixed).prop_map(<[u8]>::to_vec).boxed(),
+            (s_min..=s_max)
+                .prop_map(move |n| format!("!{n}{tool_arg}").into_bytes())
+                .boxed(),
+            (f_min..=f_max)
+                .prop_map(move |n| format!("FX{n}{tool_arg}").into_bytes())
+                .boxed(),
+            (FC_RANGE[0]..=FC_RANGE[1])
+                .prop_map(move |n| format!("FC{n}{fc_arg}").into_bytes())
+                .boxed(),
+            (coord(), coord())
+                .prop_map(|(y, x)| format!("M{y},{x}").into_bytes())
+                .boxed(),
+            (coord(), coord())
+                .prop_map(|(y, x)| format!("Z{y},{x}").into_bytes())
+                .boxed(),
+            prop::collection::vec((coord(), coord()), 1..17)
+                .prop_map(|pts| {
+                    let pts: Vec<String> = pts.iter().map(|(y, x)| format!("{y},{x}")).collect();
+                    format!("D{}", pts.join(",")).into_bytes()
+                })
+                .boxed(),
+        ];
+        if tool {
+            arms.push(
+                prop::sample::select(MAT_CODES.to_vec())
+                    .prop_map(|n| format!("TG{n}").into_bytes())
+                    .boxed(),
+            );
+        }
+        proptest::strategy::Union::new(arms).boxed()
+    }
+
+    /// A job made only of the dialect's own commands: `ESC 0x04`, commands, `H`.
+    fn valid_job(dialect: GpglDialect) -> impl Strategy<Value = Vec<u8>> {
+        prop::collection::vec(valid_command(dialect), 0..12).prop_map(|cmds| {
+            let mut bytes = vec![ESC, 0x04];
+            for c in cmds {
+                bytes.extend_from_slice(&c);
+                bytes.push(ETX);
+            }
+            bytes.extend_from_slice(b"H\x03");
+            bytes
+        })
+    }
+
     /// A job `check_safe_for` accepted holds only tokens of the dialect's own list, `ESC 0x04`
     /// only first, no `ESC 0x05`, and ends with `H`.
     fn job_holds(bytes: &[u8], dialect: GpglDialect) -> Result<(), TestCaseError> {
@@ -616,6 +683,25 @@ mod tests {
             }
             for d in DIALECTS {
                 job_holds(&bytes, d)?;
+            }
+        }
+
+        /// The accept branch of `job_holds` runs for every dialect: each
+        /// generated job is valid for its dialect, so the check must take it.
+        #[test]
+        fn valid_jobs_of_each_dialect_are_accepted_and_hold(
+            jobs in (valid_job(GpglDialect::Cameo12), valid_job(GpglDialect::Cameo3Plus), valid_job(GpglDialect::Cameo4Plus)),
+        ) {
+            let (c12, c3, c4) = jobs;
+            for (job, dialect) in [
+                (c12, GpglDialect::Cameo12),
+                (c3, GpglDialect::Cameo3Plus),
+                (c4, GpglDialect::Cameo4Plus),
+            ] {
+                prop_assert!(check_safe_for(&job, dialect).is_ok(), "{:?} refused for {:?}", job, dialect);
+                for d in DIALECTS {
+                    job_holds(&job, d)?;
+                }
             }
         }
 
