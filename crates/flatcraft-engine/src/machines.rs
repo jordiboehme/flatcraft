@@ -400,13 +400,18 @@ impl Machines {
     }
 
     /// Like [`Machines::add`], for a USB machine bound to the plotter with
-    /// `serial` (the one the person picked in the window).
+    /// `serial` (the one the person picked in the window). A blank serial,
+    /// and any serial for a machine that saves files, is dropped.
     pub fn add_with_serial(
         &mut self,
         profile: &PresetInfo,
         saves_files: bool,
         serial: Option<String>,
     ) -> MachineId {
+        // A file machine has no plotter, and a blank serial is none (R30).
+        let serial = serial
+            .filter(|s| !s.trim().is_empty())
+            .filter(|_| !saves_files);
         let mut name = profile.name.clone();
         let mut n = 2;
         while self.name_taken(&name, None) {
@@ -467,19 +472,27 @@ impl Machines {
     }
 
     /// Marks the machine `id` as needing a reset (the plotter off and on)
-    /// after a failed send. Only the flag changes; the caller saves.
-    pub fn mark_needs_reset(&mut self, id: &MachineId) {
-        if let Some(m) = self.list.iter_mut().find(|m| &m.id == id) {
-            m.needs_reset = true;
-        }
+    /// after a failed send, in the file and in this copy. Only the flag
+    /// changes.
+    pub fn mark_needs_reset(&mut self, config_dir: &Path, id: &MachineId) -> io::Result<()> {
+        self.set_needs_reset(config_dir, id, true)
     }
 
-    /// Clears the reset mark of the machine `id`. Only the flag changes;
-    /// the caller saves.
-    pub fn clear_reset(&mut self, id: &MachineId) {
-        if let Some(m) = self.list.iter_mut().find(|m| &m.id == id) {
-            m.needs_reset = false;
-        }
+    /// Clears the reset mark of the machine `id`, in the file and in this
+    /// copy. Only the flag changes.
+    pub fn clear_reset(&mut self, config_dir: &Path, id: &MachineId) -> io::Result<()> {
+        self.set_needs_reset(config_dir, id, false)
+    }
+
+    fn set_needs_reset(&mut self, config_dir: &Path, id: &MachineId, on: bool) -> io::Result<()> {
+        let set = |m: &mut Machines| {
+            if let Some(m) = m.list.iter_mut().find(|m| &m.id == id) {
+                m.needs_reset = on;
+            }
+        };
+        let (fresh, written) = Self::update(config_dir, self, set);
+        *self = fresh;
+        written
     }
 
     /// Sets the folder of the machine `id`: it saves there from now on

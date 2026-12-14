@@ -1,6 +1,7 @@
 //! A USB machine knows its plotter (by serial) and whether it needs a reset;
 //! the device watch tracks which plotters are connected.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use flatcraft_device::link::{Finder, Found, Link, LinkError};
@@ -10,17 +11,28 @@ use flatcraft_engine::machines::{Machine, MachineId, Machines, Remembered};
 
 /// A finder whose list the test changes between polls.
 #[derive(Clone, Default)]
-struct ListFinder(Arc<Mutex<Vec<Found>>>);
+struct ListFinder(Arc<Mutex<Vec<Found>>>, Arc<AtomicBool>);
 
 impl ListFinder {
     fn set(&self, list: Vec<Found>) {
         *self.0.lock().unwrap() = list;
+    }
+    /// While true, `try_find` fails (the system could not list devices).
+    fn fail(&self, on: bool) {
+        self.1.store(on, Ordering::SeqCst);
     }
 }
 
 impl Finder for ListFinder {
     fn find(&self) -> Vec<Found> {
         self.0.lock().unwrap().clone()
+    }
+    fn try_find(&self) -> Result<Vec<Found>, LinkError> {
+        if self.1.load(Ordering::SeqCst) {
+            Err(LinkError::NothingSent("cannot list".into()))
+        } else {
+            Ok(self.find())
+        }
     }
     fn open(&self, _: &Found) -> Result<Box<dyn Link>, LinkError> {
         Err(LinkError::Gone)
@@ -63,6 +75,18 @@ fn watch(list: &[Found]) -> (DeviceWatch, ListFinder) {
     (w, f)
 }
 
+fn info(id: &str) -> flatcraft_device::PresetInfo {
+    flatcraft_device::PresetInfo {
+        id: id.into(),
+        name: id.into(),
+        system: true,
+        inherits: None,
+        simulator: false,
+        developer: false,
+        import_hint: None,
+    }
+}
+
 const CAMEO2: u16 = 0x112b;
 
 #[test]
@@ -103,15 +127,14 @@ fn serial_and_reset_roundtrip_and_are_not_written_while_unset() {
     );
 
     ms.list[0].serial = Some("ABC123".into());
-    ms.mark_needs_reset(&id);
     ms.save(dir.path()).unwrap();
+    ms.mark_needs_reset(dir.path(), &id).unwrap();
     let back = Machines::read(dir.path()).unwrap();
     assert_eq!(back.list[0].serial.as_deref(), Some("ABC123"));
     assert!(back.list[0].needs_reset);
 
     let mut back = back;
-    back.clear_reset(&id);
-    back.save(dir.path()).unwrap();
+    back.clear_reset(dir.path(), &id).unwrap();
     let text = std::fs::read_to_string(dir.path().join("machines.toml")).unwrap();
     assert!(
         text.contains("ABC123") && !text.contains("needs_reset"),
@@ -122,15 +145,7 @@ fn serial_and_reset_roundtrip_and_are_not_written_while_unset() {
 #[test]
 fn add_with_serial_stores_the_serial() {
     let mut ms = Machines::default();
-    let info = flatcraft_device::PresetInfo {
-        id: "silhouette-cameo-2".into(),
-        name: "Cameo 2".into(),
-        system: true,
-        inherits: None,
-        simulator: false,
-        developer: false,
-        import_hint: None,
-    };
+    let info = info("silhouette-cameo-2");
     let id = ms.add_with_serial(&info, false, Some("S1".into()));
     assert_eq!(ms.get(&id).unwrap().serial.as_deref(), Some("S1"));
     let id2 = ms.add(&info, false);
@@ -168,7 +183,9 @@ fn the_alias_product_id_belongs_to_the_same_preset() {
     let alias_pid = if pid == 0x113b { 0x113f } else { 0x113b };
     let alias = found(alias_pid, Some("P4"), "p1");
     let (w, _) = watch(std::slice::from_ref(&alias));
-    assert_eq!(w.plotter_for(&machine(None), &p), Ok(alias));
+    let mut m = machine(None);
+    m.profile_id = p.id.clone();
+    assert_eq!(w.plotter_for(&m, &p), Ok(alias));
 }
 
 #[test]
@@ -286,4 +303,164 @@ fn another_model_going_and_coming_is_not_the_plotter_of_the_machine() {
     f.set(vec![other]);
     w.poll();
     assert!(!w.seen_away_and_back(&m));
+}
+
+#[test]
+fn a_failed_listing_is_not_a_switch_off_and_on() {
+    let p = profile("silhouette-cameo-2");
+    let m = machine(Some("A"));
+    let here = found(CAMEO2, Some("A"), "p1");
+    let (mut w, f) = watch(std::slice::from_ref(&here));
+    w.watch_for_reset(&m, &p);
+    f.set(vec![]);
+    f.fail(true);
+    w.poll();
+    assert_eq!(
+        w.found(),
+        std::slice::from_ref(&here),
+        "a failed listing keeps the list"
+    );
+    f.set(vec![here]);
+    f.fail(false);
+    w.poll();
+    assert!(!w.seen_away_and_back(&m));
+}
+
+#[test]
+fn a_failed_listing_keeps_a_real_away_and_back() {
+    let p = profile("silhouette-cameo-2");
+    let m = machine(Some("A"));
+    let here = found(CAMEO2, Some("A"), "p1");
+    let (mut w, f) = watch(std::slice::from_ref(&here));
+    w.watch_for_reset(&m, &p);
+    f.set(vec![]);
+    w.poll();
+    f.fail(true);
+    w.poll();
+    f.fail(false);
+    f.set(vec![here]);
+    w.poll();
+    assert!(w.seen_away_and_back(&m));
+}
+
+#[test]
+fn a_port_watch_takes_only_a_serial_less_plotter_of_the_same_model() {
+    let p = profile("silhouette-cameo-2");
+    let m = machine(None);
+    let here = found(CAMEO2, None, "usb-1");
+    let (mut w, f) = watch(std::slice::from_ref(&here));
+    w.watch_for_reset(&m, &p);
+    f.set(vec![]);
+    w.poll();
+    // Another model on the same port is not it.
+    f.set(vec![Found {
+        pid: 0x1121,
+        ..here.clone()
+    }]);
+    w.poll();
+    assert!(!w.seen_away_and_back(&m));
+    // A plotter with a serial on the same port is not it either.
+    f.set(vec![found(CAMEO2, Some("Z"), "usb-1")]);
+    w.poll();
+    assert!(!w.seen_away_and_back(&m));
+    // The same model without a serial is, and the port compares ignoring case.
+    f.set(vec![found(CAMEO2, None, "USB-1")]);
+    w.poll();
+    assert!(w.seen_away_and_back(&m));
+}
+
+#[test]
+fn a_serial_watch_takes_only_the_same_model() {
+    let p = profile("silhouette-cameo-2");
+    let m = machine(Some("A"));
+    let here = found(CAMEO2, Some("A"), "p1");
+    let (mut w, f) = watch(std::slice::from_ref(&here));
+    w.watch_for_reset(&m, &p);
+    f.set(vec![]);
+    w.poll();
+    f.set(vec![Found {
+        pid: 0x1121,
+        ..here
+    }]);
+    w.poll();
+    assert!(!w.seen_away_and_back(&m));
+}
+
+#[test]
+fn blank_serials_bind_nothing() {
+    let p = profile("silhouette-cameo-2");
+    let (w, _) = watch(&[
+        found(CAMEO2, Some(""), "p1"),
+        found(CAMEO2, Some("  "), "p2"),
+    ]);
+    assert_eq!(
+        w.plotter_for(&machine(Some("")), &p),
+        Err(PlotterPick::SeveralConnected)
+    );
+    assert_eq!(
+        w.plotter_for(&machine(None), &p),
+        Err(PlotterPick::SeveralConnected)
+    );
+    let mut ms = Machines::default();
+    let id = ms.add_with_serial(&info("silhouette-cameo-2"), false, Some(" ".into()));
+    assert_eq!(ms.get(&id).unwrap().serial, None);
+    let id = ms.add_with_serial(&info("silhouette-cameo-2"), false, Some("S1".into()));
+    assert_eq!(ms.get(&id).unwrap().serial.as_deref(), Some("S1"));
+}
+
+#[test]
+fn a_plotter_that_is_off_can_be_watched_by_its_saved_serial() {
+    let p = profile("silhouette-cameo-2");
+    let m = machine(Some("A"));
+    let (mut w, f) = watch(&[]);
+    w.watch_for_reset(&m, &p);
+    w.poll();
+    assert!(!w.seen_away_and_back(&m), "still off");
+    f.set(vec![found(CAMEO2, Some("A"), "p1")]);
+    w.poll();
+    assert!(w.seen_away_and_back(&m), "switched on");
+}
+
+#[test]
+fn a_gone_plotter_without_a_saved_serial_is_not_watched() {
+    let p = profile("silhouette-cameo-2");
+    let m = machine(None);
+    let (mut w, f) = watch(&[]);
+    w.watch_for_reset(&m, &p);
+    f.set(vec![found(CAMEO2, None, "p1")]);
+    w.poll();
+    assert!(!w.seen_away_and_back(&m));
+}
+
+#[test]
+fn the_reset_mark_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ms = Machines::seeded(None);
+    ms.save(dir.path()).unwrap();
+    let id = ms.list[0].id.clone();
+    ms.mark_needs_reset(dir.path(), &id).unwrap();
+    assert!(ms.get(&id).unwrap().needs_reset);
+    assert!(
+        Machines::read(dir.path())
+            .unwrap()
+            .get(&id)
+            .unwrap()
+            .needs_reset
+    );
+    ms.clear_reset(dir.path(), &id).unwrap();
+    assert!(!ms.get(&id).unwrap().needs_reset);
+    assert!(
+        !Machines::read(dir.path())
+            .unwrap()
+            .get(&id)
+            .unwrap()
+            .needs_reset
+    );
+}
+
+#[test]
+fn a_file_machine_gets_no_serial() {
+    let mut ms = Machines::default();
+    let id = ms.add_with_serial(&info("file-output-gpgl-cameo2"), true, Some("S1".into()));
+    assert_eq!(ms.get(&id).unwrap().serial, None);
 }

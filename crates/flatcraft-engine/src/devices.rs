@@ -1,6 +1,6 @@
 //! The device watch: which Silhouette plotters are connected right now, which
 //! one belongs to a machine, and whether a plotter was switched off and on.
-//! It only lists plotters (`Finder::find`), it never opens one.
+//! It only lists plotters (`Finder::try_find`), it never opens one.
 
 use flatcraft_device::link::{Finder, Found};
 use flatcraft_device::presets::preset_for;
@@ -21,48 +21,22 @@ pub enum PlotterPick {
     WrongSerial,
 }
 
-/// How the plotter being watched for a reset is recognised.
-#[derive(Debug, Clone)]
-enum Who {
-    Serial(String),
-    Port(String),
+/// A serial that is really one: a blank serial is none (R30).
+fn serial_of(f: &Found) -> Option<&str> {
+    f.serial.as_deref().filter(|s| !s.trim().is_empty())
 }
 
-impl Who {
-    fn is(&self, f: &Found) -> bool {
-        match self {
-            Who::Serial(s) => f
-                .serial
-                .as_deref()
-                .is_some_and(|x| x.eq_ignore_ascii_case(s)),
-            Who::Port(p) => &f.port == p,
-        }
+/// The USB ids of the profile's model, `None` for a profile that is not USB.
+fn ids_of(profile: &PlotterProfile) -> Option<(u16, u16)> {
+    match profile.transport {
+        TransportSpec::Usb { vid, pid } => Some((vid, pid)),
+        _ => None,
     }
 }
 
-#[derive(Debug, Clone)]
-struct Watched {
-    machine: MachineId,
-    who: Who,
-    /// A poll did not find the plotter.
-    gone: bool,
-    /// A poll found it again after it was gone.
-    back: bool,
-}
-
-/// Tracks the connected plotters between polls.
-pub struct DeviceWatch {
-    finder: Box<dyn Finder>,
-    found: Vec<Found>,
-    watched: Option<Watched>,
-}
-
-/// True if the found plotter is of the profile's model: the same USB ids, or
-/// ids that belong to the same system preset (a model with two product ids).
-fn same_model(f: &Found, profile: &PlotterProfile) -> bool {
-    let TransportSpec::Usb { vid, pid } = profile.transport else {
-        return false;
-    };
+/// True if `f` is of the model with USB ids `ids`: the same ids, or ids that
+/// belong to the same system preset (a model with two product ids).
+fn same_ids(f: &Found, (vid, pid): (u16, u16)) -> bool {
     if (f.vid, f.pid) == (vid, pid) {
         return true;
     }
@@ -70,6 +44,43 @@ fn same_model(f: &Found, profile: &PlotterProfile) -> bool {
         (Some(a), Some(b)) => a == b,
         _ => false,
     }
+}
+
+/// How the plotter being watched for a reset is recognised.
+#[derive(Debug, Clone)]
+enum Who {
+    Serial(String),
+    /// A plotter that reports no serial, known by its port.
+    Port(String),
+}
+
+#[derive(Debug, Clone)]
+struct Watched {
+    machine: MachineId,
+    /// The USB ids of the model: no other model is ever the watched plotter.
+    ids: (u16, u16),
+    who: Who,
+    /// A poll did not find the plotter.
+    gone: bool,
+    /// A poll found it again after it was gone.
+    back: bool,
+}
+
+impl Watched {
+    fn is(&self, f: &Found) -> bool {
+        same_ids(f, self.ids)
+            && match &self.who {
+                Who::Serial(s) => serial_of(f).is_some_and(|x| x.eq_ignore_ascii_case(s)),
+                Who::Port(p) => serial_of(f).is_none() && f.port.eq_ignore_ascii_case(p),
+            }
+    }
+}
+
+/// Tracks the connected plotters between polls.
+pub struct DeviceWatch {
+    finder: Box<dyn Finder>,
+    found: Vec<Found>,
+    watched: Option<Watched>,
 }
 
 impl DeviceWatch {
@@ -82,11 +93,17 @@ impl DeviceWatch {
     }
 
     /// Lists the connected plotters now and notes whether the watched one
-    /// went away or came back.
+    /// went away or came back. A listing that fails (`Finder::try_find`) is
+    /// ignored: the list and the watch stay as they were, so it is never taken
+    /// for a plotter that went away.
     pub fn poll(&mut self) {
-        self.found = self.finder.find();
+        // A failed listing says nothing about the plotters: change nothing.
+        let Ok(found) = self.finder.try_find() else {
+            return;
+        };
+        self.found = found;
         if let Some(w) = &mut self.watched {
-            if self.found.iter().any(|f| w.who.is(f)) {
+            if self.found.iter().any(|f| w.is(f)) {
                 if w.gone {
                     w.back = true;
                 }
@@ -102,23 +119,24 @@ impl DeviceWatch {
         &self.found
     }
 
-    /// The plotter that belongs to `m`, whose profile is `profile`.
+    /// The plotter that belongs to `m`, whose profile is `profile` (the one
+    /// `m.profile_id` names).
     ///
     /// A saved serial is binding: only a plotter with that serial (any case)
     /// is taken, never one without a serial. Without a saved serial exactly
-    /// one plotter of the model is taken.
+    /// one plotter of the model is taken. A blank serial counts as none.
     pub fn plotter_for(&self, m: &Machine, profile: &PlotterProfile) -> Result<Found, PlotterPick> {
-        let same: Vec<&Found> = self
-            .found
-            .iter()
-            .filter(|f| same_model(f, profile))
-            .collect();
-        if let Some(serial) = &m.serial {
-            return match same.iter().find(|f| {
-                f.serial
-                    .as_deref()
-                    .is_some_and(|s| s.eq_ignore_ascii_case(serial))
-            }) {
+        debug_assert_eq!(profile.id, m.profile_id, "the profile of another machine");
+        let Some(ids) = ids_of(profile) else {
+            return Err(PlotterPick::NotConnected);
+        };
+        let same: Vec<&Found> = self.found.iter().filter(|f| same_ids(f, ids)).collect();
+        let saved = m.serial.as_deref().filter(|s| !s.trim().is_empty());
+        if let Some(serial) = saved {
+            return match same
+                .iter()
+                .find(|f| serial_of(f).is_some_and(|s| s.eq_ignore_ascii_case(serial)))
+            {
                 Some(f) => Ok((*f).clone()),
                 None if same.is_empty() => Err(PlotterPick::NotConnected),
                 None => Err(PlotterPick::WrongSerial),
@@ -132,19 +150,40 @@ impl DeviceWatch {
     }
 
     /// Starts watching the plotter of `m` (whose profile is `profile`) for a
-    /// switch off and on. The plotter is the one [`DeviceWatch::plotter_for`]
-    /// picks, watched by its serial, or by its port when it reports none. When
-    /// no plotter can be picked (none, several, or the wrong serial) nothing is
-    /// watched. Calling it again starts over.
+    /// switch off and on. Calling it again starts over.
+    ///
+    /// - With a saved serial, the plotter with that serial is watched, also
+    ///   when it is not connected right now (it counts as gone, so switching
+    ///   it on is seen).
+    /// - Without a saved serial, the plotter [`DeviceWatch::plotter_for`]
+    ///   picks is watched, by its serial or, when it reports none, by its
+    ///   port. When none can be picked (none, or several) nothing is watched
+    ///   and [`DeviceWatch::seen_away_and_back`] stays false.
+    ///
+    /// Only a plotter of the profile's model is ever the watched one.
     pub fn watch_for_reset(&mut self, m: &Machine, profile: &PlotterProfile) {
-        self.watched = self.plotter_for(m, profile).ok().map(|f| Watched {
-            machine: m.id.clone(),
-            who: match f.serial {
-                Some(s) => Who::Serial(s),
-                None => Who::Port(f.port),
-            },
-            gone: false,
-            back: false,
+        debug_assert_eq!(profile.id, m.profile_id, "the profile of another machine");
+        self.watched = ids_of(profile).and_then(|ids| {
+            let saved = m.serial.as_deref().filter(|s| !s.trim().is_empty());
+            let who = match saved {
+                Some(s) => Who::Serial(s.to_string()),
+                None => {
+                    let f = self.plotter_for(m, profile).ok()?;
+                    match serial_of(&f) {
+                        Some(s) => Who::Serial(s.to_string()),
+                        None => Who::Port(f.port),
+                    }
+                }
+            };
+            let mut w = Watched {
+                machine: m.id.clone(),
+                ids,
+                who,
+                gone: false,
+                back: false,
+            };
+            w.gone = !self.found.iter().any(|f| w.is(f));
+            Some(w)
         });
     }
 
