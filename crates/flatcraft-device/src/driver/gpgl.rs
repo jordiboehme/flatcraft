@@ -63,6 +63,11 @@ struct GpglDriver {
     /// A write or status question failed in a way that may have left a part
     /// in the plotter (R11).
     write_failed: bool,
+    /// A `Write` or `AskStatus` was handed out and its outcome is not known yet.
+    step_open: bool,
+    /// A `stop()` came while a step was open; it waits for the outcome
+    /// (driving.md section 3).
+    stop_held: bool,
     end_confirmed: bool,
 }
 
@@ -118,6 +123,8 @@ impl GpglDriver {
             waited: Duration::ZERO,
             home_written: false,
             write_failed: false,
+            step_open: false,
+            stop_held: false,
             end_confirmed: false,
         }
     }
@@ -162,8 +169,9 @@ fn failed(text: &str) -> Step {
     Step::Refused(Refusal::Failed(text.to_string()))
 }
 
-impl Driver for GpglDriver {
-    fn next(&mut self) -> Step {
+impl GpglDriver {
+    /// The next step; `next()` wraps it with the open-step rule (section 3).
+    fn step(&mut self) -> Step {
         match self.phase.clone() {
             Phase::Ended(step) => step,
             Phase::PreSend => {
@@ -212,7 +220,7 @@ impl Driver for GpglDriver {
         }
     }
 
-    fn reply(&mut self, text: &str) {
+    fn on_reply(&mut self, text: &str) {
         match self.phase {
             Phase::PreOpen => match text {
                 "0" => self.phase = Phase::Send,
@@ -236,7 +244,7 @@ impl Driver for GpglDriver {
         }
     }
 
-    fn link_failed(&mut self, e: &LinkError) {
+    fn on_link_failed(&mut self, e: &LinkError) {
         if matches!(self.phase, Phase::Ended(_)) {
             return;
         }
@@ -270,12 +278,61 @@ impl Driver for GpglDriver {
         }
     }
 
-    fn stop(&mut self) {
+    /// Section 8: a stop, once the open step (if any) has its outcome.
+    fn apply_stop(&mut self) {
         if self.after_home() {
             // Between steps after the write with H: it went out whole (R12).
             self.end(Step::Done);
         } else if !matches!(self.phase, Phase::Ended(_)) {
             self.end(Step::Refused(Refusal::Stopped));
+        }
+    }
+}
+
+impl Driver for GpglDriver {
+    fn next(&mut self) -> Step {
+        if std::mem::take(&mut self.step_open) {
+            // The open step ends here. A next() after a Write means the write
+            // went out whole; a held stop takes effect now. (A next() while a
+            // question is open is a loop error, handled below.)
+            let question_open = matches!(self.phase, Phase::PreOpen | Phase::ReadyOpen { .. });
+            if std::mem::take(&mut self.stop_held) && !question_open {
+                self.apply_stop();
+            }
+        }
+        let step = self.step();
+        self.step_open = matches!(step, Step::Write(_) | Step::AskStatus);
+        step
+    }
+
+    fn reply(&mut self, text: &str) {
+        if !matches!(self.phase, Phase::PreOpen | Phase::ReadyOpen { .. }) {
+            // No question is open: ignored (section 8), the open step stays open.
+            return;
+        }
+        self.step_open = false;
+        self.on_reply(text);
+        if std::mem::take(&mut self.stop_held) {
+            self.apply_stop();
+        }
+    }
+
+    fn link_failed(&mut self, e: &LinkError) {
+        self.step_open = false;
+        self.on_link_failed(e);
+        if std::mem::take(&mut self.stop_held) {
+            self.apply_stop();
+        }
+    }
+
+    fn stop(&mut self) {
+        if matches!(self.phase, Phase::Ended(_)) {
+            return;
+        }
+        if self.step_open {
+            self.stop_held = true;
+        } else {
+            self.apply_stop();
         }
     }
 
@@ -624,6 +681,65 @@ mod tests {
         assert_eq!(d.next(), Step::Done);
         assert!(!d.end_confirmed());
         assert!(!d.needs_reset());
+    }
+
+    #[test]
+    fn a_stop_during_the_write_with_home_that_then_fails_is_a_failure() {
+        // The loop delivers Stop while the write with H is still open, then the
+        // write fails: the failure wins, the machine needs a reset.
+        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        d.next();
+        d.reply("0");
+        assert!(matches!(d.next(), Step::Write(_)));
+        d.stop();
+        d.link_failed(&LinkError::MaybePartial("x".into()));
+        assert!(matches!(d.next(), Step::Refused(Refusal::Failed(_))));
+        assert!(d.needs_reset());
+    }
+
+    #[test]
+    fn a_stop_during_a_write_takes_effect_when_the_write_is_done() {
+        // Mid-job: the write went out, then the held stop ends the run.
+        let mut d = driver(GpglDialect::Cameo4Plus, 3, true, 64);
+        d.next();
+        d.reply("0");
+        assert!(matches!(d.next(), Step::Write(_)));
+        d.stop();
+        assert_eq!(d.next(), Step::Refused(Refusal::Stopped));
+        assert!(d.needs_reset());
+        // The write with H went out: Done.
+        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        d.next();
+        d.reply("0");
+        assert!(matches!(d.next(), Step::Write(_)));
+        d.stop();
+        assert_eq!(d.next(), Step::Done);
+        assert!(!d.needs_reset());
+    }
+
+    #[test]
+    fn a_stop_during_a_status_question_waits_for_its_outcome() {
+        // A failed question write wins over the held stop.
+        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        assert_eq!(d.next(), Step::AskStatus);
+        d.stop();
+        d.link_failed(&LinkError::MaybePartial("x".into()));
+        assert!(matches!(d.next(), Step::Refused(Refusal::Failed(_))));
+        assert!(d.needs_reset());
+        // An answer that ends the run wins too.
+        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        d.next();
+        d.stop();
+        d.reply("2");
+        assert_eq!(d.next(), Step::Refused(Refusal::NoMedia));
+        // A ready answer: the held stop ends the run, nothing of the job sent.
+        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        d.next();
+        d.stop();
+        d.reply("0");
+        assert_eq!(d.next(), Step::Refused(Refusal::Stopped));
+        assert!(!d.needs_reset());
+        assert_eq!(d.bytes_out(), 0);
     }
 
     #[test]

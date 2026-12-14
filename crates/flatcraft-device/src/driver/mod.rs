@@ -62,7 +62,8 @@ pub enum Refusal {
 pub struct DriverConfig {
     /// The link can read replies; `false` is a send-only link.
     pub can_read: bool,
-    /// The most bytes one write may carry.
+    /// The most bytes one write may carry: the link's transfer buffer for
+    /// one write, not the USB packet size. At least 256 (driving.md section 5).
     pub max_write: usize,
 }
 
@@ -75,7 +76,8 @@ pub trait Driver: Send {
     /// The last write or status question failed.
     fn link_failed(&mut self, e: &LinkError);
     /// The person pressed Stop: from now on only `Refused(Stopped)`, or
-    /// `Done` once the write with `H` went out (driving.md section 7).
+    /// `Done` once the write with `H` went out (driving.md section 7). A stop
+    /// during an open `Write` or `AskStatus` waits for its outcome (section 3).
     fn stop(&mut self);
     /// `bytes_out / job length`, from 0.0 to 1.0.
     fn progress(&self) -> f64;
