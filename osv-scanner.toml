@@ -1,0 +1,23 @@
+# Read by OSV-Scanner and by the OpenSSF Scorecard "Vulnerabilities" check.
+#
+# These three advisories say "unmaintained", not "vulnerable": zbus 6 took the
+# crates in as its own modules. They reach FlatCraft only on Linux, through
+# eframe -> egui-winit -> accesskit_winit -> accesskit_unix (the screen-reader
+# bridge), which still uses zbus 5. They go away when eframe moves to zbus 6.
+# deny.toml ignores them the same way (`unmaintained = "workspace"`).
+# Look again at the date below, or at the next eframe update.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+ignoreUntil = 2027-06-15
+reason = "zvariant: unmaintained, merged into zbus 6; transitive via eframe/accesskit_unix on Linux"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+ignoreUntil = 2027-06-15
+reason = "zbus_names: unmaintained, merged into zbus 6; transitive via eframe/accesskit_unix on Linux"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+ignoreUntil = 2027-06-15
+reason = "zvariant_derive: unmaintained, merged into zbus 6; transitive via eframe/accesskit_unix on Linux"

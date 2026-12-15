@@ -1,0 +1,9 @@
+name: FlatCraft CodeQL config
+
+# rust/hard-coded-cryptographic-value reads every egui `id_salt` (a widget's
+# id seed, such as combo(ui, "mat-kind", ...)) as a cryptographic salt. FlatCraft
+# has no password hashing or key derivation, so every alert of this query is a
+# false positive. Take this filter out if FlatCraft ever derives keys.
+query-filters:
+  - exclude:
+      id: rust/hard-coded-cryptographic-value
