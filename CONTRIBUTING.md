@@ -15,6 +15,8 @@ cargo deny check
 
 CI runs the same checks on macOS, Linux and Windows. A pull request needs a green `ci-passed` check.
 
+A new feature comes with tests for it, and a bug fix comes with a test that fails without the fix. The tests run with `cargo test --workspace`.
+
 ## The clean-room rule
 
 Most open-source plotter drivers are GPL or LGPL. FlatCraft is MPL-2.0, so it can't take code from them.
