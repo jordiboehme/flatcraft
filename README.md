@@ -24,6 +24,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jordiboehme/flatcraft" alt="License: MPL-2.0"></a>
+  <a href="https://www.bestpractices.dev/projects/18232"><img src="https://www.bestpractices.dev/projects/18232/badge" alt="OpenSSF Best Practices"></a>
   <a href="#status"><img src="https://img.shields.io/badge/status-early-orange" alt="Status: early"></a>
   <a href="https://github.com/jordiboehme/crystalline"><img src=".github/badges/works-best-with-crystalline.svg" alt="Works best with Crystalline"></a>
   <a href="https://github.com/jordiboehme/flatcraft/stargazers"><img src="https://img.shields.io/github/stars/jordiboehme/flatcraft?style=flat" alt="Stars"></a>
