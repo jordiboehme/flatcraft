@@ -16,8 +16,8 @@ name: Release
 #   unsigned files and says so. Start it with:
 #     gh workflow run release.yml --ref main
 # - Push to main (a merge): the main build. It builds and signs like a
-#   rehearsal, then moves the tag `main-build` to the commit and replaces the
-#   files of that one GitHub pre-release. It never becomes "latest" and never
+#   rehearsal, then makes the one GitHub pre-release `main-build` again at
+#   the commit, with all files. It never becomes "latest" and never
 #   touches the tap or the website. A merge that changes only docs is
 #   skipped. The app shows the build id main.<N>.<commit>.
 #
@@ -847,8 +847,8 @@ jobs:
           git -c "http.https://github.com/.extraheader=$auth" push origin HEAD
 
   # Push to main only: the main build. One GitHub pre-release under the tag
-  # `main-build`; each run moves the tag to its commit, rewrites the page and
-  # replaces the files in place, SHA256SUMS last. The download links stay
+  # `main-build`; each run makes it again at its own commit, with the page
+  # text and all files. The download links stay
   # releases/download/main-build/<name>. It is never "latest", and it never
   # touches the tap or the website. The same two guards as publish.
   main-build:
@@ -876,7 +876,29 @@ jobs:
           name: release
           path: release
 
+      # Only the newest commit of main is published. A re-run of an older
+      # run, or a run that a newer merge overtook, stops here, so the page
+      # never goes back to an older build.
+      - name: Still the newest commit of main
+        id: newest
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          tip="$(git rev-parse origin/main)"
+          if [ "$tip" != "$GITHUB_SHA" ]; then
+            echo "::notice::main is at $tip now, not at $GITHUB_SHA. This run does not publish; the newer run does."
+            echo "publish=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >>"$GITHUB_OUTPUT"
+          fi
+
+      # The release is deleted with its tag and made again at the new commit.
+      # Moving the tag in place would need the `workflows` permission, which
+      # GITHUB_TOKEN cannot have, as soon as a merge changes a workflow file.
+      # gh uploads the files to a draft and publishes it last, so the new tag
+      # and page appear together with all files.
       - name: Update the main build
+        if: ${{ steps.newest.outputs.publish == 'true' }}
         run: |
           set -euo pipefail
           tag=main-build
@@ -884,21 +906,19 @@ jobs:
           notes="$RUNNER_TEMP/main-build.md"
           bash .github/scripts/main-build-notes.sh "$BUILD" "$GITHUB_SHA" "$GITHUB_REPOSITORY" >"$notes"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" \
-              -f sha="$GITHUB_SHA" -F force=true >/dev/null
-            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" \
-              --title "$title" --notes-file "$notes" --prerelease --latest=false
-          else
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "$title" --notes-file "$notes" --prerelease --latest=false
+            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
           fi
-          # The files first, SHA256SUMS last, so the sums never name files
-          # that are not there yet.
-          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber \
+          # A tag left without its release would make the new release reuse
+          # it and ignore --target.
+          if gh api "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" >/dev/null 2>&1; then
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag"
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$title" --notes-file "$notes" --prerelease --latest=false \
             "release/$DMG" \
             "release/$STEM-windows-x64.zip" "release/$STEM-windows-arm64.zip" \
-            "release/$STEM-linux-x64.tar.gz" "release/$STEM-linux-arm64.tar.gz"
-          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber release/SHA256SUMS
+            "release/$STEM-linux-x64.tar.gz" "release/$STEM-linux-arm64.tar.gz" \
+            release/SHA256SUMS
           url="https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag"
           echo "release: main build $BUILD at $url"
           {

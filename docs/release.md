@@ -73,7 +73,9 @@ To check the Mac app on your own Mac, download the DMG from the run, open it and
 Every merge to main builds the app again and puts it on one GitHub pre-release: [main build](https://github.com/jordiboehme/flatcraft/releases/tag/main-build). People can try a change there before the next release.
 
 - A merge that changes only Markdown files, `docs/`, `site/` or the issue templates builds nothing.
-- The job `main-build` moves the tag `main-build` to the merged commit, writes the page text (`.github/scripts/main-build-notes.sh`) and replaces the five files, `SHA256SUMS` last. The download links stay the same: `releases/download/main-build/<name>`.
+- The job `main-build` deletes the release `main-build` with its tag and makes it again at the merged commit, with the page text (`.github/scripts/main-build-notes.sh`) and all six files. gh uploads the files to a draft and publishes it last. For a minute or two during an update the page is gone. The download links stay the same: `releases/download/main-build/<name>`.
+- Moving the tag instead would fail after any merge that changes a workflow file, because GITHUB_TOKEN cannot have the `workflows` permission.
+- Only the newest commit of main is published. A re-run of an older run builds but does not publish.
 - The page is a pre-release and never becomes "latest". The website, the `releases/latest` links and the Homebrew cask stay on the last release.
 - The Mac app is signed and notarized like a release.
 - The build id is `main.<N>.<commit>`, where N counts the commits since the last `v*` tag (`.github/scripts/build-id.sh`). Help and About show it, and the app bar shows "v0.2.0 · main 14". A release and a rehearsal carry the short commit as their build id, and a local build says "dev".
