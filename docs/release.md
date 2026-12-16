@@ -1,6 +1,6 @@
 # Making a release
 
-The release workflow is `.github/workflows/release.yml`. It has two ways in: a rehearsal from main and a tag push. Both build the same files on native runners.
+The release workflow is `.github/workflows/release.yml`. It has three ways in: a rehearsal from main, a merge to main (the main build) and a tag push. All three build the same files on native runners.
 
 | File | Platform | Runner |
 |---|---|---|
@@ -67,6 +67,17 @@ gh run watch
 A run from any other branch fails at once. When `release-notes/v<version>.md` is missing, the rehearsal warns, since a tag would fail there.
 
 To check the Mac app on your own Mac, download the DMG from the run, open it and start FlatCraft. A notarized app opens without a warning. `spctl --assess --type open --context context:primary-signature -v <dmg>` should say "accepted", and so should `spctl --assess --type execute -v /Applications/FlatCraft.app`. `xcrun stapler validate` works on both.
+
+## Main builds
+
+Every merge to main builds the app again and puts it on one GitHub pre-release: [main build](https://github.com/jordiboehme/flatcraft/releases/tag/main-build). People can try a change there before the next release.
+
+- A merge that changes only Markdown files, `docs/`, `site/` or the issue templates builds nothing.
+- The job `main-build` moves the tag `main-build` to the merged commit, writes the page text (`.github/scripts/main-build-notes.sh`) and replaces the five files, `SHA256SUMS` last. The download links stay the same: `releases/download/main-build/<name>`.
+- The page is a pre-release and never becomes "latest". The website, the `releases/latest` links and the Homebrew cask stay on the last release.
+- The Mac app is signed and notarized like a release.
+- The build id is `main.<N>.<commit>`, where N counts the commits since the last `v*` tag (`.github/scripts/build-id.sh`). Help and About show it, and the app bar shows "v0.2.0 · main 14". A release and a rehearsal carry the short commit as their build id, and a local build says "dev".
+- Main builds share one queue. A run that has started always finishes. When several merges wait, only the newest one runs.
 
 ## Release
 
