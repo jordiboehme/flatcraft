@@ -25,7 +25,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jordiboehme/flatcraft" alt="License: MPL-2.0"></a>
   <a href="https://www.bestpractices.dev/projects/18232"><img src="https://www.bestpractices.dev/projects/18232/badge" alt="OpenSSF Best Practices"></a>
-  <a href="#status"><img src="https://img.shields.io/badge/status-early-orange" alt="Status: early"></a>
+  <a href="#status"><img src="https://img.shields.io/badge/status-production%20ready-brightgreen" alt="Status: production ready"></a>
   <a href="https://github.com/jordiboehme/crystalline"><img src=".github/badges/works-best-with-crystalline.svg" alt="Works best with Crystalline"></a>
   <a href="https://github.com/jordiboehme/flatcraft/stargazers"><img src="https://img.shields.io/github/stars/jordiboehme/flatcraft?style=flat" alt="Stars"></a>
   <a href="https://ko-fi.com/V7V31T6CL9"><img src="https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=kofi&logoColor=white" alt="Support on Ko-fi"></a>
@@ -118,11 +118,11 @@ One Rust app. No account, no cloud, no subscription. Where we're going, we don't
 
 ## Status
 
-Early. 0.2.0 is the current release.
+Ready for real work. 0.2.0 is the current release, and FlatCraft keeps growing with every one.
 
 FlatCraft prepares every job and cuts it: import, arrange, pick a machine and a material, check the cut and play it on a knife simulator first. The simulator grades the job. A plotter that steers the knife itself (the Cameo 2 with `FC18`) gets no grade of its own, so FlatCraft shows the grade with its own correction next to it. The job goes over USB to a Silhouette plotter (the Cameo 2 is tested, the other models are marked "Untested"), to File Output, byte for byte what the plotter would get, or out as a file for your cutter's own app: Cricut Design Space, Silhouette Studio or ScanNCut.
 
-It's built in the open, one reviewed task at a time. Star the repo if you want to see it cut. Don't stop believin'.
+It's built in the open, one reviewed task at a time, and it keeps evolving: more plotters, more tools, more ideas from the people who use it. Star the repo to follow along. Don't stop believin'.
 
 ### Coming up
 
@@ -133,6 +133,8 @@ It's built in the open, one reviewed task at a time. Star the repo if you want t
 ## Install
 
 Every release has its files on the [releases page](https://github.com/jordiboehme/flatcraft/releases/latest). The links below always get the newest release.
+
+Want to try what's next? The [main build](https://github.com/jordiboehme/flatcraft/releases/tag/main-build) has the newest changes from main, before they are released. It can have bugs, so keep a backup of your projects.
 
 **macOS** (Apple silicon and Intel, macOS 11 or newer). With Homebrew:
 
