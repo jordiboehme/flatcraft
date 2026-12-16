@@ -97,6 +97,43 @@ pub const BUILD: &str = match option_env!("FLATCRAFT_BUILD") {
     None => "dev",
 };
 
+/// The number of changes after the last release when `build` is a main
+/// build id (`main.<N>.<commit>`, set by the main build in release.yml),
+/// else `None`.
+pub fn main_build_count(build: &str) -> Option<u32> {
+    let mut parts = build.split('.');
+    let (Some("main"), Some(n), Some(commit), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    if commit.is_empty() || !commit.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    if n.is_empty() || !n.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    n.parse().ok()
+}
+
+/// The app bar's version: "v0.2.0", or "v0.2.0 · main 14" for a main build.
+pub fn version_label(version: &str, build: &str) -> String {
+    match main_build_count(build) {
+        Some(n) => format!("v{version} \u{b7} main {n}"),
+        None => format!("v{version}"),
+    }
+}
+
+/// The hover text of the app bar's version.
+pub fn version_hint(version: &str, build: &str) -> String {
+    match main_build_count(build) {
+        Some(n) => format!(
+            "A main build: {n} changes after {version}, not a release. Name the build from Help when you report a bug."
+        ),
+        None => "About FlatCraft".to_owned(),
+    }
+}
+
 /// "Version x.y.z (build)".
 pub fn version_line() -> String {
     format!("Version {} ({BUILD})", env!("CARGO_PKG_VERSION"))
@@ -768,6 +805,42 @@ fn licenses(ui: &mut Ui, st: &mut AboutState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_build_count_reads_the_main_build_id() {
+        assert_eq!(main_build_count("main.14.6a7ac1f"), Some(14));
+        assert_eq!(main_build_count("main.0.6a7ac1f"), Some(0));
+        for not_main in [
+            "dev",
+            "6a7ac1f",
+            "main.x.abc",
+            "main.",
+            "main..abc",
+            "main.14.",
+            "main.14",
+        ] {
+            assert_eq!(main_build_count(not_main), None, "{not_main}");
+        }
+    }
+
+    #[test]
+    fn version_label_marks_a_main_build() {
+        assert_eq!(
+            version_label("0.2.0", "main.14.6a7ac1f"),
+            "v0.2.0 \u{b7} main 14"
+        );
+        assert_eq!(version_label("0.2.0", "dev"), "v0.2.0");
+        assert_eq!(version_label("0.2.0", "6a7ac1f"), "v0.2.0");
+    }
+
+    #[test]
+    fn version_hint_explains_a_main_build() {
+        assert_eq!(
+            version_hint("0.2.0", "main.14.6a7ac1f"),
+            "A main build: 14 changes after 0.2.0, not a release. Name the build from Help when you report a bug."
+        );
+        assert_eq!(version_hint("0.2.0", "dev"), "About FlatCraft");
+    }
 
     /// A successful Send always has a quote to show, never one that reads
     /// wrong after a success.
