@@ -298,14 +298,16 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                 },
                 |ui| {
                     let actions = &mut right_actions;
-                    let version = egui::Label::new(
-                        RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).color(t.text_dim),
-                    )
-                    .sense(egui::Sense::click());
+                    let (label, hint) = {
+                        use super::about::{BUILD, version_hint, version_label};
+                        let v = env!("CARGO_PKG_VERSION");
+                        (version_label(v, BUILD), version_hint(v, BUILD))
+                    };
+                    let version = egui::Label::new(RichText::new(label).color(t.text_dim)).sense(egui::Sense::click());
                     let version = ui
                         .add(version)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("About FlatCraft");
+                        .on_hover_text(hint);
                     if version.clicked() {
                         actions.push(Action::ShowAbout);
                     }
