@@ -65,7 +65,7 @@ way FlatCraft uses it is our choice.
 | Fact | Value | Conf. | Source |
 |---|---|---|---|
 | USB vendor ID | `0x0b4d` (Graphtec America) | [M] | R |
-| Cameo 2 product ID | `0x112b` | [1] | R, U (inkscape-silhouette device list only) |
+| Cameo 2 product ID | `0x112b` | [C] | R, U, B |
 | Related product IDs | Cameo `0x1121`, Cameo 3 `0x112f`, Portrait `0x1123`, Portrait 2 `0x1132` | [1] (some IDs have several sources, but not each one) | R |
 | USB interface class | 7 (Printer) | [M] | R |
 | Interface number | 0 | [M] | R |
@@ -76,6 +76,7 @@ way FlatCraft uses it is our choice.
 | ESC commands | `ESC 0x04` and `ESC 0x05` are two bytes. They have no `ETX`. | [M] | R, U |
 | Reply framing | Replies are ASCII text ended by `ETX`. Buffer the input and split at `ETX`. | [M] | R, U |
 | Flow control | The device NAKs bulk OUT while its buffer is full. A bulk write then blocks. Use long timeouts (about 30 s). | [M] | R |
+| Cameo 2 intake | The Cameo 2 takes USB data at its own steady pace of about 640 bytes per second (one 256-byte write about every 250 ms), whatever it cuts and at speed 1 and 10 alike. It took in a whole job of 63 KB within about 100 s while it still cut the first shape, so its buffer holds at least 63 KB. No write came near the 30 s timeout. | [C] | B |
 | Write size | Plain blocking bulk writes are enough. Writing 1 KB and then polling for ready caused stalls (#216). 4096-byte chunks are used by one project, not proven needed. | [1] | R, U, #216 |
 | Linux | `usblp` binds the device. Detach it, claim interface 0. A udev rule for VID `0b4d` gives access. | [M] | R |
 | macOS | Interface 0 could be claimed without a detach in one report, so likely no kernel driver holds it. | [1] (inference, untested) | R |
@@ -235,6 +236,10 @@ Rules for FlatCraft (FlatCraft rule, not provisional):
 | Never resend | After a timeout or a partial write, part of the data may already be in the device. Sending it again cuts twice. | [M] | R |
 | Failure stop | After a write timeout, a partial write or a user cancel, FlatCraft sends nothing more on that connection: no `H`, no retry, no status poll (`ESC 0x05`). This lasts until the user has reset the machine with its own button and reconnects (a new transport session). Reason: a half-sent command plus any new bytes can merge into a different command. | FlatCraft rule, based on "Never resend" above [M] | R |
 | Head parked left | A Cameo 2 does not start a job unless the head is parked on the left. There is no command to check it. When the pre-send check (section 4) says not ready, the message tells the user to check that the head is parked left. | [1] | R |
+| Head not at home | Not true on the Cameo 2 (firmware 1.60): after a cancel in the middle of a cut, or after a job that ended without `H`, it answers `0` and starts the next job from wherever the head stands, as if that were its origin. Once that cut the job off-place, once it did not cut and moved fully right before it homed. Eject on the plotter brings the head home. | [C] | B |
+| Cancel on the touchscreen | The Cameo 2 answers `3` for a few seconds, then `0`. Cancelled while the head travels: no `4`, and the plotter homes by itself. Cancelled while the knife cuts: a single `4` between the `3` answers and `0`, and the head stays where it stopped. The `4` answers one status question only; the next one gets `0`. The touchscreen then says the job is done and offers Eject. Seen in three runs. | [C] | B |
+| Job without `H` | When the host stops sending in the middle of a job (no `H`), the Cameo 2 cuts all it has in its buffer, then stops where the data ends. The head stays there, and the touchscreen says the job is done and offers Eject. | [C] | B |
+| What a host stop reaches | Since the Cameo 2 takes in up to 63 KB or more quickly (see section 1), a host that stops sending stops only the sending. The knife goes on until the buffer is empty: about 15 s at speed 10 and more than 10 s at speed 1 in our tests, and the whole job when it fit. Only the touchscreen cancel or power off stops the knife. | [C] | B |
 | Never USB-reset | Do not reset the USB device by default. It broke usbip setups (#10). | [M] | R, #10 |
 | Status 3 and 4 | Paused and after-cancel are not ready. Do not send a job then. | [M] | R |
 | Regmark area offset | The regmark area is about 10 mm off to the left on a Cameo 2 (#205). Not used in M1. | [1] | R, #205 |

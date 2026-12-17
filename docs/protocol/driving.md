@@ -25,6 +25,7 @@ Source keys:
 - `S n`: section n of `research/silhouette-gpgl.md`. `IS-G` there is the inkscape-silhouette sender.
 - `D`: the USB cutting design (2026-12-14) and Jordi's rulings on it. These are FlatCraft rules and
   choices, not device facts.
+- `B`: the bench check on Jordi's Cameo 2, as in `gpgl.md` section 0.
 
 Notation is that of `gpgl.md`: bytes as hex-escaped ASCII, `ETX` = `0x03`, `ESC` = `0x1b`.
 
@@ -183,10 +184,10 @@ or below the limit of the dialect. FlatCraft rule (a command is never split, gpg
 - Why Cameo12 writes at most 256 bytes. A stop is seen only between two writes, and a write that the
   plotter holds back (its buffer is full) returns only after the plotter has worked through about as
   many bytes. With small writes the stop answers after at most one small write. 256 bytes is the floor
-  above, so it still carries every command FlatCraft emits (241 bytes at most). The time a Cameo 2
-  needs for 256 bytes is not measured yet: `docs/capture.md` Part 10 times a stop on a dense job and
-  cuts long strokes past the plotter's buffer, and the write timeout (section 11) is decided from that.
-  FlatCraft rule (provisional), D. The vector `cameo12_writes_are_at_most_256_bytes` pins it.
+  above, so it still carries every command FlatCraft emits (241 bytes at most). Measured on the
+  Cameo 2 (B): it takes one 256-byte write about every 250 ms, whatever it cuts, and buffers at least
+  63 KB. So the writes are never held back long and do not bound what the plotter holds: a stop ends
+  the sending, but the knife goes on with the buffer (`gpgl.md` section 7). FlatCraft rule (provisional), D. The vector `cameo12_writes_are_at_most_256_bytes` pins it.
 - A segment longer than the limit makes the job impossible on this link: the driver refuses with
   `Refused(Failed(text))` as its very first step, before the status question. Nothing at all is sent.
   FlatCraft rule.
@@ -346,7 +347,7 @@ Some links cannot read replies (for example a Windows printer driver that gives 
 | `CAMEO12_MAX` | 256 bytes per Cameo12 write (section 5) | FlatCraft rule (provisional) | D |
 | `READY_POLL` | 50 ms | [1] | S 2.2 (IS-G) |
 | `READY_LIMIT` | 120 s per wait | [1] | S 2.2 (IS-G) |
-| Write timeout of the link | about 30 s; to be checked by `docs/capture.md` Part 10 (long strokes past the buffer) | [M] | gpgl §1 |
+| Write timeout of the link | about 30 s. On the Cameo 2 no write came near it with jobs up to 63 KB, long strokes at speed 1 included (B). | [M]; Cameo 2: [C] | gpgl §1, B |
 
 ## 12. Texts FlatCraft shows
 
