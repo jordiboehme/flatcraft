@@ -158,15 +158,15 @@ All replies end with `ETX`. Read until `ETX`, then strip it.
 |---|---|---|---|---|
 | `0` | Ready | yes | [M] [C] | R, U, B |
 | `1` | Moving (busy). The Cameo 2 answers it while it cuts, about 85 ms after each question. | no | [M] [C] | R, U, B |
-| `2` | No media loaded. Not seen on the Cameo 2: with the mat unloaded it answered `0`, see below. | no | [M] | R, U |
+| `2` | No media loaded. Never on the Cameo 2: it has no sensor for loaded media (with the mat unloaded it answered `0`, see below). | no | [M]; Cameo 2: [C] | R, U, B |
 | `3` | Paused. On the Cameo 2 a cancel on the touchscreen answers `3` for a while first. | no | [M] [C] | R, B |
 | `4` | State after a cancel. On the Cameo 2 it comes once after a cancel on the touchscreen, between the `3` answers and `0`. | no | [C] | R, B |
 | `    0` (four spaces, then `0`) | Reply to a registration mark search: marks found. This is NOT the ready reply. Compare the exact string, do not trim spaces. | not a status | [M] | R |
 | any other text | Unknown. Treat as not ready. | no | FlatCraft choice (provisional) | - |
 
 - Only `0` (one character, no spaces) means ready. [M] R
-- The Cameo 2 (firmware 1.60) answered `0` with no mat loaded, and then started to cut. So on the
-  Cameo 2 a ready status does not prove that media is loaded. [C] B
+- The Cameo 2 has no sensor for loaded media. It (firmware 1.60) answered `0` with no mat loaded, and
+  then started to cut. So on the Cameo 2 a ready status never proves that media is loaded. [C] B
 - A registration mark search takes 20 to 40 s before the reply comes. [M] R
 
 ### Pre-send check (FlatCraft rule)
