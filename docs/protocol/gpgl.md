@@ -23,7 +23,7 @@ own USB capture of the vendor software confirms it. Before FlatCraft sends a job
 
 - `[M]`: several independent sources agree.
 - `[1]`: one source only. Provisional until a capture confirms it.
-- `[C]`: confirmed by our own USB capture or test cut. No fact has this mark yet.
+- `[C]`: confirmed by our own USB capture, test cut or bench check on Jordi's Cameo 2.
 - FlatCraft choice (provisional): not a device fact. FlatCraft decides this. It may change after
   captures.
 - FlatCraft rule: not a device fact. A hard rule FlatCraft sets for itself; this document states
@@ -50,6 +50,9 @@ way FlatCraft uses it is our choice.
 - S: FlatCraft research notes `docs/protocol/research/silhouette-gpgl.md` (2026-12-14), sections 4, 6.7, 6.8
   and 9. Used only for section 10. S cites its own sources with file and line; the key IS-G there is
   inkscape-silhouette `silhouette/Graphtec.py`.
+- B: bench check on Jordi's Cameo 2 (serial `805061H`), 2026-12-17, macOS 27.2.1, direct cable,
+  `docs/capture.md` Part 10.1 items 1 and 2 (Crystalline
+  `projects/flatcraft/flatcraft-cameo-2-usb-bench-check-2026-12`).
 
 ### Notation
 
@@ -109,7 +112,7 @@ values and allowlist, and wins over the Cameo3+ column below where they differ.
 | Init | `ESC 0x04` | same | Initialize the device | - | [M] | R |
 | Status query | `ESC 0x05` | same | Ask for the status. Reply see section 4. | - | [M] | R, U |
 | Tool setup | not on Cameo 2 | `ESC 0x15` | Tool types | - | [1] | R |
-| Firmware version | `FG` | same | Reply is a version string, for example `CAMEO V1.10` | - | [M] | R |
+| Firmware version | `FG` | same | Reply is a version string. Jordi's Cameo 2 answers `CAMEO 2 V1.60    ` (four trailing spaces). The first Cameo answers `CAMEO V1.10`. | - | [C] | B, R |
 | Query upper-left limit | `[` | same | Reply is the upper-left limit | - | [M] | R |
 | Query lower-right limit | `U` | same | Reply is the lower-right limit | - | [M] | R |
 | Media preset | `FW<n>` | not used | Selects a media preset | 100-300 | [1] | R |
@@ -243,7 +246,7 @@ normalized to (direction, endpoint, hex) lines for replay tests. [1] U
 
 | # | Question | Why it matters | Conf. | Source |
 |---|---|---|---|---|
-| 1 | Is the PID `0x112b`? What are the descriptors, endpoints, wMaxPacketSize and the `FG` string? | Transport setup | [1] | R, U |
+| 1 | Is the PID `0x112b`? What are the descriptors, endpoints, wMaxPacketSize and the `FG` string? Answered in part: yes, `0b4d:112b`; full speed, one configuration, one printer class interface (7/1/2) with 2 endpoints; `FG` answers `CAMEO 2 V1.60    `. Still open: the wMaxPacketSize of each endpoint (macOS does not show it). | Transport setup | [C] | B |
 | 2 | Does CUPS or a Silhouette helper hold interface 0 on macOS? | Claiming the device | [1] | R |
 | 3 | Does Studio send `FC18`, or `FC0` with its own geometry correction? | Knife compensation mode | [M] (FC18 seen in other senders) | R, K |
 | 4 | What does FC18 mean physically? What range does the Cameo 2 accept? | FC limit (now 0-100) | [1] | R, K |
