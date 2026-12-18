@@ -721,7 +721,7 @@ fn read_tail(file: &Path) -> std::io::Result<Option<String>> {
 
 /// Makes a log larger than [`COMPACT_ABOVE_BYTES`] small again, down to
 /// about [`COMPACT_TO_BYTES`]. The newest [`KEEP_PER_MATERIAL`] cuts of
-/// each material always stay. Of the older ones, the oldest unrated cuts
+/// each material that are not removed from the journal always stay. Of the older ones, the oldest unrated cuts
 /// go first, then, only if that is not enough, the oldest rated ones (a cut
 /// is rated when a result line names it). Result lines that `read` counts
 /// always stay, also when their cut goes; superseded and removed ones go.
@@ -824,6 +824,21 @@ fn compact(file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
             });
         }
     }
+    // The removed entries, as `read` finds them: the later of a removal and
+    // a restore wins. They are not among the newest kept per material, so
+    // they never push out a cut that is still shown.
+    let mut removed_entries: std::collections::HashSet<&str> = Default::default();
+    for (_, line) in &lines {
+        match line {
+            Some(Line::EntryRemoved { id }) => {
+                removed_entries.insert(id.as_str());
+            }
+            Some(Line::EntryRestored { id }) => {
+                removed_entries.remove(id.as_str());
+            }
+            _ => {}
+        }
+    }
     let mut per_material: std::collections::HashMap<&str, usize> = Default::default();
     let materials: Vec<&str> = lines
         .iter()
@@ -833,6 +848,9 @@ fn compact(file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
         })
         .collect();
     for (cut, material) in cuts.iter_mut().zip(&materials).rev() {
+        if removed_entries.contains(cut.id) {
+            continue;
+        }
         let seen = per_material.entry(material).or_default();
         *seen += 1;
         cut.newest = *seen <= KEEP_PER_MATERIAL;
@@ -1368,6 +1386,47 @@ mod tests {
         );
         assert!(log.get("u0").is_none());
         assert!(log.get("u4499").is_some() && log.get("now").is_some());
+    }
+
+    /// Removed entries are not among the newest cuts a compaction keeps
+    /// per material: they never push out a cut that is still shown.
+    #[test]
+    fn removed_entries_do_not_count_toward_the_newest_per_material() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut text = String::new();
+        let mut push = |line: &Line| {
+            text.push_str(&serde_json::to_string(line).unwrap());
+            text.push('\n');
+        };
+        // 900 shown cuts, then 100 newer removed ones, about 10 KB each.
+        for i in 0..900 {
+            push(&Line::Cut(Box::new(entry(
+                &format!("c{i}"),
+                "felt",
+                10_000,
+            ))));
+        }
+        for i in 0..100 {
+            push(&Line::Cut(Box::new(entry(
+                &format!("x{i}"),
+                "felt",
+                10_000,
+            ))));
+        }
+        for i in 0..100 {
+            push(&Line::EntryRemoved {
+                id: format!("x{i}"),
+            });
+        }
+        std::fs::write(path(dir.path()), text).unwrap();
+        append(dir.path(), &entry("now", "felt", 10)).unwrap();
+        let log = read(dir.path());
+        assert!(log.get("c0").is_none(), "the log was compacted");
+        let first = 900 - KEEP_PER_MATERIAL;
+        assert!(
+            (first..900).all(|i| log.get(&format!("c{i}")).is_some()),
+            "a removed entry pushed out one of the newest shown cuts"
+        );
     }
 
     #[test]
