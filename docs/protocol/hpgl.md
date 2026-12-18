@@ -65,7 +65,7 @@ command itself is known (mark), the value or the way FlatCraft uses it is our ch
 | Point order | A point is written `X,Y`, x first. Note: GPGL writes `y,x` (`gpgl.md` section 2). HPGL does not. | [M] | H 2.1, H 4 |
 | Number form | Unsigned decimal integers: digits only, no sign, no decimal point, no leading zeros (zero is `0`). | FlatCraft choice (provisional) | - |
 | Never negative | A coordinate is never negative and never past the media size in units (`0..=round(width_mm * 40)` for X, `0..=round(height_mm * 40)` for Y, both ends included). Chinese boards must never get negative numbers. | [M] | H 3 row "Negative coordinates" (IC `hpgl.py:36-38`, VEV-EH) |
-| Out of range | FlatCraft refuses a job with a point outside that range before any byte is built. It never clamps. | FlatCraft rule | - |
+| Out of range | FlatCraft refuses a job with a point outside that range before any byte is built. It never clamps. The range is checked on the written X and Y, after the transform (scale included). | FlatCraft rule | - |
 
 Example: with the grid origin at x = 7.5 mm, y = 12.5 mm, the app point x = 10 mm, y = 20 mm is
 `(10 + 7.5) * 40 = 700`, `(20 + 12.5) * 40 = 1300`, written `700,1300`.
@@ -148,7 +148,7 @@ FlatCraft choice (provisional).
 | `VS<v>;` is written only when the preset sets `speed`. It is off by default. | FlatCraft rule | spec |
 | `1 <= v <= 1000`. A value outside that range is an error and nothing is written. | FlatCraft rule | - |
 | The value is written as is, in the cutter's own unit. FlatCraft does not convert it. | FlatCraft rule | - |
-| The range covers every brand in H: Roland 1-85 cm/s, Vevor EH-720TS 20-400 mm/s, Summa up to 1000 mm/s. | [1] for each brand | H 4 (ROL-1850, VEV-EH, SUM-SS) |
+| The range covers every brand in H 4: Roland 1-85 cm/s, Vevor EH-720TS 20-400 mm/s. Summa gives 50-1000 mm/s on the panel, but the unit of its `VS` argument is only inferred (cm/s), so the upper bound 1000 is a FlatCraft bound, not a Summa fact. | [1] for Roland and Vevor; [I] for the Summa `VS` unit | H 4 (ROL-1850, VEV-EH, SUM-SS) |
 
 ### Padding
 
@@ -274,6 +274,8 @@ The check decides in this order. The first step that applies gives the result.
 1. **`forbidden`** when the file holds a token of section 4 anywhere, whatever else is wrong with it:
    - any `ESC` byte (`0x1b`) or `@` byte, anywhere in the file;
    - the letters `FS`, `FC`, `ZO`, `TO` or `PR` at the start of the file, or right after a `;` or an LF.
+     The check looks for them only there: such a token right after a CR or a space comes out as
+     `unrecognised` instead (still refused).
 2. **`ok`** when the whole file parses as the grammar of section 5 for its form, with the limits below.
 3. **`not_terminated`** when the file is a clean prefix of a valid job of its form, and nothing more:
    every byte so far fits the grammar and the limits, and the file ends right after a complete command
