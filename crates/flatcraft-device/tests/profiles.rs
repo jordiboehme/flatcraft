@@ -1448,6 +1448,15 @@ fn a_part5_hpgl_preset_loads_with_the_new_defaults() {
 }
 
 #[test]
+fn the_usb_refusal_names_every_known_hpgl_id() {
+    // The text is written by hand: it must keep up with the list of ids.
+    for (vid, pid) in flatcraft_device::link::HPGL_PRINTER_IDS {
+        let id = format!("{vid:04x}:{pid:04x}");
+        assert!(HPGL_USB_IDS_ONLY.contains(&id), "{id}: {HPGL_USB_IDS_ONLY}");
+    }
+}
+
+#[test]
 fn hpgl_over_usb_only_to_the_known_ids() {
     assert_eq!(
         flatcraft_device::link::HPGL_PRINTER_IDS,

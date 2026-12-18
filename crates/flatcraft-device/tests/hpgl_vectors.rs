@@ -61,13 +61,13 @@ fn run_safety() -> usize {
 
 #[test]
 fn hpgl_safety_vectors_hold() {
-    assert_eq!(run_safety(), 26);
+    assert_eq!(run_safety(), 39);
 }
 
 #[test]
 fn golden_jobs_pass_the_check() {
     let all = cases("jobs.json");
-    assert_eq!(all.len(), 4);
+    assert_eq!(all.len(), 8);
     for case in all {
         let v = variant(case["variant"].as_str().unwrap());
         let got = hpgl::check_safe(&bytes_of(&case), v);
@@ -89,6 +89,7 @@ fn vector_plotter(
     media: &serde_json::Value,
     variant: HpglVariant,
     speed: Option<u16>,
+    swap_xy: bool,
 ) -> PlotterProfile {
     let mut p = ProfileStore::system()
         .plotter("file-output-gpgl-cameo2")
@@ -96,7 +97,7 @@ fn vector_plotter(
     p.protocol = Protocol::Hpgl {
         variant,
         speed,
-        swap_xy: false,
+        swap_xy,
         pacing: Default::default(),
         vs_range: None,
     };
@@ -154,7 +155,9 @@ fn hpgl_jobs_match_the_vectors() {
         let label = case["name"].as_str().unwrap();
         let variant = variant(case["variant"].as_str().unwrap());
         let speed = case["speed"].as_u64().map(|s| u16::try_from(s).unwrap());
-        let plotter = vector_plotter(&v["media"], variant, speed);
+        // The first cases have no `swap_xy`: it is off there.
+        let swap_xy = case["swap_xy"].as_bool().unwrap_or(false);
+        let plotter = vector_plotter(&v["media"], variant, speed, swap_xy);
         let job = hpgl::emit_job(&paths, GeometryKind::Tip, &plotter, "vector")
             .unwrap_or_else(|e| panic!("{label}: {e}"));
         assert_eq!(
@@ -172,7 +175,7 @@ fn hpgl_jobs_match_the_vectors() {
         assert_eq!(hpgl::check_safe(&job.bytes, variant), Ok(()), "{label}");
         ran += 1;
     }
-    assert_eq!(ran, 4);
+    assert_eq!(ran, 8);
 }
 
 #[test]
@@ -192,4 +195,31 @@ fn split_without_lf_or_padding() {
     );
     assert!(hpgl::split_commands(b"").is_empty());
     assert_eq!(hpgl::split_commands(b"IN"), vec![&b"IN"[..]]);
+}
+
+#[test]
+fn split_keeps_cr_lf_and_the_vevor_padding_whole() {
+    let all = cases("jobs.json");
+    let golden = |name: &str| {
+        let case = all.iter().find(|c| c["name"] == name).unwrap();
+        bytes_of(case)
+    };
+    for name in ["crlf per command", "padded per command"] {
+        let job = golden(name);
+        let pieces = hpgl::split_commands(&job);
+        assert_eq!(pieces.concat(), job, "{name}");
+        for p in &pieces {
+            assert!(
+                !p.starts_with(b"\r") && !p.starts_with(b"\n"),
+                "{name}: {p:?}"
+            );
+        }
+    }
+    let crlf = golden("crlf per command");
+    assert_eq!(hpgl::split_commands(&crlf)[0], b"IN;\r\n");
+    let padded = golden("padded per command");
+    assert_eq!(
+        hpgl::split_commands(&padded).last().copied(),
+        Some(hpgl::VEVOR_PADDING)
+    );
 }

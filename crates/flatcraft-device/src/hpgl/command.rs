@@ -2,8 +2,9 @@
 //!
 //! There is no raw or string variant and no variant for a token of hpgl.md
 //! section 4 (`FS`, `FC`, `ZO`, `TO`, `PR`, `ESC`, `@`), so no code path can
-//! build them. Relative moves and the combined `PU<x>,<y>` move do not exist
-//! here either: the one combined form is the job end `PU0,0;`.
+//! build them. Relative moves do not exist here either. The combined moves
+//! `PU<x>,<y>` and `PD<x>,<y>` belong to the Jinka page form only; in the
+//! other forms the one combined form is the job end `PU0,0;`.
 
 use crate::profile::HpglVariant;
 
@@ -31,11 +32,18 @@ pub enum HpglCommand {
     PlotAbsolute(Vec<HpPoint>),
     /// `PU0,0;`: lift and go back to 0,0, the job end.
     EndAtOrigin,
+    /// `PU<x>,<y>;`: lift and move to one point. Jinka page form only.
+    PenUpTo(HpPoint),
+    /// `PD<x>,<y>;`: lower the tool and cut to one point. Jinka page form only.
+    PenDownTo(HpPoint),
+    /// `PG;` and one CR LF: end the page, the Jinka runs the job.
+    Page,
 }
 
 impl HpglCommand {
     /// The exact bytes of this command: the command, its `;`, and in the
-    /// one command per line form the LF after it (hpgl.md section 5).
+    /// one command per line forms the line end after it (hpgl.md section 5).
+    /// `PG;` always carries its CR LF.
     pub fn to_bytes(&self, variant: HpglVariant) -> Vec<u8> {
         let mut out = match self {
             HpglCommand::Init => "IN".to_string(),
@@ -48,12 +56,13 @@ impl HpglCommand {
                 format!("PA{}", list.join(","))
             }
             HpglCommand::EndAtOrigin => "PU0,0".to_string(),
+            HpglCommand::PenUpTo(p) => format!("PU{},{}", p.x, p.y),
+            HpglCommand::PenDownTo(p) => format!("PD{},{}", p.x, p.y),
+            HpglCommand::Page => return b"PG;\r\n".to_vec(),
         }
         .into_bytes();
         out.push(b';');
-        if variant == HpglVariant::LinePerCommand {
-            out.push(b'\n');
-        }
+        out.extend_from_slice(super::line_end(variant));
         out
     }
 
@@ -69,6 +78,9 @@ impl HpglCommand {
             HpglCommand::PenDown => "Lower the tool".into(),
             HpglCommand::PlotAbsolute(_) => "Move to the points".into(),
             HpglCommand::EndAtOrigin => "Lift and go back to 0,0".into(),
+            HpglCommand::PenUpTo(_) => "Lift and move".into(),
+            HpglCommand::PenDownTo(_) => "Cut to".into(),
+            HpglCommand::Page => "End the page (Jinka)".into(),
         }
     }
 }
@@ -97,8 +109,22 @@ mod tests {
         assert_eq!(
             text(HpglCommand::Init, HpglVariant::PenSelect),
             "IN;",
-            "only the line form adds an LF"
+            "only the line forms add a line end"
         );
+        assert_eq!(
+            text(HpglCommand::PenUp, HpglVariant::LinePerCommandPadded),
+            "PU;\n"
+        );
+        assert_eq!(
+            text(HpglCommand::PenUp, HpglVariant::LinePerCommandCrLf),
+            "PU;\r\n"
+        );
+        let j = HpglVariant::JinkaPage;
+        let at = HpPoint { x: 700, y: 1300 };
+        assert_eq!(text(HpglCommand::PenUpTo(at), j), "PU700,1300;");
+        assert_eq!(text(HpglCommand::PenDownTo(at), j), "PD700,1300;");
+        assert_eq!(text(HpglCommand::EndAtOrigin, j), "PU0,0;");
+        assert_eq!(text(HpglCommand::Page, j), "PG;\r\n");
     }
 
     #[test]
@@ -123,5 +149,9 @@ mod tests {
             HpglCommand::EndAtOrigin.describe(),
             "Lift and go back to 0,0"
         );
+        let at = HpPoint { x: 1, y: 2 };
+        assert_eq!(HpglCommand::PenUpTo(at).describe(), "Lift and move");
+        assert_eq!(HpglCommand::PenDownTo(at).describe(), "Cut to");
+        assert_eq!(HpglCommand::Page.describe(), "End the page (Jinka)");
     }
 }

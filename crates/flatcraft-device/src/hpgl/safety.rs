@@ -4,32 +4,45 @@
 //! the first step that applies gives the result:
 //!
 //! 1. [`SafetyError::ForbiddenHpgl`] when the file holds a token of hpgl.md section 4: any
-//!    `ESC` or `@` byte anywhere, or `FS`, `FC`, `ZO`, `TO` or `PR` at the start of the file
-//!    or right after a `;` or an LF.
-//! 2. `Ok` when the whole file parses as the job grammar of hpgl.md section 5 for its form:
+//!    `ESC` byte anywhere, any `@` byte (except the two `@` of the Vevor padding at the
+//!    padding place of the padded form), or `FS`, `FC`, `ZO`, `TO` or `PR` at the start of
+//!    the file or right after a `;` or an LF.
+//! 2. `Ok` when the whole file parses as the job grammar of hpgl.md section 5 for its form.
+//!    The five PA forms:
 //!
 //!    ```text
-//!    job  = "IN;" [ "SP1;" ] [ "VS" v ";" ] { path } "PU0,0;" [ "SP0;" ] " "
+//!    job  = "IN;" [ "SP1;" ] [ "VS" v ";" ] { path } "PU0,0;" [ "SP0;" ] trailer
 //!    path = "PU;" "PA" point ";" "PD;" draw { draw }
 //!    draw = "PA" point { "," point } ";"
 //!    ```
 //!
 //!    `SP1;` and `SP0;` belong to the pen select form only, and there both must be. A `PA` of
-//!    a draw holds 1 to [`MAX_PA_POINTS`] points (exactly 1 in the line form). Numbers are 1 to
-//!    [`MAX_DIGITS`] ASCII digits. `VS` is 1 to 1000. In the line form every `;` is followed by
-//!    one LF; in the other forms there is no LF. The last byte is the one padding space.
+//!    a draw holds 1 to [`MAX_PA_POINTS`] points (exactly 1 in the line forms). Numbers are 1
+//!    to [`MAX_DIGITS`] ASCII digits. `VS` is 1 to 1000. In the line forms every `;` is
+//!    followed by the form's line end (LF, or CR LF in the CR LF form); in the other forms
+//!    there is no line end. The trailer is one space, or the Vevor padding in the padded form.
+//!
+//!    The Jinka page form:
+//!
+//!    ```text
+//!    job  = "IN;" { "PU" point ";" "PD" point ";" { "PD" point ";" } } "PU" point ";" "PG;" CR LF
+//!    ```
 //! 3. [`SafetyError::HpglNotTerminated`] when the file is a clean prefix of a valid job: it
-//!    ends right after a complete command (or is empty) and everything so far fits.
+//!    ends right after a complete command and its line end, or inside the trailer after the
+//!    last command, or is empty, and everything so far fits.
 //! 4. [`SafetyError::Unrecognised`] for everything else.
 
-use super::{MAX_DIGITS, MAX_PA_POINTS, PADDING};
+use super::{MAX_DIGITS, line_end, points_per_command, trailer};
 use crate::gpgl::SafetyError;
 use crate::profile::{HPGL_SPEED_RANGE, HpglVariant};
 
 const ESC: u8 = 0x1b;
 const LF: u8 = b'\n';
+const CR: u8 = b'\r';
 /// The mnemonics of hpgl.md section 4, looked for at the start and after `;` or LF.
 const FORBIDDEN: [&[u8]; 5] = [b"FS", b"FC", b"ZO", b"TO", b"PR"];
+/// The end command and its LF in the padded form: the padding comes right after them.
+const PADDED_END: &[u8] = b"PU0,0;\n";
 /// At most this many bytes of a token are shown in an error.
 const SHOW_MAX: usize = 40;
 
@@ -48,12 +61,35 @@ fn show(bytes: &[u8]) -> String {
     s
 }
 
+/// The places of the two `@` of `@ @` at the padding place of the padded form: right after
+/// the first `PU0,0;` and its LF. Only these two `@` are left to the grammar (hpgl.md
+/// section 8, step 1); every other `@` is forbidden.
+fn padding_at_signs(bytes: &[u8], variant: HpglVariant) -> [Option<usize>; 2] {
+    if variant != HpglVariant::LinePerCommandPadded {
+        return [None, None];
+    }
+    let Some(p) = bytes
+        .windows(PADDED_END.len())
+        .position(|w| w == PADDED_END)
+        .map(|i| i + PADDED_END.len())
+    else {
+        return [None, None];
+    };
+    if bytes.get(p) != Some(&b'@') {
+        return [None, None];
+    }
+    let second =
+        (bytes.get(p + 1) == Some(&b' ') && bytes.get(p + 2) == Some(&b'@')).then_some(p + 2);
+    [Some(p), second]
+}
+
 /// The first forbidden token of the file, named for the error.
-fn forbidden(bytes: &[u8]) -> Option<String> {
+fn forbidden(bytes: &[u8], variant: HpglVariant) -> Option<String> {
+    let padding = padding_at_signs(bytes, variant);
     for (i, &b) in bytes.iter().enumerate() {
         match b {
             ESC => return Some("ESC".into()),
-            b'@' => return Some("@".into()),
+            b'@' if !padding.contains(&Some(i)) => return Some("@".into()),
             _ => {}
         }
         let at_start = i == 0 || matches!(bytes[i - 1], b';' | LF);
@@ -70,8 +106,9 @@ fn forbidden(bytes: &[u8]) -> Option<String> {
 }
 
 /// The file cut into commands. Each piece is a command up to and including its `;`, plus
-/// the LF right after it when there is one. A remainder without `;` (the padding, or a cut
-/// command) is the last piece.
+/// the line end right after it when there is one: an LF, or a CR LF (a CR alone stays out).
+/// A remainder without `;` (the padding, the Vevor padding, or a cut command) is the last
+/// piece.
 pub fn split_commands(bytes: &[u8]) -> Vec<&[u8]> {
     let mut pieces = Vec::new();
     let mut pos = 0;
@@ -79,6 +116,8 @@ pub fn split_commands(bytes: &[u8]) -> Vec<&[u8]> {
         let mut end = pos + i + 1;
         if bytes.get(end) == Some(&LF) {
             end += 1;
+        } else if bytes.get(end) == Some(&CR) && bytes.get(end + 1) == Some(&LF) {
+            end += 2;
         }
         pieces.push(&bytes[pos..end]);
         pos = end;
@@ -98,10 +137,16 @@ enum Cmd {
     Vs,
     Pu,
     Pd,
-    /// `PU0,0`, the job end.
+    /// `PU0,0`, the job end of the PA forms.
     End,
     /// `PA` with this many points.
     Pa(usize),
+    /// `PU<x>,<y>` with one point (the Jinka page form).
+    PuAt,
+    /// `PD<x>,<y>` with one point (the Jinka page form).
+    PdAt,
+    /// `PG` (the Jinka page form).
+    Pg,
 }
 
 /// An unsigned decimal of 1 to [`MAX_DIGITS`] digits.
@@ -112,14 +157,27 @@ fn number(b: &[u8]) -> Option<u32> {
     Some(b.iter().fold(0u32, |n, d| n * 10 + u32::from(d - b'0')))
 }
 
-fn command(body: &[u8]) -> Option<Cmd> {
+/// The number of points of a comma list of numbers, `None` for an odd count or a bad number.
+fn points(list: &[u8]) -> Option<usize> {
+    let mut count = 0usize;
+    for part in list.split(|c| *c == b',') {
+        number(part)?;
+        count += 1;
+    }
+    count.is_multiple_of(2).then_some(count / 2)
+}
+
+/// Reads one command body. The PA forms know `PU0,0` only as the job end; the Jinka page
+/// form reads every `PU` and `PD` with a point as one point move.
+fn command(body: &[u8], jinka: bool) -> Option<Cmd> {
     match body {
         b"IN" => return Some(Cmd::In),
         b"SP1" => return Some(Cmd::Sp1),
         b"SP0" => return Some(Cmd::Sp0),
         b"PU" => return Some(Cmd::Pu),
         b"PD" => return Some(Cmd::Pd),
-        b"PU0,0" => return Some(Cmd::End),
+        b"PG" => return Some(Cmd::Pg),
+        b"PU0,0" if !jinka => return Some(Cmd::End),
         _ => {}
     }
     if let Some(v) = body.strip_prefix(b"VS") {
@@ -129,12 +187,15 @@ fn command(body: &[u8]) -> Option<Cmd> {
             .map(|_| Cmd::Vs);
     }
     if let Some(r) = body.strip_prefix(b"PA") {
-        let mut count = 0usize;
-        for part in r.split(|c| *c == b',') {
-            number(part)?;
-            count += 1;
+        return points(r).map(Cmd::Pa);
+    }
+    if jinka {
+        if let Some(r) = body.strip_prefix(b"PU") {
+            return (points(r)? == 1).then_some(Cmd::PuAt);
         }
-        return (count.is_multiple_of(2)).then_some(Cmd::Pa(count / 2));
+        if let Some(r) = body.strip_prefix(b"PD") {
+            return (points(r)? == 1).then_some(Cmd::PdAt);
+        }
     }
     None
 }
@@ -146,28 +207,24 @@ enum At {
     AfterIn,
     AfterSp1,
     AfterVs,
-    /// After a path's `PU;`.
+    /// After a path's `PU;`, or in the Jinka page form after a `PU<x>,<y>`.
     AfterPu,
     /// After the `PA` of a path's first point.
     AfterMove,
     AfterPd,
-    /// After at least one draw `PA`.
+    /// After at least one draw `PA`, or in the Jinka page form a `PD<x>,<y>`.
     InDraw,
     AfterEnd,
     AfterSp0,
+    /// After the Jinka page form's `PG;`.
+    AfterPg,
 }
 
-/// The next position after `cmd`, or `None` when the grammar has no place for it.
-fn step(at: At, cmd: Cmd, variant: HpglVariant) -> Option<At> {
+/// The next position after `cmd` in the PA forms, or `None` when the grammar has no place
+/// for it.
+fn step_pa(at: At, cmd: Cmd, variant: HpglVariant) -> Option<At> {
     let pen = variant == HpglVariant::PenSelect;
-    let max_points = match variant {
-        HpglVariant::Plain | HpglVariant::PenSelect => MAX_PA_POINTS,
-        // The new forms never get here: `check_safe` refuses them for now.
-        HpglVariant::LinePerCommand
-        | HpglVariant::JinkaPage
-        | HpglVariant::LinePerCommandCrLf
-        | HpglVariant::LinePerCommandPadded => 1,
-    };
+    let max_points = points_per_command(variant);
     // Where the setup is complete and a path or the end may come.
     let setup_done = |at: At| match at {
         At::AfterIn => !pen,
@@ -190,61 +247,88 @@ fn step(at: At, cmd: Cmd, variant: HpglVariant) -> Option<At> {
     Some(next)
 }
 
-/// Whether only the padding is left to come at `at`.
+/// The next position after `cmd` in the Jinka page form. After `IN;` or a path's last
+/// `PD`, a `PU` starts a path or is the last `PU` (any point); after a `PU` comes a `PD`
+/// or, for the last `PU`, the `PG`.
+fn step_jinka(at: At, cmd: Cmd) -> Option<At> {
+    let next = match (at, cmd) {
+        (At::Start, Cmd::In) => At::AfterIn,
+        (At::AfterIn | At::InDraw, Cmd::PuAt) => At::AfterPu,
+        (At::AfterPu | At::InDraw, Cmd::PdAt) => At::InDraw,
+        (At::AfterPu, Cmd::Pg) => At::AfterPg,
+        _ => return None,
+    };
+    Some(next)
+}
+
+fn step(at: At, cmd: Cmd, variant: HpglVariant) -> Option<At> {
+    if variant == HpglVariant::JinkaPage {
+        step_jinka(at, cmd)
+    } else {
+        step_pa(at, cmd, variant)
+    }
+}
+
+/// Whether only the trailer is left to come at `at`.
 fn ended(at: At, variant: HpglVariant) -> bool {
     match at {
         At::AfterEnd => variant != HpglVariant::PenSelect,
-        At::AfterSp0 => true,
+        At::AfterSp0 | At::AfterPg => true,
         _ => false,
     }
 }
 
 /// Checks the bytes of an HPGL job of `variant` (hpgl.md section 8). See the module docs.
 pub fn check_safe(bytes: &[u8], variant: HpglVariant) -> Result<(), SafetyError> {
-    if let Some(command) = forbidden(bytes) {
+    if let Some(command) = forbidden(bytes, variant) {
         return Err(SafetyError::ForbiddenHpgl { command });
     }
     let unrecognised = |offset: usize, piece: &[u8]| SafetyError::Unrecognised {
         offset,
         bytes: show(piece),
     };
-    let terminator: &[u8] = match variant {
-        HpglVariant::LinePerCommand => b";\n",
-        HpglVariant::Plain | HpglVariant::PenSelect => b";",
-        // Their grammar comes in the next commit: nothing passes until then.
-        HpglVariant::JinkaPage
-        | HpglVariant::LinePerCommandCrLf
-        | HpglVariant::LinePerCommandPadded => return Err(unrecognised(0, bytes)),
-    };
+    let line_end = line_end(variant);
+    let trailer = trailer(variant);
+    let jinka = variant == HpglVariant::JinkaPage;
     let mut at = At::Start;
     let mut offset = 0;
-    for piece in split_commands(bytes) {
+    loop {
+        let rest = &bytes[offset..];
         if ended(at, variant) {
-            // A piece without `;` is always the last one (see `split_commands`), so the
-            // padding piece ends the file.
-            return if piece == [PADDING] {
+            // Only the trailer may come: all of it, or a part of it at the end.
+            return if rest == trailer {
                 Ok(())
+            } else if trailer.starts_with(rest) {
+                Err(SafetyError::HpglNotTerminated)
             } else {
-                Err(unrecognised(offset, &bytes[offset..]))
+                Err(unrecognised(offset, rest))
             };
         }
-        let next = piece
-            .strip_suffix(terminator)
-            .and_then(command)
-            .and_then(|cmd| step(at, cmd, variant));
-        match next {
+        if rest.is_empty() {
+            // The bytes ran out right after a complete command (or the file is empty).
+            return Err(SafetyError::HpglNotTerminated);
+        }
+        // A command without its `;`, or one without its line end, is cut: never a prefix.
+        let Some(semi) = rest.iter().position(|b| *b == b';') else {
+            return Err(unrecognised(offset, rest));
+        };
+        let len = semi + 1 + line_end.len();
+        let piece = &rest[..len.min(rest.len())];
+        if !rest[semi + 1..].starts_with(line_end) {
+            return Err(unrecognised(offset, piece));
+        }
+        match command(&rest[..semi], jinka).and_then(|cmd| step(at, cmd, variant)) {
             Some(n) => at = n,
             None => return Err(unrecognised(offset, piece)),
         }
-        offset += piece.len();
+        offset += len;
     }
-    // The bytes ran out right after a complete command (or the file is empty).
-    Err(SafetyError::HpglNotTerminated)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hpgl::{MAX_PA_POINTS, VEVOR_PADDING};
     use crate::test_support::ci_config;
     use proptest::prelude::*;
 
@@ -253,27 +337,27 @@ mod tests {
     const PEN: &[u8] = b"IN;SP1;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0;SP0; ";
     const LINE: &[u8] = b"IN;\nPU;\nPA700,1300;\nPD;\nPA1900,1300;\nPA1900,1900;\nPA701,1900;\nPA700,1300;\nPU;\nPA2300,700;\nPD;\nPA3500,700;\nPU0,0;\n ";
 
-    #[test]
-    fn the_new_forms_pass_nothing_until_their_grammar_is_written() {
-        for v in [
-            HpglVariant::JinkaPage,
-            HpglVariant::LinePerCommandCrLf,
-            HpglVariant::LinePerCommandPadded,
-        ] {
-            for job in [PLAIN, LINE, b"IN;PU0,0;PG;\r\n".as_slice()] {
-                assert!(
-                    matches!(check_safe(job, v), Err(SafetyError::Unrecognised { .. })),
-                    "{v:?}"
-                );
-            }
-        }
+    const CRLF: &[u8] = b"IN;\r\nPU;\r\nPA700,1300;\r\nPD;\r\nPA1900,1300;\r\nPA1900,1900;\r\nPA701,1900;\r\nPA700,1300;\r\nPU;\r\nPA2300,700;\r\nPD;\r\nPA3500,700;\r\nPU0,0;\r\n ";
+    const JINKA: &[u8] = b"IN;PU700,1300;PD1900,1300;PD1900,1900;PD701,1900;PD700,1300;PU2300,700;PD3500,700;PU0,0;PG;\r\n";
+
+    /// The line golden with the Vevor padding in place of its last space.
+    fn padded() -> Vec<u8> {
+        [&LINE[..LINE.len() - 1], VEVOR_PADDING].concat()
     }
 
-    const VARIANTS: [HpglVariant; 3] = [
-        HpglVariant::Plain,
-        HpglVariant::PenSelect,
-        HpglVariant::LinePerCommand,
-    ];
+    /// Every golden with its form.
+    fn goldens() -> Vec<(Vec<u8>, HpglVariant)> {
+        vec![
+            (PLAIN.to_vec(), HpglVariant::Plain),
+            (PEN.to_vec(), HpglVariant::PenSelect),
+            (LINE.to_vec(), HpglVariant::LinePerCommand),
+            (CRLF.to_vec(), HpglVariant::LinePerCommandCrLf),
+            (padded(), HpglVariant::LinePerCommandPadded),
+            (JINKA.to_vec(), HpglVariant::JinkaPage),
+        ]
+    }
+
+    const VARIANTS: [HpglVariant; 6] = HpglVariant::ALL;
 
     fn named(bytes: &[u8], variant: HpglVariant) -> String {
         match check_safe(bytes, variant) {
@@ -330,6 +414,22 @@ mod tests {
         assert_eq!(check_safe(PEN, HpglVariant::PenSelect), Ok(()));
         assert_eq!(check_safe(LINE, HpglVariant::LinePerCommand), Ok(()));
         assert_eq!(check_safe(b"IN;PU0,0; ", HpglVariant::Plain), Ok(()));
+        for (job, v) in goldens() {
+            assert_eq!(check_safe(&job, v), Ok(()), "{v:?}");
+            // Each golden is refused as every other form.
+            for other in VARIANTS.into_iter().filter(|o| *o != v) {
+                assert!(check_safe(&job, other).is_err(), "{v:?} as {other:?}");
+            }
+        }
+        // Zero paths pass the check (the emitter never writes them).
+        assert_eq!(
+            check_safe(b"IN;PU0,0;PG;\r\n", HpglVariant::JinkaPage),
+            Ok(())
+        );
+        assert_eq!(
+            check_safe(b"IN;\r\nPU0,0;\r\n ", HpglVariant::LinePerCommandCrLf),
+            Ok(())
+        );
     }
 
     #[test]
@@ -349,27 +449,132 @@ mod tests {
 
     #[test]
     fn prefixes_are_not_terminated_only_at_a_command_end() {
-        for (job, v) in [
-            (PLAIN, HpglVariant::Plain),
-            (PEN, HpglVariant::PenSelect),
-            (LINE, HpglVariant::LinePerCommand),
-        ] {
-            let ends: Vec<usize> = split_commands(job)
+        for (job, v) in goldens() {
+            let line_end = super::super::line_end(v);
+            // Right after each `;` and its line end.
+            let ends: Vec<usize> = job
                 .iter()
-                .scan(0, |n, p| {
-                    *n += p.len();
-                    Some(*n)
-                })
+                .enumerate()
+                .filter(|(_, b)| **b == b';')
+                .map(|(i, _)| i + 1 + line_end.len())
                 .collect();
+            let trailer_start = job.len() - super::super::trailer(v).len();
             for cut in 0..job.len() {
                 let got = check_safe(&job[..cut], v);
-                if cut == 0 || ends.contains(&cut) {
+                if cut == 0 || ends.contains(&cut) || cut >= trailer_start {
                     assert_eq!(got, Err(SafetyError::HpglNotTerminated), "{v:?} {cut}");
                 } else {
-                    assert!(is_unrecognised(got), "{v:?} {cut}");
+                    assert!(is_unrecognised(got.clone()), "{v:?} {cut}: {got:?}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn bang_pg_only_in_jinka_form() {
+        // `PG;` belongs to the Jinka form only; `!PG;` belongs nowhere (hpgl.md section 4).
+        let j = HpglVariant::JinkaPage;
+        let bang = b"IN;PU700,1300;PD1900,1300;PU0,0;!PG;\r\n";
+        assert!(is_unrecognised(check_safe(bang, j)));
+        assert!(is_unrecognised(check_safe(b"IN;PU0,0;!PG;", j)));
+        for v in VARIANTS {
+            assert!(is_unrecognised(check_safe(bang, v)), "{v:?}");
+        }
+        assert_eq!(check_safe(b"IN;PU0,0;PG;\r\n", j), Ok(()));
+        for (job, v) in [
+            (&b"IN;PU0,0;PG; "[..], HpglVariant::Plain),
+            (b"IN;SP1;PU0,0;PG;SP0; ", HpglVariant::PenSelect),
+            (b"IN;\nPU0,0;\nPG;\n ", HpglVariant::LinePerCommand),
+            (
+                b"IN;\r\nPU0,0;\r\nPG;\r\n ",
+                HpglVariant::LinePerCommandCrLf,
+            ),
+            (b"IN;\nPG;\n", HpglVariant::LinePerCommandPadded),
+        ] {
+            assert!(is_unrecognised(check_safe(job, v)), "{v:?}");
+        }
+        // The last PU before PG may hold any point (the tester's job ends `PU94,0;`).
+        assert_eq!(check_safe(b"IN;PU81,97;PD81,177;PU94,0;PG;\r\n", j), Ok(()));
+        // PG needs a PU right before it, and nothing may follow its CR LF.
+        for bad in [
+            &b"IN;PG;\r\n"[..],
+            b"IN;PU0,0;PD1,1;PG;\r\n",
+            b"IN;PU0,0;PG;\r\n ",
+            b"IN;PU0,0;PG;\n",
+            b"IN;PU0,0;PG;PG;\r\n",
+            b"IN;PU;PA1,1;PD;PA2,2;PU0,0;PG;\r\n",
+            b"IN;PU1,1;PU2,2;PD3,3;PU0,0;PG;\r\n",
+            b"IN;PU1,1,2,2;PD3,3;PU0,0;PG;\r\n",
+            b"IN;PU1,1;PD3,3,4,4;PU0,0;PG;\r\n",
+            b"IN;\r\nPU0,0;PG;\r\n",
+            b"IN;SP1;PU0,0;PG;\r\n",
+        ] {
+            assert!(is_unrecognised(check_safe(bad, j)), "{}", show(bad));
+        }
+        // Inside the trailer: not terminated.
+        assert_eq!(
+            check_safe(b"IN;PU0,0;PG;\r", j),
+            Err(SafetyError::HpglNotTerminated)
+        );
+    }
+
+    #[test]
+    fn at_sign_only_as_vevor_padding() {
+        let pad = HpglVariant::LinePerCommandPadded;
+        let job = padded();
+        assert_eq!(VEVOR_PADDING.len(), 104);
+        assert_eq!(check_safe(&job, pad), Ok(()));
+        // The same bytes in any other form: forbidden.
+        for v in VARIANTS.into_iter().filter(|v| *v != pad) {
+            assert_eq!(named(&job, v), "@", "{v:?}");
+        }
+        let body = &LINE[..LINE.len() - 1];
+        // `@` anywhere else in the padded form is forbidden.
+        assert_eq!(named(b"IN;\n@ @;\nPU0,0;\n ", pad), "@");
+        assert_eq!(named(&[b"@".as_slice(), &job].concat(), pad), "@");
+        assert_eq!(named(&[&job[..], b"@"].concat(), pad), "@");
+        assert_eq!(named(&[body, b"@@"].concat(), pad), "@");
+        // Too few spaces is a prefix, too many is not.
+        let short = &job[..job.len() - 1];
+        assert_eq!(check_safe(short, pad), Err(SafetyError::HpglNotTerminated));
+        for cut in [1, 2, 3] {
+            let part = [body, &VEVOR_PADDING[..cut]].concat();
+            assert_eq!(
+                check_safe(&part, pad),
+                Err(SafetyError::HpglNotTerminated),
+                "{cut}"
+            );
+        }
+        let long = [&job[..], b" "].concat();
+        assert!(is_unrecognised(check_safe(&long, pad)));
+        // One space, the padding of the line form, is not the padded form's trailer.
+        assert!(is_unrecognised(check_safe(LINE, pad)));
+        // Only the two `@` of `@ @` are the padding: a third one, or one a space too far, is not.
+        assert_eq!(named(&[body, b"@  @"].concat(), pad), "@");
+        assert!(is_unrecognised(check_safe(&[body, b"@ x"].concat(), pad)));
+    }
+
+    #[test]
+    fn crlf_form_needs_cr_lf_after_every_command() {
+        let c = HpglVariant::LinePerCommandCrLf;
+        assert_eq!(check_safe(CRLF, c), Ok(()));
+        for bad in [
+            &b"IN;\nPU0,0;\r\n "[..],
+            b"IN;\rPU0,0;\r\n ",
+            b"IN;\r\nPU0,0; ",
+            b"IN;\r\n\r\nPU0,0;\r\n ",
+            b"IN;\r\nPU0,0;\r\n  ",
+            b"IN;\r",
+            b"IN;",
+        ] {
+            assert!(is_unrecognised(check_safe(bad, c)), "{}", show(bad));
+        }
+        assert_eq!(
+            check_safe(b"IN;\r\nPU0,0;\r\n", c),
+            Err(SafetyError::HpglNotTerminated)
+        );
+        // A forbidden token after the LF of a CR LF is found there.
+        assert_eq!(named(b"IN;\r\nFS80;\r\n", c), "FS80");
     }
 
     #[test]
@@ -504,6 +709,14 @@ mod tests {
             Just(b"VS20;".to_vec()),
             Just(b"\n".to_vec()),
             Just(b" ".to_vec()),
+            Just(b"PU1,2;".to_vec()),
+            Just(b"PD1,2;".to_vec()),
+            Just(b"PG;".to_vec()),
+            Just(b"\r\n".to_vec()),
+            Just(b"\r".to_vec()),
+            Just(b"@ @".to_vec()),
+            Just(vec![b' '; 101]),
+            Just(VEVOR_PADDING.to_vec()),
             prop::collection::vec(any::<u8>(), 0..4),
         ];
         prop::collection::vec(piece, 0..12).prop_map(|v| v.concat())
@@ -523,9 +736,13 @@ mod tests {
         fn accepted_bytes_end_with_the_job_end(bytes in hpgl_like()) {
             for v in VARIANTS {
                 if check_safe(&bytes, v).is_ok() {
+                    let trailer = super::super::trailer(v);
                     prop_assert!(bytes.starts_with(b"IN;"));
-                    prop_assert_eq!(bytes.last(), Some(&PADDING));
-                    prop_assert!(!bytes.contains(&ESC) && !bytes.contains(&b'@'));
+                    prop_assert!(bytes.ends_with(trailer), "{:?}", v);
+                    prop_assert!(!bytes.contains(&ESC));
+                    // `@` only in the padded form's trailer.
+                    let body = &bytes[..bytes.len() - trailer.len()];
+                    prop_assert!(!body.contains(&b'@'), "{:?}", v);
                 }
             }
         }

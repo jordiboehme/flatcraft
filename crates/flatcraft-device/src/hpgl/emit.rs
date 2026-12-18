@@ -1,10 +1,10 @@
-//! Builds a complete HPGL job (hpgl.md sections 5 to 7).
+//! Builds a complete HPGL job in each of the six forms (hpgl.md sections 5 to 7).
 //!
 //! Every check runs before the first byte is built, so an error never leaves
 //! partial output (hpgl.md section 6).
 
 use super::command::{HpPoint, HpglCommand};
-use super::{MAX_PA_POINTS, PADDING};
+use super::{points_per_command, trailer};
 use crate::gpgl::EmitError;
 use crate::gpgl::quantize::device_grid;
 use crate::job::{EmitPath, EmittedJob, GeometryKind, ListingLine};
@@ -89,13 +89,16 @@ fn check_coordinate(a: Axis, note: &str) -> Result<i32, EmitError> {
 }
 
 /// The written points of `path`: each absolute point transformed and
-/// rounded on its own (hpgl.md section 2), then range checked.
+/// rounded on its own (hpgl.md section 2), then range checked against the
+/// limit of its own app axis. With `swap_xy` the two numbers then change
+/// places, so the first written number is the app y.
 fn quantize_path(
     path: &EmitPath,
     plotter: &PlotterProfile,
     media: &Media,
     width: i32,
     height: i32,
+    swap_xy: bool,
 ) -> Result<Vec<HpPoint>, EmitError> {
     let grid = device_grid(plotter, media);
     path.points
@@ -118,12 +121,69 @@ fn quantize_path(
                 origin_mm: media.grid.origin_y_mm,
                 max_mm: media.height_mm,
             };
-            Ok(HpPoint {
-                x: check_coordinate(x, &path.note)?,
-                y: check_coordinate(y, &path.note)?,
+            let (x, y) = (
+                check_coordinate(x, &path.note)?,
+                check_coordinate(y, &path.note)?,
+            );
+            Ok(if swap_xy {
+                HpPoint { x: y, y: x }
+            } else {
+                HpPoint { x, y }
             })
         })
         .collect()
+}
+
+/// One command of the job and the note of its listing line (`None` for
+/// setup and end lines, which carry their description).
+type Line<'a> = (HpglCommand, Option<&'a str>);
+
+/// The commands of the five PA forms (hpgl.md section 5).
+fn pa_commands<'a>(
+    cut: &[(Vec<HpPoint>, &'a str)],
+    variant: HpglVariant,
+    speed: Option<u16>,
+) -> Vec<Line<'a>> {
+    let pen_select = variant == HpglVariant::PenSelect;
+    let chunk = points_per_command(variant);
+    let mut commands: Vec<Line<'a>> = vec![(HpglCommand::Init, None)];
+    if pen_select {
+        commands.push((HpglCommand::SelectPen(1), None));
+    }
+    if let Some(v) = speed {
+        commands.push((HpglCommand::Speed(v), None));
+    }
+    for (points, note) in cut {
+        let note = Some(*note);
+        commands.push((HpglCommand::PenUp, note));
+        commands.push((HpglCommand::PlotAbsolute(vec![points[0]]), note));
+        commands.push((HpglCommand::PenDown, note));
+        for c in points[1..].chunks(chunk) {
+            commands.push((HpglCommand::PlotAbsolute(c.to_vec()), note));
+        }
+    }
+    commands.push((HpglCommand::EndAtOrigin, None));
+    if pen_select {
+        commands.push((HpglCommand::SelectPen(0), None));
+    }
+    commands
+}
+
+/// The commands of the Jinka page form (hpgl.md section 5): `IN;`, each
+/// path as `PU` to its first point and one `PD` per further point, then
+/// `PU0,0;` and `PG;` with its CR LF.
+fn jinka_commands<'a>(cut: &[(Vec<HpPoint>, &'a str)]) -> Vec<Line<'a>> {
+    let mut commands: Vec<Line<'a>> = vec![(HpglCommand::Init, None)];
+    for (points, note) in cut {
+        let note = Some(*note);
+        commands.push((HpglCommand::PenUpTo(points[0]), note));
+        for p in &points[1..] {
+            commands.push((HpglCommand::PenDownTo(*p), note));
+        }
+    }
+    commands.push((HpglCommand::EndAtOrigin, None));
+    commands.push((HpglCommand::Page, None));
+    commands
 }
 
 /// Emits the whole HPGL job for `paths` on the media `media_id` of `plotter`.
@@ -131,8 +191,9 @@ fn quantize_path(
 /// `geometry` says what the points are; it must fit the plotter's knife
 /// compensation (hpgl.md section 6). Within a path, a point that rounds to
 /// the same `X,Y` as the one before it is left out; a path with fewer than 2
-/// points left is reported in `collapsed`. The padding space is the last
-/// byte of `bytes` and has no listing line.
+/// points left is reported in `collapsed`. The trailer of the form (the
+/// padding space, the Vevor padding, or the CR LF after `PG;`) ends `bytes`
+/// and has no listing line. Listing lines hold no `;` and no line end.
 pub fn emit_job(
     paths: &[EmitPath],
     geometry: GeometryKind,
@@ -149,27 +210,19 @@ pub fn emit_job(
     else {
         return Err(EmitError::NotHpgl);
     };
-    if matches!(
-        variant,
-        HpglVariant::JinkaPage
-            | HpglVariant::LinePerCommandCrLf
-            | HpglVariant::LinePerCommandPadded
-    ) {
-        return Err(EmitError::InvalidProfile {
-            reason: "this form comes in the next commit".into(),
-        });
-    }
     if plotter.units_per_mm != HPGL_UNITS_PER_MM {
         return Err(EmitError::InvalidProfile {
             reason: hpgl_units_error(plotter.units_per_mm),
         });
     }
-    // The scale, firmware compensation and host values. The speed is left
-    // out here: it is checked below as a range error of its own.
+    // The scale, firmware compensation and host values. A speed is left
+    // out here, as it is checked below as a range error of its own, except
+    // in the Jinka form, which takes none (hpgl.md sections 5 and 6).
+    let jinka = variant == HpglVariant::JinkaPage;
     PlotterProfile {
         protocol: Protocol::Hpgl {
             variant,
-            speed: None,
+            speed: if jinka { speed } else { None },
             swap_xy,
             pacing,
             vs_range,
@@ -205,7 +258,7 @@ pub fn emit_job(
     let mut cut: Vec<(Vec<HpPoint>, &str)> = Vec::new();
     let mut collapsed = Vec::new();
     for (i, path) in paths.iter().enumerate() {
-        let mut points = quantize_path(path, plotter, media, width, height)?;
+        let mut points = quantize_path(path, plotter, media, width, height, swap_xy)?;
         points.dedup();
         if points.len() >= 2 {
             cut.push((points, &path.note));
@@ -217,46 +270,28 @@ pub fn emit_job(
         return Err(EmitError::EmptyJob);
     }
 
-    let pen_select = variant == HpglVariant::PenSelect;
-    let chunk = if variant == HpglVariant::LinePerCommand {
-        1
+    let commands = if jinka {
+        jinka_commands(&cut)
     } else {
-        MAX_PA_POINTS
+        pa_commands(&cut, variant, speed)
     };
-    let mut commands: Vec<(HpglCommand, Option<&str>)> = vec![(HpglCommand::Init, None)];
-    if pen_select {
-        commands.push((HpglCommand::SelectPen(1), None));
-    }
-    if let Some(v) = speed {
-        commands.push((HpglCommand::Speed(v), None));
-    }
-    for (points, note) in &cut {
-        let note = Some(*note);
-        commands.push((HpglCommand::PenUp, note));
-        commands.push((HpglCommand::PlotAbsolute(vec![points[0]]), note));
-        commands.push((HpglCommand::PenDown, note));
-        for c in points[1..].chunks(chunk) {
-            commands.push((HpglCommand::PlotAbsolute(c.to_vec()), note));
-        }
-    }
-    commands.push((HpglCommand::EndAtOrigin, None));
-    if pen_select {
-        commands.push((HpglCommand::SelectPen(0), None));
-    }
 
     let mut bytes = Vec::new();
     let mut listing = Vec::with_capacity(commands.len());
     for (cmd, note) in &commands {
         let b = cmd.to_bytes(variant);
-        let text = b.strip_suffix(b"\n").unwrap_or(&b);
-        let text = text.strip_suffix(b";").unwrap_or(text);
+        // The command without its `;` and what follows it.
+        let text = b.split(|c| *c == b';').next().unwrap_or(&b);
         listing.push(ListingLine {
             command: String::from_utf8_lossy(text).into_owned(),
             note: note.map_or_else(|| cmd.describe(), str::to_string),
         });
         bytes.extend_from_slice(&b);
     }
-    bytes.push(PADDING);
+    if !jinka {
+        // The Jinka form's trailer, the CR LF, is part of its `PG;`.
+        bytes.extend_from_slice(trailer(variant));
+    }
     Ok(EmittedJob {
         bytes,
         listing,
@@ -527,20 +562,138 @@ mod tests {
         assert!(text(&job).starts_with("IN;VS400;PU;"), "{}", text(&job));
     }
 
+    fn with_protocol(variant: HpglVariant, speed: Option<u16>, swap_xy: bool) -> PlotterProfile {
+        let mut p = plotter(variant);
+        p.protocol = Protocol::Hpgl {
+            variant,
+            speed,
+            swap_xy,
+            pacing: Default::default(),
+            vs_range: None,
+        };
+        p
+    }
+
     #[test]
-    fn the_new_forms_are_refused_until_they_are_written() {
-        let paths = [path(&[(0.0, 0.0), (1.0, 0.0)], "a")];
-        for v in [
-            HpglVariant::JinkaPage,
-            HpglVariant::LinePerCommandCrLf,
-            HpglVariant::LinePerCommandPadded,
-        ] {
-            let r = emit(&paths, &plotter(v));
-            assert!(
-                matches!(r, Err(EmitError::InvalidProfile { .. })),
-                "{v:?}: {r:?}"
-            );
+    fn swap_writes_feed_first_and_checks_each_axis_against_its_own_limit() {
+        let mut p = with_protocol(HpglVariant::Plain, None, true);
+        let mut roll = mat(300.0, 1000.0, 0.0, 0.0);
+        roll.kind = MediaKind::Roll;
+        p.media = vec![roll];
+        // x = 290 * 40 = 11600 (limit 12000), y = 900 * 40 = 36000 (limit 40000): y first.
+        let job = emit(&[path(&[(0.0, 0.0), (290.0, 900.0)], "a")], &p).unwrap();
+        assert!(text(&job).contains("PD;PA36000,11600;"), "{}", text(&job));
+        // 310 * 40 = 12400 is past the width, though it would fit the first number's limit.
+        let r = emit(&[path(&[(0.0, 0.0), (310.0, 0.0)], "a")], &p);
+        assert!(
+            matches!(r, Err(EmitError::CoordinateOutOfRange { axis: "x", value, max: 12000, .. }) if value == 12400.0),
+            "{r:?}"
+        );
+        // A y past the height is still refused as y.
+        let r = emit(&[path(&[(0.0, 0.0), (0.0, 1001.0)], "a")], &p);
+        assert!(
+            matches!(
+                r,
+                Err(EmitError::CoordinateOutOfRange {
+                    axis: "y",
+                    max: 40000,
+                    ..
+                })
+            ),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn jinka_form_has_one_point_per_command_and_no_padding() {
+        let points: Vec<(f64, f64)> = (0..20).map(|i| (f64::from(i), 1.0)).collect();
+        let paths = [
+            path(&points, "long"),
+            path(&[(50.0, 5.0), (80.0, 5.0)], "b"),
+        ];
+        let job = emit(&paths, &plotter(HpglVariant::JinkaPage)).unwrap();
+        let t = text(&job);
+        assert!(t.starts_with("IN;PU300,540;PD340,540;"), "{t}");
+        assert!(t.ends_with("PD3500,700;PU0,0;PG;\r\n"), "{t}");
+        assert!(
+            !t.contains("PA") && !t.contains("PU;") && !t.contains("PD;"),
+            "{t}"
+        );
+        assert_eq!(t.matches("\r\n").count(), 1, "{t}");
+        for l in &job.listing {
+            assert!(!l.command.contains([';', '\r', '\n']), "{l:?}");
+            if let Some(args) = l
+                .command
+                .strip_prefix("PU")
+                .or(l.command.strip_prefix("PD"))
+            {
+                assert_eq!(args.split(',').count(), 2, "{l:?}");
+            }
         }
+        let rows: Vec<(&str, &str)> = job
+            .listing
+            .iter()
+            .map(|l| (l.command.as_str(), l.note.as_str()))
+            .collect();
+        assert_eq!(rows[0], ("IN", "Initialize"));
+        assert_eq!(rows[1], ("PU300,540", "long"));
+        assert_eq!(rows[2], ("PD340,540", "long"));
+        assert_eq!(
+            rows[rows.len() - 4..],
+            [
+                ("PU2300,700", "b"),
+                ("PD3500,700", "b"),
+                ("PU0,0", "Lift and go back to 0,0"),
+                ("PG", "End the page (Jinka)"),
+            ]
+        );
+        assert_eq!(job.listing.len(), 1 + 20 + 2 + 2);
+    }
+
+    #[test]
+    fn a_jinka_preset_with_a_speed_is_refused_before_any_byte() {
+        let paths = [path(&[(0.0, 0.0), (1.0, 0.0)], "a")];
+        let r = emit(
+            &paths,
+            &with_protocol(HpglVariant::JinkaPage, Some(20), false),
+        );
+        match r {
+            Err(EmitError::InvalidProfile { reason }) => {
+                assert!(reason.contains("Jinka"), "{reason}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn padded_form_ends_with_vevor_padding() {
+        use crate::hpgl::VEVOR_PADDING;
+        let paths = [path(&[(10.0, 20.0), (40.0, 20.0), (40.0, 30.0)], "a")];
+        let job = emit(&paths, &plotter(HpglVariant::LinePerCommandPadded)).unwrap();
+        assert!(job.bytes.ends_with(VEVOR_PADDING), "{}", text(&job));
+        let body = &job.bytes[..job.bytes.len() - VEVOR_PADDING.len()];
+        assert!(body.ends_with(b"PU0,0;\n"), "{}", text(&job));
+        assert_eq!(
+            check_safe(&job.bytes, HpglVariant::LinePerCommandPadded),
+            Ok(())
+        );
+        assert_eq!(pa_counts(&job), [1, 1, 1]);
+        assert!(job.listing.iter().all(|l| !l.command.contains(['@', ' '])));
+    }
+
+    #[test]
+    fn crlf_form_ends_every_command_with_cr_lf() {
+        let paths = [path(&[(10.0, 20.0), (40.0, 20.0), (40.0, 30.0)], "a")];
+        let job = emit(&paths, &plotter(HpglVariant::LinePerCommandCrLf)).unwrap();
+        let t = text(&job);
+        assert!(t.ends_with("PU0,0;\r\n "), "{t}");
+        assert_eq!(t.matches(';').count(), t.matches(";\r\n").count(), "{t}");
+        assert_eq!(pa_counts(&job), [1, 1, 1]);
+        assert!(
+            job.listing
+                .iter()
+                .all(|l| !l.command.contains(['\r', '\n', ';']))
+        );
     }
 
     #[test]
