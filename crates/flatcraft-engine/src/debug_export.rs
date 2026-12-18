@@ -26,8 +26,10 @@ pub enum ExportFormat {
 }
 
 impl ExportFormat {
+    /// Every format, in the order a choice of them lists them.
     pub const ALL: [ExportFormat; 3] = [Self::Text, Self::Csv, Self::Jsonl];
 
+    /// The format's name as people see it: "Text", "CSV" or "JSONL".
     pub fn label(self) -> &'static str {
         match self {
             Self::Text => "Text",
@@ -351,6 +353,8 @@ pub fn jobs_in<'a>(rows: impl IntoIterator<Item = &'a LogRow>) -> Vec<(JobId, St
     jobs.into_iter().map(|(id, name, _)| (id, name)).collect()
 }
 
+/// Why a listing has no JSONL form, in plain words: [`listing`] returns it
+/// for [`ExportFormat::Jsonl`], so it can be shown as it is.
 pub const LISTING_NO_JSONL: &str = "A listing has no bytes and no times, so it has no JSONL form. Use Text or CSV, or export the Byte log tab.";
 
 /// The listing lines as Text ("<command>\t# <note>", the .gpgl.txt shape) or CSV ("command,note").
@@ -358,13 +362,8 @@ pub const LISTING_NO_JSONL: &str = "A listing has no bytes and no times, so it h
 pub fn listing(lines: &[ListingLine], format: ExportFormat) -> Result<String, &'static str> {
     let mut out = String::new();
     match format {
-        ExportFormat::Text => {
-            for l in lines {
-                // As the File Output transport writes it: one entry per line.
-                let note = l.note.replace(['\n', '\r'], " ");
-                out.push_str(&format!("{}\t# {note}\n", l.command));
-            }
-        }
+        // As the File Output transport writes it: one entry per line.
+        ExportFormat::Text => out = flatcraft_device::transport::file::listing_text(lines),
         ExportFormat::Csv => {
             out.push_str("command,note\r\n");
             for l in lines {

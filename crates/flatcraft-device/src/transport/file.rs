@@ -24,7 +24,7 @@ use flatcraft_core::fsio::Dir as Folder;
 
 use super::{RunControl, SendReport, Transport, TransportError, split_commands};
 use crate::bytelog::{ByteLog, Dir};
-use crate::gpgl::CheckedJob;
+use crate::gpgl::{CheckedJob, ListingLine};
 
 /// Highest suffix tried before giving up.
 const MAX_SUFFIX: u32 = 10_000;
@@ -232,12 +232,7 @@ impl Transport for FileTransport {
         for c in &commands {
             job_log.push(Dir::Out, c);
         }
-        let mut listing = String::new();
-        for l in &job.listing {
-            // Notes are single-line already; make sure of it, one entry per line.
-            let note = l.note.replace(['\n', '\r'], " ");
-            listing.push_str(&format!("{}\t# {note}\n", l.command));
-        }
+        let listing = listing_text(&job.listing);
         let jsonl = job_log.to_jsonl();
 
         let dir = self.open()?;
@@ -269,12 +264,38 @@ impl Transport for FileTransport {
     }
 }
 
+/// The listing as the `.gpgl.txt` file has it: one `<command>\t# <note>`
+/// line per entry. A note that holds a line break is put on one line.
+pub fn listing_text(lines: &[ListingLine]) -> String {
+    let mut out = String::new();
+    for l in lines {
+        let note = l.note.replace(['\n', '\r'], " ");
+        out.push_str(&format!("{}\t# {note}\n", l.command));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn open(d: &tempfile::TempDir) -> Folder {
         Folder::open(&d.path().canonicalize().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_listing_text_has_one_line_per_entry() {
+        let lines = [
+            ListingLine {
+                command: "H".into(),
+                note: "home".into(),
+            },
+            ListingLine {
+                command: "FC18".into(),
+                note: "blade\noffset\r18".into(),
+            },
+        ];
+        assert_eq!(listing_text(&lines), "H\t# home\nFC18\t# blade offset 18\n");
     }
 
     #[test]
