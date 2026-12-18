@@ -132,12 +132,11 @@ pub fn freeze(
     let mut left_out = Vec::new();
     let run: Vec<Step> = if several {
         let left = crate::offset::links::left_out(&doc);
-        let holds = |step: &Step| holds_a_cut(&doc, &left, step);
         let run: Vec<Step> = doc
             .job
             .steps
             .iter()
-            .filter(|st| holds(st))
+            .filter(|st| holds_a_cut(&doc, &left, st))
             .cloned()
             .collect();
         if run.is_empty() {
@@ -151,7 +150,7 @@ pub fn freeze(
                     .job
                     .steps
                     .iter()
-                    .filter(|st| !holds(st))
+                    .filter(|st| !holds_a_cut(&doc, &left, st))
                     .map(|st| st.name.clone())
                     .collect();
             }

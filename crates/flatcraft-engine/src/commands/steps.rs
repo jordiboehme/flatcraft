@@ -454,7 +454,7 @@ command!(
     mutates: true,
     params: ApplyParams,
     run: run_apply,
-    description: "Changes several steps at once, in one undo step: each item is applied like steps.set with only id, material_id, speed, force, passes and blade_setting. A refusal of any item refuses the whole call and changes nothing. Returns {steps: [step as steps.list lists it]}.",
+    description: "Changes several steps at once, in one undo step: steps takes 1 to 100 items, and each item is applied like steps.set with only id, material_id, speed, force, passes and blade_setting. Items are applied in order, so an id given twice gets both, the later one last. A refusal of any item refuses the whole call and changes nothing. Returns {steps: [step as steps.list lists it]}.",
 );
 
 // ---------------------------------------------------------------- steps.move

@@ -1018,3 +1018,19 @@ fn steps_apply_refuses_all_when_one_item_is_refused() {
     assert_eq!(row(&mut s, 1)["speed"], Value::Null);
     assert_eq!(s.doc().undo.undo_len(), undo);
 }
+
+#[test]
+fn steps_apply_applies_an_id_given_twice_in_order() {
+    let d = dirs();
+    let mut s = session(&d);
+    let undo = s.doc().undo.undo_len();
+    run(
+        &mut s,
+        "steps.apply",
+        json!({ "steps": [ { "id": 1, "speed": 3, "force": 7 }, { "id": 1, "speed": 4 } ] }),
+    );
+    assert_eq!(s.doc().undo.undo_len(), undo + 1, "one undo step");
+    // The second item wins where both set a value.
+    assert_eq!(row(&mut s, 1)["speed"], 4);
+    assert_eq!(row(&mut s, 1)["force"], 7);
+}

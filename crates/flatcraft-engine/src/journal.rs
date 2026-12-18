@@ -1,7 +1,8 @@
 //! The Journal's filters, text search and sort over the entries of
-//! [`cutlog::read_all`], and "Use these settings" ([`use_plan`]). Pure:
-//! nothing here reads the clock, the time zone or a file; the caller
-//! passes `now` and the zone.
+//! [`cutlog::read_all`], and "Use these settings" ([`use_plan`]). No
+//! clock, no file: nothing here reads the clock, the time zone or a file;
+//! the caller passes `now` and the zone, and `use_plan` reads only the
+//! session it is given.
 
 use crate::cutlog::{CutEntry, CutLanguage, JobEnd, LoggedStep, Target};
 use crate::jobs::StepState;
@@ -418,9 +419,10 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
     let mut items = Vec::new();
     let mut left_out = Vec::new();
     for (l, id) in logged.iter().zip(steps) {
-        let Some(step) = doc.job.step(id) else {
-            continue;
-        };
+        let step = doc
+            .job
+            .step(id)
+            .expect("cutting_steps gives ids of doc.job.steps");
         let mut item = serde_json::Map::new();
         let mut put = |what: &str, value: u32, [lo, hi]: [u32; 2], left_out: &mut Vec<String>| {
             if (lo..=hi).contains(&value) {
