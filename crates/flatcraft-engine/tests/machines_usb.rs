@@ -1,13 +1,16 @@
 //! A USB machine knows its plotter (by serial) and whether it needs a reset;
 //! the device watch tracks which plotters are connected.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use flatcraft_device::link::{Finder, Found, Link, LinkError};
 use flatcraft_device::{PlotterProfile, ProfileStore};
 use flatcraft_engine::devices::{DeviceWatch, PlotterPick};
-use flatcraft_engine::machines::{EjectReason, Machine, MachineId, Machines, MarkKind, Remembered};
+use flatcraft_engine::machines::{
+    self, EjectReason, Machine, MachineId, Machines, MarkKind, Remembered,
+};
 
 /// A finder whose list the test changes between polls.
 #[derive(Clone, Default)]
@@ -791,4 +794,95 @@ fn the_window_polls_keep_what_the_watch_of_a_marked_machine_saw() {
             .unwrap()
             .needs_reset
     );
+}
+
+/// A user preset file in `dir/plotters`.
+fn user_preset(dir: &Path, id: &str, body: &str) {
+    let plotters = dir.join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join(format!("{id}.toml")),
+        format!("id = \"{id}\"\nname = \"{id}\"\n{body}"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_cameo_2_family_is_its_system_preset_and_the_copies_that_stay_a_cameo_2() {
+    let dir = tempfile::tempdir().unwrap();
+    user_preset(
+        dir.path(),
+        "fc20",
+        "inherits = \"silhouette-cameo-2\"\nknife_compensation = { Firmware = { fc = 20 } }\n",
+    );
+    // A copy of a copy.
+    user_preset(dir.path(), "fc20b", "inherits = \"fc20\"\n");
+    user_preset(
+        dir.path(),
+        "other-pid",
+        "inherits = \"silhouette-cameo-2\"\ntransport = { Usb = { vid = 0x0b4d, pid = 0x1137 } }\n",
+    );
+    user_preset(
+        dir.path(),
+        "other-dialect",
+        "inherits = \"silhouette-cameo-2\"\nprotocol = { Gpgl = { dialect = \"Cameo4Plus\" } }\n",
+    );
+    user_preset(
+        dir.path(),
+        "to-file",
+        "inherits = \"silhouette-cameo-2\"\ntransport = { File = { extension = \"gpgl\" } }\n",
+    );
+    let p = ProfileStore::load(dir.path()).unwrap();
+    // The re-aimed copies resolve: they leave the family by what they
+    // talk to, not by an error.
+    for id in ["fc20", "fc20b", "other-pid", "other-dialect", "to-file"] {
+        assert!(p.plotter(id).is_ok(), "{id}: {:?}", p.plotter(id));
+    }
+    let ids: Vec<String> = machines::usb_family(&p, "silhouette-cameo-2")
+        .into_iter()
+        .map(|i| i.id)
+        .collect();
+    assert_eq!(ids, ["silhouette-cameo-2", "fc20", "fc20b"]);
+    assert_eq!(
+        machines::family_root(&p, "fc20b").as_deref(),
+        Some("silhouette-cameo-2")
+    );
+    for id in [
+        "other-pid",
+        "other-dialect",
+        "to-file",
+        "simulator:silhouette-cameo-2",
+        "nope",
+    ] {
+        assert_eq!(machines::family_root(&p, id), None, "{id}");
+    }
+}
+
+#[test]
+fn file_output_and_the_test_machine_are_not_in_the_cameo_2_family() {
+    let p = ProfileStore::load(tempfile::tempdir().unwrap().path()).unwrap();
+    assert_eq!(machines::family_root(&p, "file-output-gpgl-cameo2"), None);
+    assert_eq!(machines::family_root(&p, "test-machine"), None);
+    assert!(!machines::same_plotter(
+        &p,
+        "file-output-gpgl-cameo2",
+        "silhouette-cameo-2"
+    ));
+    assert!(!machines::same_plotter(
+        &p,
+        "test-machine",
+        "silhouette-cameo-2"
+    ));
+    assert!(machines::same_plotter(
+        &p,
+        "file-output-gpgl-cameo2",
+        "file-output-gpgl-cameo2"
+    ));
+    assert!(machines::usb_family(&p, "file-output-gpgl-cameo2").is_empty());
+    // Another model is another family.
+    assert!(!machines::same_plotter(
+        &p,
+        "silhouette-cameo-1",
+        "silhouette-cameo-2"
+    ));
 }

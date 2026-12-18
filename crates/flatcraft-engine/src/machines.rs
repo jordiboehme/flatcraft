@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use flatcraft_core::document::Tool;
-use flatcraft_device::{PlotterProfile, PresetInfo, Protocol, TransportSpec};
+use flatcraft_device::{PlotterProfile, PresetInfo, ProfileStore, Protocol, TransportSpec};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -262,6 +262,75 @@ pub fn kind(profile: &PlotterProfile) -> MachineKind {
         // The simulator is no machine; it counts as a file kind (no knife).
         (TransportSpec::File { .. } | TransportSpec::Simulator, _) => MachineKind::File,
     }
+}
+
+/// The family of a USB plotter model: the id of the nearest system preset
+/// in the inheritance chain of `id` (`id` itself when it is one), when that
+/// preset is a USB plotter and `id` resolves to the same protocol and the
+/// same transport as it (a copy that still talks to that model). `None` for
+/// an unknown id, a simulator, a preset that does not resolve, a file,
+/// export or test preset, and a copy re-aimed at another dialect or USB id.
+pub fn family_root(profiles: &ProfileStore, id: &str) -> Option<String> {
+    let listed = profiles.plotters();
+    // A loop in the chain never resolves: the walk stops after every
+    // preset was seen once.
+    let steps = listed.len() + 1;
+    let infos: Vec<PresetInfo> = listed
+        .into_iter()
+        .chain(profiles.developer_plotters())
+        .collect();
+    let mut at = id;
+    let mut root = None;
+    for _ in 0..steps {
+        let info = infos.iter().find(|i| i.id == at)?;
+        if info.simulator {
+            return None;
+        }
+        if info.system {
+            root = Some(info.id.clone());
+            break;
+        }
+        at = info.inherits.as_deref()?;
+    }
+    let root = root?;
+    let base = profiles.plotter(&root).ok()?;
+    if kind(&base) != MachineKind::Usb {
+        return None;
+    }
+    let own = profiles.plotter(id).ok()?;
+    (own.protocol == base.protocol && own.transport == base.transport).then_some(root)
+}
+
+/// The presets of the USB plotter model `root`: the system preset `root`
+/// first, then every user preset in its family ([`family_root`]), in the
+/// order of [`ProfileStore::plotters`]. Empty when `root` is not a USB
+/// system preset.
+pub fn usb_family(profiles: &ProfileStore, root: &str) -> Vec<PresetInfo> {
+    if family_root(profiles, root).as_deref() != Some(root) {
+        return Vec::new();
+    }
+    let list = profiles.plotters();
+    let Some(head) = list.iter().find(|i| i.id == root).cloned() else {
+        return Vec::new();
+    };
+    let mut out = vec![head];
+    out.extend(list.into_iter().filter(|i| {
+        !i.system
+            && !i.simulator
+            && !i.developer
+            && family_root(profiles, &i.id).as_deref() == Some(root)
+    }));
+    out
+}
+
+/// True if the presets `a` and `b` drive the same plotter model: the same
+/// preset, or two presets of one USB family ([`family_root`]).
+pub fn same_plotter(profiles: &ProfileStore, a: &str, b: &str) -> bool {
+    a == b
+        || matches!(
+            (family_root(profiles, a), family_root(profiles, b)),
+            (Some(x), Some(y)) if x == y
+        )
 }
 
 /// Why a machine cannot save without asking the person.
