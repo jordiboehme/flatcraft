@@ -1831,6 +1831,11 @@ fn the_note_target_is_the_newest_started_or_ended_job() {
     let log = b.s.cut_log();
     assert_eq!(log.get(&entry_id).unwrap().notes, vec![n]);
     assert!(log.loose_notes.is_empty());
+    // A Job target looked up before the job ended still takes a note: it
+    // goes to the job's entry.
+    b.s.add_journal_note(target.as_target(), "Looked up earlier", NoteBy::You)
+        .unwrap();
+    assert_eq!(b.s.cut_log().get(&entry_id).unwrap().notes.len(), 2);
 }
 
 #[test]
