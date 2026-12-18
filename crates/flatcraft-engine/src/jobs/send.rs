@@ -113,6 +113,7 @@ fn simulator_machine(profile: &PlotterProfile) -> Machine {
         new_blade_at: None,
         serial: None,
         needs_reset: false,
+        eject: None,
     }
 }
 

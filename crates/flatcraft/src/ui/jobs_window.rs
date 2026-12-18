@@ -352,7 +352,8 @@ fn entry_row(e: &CutEntry, config_dir: &std::path::Path) -> Row {
     let end = match &e.end {
         Some(JobEnd::Done) => End::Done,
         Some(JobEnd::Failed { reason }) => End::Failed(reason.clone()),
-        Some(JobEnd::Stopped) => End::Stopped,
+        // Shown as stopped until the jobs list gets its own word for it.
+        Some(JobEnd::Stopped | JobEnd::CancelledAtPlotter) => End::Stopped,
         None => End::Failed(NO_END.to_string()),
     };
     let file = match (&end, &e.target) {

@@ -1469,7 +1469,9 @@ impl JobRunner {
                 e.state = match end {
                     JobEnd::Done => JobState::Done,
                     JobEnd::Failed { reason } => JobState::Failed(reason),
-                    JobEnd::Stopped => JobState::Stopped,
+                    // Nothing ends a job so yet; Task 6 gives it its
+                    // own state.
+                    JobEnd::Stopped | JobEnd::CancelledAtPlotter => JobState::Stopped,
                 };
                 e.pause = false;
                 e.ended_at = Some(cutlog::now());

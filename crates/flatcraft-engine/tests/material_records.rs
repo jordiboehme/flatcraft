@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use common::{Dirs, dirs, import_svg, run, session};
 use flatcraft_core::test_pattern::Ladder;
-use flatcraft_engine::cutlog::{self, CutEntry};
+use flatcraft_engine::cutlog::{self, CANCELLED_NOT_RATED, CutEntry, JobEnd};
 use flatcraft_engine::machines::{Machine, MachineId, Machines, Remembered, blade_cut_m};
 use flatcraft_engine::materials::{
     self, ADD_NEEDS_MACHINE, AddedResult, Backing, CutValues, HiddenPoint, NOTHING_TO_NARROW,
@@ -373,6 +373,44 @@ fn a_rating_keeps_the_type_of_a_material_that_is_gone_and_refuses_a_job_that_did
     assert!(s.record_rating("nope", &answers, "", false).is_err());
 }
 
+#[test]
+fn a_job_cancelled_on_the_plotter_is_never_rated() {
+    let d = dirs();
+    let mut s = ready(&d);
+    run(&mut s, "job.send", json!({}));
+    let done = newest(&s);
+    // The same cut, done, is rateable: only the cancelled end refuses it.
+    assert_eq!(done.rateable(), Ok(()));
+    assert_eq!(
+        s.cut_log().to_rate(VINYL).map(|e| e.id.clone()),
+        Some(done.id.clone())
+    );
+    let file = d.config.path().join(cutlog::FILE);
+    let mut e: serde_json::Value =
+        serde_json::from_str(std::fs::read_to_string(&file).unwrap().trim()).unwrap();
+    e["end"] = json!({ "state": "cancelled_at_plotter" });
+    std::fs::write(&file, format!("{e}\n")).unwrap();
+    let id = done.id.clone();
+    let cancelled = newest(&s);
+    assert_eq!(cancelled.end, Some(JobEnd::CancelledAtPlotter));
+    assert_eq!(cancelled.rateable(), Err(CANCELLED_NOT_RATED));
+
+    let answers = [answer(0, Through::Yes, Some(Backing::No))];
+    assert_eq!(
+        s.record_rating(&id, &answers, "", false).map(|_| ()),
+        Err(CANCELLED_NOT_RATED.to_string())
+    );
+    assert_eq!(
+        s.record_ladder(&id, 0, &[(12, Some(CutResult::Worked))], ""),
+        Err(CANCELLED_NOT_RATED.to_string())
+    );
+    assert_eq!(newest(&s).rating, None, "nothing was rated");
+    assert!(records(&s).is_empty(), "no result line was written");
+    assert!(s.cut_log().to_rate(VINYL).is_none());
+    // No registry command rates a cut, so an agent cannot rate it either
+    // (`cut_log.rs`, `agents_cannot_write_the_log`).
+}
+
 /// A document holding only a force ladder of copy paper, `ladder`, on File
 /// Output; sent. Returns the entry and the index of the ladder's first run.
 fn cut_a_ladder(s: &mut Session, ladder: Option<Ladder>, narrow: bool) -> (CutEntry, u32) {
@@ -635,6 +673,7 @@ fn add_result_is_refused_for_an_export_machine() {
         new_blade_at: None,
         serial: None,
         needs_reset: false,
+        eject: None,
     });
     let r = AddedResult {
         material: PAPER.into(),

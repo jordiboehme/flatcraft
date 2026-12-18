@@ -144,6 +144,33 @@ pub struct Machine {
     /// it needs to be switched off and on before the next job.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_reset: bool,
+    /// Set after a job whose end FlatCraft did not see as done: the mat
+    /// may still be in the plotter, so it is unloaded before the next job.
+    /// `None` means no such mark, and then not written. A set
+    /// `needs_reset` wins over it ([`Machine::mark`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eject: Option<EjectReason>,
+}
+
+/// Why a machine carries an Eject mark: how the last job ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EjectReason {
+    /// The plotter took the whole job, but FlatCraft never saw it finish.
+    EndNotSeen,
+    /// The person cancelled the job on the plotter's own panel.
+    CancelledAtPlotter,
+    /// The job was stopped before the head went home.
+    StoppedBeforeHome,
+}
+
+/// The mark a machine carries before its next job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkKind {
+    /// Switch the plotter off and on (`needs_reset`).
+    PowerCycle,
+    /// Unload the mat, for this reason.
+    Eject(EjectReason),
 }
 
 /// True if a machine of `profile` saves files (File Output, an export).
@@ -165,6 +192,22 @@ impl Machine {
     /// (or a machine that saves no files) remembers, with no folder yet.
     pub fn saving(&self) -> SaveTo {
         self.save_to.clone().unwrap_or(SaveTo::Remember(None))
+    }
+
+    /// The mark the machine carries: a power cycle wins, because it also
+    /// homes the head; else the Eject mark, if any.
+    pub fn mark(&self) -> Option<MarkKind> {
+        if self.needs_reset {
+            Some(MarkKind::PowerCycle)
+        } else {
+            self.eject.map(MarkKind::Eject)
+        }
+    }
+
+    /// True if the machine carries any mark, the "end not seen" Eject
+    /// mark included.
+    pub fn has_mark(&self) -> bool {
+        self.mark().is_some()
     }
 }
 
@@ -299,6 +342,7 @@ impl Machines {
             new_blade_at: None,
             serial: None,
             needs_reset: false,
+            eject: None,
         });
         m
     }
@@ -440,6 +484,7 @@ impl Machines {
             new_blade_at: None,
             serial,
             needs_reset: false,
+            eject: None,
         });
         id
     }
@@ -489,10 +534,30 @@ impl Machines {
         self.set_needs_reset(config_dir, id, true)
     }
 
-    /// Clears the reset mark of the machine `id`, in the file and in this
-    /// copy. Only the flag changes.
+    /// Clears every mark of the machine `id` (the reset mark and the Eject
+    /// mark), in the file and in this copy. Only the marks change.
     pub fn clear_reset(&mut self, config_dir: &Path, id: &MachineId) -> io::Result<()> {
-        self.set_needs_reset(config_dir, id, false)
+        self.set_marks(config_dir, id, false, None)
+    }
+
+    /// Sets both marks of the machine `id` at once, in one write of the
+    /// file and in this copy. Only the marks change.
+    pub fn set_marks(
+        &mut self,
+        config_dir: &Path,
+        id: &MachineId,
+        needs_reset: bool,
+        eject: Option<EjectReason>,
+    ) -> io::Result<()> {
+        let set = |m: &mut Machines| {
+            if let Some(m) = m.list.iter_mut().find(|m| &m.id == id) {
+                m.needs_reset = needs_reset;
+                m.eject = eject;
+            }
+        };
+        let (fresh, written) = Self::update(config_dir, self, set);
+        *self = fresh;
+        written
     }
 
     fn set_needs_reset(&mut self, config_dir: &Path, id: &MachineId, on: bool) -> io::Result<()> {

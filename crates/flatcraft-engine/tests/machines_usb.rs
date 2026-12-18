@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use flatcraft_device::link::{Finder, Found, Link, LinkError};
 use flatcraft_device::{PlotterProfile, ProfileStore};
 use flatcraft_engine::devices::{DeviceWatch, PlotterPick};
-use flatcraft_engine::machines::{Machine, MachineId, Machines, Remembered};
+use flatcraft_engine::machines::{EjectReason, Machine, MachineId, Machines, MarkKind, Remembered};
 
 /// A finder whose list the test changes between polls.
 #[derive(Clone, Default)]
@@ -64,6 +64,7 @@ fn machine(serial: Option<&str>) -> Machine {
         new_blade_at: None,
         serial: serial.map(Into::into),
         needs_reset: false,
+        eject: None,
     }
 }
 
@@ -112,6 +113,139 @@ last_used = "2026-12-10T10:00:00Z"
     assert_eq!(m.list.len(), 1);
     assert_eq!(m.list[0].serial, None);
     assert!(!m.list[0].needs_reset);
+}
+
+#[test]
+fn a_0_2_0_machines_file_loads_with_its_reset_mark() {
+    // As 0.2.0 wrote it: a USB machine bound to its plotter and marked
+    // for a power cycle, plus File Output.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("machines.toml"),
+        r#"[[machine]]
+id = "m-0123456789abcdef"
+name = "File Output"
+profile_id = "file-output-gpgl-cameo2"
+
+[machine.save_to]
+mode = "remember"
+folder = "/tmp/out"
+
+[machine.remembered]
+
+[[machine]]
+id = "m-fedcba9876543210"
+name = "Cameo"
+profile_id = "silhouette-cameo-2"
+serial = "805061H"
+needs_reset = true
+
+[machine.remembered]
+last_used = "2026-12-16T10:00:00Z"
+"#,
+    )
+    .unwrap();
+    let m = Machines::read(dir.path()).unwrap();
+    assert_eq!(m.list.len(), 2);
+    let usb = &m.list[1];
+    assert_eq!(usb.serial.as_deref(), Some("805061H"));
+    assert!(usb.needs_reset);
+    assert_eq!(usb.eject, None);
+    assert_eq!(usb.mark(), Some(MarkKind::PowerCycle));
+    assert!(usb.has_mark());
+    assert_eq!(m.list[0].mark(), None);
+}
+
+#[test]
+fn a_0_1_0_machines_file_has_no_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("machines.toml"),
+        r#"[[machine]]
+id = "m-0123456789abcdef"
+name = "File Output"
+profile_id = "file-output-gpgl-cameo2"
+
+[machine.save_to]
+mode = "remember"
+folder = "/tmp/out"
+
+[machine.remembered]
+last_used = "2026-12-10T10:00:00Z"
+"#,
+    )
+    .unwrap();
+    let m = Machines::read(dir.path()).unwrap();
+    assert_eq!(m.list[0].eject, None);
+    assert_eq!(m.list[0].mark(), None);
+    assert!(!m.list[0].has_mark());
+}
+
+#[test]
+fn eject_marks_roundtrip_and_are_not_written_while_unset() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ms = Machines::seeded(None);
+    let id = ms.list[0].id.clone();
+    ms.save(dir.path()).unwrap();
+    let text = std::fs::read_to_string(dir.path().join("machines.toml")).unwrap();
+    assert!(!text.contains("eject"), "{text}");
+
+    ms.set_marks(
+        dir.path(),
+        &id,
+        false,
+        Some(EjectReason::CancelledAtPlotter),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(dir.path().join("machines.toml")).unwrap();
+    assert!(text.contains(r#"eject = "cancelled_at_plotter""#), "{text}");
+    assert!(!text.contains("needs_reset"), "{text}");
+    let back = Machines::read(dir.path()).unwrap();
+    assert_eq!(back.list[0].eject, Some(EjectReason::CancelledAtPlotter));
+    assert_eq!(
+        back.list[0].mark(),
+        Some(MarkKind::Eject(EjectReason::CancelledAtPlotter))
+    );
+    assert!(back.list[0].has_mark());
+    assert_eq!(ms, back, "the copy in memory follows the file");
+
+    ms.set_marks(dir.path(), &id, false, Some(EjectReason::StoppedBeforeHome))
+        .unwrap();
+    let back = Machines::read(dir.path()).unwrap();
+    assert_eq!(
+        back.list[0].mark(),
+        Some(MarkKind::Eject(EjectReason::StoppedBeforeHome))
+    );
+
+    // A power cycle also homes the head: it wins over an eject.
+    ms.set_marks(dir.path(), &id, true, Some(EjectReason::EndNotSeen))
+        .unwrap();
+    let back = Machines::read(dir.path()).unwrap();
+    assert!(back.list[0].needs_reset);
+    assert_eq!(back.list[0].eject, Some(EjectReason::EndNotSeen));
+    assert_eq!(back.list[0].mark(), Some(MarkKind::PowerCycle));
+    assert!(back.list[0].has_mark());
+
+    ms.set_marks(dir.path(), &id, false, Some(EjectReason::EndNotSeen))
+        .unwrap();
+    let back = Machines::read(dir.path()).unwrap();
+    assert_eq!(
+        back.list[0].mark(),
+        Some(MarkKind::Eject(EjectReason::EndNotSeen))
+    );
+    assert!(back.list[0].has_mark());
+
+    ms.set_marks(dir.path(), &id, true, Some(EjectReason::EndNotSeen))
+        .unwrap();
+    ms.clear_reset(dir.path(), &id).unwrap();
+    let back = Machines::read(dir.path()).unwrap();
+    assert_eq!(back.list[0].mark(), None);
+    assert!(!back.list[0].has_mark());
+    let text = std::fs::read_to_string(dir.path().join("machines.toml")).unwrap();
+    assert!(
+        !text.contains("eject") && !text.contains("needs_reset"),
+        "{text}"
+    );
 }
 
 #[test]

@@ -5,7 +5,7 @@
 mod common;
 
 use flatcraft_device::ProfileStore;
-use flatcraft_engine::cutlog::{self, PEN_NOT_RATED, Target};
+use flatcraft_engine::cutlog::{self, CANCELLED_NOT_RATED, JobEnd, PEN_NOT_RATED, Target};
 use flatcraft_engine::materials::{Backing, StepAnswer, Through};
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::registry;
@@ -259,6 +259,51 @@ fn a_broken_line_is_skipped_with_a_diagnostic() {
     );
     let h = run(&mut s, "job.history", json!({}));
     assert_eq!(h["diagnostics"].as_array().unwrap().len(), 2);
+}
+
+/// A done File Output cut as 0.1.0 wrote it.
+const LINE_0_1_0: &str = r#"{"kind":"cut","id":"c-0001","date":"2026-12-10T10:00:00Z","document":"Fox","plotter_id":"file-output-gpgl-cameo2","plotter":"File Output (GPGL, Cameo 2)","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","mat_id":"cameo-12x12","mat":"Cameo 12 x 12 in","speed":5,"force":12,"passes":1,"strategy":"quality","keep_mode":"pieces","size":{"bytes":1200,"toolpaths":3,"cut_mm":400.0,"travel_mm":120.0},"target":{"kind":"file","files":["/tmp/out/Fox.gpgl"]},"machine_id":"m-0123456789abcdef","machine":"File Output","end":{"state":"done"},"steps":[{"name":"Cut","tool":"blade","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","speed":5,"force":12,"passes":1,"state":"done","blade":"silhouette-ratchet","blade_depth":2,"cut_intent":"kiss","step_id":1,"material_type":"vinyl"}],"blade":"silhouette-ratchet","blade_depth":2,"cut_intent":"kiss","blade_cut_m":1.5}"#;
+
+/// A stopped USB cut as 0.2.0 wrote it.
+const LINE_0_2_0: &str = r#"{"kind":"cut","id":"c-0002","date":"2026-12-16T10:00:00Z","document":"Owl","plotter_id":"silhouette-cameo-2","plotter":"Silhouette Cameo 2","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","mat_id":"cameo-12x12","mat":"Cameo 12 x 12 in","speed":5,"force":12,"passes":1,"strategy":"quality","size":{"bytes":900,"toolpaths":2,"cut_mm":300.0,"travel_mm":80.0},"target":{"kind":"usb"},"machine_id":"m-fedcba9876543210","machine":"Cameo","end":{"state":"stopped"},"steps":[{"name":"Cut","tool":"blade","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","speed":5,"force":12,"passes":1,"state":"stopped","blade":"silhouette-ratchet","step_id":1}],"blade":"silhouette-ratchet"}"#;
+
+#[test]
+fn cut_logs_of_0_1_0_and_0_2_0_load_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join(cutlog::FILE),
+        format!("{LINE_0_1_0}\n{LINE_0_2_0}\n"),
+    )
+    .unwrap();
+    let log = cutlog::read(dir.path());
+    assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+    assert_eq!(log.entries.len(), 2);
+    assert_eq!(log.entries[0].end, Some(JobEnd::Done));
+    assert_eq!(log.entries[1].end, Some(JobEnd::Stopped));
+    assert_eq!(log.entries[0].rateable(), Ok(()));
+    assert_eq!(log.entries[1].rateable(), Err(cutlog::NOT_DONE_NOT_RATED));
+}
+
+#[test]
+fn a_cancelled_at_plotter_entry_roundtrips_and_cannot_be_rated() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = ready(&dir);
+    run(&mut s, "job.send", json!({}));
+    let mut e = s.cut_log().entries.last().unwrap().clone();
+    // Rateable while done: the cancelled end alone refuses it.
+    assert_eq!(e.rateable(), Ok(()));
+    e.end = Some(JobEnd::CancelledAtPlotter);
+    let other = tempfile::tempdir().unwrap();
+    cutlog::append(other.path(), &e).unwrap();
+    let text = log_text(&other);
+    assert!(
+        text.contains(r#""end":{"state":"cancelled_at_plotter"}"#),
+        "{text}"
+    );
+    let log = cutlog::read(other.path());
+    assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+    assert_eq!(log.entries, vec![e]);
+    assert_eq!(log.entries[0].rateable(), Err(CANCELLED_NOT_RATED));
 }
 
 #[test]

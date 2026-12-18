@@ -84,8 +84,13 @@ pub enum Target {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum JobEnd {
     Done,
-    Failed { reason: String },
+    Failed {
+        reason: String,
+    },
     Stopped,
+    /// The person cancelled the job on the plotter's own panel: never
+    /// rated ([`CANCELLED_NOT_RATED`]).
+    CancelledAtPlotter,
 }
 
 /// One step of a logged job, with the settings it ran with.
@@ -143,6 +148,10 @@ pub const PEN_NOT_RATED: &str = "This job only drew with the pen, so there is no
 /// Why a job that did not finish cannot be rated.
 pub const NOT_DONE_NOT_RATED: &str =
     "This job did not finish, so its cut cannot be rated. Send it again and rate that one.";
+
+/// Why a job cancelled on the plotter's own panel cannot be rated.
+pub const CANCELLED_NOT_RATED: &str =
+    "This job was cancelled on the plotter, so there is no cut to rate.";
 
 /// The size of a job.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -276,13 +285,19 @@ impl CutEntry {
     /// Whether the person can rate this entry: a cut of a design that
     /// ended done, with at least one blade step ([`PEN_NOT_RATED`]
     /// otherwise). Calibration cuts and test machine jobs say why
-    /// themselves ([`CALIBRATION_NOT_RATED`], [`TEST_NOT_RATED`]).
+    /// themselves ([`CALIBRATION_NOT_RATED`], [`TEST_NOT_RATED`]), and so
+    /// does a job cancelled on the plotter ([`CANCELLED_NOT_RATED`]). The
+    /// one guard for every way to rate: nothing makes such an entry
+    /// rateable later.
     pub fn rateable(&self) -> Result<(), &'static str> {
         if self.is_calibration() {
             return Err(CALIBRATION_NOT_RATED);
         }
         if self.is_test() {
             return Err(TEST_NOT_RATED);
+        }
+        if self.end == Some(JobEnd::CancelledAtPlotter) {
+            return Err(CANCELLED_NOT_RATED);
         }
         if self.end != Some(JobEnd::Done) {
             return Err(NOT_DONE_NOT_RATED);
