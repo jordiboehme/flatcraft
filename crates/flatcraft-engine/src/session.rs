@@ -1628,8 +1628,10 @@ impl Session {
         let log = self.cut_log();
         let current = Self::journal_copy(&log, entry)?;
         let name = recipe_name(name)?;
-        if current.recipe.as_deref() == Some(name.as_str()) {
-            // Already pinned under that name: no line.
+        // Already pinned under that name: no line. Only the log's copy
+        // tells: an archived copy may be older than a recipe line the log
+        // holds for it.
+        if log.get(&entry.id).is_some() && current.recipe.as_deref() == Some(name.as_str()) {
             return Ok(());
         }
         let written = crate::cutlog::append_recipe(&self.config_dir, &entry.id, &name);
@@ -1641,8 +1643,11 @@ impl Session {
     /// Takes the pin off. The window only: no registry command reaches
     /// it.
     pub fn unpin_recipe(&mut self, entry: &crate::cutlog::CutEntry) -> Result<(), String> {
-        if Self::journal_copy(&self.cut_log(), entry)?.recipe.is_none() {
-            // No pin to take off: no line.
+        let log = self.cut_log();
+        let current = Self::journal_copy(&log, entry)?;
+        // No pin to take off: no line. Only the log's copy tells, as in
+        // `pin_recipe`.
+        if log.get(&entry.id).is_some() && current.recipe.is_none() {
             return Ok(());
         }
         let written = crate::cutlog::append_recipe_removed(&self.config_dir, &entry.id);

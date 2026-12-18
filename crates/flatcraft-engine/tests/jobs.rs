@@ -1950,7 +1950,8 @@ fn a_note_on_a_running_job_shows_once_it_ends() {
         .unwrap();
     assert_eq!(v["entry_id"], view.entry_id.as_str());
     assert_eq!(v["job_id"], json!(id));
-    assert_eq!(v["document"], view.name.as_str());
+    // Not known before the job logs its entry.
+    assert_eq!(v["document"], serde_json::Value::Null);
     assert_eq!(v["by"], "agent");
     // With its entry id too.
     b.s.execute(

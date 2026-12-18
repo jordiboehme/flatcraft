@@ -364,9 +364,11 @@ fn add(
     text: &str,
     origin: Origin,
 ) -> Result<Value, CommandError> {
+    // A job that has not ended has no entry yet, and the document name
+    // its entry gets (the saved file's, else the job's) is not known.
     let (entry_id, document) = match &target {
         NoteTarget::Entry(e) => (e.id.clone(), Some(e.document.clone())),
-        NoteTarget::Job { job, entry_id } => (entry_id.clone(), s.jobs.get(*job).map(|v| v.name)),
+        NoteTarget::Job { entry_id, .. } => (entry_id.clone(), None),
     };
     let job_id = s
         .jobs

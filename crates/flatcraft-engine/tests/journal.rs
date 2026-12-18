@@ -2051,3 +2051,26 @@ fn journal_list_returns_notes_and_the_recipe() {
     assert_eq!(v["entries"][1]["recipe"], serde_json::Value::Null);
     assert_eq!(v["entries"][1]["notes"], json!([]));
 }
+
+#[test]
+fn a_stale_archived_copy_still_pins_and_unpins() {
+    let d = dirs();
+    let dir = d.config.path();
+    write_archive(dir, 2026, &[cut_line("a", D2026, VINYL)]);
+    // Loaded with no recipe; then the log pins it.
+    let stale = read_all(dir).get("a").unwrap().clone();
+    let mut s = over(&d, &[cut_line("b", D2026, VINYL), recipe_line("a", "Fox")]);
+    s.unpin_recipe(&stale).unwrap();
+    assert_eq!(read_all(dir).get("a").unwrap().recipe, None);
+    // Loaded with the recipe; then the log takes it off.
+    s.pin_recipe(&stale, "Fox").unwrap();
+    let pinned = read_all(dir).get("a").unwrap().clone();
+    assert_eq!(pinned.recipe.as_deref(), Some("Fox"));
+    s.unpin_recipe(&pinned).unwrap();
+    assert_eq!(read_all(dir).get("a").unwrap().recipe, None);
+    s.pin_recipe(&pinned, "Fox").unwrap();
+    assert_eq!(
+        read_all(dir).get("a").unwrap().recipe.as_deref(),
+        Some("Fox")
+    );
+}
