@@ -977,7 +977,6 @@ fn a_stop_during_a_watch_wait_ends_within_a_slice() {
     assert!(!report.end_confirmed);
     assert_eq!(report.bytes_sent, job.bytes.len());
     let slept = *r.slept.lock().unwrap();
-    assert!(slept < END_POLL + WAIT_SLICE, "{slept:?}");
     assert_eq!(slept, WAIT_SLICE);
     assert_eq!(ctl.checkpoints, 5, "no checkpoint after the stop");
     let writes = r.log.writes();

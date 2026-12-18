@@ -508,6 +508,15 @@ mod tests {
             refused(f(), true, false, why(), None),
             E::NeedsReset("Link failed.".into())
         );
+        // A reset wins over an eject.
+        assert_eq!(
+            refused(Refusal::Stopped, true, true, None, None),
+            E::Stopped
+        );
+        assert_eq!(
+            refused(f(), true, true, why(), plain()),
+            E::NeedsReset("Link failed.".into())
+        );
         // Eject: the failure, else the plain text, else the driver's.
         assert_eq!(
             refused(f(), false, true, why(), plain()),
