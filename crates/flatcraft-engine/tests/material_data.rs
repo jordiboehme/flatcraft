@@ -23,9 +23,15 @@ fn cameo_profiles_inherit_material_machine() {
 }
 
 #[test]
-fn file_presets_without_a_machine_file_have_no_material_machine() {
+fn presets_without_a_machine_file_have_no_material_machine() {
     let store = ProfileStore::system();
     for id in [
+        "jinka-xl-pro-721",
+        "jinka-xl-pro-1351",
+        "skycut-makercraft",
+        "vevor-eh-720ts",
+        "vevor-sk-720t",
+        "uscutter-mh-mk2",
         "file-output-hpgl",
         "file-output-hpgl-pen-select",
         "file-output-hpgl-lines",

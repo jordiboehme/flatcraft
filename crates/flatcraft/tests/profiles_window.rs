@@ -610,7 +610,7 @@ fn save_as_a_taken_name_gets_the_next_id() {
     click(&mut h, "Save as user preset...");
     type_into(&mut h, "Preset name", "My Cameo");
     assert!(store(&s).plotter("user-my-cameo-2").is_ok());
-    assert_eq!(presets(&s), 23);
+    assert_eq!(presets(&s), 29);
 }
 
 #[test]
@@ -651,7 +651,7 @@ fn invalid_field_blocks_save_and_save_as() {
     assert!(disabled(&h, "Save preset"));
     assert!(disabled(&h, "Save as user preset..."));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
-    assert_eq!(presets(&s), 22);
+    assert_eq!(presets(&s), 28);
 }
 
 #[test]

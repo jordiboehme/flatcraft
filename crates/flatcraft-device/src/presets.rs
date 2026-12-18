@@ -54,6 +54,30 @@ pub const PLOTTERS: &[(&str, &str)] = &[
         include_str!("../presets/silhouette-portrait-4.toml"),
     ),
     (
+        "jinka-xl-pro-721",
+        include_str!("../presets/jinka-xl-pro-721.toml"),
+    ),
+    (
+        "jinka-xl-pro-1351",
+        include_str!("../presets/jinka-xl-pro-1351.toml"),
+    ),
+    (
+        "skycut-makercraft",
+        include_str!("../presets/skycut-makercraft.toml"),
+    ),
+    (
+        "vevor-eh-720ts",
+        include_str!("../presets/vevor-eh-720ts.toml"),
+    ),
+    (
+        "vevor-sk-720t",
+        include_str!("../presets/vevor-sk-720t.toml"),
+    ),
+    (
+        "uscutter-mh-mk2",
+        include_str!("../presets/uscutter-mh-mk2.toml"),
+    ),
+    (
         "file-output-gpgl-cameo2",
         include_str!("../presets/file-output-gpgl-cameo2.toml"),
     ),
@@ -114,18 +138,97 @@ pub fn own_material_machines() -> Vec<(String, Option<String>)> {
 /// tables and as `0b4d:113b` for one owner).
 const PRODUCT_ALIASES: &[(u16, u16, &str)] = &[(0x0b4d, 0x113b, "silhouette-portrait-4")];
 
-/// The id of the system plotter preset for the USB device `vid:pid`, if there is one.
+/// The id of the system plotter preset for the USB device `vid:pid`, when exactly one preset
+/// has these ids ([`presets_for`]). `None` for an id that several presets share, like
+/// `0483:5750` of the HPGL printer-class cutters: the person picks the model, FlatCraft never
+/// does.
 pub fn preset_for(vid: u16, pid: u16) -> Option<&'static str> {
-    if let Some((_, _, id)) = PRODUCT_ALIASES
-        .iter()
-        .find(|(v, p, _)| (*v, *p) == (vid, pid))
-    {
-        return Some(id);
+    match presets_for(vid, pid).as_slice() {
+        [one] => Some(one),
+        _ => None,
     }
-    PLOTTERS.iter().find_map(|(id, src)| {
-        let t = src.parse::<toml::Table>().ok()?;
-        let usb = t.get("transport")?.get("Usb")?;
-        let num = |k: &str| usb.get(k)?.as_integer();
-        (num("vid")? == i64::from(vid) && num("pid")? == i64::from(pid)).then_some(*id)
-    })
+}
+
+/// Every system plotter preset with the USB ids `vid:pid`, in [`PLOTTERS`] order, then the
+/// presets that know these ids as a second product id (`PRODUCT_ALIASES`). Not to be mixed
+/// up with the engine's `Machines::presets_for`, which lists the preset family of one machine.
+pub fn presets_for(vid: u16, pid: u16) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = PLOTTERS
+        .iter()
+        .filter_map(|(id, src)| {
+            let t = src.parse::<toml::Table>().ok()?;
+            let usb = t.get("transport")?.get("Usb")?;
+            let num = |k: &str| usb.get(k)?.as_integer();
+            (num("vid")? == i64::from(vid) && num("pid")? == i64::from(pid)).then_some(*id)
+        })
+        .collect();
+    for (v, p, id) in PRODUCT_ALIASES {
+        if (*v, *p) == (vid, pid) && !out.contains(id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// How a preset reaches its machine: the plotter language and the transport.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Connection {
+    /// GPGL over USB (the Silhouette plotters).
+    UsbGpgl,
+    /// HPGL over USB to a printer-class cutter, send-only.
+    UsbHpglPrinter,
+    /// A GPGL file.
+    GpglFile,
+    /// An HPGL (`.plt`) file.
+    HpglFile,
+    /// A file for another program's cutting software (SVG or DXF).
+    Export,
+    /// The developer test machine.
+    Test,
+}
+
+/// One system plotter preset, for the list of supported machines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresetSummary {
+    pub id: &'static str,
+    pub name: String,
+    pub vendor: String,
+    pub model: String,
+    pub connection: Connection,
+    /// Cut on real hardware ([`crate::profile::PlotterProfile::tested`]).
+    pub tested: bool,
+    /// A developer-only preset (the test machine).
+    pub developer: bool,
+}
+
+/// Every system plotter preset, in [`PLOTTERS`] order, resolved through
+/// [`ProfileStore::system`](crate::store::ProfileStore::system).
+pub fn summaries() -> Vec<PresetSummary> {
+    use crate::profile::{Protocol, TransportSpec};
+    let store = crate::store::ProfileStore::system();
+    PLOTTERS
+        .iter()
+        .map(|(id, _)| {
+            let p = store
+                .plotter(id)
+                .expect("the built-in presets resolve (a test guards it)");
+            let connection = match (&p.protocol, &p.transport) {
+                (_, TransportSpec::Test) => Connection::Test,
+                (Protocol::Export { .. }, _) => Connection::Export,
+                (Protocol::Gpgl { .. }, TransportSpec::Usb { .. }) => Connection::UsbGpgl,
+                (Protocol::Hpgl { .. }, TransportSpec::Usb { .. }) => Connection::UsbHpglPrinter,
+                (Protocol::Gpgl { .. }, _) => Connection::GpglFile,
+                (Protocol::Hpgl { .. }, _) => Connection::HpglFile,
+            };
+            PresetSummary {
+                id,
+                developer: connection == Connection::Test,
+                name: p.name,
+                vendor: p.vendor,
+                model: p.model,
+                connection,
+                tested: p.tested,
+            }
+        })
+        .collect()
 }

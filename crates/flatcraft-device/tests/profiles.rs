@@ -20,7 +20,8 @@ fn store() -> (tempfile::TempDir, ProfileStore) {
 #[test]
 fn system_presets_load() {
     let (_d, s) = store();
-    assert_eq!(s.plotters().len(), 34);
+    // 27 presets (the test machine is hidden) and a simulator for each of the 19 USB ones.
+    assert_eq!(s.plotters().len(), 46);
     assert!(s.plotters().iter().all(|p| p.system));
 }
 
@@ -284,7 +285,7 @@ fn save_writes_only_differences_and_round_trips() {
 fn missing_user_dir_is_fine() {
     let d = tempdir().unwrap();
     let s = ProfileStore::load(&d.path().join("nope")).unwrap();
-    assert_eq!(s.plotters().len(), 34);
+    assert_eq!(s.plotters().len(), 46);
 }
 
 #[test]
@@ -1121,6 +1122,11 @@ fn simulator_entries_follow_real_plotters_in_the_list() {
             "file-output-hpgl-pen-select",
             "file-output-hpgl",
             "file-output-hpgl-lines",
+            // Sorted by name: "Jinka XL Pro 1351" before "Jinka XL Pro 721".
+            "jinka-xl-pro-1351",
+            "simulator:jinka-xl-pro-1351",
+            "jinka-xl-pro-721",
+            "simulator:jinka-xl-pro-721",
             "silhouette-cameo-1",
             "simulator:silhouette-cameo-1",
             "silhouette-cameo-2",
@@ -1149,6 +1155,14 @@ fn simulator_entries_follow_real_plotters_in_the_list() {
             "simulator:silhouette-portrait-4",
             "silhouette-studio-basic-dxf",
             "silhouette-studio-designer-svg",
+            "skycut-makercraft",
+            "simulator:skycut-makercraft",
+            "uscutter-mh-mk2",
+            "simulator:uscutter-mh-mk2",
+            "vevor-eh-720ts",
+            "simulator:vevor-eh-720ts",
+            "vevor-sk-720t",
+            "simulator:vevor-sk-720t",
             "mine",
             "simulator:mine",
         ]

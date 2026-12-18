@@ -1,8 +1,12 @@
 //! The Silhouette catalogue (research silhouette-gpgl.md section 1.1): one preset per model,
-//! only the Cameo 2 tested, and a connected USB plotter matched to its preset.
+//! only the Cameo 2 tested, and a connected USB plotter matched to its preset. The HPGL
+//! printer-class cutters (research hpgl.md section 1.8, hpgl.md section 10): untested presets,
+//! several on one USB id.
 
 use flatcraft_device::gpgl::*;
-use flatcraft_device::presets::{PLOTTERS, preset_for};
+use flatcraft_device::presets::{
+    Connection, PLOTTERS, PresetSummary, preset_for, presets_for, summaries,
+};
 use flatcraft_device::*;
 use kurbo::Point;
 
@@ -26,9 +30,17 @@ fn usb_presets() -> Vec<PlotterProfile> {
         .collect()
 }
 
+/// The Silhouette (GPGL) presets over USB. The HPGL ones share ids and have [`HPGL_TABLE`].
+fn gpgl_usb_presets() -> Vec<PlotterProfile> {
+    usb_presets()
+        .into_iter()
+        .filter(|p| matches!(p.protocol, Protocol::Gpgl { .. }))
+        .collect()
+}
+
 #[test]
-fn every_usb_preset_has_a_unique_vid_pid() {
-    let all = usb_presets();
+fn every_gpgl_usb_preset_has_a_unique_vid_pid() {
+    let all = gpgl_usb_presets();
     assert_eq!(all.len(), 13, "the Cameo 2 and the 12 new models");
     let mut seen = std::collections::HashMap::new();
     for p in &all {
@@ -40,6 +52,7 @@ fn every_usb_preset_has_a_unique_vid_pid() {
 #[test]
 fn only_the_cameo_2_is_tested() {
     let store = system();
+    assert_eq!(usb_presets().len(), 13 + 6, "the GPGL and the HPGL presets");
     for p in usb_presets() {
         assert_eq!(p.tested, p.id == "silhouette-cameo-2", "{}", p.id);
     }
@@ -270,7 +283,7 @@ fn every_medium_of_every_preset_emits_a_job() {
             .collect(),
         note: "square".into(),
     }];
-    for p in usb_presets() {
+    for p in gpgl_usb_presets() {
         let settings = CutSettings {
             speed: 5,
             force: 10,
@@ -376,7 +389,7 @@ fn preset_for_finds_the_cameo_2() {
 
 #[test]
 fn preset_for_finds_every_preset_and_nothing_else() {
-    for p in usb_presets() {
+    for p in gpgl_usb_presets() {
         let (v, pid) = usb_ids(&p).unwrap();
         assert_eq!(preset_for(v, pid), Some(p.id.as_str()));
     }
@@ -542,4 +555,306 @@ fn a_copy_is_tested_only_with_the_protocol_and_transport_of_the_cameo_2() {
         ("b.toml", "id = \"b\"\nname = \"B\"\ninherits = \"a\"\n".into()),
     ]);
     assert!(!s.plotter("b").unwrap().tested);
+}
+
+#[test]
+fn shared_ids_have_no_single_preset() {
+    assert_eq!(
+        presets_for(0x0483, 0x5750),
+        [
+            "jinka-xl-pro-721",
+            "jinka-xl-pro-1351",
+            "skycut-makercraft",
+            "vevor-eh-720ts",
+            "vevor-sk-720t",
+        ]
+    );
+    assert_eq!(preset_for(0x0483, 0x5750), None);
+    assert_eq!(presets_for(0x7447, 0x5419), ["uscutter-mh-mk2"]);
+    assert_eq!(preset_for(0x7447, 0x5419), Some("uscutter-mh-mk2"));
+    assert_eq!(preset_for(0x0b4d, 0x112b), Some("silhouette-cameo-2"));
+    // The alias of the Portrait 4 is one preset too.
+    assert_eq!(presets_for(0x0b4d, 0x113b), ["silhouette-portrait-4"]);
+    assert!(presets_for(0x0483, 0x5740).is_empty());
+}
+
+/// One row of [`HPGL_TABLE`]: id, name, vendor, model, vid:pid, form, `swap_xy`, pacing
+/// (`max_write`, `pause_ms`), `vs_range`, blade offset (mm), rolls (name, width mm).
+type HpglRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    (u16, u16),
+    HpglVariant,
+    bool,
+    (u16, u16),
+    Option<[u16; 2]>,
+    f64,
+    &'static [(&'static str, f64)],
+);
+
+/// From research hpgl.md section 1.8 and hpgl.md sections 2 and 10 (the plan's table).
+const HPGL_TABLE: &[HpglRow] = {
+    use HpglVariant::*;
+    &[
+        (
+            "jinka-xl-pro-721",
+            "Jinka XL Pro 721",
+            "Jinka",
+            "XL Pro 721",
+            (0x0483, 0x5750),
+            JinkaPage,
+            true,
+            (64, 0),
+            None,
+            0.23,
+            &[("Roll", 580.0)],
+        ),
+        (
+            "jinka-xl-pro-1351",
+            "Jinka XL Pro 1351",
+            "Jinka",
+            "XL Pro 1351",
+            (0x0483, 0x5750),
+            JinkaPage,
+            true,
+            (64, 0),
+            None,
+            0.23,
+            &[("Roll", 1210.0)],
+        ),
+        (
+            "skycut-makercraft",
+            "Skycut / Monoprice MakerCraft",
+            "Skycut",
+            "C16, C24, D24, MakerCraft",
+            (0x0483, 0x5750),
+            Plain,
+            false,
+            (64, 0),
+            None,
+            0.25,
+            &[("Roll", 200.0)],
+        ),
+        (
+            "vevor-eh-720ts",
+            "Vevor EH-720TS",
+            "Vevor",
+            "EH-720TS",
+            (0x0483, 0x5750),
+            LinePerCommandPadded,
+            true,
+            (64, 0),
+            Some([20, 400]),
+            0.25,
+            &[("Roll", 720.0)],
+        ),
+        (
+            "vevor-sk-720t",
+            "Vevor SK-720T",
+            "Vevor",
+            "SK-720T",
+            (0x0483, 0x5750),
+            LinePerCommandCrLf,
+            true,
+            (16, 10),
+            None,
+            0.25,
+            &[("Roll", 720.0)],
+        ),
+        (
+            "uscutter-mh-mk2",
+            "USCutter MH MK2",
+            "USCutter",
+            "MH-365, MH-721, MH-871 MK2",
+            (0x7447, 0x5419),
+            LinePerCommand,
+            false,
+            (64, 0),
+            None,
+            0.25,
+            &[
+                ("Roll 14 in (MH-365)", 355.6),
+                ("Roll 28 in (MH-721)", 711.2),
+                ("Roll 34 in (MH-871)", 863.6),
+            ],
+        ),
+    ]
+};
+
+#[test]
+fn hpgl_presets_match_the_table() {
+    let store = system();
+    let hpgl_usb: Vec<String> = usb_presets()
+        .into_iter()
+        .filter(|p| p.is_send_only())
+        .map(|p| p.id)
+        .collect();
+    let table: Vec<&str> = HPGL_TABLE.iter().map(|r| r.0).collect();
+    assert_eq!(hpgl_usb, table, "every HPGL USB preset has a row");
+    for &(id, name, vendor, model, ids, variant, swap_xy, pacing, vs_range, offset, rolls) in
+        HPGL_TABLE
+    {
+        let p = store.plotter(id).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert_eq!(
+            (p.name.as_str(), p.vendor.as_str(), p.model.as_str()),
+            (name, vendor, model),
+            "{id}"
+        );
+        assert_eq!(usb_ids(&p), Some(ids), "{id} vid:pid");
+        assert_eq!(
+            p.protocol,
+            Protocol::Hpgl {
+                variant,
+                speed: None,
+                swap_xy,
+                pacing: HpglPacing {
+                    max_write: pacing.0,
+                    pause_ms: pacing.1,
+                },
+                vs_range,
+            },
+            "{id} protocol"
+        );
+        assert!(p.is_send_only(), "{id}");
+        assert!(!p.tested, "{id}");
+        assert_eq!(p.units_per_mm, 40.0, "{id}");
+        assert_eq!((p.scale_x, p.scale_y), (1.0, 1.0), "{id}");
+        assert_eq!(
+            p.knife_compensation,
+            KnifeCompensation::Host {
+                offset_mm: offset,
+                pivot_threshold_deg: 0.0
+            },
+            "{id}"
+        );
+        assert_eq!(p.blade_offset_mm, offset, "{id}");
+        assert_eq!(p.ring_direction, RingDirection::Ccw, "{id}");
+        assert_eq!(
+            (p.speed_range, p.force_range, p.passes_range),
+            ([1, 10], [1, 33], [1, 20]),
+            "{id}"
+        );
+        assert_eq!(p.flatten_tolerance_mm, 0.01, "{id}");
+        assert_eq!(p.material_machine, None, "{id}");
+        assert!(!p.axis.mirror_x && !p.axis.mirror_y, "{id}");
+        assert_eq!(p.holders, 1, "{id}");
+        let got: Vec<(&str, f64)> = p
+            .media
+            .iter()
+            .map(|m| (m.name.as_str(), m.width_mm))
+            .collect();
+        assert_eq!(got, rolls, "{id} rolls");
+        for m in &p.media {
+            assert_eq!(m.kind, MediaKind::Roll, "{id} {}", m.id);
+            assert_eq!(m.height_mm, 5000.0, "{id} {}", m.id);
+            assert!(!m.calibrated, "{id} {}", m.id);
+            assert_eq!(
+                (
+                    m.grid.origin_x_mm,
+                    m.grid.origin_y_mm,
+                    m.grid.width_mm,
+                    m.grid.height_mm
+                ),
+                (0.0, 0.0, m.width_mm, m.height_mm),
+                "{id} {} grid",
+                m.id
+            );
+            m.validate().unwrap();
+        }
+        p.validate_values().unwrap();
+    }
+}
+
+#[test]
+fn hpgl_presets_say_they_are_provisional() {
+    for &(id, ..) in HPGL_TABLE {
+        let src = PLOTTERS.iter().find(|(p, _)| *p == id).unwrap().1;
+        assert!(
+            src.contains(
+                "# Provisional: from the research (docs/protocol/research/hpgl.md), not cut on hardware."
+            ),
+            "{id}"
+        );
+        assert!(src.contains("tested = false"), "{id}");
+        assert!(!src.contains("material_machine"), "{id}");
+    }
+}
+
+#[test]
+fn every_medium_of_every_hpgl_preset_emits_a_safe_job() {
+    let store = system();
+    for &(id, ..) in HPGL_TABLE {
+        let p = store.plotter(id).unwrap();
+        let KnifeCompensation::Host { offset_mm, .. } = p.knife_compensation else {
+            panic!("{id}: host compensation");
+        };
+        for m in &p.media {
+            let square = vec![EmitPath {
+                points: [(10., 10.), (30., 10.), (30., 30.), (10., 30.), (10., 10.)]
+                    .into_iter()
+                    .map(Point::from)
+                    .collect(),
+                note: "square".into(),
+            }];
+            let job = hpgl::emit_job(&square, GeometryKind::HostAxis { offset_mm }, &p, &m.id)
+                .unwrap_or_else(|e| panic!("{id} {}: {e}", m.id));
+            CheckedJob::check(job).unwrap_or_else(|e| panic!("{id} {}: {e:?}", m.id));
+        }
+    }
+}
+
+#[test]
+fn summaries_list_every_system_preset_once() {
+    let all = summaries();
+    assert_eq!(all.len(), PLOTTERS.len());
+    let ids: Vec<&str> = all.iter().map(|s| s.id).collect();
+    let order: Vec<&str> = PLOTTERS.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, order, "in PLOTTERS order");
+    let get = |id: &str| all.iter().find(|s| s.id == id).unwrap().clone();
+    assert_eq!(
+        get("jinka-xl-pro-721"),
+        PresetSummary {
+            id: "jinka-xl-pro-721",
+            name: "Jinka XL Pro 721".into(),
+            vendor: "Jinka".into(),
+            model: "XL Pro 721".into(),
+            connection: Connection::UsbHpglPrinter,
+            tested: false,
+            developer: false,
+        }
+    );
+    let cameo = get("silhouette-cameo-2");
+    assert_eq!(cameo.connection, Connection::UsbGpgl);
+    assert!(cameo.tested && !cameo.developer);
+    assert_eq!(get("silhouette-cameo-4").connection, Connection::UsbGpgl);
+    assert!(!get("silhouette-cameo-4").tested);
+    assert_eq!(
+        get("uscutter-mh-mk2").connection,
+        Connection::UsbHpglPrinter
+    );
+    assert_eq!(
+        get("file-output-gpgl-cameo2").connection,
+        Connection::GpglFile
+    );
+    for id in [
+        "file-output-hpgl",
+        "file-output-hpgl-pen-select",
+        "file-output-hpgl-lines",
+    ] {
+        assert_eq!(get(id).connection, Connection::HpglFile, "{id}");
+    }
+    for id in [
+        "cricut-design-space-svg",
+        "silhouette-studio-basic-dxf",
+        "silhouette-studio-designer-svg",
+        "brother-scanncut-svg",
+    ] {
+        assert_eq!(get(id).connection, Connection::Export, "{id}");
+    }
+    let test = get("test-machine");
+    assert_eq!(test.connection, Connection::Test);
+    assert!(test.developer);
+    assert_eq!(all.iter().filter(|s| s.developer).count(), 1);
 }
