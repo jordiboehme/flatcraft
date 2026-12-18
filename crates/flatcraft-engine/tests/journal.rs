@@ -1104,6 +1104,29 @@ fn journal_list_reads_the_log_and_the_archives_newest_first() {
     assert_eq!(listed(&v), ["c", "b", "a"]);
     assert_eq!(v["diagnostics"], json!([]));
     let c = &v["entries"][0];
+    // Exactly these keys: a leaked or renamed key fails here.
+    let keys: std::collections::BTreeSet<&str> =
+        c.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "date",
+            "document",
+            "end",
+            "file_name",
+            "id",
+            "language",
+            "machine",
+            "material",
+            "path",
+            "plotter",
+            "rating",
+            "steps",
+            "unsaved_changes",
+        ]
+        .into_iter()
+        .collect()
+    );
     assert_eq!(c["date"], "2026-12-10T12:00:00Z");
     assert_eq!(c["document"], "Fox");
     assert_eq!(c["machine"], "File Output");
