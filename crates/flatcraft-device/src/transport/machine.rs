@@ -197,7 +197,7 @@ fn refused(
 /// - A failed write or read is reported with `link_failed` before anything
 ///   else.
 /// - After a stop or a failed write or read, no call reaches the link
-///   again, and only `Done` or `Refused` may follow.
+///   again, and only `Done`, `CancelledAtPlotter` or `Refused` may follow.
 fn drive(
     driver: &mut dyn Driver,
     link: &mut dyn Link,
@@ -219,7 +219,12 @@ fn drive(
             stopped = true;
         }
         let step = driver.next();
-        if (stopped || failure.is_some()) && !matches!(step, Step::Done | Step::Refused(_)) {
+        if (stopped || failure.is_some())
+            && !matches!(
+                step,
+                Step::Done | Step::CancelledAtPlotter | Step::Refused(_)
+            )
+        {
             return Err(needs_reset(LOOP_GUARD));
         }
         match step {
@@ -301,8 +306,13 @@ fn drive(
                     end_confirmed: driver.end_confirmed(),
                 });
             }
+            // Until the engine knows the Eject mark (Part 1 Task 3), a cancel at
+            // the plotter and an Eject mark stay on the safe side: they keep
+            // the power-cycle mark.
+            Step::CancelledAtPlotter => return Err(TransportError::Stopped),
             Step::Refused(r) => {
-                return Err(refused(r, driver.needs_reset(), failure, plain));
+                let reset = driver.needs_reset() || driver.needs_eject();
+                return Err(refused(r, reset, failure, plain));
             }
         }
     }
@@ -376,6 +386,12 @@ mod tests {
         }
         fn needs_reset(&self) -> bool {
             false
+        }
+        fn needs_eject(&self) -> bool {
+            false
+        }
+        fn end_watch(&self) -> Option<crate::driver::EndWatch> {
+            None
         }
     }
 

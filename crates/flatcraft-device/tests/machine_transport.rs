@@ -221,22 +221,33 @@ fn no_media_is_refused_without_reset() {
 
 #[test]
 fn a_plotter_that_is_not_ready_is_refused() {
-    let mut r = fake(vec![FakeEvent::status("1")]);
-    let e = send(
-        &mut r,
-        &c12_job(3),
-        &mut ByteLog::new(),
-        &mut Ctl::default(),
-    )
-    .unwrap_err();
-    let TransportError::Refused(text) = &e else {
-        panic!("{e:?}");
-    };
-    assert_eq!(
-        text,
-        "The plotter is not ready. Check that the head is parked on the left."
-    );
-    assert_eq!(r.log.writes(), vec![ESC_ENQ.to_vec()]);
+    // Contract version 2: a Cameo12 answering 1 (busy) or 3 (paused) gets its
+    // own text, anything else the head-parked text.
+    for (status, want) in [
+        (
+            "4",
+            "The plotter is not ready. Check that the head is parked on the left.",
+        ),
+        ("1", "The plotter is still busy with a job."),
+        (
+            "3",
+            "The plotter is paused. Go on or cancel on its touchscreen first.",
+        ),
+    ] {
+        let mut r = fake(vec![FakeEvent::status(status)]);
+        let e = send(
+            &mut r,
+            &c12_job(3),
+            &mut ByteLog::new(),
+            &mut Ctl::default(),
+        )
+        .unwrap_err();
+        let TransportError::Refused(text) = &e else {
+            panic!("{e:?}");
+        };
+        assert_eq!(text, want, "{status}");
+        assert_eq!(r.log.writes(), vec![ESC_ENQ.to_vec()]);
+    }
 }
 
 #[test]
