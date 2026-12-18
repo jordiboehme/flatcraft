@@ -7,11 +7,12 @@
 //! libusb are needed.
 //!
 //! The link only moves the bytes it is asked to move, with one exception that
-//! ruling R22 allows: opening sends exactly one status question `ESC 0x05`
-//! and waits [`STATUS_ANSWER`] for any reply. Any reply means the link can
-//! read; no reply means it is send-only (`can_read` false). Nothing else is
-//! ever sent on open, and the link never resets the device (gpgl.md section
-//! 7, "Never USB-reset").
+//! ruling R22 allows: opening a Silhouette sends exactly one status question
+//! `ESC 0x05` and waits [`STATUS_ANSWER`] for any reply. Any reply means the
+//! link can read; no reply means it is send-only (`can_read` false). Opening
+//! a printer-class HPGL cutter sends nothing at all: it is send-only (hpgl.md
+//! section 10). Nothing else is ever sent on open, and the link never resets
+//! the device (gpgl.md section 7, "Never USB-reset").
 //!
 //! `Found.port` is the device interface path, for example
 //! `\\?\usb#vid_0b4d&pid_112b#A1B2C3#{28d78fad-5a12-11d1-ae5b-0000f803a8c2}`.
@@ -28,7 +29,7 @@
 
 use std::time::Duration;
 
-use super::{Found, LinkError, SILHOUETTE_VENDORS, same_plotter_by};
+use super::{Found, HPGL_PRINTER_IDS, LinkError, SILHOUETTE_VENDORS, same_plotter_by};
 
 /// The device interface class of usbprint, `GUID_DEVINTERFACE_USBPRINT`
 /// `{28d78fad-5a12-11d1-ae5b-0000f803a8c2}` (research/silhouette-gpgl.md
@@ -185,17 +186,26 @@ pub fn serial_from_device_path(path: &str) -> Option<String> {
         .then(|| instance.to_string())
 }
 
-/// The plotter a usbprint device path names, when it is a Silhouette.
-/// The port is the whole path, as Windows gave it.
+/// The plotter a usbprint device path names, when it is a Silhouette (any
+/// product id) or one of the HPGL cutter ids exactly. usbprint lists only
+/// printer-class interfaces, so no further check is needed here. The port
+/// is the whole path, as Windows gave it.
 pub fn found_from_device_path(path: &str) -> Option<Found> {
     let (vid, pid) = vid_pid_from_device_path(path)?;
-    SILHOUETTE_VENDORS.contains(&vid).then(|| Found {
+    let wanted = SILHOUETTE_VENDORS.contains(&vid) || HPGL_PRINTER_IDS.contains(&(vid, pid));
+    wanted.then(|| Found {
         strings: Default::default(),
         vid,
         pid,
         serial: serial_from_device_path(path),
         port: path.to_string(),
     })
+}
+
+/// Whether opening `found` sends the probe of R22: only for a Silhouette.
+/// An HPGL cutter never gets a byte before its job (hpgl.md section 10).
+pub fn probes(found: &Found) -> bool {
+    SILHOUETTE_VENDORS.contains(&found.vid)
 }
 
 /// A timeout in whole milliseconds for a Windows wait: rounded up, so a
@@ -414,8 +424,8 @@ mod sys {
     use super::super::{Finder, Found, Link, LinkError, LinkInfo, take_from};
     use super::{
         CANCEL_WAIT, Finish, MAX_WRITE, PROBE, READ_LEN, Settle, USBPRINT_INTERFACE, code,
-        found_from_device_path, open_error, plotter_to_open, probe, read_step, settle, stuck_error,
-        timeout_ms, windows_detail, write_outcome,
+        found_from_device_path, open_error, plotter_to_open, probe, probes, read_step, settle,
+        stuck_error, timeout_ms, windows_detail, write_outcome,
     };
     use crate::driver::STATUS_ANSWER;
 
@@ -646,11 +656,13 @@ mod sys {
         (count as usize, settled)
     }
 
-    /// Finds Silhouette plotters behind the usbprint driver and opens them.
+    /// Finds Silhouette plotters and the printer-class HPGL cutters behind
+    /// the usbprint driver and opens them.
     pub struct UsbPrintFinder;
 
     impl Finder for UsbPrintFinder {
-        /// Every usbprint device of a Silhouette vendor, every product id.
+        /// Every usbprint device of a Silhouette vendor, every product id,
+        /// and the HPGL cutter ids.
         fn find(&self) -> Vec<Found> {
             self.try_find().unwrap_or_default()
         }
@@ -663,26 +675,27 @@ mod sys {
         }
 
         /// Opens the plotter only when it is still the same one on the same
-        /// path, case ignored as Windows does. Opening sends the probe of R22,
-        /// nothing else.
+        /// path, case ignored as Windows does. Opening a Silhouette sends the
+        /// probe of R22, nothing else; an HPGL cutter gets nothing.
         fn open(&self, found: &Found) -> Result<Box<dyn Link>, LinkError> {
             // Nothing is written yet: a missing plotter sent nothing.
             let now = plotter_to_open(found, self.try_find())?;
             Ok(Box::new(UsbPrintLink::open(&now)?))
         }
 
-        /// The open sends the probe of R22.
-        fn open_writes(&self) -> bool {
-            true
+        /// The open of a Silhouette sends the probe of R22.
+        fn open_writes(&self, found: &Found) -> bool {
+            probes(found)
         }
 
-        /// The probe decides at the open whether replies can be read.
+        /// The probe decides at the open whether a Silhouette's replies can
+        /// be read; an HPGL cutter is always send-only.
         fn may_be_send_only(&self) -> bool {
             true
         }
     }
 
-    /// An open Silhouette plotter behind the usbprint driver.
+    /// An open plotter behind the usbprint driver.
     pub struct UsbPrintLink {
         file: OwnedHandle,
         /// The manual-reset event every overlapped operation signals.
@@ -700,7 +713,8 @@ mod sys {
 
     impl UsbPrintLink {
         /// Opens the path for reading and writing, not shared, overlapped,
-        /// then probes whether the plotter's replies can be read (R22).
+        /// then, for a Silhouette only, probes whether the plotter's replies
+        /// can be read (R22). An HPGL cutter gets no byte: it is send-only.
         fn open(found: &Found) -> Result<UsbPrintLink, LinkError> {
             let path: Vec<u16> = found.port.encode_utf16().chain(iter::once(0)).collect();
             // SAFETY: `path` is NUL-terminated and lives across the call;
@@ -745,6 +759,9 @@ mod sys {
                     max_write: MAX_WRITE,
                 },
             };
+            if !probes(found) {
+                return Ok(link);
+            }
             let sent = link.write(PROBE, WRITE_TIMEOUT);
             let mut scratch = [0u8; 64];
             link.info.can_read = probe(sent, || link.read(&mut scratch, STATUS_ANSWER))?;
@@ -1058,6 +1075,45 @@ mod tests {
     }
 
     #[test]
+    fn an_hpgl_cutter_path_becomes_a_found_plotter() {
+        let path = r"\\?\usb#vid_0483&pid_5750#STM3210#{28d78fad-5a12-11d1-ae5b-0000f803a8c2}";
+        assert_eq!(
+            found_from_device_path(path),
+            Some(Found {
+                strings: Default::default(),
+                vid: 0x0483,
+                pid: 0x5750,
+                serial: Some("STM3210".into()),
+                port: path.into(),
+            })
+        );
+        let mk2 = r"\\?\usb#vid_7447&pid_5419#X1#{28d78fad-5a12-11d1-ae5b-0000f803a8c2}";
+        let f = found_from_device_path(mk2).expect("7447:5419 is found");
+        assert_eq!((f.vid, f.pid), (0x7447, 0x5419));
+        // Only the exact ids, never the whole vendor.
+        for other in [
+            r"\\?\usb#vid_0483&pid_5740#X#{guid}",
+            r"\\?\usb#vid_0483&pid_1234#X#{guid}",
+            r"\\?\usb#vid_7447&pid_0001#X#{guid}",
+        ] {
+            assert_eq!(found_from_device_path(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_open_probe_runs_for_silhouettes_only() {
+        let at = |vid, pid| Found {
+            vid,
+            pid,
+            ..Found::default()
+        };
+        assert!(probes(&at(0x0b4d, 0x112b)));
+        assert!(probes(&at(0x3844, 0x0001)));
+        assert!(!probes(&at(0x0483, 0x5750)));
+        assert!(!probes(&at(0x7447, 0x5419)));
+    }
+
+    #[test]
     fn a_timeout_becomes_whole_milliseconds() {
         assert_eq!(timeout_ms(Duration::from_secs(30)), 30_000);
         assert_eq!(timeout_ms(Duration::from_millis(20)), 20);
@@ -1098,10 +1154,12 @@ mod tests {
             panic!("{e:?}");
         };
         assert!(d.contains("Silhouette Studio"), "{d}");
+        assert!(!d.contains('('), "no brackets in brackets: {e}");
+        let own = LinkError::Busy(String::new()).to_string();
         assert_eq!(
             e.to_string().matches('(').count(),
-            1,
-            "no brackets in brackets: {e}"
+            own.matches('(').count() + 1,
+            "one pair for the detail: {e}"
         );
         let e = open_error(code::ACCESS_DENIED, "Access is denied, Windows error 5");
         assert!(matches!(e, LinkError::Denied(_)), "{e:?}");

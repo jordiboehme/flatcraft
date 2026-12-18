@@ -477,7 +477,38 @@ fn usb_devices_list_ids_and_strings() {
         }])
     );
     assert_eq!(j["usb"]["error"], Value::Null);
-    assert_eq!(j["usb"]["scope"], json!("Silhouette vendor ids only"));
+    assert_eq!(j["usb"]["scope"], json!(HPGL_SCOPE));
+}
+
+const HPGL_SCOPE: &str =
+    "Silhouette vendor ids and the printer-class HPGL cutter ids 0483:5750 and 7447:5419";
+
+#[test]
+fn the_report_lists_an_hpgl_cutter_with_its_strings() {
+    let cutter = Found {
+        vid: 0x0483,
+        pid: 0x5750,
+        serial: None,
+        port: "20-1.4".into(),
+        strings: UsbStrings {
+            manufacturer: Some("XILI".into()),
+            product: Some("STM32 USB DEVICE".into()),
+        },
+    };
+    let (_h, s) = fresh(Arc::new(FakeFinder::new(vec![(cutter, vec![])])));
+    let j = report(&s, ReportOptions::default()).json;
+    assert_eq!(
+        j["usb"]["devices"][0],
+        json!({
+            "vid": "0x0483",
+            "pid": "0x5750",
+            "manufacturer": "XILI",
+            "product": "STM32 USB DEVICE",
+            "serial": null,
+        })
+    );
+    assert_eq!(j["usb"]["scope"], json!(HPGL_SCOPE));
+    assert_eq!(flatcraft_engine::debug_report::USB_SCOPE, HPGL_SCOPE);
 }
 
 /// The session log rows with the markers rewritten as the report does

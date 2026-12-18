@@ -274,11 +274,11 @@ fn link_error_texts_have_no_trailing_space_without_a_detail() {
 fn the_busy_text_names_the_other_program() {
     assert_eq!(
         LinkError::Busy(String::new()).to_string(),
-        "Another program is using the plotter. Close Silhouette Studio or the other FlatCraft window and try again."
+        "Another program is using the plotter. Close the plotter's own app (like Silhouette Studio) or the other FlatCraft window and try again."
     );
     assert_eq!(
         LinkError::Busy("claimed by usblp".into()).to_string(),
-        "Another program is using the plotter. Close Silhouette Studio or the other FlatCraft window and try again. (claimed by usblp)"
+        "Another program is using the plotter. Close the plotter's own app (like Silhouette Studio) or the other FlatCraft window and try again. (claimed by usblp)"
     );
 }
 
@@ -513,4 +513,11 @@ fn clean_string_trims_and_drops_blanks() {
     assert_eq!(clean_string(Some("  CAMEO ")), Some("CAMEO".to_string()));
     assert_eq!(clean_string(Some("   ")), None);
     assert_eq!(clean_string(None), None);
+    // The strings go into a menu label: a control character becomes a
+    // space.
+    assert_eq!(
+        clean_string(Some("STM32\nUSB\u{0}DEVICE\t")),
+        Some("STM32 USB DEVICE".to_string())
+    );
+    assert_eq!(clean_string(Some("\u{1b}\u{7}\n")), None);
 }

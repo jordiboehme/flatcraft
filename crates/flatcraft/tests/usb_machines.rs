@@ -497,6 +497,10 @@ fn the_card_shows_connected_and_not_connected() {
         "{linux}"
     );
     assert!(linux.contains("Then plug the plotter in again."), "{linux}");
+    assert!(
+        linux.contains("/etc/udev/rules.d/70-flatcraft.rules"),
+        "{linux}"
+    );
     assert!(!usb_ui::not_connected_card(false).contains("udev"));
     // The Manage machines list shows the same dot.
     let _ = ids;

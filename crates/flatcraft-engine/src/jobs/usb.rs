@@ -320,9 +320,10 @@ impl PlotterTransports {
             return Err(TransportError::Refused(b.text()));
         }
         let finder = lock(&self.devices).finder();
-        // An open that writes (the Windows probe, R22) may leave part of a
-        // status question in the plotter: the mark goes on disk first.
-        let writes = finder.open_writes();
+        // An open that writes (the Windows probe of R22, for a Silhouette
+        // only) may leave part of a status question in the plotter: the
+        // mark goes on disk first.
+        let writes = finder.open_writes(&found);
         if writes && let Err(why) = save_marks(&self.config_dir, &m.id, true, EjectChange::Keep) {
             return Err(TransportError::Refused(not_marked(&why)));
         }

@@ -65,7 +65,8 @@ pub const JOBS_KEPT: usize = 20;
 pub const REPORT_VERSION: u32 = 1;
 
 /// Which USB devices the report lists.
-pub const USB_SCOPE: &str = "Silhouette vendor ids only";
+pub const USB_SCOPE: &str =
+    "Silhouette vendor ids and the printer-class HPGL cutter ids 0483:5750 and 7447:5419";
 
 /// The note of a report whose design file holds files that were not
 /// cleaned: pictures, PDFs, and SVG, DXF or text files that are not UTF-8.

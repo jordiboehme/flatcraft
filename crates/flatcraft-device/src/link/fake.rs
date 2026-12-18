@@ -494,7 +494,7 @@ impl Finder for FakeFinder {
         }
     }
 
-    fn open_writes(&self) -> bool {
+    fn open_writes(&self, _: &Found) -> bool {
         self.open_writes.load(std::sync::atomic::Ordering::SeqCst)
     }
 

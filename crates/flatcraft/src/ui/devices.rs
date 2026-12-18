@@ -100,7 +100,8 @@ pub fn not_connected_card(linux: bool) -> String {
     );
     if linux {
         text.push_str(&format!(
-            " On Linux, a plotter that is plugged in can still be out of reach until a udev rule lets you use it. Put these lines into /etc/udev/rules.d/70-silhouette.rules:\n{}\nThen run \"sudo udevadm control --reload-rules\". Then plug the plotter in again.",
+            " On Linux, a plotter that is plugged in can still be out of reach until a udev rule lets you use it. Put these lines into {}:\n{}\nThen run \"sudo udevadm control --reload-rules\". Then plug the plotter in again.",
+            flatcraft_device::link::UDEV_RULES_FILE,
             flatcraft_device::link::udev_rule()
         ));
     }
