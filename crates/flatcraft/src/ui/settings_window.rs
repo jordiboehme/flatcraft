@@ -51,8 +51,9 @@ pub const SHOW_TIPS: &str = "Show hidden tips again";
 pub const NO_HIDDEN_TIPS: &str = "No tip is hidden. Hide one with the X in its top right corner.";
 
 /// The switch that lets Tab reach the start check's start button.
-pub const OFFER_SAVE: &str = "Offer to save before sending";
 pub const KEYBOARD_START: &str = "Reach the start button with the keyboard";
+/// The switch that offers to save a design with changes before a send.
+pub const OFFER_SAVE: &str = "Offer to save before sending";
 
 /// The card of the jobs list's limit.
 pub const JOBS_LIST_CARD: &str = "How many finished jobs the jobs list shows under the ones going on now: the last few jobs, or the jobs of the last few days. Every job stays in the journal either way.";

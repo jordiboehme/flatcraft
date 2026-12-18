@@ -4498,8 +4498,8 @@ impl FlatCraftApp {
 
     /// Puts the project first in the recent list and stores it. Only the
     /// recent list (and, with `saved`, the last save folder) changes: the
-    /// file is read again first, so a preference
-    /// another FlatCraft process stored meanwhile is kept.
+    /// file is read again first, so a preference another FlatCraft process
+    /// stored meanwhile is kept.
     fn remember_recent(&mut self, path: &Path, saved: bool) {
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let now = (self.wall_clock)()
