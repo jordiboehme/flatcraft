@@ -274,6 +274,8 @@ fn entry(id: &str, document: &str, target: Target, end: JobEnd, date: &str) -> C
         language: CutLanguage::Gpgl,
         hpgl_speed: None,
         rating: None,
+        recipe: None,
+        notes: Vec::new(),
     }
 }
 

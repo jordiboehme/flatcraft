@@ -2047,6 +2047,8 @@ impl JobRunner {
             language,
             hpgl_speed,
             rating: None,
+            recipe: None,
+            notes: Vec::new(),
         };
         let mut entry = entry;
         if !job.thumbnail.is_empty() {

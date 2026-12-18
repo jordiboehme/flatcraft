@@ -3,7 +3,7 @@
 //! never sent anywhere. Above 8 MB it is compacted before the next line
 //! (see `compact`): rated cuts and the newest cuts per material stay.
 //!
-//! Five kinds of line:
+//! Nine kinds of line:
 //! - `{"kind":"cut", ...}`: a completed send ([`CutEntry`]), written by
 //!   every send that finished, from the window or from an agent;
 //! - `{"kind":"result", "record": ..., "local": ...}`: an own result
@@ -17,17 +17,29 @@
 //!   counts. A removed entry and its results leave what the log gives
 //!   ([`CutLog::removed_entries`] keeps it for the journal); the lines
 //!   stay on disk. FlatCraft 0.1.0 and 0.2.0 skip these two kinds as
-//!   damaged lines (one diagnostic each) and so show a removed job again.
+//!   damaged lines (one diagnostic each) and so show a removed job again;
+//! - `{"kind":"recipe","id":"...","name":"..."}` and
+//!   `{"kind":"recipe_removed","id":"..."}`: the person kept a job as a
+//!   recipe (or renamed it), or no longer. The later of the two lines for
+//!   an id counts, over the archives and the log ([`CutEntry::recipe`]);
+//! - `{"kind":"note","id":"...","note":"<note id>","at":"...","by":"you"|"agent","text":"..."}`
+//!   and `{"kind":"note_removed","id":"...","note":"<note id>"}`: a note on
+//!   a job ([`JournalNote`], [`CutEntry::notes`]) and its removal, which
+//!   hides the note wherever it stands. A note may name a job that has not
+//!   ended yet ([`CutLog::loose_notes`]).
 //!
-//! Lines of the old thumbs (`"kind":"outcome"`) are skipped with one
-//! diagnostic for all of them.
+//! FlatCraft 0.1.0 and 0.2.0 skip the four recipe and note kinds as
+//! damaged lines (one diagnostic each) and show the jobs without recipes
+//! and notes. Lines of the old thumbs (`"kind":"outcome"`) are skipped
+//! with one diagnostic for all of them, and so are a file's lines of a
+//! kind this version does not know, a newer FlatCraft's ([`newer_lines`]).
 //!
 //! What a compaction drops goes to the journal archives,
 //! `<config dir>/journal/archive-<year>.jsonl` ([`archive_path`]), with the
-//! same line kinds: cut lines, and superseded or removed result lines with
-//! their removal. Removal and restore lines of entries and the result
-//! lines `read` counts never leave the log, since the material tips read
-//! only the log.
+//! same line kinds: cut lines with their recipe and note lines, and
+//! superseded or removed result lines with their removal. Removal and
+//! restore lines of entries and the result lines `read` counts never leave
+//! the log, since the material tips read only the log.
 //!
 //! A line that cannot be read (a crash cut it short, a hand edit broke it)
 //! is skipped and named in [`CutLog::diagnostics`]; the rest of the log
@@ -273,6 +285,34 @@ pub struct CutEntry {
     /// never written in this line.
     #[serde(skip)]
     pub rating: Option<EntryRating>,
+    /// The recipe name when the person kept this job as a recipe: merged in
+    /// from the recipe lines when the log is read, never written in this
+    /// line.
+    #[serde(skip)]
+    pub recipe: Option<String>,
+    /// The notes, oldest first; removed ones left out. Merged in from the
+    /// note lines when the log is read, never written in this line.
+    #[serde(skip)]
+    pub notes: Vec<JournalNote>,
+}
+
+/// Who wrote a note: the person in the window, or an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteBy {
+    You,
+    Agent,
+}
+
+/// A note on a job, besides the rating note.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JournalNote {
+    /// The note's own id ([`new_id`]); a `note_removed` line names it.
+    pub note: String,
+    /// RFC 3339 UTC.
+    pub at: String,
+    pub by: NoteBy,
+    pub text: String,
 }
 
 /// One line of the log file.
@@ -297,7 +337,56 @@ enum Line {
     EntryRestored {
         id: String,
     },
+    /// The person kept the entry with this id as a recipe called `name`
+    /// (or renamed it).
+    Recipe {
+        id: String,
+        name: String,
+    },
+    /// The entry with this id is no recipe any more.
+    RecipeRemoved {
+        id: String,
+    },
+    /// A note on the entry with this id (also one that has not ended yet).
+    Note {
+        id: String,
+        #[serde(flatten)]
+        note: JournalNote,
+    },
+    /// The note `note` of the entry with this id was removed.
+    NoteRemoved {
+        id: String,
+        note: String,
+    },
 }
+
+impl Line {
+    /// The entry a recipe or note line names; `None` for other lines.
+    fn journal_entry(&self) -> Option<&str> {
+        match self {
+            Line::Recipe { id, .. }
+            | Line::RecipeRemoved { id }
+            | Line::Note { id, .. }
+            | Line::NoteRemoved { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+}
+
+/// The `kind` of every line this version reads, the old thumbs too. A line
+/// of another kind comes from a newer FlatCraft ([`newer_lines`]).
+const KNOWN_KINDS: [&str; 10] = [
+    "cut",
+    "result",
+    "result_removed",
+    "entry_removed",
+    "entry_restored",
+    "recipe",
+    "recipe_removed",
+    "note",
+    "note_removed",
+    "outcome",
+];
 
 /// The log as read: the cuts, oldest first, with their ratings, and the
 /// lines that were skipped.
@@ -319,6 +408,10 @@ pub struct CutLog {
     /// ([`crate::machines::blade_cut_m`]) count them, since the knife cut
     /// them. Nothing else reads them.
     pub removed_entries: Vec<CutEntry>,
+    /// Notes whose entry is not listed in this read: a job that has not
+    /// ended yet (or one that never wrote its entry), by entry id, oldest
+    /// first. Notes of a removed entry are not here.
+    pub loose_notes: std::collections::HashMap<String, Vec<JournalNote>>,
     /// One text per skipped line, like "cut-log.jsonl line 3: ...", with
     /// the reason in detail, for the window.
     pub diagnostics: Vec<String>,
@@ -438,8 +531,38 @@ impl CutLog {
     /// force ladder whose first run is step 0 is no such rating): the
     /// troubleshooter's "Last good cut with this material".
     pub fn last_good(&self, material_id: &str) -> Option<&CutEntry> {
+        self.last_good_where(material_id, |_| true)
+    }
+
+    /// `last_good`, but only a cut sent to the plotter preset `plotter_id`
+    /// and, when both `intent` and the entry's `cut_intent` are set, of that
+    /// cut intent. The filter runs inside the lookup, so an older cut of the
+    /// matching intent is found when the newest good cut has another one.
+    pub fn last_good_on(
+        &self,
+        material_id: &str,
+        plotter_id: &str,
+        intent: Option<CutIntent>,
+    ) -> Option<&CutEntry> {
+        self.last_good_where(material_id, |e| {
+            e.plotter_id == plotter_id
+                && match (intent, e.cut_intent) {
+                    (Some(want), Some(was)) => want == was,
+                    _ => true,
+                }
+        })
+    }
+
+    /// The newest entry of [`CutLog::last_good`]'s rule that `keep` also
+    /// takes.
+    fn last_good_where(
+        &self,
+        material_id: &str,
+        keep: impl Fn(&CutEntry) -> bool,
+    ) -> Option<&CutEntry> {
         self.entries.iter().rev().find(|e| {
             e.design_cut_with(material_id)
+                && keep(e)
                 && self.records.iter().any(|r| {
                     r.local.entry.as_deref() == Some(e.id.as_str())
                         && r.local.step == Some(0)
@@ -642,7 +765,8 @@ pub fn read(config_dir: &Path) -> CutLog {
 /// the log: the later line wins, so a removal or restore in the log beats
 /// one in an archive. A cut id read twice (in an archive and the log after
 /// a crash, or twice in archives after a retried compaction) is one entry:
-/// the copy read last. The log is read before the archives are listed, so
+/// the copy read last, and a note read twice is one. The log is read
+/// before the archives are listed, so
 /// an entry a compaction moves meanwhile is read twice, never not at all.
 /// A file that cannot be read gives a diagnostic and the others still
 /// count. Diagnostics name the file, like
@@ -699,6 +823,13 @@ struct Reader {
     old_ratings: usize,
     /// A cut id read twice is one entry, the copy read last.
     one_per_id: bool,
+    /// Each entry's recipe name by the last recipe or recipe removal line
+    /// read, `None` for a removal.
+    recipes: std::collections::HashMap<String, Option<String>>,
+    /// The note lines, in read order, with their entry ids.
+    notes: Vec<(String, JournalNote)>,
+    /// The removed notes: (entry id, note id).
+    removed_notes: std::collections::HashSet<(String, String)>,
 }
 
 impl Reader {
@@ -715,6 +846,7 @@ impl Reader {
     /// The lines of the file `label`, which count after those fed before.
     fn feed(&mut self, text: &str, label: &str) {
         let log = &mut self.log;
+        let mut newer = 0;
         for (i, line) in text.lines().enumerate() {
             let n = i + 1;
             if line.trim().is_empty() {
@@ -749,13 +881,30 @@ impl Reader {
                 Ok(Line::EntryRestored { id }) => {
                     log.removed.remove(&id);
                 }
+                // In line order over every file, so the later line wins.
+                Ok(Line::Recipe { id, name }) => {
+                    self.recipes.insert(id, Some(name));
+                }
+                Ok(Line::RecipeRemoved { id }) => {
+                    self.recipes.insert(id, None);
+                }
+                Ok(Line::Note { id, note }) => self.notes.push((id, note)),
+                Ok(Line::NoteRemoved { id, note }) => {
+                    self.removed_notes.insert((id, note));
+                }
                 Err(_) if old_rating(line) => self.old_ratings += 1,
+                Err(_) if newer_kind(line) => newer += 1,
                 Err(e) => {
                     log.diagnostics
                         .push(format!("{label} line {n} was skipped: {e}"));
                     log.plain_diagnostics.push(damaged(label, n));
                 }
             }
+        }
+        if newer > 0 {
+            let text = newer_lines(label, newer);
+            log.diagnostics.push(text.clone());
+            log.plain_diagnostics.push(text);
         }
     }
 
@@ -767,6 +916,9 @@ impl Reader {
             removed_results,
             old_ratings,
             one_per_id,
+            recipes,
+            notes,
+            removed_notes,
         } = self;
         if one_per_id {
             let mut seen = std::collections::HashSet::new();
@@ -840,6 +992,28 @@ impl Reader {
         for e in &mut log.entries {
             e.rating = ratings.get(e.id.as_str()).cloned();
         }
+        // Recipes and notes, before removed entries leave, so a removed
+        // entry's copy keeps them for Undo and Put back. A note read twice
+        // (its lines in an archive and the log after a crash) is one, where
+        // it was read first.
+        let mut seen_notes = std::collections::HashSet::new();
+        let mut notes_of: std::collections::HashMap<String, Vec<JournalNote>> = Default::default();
+        for (id, note) in notes {
+            if removed_notes.contains(&(id.clone(), note.note.clone()))
+                || !seen_notes.insert((id.clone(), note.note.clone()))
+            {
+                continue;
+            }
+            notes_of.entry(id).or_default().push(note);
+        }
+        for e in &mut log.entries {
+            e.recipe = recipes.get(&e.id).cloned().flatten();
+            e.notes = notes_of.remove(&e.id).unwrap_or_default();
+        }
+        // The notes of an entry no file lists: a job still running, or one
+        // that never wrote its entry. Those of a removed entry go nowhere.
+        notes_of.retain(|id, _| !log.removed.contains(id));
+        log.loose_notes = notes_of;
         // Removed entries leave, with their ratings merged, and so do their
         // results.
         if !log.removed.is_empty() {
@@ -860,6 +1034,27 @@ impl Reader {
 fn old_rating(line: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(line)
         .is_ok_and(|v| v.get("kind").and_then(serde_json::Value::as_str) == Some("outcome"))
+}
+
+/// A JSON object whose string `kind` this version does not know: a line
+/// of a newer FlatCraft.
+fn newer_kind(line: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line).is_ok_and(|v| {
+        v.get("kind")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|k| !KNOWN_KINDS.contains(&k))
+    })
+}
+
+/// The lines of the file `file` that a newer FlatCraft wrote, which this
+/// version skipped: one text for all of them, like
+/// "cut-log.jsonl: 3 lines from a newer FlatCraft were skipped".
+pub fn newer_lines(file: &str, n: usize) -> String {
+    if n == 1 {
+        format!("{file}: 1 line from a newer FlatCraft was skipped")
+    } else {
+        format!("{file}: {n} lines from a newer FlatCraft were skipped")
+    }
 }
 
 /// A skipped line of the file `label`, said without its content.
@@ -905,6 +1100,12 @@ fn read_tail(file: &Path) -> std::io::Result<Option<String>> {
 /// entry's date year: a result goes with the entry it names, else with its
 /// own `local.at`, else this year. If an archive cannot be written,
 /// nothing is trimmed and the error is returned.
+///
+/// The recipe and note lines of a dropped cut go with it, into its archive
+/// right after its cut line, in file order: everything that reads them
+/// reads the archives too ([`read_all`]). Those of an entry with no cut
+/// line in the log (an archived entry, a running job, a job that never
+/// logged) stay.
 ///
 /// What stays: result lines that `read` counts (also when their cut goes),
 /// the last removal or restore line of each entry (superseded ones go
@@ -1001,12 +1202,33 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
         newest: bool,
     }
     let line_bytes = |i: usize| lines[i].0.len() as u64 + 1;
+    // The recipe and note lines of each cut of the log, in file order: they
+    // go where their cut goes. Lines of an entry with no cut line here (an
+    // archived entry, a running job) stay in the log.
+    let logged: std::collections::HashSet<&str> = lines
+        .iter()
+        .filter_map(|(_, l)| match l {
+            Some(Line::Cut(e)) => Some(e.id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut attached: std::collections::HashMap<&str, Vec<usize>> = Default::default();
+    for (i, (_, line)) in lines.iter().enumerate() {
+        if let Some(id) = line.as_ref().and_then(Line::journal_entry)
+            && logged.contains(id)
+        {
+            attached.entry(id).or_default().push(i);
+        }
+    }
     let mut cuts: Vec<Cut> = Vec::new();
     for (i, (_, line)) in lines.iter().enumerate() {
         if let Some(Line::Cut(e)) = line {
+            let with = attached
+                .get(e.id.as_str())
+                .map_or(0, |a| a.iter().map(|&j| line_bytes(j)).sum::<u64>());
             cuts.push(Cut {
                 id: e.id.as_str(),
-                bytes: line_bytes(i),
+                bytes: line_bytes(i) + with,
                 rated: rated.contains(e.id.as_str()),
                 newest: false,
             });
@@ -1103,9 +1325,27 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
     for (i, (raw, line)) in lines.iter().enumerate() {
         let fate = match line {
             Some(Line::Cut(e)) if drop.contains(e.id.as_str()) => {
-                Fate::Archive(year_of(&e.date).unwrap_or_else(this_year))
+                let year = year_of(&e.date).unwrap_or_else(this_year);
+                let to = archives.entry(year).or_default();
+                to.push_str(raw);
+                to.push('\n');
+                // Its recipe and note lines right after it, in file order
+                // (a note written while the job ran stands before it).
+                for j in attached.remove(e.id.as_str()).unwrap_or_default() {
+                    to.push_str(lines[j].0);
+                    to.push('\n');
+                }
+                continue;
             }
             Some(Line::Cut(_)) => Fate::Keep,
+            // Moved with their dropped cut above.
+            Some(l) if l.journal_entry().is_some_and(|id| drop.contains(id)) => Fate::Nowhere,
+            Some(
+                Line::Recipe { .. }
+                | Line::RecipeRemoved { .. }
+                | Line::Note { .. }
+                | Line::NoteRemoved { .. },
+            ) => Fate::Keep,
             Some(Line::Result { record, local }) => {
                 if record.schema > flatcraft_materials::SCHEMA || live.contains(&i) {
                     Fate::Keep
@@ -1364,6 +1604,77 @@ pub(crate) fn append_entries_restored(config_dir: &Path, ids: &[String]) -> std:
     append_lines(config_dir, &lines)
 }
 
+/// Appends that the entry `id` is kept as the recipe `name` (also a
+/// rename). Not reachable from the command registry: only the person pins
+/// recipes.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the session's recipe and note methods (Part 10) call it"
+    )
+)]
+pub(crate) fn append_recipe(config_dir: &Path, id: &str, name: &str) -> std::io::Result<()> {
+    append_line(
+        config_dir,
+        &Line::Recipe {
+            id: id.to_string(),
+            name: name.to_string(),
+        },
+    )
+}
+
+/// Appends that the entry `id` is no recipe any more. Not reachable from
+/// the command registry.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the session's recipe and note methods (Part 10) call it"
+    )
+)]
+pub(crate) fn append_recipe_removed(config_dir: &Path, id: &str) -> std::io::Result<()> {
+    append_line(config_dir, &Line::RecipeRemoved { id: id.to_string() })
+}
+
+/// Appends a note on the entry `id`, which need not be logged yet (a job
+/// that is still running).
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the session's recipe and note methods (Part 10) call it"
+    )
+)]
+pub(crate) fn append_note(config_dir: &Path, id: &str, note: &JournalNote) -> std::io::Result<()> {
+    append_line(
+        config_dir,
+        &Line::Note {
+            id: id.to_string(),
+            note: note.clone(),
+        },
+    )
+}
+
+/// Appends the removal of the note `note` of the entry `id`. Not reachable
+/// from the command registry: only the person removes notes.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the session's recipe and note methods (Part 10) call it"
+    )
+)]
+pub(crate) fn append_note_removed(config_dir: &Path, id: &str, note: &str) -> std::io::Result<()> {
+    append_line(
+        config_dir,
+        &Line::NoteRemoved {
+            id: id.to_string(),
+            note: note.to_string(),
+        },
+    )
+}
+
 /// Whether the window asks "How did it go?" right after a send to
 /// `target`. Only a cut on a plotter: File Output cut nothing yet, and the
 /// test machine cuts nothing at all.
@@ -1433,6 +1744,8 @@ mod tests {
             language: CutLanguage::Gpgl,
             hpgl_speed: None,
             rating: None,
+            recipe: None,
+            notes: Vec::new(),
         }
     }
 
@@ -2250,5 +2563,166 @@ mod tests {
             .unwrap();
         }
         assert!(!dir.path().join(ARCHIVE_DIR).exists());
+    }
+
+    // Recipe and note lines (0.3.0).
+
+    fn a_note(note: &str, by: NoteBy, text: &str) -> JournalNote {
+        JournalNote {
+            note: note.into(),
+            at: "2026-12-18T10:00:00Z".into(),
+            by,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn the_new_lines_are_written_as_the_spec_says() {
+        let dir = tempfile::tempdir().unwrap();
+        append_recipe(dir.path(), "a", "Fox").unwrap();
+        append_recipe_removed(dir.path(), "a").unwrap();
+        append_note(dir.path(), "a", &a_note("n1", NoteBy::Agent, "Try 14")).unwrap();
+        append_note(dir.path(), "a", &a_note("n2", NoteBy::You, "Nice")).unwrap();
+        append_note_removed(dir.path(), "a", "n1").unwrap();
+        let lines: Vec<serde_json::Value> = log_lines(dir.path())
+            .iter()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                serde_json::json!({"kind":"recipe","id":"a","name":"Fox"}),
+                serde_json::json!({"kind":"recipe_removed","id":"a"}),
+                serde_json::json!({"kind":"note","id":"a","note":"n1","at":"2026-12-18T10:00:00Z","by":"agent","text":"Try 14"}),
+                serde_json::json!({"kind":"note","id":"a","note":"n2","at":"2026-12-18T10:00:00Z","by":"you","text":"Nice"}),
+                serde_json::json!({"kind":"note_removed","id":"a","note":"n1"}),
+            ]
+        );
+        // The cut line never carries them.
+        let mut e = entry("a", "felt", 1);
+        e.recipe = Some("Fox".into());
+        e.notes = vec![a_note("n1", NoteBy::You, "x")];
+        let v = serde_json::to_value(&e).unwrap();
+        assert!(v.get("recipe").is_none() && v.get("notes").is_none(), "{v}");
+    }
+
+    #[test]
+    fn a_note_whose_job_never_logs_stays_loose() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = new_id();
+        let n = a_note("n1", NoteBy::You, "Watch the corners");
+        append_note(dir.path(), &id, &n).unwrap();
+        append(dir.path(), &entry("other", "felt", 1)).unwrap();
+        // A loose note's removal hides it too.
+        append_note(dir.path(), &id, &a_note("n2", NoteBy::You, "gone")).unwrap();
+        append_note_removed(dir.path(), &id, "n2").unwrap();
+        for log in [read(dir.path()), read_all(dir.path())] {
+            assert!(log.entries.iter().all(|e| e.id != id && e.notes.is_empty()));
+            assert_eq!(log.loose_notes.get(&id), Some(&vec![n.clone()]));
+            assert_eq!(log.loose_notes.len(), 1);
+        }
+        // A compaction leaves the line in the log.
+        let note_line = log_lines(dir.path())[0].clone();
+        let mut old = vec![note_line.clone()];
+        old.extend(cuts("u", 4500, "adhesive-vinyl-permanent", 2000, Y2026));
+        write_raw(dir.path(), &old);
+        append(dir.path(), &now_line()).unwrap();
+        assert!(!archived(dir.path(), 2026).is_empty(), "it compacted");
+        assert!(log_lines(dir.path()).contains(&note_line));
+        assert!(!archived(dir.path(), 2026).contains(&note_line));
+        assert_eq!(read_all(dir.path()).loose_notes.get(&id), Some(&vec![n]));
+    }
+
+    fn line(l: Line) -> String {
+        serde_json::to_string(&l).unwrap()
+    }
+
+    #[test]
+    fn a_recipe_moves_with_its_entry_into_the_archive() {
+        // A note written while the job ran stands before its cut line.
+        let early = line(Line::Note {
+            id: "a".into(),
+            note: a_note("n0", NoteBy::Agent, "running"),
+        });
+        let recipe = line(Line::Recipe {
+            id: "a".into(),
+            name: "Felt fox".into(),
+        });
+        let gone = line(Line::RecipeRemoved { id: "a".into() });
+        let again = line(Line::Recipe {
+            id: "a".into(),
+            name: "Felt fox 2".into(),
+        });
+        let note = line(Line::Note {
+            id: "a".into(),
+            note: a_note("n1", NoteBy::You, "kept"),
+        });
+        let removed = line(Line::NoteRemoved {
+            id: "a".into(),
+            note: "n0".into(),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut old = vec![early.clone(), cut_at("a", "felt", 10, Y2025)];
+        old.extend(cuts("f", 300, "felt", 10_000, Y2026));
+        old.extend([
+            recipe.clone(),
+            gone.clone(),
+            again.clone(),
+            note.clone(),
+            removed.clone(),
+        ]);
+        old.extend(cuts("g", 700, "felt", 10_000, Y2026));
+        write_raw(dir.path(), &old);
+        let before = read_all(dir.path());
+        append(dir.path(), &now_line()).unwrap();
+        let a25 = archived(dir.path(), 2025);
+        assert_eq!(
+            a25,
+            vec![
+                cut_at("a", "felt", 10, Y2025),
+                early.clone(),
+                recipe.clone(),
+                gone.clone(),
+                again.clone(),
+                note.clone(),
+                removed.clone(),
+            ],
+            "after the cut line, in file order"
+        );
+        let log = log_lines(dir.path());
+        for l in [&early, &recipe, &gone, &again, &note, &removed] {
+            assert!(!log.contains(l), "{l} is still in the log");
+        }
+        let after = read_all(dir.path());
+        let a = after.get("a").unwrap();
+        assert_eq!(a.recipe.as_deref(), Some("Felt fox 2"));
+        assert_eq!(a.notes, vec![a_note("n1", NoteBy::You, "kept")]);
+        assert_eq!(before.get("a").unwrap().notes, a.notes);
+        assert!(after.loose_notes.is_empty());
+    }
+
+    #[test]
+    fn a_note_of_an_archived_entry_stays_in_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = line(Line::Note {
+            id: "gone".into(),
+            note: a_note("n1", NoteBy::You, "from the archive"),
+        });
+        let recipe = line(Line::Recipe {
+            id: "gone".into(),
+            name: "Old one".into(),
+        });
+        let mut old = vec![note.clone(), recipe.clone()];
+        old.extend(cuts("u", 4500, "adhesive-vinyl-permanent", 2000, Y2026));
+        write_raw(dir.path(), &old);
+        append(dir.path(), &now_line()).unwrap();
+        assert!(!archived(dir.path(), 2026).is_empty(), "it compacted");
+        let log = log_lines(dir.path());
+        assert!(log.contains(&note) && log.contains(&recipe));
+        assert!(
+            archived(dir.path(), 2026)
+                .iter()
+                .all(|l| *l != note && *l != recipe)
+        );
     }
 }

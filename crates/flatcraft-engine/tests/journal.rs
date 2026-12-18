@@ -207,6 +207,102 @@ fn read_all_reads_a_log_above_the_read_cap() {
     assert!(cutlog::read(dir.path()).get("l0").is_none());
 }
 
+fn recipe_line(id: &str, name: &str) -> String {
+    json!({ "kind": "recipe", "id": id, "name": name }).to_string()
+}
+
+fn recipe_removed_line(id: &str) -> String {
+    json!({ "kind": "recipe_removed", "id": id }).to_string()
+}
+
+fn note_line(id: &str, note: &str, text: &str) -> String {
+    json!({
+        "kind": "note", "id": id, "note": note, "at": "2026-12-18T10:00:00Z",
+        "by": "you", "text": text,
+    })
+    .to_string()
+}
+
+fn note_removed_line(id: &str, note: &str) -> String {
+    json!({ "kind": "note_removed", "id": id, "note": note }).to_string()
+}
+
+#[test]
+fn a_rename_in_the_log_beats_the_archived_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    write_archive(
+        dir.path(),
+        2026,
+        &[cut_line("a", D2026, VINYL), recipe_line("a", "Old")],
+    );
+    write_log(dir.path(), &[recipe_line("a", "New")]);
+    let log = read_all(dir.path());
+    assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+    assert_eq!(log.get("a").unwrap().recipe.as_deref(), Some("New"));
+
+    let dir = tempfile::tempdir().unwrap();
+    write_archive(
+        dir.path(),
+        2026,
+        &[cut_line("a", D2026, VINYL), recipe_line("a", "Old")],
+    );
+    write_log(dir.path(), &[recipe_removed_line("a")]);
+    let log = read_all(dir.path());
+    assert_eq!(log.get("a").unwrap().recipe, None);
+}
+
+#[test]
+fn archived_notes_count_and_a_note_read_twice_is_one() {
+    let dir = tempfile::tempdir().unwrap();
+    // A crash between the archive write and the log rewrite left the
+    // entry's lines in both files.
+    let lines = [
+        cut_line("a", D2026, VINYL),
+        note_line("a", "n1", "one"),
+        note_line("a", "n2", "two"),
+    ];
+    write_archive(dir.path(), 2026, &lines);
+    let mut log_lines = lines.to_vec();
+    log_lines.push(note_removed_line("a", "n2"));
+    log_lines.push(note_line("a", "n3", "three"));
+    write_log(dir.path(), &log_lines);
+    let log = read_all(dir.path());
+    assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+    let texts: Vec<&str> = log
+        .get("a")
+        .unwrap()
+        .notes
+        .iter()
+        .map(|n| n.text.as_str())
+        .collect();
+    assert_eq!(texts, ["one", "three"]);
+}
+
+#[test]
+fn an_archive_line_of_a_newer_version_names_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let sticker = json!({ "kind": "sticker", "id": "a" }).to_string();
+    write_archive(
+        dir.path(),
+        2025,
+        &[
+            cut_line("a", D2025, VINYL),
+            sticker.clone(),
+            sticker.clone(),
+        ],
+    );
+    write_log(dir.path(), &[cut_line("c", D2026, VINYL), sticker]);
+    let log = read_all(dir.path());
+    assert_eq!(ids(&log), ["a", "c"]);
+    assert_eq!(
+        log.plain_diagnostics,
+        [
+            "journal/archive-2025.jsonl: 2 lines from a newer FlatCraft were skipped",
+            "cut-log.jsonl: 1 line from a newer FlatCraft was skipped",
+        ]
+    );
+}
+
 #[test]
 fn a_damaged_archive_line_names_its_file() {
     let dir = tempfile::tempdir().unwrap();

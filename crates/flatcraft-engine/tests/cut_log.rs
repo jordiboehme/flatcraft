@@ -293,6 +293,12 @@ fn cut_logs_of_0_1_0_and_0_2_0_load_unchanged() {
             .iter()
             .all(|e| e.language == CutLanguage::Gpgl && e.hpgl_speed.is_none())
     );
+    assert!(
+        log.entries
+            .iter()
+            .all(|e| e.recipe.is_none() && e.notes.is_empty())
+    );
+    assert!(log.loose_notes.is_empty());
 }
 
 /// Ruling X3: a cut line without "language" and "hpgl_speed" (0.1.0,
@@ -610,7 +616,8 @@ fn agents_see_damaged_lines_without_their_content() {
         h["diagnostics"],
         json!([
             "cut-log.jsonl line 2 was skipped (damaged)",
-            "cut-log.jsonl line 3 was skipped (damaged)"
+            // A kind this version does not know: a newer FlatCraft's line.
+            "cut-log.jsonl: 1 line from a newer FlatCraft was skipped"
         ])
     );
     // The window keeps the detailed reasons.
@@ -1385,4 +1392,321 @@ fn removing_or_restoring_no_entries_writes_nothing() {
     s.remove_cut_entries(&[]).unwrap();
     s.restore_cut_entries(&[]).unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+}
+
+// Recipe and note lines (0.3.0).
+
+/// A line of the kind `kind` with the fields of `rest`.
+fn kind_line(kind: &str, rest: Value) -> String {
+    let mut v = rest;
+    v["kind"] = json!(kind);
+    v.to_string()
+}
+
+fn recipe(id: &str, name: &str) -> String {
+    kind_line("recipe", json!({ "id": id, "name": name }))
+}
+
+fn recipe_removed(id: &str) -> String {
+    kind_line("recipe_removed", json!({ "id": id }))
+}
+
+fn note(id: &str, note: &str, by: &str, text: &str) -> String {
+    kind_line(
+        "note",
+        json!({ "id": id, "note": note, "at": "2026-12-18T10:00:00Z", "by": by, "text": text }),
+    )
+}
+
+fn note_removed(id: &str, note: &str) -> String {
+    kind_line("note_removed", json!({ "id": id, "note": note }))
+}
+
+fn write_text_lines(dir: &tempfile::TempDir, lines: &[String]) {
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(dir.path().join(cutlog::FILE), text).unwrap();
+}
+
+const ID_0_1_0: &str = "c-0001";
+const ID_0_2_0: &str = "c-0002";
+
+#[test]
+fn the_0_1_0_and_0_2_0_shapes_load_next_to_every_new_line_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    write_text_lines(
+        &dir,
+        &[
+            LINE_0_1_0.to_string(),
+            LINE_0_2_0.to_string(),
+            recipe(ID_0_1_0, "Fox"),
+            recipe_removed(ID_0_1_0),
+            recipe(ID_0_1_0, "Fox again"),
+            note(ID_0_2_0, "n1", "you", "Slow down on the curves"),
+            note(ID_0_2_0, "n2", "agent", "Try force 14"),
+            note_removed(ID_0_2_0, "n2"),
+        ],
+    );
+    let log = cutlog::read(dir.path());
+    assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+    assert_eq!(log.entries.len(), 2);
+    assert_eq!(
+        log.get(ID_0_1_0).unwrap().recipe.as_deref(),
+        Some("Fox again")
+    );
+    assert!(log.get(ID_0_1_0).unwrap().notes.is_empty());
+    assert_eq!(log.get(ID_0_2_0).unwrap().recipe, None);
+    let notes = &log.get(ID_0_2_0).unwrap().notes;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].note, "n1");
+    assert_eq!(notes[0].by, cutlog::NoteBy::You);
+    assert_eq!(notes[0].text, "Slow down on the curves");
+    assert_eq!(notes[0].at, "2026-12-18T10:00:00Z");
+    assert!(log.loose_notes.is_empty());
+    // The written cut fields are as before.
+    assert_eq!(log.entries[0].end, Some(JobEnd::Done));
+    assert_eq!(log.entries[1].end, Some(JobEnd::Stopped));
+}
+
+#[test]
+fn the_later_recipe_line_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    write_text_lines(
+        &dir,
+        &[
+            LINE_0_1_0.to_string(),
+            recipe(ID_0_1_0, "A"),
+            recipe_removed(ID_0_1_0),
+            recipe(ID_0_1_0, "B"),
+        ],
+    );
+    let log = cutlog::read(dir.path());
+    assert_eq!(log.get(ID_0_1_0).unwrap().recipe.as_deref(), Some("B"));
+
+    let dir = tempfile::tempdir().unwrap();
+    write_text_lines(
+        &dir,
+        &[
+            LINE_0_1_0.to_string(),
+            recipe(ID_0_1_0, "A"),
+            recipe_removed(ID_0_1_0),
+        ],
+    );
+    let log = cutlog::read(dir.path());
+    assert_eq!(log.get(ID_0_1_0).unwrap().recipe, None);
+    // A recipe of an entry this read does not list is ignored.
+    let dir = tempfile::tempdir().unwrap();
+    write_text_lines(
+        &dir,
+        &[LINE_0_1_0.to_string(), recipe("elsewhere", "Ghost")],
+    );
+    let log = cutlog::read(dir.path());
+    assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+    assert_eq!(log.entries.len(), 1);
+    assert_eq!(log.entries[0].recipe, None);
+}
+
+#[test]
+fn a_removed_note_is_left_out_and_the_others_stay_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    write_text_lines(
+        &dir,
+        &[
+            LINE_0_1_0.to_string(),
+            note(ID_0_1_0, "n1", "you", "one"),
+            // A removal hides its note wherever it stands.
+            note_removed(ID_0_1_0, "n3"),
+            note(ID_0_1_0, "n2", "agent", "two"),
+            note(ID_0_1_0, "n3", "you", "three"),
+            note(ID_0_1_0, "n4", "you", "four"),
+        ],
+    );
+    let log = cutlog::read(dir.path());
+    let texts: Vec<&str> = log
+        .get(ID_0_1_0)
+        .unwrap()
+        .notes
+        .iter()
+        .map(|n| n.text.as_str())
+        .collect();
+    assert_eq!(texts, ["one", "two", "four"]);
+    assert_eq!(
+        log.get(ID_0_1_0).unwrap().notes[1].by,
+        cutlog::NoteBy::Agent
+    );
+}
+
+#[test]
+fn a_removed_entry_hides_its_recipe_and_notes_until_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = ready(&dir);
+    run(&mut s, "job.send", json!({}));
+    run(&mut s, "job.send", json!({}));
+    let id = s.cut_log().entries[0].id.clone();
+    let mut text = log_text(&dir);
+    for l in [recipe(&id, "Square"), note(&id, "n1", "you", "Nice")] {
+        text.push_str(&l);
+        text.push('\n');
+    }
+    std::fs::write(dir.path().join(cutlog::FILE), text).unwrap();
+    assert_eq!(
+        s.cut_log().get(&id).unwrap().recipe.as_deref(),
+        Some("Square")
+    );
+    s.remove_cut_entries(std::slice::from_ref(&id)).unwrap();
+    let log = s.cut_log();
+    assert!(log.get(&id).is_none());
+    assert!(
+        log.entries
+            .iter()
+            .all(|e| e.recipe.is_none() && e.notes.is_empty())
+    );
+    assert!(log.loose_notes.is_empty(), "{:?}", log.loose_notes);
+    // Its copy in the removed list keeps them, for Undo and Put back.
+    assert_eq!(log.removed_entries[0].recipe.as_deref(), Some("Square"));
+    assert_eq!(log.removed_entries[0].notes.len(), 1);
+    s.restore_cut_entries(std::slice::from_ref(&id)).unwrap();
+    let log = s.cut_log();
+    let e = log.get(&id).unwrap();
+    assert_eq!(e.recipe.as_deref(), Some("Square"));
+    assert_eq!(e.notes.len(), 1);
+    assert_eq!(e.notes[0].text, "Nice");
+}
+
+#[test]
+fn unknown_kinds_are_skipped_with_one_diagnostic() {
+    let dir = tempfile::tempdir().unwrap();
+    let sticker = r#"{"kind":"sticker","id":"x"}"#.to_string();
+    write_text_lines(
+        &dir,
+        &[
+            LINE_0_1_0.to_string(),
+            sticker.clone(),
+            sticker.clone(),
+            sticker,
+            LINE_0_2_0.to_string(),
+        ],
+    );
+    let log = cutlog::read(dir.path());
+    assert_eq!(log.entries.len(), 2);
+    assert_eq!(
+        log.plain_diagnostics,
+        vec!["cut-log.jsonl: 3 lines from a newer FlatCraft were skipped".to_string()]
+    );
+    assert_eq!(log.diagnostics, log.plain_diagnostics);
+    // A known kind with a broken shape is still a damaged line.
+    let dir = tempfile::tempdir().unwrap();
+    write_text_lines(
+        &dir,
+        &[
+            LINE_0_1_0.to_string(),
+            r#"{"kind":"sticker"}"#.to_string(),
+            r#"{"kind":"recipe","id":"c-0001"}"#.to_string(),
+        ],
+    );
+    let log = cutlog::read(dir.path());
+    assert_eq!(
+        log.plain_diagnostics,
+        vec![
+            "cut-log.jsonl line 3 was skipped (damaged)".to_string(),
+            "cut-log.jsonl: 1 line from a newer FlatCraft was skipped".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn newer_lines_says_one_or_many() {
+    assert_eq!(
+        cutlog::newer_lines("cut-log.jsonl", 1),
+        "cut-log.jsonl: 1 line from a newer FlatCraft was skipped"
+    );
+    assert_eq!(
+        cutlog::newer_lines("journal/archive-2025.jsonl", 2),
+        "journal/archive-2025.jsonl: 2 lines from a newer FlatCraft were skipped"
+    );
+}
+
+/// A felt cut `id` on the plotter `plotter` with the cut intent `intent`,
+/// sent at `date`, and a worked result of its step 0.
+fn worked_felt(id: &str, plotter: &str, intent: Option<&str>, date: &str) -> [String; 2] {
+    let mut cut: Value = serde_json::from_str(LINE_0_1_0).unwrap();
+    cut["id"] = json!(id);
+    cut["date"] = json!(date);
+    cut["material_id"] = json!("felt");
+    cut["plotter_id"] = json!(plotter);
+    match intent {
+        Some(i) => cut["cut_intent"] = json!(i),
+        None => {
+            cut.as_object_mut().unwrap().remove("cut_intent");
+        }
+    }
+    let mut result = result_line(&format!("r-{id}"), Some(id), Some(0), 12);
+    result["local"]["material"] = json!("felt");
+    [cut.to_string(), result.to_string()]
+}
+
+#[test]
+fn last_good_on_needs_the_same_plotter() {
+    let dir = tempfile::tempdir().unwrap();
+    write_text_lines(
+        &dir,
+        &worked_felt("a", "cameo-2", Some("kiss"), "2026-12-01T10:00:00Z"),
+    );
+    let log = cutlog::read(dir.path());
+    assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+    assert_eq!(log.last_good("felt").unwrap().id, "a");
+    assert_eq!(log.last_good_on("felt", "cameo-2", None).unwrap().id, "a");
+    assert!(log.last_good_on("felt", "cameo-4", None).is_none());
+    assert!(log.last_good_on("vinyl", "cameo-2", None).is_none());
+}
+
+#[test]
+fn last_good_on_matches_the_cut_intent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lines = Vec::new();
+    lines.extend(worked_felt(
+        "kiss",
+        "cameo-2",
+        Some("kiss"),
+        "2026-12-01T10:00:00Z",
+    ));
+    lines.extend(worked_felt(
+        "through",
+        "cameo-2",
+        Some("through"),
+        "2026-12-02T10:00:00Z",
+    ));
+    write_text_lines(&dir, &lines);
+    let log = cutlog::read(dir.path());
+    assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+    let on = |intent| {
+        log.last_good_on("felt", "cameo-2", intent)
+            .map(|e| e.id.clone())
+    };
+    assert_eq!(on(Some(CutIntent::Kiss)).as_deref(), Some("kiss"));
+    assert_eq!(on(Some(CutIntent::Through)).as_deref(), Some("through"));
+    assert_eq!(on(None).as_deref(), Some("through"));
+
+    // An entry without a cut intent matches any intent.
+    let dir = tempfile::tempdir().unwrap();
+    let mut lines = Vec::new();
+    lines.extend(worked_felt(
+        "kiss",
+        "cameo-2",
+        Some("kiss"),
+        "2026-12-01T10:00:00Z",
+    ));
+    lines.extend(worked_felt(
+        "plain",
+        "cameo-2",
+        None,
+        "2026-12-02T10:00:00Z",
+    ));
+    write_text_lines(&dir, &lines);
+    let log = cutlog::read(dir.path());
+    let on = |intent| {
+        log.last_good_on("felt", "cameo-2", intent)
+            .map(|e| e.id.clone())
+    };
+    assert_eq!(on(Some(CutIntent::Through)).as_deref(), Some("plain"));
+    assert_eq!(on(Some(CutIntent::Kiss)).as_deref(), Some("plain"));
 }

@@ -851,6 +851,8 @@ fn logged_cut(id: &MachineId, date: &str) -> flatcraft_engine::cutlog::CutEntry 
         language: flatcraft_engine::cutlog::CutLanguage::Gpgl,
         hpgl_speed: None,
         rating: None,
+        recipe: None,
+        notes: Vec::new(),
     }
 }
 
