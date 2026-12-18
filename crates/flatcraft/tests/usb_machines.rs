@@ -1931,6 +1931,50 @@ fn a_step_of_two_says_the_plotter_has_this_step() {
     assert!(!end.is_active(), "{end:?}");
 }
 
+/// A job of two steps: once the plotter said step 1 is done and the
+/// person started step 2, step 2 goes out, and FlatCraft no longer
+/// watches a plotter cut. "Quit FlatCraft?"
+/// then says a running cut stops, not that the plotter cuts on.
+#[test]
+fn the_next_step_being_sent_is_no_watch() {
+    use flatcraft_engine::jobs::JobPhase;
+    let (_dir, bus, s, h, _clock, machine) = scripted_usb(&["0", "1", "0", "0", "1", "0"]);
+    second_step(&s);
+    let (inside, go) = hold_writes(&bus);
+    let id = started(&s, &machine);
+    until_phase(&s, id, &inside, &go, JobPhase::Cutting);
+    assert!(app(&h).watching_a_plotter(), "step 1 is being cut");
+    // Step 1 ends; step 2 waits for its start check.
+    go.send(()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !matches!(runner(&s).get(id).unwrap().state, JobState::Waiting(_)) {
+        assert!(std::time::Instant::now() < deadline, "step 2 never waited");
+        if inside.recv_timeout(Duration::from_millis(20)).is_ok() {
+            go.send(()).unwrap();
+        }
+    }
+    assert!(!app(&h).watching_a_plotter(), "step 2 waits for the person");
+    runner(&s).start(id, Origin::User, false).unwrap();
+    // The phase goes back to Sending only when a step starts: step 2.
+    until_phase(&s, id, &inside, &go, JobPhase::Sending);
+    assert!(
+        matches!(
+            runner(&s).get(id).unwrap().state,
+            JobState::Running { step: 1, .. }
+        ),
+        "{:?}",
+        runner(&s).get(id).unwrap().state
+    );
+    assert!(!app(&h).watching_a_plotter(), "step 2 is being sent");
+    // Step 2 is cut again: watched.
+    go.send(()).unwrap();
+    until_phase(&s, id, &inside, &go, JobPhase::Cutting);
+    assert!(app(&h).watching_a_plotter(), "step 2 is being cut");
+    drop(go);
+    assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
+    assert!(!app(&h).watching_a_plotter(), "the job is over");
+}
+
 #[test]
 fn an_eject_mark_counts_as_waiting_for_you() {
     use flatcraft_engine::machines::EjectReason;
