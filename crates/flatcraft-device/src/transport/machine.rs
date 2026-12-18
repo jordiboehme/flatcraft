@@ -25,6 +25,11 @@ const STATUS_QUESTION: &[u8] = &[0x1b, 0x05];
 /// The end of a reply, kept in the byte log as the plotter sent it.
 const ETX: u8 = 0x03;
 
+/// The longest single sleep of a `Wait` step. A wait is slept in pieces of
+/// at most this, with a checkpoint before each piece after the first, so a
+/// stop during a long wait (the watch after `H`) ends it within one piece.
+pub const WAIT_SLICE: Duration = Duration::from_millis(100);
+
 /// Lets time pass for a `Wait` step.
 pub type Sleeper = Box<dyn FnMut(Duration) + Send>;
 
@@ -151,32 +156,44 @@ fn drain_failure(e: &LinkError) -> String {
     }
 }
 
-/// A reset error whose text ends with exactly one period.
-fn needs_reset(why: &str) -> TransportError {
+/// `why` as text that ends with exactly one period.
+fn sentence(why: &str) -> String {
     let why = why.trim();
-    let why = if why.ends_with(['.', '!', '?']) {
+    if why.ends_with(['.', '!', '?']) {
         why.to_string()
     } else {
         format!("{why}.")
-    };
-    TransportError::NeedsReset(why)
+    }
+}
+
+/// A reset error whose text ends with exactly one period.
+fn needs_reset(why: &str) -> TransportError {
+    TransportError::NeedsReset(sentence(why))
 }
 
 /// R15: the error for the driver's refusal. A stop with nothing in the
-/// plotter is a plain stop (Jordi, 2026-12-14). `failure` is why this loop saw
-/// the link fail, when it did; it words a reset better than the driver can.
-/// `plain` is this loop's text when the status question was never written
-/// (R19, R20); it is shown alone, not the driver's "could not be reached".
+/// plotter is a plain stop (Jordi, 2026-12-14). `reset` and `eject` are the
+/// driver's `needs_reset()` and `needs_eject()` (driving.md section 8); a
+/// reset wins should both be set. `failure` is why this loop saw the link
+/// fail, when it did; it words a reset or an Eject better than the driver
+/// can. `plain` is this loop's text when the status question was never
+/// written (R19, R20); it is shown alone, not the driver's "could not be
+/// reached".
 fn refused(
     r: Refusal,
     reset: bool,
+    eject: bool,
     failure: Option<String>,
     plain: Option<String>,
 ) -> TransportError {
     match r {
         Refusal::Stopped if reset => TransportError::Stopped,
+        Refusal::Stopped if eject => TransportError::StoppedBeforeHome,
         Refusal::Stopped => TransportError::StoppedNothingSent,
         Refusal::Failed(text) if reset => needs_reset(&failure.unwrap_or(text)),
+        Refusal::Failed(text) if eject => {
+            TransportError::NeedsEject(sentence(&failure.or(plain).unwrap_or(text)))
+        }
         Refusal::Failed(text) => TransportError::Refused(plain.unwrap_or(text)),
         Refusal::NotReady(text) => TransportError::Refused(text),
         Refusal::NoMedia => TransportError::Refused(NO_MEDIA.into()),
@@ -196,6 +213,11 @@ fn refused(
 ///   job without the question (R19).
 /// - A failed write or read is reported with `link_failed` before anything
 ///   else.
+/// - A `Wait` is slept in pieces of at most [`WAIT_SLICE`], with a
+///   checkpoint before each piece after the first: a stop ends the wait
+///   there and goes to the driver.
+/// - Each time the driver's `end_watch()` changes to a new value, the
+///   control hears it through [`RunControl::watching`].
 /// - After a stop or a failed write or read, no call reaches the link
 ///   again, and only `Done`, `CancelledAtPlotter` or `Refused` may follow.
 fn drive(
@@ -213,12 +235,21 @@ fn drive(
     // The drain failed or never got quiet, so the status question was not
     // written (R19, R20): the text shown when no reset is needed.
     let mut plain: Option<String> = None;
+    // The last end_watch() the control heard of.
+    let mut watched = None;
     loop {
         if !stopped && failure.is_none() && ctl.checkpoint() == Checkpoint::Stop {
             driver.stop();
             stopped = true;
         }
         let step = driver.next();
+        let watch = driver.end_watch();
+        if watch != watched {
+            watched = watch;
+            if let Some(w) = watch {
+                ctl.watching(w);
+            }
+        }
         if (stopped || failure.is_some())
             && !matches!(
                 step,
@@ -298,7 +329,21 @@ fn drive(
                     }
                 }
             }
-            Step::Wait(d) => sleep(d),
+            Step::Wait(d) => {
+                let mut left = d;
+                let mut first = true;
+                while !left.is_zero() {
+                    if !first && ctl.checkpoint() == Checkpoint::Stop {
+                        driver.stop();
+                        stopped = true;
+                        break;
+                    }
+                    first = false;
+                    let piece = left.min(WAIT_SLICE);
+                    sleep(piece);
+                    left -= piece;
+                }
+            }
             Step::Done => {
                 return Ok(SendReport {
                     files: vec![],
@@ -306,13 +351,10 @@ fn drive(
                     end_confirmed: driver.end_confirmed(),
                 });
             }
-            // Until the engine knows the Eject mark (Part 1 Task 3), a cancel at
-            // the plotter and an Eject mark stay on the safe side: they keep
-            // the power-cycle mark.
-            Step::CancelledAtPlotter => return Err(TransportError::Stopped),
+            Step::CancelledAtPlotter => return Err(TransportError::CancelledAtPlotter),
             Step::Refused(r) => {
-                let reset = driver.needs_reset() || driver.needs_eject();
-                return Err(refused(r, reset, failure, plain));
+                let (reset, eject) = (driver.needs_reset(), driver.needs_eject());
+                return Err(refused(r, reset, eject, failure, plain));
             }
         }
     }
@@ -442,6 +484,51 @@ mod tests {
         let e = run(Step::Write(b"H\x03".to_vec()), &mut link, &mut StopNow);
         assert_eq!(link.calls, 0);
         assert_eq!(e, TransportError::NeedsReset(LOOP_GUARD.into()));
+    }
+
+    #[test]
+    fn refusals_map_per_reset_and_eject() {
+        use TransportError as E;
+        let f = || Refusal::Failed("driver text".into());
+        let why = || Some("Link failed".to_string());
+        let plain = || Some("Plain text.".to_string());
+        assert_eq!(
+            refused(Refusal::Stopped, true, false, None, None),
+            E::Stopped
+        );
+        assert_eq!(
+            refused(Refusal::Stopped, false, true, None, None),
+            E::StoppedBeforeHome
+        );
+        assert_eq!(
+            refused(Refusal::Stopped, false, false, None, None),
+            E::StoppedNothingSent
+        );
+        assert_eq!(
+            refused(f(), true, false, why(), None),
+            E::NeedsReset("Link failed.".into())
+        );
+        // Eject: the failure, else the plain text, else the driver's.
+        assert_eq!(
+            refused(f(), false, true, why(), plain()),
+            E::NeedsEject("Link failed.".into())
+        );
+        assert_eq!(
+            refused(f(), false, true, None, plain()),
+            E::NeedsEject("Plain text.".into())
+        );
+        assert_eq!(
+            refused(f(), false, true, None, None),
+            E::NeedsEject("driver text.".into())
+        );
+        assert_eq!(
+            refused(f(), false, false, why(), plain()),
+            E::Refused("Plain text.".into())
+        );
+        assert_eq!(
+            refused(f(), false, false, None, None),
+            E::Refused("driver text".into())
+        );
     }
 
     #[test]

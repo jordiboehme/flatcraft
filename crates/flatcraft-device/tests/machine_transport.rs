@@ -5,10 +5,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use flatcraft_device::driver::{END_POLL, EndWatch};
 use flatcraft_device::gpgl::{CheckedJob, EmittedJob};
 use flatcraft_device::link::fake::{FakeEvent, FakeLog, FakePlotter};
 use flatcraft_device::link::{Link, LinkError, LinkInfo};
 use flatcraft_device::transport::MachineTransport;
+use flatcraft_device::transport::machine::WAIT_SLICE;
 use flatcraft_device::{
     ByteLog, Checkpoint, Dir, GpglDialect, RunControl, Transport, TransportError,
 };
@@ -73,25 +75,33 @@ struct Rig {
     log: FakeLog,
     calls: Arc<Mutex<Vec<&'static str>>>,
     slept: Arc<Mutex<Duration>>,
+    /// Every single sleep, in order.
+    pieces: Arc<Mutex<Vec<Duration>>>,
 }
 
 fn rig(fake: FakePlotter, log: FakeLog) -> Rig {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let slept = Arc::new(Mutex::new(Duration::ZERO));
     let sum = slept.clone();
+    let pieces = Arc::new(Mutex::new(Vec::new()));
+    let each = pieces.clone();
     let link = Counted {
         inner: fake,
         calls: calls.clone(),
     };
     let transport = MachineTransport::with_sleeper(
         Box::new(link),
-        Box::new(move |d| *sum.lock().unwrap() += d),
+        Box::new(move |d| {
+            *sum.lock().unwrap() += d;
+            each.lock().unwrap().push(d);
+        }),
     );
     Rig {
         transport,
         log,
         calls,
         slept,
+        pieces,
     }
 }
 
@@ -105,6 +115,8 @@ fn fake(script: Vec<FakeEvent>) -> Rig {
 struct Ctl {
     progress: Vec<f64>,
     checkpoints: usize,
+    /// Every change of the watch after `H`.
+    watched: Vec<EndWatch>,
     /// The checkpoint (counted from 1) that answers Stop, and every later one.
     stop_at: Option<usize>,
 }
@@ -128,6 +140,9 @@ impl RunControl for Ctl {
             Some(n) if self.checkpoints >= n => Checkpoint::Stop,
             _ => Checkpoint::Go,
         }
+    }
+    fn watching(&mut self, w: EndWatch) {
+        self.watched.push(w);
     }
 }
 
@@ -323,7 +338,9 @@ fn a_checkpoint_never_splits_a_command() {
     let mut r = rig(fake.with_max_write(64), log);
     let mut ctl = Ctl::stop_at(5000);
     let e = send(&mut r, &job, &mut ByteLog::new(), &mut ctl).unwrap_err();
-    assert_eq!(e, TransportError::Stopped);
+    // Cameo 1/2, every write whole: the plotter holds part of the job, so
+    // Eject, not a reset.
+    assert_eq!(e, TransportError::StoppedBeforeHome);
     let writes = r.log.writes();
     assert_eq!(writes.len(), 4999);
     for w in &writes {
@@ -544,8 +561,8 @@ fn a_failed_write_is_logged_only_when_bytes_may_have_left() {
     let mut bytes = ByteLog::new();
     let e = send(&mut r, &job, &mut bytes, &mut Ctl::default()).unwrap_err();
     assert!(
-        matches!(e, TransportError::NeedsReset(_)),
-        "job bytes went out before: {e:?}"
+        matches!(e, TransportError::NeedsEject(_)),
+        "job bytes went out before, every write whole: {e:?}"
     );
     assert_eq!(
         outs(&bytes).len(),
@@ -901,4 +918,107 @@ fn a_stop_before_any_job_byte_needs_no_reset() {
     let mut r = fake(vec![FakeEvent::status("0"), FakeEvent::status("0")]);
     let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::stop_at(3)).unwrap_err();
     assert_eq!(e, TransportError::Stopped);
+}
+
+#[test]
+fn a_cancel_on_the_touchscreen_is_cancelled_at_plotter() {
+    // Cameo 1/2: cutting, paused, cancelled, ready.
+    let job = c12_job(3);
+    let mut r = fake(
+        ["0", "1", "3", "4", "0"]
+            .into_iter()
+            .map(FakeEvent::status)
+            .collect(),
+    );
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::default()).unwrap_err();
+    assert_eq!(e, TransportError::CancelledAtPlotter);
+    assert_eq!(e.to_string(), "The job was cancelled on the plotter.");
+    // Three waits of END_POLL between the four watch questions, each slept
+    // in pieces of WAIT_SLICE.
+    assert_eq!(*r.slept.lock().unwrap(), END_POLL * 3);
+    assert_eq!(*r.slept.lock().unwrap(), Duration::from_secs(6));
+    let pieces = r.pieces.lock().unwrap().clone();
+    assert!(pieces.iter().all(|p| *p <= WAIT_SLICE), "{pieces:?}");
+    assert_eq!(
+        pieces.len(),
+        3 * (END_POLL.as_millis() / WAIT_SLICE.as_millis()) as usize
+    );
+}
+
+#[test]
+fn the_run_control_hears_cutting_and_paused() {
+    let job = c12_job(3);
+    let mut r = fake(
+        ["0", "1", "3", "1", "0"]
+            .into_iter()
+            .map(FakeEvent::status)
+            .collect(),
+    );
+    let mut ctl = Ctl::default();
+    let report = send(&mut r, &job, &mut ByteLog::new(), &mut ctl).unwrap();
+    assert!(report.end_confirmed);
+    assert_eq!(
+        ctl.watched,
+        [EndWatch::Cutting, EndWatch::Paused, EndWatch::Cutting]
+    );
+}
+
+#[test]
+fn a_stop_during_a_watch_wait_ends_within_a_slice() {
+    // Checkpoints: the status check, the write with H, the first watch
+    // question, the wait after it, then one before every later piece of
+    // that wait. The 5th comes after the first piece.
+    let job = c12_job(3);
+    let mut script = vec![FakeEvent::status("0")];
+    script.extend(std::iter::repeat_n(FakeEvent::status("1"), 5));
+    let mut r = fake(script);
+    let mut ctl = Ctl::stop_at(5);
+    let report = send(&mut r, &job, &mut ByteLog::new(), &mut ctl).unwrap();
+    assert!(!report.end_confirmed);
+    assert_eq!(report.bytes_sent, job.bytes.len());
+    let slept = *r.slept.lock().unwrap();
+    assert!(slept < END_POLL + WAIT_SLICE, "{slept:?}");
+    assert_eq!(slept, WAIT_SLICE);
+    assert_eq!(ctl.checkpoints, 5, "no checkpoint after the stop");
+    let writes = r.log.writes();
+    assert_eq!(writes.len(), 3, "no question after the stop: {writes:?}");
+}
+
+#[test]
+fn a_clean_stop_on_cameo12_asks_for_eject() {
+    // The stop comes at the checkpoint after the first job write.
+    let job = c12_job(40);
+    let (fake, log) = FakePlotter::new(vec![FakeEvent::status("0")]);
+    let mut r = rig(fake.with_max_write(64), log);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::stop_at(3)).unwrap_err();
+    assert_eq!(e, TransportError::StoppedBeforeHome);
+    assert_eq!(e.to_string(), "The job was stopped.");
+    assert_eq!(r.log.writes().len(), 2);
+}
+
+#[test]
+fn a_busy_later_write_on_cameo12_asks_for_eject() {
+    // 300 bytes in: the first job write goes out whole, the second is
+    // refused as busy, so no byte of it left.
+    let job = c12_job(40);
+    let (fake, log) = FakePlotter::new(vec![
+        FakeEvent::status("0"),
+        FakeEvent::FailWriteAfter {
+            bytes: 300,
+            kind: LinkError::Busy(String::new()),
+        },
+    ]);
+    let mut r = rig(fake.with_max_write(1024), log);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::default()).unwrap_err();
+    let TransportError::NeedsEject(why) = &e else {
+        panic!("{e:?}");
+    };
+    assert!(why.ends_with('.'), "{why}");
+    assert!(
+        e.to_string().ends_with(
+            " The plotter has part of the job, so press Eject on the plotter and load the mat again before you send anything else."
+        ),
+        "{e}"
+    );
+    assert_eq!(r.log.writes().len(), 2, "nothing after the busy write");
 }

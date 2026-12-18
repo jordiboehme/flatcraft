@@ -1184,6 +1184,10 @@ mod tests {
             (&["1", "3", "1", "0"], Step::Done, true, false),
             (&["4", "0"], Step::CancelledAtPlotter, false, true),
             (&["4", "1", "0"], Step::CancelledAtPlotter, false, true),
+            // Any other text keeps the state (the "other text" column).
+            (&["3", "2", "0"], Step::CancelledAtPlotter, false, true),
+            (&["2", "0"], Step::Done, true, false),
+            (&["4", "2", "0"], Step::CancelledAtPlotter, false, true),
         ];
         for (answers, end, confirmed, eject) in cases {
             let answers: Vec<_> = answers.iter().map(|a| Some(*a)).collect();
@@ -1278,6 +1282,21 @@ mod tests {
         assert_eq!(d.end_watch(), None);
         assert_eq!(d.next(), Step::CancelledAtPlotter);
         assert_eq!(d.end_watch(), None);
+        // After a 3, any other text is no longer a pause: cutting, and the
+        // seen pause still ends in a cancel.
+        let mut d = at_the_watch();
+        assert_eq!(d.next(), Step::AskStatus);
+        d.reply("3");
+        assert_eq!(d.end_watch(), Some(EndWatch::Paused));
+        assert_eq!(d.next(), Step::Wait(END_POLL));
+        assert_eq!(d.next(), Step::AskStatus);
+        d.reply("2");
+        assert_eq!(d.end_watch(), Some(EndWatch::Cutting));
+        assert_eq!(d.next(), Step::Wait(END_POLL));
+        assert_eq!(d.next(), Step::AskStatus);
+        d.reply("0");
+        assert_eq!(d.next(), Step::CancelledAtPlotter);
+        assert!(d.needs_eject());
         // Cameo4Plus: cutting during its end wait, never paused.
         let mut d = driver(GpglDialect::Cameo4Plus, 1, true, 4096);
         assert_eq!(d.next(), Step::AskStatus);
@@ -1509,6 +1528,7 @@ mod tests {
                         // R12: the whole job, H included, is out: Done.
                         prop_assert_eq!(&got, &Step::Done);
                         prop_assert!(!d.needs_reset());
+                        prop_assert!(!d.needs_eject());
                     } else {
                         prop_assert!(
                             got == Step::Refused(Refusal::Stopped) || ended_already,

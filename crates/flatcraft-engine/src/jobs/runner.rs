@@ -1543,9 +1543,15 @@ impl JobRunner {
                 }
                 match sent {
                     Ok(report) => Ok((report.files, report.end_confirmed)),
-                    Err(TransportError::Stopped | TransportError::StoppedNothingSent) => {
-                        Err(StepEnd::Stopped)
-                    }
+                    // Until the engine knows the Eject mark (Part 1 Tasks 5
+                    // and 6), a cancel at the plotter and a stop before H
+                    // end like a stop.
+                    Err(
+                        TransportError::Stopped
+                        | TransportError::StoppedNothingSent
+                        | TransportError::StoppedBeforeHome
+                        | TransportError::CancelledAtPlotter,
+                    ) => Err(StepEnd::Stopped),
                     Err(e) => Err(StepEnd::Failed(e.to_string())),
                 }
             }
