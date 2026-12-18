@@ -302,6 +302,9 @@ impl PendingNote {
     /// needed.
     pub(crate) fn find(&self) -> Result<CutEntry, CommandError> {
         let log = (self.reader.0)(&self.config_dir);
+        if log.removed.contains(&self.entry_id) {
+            return Err(invalid(crate::session::REMOVED_FROM_JOURNAL.into()));
+        }
         log.get(&self.entry_id)
             .cloned()
             .ok_or_else(|| invalid("That job is not in the journal.".into()))

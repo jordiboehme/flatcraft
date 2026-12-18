@@ -1175,6 +1175,68 @@ fn journal_note_reads_the_archives_off_the_session_lock() {
     assert_eq!(notes[0].text, "Still sharp");
 }
 
+/// `journal.note` for an archived job, with the job removed from the
+/// journal while the archives are read off the lock: before the read
+/// (`read_first == false`) or after it, when only the second lock can see
+/// it.
+fn note_while_removed(read_first: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shared(dir.path());
+    let config = s.lock().unwrap().config_dir.clone();
+    std::fs::create_dir_all(config.join(flatcraft_engine::cutlog::ARCHIVE_DIR)).unwrap();
+    std::fs::write(
+        flatcraft_engine::cutlog::archive_path(&config, 2025),
+        concat!(
+            r#"{"kind":"cut","id":"old","date":"2025-12-10T12:00:00Z","document":"Fox","plotter_id":"p","plotter":"P","material_id":"m","material":"M","mat_id":"mat","mat":"Mat","speed":5,"force":12,"passes":1,"strategy":"quality","size":{"bytes":1,"toolpaths":1,"cut_mm":1.0,"travel_mm":1.0},"target":{"kind":"usb"}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let (reading_tx, reading_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let go_rx = Mutex::new(go_rx);
+    let reading_tx = Mutex::new(reading_tx);
+    s.lock().unwrap().journal_reader =
+        flatcraft_engine::session::JournalReader(Arc::new(move |dir: &std::path::Path| {
+            let early = read_first.then(|| flatcraft_engine::cutlog::read_all(dir));
+            reading_tx.lock().unwrap().send(()).unwrap();
+            go_rx.lock().unwrap().recv().unwrap();
+            early.unwrap_or_else(|| flatcraft_engine::cutlog::read_all(dir))
+        }));
+    let t = {
+        let s = Arc::clone(&s);
+        std::thread::spawn(move || {
+            unlocked_run(
+                &s,
+                "journal.note",
+                json!({ "entry_id": "old", "text": "Still sharp" }),
+            )
+        })
+    };
+    reading_rx.recv().unwrap();
+    // While the reader waits, the person removes the job from the journal.
+    s.lock()
+        .unwrap()
+        .remove_cut_entries(&["old".to_string()])
+        .unwrap();
+    let log_before = std::fs::read_to_string(flatcraft_engine::cutlog::path(&config)).unwrap();
+    go_tx.send(()).unwrap();
+    let err = t.join().unwrap().unwrap_err();
+    assert!(
+        format!("{err:?}").contains("That job was removed from the journal."),
+        "read_first {read_first}: {err:?}"
+    );
+    let log_after = std::fs::read_to_string(flatcraft_engine::cutlog::path(&config)).unwrap();
+    assert_eq!(log_after, log_before, "no note line");
+    assert!(!log_after.contains(r#""kind":"note""#));
+}
+
+#[test]
+fn a_removal_made_while_the_archives_are_read_is_seen() {
+    note_while_removed(true);
+    note_while_removed(false);
+}
+
 #[test]
 fn journal_note_on_a_logged_job_reads_no_archive() {
     let dir = tempfile::tempdir().unwrap();

@@ -1832,6 +1832,35 @@ fn a_stale_copy_of_an_archived_job_still_counts_the_logs_notes() {
     assert_eq!(read_all(dir).get("a").unwrap().notes.len(), 100);
 }
 
+#[test]
+fn two_writers_with_one_archived_copy_never_pass_100_notes() {
+    let d = dirs();
+    let dir = d.config.path();
+    // 50 notes in the archive, 49 in the log: 99 in all.
+    let mut archived = vec![cut_line("a", D2026, VINYL)];
+    for i in 0..50 {
+        archived.push(note_line("a", &format!("a{i}"), "x"));
+    }
+    write_archive(dir, 2026, &archived);
+    let mut lines = vec![cut_line("b", D2026, VINYL)];
+    for i in 0..49 {
+        lines.push(note_line("a", &format!("l{i}"), "x"));
+    }
+    let mut s = over(&d, &lines);
+    // Two writers loaded the same copy before either wrote.
+    let copy = read_all(dir).get("a").unwrap().clone();
+    assert_eq!(copy.notes.len(), 99);
+    s.add_journal_note(NoteTarget::Entry(&copy), "first", NoteBy::You)
+        .unwrap();
+    assert_eq!(
+        s.add_journal_note(NoteTarget::Entry(&copy), "second", NoteBy::Agent)
+            .err()
+            .as_deref(),
+        Some("This job has 100 notes already. That is the most one job takes.")
+    );
+    assert_eq!(read_all(dir).get("a").unwrap().notes.len(), 100);
+}
+
 fn line_count(dir: &std::path::Path) -> usize {
     std::fs::read_to_string(cutlog::path(dir))
         .unwrap()

@@ -58,7 +58,7 @@ pub const MAX_NOTES_PER_JOB: usize = 100;
 pub const MAX_RECIPE_NAME_CHARS: usize = 80;
 
 const NOT_IN_JOURNAL: &str = "That job is not in the journal.";
-const REMOVED_FROM_JOURNAL: &str = "That job was removed from the journal.";
+pub(crate) const REMOVED_FROM_JOURNAL: &str = "That job was removed from the journal.";
 
 /// What a note goes to: a journal entry the caller already has (the
 /// Journal window passes the entry it loaded, so the window never reads
@@ -1674,13 +1674,21 @@ impl Session {
                 let log = self.cut_log();
                 let e = Self::journal_copy(&log, entry)?;
                 // An archived entry: the caller's copy may be older than
-                // the notes the log holds for it.
-                let logged = if log.get(&e.id).is_some() {
-                    0
+                // the notes the log holds for it. Its archive-only notes
+                // plus the log's notes now, so two writers holding the
+                // same copy cannot pass the limit together.
+                let count = if log.get(&e.id).is_some() {
+                    e.notes.len()
                 } else {
-                    log.loose_notes.get(&e.id).map_or(0, Vec::len)
+                    let loose = log.loose_notes.get(&e.id).map_or(&[][..], Vec::as_slice);
+                    let archived = e
+                        .notes
+                        .iter()
+                        .filter(|n| !loose.iter().any(|l| l.note == n.note))
+                        .count();
+                    archived + loose.len()
                 };
-                (e.id.clone(), e.notes.len().max(logged))
+                (e.id.clone(), count)
             }
             NoteTarget::Job { job, entry_id } => {
                 // The job first, the log after it: the runner writes the
