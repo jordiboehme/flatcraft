@@ -1252,3 +1252,187 @@ fn a_check_opened_again_waits_for_its_save_from_the_start() {
         Some(projects.join("Untitled 1.flatcraft"))
     );
 }
+
+// ------------------------------------------- the start check over other layers
+
+/// A write hook that holds the first write until the returned sender is
+/// used, then removes `folder`: the write fails (an unplugged drive).
+fn hold_then_fail(s: &SharedSession, folder: &Path) -> std::sync::mpsc::Sender<()> {
+    let (go, go_rx) = channel::<()>();
+    let once = Mutex::new(Some(go_rx));
+    let gone = folder.to_path_buf();
+    s.lock().unwrap().save_write_hook = Some(SaveWriteHook(Arc::new(move |_: &Path| {
+        if let Some(go_rx) = once.lock().unwrap().take() {
+            let _ = go_rx.recv_timeout(Duration::from_secs(10));
+            let _ = std::fs::remove_dir_all(&gone);
+        }
+    })));
+    go
+}
+
+/// The layer on top at the middle of the first widget named `label`.
+fn top_layer(h: &AppHarness, label: &str) -> egui::LayerId {
+    let at = h
+        .query_all_by_label(label)
+        .next()
+        .unwrap_or_else(|| panic!("no {label}"))
+        .rect()
+        .center();
+    h.ctx.layer_id_at(at).expect("a layer there")
+}
+
+/// With no other dialog open, a notice that shows up stays under the
+/// start check.
+#[test]
+fn the_start_check_stays_above_a_new_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    offer_on(&s, None);
+    send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    app_mut(&mut h).toast(flatcraft::ui::toasts::Toast::info("Hello from the toaster"));
+    h.run_plan();
+    assert!(check_open(&h));
+    assert_eq!(
+        top_layer(&h, "Hello from the toaster"),
+        flatcraft::ui::dialog::layer_of(start_check::DIALOG_ID),
+        "the notice covers the start check"
+    );
+}
+
+/// A dialog opened over a saving check (which never steps aside) stays on
+/// top when a notice shows up, and takes clicks.
+#[test]
+fn a_dialog_over_a_saving_check_stays_on_top() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    test_machine(&s);
+    offer_on(&s, Some(&projects));
+    let id = send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    let go = hold_write(&s);
+    start(&mut h);
+    for _ in 0..3 {
+        h.step();
+    }
+    app_mut(&mut h).ui.show_settings = true;
+    for _ in 0..5 {
+        h.step();
+    }
+    app_mut(&mut h).toast(flatcraft::ui::toasts::Toast::info("Hello from the toaster"));
+    for _ in 0..5 {
+        h.step();
+    }
+    let open = check_open(&h);
+    let top = top_layer(&h, "Plotters");
+    h.get_by_role_and_label(Role::Tab, "Plotters").click();
+    for _ in 0..5 {
+        h.step();
+    }
+    let reacts = h.query_by_label("Silhouette Cameo 2").is_some();
+    go.send(()).unwrap();
+    assert!(open, "the saving check stays");
+    assert_ne!(
+        top,
+        flatcraft::ui::dialog::layer_of(start_check::DIALOG_ID),
+        "the start check jumped over Settings"
+    );
+    assert!(reacts, "Settings takes the click");
+    app_mut(&mut h).ui.show_settings = false;
+    until_done(&mut h, &s, id);
+}
+
+/// A check that steps aside for another dialog after a failed save comes
+/// back with the reason, and with what the person picked.
+#[test]
+fn a_failed_save_is_still_said_after_the_check_steps_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    let sub = dir.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    run(
+        &s,
+        "project.save",
+        json!({ "path": sub.join("Card.flatcraft") }),
+    );
+    import_square(&s);
+    std::fs::remove_dir_all(&sub).unwrap();
+    offer_on(&s, None);
+    send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    start(&mut h);
+    step_until(&mut h, "the save ends", |h| !app(h).saver.busy());
+    h.run_plan();
+    let error = app(&h)
+        .ui
+        .start_check
+        .open
+        .as_ref()
+        .unwrap()
+        .offer
+        .as_ref()
+        .unwrap()
+        .error
+        .clone();
+    let error = error.expect("the area says why");
+    app_mut(&mut h).ui.show_settings = true;
+    h.run_plan();
+    assert!(!check_open(&h), "the check steps aside");
+    app_mut(&mut h).ui.show_settings = false;
+    step_until(&mut h, "the check comes back", check_open);
+    h.run_plan();
+    assert!(shows(&h, &error), "the reason is still there");
+}
+
+/// The save of a check that is gone (the job was stopped meanwhile)
+/// fails: the notice says why, and never points at a check to untick.
+#[test]
+fn a_failed_save_without_its_check_names_no_way_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    test_machine(&s);
+    offer_on(&s, Some(&projects));
+    let id = send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    let go = hold_then_fail(&s, &projects);
+    start(&mut h);
+    for _ in 0..3 {
+        h.step();
+    }
+    s.lock().unwrap().jobs.clone().stop(id);
+    for _ in 0..5 {
+        h.step();
+    }
+    let gone = !check_open(&h);
+    go.send(()).unwrap();
+    assert!(gone, "the check of a stopped job goes");
+    step_until(&mut h, "the save ends", |h| !app(h).saver.busy());
+    h.run_plan();
+    let toast = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .find(|t| t.text.starts_with("Could not save the design:"))
+        .map(|t| t.text.clone())
+        .expect("a notice says the save failed");
+    assert!(toast.ends_with('.'), "{toast}");
+    for way_out in [
+        WAY_OUT_KNIFE_NEW,
+        WAY_OUT_KNIFE_CHANGES,
+        WAY_OUT_FILE_NEW,
+        WAY_OUT_FILE_CHANGES,
+    ] {
+        assert!(!toast.contains(way_out), "{toast}");
+    }
+    assert!(!toast.contains("Nothing started"), "{toast}");
+}

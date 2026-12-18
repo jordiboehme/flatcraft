@@ -115,11 +115,13 @@ pub fn saves_as(file: &str) -> String {
 }
 
 /// "Could not save the design: <why>. <way_out>". A `why` that ends in a
-/// full stop keeps only that one.
+/// full stop keeps only that one; an empty `way_out` ends after `why`.
 pub fn save_failed(why: &str, way_out: &str) -> String {
     let why = why.trim_end();
     let why = why.strip_suffix('.').unwrap_or(why);
     format!("Could not save the design: {why}. {way_out}")
+        .trim_end()
+        .to_string()
 }
 
 /// The local day of `now` in `tz`, for the copy's name. A time outside

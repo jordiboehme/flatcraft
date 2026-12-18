@@ -5280,9 +5280,14 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // question or "How did it go?" stays above the notices.
     if journal_on_top(&app.ui) && !app.ui.toasts.is_empty() {
         toasts::bring_to_front(&ctx);
-    } else if app.ui.start_check.open.is_some() && !app.ui.toasts.is_empty() {
+    } else if app.ui.start_check.open.is_some()
+        && !app.ui.toasts.is_empty()
+        && !other_modal_open(&app.ui)
+    {
         // A notice that shows up while the start check is open (the
         // "Saved" of a save) rises by itself: the check goes back above it.
+        // Not over a dialog opened after it (a saving check never steps
+        // aside): that one stays on top and keeps its clicks.
         ctx.move_to_top(dialog::layer_of(start_check::DIALOG_ID));
     }
     // Repaint often only while a countdown ring moves; otherwise when the

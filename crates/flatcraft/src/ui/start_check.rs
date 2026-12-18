@@ -307,6 +307,23 @@ impl StartCheck {
         self
     }
 
+    /// Takes the save area `kept` of this job's check that stepped aside,
+    /// when the design is still in the same case (no file, or changes to
+    /// the same file); a kept area of another job goes back to `slot`.
+    fn take_kept(
+        &mut self,
+        kept: Option<(JobId, OfferState)>,
+        slot: &mut Option<(JobId, OfferState)>,
+    ) {
+        match (kept, &self.offer) {
+            (Some((job, offer)), Some(fresh)) if job == self.job && fresh.file == offer.file => {
+                self.offer = Some(offer);
+            }
+            (Some((job, offer)), _) if job != self.job => *slot = Some((job, offer)),
+            _ => {}
+        }
+    }
+
     /// True while this check's own save runs.
     pub fn saving(&self) -> bool {
         self.offer.as_ref().is_some_and(|o| o.saving)
@@ -388,6 +405,10 @@ pub struct StartChecks {
     /// The job whose check stepped aside for another dialog: it comes
     /// back first once that dialog is closed.
     aside: Option<JobId>,
+    /// The save area of a check that stepped aside (for another dialog or
+    /// a simulation hold): its picks and its last failed save come back
+    /// with it while the design is still in the same case.
+    kept: Option<(JobId, OfferState)>,
     /// The runner's revision at the last look.
     scanned: Option<u64>,
     /// The jobs waiting at a start check, in the runner's order.
@@ -395,6 +416,14 @@ pub struct StartChecks {
 }
 
 impl StartChecks {
+    /// Keeps the save area of `open`, which steps aside, for when it
+    /// comes back.
+    fn keep(&mut self, open: StartCheck) {
+        if let Some(offer) = open.offer {
+            self.kept = Some((open.job, offer));
+        }
+    }
+
     /// Opens the check of job `id` again (a message's button).
     pub fn ask(&mut self, id: JobId) {
         self.asked = Some(id);
@@ -787,12 +816,14 @@ impl super::FlatCraftApp {
             && !saving
             && self.sim_holds(open.job)
         {
-            self.ui.start_check.open = None;
+            let open = self.ui.start_check.open.take().expect("open");
+            self.ui.start_check.keep(open);
         }
         if super::other_modal_open(&self.ui) {
             let sc = &mut self.ui.start_check;
             if !saving && let Some(open) = sc.open.take() {
                 sc.aside = Some(open.job);
+                sc.keep(open);
             }
             return;
         }
@@ -822,7 +853,9 @@ impl super::FlatCraftApp {
             .cloned();
         if let Some((id, c)) = next {
             sc.dismissed.remove(&key(id, &c));
-            let check = self.build_check(&runner, id, c);
+            let kept = sc.kept.take();
+            let mut check = self.build_check(&runner, id, c);
+            check.take_kept(kept, &mut self.ui.start_check.kept);
             self.ui.start_check.open = Some(if asked.is_some_and(|a| a == id) {
                 check
             } else {
@@ -934,8 +967,15 @@ impl super::FlatCraftApp {
             return;
         }
         // Saved meanwhile exactly as clicked: the job names that file.
-        if let Some(path) = open.adopt.take() {
-            let _ = runner.note_saved(job, path, Origin::User);
+        if let Some(path) = open.adopt.take()
+            && let Err(e) = runner.note_saved(job, path, Origin::User)
+        {
+            // The job goes on with its frozen path; only the entry misses
+            // the file.
+            eprintln!(
+                "warning: the saved file was not noted on job {}: {e}",
+                job.0
+            );
         }
         self.start_job(runner, job, c.step_index, &c.reason, now);
     }
@@ -1042,22 +1082,20 @@ impl super::FlatCraftApp {
                     .as_mut()
                     .filter(|o| o.job == job)
                     .and_then(|o| o.offer.as_mut());
-                let new = match &open {
-                    Some(offer) => offer.file.is_none(),
-                    None => runner.frozen(job).is_none_or(|j| j.path.is_none()),
-                };
-                let way_out = if new {
-                    WAY_OUT_KNIFE_NEW
-                } else {
-                    WAY_OUT_KNIFE_CHANGES
-                };
-                let text = save_failed(&super::person_text(&e), way_out);
+                let why = super::person_text(&e);
                 match open {
                     Some(offer) => {
+                        let way_out = if offer.file.is_none() {
+                            WAY_OUT_KNIFE_NEW
+                        } else {
+                            WAY_OUT_KNIFE_CHANGES
+                        };
                         offer.saving = false;
-                        offer.error = Some(text);
+                        offer.error = Some(save_failed(&why, way_out));
                     }
-                    None => self.toast(Toast::error(text)),
+                    // No check to untick or pick in (Not now, or the job
+                    // was stopped): only why.
+                    None => self.toast(Toast::error(save_failed(&why, ""))),
                 }
             }
         }
