@@ -103,6 +103,14 @@ pub fn cancelled_card(not_sent: usize) -> String {
 }
 /// The card of a logged job whose line does not say how it ended.
 pub const NO_END: &str = "The cut log does not say how this job ended, so FlatCraft counts it as not finished. Send it again if you need it.";
+/// Clear and its card.
+pub const CLEAR: &str = "Clear";
+pub const CLEAR_CARD: &str = "Takes the finished jobs of this session off the list: done, failed, stopped and cancelled on the plotter. Jobs that run, wait for you or wait in line stay. The cut log on disk is not touched, and Undo clear brings the rows back.";
+/// What Clear turns into until the window closes, and its card.
+pub const UNDO_CLEAR: &str = "Undo clear";
+pub const UNDO_CLEAR_CARD: &str = "Brings back the rows you just cleared.";
+/// Why Clear is dimmed.
+pub const NOTHING_TO_CLEAR: &str = "No finished jobs from this session to clear yet.";
 const NO_JOBS: &str = "No jobs yet. Send one from Cut, and it shows up here.";
 const NONE_HERE: &str = "No jobs here. Pick All to see every job.";
 const PICTURE_NAME: &str = "Job picture";
@@ -277,6 +285,16 @@ pub struct JobsWindow {
     builds: u64,
     rows: Vec<Row>,
     cache: Cache,
+    /// The rows Clear took off the list: the finished jobs of this
+    /// session and their cut log entries. Kept while FlatCraft runs; only
+    /// the view changes.
+    cleared: HashSet<RowKey>,
+    /// The keys the last Clear added, for Undo clear. Dropped when the
+    /// window closes.
+    undo: Option<HashSet<RowKey>>,
+    /// The keys of this session's finished jobs at the last build, also
+    /// those not listed.
+    finished: HashSet<RowKey>,
 }
 
 /// What the rows look up once per opening.
@@ -316,6 +334,7 @@ impl JobsWindow {
 
     fn close(&mut self) {
         self.open = false;
+        self.undo = None;
         self.rect = None;
         self.keys_taken = false;
         self.cache = Cache::default();
@@ -325,6 +344,40 @@ impl JobsWindow {
     pub fn count(&self) -> usize {
         self.rows.len()
     }
+
+    /// Whether a listed row is a finished job of this session: what Clear
+    /// would take off.
+    fn can_clear(&self) -> bool {
+        self.rows.iter().any(|r| self.finished.contains(&r.key))
+    }
+
+    /// Clear: takes the finished jobs of this session off the list. Nothing
+    /// is deleted.
+    fn clear(&mut self) {
+        let added: HashSet<RowKey> = self.finished.difference(&self.cleared).cloned().collect();
+        self.cleared.extend(added.iter().cloned());
+        self.undo = Some(added);
+        self.built = None;
+    }
+
+    /// Undo clear: brings back exactly the rows the last Clear took off.
+    fn undo_clear(&mut self) {
+        if let Some(added) = self.undo.take() {
+            self.cleared.retain(|k| !added.contains(k));
+            self.built = None;
+        }
+    }
+}
+
+/// The keys of the jobs of this session that are not active: their own
+/// row and, when they have one, their cut log entry's.
+fn finished_keys(jobs: &[JobView]) -> HashSet<RowKey> {
+    jobs.iter()
+        .filter(|j| !j.state.is_active())
+        .flat_map(|j| {
+            std::iter::once(RowKey::Job(j.id)).chain(j.cut_log_entry.clone().map(RowKey::Entry))
+        })
+        .collect()
 }
 
 impl Cache {
@@ -496,15 +549,29 @@ fn seconds(when: Option<&str>) -> i64 {
 /// first, then the ended ones, newest first: the cut log's entries and
 /// the jobs that ended without one (a plan that failed, a log that could
 /// not be written). Cancelled jobs never ran and are left out; ended test
-/// machine jobs show only with the Developer switch on.
+/// machine jobs show only with the Developer switch on. Rows Clear took off
+/// (`cleared`) are left out, also the cut log entry of a cleared job.
 fn build(
     jobs: Vec<JobView>,
     log: &cutlog::CutLog,
     developer: bool,
     tests: &HashSet<MachineId>,
     config_dir: &std::path::Path,
+    cleared: &HashSet<RowKey>,
 ) -> Vec<Row> {
     let in_log: HashSet<&str> = log.entries.iter().map(|e| e.id.as_str()).collect();
+    let mut cleared = cleared.clone();
+    for j in &jobs {
+        if let Some(e) = &j.cut_log_entry
+            && cleared.contains(&RowKey::Job(j.id))
+        {
+            cleared.insert(RowKey::Entry(e.clone()));
+        }
+    }
+    let jobs: Vec<JobView> = jobs
+        .into_iter()
+        .filter(|j| j.state.is_active() || !cleared.contains(&RowKey::Job(j.id)))
+        .collect();
     let mut active = Vec::new();
     let mut ended = Vec::new();
     for j in jobs {
@@ -522,7 +589,7 @@ fn build(
         ended.push(job_row(j));
     }
     for e in log.entries.iter().rev() {
-        if e.is_test() && !developer {
+        if (e.is_test() && !developer) || cleared.contains(&RowKey::Entry(e.id.clone())) {
             continue;
         }
         ended.push(entry_row(e, config_dir));
@@ -613,6 +680,8 @@ enum Do {
     Job(JobAsk),
     Reveal(PathBuf),
     Rate(String),
+    Clear,
+    Undo,
 }
 
 // ---------------------------------------------------------------- drawing
@@ -820,7 +889,9 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
                 |ui| {
                     ui.set_clip_rect(body);
                     let cols = columns(ui.available_width(), ui.spacing().item_spacing.x);
-                    // The filters.
+                    // The filters, and Clear on the right.
+                    let can_clear = st.can_clear();
+                    let undo = st.undo.is_some();
                     ui.horizontal(|ui| {
                         for f in Filter::EVERY {
                             let on = st.filter == f;
@@ -830,6 +901,20 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
                                 out.push(Do::Filter(f));
                             }
                         }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if undo {
+                                if button(ui, UNDO_CLEAR, UNDO_CLEAR_CARD, None) {
+                                    out.push(Do::Undo);
+                                }
+                            } else if button(
+                                ui,
+                                CLEAR,
+                                CLEAR_CARD,
+                                (!can_clear).then_some(NOTHING_TO_CLEAR),
+                            ) {
+                                out.push(Do::Clear);
+                            }
+                        });
                     });
                     ui.add_space(metrics::SPACE_8);
                     // The column heads.
@@ -966,7 +1051,8 @@ impl FlatCraftApp {
             }
         }
         let w = &mut self.ui.jobs;
-        w.rows = build(jobs, &log, developer, &tests, &config_dir);
+        w.finished = finished_keys(&jobs);
+        w.rows = build(jobs, &log, developer, &tests, &config_dir, &w.cleared);
         w.builds += 1;
         w.built = Some(Built {
             runner: at.0,
@@ -996,6 +1082,14 @@ impl FlatCraftApp {
                 Do::Job(ask) => self.act_on_job(ask),
                 Do::Reveal(file) => self.apply(ctx, vec![Action::Reveal(file)]),
                 Do::Rate(entry) => self.rate(&entry),
+                Do::Clear => {
+                    self.ui.jobs.clear();
+                    self.pump_jobs_list();
+                }
+                Do::Undo => {
+                    self.ui.jobs.undo_clear();
+                    self.pump_jobs_list();
+                }
             }
             ctx.request_repaint();
         }

@@ -64,6 +64,23 @@ pub fn format_card(f: ExportFormat) -> &'static str {
 
 /// What an empty tab says, and why Copy and Export are dimmed there.
 pub const NOTHING_YET: &str = "Nothing here yet.";
+/// The Clear button of each tab.
+pub const CLEAR: &str = super::jobs_window::CLEAR;
+/// What Clear turns into until the window closes.
+pub const UNDO_CLEAR: &str = super::jobs_window::UNDO_CLEAR;
+/// The card of Clear on the Byte log.
+pub const BYTE_LOG_CLEAR_CARD: &str = "Wipes this view clean, Etch A Sketch style, so the next job starts on an empty page. Nothing is deleted: Undo clear brings the rows back, and a debug report still has them. Export first if you want a copy.";
+/// The card of Clear on the Listing.
+pub const LISTING_CLEAR_CARD: &str = "Clears the last sent listing from this view until the next send. The files File Output wrote stay where they are.";
+/// The card of Clear on the Capture tab.
+pub const CAPTURE_CLEAR_CARD: &str =
+    "Closes the capture in this view. The file stays on disk, and Undo clear opens it again.";
+/// The card of Undo clear.
+pub const UNDO_CLEAR_CARD: &str = super::jobs_window::UNDO_CLEAR_CARD;
+/// Why Clear is dimmed on the preview listing.
+pub const PREVIEW_NO_CLEAR: &str = "The preview follows your document, so there is nothing to clear. Pick Last sent to clear that one.";
+/// What the Last sent listing says after a Clear.
+pub const LISTING_CLEARED: &str = "Cleared. The next send shows up here.";
 
 /// What a table row holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +232,27 @@ pub struct Capture {
     pub records: Vec<CaptureRecord>,
 }
 
+/// What Undo clear puts back: one per opening of the window.
+#[derive(Debug, Clone)]
+pub enum DebugUndo {
+    /// The Byte log's `log_from` before the Clear.
+    ByteLog { from: u64 },
+    /// The Listing's `listing_cleared` before the Clear.
+    Listing { key: Option<(u64, u64)> },
+    /// The capture the Clear closed.
+    Capture(Capture),
+}
+
+impl DebugUndo {
+    fn tab(&self) -> DebugTab {
+        match self {
+            DebugUndo::ByteLog { .. } => DebugTab::ByteLog,
+            DebugUndo::Listing { .. } => DebugTab::Listing,
+            DebugUndo::Capture(_) => DebugTab::Capture,
+        }
+    }
+}
+
 /// What the Debug panel remembers between frames.
 #[derive(Debug, Clone, Default)]
 pub struct DebugState {
@@ -247,6 +285,13 @@ pub struct DebugState {
     /// The listed job the selection was made in. Held, so a new job can
     /// never share its address.
     selection_job: Option<Arc<JobResult>>,
+    /// The Byte log's Clear: rows with a `seq` below it are hidden. Only
+    /// the view moves; the session log keeps every row.
+    pub log_from: u64,
+    /// The `last_sent_key` the Listing's Clear hid; a new send shows again.
+    pub listing_cleared: Option<(u64, u64)>,
+    /// What Undo clear puts back. Dropped when the window closes.
+    pub undo: Option<DebugUndo>,
 }
 
 impl DebugState {
@@ -258,22 +303,39 @@ impl DebugState {
         // The rows the job runner's steps logged, read without the
         // session lock.
         let runner = std::sync::Arc::clone(&lock(app_session).jobs);
+        let from = self.log_from;
         let fresh = runner.with_log(|log| {
             let key = Some(log.revision());
             if key == self.log_key {
                 return None;
             }
             self.log_key = key;
-            self.log_len = log.len();
-            let skip = log.len().saturating_sub(MAX_ROWS);
-            let mut tail = Vec::with_capacity(log.len() - skip);
-            // One walk: the jobs of the whole log, the tail on the way.
-            let jobs = debug_export::jobs_in(log.rows().enumerate().map(|(i, (seq, r))| {
-                if i >= skip {
-                    tail.push((seq, r.clone()));
+            // The rows a Clear hid are left out of the view.
+            let first = log.revision() - log.len() as u64;
+            let start = from.max(first);
+            let shown = (log.revision() - start.min(log.revision())) as usize;
+            self.log_len = shown;
+            let skip = shown.saturating_sub(MAX_ROWS);
+            let mut tail = Vec::with_capacity(shown - skip);
+            let mut with_rows = BTreeSet::new();
+            // One walk: the jobs of the whole log (named from lines a
+            // Clear hid too), the tail on the way.
+            let jobs = debug_export::jobs_in(log.rows().map(|(seq, r)| {
+                if seq >= start {
+                    if let Some(id) = job_of(r) {
+                        with_rows.insert(id.0);
+                    }
+                    if seq - start >= skip as u64 {
+                        tail.push((seq, r.clone()));
+                    }
                 }
                 r
             }));
+            // The Job list names only the jobs that still show rows.
+            let jobs: Vec<_> = jobs
+                .into_iter()
+                .filter(|(id, _)| with_rows.contains(&id.0))
+                .collect();
             Some((tail, jobs))
         });
         if let Some((tail, jobs)) = fresh {
@@ -299,6 +361,52 @@ impl DebugState {
     pub fn clear_selection(&mut self) {
         self.selected.clear();
         self.anchor = None;
+    }
+
+    /// Clear on `tab`: the Byte log hides the rows up to `revision` (the
+    /// session log's), the Listing hides the last sent listing until the
+    /// next send, the Capture tab closes its capture. Nothing is deleted;
+    /// Undo clear puts it back. Forgets the selection.
+    pub fn clear(&mut self, tab: DebugTab, revision: u64) {
+        let undo = match tab {
+            DebugTab::ByteLog => {
+                let from = std::mem::replace(&mut self.log_from, revision);
+                self.log_key = None;
+                DebugUndo::ByteLog { from }
+            }
+            DebugTab::Listing => {
+                if self.listing != ListingView::LastSent || self.last_sent_key.is_none() {
+                    return;
+                }
+                let key = std::mem::replace(&mut self.listing_cleared, self.last_sent_key);
+                DebugUndo::Listing { key }
+            }
+            DebugTab::Capture => match self.capture.take() {
+                Some(c) => DebugUndo::Capture(c),
+                None => return,
+            },
+        };
+        self.undo = Some(undo);
+        self.clear_selection();
+    }
+
+    /// Undo clear: puts back exactly what the last Clear hid.
+    pub fn undo_clear(&mut self) {
+        match self.undo.take() {
+            Some(DebugUndo::ByteLog { from }) => {
+                self.log_from = from;
+                self.log_key = None;
+            }
+            Some(DebugUndo::Listing { key }) => self.listing_cleared = key,
+            Some(DebugUndo::Capture(c)) => self.capture = Some(c),
+            None => return,
+        }
+        self.clear_selection();
+    }
+
+    /// Whether the Listing's Clear hides the last sent job now.
+    fn last_sent_cleared(&self) -> bool {
+        self.listing_cleared.is_some() && self.listing_cleared == self.last_sent_key
     }
 
     /// Clears the selection when the tab, the job filter, the listing
@@ -339,7 +447,12 @@ fn job_of(r: &LogRow) -> Option<JobId> {
 /// The job the Listing tab shows: the last sent one or the preview.
 fn listing_job(app: &FlatCraftApp) -> Option<Arc<JobResult>> {
     match app.ui.debug.listing {
-        ListingView::LastSent => app.ui.debug.last_sent.clone(),
+        ListingView::LastSent => app
+            .ui
+            .debug
+            .last_sent
+            .clone()
+            .filter(|_| !app.ui.debug.last_sent_cleared()),
         ListingView::Preview => app.ui.cut.job(),
     }
 }
@@ -364,10 +477,12 @@ pub fn tab_text(
         DebugTab::ByteLog => {
             let runner = Arc::clone(&lock(&app.session).jobs);
             let filter = st.job_filter;
+            let from = st.log_from;
             // Copied under the log's lock, written after it is released:
             // a running job keeps logging meanwhile.
             let rows: Vec<(u64, LogRow)> = runner.with_log(|log| {
                 log.rows()
+                    .filter(|(seq, _)| *seq >= from)
                     .filter(|(_, r)| match filter {
                         JobFilter::All => true,
                         JobFilter::Job(id) => job_of(r) == Some(id),
@@ -650,15 +765,54 @@ fn marker_line(
     });
 }
 
-/// Copy and Export..., on the right of a tab's tool row. Dimmed while the
-/// tab shows no rows; on the Listing tab the JSONL item is dimmed.
+/// What a tab's Clear button asked for this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClearDo {
+    Clear,
+    Undo,
+}
+
+/// The tool row's buttons on the right of a tab, and what they asked for.
+struct Tools<'a> {
+    copy: &'a mut bool,
+    clear: &'a mut Option<ClearDo>,
+    actions: &'a mut Vec<Action>,
+}
+
+/// The Clear button of a tab, as it stands: "Undo clear" while the last
+/// Clear was made on this tab, else Clear with its card, dimmed with
+/// `why`.
+struct ClearAsk {
+    undo: bool,
+    card: &'static str,
+    why: Option<&'static str>,
+}
+
+impl ClearAsk {
+    fn of(st: &DebugState, tab: DebugTab, card: &'static str, why: Option<&'static str>) -> Self {
+        Self {
+            undo: st.undo.as_ref().is_some_and(|u| u.tab() == tab),
+            card,
+            why,
+        }
+    }
+}
+
+/// Clear (or Undo clear), Copy and Export..., on the right of a tab's
+/// tool row. Copy and Export... are dimmed while the tab shows no rows; on
+/// the Listing tab the JSONL item is dimmed.
 fn copy_and_export(
     ui: &mut Ui,
     tab: DebugTab,
     has_rows: bool,
-    copy: &mut bool,
-    actions: &mut Vec<Action>,
+    ask: &ClearAsk,
+    out: &mut Tools<'_>,
 ) {
+    let Tools {
+        copy,
+        clear,
+        actions,
+    } = out;
     let why = (!has_rows).then_some(NOTHING_YET);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         // Right to left: Export... first, so Copy stands left of it.
@@ -689,14 +843,34 @@ fn copy_and_export(
         );
         super::groups::card(&r, COPY, COPY_CARD, why, false);
         if r.clicked() {
-            *copy = true;
+            **copy = true;
+        }
+        let size = egui::vec2(0.0, metrics::CONTROL);
+        if ask.undo {
+            let r = ui.add(egui::Button::new(UNDO_CLEAR).min_size(size));
+            super::groups::card(&r, UNDO_CLEAR, UNDO_CLEAR_CARD, None, false);
+            if r.clicked() {
+                **clear = Some(ClearDo::Undo);
+            }
+        } else {
+            let r = ui.add_enabled(ask.why.is_none(), egui::Button::new(CLEAR).min_size(size));
+            super::groups::card(&r, CLEAR, ask.card, ask.why, false);
+            if r.clicked() {
+                **clear = Some(ClearDo::Clear);
+            }
         }
     });
 }
 
 /// The tool row above the byte log: the Job list, Copy and Export...
-fn byte_log_tools(ui: &mut Ui, st: &mut DebugState, copy: &mut bool, actions: &mut Vec<Action>) {
+fn byte_log_tools(ui: &mut Ui, st: &mut DebugState, out: &mut Tools<'_>) {
     let has_rows = st.shown_rows().next().is_some();
+    let ask = ClearAsk::of(
+        st,
+        DebugTab::ByteLog,
+        BYTE_LOG_CLEAR_CARD,
+        st.log_rows.is_empty().then_some(NOTHING_YET),
+    );
     ui.horizontal(|ui| {
         let shown = match st.job_filter {
             JobFilter::All => ALL_JOBS.to_string(),
@@ -725,7 +899,7 @@ fn byte_log_tools(ui: &mut Ui, st: &mut DebugState, copy: &mut bool, actions: &m
             .inner;
         super::settings::set_name(ui, &r, JOB_FILTER);
         super::groups::card(&r, JOB_FILTER, JOB_FILTER_CARD, why, false);
-        copy_and_export(ui, DebugTab::ByteLog, has_rows, copy, actions);
+        copy_and_export(ui, DebugTab::ByteLog, has_rows, &ask, out);
     });
 }
 
@@ -740,6 +914,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     // The listing shown, and whether it has lines, for its tool row.
     let listed = listing_job(app);
     let mut copy = false;
+    let mut clear = None;
     let st = &mut app.ui.debug;
     st.keep_selection_in_view(listed.as_ref());
     let shown = egui::Window::new("Debug")
@@ -751,6 +926,11 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
         .resizable(true)
         .collapsible(true)
         .show(ctx, |ui| {
+            let mut out = Tools {
+                copy: &mut copy,
+                clear: &mut clear,
+                actions,
+            };
             ui.label(RichText::new(device_status(transport.as_ref())).color(t.text_dim));
             ui.horizontal(|ui| {
                 for tab in DebugTab::ALL {
@@ -768,7 +948,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
             let tab = st.tab;
             match tab {
                 DebugTab::ByteLog => {
-                    byte_log_tools(ui, st, &mut copy, actions);
+                    byte_log_tools(ui, st, &mut out);
                     // Counts the whole log: left out while one job is picked.
                     if st.job_filter == JobFilter::All && st.log_len > st.log_rows.len() {
                         ui.label(
@@ -789,16 +969,26 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                 }
                 DebugTab::Listing => {
                     let has_rows = listed.as_ref().is_some_and(|j| !j.job.listing.is_empty());
+                    let why = if st.listing == ListingView::Preview {
+                        Some(PREVIEW_NO_CLEAR)
+                    } else {
+                        (!has_rows).then_some(NOTHING_YET)
+                    };
+                    let ask = ClearAsk::of(st, tab, LISTING_CLEAR_CARD, why);
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut st.listing, ListingView::Preview, "Preview");
                         ui.radio_value(&mut st.listing, ListingView::LastSent, "Last sent");
-                        copy_and_export(ui, tab, has_rows, &mut copy, actions);
+                        copy_and_export(ui, tab, has_rows, &ask, &mut out);
                     });
+                    let cleared = st.last_sent_cleared();
                     let mut picks = Picks {
                         selected: &mut st.selected,
                         anchor: &mut st.anchor,
                     };
                     match (st.listing, &job, &st.last_sent) {
+                        (ListingView::LastSent, _, Some(_)) if cleared => {
+                            ui.label(RichText::new(LISTING_CLEARED).color(t.text_dim));
+                        }
                         (ListingView::LastSent, _, Some(sent)) => {
                             let name = sent
                                 .sent
@@ -828,18 +1018,20 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                 }
                 DebugTab::Capture => {
                     let has_rows = st.capture.as_ref().is_some_and(|c| !c.rows.is_empty());
+                    let why = st.capture.is_none().then_some(NOTHING_YET);
+                    let ask = ClearAsk::of(st, tab, CAPTURE_CLEAR_CARD, why);
                     ui.horizontal(|ui| {
                         if ui
                             .button("Open capture...")
                             .on_hover_text("Load a .jsonl capture fixture and decode it.")
                             .clicked()
                         {
-                            actions.push(Action::OpenCapture);
+                            out.actions.push(Action::OpenCapture);
                         }
                         if let Some(c) = &st.capture {
                             ui.label(RichText::new(&c.name).color(t.text_dim));
                         }
-                        copy_and_export(ui, tab, has_rows, &mut copy, actions);
+                        copy_and_export(ui, tab, has_rows, &ask, &mut out);
                     });
                     match &st.capture {
                         Some(c) => {
@@ -864,6 +1056,23 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
         });
     app.ui.debug.window_rect = shown.filter(|_| open).map(|r| r.response.rect);
     app.ui.show_debug = open;
+    match clear {
+        Some(ClearDo::Clear) => {
+            let tab = app.ui.debug.tab;
+            // Up to the rows the person saw: a row that came in since the
+            // table was made (a running job logs on) still shows.
+            let revision = match app.ui.debug.log_key {
+                Some(seen) => seen,
+                None => {
+                    let runner = Arc::clone(&lock(&app.session).jobs);
+                    runner.with_log(|log| log.revision())
+                }
+            };
+            app.ui.debug.clear(tab, revision);
+        }
+        Some(ClearDo::Undo) => app.ui.debug.undo_clear(),
+        None => {}
+    }
     if copy && let Some(Ok((text, n))) = tab_text(app, ExportFormat::Text, true) {
         ctx.copy_text(text);
         actions.push(Action::Info(format!("Copied {}.", rows_word(n))));

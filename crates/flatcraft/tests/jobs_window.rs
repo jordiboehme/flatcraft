@@ -1295,3 +1295,200 @@ fn a_live_job_cancelled_on_the_plotter_names_the_step_not_sent() {
     assert!(card.contains(&jw::cancelled_card(1)), "{card}");
     assert!(card.contains(&jw::not_sent_line(1)), "{card}");
 }
+
+// ---------------------------------------------------------------- Clear
+
+fn clear_button<'a>(h: &'a AppHarness, label: &str) -> Option<egui_kittest::Node<'a>> {
+    in_window(h, Some(Role::Button), label).into_iter().next()
+}
+
+fn click_clear(h: &mut AppHarness, label: &str) {
+    clear_button(h, label)
+        .unwrap_or_else(|| panic!("the {label} button"))
+        .click();
+    h.run_plan();
+}
+
+#[test]
+fn clear_hides_finished_jobs_of_this_session_only() {
+    let (dir, s, mut h, machine, running, _go) = running_window();
+    // A second job waits in line behind the running one.
+    let queued = send(&s, &machine);
+    // History from before this session.
+    log(
+        &dir,
+        &entry(
+            "old1",
+            "Old birthday card",
+            Target::Usb,
+            JobEnd::Done,
+            "2026-11-01T10:00:00Z",
+        ),
+    );
+    // The running job ends (stopped, logged); the queued one runs, held.
+    runner(&s).stop(running);
+    step_until(&mut h, "the first job ends", |_| {
+        let first = job(&s, running);
+        !first.state.is_active() && first.cut_log_entry.is_some()
+    });
+    assert!(
+        job(&s, queued).state.is_active(),
+        "{:?}",
+        job(&s, queued).state
+    );
+    h.run_plan();
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    let name = job(&s, running).name;
+    assert_eq!(in_window(&h, None, &name).len(), 2, "ended and in line");
+    assert!(shown(&h, "Old birthday card"));
+    let count = app(&h).ui.jobs.count();
+    let prefs = s.lock().unwrap().prefs.clone();
+    let log_bytes = std::fs::read(cutlog::path(dir.path())).unwrap();
+    let jobs = runner(&s).jobs().len();
+    // The card says what Clear does.
+    clear_button(&h, jw::CLEAR).unwrap().hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(jw::CLEAR_CARD)
+            .next()
+            .is_some()
+    );
+    click_clear(&mut h, jw::CLEAR);
+    assert_eq!(in_window(&h, None, &name).len(), 1, "the running job stays");
+    assert!(job(&s, queued).state.is_active());
+    assert!(shown(&h, "Old birthday card"), "older rows stay");
+    assert_eq!(app(&h).ui.jobs.count(), count - 1);
+    assert!(clear_button(&h, jw::CLEAR).is_none());
+    assert!(clear_button(&h, jw::UNDO_CLEAR).is_some());
+    // Nothing is deleted.
+    assert_eq!(s.lock().unwrap().prefs, prefs);
+    assert_eq!(std::fs::read(cutlog::path(dir.path())).unwrap(), log_bytes);
+    assert_eq!(runner(&s).jobs().len(), jobs);
+    // Undo clear brings the row back.
+    click_clear(&mut h, jw::UNDO_CLEAR);
+    assert_eq!(in_window(&h, None, &name).len(), 2);
+    assert_eq!(app(&h).ui.jobs.count(), count);
+    assert!(clear_button(&h, jw::CLEAR).is_some());
+    runner(&s).stop(queued);
+    for text in [jw::CLEAR_CARD, jw::UNDO_CLEAR_CARD, jw::NOTHING_TO_CLEAR] {
+        assert!(!text.contains('\u{2014}'));
+    }
+}
+
+/// Cancels the first job as if on the plotter's touchscreen; every later
+/// job gets the real transports.
+struct CancelFirst(AtomicBool);
+
+impl flatcraft_engine::jobs::TransportFactory for CancelFirst {
+    fn open(
+        &self,
+        machine: &flatcraft_engine::machines::Machine,
+        profile: &flatcraft_device::PlotterProfile,
+        folder: Option<flatcraft_engine::jobs::runner::OutputFolder>,
+        estimate_s: f64,
+    ) -> Result<Box<dyn flatcraft_device::Transport + Send>, flatcraft_device::TransportError> {
+        if !self.0.swap(true, Ordering::SeqCst) {
+            return Ok(Box::new(CancelledTransport));
+        }
+        flatcraft_engine::jobs::runner::DeviceTransports.open(machine, profile, folder, estimate_s)
+    }
+}
+
+/// Clear and Undo clear never change what a row offers: a job of this
+/// session cancelled on the plotter comes back without "Rate...", a done
+/// blade cut beside it with one.
+#[test]
+fn undo_clear_brings_a_cancelled_job_back_without_rate() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    s.lock()
+        .unwrap()
+        .use_transports(Box::new(CancelFirst(AtomicBool::new(false))));
+    let file_output = s.lock().unwrap().machines.list[0].id.clone();
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    h.run_plan();
+    // A send to File Output runs at once; this one says it was cancelled.
+    let s2 = s.clone();
+    let m = file_output.0.clone();
+    std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(
+            &s2,
+            "job.send",
+            json!({ "machine_id": m }),
+            Origin::User,
+        )
+    })
+    .join()
+    .unwrap()
+    .unwrap_err();
+    let cancelled = runner(&s).jobs().last().unwrap().id;
+    step_until(&mut h, "the job is cancelled on the plotter", |_| {
+        job(&s, cancelled).state == JobState::CancelledAtPlotter
+            && job(&s, cancelled).cut_log_entry.is_some()
+    });
+    let done = send(&s, &file_output);
+    step_until(&mut h, "the second job is done", |_| {
+        job(&s, done).state == JobState::Done && job(&s, done).cut_log_entry.is_some()
+    });
+    h.run_plan();
+    // A held back "How did it go?" is not part of this test.
+    app_mut(&mut h).ui.outcome = None;
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    let check = |h: &AppHarness| {
+        assert!(shown(h, jw::CANCELLED_AT_PLOTTER));
+        assert_eq!(
+            in_window(h, Some(Role::Button), jw::RATE).len(),
+            1,
+            "only the done cut offers Rate"
+        );
+        let rate = in_window(h, Some(Role::Button), jw::RATE)[0].rect();
+        let cancelled = top_of(h, jw::CANCELLED_AT_PLOTTER);
+        assert!(
+            (rate.center().y - cancelled).abs() > jw::ROW_H / 2.0,
+            "Rate is not on the cancelled row"
+        );
+    };
+    check(&h);
+    click_clear(&mut h, jw::CLEAR);
+    assert!(!shown(&h, jw::CANCELLED_AT_PLOTTER));
+    assert!(in_window(&h, Some(Role::Button), jw::RATE).is_empty());
+    assert_eq!(app(&h).ui.jobs.count(), 0);
+    click_clear(&mut h, jw::UNDO_CLEAR);
+    check(&h);
+    assert_eq!(app(&h).ui.jobs.count(), 2);
+}
+
+#[test]
+fn clear_is_dimmed_with_nothing_finished() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = plain_window(&dir, |a| a);
+    // Only history from before this session.
+    log(
+        &dir,
+        &entry(
+            "old1",
+            "Old birthday card",
+            Target::Usb,
+            JobEnd::Done,
+            "2026-11-01T10:00:00Z",
+        ),
+    );
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    assert!(shown(&h, "Old birthday card"));
+    let clear = clear_button(&h, jw::CLEAR).expect("Clear stays visible");
+    assert!(clear.accesskit_node().is_disabled());
+    clear.hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(jw::NOTHING_TO_CLEAR)
+            .next()
+            .is_some(),
+        "the card says why"
+    );
+}

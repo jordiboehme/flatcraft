@@ -3454,6 +3454,10 @@ impl FlatCraftApp {
                 if let Some(path) = self.files.pick_file(&req) {
                     match debug::read_capture(&path) {
                         Ok(c) => {
+                            // Undo clear would close the new capture.
+                            if matches!(self.ui.debug.undo, Some(debug::DebugUndo::Capture(_))) {
+                                self.ui.debug.undo = None;
+                            }
                             self.ui.debug.capture = Some(c);
                             self.ui.debug.tab = debug::DebugTab::Capture;
                             self.ui.debug.clear_selection();
@@ -4954,6 +4958,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.ui.debug.window_rect = None;
     if app.ui.show_debug && workspace != Workspace::Home {
         debug::show(&ctx, app, &mut actions);
+    }
+    if !app.ui.show_debug || workspace == Workspace::Home {
+        // A closed window drops its Undo clear, not the clear.
+        app.ui.debug.undo = None;
     }
     if app.ui.show_settings {
         settings_window::show(&ctx, app, &mut actions);

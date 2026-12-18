@@ -738,3 +738,266 @@ fn listing_and_capture_exports_name_their_tab() {
     assert!(std::fs::read_to_string(&listing).unwrap().contains("\t# "));
     assert!(std::fs::read_to_string(&capture).unwrap().contains("4803"));
 }
+
+// ---------------------------------------------------------------- Clear
+
+fn click(h: &mut AppHarness, label: &str) {
+    h.get_by_role_and_label(Role::Button, label).click();
+    h.run_plan();
+}
+
+fn has_button(h: &AppHarness, label: &str) -> bool {
+    h.query_by_role_and_label(Role::Button, label).is_some()
+}
+
+/// A byte row of `job` with the one byte `b`.
+fn job_bytes(job: flatcraft_engine::jobs::JobId, b: u8) -> LogRow {
+    LogRow::Bytes {
+        job: Some(job),
+        ep: 0x01,
+        entry: LogEntry {
+            t_ms: 10,
+            dir: Dir::Out,
+            bytes: vec![b],
+        },
+    }
+}
+
+/// A start or end line of job `job` named `name`.
+fn marker(
+    job: flatcraft_engine::jobs::JobId,
+    name: &str,
+    edge: flatcraft_engine::jobs::log::MarkerEdge,
+) -> LogRow {
+    LogRow::Marker(flatcraft_engine::jobs::log::JobMarker {
+        edge,
+        at: "2026-12-18T10:00:00Z".into(),
+        job,
+        name: name.into(),
+        step: None,
+        machine: "Cameo".into(),
+        machine_id: flatcraft_engine::machines::MachineId("m1".into()),
+        plotter: "Silhouette Cameo 2".into(),
+        serial: None,
+    })
+}
+
+#[test]
+fn clear_hides_the_rows_and_undo_brings_them_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, clock) = window(&dir);
+    assert!(!has_button(&h, debug::UNDO_CLEAR));
+    send(&mut h, &clock, 0);
+    let before = shown(&h);
+    assert!(!before.is_empty());
+    let first_job = before[0].job;
+    // A picked row and a picked job are forgotten by the Clear.
+    h.get_by_label_contains("ended: done").click();
+    h.run_plan();
+    assert!(!app(&h).ui.debug.selected.is_empty());
+    click(&mut h, debug::CLEAR);
+    assert!(shown(&h).is_empty(), "{:?}", shown(&h));
+    assert!(app(&h).ui.debug.selected.is_empty());
+    assert!(has_button(&h, debug::UNDO_CLEAR));
+    assert!(!has_button(&h, debug::CLEAR));
+    // Copy has nothing left to take.
+    let copy_button = h.get_by_role_and_label(Role::Button, debug::COPY);
+    assert!(copy_button.accesskit_node().is_disabled());
+    assert!(h.query_by_label_contains("ended: done").is_none());
+    // Undo puts back exactly what was cleared.
+    click(&mut h, debug::UNDO_CLEAR);
+    assert_eq!(shown(&h), before);
+    assert!(has_button(&h, debug::CLEAR));
+    // Clear again, send again: only the new job's rows, its start first.
+    click(&mut h, debug::CLEAR);
+    send(&mut h, &clock, 0);
+    let after = shown(&h);
+    assert!(!after.is_empty());
+    assert_eq!(after[0].kind, RowKind::Marker);
+    assert!(after[0].meaning.contains("started"), "{}", after[0].meaning);
+    assert_ne!(after[0].job, first_job);
+    assert!(after.iter().all(|r| r.job == after[0].job));
+    // Copy takes what the tab shows: the new job only.
+    let text = copy(&mut h);
+    assert_eq!(text.lines().count(), 1 + after.len(), "{text}");
+    // The Job list names only jobs with rows left to show.
+    let jobs = app(&h).ui.debug.jobs.clone();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    for card in [debug::BYTE_LOG_CLEAR_CARD, debug::UNDO_CLEAR_CARD] {
+        assert!(!card.contains('\u{2014}'));
+    }
+}
+
+#[test]
+fn a_clear_in_the_middle_of_a_job_keeps_its_later_rows() {
+    use flatcraft_engine::jobs::JobId;
+    use flatcraft_engine::jobs::log::{MarkerEdge, MarkerEnd};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _clock) = window(&dir);
+    let runner = app(&h).session.lock().unwrap().jobs.clone();
+    let id = JobId(9);
+    runner.push_log_row(marker(id, "rocket", MarkerEdge::Start));
+    runner.push_log_row(job_bytes(id, b'A'));
+    runner.push_log_row(job_bytes(id, b'B'));
+    h.run_plan();
+    // The Clear's card says what it does.
+    h.get_by_role_and_label(Role::Button, debug::CLEAR).hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(&h, debug::BYTE_LOG_CLEAR_CARD));
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    click(&mut h, debug::CLEAR);
+    runner.push_log_row(job_bytes(id, b'C'));
+    runner.push_log_row(job_bytes(id, b'D'));
+    runner.push_log_row(marker(id, "rocket", MarkerEdge::End(MarkerEnd::Done)));
+    h.run_plan();
+    // The Job list still has job 9, named from its start line.
+    let jobs = app(&h).ui.debug.jobs.clone();
+    assert_eq!(jobs, vec![(id, "rocket".to_string())]);
+    h.get_by_role_and_label(Role::ComboBox, debug::JOB_FILTER)
+        .click();
+    h.run_plan();
+    h.get_by_label(&debug::job_label(&jobs[0])).click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.debug.job_filter, JobFilter::Job(id));
+    let rows = shown(&h);
+    let what: Vec<(RowKind, String)> = rows.iter().map(|r| (r.kind, r.hex.clone())).collect();
+    assert_eq!(
+        what,
+        vec![
+            (RowKind::Bytes, "43".to_string()),
+            (RowKind::Bytes, "44".to_string()),
+            (RowKind::Marker, String::new()),
+        ]
+    );
+    assert!(
+        rows[2].meaning.contains("ended: done"),
+        "{}",
+        rows[2].meaning
+    );
+}
+
+#[test]
+fn clear_on_the_preview_listing_is_dimmed_with_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, clock) = window(&dir);
+    tab(&mut h, "Listing");
+    let clear = h.get_by_role_and_label(Role::Button, debug::CLEAR);
+    assert!(clear.accesskit_node().is_disabled());
+    clear.hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(&h, debug::PREVIEW_NO_CLEAR));
+    assert!(shows(&h, debug::LISTING_CLEAR_CARD));
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    // Last sent can be cleared, until the next send.
+    tab(&mut h, "Byte log");
+    send(&mut h, &clock, 0);
+    tab(&mut h, "Listing");
+    h.get_by_role_and_label(Role::RadioButton, "Last sent")
+        .click();
+    h.run_plan();
+    assert!(shows(&h, "Last sent: "));
+    click(&mut h, debug::CLEAR);
+    assert!(shows(&h, debug::LISTING_CLEARED));
+    assert!(!shows(&h, "Last sent: "));
+    let copy_button = h.get_by_role_and_label(Role::Button, debug::COPY);
+    assert!(copy_button.accesskit_node().is_disabled());
+    click(&mut h, debug::UNDO_CLEAR);
+    assert!(shows(&h, "Last sent: "));
+    click(&mut h, debug::CLEAR);
+    assert!(shows(&h, debug::LISTING_CLEARED));
+    // A new send shows again.
+    tab(&mut h, "Byte log");
+    let ended = app(&h)
+        .ui
+        .debug
+        .log_rows
+        .iter()
+        .filter(|r| r.meaning.contains("ended: "))
+        .count();
+    send(&mut h, &clock, ended);
+    tab(&mut h, "Listing");
+    assert!(shows(&h, "Last sent: "));
+    assert!(!shows(&h, debug::LISTING_CLEARED));
+    for text in [
+        debug::PREVIEW_NO_CLEAR,
+        debug::LISTING_CLEAR_CARD,
+        debug::LISTING_CLEARED,
+    ] {
+        assert!(!text.contains('\u{2014}'));
+    }
+}
+
+#[test]
+fn clear_closes_the_capture_and_undo_reopens_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = dir.path().join("c.jsonl");
+    let record = flatcraft_device::capture::CaptureRecord {
+        t: 0.0,
+        dir: Dir::Out,
+        ep: 0x01,
+        device: None,
+        bytes: b"H\x03".to_vec(),
+    };
+    std::fs::write(&fixture, flatcraft_device::capture::to_jsonl(&[record])).unwrap();
+    let (mut h, _clock) = window_picking(&dir, common::FakePicker::answering([fixture.clone()]));
+    tab(&mut h, "Capture");
+    let clear = h.get_by_role_and_label(Role::Button, debug::CLEAR);
+    assert!(clear.accesskit_node().is_disabled(), "no capture yet");
+    h.get_by_role_and_label(Role::Button, "Open capture...")
+        .click();
+    h.run_plan();
+    assert!(shows(&h, "c.jsonl"));
+    h.get_by_role_and_label(Role::Button, debug::CLEAR).hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(&h, debug::CAPTURE_CLEAR_CARD));
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    click(&mut h, debug::CLEAR);
+    assert!(app(&h).ui.debug.capture.is_none());
+    assert!(shows(
+        &h,
+        "Load a capture to see what the plotter really heard."
+    ));
+    assert!(fixture.exists(), "the file stays on disk");
+    h.get_by_role_and_label(Role::Button, debug::UNDO_CLEAR)
+        .hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(&h, debug::UNDO_CLEAR_CARD));
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    click(&mut h, debug::UNDO_CLEAR);
+    assert_eq!(app(&h).ui.debug.capture.as_ref().unwrap().name, "c.jsonl");
+    assert_eq!(app(&h).ui.debug.capture.as_ref().unwrap().rows.len(), 1);
+    assert!(has_button(&h, debug::CLEAR));
+    assert!(!debug::CAPTURE_CLEAR_CARD.contains('\u{2014}'));
+}
+
+#[test]
+fn the_clear_stays_after_the_window_closes_but_the_undo_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _clock) = window(&dir);
+    push_rows(&h, b"AB");
+    h.run_plan();
+    click(&mut h, debug::CLEAR);
+    assert!(shown(&h).is_empty());
+    assert!(app(&h).ui.debug.undo.is_some());
+    // Closed from the ribbon, opened again.
+    open_debug(&mut h);
+    assert!(!app(&h).ui.show_debug);
+    assert!(app(&h).ui.debug.undo.is_none());
+    open_debug(&mut h);
+    assert!(app(&h).ui.show_debug);
+    assert!(shown(&h).is_empty(), "the clear stays");
+    assert!(!has_button(&h, debug::UNDO_CLEAR));
+    assert!(has_button(&h, debug::CLEAR));
+    // New rows show at once.
+    push_rows(&h, b"C");
+    h.run_plan();
+    assert_eq!(shown(&h).len(), 1);
+}
