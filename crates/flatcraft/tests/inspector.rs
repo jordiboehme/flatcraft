@@ -2507,7 +2507,10 @@ fn steady_feed_follows_the_family_copy_a_usb_machine_sends_with() {
         let doc = g.docs[0].id();
         flatcraft_engine::jobs::send::click(&g, doc, None, None, None, Origin::User).unwrap()
     };
-    assert_eq!(sent.machine().profile_id, shown.id);
+    assert_eq!(sent.machine().profile_id, "my-cameo");
+    // The preset the send plans with is the one the window shows.
+    assert_eq!(sent.profile().id, shown.id);
+    assert_eq!(&shown.capabilities, &sent.profile().capabilities);
     let (value, _) = job::steady_feed_row(sn.material.as_ref().unwrap(), false, Some(shown));
     assert_eq!(value, "Off");
 }

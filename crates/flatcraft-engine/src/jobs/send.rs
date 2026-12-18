@@ -327,6 +327,11 @@ impl Click {
         &self.machine
     }
 
+    /// The preset the send plans with ([`plan_profile_id`]).
+    pub fn profile(&self) -> &PlotterProfile {
+        &self.profile
+    }
+
     /// The knife a one-off send was checked with at the click: the one of
     /// the preset the machine cuts with. `None` for a whole job.
     pub fn one_off_knife(&self) -> Option<crate::cutgeom::Knife> {
