@@ -1563,8 +1563,8 @@ fn a_remove_that_cannot_write_says_so_and_changes_nothing() {
         h.step();
     }
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let last = app(&h).ui.toasts.last().unwrap().text.clone();
-    assert!(last.starts_with("Could not remove the jobs: "), "{last}");
+    let last = last_toast(&h);
+    assert!(says(&last, "Could not remove the jobs: "), "{last}");
     assert!(restore_toasts(&h).is_empty(), "no Undo for nothing");
     assert_eq!(rows(&h), ["c", "b", "a"]);
     assert!(cutlog::read(dir.path()).get("a").is_some());
@@ -1584,7 +1584,7 @@ fn the_removed_filter_lists_removed_jobs() {
     press(&mut h, jn::REMOVED);
     assert_eq!(rows(&h), ["b", "a"]);
     assert!(picked(&h).is_empty(), "the toggle clears the picks");
-    assert!(!in_journal(&h, jn::REMOVE) || node_missing(&h, jn::REMOVE));
+    assert!(node_missing(&h, jn::REMOVE));
     assert!(in_journal(&h, jn::PUT_BACK));
     // The search still applies.
     retype(&mut h, jn::SEARCH_NAME, "Ant");
@@ -1652,7 +1652,16 @@ fn put_back_is_dimmed_with_nothing_picked() {
 #[test]
 fn removed_remove_and_put_back_have_cards_and_take_tab() {
     let dir = tempfile::tempdir().unwrap();
-    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    let mut es = jobs();
+    let redfox = es.remove(1);
+    let (_s, mut h) = window(&dir);
+    let log_ = Arc::new(Mutex::new(CutLog {
+        entries: es,
+        removed_entries: vec![redfox],
+        ..CutLog::default()
+    }));
+    shared_reader(&mut h, &log_);
+    open(&mut h);
     assert!(card_shows(&mut h, jn::REMOVED, jn::REMOVED_CARD));
     pick_row(&mut h, "Owl", egui::Modifiers::NONE);
     let reached = |h: &mut AppHarness, names: &[&str]| {
@@ -1679,6 +1688,100 @@ fn removed_remove_and_put_back_have_cards_and_take_tab() {
         seen.contains(jn::REMOVED) && seen.contains(jn::REMOVE),
         "{seen:?}"
     );
+    // Put back, once a removed job is picked.
+    press(&mut h, jn::REMOVED);
+    pick_row(&mut h, "Red fox", egui::Modifiers::NONE);
+    let seen = reached(&mut h, &[jn::PUT_BACK]);
+    assert!(seen.contains(jn::PUT_BACK), "{seen:?}");
+}
+
+/// Makes the cut log read-only (`true`) or writable again.
+#[cfg(unix)]
+fn read_only(dir: &tempfile::TempDir, on: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if on { 0o444 } else { 0o644 };
+    std::fs::set_permissions(
+        cutlog::path(dir.path()),
+        std::fs::Permissions::from_mode(mode),
+    )
+    .unwrap();
+}
+
+/// The text of the newest toast.
+fn last_toast(h: &AppHarness) -> String {
+    app(h).ui.toasts.last().unwrap().text.clone()
+}
+
+/// Whether `text` is `lead` followed by the reason.
+fn says(text: &str, lead: &str) -> bool {
+    text.strip_prefix(lead)
+        .is_some_and(|why| !why.trim().is_empty())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_put_back_that_cannot_write_says_so_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = three_logged(&dir);
+    remove_ant_and_bat(&mut h);
+    press(&mut h, jn::REMOVED);
+    assert_eq!(rows(&h), ["b", "a"]);
+    pick_row(&mut h, "Ant", egui::Modifiers::NONE);
+    read_only(&dir, true);
+    press(&mut h, jn::PUT_BACK);
+    for _ in 0..5 {
+        h.step();
+    }
+    read_only(&dir, false);
+    let last = last_toast(&h);
+    assert!(says(&last, "Could not put the jobs back: "), "{last}");
+    assert_eq!(jn::PUT_BACK_FAILED, "Could not put the jobs back: ");
+    assert_eq!(
+        app(&h).ui.toasts.last().unwrap().kind,
+        flatcraft::ui::toasts::ToastKind::Error
+    );
+    assert_eq!(rows(&h), ["b", "a"]);
+    assert!(cutlog::read(dir.path()).get("a").is_none(), "still removed");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_undo_that_cannot_write_says_so_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = three_logged(&dir);
+    remove_ant_and_bat(&mut h);
+    read_only(&dir, true);
+    let journal = app(&h).ui.journal.rect.unwrap();
+    let at = h
+        .query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
+        .map(|n| n.rect().center())
+        .filter(|c| !journal.contains(*c))
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("the notice's Undo");
+    common::click_at(&mut h, at);
+    for _ in 0..5 {
+        h.step();
+    }
+    read_only(&dir, false);
+    let last = last_toast(&h);
+    assert!(says(&last, "Could not put the jobs back: "), "{last}");
+    assert_eq!(rows(&h), ["c"]);
+    let read = cutlog::read(dir.path());
+    assert!(read.get("a").is_none() && read.get("b").is_none());
+}
+
+#[test]
+fn rows_stand_one_row_height_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, h, _log) = journal_of(&dir, jobs(), vec![]);
+    let tops: Vec<f32> = h
+        .query_all_by_role(Role::Row)
+        .map(|n| n.rect().top())
+        .collect();
+    assert!(tops.len() >= 3, "{tops:?}");
+    for w in tops.windows(2) {
+        assert!((w[1] - w[0] - jw::ROW_H).abs() < 0.01, "{tops:?}");
+    }
 }
 
 #[test]

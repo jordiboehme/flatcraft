@@ -1405,3 +1405,48 @@ fn a_ladder_run_reads_force_ladder_not_set_by_hand() {
     let shown = open.values.split_once(": ").unwrap().1.to_string();
     h.get_by_label(&shown);
 }
+
+/// A start check that opens over the Journal stands above the notices: a
+/// notice that stays (an Undo of a Remove, an error here) must not cover
+/// the safety dialog or take its clicks.
+#[test]
+fn a_start_check_over_the_journal_stays_above_the_notices() {
+    let (_d, s, mut h) = waiting_check();
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .click();
+    h.run_plan();
+    assert!(app(&h).ui.start_check.open.is_none());
+    let job = jobs(&s)[0].clone();
+    // A notice that stays until closed.
+    const NOTICE: &str = "Something else went wrong.";
+    app_mut(&mut h).toast(flatcraft::ui::toasts::Toast::error(NOTICE));
+    app_mut(&mut h).ui.journal.show();
+    h.run_plan();
+    assert!(app(&h).ui.journal.open);
+    app_mut(&mut h).ui.start_check.ask(job.id);
+    step_until(&mut h, "the check opens over the journal", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    for _ in 0..4 {
+        h.step();
+    }
+    h.run_plan();
+    // The notice lies under the check's backdrop: the topmost layer at its
+    // place is not the notice stack.
+    let at = h.get_by_label(NOTICE).rect().center();
+    let top = h.ctx.layer_id_at(at).expect("a layer there");
+    assert_ne!(
+        top.id,
+        egui::Id::unique("flatcraft-toasts"),
+        "the notices cover the start check"
+    );
+    // Not now reaches the check.
+    let not_now = h
+        .get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .rect()
+        .center();
+    common::click_at(&mut h, not_now);
+    h.run_plan();
+    assert!(app(&h).ui.start_check.open.is_none(), "Not now closed it");
+    assert!(app(&h).ui.journal.open, "the journal stays");
+}

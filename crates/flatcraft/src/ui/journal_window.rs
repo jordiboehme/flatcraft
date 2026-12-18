@@ -837,11 +837,10 @@ fn pick<T>(words: &[&str], values: Vec<T>) -> Vec<(T, String)> {
 }
 
 /// The tool row: search, When (and its days), Machine, Material, How it
-/// ended, Rating and Kind, then a line when some of the journal was
-/// skipped. It wraps in a small window.
-/// The tool row, the Removed toggle and Remove (or Put back) included.
-/// Returns whether Remove or Put back was clicked; `picked` says whether a
-/// listed row is picked.
+/// ended, Rating and Kind, the Removed toggle and Remove (or Put back),
+/// then a line when some of the journal was skipped. It wraps in a small
+/// window. `picked` says whether a listed row is picked; returns whether
+/// Remove or Put back was clicked.
 fn tool_row(
     ui: &mut Ui,
     t: &Tokens,
@@ -1057,7 +1056,7 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
     let t = app.tokens;
     // Escape closes the window, unless a text field, a menu or a dialog
     // over it has it.
-    let others = super::other_modal_open(&app.ui) || app.ui.start_check.open.is_some();
+    let others = !super::journal_on_top(&app.ui);
     let st = &mut app.ui.journal;
     let idle = !st.keys_taken && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx);
     let size = window_size(ctx.content_rect().size());

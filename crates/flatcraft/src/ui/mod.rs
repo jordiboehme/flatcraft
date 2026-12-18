@@ -5240,7 +5240,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         _ => 0.0,
     };
     let events = toasts::show(&ctx, &mut app.ui.toasts, &t, now, reduce, place, right_free);
-    if app.ui.journal.open && !app.ui.toasts.is_empty() {
+    // Only while no dialog stands over the Journal: a start check, the Stop
+    // question or "How did it go?" stays above the notices.
+    if journal_on_top(&app.ui) && !app.ui.toasts.is_empty() {
         toasts::bring_to_front(&ctx);
     }
     // Repaint often only while a countdown ring moves; otherwise when the
@@ -5346,6 +5348,13 @@ pub fn modal_open(app: &FlatCraftApp) -> bool {
 /// after a cut, the Stop question and the folder picker wait.
 pub(crate) fn dialog_open(app: &FlatCraftApp) -> bool {
     other_modal_open(&app.ui) || app.ui.start_check.open.is_some() || app.ui.journal.open
+}
+
+/// The Journal is open and no other dialog stands over it (a start
+/// check, the Stop question, "How did it go?", Settings and the rest of
+/// [`other_modal_open`]): its keys and the notices above it are its own.
+pub(crate) fn journal_on_top(ui: &UiState) -> bool {
+    ui.journal.open && ui.start_check.open.is_none() && !other_modal_open(ui)
 }
 
 /// [`modal_open`] without the start check: a new start check waits until
