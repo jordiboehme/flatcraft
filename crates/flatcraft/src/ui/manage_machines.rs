@@ -408,7 +408,8 @@ fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
         let reset = machines_panel::shows_reset(m, sending || elsewhere);
         let idle = match &profile {
             Some(p) if kind == Some(MachineKind::Usb) => {
-                machines_panel::Plug::of(&watch, m, p, sending, elsewhere).status()
+                let plug = machines_panel::Plug::of(&watch, m, p, sending, elsewhere);
+                machines_panel::idle_status(plug, reset)
             }
             Some(_) => Status::Ready,
             // A machine whose preset is gone reaches no plotter.

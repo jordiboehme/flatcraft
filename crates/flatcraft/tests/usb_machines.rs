@@ -1191,3 +1191,106 @@ fn the_start_check_dims_start_while_the_plotter_needs_a_reset() {
     assert!(!start.accesskit_node().is_disabled(), "Start is back");
     runner(&s).cancel(id);
 }
+
+#[test]
+fn a_broken_send_card_says_not_connected_and_back_again() {
+    // #64, the way the window gets there: a write breaks off in part
+    // during a send, so the job leaves the power-cycle mark. No seeded
+    // mark.
+    use flatcraft_device::link::LinkError;
+    use flatcraft_engine::jobs::usb::NEEDS_RESET;
+    let dir = tempfile::tempdir().unwrap();
+    let bus = Arc::new(FakeFinder::new(vec![(
+        plotter(CAMEO_2, Some("SER1"), "usb-1"),
+        vec![
+            FakeEvent::status("0"),
+            FakeEvent::FailWriteAfter {
+                bytes: 2 + 100,
+                kind: LinkError::MaybePartial("the cable".into()),
+            },
+        ],
+    )]));
+    let (s, ids) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", Some("SER1"))]);
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    import_square(&s);
+    let (mut h, clock) = window(&dir, &s);
+    open_panel(&mut h);
+    let id = send(&s, &ids[0]);
+    runner(&s).wait_settled(id);
+    runner(&s).start(id, Origin::User, false).unwrap();
+    let end = runner(&s).wait_finished(id).unwrap();
+    assert!(
+        matches!(end.state, JobState::Failed(_)),
+        "the write broke off: {:?}",
+        end.state
+    );
+    assert!(stored_one(dir.path(), &ids[0]).needs_reset, "the mark");
+    // The meta line is the connection line ("..., last used ..." after
+    // the job); the mark has a line of its own.
+    let connected = |h: &AppHarness| h.query_all_by_label_contains("Connected, ").count();
+    let not_connected = |h: &AppHarness| h.query_all_by_label_contains("Not connected, ").count();
+    next_poll(&mut h, &clock);
+    h.get_by_label(NEEDS_RESET);
+    h.get_by_role_and_label(Role::Button, usb_ui::RESET_BUTTON);
+    assert_eq!(connected(&h), 1, "the card says Connected");
+    // Unplugged: the card says the mark and that it is not connected.
+    bus.unplug("usb-1");
+    next_poll(&mut h, &clock);
+    h.get_by_label(NEEDS_RESET);
+    assert_eq!(not_connected(&h), 1, "the card says Not connected");
+    assert_eq!(connected(&h), 0);
+    assert!(
+        h.query_all_by_label_contains(usb_ui::BACK_AGAIN)
+            .next()
+            .is_none(),
+        "away, not back yet"
+    );
+    // Back: the card says FlatCraft saw it go away and come back, above
+    // the button.
+    bus.plug_in("usb-1");
+    next_poll(&mut h, &clock);
+    assert_eq!(connected(&h), 1, "the card says Connected again");
+    h.get_by_label(NEEDS_RESET);
+    let back = h.get_by_label(usb_ui::BACK_AGAIN).rect();
+    let button = h
+        .get_by_role_and_label(Role::Button, usb_ui::RESET_BUTTON)
+        .rect();
+    assert!(back.max.y <= button.min.y, "the line is above the button");
+    assert!(
+        stored_one(dir.path(), &ids[0]).needs_reset,
+        "the mark stays"
+    );
+}
+
+#[test]
+fn the_reset_button_clears_an_eject_mark_too() {
+    // A power cycle also sends the head home: one click clears both marks.
+    use flatcraft_engine::jobs::usb::NEEDS_RESET;
+    use flatcraft_engine::machines::EjectReason;
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    let (s, ids) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", Some("SER1"))]);
+    let mut all = Machines::read(dir.path()).unwrap();
+    all.set_marks(
+        dir.path(),
+        &ids[0],
+        true,
+        Some(EjectReason::CancelledAtPlotter),
+    )
+    .unwrap();
+    let (mut h, _clock) = window(&dir, &s);
+    open_panel(&mut h);
+    h.get_by_label(NEEDS_RESET);
+    h.get_by_role_and_label(Role::Button, usb_ui::RESET_BUTTON)
+        .click();
+    h.run_plan();
+    let m = stored_one(dir.path(), &ids[0]);
+    assert!(!m.needs_reset, "the reset mark is gone");
+    assert_eq!(m.eject, None, "the Eject mark is gone too");
+    let mine = s.lock().unwrap().machines.get(&ids[0]).unwrap().clone();
+    assert!(!mine.has_mark(), "and in the session");
+    // The card asks nothing any more.
+    h.run_plan();
+    assert!(h.query_all_by_label(NEEDS_RESET).next().is_none());
+    assert!(h.query_by_label(usb_ui::RESET_BUTTON).is_none());
+}

@@ -735,3 +735,60 @@ fn update_waits_for_another_process_that_writes_the_machines() {
     assert_eq!(m.name, "Ours");
     assert!(m.needs_reset, "the other process's mark is kept");
 }
+
+#[test]
+fn the_window_polls_keep_what_the_watch_of_a_marked_machine_saw() {
+    // A guard for #64 (its away-and-back cause was not reproduced): the
+    // job's watch of the plotter (`watch_plotter`, as after a broken
+    // write) and the window's listings (`Session::take_device_listing`,
+    // which reads the marks from machines.toml) are one watch. The polls
+    // never start it over, so the plotter going away and coming back is
+    // seen, and the mark stays.
+    let dir = tempfile::tempdir().unwrap();
+    let mut all = Machines::seeded(None);
+    let id = all.add_with_serial(&info("silhouette-cameo-2"), false, Some("SER1".into()));
+    all.save(dir.path()).unwrap();
+    all.mark_needs_reset(dir.path(), &id).unwrap();
+    let here = found(CAMEO2, Some("SER1"), "usb-1");
+    let f = ListFinder::default();
+    f.set(vec![here.clone()]);
+    let profiles = ProfileStore::load(&dir.path().join("profiles")).unwrap();
+    let mut s = flatcraft_engine::session::Session::with_finder(
+        profiles,
+        flatcraft_engine::prefs::Preferences::default(),
+        true,
+        dir.path().to_path_buf(),
+        Arc::new(f.clone()),
+    );
+    let m = Machines::read(dir.path())
+        .unwrap()
+        .get(&id)
+        .unwrap()
+        .clone();
+    let p = profile("silhouette-cameo-2");
+    let seen = |s: &flatcraft_engine::session::Session| {
+        flatcraft_engine::devices::lock(&s.devices).seen_away_and_back(&m)
+    };
+    s.poll_devices();
+    // The send's own watch, as the job leaves its mark.
+    flatcraft_engine::devices::lock(&s.devices).watch_plotter(&m, &p, &here);
+    s.poll_devices();
+    s.poll_devices();
+    assert!(!seen(&s), "still there");
+    f.set(vec![]);
+    s.poll_devices();
+    s.poll_devices();
+    assert!(!seen(&s), "away, not back yet");
+    f.set(vec![here]);
+    s.poll_devices();
+    assert!(seen(&s), "away and back");
+    s.poll_devices();
+    assert!(seen(&s), "a later poll keeps it");
+    assert!(
+        Machines::read(dir.path())
+            .unwrap()
+            .get(&id)
+            .unwrap()
+            .needs_reset
+    );
+}

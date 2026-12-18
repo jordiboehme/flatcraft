@@ -15,9 +15,9 @@
 //! start check, or the folder picker. Stop asks first. A plotter over USB
 //! says whether it is connected (by the window's last poll, see
 //! [`super::devices`]), an untested model says "Untested", and one that
-//! needs a reset says so and offers "I turned it off and on again" (never while
-//! its job is being sent: that job saves a mark of its own, see
-//! [`shows_reset`]).
+//! needs a reset says so under the connection line and offers "I turned it
+//! off and on again" (never while its job is being sent: that job saves a
+//! mark of its own, see [`shows_reset`]).
 //!
 //! The jobs are read from the runner only when it changed
 //! ([`JobRunner::revision`]); a job that ended makes the window read
@@ -35,7 +35,7 @@ use flatcraft_device::Protocol;
 use flatcraft_device::profile::ExportFile;
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
-use flatcraft_engine::machines::{self, Machine, MachineId, MachineKind, SaveTo};
+use flatcraft_engine::machines::{self, Machine, MachineId, MachineKind, MarkKind, SaveTo};
 
 use super::dialog::{Answer, Dialog, Kind};
 use super::groups::card;
@@ -346,8 +346,6 @@ pub(crate) enum Plug {
     NotConnected,
     /// Several plotters of its model and no saved serial.
     Several,
-    /// It waits for a switch off and on.
-    NeedsReset,
     /// Another FlatCraft window or an agent is sending to it: its reset
     /// mark is that job's own.
     SendingElsewhere,
@@ -362,11 +360,31 @@ pub(crate) fn shows_reset(m: &Machine, sending: bool) -> bool {
     m.needs_reset && !sending
 }
 
+/// The mark the window shows for machine `m`: none while a job of `m` is
+/// being sent here (`sending`) or by another FlatCraft process
+/// (`elsewhere`), because the mark is then that job's own.
+pub(crate) fn shown_mark(m: &Machine, sending: bool, elsewhere: bool) -> Option<MarkKind> {
+    m.mark().filter(|_| !sending && !elsewhere)
+}
+
+/// The dot of a machine over USB with the plug `plug` and no job: a
+/// machine that needs a reset ([`shows_reset`]) keeps the reset dot,
+/// whatever the plug says.
+pub(crate) fn idle_status(plug: Plug, reset: bool) -> Status {
+    if reset && plug != Plug::SendingElsewhere {
+        Status::NeedsReset
+    } else {
+        plug.status()
+    }
+}
+
 impl Plug {
     /// The plug of machine `m` (on `profile`) by the watch's last listing;
     /// `sending` while a job of `m` is being sent ([`shows_reset`]),
     /// `elsewhere` while another FlatCraft process sends one
     /// ([`super::devices::DevicePoll::elsewhere`]). No listing runs here.
+    /// A reset mark does not hide the plotter: the card says both
+    /// ([`shown_mark`] and [`idle_status`]).
     pub(crate) fn of(
         watch: &flatcraft_engine::devices::DeviceWatch,
         m: &Machine,
@@ -380,9 +398,6 @@ impl Plug {
         if m.has_mark() && elsewhere && !sending {
             return Plug::SendingElsewhere;
         }
-        if shows_reset(m, sending || elsewhere) {
-            return Plug::NeedsReset;
-        }
         match watch.plotter_for(m, profile) {
             Ok(_) => Plug::Connected,
             Err(PlotterPick::SeveralConnected) => Plug::Several,
@@ -395,7 +410,6 @@ impl Plug {
         match self {
             Plug::Connected => Status::Ready,
             Plug::NotConnected | Plug::Several => Status::NotConnected,
-            Plug::NeedsReset => Status::NeedsReset,
             // It cuts, from another window.
             Plug::SendingElsewhere => Status::Cutting,
         }
@@ -412,13 +426,14 @@ struct Card {
     /// The card of the meta line: what "Connected" or "Not connected"
     /// means and what to do.
     meta_card: Option<(&'static str, String)>,
-    /// A plotter that waits for a reset: the card offers "I turned it off
-    /// and on again".
-    reset: bool,
+    /// The mark the card shows, in its own line under the meta line. A
+    /// [`MarkKind::PowerCycle`] offers "I turned it off and on again".
+    mark: Option<MarkKind>,
     /// A plotter of a model nobody has cut with in FlatCraft yet.
     untested: bool,
-    /// It needs a reset, and FlatCraft saw its plotter go away and come
-    /// back: the card says so above the button ([`super::devices::BACK_AGAIN`]).
+    /// It needs a reset ([`MarkKind::PowerCycle`]), and FlatCraft saw its
+    /// plotter go away and come back: the card says so above the button
+    /// ([`super::devices::BACK_AGAIN`]).
     back_again: bool,
     /// The active jobs, oldest first: the first is the current one.
     jobs: Vec<JobView>,
@@ -481,7 +496,9 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
         let elsewhere = app.devices.elsewhere.contains(&m.id);
         let plug =
             (kind == MachineKind::Usb).then(|| Plug::of(&watch, m, &profile, sending, elsewhere));
-        let reset = plug == Some(Plug::NeedsReset);
+        // A mark of a job that is being sent is that job's own: not shown.
+        let mark = plug.and(shown_mark(m, sending, elsewhere));
+        let reset = mark == Some(MarkKind::PowerCycle);
         let (meta, meta_card) = match plug {
             Some(plug) => usb_meta(m, plug, now),
             None => (meta(m, kind, &profile, &s.materials.data, now), None),
@@ -491,9 +508,12 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
             name: m.name.clone(),
             tag: tag(kind, &profile),
             meta,
-            status: status_of(&active, plug.map_or(Status::Ready, Plug::status)),
+            status: status_of(
+                &active,
+                plug.map_or(Status::Ready, |p| idle_status(p, reset)),
+            ),
             meta_card,
-            reset,
+            mark,
             untested: kind == MachineKind::Usb && !profile.tested,
             back_again: reset && watch.seen_away_and_back(m),
             jobs: active,
@@ -518,7 +538,7 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
             meta: GONE.to_string(),
             status: status_of(&active, Status::Ready),
             meta_card: None,
-            reset: false,
+            mark: None,
             untested: false,
             back_again: false,
             jobs: active,
@@ -556,16 +576,16 @@ pub(crate) fn status_of(active: &[JobView], idle: Status) -> Status {
 
 /// The meta line of a plotter over USB with the plug `plug`, and the card
 /// of the line: whether it is connected (and when it was used last), that
-/// it needs a reset, or that several of its model are connected.
+/// another FlatCraft sends to it, or that several of its model are
+/// connected. A mark has a line of its own ([`Card::mark`]).
 fn usb_meta(
     m: &Machine,
     plug: Plug,
     now: std::time::SystemTime,
 ) -> (String, Option<(&'static str, String)>) {
-    use flatcraft_engine::jobs::usb::{NEEDS_RESET, SENDING_ELSEWHERE, SEVERAL};
+    use flatcraft_engine::jobs::usb::{SENDING_ELSEWHERE, SEVERAL};
     let last = m.remembered.last_used.as_deref().and_then(|w| ago(w, now));
     match plug {
-        Plug::NeedsReset => (NEEDS_RESET.to_string(), None),
         Plug::SendingElsewhere => (
             SENDING_ELSEWHERE.to_string(),
             Some((
@@ -932,14 +952,22 @@ fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, ou
                     }
                 });
             });
-            let ink = if c.reset { t.warn_text } else { t.text_dim };
             let meta = ui.add(
-                egui::Label::new(RichText::new(&c.meta).color(ink))
+                egui::Label::new(RichText::new(&c.meta).color(t.text_dim))
                     .wrap()
                     .sense(egui::Sense::hover()),
             );
             if let Some((title, text)) = &c.meta_card {
                 card(&meta, title, text, None, false);
+            }
+            let reset = c.mark == Some(MarkKind::PowerCycle);
+            if reset {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(flatcraft_engine::jobs::usb::NEEDS_RESET).color(t.warn_text),
+                    )
+                    .wrap(),
+                );
             }
             if c.back_again {
                 ui.add(
@@ -947,7 +975,7 @@ fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, ou
                         .wrap(),
                 );
             }
-            if c.reset
+            if reset
                 && button(
                     ui,
                     super::devices::RESET_BUTTON,
@@ -973,7 +1001,7 @@ fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, ou
                         }
                     }
                 }
-                None if !dim && !c.reset => {
+                None if !dim && c.mark.is_none() => {
                     ui.label(RichText::new(NO_JOB).color(t.text_dim));
                 }
                 None => {}

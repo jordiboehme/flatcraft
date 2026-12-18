@@ -120,7 +120,7 @@ pub const CONNECTED_CARD: &str = "The plotter is plugged in and switched on, and
 /// re-plug of the cable.
 pub const RESET_BUTTON: &str = "I turned it off and on again";
 /// The card of [`RESET_BUTTON`], with a nod to the help desk classic.
-pub const RESET_HINT: &str = "Have you tried turning it off and on again? The oldest trick of every IT help desk is the right one here. A stopped or broken job can leave part of itself in the plotter. Switching the plotter off empties it, so the next job starts clean. Click this once you have switched the plotter off and on. Pulling the cable out and in is not enough: the plotter keeps its own power. FlatCraft cannot tell the two apart, so it asks you.";
+pub const RESET_HINT: &str = "Have you tried turning it off and on again? The oldest trick of every IT help desk is the right one here. A write that broke off can leave half a command in the plotter. Switching the plotter off empties it, so the next job starts clean. Click this once you have switched the plotter off and on. Pulling the cable out and in is not enough: the plotter keeps its own power. FlatCraft cannot tell the two apart, so it asks you.";
 /// A click on [`RESET_BUTTON`] from a frame drawn before a job of the
 /// machine started: the job holds the plotter, nothing is reset.
 pub const RESET_BUSY: &str =
@@ -230,10 +230,10 @@ pub struct DevicePoll {
     /// (`JobRunner::sending_on`): the mark is the job's own, so no view
     /// says they need a reset (`machines_panel::shows_reset`).
     pub sending: HashSet<MachineId>,
-    /// The machines with a mark (reset or Eject) whose job another FlatCraft process
-    /// (a second window, or the server an agent runs) is sending now: it
-    /// holds their sending lock (`flatcraft_engine::locks`). The mark is
-    /// that job's own, so no view offers a reset for them.
+    /// The machines with a mark (reset or Eject) whose job another
+    /// FlatCraft process (a second window, or the server an agent runs) is
+    /// sending now: it holds their sending lock (`flatcraft_engine::locks`).
+    /// The mark is that job's own, so no view offers a reset for them.
     pub elsewhere: HashSet<MachineId>,
     /// When [`DevicePoll::elsewhere`] was asked last, by the window's
     /// clock, and for which marked machines: it is asked again after
@@ -373,8 +373,9 @@ impl super::FlatCraftApp {
         super::lock(&self.session).take_device_listing(listing);
     }
 
-    /// "I turned it off and on again": clears the reset mark of machine `id`, in
-    /// the file and in the session, and stops watching its plotter. The
+    /// "I turned it off and on again": clears the reset mark of machine `id`
+    /// and its Eject mark (a power cycle also homes the head), in the file
+    /// and in the session, and stops watching its plotter. The
     /// person's click only, never an agent's. A mark that could not be
     /// cleared in the file stays shown.
     ///
@@ -404,7 +405,10 @@ impl super::FlatCraftApp {
                     } else if flatcraft_engine::locks::sending_elsewhere(&dir, id) {
                         busy = Some(RESET_ELSEWHERE);
                     } else if let Some(m) = all.list.iter_mut().find(|m| &m.id == id) {
+                        // A power cycle also sends the head home: the
+                        // Eject mark goes too (`Machines::clear_reset`).
                         m.needs_reset = false;
+                        m.eject = None;
                     }
                 });
             match written {
