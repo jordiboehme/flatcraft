@@ -1,19 +1,24 @@
 //! Sending a job to a plotter over USB: the plotter of the machine is
-//! picked from a fresh listing, the reset mark is checked and then saved
-//! before the first byte, and the end of the job decides whether the mark
-//! goes again. One connection is held for the whole job, across its steps
-//! (the runner keeps the transport); it closes at the end, after a stop or
-//! after a failure.
+//! picked from a fresh listing, the marks are checked, the reset mark is
+//! saved before the first byte, and the end of each step decides which
+//! mark stays ([`step_marks`]). One connection is held for the whole job,
+//! across its steps (the runner keeps the transport); it closes at the
+//! end, after a stop or after a failure.
 //!
-//! The mark says "the plotter may hold part of a job": while it is set
-//! nothing is sent to that plotter, not even a status question, also not
-//! from another machine that reaches the same plotter. It is cleared only
-//! when the connection closes after every step ended cleanly (or the
-//! plotter refused before anything of a step went out), or by the person
-//! in the window ("I turned it off and on again"). A plotter seen away and
-//! back never clears it: a re-plug looks the same as a switch off and on.
-//! Each step after the first saves it again before its first byte, in case
-//! it was cleared between the steps.
+//! The reset mark (`needs_reset`, "switch it off and on") says "the
+//! plotter may hold part of a write": while it is set nothing is sent to
+//! that plotter, not even a status question, also not from another
+//! machine that reaches the same plotter. Once the write with `H` went
+//! out whole (the transport reports `watching`), it is downgraded to the
+//! Eject mark "end not seen" at once, so a crash during the watch leaves
+//! that. The end of the step then saves the Eject mark it calls for (a
+//! cancel on the plotter, a stop before `H`), or none after a confirmed
+//! end. The reset mark is cleared when the connection closes after no
+//! step needed a power cycle (an Eject mark stays until the person
+//! confirms it), or by the person in the window ("I turned it off and on
+//! again"). A plotter seen away and back never clears it: a re-plug looks
+//! the same as a switch off and on. Each step after the first saves it
+//! again before its first byte, in case it was cleared between the steps.
 //!
 //! A stop before any byte of the job left (also one asked while the link
 //! is being opened, or before the answer to the pre-send question) ends
@@ -22,20 +27,23 @@
 //! that may have sent part of its probe and failed keeps the mark (R22).
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use flatcraft_device::bytelog::ByteLog;
+use flatcraft_device::driver::EndWatch;
 use flatcraft_device::gpgl::CheckedJob;
 use flatcraft_device::link::{Found, LinkError};
 use flatcraft_device::{
-    MachineTransport, PlotterProfile, ProfileStore, RunControl, SendReport, Transport,
+    Checkpoint, MachineTransport, PlotterProfile, ProfileStore, RunControl, SendReport, Transport,
     TransportError, TransportSpec,
 };
 
+use super::check::EJECT_FIRST;
 use super::runner::{DeviceTransports, MACHINE_GONE, OutputFolder, PlotterState, TransportFactory};
 use crate::devices::{DeviceWatch, PlotterPick, lock};
 use crate::locks::{self, SendingLock};
-use crate::machines::{Machine, MachineId, Machines};
+use crate::machines::{EjectReason, Machine, MachineId, Machines, MarkKind};
 
 /// A USB send to a machine whose plotter needs a reset.
 pub const NEEDS_RESET: &str = "This plotter needs a reset: a job was stopped or broke off. Switch the plotter off and on, then click \"I turned it off and on again\" in the FlatCraft window.";
@@ -65,8 +73,7 @@ pub const SENDING_ELSEWHERE: &str = "Another FlatCraft window or an agent is sen
 pub const SENDING_LOCK_FAILED: &str = "FlatCraft could not lock a file in its settings folder, so nothing was sent. The drive of that folder may not support file locks. Copy the settings folder to a folder on a drive of this computer. Then start FlatCraft with FLATCRAFT_CONFIG_DIR set to that folder. If that does not help, tell us in an issue.";
 
 /// A USB send to a plotter that another job of this FlatCraft holds open.
-pub const PLOTTER_IN_USE: &str =
-    "Another job is using this plotter. Wait for it to end, then try again.";
+pub const PLOTTER_IN_USE: &str = "Another job is using this plotter, and the plotter may still be cutting it. Wait for that job to end, then try again.";
 
 /// A USB send while no plotter of the machine is connected.
 pub const NOT_CONNECTED: &str = "The plotter is not connected. Plug it in and switch it on.";
@@ -86,15 +93,37 @@ fn pick_text(p: PlotterPick) -> &'static str {
     }
 }
 
+/// Lets time pass for the waits of a USB send (the watch after `H`).
+/// Tests hand in one that returns at once ([`crate::session::Session::set_usb_sleep`]).
+pub type Sleep = Arc<dyn Fn(Duration) + Send + Sync>;
+
+/// The sleep of a real send.
+pub fn real_sleep() -> Sleep {
+    Arc::new(std::thread::sleep)
+}
+
+/// The Eject marks that stand in the way of a USB job: the strongest
+/// reason of them, and every machine that carries one (the machine of the
+/// job, and others that may reach the same plotter).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EjectAsk {
+    /// `CancelledAtPlotter` or `StoppedBeforeHome` over `EndNotSeen`.
+    pub reason: EjectReason,
+    /// The machines whose Eject mark the person confirms with this ask.
+    pub machines: Vec<MachineId>,
+}
+
 /// The transports of a session: File Output and the test machine as
 /// [`DeviceTransports`] opens them, and USB plotters through the session's
-/// device watch, with the reset mark in the machines file of `config_dir`.
+/// device watch, with the marks in the machines file of `config_dir`.
 pub struct PlotterTransports {
     devices: Arc<Mutex<DeviceWatch>>,
     config_dir: PathBuf,
     /// Where the user presets are, so the profiles of the other machines
     /// are read as saved now.
     profiles_dir: PathBuf,
+    /// The sleep every USB transport hands its waits to, as set now.
+    sleep: Arc<Mutex<Sleep>>,
 }
 
 impl PlotterTransports {
@@ -102,11 +131,13 @@ impl PlotterTransports {
         devices: Arc<Mutex<DeviceWatch>>,
         config_dir: PathBuf,
         profiles_dir: PathBuf,
+        sleep: Arc<Mutex<Sleep>>,
     ) -> Self {
         Self {
             devices,
             config_dir,
             profiles_dir,
+            sleep,
         }
     }
 
@@ -137,32 +168,7 @@ impl PlotterTransports {
     /// counts as [`Blocked::SendingElsewhere`]; one whose job this process
     /// sends holds a plotter of its own ([`Hold`] refuses the same one).
     fn marked_by_another(&self, all: &Machines, m: &Machine, found: &Found) -> Option<Blocked> {
-        let others: Vec<&Machine> = all
-            .list
-            .iter()
-            .filter(|o| o.id != m.id && o.needs_reset)
-            .filter(|o| !locks::sending_here(&self.config_dir, &o.id))
-            .collect();
-        if others.is_empty() {
-            return None;
-        }
-        // A store that cannot be read knows no profile: every plotter may
-        // be theirs. The store is read and the profiles resolved before
-        // the watch is taken, which is then held for work in memory only.
-        let store = ProfileStore::load(&self.profiles_dir).ok();
-        let profiles: Vec<Option<PlotterProfile>> = others
-            .iter()
-            .map(|o| store.as_ref().and_then(|s| s.plotter(&o.profile_id).ok()))
-            .collect();
-        let reaching: Vec<&Machine> = {
-            let watch = lock(&self.devices);
-            others
-                .iter()
-                .zip(&profiles)
-                .filter(|(o, profile)| watch.may_be_plotter_of(o, profile.as_ref(), found))
-                .map(|(o, _)| *o)
-                .collect()
-        };
+        let reaching = self.others_reaching(all, m, found, |o| o.needs_reset);
         // The lock files are asked with the watch let go.
         let first = reaching.first()?;
         Some(
@@ -174,6 +180,72 @@ impl PlotterTransports {
                 false => Blocked::MarkedBy(first.name.clone()),
             },
         )
+    }
+
+    /// The machines of `all` other than `m` that `wanted` picks, whose job
+    /// this process does not send, and that may reach the plotter `found`.
+    fn others_reaching<'a>(
+        &self,
+        all: &'a Machines,
+        m: &Machine,
+        found: &Found,
+        wanted: impl Fn(&Machine) -> bool,
+    ) -> Vec<&'a Machine> {
+        let others: Vec<&Machine> = all
+            .list
+            .iter()
+            .filter(|o| o.id != m.id && wanted(o))
+            .filter(|o| !locks::sending_here(&self.config_dir, &o.id))
+            .collect();
+        if others.is_empty() {
+            return others;
+        }
+        // A store that cannot be read knows no profile: every plotter may
+        // be theirs. The store is read and the profiles resolved before
+        // the watch is taken, which is then held for work in memory only.
+        let store = ProfileStore::load(&self.profiles_dir).ok();
+        let profiles: Vec<Option<PlotterProfile>> = others
+            .iter()
+            .map(|o| store.as_ref().and_then(|s| s.plotter(&o.profile_id).ok()))
+            .collect();
+        let watch = lock(&self.devices);
+        others
+            .iter()
+            .zip(&profiles)
+            .filter(|(o, profile)| watch.may_be_plotter_of(o, profile.as_ref(), found))
+            .map(|(o, _)| *o)
+            .collect()
+    }
+
+    /// The Eject marks in the way of a job of `m` (of `all`) on the plotter
+    /// `found` (`None`: not connected, so only `m`'s own): `m`'s and those
+    /// of other machines that may reach the same plotter. Machines whose
+    /// job this process sends are skipped: their mark is that job's own.
+    /// A reset mark wins over an Eject mark ([`Machine::mark`]).
+    fn eject_ask(&self, all: &Machines, m: &Machine, found: Option<&Found>) -> Option<EjectAsk> {
+        fn reason(m: &Machine) -> Option<EjectReason> {
+            match m.mark() {
+                Some(MarkKind::Eject(r)) => Some(r),
+                _ => None,
+            }
+        }
+        let mut marked: Vec<&Machine> = Vec::new();
+        if reason(m).is_some() && !locks::sending_here(&self.config_dir, &m.id) {
+            marked.push(m);
+        }
+        if let Some(f) = found {
+            marked.extend(self.others_reaching(all, m, f, |o| reason(o).is_some()));
+        }
+        let reasons: Vec<EjectReason> = marked.iter().filter_map(|o| reason(o)).collect();
+        let strongest = reasons
+            .iter()
+            .copied()
+            .find(|r| *r != EjectReason::EndNotSeen)
+            .or_else(|| reasons.first().copied())?;
+        Some(EjectAsk {
+            reason: strongest,
+            machines: marked.iter().map(|o| o.id.clone()).collect(),
+        })
     }
 
     /// Lists the plotters now (without holding the watch) and picks the
@@ -239,6 +311,11 @@ impl PlotterTransports {
         if m.needs_reset {
             return Err(TransportError::Refused(NEEDS_RESET.into()));
         }
+        // The start check clears it once the person confirms: only a send
+        // that skipped the check meets it here.
+        if m.eject.is_some() {
+            return Err(TransportError::Refused(EJECT_FIRST.into()));
+        }
         if let Some(b) = self.marked_by_another(&all, &m, &found) {
             return Err(TransportError::Refused(b.text()));
         }
@@ -246,7 +323,7 @@ impl PlotterTransports {
         // An open that writes (the Windows probe, R22) may leave part of a
         // status question in the plotter: the mark goes on disk first.
         let writes = finder.open_writes();
-        if writes && let Err(why) = save_mark(&self.config_dir, &m.id, true) {
+        if writes && let Err(why) = save_marks(&self.config_dir, &m.id, true, EjectChange::Keep) {
             return Err(TransportError::Refused(not_marked(&why)));
         }
         let link = match finder.open(&found) {
@@ -256,7 +333,7 @@ impl PlotterTransports {
             Err(e) if !writes => return Err(TransportError::Refused(e.to_string())),
             // Nothing reached the plotter: a plain refusal, the mark goes.
             Err(e @ (LinkError::Busy(_) | LinkError::Denied(_) | LinkError::NothingSent(_))) => {
-                if let Err(why) = save_mark(&self.config_dir, &m.id, false) {
+                if let Err(why) = save_marks(&self.config_dir, &m.id, false, EjectChange::Keep) {
                     eprintln!("warning: cannot clear the reset mark: {why}");
                 }
                 return Err(TransportError::Refused(e.to_string()));
@@ -272,11 +349,18 @@ impl PlotterTransports {
         };
         // The mark is on disk before the first byte, so a crash or a kill
         // while sending leaves it set. Without it nothing is sent.
-        if !writes && let Err(why) = save_mark(&self.config_dir, &m.id, true) {
+        if !writes && let Err(why) = save_marks(&self.config_dir, &m.id, true, EjectChange::Keep) {
             return Err(TransportError::Refused(not_marked(&why)));
         }
+        // Each wait asks the sleep set now, and lets go of it before it
+        // sleeps.
+        let sleep = Arc::clone(&self.sleep);
+        let sleeper = move |d: Duration| {
+            let f = Arc::clone(&sleep.lock().unwrap_or_else(PoisonError::into_inner));
+            f(d);
+        };
         Ok(Box::new(UsbSend {
-            inner: Some(MachineTransport::new(link)),
+            inner: Some(MachineTransport::with_sleeper(link, Box::new(sleeper))),
             clean: true,
             sent_steps: 0,
             devices: Arc::clone(&self.devices),
@@ -374,8 +458,9 @@ fn sentence(text: &str) -> String {
     }
 }
 
-/// Saves the reset mark of `m` and watches its plotter `found` for a switch
-/// off and on. Returns the error of the save; the watch starts either way.
+/// Saves the reset mark of `m` (its Eject mark stays as it is) and watches
+/// its plotter `found` for a switch off and on. Returns the error of the
+/// save; the watch starts either way.
 fn keep_mark(
     devices: &Mutex<DeviceWatch>,
     config_dir: &Path,
@@ -383,25 +468,116 @@ fn keep_mark(
     profile: &PlotterProfile,
     found: &Found,
 ) -> Result<(), String> {
-    let saved = save_mark(config_dir, &m.id, true);
+    let saved = save_marks(config_dir, &m.id, true, EjectChange::Keep);
     lock(devices).watch_plotter(m, profile, found);
     saved
 }
 
-/// Sets (`on`) or clears the reset mark of machine `id` in the machines file
-/// and checks that the file holds it now.
-fn save_mark(config_dir: &Path, id: &MachineId, on: bool) -> Result<(), String> {
+/// What a save does to the Eject mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EjectChange {
+    /// It stays as saved now.
+    Keep,
+    /// It becomes this (`None`: no Eject mark).
+    Set(Option<EjectReason>),
+}
+
+/// Saves the marks of machine `id` in the machines file, in one write
+/// (`needs_reset`, and the Eject mark as `eject` says), and checks that
+/// the file holds them now.
+fn save_marks(
+    config_dir: &Path,
+    id: &MachineId,
+    needs_reset: bool,
+    eject: EjectChange,
+) -> Result<(), String> {
     let mut all = Machines::read(config_dir)?;
-    let written = if on {
-        all.mark_needs_reset(config_dir, id)
-    } else {
-        all.clear_reset(config_dir, id)
+    let written = match eject {
+        EjectChange::Keep => all.set_needs_reset(config_dir, id, needs_reset),
+        EjectChange::Set(e) => all.set_marks(config_dir, id, needs_reset, e),
     };
     written.map_err(|e| e.to_string())?;
     match Machines::read(config_dir)?.get(id) {
-        Some(m) if m.needs_reset == on => Ok(()),
+        Some(m)
+            if m.needs_reset == needs_reset
+                && (eject == EjectChange::Keep || eject == EjectChange::Set(m.eject)) =>
+        {
+            Ok(())
+        }
         Some(_) => Err("the machines file did not keep the change".into()),
         None => Err(MACHINE_GONE.into()),
+    }
+}
+
+/// The marks a USB step leaves when it ended with `sent`; `watched` says
+/// whether the transport reported `watching` (the write with `H` went out
+/// whole), when the reset mark was already downgraded to "end not seen".
+/// Returns `needs_reset` and what becomes of the Eject mark. A `true`
+/// keeps the power-cycle mark and watches the plotter.
+///
+/// One table for every USB dialect, kept in this one place (the rows of
+/// the 0.3.0 design, Part 1): a cancel on the plotter and a stop or a
+/// failure before `H` with every write whole leave an Eject mark; an end
+/// that was not confirmed leaves "end not seen"; a confirmed end leaves
+/// no mark; a refusal before anything went out leaves the Eject mark as
+/// it was; anything else may have left part of a write in the plotter.
+fn step_marks(sent: &Result<SendReport, TransportError>, watched: bool) -> (bool, EjectChange) {
+    // Every row below holds whether the watch ran or not: an unconfirmed
+    // end saves "end not seen" again also after the downgrade, and a send
+    // that never watched (a send-only link) saves it here first.
+    let _ = watched;
+    match sent {
+        Ok(report) if report.end_confirmed => (false, EjectChange::Set(None)),
+        Ok(_) => (false, EjectChange::Set(Some(EjectReason::EndNotSeen))),
+        Err(TransportError::CancelledAtPlotter) => (
+            false,
+            EjectChange::Set(Some(EjectReason::CancelledAtPlotter)),
+        ),
+        Err(TransportError::StoppedBeforeHome | TransportError::NeedsEject(_)) => (
+            false,
+            EjectChange::Set(Some(EjectReason::StoppedBeforeHome)),
+        ),
+        // The driver says no reset is needed (R15): also a stop before
+        // anything of the job left (Jordi, 2026-12-14).
+        Err(TransportError::StoppedNothingSent | TransportError::Refused(_)) => {
+            (false, EjectChange::Keep)
+        }
+        // A stop, a failure, and anything else: the plotter may hold part
+        // of a write.
+        Err(_) => (true, EjectChange::Keep),
+    }
+}
+
+/// The control of one USB step: it passes everything on, and the first
+/// time the transport reports `watching` it downgrades the reset mark to
+/// the Eject mark "end not seen" before it passes that on too.
+struct WatchMarks<'a> {
+    inner: &'a mut dyn RunControl,
+    config_dir: &'a Path,
+    machine: &'a MachineId,
+    /// `watching` was reported in this step.
+    watched: bool,
+}
+
+impl RunControl for WatchMarks<'_> {
+    fn progress(&mut self, done: f64) {
+        self.inner.progress(done);
+    }
+
+    fn checkpoint(&mut self) -> Checkpoint {
+        self.inner.checkpoint()
+    }
+
+    fn watching(&mut self, w: EndWatch) {
+        if !self.watched {
+            self.watched = true;
+            let end_not_seen = EjectChange::Set(Some(EjectReason::EndNotSeen));
+            // A failed save keeps the power-cycle mark: the safe side.
+            if let Err(why) = save_marks(self.config_dir, self.machine, false, end_not_seen) {
+                eprintln!("warning: cannot save that the whole job reached the plotter: {why}");
+            }
+        }
+        self.inner.watching(w);
     }
 }
 
@@ -426,6 +602,30 @@ impl TransportFactory for PlotterTransports {
     /// For a USB machine: whether its plotter is there, what mark stands
     /// in the way (of this machine, or of another machine that reaches the
     /// same plotter), and whether the finder's links may be send-only.
+    /// Clears the Eject marks of `machines` in one write of the machines
+    /// file; their reset marks stay. Refused while another FlatCraft
+    /// process sends to one of them: the mark is that job's own.
+    fn confirm_eject(&self, machines: &[MachineId]) -> Result<(), String> {
+        if machines
+            .iter()
+            .any(|id| locks::sending_elsewhere(&self.config_dir, id))
+        {
+            return Err(SENDING_ELSEWHERE.into());
+        }
+        let all = self.machines_now().map_err(|e| e.to_string())?;
+        let (_, written) = Machines::update(&self.config_dir, &all, |all| {
+            for m in all.list.iter_mut().filter(|m| machines.contains(&m.id)) {
+                m.eject = None;
+            }
+        });
+        written.map_err(|e| e.to_string())
+    }
+
+    /// The Eject mark of `machine` as `machines.toml` holds it now.
+    fn eject_mark(&self, machine: &MachineId) -> Option<EjectReason> {
+        Machines::read(&self.config_dir).ok()?.get(machine)?.eject
+    }
+
     fn plotter_state(&self, machine: &MachineId, profile: &PlotterProfile) -> PlotterState {
         if !matches!(profile.transport, TransportSpec::Usb { .. }) {
             return PlotterState {
@@ -456,6 +656,7 @@ impl TransportFactory for PlotterTransports {
             connected: found.is_some(),
             blocked: blocked.map(|b| b.text()),
             may_be_send_only,
+            eject: self.eject_ask(&all, m, found.as_ref()),
         }
     }
 }
@@ -466,9 +667,10 @@ impl TransportFactory for PlotterTransports {
 struct UsbSend {
     /// `None` once closed.
     inner: Option<MachineTransport>,
-    /// Every step so far ended cleanly or was refused before anything of it
-    /// went out. False from the start of a send until it ends, so a crash in
-    /// the middle keeps the mark.
+    /// No step so far needs a power cycle: each ended cleanly, was refused
+    /// before anything of it went out, or saved its Eject mark. False from
+    /// the start of a send until it ends, so a crash in the middle keeps
+    /// the reset mark.
     clean: bool,
     /// The steps sent through it so far.
     sent_steps: usize,
@@ -509,27 +711,41 @@ impl Transport for UsbSend {
         // The mark may have been cleared while the job waited between its
         // steps: it is on disk again before this step's first byte.
         if self.sent_steps > 0
-            && let Err(why) = save_mark(&self.config_dir, &self.machine.id, true)
+            && let Err(why) =
+                save_marks(&self.config_dir, &self.machine.id, true, EjectChange::Keep)
         {
             return Err(TransportError::Refused(not_marked(&why)));
         }
         self.sent_steps += 1;
         self.clean = false;
-        let sent = inner.send_job(job, name, log, ctl);
-        match &sent {
-            // The driver says no reset is needed (R15): also a stop before
-            // anything of the job left (Jordi, 2026-12-14).
-            Ok(_) | Err(TransportError::Refused(_) | TransportError::StoppedNothingSent) => {
-                self.clean = true;
-            }
-            // A stop, a failure, and anything else: the plotter may hold
-            // part of the job. The mark is saved again, in case anything
-            // cleared it while the job ran.
-            Err(_) => {
-                let (m, p, f) = (&self.machine, &self.profile, &self.found);
-                if let Err(why) = keep_mark(&self.devices, &self.config_dir, m, p, f) {
-                    eprintln!("warning: cannot save that the plotter needs a reset: {why}");
+        let mut ctl = WatchMarks {
+            inner: ctl,
+            config_dir: &self.config_dir,
+            machine: &self.machine.id,
+            watched: false,
+        };
+        let sent = inner.send_job(job, name, log, &mut ctl);
+        let (needs_reset, eject) = step_marks(&sent, ctl.watched);
+        let no_power_cycle = !needs_reset
+            && match save_marks(&self.config_dir, &self.machine.id, false, eject) {
+                Ok(()) => true,
+                Err(why) => {
+                    eprintln!("warning: cannot save how the job ended: {why}");
+                    // An Eject mark that is not on disk keeps the
+                    // power-cycle mark (the safe side); without one the
+                    // close clears the reset mark again.
+                    !matches!(eject, EjectChange::Set(Some(_)))
                 }
+            };
+        if no_power_cycle {
+            self.clean = true;
+        } else {
+            // The plotter may hold part of the job, or its Eject mark could
+            // not be saved. The reset mark is saved again, in case anything
+            // cleared it while the job ran.
+            let (m, p, f) = (&self.machine, &self.profile, &self.found);
+            if let Err(why) = keep_mark(&self.devices, &self.config_dir, m, p, f) {
+                eprintln!("warning: cannot save that the plotter needs a reset: {why}");
             }
         }
         sent
@@ -537,13 +753,14 @@ impl Transport for UsbSend {
 }
 
 impl Drop for UsbSend {
-    /// Closes the link, then clears the mark when every step ended cleanly.
+    /// Closes the link, then clears the reset mark when no step needs a
+    /// power cycle. An Eject mark stays until the person confirms it.
     fn drop(&mut self) {
         drop(self.inner.take());
         if !self.clean {
             return;
         }
-        match save_mark(&self.config_dir, &self.machine.id, false) {
+        match save_marks(&self.config_dir, &self.machine.id, false, EjectChange::Keep) {
             Ok(()) => lock(&self.devices).unwatch(&self.machine.id),
             // The mark stays: the next send asks for a reset, the safe side.
             Err(why) => eprintln!("warning: cannot clear the reset mark: {why}"),

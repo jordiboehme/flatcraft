@@ -92,6 +92,19 @@ pub trait TransportFactory: Send + Sync {
             ..PlotterState::default()
         }
     }
+
+    /// The person confirmed the Eject marks of `machines` (the mat was
+    /// unloaded, or the plotter switched off and on): clears them, never a
+    /// reset mark. By default there are none.
+    fn confirm_eject(&self, _machines: &[MachineId]) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// The Eject mark of `machine` as saved now, without listing the USB
+    /// ports. By default there is none.
+    fn eject_mark(&self, _machine: &MachineId) -> Option<machines::EjectReason> {
+        None
+    }
 }
 
 /// What the start check says about a plotter ([`TransportFactory::plotter_state`]).
@@ -104,6 +117,10 @@ pub struct PlotterState {
     /// Its link may turn out to be send-only: the start check asks
     /// whether the plotter is ready ([`check::READY_HEAD_LEFT`]).
     pub may_be_send_only: bool,
+    /// The Eject marks of this machine and of other machines that may
+    /// reach the same plotter, skipping machines whose job this process
+    /// sends.
+    pub eject: Option<super::usb::EjectAsk>,
 }
 
 /// The folder a file step writes into: resolved once, checked (for an
@@ -1469,7 +1486,7 @@ impl JobRunner {
                 e.state = match end {
                     JobEnd::Done => JobState::Done,
                     JobEnd::Failed { reason } => JobState::Failed(reason),
-                    // Nothing ends a job so yet; Task 6 gives it its
+                    // Nothing ends a job this way yet; Task 6 gives it its
                     // own state.
                     JobEnd::Stopped | JobEnd::CancelledAtPlotter => JobState::Stopped,
                 };

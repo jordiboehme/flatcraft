@@ -745,6 +745,10 @@ pub struct Session {
     /// holding the runner's state, and never during a listing or an open
     /// ([`crate::devices::DeviceWatch::finder`]).
     pub devices: Arc<Mutex<crate::devices::DeviceWatch>>,
+    /// The sleep the USB transports hand their waits to
+    /// ([`Session::set_usb_sleep`]), shared with the job runner's
+    /// transports.
+    usb_sleep: UsbSleep,
     pub has_ui: bool,
     /// Directory of the preferences and user presets. Agents may not write here.
     pub config_dir: PathBuf,
@@ -811,6 +815,15 @@ pub struct Session {
 /// The font handle of a session. Only so the session can be printed.
 #[derive(Clone)]
 struct Fonts(FontLibrary);
+
+/// The sleep of the USB transports ([`Session::set_usb_sleep`]).
+struct UsbSleep(Arc<Mutex<crate::jobs::usb::Sleep>>);
+
+impl std::fmt::Debug for UsbSleep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UsbSleep")
+    }
+}
 
 impl std::fmt::Debug for Fonts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -899,6 +912,7 @@ impl Session {
         finder: Arc<dyn flatcraft_device::link::Finder>,
     ) -> Self {
         let devices = Arc::new(Mutex::new(crate::devices::DeviceWatch::shared(finder)));
+        let usb_sleep = Arc::new(Mutex::new(crate::jobs::usb::real_sleep()));
         let arranged_profiles = profiles.revision();
         let profiles_dir = profiles.user_dir().to_path_buf();
         let materials = crate::materials::MaterialsState::load(&config_dir);
@@ -913,10 +927,12 @@ impl Session {
                     Arc::clone(&devices),
                     config_dir.clone(),
                     profiles_dir,
+                    Arc::clone(&usb_sleep),
                 )),
                 config_dir.clone(),
             ),
             devices,
+            usb_sleep: UsbSleep(usb_sleep),
             has_ui,
             config_dir,
             last_agent_activity: None,
@@ -957,6 +973,7 @@ impl Session {
             machines: self.machines.clone(),
             jobs: Arc::clone(&self.jobs),
             devices: Arc::clone(&self.devices),
+            usb_sleep: UsbSleep(Arc::clone(&self.usb_sleep.0)),
             has_ui: self.has_ui,
             config_dir: self.config_dir.clone(),
             last_agent_activity: None,
@@ -1048,6 +1065,17 @@ impl Session {
         self.take_device_listing(listing);
     }
 
+    /// Tests: the USB transports hand every wait (the watch after `H`) to
+    /// `f` from now on, also those of a job that runs now. By default they
+    /// sleep for real.
+    pub fn set_usb_sleep(&self, f: crate::jobs::usb::Sleep) {
+        *self
+            .usb_sleep
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = f;
+    }
+
     /// Takes a listing of the connected plotters made before (the window
     /// lists on a worker thread, without the session lock) and follows the
     /// reset marks: the plotter of every machine marked "needs a reset" is
@@ -1099,11 +1127,11 @@ impl Session {
             }
         }
         // The window and machines.list read the marks from here: take the
-        // ones the runner saved.
+        // ones the runner saved, the Eject marks too.
         let differs = saved.list.iter().any(|m| {
             self.machines
                 .get(&m.id)
-                .is_some_and(|mine| mine.needs_reset != m.needs_reset)
+                .is_some_and(|mine| mine.needs_reset != m.needs_reset || mine.eject != m.eject)
         });
         if differs {
             self.machines = saved;

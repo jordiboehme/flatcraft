@@ -18,6 +18,12 @@ pub const LEAVE_MAT: &str = "Leave the mat in the machine.";
 /// knife may still move.
 pub const HAS_IT_STOPPED: &str = "Has the machine stopped? The plotter did not say it was done, so wait until it is still before you go on.";
 
+/// A USB send to a machine with an Eject mark: the plotter may still hold
+/// the mat, and the head stopped where the job ended. The start check
+/// clears the mark once the person confirms, so a send sees this only
+/// when it skipped the check.
+pub const EJECT_FIRST: &str = "Press Eject on the plotter, then load the mat again. Or switch it off and on. The head stopped where the job ended, not at home.";
+
 /// The first hand action of the start check of a USB job when the link
 /// may turn out to be send-only (Windows, spec answer 2): FlatCraft may not
 /// be able to ask the plotter, so the person looks.

@@ -560,7 +560,14 @@ impl Machines {
         written
     }
 
-    fn set_needs_reset(&mut self, config_dir: &Path, id: &MachineId, on: bool) -> io::Result<()> {
+    /// Sets (`on`) or clears the reset mark of the machine `id`, in the
+    /// file and in this copy. Only that flag changes: an Eject mark stays.
+    pub fn set_needs_reset(
+        &mut self,
+        config_dir: &Path,
+        id: &MachineId,
+        on: bool,
+    ) -> io::Result<()> {
         let set = |m: &mut Machines| {
             if let Some(m) = m.list.iter_mut().find(|m| &m.id == id) {
                 m.needs_reset = on;

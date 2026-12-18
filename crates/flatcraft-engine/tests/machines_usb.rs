@@ -90,12 +90,8 @@ fn info(id: &str) -> flatcraft_device::PresetInfo {
 
 const CAMEO2: u16 = 0x112b;
 
-#[test]
-fn a_0_1_0_machines_file_loads() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("machines.toml"),
-        r#"[[machine]]
+/// A machines file as FlatCraft 0.1.0 wrote it: File Output only.
+const MACHINES_0_1_0: &str = r#"[[machine]]
 id = "m-0123456789abcdef"
 name = "File Output"
 profile_id = "file-output-gpgl-cameo2"
@@ -106,9 +102,12 @@ folder = "/tmp/out"
 
 [machine.remembered]
 last_used = "2026-12-10T10:00:00Z"
-"#,
-    )
-    .unwrap();
+"#;
+
+#[test]
+fn a_0_1_0_machines_file_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("machines.toml"), MACHINES_0_1_0).unwrap();
     let m = Machines::read(dir.path()).unwrap();
     assert_eq!(m.list.len(), 1);
     assert_eq!(m.list[0].serial, None);
@@ -159,22 +158,7 @@ last_used = "2026-12-16T10:00:00Z"
 #[test]
 fn a_0_1_0_machines_file_has_no_mark() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("machines.toml"),
-        r#"[[machine]]
-id = "m-0123456789abcdef"
-name = "File Output"
-profile_id = "file-output-gpgl-cameo2"
-
-[machine.save_to]
-mode = "remember"
-folder = "/tmp/out"
-
-[machine.remembered]
-last_used = "2026-12-10T10:00:00Z"
-"#,
-    )
-    .unwrap();
+    std::fs::write(dir.path().join("machines.toml"), MACHINES_0_1_0).unwrap();
     let m = Machines::read(dir.path()).unwrap();
     assert_eq!(m.list[0].eject, None);
     assert_eq!(m.list[0].mark(), None);
