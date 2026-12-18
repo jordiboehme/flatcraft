@@ -292,7 +292,8 @@ fn usb_texts_have_no_plan_name() {
         usb::NOT_CONNECTED,
         usb::SEVERAL,
         send::FALLBACK_MAT,
-        check::HAS_IT_STOPPED,
+        check::END_NOT_SEEN,
+        check::EJECT_FIRST,
         flatcraft_engine::gate::PREFS_UNREADABLE,
     ] {
         assert!(!text.contains("milestone"), "{text}");

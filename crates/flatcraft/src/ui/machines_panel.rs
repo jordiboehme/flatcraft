@@ -721,6 +721,7 @@ fn current(
             step,
             progress,
             left_s,
+            ..
         } => {
             ui.horizontal(|ui| {
                 let line = if count > 1 {

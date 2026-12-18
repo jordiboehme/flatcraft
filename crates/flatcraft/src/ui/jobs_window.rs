@@ -379,7 +379,9 @@ fn job_row(j: JobView) -> Row {
     let end = match &j.state {
         JobState::Done => End::Done,
         JobState::Failed(why) => End::Failed(why.clone()),
-        JobState::Stopped | JobState::Cancelled => End::Stopped,
+        // Shown like a stop until the list gives a cancel on the plotter its
+        // own look.
+        JobState::Stopped | JobState::CancelledAtPlotter | JobState::Cancelled => End::Stopped,
         _ => End::Active,
     };
     let file = (end == End::Done)

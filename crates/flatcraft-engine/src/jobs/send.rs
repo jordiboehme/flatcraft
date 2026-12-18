@@ -619,7 +619,7 @@ fn numbers(job: &FrozenJob) -> Value {
 }
 
 /// The name of a job state: preparing, queued, waiting, running, paused,
-/// done, failed, stopped or cancelled.
+/// done, failed, stopped, cancelled_at_plotter or cancelled.
 pub fn state_name(state: &JobState) -> &'static str {
     match state {
         JobState::Preparing => "preparing",
@@ -630,6 +630,7 @@ pub fn state_name(state: &JobState) -> &'static str {
         JobState::Done => "done",
         JobState::Failed(_) => "failed",
         JobState::Stopped => "stopped",
+        JobState::CancelledAtPlotter => "cancelled_at_plotter",
         JobState::Cancelled => "cancelled",
     }
 }
@@ -693,6 +694,7 @@ pub fn job_json(view: &JobView) -> Value {
             step,
             progress,
             left_s,
+            ..
         } => {
             v["step"] = json!(step);
             v["progress"] = json!(progress);

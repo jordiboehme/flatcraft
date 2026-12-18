@@ -379,7 +379,7 @@ Do the items in order. Stop at the first surprise and write it down.
 3. A second program while FlatCraft holds the plotter (a small item on its own): start a job and, while it is sending, run `usb_status` in a second terminal. Expected: it fails with the busy text. Write down what you see. The job must not be disturbed.
 4. Status during a move (driving.md section 7, "The end"):
    - Send the small square from FlatCraft (a Cameo 2 machine, the start check confirmed) and let it end clean.
-   - Look at the next check card. Expected: no "Has the machine stopped?" line. FlatCraft asks that only when the plotter did not answer ready after the job's `H`.
+   - Look at the next check card. Expected: no "FlatCraft did not see the end of the last job on this plotter" line. FlatCraft asks that only when the plotter did not answer ready after the job's `H`.
    - If the line does come, the Cameo 2 does not answer a status question while it moves. Write that down. It is not a defect: it is what the line is for.
    - gpgl.md section 8, question 12: is a status of `4` ever real on the Cameo 2? Note every status reply you see in this item and in the next ones (`0` ready, `1` moving, `2` no media, `3` paused, `4` the state after a cancel, from one source).
 5. No media: switch the plotter on with no mat or media loaded and send the job.

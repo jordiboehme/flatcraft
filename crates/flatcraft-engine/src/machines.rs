@@ -562,7 +562,7 @@ impl Machines {
 
     /// Sets (`on`) or clears the reset mark of the machine `id`, in the
     /// file and in this copy. Only that flag changes: an Eject mark stays.
-    pub fn set_needs_reset(
+    pub(crate) fn set_needs_reset(
         &mut self,
         config_dir: &Path,
         id: &MachineId,

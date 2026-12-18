@@ -599,9 +599,6 @@ impl TransportFactory for PlotterTransports {
         self.plotter_state(machine, profile).connected
     }
 
-    /// For a USB machine: whether its plotter is there, what mark stands
-    /// in the way (of this machine, or of another machine that reaches the
-    /// same plotter), and whether the finder's links may be send-only.
     /// Clears the Eject marks of `machines` in one write of the machines
     /// file; their reset marks stay. Refused while another FlatCraft
     /// process sends to one of them: the mark is that job's own.
@@ -626,6 +623,10 @@ impl TransportFactory for PlotterTransports {
         Machines::read(&self.config_dir).ok()?.get(machine)?.eject
     }
 
+    /// For a USB machine: whether its plotter is there, what mark stands
+    /// in the way (of this machine, or of another machine that reaches the
+    /// same plotter), whether the finder's links may be send-only, and
+    /// the Eject marks the start check asks for.
     fn plotter_state(&self, machine: &MachineId, profile: &PlotterProfile) -> PlotterState {
         if !matches!(profile.transport, TransportSpec::Usb { .. }) {
             return PlotterState {

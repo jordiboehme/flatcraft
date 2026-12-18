@@ -188,6 +188,7 @@ fn the_rate_offer_waits_for_the_job_to_end() {
         step: 0,
         progress: 0.5,
         left_s: 10.0,
+        phase: flatcraft_engine::jobs::JobPhase::Sending,
     };
     for state in [JobState::Preparing, JobState::Queued, running] {
         assert!(

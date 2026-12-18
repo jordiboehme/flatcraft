@@ -1418,7 +1418,13 @@ impl FlatCraftApp {
         if let Some((id, _)) = self.ui.cut.sim.job_step() {
             let state = jobs.iter().find(|j| j.id == id).map(|j| j.state.clone());
             match state {
-                None | Some(JobState::Stopped | JobState::Failed(_) | JobState::Cancelled) => {
+                None
+                | Some(
+                    JobState::Stopped
+                    | JobState::CancelledAtPlotter
+                    | JobState::Failed(_)
+                    | JobState::Cancelled,
+                ) => {
                     // Quietly: its end is no news.
                     self.ui.cut.sim.end_job_play();
                     self.ui.cut.sim.clock.send = None;

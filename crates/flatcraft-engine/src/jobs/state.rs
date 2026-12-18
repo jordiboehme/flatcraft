@@ -178,6 +178,19 @@ impl Change {
     }
 }
 
+/// What a running step does now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobPhase {
+    /// Bytes of the step still go out.
+    Sending,
+    /// The plotter has the whole step and cuts it; FlatCraft watches for
+    /// its end.
+    Cutting,
+    /// Someone paused the plotter on its touchscreen during the watch.
+    PausedOnPlotter,
+}
+
 /// Where a job is.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "state", content = "detail", rename_all = "snake_case")]
@@ -193,8 +206,14 @@ pub enum JobState {
     Waiting(Check),
     Running {
         step: usize,
+        /// The share of the step sent, exact from the bytes.
         progress: f64,
+        /// About how many seconds the step has left. On a USB plotter the
+        /// step's estimate less the time since it started, in every phase;
+        /// 0 means it should be done soon. Elsewhere the estimate times
+        /// the share not sent yet.
         left_s: f64,
+        phase: JobPhase,
     },
     Paused {
         step: usize,
@@ -203,6 +222,9 @@ pub enum JobState {
     Done,
     Failed(String),
     Stopped,
+    /// Cancelled on the plotter's touchscreen after the whole step went
+    /// out: the later steps were not sent.
+    CancelledAtPlotter,
     /// Removed before it ran.
     Cancelled,
 }

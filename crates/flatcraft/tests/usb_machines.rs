@@ -739,7 +739,7 @@ fn the_start_check_asks_if_the_plotter_stopped() {
             .is_some_and(|o| o.job == second)
     });
     h.run_plan();
-    h.get_by_label_contains(flatcraft_engine::jobs::check::HAS_IT_STOPPED);
+    h.get_by_label_contains(flatcraft_engine::jobs::check::END_NOT_SEEN);
     runner(&s).cancel(second);
 }
 

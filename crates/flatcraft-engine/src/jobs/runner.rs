@@ -11,15 +11,19 @@ use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Instant;
 
 use flatcraft_device::bytelog::ByteLog;
+use flatcraft_device::driver::EndWatch;
 use flatcraft_device::{
     Checkpoint, FileTransport, PlotterProfile, RunControl, TestTransport, Transport,
     TransportError, TransportSpec,
 };
 
 use super::check;
-use super::state::{CheckReason, FrozenJob, JobId, JobState, JobView, Payload, Setup, StepState};
+use super::state::{
+    CheckReason, FrozenJob, JobId, JobPhase, JobState, JobView, Payload, Setup, StepState,
+};
 use crate::cutlog::{self, CutEntry, JobEnd, JobSize, LoggedStep, Target};
 use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
 use crate::session::{CommandError, Origin};
@@ -238,6 +242,10 @@ struct Entry {
     /// The running step and its estimated time.
     step: usize,
     estimate_s: f64,
+    /// What the running step does now.
+    phase: JobPhase,
+    /// When the running step started, on the runner's clock.
+    step_started: Option<Instant>,
     /// The id of the cut log entry of a job that ran, or why it could not
     /// be written.
     cut_log_entry: Option<String>,
@@ -282,11 +290,26 @@ impl Entry {
         }
     }
 
-    fn running(&self) -> JobState {
+    /// The running state at `now`: on a USB plotter the time left is the
+    /// step's estimate less the time since it started, in every phase (the
+    /// plotter cuts on after the last byte); elsewhere the estimate times
+    /// the share not sent yet.
+    fn running(&self, now: Instant) -> JobState {
+        let usb = self
+            .job
+            .as_ref()
+            .is_some_and(|j| machines::kind(&j.profile) == MachineKind::Usb);
+        let left_s = match self.step_started {
+            Some(started) if usb => {
+                self.estimate_s - now.saturating_duration_since(started).as_secs_f64()
+            }
+            _ => self.estimate_s * (1.0 - self.progress),
+        };
         JobState::Running {
             step: self.step,
             progress: self.progress,
-            left_s: (self.estimate_s * (1.0 - self.progress)).max(0.0),
+            left_s: left_s.max(0.0),
+            phase: self.phase,
         }
     }
 }
@@ -303,9 +326,12 @@ struct Inner {
     /// What each machine holds after the last step that ran on it.
     setups: HashMap<MachineId, Setup>,
     /// Machines whose last step ended without the plotter saying it was
-    /// done (`SendReport::end_confirmed` false): the knife may still move,
-    /// so their next check asks first ([`check::HAS_IT_STOPPED`]). Kept in
-    /// memory only: after a restart the question is gone (a known limit).
+    /// done (`SendReport::end_confirmed` false), on every kind of machine:
+    /// the knife may still move, so their next check asks first
+    /// ([`check::END_NOT_SEEN`]). Between the steps of one USB job it is the
+    /// only source, since the start check skips the Eject mark of a machine
+    /// whose job this process sends. The Eject mark "end not seen" in
+    /// `machines.toml` covers a restart and other processes.
     unconfirmed: HashSet<MachineId>,
 }
 
@@ -333,6 +359,8 @@ pub struct JobRunner {
     config_dir: Option<PathBuf>,
     /// The bytes the steps sent.
     byte_log: Mutex<ByteLog>,
+    /// The clock of the time left ([`JobRunner::set_clock`]).
+    clock: Mutex<Clock>,
     me: Weak<JobRunner>,
 }
 
@@ -349,6 +377,9 @@ type PickHook = Arc<dyn Fn(&JobRunner, JobId) + Send + Sync>;
 
 /// A test hook (see [`JobRunner::set_folder_hook`]).
 type FolderHook = Arc<dyn Fn(FolderStage) + Send + Sync>;
+
+/// The runner's clock (see [`JobRunner::set_clock`]).
+type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 /// Gives a machine back when its worker thread ends by a panic, so the
 /// next job starts a new worker. A worker that ends normally gave the
@@ -402,6 +433,9 @@ impl Drop for HeldLink<'_> {
 /// How a step ended, when not done.
 enum StepEnd {
     Stopped,
+    /// Cancelled on the plotter's touchscreen after the whole step went
+    /// out.
+    CancelledAtPlotter,
     Failed(String),
 }
 
@@ -454,6 +488,7 @@ impl JobRunner {
             folder_hook: Mutex::default(),
             config_dir,
             byte_log: Mutex::default(),
+            clock: Mutex::new(Arc::new(Instant::now)),
             me: me.clone(),
         })
     }
@@ -567,6 +602,8 @@ impl JobRunner {
             progress: 0.0,
             step: 0,
             estimate_s: 0.0,
+            phase: JobPhase::Sending,
+            step_started: None,
             cut_log_entry: None,
             cut_log_error: None,
             ended_at: None,
@@ -741,7 +778,7 @@ impl JobRunner {
             }
             if check.reason == CheckReason::Resume {
                 e.pause = false;
-                e.state = e.running();
+                e.state = e.running(self.now());
             } else {
                 e.go = true;
             }
@@ -894,7 +931,7 @@ impl JobRunner {
                 e.state = JobState::Waiting(c);
             } else {
                 e.pause = false;
-                e.state = e.running();
+                e.state = e.running(self.now());
             }
         }
         self.changed();
@@ -996,6 +1033,20 @@ impl JobRunner {
             .pick_hook
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(f));
+    }
+
+    /// Tests only: `f` becomes the clock the time left of a running step
+    /// is counted on (by default [`Instant::now`]). It is called with the
+    /// state lock held, so it must not call the runner.
+    #[doc(hidden)]
+    pub fn set_clock(&self, f: impl Fn() -> Instant + Send + Sync + 'static) {
+        *self.clock.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(f);
+    }
+
+    /// Now, on the runner's clock.
+    fn now(&self) -> Instant {
+        let clock = Arc::clone(&self.clock.lock().unwrap_or_else(PoisonError::into_inner));
+        clock()
     }
 
     /// Tests only: ends job `id` as cancelled whatever its state, as no
@@ -1257,20 +1308,29 @@ impl JobRunner {
 
     /// Waits for the start check of step `i` of job `id`, or with
     /// `folder` for the person to pick a folder. `Ok(true)`: go;
-    /// `Ok(false)`: the job was cancelled; `Err`: it was stopped.
+    /// `Ok(false)`: the job was cancelled; `Err(StepEnd::Stopped)`: it was
+    /// stopped; `Err(StepEnd::Failed)`: the Eject marks the person
+    /// confirmed could not be cleared, so nothing is sent.
     fn wait_for_start(
         &self,
         id: JobId,
         job: &FrozenJob,
         i: usize,
         folder: bool,
-    ) -> Result<bool, ()> {
+    ) -> Result<bool, StepEnd> {
         // Asked before the state lock: it may list the USB ports.
         let plotter = if folder {
             PlotterState::default()
         } else {
             self.transports.plotter_state(&job.machine, &job.profile)
         };
+        // Between the steps of one USB job the start check skips the job's
+        // own Eject mark ("end not seen" after a step whose end was not
+        // seen); the person's go clears it too.
+        let own_mark = !folder
+            && i > 0
+            && machines::kind(&job.profile) == MachineKind::Usb
+            && self.transports.eject_mark(&job.machine).is_some();
         let unconfirmed;
         {
             let mut g = self.lock();
@@ -1296,20 +1356,28 @@ impl JobRunner {
                 return Ok(false);
             }
             if e.stop {
-                return Err(());
+                return Err(StepEnd::Stopped);
             }
             let mut c = check::build(reason, job, &e.machine_name, plotter.connected, i, &before);
-            c.blocked = plotter.blocked;
+            c.blocked = plotter.blocked.clone();
             e.go = false;
             if i == 0 && plotter.may_be_send_only {
                 // The link may not answer (spec answer 2): the person looks.
                 c.hand_actions.insert(0, check::READY_HEAD_LEFT.to_string());
             }
             unconfirmed = !folder && g.unconfirmed.contains(&job.machine);
-            if unconfirmed {
-                // The knife may still move from the step before: that
-                // comes first.
-                c.hand_actions.insert(0, check::HAS_IT_STOPPED.to_string());
+            // What the plotter may still do or hold from the job before
+            // comes first, one line: a cancel or a stop before the end asks
+            // for Eject, an end nobody saw asks whether it is done.
+            let first = match plotter.eject.as_ref().map(|a| a.reason) {
+                Some(machines::EjectReason::CancelledAtPlotter)
+                | Some(machines::EjectReason::StoppedBeforeHome) => Some(check::EJECT_FIRST),
+                Some(machines::EjectReason::EndNotSeen) => Some(check::END_NOT_SEEN),
+                None if unconfirmed || own_mark => Some(check::END_NOT_SEEN),
+                None => None,
+            };
+            if let Some(line) = first {
+                c.hand_actions.insert(0, line.to_string());
             }
             let Some(e) = g.entry(id) else {
                 return Ok(false);
@@ -1317,27 +1385,42 @@ impl JobRunner {
             e.state = JobState::Waiting(c);
         }
         self.changed();
-        let mut g = self.lock();
-        loop {
-            let Some(e) = g.entry(id) else {
-                return Ok(false);
-            };
-            if e.state == JobState::Cancelled {
-                return Ok(false);
-            }
-            if e.stop {
-                return Err(());
-            }
-            if e.go {
-                e.go = false;
-                if unconfirmed {
-                    // The person said it has stopped.
-                    g.unconfirmed.remove(&job.machine);
+        {
+            let mut g = self.lock();
+            loop {
+                let Some(e) = g.entry(id) else {
+                    return Ok(false);
+                };
+                if e.state == JobState::Cancelled {
+                    return Ok(false);
                 }
-                return Ok(true);
+                if e.stop {
+                    return Err(StepEnd::Stopped);
+                }
+                if e.go {
+                    e.go = false;
+                    if unconfirmed {
+                        // The person said it is done.
+                        g.unconfirmed.remove(&job.machine);
+                    }
+                    break;
+                }
+                g = self.wait(g);
             }
-            g = self.wait(g);
         }
+        // The person confirmed the Eject marks the check asked for. Saved
+        // outside the state lock: it writes the machines file. Never a
+        // reset mark.
+        let mut confirmed: Vec<MachineId> = plotter.eject.map(|a| a.machines).unwrap_or_default();
+        if own_mark && !confirmed.contains(&job.machine) {
+            confirmed.push(job.machine.clone());
+        }
+        if !confirmed.is_empty() {
+            self.transports
+                .confirm_eject(&confirmed)
+                .map_err(StepEnd::Failed)?;
+        }
+        Ok(true)
     }
 
     /// Runs job `id` step by step on this worker.
@@ -1387,17 +1470,24 @@ impl JobRunner {
                 // later step whose pause is off and that asks nothing of
                 // the person starts by itself.
                 // A step never starts by itself while the plotter may
-                // still move from the step before.
-                let unconfirmed = self.lock().unconfirmed.contains(&job.machine);
-                if (knife || (plays && i > 0)) && (!check::starts_by_itself(job, i) || unconfirmed)
-                {
+                // still move from the step before, or holds an Eject mark
+                // (saved by this process or another).
+                let waits = !check::starts_by_itself(job, i)
+                    || self.lock().unconfirmed.contains(&job.machine)
+                    || self.transports.eject_mark(&job.machine).is_some();
+                if (knife || (plays && i > 0)) && waits {
                     match self.wait_for_start(id, job, i, false) {
                         Ok(true) => {}
                         Ok(false) => {
                             self.changed();
                             return;
                         }
-                        Err(()) => {
+                        Err(StepEnd::Failed(reason)) => {
+                            // Nothing of this step was sent.
+                            end = JobEnd::Failed { reason };
+                            break;
+                        }
+                        Err(_) => {
                             end = JobEnd::Stopped;
                             break;
                         }
@@ -1420,8 +1510,11 @@ impl JobRunner {
                     e.pause = false;
                     e.progress = 0.0;
                     e.estimate_s = job.steps[i].estimate_s;
+                    e.phase = JobPhase::Sending;
+                    let now = self.now();
+                    e.step_started = Some(now);
                     e.steps[i].1 = StepState::Running;
-                    e.state = e.running();
+                    e.state = e.running(now);
                     // From here the machine holds this step's tool and material.
                     g.setups
                         .insert(job.machine.clone(), check::setup_after(job, i));
@@ -1455,6 +1548,12 @@ impl JobRunner {
                         end = JobEnd::Stopped;
                         break;
                     }
+                    // The later steps stay pending: not sent.
+                    Err(StepEnd::CancelledAtPlotter) => {
+                        e.steps[i].1 = StepState::Stopped;
+                        end = JobEnd::CancelledAtPlotter;
+                        break;
+                    }
                     Err(StepEnd::Failed(reason)) => {
                         e.steps[i].1 = StepState::Failed;
                         end = JobEnd::Failed { reason };
@@ -1486,9 +1585,8 @@ impl JobRunner {
                 e.state = match end {
                     JobEnd::Done => JobState::Done,
                     JobEnd::Failed { reason } => JobState::Failed(reason),
-                    // Nothing ends a job this way yet; Task 6 gives it its
-                    // own state.
-                    JobEnd::Stopped | JobEnd::CancelledAtPlotter => JobState::Stopped,
+                    JobEnd::Stopped => JobState::Stopped,
+                    JobEnd::CancelledAtPlotter => JobState::CancelledAtPlotter,
                 };
                 e.pause = false;
                 e.ended_at = Some(cutlog::now());
@@ -1562,15 +1660,16 @@ impl JobRunner {
                 }
                 match sent {
                     Ok(report) => Ok((report.files, report.end_confirmed)),
-                    // Until the engine knows the Eject mark (Part 1 Tasks 5
-                    // and 6), a cancel at the plotter and a stop before H
-                    // end like a stop.
+                    // A stop before H leaves an Eject mark (the transport
+                    // saved it); the job ends as a stop all the same.
                     Err(
                         TransportError::Stopped
                         | TransportError::StoppedNothingSent
-                        | TransportError::StoppedBeforeHome
-                        | TransportError::CancelledAtPlotter,
+                        | TransportError::StoppedBeforeHome,
                     ) => Err(StepEnd::Stopped),
+                    Err(TransportError::CancelledAtPlotter) => Err(StepEnd::CancelledAtPlotter),
+                    // NeedsEject, NeedsReset and the rest fail with their
+                    // text, which says what to do.
                     Err(e) => Err(StepEnd::Failed(e.to_string())),
                 }
             }
@@ -1841,14 +1940,33 @@ struct Control<'a> {
     id: JobId,
 }
 
+impl Control<'_> {
+    /// The running state again at the runner's clock: changed is true
+    /// when the time left shows another whole second (the watch checks
+    /// many times a second).
+    fn refresh(e: &mut Entry, now: Instant) -> bool {
+        let before = match e.state {
+            JobState::Running { left_s, phase, .. } => Some((left_s.ceil(), phase)),
+            _ => return false,
+        };
+        e.state = e.running(now);
+        let after = match e.state {
+            JobState::Running { left_s, phase, .. } => Some((left_s.ceil(), phase)),
+            _ => None,
+        };
+        before != after
+    }
+}
+
 impl RunControl for Control<'_> {
     fn progress(&mut self, done: f64) {
         {
+            let now = self.runner.now();
             let mut g = self.runner.lock();
             let Some(e) = g.entry(self.id) else { return };
             e.progress = done.clamp(0.0, 1.0);
             match e.state {
-                JobState::Running { .. } => e.state = e.running(),
+                JobState::Running { .. } => e.state = e.running(now),
                 JobState::Paused { step, .. } => {
                     e.state = JobState::Paused {
                         step,
@@ -1862,7 +1980,18 @@ impl RunControl for Control<'_> {
     }
 
     fn checkpoint(&mut self) -> Checkpoint {
+        let now = self.runner.now();
         let mut g = self.runner.lock();
+        // During the watch the time left counts down on the clock.
+        let ticked = g
+            .entry(self.id)
+            .filter(|e| e.phase != JobPhase::Sending)
+            .is_some_and(|e| Self::refresh(e, now));
+        if ticked {
+            drop(g);
+            self.runner.changed();
+            g = self.runner.lock();
+        }
         loop {
             let Some(e) = g.entry(self.id) else {
                 return Checkpoint::Stop;
@@ -1875,5 +2004,19 @@ impl RunControl for Control<'_> {
             }
             g = self.runner.wait(g);
         }
+    }
+
+    fn watching(&mut self, w: EndWatch) {
+        {
+            let now = self.runner.now();
+            let mut g = self.runner.lock();
+            let Some(e) = g.entry(self.id) else { return };
+            e.phase = match w {
+                EndWatch::Cutting => JobPhase::Cutting,
+                EndWatch::Paused => JobPhase::PausedOnPlotter,
+            };
+            Self::refresh(e, now);
+        }
+        self.runner.changed();
     }
 }

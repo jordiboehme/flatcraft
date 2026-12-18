@@ -13,21 +13,23 @@ use super::state::{
 /// said only along with another hand action: alone it asks nothing.
 pub const LEAVE_MAT: &str = "Leave the mat in the machine.";
 
-/// The first hand action after a step on a plotter that did not say it was
-/// done (no ready answer after the job's end, or a send-only link): the
-/// knife may still move.
-pub const HAS_IT_STOPPED: &str = "Has the machine stopped? The plotter did not say it was done, so wait until it is still before you go on.";
+/// The first hand action after a job or a step whose end the plotter did
+/// not confirm (no ready answer after the job's end, or a send-only link),
+/// in this process or saved as the Eject mark "end not seen": the knife may
+/// still move, or the job was cancelled on the plotter unseen.
+pub const END_NOT_SEEN: &str = "FlatCraft did not see the end of the last job on this plotter. Is it done? If you cancelled it on the plotter, press Eject and load the mat again first.";
 
-/// A USB send to a machine with an Eject mark: the plotter may still hold
-/// the mat, and the head stopped where the job ended. The start check
-/// clears the mark once the person confirms, so a send sees this only
+/// A USB send to a machine with an Eject mark of a cancel on the plotter
+/// or a stop before the job's end: the plotter may still hold the mat, and
+/// the head stopped where the job ended. The start check asks it first and
+/// clears the mark once the person confirms, so a send fails with it only
 /// when it skipped the check.
 pub const EJECT_FIRST: &str = "Press Eject on the plotter, then load the mat again. Or switch it off and on. The head stopped where the job ended, not at home.";
 
 /// The first hand action of the start check of a USB job when the link
 /// may turn out to be send-only (Windows, spec answer 2): FlatCraft may not
 /// be able to ask the plotter, so the person looks.
-pub const READY_HEAD_LEFT: &str = "Is the plotter ready, head on the left? FlatCraft may not be able to ask the plotter here, so check it yourself: the mat or the material is loaded and the head is parked on the left.";
+pub const READY_HEAD_LEFT: &str = "Is the plotter ready, head on the left? FlatCraft may not be able to ask the plotter here, so check it yourself: the mat or the material is loaded and the head is parked on the left. If you cancelled a job on the plotter, press Eject first.";
 
 /// The line of the check between the steps of a USB job: the job holds
 /// its connection across the steps, and a plotter switched off and on

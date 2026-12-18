@@ -1333,8 +1333,8 @@ fn machine_changes_list_only_what_differs() {
 }
 
 #[test]
-fn a_step_after_an_unconfirmed_end_waits_and_asks_if_it_stopped() {
-    use flatcraft_engine::jobs::check::HAS_IT_STOPPED;
+fn a_step_after_an_unconfirmed_end_waits_and_asks_end_not_seen() {
+    use flatcraft_engine::jobs::check::END_NOT_SEEN;
     let mut b = bench();
     let mut two = b.blade_step(2, "Second pass");
     two.pause_before = false;
@@ -1342,25 +1342,25 @@ fn a_step_after_an_unconfirmed_end_waits_and_asks_if_it_stopped() {
     b.fake.unconfirm_next("Bench");
     let id = b.submit("Bench", "twice");
     let first = b.wait_waiting(id);
-    assert!(!first.hand_actions.iter().any(|a| a == HAS_IT_STOPPED));
+    assert!(!first.hand_actions.iter().any(|a| a == END_NOT_SEEN));
     b.s.jobs.start(id, Origin::User, false).unwrap();
     // Step 2 would start by itself, but the plotter never said step 1 was
     // done: it waits, and asks that first.
     let check = b.wait_check(id, 1);
-    assert_eq!(check.hand_actions, [HAS_IT_STOPPED]);
+    assert_eq!(check.hand_actions, [END_NOT_SEEN]);
     b.s.jobs.start(id, Origin::User, false).unwrap();
     b.wait_done(id);
     // Answered: the next job on the machine does not ask again.
     let id = b.submit("Bench", "again");
     let check = b.wait_waiting(id);
-    assert!(!check.hand_actions.iter().any(|a| a == HAS_IT_STOPPED));
+    assert!(!check.hand_actions.iter().any(|a| a == END_NOT_SEEN));
     // A cancel at the question keeps it for the next check.
     b.s.jobs.cancel(id);
     b.fake.unconfirm_next("Bench");
     let id = b.submit("Bench", "third");
     b.wait_waiting(id);
     b.s.jobs.start(id, Origin::User, false).unwrap();
-    assert_eq!(b.wait_check(id, 1).hand_actions, [HAS_IT_STOPPED]);
+    assert_eq!(b.wait_check(id, 1).hand_actions, [END_NOT_SEEN]);
     b.s.jobs.stop(id);
     b.wait_state(id, "stopped", |s| *s == JobState::Stopped);
     for name in ["fourth", "fifth"] {
@@ -1368,7 +1368,7 @@ fn a_step_after_an_unconfirmed_end_waits_and_asks_if_it_stopped() {
         let check = b.wait_waiting(id);
         assert_eq!(
             check.hand_actions.first().map(String::as_str),
-            Some(HAS_IT_STOPPED),
+            Some(END_NOT_SEEN),
             "{name}"
         );
         b.s.jobs.cancel(id);
