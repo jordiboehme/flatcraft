@@ -491,6 +491,7 @@ fn notices_keep_the_banner_free() {
         pills: None,
         bar: None,
         banner: Some(banner),
+        debug: None,
     };
     let input = || egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(

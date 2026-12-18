@@ -29,7 +29,12 @@ const HEX_CHARS: usize = 48;
 pub const ALL_JOBS: &str = "All jobs";
 /// The name of the Job list above the byte log.
 pub const JOB_FILTER: &str = "Job";
+/// The card of the Job list.
 pub const JOB_FILTER_CARD: &str = "Shows only the rows of one job: its bytes and its start and end lines. Copy and Export take what this tab shows.";
+/// The title of a start or end line's card.
+pub const MARKER_TITLE: &str = "Job line";
+/// The card of a start or end line.
+pub const MARKER_CARD: &str = "A job starts or ends here. The start line names the job, its step, the machine and the plotter with its serial, the plotter's own number. The end line says how the job ended. The rows between are the bytes that job sent and read.";
 /// Why the Job list is dimmed.
 pub const NO_JOBS_YET: &str = "No job has sent bytes yet.";
 
@@ -66,9 +71,15 @@ pub enum JobFilter {
     Job(JobId),
 }
 
-/// The Job list's entry of a job: `Job #3 "square"`.
+/// The Job list's entry of a job: `Job #3 "square"`, or `Job #3` when
+/// no start or end line named it.
 pub fn job_label((id, name): &(JobId, String)) -> String {
-    format!("Job #{} \"{name}\"", id.0)
+    let bare = format!("Job #{}", id.0);
+    if *name == bare {
+        bare
+    } else {
+        format!("{bare} \"{name}\"")
+    }
 }
 
 /// Lower-case hex, shortened with "..." past [`HEX_CHARS`].
@@ -168,6 +179,9 @@ pub struct DebugState {
     /// The jobs of the whole log, oldest first, for the Job list.
     pub jobs: Vec<(JobId, String)>,
     pub job_filter: JobFilter,
+    /// Where the Debug window stood this frame; `None` while it is closed.
+    /// The notices keep clear of it.
+    pub window_rect: Option<egui::Rect>,
     pub capture: Option<Capture>,
     pub listing: ListingView,
     /// The active document's last sent job, shared with the engine (one `Arc`), refreshed when `last_sent_rev` changes.
@@ -355,7 +369,9 @@ fn marker_line(ui: &mut Ui, r: &Row, height: f32, t: &Tokens) {
             .max_rect(rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
-            ui.add(egui::Label::new(RichText::new(&r.meaning).color(t.text_dim)).truncate());
+            let l =
+                ui.add(egui::Label::new(RichText::new(&r.meaning).color(t.text_dim)).truncate());
+            super::groups::card(&l, MARKER_TITLE, MARKER_CARD, None, false);
         },
     );
 }
@@ -402,7 +418,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     // The bottom left corner: the Send button sits at the bottom right.
     let corner = ctx.content_rect().left_bottom() + egui::vec2(16.0, -16.0);
     let st = &mut app.ui.debug;
-    egui::Window::new("Debug")
+    let shown = egui::Window::new("Debug")
         .id(egui::Id::unique("flatcraft-debug"))
         .open(&mut open)
         .pivot(egui::Align2::LEFT_BOTTOM)
@@ -428,10 +444,11 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
             match st.tab {
                 DebugTab::ByteLog => {
                     byte_log_tools(ui, st);
-                    if st.log_len > st.log_rows.len() {
+                    // Counts the whole log: left out while one job is picked.
+                    if st.job_filter == JobFilter::All && st.log_len > st.log_rows.len() {
                         ui.label(
                             RichText::new(format!(
-                                "The newest {} of {} entries.",
+                                "The newest {} of {} rows.",
                                 st.log_rows.len(),
                                 st.log_len
                             ))
@@ -504,6 +521,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                 }
             }
         });
+    app.ui.debug.window_rect = shown.filter(|_| open).map(|r| r.response.rect);
     app.ui.show_debug = open;
 }
 

@@ -119,8 +119,6 @@ fn a_send_shows_start_and_end_lines_in_the_byte_log() {
     assert!(h.query_by_label_contains("ended: done").is_some());
     // The table sticks to its newest rows; scrolled to the top, the
     // start line shows, whole.
-    app_mut(&mut h).ui.toasts.clear();
-    h.run_plan();
     let start = first.meaning.clone();
     let end = h.get_by_label_contains("ended: done").rect();
     h.hover_at(end.center());
@@ -150,9 +148,6 @@ fn the_job_filter_shows_one_job() {
     let (first, _) = jobs[0];
     let combo = h.get_by_role_and_label(Role::ComboBox, debug::JOB_FILTER);
     assert!(!combo.accesskit_node().is_disabled());
-    // The "Sent!" toasts sit over the window's corner: put them away.
-    app_mut(&mut h).ui.toasts.clear();
-    h.run_plan();
     assert!(job_card_says(&mut h, debug::JOB_FILTER_CARD));
     let combo = h.get_by_role_and_label(Role::ComboBox, debug::JOB_FILTER);
     combo.click();
@@ -248,4 +243,47 @@ fn rows_show_while_the_job_still_runs() {
     // The table shows the status question before the job ends.
     let asked = flatcraft_engine::debug_export::meaning(Dir::Out, b"\x1b\x05");
     assert!(w.h.query_by_label(&asked).is_some(), "{asked}");
+}
+
+#[test]
+fn the_sent_toasts_leave_the_job_list_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, clock) = window(&dir);
+    send(&mut h, &clock, 0);
+    // The "Sent!" notice still shows, and the Job list can be used.
+    assert!(!app(&h).ui.toasts.is_empty());
+    let combo = h.get_by_role_and_label(Role::ComboBox, debug::JOB_FILTER);
+    let window = app(&h).ui.debug.window_rect.unwrap();
+    assert!(window.contains(combo.rect().center()));
+    let stack = flatcraft::ui::toasts::stack_rect(&h.ctx).unwrap();
+    assert!(!stack.intersects(window), "{stack:?} over {window:?}");
+    combo.click();
+    h.run_plan();
+    assert!(
+        h.query_by_label(debug::ALL_JOBS).is_some(),
+        "the list opened"
+    );
+    assert!(!app(&h).ui.toasts.is_empty());
+}
+
+#[test]
+fn a_job_without_a_name_is_listed_by_its_number() {
+    use flatcraft_engine::jobs::JobId;
+    assert_eq!(debug::job_label(&(JobId(4), "Job #4".into())), "Job #4");
+    assert_eq!(
+        debug::job_label(&(JobId(3), "square".into())),
+        "Job #3 \"square\""
+    );
+}
+
+#[test]
+fn a_job_line_has_a_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, clock) = window(&dir);
+    send(&mut h, &clock, 0);
+    h.get_by_label_contains("ended: done").hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(&h, debug::MARKER_CARD));
+    assert!(!debug::MARKER_CARD.contains('\u{2014}'));
 }

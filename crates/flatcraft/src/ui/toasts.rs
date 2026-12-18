@@ -280,8 +280,8 @@ pub enum Event {
 /// Where the notices go: the canvas, and what already sits on it that
 /// they must leave free: the import report card (`report`, top right),
 /// the status pills (`pills`, bottom left), the keep pick bar (`bar`,
-/// bottom right) and the banner of the object inside (`banner`, top
-/// centre).
+/// bottom right), the banner of the object inside (`banner`, top
+/// centre) and the open Debug window (`debug`, anywhere).
 #[derive(Debug, Clone, Copy)]
 pub struct Place {
     pub canvas: egui::Rect,
@@ -290,6 +290,9 @@ pub struct Place {
     pub bar: Option<egui::Rect>,
     /// The banner of the object inside, top centre.
     pub banner: Option<egui::Rect>,
+    /// The open Debug window. It starts at the bottom left, over the
+    /// stack's corner; the stack goes above it while there is room.
+    pub debug: Option<egui::Rect>,
 }
 
 /// The smallest height the stack needs for one notice. With less room
@@ -335,7 +338,8 @@ pub fn stack_rect(ctx: &egui::Context) -> Option<egui::Rect> {
 /// corner. Designs mostly sit at the top left of the mat, so the bottom
 /// left covers the least. Over a canvas the stack never reaches past it,
 /// onto the keep pick bar, the import report card or the banner of the
-/// object inside: a taller stack
+/// object inside, and it stands above the open Debug window when a card
+/// fits there: a taller stack
 /// scrolls, with the newest notice in view. `reduce_motion` leaves out
 /// the rings. Returns what was clicked.
 pub fn show(
@@ -386,6 +390,17 @@ pub fn show(
                 .filter(across)
                 .map(|o| o.bottom() + metrics::SPACE_8)
                 .fold(r.top() + super::canvas::RULER + gap, f32::max);
+            // Above the Debug window, so its Job list and table stay free,
+            // when a card fits there.
+            if let Some(d) = p.debug.filter(across)
+                && d.bottom() > top
+                && d.top() < bottom
+            {
+                let above = d.top() - metrics::SPACE_8;
+                if above - top >= MIN_STACK_HEIGHT {
+                    bottom = above;
+                }
+            }
             let room = bottom - top;
             cramped = room < MIN_STACK_HEIGHT;
             folded = cramped && !opened;

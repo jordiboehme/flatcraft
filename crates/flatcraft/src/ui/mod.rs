@@ -4906,6 +4906,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         }
     }
     app.machines_panel(&ctx);
+    app.ui.debug.window_rect = None;
     if app.ui.show_debug && workspace != Workspace::Home {
         debug::show(&ctx, app, &mut actions);
     }
@@ -4987,6 +4988,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             pills: app.ui.prepare.pills_rect,
             bar: app.ui.prepare.keep_pick.as_ref().and_then(|k| k.bar_rect()),
             banner: app.ui.prepare.banner_rect,
+            debug: None,
         }),
         Workspace::Cut => Some(toasts::Place {
             canvas: app.ui.cut.canvas_rect,
@@ -4995,6 +4997,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             // The compact Send of a narrow window, bottom right.
             bar: app.ui.cut.compact_send_rect,
             banner: None,
+            debug: None,
         }),
         // Home has no canvas: the bottom-right corner, unless the
         // Machines panel covers it (its footer holds Manage machines...);
@@ -5008,6 +5011,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             pills: None,
             bar: None,
             banner: None,
+            debug: None,
         }),
     };
     // The Machines panel covers the right side of the canvas: the
@@ -5016,6 +5020,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         if let Some(panel) = app.ui.machines.rect {
             p.canvas.max.x = p.canvas.max.x.min(panel.left()).max(p.canvas.min.x);
         }
+        p.debug = app.ui.debug.window_rect;
         p
     });
     let events = toasts::show(&ctx, &mut app.ui.toasts, &t, now, reduce, place);
