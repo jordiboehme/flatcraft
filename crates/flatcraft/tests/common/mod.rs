@@ -61,6 +61,8 @@ pub fn session_on(
     .into_iter()
     .collect();
     let prefs = Preferences {
+        // Window tests send unsaved designs; `tests/save_offer.rs` switches the offer on.
+        offer_save: false,
         snap: SnapPrefs {
             on: false,
             ..SnapPrefs::default()

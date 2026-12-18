@@ -51,6 +51,7 @@ pub const SHOW_TIPS: &str = "Show hidden tips again";
 pub const NO_HIDDEN_TIPS: &str = "No tip is hidden. Hide one with the X in its top right corner.";
 
 /// The switch that lets Tab reach the start check's start button.
+pub const OFFER_SAVE: &str = "Offer to save before sending";
 pub const KEYBOARD_START: &str = "Reach the start button with the keyboard";
 
 /// The card of the jobs list's limit.
@@ -242,7 +243,7 @@ const fn other(
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 31] = [
+pub const ROWS: [Row; 32] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -423,6 +424,16 @@ pub const ROWS: [Row; 31] = [
         "jobs list history latest recent days count limit journal",
     ),
     pref(
+        "offer_save",
+        Page::Cutting,
+        "Machines",
+        "Save offer",
+        Card::Text(
+            "On: before a job starts, FlatCraft offers to save a design that has no file yet or has unsaved changes, so the journal always points to the file you cut from. Off: jobs go without the offer, as before.",
+        ),
+        "save file project journal unsaved changes copy new file before send start offer",
+    ),
+    pref(
         "allow_agent_cuts",
         Page::Agents,
         "Agent cuts",
@@ -574,6 +585,7 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "developer" => to.developer = from.developer,
         "keyboard_start" => to.keyboard_start = from.keyboard_start,
         "jobs_list" => to.jobs_list = from.jobs_list,
+        "offer_save" => to.offer_save = from.offer_save,
         "ribbon_pins" => to.ribbon_pins.clone_from(&from.ribbon_pins),
         "panel_objects" => to.panel_objects = from.panel_objects,
         "panel_settings" => to.panel_settings = from.panel_settings,
@@ -1847,6 +1859,9 @@ fn cutting(
             .inner
             .into()
         });
+        row_ui(ui, cx, "offer_save", |ui| {
+            Some(ui.checkbox(&mut d.offer_save, OFFER_SAVE))
+        });
     });
 }
 
@@ -2084,10 +2099,15 @@ mod tests {
             // settings; the open panel sections are where the person left
             // the panels, changed by a click on them; the tool card values
             // are what the cards last ran with, kept by the cards themselves;
-            // the snapping switches are kept by the ribbon.
+            // the snapping switches are kept by the ribbon; the last save
+            // folder is where a save went (history).
             if matches!(
                 key.as_str(),
-                "recent_projects" | "recent_details" | "panel_sections" | "tool_cards"
+                "recent_projects"
+                    | "recent_details"
+                    | "panel_sections"
+                    | "tool_cards"
+                    | "last_save_folder"
             ) {
                 continue;
             }
@@ -2139,6 +2159,8 @@ mod tests {
                 ..Default::default()
             },
             jobs_list: JobsListLimit::Days(30),
+            offer_save: false,
+            last_save_folder: None,
         };
         for f in fields() {
             assert!(differs(f, &other, &def), "{f} is not copied");

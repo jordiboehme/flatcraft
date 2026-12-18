@@ -4367,7 +4367,7 @@ impl FlatCraftApp {
     /// What follows an open project: the recent list, its picture, the
     /// warnings and Prepare.
     fn opened(&mut self, path: &Path, v: &Value) {
-        self.remember_recent(path);
+        self.remember_recent(path, false);
         self.refresh_thumbnail(path);
         for w in v["warnings"].as_array().into_iter().flatten() {
             if let Some(w) = w.as_str() {
@@ -4485,7 +4485,7 @@ impl FlatCraftApp {
     fn saved(&mut self, result: &Value) {
         if let Some(path) = result["path"].as_str() {
             let path = PathBuf::from(path);
-            self.remember_recent(&path);
+            self.remember_recent(&path, true);
             self.refresh_thumbnail(&path);
             let full = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
             self.toast(
@@ -4497,9 +4497,10 @@ impl FlatCraftApp {
     }
 
     /// Puts the project first in the recent list and stores it. Only the
-    /// recent list changes: the file is read again first, so a preference
+    /// recent list (and, with `saved`, the last save folder) changes: the
+    /// file is read again first, so a preference
     /// another FlatCraft process stored meanwhile is kept.
-    fn remember_recent(&mut self, path: &Path) {
+    fn remember_recent(&mut self, path: &Path, saved: bool) {
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let now = (self.wall_clock)()
             .duration_since(std::time::UNIX_EPOCH)
@@ -4527,6 +4528,9 @@ impl FlatCraftApp {
             detail.opened_unix_s = now;
             detail.workspace = workspace.name().to_string();
             p.prune_recent_details();
+            if saved {
+                p.last_save_folder = path.parent().map(Path::to_path_buf);
+            }
         });
         if let Err(e) = result {
             self.toast(Toast::error(format!(

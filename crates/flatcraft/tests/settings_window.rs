@@ -48,7 +48,7 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 31] = [
+const REACHABLE: [(&str, &[&str]); 32] = [
     ("hidden_tips", &["Show hidden tips again"]),
     (
         "snap_distance_px",
@@ -102,6 +102,7 @@ const REACHABLE: [(&str, &[&str]); 31] = [
             "Jobs list count",
         ],
     ),
+    ("offer_save", &[settings_window::OFFER_SAVE]),
     ("allow_agent_cuts", &["Allow agents to start cuts"]),
     (
         "mcp",
@@ -1020,4 +1021,10 @@ fn the_jobs_list_choice_is_stored_on_ok() {
     click(&mut h, "OK");
     assert_eq!(stored(&dir).jobs_list, JobsListLimit::Days(14));
     assert_eq!(s.lock().unwrap().prefs.jobs_list, JobsListLimit::Days(14));
+}
+
+#[test]
+fn the_save_offer_row_follows_the_jobs_list_row() {
+    let at = |id: &str| ROWS.iter().position(|r| r.id == id).unwrap();
+    assert_eq!(at("offer_save"), at("jobs_list") + 1);
 }

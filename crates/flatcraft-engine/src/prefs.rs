@@ -213,6 +213,16 @@ pub struct Preferences {
     /// 7 jobs.
     #[serde(deserialize_with = "lenient_jobs_list")]
     pub jobs_list: JobsListLimit,
+    /// "Offer to save before sending": the save area in the start check and
+    /// above Send. On by default; a file without the key gets true. Only the
+    /// Settings window writes it.
+    pub offer_save: bool,
+    /// The folder a project was saved in last, by the window's Save, Save as
+    /// or the save offer: where the save offer puts a design without a file.
+    /// Only the window writes it (history, not a setting). A file without the
+    /// key has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_save_folder: Option<PathBuf>,
 }
 
 /// The range of the snap distance, in screen pixels.
@@ -459,6 +469,8 @@ impl Default for Preferences {
             mat_color_dark: flatcraft_device::DEFAULT_MAT_COLOR_DARK,
             snap: SnapPrefs::default(),
             jobs_list: JobsListLimit::default(),
+            offer_save: true,
+            last_save_folder: None,
         }
     }
 }
