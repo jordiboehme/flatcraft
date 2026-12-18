@@ -1,8 +1,9 @@
 //! The Debug panel: the byte log of this session, the listing of the
 //! current job, the device status and a viewer for capture fixtures.
 //!
-//! The byte log holds up to 100 000 entries, so only its tail is copied,
-//! and only when it changed; decoding happens outside the session lock.
+//! The byte log holds up to 100 000 rows, so only its tail is copied,
+//! and only when it changed, in one walk under the log's lock; decoding
+//! happens after the lock is released.
 
 use crate::ui::metrics;
 use std::path::Path;
@@ -12,6 +13,9 @@ use egui::{RichText, Ui};
 use flatcraft_device::capture::{CaptureRecord, read_jsonl};
 use flatcraft_device::{Dir, TransportSpec};
 use flatcraft_engine::JobResult;
+use flatcraft_engine::debug_export;
+use flatcraft_engine::jobs::JobId;
+use flatcraft_engine::jobs::log::LogRow;
 
 use super::theme::Tokens;
 use super::{Action, FlatCraftApp, lock};
@@ -21,13 +25,50 @@ pub const MAX_ROWS: usize = 5000;
 /// Longest hex text in a row, in characters.
 const HEX_CHARS: usize = 48;
 
+/// The "All jobs" entry of the Job list.
+pub const ALL_JOBS: &str = "All jobs";
+/// The name of the Job list above the byte log.
+pub const JOB_FILTER: &str = "Job";
+pub const JOB_FILTER_CARD: &str = "Shows only the rows of one job: its bytes and its start and end lines. Copy and Export take what this tab shows.";
+/// Why the Job list is dimmed.
+pub const NO_JOBS_YET: &str = "No job has sent bytes yet.";
+
+/// What a table row holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowKind {
+    /// Bytes sent or read.
+    Bytes,
+    /// The start or the end of a job: one full-width line.
+    Marker,
+}
+
 /// One row of the byte log or capture table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
+    /// The session log's sequence number of the row; in a capture, the
+    /// record's index.
+    pub seq: u64,
+    pub kind: RowKind,
+    /// The job the row belongs to, if any.
+    pub job: Option<JobId>,
     pub time: String,
     pub dir: &'static str,
     pub hex: String,
+    /// What the bytes mean; for a marker, its whole line.
     pub meaning: String,
+}
+
+/// Which rows the Byte log tab shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum JobFilter {
+    #[default]
+    All,
+    Job(JobId),
+}
+
+/// The Job list's entry of a job: `Job #3 "square"`.
+pub fn job_label((id, name): &(JobId, String)) -> String {
+    format!("Job #{} \"{name}\"", id.0)
 }
 
 /// Lower-case hex, shortened with "..." past [`HEX_CHARS`].
@@ -40,15 +81,40 @@ fn short_hex(bytes: &[u8]) -> String {
     s
 }
 
+/// A byte row (`seq` 0, no job: the caller sets them).
 pub fn row(t_s: f64, dir: Dir, bytes: &[u8]) -> Row {
     Row {
+        seq: 0,
+        kind: RowKind::Bytes,
+        job: None,
         time: format!("{t_s:.3} s"),
         dir: match dir {
             Dir::Out => "out",
             Dir::In => "in",
         },
         hex: short_hex(bytes),
-        meaning: flatcraft_engine::debug_export::meaning(dir, bytes),
+        meaning: debug_export::meaning(dir, bytes),
+    }
+}
+
+/// The table row of session log row `seq`. A marker shows the plotter's
+/// serial: the window is the only place that does.
+fn log_row(seq: u64, r: &LogRow, tz: &jiff::tz::TimeZone) -> Row {
+    match r {
+        LogRow::Bytes { job, entry, .. } => Row {
+            seq,
+            job: *job,
+            ..row(entry.t_ms as f64 / 1000.0, entry.dir, &entry.bytes)
+        },
+        LogRow::Marker(m) => Row {
+            seq,
+            kind: RowKind::Marker,
+            job: Some(m.job),
+            time: String::new(),
+            dir: "marker",
+            hex: String::new(),
+            meaning: debug_export::marker_text(m, tz, true),
+        },
     }
 }
 
@@ -97,8 +163,11 @@ pub struct DebugState {
     /// `SessionLog::revision` of the log the rows were made from.
     log_key: Option<u64>,
     pub log_rows: Vec<Row>,
-    /// Entries of the log, including those not shown.
+    /// Rows of the log, including those not shown.
     pub log_len: usize,
+    /// The jobs of the whole log, oldest first, for the Job list.
+    pub jobs: Vec<(JobId, String)>,
+    pub job_filter: JobFilter,
     pub capture: Option<Capture>,
     pub listing: ListingView,
     /// The active document's last sent job, shared with the engine (one `Arc`), refreshed when `last_sent_rev` changes.
@@ -108,30 +177,53 @@ pub struct DebugState {
 }
 
 impl DebugState {
-    /// Copies the tail of the byte log when it changed and
-    /// decodes it after the lock is released.
+    /// Copies the tail of the session log and its jobs when it changed,
+    /// in one walk under the log's lock, and decodes the rows after the
+    /// lock is released. Rows arrive while a job runs, so this also runs
+    /// then.
     pub fn refresh_log(&mut self, app_session: &flatcraft_mcp::SharedSession) {
-        // The bytes the job runner's steps sent, read without the
+        // The rows the job runner's steps logged, read without the
         // session lock.
         let runner = std::sync::Arc::clone(&lock(app_session).jobs);
-        let tail = runner.with_log(|log| {
+        let fresh = runner.with_log(|log| {
             let key = Some(log.revision());
             if key == self.log_key {
-                None
-            } else {
-                self.log_key = key;
-                let len = log.byte_entries().count();
-                self.log_len = len;
-                let skip = len.saturating_sub(MAX_ROWS);
-                Some(log.byte_entries().skip(skip).cloned().collect::<Vec<_>>())
+                return None;
             }
+            self.log_key = key;
+            self.log_len = log.len();
+            let skip = log.len().saturating_sub(MAX_ROWS);
+            let mut tail = Vec::with_capacity(log.len() - skip);
+            // One walk: the jobs of the whole log, the tail on the way.
+            let jobs = debug_export::jobs_in(log.rows().enumerate().map(|(i, (seq, r))| {
+                if i >= skip {
+                    tail.push((seq, r.clone()));
+                }
+                r
+            }));
+            Some((tail, jobs))
         });
-        if let Some(tail) = tail {
-            self.log_rows = tail
-                .iter()
-                .map(|e| row(e.t_ms as f64 / 1000.0, e.dir, &e.bytes))
-                .collect();
+        if let Some((tail, jobs)) = fresh {
+            let tz = jiff::tz::TimeZone::system();
+            self.log_rows = tail.iter().map(|(seq, r)| log_row(*seq, r, &tz)).collect();
+            if let JobFilter::Job(id) = self.job_filter
+                && !jobs.iter().any(|(j, _)| *j == id)
+            {
+                // Its rows left the log.
+                self.job_filter = JobFilter::All;
+            }
+            self.jobs = jobs;
         }
+    }
+
+    /// The rows the Byte log tab shows: the tail of the log, only the
+    /// rows of the picked job when one is picked.
+    pub fn shown_rows(&self) -> impl Iterator<Item = &Row> {
+        let filter = self.job_filter;
+        self.log_rows.iter().filter(move |r| match filter {
+            JobFilter::All => true,
+            JobFilter::Job(id) => r.job == Some(id),
+        })
     }
 }
 
@@ -179,7 +271,14 @@ pub fn read_capture(path: &Path) -> Result<Capture, String> {
     let records: Vec<CaptureRecord> = read_jsonl(&text)?;
     Ok(Capture {
         name: super::display_name(path),
-        rows: records.iter().map(|r| row(r.t, r.dir, &r.bytes)).collect(),
+        rows: records
+            .iter()
+            .zip(0..)
+            .map(|(r, seq)| Row {
+                seq,
+                ..row(r.t, r.dir, &r.bytes)
+            })
+            .collect(),
     })
 }
 
@@ -199,7 +298,7 @@ const TIME_W: f32 = 70.0;
 const DIR_W: f32 = 30.0;
 const HEX_W: f32 = 330.0;
 
-fn table(ui: &mut Ui, id: &str, rows: &[Row], t: &Tokens) {
+fn table(ui: &mut Ui, id: &str, rows: &[&Row], t: &Tokens) {
     if rows.is_empty() {
         ui.label(RichText::new("Nothing here yet.").color(t.text_dim));
         return;
@@ -227,6 +326,10 @@ fn table(ui: &mut Ui, id: &str, rows: &[Row], t: &Tokens) {
         .stick_to_bottom(true)
         .show_rows(ui, height, rows.len(), |ui, range| {
             for r in &rows[range] {
+                if r.kind == RowKind::Marker {
+                    marker_line(ui, r, height, t);
+                    continue;
+                }
                 ui.horizontal(|ui| {
                     ui.add_sized([TIME_W, height], egui::Label::new(&r.time));
                     ui.add_sized([DIR_W, height], egui::Label::new(r.dir));
@@ -238,6 +341,56 @@ fn table(ui: &mut Ui, id: &str, rows: &[Row], t: &Tokens) {
                 });
             }
         });
+}
+
+/// A marker: one dim line on a `surface` band across the whole table.
+fn marker_line(ui: &mut Ui, r: &Row, height: f32, t: &Tokens) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::hover(),
+    );
+    ui.painter().rect_filled(rect, 0.0, t.surface);
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            ui.add(egui::Label::new(RichText::new(&r.meaning).color(t.text_dim)).truncate());
+        },
+    );
+}
+
+/// The tool row above the byte log: the Job list.
+fn byte_log_tools(ui: &mut Ui, st: &mut DebugState) {
+    ui.horizontal(|ui| {
+        let shown = match st.job_filter {
+            JobFilter::All => ALL_JOBS.to_string(),
+            JobFilter::Job(id) => st
+                .jobs
+                .iter()
+                .find(|(j, _)| *j == id)
+                .map_or_else(|| ALL_JOBS.to_string(), job_label),
+        };
+        let why = st.jobs.is_empty().then_some(NO_JOBS_YET);
+        let jobs = &st.jobs;
+        let filter = &mut st.job_filter;
+        let r = ui
+            .add_enabled_ui(why.is_none(), |ui| {
+                egui::ComboBox::from_id_salt("flatcraft-debug-job")
+                    .selected_text(shown)
+                    .width(metrics::SETTINGS_COMBO_WIDTH)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(filter, JobFilter::All, ALL_JOBS);
+                        for job in jobs.iter().rev() {
+                            ui.selectable_value(filter, JobFilter::Job(job.0), job_label(job));
+                        }
+                    })
+                    .response
+            })
+            .inner;
+        super::settings::set_name(ui, &r, JOB_FILTER);
+        super::groups::card(&r, JOB_FILTER, JOB_FILTER_CARD, why, false);
+    });
 }
 
 /// The Debug panel at the bottom-right of the window.
@@ -274,6 +427,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
             ui.separator();
             match st.tab {
                 DebugTab::ByteLog => {
+                    byte_log_tools(ui, st);
                     if st.log_len > st.log_rows.len() {
                         ui.label(
                             RichText::new(format!(
@@ -284,7 +438,8 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                             .color(t.text_dim),
                         );
                     }
-                    table(ui, "flatcraft-debug-log", &st.log_rows, &t);
+                    let rows: Vec<&Row> = st.shown_rows().collect();
+                    table(ui, "flatcraft-debug-log", &rows, &t);
                 }
                 DebugTab::Listing => {
                     ui.horizontal(|ui| {
@@ -333,7 +488,10 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                         }
                     });
                     match &st.capture {
-                        Some(c) => table(ui, "flatcraft-debug-capture", &c.rows, &t),
+                        Some(c) => {
+                            let rows: Vec<&Row> = c.rows.iter().collect();
+                            table(ui, "flatcraft-debug-capture", &rows, &t);
+                        }
                         None => {
                             ui.label(
                                 RichText::new(
@@ -378,17 +536,14 @@ mod tests {
         assert_eq!(listing_file(&files[1..]), None);
     }
 
-    #[test]
-    fn a_full_log_with_a_same_sized_entry_refreshes_the_rows() {
-        use flatcraft_device::bytelog::{CAPACITY, LogEntry};
-        let dir = tempfile::tempdir().unwrap();
+    /// A session on a tempdir with a fake bus.
+    fn test_session(dir: &tempfile::TempDir) -> flatcraft_mcp::SharedSession {
         let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
         flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
             .save(dir.path())
             .unwrap();
         let prefs = flatcraft_engine::prefs::Preferences::default();
-        let session = std::sync::Arc::new(std::sync::Mutex::new(
-            // A fake bus: no test reaches the real USB ports.
+        std::sync::Arc::new(std::sync::Mutex::new(
             flatcraft_engine::session::Session::with_finder(
                 profiles,
                 prefs,
@@ -396,7 +551,100 @@ mod tests {
                 dir.path().into(),
                 std::sync::Arc::new(flatcraft_device::link::fake::FakeFinder::new(Vec::new())),
             ),
-        ));
+        ))
+    }
+
+    #[test]
+    fn the_tail_keeps_seq_and_job_and_a_gone_job_unpicks_itself() {
+        use flatcraft_device::bytelog::{CAPACITY, LogEntry};
+        use flatcraft_engine::jobs::log::{JobMarker, MarkerEdge};
+        let dir = tempfile::tempdir().unwrap();
+        let session = test_session(&dir);
+        let runner = session.lock().unwrap().jobs.clone();
+        let bytes = |job| LogRow::Bytes {
+            job,
+            ep: 0x01,
+            entry: LogEntry {
+                t_ms: 1500,
+                dir: Dir::Out,
+                bytes: b"H\x03".to_vec(),
+            },
+        };
+        runner.push_log_row(LogRow::Marker(JobMarker {
+            edge: MarkerEdge::Start,
+            at: "2026-12-18T10:00:00Z".into(),
+            job: JobId(4),
+            name: "square".into(),
+            step: None,
+            machine: "Cameo 2".into(),
+            machine_id: flatcraft_engine::machines::MachineId("m1".into()),
+            plotter: "Silhouette Cameo 2".into(),
+            serial: Some("SER9".into()),
+        }));
+        runner.push_log_row(bytes(Some(JobId(4))));
+        let mut d = DebugState::default();
+        d.refresh_log(&session);
+        assert_eq!(d.jobs, vec![(JobId(4), "square".to_string())]);
+        assert_eq!(d.log_rows.len(), 2);
+        let m = &d.log_rows[0];
+        assert_eq!((m.seq, m.kind, m.job), (0, RowKind::Marker, Some(JobId(4))));
+        // The window is the one place that shows the serial.
+        assert!(m.meaning.contains("serial SER9"), "{}", m.meaning);
+        let b = &d.log_rows[1];
+        assert_eq!((b.seq, b.kind, b.job), (1, RowKind::Bytes, Some(JobId(4))));
+        assert_eq!((b.time.as_str(), b.meaning.as_str()), ("1.500 s", "home"));
+        d.job_filter = JobFilter::Job(JobId(4));
+        assert_eq!(d.shown_rows().count(), 2);
+        // The job's rows leave the full log: the filter goes back to All.
+        for _ in 0..CAPACITY {
+            runner.push_log_row(bytes(None));
+        }
+        d.refresh_log(&session);
+        assert_eq!(d.job_filter, JobFilter::All);
+        assert!(d.jobs.is_empty());
+        assert_eq!(d.log_len, CAPACITY);
+        assert_eq!(d.log_rows.len(), MAX_ROWS);
+        assert_eq!(d.log_rows.last().unwrap().seq, CAPACITY as u64 + 1);
+        assert_eq!(d.shown_rows().count(), MAX_ROWS);
+    }
+
+    #[test]
+    fn capture_rows_count_from_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.jsonl");
+        let records = [
+            CaptureRecord {
+                t: 0.0,
+                dir: Dir::Out,
+                ep: 0x01,
+                device: None,
+                bytes: b"H\x03".to_vec(),
+            },
+            CaptureRecord {
+                t: 0.5,
+                dir: Dir::In,
+                ep: 0x82,
+                device: None,
+                bytes: b"0\x03".to_vec(),
+            },
+        ];
+        let text = flatcraft_device::capture::to_jsonl(&records);
+        std::fs::write(&path, text).unwrap();
+        let c = read_capture(&path).unwrap();
+        let seqs: Vec<u64> = c.rows.iter().map(|r| r.seq).collect();
+        assert_eq!(seqs, [0, 1]);
+        assert!(
+            c.rows
+                .iter()
+                .all(|r| r.job.is_none() && r.kind == RowKind::Bytes)
+        );
+    }
+
+    #[test]
+    fn a_full_log_with_a_same_sized_entry_refreshes_the_rows() {
+        use flatcraft_device::bytelog::{CAPACITY, LogEntry};
+        let dir = tempfile::tempdir().unwrap();
+        let session = test_session(&dir);
         let entry = |b: u8| LogEntry {
             t_ms: 7,
             dir: Dir::Out,

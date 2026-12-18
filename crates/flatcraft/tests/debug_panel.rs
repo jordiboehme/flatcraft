@@ -1,0 +1,235 @@
+//! The Debug panel's Byte log tab: a dim full-width line where each job
+//! starts and ends, and a Job list that shows the rows of one job.
+
+mod common;
+use common::RunPlan;
+
+use common::held::{held_window, step_until};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use common::{AppHarness, app, app_mut, harness_with, import_square, painted, session};
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use flatcraft::ui::Workspace;
+use flatcraft::ui::debug::{self, JobFilter, Row, RowKind};
+use flatcraft_device::bytelog::{Dir, LogEntry};
+use flatcraft_engine::jobs::log::LogRow;
+
+fn to_cut(h: &mut AppHarness) {
+    app_mut(h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+}
+
+fn open_debug(h: &mut AppHarness) {
+    h.get_by_role_and_label(Role::Button, "Debug panel").click();
+    h.run_plan();
+}
+
+/// The window's clock, moved by hand.
+type Clock = Arc<Mutex<Instant>>;
+
+/// Sends the job to File Output and waits for the end line of a job.
+/// Send rests a moment after a send, so the clock moves past that first.
+fn send(h: &mut AppHarness, clock: &Clock, jobs_before: usize) {
+    *clock.lock().unwrap() += flatcraft::ui::cut::SEND_REST * 2;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to File Output")
+        .click();
+    h.run_plan();
+    step_until(h, "the job ends in the byte log", |h| {
+        app(h)
+            .ui
+            .debug
+            .log_rows
+            .iter()
+            .filter(|r| r.kind == RowKind::Marker && r.meaning.contains("ended: "))
+            .count()
+            > jobs_before
+    });
+    h.run_plan();
+}
+
+/// A window on Cut with the square and the Debug panel open.
+fn window(dir: &tempfile::TempDir) -> (AppHarness, Clock) {
+    let s = session(dir);
+    import_square(&s);
+    // Saved as "square": the job takes the project's name.
+    s.lock()
+        .unwrap()
+        .execute(
+            "project.save",
+            serde_json::json!({ "path": dir.path().join("square.flatcraft") }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let c = clock.clone();
+    let mut h = harness_with(dir, s, move |a| a.with_clock(move || *c.lock().unwrap()));
+    to_cut(&mut h);
+    open_debug(&mut h);
+    (h, clock)
+}
+
+/// Whether a node's label or value holds `text`.
+fn shows(h: &AppHarness, text: &str) -> bool {
+    h.root().children_recursive().any(|n| {
+        let a = n.accesskit_node();
+        a.label().is_some_and(|l| l.contains(text)) || a.value().is_some_and(|v| v.contains(text))
+    })
+}
+
+/// Whether hovering the Job list shows a card that holds `text`.
+fn job_card_says(h: &mut AppHarness, text: &str) -> bool {
+    h.get_by_role_and_label(Role::ComboBox, debug::JOB_FILTER)
+        .hover();
+    h.run_plan();
+    h.run_plan();
+    let found = shows(h, text);
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    found
+}
+
+fn shown(h: &AppHarness) -> Vec<Row> {
+    app(h).ui.debug.shown_rows().cloned().collect()
+}
+
+#[test]
+fn a_send_shows_start_and_end_lines_in_the_byte_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, clock) = window(&dir);
+    send(&mut h, &clock, 0);
+    let rows = &app(&h).ui.debug.log_rows;
+    let first = rows.first().unwrap();
+    assert_eq!(first.kind, RowKind::Marker);
+    assert!(first.meaning.starts_with("Job #"), "{}", first.meaning);
+    for part in ["\"square\"", "started", "on File Output"] {
+        assert!(first.meaning.contains(part), "{}", first.meaning);
+    }
+    let last = rows.last().unwrap();
+    assert_eq!(last.kind, RowKind::Marker);
+    assert!(last.meaning.contains("ended: done"), "{}", last.meaning);
+    // Every row between them is a byte row of that job.
+    assert!(
+        rows.iter()
+            .all(|r| r.job == first.job && first.job.is_some())
+    );
+    assert!(rows.windows(2).all(|w| w[0].seq < w[1].seq));
+    assert!(h.query_by_label_contains("ended: done").is_some());
+}
+
+#[test]
+fn the_job_filter_shows_one_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, clock) = window(&dir);
+    // No job yet: the Job list is dimmed and says why.
+    let combo = h.get_by_role_and_label(Role::ComboBox, debug::JOB_FILTER);
+    assert!(combo.accesskit_node().is_disabled());
+    assert!(job_card_says(&mut h, debug::NO_JOBS_YET));
+    send(&mut h, &clock, 0);
+    send(&mut h, &clock, 1);
+    let jobs = app(&h).ui.debug.jobs.clone();
+    assert_eq!(jobs.len(), 2, "{jobs:?}");
+    let (first, _) = jobs[0];
+    let combo = h.get_by_role_and_label(Role::ComboBox, debug::JOB_FILTER);
+    assert!(!combo.accesskit_node().is_disabled());
+    // The "Sent!" toasts sit over the window's corner: put them away.
+    app_mut(&mut h).ui.toasts.clear();
+    h.run_plan();
+    assert!(job_card_says(&mut h, debug::JOB_FILTER_CARD));
+    let combo = h.get_by_role_and_label(Role::ComboBox, debug::JOB_FILTER);
+    combo.click();
+    h.run_plan();
+    h.get_by_label(&debug::job_label(&jobs[0])).click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.debug.job_filter, JobFilter::Job(first));
+    let one = shown(&h);
+    assert!(!one.is_empty());
+    assert!(one.iter().all(|r| r.job == Some(first)));
+    assert_eq!(one.iter().filter(|r| r.kind == RowKind::Marker).count(), 2);
+    // The table shows the first job's end line, not the second's.
+    let end = |id: flatcraft_engine::jobs::JobId| format!("Job #{} \"square\" ended", id.0);
+    assert!(shows(&h, &end(first)));
+    assert!(!shows(&h, &end(jobs[1].0)));
+    h.get_by_role_and_label(Role::ComboBox, debug::JOB_FILTER)
+        .click();
+    h.run_plan();
+    h.get_by_label(debug::ALL_JOBS).click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.debug.job_filter, JobFilter::All);
+    let all = shown(&h);
+    for (id, _) in &jobs {
+        assert!(all.iter().any(|r| r.job == Some(*id)));
+    }
+}
+
+#[test]
+fn marker_rows_look_different() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, clock) = window(&dir);
+    send(&mut h, &clock, 0);
+    let t = app(&h).tokens;
+    let end = app(&h).ui.debug.log_rows.last().unwrap().meaning.clone();
+    let node = h.get_by_label(&end);
+    let line = node.rect();
+    let time = h.get_by_label("Time").rect();
+    let meaning = h.get_by_label("Meaning").rect();
+    let band = painted(&h).into_iter().any(|sh| match sh {
+        egui::Shape::Rect(r) => {
+            r.fill == t.surface
+                && r.rect.top() <= line.top() + 0.5
+                && r.rect.bottom() >= line.bottom() - 0.5
+                && r.rect.left() <= time.left() + 0.5
+                && r.rect.right() >= meaning.right()
+        }
+        _ => false,
+    });
+    assert!(band, "no surface band across the table at the end line");
+    let dim = painted(&h).into_iter().any(|sh| match sh {
+        egui::Shape::Text(tx) => {
+            tx.galley.text() == end
+                && tx
+                    .galley
+                    .job
+                    .sections
+                    .iter()
+                    .all(|s| s.format.color == t.text_dim)
+        }
+        _ => false,
+    });
+    assert!(dim, "the end line is not painted in text_dim");
+}
+
+#[test]
+fn rows_show_while_the_job_still_runs() {
+    let mut w = held_window();
+    app_mut(&mut w.h).ui.workspace = Workspace::Cut;
+    w.h.run_plan();
+    open_debug(&mut w.h);
+    let id = w.running_job();
+    let runner = w.s.lock().unwrap().jobs.clone();
+    for b in [b"FX10,1\x03".as_slice(), b"\x1b\x05".as_slice()] {
+        runner.push_log_row(LogRow::Bytes {
+            job: Some(id),
+            ep: 0x01,
+            entry: LogEntry {
+                t_ms: 5,
+                dir: Dir::Out,
+                bytes: b.to_vec(),
+            },
+        });
+    }
+    w.h.run_plan();
+    let rows = &app(&w.h).ui.debug.log_rows;
+    let tagged = rows
+        .iter()
+        .filter(|r| r.kind == RowKind::Bytes && r.job == Some(id))
+        .count();
+    assert_eq!(tagged, 2, "{rows:?}");
+    // The job still runs: no end line yet.
+    assert!(!rows.iter().any(|r| r.meaning.contains("ended: ")));
+    // The table shows the status question before the job ends.
+    let asked = flatcraft_engine::debug_export::meaning(Dir::Out, b"\x1b\x05");
+    assert!(w.h.query_by_label(&asked).is_some(), "{asked}");
+}

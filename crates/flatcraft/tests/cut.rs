@@ -109,7 +109,13 @@ fn sent_bytes_show_in_the_debug_byte_log() {
     h.run_plan();
     let rows = &app(&h).ui.debug.log_rows;
     assert!(!rows.is_empty());
-    assert_eq!(rows.last().unwrap().meaning, "home");
+    // The last bytes are the home command; the job's end line follows them.
+    let last_bytes = rows
+        .iter()
+        .rev()
+        .find(|r| r.kind == flatcraft::ui::debug::RowKind::Bytes)
+        .unwrap();
+    assert_eq!(last_bytes.meaning, "home");
     assert!(h.query_by_label("home").is_some());
     // The listing of the current job.
     h.get_by_role_and_label(Role::Tab, "Listing").click();
