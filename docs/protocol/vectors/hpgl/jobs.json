@@ -37,6 +37,34 @@
       "variant": "Plain",
       "speed": 20,
       "bytes": "IN;VS20;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; "
+    },
+    {
+      "name": "jinka page",
+      "variant": "JinkaPage",
+      "speed": null,
+      "swap_xy": false,
+      "bytes": "IN;PU700,1300;PD1900,1300;PD1900,1900;PD701,1900;PD700,1300;PU2300,700;PD3500,700;PU0,0;PG;\r\n"
+    },
+    {
+      "name": "jinka page swapped",
+      "variant": "JinkaPage",
+      "speed": null,
+      "swap_xy": true,
+      "bytes": "IN;PU1300,700;PD1300,1900;PD1900,1900;PD1900,701;PD1300,700;PU700,2300;PD700,3500;PU0,0;PG;\r\n"
+    },
+    {
+      "name": "crlf per command",
+      "variant": "LinePerCommandCrLf",
+      "speed": null,
+      "swap_xy": false,
+      "bytes": "IN;\r\nPU;\r\nPA700,1300;\r\nPD;\r\nPA1900,1300;\r\nPA1900,1900;\r\nPA701,1900;\r\nPA700,1300;\r\nPU;\r\nPA2300,700;\r\nPD;\r\nPA3500,700;\r\nPU0,0;\r\n "
+    },
+    {
+      "name": "padded per command",
+      "variant": "LinePerCommandPadded",
+      "speed": null,
+      "swap_xy": false,
+      "bytes": "IN;\nPU;\nPA700,1300;\nPD;\nPA1900,1300;\nPA1900,1900;\nPA701,1900;\nPA700,1300;\nPU;\nPA2300,700;\nPD;\nPA3500,700;\nPU0,0;\n@ @                                                                                                     "
     }
   ]
 }

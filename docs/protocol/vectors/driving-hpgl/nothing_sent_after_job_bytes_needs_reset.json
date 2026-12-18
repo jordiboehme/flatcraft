@@ -1,0 +1,23 @@
+{
+  "description": "The second write fails with nothing_sent: that write is taken back from bytes_out, but the first one is in the cutter, so the machine needs a power cycle.",
+  "max_write": 4096,
+  "pacing": {
+    "max_write": 64,
+    "pause_ms": 0
+  },
+  "job": "IN;PU700,1300;PD1900,1300;PD1900,1900;PD701,1900;PD700,1300;PU2300,700;PD3500,700;PU0,0;PG;\r\n",
+  "plotter": [
+    {
+      "fail_write_after": 64,
+      "kind": "nothing_sent"
+    }
+  ],
+  "writes": [
+    "IN;PU700,1300;PD1900,1300;PD1900,1900;PD701,1900;PD700,1300;PU23"
+  ],
+  "waited_ms": 0,
+  "result": "failed",
+  "bytes_out": 64,
+  "needs_reset": true,
+  "mark": "power_cycle"
+}

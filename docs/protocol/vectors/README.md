@@ -2,12 +2,13 @@
 
 Test vectors that pin a rule of the protocol layer to exact bytes. They are plain JSON, so any program can run them.
 
-Both FlatCraft and the Maker Uplink box run the GPGL files (`safety/` and `driving/`) against their own code. The HPGL files (`hpgl/`) are FlatCraft-only. A rule change is a vector change first: change or add the vector, see the runners fail, then change the code.
+Both FlatCraft and the Maker Uplink box run the GPGL files (`safety/` and `driving/`) against their own code. The HPGL files (`hpgl/` and `driving-hpgl/`) are FlatCraft-only. A rule change is a vector change first: change or add the vector, see the runners fail, then change the code.
 
 ## Folders
 
 - `safety/` - the structural safety check. One file per GPGL dialect (`cameo12.json`, `cameo3plus.json`, `cameo4plus.json`). The runner checks the exact number of cases in each file, so a case that goes missing is noticed: a new case also changes that number. The runner is `crates/flatcraft-device/tests/safety_vectors.rs`.
-- `hpgl/` - the HPGL file spec (`../hpgl.md`): its safety check and its exact job bytes. See "HPGL vectors" below.
+- `hpgl/` - the HPGL spec (`../hpgl.md`): its safety check and its exact job bytes, and one real job as a file. See "HPGL vectors" below.
+- `driving-hpgl/` - the send-only HPGL driver contract (`../driving-hpgl.md`). See "HPGL driving vectors" below.
 
 ## File shape
 
@@ -133,12 +134,18 @@ driver must keep these rules all the same. FlatCraft pins them with the unit tes
 
 ## HPGL vectors
 
-`hpgl/` pins the HPGL file spec (`../hpgl.md`, sections 7 and 8). The vectors are FlatCraft-only: the Maker
+`hpgl/` pins the HPGL spec (`../hpgl.md`, sections 7 and 8). The vectors are FlatCraft-only: the Maker
 Uplink box does not run HPGL. The runner is `crates/flatcraft-device/tests/hpgl_vectors.rs`. It checks the
-exact number of cases: 26 in `safety.json` and 4 in `jobs.json`.
+exact number of cases: 38 in `safety.json` and 8 in `jobs.json`.
 
-The text encoding is the same as in the safety vectors: each character is one byte, and LF (0x0a) is
-written `\n`. Every job ends with one space, the padding.
+The text encoding is the same as in the safety vectors: each character is one byte, LF (0x0a) is written
+`\n` and CR (0x0d) is written `\r`. Every job ends with its form's trailer (`hpgl.md` section 8): one space,
+the Vevor padding `@ @` and 101 spaces in the padded form, or CR LF after `PG;` in the Jinka page form.
+
+`jinka-signmaster-250mm.plt` is a real job, kept byte for byte (51 bytes): the SignMaster Cut job that cut
+a 250 mm line on a Jinka for the tester in issue #53 (source `I53-SM` in `../research/hpgl.md`). The case
+"tester's job" of `safety.json` holds the same bytes and must be `ok` as `JinkaPage`. The runner may also
+read the file and compare it with that case.
 
 ### `safety.json`
 
@@ -150,8 +157,8 @@ written `\n`. Every job ends with one space, the padding.
 }
 ```
 
-- `variant` is the name of an `HpglVariant`: `Plain`, `PenSelect` or `LinePerCommand`. The check reads the
-  bytes as that form.
+- `variant` is the name of an `HpglVariant`: `Plain`, `PenSelect`, `LinePerCommand`, `LinePerCommandCrLf`,
+  `LinePerCommandPadded` or `JinkaPage`. The check reads the bytes as that form.
 - `result` is one of `ok`, `forbidden`, `unrecognised` or `not_terminated` (`hpgl.md` section 8 says
   which one wins when several apply).
 
@@ -163,7 +170,7 @@ written `\n`. Every job ends with one space, the padding.
   "paths": [ [[10.0, 20.0], [40.0, 20.0]] ],
   "collapsed": [],
   "cases": [
-    { "name": "plain", "variant": "Plain", "speed": null, "bytes": "IN;PU;PA700,1300;PD;PA1900,1300;PU0,0; " }
+    { "name": "plain", "variant": "Plain", "speed": null, "swap_xy": false, "bytes": "IN;PU;PA700,1300;PD;PA1900,1300;PU0,0; " }
   ]
 }
 ```
@@ -175,4 +182,65 @@ written `\n`. Every job ends with one space, the padding.
 | `collapsed` | The zero-based indices of the paths the emitter skips and reports (fewer than 2 points left after rounding). The same for every case. |
 | `variant` | The `HpglVariant` the emitter writes. |
 | `speed` | The preset speed. `null` means no speed, so no `VS`. |
+| `swap_xy` | Whether the preset swaps the axes (`hpgl.md` section 2): `true` writes every point `Y,X`. A missing field means `false`; the four cases of Part 5 leave it out. |
 | `bytes` | The exact file the emitter writes for these paths. Every one passes the safety check of its form. |
+
+## HPGL driving vectors
+
+`driving-hpgl/` holds one file per case for the send-only HPGL driver (`../driving-hpgl.md`). The file name
+is the name of the case. The vectors are FlatCraft-only. The runner is
+`crates/flatcraft-device/tests/hpgl_driving_vectors.rs`; it checks the exact number of files: 16.
+
+### File shape
+
+The shape of `driving/`, without `dialect`, `can_read`, `contract` and `replaced_in`, plus `pacing`:
+
+```json
+{
+  "description": "what the case shows",
+  "max_write": 4096,
+  "pacing": { "max_write": 64, "pause_ms": 0 },
+  "job": "IN;PU700,1300;...;PU0,0;PG;\r\n",
+  "plotter": [ { "stop_after_bytes": 0 } ],
+  "writes": [],
+  "waited_ms": 0,
+  "result": "stopped",
+  "bytes_out": 0,
+  "needs_reset": false,
+  "mark": "none"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `description` | Plain words, for people. |
+| `max_write` | The most bytes one write may carry on the link. |
+| `pacing` | The preset's pacing: `max_write` (bytes per write) and `pause_ms` (the wait after every write but the last). The driver writes at most `min(pacing.max_write, max_write)` bytes per write (`driving-hpgl.md` section 3). |
+| `job` | The job bytes, written as in the HPGL vectors. Every job is a golden of `hpgl/jobs.json` and passes the safety check of its form. |
+| `plotter` | The script of the cutter, see below. |
+| `writes` | Every write the cutter received, in order, one string per write. When a write fails part way, the part that arrived is the last entry. A failed write of which no byte arrived has no entry. |
+| `waited_ms` | The sum of all `Wait` steps, in milliseconds. |
+| `result` | How the run ends: `done`, `stopped` or `failed`. |
+| `bytes_out` | What `bytes_out()` returns at the end: the job bytes handed out in `Write` steps, with a write that failed with `nothing_sent`, `busy` or `denied` taken back. A write that failed with `maybe_partial`, `timeout` or `gone` counts whole. |
+| `needs_reset` | What `needs_reset()` returns at the end (`driving-hpgl.md` section 5). |
+| `end_confirmed` | Only when `result` is `done`: always `false`. |
+| `mark` | The mark the machine gets at the end: `power_cycle` when `needs_reset` is true, else `none`. Never `eject`. |
+
+### The plotter script
+
+Only these entries of the `driving/` script (see "The plotter script" above) are used, with the same
+meaning: `{"fail_write_after": n, "kind": k}`, `{"gone_after": n}`, `{"unplugged": true}` and
+`{"stop_after_bytes": n}`. There are no status questions, so `fail_write_after` and `gone_after` count
+job bytes only. Every entry of the script is used by the run.
+
+### The runner
+
+The runner builds the driver from `job`, `pacing` and a link with `max_write` (and `can_read` true, which
+the driver must ignore), runs the reference loop of `driving.md` section 3 over the scripted cutter (a
+`Wait` does not sleep, it is only added to `waited_ms`) and compares `writes`, `waited_ms`, `result`,
+`bytes_out`, `needs_reset`, `end_confirmed` and `mark`. It also checks:
+
+- The cutter saw no read and no status question.
+- After a `Refused` step every later step is `Refused`, many times over.
+- When `result` is `done`, the writes joined are the job, exactly, and `progress()` is 1.0.
+- `needs_eject()` is false and `end_watch()` is `None` at the end of every case.
