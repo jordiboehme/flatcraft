@@ -100,7 +100,7 @@ fn a_send_shows_start_and_end_lines_in_the_byte_log() {
     let dir = tempfile::tempdir().unwrap();
     let (mut h, clock) = window(&dir);
     send(&mut h, &clock, 0);
-    let rows = &app(&h).ui.debug.log_rows;
+    let rows = app(&h).ui.debug.log_rows.clone();
     let first = rows.first().unwrap();
     assert_eq!(first.kind, RowKind::Marker);
     assert!(first.meaning.starts_with("Job #"), "{}", first.meaning);
@@ -117,6 +117,22 @@ fn a_send_shows_start_and_end_lines_in_the_byte_log() {
     );
     assert!(rows.windows(2).all(|w| w[0].seq < w[1].seq));
     assert!(h.query_by_label_contains("ended: done").is_some());
+    // The table sticks to its newest rows; scrolled to the top, the
+    // start line shows, whole.
+    app_mut(&mut h).ui.toasts.clear();
+    h.run_plan();
+    let start = first.meaning.clone();
+    let end = h.get_by_label_contains("ended: done").rect();
+    h.hover_at(end.center());
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 100_000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Trackpad,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_plan();
+    assert!(h.query_by_label(&start).is_some(), "{start}");
 }
 
 #[test]
