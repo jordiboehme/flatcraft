@@ -431,7 +431,7 @@ Do the items in order. Stop at the first surprise and write it down.
    SUBSYSTEM=="usb", ATTRS{idVendor}=="3844", MODE="0660", TAG+="uaccess"
    ```
 
-   Put them into `/etc/udev/rules.d/70-silhouette.rules`, run `sudo udevadm control --reload-rules`, plug in again. Expected: no `sudo` needed after that.
+   Put them into `/etc/udev/rules.d/70-flatcraft.rules`, run `sudo udevadm control --reload-rules`, plug in again. Expected: no `sudo` needed after that.
 3. Run `usb_status` as in 10.1, item 1.
 4. The kernel `usblp` driver: after FlatCraft opened the plotter, is `usblp` detached and attached again when FlatCraft lets go? Check `dmesg` and `ls /dev/usb/lp*`. Does `usblp` print to the plotter by itself in between?
 5. The write timeout of 10.1, item 13: on Linux the kernel counts the bytes of an aborted transfer. Does it say 0 when nothing left?

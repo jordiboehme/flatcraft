@@ -843,7 +843,7 @@
             </ol>
             <p class="note">FlatCraft needs libxkbcommon and OpenGL (Mesa), and the desktop's file chooser portal for Open and Save. Most desktops have them. On a minimal Debian or Ubuntu:</p>
             <pre><code>sudo apt install libxkbcommon-x11-0 libgl1 libegl1 xdg-desktop-portal-gtk</code></pre>
-            <p class="note">To cut over USB, Linux needs a udev rule that lets you use the plotter. FlatCraft shows the rule in the Machines panel while the plotter is not found: put it into <code>/etc/udev/rules.d/70-silhouette.rules</code>, run <code>sudo udevadm control --reload-rules</code>, then plug the plotter in again.</p>
+            <p class="note">To cut over USB, Linux needs a udev rule that lets you use the plotter. FlatCraft shows the rule in the Machines panel while the plotter is not found: put it into <code>/etc/udev/rules.d/70-flatcraft.rules</code>, run <code>sudo udevadm control --reload-rules</code>, then plug the plotter in again. An old <code>70-silhouette.rules</code> can stay: it keeps working next to the new one.</p>
           </article>
         </div>
 
