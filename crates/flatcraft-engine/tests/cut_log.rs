@@ -1350,3 +1350,39 @@ fn last_good_is_the_newest_entry_with_a_worked_primary_step() {
     rate_all(&mut s, &pen_first, true, "").unwrap();
     assert_eq!(s.cut_log().last_good(M).unwrap().id, ids[1]);
 }
+
+/// Remove only hides a job: the knife cut its metres, so the machine's
+/// metres since its new blade stay the same.
+#[test]
+fn a_removed_job_keeps_its_blade_metres() {
+    use flatcraft_engine::machines::blade_cut_m;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = ready(&dir);
+    run(&mut s, "job.send", json!({}));
+    let m = s.cut_log().entries[0].machine_id.clone().unwrap();
+    s.mark_new_blade(&m).unwrap();
+    run(&mut s, "job.send", json!({}));
+    run(&mut s, "job.send", json!({}));
+    let first = s.cut_log().entries[1].id.clone();
+    let blade_m = |s: &Session| blade_cut_m(&s.cut_log(), s.machines.get(&m).unwrap());
+    let before = blade_m(&s).unwrap();
+    assert!(before > 0.0);
+    s.remove_cut_entries(std::slice::from_ref(&first)).unwrap();
+    assert!(s.cut_log().get(&first).is_none());
+    assert_eq!(blade_m(&s), Some(before));
+}
+
+#[test]
+fn removing_or_restoring_no_entries_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = ready(&dir);
+    run(&mut s, "job.send", json!({}));
+    // A last line without its line end: a write would add one.
+    let file = dir.path().join(cutlog::FILE);
+    let text = log_text(&dir);
+    std::fs::write(&file, text.trim_end()).unwrap();
+    let before = std::fs::read_to_string(&file).unwrap();
+    s.remove_cut_entries(&[]).unwrap();
+    s.restore_cut_entries(&[]).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+}

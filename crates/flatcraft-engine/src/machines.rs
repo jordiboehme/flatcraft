@@ -213,7 +213,8 @@ impl Machine {
 
 /// Metres this machine has cut since its new-blade mark: the sum of
 /// `size.cut_mm / 1000` of its sends that are not test runs and are not older
-/// than the mark. `None` without a mark, and for a mark that is not a time
+/// than the mark. A job removed from the journal counts too
+/// ([`crate::cutlog::CutLog::removed_entries`]): the knife cut it. `None` without a mark, and for a mark that is not a time
 /// (a hand edit): the blade's age is then not known. Times are compared as
 /// times, never as text.
 pub fn blade_cut_m(log: &crate::cutlog::CutLog, machine: &Machine) -> Option<f64> {
@@ -222,6 +223,7 @@ pub fn blade_cut_m(log: &crate::cutlog::CutLog, machine: &Machine) -> Option<f64
     Some(
         log.entries
             .iter()
+            .chain(&log.removed_entries)
             .filter(|e| {
                 e.machine_id.as_ref() == Some(&machine.id)
                     && !e.is_test()

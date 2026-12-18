@@ -308,7 +308,9 @@ pub struct CutLog {
     /// entry).
     pub removed: std::collections::HashSet<String>,
     /// The removed entries of this read, in log order, with their ratings:
-    /// the journal lists them to put back. Nothing else reads them.
+    /// the journal lists them to put back, and the blade metres
+    /// ([`crate::machines::blade_cut_m`]) count them, since the knife cut
+    /// them. Nothing else reads them.
     pub removed_entries: Vec<CutEntry>,
     /// One text per skipped line, like "cut-log.jsonl line 3: ...", with
     /// the reason in detail, for the window.

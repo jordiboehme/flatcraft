@@ -1460,6 +1460,9 @@ impl Session {
     /// the person does this, in the window: no registry command reaches
     /// it.
     pub fn remove_cut_entries(&mut self, ids: &[String]) -> std::io::Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
         let written = crate::cutlog::append_entries_removed(&self.config_dir, ids);
         // Also after a failed write: a part of it may be on disk.
         self.note_result_lines();
@@ -1470,6 +1473,9 @@ impl Session {
     /// Only the person does this, in the window: no registry command
     /// reaches it.
     pub fn restore_cut_entries(&mut self, ids: &[String]) -> std::io::Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
         let written = crate::cutlog::append_entries_restored(&self.config_dir, ids);
         self.note_result_lines();
         written
