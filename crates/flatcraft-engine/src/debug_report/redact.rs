@@ -29,14 +29,16 @@ fn is_path_char(c: char) -> bool {
 }
 
 /// Whether a home match may end before `rest`: at the end, at a separator,
-/// at a dot that ends a sentence (nothing or a non-path character after it),
-/// or at any character that cannot be part of a path (a quote, a bracket, a
-/// comma, a colon, space). `/Users/jo.bak` and `/Users/joe` are other paths.
+/// at a dot or a run of dots that ends a sentence (nothing or a non-path
+/// character after it), or at any character that cannot be part of a path
+/// (a quote, a bracket, a comma, a colon, space). `/Users/jo.bak` and `/Users/joe` are other paths.
 fn ends_home(rest: &str) -> bool {
     let mut chars = rest.chars();
     match chars.next() {
         None | Some('/' | '\\') => true,
-        Some('.') => chars.next().is_none_or(|c| !is_path_char(c)),
+        // One dot or a run of them ("..."), then the end or a non-path
+        // character: `/Users/jo.bak` and `/Users/jo..bak` are other paths.
+        Some('.') => chars.find(|&c| c != '.').is_none_or(|c| !is_path_char(c)),
         Some(c) => !is_path_char(c),
     }
 }
@@ -434,6 +436,16 @@ mod tests {
         assert_eq!(r.text("/Users/jo.b"), "/Users/jo.b");
         assert_eq!(r.text("/Users/jo-old"), "/Users/jo-old");
         assert_eq!(r.text("/Users/jo_old"), "/Users/jo_old");
+    }
+
+    #[test]
+    fn a_run_of_dots_after_the_home_ends_the_match() {
+        let r = Redactor::new(Some(Path::new("/Users/jo")));
+        assert_eq!(r.text("/Users/jo..."), "~...");
+        assert_eq!(r.text("Saved to /Users/jo... done"), "Saved to ~... done");
+        assert_eq!(r.text("(/Users/jo..)"), "(~..)");
+        assert_eq!(r.text("/Users/jo.bak"), "/Users/jo.bak");
+        assert_eq!(r.text("/Users/jo..bak"), "/Users/jo..bak");
     }
 
     #[test]
