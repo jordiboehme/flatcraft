@@ -10,8 +10,10 @@ use std::time::Duration;
 use crate::link::LinkError;
 
 pub mod gpgl;
+pub mod hpgl;
 
 pub use gpgl::gpgl_driver;
+pub use hpgl::hpgl_driver;
 
 /// The version of `docs/protocol/driving.md` this driver keeps (section 0,
 /// "Contract versions"). Version 2 adds the watch after `H` and the Eject
