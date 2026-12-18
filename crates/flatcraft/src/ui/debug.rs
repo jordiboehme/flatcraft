@@ -46,6 +46,22 @@ pub const EXPORT: &str = "Export...";
 pub const COPY_CARD: &str = "Copies the rows to the clipboard as plain text: one row per line, the columns split by tabs (time, direction, the full hex and what it means). Pick rows first to copy only those: click, Shift-click for a range, Cmd-click or Ctrl-click to add one. Pastes neatly into an issue or a spreadsheet. Serial numbers stay out.";
 /// The card of Export...
 pub const EXPORT_CARD: &str = "Saves the rows to a file: Text (the same as Copy), CSV for a spreadsheet, or JSONL in the shape File Output writes as .bytelog.jsonl, so our tools can read it. With a job picked, only that job goes in. Serial numbers stay out of the file.";
+/// The card of the Text item of Export...
+pub const TEXT_CARD: &str = "A plain text file, the same as Copy: one row per line, the columns split by tabs. Good for reading or pasting into an issue.";
+/// The card of the CSV item of Export...
+pub const CSV_CARD: &str = "A CSV file that opens in a spreadsheet, one row per line, so you can sort and filter the bytes.";
+/// The card of the JSONL item of Export...
+pub const JSONL_CARD: &str = "A .bytelog.jsonl file in the shape File Output writes, one row per line. FlatCraft can open it again as a capture in the Capture tab.";
+
+/// The card of an Export... item.
+pub fn format_card(f: ExportFormat) -> &'static str {
+    match f {
+        ExportFormat::Text => TEXT_CARD,
+        ExportFormat::Csv => CSV_CARD,
+        ExportFormat::Jsonl => JSONL_CARD,
+    }
+}
+
 /// What an empty tab says, and why Copy and Export are dimmed there.
 pub const NOTHING_YET: &str = "Nothing here yet.";
 
@@ -228,6 +244,9 @@ pub struct DebugState {
     pub anchor: Option<u64>,
     /// What the selection was made in: (tab, job filter, listing view).
     selection_key: Option<(DebugTab, JobFilter, ListingView)>,
+    /// The listed job the selection was made in. Held, so a new job can
+    /// never share its address.
+    selection_job: Option<Arc<JobResult>>,
 }
 
 impl DebugState {
@@ -282,12 +301,20 @@ impl DebugState {
         self.anchor = None;
     }
 
-    /// Clears the selection when the tab, the job filter or the listing
-    /// view changed since it was made.
-    fn keep_selection_in_view(&mut self) {
+    /// Clears the selection when the tab, the job filter, the listing
+    /// view or the listed job (`listed`, a new preview or another
+    /// document) changed since it was made.
+    fn keep_selection_in_view(&mut self, listed: Option<&Arc<JobResult>>) {
         let key = Some((self.tab, self.job_filter, self.listing));
-        if key != self.selection_key {
+        let listed = listed.filter(|_| self.tab == DebugTab::Listing);
+        let same_job = match (listed, &self.selection_job) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if key != self.selection_key || !same_job {
             self.selection_key = key;
+            self.selection_job = listed.cloned();
             self.clear_selection();
         }
     }
@@ -329,7 +356,8 @@ pub fn tab_text(
     selection: bool,
 ) -> Option<Result<(String, usize), &'static str>> {
     let st = &app.ui.debug;
-    let picked = |i: u64| !selection || st.selected.is_empty() || st.selected.contains(&i);
+    let none = BTreeSet::new();
+    let selected = if selection { &st.selected } else { &none };
     let tz = jiff::tz::TimeZone::system();
     let opts = ExportOptions::default();
     match st.tab {
@@ -338,18 +366,16 @@ pub fn tab_text(
             let filter = st.job_filter;
             // Copied under the log's lock, written after it is released:
             // a running job keeps logging meanwhile.
-            let rows: Vec<LogRow> = runner.with_log(|log| {
+            let rows: Vec<(u64, LogRow)> = runner.with_log(|log| {
                 log.rows()
-                    .filter(|(seq, r)| {
-                        let shown = match filter {
-                            JobFilter::All => true,
-                            JobFilter::Job(id) => job_of(r) == Some(id),
-                        };
-                        shown && picked(*seq)
+                    .filter(|(_, r)| match filter {
+                        JobFilter::All => true,
+                        JobFilter::Job(id) => job_of(r) == Some(id),
                     })
-                    .map(|(_, r)| r.clone())
+                    .map(|(seq, r)| (seq, r.clone()))
                     .collect()
             });
+            let rows: Vec<LogRow> = picked_or_all(rows, selected);
             let n = rows.len();
             (n > 0).then(|| {
                 let rows = rows.iter().map(ExportRow::from);
@@ -358,20 +384,16 @@ pub fn tab_text(
         }
         DebugTab::Listing => {
             let job = listing_job(app)?;
-            let lines: Vec<_> = (0..)
-                .zip(&job.job.listing)
-                .filter(|(i, _)| picked(*i))
-                .map(|(_, l)| l.clone())
-                .collect();
+            let lines: Vec<_> = picked_or_all(
+                (0..).zip(job.job.listing.iter().cloned()).collect(),
+                selected,
+            );
             let n = lines.len();
             (n > 0).then(|| debug_export::listing(&lines, format).map(|t| (t, n)))
         }
         DebugTab::Capture => {
-            let records: Vec<&CaptureRecord> = (0..)
-                .zip(&st.capture.as_ref()?.records)
-                .filter(|(i, _)| picked(*i))
-                .map(|(_, r)| r)
-                .collect();
+            let records: Vec<&CaptureRecord> =
+                picked_or_all((0..).zip(&st.capture.as_ref()?.records).collect(), selected);
             let n = records.len();
             (n > 0).then(|| {
                 let rows = records.into_iter().map(ExportRow::from);
@@ -379,6 +401,17 @@ pub fn tab_text(
             })
         }
     }
+}
+
+/// The rows of `rows` (index, row) that `selected` picks, else all of
+/// them: also when no pick matches a row any more (the log dropped it, a
+/// shorter listing).
+fn picked_or_all<T>(rows: Vec<(u64, T)>, selected: &BTreeSet<u64>) -> Vec<T> {
+    let any = rows.iter().any(|(i, _)| selected.contains(i));
+    rows.into_iter()
+        .filter(|(i, _)| !any || selected.contains(i))
+        .map(|(_, r)| r)
+        .collect()
 }
 
 /// What Copy puts on the clipboard: the shown tab's selected rows, else
@@ -490,7 +523,8 @@ fn pickable_row(
 ) {
     let (rect, r) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
-        egui::Sense::click(),
+        // Pointer only: a row draws no focus mark, so Tab skips it.
+        egui::Sense::CLICK,
     );
     if r.clicked() {
         picks.click(seq, ui.input(|i| i.modifiers), order);
@@ -638,9 +672,7 @@ fn copy_and_export(
                                 .then_some(debug_export::LISTING_NO_JSONL);
                             let label = format!("{} (.{})", f.label(), f.file_suffix());
                             let item = ui.add_enabled(no.is_none(), egui::Button::new(&label));
-                            if let Some(why) = no {
-                                super::groups::card(&item, &label, why, None, false);
-                            }
+                            super::groups::card(&item, &label, format_card(f), no, false);
                             if item.clicked() {
                                 actions.push(Action::ExportDebug(f));
                                 ui.close();
@@ -709,7 +741,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     let listed = listing_job(app);
     let mut copy = false;
     let st = &mut app.ui.debug;
-    st.keep_selection_in_view();
+    st.keep_selection_in_view(listed.as_ref());
     let shown = egui::Window::new("Debug")
         .id(egui::Id::unique("flatcraft-debug"))
         .open(&mut open)

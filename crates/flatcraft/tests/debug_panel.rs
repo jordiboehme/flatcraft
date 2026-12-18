@@ -575,3 +575,166 @@ fn copy_and_export_are_dimmed_on_an_empty_tab() {
         assert!(!card.contains('\u{2014}'));
     }
 }
+
+/// Whether hovering the node labelled `label` shows a card holding `text`.
+fn card_of(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    h.get_by_label(label).hover();
+    h.run_plan();
+    h.run_plan();
+    shows(h, text)
+}
+
+#[test]
+fn each_export_format_has_a_card() {
+    use flatcraft_engine::debug_export::ExportFormat;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _clock) = window(&dir);
+    push_rows(&h, b"A");
+    h.run_plan();
+    for f in ExportFormat::ALL {
+        h.get_by_role_and_label(Role::Button, debug::EXPORT).click();
+        h.run_plan();
+        let card = debug::format_card(f);
+        assert!(!card.contains('\u{2014}'));
+        assert!(card_of(&mut h, &item(f), card), "{f:?}");
+        h.key_press(egui::Key::Escape);
+        h.run_plan();
+    }
+    assert!(debug::format_card(ExportFormat::Jsonl).contains("capture"));
+}
+
+#[test]
+fn tab_skips_the_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _clock) = window(&dir);
+    push_rows(&h, b"ABC");
+    h.run_plan();
+    // Rows are picked by pointer only: Tab goes from Copy to Export...
+    // and never stops on a row that shows no focus.
+    let rows: Vec<bool> = h
+        .root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() == Role::Row)
+        .map(|n| {
+            n.accesskit_node()
+                .data()
+                .supports_action(egui::accesskit::Action::Focus)
+        })
+        .collect();
+    assert!(rows.len() >= 3, "{rows:?}");
+    assert!(rows.iter().all(|f| !f), "a row takes keyboard focus");
+}
+
+#[test]
+fn picks_that_match_nothing_copy_all_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _clock) = window(&dir);
+    push_rows(&h, b"ABC");
+    h.run_plan();
+    // A pick whose row left the log.
+    app_mut(&mut h).ui.debug.selected.insert(999_999);
+    let text = copy(&mut h);
+    assert_eq!(text.lines().count(), 4, "{text}");
+}
+
+#[test]
+fn a_new_listing_forgets_the_picked_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _clock) = window(&dir);
+    tab(&mut h, "Listing");
+    let first = app(&h).ui.cut.job().unwrap().job.listing[0].clone();
+    h.get_by_label(&format!("{}\t# {}", first.command, first.note))
+        .click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.debug.selected.len(), 1);
+    let s = app(&h).session.clone();
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_overrides",
+            serde_json::json!({ "speed": 2 }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+    step_until(&mut h, "the preview job is built again", |h| {
+        app(h)
+            .ui
+            .cut
+            .job()
+            .is_some_and(|j| j.job.listing.iter().any(|l| l.note == "speed 2"))
+    });
+    h.run_plan();
+    assert!(app(&h).ui.debug.selected.is_empty());
+}
+
+#[test]
+fn an_export_leaves_the_serial_out() {
+    use flatcraft_engine::debug_export::ExportFormat;
+    use flatcraft_engine::jobs::JobId;
+    use flatcraft_engine::jobs::log::{JobMarker, MarkerEdge};
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("log.txt");
+    let (mut h, _clock) = window_picking(&dir, common::FakePicker::answering([out.clone()]));
+    let runner = app(&h).session.lock().unwrap().jobs.clone();
+    runner.push_log_row(LogRow::Marker(JobMarker {
+        edge: MarkerEdge::Start,
+        at: "2026-12-18T10:00:00Z".into(),
+        job: JobId(7),
+        name: "rocket".into(),
+        step: None,
+        machine: "Cameo".into(),
+        machine_id: flatcraft_engine::machines::MachineId("m-secret".into()),
+        plotter: "Silhouette Cameo 2".into(),
+        serial: Some("SER123".into()),
+    }));
+    h.run_plan();
+    export_as(&mut h, &item(ExportFormat::Text));
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(text.contains("started"), "{text}");
+    assert!(
+        !text.contains("SER123") && !text.contains("m-secret"),
+        "{text}"
+    );
+}
+
+#[test]
+fn listing_and_capture_exports_name_their_tab() {
+    use flatcraft_engine::debug_export::ExportFormat;
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = dir.path().join("c.jsonl");
+    let record = flatcraft_device::capture::CaptureRecord {
+        t: 0.0,
+        dir: Dir::Out,
+        ep: 0x01,
+        device: None,
+        bytes: b"H\x03".to_vec(),
+    };
+    std::fs::write(&fixture, flatcraft_device::capture::to_jsonl(&[record])).unwrap();
+    let listing = dir.path().join("listing.txt");
+    let capture = dir.path().join("capture.csv");
+    let picker = common::FakePicker::answering([listing.clone(), fixture, capture.clone()]);
+    let requests = picker.requests.clone();
+    let (mut h, _clock) = window_picking(&dir, picker);
+    tab(&mut h, "Listing");
+    export_as(&mut h, &item(ExportFormat::Text));
+    tab(&mut h, "Capture");
+    h.get_by_role_and_label(Role::Button, "Open capture...")
+        .click();
+    h.run_plan();
+    export_as(&mut h, &item(ExportFormat::Csv));
+    let reqs = requests.lock().unwrap().clone();
+    assert_eq!(reqs[0].title, "Export the listing");
+    let name = reqs[0].file_name.clone().unwrap();
+    assert!(
+        name.starts_with("flatcraft-listing-") && name.ends_with(".txt"),
+        "{name}"
+    );
+    assert_eq!(reqs[2].title, "Export the capture");
+    let name = reqs[2].file_name.clone().unwrap();
+    assert!(
+        name.starts_with("flatcraft-capture-") && name.ends_with(".csv"),
+        "{name}"
+    );
+    assert!(std::fs::read_to_string(&listing).unwrap().contains("\t# "));
+    assert!(std::fs::read_to_string(&capture).unwrap().contains("4803"));
+}
