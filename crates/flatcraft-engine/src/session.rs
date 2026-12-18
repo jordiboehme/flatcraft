@@ -752,6 +752,10 @@ pub struct Session {
     pub has_ui: bool,
     /// Directory of the preferences and user presets. Agents may not write here.
     pub config_dir: PathBuf,
+    /// The person's home folder, which a debug report writes as `~`. Only
+    /// `main` sets it ([`crate::prefs::home_dir`]); `None` in tests that
+    /// do not set one, and library code never looks it up.
+    pub home_dir: Option<PathBuf>,
     /// When an agent last ran a command, by [`Session::clock`] (see
     /// [`Session::mark_agent_activity`]).
     pub last_agent_activity: Option<Instant>,
@@ -935,6 +939,7 @@ impl Session {
             usb_sleep: UsbSleep(usb_sleep),
             has_ui,
             config_dir,
+            home_dir: None,
             last_agent_activity: None,
             agent_disconnected: false,
             clock: AgentClock::default(),
@@ -976,6 +981,7 @@ impl Session {
             usb_sleep: UsbSleep(Arc::clone(&self.usb_sleep.0)),
             has_ui: self.has_ui,
             config_dir: self.config_dir.clone(),
+            home_dir: self.home_dir.clone(),
             last_agent_activity: None,
             agent_disconnected: false,
             clock: self.clock.clone(),

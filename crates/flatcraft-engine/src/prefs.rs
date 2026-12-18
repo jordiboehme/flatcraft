@@ -555,6 +555,12 @@ pub fn documents_dir() -> Option<PathBuf> {
     directories::UserDirs::new().and_then(|u| u.document_dir().map(Path::to_path_buf))
 }
 
+/// The person's home folder, if the system knows one: a debug report
+/// writes it as `~`. Only `main` calls this and hands it to the session.
+pub fn home_dir() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf())
+}
+
 /// The config dir: `FLATCRAFT_CONFIG_DIR` if set, else the platform config dir
 /// for `io.github.jordiboehme.flatcraft`. Only `main` calls this; library code
 /// gets the dir passed in.
