@@ -1274,9 +1274,8 @@ impl JobRunner {
         });
     }
 
-    /// Adds any row to the session log: a marker, or bytes tagged with a
-    /// job (tests).
-    #[doc(hidden)]
+    /// Adds any row to the session log: the start and end markers of a
+    /// run, or bytes tagged with a job (tests add those by hand).
     pub fn push_log_row(&self, row: LogRow) {
         self.byte_log
             .lock()
@@ -1722,10 +1721,12 @@ impl JobRunner {
                     unreachable!("opened above")
                 };
                 let name = step_file_name(job, i);
-                // Each entry reaches the session log the moment the
-                // transport adds it, so the status questions of a long
-                // watch show while the plotter cuts. The sink locks only the
-                // session log, never the state.
+                // Each entry is kept in the step's own ByteLog (the one the
+                // transport writes into, dropped after the step) and cloned
+                // into the session log by this sink the moment the transport
+                // adds it, so the status questions of a long watch show
+                // while the plotter cuts. The sink locks only the session
+                // log, never the state.
                 let session_log = Arc::clone(&self.byte_log);
                 let mut log = ByteLog::new().with_sink(Arc::new(move |ep, entry: &LogEntry| {
                     session_log
@@ -1945,8 +1946,6 @@ impl JobRunner {
     }
 }
 
-/// The file name of step `i` of `job`: the job name for a job of one step,
-/// else `<job>-<n>-<step name>`, sanitised.
 /// A marker row of job `id` at step `i` (0-based) on `machine`.
 fn marker(edge: MarkerEdge, id: JobId, job: &FrozenJob, i: usize, machine: &Machine) -> JobMarker {
     // The maker and model ("Silhouette Cameo 2"), else the preset's name.
@@ -1969,6 +1968,8 @@ fn marker(edge: MarkerEdge, id: JobId, job: &FrozenJob, i: usize, machine: &Mach
     }
 }
 
+/// The file name of step `i` of `job`: the job name for a job of one step,
+/// else `<job>-<n>-<step name>`, sanitised.
 fn step_file_name(job: &FrozenJob, i: usize) -> String {
     if job.steps.len() == 1 {
         crate::job::sanitize_name(&job.name)
