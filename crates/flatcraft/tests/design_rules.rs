@@ -194,7 +194,10 @@ fn panels_share_row_height_and_padding() {
     assert!(near(row.top() - alpha.top(), metrics::ROW));
     // The same padding on the canvas side of both panels.
     let left_pad = c.left() - row.right();
-    let right_pad = rect(&h, "Cut").left() - c.right();
+    // The Machines rail sits between the canvas and the right panel.
+    let rail = app(&h).ui.machines.rail.expect("the Machines rail");
+    assert!(near(rail.left(), c.right()), "{rail:?} {c:?}");
+    let right_pad = rect(&h, "Cut").left() - rail.right();
     assert!(near(left_pad, right_pad), "{left_pad} {right_pad}");
     assert!(
         (metrics::PANEL_PAD_X..=metrics::PANEL_PAD_X + 1.0).contains(&left_pad),

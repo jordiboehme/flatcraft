@@ -2,12 +2,17 @@
 //!
 //! The indicator sits before the Settings button in every workspace: the
 //! machines icon alone while nothing is going on, else "<n> cutting" and
-//! " · <m> waiting for you" (in `warn_text`). A click opens or closes the
-//! panel.
+//! " · <m> waiting for you" (in `warn_text`). A click opens or folds the
+//! panel, and it looks pressed while the panel is open.
 //!
-//! The panel slides over the right side of the window, under the app bar,
-//! [`metrics::MACHINES_PANEL_W`] wide; nothing in the layout moves. It
-//! closes with its ×, Escape or the indicator. One card per machine: a
+//! The panel is docked ([`dock`]): left of the right panel (or its rail)
+//! in Cut and Prepare, at the window's right edge on Home, under the
+//! ribbon, [`metrics::MACHINES_PANEL_W`] wide when it opens; the canvas
+//! makes room, so nothing covers Send. It is in the rails system
+//! ([`super::rails`]): its chevron folds it to a rail with a state dot and
+//! the indicator's words, it folds first below
+//! [`super::rails::MACHINES_BELOW`], and the choice is kept in the
+//! preferences. Escape does not fold it. One card per machine: a
 //! status dot, the name, a tag for the kind and a meta line; the current
 //! job with its progress, its steps and Pause, Resume or Stop; the queue
 //! with Cancel; after a file job, the button that shows the file. A job
@@ -48,7 +53,7 @@ use super::icons::Icon;
 use super::metrics;
 use super::settings::set_name;
 use super::theme::Tokens;
-use super::{Action, FlatCraftApp, IconLook, icon_button, lock};
+use super::{Action, FlatCraftApp, IconLook, icon_toggle, lock};
 
 // ---------------------------------------------------------------- texts
 
@@ -56,10 +61,6 @@ use super::{Action, FlatCraftApp, IconLook, icon_button, lock};
 pub const TITLE: &str = "Machines";
 /// The indicator's hover card.
 pub const INDICATOR_HINT: &str = "See what each machine is doing, pause or stop a job and manage your machines. While jobs are going, it counts the machines that cut right now and the jobs that wait for you (a start check, a folder to pick, a pause). Click to open or close the panel.";
-/// The accessible name of the panel's ×.
-pub const CLOSE_NAME: &str = "Close Machines";
-const CLOSE_HINT: &str =
-    "Closes this panel. Escape or the Machines button in the bar close it too. Your jobs go on.";
 pub const MANAGE: &str = super::manage_machines::OPEN;
 const MANAGE_HINT: &str = super::manage_machines::OPEN_HINT;
 const ALL_JOBS_HINT: &str = "Opens the list of every job, also the ones that ended before this start of FlatCraft, with their files and ratings.";
@@ -256,16 +257,17 @@ pub struct StopAsk {
 /// The Machines panel's state in the window.
 #[derive(Default)]
 pub struct MachinesPanel {
-    /// The panel is open (it may still slide).
-    pub open: bool,
-    /// Where the panel was drawn last frame; `None` while it is closed.
+    /// Where the docked panel was drawn this frame; `None` while it is a
+    /// rail.
     pub rect: Option<egui::Rect>,
+    /// Where the rail was drawn this frame; `None` while the panel is
+    /// open. On Home the notices stay left of it.
+    pub rail: Option<egui::Rect>,
     /// The open Stop question.
     pub stop: Option<StopAsk>,
-    /// At the end of the last frame a text field, a list or a menu had
-    /// the keyboard: egui drops that focus on Escape before the next
-    /// frame runs, so that Escape was theirs, not the panel's.
-    pub keys_taken: bool,
+    /// What the person asked for in the panel this frame, done after the
+    /// frame's drawing ([`FlatCraftApp::machines_panel`]).
+    asked: Vec<Do>,
     /// The runner (its address) and revision of the last read.
     scanned: Option<(usize, u64)>,
     /// Every job of the runner, oldest first, as last read.
@@ -282,7 +284,7 @@ pub struct MachinesPanel {
 impl std::fmt::Debug for MachinesPanel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MachinesPanel")
-            .field("open", &self.open)
+            .field("rect", &self.rect)
             .field("stop", &self.stop)
             .field("jobs", &self.jobs.len())
             .finish_non_exhaustive()
@@ -334,7 +336,6 @@ impl MachinesPanel {
 /// What the person asked for in the panel this frame.
 #[derive(Debug, Clone, PartialEq)]
 enum Do {
-    Close,
     Job(JobAsk),
     Reveal(PathBuf),
     Manage,
@@ -1164,112 +1165,115 @@ fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, ou
         });
 }
 
-/// Draws the panel when it is open (or still sliding) and returns what
-/// the person asked for.
-fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
-    let mut out = Vec::new();
-    let reduce = (app.reduce_motion)();
-    let id = egui::Id::unique("flatcraft-machines-panel");
-    let shown = if reduce {
-        if app.ui.machines.open { 1.0 } else { 0.0 }
-    } else {
-        ctx.animate_bool_with_time(id, app.ui.machines.open, 0.15)
-    };
-    if shown <= 0.0 {
+/// Draws the panel (or its rail) docked on the right of `ui`'s remaining
+/// room and keeps what was asked in `MachinesPanel::asked` for
+/// [`FlatCraftApp::machines_panel`] to do after the frame's drawing. Cut
+/// and Prepare call it right after their right panel (or its rail), so
+/// it sits left of it; Home calls it first, so it sits at the window's
+/// right edge. Never call it while holding the session lock.
+pub(crate) fn dock(ui: &mut Ui, app: &mut FlatCraftApp) {
+    let t = app.tokens;
+    if !app.machines_open() {
         app.ui.machines.rect = None;
         // The next opening looks at the files again.
         app.ui.machines.exists.clear();
-        return out;
+        let summary = super::rails::machines_summary(app.indicator_counts());
+        let (clicked, rail) = super::rails::show_rail_at(
+            ui,
+            super::rails::SidePanel::Machines,
+            super::rails::Side::Right,
+            &t,
+            &summary,
+        );
+        app.ui.machines.rail = Some(rail);
+        if clicked {
+            app.set_machines_open(true);
+        }
+        return;
     }
-    let t = app.tokens;
+    app.ui.machines.rail = None;
+    // "All jobs (n)" counts the rows as they are now, also in the frame
+    // the panel opened.
+    app.pump_jobs_list();
     let jobs = app.ui.machines.jobs.clone();
     let cards = cards(app, &jobs);
-    let screen = ctx.content_rect();
-    let top = screen.top() + super::app_bar::BAR_HEIGHT;
-    let w = metrics::MACHINES_PANEL_W;
-    let left = screen.right() - w * shown;
-    let rect = egui::Rect::from_min_size(
-        egui::pos2(left, top),
-        egui::vec2(w, (screen.bottom() - top).max(0.0)),
-    );
-    app.ui.machines.rect = Some(rect);
     let count = app.ui.jobs.count();
+    let mut fold = false;
+    let mut out = Vec::new();
     let panel = &mut app.ui.machines;
-    egui::Area::new(id)
-        .order(egui::Order::Middle)
-        .fixed_pos(rect.min)
-        .movable(false)
-        .show(ctx, |ui| {
-            // The panel takes every click on it: nothing falls through to
-            // the canvas.
-            ui.interact(rect, id.with("background"), egui::Sense::click());
-            ui.painter().rect_filled(rect, 0.0, t.panel);
-            ui.painter().vline(
-                rect.left(),
-                rect.y_range(),
-                egui::Stroke::new(metrics::HAIRLINE, t.border),
-            );
-            ui.set_min_size(rect.size());
-            ui.set_max_size(rect.size());
+    let shown = egui::Panel::right("flatcraft-machines-panel")
+        .resizable(true)
+        .default_size(metrics::MACHINES_PANEL_W)
+        .frame(
             egui::Frame::new()
-                .inner_margin(metrics::panel_margin())
-                .show(ui, |ui| {
-                    ui.set_width(w - 2.0 * metrics::PANEL_PAD_X);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(TITLE).font(metrics::heading()).color(t.text));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let x = icon_button(
-                                ui,
-                                Icon::Close,
-                                IconLook::Flat,
-                                CLOSE_NAME,
-                                CLOSE_HINT,
-                                None,
-                            );
-                            if x.clicked() {
-                                out.push(Do::Close);
-                            }
-                        });
+                .fill(t.panel)
+                .inner_margin(metrics::panel_margin()),
+        )
+        .show(ui, |ui| {
+            super::rails::panel_body(ui, |ui| {
+                fold = super::rails::header(
+                    ui,
+                    super::rails::SidePanel::Machines,
+                    super::rails::Side::Right,
+                    TITLE,
+                );
+                ui.add_space(metrics::SPACE_8);
+                let footer = metrics::ROW + metrics::SPACE_8;
+                let body = (ui.available_height() - footer).max(0.0);
+                egui::ScrollArea::vertical()
+                    .max_height(body)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
+                        for c in &cards {
+                            ui.push_id(&c.id.0, |ui| machine_card(ui, &t, panel, c, &mut out));
+                        }
                     });
-                    ui.add_space(metrics::SPACE_8);
-                    let footer = metrics::ROW + metrics::SPACE_8;
-                    let body = (ui.available_height() - footer).max(0.0);
-                    egui::ScrollArea::vertical()
-                        .max_height(body)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
-                            for c in &cards {
-                                ui.push_id(&c.id.0, |ui| machine_card(ui, &t, panel, c, &mut out));
-                            }
-                        });
-                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                        ui.horizontal(|ui| {
-                            if button(ui, &all_jobs(count), ALL_JOBS_HINT, None) {
-                                out.push(Do::AllJobs);
-                            }
-                            if button(ui, MANAGE, MANAGE_HINT, None) {
-                                out.push(Do::Manage);
-                            }
-                        });
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    ui.horizontal(|ui| {
+                        if button(ui, &all_jobs(count), ALL_JOBS_HINT, None) {
+                            out.push(Do::AllJobs);
+                        }
+                        if button(ui, MANAGE, MANAGE_HINT, None) {
+                            out.push(Do::Manage);
+                        }
                     });
                 });
+            });
         });
+    panel.rect = Some(shown.response.rect);
+    panel.asked.extend(out);
     // Forget the thumbnails of jobs no longer shown.
     let shown_ids: HashSet<JobId> = cards
         .iter()
         .flat_map(|c| c.jobs.iter().map(|j| j.id))
         .collect();
-    app.ui
-        .machines
-        .thumbs
-        .retain(|id, _| shown_ids.contains(id));
-    out
+    panel.thumbs.retain(|id, _| shown_ids.contains(id));
+    if fold {
+        app.set_machines_open(false);
+    }
 }
 
 // ---------------------------------------------------------------- app
 
 impl FlatCraftApp {
+    /// Whether the Machines panel shows docked (not folded to its rail).
+    pub fn machines_open(&self) -> bool {
+        !self
+            .ui
+            .prepare
+            .panels
+            .collapsed(super::rails::SidePanel::Machines)
+    }
+
+    /// Opens or folds the Machines panel, as the person's own choice.
+    pub fn set_machines_open(&mut self, open: bool) {
+        self.ui
+            .prepare
+            .panels
+            .set_collapsed(super::rails::SidePanel::Machines, !open);
+    }
+
     /// What the indicator counts: the jobs ([`MachinesPanel::counts`]),
     /// and as waiting for the person every plotter over USB without an
     /// active job that shows a mark (a reset, Eject, or "Is it done?"),
@@ -1334,28 +1338,21 @@ impl FlatCraftApp {
         }
     }
 
-    /// Draws the panel and does what the person asked for there, with
-    /// the session lock released.
+    /// Does what the person asked for in the docked panel this frame
+    /// ([`dock`] drew it), with the session lock released.
     pub(crate) fn machines_panel(&mut self, ctx: &egui::Context) {
-        // "All jobs (n)" counts the rows as they are now, also in the
-        // frame the panel opened.
-        self.pump_jobs_list();
-        let asked = draw(ctx, self);
+        let asked = std::mem::take(&mut self.ui.machines.asked);
         if asked.is_empty() {
             return;
         }
         for a in asked {
             match a {
-                Do::Close => self.ui.machines.open = false,
                 Do::Job(ask) => self.act_on_job(ask),
                 Do::Reveal(file) => self.apply(ctx, vec![Action::Reveal(file)]),
                 Do::Manage => self.ui.manage.show(),
-                // The list covers the panel: it closes, and nothing of
-                // it shows through.
-                Do::AllJobs => {
-                    self.ui.machines.open = false;
-                    self.ui.jobs.show();
-                }
+                // The list opens over the workspace; the panel stays as
+                // it is.
+                Do::AllJobs => self.ui.jobs.show(),
                 Do::Reset(id) => self.clear_reset_mark(&id),
                 Do::Eject(id) => self.clear_eject_mark(&id),
             }
@@ -1458,17 +1455,18 @@ impl FlatCraftApp {
 }
 
 /// The indicator in the app bar: the machines icon while nothing is
-/// going on, else what cuts and what waits. Returns its response.
-pub fn indicator(ui: &mut Ui, t: &Tokens, counts: Counts) -> egui::Response {
+/// going on, else what cuts and what waits. It looks pressed while the
+/// panel is `open`. Returns its response.
+pub fn indicator(ui: &mut Ui, t: &Tokens, counts: Counts, open: bool) -> egui::Response {
     let label = indicator_label(&counts);
     if counts == Counts::default() {
-        return icon_button(
+        return icon_toggle(
             ui,
             Icon::Machines,
             IconLook::Flat,
             TITLE,
             INDICATOR_HINT,
-            None,
+            open,
         );
     }
     let tex = super::icons::texture(ui.ctx(), Icon::Machines, super::ICON_SIZE);
@@ -1494,7 +1492,12 @@ pub fn indicator(ui: &mut Ui, t: &Tokens, counts: Counts) -> egui::Response {
             job.append(&waiting_part(m), 0.0, format(t.warn_text));
         }
     }
-    let r = ui.add(egui::Button::image_and_text(image, job).frame_when_inactive(false));
+    let r = ui.add(
+        egui::Button::image_and_text(image, job)
+            .frame_when_inactive(false)
+            .selected(open),
+    );
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, &label));
     set_name(ui, &r, &label);
     card(&r, TITLE, INDICATOR_HINT, None, false);
     r

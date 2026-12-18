@@ -196,9 +196,14 @@ fn group_rects(h: &AppHarness) -> Vec<egui::Rect> {
 
 /// Drags the Cut panel's left edge by `dx` points (negative: wider).
 fn resize_cut_panel(h: &mut AppHarness, dx: f32) {
-    let canvas = app(h).ui.cut.canvas_rect;
+    // The Cut panel's left edge: right of the Machines panel or its rail.
+    let m = &app(h).ui.machines;
+    let edge = m
+        .rect
+        .or(m.rail)
+        .map_or(app(h).ui.cut.canvas_rect.right(), |r| r.right());
     let send = h.get_by_label("Send to File Output").rect();
-    let from = egui::pos2(canvas.right() + 1.0, send.center().y - 200.0);
+    let from = egui::pos2(edge + 1.0, send.center().y - 200.0);
     let to = from + egui::vec2(dx, 0.0);
     h.hover_at(from);
     h.run_plan();

@@ -169,6 +169,15 @@ fn the_newest_toast_is_at_the_bottom() {
     let third = r.h.get_by_label("third").rect();
     let window = r.h.ctx.content_rect();
     assert!(third.right() > window.center().x && third.bottom() > window.center().y);
+    // Left of Home's Machines rail: no notice covers it.
+    let rail = app(&r.h).ui.machines.rail.expect("the Machines rail");
+    for t in ["first", "second", "third"] {
+        let card = r.h.get_by_label(t).rect();
+        assert!(
+            card.right() <= rail.left(),
+            "{t} at {card:?} covers {rail:?}"
+        );
+    }
 }
 
 #[test]
@@ -509,6 +518,7 @@ fn notices_keep_the_banner_free() {
                 Instant::now(),
                 true,
                 Some(place),
+                0.0,
             );
         });
         // Nothing renders here: the font atlas is not uploaded.

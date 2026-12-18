@@ -14,14 +14,16 @@ use common::{
     AppHarness, FakePicker, FakeRevealer, app, app_mut, harness_with, import_square, painted,
     session,
 };
-use egui::accesskit::Role;
+use egui::accesskit::{Role, Toggled};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::machines_panel as panel;
+use flatcraft::ui::rails::{self, SidePanel};
 use flatcraft::ui::{Workspace, metrics, start_check, toasts};
 use flatcraft_device::PresetInfo;
 use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView};
 use flatcraft_engine::jobs::{JobId, JobRunner};
 use flatcraft_engine::machines::{MachineId, Machines, SaveTo};
+use flatcraft_engine::prefs::PanelUser;
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::{Value, json};
@@ -233,16 +235,25 @@ fn indicator(h: &AppHarness) -> String {
     t.to_string()
 }
 
+/// The name of the docked panel's chevron.
+fn chevron() -> String {
+    rails::collapse_name(SidePanel::Machines)
+}
+
+/// Opens the panel with the indicator, unless it is open already (a
+/// window 1600 pt or wider opens it on its own).
 fn open_panel(h: &mut AppHarness) {
-    let label = indicator(h);
-    h.get_by_role_and_label(Role::Button, &label).click();
-    h.run_plan();
-    assert!(app(h).ui.machines.open, "the panel opens");
-    h.get_by_role_and_label(Role::Button, panel::CLOSE_NAME);
+    if !app(h).machines_open() {
+        let label = indicator(h);
+        h.get_by_role_and_label(Role::Button, &label).click();
+        h.run_plan();
+    }
+    assert!(app(h).machines_open(), "the panel opens");
+    h.get_by_role_and_label(Role::Button, &chevron());
 }
 
 fn panel_shown(h: &AppHarness) -> bool {
-    h.query_by_role_and_label(Role::Button, panel::CLOSE_NAME)
+    h.query_by_role_and_label(Role::Button, &chevron())
         .is_some()
 }
 
@@ -318,61 +329,167 @@ fn the_indicator_counts_running_and_waiting_jobs() {
 }
 
 #[test]
-fn the_panel_opens_and_closes_without_moving_the_layout() {
+fn the_panel_docks_and_the_canvas_makes_room() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
     let mut h = harness_with(&dir, s.clone(), |a| a);
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     h.run_plan();
+    // Below 1600 pt the panel starts folded to its rail.
+    let rail = "Open the Machines panel";
+    assert!(h.query_by_label_contains(rail).is_some(), "the rail shows");
+    assert!(!panel_shown(&h));
     let send = "Send to File Output";
     let before = (
         h.get_by_role_and_label(Role::Button, send).rect(),
         app(&h).ui.cut.canvas_rect,
     );
-    open_panel(&mut h);
-    let after = (
-        h.get_by_role_and_label(Role::Button, send).rect(),
-        app(&h).ui.cut.canvas_rect,
-    );
-    assert_eq!(before, after, "nothing in the layout moves");
-    // It slides over the right side, under the app bar, at its width.
+    let toggled = |h: &AppHarness| {
+        h.get_by_role_and_label(Role::Button, panel::TITLE)
+            .accesskit_node()
+            .toggled()
+    };
+    assert_eq!(toggled(&h), Some(Toggled::False));
+    // The indicator opens it, docked: the canvas makes room, Send stays.
+    h.get_by_role_and_label(Role::Button, panel::TITLE).click();
+    h.run_plan();
+    assert!(panel_shown(&h));
     let rect = app(&h).ui.machines.rect.expect("the panel's rect");
-    let screen = h.ctx.content_rect();
+    let canvas = app(&h).ui.cut.canvas_rect;
+    let send_now = h.get_by_role_and_label(Role::Button, send).rect();
+    assert!(
+        canvas.right() <= before.1.right() - (metrics::MACHINES_PANEL_W - rails::RAIL_W) + 0.5,
+        "{canvas:?} from {:?}",
+        before.1
+    );
+    assert_eq!(send_now, before.0, "Send stays where it is");
+    assert!(
+        rect.right() <= send_now.left(),
+        "{rect:?} left of {send_now:?}"
+    );
+    assert!(
+        rect.top() >= flatcraft::ui::app_bar::BAR_HEIGHT - 0.5,
+        "{rect:?}"
+    );
     assert!(
         (rect.width() - metrics::MACHINES_PANEL_W).abs() < 0.5,
         "{rect:?}"
     );
-    assert!((rect.right() - screen.right()).abs() < 0.5, "{rect:?}");
+    // No overlay floats over the workspace any more.
+    let old = egui::Id::unique("flatcraft-machines-panel");
     assert!(
-        rect.top() >= flatcraft::ui::app_bar::BAR_HEIGHT - 0.5,
-        "{rect:?}"
+        !h.ctx
+            .memory(|m| m.areas().visible_layer_ids())
+            .iter()
+            .any(|l| l.id == old),
+        "no layer of its own over the workspace"
+    );
+    assert!(
+        !include_str!("../src/ui/machines_panel.rs").contains("egui::Area"),
+        "the panel holds no Area"
+    );
+    assert_eq!(
+        toggled(&h),
+        Some(Toggled::True),
+        "the indicator looks pressed"
     );
     // One card per machine, and the footer.
     h.get_by_label("File Output");
     h.get_by_role_and_label(Role::Button, &panel::all_jobs(0));
     h.get_by_role_and_label(Role::Button, panel::MANAGE);
-    // The x closes it.
-    h.get_by_role_and_label(Role::Button, panel::CLOSE_NAME)
-        .click();
+    // The chevron folds it.
+    h.get_by_role_and_label(Role::Button, &chevron()).click();
     h.run_plan();
     assert!(!panel_shown(&h));
-    // Escape closes it, and does nothing else (Cut keeps its job view).
-    open_panel(&mut h);
+    assert_eq!(toggled(&h), Some(Toggled::False));
+    assert_eq!(app(&h).ui.cut.canvas_rect, before.1);
+    // The rail opens it.
+    h.get_by_label_contains(rail).click();
+    h.run_plan();
+    assert!(panel_shown(&h));
+    // Escape leaves a docked panel alone, and Cut keeps its job view.
     h.key_press(egui::Key::Escape);
     h.run_plan();
-    assert!(!panel_shown(&h));
+    assert!(panel_shown(&h), "Escape does not fold it");
     assert_eq!(app(&h).ui.workspace, Workspace::Cut);
-    // The indicator closes it.
-    open_panel(&mut h);
-    h.get_by_role_and_label(Role::Button, panel::TITLE).click();
+    // The choice is kept: a restart shows it open.
+    step_until(&mut h, "the choice is stored", |_| {
+        s.lock().unwrap().prefs.panel_machines == PanelUser::Open
+    });
+    drop(h);
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
     h.run_plan();
-    assert!(!panel_shown(&h));
-    let closed = (
-        h.get_by_role_and_label(Role::Button, send).rect(),
-        app(&h).ui.cut.canvas_rect,
+    assert!(panel_shown(&h), "open again after a restart");
+}
+
+#[test]
+fn the_panel_docks_in_prepare_and_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    app_mut(&mut h).set_machines_open(true);
+    h.run_plan();
+    // Prepare: left of the Cut and Job panel, right of the canvas.
+    let rect = app(&h).ui.machines.rect.expect("docked in Prepare");
+    let settings = h
+        .get_by_role_and_label(Role::Button, &rails::collapse_name(SidePanel::Settings))
+        .rect();
+    assert!(
+        rect.right() <= settings.left(),
+        "{rect:?} left of {settings:?}"
     );
-    assert_eq!(before, closed);
+    let canvas = app(&h).ui.prepare.canvas_rect;
+    assert!(
+        canvas.right() <= rect.left() + 0.5,
+        "{canvas:?} and {rect:?}"
+    );
+    // Home: at the window's right edge.
+    app_mut(&mut h).ui.workspace = Workspace::Home;
+    h.run_plan();
+    let rect = app(&h).ui.machines.rect.expect("docked on Home");
+    // The test harness draws the window 8 pt in from the screen's edge.
+    let edge = h.ctx.content_rect().right() - 8.0;
+    assert!((rect.right() - edge).abs() < 0.5, "{rect:?}");
+    assert!(panel_shown(&h));
+}
+
+#[test]
+fn the_rail_says_what_is_going_on() {
+    let (_d, s, mut h, _clock, machine, _go) = held_window();
+    running_job(&mut h, &s, &machine);
+    let spare = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let waiting = send(&s, &spare, Origin::Agent);
+    h.run_plan();
+    assert!(!panel_shown(&h), "folded below 1600 pt");
+    let rail = h.get_by_label_contains("Open the Machines panel");
+    let name = rail
+        .accesskit_node()
+        .label()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        name.contains("1 cutting \u{b7} 1 waiting for you"),
+        "{name}"
+    );
+    assert!(name.contains("A job waits for you"), "{name}");
+    assert_eq!(rails::Dot::WaitsForYou.label(), "A job waits for you");
+    assert_eq!(rails::Dot::Cutting.label(), "A job is cutting");
+    // Only cutting: the cut colour's dot.
+    let only = rails::machines_summary(panel::Counts {
+        cutting: 1,
+        waiting: 0,
+    });
+    assert_eq!(only.dot, Some(rails::Dot::Cutting));
+    assert_eq!(only.parts, vec!["1 cutting".to_string()]);
+    let none = rails::machines_summary(panel::Counts::default());
+    assert_eq!(none.dot, None);
+    assert_eq!(none.parts, vec![panel::TITLE.to_string()]);
+    runner(&s).cancel(waiting);
 }
 
 #[test]
@@ -1132,7 +1249,7 @@ fn a_queued_job_that_is_stopped_or_cancelled_stays_silent() {
 }
 
 #[test]
-fn escape_in_a_text_field_does_not_close_the_panel() {
+fn escape_leaves_the_docked_panel_open() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
@@ -1140,17 +1257,17 @@ fn escape_in_a_text_field_does_not_close_the_panel() {
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     open_panel(&mut h);
-    // The panel has no text field; one in the ribbon has the keyboard.
+    // A field in the ribbon has the keyboard: Escape only leaves it.
     h.get_by_role_and_label(Role::TextInput, "X (mm)").click();
     h.run_plan();
     assert!(h.ctx.egui_wants_keyboard_input());
     h.key_press(egui::Key::Escape);
     h.run_plan();
-    assert!(panel_shown(&h), "Escape only left the field");
-    // The next Escape closes the panel.
+    assert!(panel_shown(&h));
+    // Docked like the other panels: Escape never folds it.
     h.key_press(egui::Key::Escape);
     h.run_plan();
-    assert!(!panel_shown(&h));
+    assert!(panel_shown(&h));
 }
 
 #[test]

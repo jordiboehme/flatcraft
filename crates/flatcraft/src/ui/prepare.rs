@@ -3374,6 +3374,9 @@ pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
             });
     }
 
+    // Left of the Cut and Job panel or its rail.
+    super::machines_panel::dock(ui, app);
+
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(t.bg))
         .show(ui, |ui| {

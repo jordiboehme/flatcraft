@@ -125,7 +125,7 @@ fn shown(h: &AppHarness) -> bool {
 
 /// Opens Manage machines from the Machines panel's footer.
 fn open_from_panel(h: &mut AppHarness) {
-    if !app(h).ui.machines.open {
+    if !app(h).machines_open() {
         let label = machines_panel::indicator_label(&app(h).ui.machines.counts());
         h.get_by_role_and_label(Role::Button, &label).click();
         h.run_plan();
@@ -637,7 +637,7 @@ fn the_developer_switch_reveals_the_test_machine_kind() {
     assert!(s.lock().unwrap().prefs.developer);
     assert!(flatcraft_engine::prefs::Preferences::load(dir.path()).developer);
     // The Developer group offers the test machine.
-    app_mut(&mut h).ui.machines.open = false;
+    app_mut(&mut h).set_machines_open(false);
     h.run_plan();
     open_from_panel(&mut h);
     open_add_menu(&mut h);

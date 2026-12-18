@@ -90,6 +90,10 @@ fn shot_session_on(
         // The panels' sections as a new install opens them (the window
         // tests open Cut values and Order to type into them).
         g.prefs.panel_sections.clear();
+        // The Machines panel folded: the film window is wider than
+        // `rails::MACHINES_BELOW`, and the crops keep their framing. The
+        // machines shot opens it.
+        g.prefs.panel_machines = flatcraft_engine::prefs::PanelUser::Collapsed;
         // The shipped fonts and one test font, never this computer's: no
         // shot shows a font only this machine has.
         g.set_fonts(FontLibrary::fixed(vec![testing::fixture_font(
@@ -355,7 +359,7 @@ fn machines(theme: Theme, out: Out) {
     app_mut(&mut h).devices.mode = flatcraft::ui::devices::Polling::Inline;
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     settle(&mut h);
-    app_mut(&mut h).ui.machines.open = true;
+    app_mut(&mut h).set_machines_open(true);
     put(&mut h, out, theme);
 }
 

@@ -467,8 +467,12 @@ fn the_window_fits_at_900_by_600() {
             );
         }
         // Nothing of the page runs past the window's right edge: pages
-        // scroll down, never sideways.
-        for shape in common::painted(&h) {
+        // scroll down, never sideways. Only what the window paints: the
+        // Machines rail behind it, at the window's right edge, is not the
+        // page.
+        let shapes = common::painted_in(&h, window.expand(1.0));
+        assert!(shapes.len() > 20, "the page paints: {}", shapes.len());
+        for shape in shapes {
             let r = shape.visual_bounding_rect();
             let inside = r.is_finite()
                 && r.min.x >= window.left()

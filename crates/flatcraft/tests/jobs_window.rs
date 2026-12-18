@@ -290,9 +290,11 @@ fn plain_window(
 
 /// Opens the jobs list from the Machines panel's footer.
 fn open_from_panel(h: &mut AppHarness) {
-    let label = panel::indicator_label(&app(h).ui.machines.counts());
-    h.get_by_role_and_label(Role::Button, &label).click();
-    h.run_plan();
+    if !app(h).machines_open() {
+        let label = panel::indicator_label(&app(h).ui.machines.counts());
+        h.get_by_role_and_label(Role::Button, &label).click();
+        h.run_plan();
+    }
     let all = h
         .root()
         .children_recursive()
@@ -310,7 +312,10 @@ fn open_from_panel(h: &mut AppHarness) {
     all.click();
     h.run_plan();
     assert!(app(h).ui.jobs.open, "the jobs list opens");
-    assert!(!app(h).ui.machines.open, "the panel makes room");
+    assert!(app(h).machines_open(), "the panel stays as it is");
+    // Folded, so only the list names the jobs.
+    app_mut(h).set_machines_open(false);
+    h.run_plan();
 }
 
 /// The window's rect, as drawn last.

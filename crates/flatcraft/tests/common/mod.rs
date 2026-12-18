@@ -332,18 +332,33 @@ pub fn undo_len(s: &SharedSession) -> usize {
 
 /// Every shape painted last frame, with nested lists flattened.
 pub fn painted(h: &AppHarness) -> Vec<egui::Shape> {
-    fn walk(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
-        match shape {
-            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
-            other => out.push(other.clone()),
-        }
-    }
     let mut out = Vec::new();
     // output: what the last frame painted is the state to read
     for c in &h.output().shapes {
-        walk(&c.shape, &mut out);
+        flatten(&c.shape, &mut out);
     }
     out
+}
+
+/// [`painted`], only the shapes clipped to `area` (a window's own
+/// shapes, not what lies behind it).
+pub fn painted_in(h: &AppHarness, area: egui::Rect) -> Vec<egui::Shape> {
+    let mut out = Vec::new();
+    // output: what the last frame painted is the state to read
+    for c in &h.output().shapes {
+        if area.contains_rect(c.clip_rect) {
+            flatten(&c.shape, &mut out);
+        }
+    }
+    out
+}
+
+/// Pushes `shape` onto `out`, the shapes of a `Shape::Vec` one by one.
+fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+    match shape {
+        egui::Shape::Vec(v) => v.iter().for_each(|s| flatten(s, out)),
+        other => out.push(other.clone()),
+    }
 }
 
 /// Every text painted last frame.

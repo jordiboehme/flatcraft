@@ -131,8 +131,8 @@ fn stored_one(dir: &Path, id: &MachineId) -> Machine {
 }
 
 fn open_panel(h: &mut AppHarness) {
-    if !app(h).ui.machines.open {
-        app_mut(h).ui.machines.open = true;
+    if !app(h).machines_open() {
+        app_mut(h).set_machines_open(true);
         h.run_plan();
     }
 }
@@ -445,7 +445,7 @@ fn an_untested_model_says_so_in_add_card_and_check() {
     open_panel(&mut h);
     assert_eq!(h.query_all_by_label(usb_ui::UNTESTED).count(), 1);
     assert!(card_says(&mut h, usb_ui::UNTESTED, usb_ui::UNTESTED_CARD));
-    app_mut(&mut h).ui.machines.open = false;
+    app_mut(&mut h).set_machines_open(false);
     // Close Manage machines, send a job: the start check says it too.
     run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-4" }));
     import_square(&s);
@@ -659,7 +659,7 @@ fn a_running_usb_job_shows_no_reset() {
     };
     open_panel(&mut h);
     assert!(no_reset(&h), "the panel during a healthy job");
-    app_mut(&mut h).ui.machines.open = false;
+    app_mut(&mut h).set_machines_open(false);
     open_manage(&mut h);
     h.get_by_role_and_label(Role::Button, "Cameo").click();
     h.run_plan();
@@ -793,7 +793,7 @@ fn the_plotter_picker_saves_the_serial_and_waits_for_a_reset() {
     h.get_by_label(SEVERAL);
     assert!(card_says(&mut h, SEVERAL, usb_ui::SEVERAL_CARD));
     assert!(usb_ui::SEVERAL_CARD.contains("only one of them at a time"));
-    app_mut(&mut h).ui.machines.open = false;
+    app_mut(&mut h).set_machines_open(false);
     // Manage machines: the Plotter choice lists the ones with a serial.
     open_manage(&mut h);
     h.get_by_role_and_label(Role::Button, "Cameo").click();
@@ -1089,7 +1089,7 @@ fn a_job_sent_by_another_window_shows_no_reset() {
     assert!(h.query_all_by_label(NEEDS_RESET).next().is_none());
     assert!(h.query_by_label(usb_ui::RESET_BUTTON).is_none());
     // Manage machines says the same, with no button.
-    app_mut(&mut h).ui.machines.open = false;
+    app_mut(&mut h).set_machines_open(false);
     open_manage(&mut h);
     h.get_by_role_and_label(Role::Button, "Cameo").click();
     h.run_plan();
@@ -1677,7 +1677,7 @@ fn no_rating_question_while_the_end_was_not_seen() {
         .click();
     h.run_plan();
     assert_eq!(stored_one(dir.path(), &machine).eject, None);
-    app_mut(&mut h).ui.machines.open = false;
+    app_mut(&mut h).set_machines_open(false);
     app_mut(&mut h).ui.jobs.show();
     h.run_plan();
     h.get_by_role_and_label(Role::Button, jw::RATE);
@@ -1705,7 +1705,7 @@ fn a_job_cancelled_on_the_plotter_is_never_rated() {
     assert_eq!(ended(&mut h, &s).state, JobState::CancelledAtPlotter);
     assert!(!rating_asked(&h));
     let list = |h: &mut AppHarness| {
-        app_mut(h).ui.machines.open = false;
+        app_mut(h).set_machines_open(false);
         app_mut(h).ui.jobs.show();
         h.run_plan();
         h.run_plan();
@@ -1858,7 +1858,7 @@ fn second_step(s: &SharedSession) {
 
 /// Opens the jobs list over a closed Machines panel.
 fn open_jobs_list(h: &mut AppHarness) {
-    app_mut(h).ui.machines.open = false;
+    app_mut(h).set_machines_open(false);
     app_mut(h).ui.jobs.show();
     h.run_plan();
     h.run_plan();

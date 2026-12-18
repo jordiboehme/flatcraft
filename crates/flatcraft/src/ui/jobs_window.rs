@@ -996,7 +996,7 @@ impl FlatCraftApp {
     /// (its "All jobs (n)") is open. Never call it while holding the
     /// session lock.
     pub(crate) fn pump_jobs_list(&mut self) {
-        if !self.ui.jobs.open && !self.ui.machines.open {
+        if !self.ui.jobs.open && !self.machines_open() {
             return;
         }
         let (runner, log, developer) = {

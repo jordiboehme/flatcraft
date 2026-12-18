@@ -3488,7 +3488,7 @@ impl FlatCraftApp {
                     Err(e) => self.toast(Toast::error(e)),
                 }
             }
-            Action::ToggleMachines => self.ui.machines.open = !self.ui.machines.open,
+            Action::ToggleMachines => self.ui.prepare.panels.toggle(rails::SidePanel::Machines),
             Action::RememberEach(each) => {
                 let result = lock(&self.session).update_prefs(|p| p.rotate_each = each);
                 if let Err(e) = result {
@@ -4509,7 +4509,7 @@ pub enum IconLook {
 /// An icon-only button in `look`, with an [`ICON_SIZE`] icon. `name` is
 /// its accessible name and the title of its hover card, `card` says what
 /// it does, and `why` dims it and says why. Every icon button with a bar
-/// icon is built here.
+/// icon is built here (or in [`icon_toggle`]).
 pub fn icon_button(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -4518,14 +4518,49 @@ pub fn icon_button(
     card: &str,
     why: Option<&str>,
 ) -> egui::Response {
+    icon_button_on(ui, icon, look, name, card, why, None)
+}
+
+/// [`icon_button`] for an icon that opens a panel: it looks pressed
+/// while the panel is `on`, and says so to a screen reader.
+pub fn icon_toggle(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    look: IconLook,
+    name: &str,
+    card: &str,
+    on: bool,
+) -> egui::Response {
+    icon_button_on(ui, icon, look, name, card, None, Some(on))
+}
+
+/// The one builder of [`icon_button`] and [`icon_toggle`]: `on` is the
+/// pressed state of a toggle, `None` for a plain button.
+fn icon_button_on(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    look: IconLook,
+    name: &str,
+    card: &str,
+    why: Option<&str>,
+    on: Option<bool>,
+) -> egui::Response {
     let tex = icons::texture(ui.ctx(), icon, ICON_SIZE);
     let image = egui::Image::from_texture(egui::load::SizedTexture::new(
         tex.id(),
         egui::Vec2::splat(ICON_SIZE),
     ))
     .alt_text(name);
-    let button = egui::Button::image(image).frame_when_inactive(look == IconLook::Boxed);
+    let mut button = egui::Button::image(image).frame_when_inactive(look == IconLook::Boxed);
+    if let Some(on) = on {
+        button = button.selected(on);
+    }
     let r = ui.add_enabled(why.is_none(), button);
+    if let Some(on) = on {
+        r.widget_info(|| {
+            egui::WidgetInfo::selected(egui::accesskit::Role::Button, why.is_none(), on, name)
+        });
+    }
     groups::card(&r, name, card, why, false);
     // Remembered, so a layout that must know the width before it draws
     // the button (the app bar's tabs) uses the real one.
@@ -4642,17 +4677,6 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         text_edit::stop_away(&mut app.ui.prepare, &mut actions);
     }
     text_edit::first_in_frame(&ctx, &mut app.ui.prepare, &mut actions);
-    // Escape closes the Machines panel first, unless a text field, a
-    // list or a menu has it.
-    if app.ui.machines.open
-        && !modal
-        && !app.ui.machines.keys_taken
-        && !ctx.egui_wants_keyboard_input()
-        && !egui::Popup::is_any_open(&ctx)
-        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-    {
-        app.ui.machines.open = false;
-    }
     if !modal {
         shortcuts(&ctx, active, &mut actions);
     }
@@ -4950,6 +4974,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             }
         }
         (None, _) => {
+            // At the window's right edge, beside the recent files.
+            machines_panel::dock(ui, app);
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(app.tokens.bg))
                 .show(ui, |ui| home::show(ui, app, &mut actions));
@@ -5053,9 +5079,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             banner: None,
             debug: None,
         }),
-        // Home has no canvas: the bottom-right corner, unless the
-        // Machines panel covers it (its footer holds Manage machines...);
-        // then the room left of the panel.
+        // Home has no canvas: the bottom-right corner, left of the
+        // Machines rail, unless the docked Machines panel covers it (its
+        // footer holds Manage machines...); then the room left of the
+        // panel.
         Workspace::Home => app.ui.machines.rect.map(|panel| toasts::Place {
             canvas: egui::Rect::from_min_max(
                 egui::pos2(ctx.content_rect().left(), panel.top()),
@@ -5068,16 +5095,19 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             debug: None,
         }),
     };
-    // The Machines panel covers the right side of the canvas: the
-    // notices stay left of it.
     let place = place.map(|mut p| {
-        if let Some(panel) = app.ui.machines.rect {
-            p.canvas.max.x = p.canvas.max.x.min(panel.left()).max(p.canvas.min.x);
-        }
         p.debug = app.ui.debug.window_rect;
         p
     });
-    let events = toasts::show(&ctx, &mut app.ui.toasts, &t, now, reduce, place);
+    let right_free = match app.ui.workspace {
+        Workspace::Home => app
+            .ui
+            .machines
+            .rail
+            .map_or(0.0, |r| (ctx.content_rect().right() - r.left()).max(0.0)),
+        _ => 0.0,
+    };
+    let events = toasts::show(&ctx, &mut app.ui.toasts, &t, now, reduce, place, right_free);
     // Repaint often only while a countdown ring moves; otherwise when the
     // next toast expires.
     if !reduce && app.ui.toasts.iter().any(Toast::running) {
@@ -5119,7 +5149,6 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             }
         }
     }
-    app.ui.machines.keys_taken = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(&ctx);
     if app.agent {
         // Keeps the agent pill current.
         ctx.request_repaint_after(Duration::from_secs(1));

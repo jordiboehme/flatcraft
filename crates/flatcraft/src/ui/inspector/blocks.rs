@@ -316,6 +316,8 @@ pub fn dot_colour(d: Dot, t: &Tokens) -> Color32 {
         Dot::Nothing => t.text_dim,
         Dot::Notes => t.accent_prepare,
         Dot::Quality => t.warn,
+        Dot::Cutting => t.accent_cut,
+        Dot::WaitsForYou => t.warn,
     }
 }
 

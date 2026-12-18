@@ -341,7 +341,8 @@ pub fn stack_rect(ctx: &egui::Context) -> Option<egui::Rect> {
 /// object inside, and it stands above the open Debug window when a card
 /// fits there: a taller stack
 /// scrolls, with the newest notice in view. `reduce_motion` leaves out
-/// the rings. Returns what was clicked.
+/// the rings. In the corner, `right_free` points at the window's right
+/// edge stay free (the Machines rail on Home). Returns what was clicked.
 pub fn show(
     ctx: &egui::Context,
     toasts: &mut [Toast],
@@ -349,6 +350,7 @@ pub fn show(
     now: Instant,
     reduce_motion: bool,
     place: Option<Place>,
+    right_free: f32,
 ) -> Vec<Event> {
     let mut events = Vec::new();
     if toasts.is_empty() {
@@ -427,7 +429,10 @@ pub fn show(
             }
         }
         None => (
-            area.anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-gap, -gap)),
+            area.anchor(
+                egui::Align2::RIGHT_BOTTOM,
+                egui::vec2(-gap - right_free, -gap),
+            ),
             f32::INFINITY,
         ),
     };

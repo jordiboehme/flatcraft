@@ -1131,10 +1131,20 @@ fn gap_label_rects(h: &AppHarness) -> Vec<egui::Rect> {
 #[test]
 fn a_gap_label_sits_centred_above_its_marker() {
     let dir = tempfile::tempdir().unwrap();
-    // 4 pt per mm: a gap of 10 mm is 40 pt, room for its label; the row
-    // from the first square to the dragged one is still on screen.
-    let (_s, _d, mut h, v) = gap_row(&dir, 4.0, 170.0);
-    drag_to(&mut h, mm(&v, 275.0, 45.0), mm(&v, 226.5, 45.0));
+    // 4 pt per mm: a gap of 10 mm is 40 pt, room for its label; centred
+    // between the first gap (75 mm) and where the drag starts (260 mm, in
+    // the fourth square), so both are well on the canvas.
+    let (_s, _d, mut h, v) = gap_row(&dir, 4.0, 167.5);
+    let canvas = app(&h).ui.prepare.canvas_rect;
+    let ruler = flatcraft::ui::canvas::RULER;
+    for x in [75.0, 260.0] {
+        let p = mm(&v, x, 45.0);
+        assert!(
+            p.x > canvas.left() + ruler + 20.0 && p.x < canvas.right() - 20.0,
+            "{x} mm at {p:?} on {canvas:?}"
+        );
+    }
+    drag_to(&mut h, mm(&v, 260.0, 45.0), mm(&v, 211.5, 45.0));
     let rects = gap_label_rects(&h);
     assert_eq!(rects.len(), 3, "{rects:?}");
     for (r, gap) in rects.iter().zip([75.0, 135.0, 195.0]) {

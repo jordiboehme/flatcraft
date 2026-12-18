@@ -197,6 +197,7 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
     };
     let agent = app.agent_status((app.clock)());
     let counts = app.indicator_counts();
+    let machines_open = app.machines_open();
     let inset = left_inset(app.title_bar, ui.ctx());
     // The two sides are separate closures; the right one collects here.
     let mut right_actions = Vec::new();
@@ -319,7 +320,7 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                     if settings.clicked() {
                         actions.push(Action::ShowSettings);
                     }
-                    let machines = super::machines_panel::indicator(ui, &t, counts);
+                    let machines = super::machines_panel::indicator(ui, &t, counts, machines_open);
                     hot_right.push(machines.rect);
                     if machines.clicked() {
                         actions.push(Action::ToggleMachines);

@@ -1,7 +1,8 @@
 //! Collapsible side panels. Every side panel (the Prepare Objects panel,
-//! the Prepare Cut and Job panel and the Cut workspace's stage panel) has
-//! a chevron in its header that collapses it into a [`RAIL_W`] wide rail.
-//! The rail is one button: a click anywhere on it opens the panel again.
+//! the Prepare Cut and Job panel, the Cut workspace's stage panel and the
+//! Machines panel) has a chevron in its header that collapses it into a
+//! [`RAIL_W`] wide rail. The rail is one button: a click anywhere on it
+//! opens the panel again.
 //! It shows the arrow, a state dot (right rails), and a one-line summary
 //! turned on its side, starting right under the arrow. The left rail reads
 //! bottom to top, the right rails top to bottom. A summary that is too long
@@ -23,6 +24,7 @@ use super::cut::CutState;
 use super::fonts;
 use super::groups;
 use super::icons::{self, Icon};
+use super::machines_panel::Counts;
 use super::prepare::Snapshot;
 use super::settings::set_name;
 use super::theme::Tokens;
@@ -222,6 +224,10 @@ pub enum Dot {
     /// The job is ready, but the quiet quality check found spots worth a
     /// look (see `simulate::SimState::quality`).
     Quality,
+    /// A job is cutting (the Machines rail).
+    Cutting,
+    /// A job waits for the person (the Machines rail).
+    WaitsForYou,
 }
 
 impl Dot {
@@ -233,6 +239,8 @@ impl Dot {
             Dot::Nothing => "Nothing to cut",
             Dot::Notes => "Has notes",
             Dot::Quality => "The simulation found spots worth a look",
+            Dot::Cutting => "A job is cutting",
+            Dot::WaitsForYou => "A job waits for you",
         }
     }
 
@@ -243,6 +251,8 @@ impl Dot {
             Dot::Nothing => t.text_dim,
             Dot::Notes => t.accent_prepare,
             Dot::Quality => t.warn,
+            Dot::Cutting => t.accent_cut,
+            Dot::WaitsForYou => t.warn,
         }
     }
 }
@@ -421,6 +431,24 @@ pub fn cut_summary(send: &str, dot: Dot) -> Summary {
     Summary {
         parts: vec![send.to_string()],
         dot: Some(dot),
+        filter: None,
+    }
+}
+
+/// The Machines rail: the indicator's words ("Machines", "1 cutting",
+/// "1 cutting · 1 waiting for you"), and an amber dot while a job waits
+/// for the person, else the cut colour while a job cuts.
+pub fn machines_summary(counts: Counts) -> Summary {
+    let dot = if counts.waiting > 0 {
+        Some(Dot::WaitsForYou)
+    } else if counts.cutting > 0 {
+        Some(Dot::Cutting)
+    } else {
+        None
+    };
+    Summary {
+        parts: vec![super::machines_panel::indicator_label(&counts)],
+        dot,
         filter: None,
     }
 }
@@ -627,6 +655,17 @@ fn paint_rail(
 /// Draws a collapsed panel as a rail in its own panel. Returns true when
 /// the person clicked it (open the panel).
 pub fn show_rail(ui: &mut Ui, kind: SidePanel, side: Side, t: &Tokens, summary: &Summary) -> bool {
+    show_rail_at(ui, kind, side, t, summary).0
+}
+
+/// [`show_rail`], and where the rail was drawn.
+pub fn show_rail_at(
+    ui: &mut Ui,
+    kind: SidePanel,
+    side: Side,
+    t: &Tokens,
+    summary: &Summary,
+) -> (bool, Rect) {
     let id = match kind {
         SidePanel::Objects => "flatcraft-objects-rail",
         SidePanel::Settings => "flatcraft-settings-rail",
@@ -639,7 +678,7 @@ pub fn show_rail(ui: &mut Ui, kind: SidePanel, side: Side, t: &Tokens, summary: 
     };
     let name = format!("Open the {} panel. {}", kind.title(), summary.full());
     let mut clicked = false;
-    panel
+    let shown = panel
         .exact_size(RAIL_W)
         .resizable(false)
         .frame(egui::Frame::new())
@@ -667,7 +706,7 @@ pub fn show_rail(ui: &mut Ui, kind: SidePanel, side: Side, t: &Tokens, summary: 
             );
             clicked = resp.clicked();
         });
-    clicked
+    (clicked, shown.response.rect)
 }
 
 /// The content of a resizable side panel, held to the panel's width.

@@ -933,8 +933,9 @@ pub fn send_label(snap: &Snapshot) -> String {
 
 // ---------------------------------------------------------------- layout
 
-/// Draws the Cut workspace: the Cut panel on the right, the playback bar
-/// under the canvas, and the canvas with the planned cut.
+/// Draws the Cut workspace: the Cut panel on the right, the Machines
+/// panel left of it, the playback bar under the canvas, and the canvas
+/// with the planned cut.
 pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
     take_pending_selected(app, snap, actions);
     let t = app.tokens;
@@ -960,6 +961,9 @@ pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
                 });
             });
     }
+    // Left of the Cut panel or its rail, the whole height under the
+    // ribbon.
+    super::machines_panel::dock(ui, app);
     // Always there, so the canvas never jumps when a plan lands.
     playback_bar(ui, &mut app.ui.cut, snap, &t);
     egui::CentralPanel::default()
