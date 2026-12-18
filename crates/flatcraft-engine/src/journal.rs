@@ -61,6 +61,7 @@ pub enum SortBy {
     When,
     Document,
     Machine,
+    /// By the entry's material name only, not its steps' materials.
     Material,
     End,
     Rating,

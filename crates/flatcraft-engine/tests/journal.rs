@@ -447,6 +447,26 @@ fn the_default_is_newest_first() {
 }
 
 #[test]
+fn today_and_this_year_match_their_entries() {
+    let es = [
+        entry("today", "2026-12-18T09:00:00Z", VINYL),
+        entry("march", "2026-03-01T10:00:00Z", VINYL),
+        entry("last-year", "2025-12-31T10:00:00Z", VINYL),
+    ];
+    let when = |when| {
+        all(
+            &es,
+            &Filter {
+                when,
+                ..Filter::default()
+            },
+        )
+    };
+    assert_eq!(when(When::Today), ["today"]);
+    assert_eq!(when(When::ThisYear), ["today", "march"]);
+}
+
+#[test]
 fn this_week_starts_on_monday() {
     // 2026-12-18 is a Friday; its week starts on Monday the 14th.
     let es = [
