@@ -2028,3 +2028,42 @@ fn a_failed_write_at_a_send_says_why_plainly() {
     assert!(error.ends_with(WAY_OUT_FILE_NEW), "{error}");
     assert!(jobs(&s).is_empty());
 }
+
+/// The Send key with the Cut panel folded and a save area that holds Send
+/// back says what the compact Send says: the area is not on screen.
+#[test]
+fn the_send_key_with_the_panel_folded_says_the_compact_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    // No folder yet: the area holds Send back.
+    offer_on(&s, None);
+    let mut h = file_window(&dir, &s, [1400.0, 900.0]);
+    assert!(shows(&h, save_offer::TICK_FILE));
+    assert!(send_disabled(&h));
+    app_mut(&mut h)
+        .ui
+        .prepare
+        .panels
+        .set_collapsed(SidePanel::Cut, true);
+    h.run_plan();
+    assert!(!shows(&h, save_offer::TICK_FILE));
+    assert!(shows(&h, flatcraft::ui::cut::COMPACT_SAVE));
+    app_mut(&mut h).ui.toasts.clear();
+    let doc = s.lock().unwrap().doc().id();
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![Action::SendKey(doc)]);
+    h.run_plan();
+    assert!(
+        toasted(&h, flatcraft::ui::cut::COMPACT_SAVE),
+        "{:?}",
+        app(&h)
+            .ui
+            .toasts
+            .iter()
+            .map(|t| &t.text)
+            .collect::<Vec<_>>()
+    );
+    assert!(!toasted(&h, NO_FOLDER_FILE));
+    assert!(jobs(&s).is_empty());
+}

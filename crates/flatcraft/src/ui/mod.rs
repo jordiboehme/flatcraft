@@ -1403,7 +1403,8 @@ impl FlatCraftApp {
     }
 
     /// The Send key: in Cut, the same as the Send button when it could be
-    /// pressed; otherwise a notice with the reason the button gives.
+    /// pressed; otherwise a notice with the reason the button on screen
+    /// gives (the compact Send's while the Cut panel is folded).
     fn send_key(&mut self, ctx: &egui::Context, doc_id: u64) {
         if self.ui.workspace != Workspace::Cut {
             self.toast(Toast::info(cut::SEND_KEY_ONLY_IN_CUT));
@@ -1425,6 +1426,11 @@ impl FlatCraftApp {
                 let mut more = Vec::new();
                 cut::send(&snap, &mut more);
                 self.apply(ctx, more);
+            }
+            // With the panel folded, the compact Send's text: the
+            // panel's cards and the save area are not on screen.
+            Err(why) if self.ui.prepare.panels.collapsed(rails::SidePanel::Cut) => {
+                self.toast(Toast::info(cut::compact_reason(why)));
             }
             Err(why) => self.toast(Toast::info(why)),
         }
