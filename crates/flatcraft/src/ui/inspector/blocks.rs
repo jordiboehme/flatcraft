@@ -310,15 +310,7 @@ fn line_parts(
 
 /// The colour of a state dot.
 pub fn dot_colour(d: Dot, t: &Tokens) -> Color32 {
-    match d {
-        Dot::Ready => t.ok,
-        Dot::Warning => t.warn,
-        Dot::Nothing => t.text_dim,
-        Dot::Notes => t.accent_prepare,
-        Dot::Quality => t.warn,
-        Dot::Cutting => t.accent_cut,
-        Dot::WaitsForYou => t.warn,
-    }
+    d.colour(t)
 }
 
 /// Paints `text` on one line, at most `width` wide (cut short with "..."),

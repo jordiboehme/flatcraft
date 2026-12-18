@@ -60,7 +60,7 @@ use super::{Action, FlatCraftApp, IconLook, icon_toggle, lock};
 /// The panel's title, and the indicator's name while nothing is going on.
 pub const TITLE: &str = "Machines";
 /// The indicator's hover card.
-pub const INDICATOR_HINT: &str = "See what each machine is doing, pause or stop a job and manage your machines. While jobs are going, it counts the machines that cut right now and the jobs that wait for you (a start check, a folder to pick, a pause). Click to open or close the panel.";
+pub const INDICATOR_HINT: &str = "See what each machine is doing, pause or stop a job and manage your machines. While jobs are going, it counts the machines that cut right now and the jobs that wait for you (a start check, a folder to pick, a pause). Click to open or fold the panel.";
 pub const MANAGE: &str = super::manage_machines::OPEN;
 const MANAGE_HINT: &str = super::manage_machines::OPEN_HINT;
 const ALL_JOBS_HINT: &str = "Opens the list of every job, also the ones that ended before this start of FlatCraft, with their files and ratings.";

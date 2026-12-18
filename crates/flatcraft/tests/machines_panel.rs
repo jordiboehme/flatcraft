@@ -377,14 +377,17 @@ fn the_panel_docks_and_the_canvas_makes_room() {
         "{rect:?}"
     );
     // No overlay floats over the workspace any more.
-    let old = egui::Id::unique("flatcraft-machines-panel");
-    assert!(
-        !h.ctx
-            .memory(|m| m.areas().visible_layer_ids())
-            .iter()
-            .any(|l| l.id == old),
-        "no layer of its own over the workspace"
-    );
+    for layer in h.ctx.memory(|m| m.areas().visible_layer_ids()) {
+        if !matches!(layer.order, egui::Order::Middle | egui::Order::Foreground) {
+            continue;
+        }
+        if let Some(area) = h.ctx.memory(|m| m.area_rect(layer.id)) {
+            assert!(
+                !area.intersects(rect),
+                "layer {layer:?} at {area:?} floats over the panel at {rect:?}"
+            );
+        }
+    }
     assert!(
         !include_str!("../src/ui/machines_panel.rs").contains("egui::Area"),
         "the panel holds no Area"
@@ -442,12 +445,14 @@ fn the_panel_docks_in_prepare_and_home() {
     // starts one panel padding in), right of the canvas.
     let rect = app(&h).ui.machines.rect.expect("docked in Prepare");
     let canvas = app(&h).ui.prepare.canvas_rect;
+    // The Cut section's heading is a button in the Cut and Job panel,
+    // the nearest one right of the canvas.
     let cut = h
-        .query_all_by_label("Cut")
+        .query_all_by_role_and_label(Role::Button, "Cut")
         .map(|n| n.rect())
         .filter(|r| r.left() >= canvas.right())
         .min_by(|a, b| a.left().total_cmp(&b.left()))
-        .expect("the Cut and Job panel's Cut section");
+        .expect("the Cut and Job panel's Cut section heading");
     assert!(rect.right() <= cut.left(), "{rect:?} left of {cut:?}");
     assert!(
         cut.left() - rect.right() <= metrics::PANEL_PAD_X + 1.0,

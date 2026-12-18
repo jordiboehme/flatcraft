@@ -244,7 +244,7 @@ impl Dot {
         }
     }
 
-    fn colour(self, t: &Tokens) -> Color32 {
+    pub fn colour(self, t: &Tokens) -> Color32 {
         match self {
             Dot::Ready => t.ok,
             Dot::Warning => t.warn,
