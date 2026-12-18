@@ -1516,8 +1516,9 @@ fn hpgl_ready(d: &Dirs, vs: Option<u16>) -> Session {
 
 /// Ruling X2: an HPGL job never sent its force, and its speed only as the
 /// preset's VS (another unit than the 1-10 scale). A Worked rating keeps
-/// the logged values in its record, but leaves the force and speed set by
-/// hand in the document; the passes become the setting as for any job.
+/// the logged values in its record and leaves the force and speed set by
+/// hand in the document (the passes override goes), but the record is no
+/// "Your setting": the setting is the 1-10 speed and force.
 #[test]
 fn an_hpgl_worked_cut_sets_neither_force_nor_speed() {
     for vs in [None, Some(20)] {
@@ -1551,12 +1552,119 @@ fn an_hpgl_worked_cut_sets_neither_force_nor_speed() {
             (4, 12)
         );
         assert_eq!(r[0].record.cut[0].passes, 2);
-        // Force and speed set by hand stay; the passes are the setting now.
+        // Force and speed set by hand stay; the passes override goes.
         let st = s.doc().document.job.primary().clone();
         assert_eq!(
             (st.speed, st.force, st.passes),
             (Some(4), Some(12), None),
             "vs {vs:?}"
         );
+        // No setting from it.
+        let m = s.machines.list[0].id.clone();
+        assert_eq!(
+            s.your_setting(VINYL, &m, None),
+            SettingState::None,
+            "vs {vs:?}"
+        );
+    }
+}
+
+/// A GPGL Worked cut is the setting; a later HPGL Worked cut of the same
+/// material, machine and blade, and a later HPGL Too deep one, neither
+/// replace nor end it.
+#[test]
+fn an_hpgl_cut_neither_makes_nor_ends_the_gpgl_setting() {
+    let d = dirs();
+    // The machine cuts GPGL first.
+    let mut s = hpgl_ready(&d, Some(20));
+    run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    let mut ms = Machines::load(d.config.path());
+    ms.list[0].profile_id = "file-output-gpgl-cameo2".into();
+    ms.save(d.config.path()).unwrap();
+    let profiles = flatcraft_device::ProfileStore::load(d.config.path()).unwrap();
+    let mut s = {
+        drop(s);
+        Session::new(
+            profiles,
+            flatcraft_engine::prefs::Preferences::default(),
+            false,
+            d.config.path().to_path_buf(),
+        )
+    };
+    run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    import_svg(&mut s, "square", SQUARE);
+    run(&mut s, "job.set_material", json!({ "id": VINYL }));
+    run(
+        &mut s,
+        "job.set_overrides",
+        json!({ "speed": 4, "force": 12, "passes": 1 }),
+    );
+    run(&mut s, "job.send", json!({ "name": "gpgl" }));
+    let e = newest(&s);
+    assert_eq!(e.language, cutlog::CutLanguage::Gpgl);
+    let worked = [answer(0, Through::Yes, Some(Backing::No))];
+    s.record_rating(&e.id, &worked, "", false).unwrap();
+    let gpgl = active(&s, VINYL);
+    assert_eq!((gpgl.0, gpgl.1, gpgl.2), (4, 12, 1));
+
+    // The same machine now writes HPGL.
+    let mut ms = Machines::load(d.config.path());
+    let machine_id = ms.list[0].id.clone();
+    ms.list[0].profile_id = "hp".into();
+    ms.save(d.config.path()).unwrap();
+    let profiles = flatcraft_device::ProfileStore::load(d.config.path()).unwrap();
+    let mut s = Session::new(
+        profiles,
+        flatcraft_engine::prefs::Preferences::default(),
+        false,
+        d.config.path().to_path_buf(),
+    );
+    assert_eq!(s.machines.list[0].id, machine_id);
+    run(&mut s, "job.set_plotter", json!({ "id": "hp" }));
+    import_svg(&mut s, "square", SQUARE);
+    run(&mut s, "job.set_material", json!({ "id": VINYL }));
+    run(
+        &mut s,
+        "job.set_overrides",
+        json!({ "speed": 6, "force": 20, "passes": 2 }),
+    );
+    run(&mut s, "job.send", json!({ "name": "hp" }));
+    let h = newest(&s);
+    assert_eq!(h.language, cutlog::CutLanguage::Hpgl);
+    s.record_rating(&h.id, &worked, "", false).unwrap();
+    assert_eq!(s.your_setting(VINYL, &machine_id, None), {
+        let SettingState::Active(x) = s.your_setting(VINYL, &machine_id, None) else {
+            panic!("the GPGL setting is gone")
+        };
+        assert_eq!((x.speed, x.force, x.passes), (4, 12, 1));
+        SettingState::Active(x)
+    });
+    // An HPGL Too deep at the setting's speed, force and passes does not
+    // end it either.
+    run(
+        &mut s,
+        "job.set_overrides",
+        json!({ "speed": 4, "force": 12, "passes": 1 }),
+    );
+    run(&mut s, "job.send", json!({ "name": "hp2" }));
+    let deep = newest(&s);
+    s.record_rating(
+        &deep.id,
+        &[answer(0, Through::Yes, Some(Backing::Yes))],
+        "",
+        false,
+    )
+    .unwrap();
+    match s.your_setting(VINYL, &machine_id, None) {
+        SettingState::Active(x) => assert_eq!((x.speed, x.force, x.passes), (4, 12, 1)),
+        other => panic!("the GPGL setting ended: {other:?}"),
     }
 }

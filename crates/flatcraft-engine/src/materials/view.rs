@@ -437,7 +437,7 @@ pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Deta
             .material_ref(&d.material.type_id)
             .map_or_else(|| d.material.type_id.clone(), |m| m.name);
         d.type_hint = type_setting_hint(
-            log.records(),
+            &crate::materials::setting_records(&log),
             &d.material.type_id,
             &type_name,
             own_id,
@@ -789,7 +789,7 @@ pub fn job_card_lines(s: &Session, step: &Step, plotter: &PlotterProfile) -> Job
             .material_ref(&m.type_id)
             .map_or_else(|| m.type_id.clone(), |t| t.name);
         out.type_hint = type_setting_hint(
-            log.records(),
+            &crate::materials::setting_records(&log),
             &m.type_id,
             &type_name,
             t.own.as_ref().map_or("", |o| o.0.as_str()),

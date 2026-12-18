@@ -41,6 +41,32 @@ pub fn material_machine_of(profiles: &ProfileStore, plotter_id: &str) -> Option<
         .material_machine
 }
 
+/// The own records "Your setting" reads: all but those of an HPGL cut
+/// (ruling X2). The setting is the 1-10 speed and force, which an HPGL job
+/// never sends (force not at all, speed only as the preset's VS), so such
+/// a record neither makes nor ends it; its passes alone make no setting.
+/// It still counts everywhere else (the fit, the results list).
+pub(crate) fn setting_records(
+    log: &crate::cutlog::CutLog,
+) -> std::borrow::Cow<'_, [flatcraft_materials::record::OwnRecord]> {
+    let hpgl: std::collections::HashSet<&str> = log
+        .entries
+        .iter()
+        .filter(|e| e.language == crate::cutlog::CutLanguage::Hpgl)
+        .map(|e| e.id.as_str())
+        .collect();
+    if hpgl.is_empty() {
+        return std::borrow::Cow::Borrowed(log.records());
+    }
+    std::borrow::Cow::Owned(
+        log.records()
+            .iter()
+            .filter(|r| r.local.entry.as_deref().is_none_or(|e| !hpgl.contains(e)))
+            .cloned()
+            .collect(),
+    )
+}
+
 /// Why Steady feed stays off on a plotter whose preset has no such
 /// capability (export presets included).
 pub const STEADY_NO_CAPABILITY: &str = "This plotter has no Steady feed, so it stays off here. If yours does have it, turn on Steady feed in its preset (Settings, Plotters).";
@@ -386,7 +412,7 @@ impl Session {
             step_depth: step.and_then(|s| s.blade_setting),
             step_passes: step.and_then(|s| s.passes),
         };
-        flatcraft_materials::setting::your_setting(&self.materials.data, log.records(), &q)
+        flatcraft_materials::setting::your_setting(&self.materials.data, &setting_records(&log), &q)
     }
 
     /// FlatCraft's suggestion for `material` on `plotter` (the person's
@@ -429,7 +455,11 @@ impl Session {
             step_passes,
         };
         let setting = if t.own.is_some() {
-            flatcraft_materials::setting::your_setting(&self.materials.data, log.records(), &q)
+            flatcraft_materials::setting::your_setting(
+                &self.materials.data,
+                &setting_records(&log),
+                &q,
+            )
         } else {
             SettingState::None
         };
