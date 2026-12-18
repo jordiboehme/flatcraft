@@ -321,7 +321,7 @@ FlatCraft drives a machine with a blade. Use it at your own risk: start with pap
 
 [MPL-2.0](https://www.mozilla.org/en-US/MPL/2.0/). FlatCraft was written from public protocol facts and its own notes, without copying code from other plotter drivers.
 
-FlatCraft is independent. It is not affiliated with, sponsored by or endorsed by Silhouette America or Graphtec. Silhouette and Cameo are trademarks of their owners, named only to describe compatibility.
+FlatCraft is independent. It is not affiliated with, sponsored by or endorsed by Silhouette America, Graphtec, Cricut, Brother, Jinka, Skycut, Monoprice, USCutter or Vevor. Silhouette, Cameo, Portrait, Silhouette Studio, Cricut, Design Space, Brother, ScanNCut, CanvasWorkspace, Jinka, Skycut, MakerCraft, USCutter and Vevor are trademarks of their owners, named only to describe compatibility.
 
 > "You want to make something that the very next morning the minute you wake up you want to run to your shop and look at it." - Jimmy DiResta
 
