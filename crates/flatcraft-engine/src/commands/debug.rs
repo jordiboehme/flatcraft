@@ -120,10 +120,11 @@ fn prepare_report(s: &Session, p: ReportParams, origin: Origin) -> Result<Prepar
 }
 
 fn prepare_inline(s: &Session, p: InlineParams) -> Result<Prepared, CommandError> {
+    // Both paths check the schema's range first; this only guards the cap.
     let rows = p.rows.unwrap_or(INLINE_ROWS_DEFAULT);
     if rows > INLINE_ROWS_MAX {
         return Err(CommandError::InvalidParams(format!(
-            "rows is at most {INLINE_ROWS_MAX}"
+            "rows must be from 0 to {INLINE_ROWS_MAX}; it was {rows}"
         )));
     }
     let machine = machine(s, p.machine_id)?;
@@ -196,5 +197,5 @@ command!(
     mutates: false,
     params: InlineParams,
     run: run_inline,
-    description: "Returns the debug report that debug.report writes, without writing a file: report.json as report, cleaned the same way (no serial numbers unless include_serials, the home folder as ~, the person's own names of machines, presets and materials as placeholders, no material notes), and the newest rows of this session's byte log as text. rows is how many (default 200, at most 2000; more is refused with \"rows is at most 2000\"). machine_id picks the machine the report is about (an id from machines.list; default the machine of the document's plotter; an unknown id is refused). There is no design file here. Set include_serials only when the person asked for it. It changes nothing. Returns {report (the report.json object), byte_log: {rows_total (rows in the session log), rows_returned, text (a header line \"time_s dir hex meaning\", tab-separated, then one line per row, oldest first: time in seconds, out, in or marker, the bytes in hex, and what they mean)}}.",
+    description: "Returns the debug report that debug.report writes, without writing a file: report.json as report, cleaned the same way (no serial numbers unless include_serials, the home folder as ~, the person's own names of machines, presets and materials as placeholders, no material notes), and the newest rows of this session's byte log as text. rows is how many (default 200, at most 2000; more is refused with \"rows must be from 0 to 2000; it was <n>\"). machine_id picks the machine the report is about (an id from machines.list; default the machine of the document's plotter; an unknown id is refused). There is no design file here. Set include_serials only when the person asked for it. It changes nothing. Returns {report (the report.json object), byte_log: {rows_total (rows in the session log), rows_returned, text (a header line \"time_s dir hex meaning\", tab-separated, then one line per row, oldest first: time in seconds, out, in or marker, the bytes in hex, and what they mean)}}.",
 );

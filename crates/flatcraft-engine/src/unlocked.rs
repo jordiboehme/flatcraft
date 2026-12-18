@@ -255,6 +255,12 @@ fn execute_on(
         return crate::commands::jobs::control(&runner, id, params, origin, allow);
     }
     if crate::commands::debug::is_report(id) {
+        // The schema's ranges, in the words `Session::execute` uses.
+        if let Some(schema) = crate::commands::meta::schema_of(id)
+            && let Some(why) = crate::commands::meta::out_of_range(&schema, &params)
+        {
+            return Err(CommandError::InvalidParams(why));
+        }
         // The snapshot and the checked target under the lock; the
         // redaction, the USB listing, the zip and the write off it.
         let (prepared, hook) = {

@@ -1079,6 +1079,8 @@ fn an_agent_cannot_write_a_report_into_the_config_dir() {
             .unwrap_err();
         assert!(matches!(e, CommandError::Refused(_)), "{e}");
         assert!(e.to_string().contains("config directory"), "{e}");
+        // The path would show the account name.
+        assert!(!e.to_string().contains(h.config.to_str().unwrap()), "{e}");
     }
     assert_eq!(
         names_in(&h.config),
@@ -1214,7 +1216,9 @@ fn a_full_byte_log_is_packed_whole_and_capped_inline() {
     assert_eq!(v["byte_log"]["rows_returned"], json!(2000));
     let v = run(&mut s, "debug.report_inline", json!({ "rows": 0 }));
     assert_eq!(v["byte_log"]["rows_returned"], json!(0));
-    // ... and the agents' path, which builds off the lock, refuses itself.
+    // ... and the agents' path, which builds off the lock, refuses with
+    // the same words.
+    let locked = e;
     let shared = Mutex::new(s);
     let e = flatcraft_engine::unlocked::execute(
         &shared,
@@ -1223,10 +1227,7 @@ fn a_full_byte_log_is_packed_whole_and_capped_inline() {
         Origin::Agent,
     )
     .unwrap_err();
-    assert_eq!(
-        e,
-        CommandError::InvalidParams("rows is at most 2000".into())
-    );
+    assert_eq!(e, locked);
     let v = flatcraft_engine::unlocked::execute(
         &shared,
         "debug.report_inline",

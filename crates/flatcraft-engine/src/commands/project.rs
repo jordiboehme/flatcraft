@@ -552,10 +552,8 @@ pub(crate) fn write_target(
 ) -> Result<CheckedTarget, CommandError> {
     let given = absolute(path);
     let refused = || {
-        CommandError::Refused(format!(
-            "agents may not write into the FlatCraft config directory ({})",
-            config_dir.display()
-        ))
+        // No path: it would show the account name.
+        CommandError::Refused("agents may not write into the FlatCraft config directory".into())
     };
     let failed =
         |e: std::io::Error| CommandError::Failed(format!("cannot write {}: {e}", path.display()));

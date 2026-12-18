@@ -24,6 +24,15 @@ async fn connect() -> Fixture {
 }
 
 async fn connect_with(setup: impl FnOnce(FlatcraftMcp) -> FlatcraftMcp) -> Fixture {
+    connect_on(None, setup).await
+}
+
+/// The fixture's session and server: plotters are listed through
+/// `finder` when given, else through the system's finder.
+async fn connect_on(
+    finder: Option<Arc<dyn flatcraft_device::link::Finder>>,
+    setup: impl FnOnce(FlatcraftMcp) -> FlatcraftMcp,
+) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let profiles = ProfileStore::load(dir.path()).unwrap();
     // A send never makes the folder: it is there.
@@ -32,12 +41,12 @@ async fn connect_with(setup: impl FnOnce(FlatcraftMcp) -> FlatcraftMcp) -> Fixtu
         .save(dir.path())
         .unwrap();
     let prefs = Preferences::default();
-    let session: SharedSession = Arc::new(Mutex::new(Session::new(
-        profiles,
-        prefs,
-        false,
-        dir.path().to_path_buf(),
-    )));
+    let config_dir = dir.path().to_path_buf();
+    let session = match finder {
+        Some(finder) => Session::with_finder(profiles, prefs, false, config_dir, finder),
+        None => Session::new(profiles, prefs, false, config_dir),
+    };
+    let session: SharedSession = Arc::new(Mutex::new(session));
     let server = setup(FlatcraftMcp::new(session.clone(), Arc::new(|| {})));
     let (server_io, client_io) = tokio::io::duplex(1 << 20);
     tokio::spawn(async move {
@@ -631,33 +640,8 @@ async fn agent_writes_into_the_config_dir_are_refused() {
 /// A fixture whose session lists plotters through a `FakeFinder` with no
 /// plotter, so no test touches the real USB bus.
 async fn connect_without_usb() -> Fixture {
-    use flatcraft_device::link::Finder;
     use flatcraft_device::link::fake::FakeFinder;
-    let dir = tempfile::tempdir().unwrap();
-    let profiles = ProfileStore::load(dir.path()).unwrap();
-    std::fs::create_dir_all(dir.path().join("output")).unwrap();
-    flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
-        .save(dir.path())
-        .unwrap();
-    let session: SharedSession = Arc::new(Mutex::new(Session::with_finder(
-        profiles,
-        Preferences::default(),
-        false,
-        dir.path().to_path_buf(),
-        Arc::new(FakeFinder::new(Vec::new())) as Arc<dyn Finder>,
-    )));
-    let server = FlatcraftMcp::new(session.clone(), Arc::new(|| {}));
-    let (server_io, client_io) = tokio::io::duplex(1 << 20);
-    tokio::spawn(async move {
-        let running = server.serve(server_io).await.expect("server starts");
-        let _ = running.waiting().await;
-    });
-    let client = ().serve(client_io).await.expect("client connects");
-    Fixture {
-        _dir: dir,
-        session,
-        client,
-    }
+    connect_on(Some(Arc::new(FakeFinder::new(Vec::new()))), |server| server).await
 }
 
 /// debug.report builds and writes the zip off the session lock, and an

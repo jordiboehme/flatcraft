@@ -2132,17 +2132,14 @@ fn agent_may_write(target: &Path, given: &Path, config_dir: &Path) -> bool {
 /// before it writes, along the path it returns.
 pub(crate) fn agent_folder(dir: &Path, config_dir: &Path) -> Result<PathBuf, String> {
     let target = resolve_strict(dir, usize::MAX).map_err(|_| {
+        // No config dir path: it would show the account name.
         format!(
-            "agents may not write into the FlatCraft config directory ({}), and the output folder {} cannot be resolved",
-            config_dir.display(),
+            "agents may not write into the FlatCraft config directory, and the output folder {} cannot be resolved",
             dir.display()
         )
     })?;
     if !agent_may_write(&target, dir, config_dir) {
-        return Err(format!(
-            "agents may not write into the FlatCraft config directory ({})",
-            config_dir.display()
-        ));
+        return Err("agents may not write into the FlatCraft config directory".into());
     }
     Ok(target)
 }

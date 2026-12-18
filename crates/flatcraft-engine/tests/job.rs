@@ -1077,6 +1077,8 @@ fn an_agent_folder_swapped_for_a_link_after_the_click_is_refused_at_the_write() 
         text.contains("agents may not write into the FlatCraft config directory"),
         "{text}"
     );
+    // The path would show the account name.
+    assert!(!text.contains(config.path().to_str().unwrap()), "{text}");
     assert_eq!(
         listing(config.path()),
         before,
