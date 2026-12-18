@@ -2,11 +2,12 @@
 
 Test vectors that pin a rule of the protocol layer to exact bytes. They are plain JSON, so any program can run them.
 
-Both FlatCraft and the Maker Uplink box run these files against their own code. A rule change is a vector change first: change or add the vector, see the runners fail, then change the code.
+Both FlatCraft and the Maker Uplink box run the GPGL files (`safety/` and `driving/`) against their own code. The HPGL files (`hpgl/`) are FlatCraft-only. A rule change is a vector change first: change or add the vector, see the runners fail, then change the code.
 
 ## Folders
 
 - `safety/` - the structural safety check. One file per GPGL dialect (`cameo12.json`, `cameo3plus.json`, `cameo4plus.json`). The runner checks the exact number of cases in each file, so a case that goes missing is noticed: a new case also changes that number. The runner is `crates/flatcraft-device/tests/safety_vectors.rs`.
+- `hpgl/` - the HPGL file spec (`../hpgl.md`): its safety check and its exact job bytes. See "HPGL vectors" below.
 
 ## File shape
 
@@ -129,3 +130,49 @@ loop error is `Refused(Failed)`, `Done` in the wait after `H` (in the watch of v
 driver must keep these rules all the same. FlatCraft pins them with the unit tests
 `a_step_asked_while_a_question_is_open_is_a_loop_error`, `a_held_stop_wins_over_a_loop_error` and
 `a_loop_error_in_the_wait_after_home_is_done` in `crates/flatcraft-device/src/driver/gpgl.rs`.
+
+## HPGL vectors
+
+`hpgl/` pins the HPGL file spec (`../hpgl.md`, sections 7 and 8). The vectors are FlatCraft-only: the Maker
+Uplink box does not run HPGL. The runner is `crates/flatcraft-device/tests/hpgl_vectors.rs`. It checks the
+exact number of cases: 26 in `safety.json` and 4 in `jobs.json`.
+
+The text encoding is the same as in the safety vectors: each character is one byte, and LF (0x0a) is
+written `\n`. Every job ends with one space, the padding.
+
+### `safety.json`
+
+```json
+{
+  "cases": [
+    { "name": "what the case shows", "variant": "Plain", "bytes": "IN;PU0,0; ", "result": "ok" }
+  ]
+}
+```
+
+- `variant` is the name of an `HpglVariant`: `Plain`, `PenSelect` or `LinePerCommand`. The check reads the
+  bytes as that form.
+- `result` is one of `ok`, `forbidden`, `unrecognised` or `not_terminated` (`hpgl.md` section 8 says
+  which one wins when several apply).
+
+### `jobs.json`
+
+```json
+{
+  "media": { "width_mm": 400.0, "height_mm": 600.0, "origin_x_mm": 7.5, "origin_y_mm": 12.5, "grid_width_mm": 392.5, "grid_height_mm": 587.5 },
+  "paths": [ [[10.0, 20.0], [40.0, 20.0]] ],
+  "collapsed": [],
+  "cases": [
+    { "name": "plain", "variant": "Plain", "speed": null, "bytes": "IN;PU;PA700,1300;PD;PA1900,1300;PU0,0; " }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `media` | The medium in mm: its size, the grid origin and the grid size. No mirror, scale 1, 40 units per mm. |
+| `paths` | The paths in app mm, each a list of `[x, y]` points. |
+| `collapsed` | The zero-based indices of the paths the emitter skips and reports (fewer than 2 points left after rounding). The same for every case. |
+| `variant` | The `HpglVariant` the emitter writes. |
+| `speed` | The preset speed. `null` means no speed, so no `VS`. |
+| `bytes` | The exact file the emitter writes for these paths. Every one passes the safety check of its form. |

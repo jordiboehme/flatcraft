@@ -1,0 +1,160 @@
+{
+  "cases": [
+    {
+      "name": "plain golden",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "ok"
+    },
+    {
+      "name": "pen select golden",
+      "variant": "PenSelect",
+      "bytes": "IN;SP1;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0;SP0; ",
+      "result": "ok"
+    },
+    {
+      "name": "line golden",
+      "variant": "LinePerCommand",
+      "bytes": "IN;\nPU;\nPA700,1300;\nPD;\nPA1900,1300;\nPA1900,1900;\nPA701,1900;\nPA700,1300;\nPU;\nPA2300,700;\nPD;\nPA3500,700;\nPU0,0;\n ",
+      "result": "ok"
+    },
+    {
+      "name": "plain with speed",
+      "variant": "Plain",
+      "bytes": "IN;VS20;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "ok"
+    },
+    {
+      "name": "plain bytes checked as pen select",
+      "variant": "PenSelect",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "SP1 in plain",
+      "variant": "Plain",
+      "bytes": "IN;SP1;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "LF in plain",
+      "variant": "Plain",
+      "bytes": "IN;\nPU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "line form missing one LF",
+      "variant": "LinePerCommand",
+      "bytes": "IN;\nPU;\nPA700,1300;\nPD;PA1900,1300;\nPA1900,1900;\nPA701,1900;\nPA700,1300;\nPU;\nPA2300,700;\nPD;\nPA3500,700;\nPU0,0;\n ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "force",
+      "variant": "Plain",
+      "bytes": "IN;FS80;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "forbidden"
+    },
+    {
+      "name": "relative move",
+      "variant": "Plain",
+      "bytes": "IN;PR10,10;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "forbidden"
+    },
+    {
+      "name": "device control",
+      "variant": "Plain",
+      "bytes": "IN;\u001b.B;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "forbidden"
+    },
+    {
+      "name": "Graphtec offset",
+      "variant": "Plain",
+      "bytes": "IN;FC1;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "forbidden"
+    },
+    {
+      "name": "Mimaki offset",
+      "variant": "Plain",
+      "bytes": "IN;ZO25;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "forbidden"
+    },
+    {
+      "name": "GCC offset",
+      "variant": "Plain",
+      "bytes": "IN;TO1;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "forbidden"
+    },
+    {
+      "name": "DM/PL end",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0;@ ",
+      "result": "forbidden"
+    },
+    {
+      "name": "speed 0",
+      "variant": "Plain",
+      "bytes": "IN;VS0;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "speed 1001",
+      "variant": "Plain",
+      "bytes": "IN;VS1001;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "negative coordinate",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA-40,5;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "decimal coordinate",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA1.5,2;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "odd number count",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA700,1300,1900;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "no end command",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;",
+      "result": "not_terminated"
+    },
+    {
+      "name": "IN not first",
+      "variant": "Plain",
+      "bytes": "PU;IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "two spaces of padding",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0;  ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "bytes after the padding",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; IN;",
+      "result": "unrecognised"
+    },
+    {
+      "name": "lowercase command",
+      "variant": "Plain",
+      "bytes": "in;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "no padding",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0;",
+      "result": "not_terminated"
+    }
+  ]
+}
