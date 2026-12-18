@@ -810,3 +810,58 @@ impl Drop for UsbSend {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(end_confirmed: bool) -> Result<SendReport, TransportError> {
+        Ok(SendReport {
+            files: Vec::new(),
+            bytes_sent: 64,
+            end_confirmed,
+        })
+    }
+
+    /// The marks of a send-only cutter for `sent`, watched or not: the
+    /// same both ways.
+    fn send_only(sent: Result<SendReport, TransportError>) -> (bool, EjectChange) {
+        let marks = step_marks(&sent, false, true);
+        assert_eq!(step_marks(&sent, true, true), marks, "{sent:?}");
+        marks
+    }
+
+    #[test]
+    fn a_send_only_failure_after_bytes_needs_a_reset_and_no_eject() {
+        for sent in [
+            Err(TransportError::NeedsReset("cut off".into())),
+            Err(TransportError::Io("gone".into())),
+            Err(TransportError::Stopped),
+        ] {
+            assert_eq!(send_only(sent), (true, EjectChange::Set(None)));
+        }
+    }
+
+    #[test]
+    fn send_only_eject_rows_keep_the_power_cycle_mark_and_no_eject() {
+        for sent in [
+            Err(TransportError::NeedsEject("stopped".into())),
+            Err(TransportError::StoppedBeforeHome),
+            Err(TransportError::CancelledAtPlotter),
+        ] {
+            assert_eq!(send_only(sent), (true, EjectChange::Set(None)));
+        }
+    }
+
+    #[test]
+    fn a_send_only_end_or_refusal_leaves_no_mark() {
+        for sent in [
+            report(false),
+            report(true),
+            Err(TransportError::StoppedNothingSent),
+            Err(TransportError::Refused("busy".into())),
+        ] {
+            assert_eq!(send_only(sent), (false, EjectChange::Set(None)));
+        }
+    }
+}

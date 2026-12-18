@@ -1491,6 +1491,43 @@ fn a_step_without_pause_starts_by_itself() {
 }
 
 #[test]
+fn a_send_only_step_waits_even_when_the_end_counts_as_confirmed() {
+    let mut b = bench_with(
+        |m| {
+            m.add(&preset("jinka-xl-pro-721", "Jinka"), false);
+        },
+        true,
+    );
+    b.s.execute(
+        "job.set_plotter",
+        json!({ "id": "jinka-xl-pro-721" }),
+        Origin::User,
+    )
+    .unwrap();
+    let mut two = b.blade_step(2, "Second pass");
+    two.pause_before = false;
+    b.push_step(two);
+    let jinka = b.machine("Jinka");
+    // The scripted send says the plotter finished each step, so the
+    // machine is never on the list of ends not seen, as after the person
+    // said the plotter is done.
+    let id = b.submit("Jinka", "twice");
+    let first = b.wait_waiting(id);
+    assert!(first.send_only, "{first:?}");
+    b.s.jobs.end_confirmed_by_person(&jinka.id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    // Step 2 asks nothing by hand and has no pause, but a send-only
+    // cutter never says when a step ended: it waits.
+    let check = b.wait_check(id, 1);
+    assert!(check.send_only, "{check:?}");
+    assert_eq!(b.fake.sent().len(), 1);
+    b.s.jobs.end_confirmed_by_person(&jinka.id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_done(id);
+    assert_eq!(b.fake.sent().len(), 2);
+}
+
+#[test]
 fn an_eject_mark_saved_during_a_job_makes_the_next_step_wait() {
     let mut b = bench();
     let mut two = b.blade_step(2, "Second pass");
