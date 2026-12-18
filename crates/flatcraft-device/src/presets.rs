@@ -153,14 +153,10 @@ pub fn preset_for(vid: u16, pid: u16) -> Option<&'static str> {
 /// presets that know these ids as a second product id (`PRODUCT_ALIASES`). Not to be mixed
 /// up with the engine's `Machines::presets_for`, which lists the preset family of one machine.
 pub fn presets_for(vid: u16, pid: u16) -> Vec<&'static str> {
-    let mut out: Vec<&'static str> = PLOTTERS
+    let mut out: Vec<&'static str> = usb_ids()
         .iter()
-        .filter_map(|(id, src)| {
-            let t = src.parse::<toml::Table>().ok()?;
-            let usb = t.get("transport")?.get("Usb")?;
-            let num = |k: &str| usb.get(k)?.as_integer();
-            (num("vid")? == i64::from(vid) && num("pid")? == i64::from(pid)).then_some(*id)
-        })
+        .filter(|(v, p, _)| (*v, *p) == (vid, pid))
+        .map(|(_, _, id)| *id)
         .collect();
     for (v, p, id) in PRODUCT_ALIASES {
         if (*v, *p) == (vid, pid) && !out.contains(id) {
@@ -168,6 +164,23 @@ pub fn presets_for(vid: u16, pid: u16) -> Vec<&'static str> {
         }
     }
     out
+}
+
+/// The USB ids of every system preset with a USB transport, in [`PLOTTERS`] order, parsed
+/// once.
+fn usb_ids() -> &'static [(u16, u16, &'static str)] {
+    static IDS: std::sync::OnceLock<Vec<(u16, u16, &'static str)>> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| {
+        PLOTTERS
+            .iter()
+            .filter_map(|(id, src)| {
+                let t = src.parse::<toml::Table>().ok()?;
+                let usb = t.get("transport")?.get("Usb")?;
+                let num = |k: &str| u16::try_from(usb.get(k)?.as_integer()?).ok();
+                Some((num("vid")?, num("pid")?, *id))
+            })
+            .collect()
+    })
 }
 
 /// How a preset reaches its machine: the plotter language and the transport.

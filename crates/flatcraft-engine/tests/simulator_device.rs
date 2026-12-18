@@ -614,6 +614,7 @@ fn the_simulator_plays_an_hpgl_printer_class_cutter() {
         assert_eq!(r["imitates"], json!(id), "{id}");
         assert_eq!(r["simulation"]["mode"], json!("host"), "{id}: {r}");
         assert!(r["toolpaths"].as_u64().unwrap() > 0, "{id}: {r}");
+        assert!(r["cut_mm"].as_f64().unwrap() > 0.0, "{id}: {r}");
         assert!(files(d.out.path()).is_empty(), "{id}");
         assert!(s.jobs.byte_log().is_empty(), "{id}");
     }

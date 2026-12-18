@@ -251,7 +251,7 @@ fn is_gone(code: u32) -> bool {
 pub fn open_error(code: u32, detail: &str) -> LinkError {
     match code {
         code::SHARING_VIOLATION => LinkError::Busy(
-            "Windows says another program has the plotter open, often that app or its helper in the background".into(),
+            "Windows says another program has the plotter open, often the plotter's own app or its helper in the background".into(),
         ),
         code::ACCESS_DENIED => LinkError::Denied(format!(
             "Windows refused to open the plotter's printer port: {detail}. Quit the plotter's own app, like Silhouette Studio, and any other program that may use the plotter, then try again."
@@ -1162,8 +1162,13 @@ mod tests {
         );
         // Not only Silhouette plotters come here: the full text names "the
         // plotter's own app (like Silhouette Studio)" once, from the Busy
-        // text itself, and the Windows detail holds no app name.
+        // text itself, and the Windows detail names no vendor's app.
         assert!(!d.contains("Silhouette"), "{d}");
+        // The detail makes sense on its own: it names the app it means.
+        assert!(
+            d.contains("often the plotter's own app or its helper"),
+            "{d}"
+        );
         assert_eq!(e.to_string().matches("Silhouette Studio").count(), 1, "{e}");
         assert!(
             e.to_string()
