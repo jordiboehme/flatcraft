@@ -28,7 +28,7 @@ A recording of the vendor software talking to the plotter is the best fact of al
 
 ## A FlatCraft debug report
 
-If FlatCraft already sees your plotter, open the Debug panel and press "Save debug report". Attach the zip to your issue.
+If FlatCraft already sees your plotter, open the Debug panel and press "Save debug report". Attach the zip to your issue. For now the report lists only Silhouette USB devices.
 
 The report holds the USB ids and names of your plotter, the bytes FlatCraft sent and got back, and a short log of your last jobs. FlatCraft cleans it before it saves it:
 
