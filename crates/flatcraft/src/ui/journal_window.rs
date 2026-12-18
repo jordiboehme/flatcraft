@@ -391,6 +391,8 @@ impl Filters {
             rating: self.rating,
             kind: self.kind,
             developer,
+            // The window's Recipes toggle comes with the window's task.
+            recipes_only: false,
         }
     }
 }

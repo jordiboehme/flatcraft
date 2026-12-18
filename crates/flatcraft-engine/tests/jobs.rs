@@ -1757,3 +1757,118 @@ fn a_job_whose_prepare_failed_writes_no_entry() {
         "a job that never ran is not logged"
     );
 }
+
+// ------------------------------------------------------------ notes
+
+use flatcraft_engine::cutlog::NoteBy;
+use flatcraft_engine::session::{MAX_NOTES_PER_JOB, NoteTarget, OwnedNoteTarget};
+
+/// The target as (job, entry id) for a job, or the entry's id.
+fn target_of(t: Option<OwnedNoteTarget>) -> Result<(JobId, String), String> {
+    match t {
+        Some(OwnedNoteTarget::Job { job, entry_id }) => Ok((job, entry_id)),
+        Some(OwnedNoteTarget::Entry(e)) => Err(e.id),
+        None => Err("none".into()),
+    }
+}
+
+#[test]
+fn the_note_target_is_the_newest_started_or_ended_job() {
+    let mut b = bench();
+    assert!(b.s.note_target().is_none(), "no job and an empty log");
+    let first = b.submit("File Output", "first");
+    b.wait_done(first);
+    let first_entry = b.s.jobs.get(first).unwrap().cut_log_entry.unwrap();
+    assert_eq!(target_of(b.s.note_target()), Err(first_entry.clone()));
+
+    // A job at its first start check has not started.
+    b.add_step("Draw", Tool::Blade);
+    let second = b.submit("Bench", "second");
+    b.wait_waiting(second);
+    assert_eq!(target_of(b.s.note_target()), Err(first_entry.clone()));
+
+    // Between its steps it has.
+    b.s.jobs.start(second, Origin::User, false).unwrap();
+    b.wait_check(second, 1);
+    let entry_id = b.s.jobs.get(second).unwrap().entry_id;
+    assert_eq!(target_of(b.s.note_target()), Ok((second, entry_id.clone())));
+
+    // A newer job that is queued, then cancelled, is skipped.
+    let third = b.submit("Bench", "third");
+    assert_eq!(b.state(third), JobState::Queued);
+    assert_eq!(target_of(b.s.note_target()), Ok((second, entry_id.clone())));
+    b.s.jobs.cancel(third);
+    b.wait_state(third, "cancelled", |s| *s == JobState::Cancelled);
+    assert_eq!(target_of(b.s.note_target()), Ok((second, entry_id.clone())));
+    let third_id = b.s.jobs.get(third).unwrap().entry_id;
+    assert_eq!(
+        b.s.add_journal_note(
+            NoteTarget::Job {
+                job: third,
+                entry_id: third_id.clone()
+            },
+            "hi",
+            NoteBy::You
+        )
+        .err()
+        .as_deref(),
+        Some("That job is not in the journal.")
+    );
+    assert!(matches!(b.s.note_entry(&third_id), Ok(None)));
+
+    // A note on the running job is loose until the job logs, then its entry has it.
+    let target = b.s.note_target().unwrap();
+    let n =
+        b.s.add_journal_note(target.as_target(), "Mat slipped a bit", NoteBy::Agent)
+            .unwrap();
+    assert_eq!(
+        b.s.cut_log().loose_notes.get(&entry_id),
+        Some(&vec![n.clone()])
+    );
+    b.s.jobs.start(second, Origin::User, false).unwrap();
+    b.wait_done(second);
+    assert_eq!(target_of(b.s.note_target()), Err(entry_id.clone()));
+    let log = b.s.cut_log();
+    assert_eq!(log.get(&entry_id).unwrap().notes, vec![n]);
+    assert!(log.loose_notes.is_empty());
+}
+
+#[test]
+fn note_entry_finds_a_started_job_by_its_entry_id() {
+    let mut b = bench();
+    b.add_step("Draw", Tool::Blade);
+    let id = b.submit("Bench", "two");
+    b.wait_waiting(id);
+    let entry_id = b.s.jobs.get(id).unwrap().entry_id;
+    assert!(
+        matches!(b.s.note_entry(&entry_id), Ok(None)),
+        "not started yet"
+    );
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_check(id, 1);
+    match b.s.note_entry(&entry_id) {
+        Ok(Some(OwnedNoteTarget::Job { job, entry_id: e })) => {
+            assert_eq!((job, e.as_str()), (id, entry_id.as_str()))
+        }
+        other => panic!("{other:?}"),
+    }
+    // A running job takes 100 notes too, counted from the loose notes.
+    for i in 0..MAX_NOTES_PER_JOB {
+        let t = b.s.note_entry(&entry_id).unwrap().unwrap();
+        b.s.add_journal_note(t.as_target(), &format!("note {i}"), NoteBy::Agent)
+            .unwrap();
+    }
+    let t = b.s.note_entry(&entry_id).unwrap().unwrap();
+    assert_eq!(
+        b.s.add_journal_note(t.as_target(), "one more", NoteBy::Agent)
+            .err()
+            .as_deref(),
+        Some("This job has 100 notes already. That is the most one job takes.")
+    );
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_done(id);
+    match b.s.note_entry(&entry_id) {
+        Ok(Some(OwnedNoteTarget::Entry(e))) => assert_eq!(e.notes.len(), 100),
+        other => panic!("{other:?}"),
+    }
+}

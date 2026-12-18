@@ -88,8 +88,8 @@ impl Default for Sort {
 #[derive(Debug, Clone, Default)]
 pub struct Filter {
     /// Every word must be found, in any case, in the document name, a
-    /// material name (the entry's or a step's), the machine name or the
-    /// rating note.
+    /// material name (the entry's or a step's), the machine name, the
+    /// rating note, the recipe name or a note.
     pub text: String,
     pub when: When,
     /// A [`machine_name`].
@@ -101,6 +101,8 @@ pub struct Filter {
     pub kind: Option<Kind>,
     /// Jobs on the test machine show only when true.
     pub developer: bool,
+    /// Only the jobs kept as a recipe.
+    pub recipes_only: bool,
 }
 
 /// How the job ended. An entry without `end` counts as Done: 0.1.0 wrote
@@ -201,8 +203,9 @@ pub fn logged_steps(e: &CutEntry) -> Vec<LoggedStep> {
         .collect()
 }
 
-/// The indexes into `entries` that pass `filter`, in `sort` order. `now`
-/// and `tz` give "today"; an entry's day is its date in `tz`.
+/// The indexes into `entries` that pass `filter`, in `sort` order, the
+/// recipes first (each group in `sort` order). `now` and `tz` give
+/// "today"; an entry's day is its date in `tz`.
 pub fn select(
     entries: &[CutEntry],
     filter: &Filter,
@@ -221,6 +224,8 @@ pub fn select(
         .collect();
     picked.sort_by(|&a, &b| {
         let (a, b) = (&entries[a], &entries[b]);
+        // Recipes first, whatever the direction.
+        let recipes = b.recipe.is_some().cmp(&a.recipe.is_some());
         let primary = compare(a, b, sort.by);
         let primary = if sort.descending {
             primary.reverse()
@@ -228,7 +233,8 @@ pub fn select(
             primary
         };
         // The tie-break does not flip with the direction.
-        primary
+        recipes
+            .then(primary)
             .then_with(|| b.date.cmp(&a.date))
             .then_with(|| a.id.cmp(&b.id))
     });
@@ -251,6 +257,7 @@ fn passes(
         && f.end.is_none_or(|k| end_kind(e) == k)
         && f.rating.is_none_or(|k| rating_matches(e, k))
         && f.kind.is_none_or(|k| kind(e) == k)
+        && (!f.recipes_only || e.recipe.is_some())
         && text_matches(e, words)
 }
 
@@ -316,6 +323,12 @@ fn text_matches(e: &CutEntry, words: &[String]) -> bool {
     add(machine_name(e));
     if let Some(r) = &e.rating {
         add(&r.note);
+    }
+    if let Some(name) = &e.recipe {
+        add(name);
+    }
+    for n in &e.notes {
+        add(&n.text);
     }
     words.iter().all(|w| hay.contains(w.as_str()))
 }

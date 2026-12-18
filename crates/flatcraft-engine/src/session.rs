@@ -50,6 +50,82 @@ pub struct SimulatorSendNote {
 /// to look at ([`Session::simulator_sends_since`]).
 pub const SIMULATOR_SENDS_KEPT: usize = 32;
 
+/// The most characters a journal note takes.
+pub const MAX_NOTE_CHARS: usize = 1000;
+/// The most notes one job takes.
+pub const MAX_NOTES_PER_JOB: usize = 100;
+/// The most characters a recipe name takes.
+pub const MAX_RECIPE_NAME_CHARS: usize = 80;
+
+const NOT_IN_JOURNAL: &str = "That job is not in the journal.";
+const REMOVED_FROM_JOURNAL: &str = "That job was removed from the journal.";
+
+/// What a note goes to: a journal entry the caller already has (the
+/// Journal window passes the entry it loaded, so the window never reads
+/// the archives), or the minted id of a job of this session that has
+/// started and not ended yet.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoteTarget<'a> {
+    Entry(&'a crate::cutlog::CutEntry),
+    Job {
+        job: crate::jobs::JobId,
+        entry_id: String,
+    },
+}
+
+/// [`NoteTarget`], owned, as [`Session::note_target`] and
+/// [`Session::note_entry`] give it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OwnedNoteTarget {
+    Entry(Box<crate::cutlog::CutEntry>),
+    Job {
+        job: crate::jobs::JobId,
+        entry_id: String,
+    },
+}
+
+impl OwnedNoteTarget {
+    pub fn as_target(&self) -> NoteTarget<'_> {
+        match self {
+            OwnedNoteTarget::Entry(e) => NoteTarget::Entry(e),
+            OwnedNoteTarget::Job { job, entry_id } => NoteTarget::Job {
+                job: *job,
+                entry_id: entry_id.clone(),
+            },
+        }
+    }
+}
+
+/// A job that has started and not ended: it runs, is paused, or waits
+/// between its steps or to go on after a pause. A job at its first start
+/// check, a folder or after a failure before it has not.
+fn started(state: &crate::jobs::JobState) -> bool {
+    use crate::jobs::{CheckReason, JobState};
+    match state {
+        JobState::Running { .. } | JobState::Paused { .. } => true,
+        JobState::Waiting(c) => matches!(c.reason, CheckReason::NextStep | CheckReason::Resume),
+        _ => false,
+    }
+}
+
+/// The recipe name `name` as kept: line breaks become spaces, then it is
+/// trimmed.
+fn recipe_name(name: &str) -> Result<String, String> {
+    let name = name.replace("\r\n", " ").replace(['\n', '\r'], " ");
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give the recipe a name.".into());
+    }
+    if name.chars().count() > MAX_RECIPE_NAME_CHARS {
+        return Err("A recipe name can be at most 80 characters.".into());
+    }
+    Ok(name.to_string())
+}
+
+fn cut_log_write_error(e: std::io::Error) -> String {
+    format!("The cut log could not be written: {e}")
+}
+
 /// Errors of a registry command. The texts are read by people and agents.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CommandError {
@@ -1513,6 +1589,175 @@ impl Session {
         let written = crate::cutlog::append_entries_restored(&self.config_dir, ids);
         self.note_result_lines();
         written
+    }
+
+    /// The log's copy of `entry` when the log has it, else `entry` (an
+    /// archived one the caller loaded with [`crate::cutlog::read_all`]).
+    /// Refused when the entry is removed from the journal. The journal is
+    /// never read here: this runs under the session lock.
+    fn journal_copy<'a>(
+        log: &'a crate::cutlog::CutLog,
+        entry: &'a crate::cutlog::CutEntry,
+    ) -> Result<&'a crate::cutlog::CutEntry, String> {
+        if log.removed.contains(&entry.id) {
+            return Err(REMOVED_FROM_JOURNAL.into());
+        }
+        Ok(log.get(&entry.id).unwrap_or(entry))
+    }
+
+    /// Keeps the entry as a recipe named `name`, or renames it. Line
+    /// breaks in the name become spaces. The window only: no registry
+    /// command reaches it.
+    pub fn pin_recipe(
+        &mut self,
+        entry: &crate::cutlog::CutEntry,
+        name: &str,
+    ) -> Result<(), String> {
+        Self::journal_copy(&self.cut_log(), entry)?;
+        let name = recipe_name(name)?;
+        let written = crate::cutlog::append_recipe(&self.config_dir, &entry.id, &name);
+        // Also after a failed write: a part of it may be on disk.
+        self.note_result_lines();
+        written.map_err(cut_log_write_error)
+    }
+
+    /// Takes the pin off. The window only: no registry command reaches
+    /// it.
+    pub fn unpin_recipe(&mut self, entry: &crate::cutlog::CutEntry) -> Result<(), String> {
+        Self::journal_copy(&self.cut_log(), entry)?;
+        let written = crate::cutlog::append_recipe_removed(&self.config_dir, &entry.id);
+        self.note_result_lines();
+        written.map_err(cut_log_write_error)
+    }
+
+    /// Adds the note `text` (trimmed) by `by` to `target` and gives it
+    /// back. `by` is the caller's: the window passes [`NoteBy::You`],
+    /// `journal.note` the one of its [`Origin`]. A `Job` target whose job
+    /// ended since it was looked up goes to its entry when the job logged
+    /// one.
+    ///
+    /// [`NoteBy::You`]: crate::cutlog::NoteBy::You
+    pub fn add_journal_note(
+        &mut self,
+        target: NoteTarget<'_>,
+        text: &str,
+        by: crate::cutlog::NoteBy,
+    ) -> Result<crate::cutlog::JournalNote, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("Write a few words first.".into());
+        }
+        if text.chars().count() > MAX_NOTE_CHARS {
+            return Err("A note can be at most 1000 characters.".into());
+        }
+        let log = self.cut_log();
+        let (id, count) = match target {
+            NoteTarget::Entry(entry) => {
+                let e = Self::journal_copy(&log, entry)?;
+                (e.id.clone(), e.notes.len())
+            }
+            NoteTarget::Job { job, entry_id } => {
+                if log.removed.contains(&entry_id) {
+                    return Err(REMOVED_FROM_JOURNAL.into());
+                }
+                let count = match log.get(&entry_id) {
+                    Some(e) => e.notes.len(),
+                    None => {
+                        let live = self
+                            .jobs
+                            .get(job)
+                            .is_some_and(|v| v.entry_id == entry_id && started(&v.state));
+                        if !live {
+                            return Err(NOT_IN_JOURNAL.into());
+                        }
+                        log.loose_notes.get(&entry_id).map_or(0, Vec::len)
+                    }
+                };
+                (entry_id, count)
+            }
+        };
+        if count >= MAX_NOTES_PER_JOB {
+            return Err("This job has 100 notes already. That is the most one job takes.".into());
+        }
+        let note = crate::cutlog::JournalNote {
+            note: crate::cutlog::new_id(),
+            at: crate::cutlog::now(),
+            by,
+            text: text.to_string(),
+        };
+        let written = crate::cutlog::append_note(&self.config_dir, &id, &note);
+        self.note_result_lines();
+        written.map_err(cut_log_write_error)?;
+        Ok(note)
+    }
+
+    /// Removes the note `note` of `entry`, an agent's too. The window
+    /// only: no registry command reaches it.
+    pub fn remove_journal_note(
+        &mut self,
+        entry: &crate::cutlog::CutEntry,
+        note: &str,
+    ) -> Result<(), String> {
+        let log = self.cut_log();
+        let e = Self::journal_copy(&log, entry)?;
+        if !e.notes.iter().any(|n| n.note == note) {
+            return Err("That note is not there any more.".into());
+        }
+        let written = crate::cutlog::append_note_removed(&self.config_dir, &entry.id, note);
+        self.note_result_lines();
+        written.map_err(cut_log_write_error)
+    }
+
+    /// Where a note without an entry id goes: the newest job of this
+    /// session that is Running, Paused, or Waiting with
+    /// `CheckReason::NextStep | Resume` (target `Job`), or that ended with
+    /// a cut log entry (target that entry). Preparing, Queued, first-start
+    /// checks and Cancelled jobs are skipped, and so is an ended job whose
+    /// entry is not in [`Session::cut_log`] (removed). With no such job (a
+    /// fresh start of the app), the entry of `cut_log()` with the latest
+    /// `date`. `None` only when the log has no entry either.
+    pub fn note_target(&self) -> Option<OwnedNoteTarget> {
+        let log = self.cut_log();
+        for v in self.jobs.jobs().into_iter().rev() {
+            if started(&v.state) {
+                return Some(OwnedNoteTarget::Job {
+                    job: v.id,
+                    entry_id: v.entry_id,
+                });
+            }
+            if let Some(e) = v.cut_log_entry.as_deref().and_then(|id| log.get(id)) {
+                return Some(OwnedNoteTarget::Entry(Box::new(e.clone())));
+            }
+        }
+        log.entries
+            .iter()
+            .max_by_key(|e| e.date.parse::<jiff::Timestamp>().ok())
+            .map(|e| OwnedNoteTarget::Entry(Box::new(e.clone())))
+    }
+
+    /// `journal.note`'s lookup of an `entry_id` without any archive read
+    /// (it runs under the session lock): `cut_log()`, then the started (as
+    /// in [`Session::note_target`]) jobs of this session by `entry_id`.
+    /// `Ok(None)` when neither has it: the caller then looks in the
+    /// archives off the lock. Refused for an id in `cut_log().removed`.
+    pub fn note_entry(&self, entry_id: &str) -> Result<Option<OwnedNoteTarget>, String> {
+        let log = self.cut_log();
+        if log.removed.contains(entry_id) {
+            return Err(REMOVED_FROM_JOURNAL.into());
+        }
+        if let Some(e) = log.get(entry_id) {
+            return Ok(Some(OwnedNoteTarget::Entry(Box::new(e.clone()))));
+        }
+        Ok(self
+            .jobs
+            .jobs()
+            .into_iter()
+            .rev()
+            .find(|v| v.entry_id == entry_id && started(&v.state))
+            .map(|v| OwnedNoteTarget::Job {
+                job: v.id,
+                entry_id: v.entry_id,
+            }))
     }
 
     /// The newest send to the simulator this session finished: a window

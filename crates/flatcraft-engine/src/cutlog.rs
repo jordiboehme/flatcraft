@@ -1614,13 +1614,6 @@ pub(crate) fn append_entries_restored(config_dir: &Path, ids: &[String]) -> std:
 /// Appends that the entry `id` is kept as the recipe `name` (also a
 /// rename). Not reachable from the command registry: only the person pins
 /// recipes.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the session's recipe and note methods (Part 10) call it"
-    )
-)]
 pub(crate) fn append_recipe(config_dir: &Path, id: &str, name: &str) -> std::io::Result<()> {
     append_line(
         config_dir,
@@ -1633,26 +1626,12 @@ pub(crate) fn append_recipe(config_dir: &Path, id: &str, name: &str) -> std::io:
 
 /// Appends that the entry `id` is no recipe any more. Not reachable from
 /// the command registry.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the session's recipe and note methods (Part 10) call it"
-    )
-)]
 pub(crate) fn append_recipe_removed(config_dir: &Path, id: &str) -> std::io::Result<()> {
     append_line(config_dir, &Line::RecipeRemoved { id: id.to_string() })
 }
 
 /// Appends a note on the entry `id`, which need not be logged yet (a job
 /// that is still running).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the session's recipe and note methods (Part 10) call it"
-    )
-)]
 pub(crate) fn append_note(config_dir: &Path, id: &str, note: &JournalNote) -> std::io::Result<()> {
     append_line(
         config_dir,
@@ -1665,13 +1644,6 @@ pub(crate) fn append_note(config_dir: &Path, id: &str, note: &JournalNote) -> st
 
 /// Appends the removal of the note `note` of the entry `id`. Not reachable
 /// from the command registry: only the person removes notes.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the session's recipe and note methods (Part 10) call it"
-    )
-)]
 pub(crate) fn append_note_removed(config_dir: &Path, id: &str, note: &str) -> std::io::Result<()> {
     append_line(
         config_dir,

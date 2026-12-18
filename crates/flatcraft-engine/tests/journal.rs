@@ -1486,3 +1486,324 @@ fn journal_list_writes_nothing() {
     }
     assert_eq!(files(dir), before);
 }
+
+// ---- recipes and notes ----
+
+use flatcraft_engine::cutlog::NoteBy;
+use flatcraft_engine::session::{
+    MAX_NOTE_CHARS, MAX_NOTES_PER_JOB, MAX_RECIPE_NAME_CHARS, NoteTarget, OwnedNoteTarget,
+};
+
+/// A session over a log of `lines`.
+fn over(d: &Dirs, lines: &[String]) -> Session {
+    write_log(d.config.path(), lines);
+    session(d)
+}
+
+fn logged(s: &Session, id: &str) -> CutEntry {
+    s.cut_log().get(id).unwrap().clone()
+}
+
+fn note_texts(e: &CutEntry) -> Vec<&str> {
+    e.notes.iter().map(|n| n.text.as_str()).collect()
+}
+
+#[test]
+fn pin_rename_and_unpin_a_recipe() {
+    let d = dirs();
+    let mut s = over(&d, &[cut_line("a", D2026, VINYL)]);
+    let e = logged(&s, "a");
+    assert_eq!(e.recipe, None);
+    s.pin_recipe(&e, "Fox").unwrap();
+    assert_eq!(logged(&s, "a").recipe.as_deref(), Some("Fox"));
+    s.pin_recipe(&e, "  Fox big ").unwrap();
+    assert_eq!(logged(&s, "a").recipe.as_deref(), Some("Fox big"));
+    s.unpin_recipe(&e).unwrap();
+    assert_eq!(logged(&s, "a").recipe, None);
+    assert!(s.cut_log().diagnostics.is_empty());
+}
+
+#[test]
+fn a_recipe_needs_a_name() {
+    let d = dirs();
+    let mut s = over(&d, &[cut_line("a", D2026, VINYL)]);
+    let e = logged(&s, "a");
+    assert_eq!(
+        s.pin_recipe(&e, "  ").err().as_deref(),
+        Some("Give the recipe a name.")
+    );
+    assert_eq!(
+        s.pin_recipe(&e, "\n\r\n").err().as_deref(),
+        Some("Give the recipe a name.")
+    );
+    assert_eq!(
+        s.pin_recipe(&e, &"x".repeat(MAX_RECIPE_NAME_CHARS + 1))
+            .err()
+            .as_deref(),
+        Some("A recipe name can be at most 80 characters.")
+    );
+    assert_eq!(logged(&s, "a").recipe, None, "nothing was written");
+    // Characters, not bytes.
+    let long = "ä".repeat(MAX_RECIPE_NAME_CHARS);
+    s.pin_recipe(&e, &long).unwrap();
+    assert_eq!(logged(&s, "a").recipe.as_deref(), Some(long.as_str()));
+    s.pin_recipe(&e, "a\nb\r\nc").unwrap();
+    assert_eq!(logged(&s, "a").recipe.as_deref(), Some("a b c"));
+}
+
+#[test]
+fn an_archived_job_can_be_pinned_and_noted() {
+    let d = dirs();
+    let dir = d.config.path();
+    write_archive(dir, 2026, &[cut_line("a", D2026, VINYL)]);
+    let mut s = over(&d, &[cut_line("b", D2026, VINYL)]);
+    assert!(s.cut_log().get("a").is_none());
+    let e = read_all(dir).get("a").unwrap().clone();
+    s.pin_recipe(&e, "Old fox").unwrap();
+    let n = s
+        .add_journal_note(NoteTarget::Entry(&e), "Still good", NoteBy::You)
+        .unwrap();
+    let a = read_all(dir).get("a").unwrap().clone();
+    assert_eq!(a.recipe.as_deref(), Some("Old fox"));
+    assert_eq!(a.notes, vec![n.clone()]);
+    // Its note can be removed from the loaded copy too.
+    s.remove_journal_note(&a, &n.note).unwrap();
+    assert!(read_all(dir).get("a").unwrap().notes.is_empty());
+}
+
+#[test]
+fn notes_keep_who_wrote_them_and_their_order() {
+    let d = dirs();
+    let mut s = over(&d, &[cut_line("a", D2026, VINYL)]);
+    let e = logged(&s, "a");
+    let one = s
+        .add_journal_note(NoteTarget::Entry(&e), "  One  ", NoteBy::You)
+        .unwrap();
+    let two = s
+        .add_journal_note(NoteTarget::Entry(&e), "Two\nlines", NoteBy::Agent)
+        .unwrap();
+    assert_eq!((one.text.as_str(), one.by), ("One", NoteBy::You));
+    assert_eq!((two.text.as_str(), two.by), ("Two\nlines", NoteBy::Agent));
+    assert_ne!(one.note, two.note);
+    assert!(one.at.parse::<jiff::Timestamp>().is_ok(), "{}", one.at);
+    let a = logged(&s, "a");
+    assert_eq!(a.notes, vec![one.clone(), two.clone()]);
+
+    // Removed, from the copy the window holds (an agent's note too).
+    s.remove_journal_note(&e, &two.note).unwrap();
+    assert_eq!(note_texts(&logged(&s, "a")), ["One"]);
+    assert_eq!(
+        s.remove_journal_note(&e, &two.note).err().as_deref(),
+        Some("That note is not there any more.")
+    );
+    assert_eq!(
+        s.remove_journal_note(&e, "nope").err().as_deref(),
+        Some("That note is not there any more.")
+    );
+}
+
+#[test]
+fn a_note_needs_words_and_has_a_limit() {
+    let d = dirs();
+    let mut s = over(&d, &[cut_line("a", D2026, VINYL)]);
+    let e = logged(&s, "a");
+    for empty in ["", "  \n\t "] {
+        assert_eq!(
+            s.add_journal_note(NoteTarget::Entry(&e), empty, NoteBy::You)
+                .err()
+                .as_deref(),
+            Some("Write a few words first.")
+        );
+    }
+    assert_eq!(
+        s.add_journal_note(
+            NoteTarget::Entry(&e),
+            &"x".repeat(MAX_NOTE_CHARS + 1),
+            NoteBy::You
+        )
+        .err()
+        .as_deref(),
+        Some("A note can be at most 1000 characters.")
+    );
+    assert!(logged(&s, "a").notes.is_empty(), "nothing was written");
+    let long = "ü".repeat(MAX_NOTE_CHARS);
+    s.add_journal_note(NoteTarget::Entry(&e), &long, NoteBy::You)
+        .unwrap();
+    assert_eq!(note_texts(&logged(&s, "a")), [long.as_str()]);
+}
+
+#[test]
+fn a_job_takes_at_most_100_notes() {
+    let d = dirs();
+    let mut lines = vec![cut_line("a", D2026, VINYL)];
+    for i in 0..MAX_NOTES_PER_JOB {
+        lines.push(note_line("a", &format!("n{i}"), "x"));
+    }
+    let mut s = over(&d, &lines);
+    let e = logged(&s, "a");
+    assert_eq!(e.notes.len(), 100);
+    let full = "This job has 100 notes already. That is the most one job takes.";
+    assert_eq!(
+        s.add_journal_note(NoteTarget::Entry(&e), "one more", NoteBy::You)
+            .err()
+            .as_deref(),
+        Some(full)
+    );
+    // A removed note makes room again.
+    s.remove_journal_note(&e, "n0").unwrap();
+    s.add_journal_note(NoteTarget::Entry(&e), "one more", NoteBy::Agent)
+        .unwrap();
+    assert_eq!(logged(&s, "a").notes.len(), 100);
+    // The log's copy counts, not a stale one the caller holds.
+    assert_eq!(
+        s.add_journal_note(NoteTarget::Entry(&e), "too many", NoteBy::You)
+            .err()
+            .as_deref(),
+        Some(full)
+    );
+}
+
+#[test]
+fn a_removed_job_takes_no_note() {
+    let d = dirs();
+    let dir = d.config.path();
+    // One removed in the log, one archived and removed in the log.
+    write_archive(dir, 2025, &[cut_line("old", D2025, VINYL)]);
+    let mut s = over(
+        &d,
+        &[
+            cut_line("a", D2026, VINYL),
+            note_line("a", "n1", "kept"),
+            removed_line("a"),
+            removed_line("old"),
+        ],
+    );
+    let gone = "That job was removed from the journal.";
+    for e in [entry("a", D2026, VINYL), entry("old", D2025, VINYL)] {
+        assert_eq!(
+            s.add_journal_note(NoteTarget::Entry(&e), "hi", NoteBy::You)
+                .err()
+                .as_deref(),
+            Some(gone)
+        );
+        assert_eq!(s.pin_recipe(&e, "Fox").err().as_deref(), Some(gone));
+        assert_eq!(s.unpin_recipe(&e).err().as_deref(), Some(gone));
+        assert_eq!(s.remove_journal_note(&e, "n1").err().as_deref(), Some(gone));
+        assert_eq!(s.note_entry(&e.id).err().as_deref(), Some(gone));
+    }
+    let lines = std::fs::read_to_string(cutlog::path(dir)).unwrap();
+    assert_eq!(lines.lines().count(), 4, "nothing was written");
+}
+
+#[test]
+fn note_entry_finds_the_log_and_leaves_archives_to_the_caller() {
+    let d = dirs();
+    let dir = d.config.path();
+    write_archive(dir, 2025, &[cut_line("old", D2025, VINYL)]);
+    let s = over(&d, &[cut_line("a", D2026, VINYL)]);
+    match s.note_entry("a") {
+        Ok(Some(OwnedNoteTarget::Entry(e))) => assert_eq!(e.id, "a"),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(s.note_entry("old"), Ok(None)));
+    assert!(matches!(s.note_entry("nope"), Ok(None)));
+}
+
+#[test]
+fn without_a_job_the_note_goes_to_the_newest_logged_job() {
+    let d = dirs();
+    let s = over(&d, &[]);
+    assert!(s.note_target().is_none(), "an empty log has no target");
+    let d = dirs();
+    // The file order is not the date order.
+    let s = over(
+        &d,
+        &[
+            cut_line("late", "2026-12-10T10:00:00Z", VINYL),
+            cut_line("early", "2026-12-01T10:00:00Z", VINYL),
+        ],
+    );
+    match s.note_target() {
+        Some(OwnedNoteTarget::Entry(e)) => assert_eq!(e.id, "late"),
+        other => panic!("{other:?}"),
+    }
+    let t = s.note_target().unwrap();
+    assert!(matches!(t.as_target(), NoteTarget::Entry(e) if e.id == "late"));
+}
+
+#[test]
+fn search_finds_notes_and_recipe_names() {
+    let mut pinned = entry("pinned", "2026-12-10T10:00:00Z", VINYL);
+    pinned.document = "Plain".into();
+    pinned.recipe = Some("Felt fox".into());
+    let mut noted = entry("noted", "2026-12-11T10:00:00Z", VINYL);
+    noted.document = "Other".into();
+    for (i, t) in ["Corners lifted", "Slower next time"].iter().enumerate() {
+        noted.notes.push(cutlog::JournalNote {
+            note: format!("n{i}"),
+            at: "2026-12-11T11:00:00Z".into(),
+            by: NoteBy::Agent,
+            text: (*t).into(),
+        });
+    }
+    let mut plain = entry("plain", "2026-12-12T10:00:00Z", VINYL);
+    plain.document = "Badge".into();
+    let es = [pinned, noted, plain];
+    let find = |t: &str| {
+        all(
+            &es,
+            &Filter {
+                text: t.into(),
+                ..Filter::default()
+            },
+        )
+    };
+    assert_eq!(find("FOX"), ["pinned"]);
+    assert_eq!(find("lifted"), ["noted"]);
+    assert_eq!(find("lifted slower"), ["noted"], "words of different notes");
+    assert!(find("fox lifted").is_empty());
+}
+
+fn pinned(id: &str, date: &str, document: &str, recipe: Option<&str>) -> CutEntry {
+    let mut e = entry(id, date, VINYL);
+    e.document = document.into();
+    e.recipe = recipe.map(str::to_string);
+    e
+}
+
+#[test]
+fn recipes_sit_at_the_top_in_every_sort() {
+    let es = [
+        pinned("a", "2026-12-01T10:00:00Z", "Zeta", Some("Z")),
+        pinned("b", "2026-12-02T10:00:00Z", "Alpha", None),
+        pinned("c", "2026-12-03T10:00:00Z", "Mid", Some("M")),
+        pinned("d", "2026-12-04T10:00:00Z", "Beta", None),
+    ];
+    let f = Filter::default();
+    let by = |by, descending| Sort { by, descending };
+    assert_eq!(
+        pick(&es, &f, by(SortBy::Document, false)),
+        ["c", "a", "b", "d"]
+    );
+    assert_eq!(
+        pick(&es, &f, by(SortBy::Document, true)),
+        ["a", "c", "d", "b"]
+    );
+    assert_eq!(pick(&es, &f, by(SortBy::When, true)), ["c", "a", "d", "b"]);
+    assert_eq!(pick(&es, &f, by(SortBy::When, false)), ["a", "c", "b", "d"]);
+}
+
+#[test]
+fn the_recipes_filter_keeps_only_recipes() {
+    let es = [
+        pinned("a", "2026-12-01T10:00:00Z", "Zeta", Some("Z")),
+        pinned("b", "2026-12-02T10:00:00Z", "Alpha", None),
+        pinned("c", "2026-12-03T10:00:00Z", "Mid", Some("M")),
+    ];
+    let only = Filter {
+        recipes_only: true,
+        ..Filter::default()
+    };
+    assert_eq!(all(&es, &only), ["c", "a"]);
+    assert_eq!(all(&es, &Filter::default()), ["c", "a", "b"]);
+}
