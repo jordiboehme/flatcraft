@@ -2098,6 +2098,37 @@ fn only_the_system_preset_says_how_to_make_a_copy() {
 }
 
 #[test]
+fn a_preset_that_left_its_model_has_no_choice_and_no_copy_hint() {
+    // A copy of the Cameo 2 re-aimed at another USB id: no family.
+    let dir = tempfile::tempdir().unwrap();
+    user_preset(
+        dir.path(),
+        "aimed",
+        "inherits = \"silhouette-cameo-2\"\ntransport = { Usb = { vid = 0x0b4d, pid = 0x1137 } }\n",
+    );
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    let (s, ids) = usb_session(&dir, &bus, &[("aimed", "Cameo", Some("SER1"))]);
+    {
+        let s = s.lock().unwrap();
+        assert!(s.machines.presets_for(&s.profiles, &ids[0]).is_empty());
+    }
+    let (mut h, _clock) = window(&dir, &s);
+    manage_cameo(&mut h);
+    assert!(
+        h.query_by_role_and_label(Role::ComboBox, manage::PRESET)
+            .is_none()
+    );
+    let line = manage::preset_line("aimed");
+    assert!(card_says(&mut h, &line, manage::PRESET_HINT));
+    assert!(
+        h.query_all_by_label_contains(manage::PRESET_ONLY_SYSTEM)
+            .next()
+            .is_none(),
+        "no copy to make: the preset is a copy already"
+    );
+}
+
+#[test]
 fn a_stale_preset_pick_is_refused() {
     use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_MARKED};
     use flatcraft_engine::machines::EjectReason;
@@ -2119,7 +2150,37 @@ fn a_stale_preset_pick_is_refused() {
     assert!(app(&h).ui.toasts.iter().any(|t| t.text == PRESET_BUSY));
     go.send(()).unwrap();
     assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
-    // (b) A power-cycle mark, then an Eject mark.
+    // (b) A job that waits in the queue, not sent yet: it was planned for
+    // the old preset.
+    let dir = tempfile::tempdir().unwrap();
+    fc20(dir.path());
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    let (s, ids) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", Some("SER1"))]);
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    import_square(&s);
+    let (mut h, _clock) = window(&dir, &s);
+    let id = send(&s, &ids[0]);
+    runner(&s).wait_settled(id);
+    let view = runner(&s).get(id).unwrap();
+    assert!(
+        matches!(view.state, JobState::Waiting(_)),
+        "queued: {:?}",
+        view.state
+    );
+    assert!(!runner(&s).sending_on(&ids[0]), "not being sent");
+    h.run_plan();
+    manage_cameo(&mut h);
+    let combo = h.get_by_role_and_label(Role::ComboBox, manage::PRESET);
+    assert!(combo.accesskit_node().is_disabled(), "dimmed while queued");
+    assert!(card_says(&mut h, manage::PRESET, PRESET_BUSY));
+    app_mut(&mut h).pick_preset(&ids[0], "fc20");
+    h.run_plan();
+    assert_eq!(
+        stored_one(dir.path(), &ids[0]).profile_id,
+        "silhouette-cameo-2"
+    );
+    assert!(app(&h).ui.toasts.iter().any(|t| t.text == PRESET_BUSY));
+    // (c) A power-cycle mark, then an Eject mark.
     for eject in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         fc20(dir.path());
