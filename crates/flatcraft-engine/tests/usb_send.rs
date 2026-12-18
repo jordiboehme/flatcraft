@@ -3723,3 +3723,25 @@ fn an_hpgl_usb_send_brackets_its_bytes_with_markers() {
     assert_eq!(sent, job_bytes, "the job bytes, nothing else");
     assert_eq!(writes, r.finder.log(PORT).unwrap().writes());
 }
+
+/// Ruling X3: an HPGL job over USB is logged as HPGL (the Jinka form sends
+/// no speed); a Cameo job is GPGL.
+#[test]
+fn an_hpgl_usb_send_logs_hpgl() {
+    use flatcraft_engine::cutlog::{self, CutLanguage};
+    let mut r = jinka_rig();
+    let id = r.send(Origin::User);
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+    let log = cutlog::read(r.config.path());
+    let e = log.entries.last().expect("in the cut log");
+    assert_eq!(e.language, CutLanguage::Hpgl);
+    assert_eq!(e.hpgl_speed, None);
+
+    let mut r = rig();
+    let id = r.send(Origin::User);
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+    let log = cutlog::read(r.config.path());
+    let e = log.entries.last().expect("in the cut log");
+    assert_eq!(e.language, CutLanguage::Gpgl);
+    assert_eq!(e.hpgl_speed, None);
+}

@@ -3,14 +3,21 @@
 //! never sent anywhere. Above 8 MB it is compacted before the next line
 //! (see `compact`): rated cuts and the newest cuts per material stay.
 //!
-//! Three kinds of line:
+//! Five kinds of line:
 //! - `{"kind":"cut", ...}`: a completed send ([`CutEntry`]), written by
 //!   every send that finished, from the window or from an agent;
 //! - `{"kind":"result", "record": ..., "local": ...}`: an own result
 //!   ([`OwnRecord`]), which only the person records in the window. A later
 //!   result for the same entry and step replaces an earlier one when the
 //!   log is read;
-//! - `{"kind":"result_removed","id":"..."}`: the person removed a result.
+//! - `{"kind":"result_removed","id":"..."}`: the person removed a result;
+//! - `{"kind":"entry_removed","id":"..."}` and
+//!   `{"kind":"entry_restored","id":"..."}`: the person removed a job from
+//!   the journal or put it back. The later of the two lines for an id
+//!   counts. A removed entry and its results leave what the log gives
+//!   ([`CutLog::removed_entries`] keeps it for the journal); the lines
+//!   stay on disk. FlatCraft 0.1.0 and 0.2.0 skip these two kinds as
+//!   damaged lines (one diagnostic each) and so show a removed job again.
 //!
 //! Lines of the old thumbs (`"kind":"outcome"`) are skipped with one
 //! diagnostic for all of them.
@@ -162,6 +169,24 @@ pub struct JobSize {
     pub travel_mm: f64,
 }
 
+/// The plotter language of a logged job. An HPGL job never sends a force
+/// and sends a speed only as its preset's `VS` ([`CutEntry::hpgl_speed`]),
+/// so the entry's speed and force are the material's, not what was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CutLanguage {
+    #[default]
+    Gpgl,
+    Hpgl,
+}
+
+impl CutLanguage {
+    /// True for GPGL, the language of every line without the key.
+    pub fn is_gpgl(&self) -> bool {
+        *self == CutLanguage::Gpgl
+    }
+}
+
 /// One completed send.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CutEntry {
@@ -221,6 +246,22 @@ pub struct CutEntry {
     /// Metres the machine had cut since its new-blade mark, before this cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blade_cut_m: Option<f64>,
+    /// The document had a file and changes that were not saved when it
+    /// was sent, so the file at `path` may differ. Part 9 sets it on every
+    /// send of such a design that is not saved for the job: Don't save,
+    /// the preference off, an agent's send, or a design that changed after
+    /// Send.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsaved_changes: bool,
+    /// The plotter language the job was sent in: "hpgl" for an HPGL job to
+    /// a file or over USB. A line without the key (0.1.0, 0.2.0, and every
+    /// GPGL, export or test machine job) is "gpgl".
+    #[serde(default, skip_serializing_if = "CutLanguage::is_gpgl")]
+    pub language: CutLanguage,
+    /// The `VS` value an HPGL job actually sent, `None` when it sent none.
+    /// Always `None` for a GPGL job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hpgl_speed: Option<u16>,
     /// How it went: merged in from the result lines when the log is read,
     /// never written in this line.
     #[serde(skip)]
@@ -241,16 +282,34 @@ enum Line {
     ResultRemoved {
         id: String,
     },
+    /// The person removed the entry with this id from the journal.
+    EntryRemoved {
+        id: String,
+    },
+    /// The person put the entry with this id back.
+    EntryRestored {
+        id: String,
+    },
 }
 
 /// The log as read: the cuts, oldest first, with their ratings, and the
 /// lines that were skipped.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CutLog {
+    /// The cuts that are not removed.
     pub entries: Vec<CutEntry>,
     /// The own results: removed ones dropped, a re-rating of the same
-    /// `(entry, step)` replaced by the later line.
+    /// `(entry, step)` replaced by the later line, and the results of a
+    /// removed entry left out (so last time, last good, the cut to rate
+    /// and your setting skip them).
     pub records: Vec<OwnRecord>,
+    /// The entry ids whose last removal line is later than their last
+    /// restore line, also ids with no cut line in this read (an archived
+    /// entry).
+    pub removed: std::collections::HashSet<String>,
+    /// The removed entries of this read, in log order, with their ratings:
+    /// the journal lists them to put back. Nothing else reads them.
+    pub removed_entries: Vec<CutEntry>,
     /// One text per skipped line, like "cut-log.jsonl line 3: ...", with
     /// the reason in detail, for the window.
     pub diagnostics: Vec<String>,
@@ -512,7 +571,7 @@ pub fn read(config_dir: &Path) -> CutLog {
             return log;
         }
     };
-    let mut removed: std::collections::HashSet<String> = Default::default();
+    let mut removed_results: std::collections::HashSet<String> = Default::default();
     let mut old_ratings = 0usize;
     for (i, line) in text.lines().enumerate() {
         let n = i + 1;
@@ -544,7 +603,14 @@ pub fn read(config_dir: &Path) -> CutLog {
                 }
             }
             Ok(Line::ResultRemoved { id }) => {
-                removed.insert(id);
+                removed_results.insert(id);
+            }
+            // In line order, so the later of a removal and a restore wins.
+            Ok(Line::EntryRemoved { id }) => {
+                log.removed.insert(id);
+            }
+            Ok(Line::EntryRestored { id }) => {
+                log.removed.remove(&id);
             }
             Err(_) if old_rating(line) => old_ratings += 1,
             Err(e) => {
@@ -554,7 +620,8 @@ pub fn read(config_dir: &Path) -> CutLog {
             }
         }
     }
-    log.records.retain(|r| !removed.contains(&r.local.id));
+    log.records
+        .retain(|r| !removed_results.contains(&r.local.id));
     if old_ratings > 0 {
         let text = if old_ratings == 1 {
             "1 old rating was skipped".to_string()
@@ -599,6 +666,18 @@ pub fn read(config_dir: &Path) -> CutLog {
     }
     for e in &mut log.entries {
         e.rating = ratings.get(e.id.as_str()).cloned();
+    }
+    // Removed entries leave, with their ratings merged, and so do their
+    // results.
+    if !log.removed.is_empty() {
+        let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut log.entries)
+            .into_iter()
+            .partition(|e| log.removed.contains(&e.id));
+        log.entries = kept;
+        log.removed_entries = removed;
+        let gone = &log.removed;
+        log.records
+            .retain(|r| !r.local.entry.as_ref().is_some_and(|e| gone.contains(e)));
     }
     log
 }
@@ -777,6 +856,7 @@ fn compact(file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
                 record.schema > flatcraft_materials::SCHEMA || live.contains(&i)
             }
             Some(Line::ResultRemoved { id }) => !read_ids.contains(id.as_str()),
+            Some(Line::EntryRemoved { .. } | Line::EntryRestored { .. }) => true,
             // A line this version cannot read may be a newer FlatCraft's
             // own record: it stays as it is. The old thumbs' lines go.
             None => !raw.trim().is_empty() && !old_rating(raw),
@@ -957,6 +1037,28 @@ pub(crate) fn append_result_removed(config_dir: &Path, id: &str) -> std::io::Res
     append_line(config_dir, &Line::ResultRemoved { id: id.to_string() })
 }
 
+/// Appends the removal of the entries `ids` from the journal, in one write
+/// ([`crate::session::Session::remove_cut_entries`]). Not reachable from
+/// the command registry.
+pub(crate) fn append_entries_removed(config_dir: &Path, ids: &[String]) -> std::io::Result<()> {
+    let lines: Vec<Line> = ids
+        .iter()
+        .map(|id| Line::EntryRemoved { id: id.clone() })
+        .collect();
+    append_lines(config_dir, &lines)
+}
+
+/// Appends that the entries `ids` are back in the journal, in one write
+/// ([`crate::session::Session::restore_cut_entries`]). Not reachable from
+/// the command registry.
+pub(crate) fn append_entries_restored(config_dir: &Path, ids: &[String]) -> std::io::Result<()> {
+    let lines: Vec<Line> = ids
+        .iter()
+        .map(|id| Line::EntryRestored { id: id.clone() })
+        .collect();
+    append_lines(config_dir, &lines)
+}
+
 /// Whether the window asks "How did it go?" right after a send to
 /// `target`. Only a cut on a plotter: File Output cut nothing yet, and the
 /// test machine cuts nothing at all.
@@ -1020,6 +1122,9 @@ mod tests {
             blade_depth: None,
             cut_intent: None,
             blade_cut_m: None,
+            unsaved_changes: false,
+            language: CutLanguage::Gpgl,
+            hpgl_speed: None,
             rating: None,
         }
     }

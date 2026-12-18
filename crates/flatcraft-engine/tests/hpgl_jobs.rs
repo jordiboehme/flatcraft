@@ -344,3 +344,46 @@ fn a_derived_gpgl_preset_saves_with_file_output_after_its_format_turned_hpgl() {
     // The machine keeps its HPGL format.
     assert_eq!(s.machines.list[0].profile_id, "file-output-hpgl");
 }
+
+/// Ruling X3: an HPGL job sends no force and a speed only as the preset's
+/// `VS`, so its cut log entry says it was HPGL and which `VS` it sent.
+#[test]
+fn an_hpgl_file_send_logs_its_language_and_the_speed_it_sent() {
+    use flatcraft_engine::cutlog::{self, CutLanguage};
+    let d = dirs();
+    let mut s = session(&d, "file-output-hpgl");
+    import(&mut s, SQUARE, "square");
+    let sent = run(&mut s, "job.send", json!({ "name": "sq" }));
+    assert_eq!(sent["state"], "done", "{sent}");
+    let e = s.cut_log().entries.last().unwrap().clone();
+    assert_eq!(e.language, CutLanguage::Hpgl);
+    assert_eq!(e.hpgl_speed, None);
+    let text = std::fs::read_to_string(d.config.path().join(cutlog::FILE)).unwrap();
+    assert!(text.contains(r#""language":"hpgl""#), "{text}");
+    assert!(!text.contains("hpgl_speed"), "{text}");
+
+    // A user copy of File Output (HPGL) that sends VS20.
+    let d = dirs();
+    let plotters = d.config.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("mine.toml"),
+        "id = \"mine\"\nname = \"Mine\"\ninherits = \"file-output-hpgl\"\nprotocol = { Hpgl = { variant = \"Plain\", speed = 20 } }\n",
+    )
+    .unwrap();
+    let mut s = session(&d, "mine");
+    import(&mut s, SQUARE, "square");
+    let sent = run(&mut s, "job.send", json!({ "name": "sq" }));
+    assert_eq!(sent["state"], "done", "{sent}");
+    let plt = std::fs::read(d.out.path().join("sq.plt")).unwrap();
+    assert!(
+        contains(&plt, b"VS20;"),
+        "{}",
+        String::from_utf8_lossy(&plt)
+    );
+    let e = s.cut_log().entries.last().unwrap().clone();
+    assert_eq!(e.language, CutLanguage::Hpgl);
+    assert_eq!(e.hpgl_speed, Some(20));
+    let text = std::fs::read_to_string(d.config.path().join(cutlog::FILE)).unwrap();
+    assert!(text.contains(r#""hpgl_speed":20"#), "{text}");
+}

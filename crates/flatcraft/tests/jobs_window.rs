@@ -17,7 +17,7 @@ use flatcraft::ui::outcome;
 use flatcraft::ui::start_check;
 use flatcraft_core::document::CutStrategy;
 use flatcraft_device::PresetInfo;
-use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, JobSize, LoggedStep, Target};
+use flatcraft_engine::cutlog::{self, CutEntry, CutLanguage, JobEnd, JobSize, LoggedStep, Target};
 use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView};
 use flatcraft_engine::jobs::{JobId, JobRunner};
 use flatcraft_engine::machines::{MachineId, Machines};
@@ -269,6 +269,9 @@ fn entry(id: &str, document: &str, target: Target, end: JobEnd, date: &str) -> C
         blade_depth: None,
         cut_intent: None,
         blade_cut_m: None,
+        unsaved_changes: false,
+        language: CutLanguage::Gpgl,
+        hpgl_speed: None,
         rating: None,
     }
 }

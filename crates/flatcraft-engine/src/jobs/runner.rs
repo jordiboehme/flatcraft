@@ -16,7 +16,7 @@ use std::time::Instant;
 use flatcraft_device::bytelog::{ByteLog, Dir, LogEntry, PROVISIONAL_IN_EP, PROVISIONAL_OUT_EP};
 use flatcraft_device::driver::EndWatch;
 use flatcraft_device::{
-    Checkpoint, FileTransport, PlotterProfile, RunControl, TestTransport, Transport,
+    Checkpoint, FileTransport, PlotterProfile, Protocol, RunControl, TestTransport, Transport,
     TransportError, TransportSpec,
 };
 
@@ -25,7 +25,7 @@ use super::log::{JobMarker, LogRow, MarkerEdge, MarkerEnd, SessionLog};
 use super::state::{
     CheckReason, FrozenJob, JobId, JobPhase, JobState, JobView, Payload, Setup, StepState,
 };
-use crate::cutlog::{self, CutEntry, JobEnd, JobSize, LoggedStep, Target};
+use crate::cutlog::{self, CutEntry, CutLanguage, JobEnd, JobSize, LoggedStep, Target};
 use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
 use crate::session::{CommandError, Origin};
 
@@ -1864,6 +1864,15 @@ impl JobRunner {
             size.cut_mm += s.summary.cut_mm;
             size.travel_mm += s.summary.travel_mm;
         }
+        // The plotter language of the job's frozen, checked profile (ruling
+        // X3): an HPGL job to a file or over USB, with the `VS` it sent.
+        // An export or test machine job has none of its own.
+        let (language, hpgl_speed) = match (kind, job.profile.protocol) {
+            (MachineKind::File | MachineKind::Usb, Protocol::Hpgl { speed, .. }) => {
+                (CutLanguage::Hpgl, speed)
+            }
+            _ => (CutLanguage::Gpgl, None),
+        };
         let entry = CutEntry {
             id: cutlog::new_id(),
             date: cutlog::now(),
@@ -1918,6 +1927,9 @@ impl JobRunner {
             blade_depth: first.blade_depth,
             cut_intent: first.cut_intent,
             blade_cut_m: job.blade_cut_m,
+            unsaved_changes: false,
+            language,
+            hpgl_speed,
             rating: None,
         };
         let mut entry = entry;

@@ -847,6 +847,9 @@ fn logged_cut(id: &MachineId, date: &str) -> flatcraft_engine::cutlog::CutEntry 
         blade_depth: None,
         cut_intent: None,
         blade_cut_m: None,
+        unsaved_changes: false,
+        language: flatcraft_engine::cutlog::CutLanguage::Gpgl,
+        hpgl_speed: None,
         rating: None,
     }
 }

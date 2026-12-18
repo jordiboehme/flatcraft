@@ -5,7 +5,11 @@
 mod common;
 
 use flatcraft_device::ProfileStore;
-use flatcraft_engine::cutlog::{self, CANCELLED_NOT_RATED, JobEnd, PEN_NOT_RATED, Target};
+use std::collections::HashSet;
+
+use flatcraft_engine::cutlog::{
+    self, CANCELLED_NOT_RATED, CutLanguage, JobEnd, PEN_NOT_RATED, Target,
+};
 use flatcraft_engine::materials::{Backing, StepAnswer, Through};
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::registry;
@@ -282,6 +286,169 @@ fn cut_logs_of_0_1_0_and_0_2_0_load_unchanged() {
     assert_eq!(log.entries[1].end, Some(JobEnd::Stopped));
     assert_eq!(log.entries[0].rateable(), Ok(()));
     assert_eq!(log.entries[1].rateable(), Err(cutlog::NOT_DONE_NOT_RATED));
+    assert!(!log.entries[0].unsaved_changes && !log.entries[1].unsaved_changes);
+    assert!(log.removed.is_empty() && log.removed_entries.is_empty());
+    assert!(
+        log.entries
+            .iter()
+            .all(|e| e.language == CutLanguage::Gpgl && e.hpgl_speed.is_none())
+    );
+}
+
+/// Ruling X3: a cut line without "language" and "hpgl_speed" (0.1.0,
+/// 0.2.0) is a GPGL job, and a GPGL entry is written back without them.
+#[test]
+fn a_0_2_0_cut_line_loads_as_gpgl() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(cutlog::FILE), format!("{LINE_0_2_0}\n")).unwrap();
+    let log = cutlog::read(dir.path());
+    assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+    let e = &log.entries[0];
+    assert_eq!(e.language, CutLanguage::Gpgl);
+    assert_eq!(e.hpgl_speed, None);
+    let other = tempfile::tempdir().unwrap();
+    cutlog::append(other.path(), e).unwrap();
+    let text = log_text(&other);
+    assert!(
+        !text.contains("language") && !text.contains("hpgl_speed"),
+        "{text}"
+    );
+    assert_eq!(cutlog::read(other.path()).entries[0], *e);
+}
+
+#[test]
+fn unsaved_changes_is_written_only_when_true() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = tempfile::tempdir().unwrap();
+    std::fs::write(src.path().join(cutlog::FILE), format!("{LINE_0_1_0}\n")).unwrap();
+    let mut a = cutlog::read(src.path()).entries[0].clone();
+    a.id = "a".into();
+    let mut b = a.clone();
+    b.id = "b".into();
+    b.unsaved_changes = true;
+    cutlog::append(dir.path(), &a).unwrap();
+    cutlog::append(dir.path(), &b).unwrap();
+    let text = log_text(&dir);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(!lines[0].contains("unsaved_changes"), "{}", lines[0]);
+    assert!(
+        lines[1].contains(r#""unsaved_changes":true"#),
+        "{}",
+        lines[1]
+    );
+    let log = cutlog::read(dir.path());
+    assert!(!log.entries[0].unsaved_changes);
+    assert!(log.entries[1].unsaved_changes);
+}
+
+/// Two sends of the square; the first is rated worked. The ids of both.
+fn two_sends_first_rated(s: &mut Session) -> (String, String) {
+    run(s, "job.send", json!({}));
+    run(s, "job.send", json!({}));
+    let first = s.cut_log().entries[0].id.clone();
+    let second = s.cut_log().entries[1].id.clone();
+    rate_all(s, &first, true, "clean").unwrap();
+    (first, second)
+}
+
+const VINYL: &str = "adhesive-vinyl-permanent";
+
+#[test]
+fn a_removed_entry_is_skipped_and_its_rating_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = ready(&dir);
+    let (first, second) = two_sends_first_rated(&mut s);
+    assert_eq!(
+        s.cut_log().last_time(VINYL).map(|e| e.id.clone()),
+        Some(first.clone())
+    );
+    let lines = log_text(&dir).lines().count();
+    s.remove_cut_entries(std::slice::from_ref(&first)).unwrap();
+    assert!(s.cut_log().get(&first).is_none());
+    assert!(
+        s.cut_log()
+            .records()
+            .iter()
+            .all(|r| r.local.entry.as_deref() != Some(first.as_str()))
+    );
+    assert_eq!(s.cut_log().removed, HashSet::from([first.clone()]));
+    assert_eq!(
+        s.cut_log().last_time(VINYL).map(|e| e.id.clone()),
+        Some(second.clone())
+    );
+    // One line more; the cut and its rating stay on disk.
+    let text = log_text(&dir);
+    assert_eq!(text.lines().count(), lines + 1);
+    assert!(
+        text.lines()
+            .last()
+            .unwrap()
+            .contains(&format!(r#"{{"kind":"entry_removed","id":"{first}"}}"#)),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_removed_entry_is_kept_in_its_own_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = ready(&dir);
+    let (first, _) = two_sends_first_rated(&mut s);
+    s.remove_cut_entries(std::slice::from_ref(&first)).unwrap();
+    let log = s.cut_log();
+    assert_eq!(
+        log.removed_entries
+            .iter()
+            .map(|e| e.id.clone())
+            .collect::<Vec<_>>(),
+        vec![first.clone()]
+    );
+    assert!(log.removed_entries[0].rating.is_some());
+}
+
+#[test]
+fn a_restore_brings_back_the_entry_and_its_rating() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = ready(&dir);
+    let (first, _) = two_sends_first_rated(&mut s);
+    s.remove_cut_entries(std::slice::from_ref(&first)).unwrap();
+    s.restore_cut_entries(std::slice::from_ref(&first)).unwrap();
+    assert!(
+        log_text(&dir)
+            .lines()
+            .last()
+            .unwrap()
+            .contains(&format!(r#"{{"kind":"entry_restored","id":"{first}"}}"#))
+    );
+    let log = s.cut_log();
+    assert!(log.get(&first).unwrap().rating.is_some());
+    assert!(log.removed_entries.is_empty() && log.removed.is_empty());
+    assert_eq!(
+        log.last_time(VINYL).map(|e| e.id.clone()),
+        Some(first.clone())
+    );
+    // The later of two lines wins: removed, restored, removed -> removed.
+    s.remove_cut_entries(std::slice::from_ref(&first)).unwrap();
+    let log = s.cut_log();
+    assert!(log.get(&first).is_none());
+    assert_eq!(log.removed, HashSet::from([first.clone()]));
+}
+
+/// A removal of an id with no cut line in this read (an archived entry)
+/// still counts as removed.
+#[test]
+fn a_removal_of_an_entry_not_in_the_log_is_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = ready(&dir);
+    s.remove_cut_entries(&["gone".to_string(), "also".to_string()])
+        .unwrap();
+    // One write, two lines.
+    assert_eq!(log_text(&dir).lines().count(), 2);
+    let log = s.cut_log();
+    assert_eq!(
+        log.removed,
+        HashSet::from(["gone".to_string(), "also".to_string()])
+    );
+    assert!(log.removed_entries.is_empty() && log.diagnostics.is_empty());
 }
 
 #[test]
@@ -364,6 +531,13 @@ fn agents_cannot_write_the_log() {
                 && !id.contains("thumbs")
                 && !id.contains("rating"),
             "{id} could rate a cut"
+        );
+        // Nor remove or restore a journal entry.
+        assert!(
+            !id.contains("remove_entr")
+                && !id.contains("restore")
+                && !id.contains("journal.remove"),
+            "{id} could remove or restore a journal entry"
         );
     }
     let r = s.execute(

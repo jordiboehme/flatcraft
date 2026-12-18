@@ -1454,6 +1454,27 @@ impl Session {
         self.materials.revision += 1;
     }
 
+    /// Removes the cut log entries `ids` from the journal: one line each,
+    /// in one write. Their results leave what the log gives with them, and
+    /// a restore ([`Session::restore_cut_entries`]) brings both back. Only
+    /// the person does this, in the window: no registry command reaches
+    /// it.
+    pub fn remove_cut_entries(&mut self, ids: &[String]) -> std::io::Result<()> {
+        let written = crate::cutlog::append_entries_removed(&self.config_dir, ids);
+        // Also after a failed write: a part of it may be on disk.
+        self.note_result_lines();
+        written
+    }
+
+    /// Puts the removed cut log entries `ids` back, with their results.
+    /// Only the person does this, in the window: no registry command
+    /// reaches it.
+    pub fn restore_cut_entries(&mut self, ids: &[String]) -> std::io::Result<()> {
+        let written = crate::cutlog::append_entries_restored(&self.config_dir, ids);
+        self.note_result_lines();
+        written
+    }
+
     /// The newest send to the simulator this session finished: a window
     /// watches it to play a send it did not start itself (an agent's).
     pub fn last_simulator_send(&self) -> Option<SimulatorSendNote> {
