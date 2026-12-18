@@ -1,4 +1,4 @@
-//! FlatCraft device crate: plotter profiles, GPGL emitter,
+//! FlatCraft device crate: plotter profiles, GPGL emitter, HPGL check,
 //! byte log and transports.
 
 pub mod bytelog;
@@ -8,6 +8,7 @@ pub mod driver;
 pub use flatcraft_core::fsio;
 pub mod gpgl;
 pub mod hpgl;
+pub mod job;
 pub mod link;
 pub mod presets;
 pub mod profile;

@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use super::{Checkpoint, RunControl, SendReport, Transport, TransportError};
+use super::{Checkpoint, HPGL_NOT_OVER_USB, RunControl, SendReport, Transport, TransportError};
 use crate::bytelog::{ByteLog, Dir};
 use crate::driver::{
     DRAIN, DRAIN_READS_MAX, Driver, DriverConfig, Refusal, STATUS_ANSWER, STILL_SENDING, Step,
@@ -19,6 +19,7 @@ use crate::driver::{
 };
 use crate::gpgl::CheckedJob;
 use crate::link::{Drained, Link, LinkError, WRITE_TIMEOUT, drain, read_reply};
+use crate::profile::JobLanguage;
 
 /// The status question: `ESC 0x05`, always one write of these two bytes.
 const STATUS_QUESTION: &[u8] = &[0x1b, 0x05];
@@ -59,12 +60,20 @@ impl Transport for MachineTransport {
         log: &mut ByteLog,
         ctl: &mut dyn RunControl,
     ) -> Result<SendReport, TransportError> {
+        // The one place that decides which language goes over USB, before
+        // any call on the link.
+        let dialect = match job.language() {
+            JobLanguage::Gpgl(d) => d,
+            JobLanguage::Hpgl(_) => {
+                return Err(TransportError::Refused(HPGL_NOT_OVER_USB.into()));
+            }
+        };
         let info = self.link.info();
         let cfg = DriverConfig {
             can_read: info.can_read,
             max_write: info.max_write,
         };
-        let mut driver = gpgl_driver(job, cfg);
+        let mut driver = gpgl_driver(job, dialect, cfg);
         drive(
             driver.as_mut(),
             self.link.as_mut(),

@@ -525,9 +525,11 @@ impl Driver for GpglDriver {
     }
 }
 
-/// A driver for one checked GPGL job (driving.md).
-pub fn gpgl_driver(job: &CheckedJob, cfg: DriverConfig) -> Box<dyn Driver> {
-    Box::new(GpglDriver::new(&job.bytes, job.dialect(), cfg))
+/// A driver for one checked GPGL job (driving.md). `dialect` is the one the
+/// job was checked for: the caller takes it from `JobLanguage::Gpgl`, so this
+/// driver never sees an HPGL job.
+pub fn gpgl_driver(job: &CheckedJob, dialect: GpglDialect, cfg: DriverConfig) -> Box<dyn Driver> {
+    Box::new(GpglDriver::new(&job.bytes, dialect, cfg))
 }
 
 #[cfg(test)]
@@ -537,6 +539,7 @@ mod tests {
     use super::*;
     use crate::driver::{END_POLL, END_SILENT, EndWatch, NOT_READY_BUSY, NOT_READY_PAUSED};
     use crate::gpgl::EmittedJob;
+    use crate::profile::JobLanguage;
 
     const C12_HEAD: &str = "\x1b\x04!5\x03FX10\x03FC18\x03FY1\x03FN0\x03TB50,0\x03\\0,0\x03Z6096,6096\x03L0\x03FE0,0\x03FF0,0,0\x03M200,200\x03";
     const C3_HEAD: &str = "\x1b\x04TG1\x03FN0\x03TB50,0\x03\\0,0\x03Z6604,6096\x03J1\x03!5,1\x03FX10,1\x03FE0,1\x03FF0,0,1\x03FF0,0,1\x03FC0,1,1\x03FC18,1,1\x03L0\x03M200,200\x03";
@@ -554,9 +557,17 @@ mod tests {
             bytes,
             listing: vec![],
             collapsed: vec![],
-            dialect,
+            language: JobLanguage::Gpgl(dialect),
         })
         .unwrap()
+    }
+
+    /// [`gpgl_driver`] with the dialect the job was checked for.
+    fn checked_driver(job: &CheckedJob, cfg: DriverConfig) -> Box<dyn Driver> {
+        let JobLanguage::Gpgl(dialect) = job.language() else {
+            panic!("not a GPGL job: {:?}", job.language());
+        };
+        gpgl_driver(job, dialect, cfg)
     }
 
     fn driver(
@@ -565,7 +576,7 @@ mod tests {
         can_read: bool,
         max_write: usize,
     ) -> Box<dyn Driver> {
-        gpgl_driver(
+        checked_driver(
             &job(dialect, cuts),
             DriverConfig {
                 can_read,
@@ -787,7 +798,7 @@ mod tests {
             (" 2", Some(Refusal::NotReady(NOT_READY.into()))),
             ("", Some(Refusal::NotReady(NOT_READY.into()))),
         ] {
-            let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+            let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
             assert_eq!(d.next(), Step::AskStatus);
             d.reply(text);
             match want {
@@ -799,12 +810,12 @@ mod tests {
 
     #[test]
     fn pre_send_errors() {
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.next();
         d.link_failed(&LinkError::Timeout);
         assert_eq!(d.next(), Step::Refused(Refusal::NoAnswer));
 
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.next();
         d.link_failed(&LinkError::Gone);
         assert_eq!(d.next(), failed(&LinkError::Gone.to_string()));
@@ -813,7 +824,7 @@ mod tests {
 
     #[test]
     fn a_timeout_on_a_write_is_a_failure_not_no_answer() {
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.next();
         d.reply("0");
         assert!(matches!(d.next(), Step::Write(_)));
@@ -824,7 +835,7 @@ mod tests {
     #[test]
     fn a_link_error_in_the_end_wait_is_done_unconfirmed() {
         // R12: the whole job is written, so the outcome is Done.
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.next();
         d.reply("0");
         d.next();
@@ -837,7 +848,7 @@ mod tests {
 
     #[test]
     fn a_failed_write_with_home_is_a_failure_that_needs_a_reset() {
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.next();
         d.reply("0");
         assert!(matches!(d.next(), Step::Write(_)));
@@ -848,7 +859,7 @@ mod tests {
 
     #[test]
     fn a_stop_in_the_end_wait_is_done_unconfirmed() {
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.next();
         d.reply("0");
         d.next();
@@ -858,7 +869,7 @@ mod tests {
         assert!(!d.needs_reset());
 
         // Also after a few unanswered questions.
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.next();
         d.reply("0");
         d.next();
@@ -879,7 +890,7 @@ mod tests {
         d.link_failed(&LinkError::Gone);
         assert_eq!(d.next(), Step::Done);
 
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.next();
         d.reply("2");
         d.stop();
@@ -889,7 +900,7 @@ mod tests {
 
     #[test]
     fn a_stop_after_the_ready_following_home_keeps_done() {
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.next();
         d.reply("0");
         d.next();
@@ -914,7 +925,7 @@ mod tests {
     fn a_stop_during_the_write_with_home_that_then_fails_is_a_failure() {
         // The loop delivers Stop while the write with H is still open, then the
         // write fails: the failure wins, the machine needs a reset.
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.next();
         d.reply("0");
         assert!(matches!(d.next(), Step::Write(_)));
@@ -935,7 +946,7 @@ mod tests {
         assert_eq!(d.next(), Step::Refused(Refusal::Stopped));
         assert!(d.needs_reset());
         // The write with H went out: Done.
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.next();
         d.reply("0");
         assert!(matches!(d.next(), Step::Write(_)));
@@ -947,20 +958,20 @@ mod tests {
     #[test]
     fn a_stop_during_a_status_question_waits_for_its_outcome() {
         // A failed question write wins over the held stop.
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         assert_eq!(d.next(), Step::AskStatus);
         d.stop();
         d.link_failed(&LinkError::MaybePartial("x".into()));
         assert!(matches!(d.next(), Step::Refused(Refusal::Failed(_))));
         assert!(d.needs_reset());
         // An answer that ends the run wins too.
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.next();
         d.stop();
         d.reply("2");
         assert_eq!(d.next(), Step::Refused(Refusal::NoMedia));
         // A ready answer: the held stop ends the run, nothing of the job sent.
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.next();
         d.stop();
         d.reply("0");
@@ -983,10 +994,10 @@ mod tests {
                 bytes: format!("{head}{long_d}H\x03").into_bytes(),
                 listing: vec![],
                 collapsed: vec![],
-                dialect,
+                language: JobLanguage::Gpgl(dialect),
             })
             .unwrap();
-            let mut d = gpgl_driver(&j, reads());
+            let mut d = checked_driver(&j, reads());
             assert_eq!(d.next(), failed(COMMAND_TOO_LONG), "{dialect:?}");
             assert_eq!(d.bytes_out(), 0);
             assert!(!d.needs_reset());
@@ -997,7 +1008,7 @@ mod tests {
     fn a_held_stop_wins_over_a_loop_error() {
         // Stop comes while the pre-send question is open, then the loop asks for
         // a step without giving the answer: Stopped, not the loop error.
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         assert_eq!(d.next(), Step::AskStatus);
         d.stop();
         assert_eq!(d.next(), Step::Refused(Refusal::Stopped));
@@ -1018,7 +1029,7 @@ mod tests {
     #[test]
     fn a_loop_error_in_the_wait_after_home_is_done() {
         // driving.md section 8: a next() while the end question is open is Done (R12).
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.next();
         d.reply("0");
         assert!(matches!(d.next(), Step::Write(_)));
@@ -1033,21 +1044,21 @@ mod tests {
     fn needs_reset_follows_r11() {
         // Refusals before any byte of the job, and no failed write: no reset.
         for text in ["2", "1", "    0"] {
-            let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+            let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
             d.next();
             d.reply(text);
             d.next();
             assert!(!d.needs_reset(), "{text:?}");
             assert!(!d.needs_eject(), "{text:?}");
         }
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.next();
         d.link_failed(&LinkError::Timeout);
         assert_eq!(d.next(), Step::Refused(Refusal::NoAnswer));
         assert!(!d.needs_reset());
         assert!(!d.needs_eject());
         // A stop before any job byte: no reset.
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.stop();
         assert!(!d.needs_reset());
         assert!(!d.needs_eject());
@@ -1057,7 +1068,7 @@ mod tests {
             LinkError::Busy("x".into()),
             LinkError::Denied("x".into()),
         ] {
-            let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+            let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
             d.next();
             d.link_failed(&e);
             assert!(matches!(d.next(), Step::Refused(Refusal::Failed(_))));
@@ -1067,7 +1078,7 @@ mod tests {
         }
         // A part of the pre-send question may be in the plotter: reset, no job byte.
         for e in [LinkError::MaybePartial("x".into()), LinkError::Gone] {
-            let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+            let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
             d.next();
             d.link_failed(&e);
             d.next();
@@ -1108,14 +1119,14 @@ mod tests {
 
     #[test]
     fn a_reply_without_a_question_is_ignored() {
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         d.reply("0");
         assert_eq!(d.next(), Step::AskStatus);
     }
 
     #[test]
     fn a_step_asked_while_a_question_is_open_is_a_loop_error() {
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         assert_eq!(d.next(), Step::AskStatus);
         assert_eq!(d.next(), failed(LOOP_ERROR));
         assert_eq!(d.next(), failed(LOOP_ERROR));
@@ -1124,7 +1135,7 @@ mod tests {
     #[test]
     fn progress_counts_job_bytes_only() {
         let j = job(GpglDialect::Cameo12, 10);
-        let mut d = gpgl_driver(
+        let mut d = checked_driver(
             &j,
             DriverConfig {
                 can_read: true,
@@ -1150,7 +1161,7 @@ mod tests {
     /// A Cameo12 job of one write: the pre-send `0`, then `answers` to the
     /// questions of the watch after H (`None` is no answer).
     fn watch(answers: &[Option<&'static str>]) -> (Box<dyn Driver>, Step, Run) {
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         let answers = answers.to_vec();
         let (end, run) = drive(d.as_mut(), |q| {
             if q == 1 {
@@ -1167,7 +1178,7 @@ mod tests {
     /// The pre-send `0` and the write with H: the next step is the first
     /// question of the watch.
     fn at_the_watch() -> Box<dyn Driver> {
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         assert_eq!(d.next(), Step::AskStatus);
         d.reply("0");
         assert!(matches!(d.next(), Step::Write(_)));
@@ -1247,7 +1258,7 @@ mod tests {
 
     #[test]
     fn end_watch_follows_the_plotter() {
-        let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+        let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
         assert_eq!(d.end_watch(), None);
         assert_eq!(d.next(), Step::AskStatus);
         d.reply("0");
@@ -1352,7 +1363,7 @@ mod tests {
             ("4", NOT_READY),
             ("    0", NOT_READY),
         ] {
-            let mut d = gpgl_driver(&job(GpglDialect::Cameo12, 1), reads());
+            let mut d = checked_driver(&job(GpglDialect::Cameo12, 1), reads());
             assert_eq!(d.next(), Step::AskStatus);
             d.reply(text);
             assert_eq!(
@@ -1365,7 +1376,7 @@ mod tests {
         // Cameo3+ and Cameo4+ keep the text of version 1.
         for dialect in [GpglDialect::Cameo3Plus, GpglDialect::Cameo4Plus] {
             for text in ["1", "3"] {
-                let mut d = gpgl_driver(&job(dialect, 1), reads());
+                let mut d = checked_driver(&job(dialect, 1), reads());
                 assert_eq!(d.next(), Step::AskStatus);
                 d.reply(text);
                 assert_eq!(d.next(), Step::Refused(Refusal::NotReady(NOT_READY.into())));
@@ -1503,7 +1514,7 @@ mod tests {
         ) {
             let j = job(dialect, cuts);
             let cfg = DriverConfig { can_read, max_write };
-            let mut d = gpgl_driver(&j, cfg);
+            let mut d = checked_driver(&j, cfg);
             let (writes, ended) = steps(d.as_mut(), stop_at, busy_every);
             let sent: Vec<u8> = writes.concat();
             prop_assert!(j.bytes.starts_with(&sent));
@@ -1518,7 +1529,7 @@ mod tests {
                     // stop gives Stopped, unless a call had already decided that
                     // end: then the first end wins (driving.md section 8). The
                     // exact cases are unit tests above.
-                    let mut twin = gpgl_driver(&j, cfg);
+                    let mut twin = checked_driver(&j, cfg);
                     steps(twin.as_mut(), stop_at, busy_every);
                     let peek = twin.next();
                     d.stop();
@@ -1565,7 +1576,7 @@ mod tests {
             can_read in any::<bool>(),
         ) {
             let j = job(dialect, cuts);
-            let mut d = gpgl_driver(&j, DriverConfig { can_read, max_write });
+            let mut d = checked_driver(&j, DriverConfig { can_read, max_write });
             let mut calls = 0;
             let mut failed_on = None;
             let mut failed_any = false;

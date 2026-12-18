@@ -2,47 +2,14 @@
 //!
 //! Every check runs before any byte is built, so an error never leaves partial output.
 
-use kurbo::Point;
-
 use super::command::{FC_RANGE, MAT_CODES, MAX_DRAW_POINTS, force_range, speed_range};
 use super::decode::render_raw;
 use super::quantize::to_device_f64;
 use super::{DevPoint, EmitError, GpglCommand, Tb50Mode};
-use crate::profile::{GpglDialect, KnifeCompensation, Media, MediaKind, PlotterProfile, Protocol};
-
-/// One path to cut, in app millimetres (origin = the 0,0 of the grid printed on the mat).
-#[derive(Debug, Clone, PartialEq)]
-pub struct EmitPath {
-    pub points: Vec<Point>,
-    /// Shown in the listing, for example "object 3 'star', path 2, pass 1".
-    pub note: String,
-}
-
-/// What the points of the paths are, so the emitter can refuse to compensate
-/// the blade offset twice (gpgl.md section 9).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum GeometryKind {
-    /// The blade tip's own path. Needs a firmware or "none" profile: the
-    /// firmware (or nobody) handles the offset.
-    Tip,
-    /// The knife holder's axis path, already compensated by FlatCraft for a
-    /// blade that trails by `offset_mm`. Needs a host profile with that offset.
-    HostAxis { offset_mm: f64 },
-    /// A host calibration pattern (an offset test series): compensated with
-    /// several offsets on purpose. Needs a host profile.
-    HostCalibration,
-}
-
-impl GeometryKind {
-    /// The words for an error message.
-    pub fn describe(self) -> &'static str {
-        match self {
-            GeometryKind::Tip => "plain tip paths",
-            GeometryKind::HostAxis { .. } => "host-compensated paths",
-            GeometryKind::HostCalibration => "a host calibration pattern",
-        }
-    }
-}
+use crate::job::{EmitPath, EmittedJob, GeometryKind, ListingLine};
+use crate::profile::{
+    GpglDialect, JobLanguage, KnifeCompensation, Media, MediaKind, PlotterProfile, Protocol,
+};
 
 /// Checks that `geometry` fits the knife compensation of the profile, and the
 /// host values. Returns the FC value to send.
@@ -80,25 +47,6 @@ pub struct CutSettings {
     pub speed: u8,
     pub force: u8,
     pub track_enhancing: bool,
-}
-
-/// One command of the job in readable form: ESC shown as `<ESC>`, no ETX.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ListingLine {
-    pub command: String,
-    pub note: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EmittedJob {
-    pub bytes: Vec<u8>,
-    pub listing: Vec<ListingLine>,
-    /// The indexes into the given paths of the paths that were left out,
-    /// in order: paths with fewer than 2 points, and paths whose points all
-    /// round to one device point (gpgl.md section 9).
-    pub collapsed: Vec<usize>,
-    /// The dialect the bytes were written for; the safety check uses its allowlist.
-    pub dialect: GpglDialect,
 }
 
 /// Checks `value` against both the profile range and the protocol range. The profile can only
@@ -399,6 +347,6 @@ pub fn emit_job(
         bytes,
         listing,
         collapsed,
-        dialect,
+        language: JobLanguage::Gpgl(dialect),
     })
 }

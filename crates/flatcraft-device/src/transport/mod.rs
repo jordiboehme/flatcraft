@@ -16,6 +16,11 @@ pub use file::FileTransport;
 pub use machine::MachineTransport;
 pub use test_machine::{Clock, RealClock, TestTransport};
 
+/// Why a plotter connection does not take an HPGL job: FlatCraft writes HPGL
+/// to files only, for now.
+pub const HPGL_NOT_OVER_USB: &str =
+    "HPGL is written to a file. FlatCraft does not send HPGL to a plotter yet.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendReport {
     /// Files written, if the transport writes files.
@@ -125,7 +130,7 @@ pub trait Transport {
     ) -> Result<SendReport, TransportError>;
 }
 
-/// Splits checked job bytes into commands: `ESC` plus one byte, or the bytes
+/// Splits checked GPGL job bytes into commands: `ESC` plus one byte, or the bytes
 /// up to and including ETX. Trailing bytes without ETX form a last piece.
 pub fn split_commands(bytes: &[u8]) -> Vec<&[u8]> {
     const ESC: u8 = 0x1b;

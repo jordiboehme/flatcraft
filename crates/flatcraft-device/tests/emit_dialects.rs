@@ -85,7 +85,7 @@ fn cameo3plus_job_bytes_match_section_10() {
         text(&job),
         "\x1b\x04TG1\x03FN0\x03TB50,0\x03\\0,0\x03Z6604,6096\x03J1\x03!5,1\x03FX10,1\x03FE0,1\x03FF0,0,1\x03FF0,0,1\x03FC0,1,1\x03FC18,1,1\x03L0\x03M200,200\x03D200,600,600,600,600,200,200,200\x03H\x03"
     );
-    assert_eq!(job.dialect, GpglDialect::Cameo3Plus);
+    assert_eq!(job.language, JobLanguage::Gpgl(GpglDialect::Cameo3Plus));
     assert_eq!(job.listing.len(), 18);
     CheckedJob::check(job).unwrap();
 }
@@ -99,7 +99,7 @@ fn cameo4plus_job_bytes_match_section_10() {
         text(&job),
         "\x1b\x04TG1\x03FN0\x03TB50,0\x03\\0,0\x03Z6604,6096\x03J1\x03FX10,1\x03TJ0\x03!5,1\x03FC0,1,1\x03FE0,1\x03FF0,0,1\x03FF0,0,1\x03FX10,1\x03TJ3\x03FC18,1,1\x03L0\x03M200,200\x03D200,600,600,600,600,200,200,200\x03H\x03"
     );
-    assert_eq!(job.dialect, GpglDialect::Cameo4Plus);
+    assert_eq!(job.language, JobLanguage::Gpgl(GpglDialect::Cameo4Plus));
     assert_eq!(job.listing.len(), 21);
     CheckedJob::check(job).unwrap();
 }

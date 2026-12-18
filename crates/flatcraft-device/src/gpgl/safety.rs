@@ -29,12 +29,11 @@
 //! `TJ3`. `FY1` (an AutoBlade reset there) and the Cameo12 forms are not on it.
 //!
 //! [`check_safe`] also requires the raw bytes to end with exactly `H` + ETX. A
-//! [`CheckedJob`] is a job that passed it; transports take only that.
+//! [`CheckedJob`](crate::job::CheckedJob) is a job that passed it; transports take only that.
 //! [`check_safe_fragment`] uses the same allowlist without that rule.
 
 use super::command::{ACCELERATIONS, FC_RANGE, MAT_CODES, force_range, speed_range};
 use super::decode::{render_raw, tb_code};
-use super::emit::EmittedJob;
 use crate::profile::GpglDialect;
 
 const ESC: u8 = 0x1b;
@@ -243,41 +242,6 @@ pub fn check_safe_for(bytes: &[u8], dialect: GpglDialect) -> Result<(), SafetyEr
         return Err(SafetyError::NotTerminated);
     }
     Ok(())
-}
-
-/// A job that passed [`check_safe`]. [`CheckedJob::check`] is the only way
-/// to build one, and [`crate::transport::Transport::send_job`] takes only
-/// this type, so no transport can skip the safety check.
-///
-/// ```compile_fail
-/// use flatcraft_device::gpgl::{CheckedJob, EmittedJob};
-/// use flatcraft_device::GpglDialect;
-/// let job = EmittedJob { bytes: b"FB1\x03H\x03".to_vec(), listing: vec![], collapsed: vec![], dialect: GpglDialect::Cameo12 };
-/// let _ = CheckedJob(job);
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CheckedJob(EmittedJob);
-
-impl CheckedJob {
-    /// Runs [`check_safe_for`] on the job's bytes with the job's dialect.
-    pub fn check(job: EmittedJob) -> Result<Self, SafetyError> {
-        check_safe_for(&job.bytes, job.dialect)?;
-        Ok(Self(job))
-    }
-
-    /// The dialect the job was checked for.
-    pub fn dialect(&self) -> GpglDialect {
-        self.0.dialect
-    }
-}
-
-/// Read access only: the bytes cannot change after the check.
-impl std::ops::Deref for CheckedJob {
-    type Target = EmittedJob;
-
-    fn deref(&self) -> &EmittedJob {
-        &self.0
-    }
 }
 
 /// Like [`check_safe`] but without the `H` rule, for short sequences such as a status query.

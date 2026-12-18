@@ -1,0 +1,127 @@
+//! Jobs in any plotter language: the paths to cut, the emitted bytes and the
+//! checked job that transports take.
+
+use kurbo::Point;
+
+use crate::gpgl::SafetyError;
+use crate::profile::JobLanguage;
+
+/// One path to cut, in app millimetres (origin = the 0,0 of the grid printed on the mat).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmitPath {
+    pub points: Vec<Point>,
+    /// Shown in the listing, for example "object 3 'star', path 2, pass 1".
+    pub note: String,
+}
+
+/// What the points of the paths are, so the emitter can refuse to compensate
+/// the blade offset twice (gpgl.md section 9).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GeometryKind {
+    /// The blade tip's own path. Needs a firmware or "none" profile: the
+    /// firmware (or nobody) handles the offset.
+    Tip,
+    /// The knife holder's axis path, already compensated by FlatCraft for a
+    /// blade that trails by `offset_mm`. Needs a host profile with that offset.
+    HostAxis { offset_mm: f64 },
+    /// A host calibration pattern (an offset test series): compensated with
+    /// several offsets on purpose. Needs a host profile.
+    HostCalibration,
+}
+
+impl GeometryKind {
+    /// The words for an error message.
+    pub fn describe(self) -> &'static str {
+        match self {
+            GeometryKind::Tip => "plain tip paths",
+            GeometryKind::HostAxis { .. } => "host-compensated paths",
+            GeometryKind::HostCalibration => "a host calibration pattern",
+        }
+    }
+}
+
+/// One command of the job in readable form: ESC shown as `<ESC>`, no ETX.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListingLine {
+    pub command: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmittedJob {
+    pub bytes: Vec<u8>,
+    pub listing: Vec<ListingLine>,
+    /// The indexes into the given paths of the paths that were left out,
+    /// in order: paths with fewer than 2 points, and paths whose points all
+    /// round to one device point (gpgl.md section 9).
+    pub collapsed: Vec<usize>,
+    /// The language (and its dialect or variant) the bytes were written in;
+    /// the safety check uses its allowlist.
+    pub language: JobLanguage,
+}
+
+/// A job that passed the safety check of its language. [`CheckedJob::check`]
+/// is the only way to build one, and [`crate::transport::Transport::send_job`]
+/// takes only this type, so no transport can skip the safety check.
+///
+/// ```compile_fail
+/// use flatcraft_device::gpgl::{CheckedJob, EmittedJob};
+/// use flatcraft_device::{GpglDialect, JobLanguage};
+/// let job = EmittedJob { bytes: b"FB1\x03H\x03".to_vec(), listing: vec![], collapsed: vec![], language: JobLanguage::Gpgl(GpglDialect::Cameo12) };
+/// let _ = CheckedJob(job);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedJob(EmittedJob);
+
+impl CheckedJob {
+    /// Runs the check of the job's language on its bytes:
+    /// [`crate::gpgl::check_safe_for`] for GPGL, [`crate::hpgl::check_safe`] for HPGL.
+    pub fn check(job: EmittedJob) -> Result<Self, SafetyError> {
+        match job.language {
+            JobLanguage::Gpgl(d) => crate::gpgl::check_safe_for(&job.bytes, d)?,
+            JobLanguage::Hpgl(v) => crate::hpgl::check_safe(&job.bytes, v)?,
+        }
+        Ok(Self(job))
+    }
+
+    /// The language the job was checked for.
+    pub fn language(&self) -> JobLanguage {
+        self.0.language
+    }
+}
+
+/// Read access only: the bytes cannot change after the check.
+impl std::ops::Deref for CheckedJob {
+    type Target = EmittedJob;
+
+    fn deref(&self) -> &EmittedJob {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::{GpglDialect, HpglVariant};
+
+    fn job(bytes: &[u8], language: JobLanguage) -> EmittedJob {
+        EmittedJob {
+            bytes: bytes.to_vec(),
+            listing: vec![],
+            collapsed: vec![],
+            language,
+        }
+    }
+
+    #[test]
+    fn check_uses_the_rules_of_the_language() {
+        let hpgl = JobLanguage::Hpgl(HpglVariant::Plain);
+        let gpgl = JobLanguage::Gpgl(GpglDialect::Cameo12);
+        let h = CheckedJob::check(job(b"IN;PU0,0; ", hpgl)).unwrap();
+        assert_eq!(h.language(), hpgl);
+        assert!(CheckedJob::check(job(b"IN;PU0,0; ", gpgl)).is_err());
+        let g = CheckedJob::check(job(b"\x1b\x04H\x03", gpgl)).unwrap();
+        assert_eq!(g.language(), gpgl);
+        assert!(CheckedJob::check(job(b"\x1b\x04H\x03", hpgl)).is_err());
+    }
+}

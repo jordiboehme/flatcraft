@@ -25,6 +25,7 @@ use flatcraft_core::fsio::Dir as Folder;
 use super::{RunControl, SendReport, Transport, TransportError, split_commands};
 use crate::bytelog::{ByteLog, Dir};
 use crate::gpgl::{CheckedJob, ListingLine};
+use crate::profile::JobLanguage;
 
 /// Highest suffix tried before giving up.
 const MAX_SUFFIX: u32 = 10_000;
@@ -227,7 +228,10 @@ impl Transport for FileTransport {
             )));
         }
 
-        let commands = split_commands(&job.bytes);
+        let commands = match job.language() {
+            JobLanguage::Gpgl(_) => split_commands(&job.bytes),
+            JobLanguage::Hpgl(_) => crate::hpgl::split_commands(&job.bytes),
+        };
         let mut job_log = ByteLog::new();
         for c in &commands {
             job_log.push(Dir::Out, c);
@@ -264,7 +268,7 @@ impl Transport for FileTransport {
     }
 }
 
-/// The listing as the `.gpgl.txt` file has it: one `<command>\t# <note>`
+/// The listing as the `<name>.<ext>.txt` file has it: one `<command>\t# <note>`
 /// line per entry. A note that holds a line break is put on one line.
 pub fn listing_text(lines: &[ListingLine]) -> String {
     let mut out = String::new();

@@ -9,7 +9,8 @@ mod meaning;
 pub mod quantize;
 pub mod safety;
 
+pub use crate::job::{CheckedJob, EmitPath, EmittedJob, GeometryKind, ListingLine};
 pub use command::{DevPoint, EmitError, GpglCommand, Tb50Mode};
 pub use decode::{DecodedCommand, decode};
-pub use emit::{CutSettings, EmitPath, EmittedJob, GeometryKind, ListingLine, emit_job};
-pub use safety::{CheckedJob, SafetyError, check_safe, check_safe_for, check_safe_fragment};
+pub use emit::{CutSettings, emit_job};
+pub use safety::{SafetyError, check_safe, check_safe_for, check_safe_fragment};

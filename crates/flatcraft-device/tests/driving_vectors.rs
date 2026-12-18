@@ -5,7 +5,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use flatcraft_device::GpglDialect;
 use flatcraft_device::driver::{
     CONTRACT_VERSION, DRAIN, DRAIN_READS_MAX, Driver, DriverConfig, Refusal, STATUS_ANSWER,
     STILL_SENDING, Step, gpgl_driver,
@@ -13,6 +12,7 @@ use flatcraft_device::driver::{
 use flatcraft_device::gpgl::{CheckedJob, EmittedJob};
 use flatcraft_device::link::fake::{FakeEvent, FakeLog, FakePlotter};
 use flatcraft_device::link::{Drained, Link, LinkError, drain, read_reply};
+use flatcraft_device::{GpglDialect, JobLanguage};
 use serde_json::Value;
 
 const STATUS_QUESTION: &[u8] = b"\x1b\x05";
@@ -318,7 +318,7 @@ fn check_vector(file: &Path) -> bool {
         bytes: job_bytes.clone(),
         listing: vec![],
         collapsed: vec![],
-        dialect,
+        language: JobLanguage::Gpgl(dialect),
     })
     .unwrap_or_else(|e| panic!("{label}: the job fails the safety check: {e:?}"));
     let Script {
@@ -333,6 +333,7 @@ fn check_vector(file: &Path) -> bool {
     let mut fake = fake.with_max_write(max_write).with_can_read(can_read);
     let mut driver = gpgl_driver(
         &job,
+        dialect,
         DriverConfig {
             can_read,
             max_write,

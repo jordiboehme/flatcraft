@@ -9,10 +9,12 @@ use flatcraft_device::driver::{END_POLL, EndWatch};
 use flatcraft_device::gpgl::{CheckedJob, EmittedJob};
 use flatcraft_device::link::fake::{FakeEvent, FakeLog, FakePlotter};
 use flatcraft_device::link::{Link, LinkError, LinkInfo};
+use flatcraft_device::transport::HPGL_NOT_OVER_USB;
 use flatcraft_device::transport::MachineTransport;
 use flatcraft_device::transport::machine::WAIT_SLICE;
 use flatcraft_device::{
-    ByteLog, Checkpoint, Dir, GpglDialect, RunControl, Transport, TransportError,
+    ByteLog, Checkpoint, Dir, GpglDialect, HpglVariant, JobLanguage, RunControl, Transport,
+    TransportError,
 };
 
 const ESC_ENQ: &[u8] = &[0x1b, 0x05];
@@ -27,7 +29,7 @@ fn checked(bytes: Vec<u8>, dialect: GpglDialect) -> CheckedJob {
         bytes,
         listing: vec![],
         collapsed: vec![],
-        dialect,
+        language: JobLanguage::Gpgl(dialect),
     })
     .unwrap()
 }
@@ -1053,4 +1055,28 @@ fn a_busy_later_write_on_cameo12_asks_for_eject() {
         "{e}"
     );
     assert_eq!(r.log.writes().len(), 2, "nothing after the busy write");
+}
+
+#[test]
+fn machine_transport_refuses_an_hpgl_job_before_any_byte() {
+    let job = CheckedJob::check(EmittedJob {
+        bytes: b"IN;PU;PA0,0;PD;PA40,0;PU0,0; ".to_vec(),
+        listing: vec![],
+        collapsed: vec![],
+        language: JobLanguage::Hpgl(HpglVariant::Plain),
+    })
+    .unwrap();
+    let mut r = fake(vec![FakeEvent::status("0"), FakeEvent::status("0")]);
+    let mut log = ByteLog::new();
+    let mut ctl = Ctl::default();
+    let e = send(&mut r, &job, &mut log, &mut ctl).unwrap_err();
+    assert_eq!(e, TransportError::Refused(HPGL_NOT_OVER_USB.into()));
+    assert!(r.log.writes().is_empty(), "no byte reached the plotter");
+    assert!(
+        r.calls.lock().unwrap().is_empty(),
+        "no call on the link at all"
+    );
+    assert!(log.is_empty(), "nothing in the byte log");
+    assert_eq!(ctl.checkpoints, 0);
+    assert!(ctl.progress.is_empty());
 }
