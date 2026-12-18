@@ -709,7 +709,7 @@ fn row_ui(
         cell(ui, WHEN_W, |ui| {
             let when = match (&row.live, u64::try_from(row.at)) {
                 (Some(_), _) => NOW.to_string(),
-                (None, Ok(then)) => super::home::ago(now, then),
+                (None, Ok(then)) => super::home::ago_title(now, then),
                 (None, Err(_)) => String::new(),
             };
             text(ui, RichText::new(when).color(t.text_dim));

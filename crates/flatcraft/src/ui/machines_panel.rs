@@ -1502,8 +1502,27 @@ pub fn indicator(ui: &mut Ui, t: &Tokens, counts: Counts) -> egui::Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{Plug, Status, idle_status};
+    use super::{Plug, Status, ago, connected, idle_status};
     use flatcraft_engine::machines::{EjectReason, MarkKind};
+
+    #[test]
+    fn last_used_reads_in_lower_case() {
+        let now_s = 1_800_000_000_i64;
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now_s as u64);
+        let at = |back: i64| {
+            jiff::Timestamp::from_second(now_s - back)
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            connected(ago(&at(10), now).as_deref()),
+            "Connected, last used just now"
+        );
+        assert_eq!(
+            connected(ago(&at(90_000), now).as_deref()),
+            "Connected, last used yesterday"
+        );
+    }
 
     #[test]
     fn an_eject_mark_waits_for_the_person() {
