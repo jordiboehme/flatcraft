@@ -5,6 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use flatcraft_device::fsio::Dir;
+
 use crate::commands::project::{SaveParams, begin_save, save_with};
 use crate::jobs::runner::{ONLY_THE_PERSON_SAVES, STARTED_ALREADY};
 use crate::jobs::{FrozenJob, JobId, JobRunner};
@@ -93,16 +95,18 @@ fn stem_of(name: &str) -> &str {
 /// `<folder>/<name>.flatcraft`, or with " 2", " 3"... before the extension when taken.
 /// A trailing ".flatcraft" (any case) in `name` is dropped first; the name is trimmed.
 pub fn free_path(folder: &Path, name: &str) -> PathBuf {
-    let stem = stem_of(name);
-    let taken = |p: &Path| p.symlink_metadata().is_ok();
-    let first = folder.join(format!("{stem}.{EXTENSION}"));
-    if !taken(&first) {
-        return first;
-    }
-    (2u64..)
-        .map(|n| folder.join(format!("{stem} {n}.{EXTENSION}")))
-        .find(|p| !taken(p))
+    file_names(name)
+        .map(|file| folder.join(file))
+        .find(|p| p.symlink_metadata().is_err())
         .expect("a free number")
+}
+
+/// `<name>.flatcraft`, then `<name> 2.flatcraft`, `<name> 3.flatcraft`...
+/// (`name` as [`free_path`] takes it).
+fn file_names(name: &str) -> impl Iterator<Item = String> + '_ {
+    let stem = stem_of(name);
+    std::iter::once(format!("{stem}.{EXTENSION}"))
+        .chain((2u64..).map(move |n| format!("{stem} {n}.{EXTENSION}")))
 }
 
 /// `<stem> <YYYY-MM-DD>`; an old " YYYY-MM-DD" or " YYYY-MM-DD N" at the end of `stem` is replaced.
@@ -175,27 +179,86 @@ pub fn job_offer(job: &FrozenJob, noted: Option<&Path>, live: Option<&DocState>)
 }
 
 /// The file a [`SaveTarget::NewFile`] writes: a good name in a folder that
-/// is there, at the next free number.
-pub(crate) fn new_file(folder: &Path, name: &str) -> Result<PathBuf, CommandError> {
+/// is there, at the next free number, reserved (see [`Reserved`]).
+pub(crate) fn new_file(folder: &Path, name: &str) -> Result<Reserved, CommandError> {
     if let Some(problem) = name_problem(name) {
         return Err(CommandError::Refused(problem.into()));
     }
     if !folder.is_dir() {
         return Err(CommandError::Refused(folder_gone(folder)));
     }
-    Ok(free_path(folder, name))
+    let failed =
+        |e: std::io::Error| CommandError::Failed(format!("cannot write {}: {e}", folder.display()));
+    let dir = folder
+        .canonicalize()
+        .and_then(|real| Dir::open(&real))
+        .map_err(failed)?;
+    for file in file_names(name) {
+        let file = std::ffi::OsString::from(file);
+        match dir.create_new(&file) {
+            Ok(_) => {
+                return Ok(Reserved {
+                    path: folder.join(&file),
+                    dir,
+                    name: file,
+                    keep: false,
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(failed(e)),
+        }
+    }
+    unreachable!("a free number")
 }
 
-/// Clears the save mark of a job ([`JobRunner::end_saving`]) when the
-/// save ends, written, refused, failed or panicked.
+/// A new project file, created empty and exclusively (never over a file,
+/// folder or link of that name) before it is written, so nothing that
+/// appears at the name meanwhile is written over: the save renames its
+/// file onto this one. Removed again when dropped before [`Reserved::keep`]
+/// (the save was refused or failed).
+#[derive(Debug)]
+pub(crate) struct Reserved {
+    dir: Dir,
+    name: std::ffi::OsString,
+    path: PathBuf,
+    keep: bool,
+}
+
+impl Reserved {
+    /// The reserved file, in the folder as it was given.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The file is written: it stays.
+    pub(crate) fn keep(mut self) {
+        self.keep = true;
+    }
+}
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = self.dir.remove_file(&self.name);
+        }
+    }
+}
+
+/// Clears this save's mark of a job ([`JobRunner::end_saving`]) when the
+/// save ends, written, refused, failed or panicked. Armed only once this
+/// save's [`JobRunner::begin_saving`] succeeded, so a refused save never
+/// clears the mark of another save of the job.
 struct Unmark<'a> {
     runner: &'a JobRunner,
     id: JobId,
+    armed: std::cell::Cell<bool>,
 }
 
 impl Drop for Unmark<'_> {
     fn drop(&mut self) {
-        self.runner.end_saving(self.id);
+        if self.armed.get() {
+            self.runner.end_saving(self.id);
+        }
     }
 }
 
@@ -214,9 +277,10 @@ pub fn save_for_job(
     let runner: Arc<JobRunner> =
         Arc::clone(&session.lock().unwrap_or_else(PoisonError::into_inner).jobs);
     // Dropped last: the path is noted on the job before an agent may start it.
-    let _unmark = Unmark {
+    let unmark = Unmark {
         runner: &runner,
         id,
+        armed: std::cell::Cell::new(false),
     };
     let mut chosen = None;
     save_with(session, &mut |s| {
@@ -228,6 +292,7 @@ pub fn save_for_job(
             return Err(CommandError::Refused(ONLY_THE_PERSON_SAVES.into()));
         }
         runner.begin_saving(id)?;
+        unmark.armed.set(true);
         let job = runner
             .frozen(id)
             .ok_or_else(|| CommandError::Refused(STARTED_ALREADY.into()))?;
@@ -241,18 +306,24 @@ pub fn save_for_job(
             }
         }
         let index = index.expect("an offer has a live document");
-        let path = match target {
-            SaveTarget::Over => job
-                .path
-                .clone()
-                .ok_or_else(|| CommandError::Refused(NO_FILE_YET.into()))?,
-            SaveTarget::NewFile { folder, name } => new_file(folder, name)?,
+        let (path, reserved) = match target {
+            SaveTarget::Over => (
+                job.path
+                    .clone()
+                    .ok_or_else(|| CommandError::Refused(NO_FILE_YET.into()))?,
+                None,
+            ),
+            SaveTarget::NewFile { folder, name } => {
+                let reserved = new_file(folder, name)?;
+                (reserved.path().to_path_buf(), Some(reserved))
+            }
         };
         let params = SaveParams {
             path: Some(path.clone()),
             doc_id: Some(s.docs[index].id()),
         };
-        let begun = begin_save(s, params, Origin::User)?;
+        let mut begun = begin_save(s, params, Origin::User)?;
+        begun.reserved = reserved;
         chosen = Some(path);
         Ok(begun)
     })?;

@@ -611,18 +611,25 @@ pub fn queue_window_send_saving(
             only.take().expect("runs once"),
         )?;
         let index = s.doc_index(doc_id).map_err(|_| closed("job.send"))?;
-        let path = match target {
-            SaveTarget::Over => s.docs[index]
-                .path
-                .clone()
-                .ok_or_else(|| CommandError::Refused(NO_FILE_YET.into()))?,
-            SaveTarget::NewFile { folder, name } => new_file(folder, name)?,
+        let (path, reserved) = match target {
+            SaveTarget::Over => (
+                s.docs[index]
+                    .path
+                    .clone()
+                    .ok_or_else(|| CommandError::Refused(NO_FILE_YET.into()))?,
+                None,
+            ),
+            SaveTarget::NewFile { folder, name } => {
+                let reserved = new_file(folder, name)?;
+                (reserved.path().to_path_buf(), Some(reserved))
+            }
         };
         let params = SaveParams {
             path: Some(path.clone()),
             doc_id: Some(doc_id),
         };
-        let begun = begin_save(s, params, Origin::User)?;
+        let mut begun = begin_save(s, params, Origin::User)?;
+        begun.reserved = reserved;
         clicked = Some((click, path));
         Ok(begun)
     })?;

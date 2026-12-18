@@ -650,6 +650,9 @@ pub struct SaveJob {
     /// The cut geometry the thumbnail was drawn from, given to the
     /// document's cache when it was built here (see [`finish_save`]).
     built_cut: std::sync::OnceLock<std::sync::Arc<crate::cutgeom::CutGeometry>>,
+    /// The new file reserved for this save, if any: kept once written,
+    /// removed when the save fails.
+    pub(crate) reserved: Option<crate::save_offer::Reserved>,
 }
 
 /// The first step of a save: checks the target, refreshes the paths of
@@ -702,6 +705,7 @@ pub fn begin_save(s: &mut Session, p: SaveParams, origin: Origin) -> Result<Save
         profiles_revision,
         materials_revision,
         built_cut: std::sync::OnceLock::new(),
+        reserved: None,
     })
 }
 
@@ -746,6 +750,14 @@ pub fn finish_save(
     job: SaveJob,
     written: Result<(), CommandError>,
 ) -> Result<Value, CommandError> {
+    let mut job = job;
+    // Written: the reserved file is the project now. Else it goes when
+    // `job` is dropped.
+    if written.is_ok()
+        && let Some(reserved) = job.reserved.take()
+    {
+        reserved.keep();
+    }
     let st = s.docs.iter_mut().find(|d| d.id() == job.doc_id);
     let unchanged = st.as_ref().is_some_and(|d| d.revision() == job.revision);
     if let Err(e) = written {

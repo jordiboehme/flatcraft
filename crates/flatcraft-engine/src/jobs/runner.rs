@@ -253,9 +253,9 @@ struct Entry {
     /// The file the person saved the job's document to before the job
     /// started ([`JobRunner::note_saved`]).
     saved: Option<PathBuf>,
-    /// The person saves the job's design right now
+    /// How many saves of the job's design run right now
     /// ([`JobRunner::begin_saving`]): no agent starts the job meanwhile.
-    saving: bool,
+    saving: u32,
     /// The machine's folder as read once when the job started
     /// ([`JobRunner::folder_now`]): what its folder check and its write
     /// use, unless the person picked one.
@@ -628,7 +628,7 @@ impl JobRunner {
             go: false,
             picked_folder: None,
             saved: None,
-            saving: false,
+            saving: 0,
             start_folder: None,
             progress: 0.0,
             step: 0,
@@ -809,7 +809,7 @@ impl JobRunner {
             }
             // Read in the hold that lets the job go, so no agent start
             // slips in between the save's check and its mark.
-            if origin == Origin::Agent && e.saving {
+            if origin == Origin::Agent && e.saving > 0 {
                 return Err(CommandError::Refused(SAVE_RUNNING.into()));
             }
             if check.reason == CheckReason::Resume {
@@ -920,14 +920,21 @@ impl JobRunner {
         if !first_check || e.go {
             return Err(CommandError::Refused(STARTED_ALREADY.into()));
         }
-        e.saving = true;
+        e.saving += 1;
         Ok(())
     }
 
-    /// The save [`Self::begin_saving`] marked ended, written or not.
+    /// True while a save [`Self::begin_saving`] marked for job `id` runs.
+    pub fn is_saving(&self, id: JobId) -> bool {
+        self.lock().entry(id).is_some_and(|e| e.saving > 0)
+    }
+
+    /// One save [`Self::begin_saving`] marked ended, written or not. Call
+    /// it once for every `begin_saving` that succeeded, never for one that
+    /// was refused: the mark counts the saves that run.
     pub fn end_saving(&self, id: JobId) {
         if let Some(e) = self.lock().entry(id) {
-            e.saving = false;
+            e.saving = e.saving.saturating_sub(1);
         }
     }
 

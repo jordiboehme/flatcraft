@@ -470,6 +470,13 @@ fn job_offer_follows_the_live_document() {
     let job = b.runner().frozen(id).unwrap();
     assert_eq!(job_offer(&job, None, None), JobOffer::None);
 
+    // No file at the click, then edited.
+    let b = bench();
+    let id = send_to(&b.s, &b.machine("Bench"), Origin::User);
+    b.waiting(id);
+    b.edit();
+    assert_eq!(b.offer(id), JobOffer::Changed);
+
     // Saved, then changed at the click.
     let b = bench();
     let p = saved_and_changed(&b);
@@ -799,4 +806,160 @@ fn an_agents_start_waits_while_the_job_is_saved() {
         u.runner().wait_finished(u.id).unwrap().state,
         JobState::Done
     );
+}
+
+// Boy scout from the Task 3 review.
+
+#[test]
+fn a_new_file_never_replaces_a_file_that_appears_meanwhile() {
+    use std::io::Write;
+    let b = bench();
+    let id = send_to(&b.s, &b.machine("Bench"), Origin::User);
+    b.waiting(id);
+    let want = b.out.path().join("Card.flatcraft");
+    // Another program creates the chosen file while the project is written.
+    let theirs = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&theirs);
+    b.hook(move |p| {
+        let made = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(p)
+            .and_then(|mut f| f.write_all(b"theirs"));
+        *seen.lock().unwrap() = Some(made.map_err(|e| e.kind()));
+    });
+    let saved = save_for_job(
+        &b.s,
+        id,
+        &SaveTarget::NewFile {
+            folder: b.out.path().to_path_buf(),
+            name: "Card".into(),
+        },
+    );
+    assert_eq!(saved, Ok(want.clone()));
+    assert_eq!(
+        theirs.lock().unwrap().take(),
+        Some(Err(std::io::ErrorKind::AlreadyExists)),
+        "the name was free while the project was written"
+    );
+    assert_eq!(loaded_objects(&want), 1);
+}
+
+#[test]
+fn a_failed_new_file_write_leaves_no_file_behind() {
+    let b = bench();
+    let id = send_to(&b.s, &b.machine("Bench"), Origin::User);
+    b.waiting(id);
+    b.hook(|_| panic!("the disk is full"));
+    let r = save_for_job(
+        &b.s,
+        id,
+        &SaveTarget::NewFile {
+            folder: b.out.path().to_path_buf(),
+            name: "Card".into(),
+        },
+    );
+    assert!(matches!(r, Err(CommandError::Failed(_))), "{r:?}");
+    let names: Vec<_> = std::fs::read_dir(b.out.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(names.is_empty(), "{names:?}");
+    assert_eq!(b.live_path(), None);
+}
+
+#[test]
+fn the_save_mark_counts_every_save_of_a_job() {
+    let b = bench();
+    let id = send_to(&b.s, &b.machine("Bench"), Origin::User);
+    b.waiting(id);
+    let r = b.runner();
+    r.begin_saving(id).unwrap();
+    r.begin_saving(id).unwrap();
+    r.end_saving(id);
+    assert!(r.is_saving(id), "one save still runs");
+    r.end_saving(id);
+    assert!(!r.is_saving(id));
+}
+
+#[test]
+fn a_refused_save_never_clears_another_saves_mark() {
+    let b = bench();
+    let id = send_to(&b.s, &b.machine("Bench"), Origin::Agent);
+    b.waiting(id);
+    let r = b.runner();
+    // Another save of the job holds the mark.
+    r.begin_saving(id).unwrap();
+    assert_eq!(
+        save_for_job(&b.s, id, &SaveTarget::Over),
+        Err(CommandError::Refused(ONLY_THE_PERSON_SAVES.into()))
+    );
+    assert!(r.is_saving(id));
+}
+
+#[test]
+fn saved_from_is_cleared_when_the_design_changes_during_the_write() {
+    use std::sync::mpsc::channel;
+    let b = bench();
+    let p = b.out.path().join("Card.flatcraft");
+    b.save(&p);
+    assert!(b.s.lock().unwrap().doc().saved_from.is_some());
+    b.edit();
+    let (entered_tx, entered) = channel::<()>();
+    let (go, go_rx) = channel::<()>();
+    let once = Mutex::new(Some((entered_tx, go_rx)));
+    b.hook(move |_| {
+        if let Some((entered_tx, go_rx)) = once.lock().unwrap().take() {
+            entered_tx.send(()).unwrap();
+            go_rx.recv().unwrap();
+        }
+    });
+    let saved = std::thread::scope(|sc| {
+        let save = sc.spawn(|| {
+            flatcraft_engine::commands::project::save_unlocked(
+                &b.s,
+                json!({ "path": p }),
+                Origin::User,
+            )
+        });
+        entered.recv().unwrap();
+        let edited = b.s.lock().unwrap().execute(
+            "object.import_svg",
+            json!({ "svg": SQUARE, "name": "meanwhile" }),
+            Origin::User,
+        );
+        go.send(()).unwrap();
+        (edited, save.join().unwrap())
+    });
+    saved.0.unwrap();
+    saved.1.unwrap();
+    let g = b.s.lock().unwrap();
+    assert!(g.doc().dirty);
+    assert_eq!(g.doc().saved_from, None);
+}
+
+#[test]
+fn a_failed_file_send_write_queues_nothing() {
+    let b = bench();
+    let dir = b.out.path().join("projects");
+    std::fs::create_dir(&dir).unwrap();
+    let gone = dir.clone();
+    // The folder goes away while the project is written.
+    b.hook(move |_| std::fs::remove_dir_all(&gone).unwrap());
+    let doc_id = b.s.lock().unwrap().doc().id();
+    let r = flatcraft_engine::unlocked::queue_window_send_saving(
+        &b.s,
+        doc_id,
+        flatcraft_engine::machines::SEED_PROFILE,
+        None,
+        None,
+        &SaveTarget::NewFile {
+            folder: dir,
+            name: "Tags".into(),
+        },
+    );
+    assert!(matches!(r, Err(CommandError::Failed(_))), "{r:?}");
+    assert!(b.runner().jobs().is_empty());
+    assert_eq!(b.live_path(), None);
+    assert!(b.live_dirty());
 }
