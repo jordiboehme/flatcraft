@@ -3592,11 +3592,8 @@ fn pills(
             }
             let outside = snap.outside_area();
             if outside > 0 {
-                let text = if outside == 1 {
-                    "1 object is outside the cutting area".to_string()
-                } else {
-                    format!("{outside} objects are outside the cutting area")
-                };
+                // The words of the cut's left-out list.
+                let text = super::left_out::outside_text(outside);
                 pill(ui, t.danger, &mut |ui| {
                     ui.label(text.as_str())
                         .on_hover_text("Even the Millennium Falcon needs a hangar. Move it onto the mat.");
