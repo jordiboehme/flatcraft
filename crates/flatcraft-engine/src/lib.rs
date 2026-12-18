@@ -18,6 +18,7 @@ pub mod export;
 pub mod gate;
 pub mod job;
 pub mod jobs;
+pub mod journal;
 pub mod lasso;
 pub mod line_styles;
 pub mod locks;
