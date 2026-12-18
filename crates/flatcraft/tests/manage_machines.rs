@@ -1025,3 +1025,96 @@ fn add_machine_offers_hpgl_forms_in_one_submenu() {
         flatcraft_engine::machines::MachineKind::File
     );
 }
+
+/// A File Output machine changes its format in Manage machines: its
+/// preset changes, its folder, id and name stay, and the active document
+/// plans for the new format at once.
+#[test]
+fn the_format_of_file_output_switches_to_hpgl_and_keeps_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    let id = file_machine(&s);
+    let out = dir.path().join("output");
+    let before = stored_one(&dir, &id);
+    assert_eq!(before.saving(), SaveTo::Remember(Some(out.clone())));
+    let mut h = window(&dir, &s);
+    no_tooltip_delay(&mut h);
+    open_from_panel(&mut h);
+    pick(&mut h, "File Output");
+    let combo = h.get_by_role_and_label(Role::ComboBox, manage::FORMAT);
+    combo.hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(manage::FORMAT_CARD)
+            .next()
+            .is_some(),
+        "the Format row has its card"
+    );
+    h.get_by_role_and_label(Role::ComboBox, manage::FORMAT)
+        .click();
+    h.run_plan();
+    // Only File presets: no USB plotter, export or test machine.
+    assert!(
+        h.query_by_label("Cricut Design Space (SVG)").is_none(),
+        "no export preset among the formats"
+    );
+    h.get_by_label("File Output (HPGL, one command per line)")
+        .click();
+    h.run_plan();
+    let after = stored_one(&dir, &id);
+    assert_eq!(after.profile_id, "file-output-hpgl-lines");
+    assert_eq!(after.saving(), SaveTo::Remember(Some(out.clone())));
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.name, before.name);
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.plotter_id,
+        "file-output-hpgl-lines",
+        "the active document plans for the new format"
+    );
+    drop(h);
+    let job = send(&s, &id);
+    let start = Instant::now();
+    while self::job(&s, job).state != JobState::Done {
+        assert!(start.elapsed() < Duration::from_secs(10), "the send ends");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let plt: Vec<PathBuf> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "plt"))
+        .collect();
+    assert_eq!(plt.len(), 1, "one .plt in the folder: {plt:?}");
+    let bytes = std::fs::read(&plt[0]).unwrap();
+    assert!(
+        bytes.starts_with(b"IN;"),
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+}
+
+/// Only a File Output machine has a Format row: an export machine has
+/// none.
+#[test]
+fn only_file_machines_have_a_format_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    add_machine(
+        &s,
+        "cricut-design-space-svg",
+        "Cricut Design Space (SVG)",
+        SaveTo::Remember(None),
+    );
+    let mut h = window(&dir, &s);
+    open_from_panel(&mut h);
+    pick(&mut h, "File Output");
+    h.get_by_role_and_label(Role::ComboBox, manage::FORMAT);
+    pick(&mut h, "Cricut Design Space (SVG)");
+    assert!(h.query_by_label(manage::FORMAT).is_none());
+}

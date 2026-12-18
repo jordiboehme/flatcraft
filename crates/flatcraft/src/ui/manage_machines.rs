@@ -94,6 +94,10 @@ pub const DEVELOPER: &str = "DEVELOPER";
 /// machine, and its card.
 pub const HPGL_MENU: &str = "HPGL file";
 pub const HPGL_MENU_CARD: &str = "Plotter commands in HPGL, the language most vinyl cutters read. Pick the form your cutter's software wants. Not sure? Start with File Output (HPGL).";
+/// The Format row of a File Output machine: the preset it writes with,
+/// and its card.
+pub const FORMAT: &str = "Format";
+pub const FORMAT_CARD: &str = "The plotter language this machine writes into its files. GPGL is what a Silhouette Cameo 1 or 2 reads. HPGL is what most vinyl cutters read, in three forms. The folder stays the same.";
 /// The caption at the top of the HPGL submenu. It carries
 /// [`HPGL_MENU_CARD`] too: the submenu opens on hover, which hides the
 /// card of its button.
@@ -292,6 +296,9 @@ enum Do {
     PickPlotter(MachineId, Option<String>),
     /// The Plotter preset choice: the preset the machine cuts with.
     PickPreset(MachineId, String),
+    /// The Format choice of a File Output machine: the File preset it
+    /// writes with.
+    Format(MachineId, String),
     NewBlade(MachineId),
     PickBlade(MachineId, String),
     /// Opens a web page (the plotter form of the issue tracker).
@@ -305,6 +312,8 @@ struct Row {
     kind: Option<MachineKind>,
     /// The preset's name, or why there is none.
     preset: String,
+    /// The id of the preset the machine cuts or writes with.
+    preset_id: String,
     import_hint: Option<String>,
     save_to: SaveTo,
     status: Status,
@@ -321,6 +330,9 @@ struct Row {
     /// The Plotter preset choice of a machine over USB; filled for the
     /// picked machine only (its family is resolved once a frame).
     preset_row: Option<PresetRow>,
+    /// The Format choices of a File Output machine: the File presets, id
+    /// and name. Empty for the other kinds.
+    formats: Vec<(String, String)>,
 }
 
 /// The Plotter preset row of a machine over USB.
@@ -436,6 +448,17 @@ fn read(app: &mut FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
         .collect();
     // The machines over USB: name, serial and the USB ids of their model.
     let mut usb_machines: Vec<(&machines::Machine, (u16, u16))> = Vec::new();
+    // The formats a File Output machine can write: the File presets (the
+    // test machine is of kind Test, so never among them).
+    let formats: Vec<(String, String)> = infos
+        .iter()
+        .filter(|p| {
+            s.profiles
+                .plotter(&p.id)
+                .is_ok_and(|x| machines::kind(&x) == MachineKind::File)
+        })
+        .map(|p| (p.id.clone(), p.name.clone()))
+        .collect();
     let mut rows = Vec::new();
     for m in &s.machines.list {
         let profile = s.profiles.plotter(&m.profile_id).ok();
@@ -481,6 +504,7 @@ fn read(app: &mut FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
                 (Some(p), None) => p.name.clone(),
                 (None, None) => PRESET_GONE.to_string(),
             },
+            preset_id: m.profile_id.clone(),
             import_hint: info.and_then(|i| i.import_hint.clone()),
             save_to: m.saving(),
             status: machines_panel::status_of(&active, idle),
@@ -510,6 +534,11 @@ fn read(app: &mut FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
                     None
                 },
             }),
+            formats: if kind == Some(MachineKind::File) {
+                formats.clone()
+            } else {
+                Vec::new()
+            },
         });
     }
     // The Plotter preset choices of the machine the details show (the
@@ -992,6 +1021,9 @@ fn details_ui(
             machines_panel::untested(ui, t);
         }
     });
+    if !row.formats.is_empty() {
+        format_ui(ui, t, row, out);
+    }
     if let Some(p) = &row.plotter {
         plotter_ui(ui, t, row, p, out);
     }
@@ -1079,6 +1111,28 @@ fn plotter_ui(ui: &mut Ui, t: &Tokens, row: &Row, p: &PlotterRow, out: &mut Vec<
             set_name(ui, &r, PLOTTER);
             card(&r, PLOTTER, PLOTTER_HINT, p.why, false);
         }
+    });
+}
+
+/// The Format row of a File Output machine: a choice of the File presets.
+fn format_ui(ui: &mut Ui, t: &Tokens, row: &Row, out: &mut Vec<Do>) {
+    ui.horizontal_top(|ui| {
+        label(ui, t, FORMAT);
+        let current = &row.preset_id;
+        let r = egui::ComboBox::from_id_salt(("flatcraft-manage-format", &row.id.0))
+            .selected_text(row.preset.as_str())
+            .width(metrics::SETTINGS_COMBO_WIDTH)
+            .show_ui(ui, |ui| {
+                for (id, name) in &row.formats {
+                    let on = id == current;
+                    if ui.selectable_label(on, name).clicked() && !on {
+                        out.push(Do::Format(row.id.clone(), id.clone()));
+                    }
+                }
+            })
+            .response;
+        set_name(ui, &r, FORMAT);
+        card(&r, FORMAT, FORMAT_CARD, None, false);
     });
 }
 
@@ -1469,6 +1523,7 @@ impl FlatCraftApp {
                 Do::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
                 Do::PickPlotter(id, serial) => self.pick_plotter(&id, serial),
                 Do::PickPreset(id, preset) => self.pick_preset(&id, &preset),
+                Do::Format(id, preset) => self.pick_format(&id, &preset),
                 Do::NewBlade(id) => {
                     let done = lock(&self.session).mark_new_blade(&id);
                     if let Err(e) = done {
@@ -1506,6 +1561,42 @@ impl FlatCraftApp {
             self.toast(Toast::error(format!(
                 "The change holds for now, but FlatCraft could not store your machines: {e}"
             )));
+        }
+    }
+
+    /// The Format choice of the File Output machine `id`: it writes with
+    /// the File preset `preset_id` from now on; its folder, name and id
+    /// stay. The active document on the old preset takes the new one, as a
+    /// pick in the Cut bar does, so the Cut panel plans for the new format
+    /// at once. Other open documents keep theirs.
+    fn pick_format(&mut self, id: &MachineId, preset_id: &str) {
+        let (old, doc) = {
+            let s = lock(&self.session);
+            let Some(m) = s.machines.get(id) else {
+                return;
+            };
+            (m.profile_id.clone(), s.doc().id())
+        };
+        if old == preset_id {
+            return;
+        }
+        let new = preset_id.to_string();
+        self.change_machine(id, |m| m.profile_id = new);
+        let current = {
+            let mut s = lock(&self.session);
+            // The material machine of the new preset may differ (an HPGL
+            // file has none), as for a USB machine's preset.
+            s.materials.revision += 1;
+            s.doc_index(doc)
+                .ok()
+                .map(|i| s.docs[i].document.job.plotter_id.clone())
+        };
+        if current.as_deref() == Some(old.as_str()) {
+            self.run_on(
+                doc,
+                "job.set_plotter",
+                serde_json::json!({ "id": preset_id }),
+            );
         }
     }
 
