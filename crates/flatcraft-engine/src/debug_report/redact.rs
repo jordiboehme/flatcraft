@@ -2,7 +2,7 @@
 //! before it is written. It turns the home folder into `~` and replaces
 //! serials and the names a person gave their things with placeholders.
 
-use std::path::{Component, Path};
+use std::path::Path;
 
 /// What a serial number becomes in a report.
 pub const SERIAL_MARK: &str = "[serial]";
@@ -17,7 +17,7 @@ pub const MIN_TEXT_NEEDLE: usize = 4;
 #[derive(Debug, Clone, Default)]
 pub struct Redactor {
     /// The home folder in every form it may appear in, longest first.
-    home: Vec<String>,
+    home: Vec<HomeNeedle>,
     /// Token needles and their replacements, longest needle first.
     tokens: Vec<(String, String)>,
 }
@@ -28,11 +28,28 @@ fn is_path_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '/' | '\\' | '.' | '-' | '_')
 }
 
-/// A character that ends a home match: a separator, a JSON quote, space.
+/// Whether a home match may end before `c`: at the end, at a separator, or
+/// at any character that cannot be part of a path (a quote, a bracket, a
+/// comma, a colon, space). `/Users/jo.bak` and `/Users/joe` are other paths.
 fn ends_home(c: Option<char>) -> bool {
     match c {
+        None | Some('/' | '\\') => true,
+        Some(c) => !is_path_char(c),
+    }
+}
+
+/// Whether a home match may start after `before`: at the start, after a
+/// character that cannot be part of a path, or right after `file://` or
+/// `file:///` (a file URL). The input is looked at, not the output, so a
+/// home right after a home is inside a longer path.
+fn starts_after(before: &str) -> bool {
+    let b = before.as_bytes();
+    let url =
+        |tail: &[u8]| b.len() >= tail.len() && b[b.len() - tail.len()..].eq_ignore_ascii_case(tail);
+    match before.chars().next_back() {
         None => true,
-        Some(c) => matches!(c, '/' | '\\' | '"') || c.is_whitespace(),
+        Some(c) if !is_path_char(c) => true,
+        Some(_) => url(b"file://") || url(b"file:///"),
     }
 }
 
@@ -42,17 +59,70 @@ fn is_token_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '-' | '_')
 }
 
-/// The number of normal parts of a home path. Backslashes count as
-/// separators on every system, so a Windows home is checked the same way
-/// on macOS and Linux.
-fn normal_parts(home: &Path) -> usize {
-    home.components()
-        .filter_map(|c| match c {
-            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
-            _ => None,
-        })
-        .map(|s| s.split('\\').filter(|p| !p.is_empty()).count())
-        .sum()
+/// Whether a home is specific enough to redact: two normal parts
+/// (`/Users/jo`), or one after a Windows prefix (`D:\ann`,
+/// `\\srv\share\ann`). `/`, `/Users`, `C:\` and a bare share are
+/// not. The text is split on `/` and `\` on every system, so a Windows
+/// home is judged the same way on macOS and Linux.
+fn matchable(home: &str) -> bool {
+    let unc = home.starts_with("\\\\") || home.starts_with("//");
+    let mut parts: Vec<&str> = home.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+    let mut prefix = false;
+    if unc {
+        // `\\?\` (verbatim) and `\\.\` (device) carry one more part.
+        let skip = if matches!(parts.first(), Some(&"?" | &".")) {
+            1
+        } else {
+            0
+        };
+        parts.drain(..skip.min(parts.len()));
+        if parts.first().is_some_and(|p| is_drive(p)) {
+            parts.remove(0);
+        } else if parts.first() == Some(&"UNC") {
+            parts.drain(..3.min(parts.len()));
+        } else {
+            parts.drain(..2.min(parts.len()));
+        }
+        prefix = true;
+    } else if parts.first().is_some_and(|p| is_drive(p)) {
+        parts.remove(0);
+        prefix = true;
+    }
+    parts.len() >= 2 || (prefix && !parts.is_empty())
+}
+
+/// A drive like `C:`.
+fn is_drive(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
+/// A Windows-shaped home (a drive or a backslash): it is matched in any
+/// ASCII case and with `/` as well as `\`, as Windows paths are.
+fn is_windows_shaped(home: &str) -> bool {
+    home.contains('\\') || home.split('/').next().is_some_and(is_drive)
+}
+
+/// One form of the home folder to look for.
+#[derive(Debug, Clone, PartialEq)]
+struct HomeNeedle {
+    text: String,
+    /// Matched in any ASCII case (a Windows home).
+    any_case: bool,
+}
+
+impl HomeNeedle {
+    /// The byte length of the match of this needle at the start of `rest`.
+    fn matches(&self, rest: &str) -> Option<usize> {
+        let n = self.text.len();
+        let head = rest.as_bytes().get(..n)?;
+        let hit = if self.any_case {
+            head.eq_ignore_ascii_case(self.text.as_bytes())
+        } else {
+            head == self.text.as_bytes()
+        };
+        (hit && rest.is_char_boundary(n)).then_some(n)
+    }
 }
 
 /// A path as text without a trailing separator.
@@ -63,25 +133,32 @@ fn trimmed(p: &Path) -> String {
 }
 
 impl Redactor {
-    /// A redactor for `home` (the person's home folder). A home with fewer
-    /// than two normal parts (`/`, `C:\`) is ignored.
+    /// A redactor for `home` (the person's home folder). A home that is
+    /// too short to be personal (`/`, `/Users`, `C:\`) is ignored, see
+    /// [`matchable`]. A Windows home is also found in any ASCII case and
+    /// with `/` separators.
     pub fn new(home: Option<&Path>) -> Self {
-        let mut needles = Vec::new();
-        if let Some(home) = home.filter(|h| normal_parts(h) >= 2) {
+        let mut needles: Vec<HomeNeedle> = Vec::new();
+        if let Some(home) = home.filter(|h| matchable(&h.to_string_lossy())) {
             let mut forms = vec![trimmed(home)];
             if let Ok(canonical) = std::fs::canonicalize(home) {
                 forms.push(trimmed(&canonical));
             }
             for form in forms {
-                let escaped = form.replace('\\', "\\\\");
-                for f in [form, escaped] {
-                    if !f.is_empty() && !needles.contains(&f) {
-                        needles.push(f);
+                let any_case = is_windows_shaped(&form);
+                let mut texts = vec![form.replace('\\', "\\\\"), form.clone()];
+                if any_case {
+                    texts.push(form.replace('\\', "/"));
+                }
+                for text in texts {
+                    let needle = HomeNeedle { text, any_case };
+                    if !needle.text.is_empty() && !needles.contains(&needle) {
+                        needles.push(needle);
                     }
                 }
             }
         }
-        needles.sort_by_key(|n| std::cmp::Reverse(n.len()));
+        needles.sort_by_key(|n| std::cmp::Reverse(n.text.len()));
         Self {
             home: needles,
             tokens: Vec::new(),
@@ -142,25 +219,23 @@ impl Redactor {
             return s.to_string();
         }
         let mut out = String::with_capacity(s.len());
-        let mut prev: Option<char> = None;
         let mut i = 0;
         'scan: while i < s.len() {
-            let rest = &s[i..];
-            if !prev.is_some_and(is_path_char) {
+            let before = &s[..i];
+            if starts_after(before) {
+                let rest = &s[i..];
                 for n in &self.home {
-                    if rest.starts_with(n.as_str()) && ends_home(rest[n.len()..].chars().next()) {
+                    if let Some(len) = n.matches(rest)
+                        && ends_home(rest[len..].chars().next())
+                    {
                         out.push('~');
-                        // The input's last character, so a home right
-                        // after it is inside a longer path.
-                        prev = n.chars().last();
-                        i += n.len();
+                        i += len;
                         continue 'scan;
                     }
                 }
             }
-            let c = rest.chars().next().expect("i is on a char boundary");
+            let c = s[i..].chars().next().expect("i is on a char boundary");
             out.push(c);
-            prev = Some(c);
             i += c.len_utf8();
         }
         out
@@ -301,5 +376,64 @@ mod tests {
         r.replace("Cameo", "machine 1");
         r.replace("Cameo Pro", "machine 2");
         assert_eq!(r.text("Cameo Pro and Cameo"), "machine 2 and machine 1");
+    }
+
+    #[test]
+    fn a_windows_home_matches_in_any_case_and_with_forward_slashes() {
+        let r = Redactor::new(Some(Path::new(r"C:\Users\ann")));
+        assert_eq!(r.text(r"c:\users\ann\x.svg"), r"~\x.svg");
+        assert_eq!(r.text(r"C:\USERS\ANN\x.svg"), r"~\x.svg");
+        assert_eq!(r.text("C:/Users/ann/x.svg"), "~/x.svg");
+        assert_eq!(
+            r.text(r#"{"p":"c:\\users\\ann\\x.svg"}"#),
+            r#"{"p":"~\\x.svg"}"#
+        );
+    }
+
+    #[test]
+    fn a_unix_home_matches_only_in_its_own_case() {
+        let r = Redactor::new(Some(Path::new("/Users/jo")));
+        assert_eq!(r.text("/users/jo/x"), "/users/jo/x");
+    }
+
+    #[test]
+    fn a_home_ends_at_anything_but_a_path_character() {
+        let r = Redactor::new(Some(Path::new("/Users/jo")));
+        assert_eq!(r.text("(/Users/jo)"), "(~)");
+        assert_eq!(r.text("'/Users/jo'"), "'~'");
+        assert_eq!(r.text("/Users/jo, then"), "~, then");
+        assert_eq!(
+            r.text("/Users/jo: permission denied"),
+            "~: permission denied"
+        );
+        assert_eq!(r.text("/Users/jo.bak"), "/Users/jo.bak");
+        assert_eq!(r.text("/Users/joe"), "/Users/joe");
+        let w = Redactor::new(Some(Path::new(r"C:\Users\ann")));
+        assert_eq!(w.text(r"C:\Users\ann;"), "~;");
+    }
+
+    #[test]
+    fn a_home_in_a_file_url_is_found() {
+        let r = Redactor::new(Some(Path::new("/Users/jo")));
+        assert_eq!(r.text("file:///Users/jo/x.svg"), "file://~/x.svg");
+        let w = Redactor::new(Some(Path::new(r"C:\Users\ann")));
+        assert_eq!(w.text("file:///C:/Users/ann/x.svg"), "file:///~/x.svg");
+    }
+
+    #[test]
+    fn a_home_needs_two_parts_or_a_drive_and_one() {
+        assert!(!matchable("/"));
+        assert!(!matchable("/Users"));
+        assert!(matchable("/Users/jo"));
+        assert!(!matchable(r"C:\"));
+        assert!(matchable(r"D:\ann"));
+        assert!(!matchable(r"\\srv\share"));
+        assert!(matchable(r"\\srv\share\ann"));
+        assert!(matchable(r"\\?\C:\Users\ann"));
+        assert!(matchable(r"\\?\UNC\srv\share\ann"));
+        assert!(!matchable(r"\\?\UNC\srv\share"));
+        assert!(!matchable(r"\\.\C:\"));
+        let r = Redactor::new(Some(Path::new(r"D:\ann")));
+        assert_eq!(r.text(r"D:\ann\x.svg"), r"~\x.svg");
     }
 }
