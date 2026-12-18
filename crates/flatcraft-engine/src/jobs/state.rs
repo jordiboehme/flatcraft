@@ -433,6 +433,9 @@ pub struct JobView {
     /// PNG; empty while the job is prepared.
     #[serde(skip)]
     pub thumbnail: Arc<Vec<u8>>,
+    /// The id the job's cut log entry gets, minted at submit; `cut_log_entry` is set only once
+    /// the entry is written.
+    pub entry_id: String,
     /// The id of the job's cut log entry, once a job that ran ended.
     pub cut_log_entry: Option<String>,
     /// Why the cut log entry of a job that ran could not be written.

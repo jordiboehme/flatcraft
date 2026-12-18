@@ -278,6 +278,8 @@ struct Entry {
     /// The job holds the connection to its USB plotter, from its first
     /// step until it ends.
     holds_plotter: bool,
+    /// The id the job's cut log entry gets, minted when the job is submitted.
+    entry_id: String,
 }
 
 impl Entry {
@@ -302,6 +304,7 @@ impl Entry {
             files: self.files.clone(),
             origin: self.job.as_ref().map_or(self.origin, |j| j.origin),
             thumbnail: Arc::clone(&self.thumbnail),
+            entry_id: self.entry_id.clone(),
             cut_log_entry: self.cut_log_entry.clone(),
             cut_log_error: self.cut_log_error.clone(),
             ended_at: self.ended_at.clone(),
@@ -639,6 +642,7 @@ impl JobRunner {
             cut_log_error: None,
             ended_at: None,
             holds_plotter: false,
+            entry_id: cutlog::new_id(),
         }
     }
 
@@ -1943,7 +1947,7 @@ impl JobRunner {
     /// remembers.
     fn record(&self, id: JobId, job: &FrozenJob, kind: MachineKind, end: &JobEnd) {
         let Some(dir) = &self.config_dir else { return };
-        let (steps, files, machine_name, saved) = {
+        let (steps, files, machine_name, saved, entry_id) = {
             let mut g = self.lock();
             let Some(e) = g.entry(id) else { return };
             (
@@ -1951,6 +1955,7 @@ impl JobRunner {
                 e.files.clone(),
                 e.machine_name.clone(),
                 e.saved.clone(),
+                e.entry_id.clone(),
             )
         };
         // A design saved for the job names that file; one with a file and
@@ -1990,7 +1995,7 @@ impl JobRunner {
             _ => (CutLanguage::Gpgl, None),
         };
         let entry = CutEntry {
-            id: cutlog::new_id(),
+            id: entry_id,
             date: cutlog::now(),
             document,
             path: saved.or_else(|| job.path.clone()),

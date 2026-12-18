@@ -1684,3 +1684,39 @@ fn an_agent_cannot_resume_a_paused_job_without_the_preference() {
     b.fake.release("File Output", UNITS);
     b.wait_state(id, "stopped", |s| *s == JobState::Stopped);
 }
+
+#[test]
+fn the_entry_id_is_minted_at_submit_and_used_by_the_log() {
+    let b = bench();
+    let id = b.submit("File Output", "tags");
+    let at_submit = b.s.jobs.get(id).unwrap();
+    assert!(!at_submit.entry_id.is_empty());
+    b.wait_done(id);
+    let view = b.s.jobs.get(id).unwrap();
+    assert_eq!(view.entry_id, at_submit.entry_id, "the id does not change");
+    assert_eq!(view.cut_log_entry.as_deref(), Some(view.entry_id.as_str()));
+    let log = b.log();
+    assert_eq!(log.entries.len(), 1);
+    assert_eq!(log.entries[0].id, view.entry_id);
+}
+
+#[test]
+fn every_job_gets_its_own_entry_id() {
+    let b = bench();
+    let a = b.submit("File Output", "tags");
+    let c = b.submit("File Output", "tags");
+    let preparing = b.s.jobs.submit_preparing(
+        "later".into(),
+        b.machine("File Output").id,
+        Origin::User,
+        Box::new(|| Err(CommandError::Failed("no".into()))),
+    );
+    let ids: Vec<String> = [a, c, preparing]
+        .iter()
+        .map(|&j| b.s.jobs.get(j).unwrap().entry_id)
+        .collect();
+    assert!(ids.iter().all(|i| !i.is_empty()));
+    assert_ne!(ids[0], ids[1]);
+    assert_ne!(ids[0], ids[2]);
+    assert_ne!(ids[1], ids[2]);
+}
