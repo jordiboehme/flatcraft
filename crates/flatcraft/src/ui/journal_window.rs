@@ -1195,15 +1195,57 @@ enum Cell {
     Text(String),
     /// "-": the cutter's panel set it, FlatCraft sent none ([`NOT_SENT`]).
     NotSent,
+    /// A value with its own card.
+    Sent(String, &'static str),
+    /// A material with no name in the journal or the database: the id
+    /// only in the card.
+    Unknown(String),
+}
+
+/// The names the material database gives to the picked job's material ids.
+type Names = std::collections::HashMap<String, String>;
+
+/// Card of an HPGL job's Speed value.
+pub const VS_CARD: &str = "The VS speed this job sent, in the cutter's own unit.";
+/// Shown for a step whose material has no name anywhere.
+pub const UNKNOWN_MATERIAL: &str = "Unknown material";
+
+/// The database names of the picked job's steps that have none of their
+/// own, by material id.
+fn material_names(app: &FlatCraftApp) -> Names {
+    let w = &app.ui.journal;
+    let mut names = Names::new();
+    let picked = w.picked();
+    let [id] = picked.as_slice() else {
+        return names;
+    };
+    let Some(e) = w.loaded(id) else {
+        return names;
+    };
+    let ids: Vec<String> = journal::logged_steps(e)
+        .into_iter()
+        .filter(|st| st.material.is_empty() && !st.material_id.is_empty())
+        .map(|st| st.material_id)
+        .collect();
+    if ids.is_empty() {
+        return names;
+    }
+    let s = lock(&app.session);
+    for id in ids {
+        if let Some(m) = s.materials.data.material_ref(&id) {
+            names.insert(id, m.display_name());
+        }
+    }
+    names
 }
 
 /// The cells of a logged step, in the order of [`STEP_HEADS`]. An HPGL
 /// job shows what it sent: the VS as the speed (else "-"), and "-" for
 /// the force; never the material's values.
-fn step_cells(e: &CutEntry, st: &cutlog::LoggedStep) -> [Cell; 7] {
+fn step_cells(e: &CutEntry, st: &cutlog::LoggedStep, names: &Names) -> [Cell; 7] {
     let hpgl = e.language == cutlog::CutLanguage::Hpgl;
     let speed = match (hpgl, e.hpgl_speed) {
-        (true, Some(vs)) => Cell::Text(vs.to_string()),
+        (true, Some(vs)) => Cell::Sent(vs.to_string(), VS_CARD),
         (true, None) => Cell::NotSent,
         (false, _) => Cell::Text(st.speed.to_string()),
     };
@@ -1224,11 +1266,13 @@ fn step_cells(e: &CutEntry, st: &cutlog::LoggedStep) -> [Cell; 7] {
             }
             .into(),
         ),
-        Cell::Text(if st.material.is_empty() {
-            st.material_id.clone()
+        if !st.material.is_empty() {
+            Cell::Text(st.material.clone())
+        } else if let Some(name) = names.get(&st.material_id) {
+            Cell::Text(name.clone())
         } else {
-            st.material.clone()
-        }),
+            Cell::Unknown(st.material_id.clone())
+        },
         Cell::Text(st.blade_depth.map(|d| d.to_string()).unwrap_or_default()),
         speed,
         force,
@@ -1240,10 +1284,10 @@ fn step_cells(e: &CutEntry, st: &cutlog::LoggedStep) -> [Cell; 7] {
 /// one line per head ([`STEP_HEADS`]), one column per step, a force
 /// ladder once with its forces. It scrolls sideways when the steps do
 /// not fit.
-fn step_table(ui: &mut Ui, t: &Tokens, e: &CutEntry) {
+fn step_table(ui: &mut Ui, t: &Tokens, e: &CutEntry, names: &Names) {
     let steps: Vec<[Cell; 7]> = journal::logged_steps(e)
         .iter()
-        .map(|st| step_cells(e, st))
+        .map(|st| step_cells(e, st, names))
         .collect();
     egui::Grid::new("flatcraft-journal-steps")
         .num_columns(steps.len() + 1)
@@ -1257,6 +1301,16 @@ fn step_table(ui: &mut Ui, t: &Tokens, e: &CutEntry) {
                         Cell::Text(s) => {
                             let text = RichText::new(s).color(t.text);
                             ui.label(if i == 0 { text.strong() } else { text });
+                        }
+                        Cell::Sent(s, why) => {
+                            let r = ui.label(RichText::new(s).color(t.text));
+                            card(&r, head, why, None, false);
+                        }
+                        Cell::Unknown(id) => {
+                            let r = ui.label(RichText::new(UNKNOWN_MATERIAL).color(t.text_dim));
+                            let why =
+                                format!("FlatCraft has no name for this material (id: {id}).");
+                            card(&r, UNKNOWN_MATERIAL, &why, None, false);
                         }
                         Cell::NotSent => {
                             let r = ui.label(RichText::new("-").color(t.text_dim));
@@ -1331,6 +1385,7 @@ fn detail_ui(
     st: &JournalWindow,
     home: bool,
     tz: &jiff::tz::TimeZone,
+    names: &Names,
     out: &mut Vec<Do>,
 ) {
     let dim = |ui: &mut Ui, s: &str| {
@@ -1418,7 +1473,7 @@ fn detail_ui(
             ui.add_space(metrics::SPACE_12);
             egui::ScrollArea::horizontal()
                 .id_salt("flatcraft-journal-step-table")
-                .show(ui, |ui| step_table(ui, t, e));
+                .show(ui, |ui| step_table(ui, t, e, names));
             section(ui, t, HOW_IT_ENDED);
             let (word, ink, what) = end_of(e, t);
             let r = ui.label(RichText::new(word).color(ink));
@@ -1456,6 +1511,7 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
     // over it has it.
     let others = !super::journal_on_top(&app.ui);
     let home = app.ui.workspace == super::Workspace::Home;
+    let names = material_names(app);
     let st = &mut app.ui.journal;
     let idle = !st.keys_taken && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx);
     let size = window_size(ctx.content_rect().size());
@@ -1620,7 +1676,7 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
                     .layout(Layout::top_down(Align::Min)),
                 |ui| {
                     ui.set_clip_rect(detail.intersect(ui.clip_rect()));
-                    detail_ui(ui, &t, st, home, tz, &mut out);
+                    detail_ui(ui, &t, st, home, tz, &names, &mut out);
                 },
             );
         });

@@ -2102,6 +2102,53 @@ fn an_hpgl_entry_shows_what_it_sent() {
 }
 
 #[test]
+fn an_hpgl_speed_has_its_own_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = filed("vs", "Sent VS", None);
+    file.language = cutlog::CutLanguage::Hpgl;
+    file.hpgl_speed = Some(20);
+    let (_s, mut h, _log) = journal_of(&dir, vec![file], vec![]);
+    pick_only(&mut h, "Sent VS");
+    detail_nodes(&h, "20")[0].hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(jn::VS_CARD).next().is_some(),
+        "the VS card"
+    );
+}
+
+#[test]
+fn a_step_without_a_material_name_shows_the_database_name_or_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut known = filed("known", "Known job", None);
+    known.steps[0].material.clear();
+    known.steps[0].material_id = "adhesive-vinyl-permanent".into();
+    let mut lost = filed("lost", "Lost job", None);
+    lost.steps[0].material.clear();
+    lost.steps[0].material_id = "gone-material-xyz".into();
+    let (_s, mut h, _log) = journal_of(&dir, vec![known, lost], vec![]);
+    pick_only(&mut h, "Known job");
+    assert!(
+        in_detail(&h, "Adhesive vinyl (permanent)"),
+        "the database name"
+    );
+    assert!(!in_detail(&h, "adhesive-vinyl-permanent"), "not the raw id");
+    pick_only(&mut h, "Lost job");
+    assert!(!in_detail(&h, "gone-material-xyz"), "no raw id on the row");
+    assert_eq!(detail_nodes(&h, jn::UNKNOWN_MATERIAL).len(), 1);
+    detail_nodes(&h, jn::UNKNOWN_MATERIAL)[0].hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains("gone-material-xyz")
+            .next()
+            .is_some(),
+        "the id in the card"
+    );
+}
+
+#[test]
 fn show_the_file_reveals_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Fox.flatcraft");
@@ -2307,6 +2354,48 @@ fn rating_an_archived_job_saves_from_the_loaded_entry() {
             .any(|t| t.text.contains("not saved")),
         "{:?}",
         app(&h).ui.toasts
+    );
+}
+
+#[test]
+fn rating_an_archived_job_shows_the_rating_and_drops_rate() {
+    use flatcraft::ui::outcome;
+    let dir = tempfile::tempdir().unwrap();
+    archived_job(&dir);
+    let (_s, mut h) = window(&dir);
+    open(&mut h);
+    pick_only(&mut h, "Archived fox");
+    assert!(!dimmed(&h, jw::RATE));
+    detail_button(&h, jw::RATE).click();
+    h.run_plan();
+    for label in [outcome::THROUGH_YES, outcome::BACKING_NO] {
+        h.get_by_role_and_label(Role::RadioButton, label).click();
+        h.run_plan();
+    }
+    h.root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() == Role::Dialog)
+        .find(|d| d.query_by_label(outcome::TITLE).is_some())
+        .expect("the question is open")
+        .query_by_role_and_label(Role::Button, outcome::SAVE)
+        .expect("Save in the question")
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the journal is read again", |h| {
+        !app(h).ui.journal.loading()
+    });
+    h.run_plan();
+    assert!(
+        app(&h)
+            .ui
+            .journal
+            .loaded("old")
+            .is_some_and(|e| e.rating.is_some()),
+        "re-read with the rating"
+    );
+    assert!(
+        h.query_all_by_label(jw::RATE).next().is_none(),
+        "Rate... is gone for the rated entry"
     );
 }
 
