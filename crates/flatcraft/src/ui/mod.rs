@@ -33,6 +33,7 @@ pub mod inspector;
 pub mod jobs_window;
 pub mod keep_pick;
 pub mod kept;
+pub mod left_out;
 pub mod line_style;
 pub mod long;
 pub mod machines_panel;

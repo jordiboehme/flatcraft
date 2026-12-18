@@ -2420,3 +2420,260 @@ fn the_folder_picker_waits_for_an_open_dialog() {
     });
     step_until(&mut h, "the file", |_| gpgl_in(&picked));
 }
+
+// ---------------------------------------------------------------- left out (#63)
+
+/// A small ellipse.
+const ELLIPSE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><ellipse cx="10" cy="10" rx="4" ry="3"/></svg>"#;
+
+/// One square, then `n` hidden ellipses named "Ellipse 1" (the first
+/// and its copies). Returns the ids of the ellipses.
+fn hidden_ellipses(s: &SharedSession, n: usize) -> Vec<u64> {
+    import_square(s);
+    let first = run(
+        s,
+        "object.import_svg",
+        json!({ "svg": ELLIPSE_SVG, "name": "Ellipse 1" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let mut ids = vec![first];
+    if n > 1 {
+        let copies = run(
+            s,
+            "object.copies",
+            json!({ "id": first, "count": n - 1, "gap_mm": 1.0, "layout": { "grid": { "columns": 20 } } }),
+        );
+        ids.extend(
+            copies["ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap()),
+        );
+    }
+    run(
+        s,
+        "object.set_visible",
+        json!({ "ids": ids, "visible": false }),
+    );
+    ids
+}
+
+/// The rects painted around the text `text`.
+fn frames_around(h: &AppHarness, text: &str) -> Vec<egui::epaint::RectShape> {
+    let shapes = common::painted(h);
+    let at = shapes
+        .iter()
+        .find_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("'{text}' is not painted"));
+    shapes
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r) if r.rect.contains_rect(at) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn four_hundred_hidden_copies_make_one_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    hidden_ellipses(&s, 400);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    common::wait_for_workers(&mut h);
+    let texts = painted_texts(&h);
+    let note = "400 objects are hidden and will not be cut.";
+    assert_eq!(texts.iter().filter(|t| *t == note).count(), 1, "{texts:?}");
+    assert!(
+        !texts.iter().any(|t| t.contains("'Ellipse 1' is hidden")),
+        "{texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "Ellipse 1 (400)"), "{texts:?}");
+    assert!(h.query_by_label("Hidden objects").is_some());
+    // A note, not a warning: its frame is not amber.
+    let warn = app(&h).tokens.warn;
+    let frames = frames_around(&h, note);
+    assert!(!frames.is_empty());
+    for f in frames {
+        assert_ne!(f.stroke.color, warn.gamma_multiply(0.6));
+        assert_ne!(f.fill, warn.gamma_multiply(0.10));
+    }
+}
+
+#[test]
+fn show_them_shows_the_hidden_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let ids = hidden_ellipses(&s, 3);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    common::wait_for_workers(&mut h);
+    let before = common::undo_len(&s);
+    h.get_by_role_and_label(Role::Button, "Show them").click();
+    h.run_plan();
+    assert_eq!(common::undo_len(&s), before + 1);
+    let lock = s.lock().unwrap();
+    for id in ids {
+        let o = lock
+            .doc()
+            .document
+            .objects
+            .iter()
+            .find(|o| o.id.0 == id)
+            .unwrap();
+        assert!(o.visible, "{id} is still hidden");
+    }
+}
+
+#[test]
+fn select_them_selects_and_goes_to_prepare() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let ids = hidden_ellipses(&s, 3);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    common::wait_for_workers(&mut h);
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::left_out::SELECT_THEM)
+        .click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    let mut selection: Vec<u64> = s
+        .lock()
+        .unwrap()
+        .doc()
+        .selection
+        .iter()
+        .map(|id| id.0)
+        .collect();
+    selection.sort();
+    let mut want = ids;
+    want.sort();
+    assert_eq!(selection, want);
+}
+
+#[test]
+fn a_skipped_object_gets_its_own_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let star = run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": ELLIPSE_SVG, "name": "Star" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(&s, "object.set_cut", json!({ "ids": [star], "cut": false }));
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    common::wait_for_workers(&mut h);
+    assert!(
+        h.query_by_label("'Star' is set to skip and will not be cut.")
+            .is_some()
+    );
+    assert!(
+        h.query_by_label("'Star' is skipped and will not be cut.")
+            .is_none()
+    );
+    assert!(h.query_by_label("Skipped objects").is_some());
+    h.get_by_role_and_label(Role::Button, "Cut it").click();
+    h.run_plan();
+    let lock = s.lock().unwrap();
+    let o = lock
+        .doc()
+        .document
+        .objects
+        .iter()
+        .find(|o| o.id.0 == star)
+        .unwrap();
+    assert!(o.cut_enabled);
+}
+
+#[test]
+fn outside_objects_group_into_one_red_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let ids: Vec<u64> = (0..3).map(|_| import_square(&s)).collect();
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": ids, "dx_mm": 1000.0, "dy_mm": 0.0 }),
+    );
+    let mut h = harness(&dir, s, false);
+    to_cut(&mut h);
+    common::wait_for_workers(&mut h);
+    let texts = painted_texts(&h);
+    let text = "3 objects are outside the cutting area.";
+    assert_eq!(texts.iter().filter(|t| *t == text).count(), 1, "{texts:?}");
+    assert!(
+        h.query_by_label("'square' is outside the cutting area.")
+            .is_none()
+    );
+    assert!(texts.iter().any(|t| t == "square (3)"), "{texts:?}");
+    let danger = app(&h).tokens.danger;
+    assert!(
+        frames_around(&h, text)
+            .iter()
+            .any(|f| f.stroke.color == danger.gamma_multiply(0.6))
+    );
+    assert!(h.query_all_by_label("Move onto the mat").next().is_none());
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::left_out::SHOW_EACH)
+        .click();
+    h.run_plan();
+    assert_eq!(h.query_all_by_label("Move onto the mat").count(), 3);
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::left_out::HIDE_EACH)
+        .click();
+    h.run_plan();
+    assert!(h.query_all_by_label("Move onto the mat").next().is_none());
+}
+
+#[test]
+fn one_object_outside_keeps_its_own_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import_square(&s);
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [id], "dx_mm": 1000.0, "dy_mm": 0.0 }),
+    );
+    let mut h = harness(&dir, s, false);
+    to_cut(&mut h);
+    common::wait_for_workers(&mut h);
+    assert!(
+        h.query_by_label("'square' is outside the cutting area.")
+            .is_some()
+    );
+    assert!(
+        h.query_by_label(flatcraft::ui::left_out::SHOW_EACH)
+            .is_none()
+    );
+}
+
+#[test]
+fn mcp_issues_stay_per_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    hidden_ellipses(&s, 3);
+    let r = run(&s, "job.preview", json!({}));
+    let warnings: Vec<&str> = r["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .filter(|w| w.contains("is hidden"))
+        .collect();
+    assert_eq!(
+        warnings,
+        vec!["'Ellipse 1' is hidden and will not be cut."; 3],
+        "{r}"
+    );
+}

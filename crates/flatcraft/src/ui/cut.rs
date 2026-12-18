@@ -1196,26 +1196,30 @@ fn problem(
     ui: &mut Ui,
     st: &CutState,
     e: &CommandError,
-    doc_id: u64,
+    snap: &Snapshot,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
     if st.issues.is_empty() {
         error_card(ui, e, t);
     } else {
-        reasons(ui, &st.issues, st.nothing_to_cut, doc_id, t, actions);
+        reasons(ui, &st.issues, st.nothing_to_cut, snap, t, actions);
     }
 }
 
-/// What stops the cut: a red title line and a hint card per reason.
+/// What stops the cut: a red title line and a hint card per reason. Two
+/// or more objects outside the cutting area share one red card
+/// ([`super::left_out::outside_card`]), where the first of them would be.
 fn reasons(
     ui: &mut Ui,
     issues: &[flatcraft_engine::report::Issue],
     nothing_to_cut: bool,
-    doc_id: u64,
+    snap: &Snapshot,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
+    use flatcraft_engine::report::Code;
+    let doc_id = snap.doc_id;
     let title = super::report::nothing_title(nothing_to_cut);
     let lead = if nothing_to_cut {
         "The knife is ready, but nothing is in its way. The cards below say why."
@@ -1230,7 +1234,42 @@ fn reasons(
     let r = blocks::status_line(ui, title, colour);
     super::groups::card(&r, title, lead, None, false);
     let list = super::report::by_severity(issues.iter());
-    issue_cards(ui, &list, doc_id, t, actions);
+    let outside: Vec<_> = list
+        .iter()
+        .copied()
+        .filter(|i| i.code == Code::OutsideArea)
+        .collect();
+    if outside.len() < 2 {
+        issue_cards(ui, &list, doc_id, t, actions);
+        return;
+    }
+    let at = list
+        .iter()
+        .position(|i| i.code == Code::OutsideArea)
+        .unwrap_or(0);
+    let rest: Vec<_> = list
+        .iter()
+        .copied()
+        .filter(|i| i.code != Code::OutsideArea)
+        .collect();
+    let (above, below) = rest.split_at(at.min(rest.len()));
+    issue_cards(ui, above, doc_id, t, actions);
+    if !above.is_empty() {
+        ui.add_space(metrics::SPACE_4);
+    }
+    let name_of = |id: u64| {
+        snap.objects
+            .iter()
+            .find(|o| o.id == id)
+            .map(|o| o.name.clone())
+    };
+    super::left_out::outside_card(ui, &outside, &name_of, doc_id, t, actions);
+    if !below.is_empty() {
+        ui.add_space(metrics::SPACE_4);
+    }
+    ui.push_id("cut-reasons-below", |ui| {
+        issue_cards(ui, below, doc_id, t, actions);
+    });
 }
 
 /// The card of the legend.
@@ -1734,7 +1773,7 @@ fn cut_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
             ui.add_space(metrics::SPACE_8);
         }
         Some(Err(e)) => {
-            problem(ui, st, e, snap.doc_id, &t, actions);
+            problem(ui, st, e, snap, &t, actions);
             ui.add_space(metrics::SPACE_8);
         }
         Some(Ok(job)) if hint_cards(ui, job, snap, &t, actions) => {
@@ -1926,8 +1965,9 @@ fn guide_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
 }
 
 /// The plan's hints as cards: its warnings, then its issues with their fix
-/// buttons. A warning an issue says again (with a fix) is left out.
-/// Returns whether it showed any.
+/// buttons, then one quiet note per kind of object the person left out
+/// (hidden, skipped; [`super::left_out::left_out_notes`]). A warning an
+/// issue or a note says again is left out. Returns whether it showed any.
 fn hint_cards(
     ui: &mut Ui,
     job: &JobResult,
@@ -1948,7 +1988,7 @@ fn hint_cards(
         .warnings
         .iter()
         .enumerate()
-        .filter(|(i, _)| !job.covered_warnings.contains(i))
+        .filter(|(i, _)| !job.covered_warnings.contains(i) && !super::left_out::in_a_note(job, *i))
         .map(|(_, w)| w)
         .filter(|w| !left_out.contains(w))
         .collect();
@@ -1965,7 +2005,12 @@ fn hint_cards(
         let list = super::report::by_severity(job.issues.iter());
         issue_cards(ui, &list, doc_id, t, actions);
     }
-    !warnings.is_empty() || !job.issues.is_empty()
+    let before = !warnings.is_empty() || !job.issues.is_empty();
+    if before && !job.left_out.is_empty() {
+        ui.add_space(metrics::SPACE_4);
+    }
+    let notes = super::left_out::left_out_notes(ui, job, doc_id, t, actions);
+    before || notes
 }
 
 /// Details, open by default (still foldable; the fold is remembered like
@@ -2069,7 +2114,7 @@ fn sim_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
     let cut = &mut app.ui.cut;
     match (&cut.plan, cut.sim.current(snap).cloned()) {
         (Some(Err(_)), _) if cut.export_only(snap) => export_card(ui, snap, &t),
-        (Some(Err(e)), _) => problem(ui, cut, e, snap.doc_id, &t, actions),
+        (Some(Err(e)), _) => problem(ui, cut, e, snap, &t, actions),
         (_, Some(Ok(cur))) => {
             if let Some(at) = super::simulate::panel(ui, &mut cut.sim, &cur, snap, &t, actions) {
                 cut.view = super::simulate::centred(&cut.view, cut.canvas_rect, at);
