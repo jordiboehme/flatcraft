@@ -2286,3 +2286,27 @@ fn add_machine_asks_for_the_preset_when_there_is_a_copy() {
     assert_eq!(added.serial.as_deref(), Some("SER1"));
     assert_eq!(added.name, "fc20");
 }
+
+#[test]
+fn a_usb_plotter_is_never_added_with_another_models_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    fc20(dir.path());
+    user_preset(dir.path(), "c4copy", "inherits = \"silhouette-cameo-4\"\n");
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    let (s, _) = usb_session(&dir, &bus, &[]);
+    let (mut h, _clock) = window(&dir, &s);
+    open_manage(&mut h);
+    let before = stored(dir.path());
+    // A Cameo 2 (SER1) with a preset of the Cameo 4, system or copy.
+    for preset in ["silhouette-cameo-4", "c4copy"] {
+        app_mut(&mut h).add_usb_plotter(preset, Some("SER1".into()), "silhouette-cameo-2");
+        h.run_plan();
+        assert_eq!(stored(dir.path()), before, "{preset}: nothing added");
+    }
+    // Its own model's copy is added.
+    app_mut(&mut h).add_usb_plotter("fc20", Some("SER1".into()), "silhouette-cameo-2");
+    h.run_plan();
+    let all = stored(dir.path());
+    assert_eq!(all.len(), before.len() + 1);
+    assert_eq!(all.last().unwrap().profile_id, "fc20");
+}
