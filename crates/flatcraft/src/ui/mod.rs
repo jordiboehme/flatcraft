@@ -55,6 +55,7 @@ pub mod rails;
 pub mod report;
 pub mod ribbon;
 pub mod rng;
+pub mod save_offer;
 pub mod sends;
 pub mod settings;
 pub mod settings_window;
@@ -752,6 +753,9 @@ pub struct FlatCraftApp {
     /// The window's long commands (import, trace, reload, relink, open,
     /// export), run off the session lock on a worker, one at a time.
     pub long: long::LongJobs,
+    /// The save of a design before its job starts or its send is queued
+    /// (the save offer), on a worker of its own, one at a time.
+    pub saver: save_offer::Saver,
     /// The sends the job runner still prepares, waiting for their reply.
     pub sends: sends::Sends,
     /// The count of the newest send to the simulator the window has seen
@@ -866,6 +870,7 @@ impl FlatCraftApp {
             source_check: std::sync::Arc::new(flatcraft_engine::commands::sources::check_unlocked),
             source_check_job: None,
             long: long::LongJobs::new(ctx),
+            saver: save_offer::Saver::default(),
             sends: sends::Sends::default(),
             simulator_sends_seen: seen,
             sim_played: std::collections::HashMap::new(),
