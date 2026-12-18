@@ -576,7 +576,10 @@ fn a_frame_decodes_only_a_few_pictures() {
         assert!(start.elapsed() < Duration::from_secs(10));
         h.step();
         let now = app(&h).ui.journal.thumbs_held();
-        assert!(now - before <= jn::DECODES_PER_FRAME, "{before} -> {now}");
+        assert!(
+            now.saturating_sub(before) <= jn::DECODES_PER_FRAME,
+            "{before} -> {now}"
+        );
         before = now;
         if !app(&h).ui.journal.loading() {
             after_load += 1;
@@ -618,4 +621,470 @@ fn a_reader_that_fails_says_so() {
     step_until(&mut h, "the second read fails", |_| {
         *calls.lock().unwrap() == 2
     });
+}
+
+// ---------------------------------------------------------------- search, filters and sort (Task 9)
+
+fn rated(e: &mut CutEntry, result: flatcraft_materials::record::CutResult) {
+    e.rating = Some(cutlog::EntryRating {
+        steps: vec![(0, result)],
+        note: String::new(),
+    });
+}
+
+/// Five jobs on two machines and two materials:
+/// - fox: "Fox", Cameo A, vinyl, done, rated good, 12-05
+/// - redfox: "Red fox", Cameo B, cardstock, failed, not rated, 12-06
+/// - owl: "Owl", Cameo A, cardstock, failed, not rated, 11-20
+/// - bee: "Bee", Cameo A, vinyl, failed, rated too deep, 12-08
+/// - cal: "Offset test", Cameo A, vinyl, failed, a calibration, 12-15
+fn jobs() -> Vec<CutEntry> {
+    use flatcraft_materials::record::CutResult;
+    let failed = || {
+        Some(cutlog::JobEnd::Failed {
+            reason: "The plotter went away.".into(),
+        })
+    };
+    let on = |e: &mut CutEntry, machine: &str| e.machine = Some(machine.into());
+    let card = |e: &mut CutEntry| {
+        e.material_id = "cardstock".into();
+        e.material = "Cardstock".into();
+    };
+    let mut fox = entry("fox", "Fox", "2026-12-05T10:00:00Z");
+    on(&mut fox, "Cameo A");
+    rated(&mut fox, CutResult::Worked);
+    let mut redfox = entry("redfox", "Red fox", "2026-12-06T10:00:00Z");
+    on(&mut redfox, "Cameo B");
+    card(&mut redfox);
+    redfox.end = failed();
+    let mut owl = entry("owl", "Owl", "2026-11-20T10:00:00Z");
+    on(&mut owl, "Cameo A");
+    card(&mut owl);
+    owl.end = failed();
+    let mut bee = entry("bee", "Bee", "2026-12-08T10:00:00Z");
+    on(&mut bee, "Cameo A");
+    bee.end = failed();
+    rated(&mut bee, CutResult::TooDeep);
+    let mut cal = entry("cal", "Offset test", "2026-12-15T10:00:00Z");
+    on(&mut cal, "Cameo A");
+    cal.end = failed();
+    cal.calibration = Some(cutlog::Calibration::OffsetSeries {
+        offsets_mm: vec![0.1, 0.2],
+    });
+    vec![fox, redfox, owl, bee, cal]
+}
+
+/// A reader that hands out what `log` holds.
+fn shared_reader(h: &mut AppHarness, log: &Arc<Mutex<CutLog>>) {
+    let log = log.clone();
+    with_reader(h, Arc::new(move |_| log.lock().unwrap().clone()));
+}
+
+/// A window whose journal reads `entries` (and `diagnostics`), open.
+fn journal_of(
+    dir: &tempfile::TempDir,
+    entries: Vec<CutEntry>,
+    diagnostics: Vec<String>,
+) -> (SharedSession, AppHarness, Arc<Mutex<CutLog>>) {
+    let (s, mut h) = window(dir);
+    let log = Arc::new(Mutex::new(CutLog {
+        entries,
+        plain_diagnostics: diagnostics,
+        ..CutLog::default()
+    }));
+    shared_reader(&mut h, &log);
+    open(&mut h);
+    (s, h, log)
+}
+
+/// The node `name` of role `role` inside the journal.
+fn node<'a>(h: &'a AppHarness, role: Role, name: &'a str) -> egui_kittest::Node<'a> {
+    let rect = app(h).ui.journal.rect.expect("the journal is drawn");
+    h.query_all_by_role_and_label(role, name)
+        .find(|n| rect.contains(n.rect().center()))
+        .unwrap_or_else(|| panic!("no {role:?} {name} in the journal"))
+}
+
+/// Opens the combo `combo` and picks `choice` in its list.
+fn choose(h: &mut AppHarness, combo: &str, choice: &str) {
+    node(h, Role::ComboBox, combo).click();
+    h.run_plan();
+    // The list's items are buttons; the cells that say the same are labels.
+    let at = h
+        .query_all_by_role_and_label(Role::Button, choice)
+        .last()
+        .unwrap_or_else(|| panic!("no {choice} in {combo}"))
+        .rect()
+        .center();
+    common::click_at(h, at);
+    h.run_plan();
+}
+
+/// The labels the combo `combo` lists (it is opened and closed).
+fn choices(h: &mut AppHarness, combo: &str) -> Vec<String> {
+    node(h, Role::ComboBox, combo).click();
+    h.run_plan();
+    let rect = app(h).ui.journal.rect.unwrap();
+    let combo_rect = node(h, Role::ComboBox, combo).rect();
+    // The list opens under the combo.
+    let listed = h
+        .query_all_by_role(Role::Button)
+        .filter(|n| {
+            let r = n.rect();
+            r.top() >= combo_rect.bottom() - 1.0
+                && r.height() < metrics::ROW * 1.5
+                && r.left() >= combo_rect.left() - 1.0
+                && r.left() <= combo_rect.right()
+                && rect.contains(r.center())
+        })
+        .filter_map(|n| n.accesskit_node().label())
+        .collect::<Vec<_>>();
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    listed
+}
+
+/// Hovers the text field `name` and returns whether `card` shows.
+fn field_card(h: &mut AppHarness, name: &str, card: &str) -> bool {
+    node(h, Role::TextInput, name).hover();
+    h.run_plan();
+    h.run_plan();
+    let shows = h.query_all_by_label_contains(card).next().is_some();
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    shows
+}
+
+/// Replaces what the text field `name` holds with `with`.
+fn retype(h: &mut AppHarness, name: &str, with: &str) {
+    node(h, Role::TextInput, name).click();
+    h.run_plan();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_plan();
+    h.key_press(egui::Key::Backspace);
+    h.run_plan();
+    if !with.is_empty() {
+        node(h, Role::TextInput, name).type_text(with);
+    }
+    h.run_plan();
+}
+
+#[test]
+fn the_tool_row_texts_are_as_written() {
+    assert_eq!(
+        jn::NONE_MATCH,
+        "No job matches. Clear the search or set a filter back to Any."
+    );
+    assert_eq!(jn::SEARCH_NAME, "Search the journal");
+    assert_eq!(
+        jn::SEARCH_CARD,
+        "Finds jobs by document name, material, machine or note. Type a few letters of any of them."
+    );
+    assert_eq!(
+        jn::WHEN_CHOICES,
+        [
+            "Any time",
+            "Today",
+            "This week",
+            "This month",
+            "This year",
+            "Dates..."
+        ]
+    );
+    assert_eq!(
+        jn::WHEN_CARD,
+        "Shows the jobs of a time. This week starts on Monday. Dates... lets you type the first and the last day."
+    );
+    assert_eq!([jn::FROM, jn::TO], ["From", "To"]);
+    assert_eq!(jn::DATE_CARD, "A day like 2026-12-18. Both days count.");
+    assert_eq!(
+        jn::BAD_DATE_CARD,
+        "Type the day as year-month-day, like 2026-12-18."
+    );
+    assert_eq!(jn::ANY_MACHINE, "Any machine");
+    assert_eq!(jn::MACHINE_CARD, "Shows only the jobs of one machine.");
+    assert_eq!(jn::ANY_MATERIAL, "Any material");
+    assert_eq!(
+        jn::MATERIAL_CARD,
+        "Shows only the jobs with this material in any step."
+    );
+    assert_eq!(
+        jn::END_CHOICES,
+        [
+            "Any end",
+            "Done",
+            "Failed",
+            "Stopped",
+            "Cancelled on the plotter"
+        ]
+    );
+    assert_eq!(jn::END_CARD, "Shows only the jobs that ended this way.");
+    assert_eq!(
+        jn::RATING_CHOICES,
+        ["Any rating", "Rated", "Not rated", "Good", "Not good"]
+    );
+    assert_eq!(
+        jn::RATING_CARD,
+        "Good: every rated step worked. Not good: a step was too shallow, too deep or went wrong in another way. A force ladder alone counts as rated, but not as good or not good."
+    );
+    assert_eq!(
+        jn::KIND_CHOICES,
+        ["Designs and calibration", "Designs", "Calibration"]
+    );
+    assert_eq!(
+        jn::KIND_CARD,
+        "Calibration jobs are test series and force ladders: they test settings and cut no design."
+    );
+    assert_eq!(
+        jn::SORT_CARD,
+        "Sorts the jobs by this column. Click again to turn the order around. Newest first is where it starts."
+    );
+    assert_eq!(jn::PARTLY_READ, "Some of the journal could not be read.");
+    assert_eq!(jn::PARTLY_READ_LEAD, "These parts were skipped:");
+    for t in [
+        jn::FILTER_WHEN,
+        jn::FILTER_MACHINE,
+        jn::FILTER_MATERIAL,
+        jn::FILTER_END,
+        jn::FILTER_RATING,
+        jn::FILTER_KIND,
+    ] {
+        assert!(!t.contains('\u{2014}'));
+    }
+}
+
+#[test]
+fn search_narrows_the_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    assert_eq!(rows(&h), ["cal", "bee", "redfox", "fox", "owl"]);
+    retype(&mut h, jn::SEARCH_NAME, "fox");
+    assert_eq!(rows(&h), ["redfox", "fox"]);
+    // Material names count too.
+    retype(&mut h, jn::SEARCH_NAME, "cardst");
+    assert_eq!(rows(&h), ["redfox", "owl"]);
+}
+
+#[test]
+fn filters_narrow_the_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    choose(&mut h, jn::FILTER_MACHINE, "Cameo A");
+    assert_eq!(rows(&h), ["cal", "bee", "fox", "owl"]);
+    choose(&mut h, jn::FILTER_END, jw::FAILED);
+    assert_eq!(rows(&h), ["cal", "bee", "owl"]);
+    choose(&mut h, jn::FILTER_RATING, "Not rated");
+    assert_eq!(rows(&h), ["cal", "owl"]);
+    choose(&mut h, jn::FILTER_KIND, "Calibration");
+    assert_eq!(rows(&h), ["cal"]);
+    choose(&mut h, jn::FILTER_KIND, "Designs");
+    assert_eq!(rows(&h), ["owl"]);
+    // Material: the cardstock jobs, back on any machine.
+    choose(&mut h, jn::FILTER_MACHINE, jn::ANY_MACHINE);
+    choose(&mut h, jn::FILTER_MATERIAL, "Cardstock");
+    assert_eq!(rows(&h), ["redfox", "owl"]);
+    choose(&mut h, jn::FILTER_RATING, "Good");
+    assert!(rows(&h).is_empty());
+}
+
+#[test]
+fn no_match_says_how_to_get_rows_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    assert!(!shown(&h, jn::NONE_MATCH));
+    retype(&mut h, jn::SEARCH_NAME, "zebra");
+    assert!(rows(&h).is_empty());
+    assert!(shown(&h, jn::NONE_MATCH));
+    assert!(!shown(&h, jn::EMPTY));
+    retype(&mut h, jn::SEARCH_NAME, "");
+    assert_eq!(rows(&h).len(), 5);
+    assert!(!shown(&h, jn::NONE_MATCH));
+}
+
+#[test]
+fn a_date_range_filters_and_a_bad_date_filters_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    // The day fields show only for Dates...
+    assert!(h.query_by_label(jn::FROM).is_none());
+    choose(&mut h, jn::FILTER_WHEN, "Dates...");
+    retype(&mut h, jn::FROM, "2026-12-01");
+    retype(&mut h, jn::TO, "2026-12-08");
+    // Both days count: bee on 12-08 is in.
+    assert_eq!(rows(&h), ["bee", "redfox", "fox"]);
+    assert!(!field_card(&mut h, jn::FROM, jn::BAD_DATE_CARD));
+    assert!(field_card(&mut h, jn::FROM, jn::DATE_CARD));
+    retype(&mut h, jn::FROM, "12/01");
+    assert_eq!(
+        rows(&h).len(),
+        5,
+        "a day that does not read filters nothing"
+    );
+    assert!(field_card(&mut h, jn::FROM, jn::BAD_DATE_CARD), "marked");
+    // An empty day leaves that end open.
+    retype(&mut h, jn::FROM, "");
+    assert_eq!(rows(&h), ["bee", "redfox", "fox", "owl"]);
+    choose(&mut h, jn::FILTER_WHEN, "Any time");
+    assert!(h.query_by_label(jn::FROM).is_none());
+    assert_eq!(rows(&h).len(), 5);
+}
+
+/// The arrow next to the head `head`, if it shows one.
+fn arrow(h: &AppHarness, head: &str) -> Option<String> {
+    let at = node(h, Role::Button, head).rect();
+    ["^", "v"]
+        .into_iter()
+        .find(|a| {
+            h.query_all_by_label(a).any(|n| {
+                let r = n.rect();
+                r.left() >= at.right() - 1.0
+                    && r.left() <= at.right() + metrics::SPACE_16
+                    && r.center().y > at.top()
+                    && r.center().y < at.bottom()
+            })
+        })
+        .map(str::to_string)
+}
+
+use flatcraft::ui::metrics;
+
+#[test]
+fn a_column_head_sorts_and_turns_around() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    // Newest first is where it starts.
+    assert_eq!(arrow(&h, jn::COL_WHEN).as_deref(), Some("v"));
+    assert_eq!(arrow(&h, jn::COL_DOCUMENT), None);
+    node(&h, Role::Button, jn::COL_DOCUMENT).click();
+    h.run_plan();
+    assert_eq!(rows(&h), ["bee", "fox", "cal", "owl", "redfox"]);
+    assert_eq!(arrow(&h, jn::COL_DOCUMENT).as_deref(), Some("^"));
+    assert_eq!(arrow(&h, jn::COL_WHEN), None);
+    node(&h, Role::Button, jn::COL_DOCUMENT).click();
+    h.run_plan();
+    assert_eq!(rows(&h), ["redfox", "owl", "cal", "fox", "bee"]);
+    assert_eq!(arrow(&h, jn::COL_DOCUMENT).as_deref(), Some("v"));
+    // When starts newest first again, then turns around.
+    node(&h, Role::Button, jn::COL_WHEN).click();
+    h.run_plan();
+    assert_eq!(rows(&h), ["cal", "bee", "redfox", "fox", "owl"]);
+    assert_eq!(arrow(&h, jn::COL_WHEN).as_deref(), Some("v"));
+    node(&h, Role::Button, jn::COL_WHEN).click();
+    h.run_plan();
+    assert_eq!(rows(&h), ["owl", "fox", "redfox", "bee", "cal"]);
+    assert_eq!(arrow(&h, jn::COL_WHEN).as_deref(), Some("^"));
+}
+
+#[test]
+fn the_machine_and_material_combos_list_the_loaded_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    assert_eq!(
+        choices(&mut h, jn::FILTER_MACHINE),
+        [jn::ANY_MACHINE, "Cameo A", "Cameo B"]
+    );
+    assert_eq!(
+        choices(&mut h, jn::FILTER_MATERIAL),
+        [jn::ANY_MATERIAL, "Adhesive vinyl", "Cardstock"]
+    );
+}
+
+#[test]
+fn filters_stay_over_a_new_read_and_reset_on_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, log_) = journal_of(&dir, jobs(), vec![]);
+    choose(&mut h, jn::FILTER_MACHINE, "Cameo B");
+    assert_eq!(rows(&h), ["redfox"]);
+    // A new send: read again, the filter stays.
+    let mut wolf = entry("wolf", "Wolf", "2026-12-16T10:00:00Z");
+    wolf.machine = Some("Cameo B".into());
+    log_.lock().unwrap().entries.push(wolf.clone());
+    log(&dir, &wolf);
+    step_until(&mut h, "the new job is read", |h| {
+        rows(h) == ["wolf", "redfox"]
+    });
+    // The last jobs of Cameo B are gone: back to any machine.
+    log_.lock()
+        .unwrap()
+        .entries
+        .retain(|e| e.machine.as_deref() != Some("Cameo B"));
+    log(&dir, &entry("ant", "Ant", "2026-12-17T10:00:00Z"));
+    step_until(&mut h, "every job shows", |h| rows(h).len() == 4);
+    assert_eq!(rows(&h), ["cal", "bee", "fox", "owl"]);
+    // Closing resets the filters.
+    choose(&mut h, jn::FILTER_MACHINE, "Cameo A");
+    retype(&mut h, jn::SEARCH_NAME, "owl");
+    assert_eq!(rows(&h), ["owl"]);
+    h.get_by_role_and_label(Role::Button, jn::CLOSE_NAME)
+        .click();
+    h.run_plan();
+    open(&mut h);
+    assert_eq!(rows(&h), ["cal", "bee", "fox", "owl"]);
+}
+
+#[test]
+fn every_filter_and_head_has_a_card_and_takes_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    choose(&mut h, jn::FILTER_WHEN, "Dates...");
+    let controls = [
+        (Role::TextInput, jn::SEARCH_NAME, jn::SEARCH_CARD),
+        (Role::ComboBox, jn::FILTER_WHEN, jn::WHEN_CARD),
+        (Role::TextInput, jn::FROM, jn::DATE_CARD),
+        (Role::TextInput, jn::TO, jn::DATE_CARD),
+        (Role::ComboBox, jn::FILTER_MACHINE, jn::MACHINE_CARD),
+        (Role::ComboBox, jn::FILTER_MATERIAL, jn::MATERIAL_CARD),
+        (Role::ComboBox, jn::FILTER_END, jn::END_CARD),
+        (Role::ComboBox, jn::FILTER_RATING, jn::RATING_CARD),
+        (Role::ComboBox, jn::FILTER_KIND, jn::KIND_CARD),
+        (Role::Button, jn::COL_WHEN, jn::SORT_CARD),
+        (Role::Button, jn::COL_DOCUMENT, jn::SORT_CARD),
+        (Role::Button, jn::COL_MACHINE, jn::SORT_CARD),
+        (Role::Button, jn::COL_MATERIAL, jn::SORT_CARD),
+        (Role::Button, jn::COL_END, jn::SORT_CARD),
+        (Role::Button, jn::COL_RATING, jn::SORT_CARD),
+    ];
+    for (role, name, card) in controls {
+        node(&h, role, name).hover();
+        h.run_plan();
+        h.run_plan();
+        assert!(
+            h.query_all_by_label_contains(card).next().is_some(),
+            "{name}: its card"
+        );
+    }
+    // Tab from the search field reaches each of them.
+    h.hover_at(egui::pos2(1.0, 1.0));
+    node(&h, Role::TextInput, jn::SEARCH_NAME).click();
+    h.run_plan();
+    let mut reached = std::collections::HashSet::new();
+    for _ in 0..40 {
+        for (role, name, _) in controls {
+            if node(&h, role, name).accesskit_node().is_focused() {
+                reached.insert(name);
+            }
+        }
+        h.key_press(egui::Key::Tab);
+        h.run_plan();
+    }
+    for (_, name, _) in controls {
+        assert!(reached.contains(name), "Tab never reaches {name}");
+    }
+}
+
+#[test]
+fn a_partly_read_journal_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) =
+        journal_of(&dir, jobs(), vec!["cut-log.jsonl line 3 is damaged".into()]);
+    assert!(in_journal(&h, jn::PARTLY_READ));
+    assert!(card_shows(&mut h, jn::PARTLY_READ, jn::PARTLY_READ_LEAD));
+    assert!(
+        h.query_all_by_label_contains("cut-log.jsonl line 3 is damaged")
+            .next()
+            .is_some()
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, h, _log) = journal_of(&dir, jobs(), vec![]);
+    assert!(!shown(&h, jn::PARTLY_READ));
 }

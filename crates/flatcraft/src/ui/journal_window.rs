@@ -3,6 +3,10 @@
 //! the left (thumbnail, When, Document, Machine, Material, How it ended,
 //! Rating) and the detail area on the right.
 //!
+//! Above the table a tool row searches and filters the jobs, and a click
+//! on a column head sorts by it. The filters stay while the window is
+//! open, also over a new read, and reset when it closes.
+//!
 //! The journal is read on a thread of its own, never on the UI thread:
 //! when the window opens and whenever the session's cut log changes (a
 //! send, a rating, a Remove) while it is open. The table says
@@ -23,7 +27,7 @@ use std::sync::{Arc, mpsc};
 
 use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog, JobEnd};
-use flatcraft_engine::journal::{self, EndKind, Filter, Sort};
+use flatcraft_engine::journal::{self, EndKind, Filter, Kind, RatingKind, Sort, SortBy, When};
 
 use super::groups::card;
 use super::icons::Icon;
@@ -64,6 +68,63 @@ pub const COL_MACHINE: &str = "Machine";
 pub const COL_MATERIAL: &str = "Material";
 pub const COL_END: &str = "How it ended";
 pub const COL_RATING: &str = "Rating";
+/// The card of each column head.
+pub const SORT_CARD: &str = "Sorts the jobs by this column. Click again to turn the order around. Newest first is where it starts.";
+/// What the table says when jobs are there but none passes the search
+/// and the filters.
+pub const NONE_MATCH: &str = "No job matches. Clear the search or set a filter back to Any.";
+/// The search field's name and its card.
+pub const SEARCH_NAME: &str = "Search the journal";
+pub const SEARCH_CARD: &str =
+    "Finds jobs by document name, material, machine or note. Type a few letters of any of them.";
+/// The names of the filter combos (their cards' titles).
+pub const FILTER_WHEN: &str = "Filter by time";
+pub const FILTER_MACHINE: &str = "Filter by machine";
+pub const FILTER_MATERIAL: &str = "Filter by material";
+pub const FILTER_END: &str = "Filter by how it ended";
+pub const FILTER_RATING: &str = "Filter by rating";
+pub const FILTER_KIND: &str = "Filter by kind";
+/// The When combo: Any, Today, This week, This month, This year, Dates.
+pub const WHEN_CHOICES: [&str; 6] = [
+    "Any time",
+    "Today",
+    "This week",
+    "This month",
+    "This year",
+    "Dates...",
+];
+pub const WHEN_CARD: &str = "Shows the jobs of a time. This week starts on Monday. Dates... lets you type the first and the last day.";
+/// The day fields, shown while When is "Dates...".
+pub const FROM: &str = "From";
+pub const TO: &str = "To";
+pub const DATE_CARD: &str = "A day like 2026-12-18. Both days count.";
+/// The card of a day field whose text is not a day.
+pub const BAD_DATE_CARD: &str = "Type the day as year-month-day, like 2026-12-18.";
+pub const ANY_MACHINE: &str = "Any machine";
+pub const MACHINE_CARD: &str = "Shows only the jobs of one machine.";
+pub const ANY_MATERIAL: &str = "Any material";
+pub const MATERIAL_CARD: &str = "Shows only the jobs with this material in any step.";
+/// The How it ended combo: Any, Done, Failed, Stopped, Cancelled on the
+/// plotter.
+pub const END_CHOICES: [&str; 5] = [
+    "Any end",
+    "Done",
+    "Failed",
+    "Stopped",
+    "Cancelled on the plotter",
+];
+pub const END_CARD: &str = "Shows only the jobs that ended this way.";
+/// The Rating combo: Any, Rated, Not rated, Good, Not good.
+pub const RATING_CHOICES: [&str; 5] = ["Any rating", "Rated", "Not rated", "Good", "Not good"];
+pub const RATING_CARD: &str = "Good: every rated step worked. Not good: a step was too shallow, too deep or went wrong in another way. A force ladder alone counts as rated, but not as good or not good.";
+/// The Kind combo: both, Designs, Calibration.
+pub const KIND_CHOICES: [&str; 3] = ["Designs and calibration", "Designs", "Calibration"];
+pub const KIND_CARD: &str =
+    "Calibration jobs are test series and force ladders: they test settings and cut no design.";
+/// The line at the end of the tool row when some of the journal was
+/// skipped; its card lists what, after [`PARTLY_READ_LEAD`].
+pub const PARTLY_READ: &str = "Some of the journal could not be read.";
+pub const PARTLY_READ_LEAD: &str = "These parts were skipped:";
 
 // ---------------------------------------------------------------- sizes
 
@@ -90,6 +151,16 @@ const GAP: f32 = metrics::SPACE_8;
 const PAD: f32 = metrics::WINDOW_PAD;
 const BAR: f32 = metrics::WINDOW_BAR;
 const MARGIN: f32 = metrics::SPACE_16;
+/// The tool row (fixed sizes, see docs/design/ui-rules.md): the search
+/// field, the combos and the day fields. The row wraps in a small window.
+const SEARCH_W: f32 = 200.0;
+const WHEN_FILTER_W: f32 = 112.0;
+const MACHINE_FILTER_W: f32 = 128.0;
+const MATERIAL_FILTER_W: f32 = 128.0;
+const END_FILTER_W: f32 = 176.0;
+const RATING_FILTER_W: f32 = 104.0;
+const KIND_FILTER_W: f32 = 176.0;
+const DATE_W: f32 = 96.0;
 
 /// The window's size on a screen of `screen`.
 pub fn window_size(screen: Vec2) -> Vec2 {
@@ -120,6 +191,79 @@ fn columns(width: f32) -> Cols {
     }
 }
 
+// ---------------------------------------------------------------- filters
+
+/// The When combo's choice; Dates takes its days from the day fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum WhenPick {
+    #[default]
+    Any,
+    Today,
+    ThisWeek,
+    ThisMonth,
+    ThisYear,
+    Dates,
+}
+
+/// What the tool row and the column heads ask for. Kept while the window
+/// is open, also over a new read; closing resets it.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Filters {
+    text: String,
+    when: WhenPick,
+    from: String,
+    to: String,
+    /// A machine name of the loaded entries.
+    machine: Option<String>,
+    /// A material id of the loaded entries.
+    material: Option<String>,
+    end: Option<EndKind>,
+    rating: Option<RatingKind>,
+    kind: Option<Kind>,
+    sort: Sort,
+}
+
+/// The day a day field holds: `Ok(None)` when it is empty, `Err` when
+/// its text is not a day.
+fn day(text: &str) -> Result<Option<jiff::civil::Date>, ()> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    text.parse::<jiff::civil::Date>().map(Some).map_err(|_| ())
+}
+
+impl Filters {
+    /// The engine's filter. A day field that does not read turns the
+    /// dates off; an empty one leaves that end open.
+    fn filter(&self, developer: bool) -> Filter {
+        let when = match self.when {
+            WhenPick::Any => When::Any,
+            WhenPick::Today => When::Today,
+            WhenPick::ThisWeek => When::ThisWeek,
+            WhenPick::ThisMonth => When::ThisMonth,
+            WhenPick::ThisYear => When::ThisYear,
+            WhenPick::Dates => match (day(&self.from), day(&self.to)) {
+                (Ok(None), Ok(None)) | (Err(()), _) | (_, Err(())) => When::Any,
+                (Ok(from), Ok(to)) => When::Range {
+                    from: from.unwrap_or(jiff::civil::Date::MIN),
+                    to: to.unwrap_or(jiff::civil::Date::MAX),
+                },
+            },
+        };
+        Filter {
+            text: self.text.clone(),
+            when,
+            machine: self.machine.clone(),
+            material: self.material.clone(),
+            end: self.end,
+            rating: self.rating,
+            kind: self.kind,
+            developer,
+        }
+    }
+}
+
 // ---------------------------------------------------------------- state
 
 /// What reads the journal: [`cutlog::read_all`], or a test's stand-in.
@@ -143,8 +287,21 @@ pub struct JournalWindow {
     /// The journal as last read.
     log: Option<Arc<CutLog>>,
     /// What the rows were built from: the read (held, so a new read is a
-    /// new log) and the Developer switch.
-    built: Option<(Arc<CutLog>, bool)>,
+    /// new log), the Developer switch, the filters and the day.
+    built: Option<(Arc<CutLog>, bool, Filters, jiff::civil::Date)>,
+    /// What the tool row and the heads ask for.
+    filters: Filters,
+    /// The machine names of the loaded entries, for the Machine combo.
+    machines: Vec<String>,
+    /// The material ids and names of the loaded entries, for the
+    /// Material combo.
+    materials: Vec<(String, String)>,
+    /// How many loaded entries could be listed with no filter set: none
+    /// says [`EMPTY`], else an empty list says [`NONE_MATCH`].
+    listable: usize,
+    /// The Developer switch and the time of the last build, to build again
+    /// after the tool row changed.
+    last: Option<(bool, jiff::Timestamp)>,
     /// The listed entries, as indexes into `log.entries`, in order.
     shown: Vec<usize>,
     /// The ids of the listed entries, in order.
@@ -172,6 +329,11 @@ impl Default for JournalWindow {
             pending: None,
             log: None,
             built: None,
+            filters: Filters::default(),
+            machines: Vec::new(),
+            materials: Vec::new(),
+            listable: 0,
+            last: None,
             shown: Vec::new(),
             ids: Vec::new(),
             config_dir: PathBuf::new(),
@@ -268,30 +430,79 @@ impl JournalWindow {
         }
     }
 
-    /// Lists the entries of the last read again when it or the Developer
-    /// switch changed. `now` and `tz` give the day for the When filter.
+    /// Lists the entries of the last read again when it, the Developer
+    /// switch, the filters or the day changed. `now` and `tz` give the day
+    /// for the When filter.
     fn build(&mut self, developer: bool, now: jiff::Timestamp, tz: &jiff::tz::TimeZone) {
-        let Some(log) = &self.log else { return };
-        if self
+        self.last = Some((developer, now));
+        let Some(log) = self.log.clone() else { return };
+        let today = tz.to_datetime(now).date();
+        let new_read = !self
             .built
             .as_ref()
-            .is_some_and(|(l, d)| Arc::ptr_eq(l, log) && *d == developer)
+            .is_some_and(|(l, d, _, _)| Arc::ptr_eq(l, &log) && *d == developer);
+        if new_read {
+            self.values(&log, developer);
+        }
+        if !new_read
+            && self
+                .built
+                .as_ref()
+                .is_some_and(|(_, _, f, d)| *f == self.filters && *d == today)
         {
             return;
         }
-        let filter = Filter {
-            developer,
-            ..Filter::default()
-        };
-        self.shown = journal::select(&log.entries, &filter, Sort::default(), now, tz);
+        let f = &self.filters;
+        self.shown = journal::select(&log.entries, &f.filter(developer), f.sort, now, tz);
         self.ids = self
             .shown
             .iter()
             .map(|&i| log.entries[i].id.clone())
             .collect();
-        self.built = Some((Arc::clone(log), developer));
+        self.built = Some((Arc::clone(&log), developer, self.filters.clone(), today));
         let ids: std::collections::HashSet<&String> = self.ids.iter().collect();
         self.thumbs.retain(|k, _| ids.contains(k));
+    }
+
+    /// Lists the machines and materials of the entries `log` holds that
+    /// can be listed, for the combos. A picked one that is no longer there
+    /// falls back to Any.
+    fn values(&mut self, log: &CutLog, developer: bool) {
+        let listable: Vec<&CutEntry> = log
+            .entries
+            .iter()
+            .filter(|e| developer || !e.is_test())
+            .collect();
+        self.listable = listable.len();
+        let mut machines: Vec<String> = Vec::new();
+        let mut materials: Vec<(String, String)> = Vec::new();
+        for e in &listable {
+            let m = journal::machine_name(e);
+            if !machines.iter().any(|x| x == m) {
+                machines.push(m.to_string());
+            }
+            let named = std::iter::once((&e.material_id, &e.material))
+                .chain(e.steps.iter().map(|s| (&s.material_id, &s.material)));
+            for (id, name) in named {
+                if !materials.iter().any(|(x, _)| x == id) {
+                    materials.push((id.clone(), name.clone()));
+                }
+            }
+        }
+        machines.sort_by_key(|m| m.to_lowercase());
+        materials.sort_by_key(|(_, n)| n.to_lowercase());
+        if let Some(m) = &self.filters.machine
+            && !machines.contains(m)
+        {
+            self.filters.machine = None;
+        }
+        if let Some(m) = &self.filters.material
+            && !materials.iter().any(|(id, _)| id == m)
+        {
+            self.filters.material = None;
+        }
+        self.machines = machines;
+        self.materials = materials;
     }
 
     /// Lets go of the pictures of rows more than [`THUMB_MARGIN`] rows
@@ -393,31 +604,222 @@ fn text(ui: &mut Ui, text: RichText) -> egui::Response {
     ui.add(egui::Label::new(text).truncate())
 }
 
-/// The column heads.
-fn heads(ui: &mut Ui, t: &Tokens, cols: Cols) {
+/// The column heads: a click sorts by the column, a second click turns
+/// the order around. The sorted column shows "^" (ascending) or "v".
+fn heads(ui: &mut Ui, t: &Tokens, cols: Cols, sort: &mut Sort) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let (_, _) = ui.allocate_exact_size(vec2(THUMB, ROW_H), Sense::hover());
-        let add = |ui: &mut Ui, head: &str, w: f32| {
+        let mut add = |ui: &mut Ui, head: &str, by: SortBy, w: f32| {
             cell(ui, w, |ui| {
-                text(
-                    ui,
-                    RichText::new(head)
-                        .font(metrics::caption())
-                        .color(t.text_dim),
-                );
+                let caption = |s: &str| RichText::new(s).font(metrics::caption()).color(t.text_dim);
+                let r = ui.add(egui::Button::new(caption(head)).frame(false));
+                card(&r, head, SORT_CARD, None, false);
+                if sort.by == by {
+                    ui.add_space(metrics::SPACE_4);
+                    ui.label(caption(if sort.descending { "v" } else { "^" }));
+                }
+                if r.clicked() {
+                    *sort = if sort.by == by {
+                        Sort {
+                            by,
+                            descending: !sort.descending,
+                        }
+                    } else {
+                        // Newest first, A to Z, and the rest from the top.
+                        Sort {
+                            by,
+                            descending: by == SortBy::When,
+                        }
+                    };
+                }
             });
         };
-        add(ui, COL_WHEN, WHEN_W);
-        add(ui, COL_DOCUMENT, cols.doc);
+        add(ui, COL_WHEN, SortBy::When, WHEN_W);
+        add(ui, COL_DOCUMENT, SortBy::Document, cols.doc);
         if let Some(w) = cols.machine {
-            add(ui, COL_MACHINE, w);
+            add(ui, COL_MACHINE, SortBy::Machine, w);
         }
         if let Some(w) = cols.material {
-            add(ui, COL_MATERIAL, w);
+            add(ui, COL_MATERIAL, SortBy::Material, w);
         }
-        add(ui, COL_END, END_W);
-        add(ui, COL_RATING, RATING_W);
+        add(ui, COL_END, SortBy::End, END_W);
+        add(ui, COL_RATING, SortBy::Rating, RATING_W);
+    });
+}
+
+/// A filter combo named `name`: picks one of `choices` into `value`.
+fn combo<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    name: &str,
+    hint: &str,
+    width: f32,
+    value: &mut T,
+    choices: &[(T, String)],
+) {
+    let shown = choices
+        .iter()
+        .find(|(v, _)| v == value)
+        .map_or("", |(_, n)| n.as_str());
+    let r = egui::ComboBox::from_id_salt(("flatcraft-journal-filter", name))
+        .selected_text(shown)
+        .width(width)
+        .truncate()
+        .show_ui(ui, |ui| {
+            for (v, n) in choices {
+                if ui.selectable_label(v == value, n).clicked() {
+                    *value = v.clone();
+                }
+            }
+        });
+    super::settings::set_name(ui, &r.response, name);
+    card(&r.response, name, hint, None, false);
+}
+
+/// A day field named `name` ("From" or "To"), red while its text is not
+/// a day.
+fn day_field(ui: &mut Ui, t: &Tokens, name: &str, value: &mut String) {
+    super::settings::painted_label(ui, name);
+    let bad = day(value).is_err();
+    let r = ui.add(
+        egui::TextEdit::singleline(value)
+            .desired_width(DATE_W)
+            .text_color_opt(bad.then_some(t.danger)),
+    );
+    if bad {
+        ui.painter().rect_stroke(
+            r.rect,
+            t.radius,
+            egui::Stroke::new(metrics::HAIRLINE, t.danger),
+            egui::StrokeKind::Outside,
+        );
+    }
+    super::settings::set_name(ui, &r, name);
+    card(&r, name, DATE_CARD, bad.then_some(BAD_DATE_CARD), false);
+}
+
+/// `values` paired with the words that name them.
+fn pick<T>(words: &[&str], values: Vec<T>) -> Vec<(T, String)> {
+    values
+        .into_iter()
+        .zip(words.iter().map(|w| (*w).to_string()))
+        .collect()
+}
+
+/// The tool row: search, When (and its days), Machine, Material, How it
+/// ended, Rating and Kind, then a line when some of the journal was
+/// skipped. It wraps in a small window.
+fn tool_row(
+    ui: &mut Ui,
+    t: &Tokens,
+    f: &mut Filters,
+    machines: &[String],
+    materials: &[(String, String)],
+    skipped: &[String],
+) {
+    ui.horizontal_wrapped(|ui| {
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut f.text)
+                .hint_text(SEARCH_NAME)
+                .desired_width(SEARCH_W),
+        );
+        super::settings::set_name(ui, &r, SEARCH_NAME);
+        card(&r, SEARCH_NAME, SEARCH_CARD, None, false);
+        let when = pick(
+            &WHEN_CHOICES,
+            vec![
+                WhenPick::Any,
+                WhenPick::Today,
+                WhenPick::ThisWeek,
+                WhenPick::ThisMonth,
+                WhenPick::ThisYear,
+                WhenPick::Dates,
+            ],
+        );
+        combo(
+            ui,
+            FILTER_WHEN,
+            WHEN_CARD,
+            WHEN_FILTER_W,
+            &mut f.when,
+            &when,
+        );
+        if f.when == WhenPick::Dates {
+            day_field(ui, t, FROM, &mut f.from);
+            day_field(ui, t, TO, &mut f.to);
+        }
+        let machines: Vec<(Option<String>, String)> = std::iter::once((None, ANY_MACHINE.into()))
+            .chain(machines.iter().map(|m| (Some(m.clone()), m.clone())))
+            .collect();
+        combo(
+            ui,
+            FILTER_MACHINE,
+            MACHINE_CARD,
+            MACHINE_FILTER_W,
+            &mut f.machine,
+            &machines,
+        );
+        let materials: Vec<(Option<String>, String)> = std::iter::once((None, ANY_MATERIAL.into()))
+            .chain(
+                materials
+                    .iter()
+                    .map(|(id, n)| (Some(id.clone()), n.clone())),
+            )
+            .collect();
+        combo(
+            ui,
+            FILTER_MATERIAL,
+            MATERIAL_CARD,
+            MATERIAL_FILTER_W,
+            &mut f.material,
+            &materials,
+        );
+        let ends = pick(
+            &END_CHOICES,
+            vec![
+                None,
+                Some(EndKind::Done),
+                Some(EndKind::Failed),
+                Some(EndKind::Stopped),
+                Some(EndKind::CancelledAtPlotter),
+            ],
+        );
+        combo(ui, FILTER_END, END_CARD, END_FILTER_W, &mut f.end, &ends);
+        let ratings = pick(
+            &RATING_CHOICES,
+            vec![
+                None,
+                Some(RatingKind::Rated),
+                Some(RatingKind::NotRated),
+                Some(RatingKind::Good),
+                Some(RatingKind::NotGood),
+            ],
+        );
+        combo(
+            ui,
+            FILTER_RATING,
+            RATING_CARD,
+            RATING_FILTER_W,
+            &mut f.rating,
+            &ratings,
+        );
+        let kinds = pick(
+            &KIND_CHOICES,
+            vec![None, Some(Kind::Designs), Some(Kind::Calibration)],
+        );
+        combo(
+            ui,
+            FILTER_KIND,
+            KIND_CARD,
+            KIND_FILTER_W,
+            &mut f.kind,
+            &kinds,
+        );
+        if !skipped.is_empty() {
+            let r = ui.label(RichText::new(PARTLY_READ).color(t.text_dim));
+            let what = format!("{PARTLY_READ_LEAD}\n{}", skipped.join("\n"));
+            card(&r, PARTLY_READ, &what, None, false);
+        }
     });
 }
 
@@ -569,7 +971,21 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
                 |ui| {
                     ui.set_clip_rect(table.intersect(ui.clip_rect()));
                     let cols = columns(table.width());
-                    heads(ui, &t, cols);
+                    let skipped = st
+                        .log
+                        .as_ref()
+                        .map(|l| l.plain_diagnostics.clone())
+                        .unwrap_or_default();
+                    tool_row(
+                        ui,
+                        &t,
+                        &mut st.filters,
+                        &st.machines,
+                        &st.materials,
+                        &skipped,
+                    );
+                    ui.add_space(metrics::SPACE_8);
+                    heads(ui, &t, cols, &mut st.filters.sort);
                     let line = ui.cursor().top();
                     ui.painter().hline(table.x_range(), line, stroke);
                     let Some(log) = st.log.clone() else {
@@ -579,8 +995,9 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
                         return;
                     };
                     if st.shown.is_empty() {
+                        let say = if st.listable == 0 { EMPTY } else { NONE_MATCH };
                         ui.add_space(metrics::SPACE_8);
-                        ui.label(RichText::new(EMPTY).color(t.text_dim));
+                        ui.label(RichText::new(say).color(t.text_dim));
                         return;
                     }
                     // No room between rows, set before `show_rows`: it
@@ -655,6 +1072,17 @@ impl FlatCraftApp {
         let tz = jiff::tz::TimeZone::system();
         self.pump_journal(ctx, &tz);
         let asked = draw(ctx, self, &tz);
+        // List again at once when the tool row or a head changed.
+        let w = &mut self.ui.journal;
+        if let Some((developer, now)) = w.last
+            && w.open
+        {
+            let before = w.ids.clone();
+            w.build(developer, now, &tz);
+            if w.ids != before {
+                ctx.request_repaint();
+            }
+        }
         if asked.iter().any(|a| matches!(a, Do::Close)) {
             self.ui.journal.close();
             ctx.request_repaint();
