@@ -1978,7 +1978,7 @@ fn hint_cards(
     let doc_id = snap.doc_id;
     // A test cut on its own has its own card with Put it back
     // ([`super::materials::left_out_card`]).
-    let left_out: Vec<String> = snap
+    let cut_alone: Vec<String> = snap
         .objects
         .iter()
         .filter(|o| o.cut_alone)
@@ -1990,7 +1990,7 @@ fn hint_cards(
         .enumerate()
         .filter(|(i, _)| !job.covered_warnings.contains(i) && !super::left_out::in_a_note(job, *i))
         .map(|(_, w)| w)
-        .filter(|w| !left_out.contains(w))
+        .filter(|w| !cut_alone.contains(w))
         .collect();
     for (i, w) in warnings.iter().enumerate() {
         if i > 0 {
