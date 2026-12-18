@@ -484,7 +484,8 @@ impl JournalWindow {
             let named = std::iter::once((&e.material_id, &e.material))
                 .chain(e.steps.iter().map(|s| (&s.material_id, &s.material)));
             for (id, name) in named {
-                if !materials.iter().any(|(x, _)| x == id) {
+                // A job logged without a material id has nothing to pick.
+                if !id.is_empty() && !materials.iter().any(|(x, _)| x == id) {
                     materials.push((id.clone(), name.clone()));
                 }
             }

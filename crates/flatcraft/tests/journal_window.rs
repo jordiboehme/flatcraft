@@ -1088,3 +1088,68 @@ fn a_partly_read_journal_says_so() {
     let (_s, h, _log) = journal_of(&dir, jobs(), vec![]);
     assert!(!shown(&h, jn::PARTLY_READ));
 }
+
+// ---------------------------------------------------------------- fix round 1 (Task 9)
+
+/// A wall clock the test can move.
+fn movable_clock(h: &mut AppHarness, at: &str) -> Arc<Mutex<std::time::SystemTime>> {
+    let to = |s: &str| {
+        let ts: jiff::Timestamp = s.parse().unwrap();
+        std::time::UNIX_EPOCH + Duration::from_secs(u64::try_from(ts.as_second()).unwrap())
+    };
+    let now = Arc::new(Mutex::new(to(at)));
+    let read = now.clone();
+    app_mut(h).wall_clock = Arc::new(move || *read.lock().unwrap());
+    now
+}
+
+#[test]
+fn the_relative_times_follow_the_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    // Wednesday 2026-12-16: the week runs from Monday 12-14 to Sunday 12-20.
+    let es = vec![
+        entry("today", "Today", "2026-12-16T12:00:00Z"),
+        entry("monday", "Monday", "2026-12-14T12:00:00Z"),
+        entry("sunday", "Last Sunday", "2026-12-13T12:00:00Z"),
+        entry("march", "March", "2026-03-01T12:00:00Z"),
+        entry("old", "Last year", "2025-12-16T12:00:00Z"),
+    ];
+    let (_s, mut h) = window(&dir);
+    let clock = movable_clock(&mut h, "2026-12-16T12:00:00Z");
+    let log_ = Arc::new(Mutex::new(CutLog {
+        entries: es,
+        ..CutLog::default()
+    }));
+    shared_reader(&mut h, &log_);
+    open(&mut h);
+    choose(&mut h, jn::FILTER_WHEN, "Today");
+    assert_eq!(rows(&h), ["today"]);
+    choose(&mut h, jn::FILTER_WHEN, "This week");
+    assert_eq!(rows(&h), ["today", "monday"]);
+    choose(&mut h, jn::FILTER_WHEN, "This month");
+    assert_eq!(rows(&h), ["today", "monday", "sunday"]);
+    choose(&mut h, jn::FILTER_WHEN, "This year");
+    assert_eq!(rows(&h), ["today", "monday", "sunday", "march"]);
+    // A new day lists again.
+    choose(&mut h, jn::FILTER_WHEN, "Today");
+    assert_eq!(rows(&h), ["today"]);
+    *clock.lock().unwrap() += Duration::from_secs(24 * 3600);
+    h.run_plan();
+    assert!(rows(&h).is_empty(), "yesterday's job is not today's");
+    assert!(shown(&h, jn::NONE_MATCH));
+}
+
+#[test]
+fn a_job_without_a_material_id_adds_no_empty_material() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut es = jobs();
+    let mut bare = entry("bare", "Bare", "2026-12-01T12:00:00Z");
+    bare.material_id = String::new();
+    bare.material = String::new();
+    es.push(bare);
+    let (_s, mut h, _log) = journal_of(&dir, es, vec![]);
+    assert_eq!(
+        choices(&mut h, jn::FILTER_MATERIAL),
+        [jn::ANY_MATERIAL, "Adhesive vinyl", "Cardstock"]
+    );
+}
