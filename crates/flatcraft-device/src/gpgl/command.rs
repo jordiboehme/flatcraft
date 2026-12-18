@@ -145,6 +145,10 @@ pub enum EmitError {
     /// never go through it.
     #[error("internal error: this machine writes a file for other software, not GPGL")]
     NotGpgl,
+    /// A machine that does not write HPGL reached the HPGL emitter. Internal:
+    /// the caller picks the emitter by the machine's protocol.
+    #[error("internal error: this machine does not write HPGL")]
+    NotHpgl,
     #[error(
         "mat '{id}' ({} x {} mm grid) has no mat code on a Cameo 3 or later, only the roll and the 12x12, 12x24, 15x15 and 24x24 inch mats do",
         mm2(*.width_mm), mm2(*.height_mm)

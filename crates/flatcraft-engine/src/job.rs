@@ -395,6 +395,7 @@ fn emit_error(e: EmitError) -> CommandError {
         }
         EmitError::DialectNotSupported
         | EmitError::NotGpgl
+        | EmitError::NotHpgl
         | EmitError::EmptyDraw
         | EmitError::InvalidProfile { .. } => CommandError::Failed(text),
     }

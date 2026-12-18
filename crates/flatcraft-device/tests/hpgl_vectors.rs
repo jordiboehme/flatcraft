@@ -2,9 +2,12 @@
 
 use std::path::PathBuf;
 
-use flatcraft_device::HpglVariant;
-use flatcraft_device::gpgl::SafetyError;
+use flatcraft_device::gpgl::{EmitPath, GeometryKind, SafetyError};
 use flatcraft_device::hpgl;
+use flatcraft_device::{
+    Grid, HpglVariant, KnifeCompensation, Media, MediaKind, PlotterProfile, ProfileStore, Protocol,
+};
+use kurbo::Point;
 
 fn vector_file(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -70,6 +73,100 @@ fn golden_jobs_pass_the_check() {
         let got = hpgl::check_safe(&bytes_of(&case), v);
         assert_eq!(got, Ok(()), "{}", case["name"]);
     }
+}
+
+fn json_file(file: &str) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(vector_file(file)).unwrap()).unwrap()
+}
+
+fn mm(v: &serde_json::Value) -> f64 {
+    v.as_f64().unwrap()
+}
+
+/// The plotter of a `jobs.json` case: the File Output (GPGL Cameo 2) preset
+/// turned into an HPGL machine with one mat of the vector's size.
+fn vector_plotter(
+    media: &serde_json::Value,
+    variant: HpglVariant,
+    speed: Option<u16>,
+) -> PlotterProfile {
+    let mut p = ProfileStore::system()
+        .plotter("file-output-gpgl-cameo2")
+        .unwrap();
+    p.protocol = Protocol::Hpgl { variant, speed };
+    p.units_per_mm = 40.0;
+    p.knife_compensation = KnifeCompensation::None;
+    p.media = vec![Media {
+        id: "vector".into(),
+        name: "Vector".into(),
+        kind: MediaKind::Mat,
+        width_mm: mm(&media["width_mm"]),
+        height_mm: mm(&media["height_mm"]),
+        grid: Grid {
+            origin_x_mm: mm(&media["origin_x_mm"]),
+            origin_y_mm: mm(&media["origin_y_mm"]),
+            width_mm: mm(&media["grid_width_mm"]),
+            height_mm: mm(&media["grid_height_mm"]),
+        },
+        calibrated: false,
+        color: None,
+        mat_code: None,
+    }];
+    p
+}
+
+fn vector_paths(v: &serde_json::Value) -> Vec<EmitPath> {
+    v["paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(i, path)| EmitPath {
+            points: path
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| Point::new(mm(&p[0]), mm(&p[1])))
+                .collect(),
+            note: format!("path {i}"),
+        })
+        .collect()
+}
+
+#[test]
+fn hpgl_jobs_match_the_vectors() {
+    let v = json_file("jobs.json");
+    let paths = vector_paths(&v);
+    let collapsed: Vec<usize> = v["collapsed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| usize::try_from(i.as_u64().unwrap()).unwrap())
+        .collect();
+    let mut ran = 0;
+    for case in v["cases"].as_array().unwrap() {
+        let label = case["name"].as_str().unwrap();
+        let variant = variant(case["variant"].as_str().unwrap());
+        let speed = case["speed"].as_u64().map(|s| u16::try_from(s).unwrap());
+        let plotter = vector_plotter(&v["media"], variant, speed);
+        let job = hpgl::emit_job(&paths, GeometryKind::Tip, &plotter, "vector")
+            .unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert_eq!(
+            String::from_utf8_lossy(&job.bytes),
+            String::from_utf8_lossy(&bytes_of(case)),
+            "{label}"
+        );
+        assert_eq!(job.bytes, bytes_of(case), "{label}");
+        assert_eq!(job.collapsed, collapsed, "{label}");
+        assert_eq!(
+            job.language,
+            flatcraft_device::JobLanguage::Hpgl(variant),
+            "{label}"
+        );
+        assert_eq!(hpgl::check_safe(&job.bytes, variant), Ok(()), "{label}");
+        ran += 1;
+    }
+    assert_eq!(ran, 4);
 }
 
 #[test]

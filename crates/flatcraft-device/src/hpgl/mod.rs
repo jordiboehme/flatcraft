@@ -1,7 +1,11 @@
 //! HPGL file commands, emitter and safety check. Clean-room: written only from `docs/protocol/hpgl.md`.
 
+pub mod command;
+pub mod emit;
 pub mod safety;
 
+pub use command::{HpPoint, HpglCommand};
+pub use emit::emit_job;
 pub use safety::{check_safe, split_commands};
 
 /// The most points a `PA` holds in the plain and pen select forms (hpgl.md section 5).

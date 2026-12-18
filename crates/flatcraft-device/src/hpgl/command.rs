@@ -1,0 +1,127 @@
+//! The closed set of HPGL commands FlatCraft writes (hpgl.md section 3).
+//!
+//! There is no raw or string variant and no variant for a token of hpgl.md
+//! section 4 (`FS`, `FC`, `ZO`, `TO`, `PR`, `ESC`, `@`), so no code path can
+//! build them. Relative moves and the combined `PU<x>,<y>` move do not exist
+//! here either: the one combined form is the job end `PU0,0;`.
+
+use crate::profile::HpglVariant;
+
+/// A point in HPGL units (40 per mm), written `X,Y`, x first (hpgl.md
+/// section 2). The emitter only builds points in `0..=` the media size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HpPoint {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HpglCommand {
+    /// `IN;`
+    Init,
+    /// `SP<n>;`: `SP1;` selects the knife, `SP0;` puts the tool away.
+    SelectPen(u8),
+    /// `VS<v>;`, in the cutter's own unit.
+    Speed(u16),
+    /// `PU;`: tool up, no move.
+    PenUp,
+    /// `PD;`: tool down, no move.
+    PenDown,
+    /// `PA<x>,<y>[,<x>,<y>...];`: move to the absolute points in order.
+    PlotAbsolute(Vec<HpPoint>),
+    /// `PU0,0;`: lift and go back to 0,0, the job end.
+    EndAtOrigin,
+}
+
+impl HpglCommand {
+    /// The exact bytes of this command: the command, its `;`, and in the
+    /// one command per line form the LF after it (hpgl.md section 5).
+    pub fn to_bytes(&self, variant: HpglVariant) -> Vec<u8> {
+        let mut out = match self {
+            HpglCommand::Init => "IN".to_string(),
+            HpglCommand::SelectPen(n) => format!("SP{n}"),
+            HpglCommand::Speed(v) => format!("VS{v}"),
+            HpglCommand::PenUp => "PU".to_string(),
+            HpglCommand::PenDown => "PD".to_string(),
+            HpglCommand::PlotAbsolute(points) => {
+                let list: Vec<String> = points.iter().map(|p| format!("{},{}", p.x, p.y)).collect();
+                format!("PA{}", list.join(","))
+            }
+            HpglCommand::EndAtOrigin => "PU0,0".to_string(),
+        }
+        .into_bytes();
+        out.push(b';');
+        if variant == HpglVariant::LinePerCommand {
+            out.push(b'\n');
+        }
+        out
+    }
+
+    /// A short meaning for the job listing.
+    pub fn describe(&self) -> String {
+        match self {
+            HpglCommand::Init => "Initialize".into(),
+            HpglCommand::SelectPen(1) => "Select pen 1 (the knife)".into(),
+            HpglCommand::SelectPen(0) => "Put the pen away".into(),
+            HpglCommand::SelectPen(n) => format!("Select pen {n}"),
+            HpglCommand::Speed(v) => format!("Speed {v} (in your cutter's own unit)"),
+            HpglCommand::PenUp => "Lift the tool".into(),
+            HpglCommand::PenDown => "Lower the tool".into(),
+            HpglCommand::PlotAbsolute(_) => "Move to the points".into(),
+            HpglCommand::EndAtOrigin => "Lift and go back to 0,0".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(c: HpglCommand, v: HpglVariant) -> String {
+        String::from_utf8(c.to_bytes(v)).unwrap()
+    }
+
+    #[test]
+    fn commands_have_exact_bytes() {
+        let p = HpglVariant::Plain;
+        assert_eq!(text(HpglCommand::Init, p), "IN;");
+        assert_eq!(text(HpglCommand::SelectPen(1), p), "SP1;");
+        assert_eq!(text(HpglCommand::SelectPen(0), p), "SP0;");
+        assert_eq!(text(HpglCommand::Speed(20), p), "VS20;");
+        assert_eq!(text(HpglCommand::PenUp, p), "PU;");
+        assert_eq!(text(HpglCommand::PenDown, p), "PD;");
+        assert_eq!(text(HpglCommand::EndAtOrigin, p), "PU0,0;");
+        let pa = HpglCommand::PlotAbsolute(vec![HpPoint { x: 1, y: 2 }, HpPoint { x: 30, y: 0 }]);
+        assert_eq!(text(pa.clone(), p), "PA1,2,30,0;");
+        assert_eq!(text(pa, HpglVariant::LinePerCommand), "PA1,2,30,0;\n");
+        assert_eq!(
+            text(HpglCommand::Init, HpglVariant::PenSelect),
+            "IN;",
+            "only the line form adds an LF"
+        );
+    }
+
+    #[test]
+    fn describe_names_each_command() {
+        assert_eq!(HpglCommand::Init.describe(), "Initialize");
+        assert_eq!(
+            HpglCommand::SelectPen(1).describe(),
+            "Select pen 1 (the knife)"
+        );
+        assert_eq!(HpglCommand::SelectPen(0).describe(), "Put the pen away");
+        assert_eq!(
+            HpglCommand::Speed(20).describe(),
+            "Speed 20 (in your cutter's own unit)"
+        );
+        assert_eq!(HpglCommand::PenUp.describe(), "Lift the tool");
+        assert_eq!(HpglCommand::PenDown.describe(), "Lower the tool");
+        assert_eq!(
+            HpglCommand::PlotAbsolute(vec![]).describe(),
+            "Move to the points"
+        );
+        assert_eq!(
+            HpglCommand::EndAtOrigin.describe(),
+            "Lift and go back to 0,0"
+        );
+    }
+}
