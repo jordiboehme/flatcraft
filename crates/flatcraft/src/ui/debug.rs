@@ -6,6 +6,7 @@
 //! happens after the lock is released.
 
 use crate::ui::metrics;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -13,7 +14,7 @@ use egui::{RichText, Ui};
 use flatcraft_device::capture::{CaptureRecord, read_jsonl};
 use flatcraft_device::{Dir, TransportSpec};
 use flatcraft_engine::JobResult;
-use flatcraft_engine::debug_export;
+use flatcraft_engine::debug_export::{self, ExportFormat, ExportOptions, ExportRow};
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::log::LogRow;
 
@@ -23,7 +24,7 @@ use super::{Action, FlatCraftApp, lock};
 /// Most byte log rows the panel shows (the newest ones).
 pub const MAX_ROWS: usize = 5000;
 /// Longest hex text in a row, in characters.
-const HEX_CHARS: usize = 48;
+pub const HEX_CHARS: usize = 48;
 
 /// The "All jobs" entry of the Job list.
 pub const ALL_JOBS: &str = "All jobs";
@@ -37,6 +38,16 @@ pub const MARKER_TITLE: &str = "Job line";
 pub const MARKER_CARD: &str = "A job starts or ends here. The start line names the job, its step, the machine and the plotter with its serial, the plotter's own number. The end line says how the job ended. The rows between are the bytes that job sent and read.";
 /// Why the Job list is dimmed.
 pub const NO_JOBS_YET: &str = "No job has sent bytes yet.";
+/// The Copy button of each tab.
+pub const COPY: &str = "Copy";
+/// The Export menu of each tab.
+pub const EXPORT: &str = "Export...";
+/// The card of Copy.
+pub const COPY_CARD: &str = "Copies the rows to the clipboard as plain text: one row per line, the columns split by tabs (time, direction, the full hex and what it means). Pick rows first to copy only those: click, Shift-click for a range, Cmd-click or Ctrl-click to add one. Pastes neatly into an issue or a spreadsheet. Serial numbers stay out.";
+/// The card of Export...
+pub const EXPORT_CARD: &str = "Saves the rows to a file: Text (the same as Copy), CSV for a spreadsheet, or JSONL in the shape File Output writes as .bytelog.jsonl, so our tools can read it. With a job picked, only that job goes in. Serial numbers stay out of the file.";
+/// What an empty tab says, and why Copy and Export are dimmed there.
+pub const NOTHING_YET: &str = "Nothing here yet.";
 
 /// What a table row holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +159,24 @@ impl DebugTab {
             DebugTab::Capture => "Capture",
         }
     }
+
+    /// The title of the tab's save dialog.
+    pub fn export_title(self) -> &'static str {
+        match self {
+            DebugTab::ByteLog => "Export the byte log",
+            DebugTab::Listing => "Export the listing",
+            DebugTab::Capture => "Export the capture",
+        }
+    }
+
+    /// The tab's word in a suggested file name.
+    pub fn file_word(self) -> &'static str {
+        match self {
+            DebugTab::ByteLog => "byte-log",
+            DebugTab::Listing => "listing",
+            DebugTab::Capture => "capture",
+        }
+    }
 }
 
 /// Which listing the Listing tab shows.
@@ -165,6 +194,9 @@ pub enum ListingView {
 pub struct Capture {
     pub name: String,
     pub rows: Vec<Row>,
+    /// The records themselves: the rows' hex is cut short, Copy and
+    /// Export take the full bytes from here.
+    pub records: Vec<CaptureRecord>,
 }
 
 /// What the Debug panel remembers between frames.
@@ -188,6 +220,14 @@ pub struct DebugState {
     pub last_sent: Option<Arc<JobResult>>,
     /// Document id and `last_sent_rev` the copy was made from.
     last_sent_key: Option<(u64, u64)>,
+    /// The picked rows of the shown tab: session log seqs on the Byte
+    /// log, line or record indexes on Listing and Capture. Cleared when
+    /// the tab, the job filter, the listing or the capture changes.
+    pub selected: BTreeSet<u64>,
+    /// The row a Shift-click range starts from.
+    pub anchor: Option<u64>,
+    /// What the selection was made in: (tab, job filter, listing view).
+    selection_key: Option<(DebugTab, JobFilter, ListingView)>,
 }
 
 impl DebugState {
@@ -233,11 +273,128 @@ impl DebugState {
     /// The rows the Byte log tab shows: the tail of the log, only the
     /// rows of the picked job when one is picked.
     pub fn shown_rows(&self) -> impl Iterator<Item = &Row> {
-        let filter = self.job_filter;
-        self.log_rows.iter().filter(move |r| match filter {
-            JobFilter::All => true,
-            JobFilter::Job(id) => r.job == Some(id),
-        })
+        filtered(&self.log_rows, self.job_filter)
+    }
+
+    /// Forgets the selection.
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.anchor = None;
+    }
+
+    /// Clears the selection when the tab, the job filter or the listing
+    /// view changed since it was made.
+    fn keep_selection_in_view(&mut self) {
+        let key = Some((self.tab, self.job_filter, self.listing));
+        if key != self.selection_key {
+            self.selection_key = key;
+            self.clear_selection();
+        }
+    }
+}
+
+/// The rows of `rows` that `filter` lets through.
+fn filtered(rows: &[Row], filter: JobFilter) -> impl Iterator<Item = &Row> {
+    rows.iter().filter(move |r| match filter {
+        JobFilter::All => true,
+        JobFilter::Job(id) => r.job == Some(id),
+    })
+}
+
+/// The job a session log row belongs to.
+fn job_of(r: &LogRow) -> Option<JobId> {
+    match r {
+        LogRow::Bytes { job, .. } => *job,
+        LogRow::Marker(m) => Some(m.job),
+    }
+}
+
+/// The job the Listing tab shows: the last sent one or the preview.
+fn listing_job(app: &FlatCraftApp) -> Option<Arc<JobResult>> {
+    match app.ui.debug.listing {
+        ListingView::LastSent => app.ui.debug.last_sent.clone(),
+        ListingView::Preview => app.ui.cut.job(),
+    }
+}
+
+/// The text of the shown tab in `format` and how many rows it holds:
+/// the selected rows when `selection` is set and rows are picked, else
+/// every row the tab shows. The Byte log takes them from the session log
+/// itself (all of it, not only the table's tail), the Capture tab from
+/// its records. No serial goes in. `None` while the tab shows no rows;
+/// `Err` when the tab has no such format (a listing as JSONL).
+pub fn tab_text(
+    app: &FlatCraftApp,
+    format: ExportFormat,
+    selection: bool,
+) -> Option<Result<(String, usize), &'static str>> {
+    let st = &app.ui.debug;
+    let picked = |i: u64| !selection || st.selected.is_empty() || st.selected.contains(&i);
+    let tz = jiff::tz::TimeZone::system();
+    let opts = ExportOptions::default();
+    match st.tab {
+        DebugTab::ByteLog => {
+            let runner = Arc::clone(&lock(&app.session).jobs);
+            let filter = st.job_filter;
+            // Copied under the log's lock, written after it is released:
+            // a running job keeps logging meanwhile.
+            let rows: Vec<LogRow> = runner.with_log(|log| {
+                log.rows()
+                    .filter(|(seq, r)| {
+                        let shown = match filter {
+                            JobFilter::All => true,
+                            JobFilter::Job(id) => job_of(r) == Some(id),
+                        };
+                        shown && picked(*seq)
+                    })
+                    .map(|(_, r)| r.clone())
+                    .collect()
+            });
+            let n = rows.len();
+            (n > 0).then(|| {
+                let rows = rows.iter().map(ExportRow::from);
+                Ok((debug_export::export(rows, format, &tz, opts), n))
+            })
+        }
+        DebugTab::Listing => {
+            let job = listing_job(app)?;
+            let lines: Vec<_> = (0..)
+                .zip(&job.job.listing)
+                .filter(|(i, _)| picked(*i))
+                .map(|(_, l)| l.clone())
+                .collect();
+            let n = lines.len();
+            (n > 0).then(|| debug_export::listing(&lines, format).map(|t| (t, n)))
+        }
+        DebugTab::Capture => {
+            let records: Vec<&CaptureRecord> = (0..)
+                .zip(&st.capture.as_ref()?.records)
+                .filter(|(i, _)| picked(*i))
+                .map(|(_, r)| r)
+                .collect();
+            let n = records.len();
+            (n > 0).then(|| {
+                let rows = records.into_iter().map(ExportRow::from);
+                Ok((debug_export::export(rows, format, &tz, opts), n))
+            })
+        }
+    }
+}
+
+/// What Copy puts on the clipboard: the shown tab's selected rows, else
+/// all its shown rows, as Text. Never the serial.
+pub fn copy_text(app: &FlatCraftApp) -> Option<String> {
+    tab_text(app, ExportFormat::Text, true)
+        .and_then(Result::ok)
+        .map(|(t, _)| t)
+}
+
+/// "12 rows", "1 row".
+pub fn rows_word(n: usize) -> String {
+    if n == 1 {
+        "1 row".into()
+    } else {
+        format!("{n} rows")
     }
 }
 
@@ -262,20 +419,98 @@ pub fn listing_file(files: &[std::path::PathBuf]) -> Option<&std::path::PathBuf>
         .find(|f| f.extension().is_some_and(|e| e == "txt"))
 }
 
-/// The listing lines of a job, as the `.gpgl.txt` file has them.
-fn listing(ui: &mut Ui, id: &str, job: &JobResult) {
+/// The listing lines of a job, as the `.gpgl.txt` file has them. A
+/// line is picked like a table row, by its index.
+fn listing(ui: &mut Ui, id: &str, job: &JobResult, picks: &mut Picks<'_>) {
     let lines = &job.job.listing;
+    let order = || (0..lines.len() as u64).collect();
     egui::ScrollArea::both()
         .id_salt(id)
         .auto_shrink([false, false])
-        .show_rows(ui, 15.0, lines.len(), |ui, range| {
-            for l in &lines[range] {
-                ui.label(
-                    RichText::new(format!("{}\t# {}", l.command, l.note))
-                        .font(egui::FontId::monospace(metrics::TEXT_SMALL)),
-                );
+        .show_rows(ui, LISTING_ROW_H, lines.len(), |ui, range| {
+            for (i, l) in range.clone().zip(&lines[range]) {
+                pickable_row(ui, LISTING_ROW_H, i as u64, picks, &order, None, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{}\t# {}", l.command, l.note))
+                                .font(egui::FontId::monospace(metrics::TEXT_SMALL)),
+                        )
+                        .selectable(false)
+                        .extend(),
+                    );
+                });
             }
         });
+}
+
+/// The picked rows of the shown tab, borrowed from [`DebugState`].
+struct Picks<'a> {
+    selected: &'a mut BTreeSet<u64>,
+    anchor: &'a mut Option<u64>,
+}
+
+impl Picks<'_> {
+    /// A click on row `seq`: picks it alone; with Cmd or Ctrl adds it or
+    /// takes it out; with Shift picks the rows from the anchor to it, in
+    /// the order the tab shows them (`order`).
+    fn click(&mut self, seq: u64, m: egui::Modifiers, order: &dyn Fn() -> Vec<u64>) {
+        if m.shift
+            && let Some(anchor) = *self.anchor
+        {
+            let order = order();
+            let at = |s: u64| order.iter().position(|o| *o == s);
+            if let (Some(a), Some(b)) = (at(anchor), at(seq)) {
+                self.selected.clear();
+                self.selected.extend(&order[a.min(b)..=a.max(b)]);
+                return;
+            }
+        }
+        if m.command || m.ctrl || m.mac_cmd {
+            if !self.selected.remove(&seq) {
+                self.selected.insert(seq);
+            }
+        } else {
+            self.selected.clear();
+            self.selected.insert(seq);
+        }
+        *self.anchor = Some(seq);
+    }
+}
+
+/// One row across the whole width that a click picks: the selection
+/// colour behind it when picked, else `band` when given.
+fn pickable_row(
+    ui: &mut Ui,
+    height: f32,
+    seq: u64,
+    picks: &mut Picks<'_>,
+    order: &dyn Fn() -> Vec<u64>,
+    band: Option<egui::Color32>,
+    contents: impl FnOnce(&mut Ui),
+) {
+    let (rect, r) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::click(),
+    );
+    if r.clicked() {
+        picks.click(seq, ui.input(|i| i.modifiers), order);
+    }
+    let on = picks.selected.contains(&seq);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::Row, true, on, ""));
+    let fill = if on {
+        Some(ui.visuals().selection.bg_fill)
+    } else {
+        band
+    };
+    if let Some(fill) = fill {
+        ui.painter().rect_filled(rect, 0.0, fill);
+    }
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        contents,
+    );
 }
 
 /// Reads a capture fixture (`.jsonl`, the format of
@@ -293,6 +528,7 @@ pub fn read_capture(path: &Path) -> Result<Capture, String> {
                 ..row(r.t, r.dir, &r.bytes)
             })
             .collect(),
+        records,
     })
 }
 
@@ -311,12 +547,15 @@ pub fn device_status(transport: Option<&TransportSpec>) -> &'static str {
 const TIME_W: f32 = 70.0;
 const DIR_W: f32 = 30.0;
 const HEX_W: f32 = 330.0;
+/// A listing line's height (fixed size, see docs/design/ui-rules.md).
+const LISTING_ROW_H: f32 = 15.0;
 
-fn table(ui: &mut Ui, id: &str, rows: &[&Row], t: &Tokens) {
+fn table(ui: &mut Ui, id: &str, rows: &[&Row], t: &Tokens, picks: &mut Picks<'_>) {
     if rows.is_empty() {
-        ui.label(RichText::new("Nothing here yet.").color(t.text_dim));
+        ui.label(RichText::new(NOTHING_YET).color(t.text_dim));
         return;
     }
+    let order = || rows.iter().map(|r| r.seq).collect();
     let mono = egui::FontId::monospace(metrics::TEXT_SMALL);
     let height = ui.text_style_height(&egui::TextStyle::Body).max(14.0) + 4.0;
     ui.horizontal(|ui| {
@@ -341,43 +580,91 @@ fn table(ui: &mut Ui, id: &str, rows: &[&Row], t: &Tokens) {
         .show_rows(ui, height, rows.len(), |ui, range| {
             for r in &rows[range] {
                 if r.kind == RowKind::Marker {
-                    marker_line(ui, r, height, t);
+                    marker_line(ui, r, height, t, picks, &order);
                     continue;
                 }
-                ui.horizontal(|ui| {
-                    ui.add_sized([TIME_W, height], egui::Label::new(&r.time));
-                    ui.add_sized([DIR_W, height], egui::Label::new(r.dir));
+                pickable_row(ui, height, r.seq, picks, &order, None, |ui| {
+                    let cell = |text: RichText| egui::Label::new(text).selectable(false);
+                    ui.add_sized([TIME_W, height], cell(RichText::new(&r.time)));
+                    ui.add_sized([DIR_W, height], cell(RichText::new(r.dir)));
                     ui.add_sized(
                         [HEX_W, height],
-                        egui::Label::new(RichText::new(&r.hex).font(mono.clone())),
+                        cell(RichText::new(&r.hex).font(mono.clone())),
                     );
-                    ui.label(&r.meaning);
+                    ui.add(cell(RichText::new(&r.meaning)));
                 });
             }
         });
 }
 
 /// A marker: one dim line on a `surface` band across the whole table.
-fn marker_line(ui: &mut Ui, r: &Row, height: f32, t: &Tokens) {
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height),
-        egui::Sense::hover(),
-    );
-    ui.painter().rect_filled(rect, 0.0, t.surface);
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| {
-            let l =
-                ui.add(egui::Label::new(RichText::new(&r.meaning).color(t.text_dim)).truncate());
-            super::groups::card(&l, MARKER_TITLE, MARKER_CARD, None, false);
-        },
-    );
+fn marker_line(
+    ui: &mut Ui,
+    r: &Row,
+    height: f32,
+    t: &Tokens,
+    picks: &mut Picks<'_>,
+    order: &dyn Fn() -> Vec<u64>,
+) {
+    pickable_row(ui, height, r.seq, picks, order, Some(t.surface), |ui| {
+        let l = ui.add(
+            egui::Label::new(RichText::new(&r.meaning).color(t.text_dim))
+                .selectable(false)
+                .truncate(),
+        );
+        super::groups::card(&l, MARKER_TITLE, MARKER_CARD, None, false);
+    });
 }
 
-/// The tool row above the byte log: the Job list.
-fn byte_log_tools(ui: &mut Ui, st: &mut DebugState) {
+/// Copy and Export..., on the right of a tab's tool row. Dimmed while the
+/// tab shows no rows; on the Listing tab the JSONL item is dimmed.
+fn copy_and_export(
+    ui: &mut Ui,
+    tab: DebugTab,
+    has_rows: bool,
+    copy: &mut bool,
+    actions: &mut Vec<Action>,
+) {
+    let why = (!has_rows).then_some(NOTHING_YET);
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // Right to left: Export... first, so Copy stands left of it.
+        let r = ui
+            .add_enabled_ui(has_rows, |ui| {
+                let button = egui::Button::new(EXPORT).min_size(egui::vec2(0.0, metrics::CONTROL));
+                egui::containers::menu::MenuButton::from_button(button)
+                    .ui(ui, |ui| {
+                        for f in ExportFormat::ALL {
+                            let no = (tab == DebugTab::Listing && f == ExportFormat::Jsonl)
+                                .then_some(debug_export::LISTING_NO_JSONL);
+                            let label = format!("{} (.{})", f.label(), f.file_suffix());
+                            let item = ui.add_enabled(no.is_none(), egui::Button::new(&label));
+                            if let Some(why) = no {
+                                super::groups::card(&item, &label, why, None, false);
+                            }
+                            if item.clicked() {
+                                actions.push(Action::ExportDebug(f));
+                                ui.close();
+                            }
+                        }
+                    })
+                    .0
+            })
+            .inner;
+        super::groups::card(&r, EXPORT, EXPORT_CARD, why, false);
+        let r = ui.add_enabled(
+            has_rows,
+            egui::Button::new(COPY).min_size(egui::vec2(0.0, metrics::CONTROL)),
+        );
+        super::groups::card(&r, COPY, COPY_CARD, why, false);
+        if r.clicked() {
+            *copy = true;
+        }
+    });
+}
+
+/// The tool row above the byte log: the Job list, Copy and Export...
+fn byte_log_tools(ui: &mut Ui, st: &mut DebugState, copy: &mut bool, actions: &mut Vec<Action>) {
+    let has_rows = st.shown_rows().next().is_some();
     ui.horizontal(|ui| {
         let shown = match st.job_filter {
             JobFilter::All => ALL_JOBS.to_string(),
@@ -406,6 +693,7 @@ fn byte_log_tools(ui: &mut Ui, st: &mut DebugState) {
             .inner;
         super::settings::set_name(ui, &r, JOB_FILTER);
         super::groups::card(&r, JOB_FILTER, JOB_FILTER_CARD, why, false);
+        copy_and_export(ui, DebugTab::ByteLog, has_rows, copy, actions);
     });
 }
 
@@ -417,7 +705,11 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     let mut open = app.ui.show_debug;
     // The bottom left corner: the Send button sits at the bottom right.
     let corner = ctx.content_rect().left_bottom() + egui::vec2(16.0, -16.0);
+    // The listing shown, and whether it has lines, for its tool row.
+    let listed = listing_job(app);
+    let mut copy = false;
     let st = &mut app.ui.debug;
+    st.keep_selection_in_view();
     let shown = egui::Window::new("Debug")
         .id(egui::Id::unique("flatcraft-debug"))
         .open(&mut open)
@@ -441,9 +733,10 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                 }
             });
             ui.separator();
-            match st.tab {
+            let tab = st.tab;
+            match tab {
                 DebugTab::ByteLog => {
-                    byte_log_tools(ui, st);
+                    byte_log_tools(ui, st, &mut copy, actions);
                     // Counts the whole log: left out while one job is picked.
                     if st.job_filter == JobFilter::All && st.log_len > st.log_rows.len() {
                         ui.label(
@@ -455,14 +748,24 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                             .color(t.text_dim),
                         );
                     }
-                    let rows: Vec<&Row> = st.shown_rows().collect();
-                    table(ui, "flatcraft-debug-log", &rows, &t);
+                    let rows: Vec<&Row> = filtered(&st.log_rows, st.job_filter).collect();
+                    let mut picks = Picks {
+                        selected: &mut st.selected,
+                        anchor: &mut st.anchor,
+                    };
+                    table(ui, "flatcraft-debug-log", &rows, &t, &mut picks);
                 }
                 DebugTab::Listing => {
+                    let has_rows = listed.as_ref().is_some_and(|j| !j.job.listing.is_empty());
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut st.listing, ListingView::Preview, "Preview");
                         ui.radio_value(&mut st.listing, ListingView::LastSent, "Last sent");
+                        copy_and_export(ui, tab, has_rows, &mut copy, actions);
                     });
+                    let mut picks = Picks {
+                        selected: &mut st.selected,
+                        anchor: &mut st.anchor,
+                    };
                     match (st.listing, &job, &st.last_sent) {
                         (ListingView::LastSent, _, Some(sent)) => {
                             let name = sent
@@ -471,7 +774,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                                 .and_then(|r| listing_file(&r.files))
                                 .map_or_else(|| "the last job".into(), |f| super::display_name(f));
                             ui.label(RichText::new(format!("Last sent: {name}")).color(t.text_dim));
-                            listing(ui, "flatcraft-debug-last-sent", sent);
+                            listing(ui, "flatcraft-debug-last-sent", sent, &mut picks);
                         }
                         (ListingView::LastSent, _, None) => {
                             ui.label(RichText::new("Nothing sent yet.").color(t.text_dim));
@@ -481,7 +784,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                                 RichText::new("Preview of the current job (.gpgl.txt)")
                                     .color(t.text_dim),
                             );
-                            listing(ui, "flatcraft-debug-preview", job);
+                            listing(ui, "flatcraft-debug-preview", job, &mut picks);
                         }
                         _ => {
                             ui.label(
@@ -492,6 +795,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                     }
                 }
                 DebugTab::Capture => {
+                    let has_rows = st.capture.as_ref().is_some_and(|c| !c.rows.is_empty());
                     ui.horizontal(|ui| {
                         if ui
                             .button("Open capture...")
@@ -503,11 +807,16 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                         if let Some(c) = &st.capture {
                             ui.label(RichText::new(&c.name).color(t.text_dim));
                         }
+                        copy_and_export(ui, tab, has_rows, &mut copy, actions);
                     });
                     match &st.capture {
                         Some(c) => {
                             let rows: Vec<&Row> = c.rows.iter().collect();
-                            table(ui, "flatcraft-debug-capture", &rows, &t);
+                            let mut picks = Picks {
+                                selected: &mut st.selected,
+                                anchor: &mut st.anchor,
+                            };
+                            table(ui, "flatcraft-debug-capture", &rows, &t, &mut picks);
                         }
                         None => {
                             ui.label(
@@ -523,6 +832,10 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
         });
     app.ui.debug.window_rect = shown.filter(|_| open).map(|r| r.response.rect);
     app.ui.show_debug = open;
+    if copy && let Some(Ok((text, n))) = tab_text(app, ExportFormat::Text, true) {
+        ctx.copy_text(text);
+        actions.push(Action::Info(format!("Copied {}.", rows_word(n))));
+    }
 }
 
 #[cfg(test)]

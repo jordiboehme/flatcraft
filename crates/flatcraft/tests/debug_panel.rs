@@ -287,3 +287,291 @@ fn a_job_line_has_a_card() {
     assert!(shows(&h, debug::MARKER_CARD));
     assert!(!debug::MARKER_CARD.contains('\u{2014}'));
 }
+
+/// A window like [`window`] that answers its file dialogs from `picker`.
+fn window_picking(dir: &tempfile::TempDir, picker: common::FakePicker) -> (AppHarness, Clock) {
+    let s = session(dir);
+    import_square(&s);
+    s.lock()
+        .unwrap()
+        .execute(
+            "project.save",
+            serde_json::json!({ "path": dir.path().join("square.flatcraft") }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let c = clock.clone();
+    let mut h = harness_with(dir, s, move |a| {
+        a.with_clock(move || *c.lock().unwrap())
+            .with_file_picker(picker)
+    });
+    to_cut(&mut h);
+    open_debug(&mut h);
+    (h, clock)
+}
+
+/// Clicks Copy and returns what went to the clipboard.
+fn copy(h: &mut AppHarness) -> String {
+    common::capture(h, |h| {
+        h.get_by_role_and_label(Role::Button, debug::COPY).click();
+        h.run_plan();
+    })
+    .copied()
+    .expect("Copy put text on the clipboard")
+}
+
+/// Opens Export... and picks the item `label`.
+fn export_as(h: &mut AppHarness, label: &str) {
+    h.get_by_role_and_label(Role::Button, debug::EXPORT).click();
+    h.run_plan();
+    h.get_by_label(label).click();
+    h.run_plan();
+}
+
+fn item(f: flatcraft_engine::debug_export::ExportFormat) -> String {
+    format!("{} (.{})", f.label(), f.file_suffix())
+}
+
+/// Pushes one byte row per byte of `bytes`, so each row has its own hex.
+fn push_rows(h: &AppHarness, bytes: &[u8]) {
+    let runner = common::app(h).session.lock().unwrap().jobs.clone();
+    for &b in bytes {
+        runner.push_byte_log_entry(LogEntry {
+            t_ms: 10,
+            dir: Dir::Out,
+            bytes: vec![b],
+        });
+    }
+}
+
+fn tab(h: &mut AppHarness, name: &str) {
+    h.get_by_role_and_label(Role::Tab, name).click();
+    h.run_plan();
+}
+
+#[test]
+fn copy_takes_the_selected_rows_or_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, clock) = window(&dir);
+    send(&mut h, &clock, 0);
+    let text = copy(&mut h);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "time_s\tdir\thex\tmeaning");
+    assert_eq!(lines.len(), 1 + shown(&h).len(), "{text}");
+    assert!(lines[1].contains("started"), "{}", lines[1]);
+    assert_eq!(
+        app(&h).ui.toasts.last().unwrap().text,
+        format!("Copied {} rows.", shown(&h).len())
+    );
+    // Rows with their own hex: click the 2nd, Shift-click the 4th.
+    push_rows(&h, b"ABCDE");
+    h.run_plan();
+    h.get_by_label("42").click();
+    h.run_plan();
+    h.get_by_label("44").click_modifiers(egui::Modifiers::SHIFT);
+    h.run_plan();
+    let text = copy(&mut h);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 4, "{text}");
+    assert!(lines[1].contains("\t42\t") && lines[3].contains("\t44\t"));
+    // A selected row has the selection colour behind it.
+    let fill = h.ctx.global_style().visuals.selection.bg_fill;
+    let row = h.get_by_label("43").rect();
+    assert!(painted(&h).into_iter().any(|sh| match sh {
+        egui::Shape::Rect(r) => r.fill == fill && r.rect.contains(row.center()),
+        _ => false,
+    }));
+    // Cmd-click (Ctrl-click) takes the 3rd out again.
+    h.get_by_label("43")
+        .click_modifiers(egui::Modifiers::COMMAND);
+    h.run_plan();
+    let text = copy(&mut h);
+    assert_eq!(text.lines().count(), 3, "{text}");
+    assert!(!text.contains("\t43\t"));
+    // One row.
+    h.get_by_label("45").click();
+    h.run_plan();
+    let text = copy(&mut h);
+    assert_eq!(text.lines().count(), 2, "{text}");
+    assert_eq!(app(&h).ui.toasts.last().unwrap().text, "Copied 1 row.");
+    // Another tab forgets the picked rows.
+    tab(&mut h, "Listing");
+    tab(&mut h, "Byte log");
+    assert!(app(&h).ui.debug.selected.is_empty());
+    assert_eq!(copy(&mut h).lines().count(), 1 + shown(&h).len());
+}
+
+#[test]
+fn copy_leaves_the_serial_out() {
+    use flatcraft_engine::jobs::JobId;
+    use flatcraft_engine::jobs::log::{JobMarker, MarkerEdge};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _clock) = window(&dir);
+    let runner = app(&h).session.lock().unwrap().jobs.clone();
+    runner.push_log_row(LogRow::Marker(JobMarker {
+        edge: MarkerEdge::Start,
+        at: "2026-12-18T10:00:00Z".into(),
+        job: JobId(7),
+        name: "rocket".into(),
+        step: None,
+        machine: "Cameo".into(),
+        machine_id: flatcraft_engine::machines::MachineId("m-secret".into()),
+        plotter: "Silhouette Cameo 2".into(),
+        serial: Some("SER123".into()),
+    }));
+    h.run_plan();
+    assert!(shows(&h, "SER123"), "the window shows the serial");
+    let text = copy(&mut h);
+    assert!(text.contains("started"), "{text}");
+    assert!(!text.contains("SER123"), "{text}");
+    assert!(!text.contains("m-secret"), "{text}");
+}
+
+#[test]
+fn export_writes_the_picked_format() {
+    use flatcraft_engine::debug_export::ExportFormat;
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("log.csv");
+    let jsonl = dir.path().join("log.bytelog.jsonl");
+    let picker = common::FakePicker::answering([csv.clone(), jsonl.clone()]);
+    let requests = picker.requests.clone();
+    let kinds = picker.kinds.clone();
+    let (mut h, clock) = window_picking(&dir, picker);
+    send(&mut h, &clock, 0);
+    export_as(&mut h, &item(ExportFormat::Csv));
+    let text = std::fs::read_to_string(&csv).unwrap();
+    assert!(text.starts_with("time_s,dir,hex,meaning\r\n"), "{text}");
+    let req = requests.lock().unwrap()[0].clone();
+    assert_eq!(kinds.lock().unwrap()[0], "save_file");
+    assert_eq!(req.title, "Export the byte log");
+    assert_eq!(req.filters, vec![("CSV".into(), vec!["csv".into()])]);
+    let name = req.file_name.unwrap();
+    assert!(name.starts_with("flatcraft-byte-log-"), "{name}");
+    assert!(name.ends_with(".csv"), "{name}");
+    let toast = app(&h).ui.toasts.last().unwrap().clone();
+    assert_eq!(toast.reveal.as_deref(), Some(csv.as_path()));
+    export_as(&mut h, &item(ExportFormat::Jsonl));
+    let req = requests.lock().unwrap()[1].clone();
+    assert_eq!(req.filters, vec![("JSONL".into(), vec!["jsonl".into()])]);
+    assert!(req.file_name.unwrap().ends_with(".bytelog.jsonl"));
+    let lines = std::fs::read_to_string(&jsonl).unwrap();
+    assert_eq!(lines.lines().count(), shown(&h).len());
+}
+
+#[test]
+fn a_failed_export_says_why() {
+    use flatcraft_engine::debug_export::ExportFormat;
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("no-such-folder").join("log.txt");
+    let (mut h, _clock) = window_picking(&dir, common::FakePicker::answering([missing]));
+    push_rows(&h, b"A");
+    h.run_plan();
+    export_as(&mut h, &item(ExportFormat::Text));
+    let toast = app(&h).ui.toasts.last().unwrap().clone();
+    assert!(toast.text.contains("log.txt"), "{}", toast.text);
+    assert!(!dir.path().join("no-such-folder").exists());
+}
+
+#[test]
+fn a_capture_exports_its_full_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = dir.path().join("long.jsonl");
+    let long = vec![0x41u8; debug::HEX_CHARS / 2 + 6];
+    let record = flatcraft_device::capture::CaptureRecord {
+        t: 0.5,
+        dir: Dir::Out,
+        ep: 0x01,
+        device: None,
+        bytes: long.clone(),
+    };
+    std::fs::write(&fixture, flatcraft_device::capture::to_jsonl(&[record])).unwrap();
+    let (mut h, _clock) = window_picking(&dir, common::FakePicker::answering([fixture]));
+    tab(&mut h, "Capture");
+    h.get_by_role_and_label(Role::Button, "Open capture...")
+        .click();
+    h.run_plan();
+    let full = flatcraft_device::bytelog::hex(&long);
+    assert!(shows(&h, "..."), "the table shortens the hex");
+    let text = copy(&mut h);
+    assert!(text.contains(&full), "{text}");
+    assert!(!text.contains("..."), "{text}");
+}
+
+#[test]
+fn export_covers_rows_the_table_does_not_show() {
+    use flatcraft_engine::debug_export::ExportFormat;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("all.bytelog.jsonl");
+    let (mut h, _clock) = window_picking(&dir, common::FakePicker::answering([out.clone()]));
+    {
+        let runner = app(&h).session.lock().unwrap().jobs.clone();
+        for _ in 0..debug::MAX_ROWS + 10 {
+            runner.push_byte_log_entry(LogEntry {
+                t_ms: 1,
+                dir: Dir::Out,
+                bytes: b"H\x03".to_vec(),
+            });
+        }
+    }
+    h.run_plan();
+    assert_eq!(app(&h).ui.debug.log_rows.len(), debug::MAX_ROWS);
+    export_as(&mut h, &item(ExportFormat::Jsonl));
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(text.lines().count(), debug::MAX_ROWS + 10);
+}
+
+#[test]
+fn the_listing_offers_no_jsonl() {
+    use flatcraft_engine::debug_export::{ExportFormat, LISTING_NO_JSONL};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _clock) = window(&dir);
+    tab(&mut h, "Listing");
+    h.get_by_role_and_label(Role::Button, debug::EXPORT).click();
+    h.run_plan();
+    let jsonl_item = item(ExportFormat::Jsonl);
+    let jsonl = h.get_by_label(&jsonl_item);
+    assert!(jsonl.accesskit_node().is_disabled());
+    jsonl.hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(&h, LISTING_NO_JSONL));
+    let text_item = item(ExportFormat::Text);
+    let text = h.get_by_label(&text_item);
+    assert!(!text.accesskit_node().is_disabled());
+    // Copy gives the listing lines, as the .gpgl.txt has them.
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    let copied = copy(&mut h);
+    assert!(copied.contains("\t# "), "{copied}");
+}
+
+#[test]
+fn copy_and_export_are_dimmed_on_an_empty_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _clock) = window(&dir);
+    for name in ["Byte log", "Capture"] {
+        tab(&mut h, name);
+        for button in [debug::COPY, debug::EXPORT] {
+            let b = h.get_by_role_and_label(Role::Button, button);
+            assert!(b.accesskit_node().is_disabled(), "{name} {button}");
+        }
+        h.get_by_role_and_label(Role::Button, debug::COPY).hover();
+        h.run_plan();
+        h.run_plan();
+        assert!(shows(&h, debug::COPY_CARD), "{name}");
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.run_plan();
+    }
+    // With rows, they wake up.
+    tab(&mut h, "Byte log");
+    push_rows(&h, b"A");
+    h.run_plan();
+    for button in [debug::COPY, debug::EXPORT] {
+        let b = h.get_by_role_and_label(Role::Button, button);
+        assert!(!b.accesskit_node().is_disabled(), "{button}");
+    }
+    for card in [debug::COPY_CARD, debug::EXPORT_CARD] {
+        assert!(!card.contains('\u{2014}'));
+    }
+}

@@ -624,6 +624,9 @@ pub enum Action {
     CloseOthers(u64),
     /// Ask for a capture fixture and show it in the Debug panel.
     OpenCapture,
+    /// Save the rows the shown Debug tab shows to a file in this format
+    /// (the tab's Export... menu).
+    ExportDebug(flatcraft_engine::debug_export::ExportFormat),
     /// Open the Settings window (Settings button, Settings menu item, Cmd+,).
     ShowSettings,
     /// Open Manage machines (the Machines row in Settings).
@@ -3453,6 +3456,7 @@ impl FlatCraftApp {
                         Ok(c) => {
                             self.ui.debug.capture = Some(c);
                             self.ui.debug.tab = debug::DebugTab::Capture;
+                            self.ui.debug.clear_selection();
                         }
                         Err(e) => self.toast(Toast::error(format!(
                             "Cannot read the capture {}: {e}",
@@ -3461,6 +3465,7 @@ impl FlatCraftApp {
                     }
                 }
             }
+            Action::ExportDebug(format) => self.export_debug(format),
             Action::ShowSettings => self.ui.show_settings = true,
             Action::ManageMachines => self.ui.manage.show(),
             Action::OpenMaterials { select } => self.ui.materials.show(select),
@@ -4032,6 +4037,46 @@ impl FlatCraftApp {
             },
             then: long::Then::Export(path),
         });
+    }
+
+    /// Saves the rows the shown Debug tab shows in `format`, to a file
+    /// the person picks. No serial goes in.
+    fn export_debug(&mut self, format: flatcraft_engine::debug_export::ExportFormat) {
+        let tab = self.ui.debug.tab;
+        let stamp = jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S");
+        let req = files::FileRequest {
+            title: tab.export_title().into(),
+            filters: vec![files::filter(format.label(), &[format.filter_ext()])],
+            file_name: Some(format!(
+                "flatcraft-{}-{stamp}.{}",
+                tab.file_word(),
+                format.file_suffix()
+            )),
+            ..Default::default()
+        };
+        let Some(path) = self.files.save_file(&req) else {
+            return;
+        };
+        let (text, n) = match debug::tab_text(self, format, false) {
+            Some(Ok(done)) => done,
+            Some(Err(why)) => return self.toast(Toast::error(why)),
+            None => return self.toast(Toast::error(debug::NOTHING_YET)),
+        };
+        match std::fs::write(&path, text) {
+            Ok(()) => self.toast(
+                Toast::success("Exported. The bytes are out of the lab and on the record!")
+                    .with_detail(format!(
+                        "Wrote {} to {}",
+                        debug::rows_word(n),
+                        display_name(&path)
+                    ))
+                    .with_reveal(path),
+            ),
+            Err(e) => self.toast(Toast::error(format!(
+                "Cannot write {}: {e}",
+                display_name(&path)
+            ))),
+        }
     }
 
     /// The toast of a finished export to `path`.
