@@ -190,6 +190,7 @@ pub fn serial_from_device_path(path: &str) -> Option<String> {
 pub fn found_from_device_path(path: &str) -> Option<Found> {
     let (vid, pid) = vid_pid_from_device_path(path)?;
     SILHOUETTE_VENDORS.contains(&vid).then(|| Found {
+        strings: Default::default(),
         vid,
         pid,
         serial: serial_from_device_path(path),
@@ -1029,6 +1030,7 @@ mod tests {
         assert_eq!(
             found_from_device_path(CAMEO2),
             Some(Found {
+                strings: Default::default(),
                 vid: 0x0b4d,
                 pid: 0x112b,
                 serial: Some("A1B2C3".into()),
@@ -1040,6 +1042,7 @@ mod tests {
         assert_eq!(
             found_from_device_path(alpha),
             Some(Found {
+                strings: Default::default(),
                 vid: 0x3844,
                 pid: 0x7777,
                 serial: None,

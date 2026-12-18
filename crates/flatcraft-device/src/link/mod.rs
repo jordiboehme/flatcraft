@@ -135,14 +135,33 @@ pub fn clean_serial(serial: Option<&str>) -> Option<String> {
     serial.filter(|s| !s.trim().is_empty()).map(str::to_string)
 }
 
+/// The USB manufacturer and product strings of a plotter, as the system
+/// lists them. Either is `None` when the system gives none (Windows never
+/// lists the manufacturer). They name the model for a person and are never
+/// used to tell two plotters apart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct UsbStrings {
+    pub manufacturer: Option<String>,
+    pub product: Option<String>,
+}
+
+/// A string as FlatCraft keeps it: trimmed, and a blank one is no string.
+pub fn clean_string(s: Option<&str>) -> Option<String> {
+    s.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
 /// A plotter found on the bus, not yet opened.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Found {
     pub vid: u16,
     pub pid: u16,
     pub serial: Option<String>,
     /// A system-specific name that identifies the port.
     pub port: String,
+    /// The USB strings; never part of the identity (see [`same_plotter`]).
+    pub strings: UsbStrings,
 }
 
 /// Moves bytes to and from one plotter.
@@ -290,6 +309,7 @@ mod tests {
 
     fn found_at(pid: u16, serial: Option<&str>, port: &str) -> Found {
         Found {
+            strings: Default::default(),
             vid: 0x0b4d,
             pid,
             serial: serial.map(str::to_string),

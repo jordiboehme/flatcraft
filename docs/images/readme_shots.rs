@@ -322,6 +322,7 @@ fn machines(theme: Theme, out: Out) {
         pid: 0x112b,
         serial: Some("SHOT".into()),
         port: "usb-shot".into(),
+        strings: Default::default(),
     };
     let bus: Arc<dyn flatcraft_device::link::Finder> =
         Arc::new(FakeFinder::new(vec![(cameo, Vec::new())]));

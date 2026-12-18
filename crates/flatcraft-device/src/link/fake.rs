@@ -355,6 +355,8 @@ pub struct FakeFinder {
     may_be_send_only: std::sync::atomic::AtomicBool,
     /// Called at the start of every `open`, with the port.
     open_hook: Mutex<Option<OpenHook>>,
+    /// While set, `try_find` fails with it and `find` lists nothing.
+    listing_error: Mutex<Option<LinkError>>,
 }
 
 /// A hook a [`FakeFinder`] calls at the start of every `open`.
@@ -372,7 +374,14 @@ impl FakeFinder {
             open_writes: std::sync::atomic::AtomicBool::new(false),
             may_be_send_only: std::sync::atomic::AtomicBool::new(false),
             open_hook: Mutex::default(),
+            listing_error: Mutex::default(),
         }
+    }
+
+    /// While `error` is set, `try_find` returns it and `find` returns an
+    /// empty list. `None` makes the listing work again.
+    pub fn fail_listing(&self, error: Option<LinkError>) {
+        *self.listing_error.lock().unwrap() = error;
     }
 
     /// From now on [`Finder::open_writes`] says `on`: the finder acts like
@@ -462,12 +471,27 @@ impl Finder for FakeFinder {
     fn find(&self) -> Vec<Found> {
         self.listings
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.listing_error.lock().unwrap().is_some() {
+            return Vec::new();
+        }
         let away = self.away.lock().unwrap();
         self.plotters
             .iter()
             .filter(|(f, _)| !away.contains(&f.port))
             .map(|(f, _)| f.clone())
             .collect()
+    }
+
+    fn try_find(&self) -> Result<Vec<Found>, LinkError> {
+        let error = self.listing_error.lock().unwrap().clone();
+        match error {
+            Some(e) => {
+                self.listings
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(e)
+            }
+            None => Ok(self.find()),
+        }
     }
 
     fn open_writes(&self) -> bool {

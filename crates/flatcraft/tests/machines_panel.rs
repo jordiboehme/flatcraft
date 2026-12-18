@@ -1406,6 +1406,7 @@ fn usb_window() -> (
     let machine = machines.add_with_serial(&info, false, Some("SER1".into()));
     machines.save(dir.path()).unwrap();
     let plotter = Found {
+        strings: Default::default(),
         vid: 0x0b4d,
         pid: 0x112b,
         serial: Some("SER1".into()),

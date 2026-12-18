@@ -56,6 +56,7 @@ fn grid_svg() -> String {
 
 fn plotter(port: &str, serial: Option<&str>) -> Found {
     Found {
+        strings: Default::default(),
         vid: 0x0b4d,
         pid: 0x112b,
         serial: serial.map(Into::into),

@@ -42,6 +42,7 @@ fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
 /// A plotter on the fake bus.
 fn plotter(pid: u16, serial: Option<&str>, port: &str) -> Found {
     Found {
+        strings: Default::default(),
         vid: 0x0b4d,
         pid,
         serial: serial.map(str::to_string),

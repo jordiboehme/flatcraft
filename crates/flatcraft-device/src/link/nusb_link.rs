@@ -234,6 +234,12 @@ fn found_of(d: &nusb::DeviceInfo) -> Found {
         pid: d.product_id(),
         serial: super::clean_serial(d.serial_number()),
         port: port_name(d.bus_id(), d.port_chain(), d.device_address()),
+        // The cached strings of the listing: no device IO, so an open
+        // plotter or a running job is never disturbed.
+        strings: super::UsbStrings {
+            manufacturer: super::clean_string(d.manufacturer_string()),
+            product: super::clean_string(d.product_string()),
+        },
     }
 }
 
@@ -378,6 +384,7 @@ mod tests {
 
     fn found(vid: u16, pid: u16) -> Found {
         Found {
+            strings: Default::default(),
             vid,
             pid,
             serial: None,

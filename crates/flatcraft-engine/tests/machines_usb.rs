@@ -44,6 +44,7 @@ impl Finder for ListFinder {
 
 fn found(pid: u16, serial: Option<&str>, port: &str) -> Found {
     Found {
+        strings: Default::default(),
         vid: 0x0b4d,
         pid,
         serial: serial.map(Into::into),
@@ -276,6 +277,7 @@ fn add_with_serial_stores_the_serial() {
 #[test]
 fn one_plotter_of_the_preset_is_picked() {
     let other = Found {
+        strings: Default::default(),
         vid: 0x0b4d,
         pid: 0x1121,
         serial: Some("X".into()),

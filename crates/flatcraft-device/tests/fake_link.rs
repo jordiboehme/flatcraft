@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use flatcraft_device::link::fake::{FakeEvent, FakeFinder, FakePlotter};
-use flatcraft_device::link::{Finder, Found, Link, LinkError, read_reply};
+use flatcraft_device::link::{
+    Finder, Found, Link, LinkError, UsbStrings, read_reply, same_plotter,
+};
 
 const T: Duration = Duration::from_millis(10);
 
@@ -147,6 +149,7 @@ fn the_write_hook_runs_before_the_write_is_recorded() {
 #[test]
 fn the_finder_lists_and_opens_fakes() {
     let found = Found {
+        strings: Default::default(),
         vid: 0x0b4d,
         pid: 0x1121,
         serial: Some("S1".into()),
@@ -171,6 +174,7 @@ fn the_finder_lists_and_opens_fakes() {
 #[test]
 fn the_finder_can_unplug_refuse_the_open_be_send_only_limit_writes_and_hook_them() {
     let found = Found {
+        strings: Default::default(),
         vid: 0x0b4d,
         pid: 0x1121,
         serial: None,
@@ -463,4 +467,50 @@ fn a_read_failure_fires_once_after_n_questions() {
             kind: LinkError::Gone,
         }]
     );
+}
+
+fn with_strings() -> Found {
+    Found {
+        vid: 0x0b4d,
+        pid: 0x112b,
+        serial: Some("S1".into()),
+        port: "p1".into(),
+        strings: UsbStrings {
+            manufacturer: Some("Graphtec".into()),
+            product: Some("CAMEO".into()),
+        },
+    }
+}
+
+#[test]
+fn same_plotter_ignores_the_usb_strings() {
+    let a = with_strings();
+    let b = Found {
+        strings: UsbStrings {
+            manufacturer: None,
+            product: Some("other".into()),
+        },
+        ..a.clone()
+    };
+    assert!(same_plotter(&a, &b) && same_plotter(&b, &a));
+}
+
+#[test]
+fn the_fake_finder_lists_the_strings_and_can_fail_a_listing() {
+    let found = with_strings();
+    let finder = FakeFinder::new(vec![(found.clone(), vec![])]);
+    assert_eq!(finder.find()[0].strings, found.strings);
+    finder.fail_listing(Some(LinkError::Denied("no".into())));
+    assert!(matches!(finder.try_find(), Err(LinkError::Denied(_))));
+    assert!(finder.find().is_empty());
+    finder.fail_listing(None);
+    assert_eq!(finder.try_find().unwrap(), vec![found]);
+}
+
+#[test]
+fn clean_string_trims_and_drops_blanks() {
+    use flatcraft_device::link::clean_string;
+    assert_eq!(clean_string(Some("  CAMEO ")), Some("CAMEO".to_string()));
+    assert_eq!(clean_string(Some("   ")), None);
+    assert_eq!(clean_string(None), None);
 }

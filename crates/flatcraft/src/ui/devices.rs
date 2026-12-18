@@ -566,6 +566,7 @@ mod tests {
 
     fn cameo() -> Found {
         Found {
+            strings: Default::default(),
             vid: 0x0b4d,
             pid: 0x112b,
             serial: Some("SLOW".into()),
