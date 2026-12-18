@@ -63,7 +63,7 @@ One Rust app. No account, no cloud, no subscription. Where we're going, we don't
 - **Linked source files:** FlatCraft remembers where a design came from. Changed it in another app? Reload. Moved it? Reconnect. Done with it? Unlink. The project keeps its own copy, so a missing file never breaks a project.
 - **Three workspaces:** Home to start a project, open one or try a sample. Prepare to place and size your design. Cut to pick the machine and material, see the cut order, play the job and send it, all on one screen: the Cut bar holds Machine, Material, Mirror, Cut order, Weeding and Show, and Send is the one big pink button. Its menu has Cut selected only, which cuts just what you selected, once. The Machine list has your machines, a Simulator for each plotter model among them, and an Add entry for each kind you do not have yet. Sends queue up on their machine, and the line under Send says when a job waits its turn. In a narrow window a compact Send stays in reach.
 - **Crash? No sweat:** FlatCraft keeps a recovery copy of every project with unsaved changes, and Home offers it after a crash. Your own file is never touched until you save.
-- **Cut over USB:** plug in a Silhouette plotter or a printer-class HPGL vinyl cutter (Jinka XL Pro, Skycut / MakerCraft, Vevor EH-720TS and SK-720T, USCutter MH MK2), switch it on and add it in Manage machines. Several cutters share one USB id, so you pick your model. FlatCraft lists the plotters it sees on USB and remembers which one is yours. The Machines panel says whether it is connected. The Cameo 2 is tested. The other Silhouette models speak the same language, so they should work, and they say "Untested" until someone has cut with them: start with a test cut and tell us how it went. The HPGL cutters never answer back: FlatCraft asks you before each job whether the knife is at the origin, and speed and force stay on the cutter's panel. They say "Untested" too. A Silhouette plotter cuts on after the last byte, so FlatCraft follows it until it is really done: the Machines panel shows "Sent" for what went down the cable and "Cutting" for what the plotter does with it. A job you stop or cancel on the plotter's touchscreen leaves the head where the job ended: FlatCraft asks you to press Eject before the next job ("I pressed Eject"). Only a write that broke off halfway asks for more: FlatCraft sends nothing more to that plotter until you switch it off and on and click "I turned it off and on again". On Linux, a udev rule lets you use the plotter; the Machines panel shows it when the plotter is not found. Plug in and rock on.
+- **Cut over USB:** plug in a Silhouette plotter or a printer-class HPGL vinyl cutter (Jinka XL Pro, Skycut / MakerCraft, Vevor EH-720TS and SK-720T, USCutter MH MK2), switch it on and add it in Manage machines. Several cutters share one USB id, so you pick your model. FlatCraft lists the plotters it sees on USB and remembers which one is yours. The Machines panel says whether it is connected. The Cameo 2 is tested. The other Silhouette models speak the same language, so they should work, and they say "Untested" until someone has cut with them: start with a test cut and tell us how it went. The HPGL cutters never answer back: FlatCraft asks you before each job whether the knife is at the origin, and speed and force stay on the cutter's panel. They say "Untested" too. A Silhouette plotter cuts on after the last byte, so FlatCraft follows it until it is really done: the Machines panel shows "Sent" for what went down the cable and "Cutting" for what the plotter does with it. A job you stop or cancel on the plotter's touchscreen leaves the head where the job ended: FlatCraft asks you to press Eject before the next job ("I pressed Eject"). Only a write that broke off halfway asks for more: FlatCraft sends nothing more to that plotter until you switch it off and on and click "I turned it off and on again". On Linux, a udev rule lets you use the plotter; the Machines panel shows it when the plotter is not found. Plug in and rock on. See [Supported machines](#supported-machines) for every model and its status.
 - **Machines and jobs:** every plotter, File Output and export target is a machine with its own queue, like printers. Send a job and keep working. The Machines panel docks beside the Cut panel in every workspace and folds to a slim rail when you need the room: what each machine is doing, whether a plotter is connected, the running job with its progress, Stop, and the jobs waiting their turn. The indicator says "1 waiting for you" at a glance, for example when File Output needs a folder. "All jobs" opens the jobs list, with the queue on top and the history below, where you rate a cut or find a written file again. Manage machines adds, renames and removes them. For a plotter over USB you can pick the plotter preset there too, when you add it or later, so your own copy of a preset (with another FC value, say) is what gets cut. It also knows the blade in each machine: pick the blade when the machine has more than one, and press "I put in a new blade" when a fresh one goes in. FlatCraft then counts the metres since, so a worn blade is not taken for a hard material.
 - **A check before the knife moves:** when a cut reaches the front of its queue, the start check shows the machine (connected or not), the mat with your design on it, the material with speed, force and passes and where they come from (your setting or FlatCraft's suggestion), and the blade setting. Enter and Escape mean "Not now", so the knife waits for your click on Start cutting, or for an agent when you allowed agents to start cuts.
 - **Your plotter, even if FlatCraft can't drive it:** export machines write a file your machine's own software opens: Cricut Design Space (SVG), Silhouette Studio Basic (DXF), Silhouette Studio Designer (SVG) and Brother ScanNCut (SVG).
@@ -124,10 +124,54 @@ FlatCraft prepares every job and cuts it: import, arrange, pick a machine and a 
 
 It's built in the open, one reviewed task at a time, and it keeps evolving: more plotters, more tools, more ideas from the people who use it. Star the repo to follow along. Don't stop believin'.
 
+### Supported machines
+
+<!-- machines:start -->
+Tested means someone cut with it. Untested means FlatCraft speaks its language, but nobody has cut with it yet: start with a test cut and [tell us how it went](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml).
+
+| Brand | Model | Connection | Status |
+| --- | --- | --- | --- |
+| Brother | CanvasWorkspace | File for the maker's app | File export |
+| Cricut | Design Space | File for the maker's app | File export |
+| Jinka | XL Pro 1351 | USB | [Untested](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml) |
+| Jinka | XL Pro 721 | USB | [Untested](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml) |
+| Silhouette | Cameo | USB | [Untested](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml) |
+| Silhouette | Cameo 2 | File Output | Tested |
+| Silhouette | Cameo 2 | USB | Tested |
+| Silhouette | Cameo 3 | USB | [Untested](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml) |
+| Silhouette | Cameo 4 | USB | [Untested](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml) |
+| Silhouette | Cameo 4 Plus | USB | [Untested](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml) |
+| Silhouette | Cameo 4 Pro | USB | [Untested](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml) |
+| Silhouette | Cameo 5 | USB | [Untested](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml) |
+| Silhouette | Cameo 5 Alpha | USB | [Untested](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml) |
+| Silhouette | Cameo 5 Alpha Plus | USB | [Untested](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml) |
+| Silhouette | Cameo Pro MK-II | USB | [Untested](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml) |
+| Silhouette | Portrait | USB | [Untested](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml) |
+| Silhouette | Portrait 3 | USB | [Untested](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml) |
+| Silhouette | Portrait 4 | USB | [Untested](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml) |
+| Silhouette | Studio Basic | File for the maker's app | File export |
+| Silhouette | Studio Designer Edition | File for the maker's app | File export |
+| Skycut | C16, C24, D24, MakerCraft | USB | [Untested](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml) |
+| USCutter | MH-365, MH-721, MH-871 MK2 | USB | [Untested](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml) |
+| Vevor | EH-720TS | USB | [Untested](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml) |
+| Vevor | SK-720T | USB | [Untested](https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml) |
+
+#### File output
+
+| Format | Status |
+| --- | --- |
+| HPGL | Works with any cutter that reads HPGL files |
+| HPGL with pen select | Works with any cutter that reads HPGL files |
+| HPGL, one command per line | Works with any cutter that reads HPGL files |
+
+Your machine is not here? The [compatibility notes](docs/protocol/research/compatibility.md) list the machines FlatCraft does not drive yet.
+<!-- machines:end -->
+
 ### Coming up
 
 - **A calibration and mat assistant** that measures your mat's grid for you.
 - **Know your blade:** a test cut assistant that finds your blade's real offset, and a short alignment stroke before each job, so the first cut starts as clean as the last.
+- **Slow down for corners:** FlatCraft lowers the speed on sharp corners and goes full speed on the straights, for cleaner corners on fast vinyl cutters.
 - **Wi-Fi for USB plotters:** [Maker Uplink](https://github.com/jordiboehme/maker-uplink), a small ESP32 board, plugs into your plotter's USB port and lets FlatCraft cut over Wi-Fi.
 
 ## Install
