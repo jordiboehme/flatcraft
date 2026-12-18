@@ -2067,3 +2067,64 @@ fn the_send_key_with_the_panel_folded_says_the_compact_reason() {
     assert!(!toasted(&h, NO_FOLDER_FILE));
     assert!(jobs(&s).is_empty());
 }
+
+/// A send refused when the save thread gets the session (another tab
+/// became active a moment after the click) wrote nothing: it is said as
+/// the send's refusal, not as a failed save with a way out.
+#[test]
+fn a_send_refused_at_the_save_is_no_failed_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    offer_on(&s, Some(&projects));
+    let mut h = file_window(&dir, &s, [1400.0, 900.0]);
+    let doc_id = s.lock().unwrap().doc().id();
+    app_mut(&mut h).saver.set_runner(|session, work| {
+        // The quick tab switch, then the engine's save and send.
+        session
+            .lock()
+            .unwrap()
+            .execute("document.new", json!({}), Origin::User)
+            .unwrap();
+        let SaveWork::AndSend {
+            doc_id,
+            plotter_id,
+            machine_id,
+            only,
+            target,
+        } = work
+        else {
+            panic!("a send");
+        };
+        flatcraft_engine::unlocked::queue_window_send_saving(
+            session,
+            doc_id,
+            &plotter_id,
+            machine_id.as_deref(),
+            only,
+            &target,
+        )
+        .map(|(id, path)| (Some(id), path))
+    });
+    app_mut(&mut h).ui.toasts.clear();
+    click_send(&mut h);
+    step_until(&mut h, "the save ends", |h| !app(h).saver.busy());
+    h.run_plan();
+    let offer = app_mut(&mut h).ui.cut.offer_of(doc_id).cloned();
+    let offer = offer.expect("the area is kept");
+    assert_eq!(offer.error, None, "no save failed");
+    assert!(!offer.saving);
+    let texts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
+    assert!(
+        toasted(&h, flatcraft_engine::unlocked::SEND_NOT_ACTIVE),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.starts_with("Could not save")),
+        "{texts:?}"
+    );
+    assert!(jobs(&s).is_empty());
+    assert!(flatcraft_files(&projects).is_empty(), "nothing was written");
+}

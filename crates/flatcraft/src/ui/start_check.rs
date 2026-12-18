@@ -1056,6 +1056,17 @@ impl super::FlatCraftApp {
                     self.pump_sends(ctx);
                 }
             }
+            // The send itself was refused before anything was written
+            // (another tab became active, or the plotter changed, a
+            // moment after the click): said as a send's refusal, with no
+            // save way-out.
+            Err(CommandError::Refused(m)) if send_refusal(&m) => {
+                if let Some(offer) = offer {
+                    offer.saving = false;
+                    offer.error = None;
+                }
+                self.toast(Toast::error(m));
+            }
             Err(e) => {
                 let why = save_why(&e);
                 match offer {
@@ -1148,4 +1159,12 @@ impl super::FlatCraftApp {
             }
         }
     }
+}
+
+/// True for a refusal of the window's send click itself
+/// ([`flatcraft_engine::unlocked::queue_window_send_saving`] checks it
+/// before it writes): nothing was saved.
+fn send_refusal(m: &str) -> bool {
+    use flatcraft_engine::unlocked::{PLOTTER_CHANGED, SEND_NOT_ACTIVE};
+    m == SEND_NOT_ACTIVE || m == PLOTTER_CHANGED
 }
