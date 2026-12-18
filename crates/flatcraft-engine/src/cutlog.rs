@@ -1220,12 +1220,19 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
             attached.entry(id).or_default().push(i);
         }
     }
+    let mut counted: std::collections::HashSet<&str> = Default::default();
     let mut cuts: Vec<Cut> = Vec::new();
     for (i, (_, line)) in lines.iter().enumerate() {
         if let Some(Line::Cut(e)) = line {
-            let with = attached
-                .get(e.id.as_str())
-                .map_or(0, |a| a.iter().map(|&j| line_bytes(j)).sum::<u64>());
+            // The attached lines move once, with the first cut of a
+            // duplicated id.
+            let with = if counted.insert(e.id.as_str()) {
+                attached
+                    .get(e.id.as_str())
+                    .map_or(0, |a| a.iter().map(|&j| line_bytes(j)).sum::<u64>())
+            } else {
+                0
+            };
             cuts.push(Cut {
                 id: e.id.as_str(),
                 bytes: line_bytes(i) + with,
@@ -2699,6 +2706,64 @@ mod tests {
         assert_eq!(a.notes, vec![a_note("n1", NoteBy::You, "kept")]);
         assert_eq!(before.get("a").unwrap().notes, a.notes);
         assert!(after.loose_notes.is_empty());
+    }
+
+    #[test]
+    fn compaction_keeps_the_recipe_and_note_lines_of_a_cut_it_keeps() {
+        let recipe = line(Line::Recipe {
+            id: "g699".into(),
+            name: "Kept fox".into(),
+        });
+        let note = line(Line::Note {
+            id: "g699".into(),
+            note: a_note("n1", NoteBy::You, "stays"),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut old = vec![cut_at("a", "felt", 10, Y2025)];
+        old.extend(cuts("f", 300, "felt", 10_000, Y2026));
+        old.extend([recipe.clone(), note.clone()]);
+        old.extend(cuts("g", 700, "felt", 10_000, Y2026));
+        write_raw(dir.path(), &old);
+        let before = read_all(dir.path());
+        append(dir.path(), &now_line()).unwrap();
+        assert!(!archived(dir.path(), 2025).is_empty(), "it compacted");
+        let log = log_lines(dir.path());
+        assert!(log.contains(&recipe), "the recipe line stays in the log");
+        assert!(log.contains(&note), "the note line stays in the log");
+        let after = read_all(dir.path());
+        let kept = after.get("g699").unwrap();
+        assert_eq!(kept.recipe.as_deref(), Some("Kept fox"));
+        assert_eq!(kept.notes, vec![a_note("n1", NoteBy::You, "stays")]);
+        assert_eq!(before.get("g699").unwrap().recipe, kept.recipe);
+        assert_eq!(before.get("g699").unwrap().notes, kept.notes);
+    }
+
+    #[test]
+    fn every_line_kind_is_a_known_kind() {
+        let lines = [
+            Line::Cut(Box::new(entry("a", "felt", 10))),
+            Line::ResultRemoved { id: "a".into() },
+            Line::EntryRemoved { id: "a".into() },
+            Line::EntryRestored { id: "a".into() },
+            Line::Recipe {
+                id: "a".into(),
+                name: "n".into(),
+            },
+            Line::RecipeRemoved { id: "a".into() },
+            Line::Note {
+                id: "a".into(),
+                note: a_note("n1", NoteBy::You, "t"),
+            },
+            Line::NoteRemoved {
+                id: "a".into(),
+                note: "n1".into(),
+            },
+        ];
+        for l in lines {
+            let v: serde_json::Value = serde_json::to_value(&l).unwrap();
+            let kind = v["kind"].as_str().unwrap();
+            assert!(KNOWN_KINDS.contains(&kind), "{kind} is not in KNOWN_KINDS");
+        }
     }
 
     #[test]
