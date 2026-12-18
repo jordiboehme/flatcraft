@@ -2,6 +2,8 @@
 //!
 //! The JSONL format is the one `ByteLog::to_jsonl` writes: `{"t":..,"dir":..,"ep":..,"hex":..}`.
 
+use serde::Deserialize;
+
 use crate::bytelog::{Dir, Line, jsonl_line, unhex};
 
 /// One USB transfer with data.
@@ -169,7 +171,9 @@ pub fn split_out_in(records: &[CaptureRecord]) -> (Vec<u8>, Vec<u8>) {
     (out, inb)
 }
 
-/// Reads the JSONL fixture format. Errors name the line number. Blank lines are skipped.
+/// Reads the JSONL fixture format. Errors name the line number. Blank lines are skipped, and
+/// so are the marker lines (an object with a `"marker"` key) a byte log export writes where a
+/// job starts and ends.
 pub fn read_jsonl(text: &str) -> Result<Vec<CaptureRecord>, String> {
     let mut records = Vec::new();
     for (i, raw) in text.lines().enumerate() {
@@ -177,7 +181,12 @@ pub fn read_jsonl(text: &str) -> Result<Vec<CaptureRecord>, String> {
             continue;
         }
         let n = i + 1;
-        let line: Line = serde_json::from_str(raw).map_err(|e| format!("line {n}: {e}"))?;
+        let value: serde_json::Value =
+            serde_json::from_str(raw).map_err(|e| format!("line {n}: {e}"))?;
+        if value.get("marker").is_some() {
+            continue;
+        }
+        let line = Line::deserialize(value).map_err(|e| format!("line {n}: {e}"))?;
         let ep = parse_ep(&line.ep).ok_or_else(|| {
             format!(
                 "line {n}: bad endpoint {:?}, expected like \"0x01\"",
@@ -413,6 +422,31 @@ mod tests {
             assert!(err.starts_with("line 3:"), "{err}");
         }
         assert!(read_jsonl(&format!("{good}\n\n")).is_ok());
+    }
+
+    #[test]
+    fn marker_lines_are_skipped_on_read() {
+        // The byte log export writes a marker line where a job starts and
+        // ends (flatcraft_engine::debug_export); the device crate cannot
+        // call the engine, so the lines are written out here.
+        let records = vec![
+            rec(0.123, Dir::Out, 0x01, &[0x1b, 0x04]),
+            rec(1.5, Dir::In, 0x82, b"0\x03"),
+            CaptureRecord {
+                device: Some(7),
+                ..rec(2.0, Dir::Out, 0x01, b"H\x03")
+            },
+        ];
+        let bytes = to_jsonl(&records);
+        let bytes: Vec<&str> = bytes.lines().collect();
+        let text = format!(
+            "{{\"marker\":\"start\",\"at\":\"2026-12-18T13:03:22Z\",\"job\":3,\"name\":\"Rocket tags\",\
+             \"step\":1,\"steps\":2,\"machine\":\"Cameo 2\",\"plotter\":\"Silhouette Cameo 2\"}}\n\
+             {}\n{}\n{}\n\
+             {{\"marker\":\"end\",\"at\":\"2026-12-18T13:05:10Z\",\"job\":3,\"name\":\"Rocket tags\",\"end\":\"done\"}}\n",
+            bytes[0], bytes[1], bytes[2]
+        );
+        assert_eq!(read_jsonl(&text).unwrap(), records);
     }
 
     #[test]

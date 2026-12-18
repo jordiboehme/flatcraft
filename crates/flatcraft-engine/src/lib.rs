@@ -11,6 +11,7 @@ pub mod clipboard;
 pub mod commands;
 pub mod cutgeom;
 pub mod cutlog;
+pub mod debug_export;
 pub mod devices;
 pub mod export;
 pub mod gate;

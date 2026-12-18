@@ -174,8 +174,8 @@ pub(crate) struct Line {
     pub dev: Option<u8>,
 }
 
-/// One JSONL line (no newline) for a transfer.
-pub(crate) fn jsonl_line(t: f64, dir: Dir, ep: u8, dev: Option<u8>, bytes: &[u8]) -> String {
+/// One JSONL line (no newline) for a transfer: the `.bytelog.jsonl` and capture fixture shape.
+pub fn jsonl_line(t: f64, dir: Dir, ep: u8, dev: Option<u8>, bytes: &[u8]) -> String {
     let line = Line {
         t,
         dir,

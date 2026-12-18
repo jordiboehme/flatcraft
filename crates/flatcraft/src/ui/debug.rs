@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use egui::{RichText, Ui};
 use flatcraft_device::capture::{CaptureRecord, read_jsonl};
-use flatcraft_device::gpgl::decode;
 use flatcraft_device::{Dir, TransportSpec};
 use flatcraft_engine::JobResult;
 
@@ -41,29 +40,6 @@ fn short_hex(bytes: &[u8]) -> String {
     s
 }
 
-/// What the bytes mean: the decoded commands going out, the reply text
-/// coming in.
-fn meaning(dir: Dir, bytes: &[u8]) -> String {
-    match dir {
-        Dir::Out => decode(bytes)
-            .into_iter()
-            .map(|c| c.meaning)
-            .collect::<Vec<_>>()
-            .join("; "),
-        Dir::In => {
-            let text: String = bytes
-                .iter()
-                .map(|&b| match b {
-                    0x03 => String::new(),
-                    0x20..=0x7e => char::from(b).to_string(),
-                    _ => format!("\\x{b:02x}"),
-                })
-                .collect();
-            format!("reply {text}")
-        }
-    }
-}
-
 pub fn row(t_s: f64, dir: Dir, bytes: &[u8]) -> Row {
     Row {
         time: format!("{t_s:.3} s"),
@@ -72,7 +48,7 @@ pub fn row(t_s: f64, dir: Dir, bytes: &[u8]) -> Row {
             Dir::In => "in",
         },
         hex: short_hex(bytes),
-        meaning: meaning(dir, bytes),
+        meaning: flatcraft_engine::debug_export::meaning(dir, bytes),
     }
 }
 
