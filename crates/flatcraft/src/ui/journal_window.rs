@@ -1161,9 +1161,10 @@ fn row_ui(
             }
             None => {
                 let r = text(ui, RichText::new(jobs_window::NOT_RATED).color(t.text_dim));
-                // An entry without its end (0.1.0) shows Done: the card
-                // that says it did not finish would contradict that.
-                if let Some(why) = outcome::why_not_rated(e).filter(|_| e.end.is_some()) {
+                // An entry without its end (0.1.0) shows Done: its card
+                // says why 0.1.0 jobs are not rated, not that it did not
+                // finish.
+                if let Some(why) = not_rated_why(e) {
                     card(&r, jobs_window::NOT_RATED, why, None, false);
                 }
             }
@@ -1268,6 +1269,22 @@ fn step_table(ui: &mut Ui, t: &Tokens, e: &CutEntry) {
         });
 }
 
+/// `e` was logged by FlatCraft 0.1.0: it has no end, which 0.1.0 wrote
+/// only for a send that finished, so it shows Done but cannot be rated.
+fn logged_by_0_1_0(e: &CutEntry) -> bool {
+    e.end.is_none() && outcome::why_not_rated(e) == Some(cutlog::NOT_DONE_NOT_RATED)
+}
+
+/// Why `e` is not rated, for its "Not rated": [`OLD_NOT_RATED`] for a
+/// 0.1.0 job, else [`outcome::why_not_rated`].
+fn not_rated_why(e: &CutEntry) -> Option<&'static str> {
+    if logged_by_0_1_0(e) {
+        Some(OLD_NOT_RATED)
+    } else {
+        outcome::why_not_rated(e)
+    }
+}
+
 /// The rating of `e`: each rated step and the note, else "Not rated"
 /// with why, and Rate... when it can be rated. A removed job and one
 /// FlatCraft 0.1.0 logged keep Rate... visible, dimmed.
@@ -1286,11 +1303,9 @@ fn rating_ui(ui: &mut Ui, t: &Tokens, e: &CutEntry, removed: bool, out: &mut Vec
         }
         return;
     }
-    let why_not = outcome::why_not_rated(e);
-    // 0.1.0 wrote no end, and only for a send that finished.
-    let old = e.end.is_none() && why_not == Some(cutlog::NOT_DONE_NOT_RATED);
+    let old = logged_by_0_1_0(e);
     let r = ui.label(RichText::new(jobs_window::NOT_RATED).color(t.text_dim));
-    if let Some(why) = if old { Some(OLD_NOT_RATED) } else { why_not } {
+    if let Some(why) = not_rated_why(e) {
         card(&r, jobs_window::NOT_RATED, why, None, false);
     }
     if outcome::can_rate(e) || old {
@@ -1409,6 +1424,10 @@ fn detail_ui(
             let r = ui.label(RichText::new(word).color(ink));
             if let Some(what) = what {
                 card(&r, word, &what, None, false);
+            }
+            // The reason of a failure shows here too, not only on hover.
+            if let Some(JobEnd::Failed { reason }) = &e.end {
+                ui.add(egui::Label::new(RichText::new(reason).color(t.text_dim)).wrap());
             }
             section(ui, t, RATING);
             rating_ui(ui, t, e, removed, out);

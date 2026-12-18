@@ -231,12 +231,31 @@ fn a_job_logged_without_its_end_shows_done() {
     assert_eq!(rows(&h), ["a"]);
     assert!(in_journal(&h, jw::DONE));
     assert!(!in_journal(&h, jw::FAILED));
-    // "Not rated" carries no card that says it did not finish.
+    // "Not rated" carries no card that says it did not finish, but the
+    // one that says why 0.1.0 jobs are not rated.
     assert!(!card_shows(
         &mut h,
         jw::NOT_RATED,
         flatcraft_engine::cutlog::NOT_DONE_NOT_RATED
     ));
+    assert!(
+        h.query_all_by_label_contains(jn::OLD_NOT_RATED)
+            .next()
+            .is_some()
+    );
+}
+
+#[test]
+fn a_failed_job_says_why_in_the_detail() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = filed("f", "Torn fox", None);
+    e.end = Some(cutlog::JobEnd::Failed {
+        reason: "The plotter went away.".into(),
+    });
+    let (_s, mut h, _log) = journal_of(&dir, vec![e], vec![]);
+    pick_only(&mut h, "Torn fox");
+    assert!(in_detail(&h, jw::FAILED));
+    assert!(in_detail(&h, "The plotter went away."), "the reason shows");
 }
 
 #[test]
