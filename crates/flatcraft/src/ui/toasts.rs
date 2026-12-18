@@ -64,6 +64,11 @@ pub const UNDO_PASTE_CARD: &str = "Takes the pasted objects away again.";
 pub const UNDO_PLAIN_CARD: &str =
     "Takes back what you just did, so the copies follow their originals again.";
 
+/// The hover card of [`UNDO`] on the notice of jobs removed from the
+/// journal.
+pub const RESTORE_CARD: &str =
+    "Puts the removed jobs back into the journal and the jobs list, with their ratings.";
+
 /// What the button of a toast does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToastAction {
@@ -80,6 +85,10 @@ pub enum ToastAction {
         revision: u64,
         card: &'static str,
     },
+    /// Puts the cut log entries `ids` back into the journal, removed a
+    /// moment ago in the Journal. Only while the Journal is open: closing
+    /// it drops the toast.
+    RestoreEntries { ids: Vec<String> },
 }
 
 impl ToastAction {
@@ -88,7 +97,7 @@ impl ToastAction {
         match self {
             Self::PickFolder(_) => PICK_FOLDER,
             Self::StartCheck(_) => super::start_check::OPEN_AGAIN,
-            Self::Undo { .. } => UNDO,
+            Self::Undo { .. } | Self::RestoreEntries { .. } => UNDO,
         }
     }
 
@@ -98,6 +107,7 @@ impl ToastAction {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
             Self::StartCheck(_) => super::start_check::OPEN_AGAIN_CARD,
             Self::Undo { card, .. } => card,
+            Self::RestoreEntries { .. } => RESTORE_CARD,
         }
     }
 }
@@ -318,6 +328,22 @@ pub const FOLD_LABEL: &str = "Hide notices";
 /// The card of [`FOLD_LABEL`].
 pub const FOLD_HINT: &str = "Folds the notices back into one line, so the canvas is free again.";
 
+/// The layer the notice stack is drawn on.
+fn layer() -> egui::LayerId {
+    egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("flatcraft-toasts"),
+    )
+}
+
+/// Puts the notice stack above a dialog drawn this frame (the Journal), so
+/// its buttons, like Undo, can be clicked while the dialog stays open.
+/// egui raises an area only when it shows up or is pressed: a stack that
+/// was already up when the dialog opened would stay below it.
+pub fn bring_to_front(ctx: &egui::Context) {
+    ctx.move_to_top(layer());
+}
+
 fn rect_id() -> egui::Id {
     egui::Id::unique("flatcraft-toasts-rect")
 }
@@ -367,7 +393,7 @@ pub fn show(
     // Less room than one card needs between what sits on the canvas.
     let mut cramped = false;
     let opened: bool = ctx.data(|d| d.get_temp(open_id())).unwrap_or(false);
-    let area = egui::Area::new(egui::Id::unique("flatcraft-toasts"));
+    let area = egui::Area::new(layer().id);
     let (area, max_height) = match place.filter(|p| p.canvas.is_positive()) {
         Some(p) => {
             let r = p.canvas;

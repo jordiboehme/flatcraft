@@ -722,6 +722,11 @@ fn choose(h: &mut AppHarness, combo: &str, choice: &str) {
 
 /// The labels the combo `combo` lists (it is opened and closed).
 fn choices(h: &mut AppHarness, combo: &str) -> Vec<String> {
+    // Buttons that were there before (Remove, say) are not in its list.
+    let before: Vec<(Option<String>, egui::Rect)> = h
+        .query_all_by_role(Role::Button)
+        .map(|n| (n.accesskit_node().label(), n.rect()))
+        .collect();
     node(h, Role::ComboBox, combo).click();
     h.run_plan();
     let rect = app(h).ui.journal.rect.unwrap();
@@ -736,6 +741,7 @@ fn choices(h: &mut AppHarness, combo: &str) -> Vec<String> {
                 && r.left() >= combo_rect.left() - 1.0
                 && r.left() <= combo_rect.right()
                 && rect.contains(r.center())
+                && !before.contains(&(n.accesskit_node().label(), r))
         })
         .filter_map(|n| n.accesskit_node().label())
         .collect::<Vec<_>>();
@@ -1152,4 +1158,565 @@ fn a_job_without_a_material_id_adds_no_empty_material() {
         choices(&mut h, jn::FILTER_MATERIAL),
         [jn::ANY_MATERIAL, "Adhesive vinyl", "Cardstock"]
     );
+}
+
+// ---------------------------------------------------------------- pick, remove, put back (Task 10)
+
+/// Clicks the row whose Document is `doc`, with `mods` held.
+fn pick_row(h: &mut AppHarness, doc: &str, mods: egui::Modifiers) {
+    let rect = app(h).ui.journal.rect.expect("the journal is drawn");
+    h.query_all_by_label(doc)
+        .find(|n| n.accesskit_node().role() == Role::Label && rect.contains(n.rect().center()))
+        .unwrap_or_else(|| panic!("no row {doc}"))
+        .click_modifiers(mods);
+    h.run_plan();
+}
+
+fn picked(h: &AppHarness) -> Vec<String> {
+    app(h).ui.journal.picked()
+}
+
+/// Clicks the button `name` in the journal.
+fn press(h: &mut AppHarness, name: &str) {
+    node(h, Role::Button, name).click();
+    h.run_plan();
+}
+
+/// The toasts that offer to bring removed jobs back.
+fn restore_toasts(h: &AppHarness) -> Vec<Vec<String>> {
+    app(h)
+        .ui
+        .toasts
+        .iter()
+        .filter_map(|t| match &t.action {
+            Some(flatcraft::ui::toasts::ToastAction::RestoreEntries { ids }) => Some(ids.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Rates the one step of `entry`: all the way through, a clean backing.
+fn rate_worked(s: &SharedSession, entry: &str) {
+    let block = flatcraft_engine::materials::StepAnswer {
+        step: 0,
+        through: flatcraft_engine::materials::Through::Yes,
+        backing: Some(flatcraft_engine::materials::Backing::No),
+        something_else: false,
+        blade_depth: None,
+    };
+    s.lock()
+        .unwrap()
+        .record_rating(entry, &[block], "clean", false)
+        .unwrap();
+}
+
+/// Whether a rating of `entry` counts for the setting tips.
+fn counts(s: &SharedSession, entry: &str) -> bool {
+    s.lock()
+        .unwrap()
+        .cut_log()
+        .records()
+        .iter()
+        .any(|r| r.local.entry.as_deref() == Some(entry))
+}
+
+/// `e` with one blade step, so it can be rated.
+fn bladed(mut e: CutEntry) -> CutEntry {
+    e.steps = vec![cutlog::LoggedStep {
+        name: "Step 1".into(),
+        tool: flatcraft_core::document::Tool::Blade,
+        material_id: e.material_id.clone(),
+        material: e.material.clone(),
+        speed: 5,
+        force: 10,
+        passes: 1,
+        state: flatcraft_engine::jobs::StepState::Done,
+        blade: None,
+        blade_depth: None,
+        cut_intent: None,
+        ladder: None,
+        step_id: Some(1),
+        material_type: e.material_id.clone(),
+    }];
+    e
+}
+
+/// Three jobs in the real cut log, "a" and "b" rated: a (Ant, oldest),
+/// b (Bat), c (Cat, newest). The journal is open on them.
+fn three_logged(dir: &tempfile::TempDir) -> (SharedSession, AppHarness) {
+    log(dir, &bladed(entry("a", "Ant", "2026-12-01T10:00:00Z")));
+    log(dir, &bladed(entry("b", "Bat", "2026-12-02T10:00:00Z")));
+    log(dir, &bladed(entry("c", "Cat", "2026-12-03T10:00:00Z")));
+    let (s, mut h) = window(dir);
+    rate_worked(&s, "a");
+    rate_worked(&s, "b");
+    open(&mut h);
+    step_until(&mut h, "the rated read is in", |h| {
+        rows(h) == ["c", "b", "a"]
+    });
+    (s, h)
+}
+
+/// Removes Ant and Bat with the Remove button.
+fn remove_ant_and_bat(h: &mut AppHarness) {
+    pick_row(h, "Ant", egui::Modifiers::NONE);
+    pick_row(h, "Bat", egui::Modifiers::COMMAND);
+    press(h, jn::REMOVE);
+    step_until(h, "both are gone", |h| rows(h) == ["c"]);
+}
+
+#[test]
+fn the_remove_texts_are_as_written() {
+    use flatcraft::ui::toasts;
+    assert_eq!(jn::REMOVE, "Remove");
+    assert_eq!(
+        jn::REMOVE_CARD,
+        "Takes the picked jobs out of the journal and the jobs list. Their ratings stop counting for your settings. The notice that follows has Undo while the journal is open."
+    );
+    assert_eq!(
+        jn::NOTHING_PICKED,
+        "Pick one or more jobs first: click a row, Shift-click for a range, Cmd-click or Ctrl-click to add one."
+    );
+    assert_eq!(jn::removed(1), "Removed 1 job from the journal.");
+    assert_eq!(jn::removed(3), "Removed 3 jobs from the journal.");
+    assert_eq!(jn::REMOVED, "Removed");
+    assert_eq!(
+        jn::REMOVED_CARD,
+        "Shows the jobs you removed from the journal, so you can put one back. Their ratings do not count for your settings while they are removed."
+    );
+    assert_eq!(jn::PUT_BACK, "Put back");
+    assert_eq!(
+        jn::PUT_BACK_CARD,
+        "Brings the picked jobs back into the journal and the jobs list, with their ratings."
+    );
+    assert_eq!(jn::put_back(1), "Put 1 job back into the journal.");
+    assert_eq!(jn::put_back(2), "Put 2 jobs back into the journal.");
+    assert_eq!(jn::REMOVED_WHY, "This job is removed. Put it back first.");
+    assert_eq!(
+        toasts::RESTORE_CARD,
+        "Puts the removed jobs back into the journal and the jobs list, with their ratings."
+    );
+    let undo = toasts::ToastAction::RestoreEntries {
+        ids: vec!["a".into()],
+    };
+    assert_eq!(undo.label(), toasts::UNDO);
+    assert_eq!(undo.card(), toasts::RESTORE_CARD);
+}
+
+#[test]
+fn click_shift_and_cmd_pick_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    // Newest first: cal, bee, redfox, fox, owl.
+    assert_eq!(rows(&h), ["cal", "bee", "redfox", "fox", "owl"]);
+    pick_row(&mut h, "Bee", egui::Modifiers::NONE);
+    assert_eq!(picked(&h), ["bee"]);
+    pick_row(&mut h, "Fox", egui::Modifiers::SHIFT);
+    assert_eq!(picked(&h), ["bee", "redfox", "fox"]);
+    pick_row(&mut h, "Owl", egui::Modifiers::COMMAND);
+    assert_eq!(picked(&h), ["bee", "redfox", "fox", "owl"]);
+    pick_row(&mut h, "Red fox", egui::Modifiers::COMMAND);
+    assert_eq!(picked(&h), ["bee", "fox", "owl"]);
+    // A plain click picks one row alone.
+    pick_row(&mut h, "Offset test", egui::Modifiers::NONE);
+    assert_eq!(picked(&h), ["cal"]);
+    // A picked row has the selection colour behind it.
+    let fill = h.ctx.global_style().visuals.selection.bg_fill;
+    let rect = app(&h).ui.journal.rect.unwrap();
+    let at = h
+        .query_all_by_label("Offset test")
+        .find(|n| rect.contains(n.rect().center()))
+        .unwrap()
+        .rect()
+        .center();
+    assert!(common::painted(&h).into_iter().any(|sh| match sh {
+        egui::Shape::Rect(r) => r.fill == fill && r.rect.contains(at),
+        _ => false,
+    }));
+}
+
+#[test]
+fn arrow_keys_move_the_pick() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    // Nothing picked: Down picks the first row.
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    assert_eq!(picked(&h), ["cal"]);
+    pick_row(&mut h, "Bee", egui::Modifiers::NONE);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    assert_eq!(picked(&h), ["redfox"]);
+    for _ in 0..3 {
+        h.key_press(egui::Key::ArrowUp);
+        h.run_plan();
+    }
+    assert_eq!(picked(&h), ["cal"], "the top row stays picked");
+    // Several picked: Down moves on from the lowest, and one is picked.
+    pick_row(&mut h, "Fox", egui::Modifiers::SHIFT);
+    assert_eq!(picked(&h), ["cal", "bee", "redfox", "fox"]);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    assert_eq!(picked(&h), ["owl"]);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    assert_eq!(picked(&h), ["owl"], "the bottom row stays picked");
+    // Up moves on from the highest.
+    pick_row(&mut h, "Red fox", egui::Modifiers::SHIFT);
+    assert_eq!(picked(&h), ["redfox", "fox", "owl"]);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_plan();
+    assert_eq!(picked(&h), ["bee"]);
+    // A text field with the keys keeps its arrows.
+    node(&h, Role::TextInput, jn::SEARCH_NAME).click();
+    h.run_plan();
+    h.key_press(egui::Key::ArrowUp);
+    h.run_plan();
+    assert_eq!(picked(&h), ["bee"]);
+}
+
+#[test]
+fn arrow_keys_scroll_the_pick_into_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let es: Vec<CutEntry> = (0..60)
+        .map(|i| {
+            let date = jiff::Timestamp::from_second(1_765_000_000 - 60 * i as i64)
+                .unwrap()
+                .to_string();
+            entry(&format!("e{i:02}"), &format!("Job {i}"), &date)
+        })
+        .collect();
+    let (_s, mut h, _log) = journal_of(&dir, es, vec![]);
+    pick_row(&mut h, "Job 0", egui::Modifiers::NONE);
+    let rect = app(&h).ui.journal.rect.unwrap();
+    let visible = |h: &AppHarness, doc: &str| {
+        h.query_all_by_label(doc)
+            .any(|n| n.accesskit_node().role() == Role::Label && rect.contains(n.rect().center()))
+    };
+    for _ in 0..45 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_plan();
+    }
+    assert_eq!(picked(&h), ["e45"]);
+    assert!(visible(&h, "Job 45"), "scrolled down to it");
+    assert!(!visible(&h, "Job 0"));
+    for _ in 0..45 {
+        h.key_press(egui::Key::ArrowUp);
+        h.run_plan();
+    }
+    assert_eq!(picked(&h), ["e00"]);
+    assert!(visible(&h, "Job 0"), "scrolled back up to it");
+}
+
+#[test]
+fn remove_takes_the_picked_jobs_out_and_says_how_many() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = three_logged(&dir);
+    assert!(counts(&s, "a") && counts(&s, "b"));
+    remove_ant_and_bat(&mut h);
+    assert_eq!(
+        app(&h).ui.toasts.last().unwrap().text,
+        "Removed 2 jobs from the journal."
+    );
+    // In the order the rows showed them.
+    assert_eq!(restore_toasts(&h), [vec!["b".to_string(), "a".to_string()]]);
+    let read = cutlog::read(dir.path());
+    assert!(read.get("a").is_none() && read.get("b").is_none());
+    assert!(read.get("c").is_some());
+    assert!(
+        !counts(&s, "a") && !counts(&s, "b"),
+        "their ratings stop counting"
+    );
+    assert!(picked(&h).is_empty());
+}
+
+#[test]
+fn undo_in_the_notice_brings_the_jobs_back_while_the_journal_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = three_logged(&dir);
+    // A notice already up before the journal opened: the stack must still
+    // stand above the journal.
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(!app(&h).ui.journal.open);
+    app_mut(&mut h).toast(flatcraft::ui::toasts::Toast::error("Something else."));
+    h.run_plan();
+    open(&mut h);
+    remove_ant_and_bat(&mut h);
+    // The notice's Undo: the one outside the journal, not the app bar's.
+    let journal = app(&h).ui.journal.rect.unwrap();
+    let toast = app(&h).ui.toasts.last().unwrap().text.clone();
+    assert_eq!(toast, "Removed 2 jobs from the journal.");
+    let at = h
+        .query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
+        .map(|n| n.rect().center())
+        .filter(|c| !journal.contains(*c))
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("the notice's Undo");
+    common::click_at(&mut h, at);
+    h.run_plan();
+    assert!(app(&h).ui.journal.open, "the journal stays open");
+    step_until(&mut h, "both are back", |h| rows(h) == ["c", "b", "a"]);
+    let read = cutlog::read(dir.path());
+    assert!(read.get("a").unwrap().rating.is_some());
+    assert!(read.get("b").unwrap().rating.is_some());
+    assert!(
+        counts(&s, "a") && counts(&s, "b"),
+        "their ratings count again"
+    );
+    assert!(restore_toasts(&h).is_empty(), "the Undo is used up");
+}
+
+#[test]
+fn closing_the_journal_drops_the_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = three_logged(&dir);
+    remove_ant_and_bat(&mut h);
+    assert_eq!(restore_toasts(&h).len(), 1);
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(!app(&h).ui.journal.open);
+    assert!(restore_toasts(&h).is_empty());
+    // The × does the same.
+    open(&mut h);
+    pick_row(&mut h, "Cat", egui::Modifiers::NONE);
+    press(&mut h, jn::REMOVE);
+    assert_eq!(restore_toasts(&h).len(), 1);
+    press(&mut h, jn::CLOSE_NAME);
+    assert!(!app(&h).ui.journal.open);
+    assert!(restore_toasts(&h).is_empty());
+}
+
+#[test]
+fn remove_takes_only_picked_rows_that_are_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = three_logged(&dir);
+    pick_row(&mut h, "Ant", egui::Modifiers::NONE);
+    pick_row(&mut h, "Bat", egui::Modifiers::COMMAND);
+    retype(&mut h, jn::SEARCH_NAME, "Bat");
+    assert_eq!(rows(&h), ["b"]);
+    assert_eq!(picked(&h), ["b"], "a pick no row shows counts as none");
+    press(&mut h, jn::REMOVE);
+    step_until(&mut h, "Bat is gone", |h| rows(h).is_empty());
+    assert_eq!(
+        app(&h).ui.toasts.last().unwrap().text,
+        "Removed 1 job from the journal."
+    );
+    let read = cutlog::read(dir.path());
+    assert!(read.get("b").is_none());
+    assert!(read.get("a").is_some(), "the hidden pick stays");
+}
+
+#[test]
+fn remove_is_dimmed_with_nothing_picked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    assert!(
+        node(&h, Role::Button, jn::REMOVE)
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(card_shows(&mut h, jn::REMOVE, jn::NOTHING_PICKED));
+    pick_row(&mut h, "Owl", egui::Modifiers::NONE);
+    assert!(
+        !node(&h, Role::Button, jn::REMOVE)
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(card_shows(&mut h, jn::REMOVE, jn::REMOVE_CARD));
+    // A pick a filter hides counts as none.
+    retype(&mut h, jn::SEARCH_NAME, "Bee");
+    assert!(
+        node(&h, Role::Button, jn::REMOVE)
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn remove_leaves_the_thumbnails() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = cutlog::write_thumbnail(dir.path(), "fox", &png(64)).unwrap();
+    let mut e = entry("a", "Ant", "2026-12-01T10:00:00Z");
+    e.thumbnail = Some(name.clone());
+    log(&dir, &e);
+    let (_s, mut h) = window(&dir);
+    open(&mut h);
+    pick_row(&mut h, "Ant", egui::Modifiers::NONE);
+    press(&mut h, jn::REMOVE);
+    step_until(&mut h, "Ant is gone", |h| rows(h).is_empty());
+    let file = dir.path().join(cutlog::THUMBNAIL_DIR).join(&name);
+    assert!(file.is_file(), "{} is still there", file.display());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_remove_that_cannot_write_says_so_and_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = three_logged(&dir);
+    let file = cutlog::path(dir.path());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    pick_row(&mut h, "Ant", egui::Modifiers::NONE);
+    press(&mut h, jn::REMOVE);
+    for _ in 0..5 {
+        h.step();
+    }
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let last = app(&h).ui.toasts.last().unwrap().text.clone();
+    assert!(last.starts_with("Could not remove the jobs: "), "{last}");
+    assert!(restore_toasts(&h).is_empty(), "no Undo for nothing");
+    assert_eq!(rows(&h), ["c", "b", "a"]);
+    assert!(cutlog::read(dir.path()).get("a").is_some());
+}
+
+#[test]
+fn the_removed_filter_lists_removed_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = three_logged(&dir);
+    remove_ant_and_bat(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(restore_toasts(&h).is_empty(), "the Undo is gone");
+    open(&mut h);
+    assert_eq!(rows(&h), ["c"]);
+    pick_row(&mut h, "Cat", egui::Modifiers::NONE);
+    press(&mut h, jn::REMOVED);
+    assert_eq!(rows(&h), ["b", "a"]);
+    assert!(picked(&h).is_empty(), "the toggle clears the picks");
+    assert!(!in_journal(&h, jn::REMOVE) || node_missing(&h, jn::REMOVE));
+    assert!(in_journal(&h, jn::PUT_BACK));
+    // The search still applies.
+    retype(&mut h, jn::SEARCH_NAME, "Ant");
+    assert_eq!(rows(&h), ["a"]);
+    retype(&mut h, jn::SEARCH_NAME, "");
+    // Off again: the journal as before.
+    press(&mut h, jn::REMOVED);
+    assert_eq!(rows(&h), ["c"]);
+}
+
+/// No button `name` in the journal.
+fn node_missing(h: &AppHarness, name: &str) -> bool {
+    let rect = app(h).ui.journal.rect.unwrap();
+    !h.query_all_by_role_and_label(Role::Button, name)
+        .any(|n| rect.contains(n.rect().center()))
+}
+
+#[test]
+fn put_back_brings_a_removed_job_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = three_logged(&dir);
+    remove_ant_and_bat(&mut h);
+    press(&mut h, jn::REMOVED);
+    assert_eq!(rows(&h), ["b", "a"]);
+    pick_row(&mut h, "Ant", egui::Modifiers::NONE);
+    press(&mut h, jn::PUT_BACK);
+    step_until(&mut h, "Ant leaves the removed jobs", |h| rows(h) == ["b"]);
+    assert_eq!(
+        app(&h).ui.toasts.last().unwrap().text,
+        "Put 1 job back into the journal."
+    );
+    assert!(
+        app(&h).ui.toasts.last().unwrap().action.is_none(),
+        "no Undo"
+    );
+    press(&mut h, jn::REMOVED);
+    assert_eq!(rows(&h), ["c", "a"]);
+    let read = cutlog::read(dir.path());
+    assert!(read.get("a").unwrap().rating.is_some());
+    assert!(counts(&s, "a"), "its rating counts again");
+    assert!(!counts(&s, "b"), "the other stays out");
+}
+
+#[test]
+fn put_back_is_dimmed_with_nothing_picked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = three_logged(&dir);
+    remove_ant_and_bat(&mut h);
+    press(&mut h, jn::REMOVED);
+    assert!(
+        node(&h, Role::Button, jn::PUT_BACK)
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(card_shows(&mut h, jn::PUT_BACK, jn::NOTHING_PICKED));
+    pick_row(&mut h, "Bat", egui::Modifiers::NONE);
+    assert!(
+        !node(&h, Role::Button, jn::PUT_BACK)
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(card_shows(&mut h, jn::PUT_BACK, jn::PUT_BACK_CARD));
+}
+
+#[test]
+fn removed_remove_and_put_back_have_cards_and_take_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    assert!(card_shows(&mut h, jn::REMOVED, jn::REMOVED_CARD));
+    pick_row(&mut h, "Owl", egui::Modifiers::NONE);
+    let reached = |h: &mut AppHarness, names: &[&str]| {
+        h.hover_at(egui::pos2(1.0, 1.0));
+        node(h, Role::TextInput, jn::SEARCH_NAME).click();
+        h.run_plan();
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..30 {
+            for n in names {
+                let rect = app(h).ui.journal.rect.unwrap();
+                if h.query_all_by_role_and_label(Role::Button, n)
+                    .any(|x| rect.contains(x.rect().center()) && x.accesskit_node().is_focused())
+                {
+                    seen.insert(n.to_string());
+                }
+            }
+            h.key_press(egui::Key::Tab);
+            h.run_plan();
+        }
+        seen
+    };
+    let seen = reached(&mut h, &[jn::REMOVED, jn::REMOVE]);
+    assert!(
+        seen.contains(jn::REMOVED) && seen.contains(jn::REMOVE),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn the_removed_toggle_keeps_the_other_filters() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut es = jobs();
+    // Cameo B's one job is removed; the Removed list has no Cameo A job.
+    let redfox = es.remove(1);
+    let (_s, mut h) = window(&dir);
+    let log_ = Arc::new(Mutex::new(CutLog {
+        entries: es,
+        removed_entries: vec![redfox],
+        ..CutLog::default()
+    }));
+    shared_reader(&mut h, &log_);
+    open(&mut h);
+    choose(&mut h, jn::FILTER_MACHINE, "Cameo A");
+    assert_eq!(rows(&h), ["cal", "bee", "fox", "owl"]);
+    press(&mut h, jn::REMOVED);
+    assert!(rows(&h).is_empty(), "no removed Cameo A job");
+    assert!(shown(&h, jn::NONE_MATCH));
+    press(&mut h, jn::REMOVED);
+    assert_eq!(
+        rows(&h),
+        ["cal", "bee", "fox", "owl"],
+        "Cameo A stays picked"
+    );
+    // Any machine: the removed list has the Cameo B job.
+    choose(&mut h, jn::FILTER_MACHINE, jn::ANY_MACHINE);
+    press(&mut h, jn::REMOVED);
+    assert_eq!(rows(&h), ["redfox"]);
+}
+
+#[test]
+fn the_removed_list_says_when_it_is_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    press(&mut h, jn::REMOVED);
+    assert!(rows(&h).is_empty());
+    assert!(shown(&h, jn::NO_REMOVED));
 }

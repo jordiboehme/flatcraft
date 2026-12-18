@@ -21,7 +21,7 @@
 //! Escape closes it when no other dialog, text field or menu has the
 //! keys. Test machine jobs show only with the Developer switch on.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
@@ -34,7 +34,9 @@ use super::icons::Icon;
 use super::jobs_window;
 use super::metrics;
 use super::outcome;
+use super::picks::{Picks, pickable_row};
 use super::theme::Tokens;
+use super::toasts::{Toast, ToastAction};
 use super::{FlatCraftApp, IconLook, icon_button, lock};
 
 // ---------------------------------------------------------------- texts
@@ -125,6 +127,47 @@ pub const KIND_CARD: &str =
 /// skipped; its card lists what, after [`PARTLY_READ_LEAD`].
 pub const PARTLY_READ: &str = "Some of the journal could not be read.";
 pub const PARTLY_READ_LEAD: &str = "These parts were skipped:";
+/// The button that removes the picked jobs, and its card.
+pub const REMOVE: &str = "Remove";
+pub const REMOVE_CARD: &str = "Takes the picked jobs out of the journal and the jobs list. Their ratings stop counting for your settings. The notice that follows has Undo while the journal is open.";
+/// Why Remove and Put back are dimmed.
+pub const NOTHING_PICKED: &str = "Pick one or more jobs first: click a row, Shift-click for a range, Cmd-click or Ctrl-click to add one.";
+/// The toggle that lists the removed jobs, and its card.
+pub const REMOVED: &str = "Removed";
+pub const REMOVED_CARD: &str = "Shows the jobs you removed from the journal, so you can put one back. Their ratings do not count for your settings while they are removed.";
+/// The button that brings the picked removed jobs back, and its card.
+pub const PUT_BACK: &str = "Put back";
+pub const PUT_BACK_CARD: &str =
+    "Brings the picked jobs back into the journal and the jobs list, with their ratings.";
+/// Why the detail area's actions are dimmed for a removed job (Task 11).
+pub const REMOVED_WHY: &str = "This job is removed. Put it back first.";
+/// What the table says when the Removed toggle is on and no job is
+/// removed.
+pub const NO_REMOVED: &str =
+    "Nothing removed. A job you remove waits here, so you can put it back.";
+/// The start of the error toast of a Remove that could not be written.
+pub const REMOVE_FAILED: &str = "Could not remove the jobs: ";
+/// The start of the error toast of a Put back (or an Undo) that could
+/// not be written.
+pub const PUT_BACK_FAILED: &str = "Could not put the jobs back: ";
+
+/// The notice after a Remove: "Removed 2 jobs from the journal."
+pub fn removed(n: usize) -> String {
+    if n == 1 {
+        "Removed 1 job from the journal.".into()
+    } else {
+        format!("Removed {n} jobs from the journal.")
+    }
+}
+
+/// The notice after a Put back: "Put 2 jobs back into the journal."
+pub fn put_back(n: usize) -> String {
+    if n == 1 {
+        "Put 1 job back into the journal.".into()
+    } else {
+        format!("Put {n} jobs back into the journal.")
+    }
+}
 
 // ---------------------------------------------------------------- sizes
 
@@ -221,6 +264,8 @@ struct Filters {
     rating: Option<RatingKind>,
     kind: Option<Kind>,
     sort: Sort,
+    /// The Removed toggle: list the removed jobs in place of the others.
+    removed: bool,
 }
 
 /// The day a day field holds: `Ok(None)` when it is empty, `Err` when
@@ -266,6 +311,16 @@ impl Filters {
 
 // ---------------------------------------------------------------- state
 
+/// The entries the table lists from: the removed ones while the Removed
+/// toggle is on, else the others.
+fn listed(log: &CutLog, removed: bool) -> &[CutEntry] {
+    if removed {
+        &log.removed_entries
+    } else {
+        &log.entries
+    }
+}
+
 /// What reads the journal: [`cutlog::read_all`], or a test's stand-in.
 pub type Reader = Arc<dyn Fn(&Path) -> CutLog + Send + Sync>;
 
@@ -302,7 +357,7 @@ pub struct JournalWindow {
     /// The Developer switch and the time of the last build, to build again
     /// after the tool row changed.
     last: Option<(bool, jiff::Timestamp)>,
-    /// The listed entries, as indexes into `log.entries`, in order.
+    /// The listed entries, as indexes into [`listed`], in order.
     shown: Vec<usize>,
     /// The ids of the listed entries, in order.
     ids: Vec<String>,
@@ -316,6 +371,16 @@ pub struct JournalWindow {
     /// no read is tried again until the cut log changes or the window
     /// opens again.
     failed: bool,
+    /// The picked rows, by entry id. Only those a row shows count.
+    picked: BTreeSet<String>,
+    /// Where the last plain click or Cmd-click picked: a Shift-click picks
+    /// from here.
+    anchor: Option<String>,
+    /// The row (an index into the listed rows) the arrow keys moved the
+    /// pick to: the table scrolls it into view.
+    scroll_to: Option<usize>,
+    /// The table's scroll offset and height when it was drawn last.
+    view: Option<(f32, f32)>,
 }
 
 impl Default for JournalWindow {
@@ -340,6 +405,10 @@ impl Default for JournalWindow {
             thumbs: HashMap::new(),
             decodes_left: DECODES_PER_FRAME,
             failed: false,
+            picked: BTreeSet::new(),
+            anchor: None,
+            scroll_to: None,
+            view: None,
         }
     }
 }
@@ -378,6 +447,53 @@ impl JournalWindow {
     /// The ids of the listed entries, in order.
     pub fn rows(&self) -> &[String] {
         &self.ids
+    }
+
+    /// The ids of the picked rows that are listed, in their order. A pick
+    /// no row shows counts as none.
+    pub fn picked(&self) -> Vec<String> {
+        self.ids
+            .iter()
+            .filter(|id| self.picked.contains(*id))
+            .cloned()
+            .collect()
+    }
+
+    /// Up or Down (`down`): one row picked, the one above the highest
+    /// pick or below the lowest; with nothing picked, the first row (Down)
+    /// or the last (Up). The table scrolls it into view.
+    fn step_pick(&mut self, down: bool) {
+        let Some(last) = self.ids.len().checked_sub(1) else {
+            return;
+        };
+        let at: Vec<usize> = (0..self.ids.len())
+            .filter(|&i| self.picked.contains(&self.ids[i]))
+            .collect();
+        let to = match (down, at.first(), at.last()) {
+            (true, _, Some(&i)) => (i + 1).min(last),
+            (false, Some(&i), _) => i.saturating_sub(1),
+            (true, _, None) => 0,
+            (false, None, _) => last,
+        };
+        let id = self.ids[to].clone();
+        self.picked.clear();
+        self.picked.insert(id.clone());
+        self.anchor = Some(id);
+        self.scroll_to = Some(to);
+    }
+
+    /// The scroll offset that shows the row `to` whole, from the table's
+    /// last offset and height; `None` when it shows already.
+    fn offset_for(&self, to: usize) -> Option<f32> {
+        let (offset, height) = self.view?;
+        let top = to as f32 * ROW_H;
+        if top < offset {
+            Some(top)
+        } else if top + ROW_H > offset + height {
+            Some(top + ROW_H - height)
+        } else {
+            None
+        }
     }
 
     /// The window is open and the journal not read yet (nor failed).
@@ -437,12 +553,17 @@ impl JournalWindow {
         self.last = Some((developer, now));
         let Some(log) = self.log.clone() else { return };
         let today = tz.to_datetime(now).date();
-        let new_read = !self
-            .built
-            .as_ref()
-            .is_some_and(|(l, d, _, _)| Arc::ptr_eq(l, &log) && *d == developer);
+        let removed = self.filters.removed;
+        let same = |(l, d, _, _): &(Arc<CutLog>, bool, Filters, _)| {
+            Arc::ptr_eq(l, &log) && *d == developer
+        };
+        let toggled = self.built.as_ref().is_some_and(same)
+            && self.built.as_ref().is_some_and(|b| b.2.removed != removed);
+        let new_read = toggled || !self.built.as_ref().is_some_and(same);
         if new_read {
-            self.values(&log, developer);
+            // Only the Removed toggle changed: the picked machine and
+            // material stay, also when no job of the other list has them.
+            self.values(listed(&log, removed), developer, toggled);
         }
         if !new_read
             && self
@@ -453,23 +574,19 @@ impl JournalWindow {
             return;
         }
         let f = &self.filters;
-        self.shown = journal::select(&log.entries, &f.filter(developer), f.sort, now, tz);
-        self.ids = self
-            .shown
-            .iter()
-            .map(|&i| log.entries[i].id.clone())
-            .collect();
+        let list = listed(&log, removed);
+        self.shown = journal::select(list, &f.filter(developer), f.sort, now, tz);
+        self.ids = self.shown.iter().map(|&i| list[i].id.clone()).collect();
         self.built = Some((Arc::clone(&log), developer, self.filters.clone(), today));
         let ids: std::collections::HashSet<&String> = self.ids.iter().collect();
         self.thumbs.retain(|k, _| ids.contains(k));
     }
 
-    /// Lists the machines and materials of the entries `log` holds that
-    /// can be listed, for the combos. A picked one that is no longer there
-    /// falls back to Any.
-    fn values(&mut self, log: &CutLog, developer: bool) {
-        let listable: Vec<&CutEntry> = log
-            .entries
+    /// Lists the machines and materials of the `entries` that can be
+    /// listed, for the combos. A picked one that is no longer there falls
+    /// back to Any, or with `keep` stays in the list.
+    fn values(&mut self, entries: &[CutEntry], developer: bool, keep: bool) {
+        let listable: Vec<&CutEntry> = entries
             .iter()
             .filter(|e| developer || !e.is_test())
             .collect();
@@ -490,18 +607,25 @@ impl JournalWindow {
                 }
             }
         }
-        machines.sort_by_key(|m| m.to_lowercase());
-        materials.sort_by_key(|(_, n)| n.to_lowercase());
         if let Some(m) = &self.filters.machine
             && !machines.contains(m)
         {
-            self.filters.machine = None;
+            if keep {
+                machines.push(m.clone());
+            } else {
+                self.filters.machine = None;
+            }
         }
         if let Some(m) = &self.filters.material
             && !materials.iter().any(|(id, _)| id == m)
         {
-            self.filters.material = None;
+            match self.materials.iter().find(|(id, _)| id == m) {
+                Some(kept) if keep => materials.push(kept.clone()),
+                _ => self.filters.material = None,
+            }
         }
+        machines.sort_by_key(|m| m.to_lowercase());
+        materials.sort_by_key(|(_, n)| n.to_lowercase());
         self.machines = machines;
         self.materials = materials;
     }
@@ -579,6 +703,10 @@ fn end_word(kind: EndKind) -> &'static str {
 /// What the person asked for in the window this frame.
 enum Do {
     Close,
+    /// Remove the jobs with these ids.
+    Remove(Vec<String>),
+    /// Put the removed jobs with these ids back.
+    PutBack(Vec<String>),
 }
 
 /// A cell of `w` points in a row; its content starts [`GAP`] in.
@@ -602,7 +730,8 @@ fn cell<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// A text in a cell, cut short with "..." when it is too long.
 fn text(ui: &mut Ui, text: RichText) -> egui::Response {
-    ui.add(egui::Label::new(text).truncate())
+    // Not selectable: a click goes to the row and picks it.
+    ui.add(egui::Label::new(text).selectable(false).truncate())
 }
 
 /// The column heads: a click sorts by the column, a second click turns
@@ -710,6 +839,9 @@ fn pick<T>(words: &[&str], values: Vec<T>) -> Vec<(T, String)> {
 /// The tool row: search, When (and its days), Machine, Material, How it
 /// ended, Rating and Kind, then a line when some of the journal was
 /// skipped. It wraps in a small window.
+/// The tool row, the Removed toggle and Remove (or Put back) included.
+/// Returns whether Remove or Put back was clicked; `picked` says whether a
+/// listed row is picked.
 fn tool_row(
     ui: &mut Ui,
     t: &Tokens,
@@ -717,7 +849,9 @@ fn tool_row(
     machines: &[String],
     materials: &[(String, String)],
     skipped: &[String],
-) {
+    picked: bool,
+) -> bool {
+    let mut act = false;
     ui.horizontal_wrapped(|ui| {
         let r = ui.add(
             egui::TextEdit::singleline(&mut f.text)
@@ -816,12 +950,26 @@ fn tool_row(
             &mut f.kind,
             &kinds,
         );
+        let r = ui.add(egui::Button::selectable(f.removed, REMOVED));
+        card(&r, REMOVED, REMOVED_CARD, None, false);
+        if r.clicked() {
+            f.removed = !f.removed;
+        }
+        let (name, hint) = if f.removed {
+            (PUT_BACK, PUT_BACK_CARD)
+        } else {
+            (REMOVE, REMOVE_CARD)
+        };
+        let r = ui.add_enabled(picked, egui::Button::new(name));
+        card(&r, name, hint, (!picked).then_some(NOTHING_PICKED), false);
+        act = r.clicked();
         if !skipped.is_empty() {
             let r = ui.label(RichText::new(PARTLY_READ).color(t.text_dim));
             let what = format!("{PARTLY_READ_LEAD}\n{}", skipped.join("\n"));
             card(&r, PARTLY_READ, &what, None, false);
         }
     });
+    act
 }
 
 fn row_ui(
@@ -832,9 +980,9 @@ fn row_ui(
     cols: Cols,
     tz: &jiff::tz::TimeZone,
 ) {
-    ui.horizontal(|ui| {
+    // Drawn into the row's own left-to-right space (`pickable_row`).
+    {
         ui.spacing_mut().item_spacing.x = 0.0;
-        ui.set_height(ROW_H);
         ui.allocate_ui_with_layout(
             vec2(THUMB, ROW_H),
             Layout::left_to_right(Align::Center),
@@ -900,7 +1048,7 @@ fn row_ui(
                 }
             }
         });
-    });
+    }
 }
 
 /// Draws the window and returns what the person asked for.
@@ -977,14 +1125,28 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
                         .as_ref()
                         .map(|l| l.plain_diagnostics.clone())
                         .unwrap_or_default();
-                    tool_row(
+                    let picked = st.picked();
+                    let was_removed = st.filters.removed;
+                    let act = tool_row(
                         ui,
                         &t,
                         &mut st.filters,
                         &st.machines,
                         &st.materials,
                         &skipped,
+                        !picked.is_empty(),
                     );
+                    if act {
+                        out.push(if was_removed {
+                            Do::PutBack(picked)
+                        } else {
+                            Do::Remove(picked)
+                        });
+                    }
+                    if st.filters.removed != was_removed {
+                        st.picked.clear();
+                        st.anchor = None;
+                    }
                     ui.add_space(metrics::SPACE_8);
                     heads(ui, &t, cols, &mut st.filters.sort);
                     let line = ui.cursor().top();
@@ -996,7 +1158,11 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
                         return;
                     };
                     if st.shown.is_empty() {
-                        let say = if st.listable == 0 { EMPTY } else { NONE_MATCH };
+                        let say = match (st.listable, st.filters.removed) {
+                            (0, true) => NO_REMOVED,
+                            (0, false) => EMPTY,
+                            _ => NONE_MATCH,
+                        };
                         ui.add_space(metrics::SPACE_8);
                         ui.label(RichText::new(say).color(t.text_dim));
                         return;
@@ -1005,17 +1171,44 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
                     // counts a row as ROW_H plus this spacing.
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let shown = st.shown.clone();
-                    egui::ScrollArea::vertical()
+                    // The list the rows were built from: the toggle may
+                    // have changed above, and the rows follow next frame.
+                    let built_removed = st.built.as_ref().is_some_and(|b| b.2.removed);
+                    let list = listed(&log, built_removed);
+                    let ids = st.ids.clone();
+                    let order = || ids.clone();
+                    let mut area = egui::ScrollArea::vertical()
                         .id_salt("flatcraft-journal-rows")
-                        .auto_shrink([false, false])
-                        .show_rows(ui, ROW_H, shown.len(), |ui, range| {
-                            for &i in &shown[range.clone()] {
-                                let e = &log.entries[i];
-                                let tex = st.thumb(ui.ctx(), e);
-                                ui.push_id(&e.id, |ui| row_ui(ui, &t, tex, e, cols, tz));
-                            }
-                            st.keep_thumbs_near(range);
-                        });
+                        .auto_shrink([false, false]);
+                    if let Some(offset) = st.scroll_to.take().and_then(|to| st.offset_for(to)) {
+                        area = area.vertical_scroll_offset(offset);
+                    }
+                    let shown_area = area.show_rows(ui, ROW_H, shown.len(), |ui, range| {
+                        for &i in &shown[range.clone()] {
+                            let e = &list[i];
+                            let tex = st.thumb(ui.ctx(), e);
+                            let mut picks = Picks {
+                                selected: &mut st.picked,
+                                anchor: &mut st.anchor,
+                            };
+                            ui.push_id(&e.id, |ui| {
+                                pickable_row(
+                                    ui,
+                                    ROW_H,
+                                    e.id.clone(),
+                                    &mut picks,
+                                    &order,
+                                    None,
+                                    |ui| row_ui(ui, &t, tex, e, cols, tz),
+                                );
+                            });
+                        }
+                        st.keep_thumbs_near(range);
+                    });
+                    st.view = Some((
+                        shown_area.state.clamped_offset().y,
+                        shown_area.inner_rect.height(),
+                    ));
                 },
             );
         });
@@ -1025,6 +1218,16 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
         out.push(Do::Close);
+    }
+    // Up and Down move the pick, unless a text field, a menu or a dialog
+    // over the journal has the keys.
+    if idle && !others && modal.is_top_modal {
+        for (key, down) in [(egui::Key::ArrowUp, false), (egui::Key::ArrowDown, true)] {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
+                st.step_pick(down);
+                ctx.request_repaint();
+            }
+        }
     }
     st.keys_taken = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx);
     out
@@ -1038,6 +1241,45 @@ impl FlatCraftApp {
     pub(crate) fn open_journal(&mut self) {
         self.ui.jobs.close();
         self.ui.journal.show();
+    }
+
+    /// Closes the journal. The Undo of its Removes goes with it.
+    fn close_journal(&mut self) {
+        self.ui.journal.close();
+        self.ui
+            .toasts
+            .retain(|t| !matches!(t.action, Some(ToastAction::RestoreEntries { .. })));
+    }
+
+    /// Removes the jobs `ids` from the journal (only the person does
+    /// this): a notice says how many and has Undo while the window is
+    /// open. A failed write says why; the list stays as it was.
+    fn remove_entries(&mut self, ids: Vec<String>) {
+        let written = lock(&self.session).remove_cut_entries(&ids);
+        match written {
+            Ok(()) => {
+                self.ui.journal.picked.clear();
+                self.ui.journal.anchor = None;
+                self.toast(
+                    Toast::info(removed(ids.len()))
+                        .with_action(ToastAction::RestoreEntries { ids }),
+                );
+            }
+            Err(e) => self.toast(Toast::error(format!("{REMOVE_FAILED}{e}"))),
+        }
+    }
+
+    /// Puts the removed jobs `ids` back (only the person does this).
+    fn put_entries_back(&mut self, ids: Vec<String>) {
+        let written = lock(&self.session).restore_cut_entries(&ids);
+        match written {
+            Ok(()) => {
+                self.ui.journal.picked.clear();
+                self.ui.journal.anchor = None;
+                self.toast(Toast::info(put_back(ids.len())));
+            }
+            Err(e) => self.toast(Toast::error(format!("{PUT_BACK_FAILED}{e}"))),
+        }
     }
 
     /// Reads the journal again when the session's cut log changed, takes
@@ -1084,8 +1326,16 @@ impl FlatCraftApp {
                 ctx.request_repaint();
             }
         }
-        if asked.iter().any(|a| matches!(a, Do::Close)) {
-            self.ui.journal.close();
+        for a in asked {
+            match a {
+                Do::Close => {
+                    self.close_journal();
+                    ctx.request_repaint();
+                    return;
+                }
+                Do::Remove(ids) => self.remove_entries(ids),
+                Do::PutBack(ids) => self.put_entries_back(ids),
+            }
             ctx.request_repaint();
         }
     }

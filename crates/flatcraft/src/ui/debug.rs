@@ -18,6 +18,7 @@ use flatcraft_engine::debug_export::{self, ExportFormat, ExportOptions, ExportRo
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::log::LogRow;
 
+use super::picks::{Picks, pickable_row};
 use super::theme::Tokens;
 use super::{Action, FlatCraftApp, lock};
 
@@ -634,7 +635,7 @@ pub fn listing_file(files: &[std::path::PathBuf]) -> Option<&std::path::PathBuf>
 
 /// The listing lines of a job, as the `.gpgl.txt` file has them. A
 /// line is picked like a table row, by its index.
-fn listing(ui: &mut Ui, id: &str, job: &JobResult, picks: &mut Picks<'_>) {
+fn listing(ui: &mut Ui, id: &str, job: &JobResult, picks: &mut Picks<'_, u64>) {
     let lines = &job.job.listing;
     let order = || (0..lines.len() as u64).collect();
     egui::ScrollArea::both()
@@ -654,77 +655,6 @@ fn listing(ui: &mut Ui, id: &str, job: &JobResult, picks: &mut Picks<'_>) {
                 });
             }
         });
-}
-
-/// The picked rows of the shown tab, borrowed from [`DebugState`].
-struct Picks<'a> {
-    selected: &'a mut BTreeSet<u64>,
-    anchor: &'a mut Option<u64>,
-}
-
-impl Picks<'_> {
-    /// A click on row `seq`: picks it alone; with Cmd or Ctrl adds it or
-    /// takes it out; with Shift picks the rows from the anchor to it, in
-    /// the order the tab shows them (`order`).
-    fn click(&mut self, seq: u64, m: egui::Modifiers, order: &dyn Fn() -> Vec<u64>) {
-        if m.shift
-            && let Some(anchor) = *self.anchor
-        {
-            let order = order();
-            let at = |s: u64| order.iter().position(|o| *o == s);
-            if let (Some(a), Some(b)) = (at(anchor), at(seq)) {
-                self.selected.clear();
-                self.selected.extend(&order[a.min(b)..=a.max(b)]);
-                return;
-            }
-        }
-        if m.command || m.ctrl || m.mac_cmd {
-            if !self.selected.remove(&seq) {
-                self.selected.insert(seq);
-            }
-        } else {
-            self.selected.clear();
-            self.selected.insert(seq);
-        }
-        *self.anchor = Some(seq);
-    }
-}
-
-/// One row across the whole width that a click picks: the selection
-/// colour behind it when picked, else `band` when given.
-fn pickable_row(
-    ui: &mut Ui,
-    height: f32,
-    seq: u64,
-    picks: &mut Picks<'_>,
-    order: &dyn Fn() -> Vec<u64>,
-    band: Option<egui::Color32>,
-    contents: impl FnOnce(&mut Ui),
-) {
-    let (rect, r) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height),
-        // Pointer only: a row draws no focus mark, so Tab skips it.
-        egui::Sense::CLICK,
-    );
-    if r.clicked() {
-        picks.click(seq, ui.input(|i| i.modifiers), order);
-    }
-    let on = picks.selected.contains(&seq);
-    r.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::Row, true, on, ""));
-    let fill = if on {
-        Some(ui.visuals().selection.bg_fill)
-    } else {
-        band
-    };
-    if let Some(fill) = fill {
-        ui.painter().rect_filled(rect, 0.0, fill);
-    }
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        contents,
-    );
 }
 
 /// Reads a capture fixture (`.jsonl`, the format of
@@ -764,7 +694,7 @@ const HEX_W: f32 = 330.0;
 /// A listing line's height (fixed size, see docs/design/ui-rules.md).
 const LISTING_ROW_H: f32 = 15.0;
 
-fn table(ui: &mut Ui, id: &str, rows: &[&Row], t: &Tokens, picks: &mut Picks<'_>) {
+fn table(ui: &mut Ui, id: &str, rows: &[&Row], t: &Tokens, picks: &mut Picks<'_, u64>) {
     if rows.is_empty() {
         ui.label(RichText::new(NOTHING_YET).color(t.text_dim));
         return;
@@ -817,7 +747,7 @@ fn marker_line(
     r: &Row,
     height: f32,
     t: &Tokens,
-    picks: &mut Picks<'_>,
+    picks: &mut Picks<'_, u64>,
     order: &dyn Fn() -> Vec<u64>,
 ) {
     pickable_row(ui, height, r.seq, picks, order, Some(t.surface), |ui| {

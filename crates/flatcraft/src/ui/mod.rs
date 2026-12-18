@@ -48,6 +48,7 @@ pub mod metrics;
 pub mod objects;
 pub mod offset_preview;
 pub mod outcome;
+pub mod picks;
 pub mod prepare;
 pub mod profiles_window;
 pub mod rails;
@@ -5182,6 +5183,12 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     let now = (app.clock)();
     app.check_sources(&ctx, now);
     app.keep_resets_current();
+    // The Undo of a Remove in the Journal lasts while the Journal is open.
+    if !app.ui.journal.open {
+        app.ui
+            .toasts
+            .retain(|t| !matches!(t.action, Some(toasts::ToastAction::RestoreEntries { .. })));
+    }
     let next = toasts::prune(&mut app.ui.toasts, now);
     let reduce = !app.ui.toasts.is_empty() && (app.reduce_motion)();
     let t = app.tokens;
@@ -5233,6 +5240,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         _ => 0.0,
     };
     let events = toasts::show(&ctx, &mut app.ui.toasts, &t, now, reduce, place, right_free);
+    if app.ui.journal.open && !app.ui.toasts.is_empty() {
+        toasts::bring_to_front(&ctx);
+    }
     // Repaint often only while a countdown ring moves; otherwise when the
     // next toast expires.
     if !reduce && app.ui.toasts.iter().any(Toast::running) {
@@ -5250,6 +5260,17 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             }
             toasts::Event::Action(_, toasts::ToastAction::StartCheck(job)) => {
                 app.ui.start_check.ask(job);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, toasts::ToastAction::RestoreEntries { ids }) => {
+                app.ui.toasts.retain(|t| t.id != id);
+                let put = lock(&app.session).restore_cut_entries(&ids);
+                if let Err(e) = put {
+                    app.toast(Toast::error(format!(
+                        "{}{e}",
+                        journal_window::PUT_BACK_FAILED
+                    )));
+                }
                 ctx.request_repaint();
             }
             toasts::Event::Action(
