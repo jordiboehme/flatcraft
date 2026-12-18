@@ -123,7 +123,7 @@ values and allowlist, and wins over the Cameo3+ column below where they differ.
 | Blade offset | `FC<p>` | `FC<p>,<q>,<tool>` | Firmware blade offset compensation. `FC0` = no compensation (pen, or host does it). `FC18` is the common knife value. | unknown. FlatCraft limits FC to 0-100 until captures say more. | [M] | R, K |
 | Lift | `FE0,0` | `FE<l>,<tool>`; FlatCraft sends `FE0,1` (section 10) | Lift setting between paths and at corners | FlatCraft sends `FE0,0` only | [M] | R, K |
 | Corner sharpening | `FF<s>,<e>,<tool>` | same | Sharpen corners, start and end values | FlatCraft sends `FF0,0,0` only | [M] | R, K |
-| Track enhancing | `FY0` = on, `FY1` = off | `FY0` = on only; `FY1` is never sent there (section 10) (FlatCraft asks for it only on Cameo12, section 10) | Feed roller track enhancing. Said to need force 19 or more. Meaning disputed. | 0 or 1 | [1] | R |
+| Track enhancing | `FY0` = on, `FY1` = off | `FY0` = on only; `FY1` is never sent there (section 10; FlatCraft asks for it only on Cameo12) | Feed roller track enhancing. Said to need force 19 or more. Meaning disputed. | 0 or 1 | [1] | R |
 | Orientation | `FN0` | same | Portrait orientation | FlatCraft sends `FN0` only | [M] | R |
 | Orientation (TB50) | `TB50,0` / `TB50,1` | same | Portrait / landscape | 0 or 1 | [M] | R |
 | Work area upper-left | `\<y>,<x>` | same | Sets the upper-left corner of the work area | units | [M] | R |
@@ -440,7 +440,7 @@ reason.
 | 18 | - | `TJ3` | sent | [1] | S 6.8 (IS-G:1199-1205) |
 | 19 | - | `FC<p>,1,1` | sent | [1] | S 6.8 (IS-G:1206-1210) |
 | 20 | `TF<d>,1` with an AutoBlade | same | not sent: FlatCraft sets no AutoBlade depth yet | [1] | S 6.7, 6.8 (IS-G:1270-1284) |
-| 21 | `FY0` only when track enhancing is on, else no `FY` | same | sent as S says | [M] that `FY1` is never sent there | S 4, 6.7, 9 |
+| 21 | `FY0` only when track enhancing is on, else no `FY` | same | sent as S says; but FlatCraft does not ask for it on Cameo3+ or Cameo4+ (0.3.0, see the section 10 note) | [M] that `FY1` is never sent there | S 4, 6.7, 9 |
 | 22 | - | - | `L0`, sent (FlatCraft choice (provisional), as in section 9; S shows `L0` only in the end block) | [M] for the command | S 4 |
 | 23 | `M` / `D` | same, plain `D` (no `BE`) | sent, exactly as section 9 | [1] | S 6.5, 6.8 |
 | 24 | end `L0`, `\0,0`, `M0,0`, `J0`, `FN0`, `TB50,0` | same | not sent: FlatCraft ends every completely sent job with `H` (FlatCraft rule, section 7). S section 9 keeps `H` too. | [1] | S 6.7, 9 |
@@ -456,7 +456,7 @@ Notes:
 - `FY1` is never sent on Cameo3+ or Cameo4+: one sender uses it as an AutoBlade reset there. [1] S 4, 9
 - FlatCraft choice (0.3.0): a job asks for track enhancing (`FY0`) only on a Cameo12 plotter. On Cameo3+ and
   Cameo4+ nothing turns it off again (`FY1` is never sent there), so FlatCraft leaves it off there, whatever
-  the material says. [M] FlatCraft choice, reason as stated
+  the material says. Source: -
 - `TJ0` and `TJ3` are on Cameo4+ only. Their meaning is acceleration (S section 4, [1]). FlatCraft sends
   them with these fixed values.
 - Mid-job `TF`, `TC`, `ESC 0x15` and `BE` are never sent. `ESC 0x05` is never part of a job (section 4).
@@ -540,7 +540,7 @@ Points in device units (`y,x`): `200,200`, `200,600`, `600,600`, `600,200`, `200
 |---|---|---|---|
 | `holders = 1` | no `J1` row | [1] | S 6.8 |
 | `holders` other than 1 or 2 | error, nothing is emitted (FlatCraft rule) | FlatCraft rule | - |
-| Track enhancing on | `FY0\x03` right before `L0` | [M] | S 4, 6.7 |
+| Track enhancing on | `FY0\x03` right before `L0`. FlatCraft asks for it only on Cameo12 (0.3.0, see the section 10 note), so a Cameo3+ or Cameo4+ job from FlatCraft never has it. | [M] | S 4, 6.7 |
 | Host compensation, none or a pen | `FC0,1,1` in place of `FC18,1,1` | [1] | S 4 |
 | Roll | `TG0` | [M] | S 4 |
 | A mat that is not 12x12, 12x24, 15x15 or 24x24 inches | error, nothing is emitted (FlatCraft rule) | FlatCraft rule | - |
