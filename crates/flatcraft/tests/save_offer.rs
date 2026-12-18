@@ -1188,3 +1188,67 @@ fn a_save_worker_that_dies_answers_save_lost() {
     );
     assert!(!saver.busy());
 }
+
+/// A check opened again after "Not now" waits for its job's save from the
+/// moment Start was pressed, also before the save thread got to the
+/// engine: unticked, it would otherwise start the job mid-save.
+#[test]
+fn a_check_opened_again_waits_for_its_save_from_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    test_machine(&s);
+    offer_on(&s, Some(&projects));
+    let id = send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    // The save thread waits before it reaches the engine.
+    let (go, go_rx) = channel::<()>();
+    let gate = Mutex::new(Some(go_rx));
+    app_mut(&mut h).saver.set_runner(move |session, work| {
+        if let Some(rx) = gate.lock().unwrap().take() {
+            let _ = rx.recv_timeout(Duration::from_secs(10));
+        }
+        let SaveWork::ForJob { job, target } = work else {
+            unreachable!("a start check saves for its job")
+        };
+        flatcraft_engine::save_offer::save_for_job(session, job, &target).map(|p| (Some(job), p))
+    });
+    start(&mut h);
+    for _ in 0..3 {
+        h.step();
+    }
+    h.key_press(Key::Escape);
+    for _ in 0..3 {
+        h.step();
+    }
+    app_mut(&mut h).ui.start_check.ask(id);
+    for _ in 0..3 {
+        h.step();
+    }
+    let open = check_open(&h);
+    if open {
+        h.get_by_label(TICK_KNIFE).click();
+        for _ in 0..3 {
+            h.step();
+        }
+    }
+    let held = open && start_disabled(&h);
+    let card = open && card_says(&mut h, "Start cutting", SAVING_WHY);
+    let engine_saving = s.lock().unwrap().jobs.is_saving(id);
+    go.send(()).unwrap();
+    assert!(open, "the check opens again");
+    assert!(!engine_saving, "the save did not reach the engine yet");
+    assert!(held, "Start waits for the job's save");
+    assert!(card, "and says why");
+    step_until(&mut h, "the save ends", |h| !app(h).saver.busy());
+    h.run_plan();
+    assert!(is_waiting(&s, id));
+    start(&mut h);
+    until_done(&mut h, &s, id);
+    assert_eq!(
+        entry(&dir).path,
+        Some(projects.join("Untitled 1.flatcraft"))
+    );
+}

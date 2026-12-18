@@ -254,8 +254,9 @@ pub struct StartCheck {
     /// The design was saved meanwhile exactly as clicked: Start notes
     /// this file on the job (with "Offer to save" on or off).
     pub adopt: Option<PathBuf>,
-    /// A save of this job runs ([`JobRunner::is_saving`]), from a check
-    /// the person closed with "Not now": Start waits for it.
+    /// A save of this job runs ([`JobRunner::is_saving`], or the window's
+    /// saver works for it), from a check the person closed with "Not now":
+    /// Start waits for it.
     pub job_saving: bool,
     /// The window's one [`super::save_offer::Saver`] is busy with a save
     /// that is not this check's: Start waits when it would save too.
@@ -844,8 +845,10 @@ impl super::FlatCraftApp {
         let keyboard = super::lock(&self.session).prefs.keyboard_start;
         let blocked = self.start_blocked(job);
         let runner: Arc<JobRunner> = Arc::clone(&super::lock(&self.session).jobs);
-        let job_saving = runner.is_saving(job);
-        let saver_busy = self.saver.busy();
+        // This job's save, from the press of Start (the saver) until the
+        // engine's mark ends; another job's save holds only a save.
+        let job_saving = runner.is_saving(job) || self.saver.saving_for(job);
+        let saver_busy = self.saver.busy() && !self.saver.saving_for(job);
         let Some(open) = &mut self.ui.start_check.open else {
             return;
         };

@@ -509,6 +509,13 @@ impl Saver {
         self.runner = Some(Arc::new(f));
     }
 
+    /// True while a save for the start of job `job` runs or its answer
+    /// was not taken yet: from the press of Start, before the save thread
+    /// reaches the engine.
+    pub fn saving_for(&self, job: JobId) -> bool {
+        matches!(&self.running, Some((After::Start { job: j, .. }, _)) if *j == job)
+    }
+
     /// True while a save runs or its answer was not taken yet.
     pub fn busy(&self) -> bool {
         self.running.is_some()
