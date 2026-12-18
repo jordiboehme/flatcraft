@@ -117,6 +117,9 @@ rebrands, and the craft cutters (KNK, Pazzles, Craftwell, Sizzix) as far as they
 Status values, exactly as in the merged FlatCraft list:
 
 - `supported`: FlatCraft drives it today. None in this scope.
+
+Since 0.3.0 FlatCraft writes HPGL files (`.plt`) in three forms: plain, with pen select and one
+command per line. No cutter is driven over a cable yet, so no row is `supported`.
 - `planned`: protocol known and documented well enough, only a profile away once an HP-GL emitter
   exists.
 - `possible`: protocol likely, but a capture or a tester is needed.
