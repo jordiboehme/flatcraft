@@ -481,6 +481,29 @@ fn hpgl_job_card_dims_speed_and_force_with_reasons() {
     }
 }
 
+/// Folded on an HPGL machine, the Cut values summary shows what the file
+/// holds: "-" for a speed and a force the file leaves out, even with
+/// overrides on the step, and no "changed" for them.
+#[test]
+fn hpgl_cut_values_summary_shows_what_the_file_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    job_panel(&mut h, &s);
+    run(&s, "job.set_plotter", json!({ "id": "file-output-hpgl" }));
+    run(&s, "job.set_overrides", json!({ "speed": 3, "force": 12 }));
+    h.run_plan();
+    press(&mut h, "Cut values");
+    // The summary is painted in the folded header.
+    let painted = common::painted_texts(&h);
+    let summary = painted
+        .iter()
+        .find(|t| t.starts_with("Speed ") && t.contains(" · Force "))
+        .unwrap_or_else(|| panic!("no summary in {painted:?}"));
+    assert!(summary.starts_with("Speed - · Force - · "), "{summary}");
+    assert!(!summary.contains("changed"), "{summary}");
+}
+
 #[test]
 fn lower_standard_higher_and_save_as_my_setting_sit_in_advanced() {
     let dir = tempfile::tempdir().unwrap();

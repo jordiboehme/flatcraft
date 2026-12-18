@@ -1962,7 +1962,7 @@ pub fn hpgl_reason(plotter: &PlotterProfile, value: CutValue) -> Option<String> 
 
 /// What a dimmed `value` shows on an HPGL machine: what the file holds.
 /// "-" when the file holds none, never the material's number.
-pub fn hpgl_shown(plotter: &PlotterProfile, value: CutValue) -> String {
+pub(crate) fn hpgl_shown(plotter: &PlotterProfile, value: CutValue) -> String {
     match (value, &plotter.protocol) {
         (CutValue::Speed, Protocol::Hpgl { speed: Some(v), .. }) => v.to_string(),
         _ => "-".into(),
