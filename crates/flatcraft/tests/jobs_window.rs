@@ -1155,3 +1155,61 @@ fn a_job_cancelled_on_the_plotter_says_so_and_cannot_be_rated() {
     chip(&mut h, jw::FAILED);
     assert!(shown(&h, jw::CANCELLED_AT_PLOTTER));
 }
+
+/// The card of a job cancelled on the plotter after hovering its state,
+/// for a cut log entry with `later` steps after the cancelled one, which
+/// were not sent.
+fn cancelled_card_shown(later: usize) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = plain_window(&dir, |a| a);
+    let mut e = entry(
+        "c1",
+        "Cancelled star",
+        Target::Usb,
+        JobEnd::CancelledAtPlotter,
+        "2026-11-03T10:00:00Z",
+    );
+    e.steps[0].state = flatcraft_engine::jobs::StepState::Stopped;
+    for n in 0..later {
+        let mut s = e.steps[0].clone();
+        s.name = format!("Step {}", n + 2);
+        s.state = flatcraft_engine::jobs::StepState::Pending;
+        e.steps.push(s);
+    }
+    log(&dir, &e);
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    in_window(&h, None, jw::CANCELLED_AT_PLOTTER)[0].hover();
+    h.run_plan();
+    let cards: Vec<String> = h
+        .query_all_by_label_contains("cancelled this job")
+        .map(|n| {
+            let a = n.accesskit_node();
+            a.value().or(a.label()).unwrap_or_default().to_string()
+        })
+        .collect();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    cards[0].clone()
+}
+
+/// A job of one step has no later step to talk about; a job of several
+/// says how many of its steps were not sent.
+#[test]
+fn the_cancelled_card_names_later_steps_only_when_there_were_some() {
+    assert_eq!(
+        jw::cancelled_card(0),
+        "Someone cancelled this job on the plotter's touchscreen while it cut. There is no finished cut, so it cannot be rated."
+    );
+    assert_eq!(
+        jw::cancelled_card(1),
+        "Someone cancelled this job on the plotter's touchscreen while it cut. The next step was not sent. There is no finished cut, so it cannot be rated."
+    );
+    assert_eq!(jw::not_sent_line(1), "The next step was not sent.");
+    assert_eq!(jw::not_sent_line(2), "The 2 steps after it were not sent.");
+    let one = cancelled_card_shown(0);
+    assert!(one.contains(&jw::cancelled_card(0)), "{one}");
+    assert!(!one.contains("not sent"), "{one}");
+    let two = cancelled_card_shown(1);
+    assert!(two.contains(&jw::cancelled_card(1)), "{two}");
+    assert!(two.contains(&jw::not_sent_line(1)), "{two}");
+}

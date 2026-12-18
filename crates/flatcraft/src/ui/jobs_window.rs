@@ -74,8 +74,33 @@ pub const NOW: &str = "Now";
 const STOPPED: &str = "Stopped";
 /// The state of a job cancelled on the plotter's touchscreen.
 pub const CANCELLED_AT_PLOTTER: &str = "Cancelled on the plotter";
-/// The card of [`CANCELLED_AT_PLOTTER`].
-pub const CANCELLED_CARD: &str = "Someone cancelled this job on the plotter's touchscreen while it cut a step FlatCraft had sent whole. No step after that one was sent. There is no finished cut, so it cannot be rated.";
+/// The first line of the card of [`CANCELLED_AT_PLOTTER`].
+const CANCELLED_WHILE_CUT: &str =
+    "Someone cancelled this job on the plotter's touchscreen while it cut.";
+/// The last line of the card of [`CANCELLED_AT_PLOTTER`].
+const CANCELLED_NO_RATING: &str = "There is no finished cut, so it cannot be rated.";
+
+/// The line the card of a job cancelled on the plotter adds for the `n`
+/// steps after the cancelled one, which were not sent.
+pub fn not_sent_line(n: usize) -> String {
+    match n {
+        1 => "The next step was not sent.".to_string(),
+        n => format!("The {n} steps after it were not sent."),
+    }
+}
+
+/// The card of [`CANCELLED_AT_PLOTTER`], with [`not_sent_line`] only when
+/// `not_sent` later steps of the job were not sent (a job of one step has
+/// none to talk about).
+pub fn cancelled_card(not_sent: usize) -> String {
+    match not_sent {
+        0 => format!("{CANCELLED_WHILE_CUT} {CANCELLED_NO_RATING}"),
+        n => format!(
+            "{CANCELLED_WHILE_CUT} {} {CANCELLED_NO_RATING}",
+            not_sent_line(n)
+        ),
+    }
+}
 /// The card of a logged job whose line does not say how it ended.
 pub const NO_END: &str = "The cut log does not say how this job ended, so FlatCraft counts it as not finished. Send it again if you need it.";
 const NO_JOBS: &str = "No jobs yet. Send one from Cut, and it shows up here.";
@@ -227,6 +252,8 @@ struct Row {
     rate: Option<String>,
     /// Why a done cut is not rated.
     not_rated: Option<&'static str>,
+    /// How many steps were never sent (a job cancelled on the plotter).
+    not_sent: usize,
     thumb: Thumb,
 }
 
@@ -382,6 +409,11 @@ fn entry_row(e: &CutEntry, config_dir: &std::path::Path) -> Row {
         rating: outcome::rating_word(e).map(|w| (w, outcome::rating_card(e))),
         rate: rate_of(e),
         not_rated: not_rated(e),
+        not_sent: e
+            .steps
+            .iter()
+            .filter(|s| s.state == StepState::Pending)
+            .count(),
         thumb: cutlog::thumbnail_path(config_dir, e).map_or(Thumb::None, Thumb::File),
     }
 }
@@ -408,6 +440,11 @@ fn job_row(j: JobView) -> Row {
         rating: None,
         rate: None,
         not_rated,
+        not_sent: j
+            .steps
+            .iter()
+            .filter(|(_, s)| *s == StepState::Pending)
+            .count(),
         thumb: Thumb::Png(Arc::clone(&j.thumbnail)),
         live: j.state.is_active().then_some(j),
     }
@@ -657,7 +694,13 @@ fn row_ui(
             }
             (None, End::CancelledAtPlotter) => {
                 let r = text(ui, RichText::new(CANCELLED_AT_PLOTTER).color(t.text_dim));
-                card(&r, CANCELLED_AT_PLOTTER, CANCELLED_CARD, None, false);
+                card(
+                    &r,
+                    CANCELLED_AT_PLOTTER,
+                    &cancelled_card(row.not_sent),
+                    None,
+                    false,
+                );
             }
             (None, _) => {
                 text(ui, RichText::new(DONE).color(t.text));
