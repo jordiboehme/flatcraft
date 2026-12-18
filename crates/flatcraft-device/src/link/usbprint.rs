@@ -251,10 +251,10 @@ fn is_gone(code: u32) -> bool {
 pub fn open_error(code: u32, detail: &str) -> LinkError {
     match code {
         code::SHARING_VIOLATION => LinkError::Busy(
-            "Windows says another program has the plotter open, often Silhouette Studio or its helper in the background".into(),
+            "Windows says another program has the plotter open, often that app or its helper in the background".into(),
         ),
         code::ACCESS_DENIED => LinkError::Denied(format!(
-            "Windows refused to open the plotter's printer port: {detail}. Quit Silhouette Studio and any other program that may use the plotter, then try again."
+            "Windows refused to open the plotter's printer port: {detail}. Quit the plotter's own app, like Silhouette Studio, and any other program that may use the plotter, then try again."
         )),
         c if is_gone(c) => LinkError::Gone,
         _ => LinkError::NothingSent(format!("opening the plotter's printer port failed: {detail}")),
@@ -1153,7 +1153,6 @@ mod tests {
         let LinkError::Busy(d) = &e else {
             panic!("{e:?}");
         };
-        assert!(d.contains("Silhouette Studio"), "{d}");
         assert!(!d.contains('('), "no brackets in brackets: {e}");
         let own = LinkError::Busy(String::new()).to_string();
         assert_eq!(
@@ -1161,9 +1160,32 @@ mod tests {
             own.matches('(').count() + 1,
             "one pair for the detail: {e}"
         );
+        // Not only Silhouette plotters come here: the full text names "the
+        // plotter's own app (like Silhouette Studio)" once, from the Busy
+        // text itself, and the Windows detail holds no app name.
+        assert!(!d.contains("Silhouette"), "{d}");
+        assert_eq!(e.to_string().matches("Silhouette Studio").count(), 1, "{e}");
+        assert!(
+            e.to_string()
+                .contains("the plotter's own app (like Silhouette Studio)")
+        );
         let e = open_error(code::ACCESS_DENIED, "Access is denied, Windows error 5");
         assert!(matches!(e, LinkError::Denied(_)), "{e:?}");
-        assert!(e.detail().contains("Silhouette Studio"), "{e:?}");
+        let text = e.to_string();
+        assert!(
+            text.contains("Quit the plotter's own app, like Silhouette Studio, and"),
+            "{text}"
+        );
+        assert_eq!(text.matches("Silhouette Studio").count(), 1, "{text}");
+        assert!(!text.contains('('), "no brackets: {text}");
+        // The Windows detail is a sentence of its own.
+        assert!(
+            text.contains(
+                "Windows refused to open the plotter's printer port: Access is denied, Windows error 5. "
+            ),
+            "{text}"
+        );
+        assert!(!text.contains('\u{2014}'), "{text}");
         for c in [
             code::FILE_NOT_FOUND,
             code::PATH_NOT_FOUND,
