@@ -243,16 +243,6 @@ pub enum DebugUndo {
     Capture(Capture),
 }
 
-impl DebugUndo {
-    fn tab(&self) -> DebugTab {
-        match self {
-            DebugUndo::ByteLog { .. } => DebugTab::ByteLog,
-            DebugUndo::Listing { .. } => DebugTab::Listing,
-            DebugUndo::Capture(_) => DebugTab::Capture,
-        }
-    }
-}
-
 /// What the Debug panel remembers between frames.
 #[derive(Debug, Clone, Default)]
 pub struct DebugState {
@@ -260,7 +250,8 @@ pub struct DebugState {
     /// `SessionLog::revision` of the log the rows were made from.
     log_key: Option<u64>,
     pub log_rows: Vec<Row>,
-    /// Rows of the log, including those not shown.
+    /// Rows of the log since the last Clear, including those past the
+    /// table's tail.
     pub log_len: usize,
     /// The jobs of the whole log, oldest first, for the Job list.
     pub jobs: Vec<(JobId, String)>,
@@ -402,6 +393,20 @@ impl DebugState {
             None => return,
         }
         self.clear_selection();
+    }
+
+    /// Whether Undo clear would bring back something `tab` shows: the
+    /// Byte log's hidden rows, the last sent listing while the Last sent
+    /// view still shows it cleared, the capture while none is open.
+    fn undo_shows(&self, tab: DebugTab) -> bool {
+        match (&self.undo, tab) {
+            (Some(DebugUndo::ByteLog { .. }), DebugTab::ByteLog) => true,
+            (Some(DebugUndo::Listing { .. }), DebugTab::Listing) => {
+                self.listing == ListingView::LastSent && self.last_sent_cleared()
+            }
+            (Some(DebugUndo::Capture(_)), DebugTab::Capture) => self.capture.is_none(),
+            _ => false,
+        }
     }
 
     /// Whether the Listing's Clear hides the last sent job now.
@@ -779,9 +784,9 @@ struct Tools<'a> {
     actions: &'a mut Vec<Action>,
 }
 
-/// The Clear button of a tab, as it stands: "Undo clear" while the last
-/// Clear was made on this tab, else Clear with its card, dimmed with
-/// `why`.
+/// The Clear button of a tab, as it stands: "Undo clear" while it would
+/// bring something back to this tab, with Clear beside it once there is
+/// something new to clear; else Clear with its card, dimmed with `why`.
 struct ClearAsk {
     undo: bool,
     card: &'static str,
@@ -791,7 +796,7 @@ struct ClearAsk {
 impl ClearAsk {
     fn of(st: &DebugState, tab: DebugTab, card: &'static str, why: Option<&'static str>) -> Self {
         Self {
-            undo: st.undo.as_ref().is_some_and(|u| u.tab() == tab),
+            undo: st.undo_shows(tab),
             card,
             why,
         }
@@ -852,7 +857,10 @@ fn copy_and_export(
             if r.clicked() {
                 **clear = Some(ClearDo::Undo);
             }
-        } else {
+        }
+        // Beside Undo clear only once there is something new to clear: a
+        // new Clear takes the undo's place.
+        if !ask.undo || ask.why.is_none() {
             let r = ui.add_enabled(ask.why.is_none(), egui::Button::new(CLEAR).min_size(size));
             super::groups::card(&r, CLEAR, ask.card, ask.why, false);
             if r.clicked() {

@@ -351,10 +351,17 @@ impl JobsWindow {
         self.rows.iter().any(|r| self.finished.contains(&r.key))
     }
 
-    /// Clear: takes the finished jobs of this session off the list. Nothing
-    /// is deleted.
+    /// Clear: takes the listed finished jobs of this session off the list,
+    /// and replaces the undo. Rows the list does not show (a test machine
+    /// job with Developer off) stay as they are. Nothing is deleted.
     fn clear(&mut self) {
-        let added: HashSet<RowKey> = self.finished.difference(&self.cleared).cloned().collect();
+        let added: HashSet<RowKey> = self
+            .rows
+            .iter()
+            .map(|r| &r.key)
+            .filter(|k| self.finished.contains(*k) && !self.cleared.contains(*k))
+            .cloned()
+            .collect();
         self.cleared.extend(added.iter().cloned());
         self.undo = Some(added);
         self.built = None;
@@ -902,16 +909,20 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
                             }
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if undo {
-                                if button(ui, UNDO_CLEAR, UNDO_CLEAR_CARD, None) {
-                                    out.push(Do::Undo);
-                                }
-                            } else if button(
-                                ui,
-                                CLEAR,
-                                CLEAR_CARD,
-                                (!can_clear).then_some(NOTHING_TO_CLEAR),
-                            ) {
+                            if undo && button(ui, UNDO_CLEAR, UNDO_CLEAR_CARD, None) {
+                                out.push(Do::Undo);
+                            }
+                            // Beside Undo clear only once there is
+                            // something new to clear: a new Clear takes
+                            // the undo's place.
+                            if (!undo || can_clear)
+                                && button(
+                                    ui,
+                                    CLEAR,
+                                    CLEAR_CARD,
+                                    (!can_clear).then_some(NOTHING_TO_CLEAR),
+                                )
+                            {
                                 out.push(Do::Clear);
                             }
                         });

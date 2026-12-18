@@ -1312,8 +1312,9 @@ fn click_clear(h: &mut AppHarness, label: &str) {
 #[test]
 fn clear_hides_finished_jobs_of_this_session_only() {
     let (dir, s, mut h, machine, running, _go) = running_window();
-    // A second job waits in line behind the running one.
+    // A second job waits in line behind the held one.
     let queued = send(&s, &machine);
+    assert_eq!(job(&s, queued).state, JobState::Queued);
     // History from before this session.
     log(
         &dir,
@@ -1325,22 +1326,34 @@ fn clear_hides_finished_jobs_of_this_session_only() {
             "2026-11-01T10:00:00Z",
         ),
     );
-    // The running job ends (stopped, logged); the queued one runs, held.
-    runner(&s).stop(running);
-    step_until(&mut h, "the first job ends", |_| {
-        let first = job(&s, running);
-        !first.state.is_active() && first.cut_log_entry.is_some()
+    // A job of this session that ended: File Output, logged.
+    let file_output = s
+        .lock()
+        .unwrap()
+        .machines
+        .list
+        .iter()
+        .find(|m| m.id != machine)
+        .unwrap()
+        .id
+        .clone();
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    let ended = send(&s, &file_output);
+    step_until(&mut h, "the file job ends", |_| {
+        let j = job(&s, ended);
+        j.state == JobState::Done && j.cut_log_entry.is_some()
     });
-    assert!(
-        job(&s, queued).state.is_active(),
-        "{:?}",
-        job(&s, queued).state
-    );
     h.run_plan();
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.outcome = None;
+    app_mut(&mut h).ui.outcome_next.clear();
     h.run_plan();
+    open_from_panel(&mut h);
     let name = job(&s, running).name;
-    assert_eq!(in_window(&h, None, &name).len(), 2, "ended and in line");
+    assert_eq!(
+        in_window(&h, None, &name).len(),
+        3,
+        "running, in line and ended"
+    );
     assert!(shown(&h, "Old birthday card"));
     let count = app(&h).ui.jobs.count();
     let prefs = s.lock().unwrap().prefs.clone();
@@ -1356,8 +1369,12 @@ fn clear_hides_finished_jobs_of_this_session_only() {
             .is_some()
     );
     click_clear(&mut h, jw::CLEAR);
-    assert_eq!(in_window(&h, None, &name).len(), 1, "the running job stays");
-    assert!(job(&s, queued).state.is_active());
+    assert_eq!(
+        in_window(&h, None, &name).len(),
+        2,
+        "the running job and the one in line stay"
+    );
+    assert_eq!(job(&s, queued).state, JobState::Queued);
     assert!(shown(&h, "Old birthday card"), "older rows stay");
     assert_eq!(app(&h).ui.jobs.count(), count - 1);
     assert!(clear_button(&h, jw::CLEAR).is_none());
@@ -1368,10 +1385,11 @@ fn clear_hides_finished_jobs_of_this_session_only() {
     assert_eq!(runner(&s).jobs().len(), jobs);
     // Undo clear brings the row back.
     click_clear(&mut h, jw::UNDO_CLEAR);
-    assert_eq!(in_window(&h, None, &name).len(), 2);
+    assert_eq!(in_window(&h, None, &name).len(), 3);
     assert_eq!(app(&h).ui.jobs.count(), count);
     assert!(clear_button(&h, jw::CLEAR).is_some());
-    runner(&s).stop(queued);
+    runner(&s).cancel(queued);
+    runner(&s).stop(running);
     for text in [jw::CLEAR_CARD, jw::UNDO_CLEAR_CARD, jw::NOTHING_TO_CLEAR] {
         assert!(!text.contains('\u{2014}'));
     }
@@ -1491,4 +1509,88 @@ fn clear_is_dimmed_with_nothing_finished() {
             .is_some(),
         "the card says why"
     );
+}
+
+/// A File Output send of this session, done; its held back "How did it
+/// go?" is not part of these tests.
+fn file_job(s: &SharedSession, h: &mut AppHarness) -> JobId {
+    let file_output = s.lock().unwrap().machines.list[0].id.clone();
+    let id = send(s, &file_output);
+    step_until(h, "the file job is done", |_| {
+        job(s, id).state == JobState::Done && job(s, id).cut_log_entry.is_some()
+    });
+    h.run_plan();
+    app_mut(h).ui.outcome = None;
+    app_mut(h).ui.outcome_next.clear();
+    h.run_plan();
+    id
+}
+
+#[test]
+fn a_second_clear_takes_the_new_finished_jobs_and_replaces_the_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    h.run_plan();
+    file_job(&s, &mut h);
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.count(), 1);
+    click_clear(&mut h, jw::CLEAR);
+    assert_eq!(app(&h).ui.jobs.count(), 0);
+    // Nothing new yet: only Undo clear.
+    assert!(clear_button(&h, jw::UNDO_CLEAR).is_some());
+    assert!(clear_button(&h, jw::CLEAR).is_none());
+    file_job(&s, &mut h);
+    assert_eq!(app(&h).ui.jobs.count(), 1);
+    // A new finished job: Clear is back beside Undo clear.
+    assert!(clear_button(&h, jw::UNDO_CLEAR).is_some());
+    let clear = clear_button(&h, jw::CLEAR).expect("Clear beside Undo clear");
+    assert!(!clear.accesskit_node().is_disabled());
+    click_clear(&mut h, jw::CLEAR);
+    assert_eq!(app(&h).ui.jobs.count(), 0);
+    assert!(clear_button(&h, jw::CLEAR).is_none());
+    // Undo brings back only what the second Clear took off.
+    click_clear(&mut h, jw::UNDO_CLEAR);
+    assert_eq!(app(&h).ui.jobs.count(), 1);
+    assert!(clear_button(&h, jw::UNDO_CLEAR).is_none());
+}
+
+/// Test machine jobs the list does not show (Developer off) are not
+/// cleared behind the person's back.
+#[test]
+fn clear_leaves_hidden_test_jobs_alone() {
+    let (_dir, s, mut h, machine, running, _go) = running_window();
+    let file_output = s
+        .lock()
+        .unwrap()
+        .machines
+        .list
+        .iter()
+        .find(|m| m.id != machine)
+        .unwrap()
+        .id
+        .clone();
+    runner(&s).stop(running);
+    step_until(&mut h, "the test job ends", |_| {
+        !job(&s, running).state.is_active()
+    });
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    let id = send(&s, &file_output);
+    step_until(&mut h, "the file job is done", |_| {
+        job(&s, id).state == JobState::Done
+    });
+    s.lock().unwrap().prefs.developer = false;
+    app_mut(&mut h).ui.outcome = None;
+    app_mut(&mut h).ui.outcome_next.clear();
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.count(), 1, "the test job is hidden");
+    click_clear(&mut h, jw::CLEAR);
+    assert_eq!(app(&h).ui.jobs.count(), 0);
+    // With Developer on, the test job is still listed.
+    s.lock().unwrap().prefs.developer = true;
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.count(), 1);
 }

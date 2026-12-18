@@ -1001,3 +1001,74 @@ fn the_clear_stays_after_the_window_closes_but_the_undo_goes() {
     h.run_plan();
     assert_eq!(shown(&h).len(), 1);
 }
+
+#[test]
+fn a_second_clear_takes_the_new_rows_and_replaces_the_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _clock) = window(&dir);
+    push_rows(&h, b"AB");
+    h.run_plan();
+    click(&mut h, debug::CLEAR);
+    // Nothing new yet: only Undo clear.
+    assert!(has_button(&h, debug::UNDO_CLEAR));
+    assert!(!has_button(&h, debug::CLEAR));
+    push_rows(&h, b"C");
+    h.run_plan();
+    // New rows: Clear is back beside Undo clear, with its card.
+    assert!(has_button(&h, debug::UNDO_CLEAR));
+    let clear = h.get_by_role_and_label(Role::Button, debug::CLEAR);
+    assert!(!clear.accesskit_node().is_disabled());
+    clear.hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(&h, debug::BYTE_LOG_CLEAR_CARD));
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    click(&mut h, debug::CLEAR);
+    assert!(shown(&h).is_empty());
+    assert!(!has_button(&h, debug::CLEAR));
+    // Undo brings back only what the second Clear hid.
+    click(&mut h, debug::UNDO_CLEAR);
+    let hex: Vec<String> = shown(&h).into_iter().map(|r| r.hex).collect();
+    assert_eq!(hex, ["43"]);
+    assert!(!has_button(&h, debug::UNDO_CLEAR));
+}
+
+#[test]
+fn undo_clear_shows_only_where_it_brings_something_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, clock) = window(&dir);
+    send(&mut h, &clock, 0);
+    tab(&mut h, "Listing");
+    h.get_by_role_and_label(Role::RadioButton, "Last sent")
+        .click();
+    h.run_plan();
+    click(&mut h, debug::CLEAR);
+    assert!(has_button(&h, debug::UNDO_CLEAR));
+    // On Preview there is nothing it would bring back.
+    h.get_by_role_and_label(Role::RadioButton, "Preview")
+        .click();
+    h.run_plan();
+    assert!(!has_button(&h, debug::UNDO_CLEAR));
+    let clear = h.get_by_role_and_label(Role::Button, debug::CLEAR);
+    assert!(clear.accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::RadioButton, "Last sent")
+        .click();
+    h.run_plan();
+    assert!(has_button(&h, debug::UNDO_CLEAR));
+    // A new send shows its listing: Undo clear goes, Clear is there.
+    tab(&mut h, "Byte log");
+    let ended = app(&h)
+        .ui
+        .debug
+        .log_rows
+        .iter()
+        .filter(|r| r.meaning.contains("ended: "))
+        .count();
+    send(&mut h, &clock, ended);
+    tab(&mut h, "Listing");
+    assert!(shows(&h, "Last sent: "));
+    assert!(!has_button(&h, debug::UNDO_CLEAR));
+    let clear = h.get_by_role_and_label(Role::Button, debug::CLEAR);
+    assert!(!clear.accesskit_node().is_disabled());
+}
