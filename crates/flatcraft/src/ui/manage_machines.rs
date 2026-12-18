@@ -10,7 +10,8 @@
 //! "Add machine" opens a menu grouped by kind: under "Plotter over USB"
 //! the plotters plugged in now (a model nobody has cut with yet marked
 //! "Untested", one FlatCraft does not know dimmed, one already in the list
-//! or a second one without a serial dimmed), then the file and
+//! or a second one without a serial dimmed, one with the person's own
+//! copy of its preset a submenu of its presets to cut with), then the file and
 //! export kinds, and the developer's kinds only with the Developer switch
 //! on. "Remove" asks first when the machine has queued jobs and cancels
 //! them, and is dimmed while a job runs on it. A plotter that needs a
@@ -81,7 +82,10 @@ pub const NO_FOLDER_YET: &str = "No folder yet. FlatCraft asks the first time yo
 pub const MISSING_NOTE: &str = "When the folder is missing, FlatCraft asks where to save.";
 /// The Add machine menu and its groups.
 pub const ADD: &str = "Add machine";
-pub const ADD_HINT: &str = "Adds a machine of the kind you pick, named after it. You can rename it right away. A kind you have already can be added again, for a second plotter or another folder.";
+pub const ADD_HINT: &str = "Adds a machine of the kind you pick, named after it. You can rename it right away. A plotter over USB with your own copy of its preset asks which preset to cut with. A kind you have already can be added again, for a second plotter or another folder.";
+/// The caption over the presets of a plotter on USB, in its submenu of
+/// Add machine.
+pub const ADD_WITH_PRESET: &str = "Plotter preset";
 pub const USB: &str = "PLOTTER OVER USB";
 pub const FILE: &str = "FILE";
 pub const EXPORT: &str = "EXPORT FOR ANOTHER PLOTTER";
@@ -229,6 +233,11 @@ pub struct ManageState {
     /// egui drops that focus on Escape before the next frame runs, so that
     /// Escape was theirs.
     keys_taken: bool,
+    /// The presets of each USB plotter model the Add machine menu offers,
+    /// by its system preset, with the presets' store revision they were
+    /// read at: [`machines::usb_family`] resolves every preset, too much
+    /// for every frame.
+    families: HashMap<String, (u64, Vec<(String, String)>)>,
 }
 
 impl ManageState {
@@ -353,6 +362,10 @@ struct UsbOffer {
     /// The preset to add it with; `None` for a model FlatCraft does not
     /// know.
     preset: Option<String>,
+    /// The presets of its model to add it with ([`machines::usb_family`]):
+    /// id and name, the system preset first. Two or more make a submenu.
+    /// Filled only for an offer that can be added.
+    presets: Vec<(String, String)>,
     serial: Option<String>,
     untested: bool,
     /// The machine of the list that is this plotter already.
@@ -391,7 +404,7 @@ fn started(j: &JobView) -> bool {
 }
 
 /// The rows and the Add machine offers, read under the session lock.
-fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
+fn read(app: &mut FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
     let jobs = app.ui.machines.jobs();
     let s = lock(&app.session);
     // Lock order: session, watch. Only the last listing is read here.
@@ -545,7 +558,9 @@ fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
     }
     // The plotters plugged in now, by the last poll.
     let preset = |f: &flatcraft_device::link::Found| super::devices::preset_of(f.vid, f.pid);
-    let usb = found
+    let families = &mut app.ui.manage.families;
+    let revision = s.profiles.revision();
+    let mut usb: Vec<UsbOffer> = found
         .iter()
         .map(|f| {
             let id = preset(f);
@@ -572,6 +587,7 @@ fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
                 label,
                 ids: (f.vid, f.pid),
                 preset: profile.as_ref().map(|p| p.id.clone()),
+                presets: Vec::new(),
                 untested: profile.as_ref().is_some_and(|p| !p.tested),
                 taken_by: serial.as_ref().and_then(|x| {
                     s.machines
@@ -598,6 +614,22 @@ fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
             }
         })
         .collect();
+    // The presets of each offer that can be added, by its model's family.
+    for o in usb
+        .iter_mut()
+        .filter(|o| o.taken_by.is_none() && o.same_model.is_none())
+    {
+        let Some(root) = &o.preset else { continue };
+        let fresh = families.get(root).is_some_and(|(r, _)| *r == revision);
+        if !fresh {
+            let list = machines::usb_family(&s.profiles, root)
+                .into_iter()
+                .map(|i| (i.id, i.name))
+                .collect();
+            families.insert(root.clone(), (revision, list));
+        }
+        o.presets = families[root].1.clone();
+    }
     (rows, offers, usb, developer)
 }
 
@@ -1044,6 +1076,14 @@ pub fn preset_line(name: &str) -> String {
     format!("{PRESET}: {name}")
 }
 
+/// The card of the preset `preset` (its name) in the submenu of the
+/// plotter on USB `label` in Add machine.
+pub fn add_preset_card(preset: &str, label: &str) -> String {
+    format!(
+        "Adds {label} as a machine that cuts with the preset {preset}. You can change the preset later in Manage machines."
+    )
+}
+
 /// The Plotter preset row of a machine over USB: a choice of its model's
 /// presets when there are two or more, else the preset's name with a card
 /// that says how to make a copy.
@@ -1269,17 +1309,26 @@ fn usb_offers(ui: &mut Ui, t: &Tokens, usb: &[UsbOffer], out: &mut Vec<Do>) {
             (Some(_), None) => None,
         };
         ui.horizontal(|ui| {
-            let b = ui.add_enabled(why.is_none(), egui::Button::new(&o.label).frame(false));
             let mut text = d::add_card(&o.label);
             if o.untested {
                 text = format!("{text} {}", d::UNTESTED_CARD);
             }
-            card(&b, &o.label, &text, why, true);
-            if b.clicked()
-                && why.is_none()
-                && let Some(p) = &o.preset
-            {
-                out.push(Do::AddUsb(p.clone(), o.serial.clone()));
+            if why.is_none() && o.presets.len() > 1 {
+                // The person's own copies of its preset: which one to
+                // cut with.
+                let r = ui.menu_button(&o.label, |ui| {
+                    preset_menu(ui, t, &o.label, &o.presets, &o.serial, out);
+                });
+                card(&r.response, &o.label, &text, None, true);
+            } else {
+                let b = ui.add_enabled(why.is_none(), egui::Button::new(&o.label).frame(false));
+                card(&b, &o.label, &text, why, true);
+                if b.clicked()
+                    && why.is_none()
+                    && let Some(p) = &o.preset
+                {
+                    out.push(Do::AddUsb(p.clone(), o.serial.clone()));
+                }
             }
             if o.untested {
                 let u = ui.add(
@@ -1308,6 +1357,33 @@ fn usb_offers(ui: &mut Ui, t: &Tokens, usb: &[UsbOffer], out: &mut Vec<Do>) {
             if link.clicked() {
                 out.push(Do::OpenUrl(d::report_url(vid, pid)));
             }
+        }
+    }
+}
+
+/// The submenu of a plotter on USB (`label`, with `serial`) in Add
+/// machine: a caption, then one entry per preset of its model (id and
+/// name, the system preset first), each adding the plotter as a machine
+/// that cuts with that preset.
+fn preset_menu(
+    ui: &mut Ui,
+    t: &Tokens,
+    label: &str,
+    presets: &[(String, String)],
+    serial: &Option<String>,
+    out: &mut Vec<Do>,
+) {
+    let h = ui.label(
+        RichText::new(ADD_WITH_PRESET)
+            .font(metrics::caption())
+            .color(t.text_dim),
+    );
+    card(&h, ADD_WITH_PRESET, PRESET_HINT, None, true);
+    for (id, name) in presets {
+        let b = ui.add(egui::Button::new(name).frame(false));
+        card(&b, name, &add_preset_card(name, label), None, true);
+        if b.clicked() {
+            out.push(Do::AddUsb(id.clone(), serial.clone()));
         }
     }
 }
@@ -1539,7 +1615,9 @@ impl FlatCraftApp {
 
     /// Add machine: a machine of preset `preset_id`, picked at once. A
     /// plotter over USB is added only as one found on USB (`usb`: its
-    /// serial), never from the preset alone.
+    /// serial), never from the preset alone, and only with a preset of its
+    /// model's family ([`machines::usb_family`]); it is named after the
+    /// preset.
     fn manage_add(&mut self, preset_id: &str, usb_serial: Option<Option<String>>) {
         let added = {
             let mut s = lock(&self.session);
@@ -1554,20 +1632,29 @@ impl FlatCraftApp {
                 .profiles
                 .plotter(preset_id)
                 .is_ok_and(|p| machines::kind(&p) == MachineKind::Usb);
-            info.filter(|_| usb == usb_serial.is_some()).map(|info| {
-                let saves = s
-                    .profiles
-                    .plotter(&info.id)
-                    .is_ok_and(|p| machines::saves_files(&p));
-                let mut id = None;
-                let dir = s.config_dir.clone();
-                let serial = usb_serial.flatten();
-                let (fresh, written) = Machines::update(&dir, &s.machines, |m| {
-                    id = Some(m.add_with_serial(&info, saves, serial));
+            // A plotter over USB cuts with a preset of its model's family:
+            // the system preset or a copy that still talks to that model.
+            let family = !usb
+                || machines::family_root(&s.profiles, preset_id).is_some_and(|root| {
+                    machines::usb_family(&s.profiles, &root)
+                        .iter()
+                        .any(|i| i.id == preset_id)
                 });
-                s.machines = fresh;
-                (id, written)
-            })
+            info.filter(|_| usb == usb_serial.is_some() && family)
+                .map(|info| {
+                    let saves = s
+                        .profiles
+                        .plotter(&info.id)
+                        .is_ok_and(|p| machines::saves_files(&p));
+                    let mut id = None;
+                    let dir = s.config_dir.clone();
+                    let serial = usb_serial.flatten();
+                    let (fresh, written) = Machines::update(&dir, &s.machines, |m| {
+                        id = Some(m.add_with_serial(&info, saves, serial));
+                    });
+                    s.machines = fresh;
+                    (id, written)
+                })
         };
         let Some((Some(id), written)) = added else {
             return;

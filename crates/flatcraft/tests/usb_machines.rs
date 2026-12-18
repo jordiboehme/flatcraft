@@ -2168,3 +2168,60 @@ fn the_cut_bar_finds_the_machine_after_its_preset_changed() {
             .any(|p| p.id == "silhouette-cameo-2" || p.id == "fc20")
     );
 }
+
+// ---------------------------------------------------------------- add with a preset
+
+#[test]
+fn add_machine_asks_for_the_preset_when_there_is_a_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    fc20(dir.path());
+    let bus = finder(vec![
+        plotter(CAMEO_2, Some("SER1"), "usb-1"),
+        plotter(CAMEO_4, Some("SER4"), "usb-4"),
+    ]);
+    let (s, _) = usb_session(&dir, &bus, &[]);
+    let (mut h, _clock) = window(&dir, &s);
+    open_manage(&mut h);
+    open_add_menu(&mut h);
+    let count = |h: &AppHarness, name: &str| h.query_all_by_label(name).count();
+    let cameo_4 = count(&h, "Silhouette Cameo 4");
+    let cameo_2 = count(&h, "Silhouette Cameo 2");
+    let file_output = count(&h, "File Output (GPGL Cameo 2)");
+    assert_eq!(count(&h, "fc20"), 0);
+    // The Cameo 4 has its system preset only: one click, no submenu.
+    h.get_by_role_and_label(Role::Button, "Silhouette Cameo 4")
+        .hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(h.query_by_label(manage::ADD_WITH_PRESET).is_none());
+    h.get_by_label("Silhouette Cameo 2").click();
+    h.run_plan();
+    h.run_plan();
+    // A submenu: its caption, then the Cameo 2 and its copy, nothing else.
+    h.get_by_label(manage::ADD_WITH_PRESET);
+    assert_eq!(count(&h, "Silhouette Cameo 2"), cameo_2 + 1);
+    assert_eq!(count(&h, "fc20"), 1);
+    assert_eq!(count(&h, "Silhouette Cameo 4"), cameo_4, "another model");
+    assert_eq!(
+        count(&h, "File Output (GPGL Cameo 2)"),
+        file_output,
+        "not a plotter over USB"
+    );
+    assert!(
+        stored(dir.path()).iter().all(|m| m.serial.is_none()),
+        "nothing added yet"
+    );
+    let card = manage::add_preset_card("fc20", "Silhouette Cameo 2");
+    assert_eq!(h.query_all_by_label_contains(&card).count(), 0);
+    h.get_by_role_and_label(Role::Button, "fc20").hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(h.query_all_by_label_contains(&card).next().is_some());
+    h.get_by_role_and_label(Role::Button, "fc20").click();
+    h.run_plan();
+    let all = stored(dir.path());
+    let added = all.last().unwrap();
+    assert_eq!(added.profile_id, "fc20");
+    assert_eq!(added.serial.as_deref(), Some("SER1"));
+    assert_eq!(added.name, "fc20");
+}
