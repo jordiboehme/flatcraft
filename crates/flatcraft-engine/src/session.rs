@@ -2113,11 +2113,15 @@ impl Session {
     }
 }
 
+/// The way to report a bug, at the end of every internal error a person
+/// reads. The text lives in [`report_issue!`], so a `concat!` can build a
+/// constant with it.
+pub const REPORT: &str = crate::report_issue!();
+
 /// What the command `id` returns when it panicked. The session state is
 /// put back, but a file a command wrote may stay, so those commands do not
 /// claim that nothing changed.
 pub(crate) fn internal_error(id: &str) -> CommandError {
-    const REPORT: &str = "Please report it at https://github.com/jordiboehme/flatcraft/issues.";
     let written = match id {
         "project.save" | "tools.test_patterns" | "document.export" | "debug.report" => {
             Some("the file may have been written")

@@ -242,6 +242,7 @@ fn every_area_text_is_plain() {
         UNTICKED_KNIFE,
         UNTICKED_FILE,
         COPY_NOT_PICKED,
+        SAVE_LOST,
     ];
     let cards = [
         TICK_CARD,
@@ -272,6 +273,11 @@ fn every_area_text_is_plain() {
         "Could not save the design: Type a file name first. Nothing was sent. Untick Save it before sending to send without saving."
     );
     assert!(!include_str!("../src/ui/save_offer.rs").contains('\u{2014}'));
+    // The way to report a bug is the engine's, in one place.
+    assert!(
+        SAVE_LOST.ends_with(flatcraft_engine::session::REPORT),
+        "{SAVE_LOST}"
+    );
 }
 
 #[test]
@@ -1139,4 +1145,46 @@ fn a_saving_check_never_steps_aside() {
     go.send(()).unwrap();
     assert!(open, "the saving check stays");
     until_done(&mut h, &s, id);
+}
+
+/// A save worker that dies without an answer: the window hears an
+/// internal error, never waits for ever.
+#[test]
+fn a_save_worker_that_dies_answers_save_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let ctx = egui::Context::default();
+    let mut saver = Saver::default();
+    saver.set_runner(|_, _| panic!("the save worker died"));
+    let job = JobId(1);
+    let after = After::Start {
+        job,
+        step_index: 0,
+        reason: CheckReason::Start,
+    };
+    let work = SaveWork::ForJob {
+        job,
+        target: SaveTarget::Over,
+    };
+    assert!(saver.start(&ctx, &s, work, after.clone()));
+    let start = Instant::now();
+    let done = loop {
+        if let Some(done) = saver.poll() {
+            break Some(done);
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(
+        done,
+        Some((
+            after,
+            Err(flatcraft_engine::session::CommandError::Failed(
+                SAVE_LOST.into()
+            ))
+        ))
+    );
+    assert!(!saver.busy());
 }

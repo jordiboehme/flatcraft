@@ -10,6 +10,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use egui::{RichText, Ui};
@@ -103,7 +104,10 @@ pub const UNTICKED_FILE: &str = "Tick Save it before sending to save the design.
 /// Why the copy's name is dimmed while another choice is picked.
 pub const COPY_NOT_PICKED: &str = "Pick Save as a new file, keep the old one to name the new file.";
 /// A save worker that died without an answer.
-pub const SAVE_LOST: &str = "FlatCraft hit an internal error while saving the design. The file may have been written. Please report it at https://github.com/jordiboehme/flatcraft/issues.";
+pub const SAVE_LOST: &str = concat!(
+    "FlatCraft hit an internal error while saving the design. The file may have been written. ",
+    flatcraft_engine::report_issue!()
+);
 
 /// "Saves as <file>": the line under the name field.
 pub fn saves_as(file: &str) -> String {
@@ -118,7 +122,10 @@ pub fn save_failed(why: &str, way_out: &str) -> String {
     format!("Could not save the design: {why}. {way_out}")
 }
 
-/// The local day of `now` in `tz`, for the copy's name.
+/// The local day of `now` in `tz`, for the copy's name. A time outside
+/// what jiff can hold (far before year -9999 or after 9999, so a clock
+/// gone wrong) counts as 1970-01-01 UTC, the Unix epoch, so the copy
+/// still gets a name.
 pub fn today(now: std::time::SystemTime, tz: &jiff::tz::TimeZone) -> jiff::civil::Date {
     let at = jiff::Timestamp::try_from(now).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
     tz.to_datetime(at).date()
@@ -448,11 +455,15 @@ pub enum After {
 /// A finished save: the job it was for (or queued) and the file written.
 pub type Saved = Result<(Option<JobId>, PathBuf), CommandError>;
 
+/// What runs a [`SaveWork`]: [`run`], or a test's stand-in.
+type Runner = Arc<dyn Fn(&SharedSession, SaveWork) -> Saved + Send + Sync>;
+
 /// One save at a time on a thread of its own ("flatcraft-save"), never on
 /// the UI thread.
 #[derive(Default)]
 pub struct Saver {
     running: Option<(After, Receiver<Saved>)>,
+    runner: Option<Runner>,
 }
 
 impl std::fmt::Debug for Saver {
@@ -489,6 +500,15 @@ fn run(session: &SharedSession, work: SaveWork) -> Saved {
 }
 
 impl Saver {
+    /// Tests only: runs `f` in place of the engine's save.
+    #[doc(hidden)]
+    pub fn set_runner(
+        &mut self,
+        f: impl Fn(&SharedSession, SaveWork) -> Saved + Send + Sync + 'static,
+    ) {
+        self.runner = Some(Arc::new(f));
+    }
+
     /// True while a save runs or its answer was not taken yet.
     pub fn busy(&self) -> bool {
         self.running.is_some()
@@ -512,15 +532,22 @@ impl Saver {
         let in_place = work.clone();
         let shared = session.clone();
         let repaint = ctx.clone();
+        let runner: Runner = self
+            .runner
+            .clone()
+            .unwrap_or_else(|| Arc::new(|s: &SharedSession, w: SaveWork| run(s, w)));
+        let on_thread = Arc::clone(&runner);
         let spawned = std::thread::Builder::new()
             .name("flatcraft-save".into())
             .spawn(move || {
-                let _ = tx.send(run(&shared, work));
+                let _ = tx.send(on_thread(&shared, work));
                 repaint.request_repaint();
             });
         if spawned.is_err() {
-            // No thread: save here rather than never.
-            let _ = here.send(run(session, in_place));
+            // No thread: save here rather than never, and take the answer
+            // in the next frame.
+            let _ = here.send(runner(session, in_place));
+            ctx.request_repaint();
         }
         self.running = Some((after, rx));
         true

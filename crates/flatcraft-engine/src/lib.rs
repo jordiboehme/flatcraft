@@ -1,6 +1,15 @@
 //! FlatCraft engine: session, preferences and the command registry that the
 //! GUI, the MCP server and tests share.
 
+/// The way to report a bug, as a literal (see [`session::REPORT`]):
+/// usable in `concat!` for a constant text that ends with it.
+#[macro_export]
+macro_rules! report_issue {
+    () => {
+        "Please report it at https://github.com/jordiboehme/flatcraft/issues."
+    };
+}
+
 pub mod auto_group;
 pub mod basic_shape;
 #[cfg(feature = "bench")]

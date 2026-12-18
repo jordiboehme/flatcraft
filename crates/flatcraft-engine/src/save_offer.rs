@@ -384,4 +384,61 @@ mod tests {
         assert!(!include_str!("save_offer.rs").contains('\u{2014}'));
         assert!(!folder_gone(Path::new("/x")).contains('\u{2014}'));
     }
+
+    /// A save refused after its new file was reserved (here the folder is
+    /// swapped for a link before the write's folder opens) leaves no empty
+    /// placeholder behind in the folder it reserved in.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_save_after_the_reservation_leaves_no_placeholder() {
+        let config = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let profiles = flatcraft_device::ProfileStore::load(config.path()).unwrap();
+        std::fs::create_dir_all(config.path().join("output")).unwrap();
+        crate::machines::Machines::seeded(Some(config.path().join("output")))
+            .save(config.path())
+            .unwrap();
+        let prefs = crate::prefs::Preferences::default();
+        let mut s = Session::new(profiles, prefs, false, config.path().to_path_buf());
+        s.execute(
+            "object.import_svg",
+            serde_json::json!({
+                "svg": r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><rect x="2" y="2" width="5" height="5"/></svg>"#,
+                "name": "sq",
+            }),
+            Origin::User,
+        )
+        .unwrap();
+        let doc_id = s.doc().id();
+        let s = Mutex::new(s);
+        let real = elsewhere.path().join("real");
+        let moved = elsewhere.path().join("moved");
+        let other = elsewhere.path().join("other");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let (from, to, link) = (real.clone(), moved.clone(), other.clone());
+        crate::commands::project::tests::set_before_open(move || {
+            std::fs::rename(&from, &to).unwrap();
+            std::os::unix::fs::symlink(&link, &from).unwrap();
+        });
+        let r = crate::unlocked::queue_window_send_saving(
+            &s,
+            doc_id,
+            crate::machines::SEED_PROFILE,
+            None,
+            None,
+            &SaveTarget::NewFile {
+                folder: real.clone(),
+                name: "Tags".into(),
+            },
+        );
+        assert!(moved.is_dir(), "the swap ran after the reservation");
+        assert!(r.is_err(), "{r:?}");
+        let left: Vec<_> = std::fs::read_dir(&moved)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "a placeholder was left: {left:?}");
+        assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
+    }
 }
