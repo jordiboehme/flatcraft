@@ -399,12 +399,12 @@ Do the items in order. Stop at the first surprise and write it down.
 10. A stop in the middle:
     - Start a long job (a grid of many small squares, so the job takes a while). While it cuts, press Stop in FlatCraft.
     - Does the head stop? How many seconds does it keep cutting after the click? How many squares more?
-    - Expected: the plotter may go on for a while, FlatCraft says so and asks for a reset, and the machine shows "needs a reset".
-    - Switch the plotter off and on. Expected: within a few seconds the Machines panel says it saw the plotter go away and come back. The mark stays until you click "I turned it off and on again". Click it.
+    - Expected: the plotter may go on for a while (maybe the whole job: only its touchscreen or the power switch stops the knife), and FlatCraft says so. Every write went out whole, so the machine asks for Eject, not for a switch off and on: the card says "Press Eject on the plotter, then load the mat again. Or switch it off and on." with the button "I pressed Eject".
+    - Press Eject on the plotter, load the mat again and click "I pressed Eject". Expected: the line goes, and the next job starts as usual. Write down where the head was before Eject, and whether Eject moved it home.
     - Also press Stop right after you confirm the start check, before the knife moves. Expected: the job ends as "Stopped" and the machine gets no reset mark, since nothing of the job left. The next job starts as usual.
 11. Unplug in the middle: start the job and pull the cable while it cuts.
-    - Expected: the job fails with the "unplugged or switched off" text, and the machine needs a reset.
-    - Plug in again. Expected: the mark stays, and the Machines panel says it saw the plotter go away and come back. Switch the plotter off and on, click "I turned it off and on again", then send a job. Does it work?
+    - Expected: the job fails with the "unplugged or switched off" text. A write broke off, so the machine needs a reset: the card says so with "I turned it off and on again", and its connection line says "Not connected".
+    - Plug in again. Expected: the mark stays, the card says "Connected" again and that FlatCraft saw the plotter go away and come back, also when the FlatCraft window was in the background or minimized meanwhile. Switch the plotter off and on, click "I turned it off and on again", then send a job. Does it work?
 12. Pause: with a job running, would Pause have been safe? Hold the knife and watch whether the Cameo 2 keeps the rest of the job in its own buffer. This decides if pause is offered for USB later. Do not enable it in the code on this evidence alone.
 13. Write timeout: send a job, then switch the plotter off while it receives (the buffer is full). On macOS a write that timed out is always taken as "maybe partly sent", even with 0 bytes counted. Does the system report a byte count for the aborted write? If it is exact, FlatCraft could say "nothing was sent" more often.
 14. Several plotters: with two Silhouette plotters plugged in, does the "Plotter" choice in Manage machines list both with their serials? Does a plotter without a serial show a number?
@@ -418,8 +418,8 @@ Do the items in order. Stop at the first surprise and write it down.
     - Write down the longest time one write waited, if the byte log or a stopwatch shows it. The write timeout (30 s today) is decided from this item: if a healthy write can take longer, it must grow.
 17. Re-plug only the cable after a stop:
     - Start a job, press Stop in the middle and wait until the plotter is still. Pull the USB cable and plug it in again. Leave the plotter switched on.
-    - Expected: re-plug alone, the mark stays and the button "I turned it off and on again" is offered. The Machines panel says it saw the plotter go away and come back.
-    - To learn what a re-plug leaves in the plotter: click the button without switching the plotter off, then send a small job (one square). Does it cut clean, or does the plotter first do something odd (a part of the old job, a jump, a stuck head)? Write down what you see.
+    - Expected: a clean Stop leaves the Eject mark, not a reset. The re-plug changes nothing: the card still asks for Eject with "I pressed Eject". It says nothing about the plotter going away and coming back: that line belongs to a reset only.
+    - To learn what a re-plug leaves in the plotter: click "I pressed Eject" without pressing Eject, then send a small job (one square). Does it cut clean, or does the plotter first do something odd (a part of the old job, a jump, a stuck head)? Write down what you see.
 
 ### 10.2 Linux
 

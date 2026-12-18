@@ -52,8 +52,7 @@ pub const ONLY_THE_PERSON_PICKS: &str = "Only the person picks a folder for a jo
 pub const NEEDS_FOLDER: &str = "This machine asks where to save each file, and nobody picked a place, so nothing was written. Send it again from the FlatCraft window.";
 
 /// Why a job on a USB plotter cannot be paused.
-pub const PAUSE_WAITS: &str =
-    "FlatCraft cannot pause a USB plotter yet. Use Stop if the knife must halt now.";
+pub const PAUSE_WAITS: &str = "FlatCraft cannot pause a USB plotter yet. To halt the knife now, pause or cancel on the plotter's touchscreen.";
 
 /// Failure of a job whose machine was removed before it ran.
 pub const MACHINE_GONE: &str = "The machine of this job was removed, so nothing was sent.";
@@ -287,6 +286,10 @@ impl Entry {
                 .as_ref()
                 .filter(|j| machines::kind(&j.profile) == MachineKind::Usb)
                 .map(|_| PAUSE_WAITS),
+            usb: self
+                .job
+                .as_ref()
+                .is_some_and(|j| machines::kind(&j.profile) == MachineKind::Usb),
         }
     }
 
@@ -1173,6 +1176,14 @@ impl JobRunner {
         self.lock().jobs.iter().any(|e| e.state.is_active())
     }
 
+    /// The person said the plotter of `machine` is done with the last job
+    /// (the window's "It is done", "I pressed Eject" or "I turned it off
+    /// and on again"): its next check does not ask about an end this
+    /// process did not see ([`check::END_NOT_SEEN`]) again.
+    pub fn end_confirmed_by_person(&self, machine: &MachineId) {
+        self.lock().unconfirmed.remove(machine);
+    }
+
     /// How many jobs are not finished: preparing, queued, waiting, running
     /// or paused.
     pub fn unfinished(&self) -> usize {
@@ -1361,10 +1372,6 @@ impl JobRunner {
             let mut c = check::build(reason, job, &e.machine_name, plotter.connected, i, &before);
             c.blocked = plotter.blocked.clone();
             e.go = false;
-            if i == 0 && plotter.may_be_send_only {
-                // The link may not answer (spec answer 2): the person looks.
-                c.hand_actions.insert(0, check::READY_HEAD_LEFT.to_string());
-            }
             unconfirmed = !folder && g.unconfirmed.contains(&job.machine);
             // What the plotter may still do or hold from the job before
             // comes first, one line: a cancel or a stop before the end asks
@@ -1376,6 +1383,17 @@ impl JobRunner {
                 None if unconfirmed || own_mark => Some(check::END_NOT_SEEN),
                 None => None,
             };
+            if i == 0 && plotter.may_be_send_only {
+                // The link may not answer (spec answer 2): the person looks.
+                // Both first lines name Eject already: the ready line then
+                // leaves its own Eject sentence out.
+                let ready = if first.is_some() {
+                    check::READY_HEAD_LEFT_PLAIN
+                } else {
+                    check::READY_HEAD_LEFT
+                };
+                c.hand_actions.insert(0, ready.to_string());
+            }
             if let Some(line) = first {
                 c.hand_actions.insert(0, line.to_string());
             }

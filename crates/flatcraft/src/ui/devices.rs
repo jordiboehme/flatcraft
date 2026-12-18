@@ -114,6 +114,9 @@ pub fn not_connected_here() -> String {
 
 /// The card of a plotter that is connected.
 pub const CONNECTED_CARD: &str = "The plotter is plugged in and switched on, and FlatCraft sees it on USB. A job sent now goes down the cable.";
+/// The card of a plotter that is connected and carries a mark (a switch
+/// off and on, or Eject): the next job waits for it.
+pub const CONNECTED_MARKED_CARD: &str = "The plotter is plugged in and switched on, and FlatCraft sees it on USB. Before the next job goes down the cable, do what the line below asks.";
 
 /// The button that clears the reset mark of a plotter. Only the person's
 /// click clears a mark: FlatCraft cannot tell a switch off and on from a
@@ -140,7 +143,28 @@ pub const BACK_AGAIN: &str =
     "FlatCraft saw the plotter go away and come back. If you switched it off and on, say so below.";
 
 /// The line the Stop question adds for a plotter over USB.
-pub const STOP_PLOTTER: &str = "The plotter may still cut for a moment.";
+pub const STOP_PLOTTER: &str = "The plotter cuts on until its buffer is empty, maybe the whole job. Only its touchscreen or its power switch stops the knife.";
+
+/// The line of a machine with an Eject mark: a job was cancelled or
+/// stopped before its end, so the head is not at home.
+pub const EJECT_TEXT: &str =
+    "Press Eject on the plotter, then load the mat again. Or switch it off and on.";
+/// The button that clears the Eject mark of a plotter. Only the person's
+/// click clears it.
+pub const EJECT_BUTTON: &str = "I pressed Eject";
+/// The card of [`EJECT_BUTTON`].
+pub const EJECT_HINT: &str = "The last job was cancelled or stopped before its end, so the head stopped where the job ended, not at home. Eject on the plotter sends the head home and lets the mat out. Load the mat again, then click this. Switching the plotter off and on works too. Back to the start, like Marty McFly in 1985.";
+/// The line of a machine with the Eject mark "end not seen".
+pub const END_NOT_SEEN_TEXT: &str =
+    "FlatCraft did not see the end of the last job here. Is it done?";
+/// The button that clears the Eject mark "end not seen".
+pub const END_SEEN_BUTTON: &str = "It is done";
+/// The card of [`END_SEEN_BUTTON`].
+pub const END_SEEN_HINT: &str = "Click this once the plotter has stopped and you did not cancel the job on it. FlatCraft could not ask the plotter whether it finished, so it asks you. If you cancelled the job on the plotter, press Eject on the plotter first and load the mat again.";
+/// A click on [`EJECT_BUTTON`] or [`END_SEEN_BUTTON`] that could not be
+/// stored.
+pub const EJECT_NOT_STORED: &str =
+    "FlatCraft could not store that, so it still asks before the next job";
 
 /// Every text of this module and of the USB parts of the window, for the
 /// tests of the wording.
@@ -173,6 +197,33 @@ pub fn texts() -> Vec<String> {
         SENDING_ELSEWHERE_CARD.into(),
         BACK_AGAIN.into(),
         STOP_PLOTTER.into(),
+        CONNECTED_MARKED_CARD.into(),
+        EJECT_TEXT.into(),
+        EJECT_BUTTON.into(),
+        EJECT_HINT.into(),
+        END_NOT_SEEN_TEXT.into(),
+        END_SEEN_BUTTON.into(),
+        END_SEEN_HINT.into(),
+        EJECT_NOT_STORED.into(),
+        super::machines_panel::SENT_ALL.into(),
+        super::machines_panel::sent_line(0.45),
+        super::machines_panel::SOON.into(),
+        super::machines_panel::cut_left(30.0),
+        super::machines_panel::cut_left(200.0),
+        super::machines_panel::cut_left(7.0 * 3600.0),
+        super::machines_panel::cut_left(28_200.0),
+        super::machines_panel::PAUSED_ON_PLOTTER.into(),
+        super::machines_panel::WATCH_CARD.into(),
+        super::machines_panel::STOP_USB_HINT.into(),
+        super::jobs_window::CANCELLED_AT_PLOTTER.into(),
+        super::jobs_window::CANCELLED_CARD.into(),
+        super::QUIT_WATCH_LINE.into(),
+        super::QUIT_WATCH_HINT.into(),
+        super::quit_watch_jobs_line(2),
+        flatcraft_engine::cutlog::CANCELLED_NOT_RATED.into(),
+        flatcraft_engine::jobs::check::END_NOT_SEEN.into(),
+        flatcraft_engine::jobs::check::EJECT_FIRST.into(),
+        flatcraft_engine::jobs::check::READY_HEAD_LEFT_PLAIN.into(),
         super::machines_panel::PAUSE_HINT.into(),
         super::machines_panel::connected(None),
         super::machines_panel::connected(Some("2 days ago")),
@@ -226,14 +277,15 @@ pub struct DevicePoll {
     pub(crate) soon: bool,
     /// Manage machines was open at the last frame.
     manage_open: bool,
-    /// The machines with a mark (reset or Eject) whose job is being sent now
-    /// (`JobRunner::sending_on`): the mark is the job's own, so no view
-    /// says they need a reset (`machines_panel::shows_reset`).
+    /// The machines with a mark (reset or Eject) whose job is being sent
+    /// now (`JobRunner::sending_on`): the mark is the job's own, so no
+    /// view shows it (`machines_panel::shown_mark`).
     pub sending: HashSet<MachineId>,
     /// The machines with a mark (reset or Eject) whose job another
-    /// FlatCraft process (a second window, or the server an agent runs) is
-    /// sending now: it holds their sending lock (`flatcraft_engine::locks`).
-    /// The mark is that job's own, so no view offers a reset for them.
+    /// FlatCraft process (a second window, or the server an agent runs)
+    /// is sending now: it holds their sending lock
+    /// (`flatcraft_engine::locks`). The mark is that job's own, so no view
+    /// offers to clear it.
     pub elsewhere: HashSet<MachineId>,
     /// When [`DevicePoll::elsewhere`] was asked last, by the window's
     /// clock, and for which marked machines: it is asked again after
@@ -373,6 +425,21 @@ impl super::FlatCraftApp {
         super::lock(&self.session).take_device_listing(listing);
     }
 
+    /// "I pressed Eject" or "It is done": clears the Eject mark of machine
+    /// `id`, in the file and in the session. The power-cycle mark stays,
+    /// and so does the watch for a switch off and on. The person's click
+    /// only, never an agent's (an agent confirms Eject through the start
+    /// check, when allowed). A mark that could not be cleared in the file
+    /// stays shown.
+    ///
+    /// Nothing changes while a job of the machine is being sent, here or
+    /// by another FlatCraft process: the mark is then the job's own (its
+    /// watch saves "end not seen" before it watches). The guards are
+    /// those of [`Self::clear_reset_mark`], asked inside the write.
+    pub fn clear_eject_mark(&mut self, id: &MachineId) {
+        self.clear_mark(id, false);
+    }
+
     /// "I turned it off and on again": clears the reset mark of machine `id`
     /// and its Eject mark (a power cycle also homes the head), in the file
     /// and in the session, and stops watching its plotter. The
@@ -390,7 +457,14 @@ impl super::FlatCraftApp {
     /// leaves it. (Lock order: session, the machines write, the runner.
     /// The runner never holds its own lock while it writes the machines.)
     pub fn clear_reset_mark(&mut self, id: &MachineId) {
-        let (busy, failed) = {
+        self.clear_mark(id, true);
+    }
+
+    /// Clears the Eject mark of machine `id`, and with `reset` its reset
+    /// mark too (and stops watching its plotter), unless a job of the
+    /// machine is being sent ([`Self::clear_reset_mark`]).
+    fn clear_mark(&mut self, id: &MachineId, reset: bool) {
+        let (busy, failed, runner) = {
             let mut s = super::lock(&self.session);
             let dir = s.config_dir.clone();
             let runner = std::sync::Arc::clone(&s.jobs);
@@ -407,24 +481,26 @@ impl super::FlatCraftApp {
                     } else if let Some(m) = all.list.iter_mut().find(|m| &m.id == id) {
                         // A power cycle also sends the head home: the
                         // Eject mark goes too (`Machines::clear_reset`).
-                        m.needs_reset = false;
+                        if reset {
+                            m.needs_reset = false;
+                        }
                         m.eject = None;
                     }
                 });
             match written {
                 Ok(()) => {
                     s.machines = fresh;
-                    if busy.is_none() {
+                    if busy.is_none() && reset {
                         flatcraft_engine::devices::lock(&s.devices).unwatch(id);
                     }
-                    (busy, None)
+                    (busy, None, runner)
                 }
                 Err(e) => {
                     // As saved: a clear that was not written is not done.
                     if let Ok(now) = flatcraft_engine::machines::Machines::read(&dir) {
                         s.machines = now;
                     }
-                    (busy, Some(e.to_string()))
+                    (busy, Some(e.to_string()), runner)
                 }
             }
         };
@@ -432,10 +508,20 @@ impl super::FlatCraftApp {
             self.toast(super::Toast::info(why));
             return;
         }
+        // The person's word also counts for an end this process did not
+        // see: the next start check does not ask it again.
+        if failed.is_none() {
+            runner.end_confirmed_by_person(id);
+        }
         if let Some(e) = failed {
-            self.toast(super::Toast::error(format!(
-                "FlatCraft could not store that the plotter was switched off and on, so it still waits for a reset: {e}"
-            )));
+            let text = if reset {
+                format!(
+                    "FlatCraft could not store that the plotter was switched off and on, so it still waits for a reset: {e}"
+                )
+            } else {
+                format!("{EJECT_NOT_STORED}: {e}")
+            };
+            self.toast(super::Toast::error(text));
         }
     }
 }

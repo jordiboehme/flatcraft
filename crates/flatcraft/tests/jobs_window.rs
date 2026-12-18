@@ -1121,3 +1121,37 @@ fn the_state_card_lists_the_steps() {
     );
     assert_eq!(jw::steps_text(&steps[..1]), None);
 }
+
+#[test]
+fn a_job_cancelled_on_the_plotter_says_so_and_cannot_be_rated() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = plain_window(&dir, |a| a);
+    let e = entry(
+        "c1",
+        "Cancelled star",
+        Target::Usb,
+        JobEnd::CancelledAtPlotter,
+        "2026-11-03T10:00:00Z",
+    );
+    log(&dir, &e);
+    assert!(!outcome::can_rate(&e));
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    assert!(shown(&h, jw::CANCELLED_AT_PLOTTER));
+    assert_eq!(jw::CANCELLED_AT_PLOTTER, "Cancelled on the plotter");
+    assert!(in_window(&h, Some(Role::Button), jw::RATE).is_empty());
+    // The rating cell says why.
+    in_window(&h, None, jw::NOT_RATED)[0].hover();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(cutlog::CANCELLED_NOT_RATED)
+            .next()
+            .is_some(),
+        "the card says why"
+    );
+    // It did not finish: Failed lists it, Done does not.
+    chip(&mut h, jw::DONE);
+    assert!(!shown(&h, jw::CANCELLED_AT_PLOTTER));
+    chip(&mut h, jw::FAILED);
+    assert!(shown(&h, jw::CANCELLED_AT_PLOTTER));
+}

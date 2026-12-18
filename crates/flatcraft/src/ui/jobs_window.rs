@@ -27,7 +27,7 @@ use std::sync::Arc;
 use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, Target};
 use flatcraft_engine::jobs::JobId;
-use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
+use flatcraft_engine::jobs::state::{CheckReason, JobPhase, JobState, JobView, StepState};
 use flatcraft_engine::machines::{self, MachineId, MachineKind};
 
 use super::groups::card;
@@ -54,8 +54,7 @@ const RUNNING_HINT: &str =
 pub const DONE: &str = "Done";
 const DONE_HINT: &str = "Shows the jobs that went through to the end.";
 pub const FAILED: &str = "Failed";
-const FAILED_HINT: &str =
-    "Shows the jobs that did not finish: a send that failed, or a job you stopped.";
+const FAILED_HINT: &str = "Shows the jobs that did not finish: a send that failed, a job you stopped, or one cancelled on the plotter.";
 /// The column heads.
 pub const COL_JOB: &str = "Job";
 pub const COL_MACHINE: &str = "Machine";
@@ -73,6 +72,10 @@ const SHOW_HINT: &str = "Opens the folder of the file this job wrote, with the f
 /// The When of a job that is going on.
 pub const NOW: &str = "Now";
 const STOPPED: &str = "Stopped";
+/// The state of a job cancelled on the plotter's touchscreen.
+pub const CANCELLED_AT_PLOTTER: &str = "Cancelled on the plotter";
+/// The card of [`CANCELLED_AT_PLOTTER`].
+pub const CANCELLED_CARD: &str = "Someone cancelled this job on the plotter's touchscreen after FlatCraft sent all of it. The steps after it were not sent. There is no finished cut, so it cannot be rated.";
 /// The card of a logged job whose line does not say how it ended.
 pub const NO_END: &str = "The cut log does not say how this job ended, so FlatCraft counts it as not finished. Send it again if you need it.";
 const NO_JOBS: &str = "No jobs yet. Send one from Cut, and it shows up here.";
@@ -169,7 +172,9 @@ impl Filter {
             Filter::All => true,
             Filter::Running => *end == End::Active,
             Filter::Done => *end == End::Done,
-            Filter::Failed => matches!(end, End::Failed(_) | End::Stopped),
+            Filter::Failed => {
+                matches!(end, End::Failed(_) | End::Stopped | End::CancelledAtPlotter)
+            }
         }
     }
 }
@@ -182,6 +187,8 @@ enum End {
     Done,
     Failed(String),
     Stopped,
+    /// Cancelled on the plotter's touchscreen: never rated.
+    CancelledAtPlotter,
 }
 
 /// What a row is about.
@@ -340,8 +347,12 @@ fn rate_of(e: &CutEntry) -> Option<String> {
 
 /// Why a done cut of `e` is not rated, for its rating cell: a test
 /// machine job, a calibration or a pen drawing
-/// ([`outcome::why_not_rated`]).
+/// ([`outcome::why_not_rated`]); and a job cancelled on the plotter, which
+/// is never rated ([`cutlog::CANCELLED_NOT_RATED`]).
 fn not_rated(e: &CutEntry) -> Option<&'static str> {
+    if e.end == Some(JobEnd::CancelledAtPlotter) {
+        return Some(cutlog::CANCELLED_NOT_RATED);
+    }
     if e.rating.is_some() || e.end != Some(JobEnd::Done) {
         return None;
     }
@@ -352,8 +363,8 @@ fn entry_row(e: &CutEntry, config_dir: &std::path::Path) -> Row {
     let end = match &e.end {
         Some(JobEnd::Done) => End::Done,
         Some(JobEnd::Failed { reason }) => End::Failed(reason.clone()),
-        // Shown as stopped until the jobs list gets its own word for it.
-        Some(JobEnd::Stopped | JobEnd::CancelledAtPlotter) => End::Stopped,
+        Some(JobEnd::Stopped) => End::Stopped,
+        Some(JobEnd::CancelledAtPlotter) => End::CancelledAtPlotter,
         None => End::Failed(NO_END.to_string()),
     };
     let file = match (&end, &e.target) {
@@ -379,11 +390,11 @@ fn job_row(j: JobView) -> Row {
     let end = match &j.state {
         JobState::Done => End::Done,
         JobState::Failed(why) => End::Failed(why.clone()),
-        // Shown like a stop until the list gives a cancel on the plotter its
-        // own look.
-        JobState::Stopped | JobState::CancelledAtPlotter | JobState::Cancelled => End::Stopped,
+        JobState::Stopped | JobState::Cancelled => End::Stopped,
+        JobState::CancelledAtPlotter => End::CancelledAtPlotter,
         _ => End::Active,
     };
+    let not_rated = (end == End::CancelledAtPlotter).then_some(cutlog::CANCELLED_NOT_RATED);
     let file = (end == End::Done)
         .then(|| j.files.first().cloned())
         .flatten();
@@ -396,7 +407,7 @@ fn job_row(j: JobView) -> Row {
         file,
         rating: None,
         rate: None,
-        not_rated: None,
+        not_rated,
         thumb: Thumb::Png(Arc::clone(&j.thumbnail)),
         live: j.state.is_active().then_some(j),
     }
@@ -497,6 +508,18 @@ fn live_state(j: &JobView) -> (String, bool) {
         }
     };
     match &j.state {
+        // A plotter over USB: what goes down the cable, then what the
+        // plotter does with it.
+        JobState::Running {
+            step,
+            progress,
+            left_s,
+            phase,
+        } if j.usb => match phase {
+            JobPhase::Sending => (format!("Sending {}", at(*step, *progress)), false),
+            JobPhase::Cutting => (machines_panel::cut_left(*left_s), false),
+            JobPhase::PausedOnPlotter => (machines_panel::PAUSED_ON_PLOTTER.to_string(), true),
+        },
         JobState::Running { step, progress, .. } => {
             (format!("Cutting {}", at(*step, *progress)), false)
         }
@@ -627,6 +650,10 @@ fn row_ui(
             }
             (None, End::Stopped) => {
                 text(ui, RichText::new(STOPPED).color(t.text_dim));
+            }
+            (None, End::CancelledAtPlotter) => {
+                let r = text(ui, RichText::new(CANCELLED_AT_PLOTTER).color(t.text_dim));
+                card(&r, CANCELLED_AT_PLOTTER, CANCELLED_CARD, None, false);
             }
             (None, _) => {
                 text(ui, RichText::new(DONE).color(t.text));

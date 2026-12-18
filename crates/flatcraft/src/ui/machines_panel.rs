@@ -16,8 +16,11 @@
 //! says whether it is connected (by the window's last poll, see
 //! [`super::devices`]), an untested model says "Untested", and one that
 //! needs a reset says so under the connection line and offers "I turned it
-//! off and on again" (never while its job is being sent: that job saves a
-//! mark of its own, see [`shows_reset`]).
+//! off and on again"; one with an Eject mark asks for Eject ("I pressed
+//! Eject") or whether the last job is done ("It is done"). Never while its
+//! job is being sent: that job saves a mark of its own, see
+//! [`shown_mark`]. A job to a plotter over USB shows what was sent and
+//! what the plotter cuts apart ([`sent_line`], [`cut_left`]).
 //!
 //! The jobs are read from the runner only when it changed
 //! ([`JobRunner::revision`]); a job that ended makes the window read
@@ -34,8 +37,10 @@ use egui::{RichText, Ui};
 use flatcraft_device::Protocol;
 use flatcraft_device::profile::ExportFile;
 use flatcraft_engine::jobs::JobId;
-use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
-use flatcraft_engine::machines::{self, Machine, MachineId, MachineKind, MarkKind, SaveTo};
+use flatcraft_engine::jobs::state::{CheckReason, JobPhase, JobState, JobView, StepState};
+use flatcraft_engine::machines::{
+    self, EjectReason, Machine, MachineId, MachineKind, MarkKind, SaveTo,
+};
 
 use super::dialog::{Answer, Dialog, Kind};
 use super::groups::card;
@@ -60,11 +65,13 @@ const MANAGE_HINT: &str = super::manage_machines::OPEN_HINT;
 const ALL_JOBS_HINT: &str = "Opens the list of every job, also the ones that ended before this start of FlatCraft, with their files and ratings.";
 pub const PAUSE: &str = "Pause";
 /// The card of Pause.
-pub const PAUSE_HINT: &str = "Pause stops sending. The plotter still finishes what it already has, so the knife may move a little longer.";
+pub const PAUSE_HINT: &str = "Pause stops sending. The plotter still cuts what it already has, and that can be the whole job.";
 pub const RESUME: &str = "Resume";
 const RESUME_HINT: &str = "Goes on with the paused job. On a machine with a knife, the start check comes first, since the mat may have been touched.";
 pub const STOP: &str = "Stop";
 const STOP_HINT: &str = "Ends this job here. FlatCraft asks first. The steps that did not run are dropped, and the cut stays unfinished.";
+/// The card of Stop on a job to a plotter over USB: what Stop reaches.
+pub const STOP_USB_HINT: &str = "Stop ends the sending. What the plotter already holds is cut unless you cancel on its touchscreen. Only the touchscreen or the power switch stops the knife.";
 pub const CANCEL: &str = "Cancel";
 const CANCEL_HINT: &str =
     "Takes this job out of the queue. Nothing of it was sent, so nothing is lost on the mat.";
@@ -145,6 +152,51 @@ pub fn step_line(step: usize, count: usize, progress: f64) -> String {
 
 pub(crate) fn percent(progress: f64) -> String {
     format!("{:.0}%", (progress.clamp(0.0, 1.0) * 100.0).floor())
+}
+
+/// The first word of the sent line of a job to a plotter over USB.
+pub const SENT: &str = "Sent";
+/// The sent line once the plotter has every byte of the step.
+pub const SENT_ALL: &str = "Sent: the plotter has the whole job";
+/// The cutting line of a job past its estimate.
+pub const SOON: &str = "Cutting, should be done soon";
+/// The line of a job paused on the plotter's touchscreen while FlatCraft
+/// watches it cut.
+pub const PAUSED_ON_PLOTTER: &str = "Paused on the plotter. Go on or cancel on its touchscreen.";
+/// The card of the sent and cutting lines.
+pub const WATCH_CARD: &str = "Sent counts the bytes that went down the cable. Cutting is what the plotter does with them: it has a buffer and cuts on after the last byte. FlatCraft keeps asking it until it says it is done. The time left is a guess from the paths and the speed, like a GPS arrival time.";
+
+/// The sent line of a job to a plotter over USB: "Sent 45%", or
+/// [`SENT_ALL`] once every byte went out.
+pub fn sent_line(progress: f64) -> String {
+    if progress >= 1.0 {
+        SENT_ALL.to_string()
+    } else {
+        format!("{SENT} {}", percent(progress))
+    }
+}
+
+/// The cutting line of a job to a plotter over USB with `seconds` left
+/// by the estimate: [`SOON`] at 0.
+pub fn cut_left(seconds: f64) -> String {
+    if seconds <= 0.0 {
+        return SOON.to_string();
+    }
+    if seconds < 60.0 {
+        return "Cutting, less than a minute left (estimate)".to_string();
+    }
+    let minutes = (seconds / 60.0).ceil() as u64;
+    if minutes < 60 {
+        format!("Cutting, about {minutes} min left (estimate)")
+    } else if minutes.is_multiple_of(60) {
+        format!("Cutting, about {} h left (estimate)", minutes / 60)
+    } else {
+        format!(
+            "Cutting, about {} h {} min left (estimate)",
+            minutes / 60,
+            minutes % 60
+        )
+    }
 }
 
 /// The time left of a running job, rounded up to minutes.
@@ -269,6 +321,8 @@ enum Do {
     AllJobs,
     /// "I turned it off and on again" for this machine.
     Reset(MachineId),
+    /// "I pressed Eject" or "It is done" for this machine.
+    Eject(MachineId),
 }
 
 /// What a button of a job asks for.
@@ -500,7 +554,7 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
         let mark = plug.and(shown_mark(m, sending, elsewhere));
         let reset = mark == Some(MarkKind::PowerCycle);
         let (meta, meta_card) = match plug {
-            Some(plug) => usb_meta(m, plug, now),
+            Some(plug) => usb_meta(m, plug, now, mark.is_some()),
             None => (meta(m, kind, &profile, &s.materials.data, now), None),
         };
         out.push(Card {
@@ -577,11 +631,14 @@ pub(crate) fn status_of(active: &[JobView], idle: Status) -> Status {
 /// The meta line of a plotter over USB with the plug `plug`, and the card
 /// of the line: whether it is connected (and when it was used last), that
 /// another FlatCraft sends to it, or that several of its model are
-/// connected. A mark has a line of its own ([`Card::mark`]).
+/// connected. A mark has a line of its own ([`Card::mark`]); `marked`
+/// says one is shown, so the card of "Connected" does not promise that a
+/// job goes down the cable now.
 fn usb_meta(
     m: &Machine,
     plug: Plug,
     now: std::time::SystemTime,
+    marked: bool,
 ) -> (String, Option<(&'static str, String)>) {
     use flatcraft_engine::jobs::usb::{SENDING_ELSEWHERE, SEVERAL};
     let last = m.remembered.last_used.as_deref().and_then(|w| ago(w, now));
@@ -599,7 +656,15 @@ fn usb_meta(
         ),
         Plug::Connected => (
             connected(last.as_deref()),
-            Some(("Connected", super::devices::CONNECTED_CARD.to_string())),
+            Some((
+                "Connected",
+                if marked {
+                    super::devices::CONNECTED_MARKED_CARD
+                } else {
+                    super::devices::CONNECTED_CARD
+                }
+                .to_string(),
+            )),
         ),
         Plug::NotConnected => (
             not_connected(last.as_deref()),
@@ -619,7 +684,7 @@ fn meta(
     now: std::time::SystemTime,
 ) -> String {
     match kind {
-        MachineKind::Usb => usb_meta(m, Plug::NotConnected, now).0,
+        MachineKind::Usb => usb_meta(m, Plug::NotConnected, now, false).0,
         MachineKind::File | MachineKind::Export => match &m.saving() {
             SaveTo::Ask => "Asks where to save each file".to_string(),
             SaveTo::Remember(None) => "Asks where to save at the first send".to_string(),
@@ -743,6 +808,14 @@ fn current(
             step,
             progress,
             left_s,
+            phase,
+        } if j.usb => {
+            watch_lines(ui, t, *step, count, *progress, *left_s, *phase);
+        }
+        JobState::Running {
+            step,
+            progress,
+            left_s,
             ..
         } => {
             ui.horizontal(|ui| {
@@ -787,6 +860,42 @@ fn current(
     }
 }
 
+/// The two lines of a running job to a plotter over USB: what was sent
+/// ("Sent 45%", or [`SENT_ALL`]) and what the plotter does (the time left
+/// by the estimate, or [`PAUSED_ON_PLOTTER`]), both with
+/// [`WATCH_CARD`].
+fn watch_lines(
+    ui: &mut Ui,
+    t: &Tokens,
+    step: usize,
+    count: usize,
+    progress: f64,
+    left_s: f64,
+    phase: JobPhase,
+) {
+    let sent = if count > 1 {
+        format!(
+            "step {} of {count} \u{b7} {}",
+            step + 1,
+            sent_line(progress)
+        )
+    } else {
+        sent_line(progress)
+    };
+    let (cut, ink) = match phase {
+        JobPhase::PausedOnPlotter => (PAUSED_ON_PLOTTER.to_string(), t.warn_text),
+        JobPhase::Sending | JobPhase::Cutting => (cut_left(left_s), t.text_dim),
+    };
+    for (line, color) in [(sent, t.text), (cut, ink)] {
+        let r = ui.add(
+            egui::Label::new(RichText::new(&line).color(color))
+                .wrap()
+                .sense(egui::Sense::hover()),
+        );
+        card(&r, &line, WATCH_CARD, None, false);
+    }
+}
+
 /// The buttons of a job that is not finished, in a row: Pause or Resume
 /// and Stop while it runs; the way back to a wait (the start check, the
 /// next step's check, the folder picker) with Stop or Cancel; Cancel
@@ -795,12 +904,14 @@ fn current(
 pub(crate) fn job_buttons(ui: &mut Ui, j: &JobView) -> Vec<JobAsk> {
     let mut out = Vec::new();
     let mut ask = |verb| out.push(JobAsk::new(verb, j));
+    // Stop cannot halt a plotter over USB: its card says what it reaches.
+    let stop_hint = if j.usb { STOP_USB_HINT } else { STOP_HINT };
     ui.horizontal(|ui| match &j.state {
         JobState::Running { .. } => {
             if button(ui, PAUSE, PAUSE_HINT, j.pause_refused) {
                 ask(JobVerb::Pause);
             }
-            if button(ui, STOP, STOP_HINT, None) {
+            if button(ui, STOP, stop_hint, None) {
                 ask(JobVerb::Stop);
             }
         }
@@ -808,7 +919,7 @@ pub(crate) fn job_buttons(ui: &mut Ui, j: &JobView) -> Vec<JobAsk> {
             if button(ui, RESUME, RESUME_HINT, None) {
                 ask(JobVerb::Resume);
             }
-            if button(ui, STOP, STOP_HINT, None) {
+            if button(ui, STOP, stop_hint, None) {
                 ask(JobVerb::Stop);
             }
         }
@@ -841,7 +952,7 @@ pub(crate) fn job_buttons(ui: &mut Ui, j: &JobView) -> Vec<JobAsk> {
                 }
             }
             if ran(j) {
-                if button(ui, STOP, STOP_HINT, None) {
+                if button(ui, STOP, stop_hint, None) {
                     ask(JobVerb::Stop);
                 }
             } else if button(ui, CANCEL, CANCEL_HINT, None) {
@@ -922,6 +1033,50 @@ pub(crate) fn untested(ui: &mut Ui, t: &Tokens) {
     );
 }
 
+/// The line of a card's mark and its button: a switch off and on
+/// ([`MarkKind::PowerCycle`], with what FlatCraft saw of the plotter), an
+/// end nobody saw ("It is done"), or Eject after a cancel or a stop.
+fn mark_lines(ui: &mut Ui, t: &Tokens, c: &Card, out: &mut Vec<Do>) {
+    use super::devices as d;
+    let (line, title, label, hint, act) = match c.mark {
+        None => return,
+        Some(MarkKind::PowerCycle) => (
+            flatcraft_engine::jobs::usb::NEEDS_RESET,
+            "Needs a reset",
+            d::RESET_BUTTON,
+            d::RESET_HINT,
+            Do::Reset(c.id.clone()),
+        ),
+        Some(MarkKind::Eject(EjectReason::EndNotSeen)) => (
+            d::END_NOT_SEEN_TEXT,
+            "Is it done?",
+            d::END_SEEN_BUTTON,
+            d::END_SEEN_HINT,
+            Do::Eject(c.id.clone()),
+        ),
+        Some(MarkKind::Eject(_)) => (
+            d::EJECT_TEXT,
+            "Eject first",
+            d::EJECT_BUTTON,
+            d::EJECT_HINT,
+            Do::Eject(c.id.clone()),
+        ),
+    };
+    // The line's card says what the button below it does.
+    let r = ui.add(
+        egui::Label::new(RichText::new(line).color(t.warn_text))
+            .wrap()
+            .sense(egui::Sense::hover()),
+    );
+    card(&r, title, hint, None, false);
+    if c.back_again {
+        ui.add(egui::Label::new(RichText::new(d::BACK_AGAIN).color(t.text_dim)).wrap());
+    }
+    if button(ui, label, hint, None) {
+        out.push(act);
+    }
+}
+
 /// One machine's card.
 fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, out: &mut Vec<Do>) {
     let dim = c.status == Status::NotConnected;
@@ -960,31 +1115,7 @@ fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, ou
             if let Some((title, text)) = &c.meta_card {
                 card(&meta, title, text, None, false);
             }
-            let reset = c.mark == Some(MarkKind::PowerCycle);
-            if reset {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(flatcraft_engine::jobs::usb::NEEDS_RESET).color(t.warn_text),
-                    )
-                    .wrap(),
-                );
-            }
-            if c.back_again {
-                ui.add(
-                    egui::Label::new(RichText::new(super::devices::BACK_AGAIN).color(t.text_dim))
-                        .wrap(),
-                );
-            }
-            if reset
-                && button(
-                    ui,
-                    super::devices::RESET_BUTTON,
-                    super::devices::RESET_HINT,
-                    None,
-                )
-            {
-                out.push(Do::Reset(c.id.clone()));
-            }
+            mark_lines(ui, t, c, out);
             match c.jobs.split_first() {
                 Some((head, rest)) => {
                     let tex = panel.thumb(ui.ctx(), head);
@@ -1183,6 +1314,7 @@ impl FlatCraftApp {
                     self.ui.jobs.show();
                 }
                 Do::Reset(id) => self.clear_reset_mark(&id),
+                Do::Eject(id) => self.clear_eject_mark(&id),
             }
         }
         ctx.request_repaint();

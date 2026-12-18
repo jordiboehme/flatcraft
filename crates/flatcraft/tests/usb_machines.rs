@@ -166,6 +166,27 @@ fn card_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
     h.query_all_by_label_contains(text).count() > before
 }
 
+/// The labels that start with `start` (a "Connected, ..." line is not a
+/// "Not connected, ..." one, whatever the case).
+fn lines_starting(h: &AppHarness, start: &str) -> Vec<String> {
+    h.root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() != Role::TextRun)
+        .filter_map(|n| {
+            let a = n.accesskit_node();
+            a.label().or_else(|| a.value())
+        })
+        .filter(|l| l.starts_with(start))
+        .collect()
+}
+
+/// The one connection line that starts with `start`.
+fn connection_line(h: &AppHarness, start: &str) -> String {
+    let lines = lines_starting(h, start);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    lines[0].clone()
+}
+
 /// Steps frames until `done` holds; fails after 10 s.
 fn step_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> bool) {
     let start = Instant::now();
@@ -682,7 +703,14 @@ fn a_machine_without_its_preset_can_be_reset_in_manage_machines() {
 fn pause_and_stop_say_the_plotter_may_go_on() {
     assert_eq!(
         panel::PAUSE_HINT,
-        "Pause stops sending. The plotter still finishes what it already has, so the knife may move a little longer."
+        "Pause stops sending. The plotter still cuts what it already has, and that can be the whole job."
+    );
+    // Pause is dimmed on USB, and its card points at the plotter, not at
+    // Stop: Stop does not halt the knife there.
+    assert!(
+        flatcraft_engine::jobs::runner::PAUSE_WAITS.contains("touchscreen"),
+        "{}",
+        flatcraft_engine::jobs::runner::PAUSE_WAITS
     );
     let (_dir, s, mut h, _machine, id, go) = held_usb_job();
     open_panel(&mut h);
@@ -694,13 +722,14 @@ fn pause_and_stop_say_the_plotter_may_go_on() {
         flatcraft_engine::jobs::runner::PAUSE_WAITS
     ));
     assert!(card_says(&mut h, panel::PAUSE, panel::PAUSE_HINT));
-    // Stop asks first, and says the plotter may go on for a moment.
+    // Stop asks first, and says the plotter may cut on, maybe the whole
+    // job.
     h.get_by_role_and_label(Role::Button, panel::STOP).click();
     h.run_plan();
     h.get_by_label(usb_ui::STOP_PLOTTER);
     assert_eq!(
         usb_ui::STOP_PLOTTER,
-        "The plotter may still cut for a moment."
+        "The plotter cuts on until its buffer is empty, maybe the whole job. Only its touchscreen or its power switch stops the knife."
     );
     h.get_by_role_and_label(Role::Button, panel::KEEP_GOING)
         .click();
@@ -741,6 +770,11 @@ fn the_start_check_asks_if_the_plotter_stopped() {
     h.run_plan();
     h.get_by_label_contains(flatcraft_engine::jobs::check::END_NOT_SEEN);
     runner(&s).cancel(second);
+    // The Machines panel asks the same, with its own button.
+    app_mut(&mut h).ui.start_check.open = None;
+    open_panel(&mut h);
+    h.get_by_label(usb_ui::END_NOT_SEEN_TEXT);
+    h.get_by_role_and_label(Role::Button, usb_ui::END_SEEN_BUTTON);
 }
 
 #[test]
@@ -1227,8 +1261,8 @@ fn a_broken_send_card_says_not_connected_and_back_again() {
     assert!(stored_one(dir.path(), &ids[0]).needs_reset, "the mark");
     // The meta line is the connection line ("..., last used ..." after
     // the job); the mark has a line of its own.
-    let connected = |h: &AppHarness| h.query_all_by_label_contains("Connected, ").count();
-    let not_connected = |h: &AppHarness| h.query_all_by_label_contains("Not connected, ").count();
+    let connected = |h: &AppHarness| lines_starting(h, "Connected, ").len();
+    let not_connected = |h: &AppHarness| lines_starting(h, "Not connected, ").len();
     next_poll(&mut h, &clock);
     h.get_by_label(NEEDS_RESET);
     h.get_by_role_and_label(Role::Button, usb_ui::RESET_BUTTON);
@@ -1293,4 +1327,495 @@ fn the_reset_button_clears_an_eject_mark_too() {
     h.run_plan();
     assert!(h.query_all_by_label(NEEDS_RESET).next().is_none());
     assert!(h.query_by_label(usb_ui::RESET_BUTTON).is_none());
+}
+
+// ---------------------------------------------------------------- the watch after H, the Eject card
+
+/// A session whose Cameo 2 machine "Cameo" (serial SER1) answers its
+/// status questions with `script`, with a square on the mat and a window
+/// that polls the bus. The watch does not sleep between its questions.
+fn scripted_usb(
+    script: &[&str],
+) -> (
+    tempfile::TempDir,
+    Arc<FakeFinder>,
+    SharedSession,
+    AppHarness,
+    Clock,
+    MachineId,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let bus = Arc::new(FakeFinder::new(vec![(
+        plotter(CAMEO_2, Some("SER1"), "usb-1"),
+        script.iter().map(|a| FakeEvent::status(a)).collect(),
+    )]));
+    let (s, ids) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", Some("SER1"))]);
+    s.lock().unwrap().set_usb_sleep(Arc::new(|_| {}));
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    import_square(&s);
+    let (h, clock) = window(&dir, &s);
+    (dir, bus, s, h, clock, ids[0].clone())
+}
+
+/// Holds every write to the plotter until the test lets it go: `inside`
+/// gets the bytes first, then the write waits for `go`. Once `go` is
+/// dropped, the writes run on.
+fn hold_writes(
+    bus: &FakeFinder,
+) -> (
+    std::sync::mpsc::Receiver<Vec<u8>>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (inside_tx, inside_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new((inside_tx, go_rx));
+    bus.on_write("usb-1", move |bytes| {
+        let held = held.lock().unwrap();
+        if held.0.send(bytes.to_vec()).is_ok() {
+            let _ = held.1.recv();
+        }
+    });
+    (inside_rx, go_tx)
+}
+
+/// The phase of job `id` while it runs.
+fn phase_of(s: &SharedSession, id: JobId) -> Option<flatcraft_engine::jobs::JobPhase> {
+    match runner(s).get(id).unwrap().state {
+        JobState::Running { phase, .. } => Some(phase),
+        _ => None,
+    }
+}
+
+/// Lets the held writes go one by one until job `id` is in `phase`: the
+/// write that is held then is the one the job waits in.
+fn until_phase(
+    s: &SharedSession,
+    id: JobId,
+    inside: &std::sync::mpsc::Receiver<Vec<u8>>,
+    go: &std::sync::mpsc::Sender<()>,
+    phase: flatcraft_engine::jobs::JobPhase,
+) {
+    loop {
+        inside
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("no write before {phase:?}"));
+        if phase_of(s, id) == Some(phase) {
+            return;
+        }
+        go.send(()).unwrap();
+    }
+}
+
+/// A job of the person's on `machine`, started past its start check.
+fn started(s: &SharedSession, machine: &MachineId) -> JobId {
+    let id = send(s, machine);
+    runner(s).wait_settled(id);
+    runner(s).start(id, Origin::User, false).unwrap();
+    id
+}
+
+/// The script of a job cancelled on the plotter's touchscreen: ready,
+/// cutting, paused, cancelled, ready.
+const CANCEL_SCRIPT: [&str; 5] = ["0", "1", "3", "4", "0"];
+
+#[test]
+fn the_card_shows_sent_and_cutting_apart() {
+    use flatcraft_engine::jobs::JobPhase;
+    // Ready, cutting, paused on the touchscreen, cutting again, ready.
+    let (_dir, bus, s, mut h, _clock, machine) = scripted_usb(&["0", "1", "3", "1", "0"]);
+    let (inside, go) = hold_writes(&bus);
+    let id = started(&s, &machine);
+    open_panel(&mut h);
+    // The job write: still sending, the share sent so far.
+    until_phase(&s, id, &inside, &go, JobPhase::Sending);
+    let progress = match runner(&s).get(id).unwrap().state {
+        JobState::Running { progress, .. } => progress,
+        other => panic!("{other:?}"),
+    };
+    h.run_plan();
+    h.get_by_label(&panel::sent_line(progress));
+    assert_eq!(panel::sent_line(0.45), "Sent 45%");
+    // The plotter has it all and cuts.
+    go.send(()).unwrap();
+    until_phase(&s, id, &inside, &go, JobPhase::Cutting);
+    h.run_plan();
+    h.get_by_label(panel::SENT_ALL);
+    let cutting = lines_starting(&h, "Cutting, ");
+    assert!(
+        !cutting.is_empty()
+            && cutting
+                .iter()
+                .all(|l| l == panel::SOON || l.ends_with("(estimate)")),
+        "the cutting line with its estimate: {cutting:?}"
+    );
+    assert_eq!(
+        app(&h).ui.machines.counts().cutting,
+        1,
+        "the dot says cutting"
+    );
+    // "3": paused on the touchscreen.
+    go.send(()).unwrap();
+    until_phase(&s, id, &inside, &go, JobPhase::PausedOnPlotter);
+    h.run_plan();
+    h.get_by_label(panel::PAUSED_ON_PLOTTER);
+    h.get_by_label(panel::SENT_ALL);
+    drop(go);
+    assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
+}
+
+#[test]
+fn the_cutting_line_counts_down() {
+    assert_eq!(panel::cut_left(0.0), panel::SOON);
+    assert_eq!(panel::SOON, "Cutting, should be done soon");
+    assert_eq!(
+        panel::cut_left(30.0),
+        "Cutting, less than a minute left (estimate)"
+    );
+    assert_eq!(
+        panel::cut_left(200.0),
+        "Cutting, about 4 min left (estimate)"
+    );
+    assert_eq!(
+        panel::cut_left(7.0 * 3600.0 + 49.5 * 60.0),
+        "Cutting, about 7 h 50 min left (estimate)"
+    );
+    assert_eq!(panel::SENT_ALL, "Sent: the plotter has the whole job");
+    assert_eq!(
+        panel::PAUSED_ON_PLOTTER,
+        "Paused on the plotter. Go on or cancel on its touchscreen."
+    );
+}
+
+#[test]
+fn stop_on_a_usb_job_says_what_it_reaches() {
+    let (_dir, s, mut h, _machine, id, go) = held_usb_job();
+    open_panel(&mut h);
+    assert!(card_says(&mut h, panel::STOP, panel::STOP_USB_HINT));
+    h.get_by_role_and_label(Role::Button, panel::STOP).click();
+    h.run_plan();
+    h.get_by_label(usb_ui::STOP_PLOTTER);
+    h.get_by_role_and_label(Role::Button, panel::KEEP_GOING)
+        .click();
+    h.run_plan();
+    go.send(()).unwrap();
+    assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
+}
+
+#[test]
+fn a_cancel_on_the_plotter_shows_the_eject_card_and_the_button_clears_it() {
+    use flatcraft_engine::machines::EjectReason;
+    let (dir, _bus, s, mut h, _clock, machine) = scripted_usb(&CANCEL_SCRIPT);
+    let id = started(&s, &machine);
+    assert_eq!(
+        runner(&s).wait_finished(id).unwrap().state,
+        JobState::CancelledAtPlotter
+    );
+    assert_eq!(
+        stored_one(dir.path(), &machine).eject,
+        Some(EjectReason::CancelledAtPlotter)
+    );
+    h.run_plan();
+    open_panel(&mut h);
+    h.get_by_label(usb_ui::EJECT_TEXT);
+    h.get_by_role_and_label(Role::Button, usb_ui::EJECT_BUTTON);
+    assert!(h.query_by_label(usb_ui::RESET_BUTTON).is_none());
+    assert!(card_says(&mut h, usb_ui::EJECT_BUTTON, usb_ui::EJECT_HINT));
+    // The connection line's card is true with the mark set.
+    let line = connection_line(&h, "Connected, ");
+    assert!(card_says(&mut h, &line, usb_ui::CONNECTED_MARKED_CARD));
+    h.get_by_role_and_label(Role::Button, usb_ui::EJECT_BUTTON)
+        .click();
+    h.run_plan();
+    assert_eq!(stored_one(dir.path(), &machine).eject, None);
+    assert!(!s.lock().unwrap().machines.get(&machine).unwrap().has_mark());
+    h.run_plan();
+    assert!(h.query_by_label(usb_ui::EJECT_TEXT).is_none());
+    assert!(h.query_by_label(usb_ui::EJECT_BUTTON).is_none());
+}
+
+#[test]
+fn end_not_seen_shows_its_own_button() {
+    use flatcraft_engine::machines::EjectReason;
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    let (s, ids) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", Some("SER1"))]);
+    let mut all = Machines::read(dir.path()).unwrap();
+    all.set_marks(dir.path(), &ids[0], false, Some(EjectReason::EndNotSeen))
+        .unwrap();
+    let (mut h, _clock) = window(&dir, &s);
+    open_panel(&mut h);
+    h.get_by_label(usb_ui::END_NOT_SEEN_TEXT);
+    h.get_by_role_and_label(Role::Button, usb_ui::END_SEEN_BUTTON);
+    assert!(h.query_by_label(usb_ui::EJECT_BUTTON).is_none());
+    assert!(h.query_by_label(usb_ui::RESET_BUTTON).is_none());
+    assert!(card_says(
+        &mut h,
+        usb_ui::END_SEEN_BUTTON,
+        usb_ui::END_SEEN_HINT
+    ));
+    // The keyboard reaches it: Tab to the button, then Enter.
+    h.get_by_role_and_label(Role::Button, usb_ui::END_SEEN_BUTTON)
+        .focus();
+    h.run_plan();
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(stored_one(dir.path(), &ids[0]).eject, None);
+}
+
+#[test]
+fn the_eject_button_waits_while_a_job_is_sent() {
+    use flatcraft_engine::jobs::JobPhase;
+    use flatcraft_engine::machines::EjectReason;
+    let (dir, bus, s, mut h, _clock, machine) = scripted_usb(&["0", "1", "0"]);
+    let (inside, go) = hold_writes(&bus);
+    let id = started(&s, &machine);
+    // The watch runs: its own "end not seen" mark is on disk.
+    until_phase(&s, id, &inside, &go, JobPhase::Cutting);
+    assert_eq!(
+        stored_one(dir.path(), &machine).eject,
+        Some(EjectReason::EndNotSeen)
+    );
+    h.run_plan();
+    open_panel(&mut h);
+    assert!(h.query_by_label(usb_ui::END_SEEN_BUTTON).is_none());
+    assert!(h.query_by_label(usb_ui::EJECT_BUTTON).is_none());
+    // A click from a frame drawn before the job started changes nothing.
+    app_mut(&mut h).ui.toasts.clear();
+    app_mut(&mut h).clear_eject_mark(&machine);
+    h.run_plan();
+    assert!(
+        app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text == usb_ui::RESET_BUSY),
+        "it says the job holds the plotter"
+    );
+    assert_eq!(
+        stored_one(dir.path(), &machine).eject,
+        Some(EjectReason::EndNotSeen),
+        "kept"
+    );
+    drop(go);
+    assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
+    assert_eq!(stored_one(dir.path(), &machine).eject, None);
+}
+
+/// Sends the active document to `machine` through the window, as the
+/// person does, and starts it at its start check.
+fn send_in_window(h: &mut AppHarness, clock: &Clock, s: &SharedSession, machine: &MachineId) {
+    app_mut(h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    h.run_plan();
+    let doc = s.lock().unwrap().doc().id();
+    app_mut(h).ui.cut.machine_pick.insert(doc, machine.clone());
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to Cameo")
+        .click();
+    h.run_plan();
+    step_until(h, "the start check opens", |h| {
+        h.query_by_role_and_label(Role::Button, "Start cutting")
+            .is_some()
+    });
+    *clock.lock().unwrap() += Duration::from_secs(1);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
+    h.run_plan();
+}
+
+/// The person's last job, once it ended, and a few frames after.
+fn ended(h: &mut AppHarness, s: &SharedSession) -> flatcraft_engine::jobs::state::JobView {
+    step_until(h, "the job ends", |h| {
+        runner(&app(h).session)
+            .jobs()
+            .last()
+            .is_some_and(|j| !j.state.is_active())
+    });
+    for _ in 0..4 {
+        h.step();
+    }
+    h.run_plan();
+    runner(s).jobs().last().unwrap().clone()
+}
+
+fn rating_asked(h: &AppHarness) -> bool {
+    app(h).ui.outcome.is_some() || !app(h).ui.outcome_next.is_empty()
+}
+
+#[test]
+fn a_confirmed_end_asks_how_it_went() {
+    // The control of the two tests below: the same send with an end the
+    // plotter confirmed asks at once.
+    let (_dir, _bus, s, mut h, clock, machine) = scripted_usb(&["0", "0", "0"]);
+    send_in_window(&mut h, &clock, &s, &machine);
+    assert_eq!(ended(&mut h, &s).state, JobState::Done);
+    assert!(rating_asked(&h), "How did it go? opens");
+}
+
+#[test]
+fn no_rating_question_while_the_end_was_not_seen() {
+    use flatcraft::ui::jobs_window as jw;
+    use flatcraft_engine::machines::EjectReason;
+    let (dir, bus, s, mut h, clock, machine) = scripted_usb(&["0", "0", "0"]);
+    bus.send_only("usb-1");
+    send_in_window(&mut h, &clock, &s, &machine);
+    assert_eq!(ended(&mut h, &s).state, JobState::Done);
+    assert_eq!(
+        stored_one(dir.path(), &machine).eject,
+        Some(EjectReason::EndNotSeen)
+    );
+    assert!(!rating_asked(&h), "no question while the plotter may cut");
+    // The person says it is done; the jobs list offers Rate.
+    app_mut(&mut h).ui.start_check.open = None;
+    open_panel(&mut h);
+    h.get_by_role_and_label(Role::Button, usb_ui::END_SEEN_BUTTON)
+        .click();
+    h.run_plan();
+    assert_eq!(stored_one(dir.path(), &machine).eject, None);
+    app_mut(&mut h).ui.machines.open = false;
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, jw::RATE);
+    // The next start check takes the person's word: it does not ask again.
+    let next = send(&s, &machine);
+    let check = match runner(&s).wait_settled(next).unwrap().state {
+        JobState::Waiting(c) => c,
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        !check
+            .hand_actions
+            .iter()
+            .any(|a| a == flatcraft_engine::jobs::check::END_NOT_SEEN),
+        "{check:?}"
+    );
+    runner(&s).cancel(next);
+}
+
+#[test]
+fn a_job_cancelled_on_the_plotter_is_never_rated() {
+    use flatcraft::ui::jobs_window as jw;
+    let (dir, bus, s, mut h, clock, machine) = scripted_usb(&CANCEL_SCRIPT);
+    send_in_window(&mut h, &clock, &s, &machine);
+    assert_eq!(ended(&mut h, &s).state, JobState::CancelledAtPlotter);
+    assert!(!rating_asked(&h));
+    let list = |h: &mut AppHarness| {
+        app_mut(h).ui.machines.open = false;
+        app_mut(h).ui.jobs.show();
+        h.run_plan();
+        h.run_plan();
+        h.get_by_label(jw::CANCELLED_AT_PLOTTER);
+        assert!(h.query_by_label(jw::RATE).is_none(), "no Rate...");
+        app_mut(h).ui.jobs.open = false;
+        h.run_plan();
+    };
+    list(&mut h);
+    // The Eject mark cleared: still not.
+    open_panel(&mut h);
+    h.get_by_role_and_label(Role::Button, usb_ui::EJECT_BUTTON)
+        .click();
+    h.run_plan();
+    list(&mut h);
+    // A new start on the same config dir: still not, and the card says
+    // why.
+    drop(h);
+    let profiles = flatcraft_device::ProfileStore::load(&dir.path().join("profiles")).unwrap();
+    let s2: SharedSession = Arc::new(Mutex::new(Session::with_finder(
+        profiles,
+        flatcraft_engine::prefs::Preferences::default(),
+        true,
+        dir.path().to_path_buf(),
+        Arc::clone(&bus) as Arc<dyn Finder>,
+    )));
+    let (mut h, _clock) = window(&dir, &s2);
+    list(&mut h);
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    assert!(card_says(
+        &mut h,
+        jw::NOT_RATED,
+        flatcraft_engine::cutlog::CANCELLED_NOT_RATED
+    ));
+}
+
+#[test]
+fn quit_during_a_watch_says_the_plotter_keeps_cutting() {
+    use flatcraft_engine::jobs::JobPhase;
+    let (_dir, bus, s, mut h, clock, machine) = scripted_usb(&["0", "1", "0"]);
+    let (inside, go) = hold_writes(&bus);
+    let id = started(&s, &machine);
+    until_phase(&s, id, &inside, &go, JobPhase::Cutting);
+    h.run_plan();
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::Quit]);
+    h.run_plan();
+    // The square was never saved: that question comes first.
+    h.get_by_role_and_label(Role::Button, "Don't Save").click();
+    h.run_plan();
+    // Past the quiet moment of a question that follows another.
+    *clock.lock().unwrap() += Duration::from_secs(1);
+    h.run_plan();
+    h.get_by_label(flatcraft::ui::QUIT_JOBS_TITLE);
+    h.get_by_label(flatcraft::ui::QUIT_WATCH_LINE);
+    assert!(
+        h.query_all_by_label_contains("A running cut stops")
+            .next()
+            .is_none(),
+        "it does not promise a stop the plotter will not make"
+    );
+    assert!(card_says(
+        &mut h,
+        "Quit anyway",
+        flatcraft::ui::QUIT_WATCH_HINT
+    ));
+    h.get_by_role_and_label(Role::Button, "Keep working")
+        .click();
+    h.run_plan();
+    drop(go);
+    assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
+}
+
+#[test]
+fn a_hidden_window_keeps_polling_the_plotters() {
+    // #64: while the window is covered or minimized, eframe runs only
+    // `App::logic`, never the ui. The poll must run there too, or a
+    // re-plug in that time is never seen.
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    let (s, ids) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", Some("SER1"))]);
+    let mut all = Machines::read(dir.path()).unwrap();
+    all.mark_needs_reset(dir.path(), &ids[0]).unwrap();
+    let (mut h, clock) = window(&dir, &s);
+    open_panel(&mut h);
+    let hidden = egui::RawInput {
+        viewports: std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                minimized: Some(true),
+                ..Default::default()
+            },
+        ))
+        .collect(),
+        ..Default::default()
+    };
+    let logic_pass = |h: &mut AppHarness| {
+        *clock.lock().unwrap() += usb_ui::POLL_EVERY + Duration::from_millis(1);
+        let ctx = h.ctx.clone();
+        let _ = ctx.run_logic(&hidden, |c| {
+            eframe::App::logic(app_mut(h), c, &mut eframe::Frame::_new_kittest());
+        });
+        assert!(
+            ctx.has_requested_repaint(),
+            "the next poll wakes the hidden window"
+        );
+    };
+    let before = bus.listings();
+    bus.unplug("usb-1");
+    logic_pass(&mut h);
+    bus.plug_in("usb-1");
+    logic_pass(&mut h);
+    assert!(bus.listings() >= before + 2, "it listed while hidden");
+    // Shown again: the card says what FlatCraft saw meanwhile.
+    h.run_plan();
+    h.get_by_label(usb_ui::BACK_AGAIN);
 }

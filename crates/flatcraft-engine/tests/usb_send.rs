@@ -12,7 +12,9 @@ use flatcraft_device::ProfileStore;
 use flatcraft_device::link::fake::{FakeEvent, FakeFinder};
 use flatcraft_device::link::{Finder, Found, LinkError};
 use flatcraft_engine::cutlog::JobEnd;
-use flatcraft_engine::jobs::check::{EJECT_FIRST, END_NOT_SEEN, READY_HEAD_LEFT, STAY_ON};
+use flatcraft_engine::jobs::check::{
+    EJECT_FIRST, END_NOT_SEEN, READY_HEAD_LEFT, READY_HEAD_LEFT_PLAIN, STAY_ON,
+};
 use flatcraft_engine::jobs::runner::PAUSE_WAITS;
 use flatcraft_engine::jobs::runner::{AGENT_START_REFUSAL, TransportFactory};
 use flatcraft_engine::jobs::send::FALLBACK_MAT;
@@ -1921,14 +1923,46 @@ fn a_link_that_may_be_send_only_asks_whether_the_plotter_is_ready() {
     assert!(!READY_HEAD_LEFT.contains('\u{2014}'));
     r.s.jobs.start(id, Origin::User, false).unwrap();
     assert_eq!(r.s.jobs.wait_finished(id).unwrap().state, JobState::Done);
-    // The next start check asks both, END_NOT_SEEN first.
+    // The next start check asks both, END_NOT_SEEN first. Eject is
+    // named once: the ready line leaves its own Eject sentence out.
     let id = r.send(Origin::User);
     let check = r.waiting(id);
     assert_eq!(
         check.hand_actions[..2],
-        [END_NOT_SEEN.to_string(), READY_HEAD_LEFT.to_string()],
+        [END_NOT_SEEN.to_string(), READY_HEAD_LEFT_PLAIN.to_string()],
         "{check:?}"
     );
+    r.s.jobs.cancel(id);
+    assert!(READY_HEAD_LEFT.starts_with(READY_HEAD_LEFT_PLAIN));
+    assert!(!READY_HEAD_LEFT_PLAIN.contains("Eject"));
+}
+
+#[test]
+fn a_send_only_check_with_an_eject_mark_says_eject_once() {
+    let mut r = rig();
+    r.finder.set_may_be_send_only(true);
+    r.finder.send_only(PORT);
+    let mut all = Machines::read(r.config.path()).unwrap();
+    all.set_marks(
+        r.config.path(),
+        &r.machine,
+        false,
+        Some(EjectReason::CancelledAtPlotter),
+    )
+    .unwrap();
+    let id = r.send(Origin::User);
+    let check = r.waiting(id);
+    assert_eq!(
+        check.hand_actions[..2],
+        [EJECT_FIRST.to_string(), READY_HEAD_LEFT_PLAIN.to_string()],
+        "{check:?}"
+    );
+    let ejects = check
+        .hand_actions
+        .iter()
+        .filter(|a| a.contains("Eject"))
+        .count();
+    assert_eq!(ejects, 1, "{check:?}");
     r.s.jobs.cancel(id);
 }
 

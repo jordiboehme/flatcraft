@@ -422,6 +422,10 @@ pub struct JobView {
     /// Why the job cannot be paused (a job on a USB plotter), or `None`.
     #[serde(skip)]
     pub pause_refused: Option<&'static str>,
+    /// The job goes to a plotter over USB: the window shows its sending
+    /// and the plotter's cutting apart ([`JobPhase`]).
+    #[serde(skip)]
+    pub usb: bool,
     /// When the job ended, RFC 3339 UTC.
     pub ended_at: Option<String>,
 }

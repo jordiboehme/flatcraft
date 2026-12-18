@@ -31,6 +31,10 @@ pub const EJECT_FIRST: &str = "Press Eject on the plotter, then load the mat aga
 /// be able to ask the plotter, so the person looks.
 pub const READY_HEAD_LEFT: &str = "Is the plotter ready, head on the left? FlatCraft may not be able to ask the plotter here, so check it yourself: the mat or the material is loaded and the head is parked on the left. If you cancelled a job on the plotter, press Eject first.";
 
+/// [`READY_HEAD_LEFT`] without its Eject sentence, for a check whose first
+/// line already asks about Eject ([`EJECT_FIRST`], [`END_NOT_SEEN`]).
+pub const READY_HEAD_LEFT_PLAIN: &str = "Is the plotter ready, head on the left? FlatCraft may not be able to ask the plotter here, so check it yourself: the mat or the material is loaded and the head is parked on the left.";
+
 /// The line of the check between the steps of a USB job: the job holds
 /// its connection across the steps, and a plotter switched off and on
 /// breaks it.

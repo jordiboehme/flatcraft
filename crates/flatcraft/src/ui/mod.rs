@@ -1046,6 +1046,23 @@ impl FlatCraftApp {
         runner.unfinished()
     }
 
+    /// True while a plotter over USB has the whole step of a running job
+    /// and FlatCraft watches it cut (or it is paused on its touchscreen).
+    /// Never call it while holding the session lock.
+    pub fn watching_a_plotter(&self) -> bool {
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        runner.jobs().iter().any(|j| {
+            matches!(
+                j.state,
+                flatcraft_engine::jobs::state::JobState::Running {
+                    phase: flatcraft_engine::jobs::JobPhase::Cutting
+                        | flatcraft_engine::jobs::JobPhase::PausedOnPlotter,
+                    ..
+                }
+            )
+        })
+    }
+
     /// Seeds the random rolls of the easter eggs.
     pub fn with_seed(mut self, seed: u64) -> Self {
         self.rng = rng::XorShift::new(seed);
@@ -5172,6 +5189,23 @@ pub const QUIT_STOPPING: &str =
 pub const QUIT_HELD_BACK: &str =
     "A job did not finish, so FlatCraft stays open. Have a look before you quit.";
 
+/// The line "Quit FlatCraft?" adds while a plotter over USB has its whole
+/// job and FlatCraft watches it cut: quitting cannot stop that.
+pub const QUIT_WATCH_LINE: &str =
+    "The plotter keeps cutting what it already has. FlatCraft asks about it at the next start.";
+/// The card of "Quit anyway" while FlatCraft watches a plotter cut.
+pub const QUIT_WATCH_HINT: &str = "Stop what is still being sent, drop the queued jobs and quit FlatCraft. A plotter that has its whole job cuts on: only its touchscreen or its power switch stops the knife.";
+
+/// The line of "Quit FlatCraft?" for `n` jobs that are not finished while
+/// FlatCraft watches a plotter cut ([`QUIT_WATCH_LINE`] follows).
+pub fn quit_watch_jobs_line(n: usize) -> String {
+    let jobs = match n {
+        1 => "1 job is".to_string(),
+        n => format!("{n} jobs are"),
+    };
+    format!("{jobs} not finished. What is still being sent stops, and queued jobs are dropped.")
+}
+
 /// The line of "Quit FlatCraft?" for `n` jobs that are not finished.
 pub fn quit_jobs_line(n: usize) -> String {
     let jobs = match n {
@@ -5231,12 +5265,24 @@ pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
                     .checked_sub((app.clock)().saturating_duration_since(at))
                     .filter(|d| !d.is_zero())
             });
-            return Dialog::new("unsaved", Kind::Warning, QUIT_JOBS_TITLE)
-                .quiet(quiet.is_some())
-                .body(quit_jobs_line(app.unfinished_jobs()))
+            // A plotter over USB that has its whole job cuts on: quitting
+            // cannot stop it, so the dialog does not say it would.
+            let watching = app.watching_a_plotter();
+            let d = Dialog::new("unsaved", Kind::Warning, QUIT_JOBS_TITLE).quiet(quiet.is_some());
+            let d = if watching {
+                d.body(quit_watch_jobs_line(app.unfinished_jobs()))
+                    .body(QUIT_WATCH_LINE)
+            } else {
+                d.body(quit_jobs_line(app.unfinished_jobs()))
+            };
+            return d
                 .body("If they all finish well, FlatCraft quits by itself.")
                 .primary("Quit anyway")
-                .primary_hint(QUIT_JOBS_HINT)
+                .primary_hint(if watching {
+                    QUIT_WATCH_HINT
+                } else {
+                    QUIT_JOBS_HINT
+                })
                 .cancel("Keep working")
                 .cancel_hint(KEEP_WORKING_HINT)
                 .safe_default();
@@ -5643,6 +5689,14 @@ impl eframe::App for FlatCraftApp {
         self.pump_os_quit(ctx);
         // Also while the window is hidden.
         autosave::pump(self, ctx);
+        // While the window is covered or minimized, eframe runs only this,
+        // never `ui`: the USB poll goes on here, so a plotter that goes
+        // away and comes back meanwhile is seen (#64). It asks for the
+        // next pass itself (`request_repaint_after`). A shown frame runs
+        // this and then `shell`, which pumps again: that second call finds
+        // no listing due and no lock file to ask yet, so no work is done
+        // twice.
+        self.pump_devices(ctx);
     }
 
     /// A normal exit: every document was saved or thrown away, so this

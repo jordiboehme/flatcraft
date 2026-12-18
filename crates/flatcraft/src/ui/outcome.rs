@@ -525,8 +525,23 @@ pub fn last_time_text(e: &CutEntry) -> String {
 /// Opens the question after a send when the cut was on a plotter and can
 /// be rated: a calibration cut, a pen drawing and an unfinished job are
 /// never asked about.
+///
+/// A job FlatCraft did not see end (its machine carries an Eject mark in
+/// `machines.toml`, "end not seen" after a send-only link) is not asked
+/// about either: the plotter may still cut. It stays rateable later in
+/// the jobs list ([`can_rate`]). A job cancelled on the plotter is never
+/// rated (`CutEntry::rateable`).
 pub fn after_send(entry: &CutEntry, s: &Session) -> Option<RatingDialog> {
     if !cutlog::asks_after(&entry.target) {
+        return None;
+    }
+    let marked = entry.machine_id.as_ref().is_some_and(|id| {
+        flatcraft_engine::machines::Machines::read(&s.config_dir)
+            .ok()
+            .and_then(|all| all.get(id).map(|m| m.eject.is_some()))
+            .unwrap_or(false)
+    });
+    if marked {
         return None;
     }
     RatingDialog::about(entry, s)
