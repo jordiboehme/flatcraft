@@ -457,7 +457,7 @@ pub(crate) fn toolpath_notes(
 /// For each toolpath of `result`'s plan, whether it is really cut (see
 /// [`JobResult::cut_toolpaths`]).
 pub(crate) fn cut_mask(result: &JobResult) -> Vec<bool> {
-    left_out(&result.plan, &result.job.collapsed)
+    dropped_paths(&result.plan, &result.job.collapsed)
         .into_iter()
         .map(|out| !out)
         .collect()
@@ -531,7 +531,7 @@ pub fn emit_plan(
 /// For each toolpath of `plan`, whether the emitter left out every one of
 /// its runs because each rounds to one device point (`collapsed`, the
 /// indexes of the emitted runs, in order).
-fn left_out(plan: &CutPlan, collapsed: &[usize]) -> Vec<bool> {
+fn dropped_paths(plan: &CutPlan, collapsed: &[usize]) -> Vec<bool> {
     let mut first = 0;
     plan.toolpaths
         .iter()
@@ -548,7 +548,7 @@ fn left_out(plan: &CutPlan, collapsed: &[usize]) -> Vec<bool> {
 pub(crate) fn paths_not_cut(plan: &CutPlan, collapsed: &[usize]) -> usize {
     plan.toolpaths
         .iter()
-        .zip(left_out(plan, collapsed))
+        .zip(dropped_paths(plan, collapsed))
         .filter(|(t, out)| *out && t.pass == 1 && t.kind != ToolpathKind::Alignment)
         .count()
 }
@@ -1530,7 +1530,7 @@ impl JobResult {
         self.plan
             .toolpaths
             .iter()
-            .zip(left_out(&self.plan, &self.job.collapsed))
+            .zip(dropped_paths(&self.plan, &self.job.collapsed))
             .filter(|(_, out)| !out)
             .map(|(t, _)| t)
     }

@@ -1676,3 +1676,45 @@ fn left_out_names_hidden_and_skipped_objects() {
     // The MCP side is unchanged: both are still choice warnings.
     assert_eq!(r.choice_warnings, 2);
 }
+
+#[test]
+fn left_out_indexes_point_past_an_earlier_warning() {
+    use flatcraft_engine::job::LeftOutKind;
+    let d = dirs();
+    let mut s = session(&d);
+    import_square(&mut s, "a");
+    let b = import_square(&mut s, "b");
+    let c = import_square(&mut s, "c");
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [b], "visible": false }),
+    );
+    run(
+        &mut s,
+        "object.set_cut",
+        json!({ "ids": [c], "cut": false }),
+    );
+    // A mat nobody has: its warning comes first.
+    s.doc_mut().document.job.media_id = "a-mat-nobody-has".into();
+    let r = flatcraft_engine::job::build(&s).unwrap();
+    assert!(
+        r.warnings[0].starts_with("The mat 'a-mat-nobody-has'"),
+        "{:?}",
+        r.warnings
+    );
+    let hidden = &r.left_out[0];
+    assert_eq!(hidden.kind, LeftOutKind::Hidden);
+    assert_eq!(hidden.warning, 1);
+    assert_eq!(
+        r.warnings[hidden.warning],
+        "'b' is hidden and will not be cut."
+    );
+    let skipped = &r.left_out[1];
+    assert_eq!(skipped.kind, LeftOutKind::Skipped);
+    assert_eq!(skipped.warning, 2);
+    assert_eq!(
+        r.warnings[skipped.warning],
+        "'c' is skipped and will not be cut."
+    );
+}
