@@ -23,9 +23,12 @@ fn cameo_profiles_inherit_material_machine() {
 }
 
 #[test]
-fn export_presets_have_no_material_machine() {
+fn file_presets_without_a_machine_file_have_no_material_machine() {
     let store = ProfileStore::system();
     for id in [
+        "file-output-hpgl",
+        "file-output-hpgl-pen-select",
+        "file-output-hpgl-lines",
         "cricut-design-space-svg",
         "silhouette-studio-basic-dxf",
         "silhouette-studio-designer-svg",

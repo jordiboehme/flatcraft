@@ -20,7 +20,7 @@ fn store() -> (tempfile::TempDir, ProfileStore) {
 #[test]
 fn system_presets_load() {
     let (_d, s) = store();
-    assert_eq!(s.plotters().len(), 31);
+    assert_eq!(s.plotters().len(), 34);
     assert!(s.plotters().iter().all(|p| p.system));
 }
 
@@ -284,7 +284,7 @@ fn save_writes_only_differences_and_round_trips() {
 fn missing_user_dir_is_fine() {
     let d = tempdir().unwrap();
     let s = ProfileStore::load(&d.path().join("nope")).unwrap();
-    assert_eq!(s.plotters().len(), 31);
+    assert_eq!(s.plotters().len(), 34);
 }
 
 #[test]
@@ -1117,6 +1117,10 @@ fn simulator_entries_follow_real_plotters_in_the_list() {
             "brother-scanncut-svg",
             "cricut-design-space-svg",
             "file-output-gpgl-cameo2",
+            // Sorted by name: "(HPGL with pen select)", "(HPGL)", "(HPGL, one ...)".
+            "file-output-hpgl-pen-select",
+            "file-output-hpgl",
+            "file-output-hpgl-lines",
             "silhouette-cameo-1",
             "simulator:silhouette-cameo-1",
             "silhouette-cameo-2",

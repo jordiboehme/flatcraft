@@ -642,7 +642,7 @@ fn numbers(job: &FrozenJob) -> Value {
     let mut warnings = Vec::new();
     for s in &job.steps {
         bytes += match &s.payload {
-            Payload::Gpgl(c) => c.bytes.len(),
+            Payload::Commands(c) => c.bytes.len(),
             Payload::Export(b) => b.len(),
             Payload::Simulate(_) => 0,
         };

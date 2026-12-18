@@ -1616,7 +1616,7 @@ impl JobRunner {
         if ran
             && matches!(
                 job.steps.first().map(|s| &s.payload),
-                Some(Payload::Gpgl(_))
+                Some(Payload::Commands(_))
             )
             && let Some(machine) = machine.as_ref()
         {
@@ -1690,7 +1690,7 @@ impl JobRunner {
                 .map_err(|e| StepEnd::Failed(e.to_string()))?;
                 Ok((vec![path], true))
             }
-            Payload::Gpgl(checked) => {
+            Payload::Commands(checked) => {
                 let machine = machine.ok_or_else(|| StepEnd::Failed(MACHINE_GONE.into()))?;
                 // Before the open: a refused open still shows as a start
                 // and its failure.
@@ -1836,7 +1836,7 @@ impl JobRunner {
         };
         for s in &job.steps {
             size.bytes += match &s.payload {
-                Payload::Gpgl(c) => c.bytes.len(),
+                Payload::Commands(c) => c.bytes.len(),
                 Payload::Export(b) => b.len(),
                 Payload::Simulate(_) => 0,
             };

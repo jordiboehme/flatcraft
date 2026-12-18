@@ -260,8 +260,7 @@ pub fn freeze(
                 // first step carries it (filled in below).
                 (Payload::Export(Vec::new()), summary, 0.0)
             }
-            // HPGL is refused by the emitter (`EmitError::NotGpgl`) until
-            // it has its own.
+            // Both plotter languages: `job::emit_plan` picks the emitter.
             Protocol::Gpgl { .. } | Protocol::Hpgl { .. } => {
                 let planned = planned.take();
                 let result: Arc<JobResult> = if profile.transport == TransportSpec::Simulator {
@@ -309,7 +308,7 @@ pub fn freeze(
                     if profile.transport == TransportSpec::Simulator {
                         Payload::Simulate(Arc::clone(&result))
                     } else {
-                        Payload::Gpgl(CheckedJob::check(result.job.clone()).map_err(|e| {
+                        Payload::Commands(CheckedJob::check(result.job.clone()).map_err(|e| {
                             CommandError::Failed(TransportError::Unsafe(e).to_string())
                         })?)
                     };
@@ -659,7 +658,7 @@ pub fn freeze_built(
     let payload = if profile.transport == TransportSpec::Simulator {
         Payload::Simulate(Arc::clone(&result))
     } else {
-        Payload::Gpgl(
+        Payload::Commands(
             CheckedJob::check(result.job.clone())
                 .map_err(|e| CommandError::Failed(TransportError::Unsafe(e).to_string()))?,
         )

@@ -119,6 +119,59 @@ fn a_0_1_0_machines_file_loads() {
 }
 
 #[test]
+fn a_0_2_0_machines_file_loads() {
+    // The 0.2.0 shape: File Output as in 0.1.0, plus a USB machine with
+    // its blade, its new-blade mark, its serial and a reset mark.
+    let dir = tempfile::tempdir().unwrap();
+    let text = format!(
+        r#"{MACHINES_0_1_0}
+[[machine]]
+id = "m-fedcba9876543210"
+name = "Cameo"
+profile_id = "silhouette-cameo-2"
+blade = "autoblade"
+new_blade_at = "2026-12-12T09:00:00Z"
+serial = "805061H"
+needs_reset = true
+
+[machine.remembered]
+"#
+    );
+    std::fs::write(dir.path().join("machines.toml"), text).unwrap();
+    let m = Machines::read(dir.path()).unwrap();
+    assert_eq!(m.list.len(), 2);
+    let file = &m.list[0];
+    assert_eq!(file.name, "File Output");
+    assert_eq!(file.profile_id, "file-output-gpgl-cameo2");
+    assert_eq!(
+        file.save_to,
+        Some(machines::SaveTo::Remember(Some("/tmp/out".into())))
+    );
+    let usb = &m.list[1];
+    assert_eq!(usb.id.0, "m-fedcba9876543210");
+    assert_eq!(usb.name, "Cameo");
+    assert_eq!(usb.profile_id, "silhouette-cameo-2");
+    assert_eq!(usb.blade.as_deref(), Some("autoblade"));
+    assert_eq!(usb.new_blade_at.as_deref(), Some("2026-12-12T09:00:00Z"));
+    assert_eq!(usb.serial.as_deref(), Some("805061H"));
+    assert!(usb.needs_reset);
+    assert_eq!(usb.save_to, None);
+}
+
+#[test]
+fn a_file_output_machine_on_an_hpgl_preset_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Machines::seeded(None);
+    m.list[0].profile_id = "file-output-hpgl-lines".into();
+    m.save(dir.path()).unwrap();
+    let back = Machines::read(dir.path()).unwrap();
+    assert_eq!(back.list[0].profile_id, "file-output-hpgl-lines");
+    let store = ProfileStore::load(tempfile::tempdir().unwrap().path()).unwrap();
+    let profile = store.plotter(&back.list[0].profile_id).unwrap();
+    assert_eq!(machines::kind(&profile), machines::MachineKind::File);
+}
+
+#[test]
 fn a_0_2_0_machines_file_loads_with_its_reset_mark() {
     // As 0.2.0 wrote it: a USB machine bound to its plotter and marked
     // for a power cycle, plus File Output.

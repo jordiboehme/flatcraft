@@ -232,7 +232,7 @@ impl Rig {
     fn frozen_bytes(&self, id: JobId) -> Vec<u8> {
         let job = self.s.jobs.frozen(id).unwrap();
         match &job.steps[0].payload {
-            Payload::Gpgl(c) => c.bytes.clone(),
+            Payload::Commands(c) => c.bytes.clone(),
             other => panic!("not GPGL: {other:?}"),
         }
     }
@@ -1121,7 +1121,7 @@ impl Rig {
     fn step_bytes(&self, id: JobId, i: usize) -> Vec<u8> {
         let job = self.s.jobs.frozen(id).unwrap();
         match &job.steps[i].payload {
-            Payload::Gpgl(c) => c.bytes.clone(),
+            Payload::Commands(c) => c.bytes.clone(),
             other => panic!("not GPGL: {other:?}"),
         }
     }

@@ -1,4 +1,4 @@
-//! Job building: document -> cut plan -> GPGL bytes, and sending.
+//! Job building: document -> cut plan -> GPGL or HPGL bytes, and sending.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use flatcraft_core::transform::Transform;
 use flatcraft_device::gpgl::{
     CheckedJob, CutSettings, EmitError, EmitPath, EmittedJob, GeometryKind, emit_job,
 };
-use flatcraft_device::{KnifeCompensation, PlotterProfile, SendReport, TransportError};
+use flatcraft_device::{KnifeCompensation, PlotterProfile, Protocol, SendReport, TransportError};
 use flatcraft_materials::MaterialProfile;
 use flatcraft_materials::facts::CornerModeSpec;
 use flatcraft_path::{
@@ -371,12 +371,13 @@ pub const NO_PLOTTER_COMMANDS: &str = "This machine writes a file for other cutt
 
 /// Problems the person can fix (settings, placement, media, a plan made
 /// for another knife compensation) are refusals; broken profiles and
-/// internal errors are failures.
-fn emit_error(e: EmitError) -> CommandError {
-    if matches!(e, EmitError::NotGpgl) {
+/// internal errors are failures. `language` names the plotter language
+/// ("GPGL", "HPGL") in the text.
+fn emit_error(e: EmitError, language: &str) -> CommandError {
+    if matches!(e, EmitError::NotGpgl | EmitError::NotHpgl) {
         return CommandError::Refused(NO_PLOTTER_COMMANDS.into());
     }
-    let text = format!("cannot build the GPGL job: {e}");
+    let text = format!("cannot build the {language} job: {e}");
     match e {
         EmitError::OutOfRange { .. }
         | EmitError::CoordinateOutOfRange { .. }
@@ -494,8 +495,8 @@ fn emit_paths(plan: &CutPlan, objects: &[JobObject], cut: &CutGeometry) -> Vec<E
         .collect()
 }
 
-/// Emits a plan for `plotter`: the one way from a [`CutPlan`] to GPGL
-/// bytes. The geometry kind is what the plan says it applied, never a
+/// Emits a plan for `plotter`: the one way from a [`CutPlan`] to GPGL or
+/// HPGL bytes, by the plotter's protocol. The geometry kind is what the plan says it applied, never a
 /// claim of the caller, and every toolpath must carry axis runs exactly
 /// when that compensation is host compensation: a plan that does not is
 /// refused before anything is emitted. The emitter then refuses geometry
@@ -519,14 +520,20 @@ pub fn emit_plan(
     if plan.toolpaths.iter().any(|t| t.axis.is_some() != host) {
         return Err(CommandError::Failed(PLAN_MISMATCH.into()));
     }
-    emit_job(
-        &emit_paths(plan, objects, cut),
-        geometry_kind(plan.compensation),
-        plotter,
-        media_id,
-        settings,
-    )
-    .map_err(emit_error)
+    let paths = emit_paths(plan, objects, cut);
+    let geometry = geometry_kind(plan.compensation);
+    match plotter.protocol {
+        // HPGL has no speed, force or passes commands: `settings` is not used.
+        Protocol::Hpgl { .. } => {
+            flatcraft_device::hpgl::emit_job(&paths, geometry, plotter, media_id)
+                .map_err(|e| emit_error(e, "HPGL"))
+        }
+        // An export machine reaches the GPGL emitter, which refuses it.
+        Protocol::Gpgl { .. } | Protocol::Export { .. } => {
+            emit_job(&paths, geometry, plotter, media_id, settings)
+                .map_err(|e| emit_error(e, "GPGL"))
+        }
+    }
 }
 
 /// For each toolpath of `plan`, whether the emitter left out every one of
@@ -2561,7 +2568,7 @@ mod tests {
             },
         ];
         for e in refused {
-            assert!(matches!(emit_error(e), CommandError::Refused(_)));
+            assert!(matches!(emit_error(e, "GPGL"), CommandError::Refused(_)));
         }
         let failed = [
             EmitError::DialectNotSupported,
@@ -2569,8 +2576,26 @@ mod tests {
             EmitError::InvalidProfile { reason: "r".into() },
         ];
         for e in failed {
-            assert!(matches!(emit_error(e), CommandError::Failed(_)));
+            assert!(matches!(emit_error(e, "GPGL"), CommandError::Failed(_)));
         }
+    }
+
+    #[test]
+    fn emit_errors_name_the_language() {
+        for e in [EmitError::NotGpgl, EmitError::NotHpgl] {
+            assert_eq!(
+                emit_error(e, "HPGL"),
+                CommandError::Refused(NO_PLOTTER_COMMANDS.into())
+            );
+        }
+        let CommandError::Refused(text) = emit_error(EmitError::EmptyJob, "HPGL") else {
+            panic!("not a refusal")
+        };
+        assert!(text.starts_with("cannot build the HPGL job: "), "{text}");
+        let CommandError::Refused(text) = emit_error(EmitError::EmptyJob, "GPGL") else {
+            panic!("not a refusal")
+        };
+        assert!(text.starts_with("cannot build the GPGL job: "), "{text}");
     }
 
     #[test]
@@ -2590,18 +2615,24 @@ mod tests {
     /// A mismatch the person can fix says how, in plain words.
     #[test]
     fn compensation_mismatches_say_the_fix() {
-        let series = emit_error(EmitError::CompensationMismatch {
-            profile: "firmware",
-            geometry: GeometryKind::HostCalibration.describe(),
-        });
+        let series = emit_error(
+            EmitError::CompensationMismatch {
+                profile: "firmware",
+                geometry: GeometryKind::HostCalibration.describe(),
+            },
+            "GPGL",
+        );
         let CommandError::Refused(text) = series else {
             panic!("{series}")
         };
         assert!(text.contains("needs Host knife compensation"), "{text}");
-        let stale = emit_error(EmitError::CompensationMismatch {
-            profile: "host",
-            geometry: GeometryKind::Tip.describe(),
-        });
+        let stale = emit_error(
+            EmitError::CompensationMismatch {
+                profile: "host",
+                geometry: GeometryKind::Tip.describe(),
+            },
+            "GPGL",
+        );
         let CommandError::Refused(text) = stale else {
             panic!("{stale}")
         };

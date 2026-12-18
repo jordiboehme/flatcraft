@@ -845,7 +845,7 @@ fn the_job_sends_the_revision_seen_at_the_click() {
     );
     b.wait_done(id);
     let bytes = |j: &FrozenJob| match &j.steps[0].payload {
-        Payload::Gpgl(c) => c.bytes.clone(),
+        Payload::Commands(c) => c.bytes.clone(),
         other => panic!("not GPGL: {other:?}"),
     };
     let sent = b.fake.sent();

@@ -257,9 +257,9 @@ pub enum StepState {
 /// What a step sends.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Payload {
-    /// Plotter commands for a GPGL machine (File Output, the test machine,
-    /// a plotter).
-    Gpgl(CheckedJob),
+    /// Plotter commands, GPGL or HPGL (File Output, the test machine, a
+    /// plotter); the job's language says which.
+    Commands(CheckedJob),
     /// The bytes of an export file. An export machine writes one file with
     /// a layer per step: the first step carries it, later steps carry
     /// nothing.

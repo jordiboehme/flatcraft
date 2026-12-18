@@ -1,0 +1,5 @@
+id = "file-output-hpgl-lines"
+name = "File Output (HPGL, one command per line)"
+inherits = "file-output-hpgl"
+model = "HPGL, one command per line"
+protocol = { Hpgl = { variant = "LinePerCommand" } }

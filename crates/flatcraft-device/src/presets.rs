@@ -58,6 +58,18 @@ pub const PLOTTERS: &[(&str, &str)] = &[
         include_str!("../presets/file-output-gpgl-cameo2.toml"),
     ),
     (
+        "file-output-hpgl",
+        include_str!("../presets/file-output-hpgl.toml"),
+    ),
+    (
+        "file-output-hpgl-pen-select",
+        include_str!("../presets/file-output-hpgl-pen-select.toml"),
+    ),
+    (
+        "file-output-hpgl-lines",
+        include_str!("../presets/file-output-hpgl-lines.toml"),
+    ),
+    (
         "cricut-design-space-svg",
         include_str!("../presets/cricut-design-space-svg.toml"),
     ),
