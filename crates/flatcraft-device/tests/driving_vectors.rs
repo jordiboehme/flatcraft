@@ -429,3 +429,39 @@ fn every_driving_vector_holds() {
         "vectors run by a version {CONTRACT_VERSION} runner"
     );
 }
+
+/// The watch after `H` waits and counts what driving.md section 11 says:
+/// `END_POLL` = 2 s, `END_SILENT` = 6. A change of either changes the doc
+/// first.
+#[test]
+fn the_watch_values_are_those_of_section_11() {
+    use flatcraft_device::driver::{END_POLL, END_SILENT};
+    let doc = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/protocol/driving.md"),
+    )
+    .unwrap();
+    let values = doc
+        .split("## 11. Values")
+        .nth(1)
+        .and_then(|s| s.split("\n## ").next())
+        .expect("driving.md has section 11");
+    let row = |name: &str| {
+        values
+            .lines()
+            .find(|l| l.starts_with(&format!("| `{name}` |")))
+            .unwrap_or_else(|| panic!("section 11 names {name}"))
+            .to_string()
+    };
+    assert!(
+        row("END_POLL").starts_with(&format!("| `END_POLL` | {} s ", END_POLL.as_secs())),
+        "{}",
+        row("END_POLL")
+    );
+    assert_eq!(END_POLL, Duration::from_secs(2));
+    assert!(
+        row("END_SILENT").starts_with(&format!("| `END_SILENT` | {END_SILENT} no-answers")),
+        "{}",
+        row("END_SILENT")
+    );
+    assert_eq!(END_SILENT, 6);
+}

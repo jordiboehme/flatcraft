@@ -1921,6 +1921,10 @@ fn a_link_that_may_be_send_only_asks_whether_the_plotter_is_ready() {
         "{check:?}"
     );
     assert!(!READY_HEAD_LEFT.contains('\u{2014}'));
+    assert!(
+        READY_HEAD_LEFT.ends_with(" If you cancelled a job on the plotter, press Eject first."),
+        "{READY_HEAD_LEFT}"
+    );
     r.s.jobs.start(id, Origin::User, false).unwrap();
     assert_eq!(r.s.jobs.wait_finished(id).unwrap().state, JobState::Done);
     // The next start check asks both, END_NOT_SEEN first. Eject is
@@ -2114,6 +2118,10 @@ fn a_second_machine_on_the_plotter_is_refused_while_the_watch_runs() {
     assert_eq!((state.blocked, state.eject), (None, None));
     let b = r.send_to(&other);
     assert_eq!(failed(&r.start_and_finish(b)), PLOTTER_IN_USE);
+    assert!(
+        PLOTTER_IN_USE.contains("the plotter may still be cutting it"),
+        "it says why: {PLOTTER_IN_USE}"
+    );
     assert_eq!(r.finder.opens().len(), 1, "B never opened it");
     assert!(!r.marked(&other));
     go_tx.send(()).unwrap();

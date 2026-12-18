@@ -945,6 +945,39 @@ fn a_cancel_on_the_touchscreen_is_cancelled_at_plotter() {
     );
 }
 
+/// The watch after `H` asks and reads like any other question: every
+/// question goes into the byte log, and so does every answer.
+#[test]
+fn the_watch_questions_are_in_the_byte_log() {
+    // Cameo 1/2: ready before the job, then cutting, paused, resumed, done.
+    let job = c12_job(3);
+    let script = ["0", "1", "3", "1", "0"];
+    let mut r = fake(script.into_iter().map(FakeEvent::status).collect());
+    let mut log = ByteLog::new();
+    let report = send(&mut r, &job, &mut log, &mut Ctl::default()).unwrap();
+    assert!(report.end_confirmed);
+    assert_eq!(outs(&log), r.log.writes());
+    let questions = outs(&log)
+        .iter()
+        .filter(|w| w.as_slice() == b"\x1b\x05")
+        .count();
+    assert_eq!(
+        questions,
+        script.len(),
+        "the pre-send one and 4 of the watch"
+    );
+    let ins: Vec<Vec<u8>> = log
+        .entries()
+        .filter(|e| e.dir == Dir::In)
+        .map(|e| e.bytes.clone())
+        .collect();
+    let want: Vec<Vec<u8>> = script
+        .iter()
+        .map(|a| format!("{a}\x03").into_bytes())
+        .collect();
+    assert_eq!(ins, want, "each answer with its ETX");
+}
+
 #[test]
 fn the_run_control_hears_cutting_and_paused() {
     let job = c12_job(3);
