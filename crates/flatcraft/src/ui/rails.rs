@@ -35,6 +35,9 @@ pub const RIGHT_BELOW: f32 = 1100.0;
 /// The Objects panel collapses on its own below this window width: before
 /// the right panel, which holds the job and the main action.
 pub const LEFT_BELOW: f32 = 1240.0;
+/// The Machines panel collapses on its own below this window width: first
+/// of all, before the Objects panel and the right panel.
+pub const MACHINES_BELOW: f32 = 1600.0;
 
 /// Which side panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +48,8 @@ pub enum SidePanel {
     Settings,
     /// Cut, right: the Cut panel (hints, details and Send).
     Cut,
+    /// What each machine is doing, left of the right panel.
+    Machines,
 }
 
 impl SidePanel {
@@ -53,6 +58,7 @@ impl SidePanel {
             SidePanel::Objects => 0,
             SidePanel::Settings => 1,
             SidePanel::Cut => 2,
+            SidePanel::Machines => 3,
         }
     }
 
@@ -62,6 +68,7 @@ impl SidePanel {
             SidePanel::Objects => "Objects",
             SidePanel::Settings => "Cut and Job",
             SidePanel::Cut => "Cut",
+            SidePanel::Machines => "Machines",
         }
     }
 
@@ -72,6 +79,9 @@ impl SidePanel {
                 "what is cut and how: cut mode, plotter, mat, material, speed and force"
             }
             SidePanel::Cut => "the hints for this cut, its details and the Send button",
+            SidePanel::Machines => {
+                "what each machine is doing, its jobs and the way to manage your machines"
+            }
         }
     }
 }
@@ -80,17 +90,18 @@ impl SidePanel {
 /// own.
 pub fn auto_collapsed(kind: SidePanel, window_w: f32) -> bool {
     match kind {
+        SidePanel::Machines => window_w < MACHINES_BELOW,
         SidePanel::Objects => window_w < LEFT_BELOW,
         SidePanel::Settings | SidePanel::Cut => window_w < RIGHT_BELOW,
     }
 }
 
-/// The collapse state of the three panels: what the person chose, and the
+/// The collapse state of the four panels: what the person chose, and the
 /// window the panels follow when they chose nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Panels {
-    users: [PanelUser; 3],
-    saved: [PanelUser; 3],
+    users: [PanelUser; 4],
+    saved: [PanelUser; 4],
     /// The window width of this frame, in points.
     pub window_w: f32,
     /// A tool card is open (Prepare). It sits on top of the inspector, so
@@ -102,8 +113,8 @@ pub struct Panels {
 impl Default for Panels {
     fn default() -> Self {
         Self {
-            users: [PanelUser::None; 3],
-            saved: [PanelUser::None; 3],
+            users: [PanelUser::None; 4],
+            saved: [PanelUser::None; 4],
             window_w: 1400.0,
             card_open: false,
         }
@@ -113,7 +124,12 @@ impl Default for Panels {
 impl Panels {
     /// The choices stored in the preferences.
     pub fn from_prefs(p: &Preferences) -> Self {
-        let users = [p.panel_objects, p.panel_settings, p.panel_cut];
+        let users = [
+            p.panel_objects,
+            p.panel_settings,
+            p.panel_cut,
+            p.panel_machines,
+        ];
         Self {
             users,
             saved: users,
@@ -161,7 +177,7 @@ impl Panels {
 
     /// The choices when they changed since they were last stored; the
     /// caller stores them in the preferences.
-    pub fn take_changed(&mut self) -> Option<[PanelUser; 3]> {
+    pub fn take_changed(&mut self) -> Option<[PanelUser; 4]> {
         (self.users != self.saved).then(|| {
             self.saved = self.users;
             self.users
@@ -172,13 +188,23 @@ impl Panels {
     /// keeping the window width. They count as stored, so nothing is
     /// written back.
     pub fn adopt(&mut self, p: &Preferences) {
-        self.users = [p.panel_objects, p.panel_settings, p.panel_cut];
+        self.users = [
+            p.panel_objects,
+            p.panel_settings,
+            p.panel_cut,
+            p.panel_machines,
+        ];
         self.saved = self.users;
     }
 
     /// Stores the choices in a preferences value.
-    pub fn write(users: [PanelUser; 3], p: &mut Preferences) {
-        [p.panel_objects, p.panel_settings, p.panel_cut] = users;
+    pub fn write(users: [PanelUser; 4], p: &mut Preferences) {
+        [
+            p.panel_objects,
+            p.panel_settings,
+            p.panel_cut,
+            p.panel_machines,
+        ] = users;
     }
 }
 
@@ -605,6 +631,7 @@ pub fn show_rail(ui: &mut Ui, kind: SidePanel, side: Side, t: &Tokens, summary: 
         SidePanel::Objects => "flatcraft-objects-rail",
         SidePanel::Settings => "flatcraft-settings-rail",
         SidePanel::Cut => "flatcraft-cut-panel-rail",
+        SidePanel::Machines => "flatcraft-machines-rail",
     };
     let panel = match side {
         Side::Left => egui::Panel::left(id),

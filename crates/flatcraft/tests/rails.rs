@@ -396,9 +396,31 @@ fn the_choices_round_trip_in_the_preferences() {
     drop(h);
     let h2 = harness(&dir, s, false);
     assert!(app(&h2).ui.prepare.panels.collapsed(SidePanel::Settings));
+    // The fourth panel keeps its choice too.
+    let mut p4 = Preferences::default();
+    rails::Panels::write(
+        [
+            PanelUser::None,
+            PanelUser::None,
+            PanelUser::None,
+            PanelUser::Open,
+        ],
+        &mut p4,
+    );
+    assert_eq!(p4.panel_machines, PanelUser::Open);
+    assert!(!rails::Panels::from_prefs(&p4).collapsed(SidePanel::Machines));
+    assert_eq!(p4.panel_cut, PanelUser::None);
     // Older files without the keys read as "none".
     let p: Preferences = toml::from_str("theme = \"Dark\"").unwrap();
     assert_eq!(p.panel_objects, PanelUser::None);
+}
+
+#[test]
+fn the_machines_panel_folds_first() {
+    assert!(rails::auto_collapsed(SidePanel::Machines, 1599.0));
+    assert!(!rails::auto_collapsed(SidePanel::Machines, 1600.0));
+    assert!(!rails::auto_collapsed(SidePanel::Objects, 1300.0));
+    assert!(rails::auto_collapsed(SidePanel::Machines, 1300.0));
 }
 
 #[test]

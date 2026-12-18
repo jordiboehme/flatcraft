@@ -404,7 +404,7 @@ pub enum Action {
     RememberSnap(flatcraft_engine::prefs::SnapPrefs),
     /// Store what the person chose for the side panels (Objects, Cut and
     /// Job, Cut) in the preferences.
-    RememberPanels([flatcraft_engine::prefs::PanelUser; 3]),
+    RememberPanels([flatcraft_engine::prefs::PanelUser; 4]),
     /// Store the side panel sections opened or folded since the last time
     /// (merged into `Preferences::panel_sections`).
     RememberSections(std::collections::BTreeMap<String, bool>),
