@@ -25,6 +25,12 @@
 //! the job as a plain stop: the driver says no reset is needed, so the
 //! mark saved before the open goes again, as after a clean end. An open
 //! that may have sent part of its probe and failed keeps the mark (R22).
+//!
+//! A send-only cutter (an HPGL cutter over USB, `driving-hpgl.md`) never
+//! gets an Eject mark: it is never asked anything, so nothing is
+//! downgraded. Its reset mark stays after a stop or a failure once job
+//! bytes went out, and goes after a whole job, a stop before any byte or a
+//! refusal ([`step_marks`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -35,8 +41,8 @@ use flatcraft_device::driver::EndWatch;
 use flatcraft_device::gpgl::CheckedJob;
 use flatcraft_device::link::{Found, LinkError};
 use flatcraft_device::{
-    Checkpoint, MachineTransport, PlotterProfile, ProfileStore, RunControl, SendReport, Transport,
-    TransportError, TransportSpec,
+    Checkpoint, MachineTransport, PlotterProfile, ProfileStore, Protocol, RunControl, SendReport,
+    Transport, TransportError, TransportSpec,
 };
 
 use super::check::EJECT_FIRST;
@@ -360,8 +366,15 @@ impl PlotterTransports {
             let f = Arc::clone(&sleep.lock().unwrap_or_else(PoisonError::into_inner));
             f(d);
         };
+        let mut transport = MachineTransport::with_sleeper(link, Box::new(sleeper));
+        // An HPGL machine: the pacing is the one of `profile`, the profile
+        // the job was frozen with, as the profile store loaded and checked
+        // it (`ProfileStore::plotter`). Never a value built elsewhere.
+        if let Protocol::Hpgl { pacing, .. } = profile.protocol {
+            transport = transport.with_hpgl(pacing);
+        }
         Ok(Box::new(UsbSend {
-            inner: Some(MachineTransport::with_sleeper(link, Box::new(sleeper))),
+            inner: Some(transport),
             clean: true,
             sent_steps: 0,
             devices: Arc::clone(&self.devices),
@@ -522,7 +535,26 @@ fn save_marks(
 /// that was not confirmed leaves "end not seen"; a confirmed end leaves
 /// no mark; a refusal before anything went out leaves the Eject mark as
 /// it was; anything else may have left part of a write in the plotter.
-fn step_marks(sent: &Result<SendReport, TransportError>, watched: bool) -> (bool, EjectChange) {
+///
+/// The one exception is a send-only cutter (`send_only`, an HPGL cutter
+/// over USB, `driving-hpgl.md` section 5): it never gets an Eject mark.
+/// Every row then keeps no Eject mark, and the power-cycle mark stays after
+/// every end but `Ok`, `StoppedNothingSent` and `Refused`. Its driver never
+/// reports `watching` and its loop never ends with `CancelledAtPlotter`,
+/// `StoppedBeforeHome` or `NeedsEject`; should one come, it keeps the
+/// power-cycle mark (the safe side).
+fn step_marks(
+    sent: &Result<SendReport, TransportError>,
+    watched: bool,
+    send_only: bool,
+) -> (bool, EjectChange) {
+    if send_only {
+        let needs_reset = !matches!(
+            sent,
+            Ok(_) | Err(TransportError::StoppedNothingSent | TransportError::Refused(_))
+        );
+        return (needs_reset, EjectChange::Set(None));
+    }
     // Every row below holds whether the watch ran or not: an unconfirmed
     // end saves "end not seen" again also after the downgrade, and a send
     // that never watched (a send-only link) saves it here first.
@@ -558,6 +590,8 @@ struct WatchMarks<'a> {
     machine: &'a MachineId,
     /// `watching` was reported in this step.
     watched: bool,
+    /// A send-only cutter: never downgraded to an Eject mark.
+    send_only: bool,
 }
 
 impl RunControl for WatchMarks<'_> {
@@ -570,14 +604,16 @@ impl RunControl for WatchMarks<'_> {
     }
 
     fn watching(&mut self, w: EndWatch) {
-        if !self.watched {
-            self.watched = true;
+        // A send-only cutter never gets an Eject mark: its power-cycle
+        // mark stays until the step ends ([`step_marks`]).
+        if !self.watched && !self.send_only {
             let end_not_seen = EjectChange::Set(Some(EjectReason::EndNotSeen));
             // A failed save keeps the power-cycle mark: the safe side.
             if let Err(why) = save_marks(self.config_dir, self.machine, false, end_not_seen) {
                 eprintln!("warning: cannot save that the whole job reached the plotter: {why}");
             }
         }
+        self.watched = true;
         self.inner.watching(w);
     }
 }
@@ -629,6 +665,7 @@ impl TransportFactory for PlotterTransports {
     /// same plotter), whether the finder's links may be send-only, and
     /// the Eject marks the start check asks for.
     fn plotter_state(&self, machine: &MachineId, profile: &PlotterProfile) -> PlotterState {
+        let send_only = profile.is_send_only();
         if !matches!(profile.transport, TransportSpec::Usb { .. }) {
             return PlotterState {
                 connected: DeviceTransports.connected(machine, profile),
@@ -639,12 +676,14 @@ impl TransportFactory for PlotterTransports {
         let Ok(all) = self.machines_now() else {
             return PlotterState {
                 may_be_send_only,
+                send_only,
                 ..PlotterState::default()
             };
         };
         let Some(m) = all.get(machine).filter(|m| m.profile_id == profile.id) else {
             return PlotterState {
                 may_be_send_only,
+                send_only,
                 ..PlotterState::default()
             };
         };
@@ -658,6 +697,7 @@ impl TransportFactory for PlotterTransports {
             connected: found.is_some(),
             blocked: blocked.map(|b| b.text()),
             may_be_send_only,
+            send_only,
             eject: self.eject_ask(&all, m, found.as_ref()),
         }
     }
@@ -725,9 +765,10 @@ impl Transport for UsbSend {
             config_dir: &self.config_dir,
             machine: &self.machine.id,
             watched: false,
+            send_only: self.profile.is_send_only(),
         };
         let sent = inner.send_job(job, name, log, &mut ctl);
-        let (needs_reset, eject) = step_marks(&sent, ctl.watched);
+        let (needs_reset, eject) = step_marks(&sent, ctl.watched, self.profile.is_send_only());
         let no_power_cycle = !needs_reset
             && match save_marks(&self.config_dir, &self.machine.id, false, eject) {
                 Ok(()) => true,

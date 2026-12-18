@@ -45,6 +45,13 @@ pub const READY_HEAD_LEFT: &str = concat!(
 /// line already asks about Eject ([`EJECT_FIRST`], [`END_NOT_SEEN`]).
 pub const READY_HEAD_LEFT_PLAIN: &str = ready_head_left!();
 
+/// The first hand action of every step on a send-only cutter (an HPGL
+/// cutter over USB, `driving-hpgl.md`): it never answers, so FlatCraft
+/// cannot see a job end or ask whether the cutter is ready. It is the only
+/// such line there: never [`READY_HEAD_LEFT`], [`END_NOT_SEEN`] or
+/// [`EJECT_FIRST`].
+pub const READY_AT_ORIGIN: &str = "Is the plotter ready, the media loaded and the knife at the origin? This cutter never answers FlatCraft, so check it yourself: the last job is done and the knife waits where this job starts.";
+
 /// The line of the check between the steps of a USB job: the job holds
 /// its connection across the steps, and a plotter switched off and on
 /// breaks it.
@@ -384,6 +391,7 @@ pub fn build(
             flatcraft_device::TransportSpec::Usb { .. }
         ) && !job.profile.tested,
         test_machine: job.profile.transport == flatcraft_device::TransportSpec::Test,
+        send_only: job.profile.is_send_only(),
         step_index: i,
         step_count: job.steps.len(),
         step_name: step.step.name.clone(),

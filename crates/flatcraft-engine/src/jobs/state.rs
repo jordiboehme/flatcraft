@@ -98,6 +98,10 @@ pub struct Check {
     pub untested: bool,
     /// The developer's test machine: it moves nothing and is always ready.
     pub test_machine: bool,
+    /// A cutter over USB that never answers (an HPGL cutter): FlatCraft
+    /// cannot see when a step ends, so every step asks whether it is ready
+    /// ([`super::check::READY_AT_ORIGIN`]).
+    pub send_only: bool,
     /// 0-based.
     pub step_index: usize,
     pub step_count: usize,

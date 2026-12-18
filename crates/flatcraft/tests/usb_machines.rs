@@ -1614,13 +1614,23 @@ fn the_eject_button_waits_while_a_job_is_sent() {
 /// Sends the active document to `machine` through the window, as the
 /// person does, and starts it at its start check.
 fn send_in_window(h: &mut AppHarness, clock: &Clock, s: &SharedSession, machine: &MachineId) {
+    send_in_window_to(h, clock, s, machine, "Send to Cameo");
+}
+
+/// [`send_in_window`] with the send button `send` (it names the machine).
+fn send_in_window_to(
+    h: &mut AppHarness,
+    clock: &Clock,
+    s: &SharedSession,
+    machine: &MachineId,
+    send: &str,
+) {
     app_mut(h).ui.workspace = flatcraft::ui::Workspace::Cut;
     h.run_plan();
     let doc = s.lock().unwrap().doc().id();
     app_mut(h).ui.cut.machine_pick.insert(doc, machine.clone());
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, "Send to Cameo")
-        .click();
+    h.get_by_role_and_label(Role::Button, send).click();
     h.run_plan();
     step_until(h, "the start check opens", |h| {
         h.query_by_role_and_label(Role::Button, "Start cutting")
@@ -1660,6 +1670,46 @@ fn a_confirmed_end_asks_how_it_went() {
     send_in_window(&mut h, &clock, &s, &machine);
     assert_eq!(ended(&mut h, &s).state, JobState::Done);
     assert!(rating_asked(&h), "How did it go? opens");
+}
+
+#[test]
+fn an_hpgl_usb_job_is_not_asked_how_it_went() {
+    // Ruling X2: a send-only cutter never says when it is done, so the
+    // window does not ask right after the last byte. "Rate..." stays.
+    // (A Cameo 2 job with a confirmed end still asks:
+    // a_confirmed_end_asks_how_it_went.)
+    use flatcraft::ui::jobs_window as jw;
+    let dir = tempfile::tempdir().unwrap();
+    let jinka = Found {
+        strings: Default::default(),
+        vid: 0x0483,
+        pid: 0x5750,
+        serial: None,
+        port: "usb-1".into(),
+    };
+    let bus = Arc::new(FakeFinder::new(vec![(jinka, Vec::new())]));
+    let (s, ids) = usb_session(&dir, &bus, &[("jinka-xl-pro-721", "Jinka", None)]);
+    s.lock().unwrap().set_usb_sleep(Arc::new(|_| {}));
+    run(&s, "job.set_plotter", json!({ "id": "jinka-xl-pro-721" }));
+    import_square(&s);
+    let (mut h, clock) = window(&dir, &s);
+    send_in_window_to(&mut h, &clock, &s, &ids[0], "Send to Jinka");
+    let job = ended(&mut h, &s);
+    assert_eq!(job.state, JobState::Done);
+    assert!(!bus.log("usb-1").unwrap().written().is_empty());
+    assert!(app(&h).ui.outcome.is_none(), "no question");
+    assert!(app(&h).ui.outcome_next.is_empty(), "none queued either");
+    let stored = stored_one(dir.path(), &ids[0]);
+    assert!(!stored.has_mark(), "{stored:?}");
+    // Rateable later, in the jobs list.
+    let entry = job.cut_log_entry.expect("in the cut log");
+    let log = flatcraft_engine::cutlog::read(dir.path());
+    let logged = log.entries.iter().find(|e| e.id == entry).unwrap();
+    assert!(flatcraft::ui::outcome::can_rate(logged));
+    app_mut(&mut h).ui.start_check.open = None;
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, jw::RATE);
 }
 
 #[test]

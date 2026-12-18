@@ -528,11 +528,21 @@ pub fn last_time_text(e: &CutEntry) -> String {
 ///
 /// A job FlatCraft did not see end (its machine carries an Eject mark in
 /// `machines.toml`, "end not seen" after a send-only link) is not asked
-/// about either: the plotter may still cut. It stays rateable later in
-/// the jobs list ([`can_rate`]). A job cancelled on the plotter is never
-/// rated (`CutEntry::rateable`).
+/// about either: the plotter may still cut. A job on a send-only cutter is
+/// not asked about either: FlatCraft never sees it end (controller ruling
+/// X2, 2026-12-18). Both stay rateable later in the jobs list
+/// ([`can_rate`]). A job cancelled on the plotter is never rated
+/// (`CutEntry::rateable`).
 pub fn after_send(entry: &CutEntry, s: &Session) -> Option<RatingDialog> {
     if !cutlog::asks_after(&entry.target) {
+        return None;
+    }
+    // The profile the job was sent with. One that cannot be read now asks,
+    // as a machines file that cannot be read does below.
+    if s.profiles
+        .plotter(&entry.plotter_id)
+        .is_ok_and(|p| p.is_send_only())
+    {
         return None;
     }
     // A machines file that cannot be read counts as no mark, so the

@@ -13,7 +13,7 @@ use flatcraft_device::link::fake::{FakeEvent, FakeFinder};
 use flatcraft_device::link::{Finder, Found, LinkError};
 use flatcraft_engine::cutlog::JobEnd;
 use flatcraft_engine::jobs::check::{
-    EJECT_FIRST, END_NOT_SEEN, READY_HEAD_LEFT, READY_HEAD_LEFT_PLAIN, STAY_ON,
+    EJECT_FIRST, END_NOT_SEEN, READY_AT_ORIGIN, READY_HEAD_LEFT, READY_HEAD_LEFT_PLAIN, STAY_ON,
 };
 use flatcraft_engine::jobs::runner::PAUSE_WAITS;
 use flatcraft_engine::jobs::runner::{AGENT_START_REFUSAL, TransportFactory};
@@ -24,7 +24,7 @@ use flatcraft_engine::jobs::usb::{
 };
 use flatcraft_engine::jobs::{JobId, JobPhase, JobState, Payload, StepState};
 use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_MARKED, PRESET_NOT_OFFERED};
-use flatcraft_engine::machines::{EjectReason, MachineId, Machines};
+use flatcraft_engine::machines::{EjectReason, MachineId, Machines, MarkKind};
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::registry;
 use flatcraft_engine::session::{CommandError, Origin, Session};
@@ -3433,4 +3433,257 @@ fn the_window_send_takes_the_picked_machine_only_of_the_same_plotter_model() {
     assert_eq!(send(&copy), copy);
     // Another model: the document's machine instead.
     assert_eq!(send(&four), r.machine);
+}
+
+// HPGL cutters over USB (Part 6 Task 8): send-only, no Eject mark, every
+// step asks READY_AT_ORIGIN.
+
+const JINKA: &str = "jinka-xl-pro-721";
+
+/// A Jinka (or another 0483:5750 cutter) on `PORT`, with no serial.
+fn jinka() -> Found {
+    Found {
+        strings: Default::default(),
+        vid: 0x0483,
+        pid: 0x5750,
+        serial: None,
+        port: PORT.into(),
+    }
+}
+
+/// Any read fails the job: an HPGL cutter is never read from, also when
+/// its link could read (nusb with a bulk IN endpoint).
+fn never_read() -> Vec<FakeEvent> {
+    vec![FakeEvent::FailReadAfter {
+        questions: 0,
+        kind: LinkError::Gone,
+    }]
+}
+
+/// A session with one machine on the Jinka XL Pro 721 and a grid of
+/// squares, long enough for many writes.
+fn jinka_rig() -> Rig {
+    let r = rig_with(Setup {
+        preset: JINKA,
+        serial: None,
+        plotters: vec![(jinka(), never_read())],
+        svg: grid_svg(),
+        ..Setup::default()
+    });
+    r.s.set_usb_sleep(Arc::new(|_| {}));
+    r
+}
+
+impl Rig {
+    fn machine_on_disk(&self) -> flatcraft_engine::machines::Machine {
+        Machines::read(self.config.path())
+            .unwrap()
+            .get(&self.machine)
+            .unwrap()
+            .clone()
+    }
+
+    fn machines_toml(&self) -> String {
+        std::fs::read_to_string(self.config.path().join("machines.toml")).unwrap()
+    }
+}
+
+#[test]
+fn an_hpgl_job_goes_to_the_jinka_without_a_probe_or_question() {
+    let mut r = jinka_rig();
+    // Windows-like: the finder's open may write.
+    r.finder.set_open_writes(true);
+    let id = r.send(Origin::User);
+    let check = r.waiting(id);
+    assert_eq!(check.hand_actions[0], READY_AT_ORIGIN, "{check:?}");
+    r.s.jobs.start(id, Origin::User, false).unwrap();
+    let view = r.s.jobs.wait_finished(id).unwrap();
+    assert_eq!(view.state, JobState::Done);
+    let bytes = r.frozen_bytes(id);
+    let writes = r.finder.log(PORT).unwrap().writes();
+    assert_eq!(writes.concat(), bytes, "exactly the job, nothing else");
+    assert!(writes.len() > 1, "{}", writes.len());
+    let (last, full) = writes.split_last().unwrap();
+    assert!(full.iter().all(|w| w.len() == 64), "64-byte writes");
+    assert!(!last.is_empty() && last.len() <= 64);
+    assert!(bytes.starts_with(b"IN;PU"), "{:?}", &bytes[..8]);
+    assert!(bytes.ends_with(b"PU0,0;PG;\r\n"));
+    assert!(!contains(&bytes, ESC_ENQ), "no status question");
+    let entry = view.cut_log_entry.expect("in the cut log");
+    let log = flatcraft_engine::cutlog::read(r.config.path());
+    let logged = log.entries.iter().find(|e| e.id == entry).unwrap();
+    assert_eq!(logged.end, Some(JobEnd::Done));
+    let m = r.machine_on_disk();
+    assert_eq!(m.mark(), None);
+    assert!(!m.has_mark());
+}
+
+#[test]
+fn a_failed_hpgl_open_sets_no_mark() {
+    let mut r = jinka_rig();
+    r.finder
+        .fail_open(PORT, Some(LinkError::NothingSent("no port".into())));
+    let id = r.send(Origin::User);
+    let end = r.start_and_finish(id);
+    assert!(failed(&end).contains("no port"), "{}", failed(&end));
+    let m = r.machine_on_disk();
+    assert!(!m.needs_reset);
+    assert_eq!(m.eject, None);
+    assert!(r.written().is_empty());
+}
+
+#[test]
+fn a_stopped_hpgl_send_sets_the_power_cycle_mark_only() {
+    let mut r = jinka_rig();
+    let end = stopped_job(&mut r, |r, job| {
+        let runner = Arc::clone(&r.s.jobs);
+        r.finder.on_write(PORT, move |_| {
+            runner.stop(JobId(job.load(Ordering::SeqCst)));
+        });
+    });
+    assert_eq!(end, JobState::Stopped);
+    assert_eq!(r.finder.log(PORT).unwrap().writes().len(), 1);
+    let m = r.machine_on_disk();
+    assert_eq!(m.mark(), Some(MarkKind::PowerCycle));
+    assert_eq!(m.eject, None);
+    let text = r.machines_toml();
+    assert!(text.contains("needs_reset = true"), "{text}");
+    assert!(!text.contains("eject"), "{text}");
+    let listed = listed(&mut r);
+    assert_eq!(listed["needs_reset"], true, "{listed}");
+    assert!(listed["eject"].is_null(), "{listed}");
+    // The next job is refused before any byte.
+    let opens = r.finder.opens().len();
+    let id = r.send(Origin::User);
+    assert_eq!(failed(&r.start_and_finish(id)), NEEDS_RESET);
+    assert_eq!(r.finder.opens().len(), opens);
+}
+
+#[test]
+fn a_finished_hpgl_send_leaves_no_mark_on_disk() {
+    let mut r = jinka_rig();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    {
+        let (seen, dir) = (Arc::clone(&seen), r.config.path().to_path_buf());
+        r.finder.on_write(PORT, move |_| {
+            let text = std::fs::read_to_string(dir.join("machines.toml")).unwrap();
+            seen.lock().unwrap().push(text);
+        });
+    }
+    let id = r.send(Origin::User);
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+    let seen = seen.lock().unwrap();
+    assert!(seen.len() > 1);
+    for text in seen.iter() {
+        assert!(text.contains("needs_reset = true"), "{text}");
+        assert!(!text.contains("eject"), "never an Eject form: {text}");
+    }
+    let text = r.machines_toml();
+    assert!(!text.contains("needs_reset"), "{text}");
+    assert!(!text.contains("eject"), "{text}");
+    assert!(!r.machine_on_disk().has_mark());
+    // A new session on the same config dir: nothing in memory.
+    let profiles = ProfileStore::load(r.config.path()).unwrap();
+    let mut s = Session::with_finder(
+        profiles,
+        Preferences::default(),
+        false,
+        r.config.path().to_path_buf(),
+        Arc::clone(&r.finder) as Arc<dyn Finder>,
+    );
+    run(&mut s, "job.set_plotter", json!({ "id": JINKA }));
+    run(
+        &mut s,
+        "object.import_svg",
+        json!({ "svg": SQUARE, "name": "square" }),
+    );
+    drop(std::mem::replace(&mut r.s, s));
+    let id = r.send(Origin::User);
+    let check = r.waiting(id);
+    assert_eq!(check.hand_actions[0], READY_AT_ORIGIN, "{check:?}");
+    assert!(!check.hand_actions.iter().any(|a| a == END_NOT_SEEN));
+    r.s.jobs.cancel(id);
+}
+
+/// The hand actions that only a USB start check adds.
+fn usb_lines() -> [&'static str; 5] {
+    [
+        READY_AT_ORIGIN,
+        END_NOT_SEEN,
+        EJECT_FIRST,
+        READY_HEAD_LEFT,
+        READY_HEAD_LEFT_PLAIN,
+    ]
+}
+
+#[test]
+fn every_hpgl_step_asks_ready_at_origin() {
+    let mut r = jinka_rig();
+    // Windows: the finder says every link may be send-only. On an HPGL
+    // cutter READY_AT_ORIGIN is still the only such line.
+    r.finder.set_may_be_send_only(true);
+    two_steps(&mut r);
+    let steps = run(&mut r.s, "steps.list", json!({}));
+    let second = steps["steps"][1]["id"].as_u64().unwrap();
+    run(
+        &mut r.s,
+        "steps.set",
+        json!({ "id": second, "pause_before": false }),
+    );
+    for _ in 0..2 {
+        let id = r.send(Origin::User);
+        assert_eq!(r.s.jobs.frozen(id).unwrap().steps.len(), 2);
+        let mut checks = Vec::new();
+        loop {
+            match r.s.jobs.wait_settled(id).unwrap().state {
+                JobState::Waiting(c) if checks.len() == c.step_index => {
+                    checks.push(c);
+                    r.s.jobs.start(id, Origin::User, false).unwrap();
+                }
+                s if s.is_active() => std::thread::yield_now(),
+                s => {
+                    assert_eq!(s, JobState::Done);
+                    break;
+                }
+            }
+        }
+        assert_eq!(checks.len(), 2, "both steps wait: {checks:?}");
+        for c in &checks {
+            assert!(c.send_only, "{c:?}");
+            assert_eq!(c.hand_actions[0], READY_AT_ORIGIN, "{c:?}");
+            let usb: Vec<_> = c
+                .hand_actions
+                .iter()
+                .filter(|a| usb_lines().contains(&a.as_str()))
+                .collect();
+            assert_eq!(usb, [READY_AT_ORIGIN], "the only such line: {c:?}");
+        }
+        assert_eq!(transports(&r).eject_mark(&r.machine), None);
+        assert_eq!(r.eject_on_disk(), None);
+        assert!(!r.marked_on_disk());
+    }
+    assert!(!READY_AT_ORIGIN.contains('\u{2014}'));
+}
+
+#[test]
+fn an_agent_confirms_ready_at_origin_only_when_allowed() {
+    let mut r = jinka_rig();
+    let dir = r.config.path().to_path_buf();
+    let id = r.send(Origin::User);
+    assert_eq!(r.waiting(id).hand_actions[0], READY_AT_ORIGIN);
+    let e =
+        r.s.execute("jobs.start", json!({ "id": id.0 }), Origin::Agent)
+            .unwrap_err();
+    assert_eq!(e, CommandError::Refused(AGENT_START_REFUSAL.into()));
+    assert!(r.finder.opens().is_empty());
+    Preferences {
+        allow_agent_cuts: true,
+        ..Preferences::default()
+    }
+    .save(&dir)
+    .unwrap();
+    r.s.execute("jobs.start", json!({ "id": id.0 }), Origin::Agent)
+        .unwrap();
+    assert_eq!(r.s.jobs.wait_finished(id).unwrap().state, JobState::Done);
+    assert!(!r.written().is_empty());
 }

@@ -223,6 +223,7 @@ fn check(reason: CheckReason, tool: ToolLine) -> Check {
         blocked: None,
         untested: false,
         test_machine: true,
+        send_only: false,
         step_index: 0,
         step_count: 1,
         step_name: "Cut".into(),

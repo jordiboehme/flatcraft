@@ -93,6 +93,7 @@ pub trait TransportFactory: Send + Sync {
     fn plotter_state(&self, machine: &MachineId, profile: &PlotterProfile) -> PlotterState {
         PlotterState {
             connected: self.connected(machine, profile),
+            send_only: profile.is_send_only(),
             ..PlotterState::default()
         }
     }
@@ -121,6 +122,9 @@ pub struct PlotterState {
     /// Its link may turn out to be send-only: the start check asks
     /// whether the plotter is ready ([`check::READY_HEAD_LEFT`]).
     pub may_be_send_only: bool,
+    /// The machine is a send-only cutter ([`PlotterProfile::is_send_only`]):
+    /// every step asks [`check::READY_AT_ORIGIN`] first.
+    pub send_only: bool,
     /// The Eject marks of this machine and of other machines that may
     /// reach the same plotter, skipping machines whose job this process
     /// sends.
@@ -1357,10 +1361,15 @@ impl JobRunner {
         } else {
             self.transports.plotter_state(&job.machine, &job.profile)
         };
+        // A send-only cutter (an HPGL cutter over USB): the plotter state
+        // says it, and the job's own profile too. It never has an Eject
+        // mark.
+        let send_only = !folder && (plotter.send_only || job.profile.is_send_only());
         // Between the steps of one USB job the start check skips the job's
         // own Eject mark ("end not seen" after a step whose end was not
         // seen); the person's go clears it too.
         let own_mark = !folder
+            && !send_only
             && i > 0
             && machines::kind(&job.profile) == MachineKind::Usb
             && self.transports.eject_mark(&job.machine).is_some();
@@ -1397,15 +1406,18 @@ impl JobRunner {
             unconfirmed = !folder && g.unconfirmed.contains(&job.machine);
             // What the plotter may still do or hold from the job before
             // comes first, one line: a cancel or a stop before the end asks
-            // for Eject, an end nobody saw asks whether it is done.
+            // for Eject, an end nobody saw asks whether it is done. A
+            // send-only cutter never answers: every step asks whether it
+            // is ready at the origin, and nothing else of the kind.
             let first = match plotter.eject.as_ref().map(|a| a.reason) {
+                _ if send_only => Some(check::READY_AT_ORIGIN),
                 Some(machines::EjectReason::CancelledAtPlotter)
                 | Some(machines::EjectReason::StoppedBeforeHome) => Some(check::EJECT_FIRST),
                 Some(machines::EjectReason::EndNotSeen) => Some(check::END_NOT_SEEN),
                 None if unconfirmed || own_mark => Some(check::END_NOT_SEEN),
                 None => None,
             };
-            if i == 0 && plotter.may_be_send_only {
+            if i == 0 && plotter.may_be_send_only && !send_only {
                 // The link may not answer (spec answer 2): the person looks.
                 // Both first lines name Eject already: the ready line then
                 // leaves its own Eject sentence out.
@@ -1454,7 +1466,12 @@ impl JobRunner {
         // changed between the check and the go is cleared too. A
         // power-cycle mark is never cleared here (confirm_eject clears
         // only `eject`).
-        let mut confirmed: Vec<MachineId> = plotter.eject.map(|a| a.machines).unwrap_or_default();
+        // A send-only check never shows an Eject line, so it confirms no
+        // Eject mark either.
+        let mut confirmed: Vec<MachineId> = match send_only {
+            true => Vec::new(),
+            false => plotter.eject.map(|a| a.machines).unwrap_or_default(),
+        };
         if own_mark && !confirmed.contains(&job.machine) {
             confirmed.push(job.machine.clone());
         }
@@ -1517,7 +1534,10 @@ impl JobRunner {
                 // A step never starts by itself while the plotter may
                 // still move from the step before, or holds an Eject mark
                 // (saved by this process or another).
+                // A send-only cutter never says when a step ended: every
+                // step waits.
                 let waits = !check::starts_by_itself(job, i)
+                    || job.profile.is_send_only()
                     || self.lock().unconfirmed.contains(&job.machine)
                     || self.transports.eject_mark(&job.machine).is_some();
                 if (knife || (plays && i > 0)) && waits {

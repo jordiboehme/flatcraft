@@ -242,6 +242,7 @@ pub fn texts() -> Vec<String> {
         flatcraft_engine::jobs::usb::NEEDS_RESET.into(),
         flatcraft_engine::jobs::usb::SENDING_ELSEWHERE.into(),
         flatcraft_engine::jobs::check::READY_HEAD_LEFT.into(),
+        flatcraft_engine::jobs::check::READY_AT_ORIGIN.into(),
         flatcraft_engine::jobs::check::STAY_ON.into(),
         flatcraft_engine::jobs::usb::NOT_CONNECTED.into(),
         flatcraft_engine::jobs::usb::SEVERAL.into(),
