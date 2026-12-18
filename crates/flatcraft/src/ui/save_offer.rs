@@ -124,6 +124,16 @@ pub fn save_failed(why: &str, way_out: &str) -> String {
         .to_string()
 }
 
+/// The `why` of [`save_failed`] for a save that ended in `e`: the
+/// person's text of [`super::person_text`], and for `Failed` its message
+/// alone, so it never reads "Could not save the design: Failed: ...".
+pub fn save_why(e: &CommandError) -> String {
+    match e {
+        CommandError::Failed(m) => m.clone(),
+        other => super::person_text(other),
+    }
+}
+
 /// The local day of `now` in `tz`, for the copy's name. A time outside
 /// what jiff can hold (far before year -9999 or after 9999, so a clock
 /// gone wrong) counts as 1970-01-01 UTC, the Unix epoch, so the copy

@@ -724,7 +724,11 @@ fn a_failed_save_keeps_the_check_open_and_dont_save_starts() {
         .error
         .clone();
     let error = error.expect("the area says why");
-    assert!(error.starts_with("Could not save the design:"), "{error}");
+    // The engine's message, without the "Failed: " of its error kind.
+    assert!(
+        error.starts_with("Could not save the design: cannot write"),
+        "{error}"
+    );
     assert!(error.ends_with(WAY_OUT_KNIFE_CHANGES), "{error}");
     assert!(shows(&h, &error));
     assert!(is_waiting(&s, id));
@@ -1992,4 +1996,35 @@ fn a_typed_name_names_the_file() {
     click_send(&mut h);
     one_job_done(&mut h, &s);
     assert!(projects.join("My Card.flatcraft").is_file());
+}
+
+/// A write that fails at a send says the engine's message plainly, not
+/// the kind of its error ("Failed: ").
+#[test]
+fn a_failed_write_at_a_send_says_why_plainly() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    offer_on(&s, Some(&projects));
+    let mut h = file_window(&dir, &s, [1400.0, 900.0]);
+    let go = hold_then_fail(&s, &projects);
+    click_send(&mut h);
+    let _ = go.send(());
+    step_until(&mut h, "the save ends", |h| !app(h).saver.busy());
+    h.run_plan();
+    let doc_id = s.lock().unwrap().doc().id();
+    let error = app_mut(&mut h)
+        .ui
+        .cut
+        .offer_of(doc_id)
+        .and_then(|o| o.error.clone())
+        .expect("the area says why");
+    assert!(
+        error.starts_with("Could not save the design: Could not read or write"),
+        "{error}"
+    );
+    assert!(error.ends_with(WAY_OUT_FILE_NEW), "{error}");
+    assert!(jobs(&s).is_empty());
 }

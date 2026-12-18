@@ -52,7 +52,7 @@ use super::metrics;
 use super::save_offer::{
     After, OfferState, PICKER_TITLE, SAVE_BUSY, SAVING_WHY, SaveWork, Saved, WAY_OUT_FILE_CHANGES,
     WAY_OUT_FILE_NEW, WAY_OUT_KNIFE_CHANGES, WAY_OUT_KNIFE_NEW, Where, changed_note, save_failed,
-    today,
+    save_why, today,
 };
 use super::settings::set_name;
 use super::theme::Tokens;
@@ -1057,7 +1057,7 @@ impl super::FlatCraftApp {
                 }
             }
             Err(e) => {
-                let why = super::person_text(&e);
+                let why = save_why(&e);
                 match offer {
                     Some(offer) => {
                         let way_out = if offer.file.is_none() {
@@ -1130,7 +1130,7 @@ impl super::FlatCraftApp {
                     .as_mut()
                     .filter(|o| o.job == job)
                     .and_then(|o| o.offer.as_mut());
-                let why = super::person_text(&e);
+                let why = save_why(&e);
                 match open {
                     Some(offer) => {
                         let way_out = if offer.file.is_none() {
