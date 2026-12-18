@@ -13,6 +13,9 @@
 //! (dimmed when it is gone); "Rate..." for a done cut on a plotter that
 //! nobody rated, which opens "How did it go?" ([`super::outcome`]).
 //!
+//! "Open the journal" beside Clear closes the list and opens the Journal
+//! ([`super::journal_window`]), which has every job.
+//!
 //! It opens from the panel's "All jobs" and counts as a window for the
 //! document's keys and the menus. The dialogs it opens itself (the Stop
 //! question, the start check, "How did it go?") show over it; Escape
@@ -75,7 +78,8 @@ pub const MISSING: &str = "The file was moved or deleted.";
 const SHOW_HINT: &str = "Opens the folder of the file this job wrote, with the file selected.";
 /// The When of a job that is going on.
 pub const NOW: &str = "Now";
-const STOPPED: &str = "Stopped";
+/// The state of a job you stopped.
+pub(crate) const STOPPED: &str = "Stopped";
 /// The state of a job cancelled on the plotter's touchscreen.
 pub const CANCELLED_AT_PLOTTER: &str = "Cancelled on the plotter";
 /// The first line of the card of [`CANCELLED_AT_PLOTTER`].
@@ -113,6 +117,9 @@ pub const CLEAR_CARD: &str = "Takes the finished jobs of this session off the li
 /// What Clear turns into until the window closes, and its card.
 pub const UNDO_CLEAR: &str = "Undo clear";
 pub const UNDO_CLEAR_CARD: &str = "Brings back the rows you just cleared.";
+/// "Open the journal" and its card.
+pub const OPEN_JOURNAL: &str = "Open the journal";
+pub const OPEN_JOURNAL_CARD: &str = "Opens the journal: every job you ever sent, with its file and settings, so you can find it and make it again. This list shows only the latest ones.";
 /// Why Clear is dimmed.
 pub const NOTHING_TO_CLEAR: &str = "No finished jobs from this session to clear yet.";
 const NO_JOBS: &str = "No jobs yet. Send one from Cut, and it shows up here.";
@@ -336,7 +343,7 @@ impl JobsWindow {
         self.builds
     }
 
-    fn close(&mut self) {
+    pub(crate) fn close(&mut self) {
         self.open = false;
         self.undo = None;
         self.rect = None;
@@ -705,6 +712,7 @@ enum Do {
     Rate(String),
     Clear,
     Undo,
+    OpenJournal,
 }
 
 // ---------------------------------------------------------------- drawing
@@ -941,6 +949,9 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
                             {
                                 out.push(Do::Clear);
                             }
+                            if button(ui, OPEN_JOURNAL, OPEN_JOURNAL_CARD, None) {
+                                out.push(Do::OpenJournal);
+                            }
                         });
                     });
                     ui.add_space(metrics::SPACE_8);
@@ -1137,6 +1148,11 @@ impl FlatCraftApp {
                 Do::Undo => {
                     self.ui.jobs.undo_clear();
                     self.pump_jobs_list();
+                }
+                Do::OpenJournal => {
+                    self.open_journal();
+                    ctx.request_repaint();
+                    return;
                 }
             }
             ctx.request_repaint();

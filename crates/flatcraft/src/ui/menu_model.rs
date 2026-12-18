@@ -130,6 +130,8 @@ pub enum Cmd {
     Workspace(Workspace),
     /// View > Simulation: the knife simulator of the Cut workspace.
     Simulation,
+    /// Window > Journal: the Journal window.
+    Journal,
     /// Window > Materials: the Materials window.
     Materials,
     Help(HelpItem),
@@ -170,6 +172,7 @@ impl Cmd {
             Cmd::MoveToNewStep => "step-move-new",
             Cmd::ProjectIntoNewStep => "step-project-new",
             Cmd::DetachProjection => "detach-projection",
+            Cmd::Journal => "journal",
             Cmd::Materials => "materials",
             Cmd::Simulation => "simulation",
             Cmd::MoveToStep(id) => return format!("flatcraft.step-move.{id}"),
@@ -248,6 +251,7 @@ impl Cmd {
             Cmd::MoveToNewStep,
             Cmd::ProjectIntoNewStep,
             Cmd::DetachProjection,
+            Cmd::Journal,
             Cmd::Materials,
             Cmd::Simulation,
         ]
@@ -283,6 +287,7 @@ impl Cmd {
             // [`MenuModel::action`].
             Cmd::SendToFile => return None,
             Cmd::Workspace(w) => Action::SetWorkspace(*w),
+            Cmd::Journal => Action::OpenJournal,
             Cmd::Materials => Action::OpenMaterials { select: None },
             Cmd::Simulation => Action::ShowSimulation,
             Cmd::Help(item) => item.action(),
@@ -1104,6 +1109,7 @@ fn window_menu() -> Sub {
             "window",
             "Window",
             vec![
+                item(Cmd::Journal, super::journal_window::TITLE, true, None),
                 item(
                     Cmd::Materials,
                     super::materials_window::text::TITLE,

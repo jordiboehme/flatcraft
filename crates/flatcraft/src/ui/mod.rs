@@ -31,6 +31,7 @@ pub mod import_dialog;
 pub mod inside;
 pub mod inspector;
 pub mod jobs_window;
+pub mod journal_window;
 pub mod keep_pick;
 pub mod kept;
 pub mod left_out;
@@ -268,6 +269,8 @@ pub struct UiState {
     pub manage: manage_machines::ManageState,
     /// The jobs list window.
     pub jobs: jobs_window::JobsWindow,
+    /// The Journal window.
+    pub journal: journal_window::JournalWindow,
     /// The "It didn't cut right..." helper.
     pub troubleshoot: troubleshoot::TroubleshootState,
     /// The Materials window.
@@ -646,6 +649,9 @@ pub enum Action {
     OpenMaterials {
         select: Option<String>,
     },
+    /// Open the Journal (Window menu, the jobs list's "Open the
+    /// journal"); the jobs list closes.
+    OpenJournal,
     /// "Save as my setting" on the Job card: `values` become the person's
     /// setting for `material` (named `name`) on `machine`. Not a command:
     /// agents cannot make a setting.
@@ -1313,6 +1319,7 @@ impl FlatCraftApp {
             | Cmd::SendToFile
             | Cmd::Workspace(_)
             | Cmd::Simulation
+            | Cmd::Journal
             | Cmd::Materials
             | Cmd::Help(_) => {}
         }
@@ -3502,6 +3509,7 @@ impl FlatCraftApp {
             Action::ShowSettings => self.ui.show_settings = true,
             Action::ManageMachines => self.ui.manage.show(),
             Action::OpenMaterials { select } => self.ui.materials.show(select),
+            Action::OpenJournal => self.open_journal(),
             Action::SaveSetting {
                 material,
                 name,
@@ -5107,6 +5115,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // Under the dialogs it opens: the Stop question, "How did it go?"
     // and the start check.
     app.jobs_window(&ctx);
+    // Opened from the jobs list in this frame, it shows at once.
+    app.journal_window(&ctx);
     let now = (app.clock)();
     let t = app.tokens;
     if app.ui.about.open {
@@ -5281,10 +5291,14 @@ impl FlatCraftApp {
         if !modal_open(self) {
             return actions;
         }
+        // Window > Journal goes through while only the jobs list is open:
+        // it closes the list and opens the Journal.
+        let only_jobs = !dialog_open(self);
         actions
             .into_iter()
             .filter(|a| match a {
                 Action::Quit => true,
+                Action::OpenJournal => only_jobs,
                 Action::Menu(cmd) => text_focused && cmd.edits_text(),
                 _ => false,
             })
@@ -5293,7 +5307,7 @@ impl FlatCraftApp {
 }
 
 /// A dialog that owns the keyboard is open: About, Settings, Materials, Trace, Rename, Export, unsaved changes,
-/// the "How did it go?" question, the start check or the jobs list. The
+/// the "How did it go?" question, the start check, the Journal or the jobs list. The
 /// tool cards are not dialogs: the document stays usable behind them.
 pub fn modal_open(app: &FlatCraftApp) -> bool {
     dialog_open(app) || app.ui.jobs.open
@@ -5301,9 +5315,10 @@ pub fn modal_open(app: &FlatCraftApp) -> bool {
 
 /// [`modal_open`] without the jobs list: the dialogs the jobs list opens
 /// (the Stop question, "How did it go?", the start check) show over it,
-/// one at a time.
+/// one at a time. The Journal counts: while it is open, "How did it go?"
+/// after a cut, the Stop question and the folder picker wait.
 pub(crate) fn dialog_open(app: &FlatCraftApp) -> bool {
-    other_modal_open(&app.ui) || app.ui.start_check.open.is_some()
+    other_modal_open(&app.ui) || app.ui.start_check.open.is_some() || app.ui.journal.open
 }
 
 /// [`modal_open`] without the start check: a new start check waits until

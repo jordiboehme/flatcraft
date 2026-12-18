@@ -250,7 +250,15 @@ fn the_menus_and_their_items_come_in_order() {
     );
     assert_eq!(
         titles(&menu(&m, "window").entries),
-        ["Materials", "-", "Minimize", "Zoom", "-", "BringAllToFront"]
+        [
+            "Journal",
+            "Materials",
+            "-",
+            "Minimize",
+            "Zoom",
+            "-",
+            "BringAllToFront"
+        ]
     );
     assert_eq!(
         titles(&menu(&m, "help").entries),
@@ -1176,7 +1184,7 @@ fn effects(f: &Fixture) -> String {
         ),
         a.ui.about.open,
         a.ui.troubleshoot.open,
-        a.ui.materials.open,
+        (a.ui.materials.open, a.ui.journal.open),
         a.ui.show_settings,
         (&a.ui.unsaved, &a.ui.export),
         a.ui.toasts.len(),
