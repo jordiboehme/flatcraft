@@ -25,7 +25,7 @@ pub struct Redactor {
 /// A character that can be part of a path: a home match must not have one
 /// right before it.
 fn is_path_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '/' | '\\' | '.' | '-' | '_')
+    c.is_alphanumeric() || matches!(c, '/' | '\\' | '.' | '-' | '_' | '%')
 }
 
 /// Whether a home match may end before `rest`: at the end, at a separator,
@@ -140,6 +140,39 @@ impl HomeNeedle {
     }
 }
 
+/// `path` as a URL writes it: every byte but letters, digits, `-._~`, `/`
+/// and `:` as `%XX`, in upper or lower case hex.
+fn percent_encoded(path: &str, upper: bool) -> String {
+    let mut out = String::with_capacity(path.len());
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/' | b':') {
+            out.push(char::from(b));
+        } else if upper {
+            out.push_str(&format!("%{b:02X}"));
+        } else {
+            out.push_str(&format!("%{b:02x}"));
+        }
+    }
+    out
+}
+
+/// `text` as XML text writes it: `&`, `<` and `>` always escaped, and the
+/// apostrophe and the double quote when `quotes` says so (a writer escapes
+/// only the quote that delimits the attribute).
+fn xml_escaped(text: &str, (apos, quot): (bool, bool)) -> String {
+    let mut out = text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    if apos {
+        out = out.replace('\'', "&apos;");
+    }
+    if quot {
+        out = out.replace('"', "&quot;");
+    }
+    out
+}
+
 /// A path as text without a trailing separator.
 fn trimmed(p: &Path) -> String {
     p.to_string_lossy()
@@ -164,6 +197,15 @@ impl Redactor {
                 let mut texts = vec![form.replace('\\', "\\\\"), form.clone()];
                 if any_case {
                     texts.push(form.replace('\\', "/"));
+                }
+                // In a file URL (an SVG's link) the home is percent-encoded,
+                // and in XML text its `&`, quotes and brackets are escaped.
+                let slashed = form.replace('\\', "/");
+                texts.push(percent_encoded(&slashed, true));
+                texts.push(percent_encoded(&slashed, false));
+                let plain = texts.clone();
+                for quotes in [(true, true), (true, false), (false, true), (false, false)] {
+                    texts.extend(plain.iter().map(|t| xml_escaped(t, quotes)));
                 }
                 for text in texts {
                     let needle = HomeNeedle { text, any_case };
@@ -456,6 +498,32 @@ mod tests {
         assert_eq!(w.text(r"\tC:\\Users\\ann"), r"\t~");
         // A letter after an escaped backslash is a plain letter: part of a path.
         assert_eq!(r.text(r"\\n/Users/jo/x"), r"\\n/Users/jo/x");
+    }
+
+    #[test]
+    fn a_percent_encoded_home_is_found() {
+        let r = Redactor::new(Some(Path::new("/Users/jörg")));
+        assert_eq!(r.text("file:///Users/j%C3%B6rg/x.png"), "file://~/x.png");
+        assert_eq!(r.text("file:///Users/j%c3%b6rg/x.png"), "file://~/x.png");
+        assert_eq!(r.text("/Users/j%C3%B6rgen/x"), "/Users/j%C3%B6rgen/x");
+        let w = Redactor::new(Some(Path::new(r"C:\Users\Jordi Böhme")));
+        assert_eq!(
+            w.text("file:///C:/Users/Jordi%20B%C3%B6hme/a.png"),
+            "file:///~/a.png"
+        );
+    }
+
+    #[test]
+    fn an_xml_escaped_home_is_found() {
+        let r = Redactor::new(Some(Path::new("/Users/Tom & Jerry's \"pad\"")));
+        assert_eq!(
+            r.text(r#"href="/Users/Tom &amp; Jerry&apos;s &quot;pad&quot;/x""#),
+            r#"href="~/x""#
+        );
+        assert_eq!(
+            r.text(r#"<a href="/Users/Tom &amp; Jerry's &quot;pad&quot;/x">"#),
+            r#"<a href="~/x">"#
+        );
     }
 
     #[test]

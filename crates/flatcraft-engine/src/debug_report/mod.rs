@@ -67,9 +67,9 @@ pub const REPORT_VERSION: u32 = 1;
 /// Which USB devices the report lists.
 pub const USB_SCOPE: &str = "Silhouette vendor ids only";
 
-/// The note of a report whose design file holds pictures: text files are
-/// cleaned like every other entry, pictures are not.
-pub const DESIGN_PICTURES_NOTE: &str = "Pictures inside design.flatcraft are kept as they are. Only its text files were cleaned of your home folder and names.";
+/// The note of a report whose design file holds other files than SVG,
+/// DXF and text: those are cleaned like every other entry, the rest is not.
+pub const DESIGN_PICTURES_NOTE: &str = "Other files inside design.flatcraft, like pictures and PDFs, are kept as they are. Only its SVG, DXF and text files were cleaned of your home folder and names.";
 
 /// What `report.json` calls itself.
 pub const FORMAT: &str = "flatcraft-debug-report";
@@ -325,6 +325,19 @@ impl Snapshot {
             .map(|e| collect::cut_entry(&mut names, e))
             .collect();
 
+        // Every own or deleted preset id the session names is mapped
+        // before any text is rendered, so its needle is known to all.
+        let machines: Vec<Value> = self
+            .machines
+            .iter()
+            .map(|c| collect::machine(&mut names, c, self.focus.as_ref(), serials))
+            .collect();
+        let jobs = collect::jobs(&mut names, &self.jobs);
+        let mut document = self.document;
+        if let Some(id) = document["plotter_id"].as_str().map(str::to_string) {
+            document["plotter_id"] = json!(names.preset_id(&id));
+        }
+
         // The byte log, its markers rewritten.
         let rows = collect::markers_rewritten(&mut names, &self.rows, serials);
         if rows.is_empty() {
@@ -363,18 +376,20 @@ impl Snapshot {
         }
 
         let design = match self.design {
-            Some(Ok(bytes)) => match redacted_design(&names.redactor, &bytes) {
-                Ok((b, pictures)) => {
-                    if pictures {
-                        notes.push(DESIGN_PICTURES_NOTE.into());
+            Some(Ok(bytes)) => {
+                match redacted_design(&names.redactor, &bytes, document["plotter_id"].as_str()) {
+                    Ok((b, pictures)) => {
+                        if pictures {
+                            notes.push(DESIGN_PICTURES_NOTE.into());
+                        }
+                        Some(b)
                     }
-                    Some(b)
+                    Err(e) => {
+                        notes.push(format!("The design file could not be added: {e}"));
+                        None
+                    }
                 }
-                Err(e) => {
-                    notes.push(format!("The design file could not be added: {e}"));
-                    None
-                }
-            },
+            }
             Some(Err(e)) => {
                 notes.push(format!("The design file could not be added: {e}"));
                 None
@@ -389,16 +404,6 @@ impl Snapshot {
             notes.push("No machine is set up for the document's plotter.".into());
         }
 
-        let machines: Vec<Value> = self
-            .machines
-            .iter()
-            .map(|c| collect::machine(&mut names, c, self.focus.as_ref(), serials))
-            .collect();
-        let jobs = collect::jobs(&mut names, &self.jobs);
-        let mut document = self.document;
-        if let Some(id) = document["plotter_id"].as_str().map(str::to_string) {
-            document["plotter_id"] = json!(names.preset_id(&id));
-        }
         let focus = self
             .focus
             .as_ref()
@@ -467,19 +472,48 @@ impl Snapshot {
     }
 }
 
-/// `bytes` (a project file) with its `project.json` and its text sources
-/// (valid UTF-8: SVG, DXF, plain text) redacted. A changed source gets the
-/// name of its new sha256, and `project.json` follows, so the file still
-/// opens. Pictures stay as they are: the flag says whether there are any.
-fn redacted_design(r: &Redactor, bytes: &[u8]) -> Result<(Vec<u8>, bool), String> {
+/// The source extensions whose text a report cleans. Any other file
+/// (a picture, a PDF with its byte offsets) is kept as it is.
+const TEXT_SOURCES: [&str; 3] = ["svg", "dxf", "txt"];
+
+fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The sha256 a `sources/<sha256>.<ext>` name claims.
+fn name_sha(name: &str) -> Option<&str> {
+    let file = name.rsplit_once('/').map_or(name, |(_, f)| f);
+    file.split_once('.').map(|(sha, _)| sha)
+}
+
+/// `bytes` (a project file) with its `project.json` and its SVG, DXF and
+/// text sources redacted. A changed source gets the name of its new
+/// sha256, `project.json` follows, and each link's `sha256` becomes its
+/// source's, so the file still opens and no hash of the uncleaned file is
+/// left. `plotter_id` is the document's plotter as the report names it.
+/// Other sources stay as they are: the flag says whether there are any.
+fn redacted_design(
+    r: &Redactor,
+    bytes: &[u8],
+    plotter_id: Option<&str>,
+) -> Result<(Vec<u8>, bool), String> {
     let mut a = flatcraft_core::project::Archive::from_bytes(bytes).map_err(|e| e.to_string())?;
-    let mut pictures = false;
+    let mut others = false;
     let mut renamed: Vec<(String, String)> = Vec::new();
     let mut sources = std::collections::BTreeMap::new();
     for (name, data) in std::mem::take(&mut a.sources) {
-        let Ok(text) = std::str::from_utf8(&data) else {
-            pictures = true;
+        let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
+        let text = TEXT_SOURCES
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(ext))
+            .then(|| std::str::from_utf8(&data).ok())
+            .flatten();
+        let Some(text) = text else {
+            others = true;
             sources.insert(name, data);
             continue;
         };
@@ -488,24 +522,31 @@ fn redacted_design(r: &Redactor, bytes: &[u8]) -> Result<(Vec<u8>, bool), String
             sources.insert(name, data);
             continue;
         }
-        let sha: String = sha2::Sha256::digest(clean.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let sha = sha256_hex(clean.as_bytes());
         // `sources/<sha256>.<ext>`: the folder and extension stay.
         let dir = name.rsplit_once('/').map_or("", |(d, _)| d);
-        let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
         let new = format!("{dir}/{sha}.{ext}");
+        if let Some(old) = name_sha(&name) {
+            renamed.push((old.to_string(), sha.clone()));
+        }
         renamed.push((name, new.clone()));
         sources.insert(new, Arc::from(clean.into_bytes()));
     }
     a.sources = sources;
+    if let (Some(id), Some(job)) = (plotter_id, a.project.get_mut("job"))
+        && let Some(job) = job.as_object_mut()
+        && job.contains_key("plotter_id")
+    {
+        job.insert("plotter_id".into(), json!(id));
+    }
     rename_strings(&mut a.project, &renamed);
+    link_shas(&mut a.project);
     r.value(&mut a.project);
-    Ok((a.to_bytes().map_err(|e| e.to_string())?, pictures))
+    Ok((a.to_bytes().map_err(|e| e.to_string())?, others))
 }
 
-/// Every string of `v` that equals an old name becomes its new name.
+/// Every string of `v` that equals an old name (or old sha256) becomes
+/// its new one.
 fn rename_strings(v: &mut Value, renamed: &[(String, String)]) {
     match v {
         Value::String(s) => {
@@ -516,6 +557,41 @@ fn rename_strings(v: &mut Value, renamed: &[(String, String)]) {
         Value::Array(items) => items.iter_mut().for_each(|i| rename_strings(i, renamed)),
         Value::Object(map) => map.values_mut().for_each(|i| rename_strings(i, renamed)),
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+/// The first `file` string inside `v`.
+fn source_file(v: &Value) -> Option<&str> {
+    match v {
+        Value::Object(map) => map
+            .get("file")
+            .and_then(Value::as_str)
+            .or_else(|| map.values().find_map(source_file)),
+        Value::Array(items) => items.iter().find_map(source_file),
+        _ => None,
+    }
+}
+
+/// Each object with a `link` and a `source` gets the sha256 of its stored
+/// source as the link's, so the hash of the file on disk is not left.
+fn link_shas(v: &mut Value) {
+    match v {
+        Value::Object(map) => {
+            let sha = map
+                .get("source")
+                .and_then(source_file)
+                .and_then(name_sha)
+                .map(str::to_string);
+            if let (Some(sha), Some(link)) = (sha, map.get_mut("link"))
+                && let Some(l) = link.as_object_mut()
+                && l.contains_key("sha256")
+            {
+                l.insert("sha256".into(), Value::String(sha));
+            }
+            map.values_mut().for_each(link_shas);
+        }
+        Value::Array(items) => items.iter_mut().for_each(link_shas),
+        _ => {}
     }
 }
 
@@ -586,6 +662,77 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sha(b: &[u8]) -> String {
+        use sha2::Digest;
+        sha2::Sha256::digest(b)
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect()
+    }
+
+    #[test]
+    fn only_svg_dxf_and_text_sources_are_cleaned_and_their_hashes_follow() {
+        let r = Redactor::new(Some(std::path::Path::new("/Users/jo")));
+        let svg = b"<svg><a href=\"file:///Users/jo/x.png\"/></svg>".to_vec();
+        let dxf = b"0\nSECTION\n999\n/Users/jo/a.dxf\n".to_vec();
+        // Valid UTF-8, but a PDF: its offsets must not move.
+        let pdf = b"%PDF-1.4 /Users/jo/x".to_vec();
+        let svg_name = format!("sources/{}.SVG", sha(&svg));
+        let dxf_name = format!("sources/{}.dxf", sha(&dxf));
+        let pdf_name = format!("sources/{}.pdf", sha(&pdf));
+        let project = json!({
+            "objects": [
+                { "source": { "Svg": { "file": svg_name } },
+                  "link": { "path": "/Users/jo/a.svg", "sha256": sha(&svg) } },
+                { "source": { "Dxf": { "file": dxf_name } },
+                  "link": { "path": "/Users/jo/a.dxf", "sha256": sha(b"what is on disk now") } },
+                { "source": { "Pdf": { "file": pdf_name } } },
+            ]
+        });
+        let archive = flatcraft_core::project::Archive {
+            project,
+            sources: [
+                (svg_name.clone(), Arc::from(svg.clone())),
+                (dxf_name.clone(), Arc::from(dxf.clone())),
+                (pdf_name.clone(), Arc::from(pdf.clone())),
+            ]
+            .into_iter()
+            .collect(),
+            thumbnail: None,
+        };
+        let (bytes, others) = redacted_design(&r, &archive.to_bytes().unwrap(), None).unwrap();
+        assert!(others, "the PDF is kept as it is");
+        let a = flatcraft_core::project::Archive::from_bytes(&bytes).unwrap();
+        assert_eq!(a.sources[&pdf_name].as_ref(), pdf.as_slice());
+        let clean_svg = b"<svg><a href=\"file://~/x.png\"/></svg>";
+        let clean_dxf = b"0\nSECTION\n999\n~/a.dxf\n";
+        let new_svg = format!("sources/{}.SVG", sha(clean_svg));
+        let new_dxf = format!("sources/{}.dxf", sha(clean_dxf));
+        assert_eq!(a.sources[&new_svg].as_ref(), clean_svg.as_slice());
+        assert_eq!(a.sources[&new_dxf].as_ref(), clean_dxf.as_slice());
+        assert_eq!(a.sources.len(), 3);
+        let o = &a.project["objects"];
+        assert_eq!(o[0]["source"]["Svg"]["file"], json!(new_svg));
+        assert_eq!(o[0]["link"]["sha256"], json!(sha(clean_svg)));
+        assert_eq!(o[0]["link"]["path"], json!("~/a.svg"));
+        assert_eq!(o[1]["source"]["Dxf"]["file"], json!(new_dxf));
+        assert_eq!(o[1]["link"]["sha256"], json!(sha(clean_dxf)));
+        assert_eq!(o[2]["source"]["Pdf"]["file"], json!(pdf_name));
+        let (_, others) = redacted_design(
+            &r,
+            &flatcraft_core::project::Archive {
+                project: json!({}),
+                sources: [(svg_name, Arc::from(svg))].into_iter().collect(),
+                thumbnail: None,
+            }
+            .to_bytes()
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        assert!(!others);
+    }
 
     #[test]
     fn the_file_name_carries_the_date() {

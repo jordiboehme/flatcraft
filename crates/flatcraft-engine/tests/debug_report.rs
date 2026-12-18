@@ -839,6 +839,34 @@ fn design_opens_with_matching_hashes(zip: &[u8]) {
         assert!(name.contains(&sha), "{name} holds other bytes");
     }
     flatcraft_core::project::load_report_bytes(&bytes).unwrap();
+    // No hash of a file before it was cleaned is left: every sha256 in
+    // project.json is one of a stored source.
+    let shas: Vec<String> = a
+        .sources
+        .keys()
+        .map(|n| {
+            n.trim_start_matches("sources/")
+                .split('.')
+                .next()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    let text = a.project.to_string();
+    let hex = |c: char| c.is_ascii_hexdigit() && !c.is_ascii_uppercase();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if hex(chars[i]) && (i == 0 || !hex(chars[i - 1])) {
+            let run: String = chars[i..].iter().take_while(|c| hex(**c)).collect();
+            if run.len() == 64 {
+                assert!(shas.contains(&run), "{run} is no stored source: {text}");
+            }
+            i += run.len();
+        } else {
+            i += 1;
+        }
+    }
 }
 
 /// A 40 x 40 px PNG with a black square: a picture source.
@@ -942,7 +970,24 @@ fn rx_rig() -> (Home, Session) {
 #[test]
 fn short_own_presets_and_their_simulator_become_placeholders() {
     let (_h, s) = rx_rig();
-    let zip = report(&s, ReportOptions::default()).to_zip().unwrap();
+    let design = ReportOptions {
+        include_design: true,
+        ..ReportOptions::default()
+    };
+    let zip = report(&s, design).to_zip().unwrap();
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&zip)).unwrap();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut z.by_name("design.flatcraft").unwrap(), &mut bytes).unwrap();
+    let a = flatcraft_core::project::Archive::from_bytes(&bytes).unwrap();
+    assert_eq!(
+        a.project["job"]["plotter_id"],
+        json!("simulator:own-preset-1")
+    );
+    for (name, text) in all_texts(&zip) {
+        for leak in ["simulator:rx", "\"rx\""] {
+            assert!(!text.contains(leak), "{name} holds {leak}: {text}");
+        }
+    }
     let j = report_json(&zip);
     assert_eq!(j["document"]["plotter_id"], json!("simulator:own-preset-1"));
     let studio = &j["machines"][1];
