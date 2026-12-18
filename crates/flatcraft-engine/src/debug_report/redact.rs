@@ -28,12 +28,15 @@ fn is_path_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '/' | '\\' | '.' | '-' | '_')
 }
 
-/// Whether a home match may end before `c`: at the end, at a separator, or
-/// at any character that cannot be part of a path (a quote, a bracket, a
+/// Whether a home match may end before `rest`: at the end, at a separator,
+/// at a dot that ends a sentence (nothing or a non-path character after it),
+/// or at any character that cannot be part of a path (a quote, a bracket, a
 /// comma, a colon, space). `/Users/jo.bak` and `/Users/joe` are other paths.
-fn ends_home(c: Option<char>) -> bool {
-    match c {
+fn ends_home(rest: &str) -> bool {
+    let mut chars = rest.chars();
+    match chars.next() {
         None | Some('/' | '\\') => true,
+        Some('.') => chars.next().is_none_or(|c| !is_path_char(c)),
         Some(c) => !is_path_char(c),
     }
 }
@@ -41,7 +44,8 @@ fn ends_home(c: Option<char>) -> bool {
 /// Whether a home match may start after `before`: at the start, after a
 /// character that cannot be part of a path, or right after `file://` or
 /// `file:///` (a file URL). The input is looked at, not the output, so a
-/// home right after a home is inside a longer path.
+/// home right after a home is inside a longer path. An escape of JSON text
+/// (a backslash and a letter, as in `\n`) may stand right before the home.
 fn starts_after(before: &str) -> bool {
     let b = before.as_bytes();
     let url =
@@ -49,8 +53,17 @@ fn starts_after(before: &str) -> bool {
     match before.chars().next_back() {
         None => true,
         Some(c) if !is_path_char(c) => true,
+        Some(c) if c.is_ascii_alphabetic() && json_escape_before(&before[..before.len() - 1]) => {
+            true
+        }
         Some(_) => url(b"file://") || url(b"file:///"),
     }
+}
+
+/// Whether `head` ends in an odd number of backslashes: the last one starts
+/// an escape and is not itself escaped.
+fn json_escape_before(head: &str) -> bool {
+    head.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1
 }
 
 /// A character that continues a token, so a needle next to it is part of a
@@ -226,7 +239,7 @@ impl Redactor {
                 let rest = &s[i..];
                 for n in &self.home {
                     if let Some(len) = n.matches(rest)
-                        && ends_home(rest[len..].chars().next())
+                        && ends_home(&rest[len..])
                     {
                         out.push('~');
                         i += len;
@@ -410,6 +423,27 @@ mod tests {
         assert_eq!(r.text("/Users/joe"), "/Users/joe");
         let w = Redactor::new(Some(Path::new(r"C:\Users\ann")));
         assert_eq!(w.text(r"C:\Users\ann;"), "~;");
+    }
+
+    #[test]
+    fn a_sentence_dot_after_the_home_ends_the_match() {
+        let r = Redactor::new(Some(Path::new("/Users/jo")));
+        assert_eq!(r.text("Saved to /Users/jo."), "Saved to ~.");
+        assert_eq!(r.text("Saved to /Users/jo. Done"), "Saved to ~. Done");
+        assert_eq!(r.text("/Users/jo.bak"), "/Users/jo.bak");
+        assert_eq!(r.text("/Users/jo.b"), "/Users/jo.b");
+        assert_eq!(r.text("/Users/jo-old"), "/Users/jo-old");
+        assert_eq!(r.text("/Users/jo_old"), "/Users/jo_old");
+    }
+
+    #[test]
+    fn an_escape_before_the_home_in_json_text_does_not_block_it() {
+        let r = Redactor::new(Some(Path::new("/Users/jo")));
+        assert_eq!(r.text(r"err\n/Users/jo/x"), r"err\n~/x");
+        let w = Redactor::new(Some(Path::new(r"C:\Users\ann")));
+        assert_eq!(w.text(r"\tC:\\Users\\ann"), r"\t~");
+        // A letter after an escaped backslash is a plain letter: part of a path.
+        assert_eq!(r.text(r"\\n/Users/jo/x"), r"\\n/Users/jo/x");
     }
 
     #[test]
