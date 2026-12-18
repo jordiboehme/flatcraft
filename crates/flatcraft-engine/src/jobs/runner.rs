@@ -48,6 +48,14 @@ pub const FOLDER_WAIT_START: &str =
 /// [`JobRunner::set_folder`] from an agent.
 pub const ONLY_THE_PERSON_PICKS: &str = "Only the person picks a folder for a job, at the FlatCraft window. An agent can set a machine's folder with machines.set_folder before it sends.";
 
+/// [`JobRunner::note_saved`] from an agent.
+pub const ONLY_THE_PERSON_SAVES: &str =
+    "Only the person at the window can save a design for a job. An agent's send never saves.";
+
+/// [`JobRunner::note_saved`] for a job past its first start check.
+pub const STARTED_ALREADY: &str =
+    "This job has started already, so the file it came from cannot change any more.";
+
 /// Failure of a file job without a folder: the machine asks where to save
 /// and nobody answered.
 pub const NEEDS_FOLDER: &str = "This machine asks where to save each file, and nobody picked a place, so nothing was written. Send it again from the FlatCraft window.";
@@ -237,6 +245,9 @@ struct Entry {
     go: bool,
     /// The folder the person picked for a job that waited for one.
     picked_folder: Option<PathBuf>,
+    /// The file the person saved the job's document to before the job
+    /// started ([`JobRunner::note_saved`]).
+    saved: Option<PathBuf>,
     /// The machine's folder as read once when the job started
     /// ([`JobRunner::folder_now`]): what its folder check and its write
     /// use, unless the person picked one.
@@ -608,6 +619,7 @@ impl JobRunner {
             pause: false,
             go: false,
             picked_folder: None,
+            saved: None,
             start_folder: None,
             progress: 0.0,
             step: 0,
@@ -840,6 +852,43 @@ impl JobRunner {
         }
         self.changed();
         Ok(())
+    }
+
+    /// The person saved the job's document before the job started: its
+    /// cut log entry names `path` (and its file stem as the document), and
+    /// `unsaved_changes` stays false. Only while job `id` is preparing,
+    /// queued, or waits at the start check of its first step (a start or
+    /// after a failure); later it is refused with [`STARTED_ALREADY`]. An
+    /// agent is refused with [`ONLY_THE_PERSON_SAVES`].
+    pub fn note_saved(&self, id: JobId, path: PathBuf, origin: Origin) -> Result<(), CommandError> {
+        if origin == Origin::Agent {
+            return Err(CommandError::Refused(ONLY_THE_PERSON_SAVES.into()));
+        }
+        {
+            let mut g = self.lock();
+            let e = g
+                .entry(id)
+                .ok_or_else(|| CommandError::NotFound(format!("job {}", id.0)))?;
+            let before_start = match &e.state {
+                JobState::Preparing | JobState::Queued => true,
+                JobState::Waiting(c) => {
+                    c.step_index == 0
+                        && matches!(c.reason, CheckReason::Start | CheckReason::AfterFailure(_))
+                }
+                _ => false,
+            };
+            if !before_start {
+                return Err(CommandError::Refused(STARTED_ALREADY.into()));
+            }
+            e.saved = Some(path);
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// The path [`Self::note_saved`] put on job `id`, if any.
+    pub fn saved_path(&self, id: JobId) -> Option<PathBuf> {
+        self.lock().jobs.iter().find(|e| e.id == id)?.saved.clone()
     }
 
     /// Keeps `folder` as the folder of `machine` in `machines.toml`, if
@@ -1842,11 +1891,26 @@ impl JobRunner {
     /// remembers.
     fn record(&self, id: JobId, job: &FrozenJob, kind: MachineKind, end: &JobEnd) {
         let Some(dir) = &self.config_dir else { return };
-        let (steps, files, machine_name) = {
+        let (steps, files, machine_name, saved) = {
             let mut g = self.lock();
             let Some(e) = g.entry(id) else { return };
-            (e.steps.clone(), e.files.clone(), e.machine_name.clone())
+            (
+                e.steps.clone(),
+                e.files.clone(),
+                e.machine_name.clone(),
+                e.saved.clone(),
+            )
         };
+        // A design saved for the job names that file; one with a file and
+        // unsaved changes at the click that was not saved for the job
+        // (the person said no, the offer is off, an agent sent it, or it
+        // changed after Send) is flagged, since the file may differ.
+        let document = saved.as_ref().and_then(|p| p.file_stem()).map_or_else(
+            || job.document.clone(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let unsaved_changes =
+            saved.is_none() && job.path.is_some() && job.at_click.is_some_and(|d| d.dirty);
         let first = &job.steps[0];
         let mut size = JobSize {
             bytes: 0,
@@ -1876,8 +1940,8 @@ impl JobRunner {
         let entry = CutEntry {
             id: cutlog::new_id(),
             date: cutlog::now(),
-            document: job.document.clone(),
-            path: job.path.clone(),
+            document,
+            path: saved.or_else(|| job.path.clone()),
             plotter_id: job.profile.id.clone(),
             plotter: job.profile.name.clone(),
             material_id: first.step.material_id.clone(),
@@ -1927,7 +1991,7 @@ impl JobRunner {
             blade_depth: first.blade_depth,
             cut_intent: first.cut_intent,
             blade_cut_m: job.blade_cut_m,
-            unsaved_changes: false,
+            unsaved_changes,
             language,
             hpgl_speed,
             rating: None,

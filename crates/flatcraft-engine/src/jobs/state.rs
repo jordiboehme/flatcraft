@@ -350,6 +350,16 @@ pub struct Setup {
     pub strategy: Option<CutStrategy>,
 }
 
+/// The document a job was frozen from, as it was at the click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DocAtClick {
+    pub doc_id: u64,
+    /// `DocState::revision` at the click.
+    pub revision: u64,
+    /// It had unsaved changes at the click.
+    pub dirty: bool,
+}
+
 /// A job, frozen at the click: everything it sends and shows. A document
 /// changed later never leaks into it.
 #[derive(Debug, Clone, PartialEq)]
@@ -394,6 +404,10 @@ pub struct FrozenJob {
     /// Metres the machine had cut since its new-blade mark, at the click
     /// (`None` without a mark).
     pub blade_cut_m: Option<f64>,
+    /// The document the job was frozen from, as it was at the click.
+    /// `None` for jobs not frozen from an open document (tests that build
+    /// one by hand).
+    pub at_click: Option<DocAtClick>,
 }
 
 /// A job as the window and agents see it.

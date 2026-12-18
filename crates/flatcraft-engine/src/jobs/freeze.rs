@@ -12,7 +12,7 @@ use flatcraft_device::{PlotterProfile, Protocol, TransportError, TransportSpec};
 use flatcraft_path::Toolpath;
 use flatcraft_sim::{TimeModel, estimate_seconds};
 
-use super::state::{FrozenJob, FrozenStep, Payload, Setup, SimPlay, ToolLine};
+use super::state::{DocAtClick, FrozenJob, FrozenStep, Payload, Setup, SimPlay, ToolLine};
 use crate::commands::{effective_media, profile_error};
 use crate::cutgeom::Knife;
 use crate::export::{ExportLayer, collect, layer_colour, layer_name, write_layers};
@@ -401,6 +401,7 @@ pub fn freeze(
             crate::mirror::mirrored_twice(&doc, &facts).len()
         },
         blade_cut_m: crate::machines::blade_cut_m(&s.cut_log(), machine),
+        at_click: Some(at_click(st)),
     })
 }
 
@@ -732,7 +733,17 @@ pub fn freeze_built(
         left_out: Vec::new(),
         mirrored_twice: 0,
         blade_cut_m: crate::machines::blade_cut_m(&s.cut_log(), machine),
+        at_click: Some(at_click(st)),
     })
+}
+
+/// The document `st` (a twin taken at the click) as it was at the click.
+fn at_click(st: &crate::session::DocState) -> DocAtClick {
+    DocAtClick {
+        doc_id: st.id(),
+        revision: st.revision(),
+        dirty: st.dirty,
+    }
 }
 
 /// The estimated time of `result` in seconds, as the Simulator says it.
