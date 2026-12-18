@@ -1716,7 +1716,7 @@ impl FlatCraftApp {
             .iter()
             .find(|d| d.id() == doc_id)
             .map(|d| active_material(&d.document));
-        match self.save_first(ctx, doc_id, plotter_id) {
+        match self.save_first(ctx, doc_id, plotter_id, cut::CHECK_SAVE_FIRST) {
             SaveFirst::No => {}
             SaveFirst::Held => return,
             SaveFirst::Save(target) => {
@@ -1780,6 +1780,8 @@ impl FlatCraftApp {
     /// ([`flatcraft_engine::unlocked::queue_window_send_only`]). A
     /// refusal (a simulator, nothing selected is cut) is a toast.
     fn send_selected(&mut self, ctx: &egui::Context, doc_id: u64, plotter_id: &str, ids: &[u64]) {
+        // Taken first, so a send that stops early leaves no stale mark.
+        let test = self.ui.cut.test_send.take() == Some(doc_id);
         if self.send_rest(ctx, doc_id).is_some() {
             return;
         }
@@ -1793,7 +1795,14 @@ impl FlatCraftApp {
             .iter()
             .map(|id| flatcraft_core::document::ObjectId(*id))
             .collect();
-        match self.save_first(ctx, doc_id, plotter_id) {
+        // Send would cut the whole design: the way back is the button
+        // that asked for this one-off.
+        let unseen = if test {
+            cut::CHECK_SAVE_FIRST_TEST
+        } else {
+            cut::CHECK_SAVE_FIRST_SELECTED
+        };
+        match self.save_first(ctx, doc_id, plotter_id, unseen) {
             SaveFirst::No => {}
             SaveFirst::Held => return,
             SaveFirst::Save(target) => {
@@ -1827,10 +1836,17 @@ impl FlatCraftApp {
     /// (the compact Send, the Send key or the menu with the panel folded,
     /// outside Cut, Cut the test on the first frame of Cut), the window
     /// goes to Cut, opens the Cut panel (at a width where Auto folds it,
-    /// that stores Open, as a click on the rail does) and says so; nothing
-    /// is sent. The area's holds come before its target: a ticked box
-    /// without a folder has no target and must never send unsaved.
-    fn save_first(&mut self, ctx: &egui::Context, doc_id: u64, plotter_id: &str) -> SaveFirst {
+    /// that stores Open, as a click on the rail does) and says so with
+    /// `unseen` (which names the button to press again); nothing is sent.
+    /// The area's holds come before its target: a ticked box without a
+    /// folder has no target and must never send unsaved.
+    fn save_first(
+        &mut self,
+        ctx: &egui::Context,
+        doc_id: u64,
+        plotter_id: &str,
+        unseen: &'static str,
+    ) -> SaveFirst {
         if flatcraft_device::imitated(plotter_id).is_some() {
             return SaveFirst::No;
         }
@@ -1867,7 +1883,7 @@ impl FlatCraftApp {
                     None => Ok(None),
                 },
             },
-            _ => Err((cut::CHECK_SAVE_FIRST, true)),
+            _ => Err((unseen, true)),
         };
         match answer {
             Ok(Some(target)) => SaveFirst::Save(target),

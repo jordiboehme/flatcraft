@@ -1836,8 +1836,70 @@ fn cut_the_test_waits_until_the_area_was_seen() {
     assert_eq!(app(&h).ui.workspace, Workspace::Cut);
     assert!(jobs(&s).is_empty(), "nothing is sent unseen");
     assert!(flatcraft_files(dir.path()).is_empty(), "nothing is saved");
-    assert!(toasted(&h, CHECK_SAVE_FIRST));
+    assert!(toasted(&h, flatcraft::ui::cut::CHECK_SAVE_FIRST_TEST));
+    assert!(
+        !toasted(&h, CHECK_SAVE_FIRST),
+        "Send would cut the whole design"
+    );
     assert!(shows(&h, save_offer::TICK_FILE));
+    let material = s
+        .lock()
+        .unwrap()
+        .doc()
+        .document
+        .job
+        .primary()
+        .material_id
+        .clone();
+    assert!(
+        !flatcraft::ui::materials::test_cut_was_folded(&h.ctx, &material),
+        "nothing was sent: the test cut card stays"
+    );
+    // Seen now: Cut the test again saves, then cuts the test alone.
+    app_mut(&mut h).cut_the_test(doc_id);
+    h.run_plan();
+    let id = one_job_done(&mut h, &s);
+    let runner = s.lock().unwrap().jobs.clone();
+    let frozen = runner.frozen(id).unwrap();
+    assert_eq!(frozen.tests_alone.len(), 1, "the peel test alone");
+    assert!(projects.join("Untitled 1.flatcraft").is_file());
+}
+
+/// Cut selected only while the area was not on screen names itself as
+/// the way back.
+#[test]
+fn cut_selected_only_unseen_names_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    let id = import_square(&s);
+    run(&s, "object.select", json!({ "ids": [id] }));
+    offer_on(&s, Some(&projects));
+    let mut h = file_window(&dir, &s, [1400.0, 900.0]);
+    app_mut(&mut h)
+        .ui
+        .prepare
+        .panels
+        .set_collapsed(SidePanel::Cut, true);
+    h.run_plan();
+    let (doc_id, plotter_id) = {
+        let g = s.lock().unwrap();
+        (g.doc().id(), g.doc().document.job.plotter_id.clone())
+    };
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(
+        &ctx,
+        vec![Action::SendSelected {
+            doc_id,
+            plotter_id,
+            ids: vec![id],
+        }],
+    );
+    h.run_plan();
+    assert!(jobs(&s).is_empty());
+    assert!(toasted(&h, flatcraft::ui::cut::CHECK_SAVE_FIRST_SELECTED));
+    assert!(!app(&h).ui.prepare.panels.collapsed(SidePanel::Cut));
 }
 
 /// The area holds Send back only while it shows: saved by hand, or with

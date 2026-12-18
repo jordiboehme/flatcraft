@@ -536,6 +536,10 @@ pub struct CutState {
     pub pending_selected: Option<(u64, Vec<u64>)>,
     /// The time of each step of a document of several steps.
     pub estimates: Estimates,
+    /// The document whose Cut the test fired its one-off send in this
+    /// frame (`take_pending_selected`): the send names Cut the test as
+    /// the way back when the save area holds it ([`CHECK_SAVE_FIRST_TEST`]).
+    pub test_send: Option<u64>,
     /// The document whose save before a send to a file machine runs
     /// (`FlatCraftApp::send`): Send waits for it ([`SAVING_FIRST`]).
     pub saving: Option<u64>,
@@ -717,6 +721,7 @@ impl Default for CutState {
             flip_cache: None,
             pending_selected: None,
             estimates: Estimates::default(),
+            test_send: None,
             saving: None,
             save_busy: false,
             offer_on: false,
@@ -1161,11 +1166,14 @@ fn take_pending_selected(app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
         return;
     }
     match selected_gate(&app.ui.cut, snap) {
-        Ok(()) => actions.push(Action::SendSelected {
-            doc_id,
-            plotter_id: snap.job.plotter_id.clone(),
-            ids,
-        }),
+        Ok(()) => {
+            app.ui.cut.test_send = Some(doc_id);
+            actions.push(Action::SendSelected {
+                doc_id,
+                plotter_id: snap.job.plotter_id.clone(),
+                ids,
+            });
+        }
         Err(why) => app.toast(super::toasts::Toast::warning(format!(
             "{PEEL_ON_MAT} {why}"
         ))),
@@ -1174,6 +1182,12 @@ fn take_pending_selected(app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
 
 /// The notice when Send went while the save area was not on screen.
 pub const CHECK_SAVE_FIRST: &str = "Pick how to save the design above Send, then send again.";
+/// [`CHECK_SAVE_FIRST`] for Cut the test: Send would cut the whole design.
+pub const CHECK_SAVE_FIRST_TEST: &str =
+    "Pick how to save the design above Send, then press Cut the test again.";
+/// [`CHECK_SAVE_FIRST`] for Cut selected only: Send would cut the whole design.
+pub const CHECK_SAVE_FIRST_SELECTED: &str =
+    "Pick how to save the design above Send, then press Cut selected only again.";
 /// The compact Send's text for a reason the save area gives.
 pub const COMPACT_SAVE: &str = "Open the Cut panel to pick how to save first.";
 
