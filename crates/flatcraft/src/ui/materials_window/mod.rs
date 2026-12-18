@@ -308,6 +308,9 @@ struct Frame {
     driven: bool,
     /// The default material (Settings): it cannot be deleted.
     default_material: String,
+    /// Why the machine never asks for Steady feed, which dims the
+    /// switch of the material form.
+    steady_why: Option<&'static str>,
 }
 
 /// The person's machine a job on the active document's plotter cuts on
@@ -370,6 +373,11 @@ fn frame(s: &Session, st: &MaterialsWindowState, doc_machine: Option<MachineId>)
         .profiles
         .plotter(&profile)
         .map_or([1, 33], |p| p.force_range);
+    // A machine whose preset is gone cannot be asked for it either.
+    let steady_why = s.profiles.plotter(&profile).ok().as_ref().map_or(
+        Some(materials::STEADY_NO_CAPABILITY),
+        materials::steady_feed_why,
+    );
     let data = &s.materials.data;
     let mut types: Vec<(MaterialGroup, String, String)> = data
         .types()
@@ -398,6 +406,7 @@ fn frame(s: &Session, st: &MaterialsWindowState, doc_machine: Option<MachineId>)
         force_range,
         driven: !forms::driven_machines(s).is_empty(),
         default_material: s.prefs.default_material.clone(),
+        steady_why,
         types: types.into_iter().map(|(_, name, id)| (id, name)).collect(),
         brands,
     }
@@ -1410,7 +1419,7 @@ impl FlatCraftApp {
             .materials
             .form
             .as_mut()
-            .and_then(|form| forms::show(ctx, form, &f.types, &t));
+            .and_then(|form| forms::show(ctx, form, &f.types, f.steady_why, &t));
         // The material the detail panel shows, and its name.
         let shown = self
             .ui

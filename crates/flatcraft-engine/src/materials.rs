@@ -636,3 +636,38 @@ impl Session {
         Ok(MaterialProfile::new(data, &m, values, ranges))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steady_feed_why_says_where_a_job_may_ask_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProfileStore::load(dir.path()).unwrap();
+        let plotter = |id: &str| store.plotter(id).unwrap();
+        // A Cameo12 plotter with the capability may be asked.
+        for id in [
+            "silhouette-cameo-1",
+            "silhouette-cameo-2",
+            "silhouette-portrait-1",
+            "file-output-gpgl-cameo2",
+        ] {
+            assert_eq!(steady_feed_why(&plotter(id)), None, "{id}");
+        }
+        // The capability off, or an export preset: it has none.
+        let mut off = plotter("silhouette-cameo-2");
+        off.capabilities.track_enhancing = false;
+        assert_eq!(steady_feed_why(&off), Some(STEADY_NO_CAPABILITY));
+        assert_eq!(
+            steady_feed_why(&plotter("cricut-design-space-svg")),
+            Some(STEADY_NO_CAPABILITY)
+        );
+        // A Cameo3+ or Cameo4+ plotter with the capability: not Cameo12.
+        for id in ["silhouette-cameo-3", "silhouette-cameo-4"] {
+            let p = plotter(id);
+            assert!(p.capabilities.track_enhancing, "{id}");
+            assert_eq!(steady_feed_why(&p), Some(STEADY_NOT_CAMEO12), "{id}");
+        }
+    }
+}
