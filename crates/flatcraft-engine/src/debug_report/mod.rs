@@ -3,6 +3,7 @@
 //! goes through.
 
 pub mod redact;
+pub mod timeline;
 
 pub use redact::{MIN_TEXT_NEEDLE, Redactor, SERIAL_MARK};
 
