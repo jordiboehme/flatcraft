@@ -111,8 +111,43 @@ pub struct CardsCache {
     cards: Vec<MaterialCard>,
     picks: Option<(PicksKey, Picks)>,
     lines: Option<(LinesKey, JobCardLines)>,
+    /// The machine of the plotter.
+    machine_for: MachineFor,
     /// How often the entries were built (for tests).
     pub builds: u64,
+}
+
+/// The person's machine a plotter preset cuts on
+/// ([`flatcraft_engine::machines::Machines::for_plotter`]; a simulator's is
+/// its plotter's), looked up again only when the presets (their store
+/// revision), the machines or the preset change: with no machine on that
+/// very preset the lookup resolves the plotter model of every machine,
+/// too much for every frame.
+#[derive(Debug, Clone, Default)]
+pub struct MachineFor {
+    key: Option<(u64, String, flatcraft_engine::machines::Machines)>,
+    machine: Option<MachineId>,
+}
+
+impl MachineFor {
+    /// The machine of `plotter_id` in the session `s`.
+    pub fn get(&mut self, s: &Session, plotter_id: &str) -> Option<MachineId> {
+        let plotter = flatcraft_device::imitated_or_self(plotter_id);
+        let revision = s.profiles.revision();
+        if let Some((r, p, m)) = &self.key
+            && *r == revision
+            && p == plotter
+            && *m == s.machines
+        {
+            return self.machine.clone();
+        }
+        self.machine = s
+            .machines
+            .for_plotter(&s.profiles, plotter)
+            .map(|m| m.id.clone());
+        self.key = Some((revision, plotter.to_string(), s.machines.clone()));
+        self.machine.clone()
+    }
 }
 
 /// "Recent" and "Tried on this machine" of the picker, as canonical ids.
@@ -172,7 +207,7 @@ impl CardsCache {
         plotter: Option<&PlotterProfile>,
         log: &std::sync::Arc<CutLog>,
     ) -> Picks {
-        let machine = plotter.and_then(|p| machine_of(s, p));
+        let machine = plotter.and_then(|p| self.machine_for.get(s, &p.id));
         let key: PicksKey = (machine.clone(), s.materials_revision(), log.clone());
         if let Some((k, p)) = &self.picks
             && k.0 == key.0
@@ -212,7 +247,7 @@ impl CardsCache {
                 step.material_type.clone(),
                 step.material_name.clone(),
             ],
-            plotter.and_then(|p| machine_of(s, p)),
+            plotter.and_then(|p| self.machine_for.get(s, &p.id)),
         );
         if let Some((k, l)) = &self.lines
             && std::sync::Arc::ptr_eq(&k.3, &key.3)
@@ -232,13 +267,6 @@ impl CardsCache {
         self.lines = Some((key, lines.clone()));
         lines
     }
-}
-
-/// The person's machine of `plotter` (a simulator's is its plotter's).
-fn machine_of(s: &Session, plotter: &PlotterProfile) -> Option<MachineId> {
-    s.machines
-        .for_profile(flatcraft_device::imitated_or_self(&plotter.id))
-        .map(|m| m.id.clone())
 }
 
 /// What a mat tack means for this material, with the term explained.
@@ -883,6 +911,8 @@ type LadderKey = (
 #[derive(Debug, Clone, Default)]
 pub struct LadderPages {
     memo: [Option<(LadderKey, Option<kurbo::Vec2>)>; 2],
+    /// The machine of the document's plotter.
+    machine_for: MachineFor,
     /// How often a page was laid out (for tests).
     pub builds: u64,
 }
@@ -898,8 +928,11 @@ impl LadderPages {
         narrow: bool,
     ) -> Option<kurbo::Vec2> {
         let doc = s.doc();
-        let plotter = flatcraft_device::imitated_or_self(&doc.document.job.plotter_id);
-        let cuts_on = machine.or_else(|| s.machines.for_profile(plotter).map(|m| &m.id));
+        let doc_machine = match machine {
+            Some(_) => None,
+            None => self.machine_for.get(s, &doc.document.job.plotter_id),
+        };
+        let cuts_on = machine.or(doc_machine.as_ref());
         let key = (
             doc.id(),
             doc.revision(),

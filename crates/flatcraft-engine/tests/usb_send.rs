@@ -3190,3 +3190,94 @@ fn a_preset_another_window_picked_first_still_counts_for_the_materials() {
     assert_eq!(r.s.machines.get(&r.machine).unwrap().profile_id, "fc20");
     assert!(r.s.materials.revision > revision);
 }
+
+/// A copy of the Cameo 2 with a wider blade offset (another knife).
+fn wide(config: &std::path::Path) {
+    let plotters = config.join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("wide.toml"),
+        "id = \"wide\"\nname = \"Cameo 2 wide\"\ninherits = \"silhouette-cameo-2\"\nblade_offset_mm = 1.0\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_one_off_send_is_narrowed_with_the_knife_of_the_machines_preset() {
+    use flatcraft_engine::commands::knife_for;
+    let mut r = rig_with(Setup {
+        preset: "wide",
+        before_session: Box::new(wide),
+        ..Setup::default()
+    });
+    run(&mut r.s, "job.set_plotter", json!({ "id": CAMEO2 }));
+    let ids = r.s.doc().document.objects.iter().map(|o| o.id).collect();
+    let (copy, system) = (
+        knife_for(&r.s.profiles, "wide"),
+        knife_for(&r.s.profiles, CAMEO2),
+    );
+    assert_ne!(copy, system, "the copy cuts with another knife");
+    let doc_id = r.s.doc().id();
+    let click =
+        flatcraft_engine::jobs::send::click(&r.s, doc_id, None, None, Some(ids), Origin::User)
+            .unwrap();
+    assert_eq!(click.machine().id, r.machine);
+    // The knife freeze plans the job with.
+    assert_eq!(click.one_off_knife(), Some(copy));
+}
+
+/// A second USB machine `name` on `preset` (serial `serial`) in the
+/// machines file, before the session reads it.
+fn another_machine(config: &std::path::Path, preset: &str, name: &str, serial: &str) {
+    let mut m = Machines::read(config).unwrap();
+    let id = m.add_with_serial(&info(preset), false, Some(serial.into()));
+    m.rename(&id, name).unwrap();
+    m.save(config).unwrap();
+}
+
+#[test]
+fn the_window_send_takes_the_picked_machine_only_of_the_same_plotter_model() {
+    let r = rig_with(Setup {
+        plotters: vec![
+            (plotter(PORT, Some(SERIAL)), ready()),
+            (plotter("usb-2", Some("SER2")), ready()),
+        ],
+        before_session: Box::new(|config| {
+            fc20(config);
+            another_machine(config, "fc20", "Copy", "SER2");
+            another_machine(config, "silhouette-cameo-4", "Four", "SER4");
+        }),
+        ..Setup::default()
+    });
+    let by_name = |name: &str| {
+        r.s.machines
+            .list
+            .iter()
+            .find(|m| m.name == name)
+            .unwrap()
+            .id
+            .clone()
+    };
+    let (copy, four) = (by_name("Copy"), by_name("Four"));
+    let doc_id = r.s.doc().id();
+    let session = Mutex::new(r.s);
+    let send = |picked: &MachineId| {
+        let id = flatcraft_engine::unlocked::queue_window_send(
+            &session,
+            doc_id,
+            CAMEO2,
+            Some(&picked.0),
+            None,
+        )
+        .unwrap();
+        let runner = session.lock().unwrap().jobs.clone();
+        let job = runner.wait_settled(id).unwrap();
+        runner.cancel(id);
+        runner.wait_finished(id).unwrap();
+        job.machine
+    };
+    // A copy of the document's plotter model: that machine.
+    assert_eq!(send(&copy), copy);
+    // Another model: the document's machine instead.
+    assert_eq!(send(&four), r.machine);
+}

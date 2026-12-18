@@ -1669,9 +1669,11 @@ pub struct MachineChoice {
     /// the developer switch is on.
     pub machines: Vec<Machine>,
     /// The machine a send goes to: the one picked in the bar while it is a
-    /// machine of the document's plotter preset, else the one of that
-    /// preset used last (for a file preset without a machine of its own,
-    /// File Output). `None` for a simulator or a preset without a machine.
+    /// machine of the document's plotter model (its preset or a copy,
+    /// [`machines::same_plotter`]), else the document's machine
+    /// ([`machines::Machines::for_plotter`]; for a file preset without a
+    /// machine of its own, File Output). `None` for a simulator or a preset
+    /// without a machine.
     pub machine: Option<Machine>,
     /// "Simulator (<plotter>)", one per plotter model among your machines.
     pub simulators: Vec<PresetInfo>,
@@ -1718,9 +1720,14 @@ impl MachineChoice {
             None
         } else {
             pick.and_then(|id| machines.iter().find(|m| &m.id == id))
-                .filter(|m| m.profile_id == plotter_id)
+                .filter(|m| machines::same_plotter(&s.profiles, &m.profile_id, plotter_id))
                 .cloned()
-                .or_else(|| s.machines.for_profile(plotter_id).filter(visible).cloned())
+                .or_else(|| {
+                    s.machines
+                        .for_plotter(&s.profiles, plotter_id)
+                        .filter(visible)
+                        .cloned()
+                })
                 .or_else(|| {
                     plotter
                         .filter(|p| matches!(p.transport, TransportSpec::File { .. }))
@@ -1749,7 +1756,23 @@ impl MachineChoice {
                     .and_then(|p| p.inherits.clone());
             }
         }
-        let have = |id: &str| s.machines.list.iter().any(|m| m.profile_id == id);
+        // A kind you have a machine of, also on another preset of the same
+        // plotter model (a copy): each machine's model is resolved once.
+        let roots: Vec<(&str, Option<String>)> = s
+            .machines
+            .list
+            .iter()
+            .map(|m| {
+                let root = machines::family_root(&s.profiles, &m.profile_id);
+                (m.profile_id.as_str(), root)
+            })
+            .collect();
+        let have = |id: &str| {
+            let root = machines::family_root(&s.profiles, id);
+            roots
+                .iter()
+                .any(|(p, r)| *p == id || (root.is_some() && *r == root))
+        };
         let add: Vec<PresetInfo> = plotters
             .iter()
             .filter(|p| !p.simulator)

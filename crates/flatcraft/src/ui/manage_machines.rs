@@ -37,6 +37,7 @@ use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 use flatcraft_device::PresetInfo;
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
+use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_MARKED, PRESET_NOT_OFFERED};
 use flatcraft_engine::machines::{self, MachineId, MachineKind, Machines, SaveTo};
 use flatcraft_engine::session::Origin;
 
@@ -57,7 +58,7 @@ pub const TITLE: &str = "Manage machines";
 /// The button that opens it (the Machines panel's footer, Settings).
 pub const OPEN: &str = "Manage machines...";
 /// What it is for, in the cards of the buttons that open it.
-pub const OPEN_HINT: &str = "Opens your machines: rename one, choose where a file machine saves, add a machine or remove one.";
+pub const OPEN_HINT: &str = "Opens your machines: rename one, pick the plotter preset of a USB plotter, choose where a file machine saves, add a machine or remove one.";
 /// The accessible name of the × at the top right.
 pub const CLOSE_NAME: &str = "Close Manage machines";
 const CLOSE_HINT: &str = "Closes this window. Your changes are already stored.";
@@ -118,6 +119,13 @@ pub const PLOTTER_BUSY: &str =
     "A job is going to this plotter now. You can pick another plotter once the job ends.";
 /// Why [`PLOTTER`] is dimmed while the machine waits for a reset.
 pub const PLOTTER_MARKED: &str = "This plotter needs a reset first. Switch it off and on, press \"I turned it off and on again\", then pick another plotter.";
+/// The Plotter preset row of a USB machine: the preset it cuts with.
+pub const PRESET: &str = "Plotter preset";
+/// The card of [`PRESET`].
+pub const PRESET_HINT: &str = "The preset this machine cuts with: the values FlatCraft sends to the plotter, like the FC value and the speed and force ranges. Pick your own copy to try other values. Only presets made for this plotter model are listed.";
+/// Added to the card of [`PRESET`] while the model has only its system
+/// preset.
+pub const PRESET_ONLY_SYSTEM: &str = "To try other values, make your own copy: Settings, Plotters, pick this preset, then Save as user preset. It shows up here.";
 /// The Plotter row of a machine with no serial: any one plotter of its
 /// model that is plugged in alone.
 pub const ANY_PLOTTER: &str = "The one plugged in";
@@ -264,6 +272,8 @@ enum Do {
     Reset(MachineId),
     /// The Plotter choice: the serial of the plotter that is the machine.
     PickPlotter(MachineId, Option<String>),
+    /// The Plotter preset choice: the preset the machine cuts with.
+    PickPreset(MachineId, String),
     NewBlade(MachineId),
     PickBlade(MachineId, String),
     /// Opens a web page (the plotter form of the issue tracker).
@@ -290,6 +300,20 @@ struct Row {
     untested: bool,
     /// The Plotter choice of a machine over USB.
     plotter: Option<PlotterRow>,
+    /// The Plotter preset choice of a machine over USB; filled for the
+    /// picked machine only (its family is resolved once a frame).
+    preset_row: Option<PresetRow>,
+}
+
+/// The Plotter preset row of a machine over USB.
+struct PresetRow {
+    /// The id of the preset the machine cuts with.
+    current: String,
+    /// The presets of its model ([`Machines::presets_for`]): id and name,
+    /// the system preset first. Empty when its preset left the family.
+    choices: Vec<(String, String)>,
+    /// Why the choice waits: a job, or a mark.
+    why: Option<&'static str>,
 }
 
 /// The Plotter row of a machine over USB.
@@ -451,7 +475,39 @@ fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
                     None
                 },
             }),
+            preset_row: (kind == Some(MachineKind::Usb)).then(|| PresetRow {
+                current: m.profile_id.clone(),
+                choices: Vec::new(),
+                why: if sending || elsewhere || !mine.is_empty() {
+                    Some(PRESET_BUSY)
+                } else if m.has_mark() {
+                    Some(PRESET_MARKED)
+                } else {
+                    None
+                },
+            }),
         });
+    }
+    // The Plotter preset choices of the machine the details show (the
+    // picked one, else the first): its model's family is resolved here,
+    // once a frame, not for every machine.
+    let shown = app
+        .ui
+        .manage
+        .selected
+        .as_ref()
+        .filter(|id| rows.iter().any(|r| &r.id == *id))
+        .or_else(|| rows.first().map(|r| &r.id))
+        .cloned();
+    if let Some(row) = shown.and_then(|id| rows.iter_mut().find(|r| r.id == id))
+        && let Some(p) = &mut row.preset_row
+    {
+        p.choices = s
+            .machines
+            .presets_for(&s.profiles, &row.id)
+            .into_iter()
+            .map(|i| (i.id, i.name))
+            .collect();
     }
     // The Plotter choices: the plotters of each machine's model plugged in
     // now, with a serial that no other machine has.
@@ -895,6 +951,9 @@ fn details_ui(
     if let Some(p) = &row.plotter {
         plotter_ui(ui, t, row, p, out);
     }
+    if let Some(p) = &row.preset_row {
+        preset_ui(ui, t, row, p, out);
+    }
     if let Some(b) = &row.blade {
         blade_ui(ui, t, row, b, out);
     }
@@ -975,6 +1034,61 @@ fn plotter_ui(ui: &mut Ui, t: &Tokens, row: &Row, p: &PlotterRow, out: &mut Vec<
                 ui.add(egui::Label::new(RichText::new(shown).color(t.text)).sense(Sense::hover()));
             set_name(ui, &r, PLOTTER);
             card(&r, PLOTTER, PLOTTER_HINT, p.why, false);
+        }
+    });
+}
+
+/// The accessible text of the Plotter preset row without a choice, for
+/// the preset named `name`.
+pub fn preset_line(name: &str) -> String {
+    format!("{PRESET}: {name}")
+}
+
+/// The Plotter preset row of a machine over USB: a choice of its model's
+/// presets when there are two or more, else the preset's name with a card
+/// that says how to make a copy.
+fn preset_ui(ui: &mut Ui, t: &Tokens, row: &Row, p: &PresetRow, out: &mut Vec<Do>) {
+    ui.horizontal_top(|ui| {
+        label(ui, t, PRESET);
+        let shown = p
+            .choices
+            .iter()
+            .find(|(id, _)| *id == p.current)
+            .map_or(row.preset.as_str(), |(_, name)| name.as_str());
+        if p.choices.len() > 1 {
+            let r = ui
+                .add_enabled_ui(p.why.is_none(), |ui| {
+                    egui::ComboBox::from_id_salt(("flatcraft-manage-preset", &row.id.0))
+                        .selected_text(shown)
+                        .width(metrics::SETTINGS_COMBO_WIDTH)
+                        .show_ui(ui, |ui| {
+                            for (id, name) in &p.choices {
+                                let on = *id == p.current;
+                                if ui.selectable_label(on, name).clicked() && !on {
+                                    out.push(Do::PickPreset(row.id.clone(), id.clone()));
+                                }
+                            }
+                        })
+                        .response
+                })
+                .inner;
+            set_name(ui, &r, PRESET);
+            card(&r, PRESET, PRESET_HINT, p.why, false);
+        } else {
+            // Only the system preset: the card says how to make a copy. A
+            // preset that left its model's family has no choice at all.
+            let hint = if p.choices.is_empty() {
+                PRESET_HINT.to_string()
+            } else {
+                format!("{PRESET_HINT} {PRESET_ONLY_SYSTEM}")
+            };
+            let r =
+                ui.add(egui::Label::new(RichText::new(shown).color(t.text)).sense(Sense::hover()));
+            // A label's accessible text is its value: the row's name and
+            // the preset, as the row reads.
+            let text = preset_line(shown);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+            card(&r, PRESET, &hint, None, false);
         }
     });
 }
@@ -1241,6 +1355,7 @@ impl FlatCraftApp {
                 Do::Reset(id) => self.clear_reset_mark(&id),
                 Do::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
                 Do::PickPlotter(id, serial) => self.pick_plotter(&id, serial),
+                Do::PickPreset(id, preset) => self.pick_preset(&id, &preset),
                 Do::NewBlade(id) => {
                     let done = lock(&self.session).mark_new_blade(&id);
                     if let Err(e) = done {
@@ -1401,6 +1516,24 @@ impl FlatCraftApp {
             self.toast(Toast::error(format!(
                 "FlatCraft could not save which plotter this machine is: {e}"
             )));
+        }
+    }
+
+    /// The Plotter preset choice: machine `id` cuts with the preset
+    /// `preset_id` from now on (the person's pick only, never an agent's).
+    /// [`flatcraft_engine::session::Session::set_machine_preset`] checks
+    /// again that the machine is idle and has no mark, so a pick from a
+    /// frame drawn before a job or a mark is refused, with a warning.
+    pub fn pick_preset(&mut self, id: &MachineId, preset_id: &str) {
+        let done = lock(&self.session).set_machine_preset(id, preset_id);
+        match done {
+            Ok(()) => {}
+            Err(why)
+                if [PRESET_BUSY, PRESET_MARKED, PRESET_NOT_OFFERED].contains(&why.as_str()) =>
+            {
+                self.toast(Toast::warning(why));
+            }
+            Err(e) => self.toast(Toast::error(e)),
         }
     }
 

@@ -54,7 +54,7 @@ use self::list::{Column, Conv, Units};
 use super::LadderIn;
 use super::groups::card;
 use super::icons::{self, Icon};
-use super::materials::{LadderPages, TestCutCache};
+use super::materials::{LadderPages, MachineFor, TestCutCache};
 use super::metrics;
 use super::prepare::Snapshot;
 use super::theme::Tokens;
@@ -152,6 +152,8 @@ struct Cache {
     /// The pages of the two ladders and where they can go.
     ladder_pages: LadderPages,
     rooms: TestCutCache,
+    /// The machine of the active document's plotter.
+    doc_machine: MachineFor,
 }
 
 /// The selected material's details and what they were built from.
@@ -308,12 +310,10 @@ struct Frame {
     default_material: String,
 }
 
-/// The person's machine a job on the active document's plotter cuts on.
-fn job_machine(s: &Session) -> Option<MachineId> {
-    let plotter = &s.doc().document.job.plotter_id;
-    s.machines
-        .for_profile(flatcraft_device::imitated_or_self(plotter))
-        .map(|m| m.id.clone())
+/// The person's machine a job on the active document's plotter cuts on
+/// ([`flatcraft_engine::machines::Machines::for_plotter`]), kept in `memo`.
+fn job_machine(s: &Session, memo: &mut MachineFor) -> Option<MachineId> {
+    memo.get(s, &s.doc().document.job.plotter_id)
 }
 
 /// The machine model's mappings for the plotter preset `profile_id`.
@@ -331,7 +331,8 @@ fn conv_of(s: &Session, profile_id: &str) -> Option<Conv> {
     })
 }
 
-fn frame(s: &Session, st: &MaterialsWindowState) -> Frame {
+/// `doc_machine` is [`job_machine`].
+fn frame(s: &Session, st: &MaterialsWindowState, doc_machine: Option<MachineId>) -> Frame {
     let developer = s.prefs.developer;
     let kind = |profile: &str| s.profiles.plotter(profile).ok().map(|p| machines::kind(&p));
     let machines_list: Vec<(MachineId, String)> = s
@@ -345,7 +346,7 @@ fn frame(s: &Session, st: &MaterialsWindowState) -> Frame {
         .machine
         .clone()
         .filter(|id| s.machines.get(id).is_some())
-        .or_else(|| job_machine(s));
+        .or(doc_machine);
     let profile = machine
         .as_ref()
         .and_then(|id| s.machines.get(id))
@@ -634,11 +635,13 @@ fn save_cut_why(
     out
 }
 
-/// The active step of the open document, for the job's buttons.
+/// The active step of the open document, for the job's buttons;
+/// `doc_machine` is [`job_machine`].
 fn job_context(
     s: &Session,
     doc_id: u64,
     step: flatcraft_core::document::StepId,
+    doc_machine: Option<MachineId>,
 ) -> Option<JobContext> {
     let doc = &s.doc().document;
     let st = doc.job.steps.iter().find(|x| x.id == step)?;
@@ -648,15 +651,16 @@ fn job_context(
         step: st.id.0,
         material: s.materials.data.canonical(&m.id).to_string(),
         material_name: m.name.clone(),
-        machine_name: job_machine(s)
-            .and_then(|id| s.machines.get(&id).map(|m| m.name.clone()))
+        machine_name: doc_machine
+            .as_ref()
+            .and_then(|id| s.machines.get(id).map(|m| m.name.clone()))
             .unwrap_or_else(|| {
                 let id = &s.doc().document.job.plotter_id;
                 s.profiles
                     .plotter(id)
                     .map_or_else(|_| id.clone(), |p| p.name.clone())
             }),
-        machine: job_machine(s),
+        machine: doc_machine,
         values: CutValues {
             speed: st.speed.unwrap_or(m.speed),
             force: st.force.unwrap_or(m.force),
@@ -1363,14 +1367,16 @@ impl FlatCraftApp {
         }
         let (f, job, ladder_why, pages) = {
             let s = lock(&self.session);
-            let f = frame(&s, &self.ui.materials);
+            let doc_machine = job_machine(&s, &mut self.ui.materials.cache.doc_machine);
+            let f = frame(&s, &self.ui.materials, doc_machine.clone());
             refresh(&s, &mut self.ui.materials, &f);
             refresh_detail(&s, &mut self.ui.materials, &f);
             refresh_graph(&s, &mut self.ui.materials, &f);
             if let Some(forms::Form::Material(m)) = self.ui.materials.form.as_mut() {
                 m.refill(&s);
             }
-            let job = snap.and_then(|snap| job_context(&s, snap.doc_id, snap.active_step));
+            let job =
+                snap.and_then(|snap| job_context(&s, snap.doc_id, snap.active_step, doc_machine));
             let ladder_why = ladder_why(&s, &f, job.as_ref());
             // The room counts only where a ladder could go otherwise.
             let shown = self.ui.materials.detail().map(|d| d.material.id.clone());

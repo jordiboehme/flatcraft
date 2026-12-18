@@ -386,6 +386,53 @@ fn preset_in_use_is_not_deleted() {
 }
 
 #[test]
+fn a_preset_a_machine_uses_is_not_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles/plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    let file = plotters.join("fc20.toml");
+    std::fs::write(
+        &file,
+        "id = \"fc20\"\nname = \"fc20\"\ninherits = \"silhouette-cameo-2\"\nknife_compensation = { Firmware = { fc = 20 } }\n",
+    )
+    .unwrap();
+    let s = session(&dir);
+    {
+        let mut s = s.lock().unwrap();
+        let info = s
+            .profiles
+            .plotters()
+            .into_iter()
+            .find(|p| p.id == "fc20")
+            .unwrap();
+        let mut machines = flatcraft_engine::machines::Machines::read(dir.path()).unwrap();
+        let id = machines.add_with_serial(&info, false, Some("SER1".into()));
+        machines.rename(&id, "Cameo").unwrap();
+        machines.save(dir.path()).unwrap();
+        s.machines = machines;
+    }
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Plotters");
+    click(&mut h, "fc20");
+    click(&mut h, "Delete preset");
+    click(&mut h, "Yes, delete");
+    assert!(file.exists());
+    assert!(store(&s).plotter("fc20").is_ok());
+    let toast = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .find(|t| {
+            t.text
+                .contains("The machine Cameo uses it, so it was not deleted.")
+        })
+        .map(|t| t.text.clone())
+        .expect("a toast names the machine");
+    assert!(toast.contains("Pick another preset for Cameo in Manage machines first."));
+    assert!(!toast.contains('\u{2014}'));
+}
+
+#[test]
 fn theme_switch_applies_and_persists() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);

@@ -2000,3 +2000,171 @@ fn an_eject_mark_counts_as_waiting_for_you() {
     h.run_plan();
     assert_eq!(app(&h).indicator_counts(), panel::Counts::default());
 }
+
+// ---------------------------------------------------------------- plotter preset
+
+/// A user plotter preset `id` (named `id`) in the session's store
+/// (`dir/profiles/plotters`), with the TOML lines `body`.
+fn user_preset(dir: &Path, id: &str, body: &str) {
+    let plotters = dir.join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join(format!("{id}.toml")),
+        format!("id = \"{id}\"\nname = \"{id}\"\n{body}"),
+    )
+    .unwrap();
+}
+
+/// A copy of the Cameo 2 that sends FC20.
+fn fc20(dir: &Path) {
+    user_preset(
+        dir,
+        "fc20",
+        "inherits = \"silhouette-cameo-2\"\nknife_compensation = { Firmware = { fc = 20 } }\n",
+    );
+}
+
+/// Manage machines open on the machine "Cameo".
+fn manage_cameo(h: &mut AppHarness) {
+    open_manage(h);
+    h.get_by_role_and_label(Role::Button, "Cameo").click();
+    h.run_plan();
+}
+
+#[test]
+fn the_preset_choice_lists_the_family_and_saves_the_pick() {
+    let dir = tempfile::tempdir().unwrap();
+    fc20(dir.path());
+    user_preset(dir.path(), "c4copy", "inherits = \"silhouette-cameo-4\"\n");
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    let (s, ids) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", Some("SER1"))]);
+    let (mut h, _clock) = window(&dir, &s);
+    manage_cameo(&mut h);
+    let combo = h.get_by_role_and_label(Role::ComboBox, manage::PRESET);
+    assert!(!combo.accesskit_node().is_disabled());
+    assert_eq!(
+        combo.accesskit_node().value().as_deref(),
+        Some("Silhouette Cameo 2")
+    );
+    assert!(card_says(&mut h, manage::PRESET, manage::PRESET_HINT));
+    // The machine list names the File Output machine's preset already.
+    let count = |h: &AppHarness, name: &str| h.query_all_by_label(name).count();
+    let file_output = count(&h, "File Output (GPGL Cameo 2)");
+    let cameo_2 = count(&h, "Silhouette Cameo 2");
+    h.get_by_role_and_label(Role::ComboBox, manage::PRESET)
+        .click();
+    h.run_plan();
+    assert!(h.query_by_label("fc20").is_some());
+    assert_eq!(count(&h, "Silhouette Cameo 2"), cameo_2 + 1);
+    assert!(h.query_by_label("c4copy").is_none(), "another model");
+    assert_eq!(
+        count(&h, "File Output (GPGL Cameo 2)"),
+        file_output,
+        "not a plotter over USB"
+    );
+    h.get_by_label("fc20").click();
+    h.run_plan();
+    assert_eq!(stored_one(dir.path(), &ids[0]).profile_id, "fc20");
+    assert_eq!(
+        s.lock().unwrap().machines.get(&ids[0]).unwrap().profile_id,
+        "fc20"
+    );
+}
+
+#[test]
+fn only_the_system_preset_says_how_to_make_a_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    let (s, _) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", Some("SER1"))]);
+    let (mut h, _clock) = window(&dir, &s);
+    manage_cameo(&mut h);
+    assert!(
+        h.query_by_role_and_label(Role::ComboBox, manage::PRESET)
+            .is_none()
+    );
+    // The row without a choice reads as its name and the preset.
+    let line = manage::preset_line("Silhouette Cameo 2");
+    assert!(card_says(&mut h, &line, manage::PRESET_ONLY_SYSTEM));
+    // One card, the hint first.
+    assert!(
+        h.query_all_by_label_contains(&format!(
+            "{} {}",
+            manage::PRESET_HINT,
+            manage::PRESET_ONLY_SYSTEM
+        ))
+        .next()
+        .is_some()
+    );
+}
+
+#[test]
+fn a_stale_preset_pick_is_refused() {
+    use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_MARKED};
+    use flatcraft_engine::machines::EjectReason;
+    // (a) A job is being sent.
+    let (dir, s, mut h, machine, id, go) = held_usb_job_beside(Vec::new());
+    fc20(dir.path());
+    s.lock().unwrap().profiles.reload().unwrap();
+    h.run_plan();
+    manage_cameo(&mut h);
+    let combo = h.get_by_role_and_label(Role::ComboBox, manage::PRESET);
+    assert!(combo.accesskit_node().is_disabled(), "dimmed while sending");
+    assert!(card_says(&mut h, manage::PRESET, PRESET_BUSY));
+    app_mut(&mut h).pick_preset(&machine, "fc20");
+    h.run_plan();
+    assert_eq!(
+        stored_one(dir.path(), &machine).profile_id,
+        "silhouette-cameo-2"
+    );
+    assert!(app(&h).ui.toasts.iter().any(|t| t.text == PRESET_BUSY));
+    go.send(()).unwrap();
+    assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
+    // (b) A power-cycle mark, then an Eject mark.
+    for eject in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        fc20(dir.path());
+        let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+        let (s, ids) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", Some("SER1"))]);
+        let mut all = Machines::read(dir.path()).unwrap();
+        if eject {
+            all.set_marks(dir.path(), &ids[0], false, Some(EjectReason::EndNotSeen))
+                .unwrap();
+        } else {
+            all.mark_needs_reset(dir.path(), &ids[0]).unwrap();
+        }
+        s.lock().unwrap().machines = Machines::read(dir.path()).unwrap();
+        let (mut h, _clock) = window(&dir, &s);
+        manage_cameo(&mut h);
+        let combo = h.get_by_role_and_label(Role::ComboBox, manage::PRESET);
+        assert!(combo.accesskit_node().is_disabled(), "dimmed while marked");
+        assert!(card_says(&mut h, manage::PRESET, PRESET_MARKED));
+        app_mut(&mut h).pick_preset(&ids[0], "fc20");
+        h.run_plan();
+        let m = stored_one(dir.path(), &ids[0]);
+        assert_eq!(m.profile_id, "silhouette-cameo-2", "refused");
+        assert!(m.has_mark(), "the mark stays");
+        assert!(app(&h).ui.toasts.iter().any(|t| t.text == PRESET_MARKED));
+    }
+}
+
+#[test]
+fn the_cut_bar_finds_the_machine_after_its_preset_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    fc20(dir.path());
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    let (s, _) = usb_session(&dir, &bus, &[("fc20", "Cameo", Some("SER1"))]);
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    import_square(&s);
+    let (mut h, _clock) = window(&dir, &s);
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    assert_eq!(flatcraft::ui::cut_bar::machine_name(&snap), "Cameo");
+    // The Machine list does not offer to add the Cameo 2 again.
+    assert!(
+        !snap
+            .choice
+            .add
+            .iter()
+            .any(|p| p.id == "silhouette-cameo-2" || p.id == "fc20")
+    );
+}

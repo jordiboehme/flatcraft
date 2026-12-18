@@ -546,7 +546,9 @@ pub fn queue_window_send_only(
 /// The click of the window's Send under the held lock: the document must
 /// still be active and on `plotter_id`. `machine_id` is the machine the
 /// person picked in the Cut bar; it counts only while it is a machine of
-/// that plotter preset (else the document's machine is used). `only` makes
+/// that plotter model, on that preset or another one of the model
+/// ([`crate::machines::same_plotter`]); else the document's machine is
+/// used. `only` makes
 /// it a one-off send of those objects.
 fn window_click(
     s: &mut Session,

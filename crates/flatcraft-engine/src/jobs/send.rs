@@ -231,6 +231,8 @@ pub struct Click {
     /// The objects of a one-off send (Cut selected only); `None` for the
     /// whole job.
     only: Option<BTreeSet<ObjectId>>,
+    /// The knife a one-off send was narrowed with at the click.
+    knife: Option<crate::cutgeom::Knife>,
     origin: Origin,
     runner: Arc<JobRunner>,
     snapshot: Session,
@@ -260,16 +262,20 @@ pub fn click(
     }
     let media_id = s.docs[index].document.job.media_id.clone();
     let machine = refusals(s, machine, &profile, &media_id, origin)?;
-    // A one-off send is checked on what it cuts.
-    let narrowed = match &only {
-        Some(ids) => {
-            let knife = crate::commands::knife_for(&s.profiles, &plotter_id);
+    // A one-off send is checked on what it cuts, with the knife of the
+    // preset the machine cuts with (as freeze plans it), which may be a
+    // copy of the document's preset.
+    let knife = only
+        .as_ref()
+        .map(|_| crate::commands::knife_of_plotter(&profile));
+    let narrowed = match (&only, knife) {
+        (Some(ids), Some(knife)) => {
             let seed = s.docs[index].cached_cut_geometry();
             let mut doc = s.docs[index].document.clone();
             job::restrict(&mut doc, ids, knife, seed)?;
             Some(doc)
         }
-        None => None,
+        _ => None,
     };
     // Material cut from the back waits for the job's mirror answer; test
     // patterns alone never flip, so a test cut on its own never waits.
@@ -283,6 +289,7 @@ pub fn click(
         profile,
         name: name.map(|n| job::display_name(&n)),
         only,
+        knife,
         origin,
         runner: Arc::clone(&s.jobs),
         snapshot: super::snapshot_of(s, doc_id)?,
@@ -298,6 +305,12 @@ impl Click {
 
     pub fn machine(&self) -> &Machine {
         &self.machine
+    }
+
+    /// The knife a one-off send was checked with at the click: the one of
+    /// the preset the machine cuts with. `None` for a whole job.
+    pub fn one_off_knife(&self) -> Option<crate::cutgeom::Knife> {
+        self.knife
     }
 
     /// Step 2, off the lock: the job planned on the snapshot (`planned`,

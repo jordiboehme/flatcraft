@@ -2203,11 +2203,24 @@ fn delete(app: &mut FlatCraftApp, kind: Kind, id: &str) {
         }) || match kind {
             Kind::Plotter => flatcraft_device::imitated_or_self(&s.prefs.default_plotter) == id,
         };
+        // A machine that cuts with it would lose its preset.
+        let machine = match kind {
+            Kind::Plotter => s
+                .machines
+                .list
+                .iter()
+                .find(|m| m.profile_id == id)
+                .map(|m| m.name.clone()),
+        };
         let result = if in_use {
             Err(
                 "It is in use by an open document or as the default, so it was not deleted. Pick another preset there first."
                     .to_string(),
             )
+        } else if let Some(name) = machine {
+            Err(format!(
+                "The machine {name} uses it, so it was not deleted. Pick another preset for {name} in Manage machines first."
+            ))
         } else {
             match kind {
                 Kind::Plotter => s.profiles.delete_user_plotter(id),
