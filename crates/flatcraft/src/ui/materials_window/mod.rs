@@ -368,13 +368,11 @@ fn frame(s: &Session, st: &MaterialsWindowState, doc_machine: Option<MachineId>)
             },
             |m| m.name.clone(),
         );
-    let export = kind(&profile) == Some(MachineKind::Export);
-    let force_range = s
-        .profiles
-        .plotter(&profile)
-        .map_or([1, 33], |p| p.force_range);
+    let plotter = s.profiles.plotter(&profile).ok();
+    let export = plotter.as_ref().map(machines::kind) == Some(MachineKind::Export);
+    let force_range = plotter.as_ref().map_or([1, 33], |p| p.force_range);
     // A machine whose preset is gone cannot be asked for it either.
-    let steady_why = s.profiles.plotter(&profile).ok().as_ref().map_or(
+    let steady_why = plotter.as_ref().map_or(
         Some(materials::STEADY_NO_CAPABILITY),
         materials::steady_feed_why,
     );

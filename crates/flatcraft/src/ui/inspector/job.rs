@@ -10,10 +10,11 @@ use flatcraft_core::document::{CutStrategy, Tool, WeedLines};
 use flatcraft_core::numexpr::{Field, Kind};
 use serde_json::{Value, json};
 
+use flatcraft_device::PlotterProfile;
 use flatcraft_engine::materials::{CutValues, set_by_hand, step_depth};
-use flatcraft_materials::ValueSource;
 use flatcraft_materials::setting::{Setting as YourSetting, SettingState};
 use flatcraft_materials::suggest::{Suggestion, lower_standard_higher};
+use flatcraft_materials::{MaterialProfile, ValueSource};
 
 use super::super::calc::{self, Number};
 use super::super::icons::Icon;
@@ -1262,6 +1263,50 @@ fn preset_notes(
     true
 }
 
+/// How to change Steady feed of a built-in material.
+pub const STEADY_COPY_TO_CHANGE: &str = "Make your own copy of this material to change it.";
+
+/// How to change Steady feed of your own material.
+pub const STEADY_EDIT_TO_CHANGE: &str = "Change it with Edit in the Materials window.";
+
+/// The Steady feed row of the job settings, read-only: (value, card).
+/// "On" only when the material has it and the plotter the job cuts with
+/// may be asked for it ([`flatcraft_engine::materials::steady_feed_why`];
+/// no plotter gives no reason), as the job's `cut_settings` decide. The
+/// card says where it comes from and how to change it (`built_in`: make
+/// a copy), and why the plotter leaves it off.
+pub fn steady_feed_row(
+    m: &MaterialProfile,
+    built_in: bool,
+    plotter: Option<&PlotterProfile>,
+) -> (String, String) {
+    let why = plotter.and_then(flatcraft_engine::materials::steady_feed_why);
+    let on = m.track_enhancing && why.is_none();
+    let mut card = format!(
+        "{} It comes from the material {}. {}",
+        Setting::TrackEnhancing.card(),
+        m.name,
+        if built_in {
+            STEADY_COPY_TO_CHANGE
+        } else {
+            STEADY_EDIT_TO_CHANGE
+        }
+    );
+    if let Some(why) = why.filter(|_| m.track_enhancing) {
+        card.push(' ');
+        card.push_str(why);
+    }
+    (if on { "On" } else { "Off" }.to_string(), card)
+}
+
+/// `m` is a built-in material: not one of the person's own in the picker.
+fn built_in(snap: &Snapshot, m: &MaterialProfile) -> bool {
+    snap.material_cards
+        .iter()
+        .find(|c| c.id == m.id)
+        .is_none_or(|c| c.system)
+}
+
 /// Advanced: the blade depth, the overcut and track enhancing of the
 /// material. They show here; they come from the material database.
 fn advanced(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
@@ -1272,10 +1317,8 @@ fn advanced(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>)
                 parts.push(format!("blade {d}"));
             }
             parts.push(format!("overcut {} mm", m.overcut_mm));
-            parts.push(format!(
-                "track {}",
-                if m.track_enhancing { "on" } else { "off" }
-            ));
+            let (track, _) = steady_feed_row(m, built_in(snap, m), snap.cut_plotter.as_ref());
+            parts.push(format!("track {}", track.to_lowercase()));
             parts.join(" · ")
         }
         None => "no material".into(),
@@ -1326,11 +1369,12 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
         &format!("{} {from}", Setting::Overcut.card()),
         &format!("{} mm", m.overcut_mm),
     );
+    let (steady, steady_card) = steady_feed_row(m, built_in(snap, m), snap.cut_plotter.as_ref());
     blocks::value_row(
         ui,
         super::super::profiles_window::STEADY_FEED,
-        &format!("{} {from}", Setting::TrackEnhancing.card()),
-        if m.track_enhancing { "On" } else { "Off" },
+        &steady_card,
+        &steady,
     );
     blocks::value_row(
         ui,

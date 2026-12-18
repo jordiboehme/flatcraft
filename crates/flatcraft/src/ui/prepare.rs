@@ -1684,6 +1684,11 @@ pub struct Snapshot {
     /// state (`PrepareState::all_steps_shown`), not the document's.
     pub all_steps_shown: bool,
     pub plotter: Option<PlotterProfile>,
+    /// The preset the job cuts with: the one of the machine it goes to
+    /// ([`super::cut_bar::MachineChoice::machine`], a copy of the
+    /// document's preset with its own capabilities perhaps), else
+    /// [`Snapshot::plotter`]. What the job settings say the job does.
+    pub cut_plotter: Option<PlotterProfile>,
     /// What the active step cuts with on the plotter, from the material
     /// database (without the step's speed and force overrides). A step's
     /// passes and blade setting pick the pool the values come from, so
@@ -2960,6 +2965,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 .collect(),
             step_view: st.document.step_view.clone(),
             all_steps_shown,
+            cut_plotter: choice
+                .machine
+                .as_ref()
+                .and_then(|m| s.profiles.plotter(&m.profile_id).ok())
+                .or_else(|| plotter.clone()),
             plotter: plotter.clone(),
             material: material.clone(),
             material_default,

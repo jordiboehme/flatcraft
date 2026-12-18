@@ -952,6 +952,25 @@ fn open_in_materials_opens_the_material() {
     assert!(job.contains("in the Materials window"), "{job}");
 }
 
+/// Steady feed in the Material list is read-only and says how to change
+/// it: Copy paper is built in, so the person makes a copy.
+#[test]
+fn the_material_lists_steady_feed_is_read_only() {
+    let (_d, _s, mut h) = cut_with_square();
+    no_tooltip_delay(&mut h);
+    open_list(&mut h, BarGroup::Material);
+    let label = flatcraft::ui::profiles_window::STEADY_FEED;
+    let node = h.get_by_role_and_label(Role::TextInput, label);
+    assert!(node.accesskit_node().is_read_only());
+    assert_eq!(node.accesskit_node().value().as_deref(), Some("Off"));
+    let at = node.rect().center();
+    h.hover_at(at);
+    wait(&mut h, "the card", |h| {
+        h.query_by_label_contains(flatcraft::ui::inspector::job::STEADY_COPY_TO_CHANGE)
+            .is_some()
+    });
+}
+
 #[test]
 fn compare_strategies_opens_the_simulation_and_back() {
     let (_d, _s, mut h) = cut_with_square();

@@ -3388,6 +3388,7 @@ fn the_steady_feed_switch_says_why_it_is_dimmed() {
     let mut h = tall(&dir, &s);
     open(&mut h);
     quick_cards(&mut h);
+    let gone = add_named_machine(&s, "a-preset-that-is-gone", "Old plotter");
     for (machine, why) in [
         (cameo4, engine_materials::STEADY_NOT_CAMEO12),
         (cricut, engine_materials::STEADY_NO_CAPABILITY),
@@ -3405,4 +3406,15 @@ fn the_steady_feed_switch_says_why_it_is_dimmed() {
         assert!(ticked(&h, text::FORM_STEADY));
         press(&mut h, text::FORM_CANCEL);
     }
+    // A machine whose preset is gone cannot be asked for it either.
+    st_mut(&mut h).machine = Some(gone);
+    h.run_plan();
+    new_form(&mut h, "Dimmed vinyl", "Adhesive vinyl (permanent)");
+    assert!(tick_disabled(&h, text::FORM_STEADY));
+    assert!(card_says(
+        &mut h,
+        Role::CheckBox,
+        text::FORM_STEADY,
+        engine_materials::STEADY_NO_CAPABILITY
+    ));
 }

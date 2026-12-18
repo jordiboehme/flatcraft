@@ -2335,3 +2335,65 @@ fn an_empty_hints_section_is_one_row() {
         "Nothing to tell. These objects are good to go."
     ));
 }
+
+#[test]
+fn steady_feed_in_the_job_says_how_to_change_it() {
+    use flatcraft_engine::materials::{STEADY_NO_CAPABILITY, STEADY_NOT_CAMEO12};
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = window(&dir, 1400.0, |_| {});
+    let sn = snap(&mut h);
+    // The job cuts with the preset of the machine it goes to.
+    let machine = sn.choice.machine.as_ref().unwrap();
+    assert_eq!(
+        sn.cut_plotter.as_ref().map(|p| p.id.as_str()),
+        Some(machine.profile_id.as_str())
+    );
+    let (cameo2, cameo4, cricut) = {
+        let g = s.lock().unwrap();
+        let p = |id: &str| g.profiles.plotter(id).unwrap();
+        (
+            p("silhouette-cameo-2"),
+            p("silhouette-cameo-4"),
+            p("cricut-design-space-svg"),
+        )
+    };
+    let mut m = sn.material.clone().unwrap();
+    m.name = "My vinyl".into();
+    m.track_enhancing = true;
+    let mut cards = Vec::new();
+    let (value, card) = job::steady_feed_row(&m, false, Some(&cameo2));
+    assert_eq!(value, "On");
+    assert!(card.contains(job::STEADY_EDIT_TO_CHANGE), "{card}");
+    assert!(
+        card.contains("It comes from the material My vinyl."),
+        "{card}"
+    );
+    assert!(!card.contains(STEADY_NOT_CAMEO12), "{card}");
+    cards.push(card);
+    // No plotter: nothing says no.
+    assert_eq!(job::steady_feed_row(&m, false, None).0, "On");
+    let (value, card) = job::steady_feed_row(&m, true, Some(&cameo2));
+    assert_eq!(value, "On");
+    assert!(card.contains(job::STEADY_COPY_TO_CHANGE), "{card}");
+    assert!(!card.contains(job::STEADY_EDIT_TO_CHANGE), "{card}");
+    cards.push(card);
+    // On a Cameo 4 the job sends none: off, and why.
+    let (value, card) = job::steady_feed_row(&m, false, Some(&cameo4));
+    assert_eq!(value, "Off");
+    assert!(card.contains(STEADY_NOT_CAMEO12), "{card}");
+    cards.push(card);
+    let (value, card) = job::steady_feed_row(&m, true, Some(&cricut));
+    assert_eq!(value, "Off");
+    assert!(card.contains(STEADY_NO_CAPABILITY), "{card}");
+    cards.push(card);
+    // The material has it off: no reason to give.
+    m.track_enhancing = false;
+    let (value, card) = job::steady_feed_row(&m, false, Some(&cameo4));
+    assert_eq!(value, "Off");
+    assert!(!card.contains(STEADY_NOT_CAMEO12), "{card}");
+    assert!(card.contains(job::STEADY_EDIT_TO_CHANGE), "{card}");
+    cards.push(card);
+    for card in &cards {
+        assert!(!card.contains('\u{2014}'), "{card}");
+    }
+}
