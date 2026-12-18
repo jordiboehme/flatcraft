@@ -140,12 +140,20 @@ impl HomeNeedle {
     }
 }
 
+/// The bytes GLib (and so Inkscape) leaves as they are in a file URL on
+/// top of the unreserved ones: `Tom%20&%20Jerry`.
+const GLIB_UNESCAPED: &[u8] = b"!$&'()*+,;=@";
+
 /// `path` as a URL writes it: every byte but letters, digits, `-._~`, `/`
-/// and `:` as `%XX`, in upper or lower case hex.
-fn percent_encoded(path: &str, upper: bool) -> String {
+/// and `:` (and with `glib` also [`GLIB_UNESCAPED`]) as `%XX`, in upper or
+/// lower case hex.
+fn percent_encoded(path: &str, upper: bool, glib: bool) -> String {
     let mut out = String::with_capacity(path.len());
     for b in path.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/' | b':') {
+        if b.is_ascii_alphanumeric()
+            || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/' | b':')
+            || (glib && GLIB_UNESCAPED.contains(&b))
+        {
             out.push(char::from(b));
         } else if upper {
             out.push_str(&format!("%{b:02X}"));
@@ -199,10 +207,12 @@ impl Redactor {
                     texts.push(form.replace('\\', "/"));
                 }
                 // In a file URL (an SVG's link) the home is percent-encoded,
-                // and in XML text its `&`, quotes and brackets are escaped.
+                // fully or as GLib does it, and in XML text its `&`, quotes and brackets are escaped.
                 let slashed = form.replace('\\', "/");
-                texts.push(percent_encoded(&slashed, true));
-                texts.push(percent_encoded(&slashed, false));
+                for glib in [false, true] {
+                    texts.push(percent_encoded(&slashed, true, glib));
+                    texts.push(percent_encoded(&slashed, false, glib));
+                }
                 let plain = texts.clone();
                 for quotes in [(true, true), (true, false), (false, true), (false, false)] {
                     texts.extend(plain.iter().map(|t| xml_escaped(t, quotes)));
@@ -510,6 +520,25 @@ mod tests {
         assert_eq!(
             w.text("file:///C:/Users/Jordi%20B%C3%B6hme/a.png"),
             "file:///~/a.png"
+        );
+    }
+
+    #[test]
+    fn a_home_encoded_with_glibs_unescaped_set_is_found() {
+        // GLib (and so Inkscape) leaves `!$&'()*+,;=@` as is in a file URL.
+        let r = Redactor::new(Some(Path::new("/Users/Tom & Jerry (1)")));
+        assert_eq!(
+            r.text("file:///Users/Tom%20&%20Jerry%20(1)/x.png"),
+            "file://~/x.png"
+        );
+        assert_eq!(
+            r.text("<image href=\"file:///Users/Tom%20&amp;%20Jerry%20(1)/x.png\"/>"),
+            "<image href=\"file://~/x.png\"/>"
+        );
+        // The fully encoded form is still found.
+        assert_eq!(
+            r.text("file:///Users/Tom%20%26%20Jerry%20%281%29/x.png"),
+            "file://~/x.png"
         );
     }
 

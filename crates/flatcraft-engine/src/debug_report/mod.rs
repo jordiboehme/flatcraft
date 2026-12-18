@@ -67,9 +67,10 @@ pub const REPORT_VERSION: u32 = 1;
 /// Which USB devices the report lists.
 pub const USB_SCOPE: &str = "Silhouette vendor ids only";
 
-/// The note of a report whose design file holds other files than SVG,
-/// DXF and text: those are cleaned like every other entry, the rest is not.
-pub const DESIGN_PICTURES_NOTE: &str = "Other files inside design.flatcraft, like pictures and PDFs, are kept as they are. Only its SVG, DXF and text files were cleaned of your home folder and names.";
+/// The note of a report whose design file holds files that were not
+/// cleaned: pictures, PDFs, and SVG, DXF or text files that are not UTF-8.
+/// Only the text files FlatCraft could read are cleaned.
+pub const DESIGN_PICTURES_NOTE: &str = "Only text files inside design.flatcraft that FlatCraft could read, like SVG, were cleaned of your home folder and names; other files, like pictures and PDFs, are kept as they are.";
 
 /// What `report.json` calls itself.
 pub const FORMAT: &str = "flatcraft-debug-report";
@@ -732,6 +733,30 @@ mod tests {
         )
         .unwrap();
         assert!(!others);
+    }
+
+    #[test]
+    fn an_svg_that_is_not_utf8_stays_raw_and_the_note_says_so() {
+        let r = Redactor::new(Some(std::path::Path::new("/Users/jo")));
+        let svg = b"<svg>\xff /Users/jo/x</svg>".to_vec();
+        let name = format!("sources/{}.svg", sha(&svg));
+        let archive = flatcraft_core::project::Archive {
+            project: json!({}),
+            sources: [(name.clone(), Arc::from(svg.clone()))]
+                .into_iter()
+                .collect(),
+            thumbnail: None,
+        };
+        let (bytes, others) = redacted_design(&r, &archive.to_bytes().unwrap(), None).unwrap();
+        assert!(others, "an SVG FlatCraft cannot read is kept as it is");
+        let a = flatcraft_core::project::Archive::from_bytes(&bytes).unwrap();
+        assert_eq!(a.sources[&name].as_ref(), svg.as_slice());
+        // So the note must not promise that every SVG was cleaned.
+        assert!(
+            DESIGN_PICTURES_NOTE.contains("could read"),
+            "{DESIGN_PICTURES_NOTE}"
+        );
+        assert!(!DESIGN_PICTURES_NOTE.contains('\u{2014}'));
     }
 
     #[test]
