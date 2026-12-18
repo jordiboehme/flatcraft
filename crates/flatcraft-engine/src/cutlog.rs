@@ -2740,8 +2740,15 @@ mod tests {
 
     #[test]
     fn every_line_kind_is_a_known_kind() {
+        let result: Line = serde_json::from_str(&result_json(
+            "r1",
+            Some(("a", 0)),
+            flatcraft_materials::SCHEMA,
+        ))
+        .unwrap();
         let lines = [
             Line::Cut(Box::new(entry("a", "felt", 10))),
+            result,
             Line::ResultRemoved { id: "a".into() },
             Line::EntryRemoved { id: "a".into() },
             Line::EntryRestored { id: "a".into() },
@@ -2759,11 +2766,37 @@ mod tests {
                 note: "n1".into(),
             },
         ];
-        for l in lines {
-            let v: serde_json::Value = serde_json::to_value(&l).unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for l in &lines {
+            // No wildcard: a new variant does not compile here until it has
+            // its kind, and the set check below then wants a sample of it
+            // in `lines` and its kind in KNOWN_KINDS.
+            let expected = match l {
+                Line::Cut(_) => "cut",
+                Line::Result { .. } => "result",
+                Line::ResultRemoved { .. } => "result_removed",
+                Line::EntryRemoved { .. } => "entry_removed",
+                Line::EntryRestored { .. } => "entry_restored",
+                Line::Recipe { .. } => "recipe",
+                Line::RecipeRemoved { .. } => "recipe_removed",
+                Line::Note { .. } => "note",
+                Line::NoteRemoved { .. } => "note_removed",
+            };
+            let v: serde_json::Value = serde_json::to_value(l).unwrap();
             let kind = v["kind"].as_str().unwrap();
+            assert_eq!(kind, expected);
             assert!(KNOWN_KINDS.contains(&kind), "{kind} is not in KNOWN_KINDS");
+            assert!(!newer_kind(&v.to_string()), "{kind} reads as a newer line");
+            seen.insert(expected);
         }
+        // The old thumbs' kind is known too: skipped as an old line, never
+        // counted as a newer FlatCraft's.
+        let outcome =
+            r#"{"kind":"outcome","entry":"a","verdict":"good","date":"2026-01-02T00:00:00Z"}"#;
+        assert!(old_rating(outcome) && !newer_kind(outcome));
+        seen.insert("outcome");
+        let known: std::collections::BTreeSet<&str> = KNOWN_KINDS.into_iter().collect();
+        assert_eq!(seen, known, "every known kind has a sample, and no more");
     }
 
     #[test]

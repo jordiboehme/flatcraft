@@ -1720,3 +1720,40 @@ fn every_job_gets_its_own_entry_id() {
     assert_ne!(ids[0], ids[2]);
     assert_ne!(ids[1], ids[2]);
 }
+
+#[test]
+fn a_waiting_job_has_no_cut_log_entry_yet() {
+    let b = bench();
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    let view = b.s.jobs.get(id).unwrap();
+    assert!(!view.entry_id.is_empty());
+    assert_eq!(view.cut_log_entry, None, "nothing is logged before the end");
+    assert!(b.log().entries.is_empty());
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_done(id);
+    let view = b.s.jobs.get(id).unwrap();
+    assert_eq!(view.cut_log_entry.as_deref(), Some(view.entry_id.as_str()));
+}
+
+#[test]
+fn a_job_whose_prepare_failed_writes_no_entry() {
+    let b = bench();
+    let id = b.s.jobs.submit_preparing(
+        "later".into(),
+        b.machine("File Output").id,
+        Origin::User,
+        Box::new(|| Err(CommandError::Failed("no".into()))),
+    );
+    let view = b.s.jobs.wait_finished(id).unwrap();
+    assert!(
+        matches!(view.state, JobState::Failed(_)),
+        "{:?}",
+        view.state
+    );
+    assert_eq!(view.cut_log_entry, None);
+    assert!(
+        b.log().entries.is_empty(),
+        "a job that never ran is not logged"
+    );
+}
