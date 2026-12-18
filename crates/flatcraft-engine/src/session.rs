@@ -809,6 +809,11 @@ pub struct Session {
     /// session lock, with the file the save replaces.
     #[doc(hidden)]
     pub save_write_hook: Option<SaveWriteHook>,
+    /// How `journal.list` reads the whole journal, off the session lock:
+    /// [`crate::cutlog::read_all`]. Tests only change it, to see that the
+    /// lock is free while it reads.
+    #[doc(hidden)]
+    pub journal_reader: JournalReader,
     /// Tests only: runs in the compute step of every command that runs off
     /// the session lock (`crate::unlocked`), without the lock, with the
     /// command id.
@@ -859,6 +864,22 @@ pub struct UnlockedHook(pub Arc<dyn Fn(&str) + Send + Sync>);
 impl std::fmt::Debug for UnlockedHook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("UnlockedHook")
+    }
+}
+
+/// How the whole journal is read (see [`Session::journal_reader`]).
+#[derive(Clone)]
+pub struct JournalReader(pub Arc<dyn Fn(&std::path::Path) -> crate::cutlog::CutLog + Send + Sync>);
+
+impl Default for JournalReader {
+    fn default() -> Self {
+        Self(Arc::new(crate::cutlog::read_all))
+    }
+}
+
+impl std::fmt::Debug for JournalReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JournalReader")
     }
 }
 
@@ -958,6 +979,7 @@ impl Session {
             font_scan: None,
             last_text: None,
             save_write_hook: None,
+            journal_reader: JournalReader::default(),
             unlocked_hook: None,
         };
         s.docs.push(s.new_doc_state());
@@ -1000,6 +1022,7 @@ impl Session {
             font_scan: self.font_scan.clone(),
             last_text: self.last_text.clone(),
             save_write_hook: None,
+            journal_reader: self.journal_reader.clone(),
             unlocked_hook: None,
         }
     }
@@ -2341,6 +2364,8 @@ mod tests {
                 "job.simulate",
                 "job.compare_strategies",
                 "job.history",
+                // Reads the journal files, never writes them.
+                "journal.list",
                 "job.troubleshoot",
                 // The jobs live in the runner, outside the session.
                 "machines.list",

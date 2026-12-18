@@ -12,6 +12,7 @@ pub mod export;
 pub mod group;
 pub mod job;
 pub mod jobs;
+pub mod journal;
 pub mod line_styles;
 pub mod machines;
 pub mod materials;

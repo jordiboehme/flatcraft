@@ -1058,3 +1058,312 @@ fn a_test_machine_job_can_be_used() {
     e.target = cutlog::Target::Test;
     assert_eq!(journal::use_plan(&s, &e).unwrap().applied, 1);
 }
+
+// ------------------------------------------------------- journal.list
+
+use flatcraft_engine::session::{CommandError, Origin};
+
+fn journal_list(
+    s: &mut Session,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, CommandError> {
+    s.execute("journal.list", params, Origin::Agent)
+}
+
+fn listed(v: &serde_json::Value) -> Vec<String> {
+    v["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn invalid(r: Result<serde_json::Value, CommandError>) -> String {
+    match r {
+        Err(CommandError::InvalidParams(m)) => m,
+        other => panic!("expected InvalidParams, got {other:?}"),
+    }
+}
+
+#[test]
+fn journal_list_reads_the_log_and_the_archives_newest_first() {
+    let d = dirs();
+    let dir = d.config.path();
+    let mut s = session(&d);
+    write_archive(dir, 2025, &[cut_line("a", D2025, VINYL)]);
+    write_log(
+        dir,
+        &[
+            cut_line("b", D2026, VINYL),
+            cut_line("c", "2026-12-10T12:00:00Z", VINYL),
+        ],
+    );
+    let v = journal_list(&mut s, json!({})).unwrap();
+    assert_eq!(v["total"], 3);
+    assert_eq!(listed(&v), ["c", "b", "a"]);
+    assert_eq!(v["diagnostics"], json!([]));
+    let c = &v["entries"][0];
+    assert_eq!(c["date"], "2026-12-10T12:00:00Z");
+    assert_eq!(c["document"], "Fox");
+    assert_eq!(c["machine"], "File Output");
+    assert_eq!(c["plotter"], "File Output (GPGL, Cameo 2)");
+    assert_eq!(c["material"], "Adhesive vinyl");
+    assert_eq!(c["end"], "done");
+    assert_eq!(c["rating"], serde_json::Value::Null);
+    assert_eq!(c["unsaved_changes"], false);
+    assert_eq!(
+        c["steps"],
+        json!([{
+            "name": "Cut", "tool": "blade", "material": "Adhesive vinyl",
+            "blade": "silhouette-ratchet", "blade_depth": 2, "speed": 5,
+            "force": 12, "passes": 1, "state": "done",
+        }])
+    );
+}
+
+#[test]
+fn journal_list_gives_the_end_and_the_rating() {
+    let d = dirs();
+    let dir = d.config.path();
+    let mut s = session(&d);
+    let mut stopped = entry("s", "2026-12-11T12:00:00Z", VINYL);
+    stopped.end = Some(cutlog::JobEnd::CancelledAtPlotter);
+    let mut old = entry("o", "2026-12-10T12:00:00Z", VINYL);
+    old.end = None;
+    old.unsaved_changes = true;
+    write_log(
+        dir,
+        &[line_of(&old), line_of(&stopped), result_line("r1", "o", 0)],
+    );
+    let v = journal_list(&mut s, json!({})).unwrap();
+    assert_eq!(listed(&v), ["s", "o"]);
+    assert_eq!(v["entries"][0]["end"], "cancelled_at_plotter");
+    // An entry without an end (0.1.0) counts as done, as in the Journal.
+    assert_eq!(v["entries"][1]["end"], "done");
+    assert_eq!(v["entries"][1]["unsaved_changes"], true);
+    assert_eq!(
+        v["entries"][1]["rating"],
+        json!({ "steps": [{ "step": 0, "result": "worked" }], "note": "" })
+    );
+}
+
+#[test]
+fn journal_list_filters_by_date_machine_material_and_text() {
+    let d = dirs();
+    let dir = d.config.path();
+    let mut s = session(&d);
+    let mut a = entry("a", "2026-12-01T12:00:00Z", VINYL);
+    a.document = "Owl".into();
+    let mut b = entry("b", "2026-12-10T12:00:00Z", "paper");
+    b.machine = None;
+    b.machine_id = None;
+    b.plotter = "Cameo".into();
+    b.material = "Paper".into();
+    b.steps[0].material_id = "felt".into();
+    b.steps[0].material = "Craft felt".into();
+    b.document = "Bat".into();
+    let c = entry("c", "2026-12-15T12:00:00Z", VINYL);
+    write_log(dir, &[line_of(&a), line_of(&b), line_of(&c)]);
+    let ids = |s: &mut Session, p| listed(&journal_list(s, p).unwrap());
+    assert_eq!(ids(&mut s, json!({"from": "2026-12-10"})), ["c", "b"]);
+    assert_eq!(ids(&mut s, json!({"to": "2026-12-10"})), ["b", "a"]);
+    assert_eq!(
+        ids(&mut s, json!({"from": "2026-12-10", "to": "2026-12-10"})),
+        ["b"]
+    );
+    // A machine by name or by id, in any case; the plotter stands in
+    // for a missing machine name.
+    assert_eq!(ids(&mut s, json!({"machine": "cameo"})), ["b"]);
+    assert_eq!(ids(&mut s, json!({"machine": "file output"})), ["c", "a"]);
+    assert_eq!(
+        ids(&mut s, json!({"machine": "M-0123456789ABCDEF"})),
+        ["c", "a"]
+    );
+    // A material by id or name, the entry's or a step's.
+    assert_eq!(ids(&mut s, json!({"material": "felt"})), ["b"]);
+    assert_eq!(ids(&mut s, json!({"material": "craft FELT"})), ["b"]);
+    assert_eq!(
+        ids(&mut s, json!({"material": "adhesive vinyl"})),
+        ["c", "a"]
+    );
+    assert_eq!(ids(&mut s, json!({"text": "fox"})), ["c"]);
+    let v = journal_list(&mut s, json!({"text": "owl", "machine": "nope"})).unwrap();
+    assert_eq!(v["total"], 0);
+    assert_eq!(listed(&v), Vec::<String>::new());
+}
+
+#[test]
+fn journal_list_finds_a_renamed_machine_by_its_name_now() {
+    let d = dirs();
+    let dir = d.config.path();
+    let mut s = session(&d);
+    let machine = s.machines.list[0].clone();
+    let mut a = entry("a", "2026-12-10T12:00:00Z", VINYL);
+    a.machine_id = Some(machine.id.clone());
+    a.machine = Some("The old name".into());
+    let mut b = entry("b", D2026, VINYL);
+    b.machine = Some("Another one".into());
+    write_log(dir, &[line_of(&a), line_of(&b)]);
+    let name = machine.name.to_uppercase();
+    let v = journal_list(&mut s, json!({ "machine": name })).unwrap();
+    assert_eq!(listed(&v), ["a"]);
+    assert_eq!(v["entries"][0]["machine"], "The old name");
+}
+
+#[test]
+fn journal_list_pages() {
+    let d = dirs();
+    let dir = d.config.path();
+    let mut s = session(&d);
+    write_log(
+        dir,
+        &[
+            cut_line("a", "2026-12-01T12:00:00Z", VINYL),
+            cut_line("b", "2026-12-02T12:00:00Z", VINYL),
+            cut_line("c", "2026-12-03T12:00:00Z", VINYL),
+        ],
+    );
+    let v = journal_list(&mut s, json!({"limit": 1, "offset": 1})).unwrap();
+    assert_eq!(v["total"], 3);
+    assert_eq!(listed(&v), ["b"]);
+    let v = journal_list(&mut s, json!({"offset": 5})).unwrap();
+    assert_eq!(v["total"], 3);
+    assert_eq!(listed(&v), Vec::<String>::new());
+    let m = invalid(journal_list(&mut s, json!({"limit": 201})));
+    assert_eq!(m, "limit must be 1 to 200");
+    invalid(journal_list(&mut s, json!({"limit": 0})));
+    invalid(journal_list(&mut s, json!({"page": 2})));
+}
+
+#[test]
+fn journal_list_refuses_a_bad_date() {
+    let d = dirs();
+    let mut s = session(&d);
+    assert_eq!(
+        invalid(journal_list(&mut s, json!({"from": "18.12.2026"}))),
+        "from must be a date like 2026-12-18"
+    );
+    assert_eq!(
+        invalid(journal_list(&mut s, json!({"to": "yesterday"}))),
+        "to must be a date like 2026-12-18"
+    );
+    assert_eq!(
+        invalid(journal_list(
+            &mut s,
+            json!({"from": "2026-12-18", "to": "2026-12-17"})
+        )),
+        "to is before from"
+    );
+}
+
+#[test]
+fn journal_list_gives_the_full_path_and_the_file_name() {
+    let d = dirs();
+    let dir = d.config.path();
+    let mut s = session(&d);
+    let mut a = entry("a", "2026-12-11T12:00:00Z", VINYL);
+    a.path = Some(dir.join("Fox.flatcraft"));
+    let mut b = entry("b", "2026-12-10T12:00:00Z", VINYL);
+    b.path = None;
+    write_log(dir, &[line_of(&b), line_of(&a)]);
+    let v = journal_list(&mut s, json!({})).unwrap();
+    assert_eq!(
+        v["entries"][0]["path"],
+        dir.join("Fox.flatcraft").display().to_string()
+    );
+    assert_eq!(v["entries"][0]["file_name"], "Fox.flatcraft");
+    // A design sent without a file.
+    assert_eq!(v["entries"][1]["path"], serde_json::Value::Null);
+    assert_eq!(v["entries"][1]["file_name"], serde_json::Value::Null);
+}
+
+#[test]
+fn journal_list_gives_hpgl_speed_and_no_force() {
+    let d = dirs();
+    let dir = d.config.path();
+    let mut s = session(&d);
+    let mut h = entry("h", "2026-12-12T12:00:00Z", VINYL);
+    h.language = cutlog::CutLanguage::Hpgl;
+    h.hpgl_speed = Some(20);
+    let mut n = entry("n", "2026-12-11T12:00:00Z", VINYL);
+    n.language = cutlog::CutLanguage::Hpgl;
+    n.hpgl_speed = None;
+    let g = entry("g", "2026-12-10T12:00:00Z", VINYL);
+    write_log(dir, &[line_of(&g), line_of(&n), line_of(&h)]);
+    let v = journal_list(&mut s, json!({})).unwrap();
+    assert_eq!(listed(&v), ["h", "n", "g"]);
+    let (h, n, g) = (&v["entries"][0], &v["entries"][1], &v["entries"][2]);
+    assert_eq!(h["language"], "hpgl");
+    assert_eq!(h["steps"][0]["speed"], 20);
+    assert_eq!(h["steps"][0]["force"], serde_json::Value::Null);
+    assert_eq!(n["language"], "hpgl");
+    assert_eq!(n["steps"][0]["speed"], serde_json::Value::Null);
+    assert_eq!(n["steps"][0]["force"], serde_json::Value::Null);
+    assert_eq!(g["language"], "gpgl");
+    assert_eq!(g["steps"][0]["speed"], 5);
+    assert_eq!(g["steps"][0]["force"], 12);
+}
+
+#[test]
+fn journal_list_leaves_out_removed_and_test_jobs() {
+    let d = dirs();
+    let dir = d.config.path();
+    let mut s = session(&d);
+    let mut t = entry("t", "2026-12-12T12:00:00Z", VINYL);
+    t.target = cutlog::Target::Test;
+    write_log(
+        dir,
+        &[
+            cut_line("a", "2026-12-10T12:00:00Z", VINYL),
+            cut_line("r", "2026-12-11T12:00:00Z", VINYL),
+            line_of(&t),
+            removed_line("r"),
+        ],
+    );
+    let v = journal_list(&mut s, json!({})).unwrap();
+    assert_eq!(listed(&v), ["a"]);
+    assert_eq!(v["total"], 1);
+    s.prefs.developer = true;
+    let v = journal_list(&mut s, json!({})).unwrap();
+    assert_eq!(listed(&v), ["t", "a"]);
+}
+
+#[test]
+fn journal_list_writes_nothing() {
+    let d = dirs();
+    let dir = d.config.path();
+    let mut s = session(&d);
+    write_archive(dir, 2025, &[cut_line("a", D2025, VINYL)]);
+    write_log(
+        dir,
+        &[
+            cut_line("b", D2026, VINYL),
+            removed_line("b"),
+            "{damaged".into(),
+        ],
+    );
+    let files = |dir: &std::path::Path| -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    todo.push(p);
+                } else {
+                    out.push((p.clone(), std::fs::read(&p).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    };
+    let before = files(dir);
+    for origin in [Origin::Agent, Origin::User] {
+        let v = s.execute("journal.list", json!({}), origin).unwrap();
+        assert_eq!(listed(&v), ["a"]);
+        assert_eq!(v["diagnostics"].as_array().unwrap().len(), 1, "{v}");
+    }
+    assert_eq!(files(dir), before);
+}

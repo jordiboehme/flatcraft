@@ -848,3 +848,12 @@ fn instructions_name_the_materials_commands() {
     assert!(text.contains("Only the person rates cuts"), "{text}");
     assert!(!text.contains('\u{2014}'), "no em-dash");
 }
+
+#[test]
+fn instructions_name_the_journal() {
+    let text = flatcraft_mcp::server::INSTRUCTIONS;
+    assert!(
+        text.contains("jobs.list shows the queue and the history. journal.list finds the jobs of the past (by date, machine, material or text), with their files and settings, so you can answer how something was made. "),
+        "{text}"
+    );
+}

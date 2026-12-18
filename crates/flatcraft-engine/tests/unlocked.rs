@@ -1090,3 +1090,39 @@ fn execute_in_refuses_other_commands_in_a_document_that_is_not_active() {
     );
     assert_eq!(s.lock().unwrap().docs.len(), 2);
 }
+
+#[test]
+fn journal_list_reads_off_the_session_lock() {
+    assert!(unlocked::may_run_unlocked("journal.list"));
+    let dir = tempfile::tempdir().unwrap();
+    let s = shared(dir.path());
+    let config = s.lock().unwrap().config_dir.clone();
+    std::fs::write(
+        flatcraft_engine::cutlog::path(&config),
+        concat!(
+            r#"{"kind":"cut","id":"a","date":"2026-12-10T12:00:00Z","document":"Fox","plotter_id":"p","plotter":"P","material_id":"m","material":"M","mat_id":"mat","mat":"Mat","speed":5,"force":12,"passes":1,"strategy":"quality","size":{"bytes":1,"toolpaths":1,"cut_mm":1.0,"travel_mm":1.0},"target":{"kind":"usb"}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let (reading_tx, reading_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let go_rx = Mutex::new(go_rx);
+    let reading_tx = Mutex::new(reading_tx);
+    s.lock().unwrap().journal_reader =
+        flatcraft_engine::session::JournalReader(Arc::new(move |dir: &std::path::Path| {
+            reading_tx.lock().unwrap().send(()).unwrap();
+            go_rx.lock().unwrap().recv().unwrap();
+            flatcraft_engine::cutlog::read_all(dir)
+        }));
+    let t = {
+        let s = Arc::clone(&s);
+        std::thread::spawn(move || unlocked_run(&s, "journal.list", json!({})))
+    };
+    reading_rx.recv().unwrap();
+    // The reader runs, and the session lock is free.
+    assert!(s.try_lock().is_ok());
+    go_tx.send(()).unwrap();
+    let v = t.join().unwrap().unwrap();
+    assert_eq!(v["total"], 1);
+}

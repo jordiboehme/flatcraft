@@ -91,13 +91,15 @@ pub fn runs_unlocked(id: &str) -> bool {
 /// job controls `jobs.start`, `jobs.pause`, `jobs.stop` and
 /// `jobs.cancel`, which call the job runner, whose listeners may take the
 /// session lock, and the debug reports (`debug.report` and
-/// `debug.report_inline`), built off the lock. A caller that does not hold the lock sends these through
-/// [`execute`].
+/// `debug.report_inline`), built off the lock, and `journal.list`, which
+/// reads the whole journal off the lock. A caller that does not hold the
+/// lock sends these through [`execute`].
 pub fn may_run_unlocked(id: &str) -> bool {
     runs_unlocked(id)
         || id == "job.send"
         || crate::commands::jobs::controls(id)
         || crate::commands::debug::is_report(id)
+        || crate::commands::journal::reads_off_the_lock(id)
 }
 
 /// The error of a command whose document changed on both tries.
@@ -253,6 +255,18 @@ fn execute_on(
         // Read from the file, off the lock.
         let allow = crate::commands::jobs::agent_cuts_now(&config_dir, origin, id);
         return crate::commands::jobs::control(&runner, id, params, origin, allow);
+    }
+    if crate::commands::journal::reads_off_the_lock(id) {
+        // The snapshot under the lock; the journal read off it.
+        let (input, hook) = {
+            let mut s = lock(session);
+            begin(&mut s, origin);
+            (
+                crate::commands::journal::list_input(&s),
+                s.unlocked_hook.clone(),
+            )
+        };
+        return compute(id, hook, || crate::commands::journal::list(&input, params));
     }
     if crate::commands::debug::is_report(id) {
         // The schema's ranges, in the words `Session::execute` uses.
