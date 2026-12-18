@@ -23,6 +23,7 @@ use flatcraft_engine::jobs::usb::{
     SENDING_ELSEWHERE, SENDING_LOCK_FAILED, SEVERAL, needs_reset_of,
 };
 use flatcraft_engine::jobs::{JobId, JobPhase, JobState, Payload, StepState};
+use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_MARKED, PRESET_NOT_OFFERED};
 use flatcraft_engine::machines::{EjectReason, MachineId, Machines};
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::registry;
@@ -2849,6 +2850,10 @@ fn agents_see_a_cancel_and_the_eject_mark() {
     }
 }
 
+/// Pins the outcome of a stop in step 1's watch: the job ends stopped and
+/// not one byte of step 2 reaches the plotter. It does not tell which
+/// check ends the job; `a_stop_as_step_one_ends_confirmed_does_not_start_step_two`
+/// pins the check before a step starts.
 #[test]
 fn a_stop_in_the_watch_of_step_one_sends_nothing_of_step_two() {
     let mut r = rig_with(Setup {
@@ -2944,4 +2949,80 @@ fn a_stop_as_step_one_ends_confirmed_does_not_start_step_two() {
     let want = [ESC_ENQ, &r.step_bytes(id, 0), ESC_ENQ].concat();
     assert_eq!(r.written(), want);
     assert!(!r.marked_on_disk());
+}
+
+/// The user preset "fc20" (a Cameo 2 with FC20) in `<config>/plotters`.
+fn fc20(config: &std::path::Path) {
+    let plotters = config.join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("fc20.toml"),
+        "id = \"fc20\"\nname = \"Cameo 2 FC20\"\ninherits = \"silhouette-cameo-2\"\nknife_compensation = { Firmware = { fc = 20 } }\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_preset_changes_only_while_the_machine_is_idle_and_unmarked() {
+    let mut r = rig_with(Setup {
+        before_session: Box::new(fc20),
+        ..Setup::default()
+    });
+    let file = r.config.path().join("machines.toml");
+    let on_disk = |r: &Rig| {
+        Machines::read(r.config.path())
+            .unwrap()
+            .get(&r.machine)
+            .unwrap()
+            .profile_id
+            .clone()
+    };
+    // Idle: the change is saved, and the material data counts again.
+    let revision = r.s.materials.revision;
+    assert_eq!(r.s.set_machine_preset(&r.machine, "fc20"), Ok(()));
+    assert_eq!(on_disk(&r), "fc20");
+    assert_eq!(r.s.machines.get(&r.machine).unwrap().profile_id, "fc20");
+    assert!(r.s.materials.revision > revision);
+    // The same preset again writes nothing.
+    let bytes = std::fs::read(&file).unwrap();
+    let mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
+    assert_eq!(r.s.set_machine_preset(&r.machine, "fc20"), Ok(()));
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), mtime);
+    // Not this model's.
+    assert_eq!(
+        r.s.set_machine_preset(&r.machine, "file-output-gpgl-cameo2"),
+        Err(PRESET_NOT_OFFERED.to_string())
+    );
+    assert_eq!(
+        r.s.set_machine_preset(&r.machine, "nope"),
+        Err(PRESET_NOT_OFFERED.to_string())
+    );
+    assert_eq!(on_disk(&r), "fc20");
+    // Back, then a job waits at its start check: busy.
+    assert_eq!(r.s.set_machine_preset(&r.machine, CAMEO2), Ok(()));
+    let id = r.send(Origin::User);
+    r.waiting(id);
+    assert_eq!(
+        r.s.set_machine_preset(&r.machine, "fc20"),
+        Err(PRESET_BUSY.to_string())
+    );
+    assert_eq!(on_disk(&r), CAMEO2);
+    r.s.jobs.cancel(id);
+    r.s.jobs.wait_finished(id).unwrap();
+    assert_eq!(r.s.set_machine_preset(&r.machine, "fc20"), Ok(()));
+    assert_eq!(on_disk(&r), "fc20");
+
+    // Marked: refused, the file keeps the old preset.
+    let mut r = rig_with(Setup {
+        marked: true,
+        before_session: Box::new(fc20),
+        ..Setup::default()
+    });
+    assert_eq!(
+        r.s.set_machine_preset(&r.machine, "fc20"),
+        Err(PRESET_MARKED.to_string())
+    );
+    assert_eq!(on_disk(&r), CAMEO2);
+    assert_eq!(r.s.machines.get(&r.machine).unwrap().profile_id, CAMEO2);
 }

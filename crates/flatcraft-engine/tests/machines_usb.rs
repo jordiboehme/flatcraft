@@ -886,3 +886,78 @@ fn file_output_and_the_test_machine_are_not_in_the_cameo_2_family() {
         "silhouette-cameo-2"
     ));
 }
+
+/// A machines file as FlatCraft 0.1.0 wrote it, with a machine on the user
+/// preset "fc20" (0.1.0 had no serial and no reset mark).
+const V010_ON_USER_PRESET: &str = r#"[[machine]]
+id = "m-0123456789abcdef"
+name = "Cameo"
+profile_id = "fc20"
+blade = "AutoBlade"
+new_blade_at = "2026-12-01T09:00:00Z"
+
+[machine.remembered]
+last_used = "2026-12-10T10:00:00Z"
+"#;
+
+/// The same as 0.2.0 wrote it: a serial and a reset mark, beside the blade.
+const V020_ON_USER_PRESET: &str = r#"[[machine]]
+id = "m-0123456789abcdef"
+name = "Cameo"
+profile_id = "fc20"
+blade = "AutoBlade"
+new_blade_at = "2026-12-01T09:00:00Z"
+serial = "805061H"
+needs_reset = true
+
+[machine.remembered]
+last_used = "2026-12-16T10:00:00Z"
+"#;
+
+#[test]
+fn machines_files_of_0_1_0_and_0_2_0_on_a_user_preset_load() {
+    for text in [V010_ON_USER_PRESET, V020_ON_USER_PRESET] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("machines.toml"), text).unwrap();
+        let m = Machines::read(dir.path()).unwrap();
+        assert_eq!(m.list[0].profile_id, "fc20");
+        m.save(dir.path()).unwrap();
+        let again = Machines::read(dir.path()).unwrap();
+        assert_eq!(again, m);
+        assert_eq!(again.list[0].profile_id, "fc20");
+    }
+}
+
+#[test]
+fn a_usb_machine_is_offered_its_family_only() {
+    let dir = tempfile::tempdir().unwrap();
+    user_preset(
+        dir.path(),
+        "fc20",
+        "inherits = \"silhouette-cameo-2\"\nknife_compensation = { Firmware = { fc = 20 } }\n",
+    );
+    // Not a Cameo 2 any more: never offered.
+    user_preset(
+        dir.path(),
+        "to-file",
+        "inherits = \"silhouette-cameo-2\"\ntransport = { File = { extension = \"gpgl\" } }\n",
+    );
+    let p = ProfileStore::load(dir.path()).unwrap();
+    let mut m = Machines::seeded(Some(dir.path().to_path_buf()));
+    let file_output = m.list[0].id.clone();
+    let cameo = m.add_with_serial(&info("silhouette-cameo-2"), false, Some("SER1".into()));
+    let ids = |m: &Machines, id: &MachineId| -> Vec<String> {
+        m.presets_for(&p, id).into_iter().map(|i| i.id).collect()
+    };
+    assert_eq!(ids(&m, &cameo), ["silhouette-cameo-2", "fc20"]);
+    assert!(ids(&m, &file_output).is_empty());
+    assert!(ids(&m, &MachineId("m-ffffffffffffffff".into())).is_empty());
+    m.put_profile(&cameo, "fc20");
+    assert_eq!(m.get(&cameo).unwrap().profile_id, "fc20");
+    assert_eq!(ids(&m, &cameo), ["silhouette-cameo-2", "fc20"]);
+    // A preset that is gone or left the family offers nothing.
+    m.put_profile(&cameo, "to-file");
+    assert!(ids(&m, &cameo).is_empty());
+    m.put_profile(&cameo, "gone");
+    assert!(ids(&m, &cameo).is_empty());
+}

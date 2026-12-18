@@ -671,6 +671,26 @@ impl Machines {
         }
     }
 
+    /// The plotter presets the machine `id` may switch to: its USB model's
+    /// family ([`usb_family`]), the system preset first. Empty for a
+    /// machine that is not on USB, an unknown machine, and a machine whose
+    /// preset is gone or no longer talks to its model.
+    pub fn presets_for(&self, profiles: &ProfileStore, id: &MachineId) -> Vec<PresetInfo> {
+        self.get(id)
+            .and_then(|m| family_root(profiles, &m.profile_id))
+            .map(|root| usb_family(profiles, &root))
+            .unwrap_or_default()
+    }
+
+    /// Points the machine `id` at the plotter preset `profile_id`, in this
+    /// copy only, for a caller that writes through [`Machines::update`]
+    /// (`Session::set_machine_preset` checks the machine is idle there).
+    pub fn put_profile(&mut self, id: &MachineId, profile_id: &str) {
+        if let Some(m) = self.list.iter_mut().find(|m| &m.id == id) {
+            m.profile_id = profile_id.to_string();
+        }
+    }
+
     /// Sets the folder of the machine `id`: it saves there from now on
     /// ("remember" with that folder), in the file and in this copy.
     pub fn set_folder(

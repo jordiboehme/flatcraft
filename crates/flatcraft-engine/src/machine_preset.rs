@@ -1,0 +1,93 @@
+//! Changing the plotter preset of a USB machine: the person picks another
+//! preset of the same plotter model (its system preset or a copy of it),
+//! for example to try another knife setting. Only the person does this, in
+//! the window: no registry command sets a machine's preset.
+
+use crate::jobs::JobRunner;
+use crate::machines::{MachineId, Machines};
+use crate::session::Session;
+
+/// A job of the machine runs, waits or is queued.
+pub const PRESET_BUSY: &str = "This machine has a job running or waiting. Let it finish, or cancel it, then pick another preset. Changing horses mid-cut never ends well.";
+
+/// The machine carries a power-cycle or Eject mark.
+pub const PRESET_MARKED: &str = "This plotter needs your attention first. Do what its card in the Machines panel says, then pick another preset.";
+
+/// The preset is not one of the machine's model ([`Machines::presets_for`]).
+pub const PRESET_NOT_OFFERED: &str = "That preset is not made for this plotter model. Pick one from the list: this model's preset or your own copy of it.";
+
+/// True while a job of `machine` is active in this process (queued,
+/// waiting at a check, sent, cutting or paused), or another FlatCraft
+/// sends to it.
+fn busy(runner: &JobRunner, config_dir: &std::path::Path, machine: &MachineId) -> bool {
+    runner
+        .jobs()
+        .iter()
+        .any(|j| &j.machine == machine && j.state.is_active())
+        || runner.sending_on(machine)
+        || crate::locks::sending_elsewhere(config_dir, machine)
+}
+
+impl Session {
+    /// Points the person's USB `machine` at the plotter preset `preset_id`,
+    /// one of [`Machines::presets_for`]. Refused while a job of the
+    /// machine is running or waiting ([`PRESET_BUSY`]; the jobs were
+    /// planned for the old preset) and while the machine has a mark
+    /// ([`PRESET_MARKED`]). Both are checked again inside the machines
+    /// write, so a job or a mark from another window or process counts.
+    /// The same preset again changes and writes nothing. A failed write
+    /// keeps the change in this session, with the reason.
+    pub fn set_machine_preset(
+        &mut self,
+        machine: &MachineId,
+        preset_id: &str,
+    ) -> Result<(), String> {
+        if self
+            .machines
+            .get(machine)
+            .is_some_and(|m| m.profile_id == preset_id)
+        {
+            return Ok(());
+        }
+        let check = |all: &Machines| -> Result<(), &'static str> {
+            if busy(&self.jobs, &self.config_dir, machine) {
+                Err(PRESET_BUSY)
+            } else if all.get(machine).is_some_and(|m| m.has_mark()) {
+                Err(PRESET_MARKED)
+            } else if !all
+                .presets_for(&self.profiles, machine)
+                .iter()
+                .any(|p| p.id == preset_id)
+            {
+                Err(PRESET_NOT_OFFERED)
+            } else {
+                Ok(())
+            }
+        };
+        // First on this session's copy, so a refusal writes nothing.
+        check(&self.machines)?;
+        let mut refused = None;
+        let mut changed = false;
+        let (fresh, written) = Machines::update(&self.config_dir, &self.machines, |all| {
+            if all.get(machine).is_some_and(|m| m.profile_id == preset_id) {
+                return;
+            }
+            match check(all) {
+                Err(why) => refused = Some(why),
+                Ok(()) => {
+                    all.put_profile(machine, preset_id);
+                    changed = true;
+                }
+            }
+        });
+        self.machines = fresh;
+        if let Some(why) = refused {
+            return Err(why.to_string());
+        }
+        if changed {
+            // The material machine and the blade may differ for the new preset.
+            self.materials.revision += 1;
+        }
+        written.map_err(|e| format!("The machines could not be saved: {e}"))
+    }
+}

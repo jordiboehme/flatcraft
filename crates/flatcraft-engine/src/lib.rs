@@ -19,6 +19,7 @@ pub mod jobs;
 pub mod lasso;
 pub mod line_styles;
 pub mod locks;
+pub mod machine_preset;
 pub mod machines;
 pub mod materials;
 mod memo;
