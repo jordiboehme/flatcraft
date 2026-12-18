@@ -339,7 +339,8 @@ impl UiState {
 /// lock is never held while a widget draws.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
-    /// Open or close the Machines panel (the indicator in the app bar).
+    /// Open or fold the docked Machines panel (the indicator in the app
+    /// bar).
     ToggleMachines,
     /// Cut or Copy of `ids` in the document `doc_id` (`object.cut` or
     /// `object.copy`), which also gives other apps the objects through the

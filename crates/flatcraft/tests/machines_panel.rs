@@ -417,6 +417,10 @@ fn the_panel_docks_and_the_canvas_makes_room() {
     step_until(&mut h, "the choice is stored", |_| {
         s.lock().unwrap().prefs.panel_machines == PanelUser::Open
     });
+    // On disk too, as a restart reads it (the test session starts from
+    // fixed preferences, so the new window shares this one).
+    let stored = flatcraft_engine::prefs::Preferences::read(dir.path()).unwrap();
+    assert_eq!(stored.panel_machines, PanelUser::Open);
     drop(h);
     let mut h = harness_with(&dir, s.clone(), |a| a);
     app_mut(&mut h).ui.workspace = Workspace::Cut;
@@ -434,16 +438,21 @@ fn the_panel_docks_in_prepare_and_home() {
     h.run_plan();
     app_mut(&mut h).set_machines_open(true);
     h.run_plan();
-    // Prepare: left of the Cut and Job panel, right of the canvas.
+    // Prepare: right beside the Cut and Job panel (its "Cut" section
+    // starts one panel padding in), right of the canvas.
     let rect = app(&h).ui.machines.rect.expect("docked in Prepare");
-    let settings = h
-        .get_by_role_and_label(Role::Button, &rails::collapse_name(SidePanel::Settings))
-        .rect();
-    assert!(
-        rect.right() <= settings.left(),
-        "{rect:?} left of {settings:?}"
-    );
     let canvas = app(&h).ui.prepare.canvas_rect;
+    let cut = h
+        .query_all_by_label("Cut")
+        .map(|n| n.rect())
+        .filter(|r| r.left() >= canvas.right())
+        .min_by(|a, b| a.left().total_cmp(&b.left()))
+        .expect("the Cut and Job panel's Cut section");
+    assert!(rect.right() <= cut.left(), "{rect:?} left of {cut:?}");
+    assert!(
+        cut.left() - rect.right() <= metrics::PANEL_PAD_X + 1.0,
+        "{rect:?} right beside {cut:?}"
+    );
     assert!(
         canvas.right() <= rect.left() + 0.5,
         "{canvas:?} and {rect:?}"
