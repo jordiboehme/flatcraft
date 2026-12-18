@@ -62,20 +62,22 @@ fn show(bytes: &[u8]) -> String {
 }
 
 /// The places of the two `@` of `@ @` at the padding place of the padded form: right after
-/// the first `PU0,0;` and its LF. Only these two `@` are left to the grammar (hpgl.md
-/// section 8, step 1); every other `@` is forbidden.
+/// the line end of the last command, when that command is the end command `PU0,0;` (hpgl.md
+/// section 8). Only these two `@` are left to the grammar (step 1); every other `@` is
+/// forbidden, also one after an earlier `PU0,0;`.
 fn padding_at_signs(bytes: &[u8], variant: HpglVariant) -> [Option<usize>; 2] {
     if variant != HpglVariant::LinePerCommandPadded {
         return [None, None];
     }
+    // The padding holds no `;`, so the last `;` ends the last command.
     let Some(p) = bytes
-        .windows(PADDED_END.len())
-        .position(|w| w == PADDED_END)
-        .map(|i| i + PADDED_END.len())
+        .iter()
+        .rposition(|b| *b == b';')
+        .map(|i| i + 1 + usize::from(bytes.get(i + 1) == Some(&LF)))
     else {
         return [None, None];
     };
-    if bytes.get(p) != Some(&b'@') {
+    if !bytes[..p].ends_with(PADDED_END) || bytes.get(p) != Some(&b'@') {
         return [None, None];
     }
     let second =
@@ -471,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn bang_pg_only_in_jinka_form() {
+    fn pg_only_in_jinka_form_and_bang_pg_nowhere() {
         // `PG;` belongs to the Jinka form only; `!PG;` belongs nowhere (hpgl.md section 4).
         let j = HpglVariant::JinkaPage;
         let bang = b"IN;PU700,1300;PD1900,1300;PU0,0;!PG;\r\n";
@@ -552,6 +554,23 @@ mod tests {
         // Only the two `@` of `@ @` are the padding: a third one, or one a space too far, is not.
         assert_eq!(named(&[body, b"@  @"].concat(), pad), "@");
         assert!(is_unrecognised(check_safe(&[body, b"@ x"].concat(), pad)));
+    }
+
+    #[test]
+    fn padding_place_is_after_the_last_command_only() {
+        // hpgl.md section 8: the padding place is right after the line end of the last
+        // command. An `@ @` after an earlier `PU0,0;` is not there, so it is forbidden.
+        let pad = HpglVariant::LinePerCommandPadded;
+        for job in [
+            &b"IN;\nPU0,0;\n@ @;\nPU0,0;\n"[..],
+            b"IN;\nPU0,0;\n@ @;\nPU0,0;\n ",
+            b"IN;\nPU0,0;\n@ @PU0,0;\n",
+        ] {
+            assert_eq!(named(job, pad), "@", "{}", String::from_utf8_lossy(job));
+        }
+        let mut twice = b"IN;\nPU0,0;\n@ @;\nPU0,0;\n".to_vec();
+        twice.extend_from_slice(VEVOR_PADDING);
+        assert_eq!(named(&twice, pad), "@");
     }
 
     #[test]
@@ -745,6 +764,15 @@ mod tests {
                     prop_assert!(!body.contains(&b'@'), "{:?}", v);
                 }
             }
+        }
+
+        #[test]
+        fn bytes_are_accepted_by_at_most_one_form(bytes in hpgl_like()) {
+            let accepted: Vec<HpglVariant> = VARIANTS
+                .into_iter()
+                .filter(|v| check_safe(&bytes, *v).is_ok())
+                .collect();
+            prop_assert!(accepted.len() <= 1, "{:?}: {:?}", String::from_utf8_lossy(&bytes), accepted);
         }
     }
 }
