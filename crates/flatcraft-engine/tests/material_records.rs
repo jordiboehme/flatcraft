@@ -1484,3 +1484,79 @@ fn a_worked_export_rating_changes_no_setting_and_no_override() {
     let force = s.doc().document.job.primary().force;
     assert_eq!(force, Some(21), "the force set by hand stays");
 }
+
+/// A session on a user HPGL File Output preset that FlatCraft knows as a
+/// Cameo 2 and that sends `VS{vs}` (none for `None`), cutting vinyl.
+fn hpgl_ready(d: &Dirs, vs: Option<u16>) -> Session {
+    let plotters = d.config.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    let speed = vs.map_or_else(String::new, |v| format!(", speed = {v}"));
+    std::fs::write(
+        plotters.join("hp.toml"),
+        format!(
+            "id = \"hp\"\nname = \"HP\"\ninherits = \"file-output-hpgl\"\nmaterial_machine = \"{CAMEO}\"\nprotocol = {{ Hpgl = {{ variant = \"Plain\"{speed} }} }}\n"
+        ),
+    )
+    .unwrap();
+    let profiles = flatcraft_device::ProfileStore::load(d.config.path()).unwrap();
+    let mut machines = Machines::seeded(Some(d.out.path().to_path_buf()));
+    machines.list[0].profile_id = "hp".into();
+    machines.save(d.config.path()).unwrap();
+    let mut s = Session::new(
+        profiles,
+        flatcraft_engine::prefs::Preferences::default(),
+        false,
+        d.config.path().to_path_buf(),
+    );
+    run(&mut s, "job.set_plotter", json!({ "id": "hp" }));
+    import_svg(&mut s, "square", SQUARE);
+    run(&mut s, "job.set_material", json!({ "id": VINYL }));
+    s
+}
+
+/// Ruling X2: an HPGL job never sent its force, and its speed only as the
+/// preset's VS (another unit than the 1-10 scale). A Worked rating keeps
+/// the logged values in its record, but leaves the force and speed set by
+/// hand in the document; the passes become the setting as for any job.
+#[test]
+fn an_hpgl_worked_cut_sets_neither_force_nor_speed() {
+    for vs in [None, Some(20)] {
+        let d = dirs();
+        let mut s = hpgl_ready(&d, vs);
+        run(
+            &mut s,
+            "job.set_overrides",
+            json!({ "speed": 4, "force": 12, "passes": 2 }),
+        );
+        let path = d.out.path().join("hp.flatcraft");
+        run(&mut s, "project.save", json!({ "path": path }));
+        run(&mut s, "job.send", json!({ "name": "hp" }));
+        let e = newest(&s);
+        assert_eq!(e.language, cutlog::CutLanguage::Hpgl);
+        assert_eq!(e.hpgl_speed, vs);
+        let saved = s
+            .record_rating(
+                &e.id,
+                &[answer(0, Through::Yes, Some(Backing::No))],
+                "",
+                false,
+            )
+            .unwrap();
+        assert!(saved.worked, "vs {vs:?}");
+        // The record keeps what was logged.
+        let r = records(&s);
+        assert_eq!(r.len(), 1);
+        assert_eq!(
+            (r[0].record.cut[0].speed, r[0].record.cut[0].force),
+            (4, 12)
+        );
+        assert_eq!(r[0].record.cut[0].passes, 2);
+        // Force and speed set by hand stay; the passes are the setting now.
+        let st = s.doc().document.job.primary().clone();
+        assert_eq!(
+            (st.speed, st.force, st.passes),
+            (Some(4), Some(12), None),
+            "vs {vs:?}"
+        );
+    }
+}
