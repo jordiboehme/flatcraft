@@ -293,16 +293,18 @@ fn no_simulator_transport(p: &PlotterProfile) -> Result<(), ProfileError> {
     Ok(())
 }
 
-/// Refuses USB on an HPGL preset: HPGL is only written to a file in this
-/// version. This is the only preset-level USB refusal.
-fn hpgl_only_to_file(p: &PlotterProfile) -> Result<(), ProfileError> {
-    if matches!(p.protocol, Protocol::Hpgl { .. })
-        && matches!(p.transport, TransportSpec::Usb { .. })
+/// Why an HPGL preset over USB is refused: its ids are not one of
+/// [`HPGL_PRINTER_IDS`](crate::link::HPGL_PRINTER_IDS).
+pub const HPGL_USB_IDS_ONLY: &str = "HPGL goes over USB only to the printer-class cutters FlatCraft knows (0483:5750 and 7447:5419). Set the transport to File, or start from one of those presets.";
+
+/// Refuses an HPGL preset over USB unless its ids are those of a
+/// printer-class cutter FlatCraft knows (hpgl.md section 10). This is the
+/// only preset-level USB refusal of HPGL.
+fn hpgl_usb_ids_only(p: &PlotterProfile) -> Result<(), ProfileError> {
+    if let (Protocol::Hpgl { .. }, TransportSpec::Usb { vid, pid }) = (&p.protocol, &p.transport)
+        && !crate::link::HPGL_PRINTER_IDS.contains(&(*vid, *pid))
     {
-        return Err(invalid(
-            &p.id,
-            "HPGL is written to a file in this version: set the transport to File.".into(),
-        ));
+        return Err(invalid(&p.id, HPGL_USB_IDS_ONLY.into()));
     }
     Ok(())
 }
@@ -1031,9 +1033,11 @@ impl ProfileStore {
         }
         let p: PlotterProfile = self.resolve(Kind::Plotter, id)?;
         validate_media(id, &p)?;
+        // The ids first: a cutter FlatCraft cannot drive is the more basic
+        // refusal than a value of its preset.
+        hpgl_usb_ids_only(&p)?;
         p.validate_values().map_err(|reason| invalid(id, reason))?;
         no_simulator_transport(&p)?;
-        hpgl_only_to_file(&p)?;
         self.resolved().plotters.insert(id.to_string(), p.clone());
         Ok(p)
     }

@@ -1221,7 +1221,7 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                         )
                     });
                 }
-                if let Protocol::Hpgl { variant, speed } = &mut p.protocol {
+                if let Protocol::Hpgl { variant, speed, .. } = &mut p.protocol {
                     hpgl_rows(ui, &f, variant, speed);
                 }
                 let hpgl = matches!(p.protocol, Protocol::Hpgl { .. });

@@ -113,13 +113,40 @@ fn hpgl_variants_keep_their_saved_names() {
         p.protocol,
         flatcraft_device::Protocol::Hpgl {
             variant: flatcraft_device::HpglVariant::LinePerCommand,
-            speed: None
+            speed: None,
+            swap_xy: false,
+            pacing: flatcraft_device::HpglPacing::default(),
+            vs_range: None,
         }
     );
     let back = toml::to_string(&p).unwrap();
     assert!(!back.contains("speed"), "{back}");
     assert!(back.contains("LinePerCommand"), "{back}");
-    for name in ["Plain", "PenSelect", "LinePerCommand"] {
+    let full = "protocol = { Hpgl = { variant = \"JinkaPage\", swap_xy = true, pacing = { max_write = 16, pause_ms = 10 }, vs_range = [20, 400] } }";
+    let p: P = toml::from_str(full).unwrap();
+    assert_eq!(
+        p.protocol,
+        flatcraft_device::Protocol::Hpgl {
+            variant: flatcraft_device::HpglVariant::JinkaPage,
+            speed: None,
+            swap_xy: true,
+            pacing: flatcraft_device::HpglPacing {
+                max_write: 16,
+                pause_ms: 10
+            },
+            vs_range: Some([20, 400]),
+        }
+    );
+    let back: P = toml::from_str(&toml::to_string(&p).unwrap()).unwrap();
+    assert_eq!(back.protocol, p.protocol);
+    for name in [
+        "Plain",
+        "PenSelect",
+        "LinePerCommand",
+        "JinkaPage",
+        "LinePerCommandCrLf",
+        "LinePerCommandPadded",
+    ] {
         let v: flatcraft_device::HpglVariant =
             serde_json::from_value(serde_json::Value::String(name.into())).unwrap();
         assert_eq!(serde_json::to_value(v).unwrap(), name);

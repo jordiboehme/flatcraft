@@ -161,8 +161,12 @@ enum At {
 fn step(at: At, cmd: Cmd, variant: HpglVariant) -> Option<At> {
     let pen = variant == HpglVariant::PenSelect;
     let max_points = match variant {
-        HpglVariant::LinePerCommand => 1,
         HpglVariant::Plain | HpglVariant::PenSelect => MAX_PA_POINTS,
+        // The new forms never get here: `check_safe` refuses them for now.
+        HpglVariant::LinePerCommand
+        | HpglVariant::JinkaPage
+        | HpglVariant::LinePerCommandCrLf
+        | HpglVariant::LinePerCommandPadded => 1,
     };
     // Where the setup is complete and a path or the end may come.
     let setup_done = |at: At| match at {
@@ -207,6 +211,10 @@ pub fn check_safe(bytes: &[u8], variant: HpglVariant) -> Result<(), SafetyError>
     let terminator: &[u8] = match variant {
         HpglVariant::LinePerCommand => b";\n",
         HpglVariant::Plain | HpglVariant::PenSelect => b";",
+        // Their grammar comes in the next commit: nothing passes until then.
+        HpglVariant::JinkaPage
+        | HpglVariant::LinePerCommandCrLf
+        | HpglVariant::LinePerCommandPadded => return Err(unrecognised(0, bytes)),
     };
     let mut at = At::Start;
     let mut offset = 0;
@@ -244,6 +252,22 @@ mod tests {
         b"IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ";
     const PEN: &[u8] = b"IN;SP1;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0;SP0; ";
     const LINE: &[u8] = b"IN;\nPU;\nPA700,1300;\nPD;\nPA1900,1300;\nPA1900,1900;\nPA701,1900;\nPA700,1300;\nPU;\nPA2300,700;\nPD;\nPA3500,700;\nPU0,0;\n ";
+
+    #[test]
+    fn the_new_forms_pass_nothing_until_their_grammar_is_written() {
+        for v in [
+            HpglVariant::JinkaPage,
+            HpglVariant::LinePerCommandCrLf,
+            HpglVariant::LinePerCommandPadded,
+        ] {
+            for job in [PLAIN, LINE, b"IN;PU0,0;PG;\r\n".as_slice()] {
+                assert!(
+                    matches!(check_safe(job, v), Err(SafetyError::Unrecognised { .. })),
+                    "{v:?}"
+                );
+            }
+        }
+    }
 
     const VARIANTS: [HpglVariant; 3] = [
         HpglVariant::Plain,

@@ -93,7 +93,13 @@ fn vector_plotter(
     let mut p = ProfileStore::system()
         .plotter("file-output-gpgl-cameo2")
         .unwrap();
-    p.protocol = Protocol::Hpgl { variant, speed };
+    p.protocol = Protocol::Hpgl {
+        variant,
+        speed,
+        swap_xy: false,
+        pacing: Default::default(),
+        vs_range: None,
+    };
     p.units_per_mm = 40.0;
     p.knife_compensation = KnifeCompensation::None;
     p.media = vec![Media {

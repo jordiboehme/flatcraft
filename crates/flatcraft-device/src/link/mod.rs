@@ -14,6 +14,11 @@ pub mod usbprint;
 /// models) and Silhouette America (newer models).
 pub const SILHOUETTE_VENDORS: [u16; 2] = [0x0b4d, 0x3844];
 
+/// The `(vid, pid)` of the printer-class HPGL cutters FlatCraft sends to
+/// (hpgl.md section 10): `0483:5750` (Jinka XL Pro, Skycut/MakerCraft,
+/// Vevor EH-720TS and SK-720T) and `7447:5419` (USCutter MH MK2).
+pub const HPGL_PRINTER_IDS: [(u16, u16); 2] = [(0x0483, 0x5750), (0x7447, 0x5419)];
+
 /// The udev rule that lets a signed-in person use a Silhouette plotter on
 /// Linux, one line per vendor. Here and not in the Linux link, so the
 /// window can show it on every system it is built for.

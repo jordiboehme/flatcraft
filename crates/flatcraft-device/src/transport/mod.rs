@@ -16,10 +16,10 @@ pub use file::FileTransport;
 pub use machine::MachineTransport;
 pub use test_machine::{Clock, RealClock, TestTransport};
 
-/// Why a plotter connection does not take an HPGL job: FlatCraft writes HPGL
-/// to files only, for now.
+/// Why a plotter connection does not take an HPGL job: it is not one of the
+/// printer-class cutters FlatCraft has presets for.
 pub const HPGL_NOT_OVER_USB: &str =
-    "HPGL is written to a file. FlatCraft does not send HPGL to a plotter yet.";
+    "FlatCraft sends HPGL over USB only to the printer-class cutters it has presets for.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendReport {

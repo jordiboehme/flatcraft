@@ -139,9 +139,26 @@ pub fn emit_job(
     plotter: &PlotterProfile,
     media_id: &str,
 ) -> Result<EmittedJob, EmitError> {
-    let Protocol::Hpgl { variant, speed } = plotter.protocol else {
+    let Protocol::Hpgl {
+        variant,
+        speed,
+        swap_xy,
+        pacing,
+        vs_range,
+    } = plotter.protocol
+    else {
         return Err(EmitError::NotHpgl);
     };
+    if matches!(
+        variant,
+        HpglVariant::JinkaPage
+            | HpglVariant::LinePerCommandCrLf
+            | HpglVariant::LinePerCommandPadded
+    ) {
+        return Err(EmitError::InvalidProfile {
+            reason: "this form comes in the next commit".into(),
+        });
+    }
     if plotter.units_per_mm != HPGL_UNITS_PER_MM {
         return Err(EmitError::InvalidProfile {
             reason: hpgl_units_error(plotter.units_per_mm),
@@ -153,6 +170,9 @@ pub fn emit_job(
         protocol: Protocol::Hpgl {
             variant,
             speed: None,
+            swap_xy,
+            pacing,
+            vs_range,
         },
         ..plotter.clone()
     }
@@ -167,7 +187,9 @@ pub fn emit_job(
             id: media_id.to_string(),
         })?;
     if let Some(v) = speed {
-        let [min, max] = HPGL_SPEED_RANGE;
+        // The cutter's own range when the preset gives one (hpgl.md
+        // section 10), never clamped.
+        let [min, max] = vs_range.unwrap_or(HPGL_SPEED_RANGE);
         if !(min..=max).contains(&v) {
             return Err(EmitError::OutOfRange {
                 field: "speed",
@@ -280,6 +302,9 @@ mod tests {
         p.protocol = Protocol::Hpgl {
             variant,
             speed: None,
+            swap_xy: false,
+            pacing: Default::default(),
+            vs_range: None,
         };
         p.units_per_mm = 40.0;
         p.knife_compensation = KnifeCompensation::None;
@@ -474,6 +499,51 @@ mod tests {
     }
 
     #[test]
+    fn a_speed_outside_the_cutters_vs_range_is_refused_never_clamped() {
+        let paths = [path(&[(0.0, 0.0), (1.0, 0.0)], "a")];
+        let with = |v: u16| {
+            let mut p = plotter(HpglVariant::Plain);
+            p.protocol = Protocol::Hpgl {
+                variant: HpglVariant::Plain,
+                speed: Some(v),
+                swap_xy: false,
+                pacing: Default::default(),
+                vs_range: Some([20, 400]),
+            };
+            p
+        };
+        for v in [19, 401] {
+            assert_eq!(
+                emit(&paths, &with(v)),
+                Err(EmitError::OutOfRange {
+                    field: "speed",
+                    value: v.into(),
+                    min: 20,
+                    max: 400
+                })
+            );
+        }
+        let job = emit(&paths, &with(400)).unwrap();
+        assert!(text(&job).starts_with("IN;VS400;PU;"), "{}", text(&job));
+    }
+
+    #[test]
+    fn the_new_forms_are_refused_until_they_are_written() {
+        let paths = [path(&[(0.0, 0.0), (1.0, 0.0)], "a")];
+        for v in [
+            HpglVariant::JinkaPage,
+            HpglVariant::LinePerCommandCrLf,
+            HpglVariant::LinePerCommandPadded,
+        ] {
+            let r = emit(&paths, &plotter(v));
+            assert!(
+                matches!(r, Err(EmitError::InvalidProfile { .. })),
+                "{v:?}: {r:?}"
+            );
+        }
+    }
+
+    #[test]
     fn speed_out_of_range_is_refused() {
         let paths = [path(&[(0.0, 0.0), (1.0, 0.0)], "a")];
         for v in [0, 1001] {
@@ -481,6 +551,9 @@ mod tests {
             p.protocol = Protocol::Hpgl {
                 variant: HpglVariant::Plain,
                 speed: Some(v),
+                swap_xy: false,
+                pacing: Default::default(),
+                vs_range: None,
             };
             assert_eq!(
                 emit(&paths, &p),
@@ -497,6 +570,9 @@ mod tests {
             p.protocol = Protocol::Hpgl {
                 variant: HpglVariant::PenSelect,
                 speed: Some(v),
+                swap_xy: false,
+                pacing: Default::default(),
+                vs_range: None,
             };
             let job = emit(&paths, &p).unwrap();
             assert!(text(&job).starts_with(&format!("IN;SP1;VS{v};PU;")));
@@ -567,6 +643,9 @@ mod tests {
         p.protocol = Protocol::Hpgl {
             variant: HpglVariant::PenSelect,
             speed: Some(20),
+            swap_xy: false,
+            pacing: Default::default(),
+            vs_range: None,
         };
         let paths = [
             path(&[(10.0, 20.0), (40.0, 20.0)], "path A"),

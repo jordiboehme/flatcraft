@@ -1360,9 +1360,13 @@ fn an_hpgl_user_preset_loads() {
         p.protocol,
         Protocol::Hpgl {
             variant: HpglVariant::PenSelect,
-            speed: Some(20)
+            speed: Some(20),
+            swap_xy: false,
+            pacing: HpglPacing::default(),
+            vs_range: None,
         }
     );
+    assert!(!p.is_send_only(), "a File preset is not send-only");
     assert_eq!(
         p.protocol.language(),
         Some(JobLanguage::Hpgl(HpglVariant::PenSelect))
@@ -1394,7 +1398,167 @@ fn hpgl_preset_with_usb_is_refused() {
         "transport = { Usb = { vid = 0x0b75, pid = 0x0302 } }",
     );
     let e = hpgl_refusal(&body);
+    assert!(e.contains(HPGL_USB_IDS_ONLY), "{e}");
     assert!(e.contains("HPGL") && e.contains("File"), "{e}");
+}
+
+/// `HPGL_BODY` over USB to `vid:pid`, without a speed (a USB speed needs a
+/// `vs_range`, checked in `hpgl_usb_values_are_checked`).
+fn hpgl_usb_body(vid: u16, pid: u16) -> String {
+    HPGL_BODY
+        .replace(
+            "transport = { File = { extension = \"plt\" } }",
+            &format!("transport = {{ Usb = {{ vid = 0x{vid:04x}, pid = 0x{pid:04x} }} }}"),
+        )
+        .replace(", speed = 20", "")
+}
+
+#[test]
+fn a_part5_hpgl_preset_loads_with_the_new_defaults() {
+    let d = tempdir().unwrap();
+    write(d.path(), "plotters", "my-hpgl", HPGL_BODY);
+    let s = ProfileStore::load(d.path()).unwrap();
+    let p = s.plotter("my-hpgl").unwrap();
+    assert_eq!(
+        p.protocol,
+        Protocol::Hpgl {
+            variant: HpglVariant::PenSelect,
+            speed: Some(20),
+            swap_xy: false,
+            pacing: HpglPacing {
+                max_write: 64,
+                pause_ms: 0
+            },
+            vs_range: None,
+        }
+    );
+    assert!(HpglPacing::default().is_default());
+    assert!(
+        !HpglPacing {
+            max_write: 16,
+            pause_ms: 10
+        }
+        .is_default()
+    );
+    let back = toml::to_string(&p).unwrap();
+    for key in ["swap_xy", "pacing", "vs_range"] {
+        assert!(!back.contains(key), "{key} in {back}");
+    }
+    assert!(back.contains("PenSelect"), "{back}");
+}
+
+#[test]
+fn hpgl_over_usb_only_to_the_known_ids() {
+    assert_eq!(
+        flatcraft_device::link::HPGL_PRINTER_IDS,
+        [(0x0483, 0x5750), (0x7447, 0x5419)]
+    );
+    for (vid, pid) in [(0x0483, 0x5750), (0x7447, 0x5419)] {
+        let d = tempdir().unwrap();
+        write(d.path(), "plotters", "my-hpgl", &hpgl_usb_body(vid, pid));
+        let s = ProfileStore::load(d.path()).unwrap();
+        let p = s
+            .plotter("my-hpgl")
+            .unwrap_or_else(|e| panic!("{vid:04x}:{pid:04x}: {e}"));
+        assert!(p.is_send_only(), "{vid:04x}:{pid:04x}");
+    }
+    for (vid, pid) in [(0x0b75, 0x0302), (0x0483, 0x5740)] {
+        let e = hpgl_refusal(&hpgl_usb_body(vid, pid));
+        assert!(e.contains("0483:5750"), "{vid:04x}:{pid:04x}: {e}");
+    }
+    // A GPGL USB preset is not send-only.
+    let (_d, s) = store();
+    assert!(!s.plotter("silhouette-cameo-2").unwrap().is_send_only());
+}
+
+#[test]
+fn hpgl_usb_values_are_checked() {
+    let usb = hpgl_usb_body(0x0483, 0x5750);
+    let with = |protocol: &str| {
+        usb.replace(
+            "protocol = { Hpgl = { variant = \"PenSelect\" } }",
+            &format!("protocol = {{ Hpgl = {{ {protocol} }} }}"),
+        )
+    };
+    let loads = |body: &str| {
+        let d = tempdir().unwrap();
+        write(d.path(), "plotters", "my-hpgl", body);
+        let s = ProfileStore::load(d.path()).unwrap();
+        s.plotter("my-hpgl")
+            .unwrap_or_else(|e| panic!("{body}: {e}"))
+    };
+    for max_write in [0, 4097] {
+        let e = hpgl_refusal(&with(&format!(
+            "variant = \"PenSelect\", pacing = {{ max_write = {max_write}, pause_ms = 0 }}"
+        )));
+        assert!(e.contains("1 to 4096"), "{max_write}: {e}");
+    }
+    let e = hpgl_refusal(&with(
+        "variant = \"PenSelect\", pacing = { max_write = 16, pause_ms = 1001 }",
+    ));
+    assert!(e.contains("0 to 1000"), "{e}");
+    let p = loads(&with(
+        "variant = \"LinePerCommandCrLf\", pacing = { max_write = 16, pause_ms = 10 }",
+    ));
+    assert!(matches!(
+        p.protocol,
+        Protocol::Hpgl {
+            pacing: HpglPacing {
+                max_write: 16,
+                pause_ms: 10
+            },
+            ..
+        }
+    ));
+    // A speed over USB needs the range the cutter takes.
+    let e = hpgl_refusal(&with("variant = \"PenSelect\", speed = 20"));
+    assert!(e.contains("speed"), "{e}");
+    let p = loads(&with(
+        "variant = \"PenSelect\", speed = 20, vs_range = [20, 400]",
+    ));
+    assert!(matches!(
+        p.protocol,
+        Protocol::Hpgl {
+            speed: Some(20),
+            vs_range: Some([20, 400]),
+            ..
+        }
+    ));
+    let e = hpgl_refusal(&with(
+        "variant = \"PenSelect\", speed = 500, vs_range = [20, 400]",
+    ));
+    assert!(e.contains("20 to 400"), "{e}");
+    // A range must lie in 1 to 1000, low end first.
+    for range in ["[0, 400]", "[20, 1001]", "[400, 20]"] {
+        let e = hpgl_refusal(&with(&format!(
+            "variant = \"PenSelect\", vs_range = {range}"
+        )));
+        assert!(e.contains("vs_range"), "{range}: {e}");
+    }
+    // The Jinka form takes its speed from the panel only, on any transport.
+    let e = hpgl_refusal(&with(
+        "variant = \"JinkaPage\", speed = 20, vs_range = [20, 400]",
+    ));
+    assert!(e.contains("Jinka form"), "{e}");
+    let e = hpgl_refusal(&HPGL_BODY.replace("\"PenSelect\"", "\"JinkaPage\""));
+    assert!(e.contains("Jinka form"), "{e}");
+    loads(&with("variant = \"JinkaPage\", swap_xy = true"));
+}
+
+#[test]
+fn hpgl_variants_have_labels() {
+    let labels: Vec<&str> = HpglVariant::ALL.iter().map(|v| v.label()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Plain",
+            "With pen select",
+            "One command per line",
+            "Jinka form (ends with PG)",
+            "One command per line, CR LF",
+            "One command per line, Vevor end",
+        ]
+    );
 }
 
 #[test]
