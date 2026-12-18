@@ -427,6 +427,60 @@ fn export_machines_show_neither_line() {
     h.get_by_label(flatcraft::ui::settings::TIPS_HEADING);
 }
 
+/// On an HPGL machine the Job card's Speed and Force stay, dimmed, show
+/// what the file holds and say why; on the GPGL File Output they work.
+#[test]
+fn hpgl_job_card_dims_speed_and_force_with_reasons() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    job_panel(&mut h, &s);
+    let field = |h: &AppHarness, name: &str| {
+        let n = h.get_by_role_and_label(Role::TextInput, name);
+        let a = n.accesskit_node();
+        (a.is_disabled(), a.value())
+    };
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.plotter_id,
+        "file-output-gpgl-cameo2"
+    );
+    for name in ["Speed", "Force", "Passes"] {
+        assert!(!field(&h, name).0, "{name}");
+    }
+    run(&s, "job.set_plotter", json!({ "id": "file-output-hpgl" }));
+    h.run_plan();
+    assert_eq!(field(&h, "Speed"), (true, Some("-".into())));
+    assert_eq!(field(&h, "Force"), (true, Some("-".into())));
+    assert!(!field(&h, "Passes").0);
+    assert!(card_says(
+        &mut h,
+        Role::TextInput,
+        "Force",
+        "An HPGL file has no force in it. Set the force on your cutter."
+    ));
+    assert!(card_says(
+        &mut h,
+        Role::TextInput,
+        "Speed",
+        "This file sends no speed, so your cutter uses its own."
+    ));
+    assert!(card_says(
+        &mut h,
+        Role::TextInput,
+        "Speed",
+        flatcraft::ui::cut_bar::HPGL_CARD
+    ));
+    run(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    h.run_plan();
+    for name in ["Speed", "Force"] {
+        assert!(!field(&h, name).0, "{name}");
+    }
+}
+
 #[test]
 fn lower_standard_higher_and_save_as_my_setting_sit_in_advanced() {
     let dir = tempfile::tempdir().unwrap();

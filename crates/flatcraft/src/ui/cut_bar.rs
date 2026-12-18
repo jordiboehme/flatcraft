@@ -888,6 +888,13 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     // says so while the clamped speed is still the job's (as in the Job
     // panel).
     let eleven = job::eleven_shown(cx.prepare, snap).then_some(super::settings::ELEVEN);
+    // An HPGL machine: speed and force are what the file holds, and the
+    // cutter's panel sets the rest. Passes change the file and stay.
+    let hpgl = |i: usize| {
+        let p = snap.plotter.as_ref()?;
+        let value = [CutValue::Speed, CutValue::Force].get(i).copied()?;
+        Some((hpgl_reason(p, value)?, hpgl_shown(p, value)))
+    };
     let mut over: Option<(bool, f64)> = None;
     let mut column = |ui: &mut Ui, id: &str, which: &[usize]| {
         grid(ui, mode, id, |ui| {
@@ -899,7 +906,12 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                         let (name, _, _, value, preset, _) = rows[i];
                         label(ui, name, EXPORT_CARD, Some(why));
                         let shown = format!("{}", value.or(unset(i)).unwrap_or(preset).round());
-                        dimmed_value(ui, name, &shown, why);
+                        dimmed_value(ui, name, &shown, EXPORT_CARD, why);
+                    }
+                    (Some(_), None) if let Some((why, shown)) = hpgl(i) => {
+                        let (name, _) = names[i];
+                        label(ui, name, HPGL_CARD, Some(&why));
+                        dimmed_value(ui, name, &shown, HPGL_CARD, &why);
                     }
                     (Some(rows), None) => {
                         let (name, key, setting, value, preset, range) = rows[i];
@@ -952,9 +964,16 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     }
 }
 
-/// A value that does not apply now, dimmed, named `name`, with `why` in
-/// its card: read-only and disabled for screen readers too.
-fn dimmed_value(ui: &mut Ui, name: &str, value: &str, why: &str) {
+/// A value that does not apply now, dimmed, named `name`, with `card` and
+/// `why` in its card: read-only and disabled for screen readers too.
+fn dimmed_value(ui: &mut Ui, name: &str, value: &str, card: &str, why: &str) {
+    let r = dimmed_text(ui, name, value);
+    groups::card(&r, name, card, Some(why), false);
+}
+
+/// A read-only value, dimmed, named `name`, disabled for screen readers
+/// too; the caller gives it its card.
+pub(crate) fn dimmed_text(ui: &mut Ui, name: &str, value: &str) -> Response {
     let color = ui.visuals().weak_text_color();
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(value.to_string(), font, color);
@@ -966,7 +985,7 @@ fn dimmed_value(ui: &mut Ui, name: &str, value: &str, why: &str) {
         node.set_disabled();
         node.set_value(value);
     });
-    groups::card(&r, name, EXPORT_CARD, Some(why), false);
+    r
 }
 
 /// What a [`bar_number`] did this frame.
@@ -1913,6 +1932,43 @@ pub fn export_software(vendor: &str) -> Option<&'static str> {
 /// The card of a value an export machine does not use.
 pub const EXPORT_CARD: &str = "This machine writes a file for another program's cutting software. FlatCraft exports only the shapes, so the material and its speed, force and passes do not change the file.";
 
+/// A cut value an HPGL machine may leave to the cutter's panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutValue {
+    Speed,
+    Force,
+}
+
+/// The card of Speed and Force on an HPGL machine.
+pub const HPGL_CARD: &str = "This machine writes an HPGL file. HPGL carries no force, and a speed only when its preset sends one. Your cutter's panel sets the rest.";
+
+/// Why `value` is dimmed on an HPGL machine; `None` for any other
+/// machine. HPGL carries no force, and a speed (`VS`) only when the
+/// preset sets one; the cutter's panel sets the rest.
+pub fn hpgl_reason(plotter: &PlotterProfile, value: CutValue) -> Option<String> {
+    let Protocol::Hpgl { speed, .. } = plotter.protocol else {
+        return None;
+    };
+    Some(match (value, speed) {
+        (CutValue::Force, _) => {
+            "An HPGL file has no force in it. Set the force on your cutter.".into()
+        }
+        (CutValue::Speed, None) => "This file sends no speed, so your cutter uses its own. A user preset can send one (VS) in Profiles.".into(),
+        (CutValue::Speed, Some(v)) => {
+            format!("This file sends speed VS{v} from its preset. Change it in Profiles.")
+        }
+    })
+}
+
+/// What a dimmed `value` shows on an HPGL machine: what the file holds.
+/// "-" when the file holds none, never the material's number.
+pub fn hpgl_shown(plotter: &PlotterProfile, value: CutValue) -> String {
+    match (value, &plotter.protocol) {
+        (CutValue::Speed, Protocol::Hpgl { speed: Some(v), .. }) => v.to_string(),
+        _ => "-".into(),
+    }
+}
+
 /// Why Material, Speed, Force and Passes are dimmed for an export
 /// machine; `None` for any other machine.
 pub fn export_reason(snap: &Snapshot) -> Option<String> {
@@ -1924,4 +1980,53 @@ pub fn export_reason(snap: &Snapshot) -> Option<String> {
     Some(format!(
         "Your {software} sets the material and the cut settings."
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flatcraft_device::ProfileStore;
+
+    fn plotter(id: &str) -> PlotterProfile {
+        let dir = tempfile::tempdir().unwrap();
+        ProfileStore::load(dir.path())
+            .unwrap()
+            .plotter(id)
+            .unwrap()
+            .clone()
+    }
+
+    const FORCE: &str = "An HPGL file has no force in it. Set the force on your cutter.";
+    const NO_SPEED: &str = "This file sends no speed, so your cutter uses its own. A user preset can send one (VS) in Profiles.";
+
+    #[test]
+    fn hpgl_reason_names_what_the_file_leaves_to_the_cutter() {
+        for id in ["silhouette-cameo-2", "cricut-design-space-svg"] {
+            let p = plotter(id);
+            assert_eq!(hpgl_reason(&p, CutValue::Speed), None, "{id}");
+            assert_eq!(hpgl_reason(&p, CutValue::Force), None, "{id}");
+        }
+        let mut p = plotter("file-output-hpgl");
+        let force = hpgl_reason(&p, CutValue::Force).unwrap();
+        let no_speed = hpgl_reason(&p, CutValue::Speed).unwrap();
+        assert_eq!(force, FORCE);
+        assert_eq!(no_speed, NO_SPEED);
+        assert_eq!(hpgl_shown(&p, CutValue::Speed), "-");
+        assert_eq!(hpgl_shown(&p, CutValue::Force), "-");
+        let Protocol::Hpgl { speed, .. } = &mut p.protocol else {
+            panic!("{:?}", p.protocol)
+        };
+        *speed = Some(5);
+        let vs = hpgl_reason(&p, CutValue::Speed).unwrap();
+        assert_eq!(
+            vs,
+            "This file sends speed VS5 from its preset. Change it in Profiles."
+        );
+        assert_eq!(hpgl_reason(&p, CutValue::Force).unwrap(), FORCE);
+        assert_eq!(hpgl_shown(&p, CutValue::Speed), "5");
+        assert_eq!(hpgl_shown(&p, CutValue::Force), "-");
+        for t in [HPGL_CARD, &force, &no_speed, &vs] {
+            assert!(!t.contains('\u{2014}'), "{t}");
+        }
+    }
 }

@@ -17,6 +17,7 @@ use flatcraft_materials::suggest::{Suggestion, lower_standard_higher};
 use flatcraft_materials::{MaterialProfile, ValueSource};
 
 use super::super::calc::{self, Number};
+use super::super::cut_bar::{CutValue, HPGL_CARD, dimmed_text, hpgl_reason, hpgl_shown};
 use super::super::icons::Icon;
 use super::super::prepare::{Eleven, Override, PrepareState, Snapshot};
 use super::super::rails::Dot;
@@ -494,13 +495,20 @@ fn values(
     let summary = match (&snap.material, &snap.material_default) {
         (Some(m), Some(base)) => {
             let step = snap.step();
-            let changed = step.speed.is_some_and(|v| v != m.speed)
-                || step.force.is_some_and(|v| v != m.force)
+            // On an HPGL machine speed and force read what the file holds.
+            let held = |v: CutValue| {
+                let p = snap.plotter.as_ref()?;
+                hpgl_reason(p, v).map(|_| hpgl_shown(p, v))
+            };
+            let speed = held(CutValue::Speed);
+            let force = held(CutValue::Force);
+            let changed = (speed.is_none() && step.speed.is_some_and(|v| v != m.speed))
+                || (force.is_none() && step.force.is_some_and(|v| v != m.force))
                 || step.passes.is_some_and(|v| v != base.passes);
             let mut s = format!(
                 "Speed {} · Force {} · {}",
-                step.speed.unwrap_or(m.speed),
-                step.force.unwrap_or(m.force),
+                speed.unwrap_or_else(|| step.speed.unwrap_or(m.speed).to_string()),
+                force.unwrap_or_else(|| step.force.unwrap_or(m.force).to_string()),
                 passes_word(step.passes.unwrap_or(m.passes))
             );
             if changed {
@@ -568,6 +576,20 @@ fn values(
                 ),
             ];
             for (which, label, set, base, range) in rows {
+                // An HPGL machine: speed and force stay, dimmed, show what
+                // the file holds and say that the cutter's panel sets them.
+                let hpgl = match which {
+                    Override::Speed => Some(CutValue::Speed),
+                    Override::Force => Some(CutValue::Force),
+                    Override::Passes => None,
+                }
+                .and_then(|v| Some((hpgl_reason(plotter, v)?, hpgl_shown(plotter, v))));
+                if let Some((why, shown)) = hpgl {
+                    blocks::row_dimmed(ui, label, HPGL_CARD, Some(&why), None, |ui| {
+                        dimmed_text(ui, label, &shown)
+                    });
+                    continue;
+                }
                 // Unset, the field shows what the step cuts with: for
                 // passes that is its own pool's value.
                 let value = match (set, which) {

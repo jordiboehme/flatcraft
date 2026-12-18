@@ -1143,6 +1143,8 @@ fn cut_texts_have_no_em_dash() {
         cut_bar::MACHINE_CARD,
         cut_bar::ADD_HEADING,
         cut_bar::EXPORT_CARD,
+        cut_bar::HPGL_CARD,
+        flatcraft::ui::inspector::pattern::LADDER_HPGL_LINE,
         cut::ASKS_WHERE,
         flatcraft::ui::toasts::PICK_FOLDER,
         flatcraft::ui::toasts::PICK_FOLDER_CARD,
@@ -1197,6 +1199,7 @@ fn cut_texts_have_no_em_dash() {
         "file-output-gpgl-cameo2",
         "silhouette-cameo-2",
         "simulator:silhouette-cameo-2",
+        "file-output-hpgl",
     ] {
         run(&s, "job.set_plotter", json!({ "id": id }));
         h.run_plan();
@@ -1622,6 +1625,35 @@ fn export_machines_dim_the_material_values_with_a_reason() {
         Some("Silhouette Studio")
     );
     assert_eq!(cut_bar::export_software("Brother"), Some("CanvasWorkspace"));
+}
+
+/// An HPGL file holds no force and a speed only from its preset: Speed
+/// and Force show what the file holds, dimmed, and say the cutter's panel
+/// sets them. Passes change the file and stay.
+#[test]
+fn hpgl_dims_speed_and_force_but_not_passes() {
+    let (_d, s, mut h) = cut_with_square();
+    no_tooltip_delay(&mut h);
+    run(&s, "job.set_plotter", json!({ "id": "file-output-hpgl" }));
+    h.run_plan();
+    let node = |h: &AppHarness, name: &str| {
+        let n = h.get_by_label(name);
+        let a = n.accesskit_node();
+        (a.is_disabled(), a.value())
+    };
+    assert_eq!(node(&h, "Speed"), (true, Some("-".into())));
+    assert_eq!(node(&h, "Force"), (true, Some("-".into())));
+    assert!(!node(&h, "Passes").0);
+    assert!(!node(&h, "Material").0);
+    let why = "An HPGL file has no force in it. Set the force on your cutter.";
+    let at = h.get_by_label("Force").rect().center();
+    h.hover_at(at);
+    wait(&mut h, "the force reason", |h| {
+        h.query_by_label_contains(why).is_some()
+    });
+    wait(&mut h, "the HPGL card", |h| {
+        h.query_by_label_contains(cut_bar::HPGL_CARD).is_some()
+    });
 }
 
 #[test]
