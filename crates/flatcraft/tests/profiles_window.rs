@@ -1522,3 +1522,63 @@ fn the_export_protocol_label_shows_its_card() {
         "the Protocol card shows on the export label"
     );
 }
+
+/// A user copy of an HPGL cutter on USB: every HPGL form, the USB ids
+/// dimmed, and Send speed (VS) only where the speed unit is known.
+#[test]
+fn an_hpgl_usb_preset_dims_speed_without_a_range() {
+    use flatcraft::ui::profiles_window::{HPGL_FILE_ONLY, SPEED_UNKNOWN};
+    use flatcraft_device::store::HPGL_USB_IDS_ONLY;
+    assert!(HPGL_FILE_ONLY.starts_with("HPGL goes into a file here."));
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = common::harness_sized(&dir, s.clone(), [1400.0, 2400.0], 8, |app| app);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    open(&mut h, "Plotters");
+    click(&mut h, "Jinka XL Pro 721");
+    click(&mut h, "Save as user preset...");
+    type_into(&mut h, "Preset name", "My Jinka");
+    assert!(!disabled(&h, "HPGL form"));
+    assert!(disabled(&h, "Send speed (VS)"), "no speed unit known");
+    assert!(disabled(&h, "Transport"));
+    assert!(disabled(&h, "USB vendor id"));
+    assert!(disabled(&h, "USB product id"));
+    let says = |h: &mut AppHarness, label: &str, text: &str| {
+        clear_hover(h);
+        let at = h.get_by_label(label).rect().center();
+        h.hover_at(egui::pos2(at.x, at.y));
+        for _ in 0..10 {
+            h.run_plan();
+        }
+        h.query_all_by_label_contains(text).next().is_some()
+    };
+    assert!(says(&mut h, "Send speed (VS)", SPEED_UNKNOWN));
+    assert!(says(&mut h, "Transport", HPGL_USB_IDS_ONLY));
+    clear_hover(&mut h);
+    h.get_by_role_and_label(Role::ComboBox, "HPGL form").click();
+    h.run_plan();
+    for v in flatcraft_device::HpglVariant::ALL {
+        assert!(h.query_by_label(v.label()).is_some(), "{}", v.label());
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    click(&mut h, "Save preset");
+    let t = plotter_toml(&dir, "user-my-jinka");
+    let speed = t
+        .get("protocol")
+        .and_then(|p| p.get("Hpgl"))
+        .and_then(|p| p.get("speed"));
+    assert!(speed.is_none(), "{t:?}");
+    // A Vevor knows its speed unit: Send speed (VS) is on offer, and its
+    // first speed is in its range.
+    click(&mut h, "Vevor EH-720TS");
+    click(&mut h, "Save as user preset...");
+    type_into(&mut h, "Preset name", "My Vevor");
+    assert!(!disabled(&h, "Send speed (VS)"));
+    click(&mut h, "Send speed (VS)");
+    assert!(!disabled(&h, "Speed (VS)"));
+    click(&mut h, "Save preset");
+    let t = plotter_toml(&dir, "user-my-vevor");
+    assert_eq!(t["protocol"]["Hpgl"]["speed"].as_integer(), Some(20));
+}

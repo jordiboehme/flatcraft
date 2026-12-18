@@ -506,8 +506,9 @@ struct Card {
     /// The mark the card shows, in its own line under the meta line. A
     /// [`MarkKind::PowerCycle`] offers "I turned it off and on again".
     mark: Option<MarkKind>,
-    /// A plotter of a model nobody has cut with in FlatCraft yet.
-    untested: bool,
+    /// A plotter of a model nobody has cut with in FlatCraft yet: the
+    /// card of its mark ([`super::devices::untested_card`]).
+    untested: Option<&'static str>,
     /// It needs a reset ([`MarkKind::PowerCycle`]), and FlatCraft saw its
     /// plotter go away and come back: the card says so above the button
     /// ([`super::devices::BACK_AGAIN`]).
@@ -591,7 +592,8 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
             ),
             meta_card,
             mark,
-            untested: kind == MachineKind::Usb && !profile.tested,
+            untested: (kind == MachineKind::Usb && !profile.tested)
+                .then(|| super::devices::untested_card(profile.is_send_only())),
             back_again: reset && watch.seen_away_and_back(m),
             jobs: active,
             file,
@@ -616,7 +618,7 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
             status: status_of(&active, Status::Ready),
             meta_card: None,
             mark: None,
-            untested: false,
+            untested: None,
             back_again: false,
             jobs: active,
             file: None,
@@ -1029,8 +1031,8 @@ fn queued(
 }
 
 /// The "Untested" caption of a plotter model nobody has cut with in
-/// FlatCraft yet, with its card.
-pub(crate) fn untested(ui: &mut Ui, t: &Tokens) {
+/// FlatCraft yet, with its card `text` ([`super::devices::untested_card`]).
+pub(crate) fn untested(ui: &mut Ui, t: &Tokens, text: &str) {
     let r = ui.add(
         egui::Label::new(
             RichText::new(super::devices::UNTESTED)
@@ -1039,13 +1041,7 @@ pub(crate) fn untested(ui: &mut Ui, t: &Tokens) {
         )
         .sense(egui::Sense::hover()),
     );
-    card(
-        &r,
-        super::devices::UNTESTED,
-        super::devices::UNTESTED_CARD,
-        None,
-        false,
-    );
+    card(&r, super::devices::UNTESTED, text, None, false);
 }
 
 /// The line of a card's mark and its button: a switch off and on
@@ -1117,8 +1113,8 @@ fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, ou
                             .font(metrics::caption())
                             .color(t.text_dim),
                     );
-                    if c.untested {
-                        untested(ui, t);
+                    if let Some(text) = c.untested {
+                        untested(ui, t, text);
                     }
                 });
             });

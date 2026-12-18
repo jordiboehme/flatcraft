@@ -40,14 +40,16 @@ pub const MAT_IN_USE: &str = "This mat is in use. Pick another mat in the job fi
 pub const EXPORT_PROTOCOL_FIXED: &str = "An export preset always writes a file for other cutting software. To send plotter commands, pick a GPGL preset like File Output (GPGL Cameo 2) for a Silhouette, or an HPGL preset like File Output (HPGL) for most vinyl cutters.";
 /// Why an HPGL preset's Protocol cannot be changed.
 pub const HPGL_PROTOCOL_FIXED: &str = "An HPGL preset always writes HPGL. For a Silhouette, pick a GPGL preset like File Output (GPGL Cameo 2).";
-/// Why an HPGL preset's Transport is dimmed.
-pub const HPGL_FILE_ONLY: &str =
-    "HPGL goes into a file for now. Sending it to a plotter over USB comes in a later version.";
+/// Why the Transport of an HPGL preset that writes a file is dimmed.
+pub const HPGL_FILE_ONLY: &str = "HPGL goes into a file here. For a cutter on USB, start from its preset (Jinka, Skycut, Vevor or USCutter).";
 /// Why an HPGL preset's Units per mm are dimmed.
 pub const HPGL_UNITS_FIXED: &str = "HPGL is always 40 units per mm. If your cuts come out a little too big or small, calibrate with the x and y scale.";
 /// What the Knife compensation card adds on an HPGL preset.
 pub const HPGL_NO_FIRMWARE: &str = "HPGL has no command for the blade offset, so FlatCraft steers the blade itself (Host), or not at all (None).";
 /// Why Speed (VS) is dimmed while Send speed (VS) is off.
+/// Why Send speed (VS) is dimmed on an HPGL cutter over USB whose
+/// preset has no speed range (`vs_range`).
+pub const SPEED_UNKNOWN: &str = "Nobody has found out yet which speed unit this cutter reads, so FlatCraft leaves the speed to its panel.";
 pub const SPEED_OFF: &str = "Turn on Send speed first.";
 
 /// Why a field of a system preset is dimmed, on its hover card.
@@ -706,11 +708,26 @@ impl Form<'_> {
     /// A checkbox in the widget column, with the hover card of `setting`.
     /// Every checkbox has one.
     fn check(&self, ui: &mut Ui, label: &str, key: &str, setting: Setting, v: &mut bool) {
+        self.check_dimmed(ui, label, key, setting, None, v);
+    }
+
+    /// Like [`Self::check`], dimmed while `reason` says why.
+    fn check_dimmed(
+        &self,
+        ui: &mut Ui,
+        label: &str,
+        key: &str,
+        setting: Setting,
+        reason: Option<&str>,
+        v: &mut bool,
+    ) {
         let dot = self.is_modified(key).then_some(self.t.accent_prepare);
         let at = paint_text(ui, "", ui.visuals().text_color(), dot);
-        let r = ui.checkbox(v, label);
+        let r = ui
+            .add_enabled_ui(reason.is_none(), |ui| ui.checkbox(v, label))
+            .inner;
         set_name(ui, &r, &self.name(label, key));
-        self.card(&r, label, setting, None, None);
+        self.card(&r, label, setting, reason, None);
         self.mark(ui, label, at.union(r.rect));
         ui.end_row();
     }
@@ -738,10 +755,10 @@ fn int<T: egui::emath::Numeric>(ui: &mut Ui, on: bool, v: &mut T) -> Response {
 }
 
 /// A USB id: four hex digits, no calculation.
-fn hex_id(ui: &mut Ui, v: &mut u16) -> Response {
+fn hex_id(ui: &mut Ui, on: bool, v: &mut u16) -> Response {
     let salt = ui.next_auto_id();
     let spec = Number::hex(4).width(48.0);
-    calc::number(ui, salt, true, v, &spec).0
+    calc::number(ui, salt, on, v, &spec).0
 }
 
 /// A combo box of `choices`; sets `value` to the picked one.
@@ -1221,17 +1238,31 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                         )
                     });
                 }
-                if let Protocol::Hpgl { variant, speed, .. } = &mut p.protocol {
-                    hpgl_rows(ui, &f, variant, speed);
+                let usb_hpgl = p.is_send_only();
+                if let Protocol::Hpgl {
+                    variant,
+                    speed,
+                    vs_range,
+                    ..
+                } = &mut p.protocol
+                {
+                    hpgl_rows(ui, &f, variant, speed, usb_hpgl.then_some(*vs_range));
                 }
                 let hpgl = matches!(p.protocol, Protocol::Hpgl { .. });
                 let mut usb = matches!(p.transport, TransportSpec::Usb { .. });
+                // An HPGL preset keeps its transport: a file, or the USB
+                // ids of the printer-class cutters FlatCraft knows.
+                let fixed = match (hpgl, usb_hpgl) {
+                    (true, true) => Some(flatcraft_device::store::HPGL_USB_IDS_ONLY),
+                    (true, false) => Some(HPGL_FILE_ONLY),
+                    _ => None,
+                };
                 f.row_dimmed(
                     ui,
                     "Transport",
                     "transport",
                     Setting::Transport,
-                    hpgl.then_some(HPGL_FILE_ONLY),
+                    fixed,
                     |ui| {
                         ui.add_enabled_ui(!hpgl, |ui| {
                             combo(ui, "transport", &mut usb, &[(true, "USB"), (false, "File")])
@@ -1241,19 +1272,21 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                 );
                 match (&mut p.transport, usb) {
                     (TransportSpec::Usb { vid, pid }, true) => {
-                        f.row(
+                        f.row_dimmed(
                             ui,
                             "USB vendor id",
                             "transport",
                             Setting::UsbVendorId,
-                            |ui| hex_id(ui, vid),
+                            fixed,
+                            |ui| hex_id(ui, fixed.is_none(), vid),
                         );
-                        f.row(
+                        f.row_dimmed(
                             ui,
                             "USB product id",
                             "transport",
                             Setting::UsbProductId,
-                            |ui| hex_id(ui, pid),
+                            fixed,
+                            |ui| hex_id(ui, fixed.is_none(), pid),
                         );
                     }
                     (TransportSpec::File { extension }, false) => {
@@ -1392,41 +1425,60 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
 }
 
 /// The rows of an HPGL preset: its form, whether the file sends a speed
-/// (`VS`), and that speed, dimmed while none is sent.
-fn hpgl_rows(ui: &mut Ui, f: &Form<'_>, variant: &mut HpglVariant, speed: &mut Option<u16>) {
+/// (`VS`), and that speed, dimmed while none is sent. `usb` is the speed
+/// range of an HPGL cutter over USB (`Some(vs_range)`), `None` for a file:
+/// a cutter over USB lists every form, and takes a speed only when its
+/// range is known.
+fn hpgl_rows(
+    ui: &mut Ui,
+    f: &Form<'_>,
+    variant: &mut HpglVariant,
+    speed: &mut Option<u16>,
+    usb: Option<Option<[u16; 2]>>,
+) {
     f.row(ui, "HPGL form", "protocol", Setting::HpglForm, |ui| {
-        combo(
-            ui,
-            "hpgl-form",
-            variant,
-            &[
-                (HpglVariant::Plain, "Plain"),
-                (HpglVariant::PenSelect, "With pen select"),
-                (HpglVariant::LinePerCommand, "One command per line"),
-            ],
-        )
+        let forms: Vec<(HpglVariant, &str)> = if usb.is_some() {
+            HpglVariant::ALL.iter().map(|v| (*v, v.label())).collect()
+        } else {
+            [
+                HpglVariant::Plain,
+                HpglVariant::PenSelect,
+                HpglVariant::LinePerCommand,
+            ]
+            .iter()
+            .map(|v| (*v, v.label()))
+            .collect()
+        };
+        combo(ui, "hpgl-form", variant, &forms)
     });
+    // Over USB, a speed needs a known unit (`vs_range`); a file takes any.
+    let [lo, hi] = match usb {
+        Some(Some(range)) => range,
+        _ => HPGL_SPEED_RANGE,
+    };
+    let unknown = usb.is_some_and(|r| r.is_none()) && speed.is_none();
     let mut send = speed.is_some();
-    f.check(
+    f.check_dimmed(
         ui,
         "Send speed (VS)",
         "protocol",
         Setting::HpglSpeed,
+        unknown.then_some(SPEED_UNKNOWN),
         &mut send,
     );
+    let first = HPGL_SPEED_DEFAULT.clamp(lo, hi);
     if send != speed.is_some() {
-        *speed = send.then_some(HPGL_SPEED_DEFAULT);
+        *speed = send.then_some(first);
     }
-    let mut v = speed.unwrap_or(HPGL_SPEED_DEFAULT);
+    let mut v = speed.unwrap_or(first);
     f.row_dimmed(
         ui,
         "Speed (VS)",
         "protocol",
         Setting::HpglSpeed,
-        (!send).then_some(SPEED_OFF),
+        (!send).then_some(if unknown { SPEED_UNKNOWN } else { SPEED_OFF }),
         |ui| {
             let salt = ui.next_auto_id();
-            let [lo, hi] = HPGL_SPEED_RANGE;
             let field = Field {
                 min: f64::from(lo),
                 max: f64::from(hi),

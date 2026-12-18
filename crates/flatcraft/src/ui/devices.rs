@@ -27,6 +27,46 @@ use flatcraft_engine::machines::MachineId;
 pub const UNTESTED: &str = "Untested";
 /// The card of [`UNTESTED`].
 pub const UNTESTED_CARD: &str = "Nobody has cut with this model in FlatCraft yet. It speaks the same language as the models we know, so it should work. Try a test cut first, and tell us how it went.";
+/// The card of [`UNTESTED`] for an HPGL cutter on USB, which never
+/// answers back.
+pub const UNTESTED_HPGL_CARD: &str = "Nobody has cut with this model in FlatCraft yet. FlatCraft talks to it from the maker's own sample files and other people's notes, so it should work, but it never answers back. Start small: cut a 100 mm line and measure it. Then tell us on GitHub how long it was and whether the design came out turned or mirrored. Speed and force come from the cutter's panel.";
+
+/// The card of [`UNTESTED`] for a model: [`UNTESTED_HPGL_CARD`] for a
+/// send-only cutter (HPGL over USB), else [`UNTESTED_CARD`].
+pub fn untested_card(send_only: bool) -> &'static str {
+    if send_only {
+        UNTESTED_HPGL_CARD
+    } else {
+        UNTESTED_CARD
+    }
+}
+
+/// The name of a cutter found on a USB id that several models share: its
+/// id, then the maker and product strings it gave, when it gave any.
+pub fn usb_printer_label(f: &Found) -> String {
+    let mut label = format!("USB cutter {:04x}:{:04x}", f.vid, f.pid);
+    let strings: Vec<&str> = [&f.strings.manufacturer, &f.strings.product]
+        .into_iter()
+        .filter_map(|s| s.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !strings.is_empty() {
+        label = format!("{label} ({})", strings.join(" "));
+    }
+    label
+}
+
+/// The caption over the models of a shared USB id in Add machine.
+pub const PICK_MODEL: &str = "Which cutter is this?";
+/// The card of [`PICK_MODEL`].
+pub const PICK_MODEL_CARD: &str = "Several cutter brands use this USB id, so FlatCraft cannot tell them apart. Pick the model printed on your cutter. A Jinka XL Pro shows up here only when its panel's USB mode is Printer (SETUP menu). Speed and force stay on the cutter's panel.";
+/// What [`PICK_MODEL_CARD`] adds for a board that calls itself
+/// "CH554_CDC".
+pub const CH554_LATER: &str = "This board (CH554_CDC) needs a USB setup that FlatCraft learns in a later version. Pick a model only if you want to try.";
+/// What the card of the Skycut model adds in Add machine.
+pub const SKYCUT_WIDER: &str =
+    "A Skycut C24 or D24 cuts wider than this preset: make your own copy and widen the roll.";
 /// Why a Silhouette plotter of a model FlatCraft does not know cannot be
 /// added.
 pub const UNKNOWN_WHY: &str =
@@ -89,8 +129,7 @@ pub const SEVERAL_CARD: &str = "More than one plotter of this model is plugged i
 pub const NO_PLOTTER_FOUND: &str = "No plotter found";
 /// The card of [`NO_PLOTTER_FOUND`], under what to do
 /// ([`not_connected_here`]).
-pub const NO_PLOTTER_DESC: &str =
-    "The plotters that are plugged in and switched on show up here, so you can add one.";
+pub const NO_PLOTTER_DESC: &str = "The plotters that are plugged in and switched on show up here, so you can add one. A Jinka XL Pro shows up only when its panel's USB mode is set to Printer.";
 
 /// What to do when FlatCraft sees no plotter on USB. On Linux it adds the
 /// udev rule that lets a signed-in person use the plotter.
@@ -173,6 +212,30 @@ pub fn texts() -> Vec<String> {
     vec![
         UNTESTED.into(),
         UNTESTED_CARD.into(),
+        UNTESTED_HPGL_CARD.into(),
+        usb_printer_label(&Found {
+            strings: flatcraft_device::link::UsbStrings {
+                manufacturer: Some("XILI".into()),
+                product: Some("STM32 USB DEVICE".into()),
+            },
+            vid: 0x0483,
+            pid: 0x5750,
+            serial: None,
+            port: String::new(),
+        }),
+        PICK_MODEL.into(),
+        PICK_MODEL_CARD.into(),
+        CH554_LATER.into(),
+        SKYCUT_WIDER.into(),
+        NO_PLOTTER_DESC.into(),
+        super::cut_bar::HPGL_USB_CARD.into(),
+        super::cut_bar::USB_NO_FORCE.into(),
+        super::cut_bar::USB_NO_SPEED.into(),
+        super::cut_bar::USB_NO_SPEED_YET.into(),
+        super::cut_bar::usb_speed_sent(20),
+        super::inspector::pattern::LADDER_HPGL_USB_LINE.into(),
+        super::profiles_window::HPGL_FILE_ONLY.into(),
+        super::profiles_window::SPEED_UNKNOWN.into(),
         UNKNOWN_WHY.into(),
         unknown_model(0x0b4d, 0x1234),
         unknown_report(0x0b4d, 0x1234),
@@ -533,20 +596,23 @@ impl super::FlatCraftApp {
     }
 }
 
-/// The system preset of the USB device `vid:pid`
-/// (`flatcraft_device::presets::preset_for`), remembered: the presets are
-/// built in, and the lists that ask are drawn every frame.
-pub(crate) fn preset_of(vid: u16, pid: u16) -> Option<&'static str> {
+/// The system presets of the USB device `vid:pid`
+/// (`flatcraft_device::presets::presets_for`), remembered: the presets
+/// are built in, and the lists that ask are drawn every frame. Two or
+/// more for a USB id that several models share: the person picks one.
+pub(crate) fn presets_of(vid: u16, pid: u16) -> &'static [&'static str] {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock, PoisonError};
-    type Memo = Mutex<HashMap<(u16, u16), Option<&'static str>>>;
+    type Memo = Mutex<HashMap<(u16, u16), &'static [&'static str]>>;
     static MEMO: OnceLock<Memo> = OnceLock::new();
-    *MEMO
-        .get_or_init(Memo::default)
+    // One small list per USB id ever seen, kept for the whole run.
+    MEMO.get_or_init(Memo::default)
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .entry((vid, pid))
-        .or_insert_with(|| flatcraft_device::presets::preset_for(vid, pid))
+        .or_insert_with(|| {
+            Box::leak(flatcraft_device::presets::presets_for(vid, pid).into_boxed_slice())
+        })
 }
 
 #[cfg(test)]
@@ -588,6 +654,69 @@ mod tests {
                 "a listing test opens nothing".into(),
             ))
         }
+    }
+
+    #[test]
+    fn presets_of_lists_every_model_of_a_shared_id() {
+        use super::presets_of;
+        assert_eq!(
+            presets_of(0x0483, 0x5750),
+            [
+                "jinka-xl-pro-721",
+                "jinka-xl-pro-1351",
+                "skycut-makercraft",
+                "vevor-eh-720ts",
+                "vevor-sk-720t"
+            ]
+        );
+        assert_eq!(presets_of(0x7447, 0x5419), ["uscutter-mh-mk2"]);
+        assert_eq!(presets_of(0x0b4d, 0x112b), ["silhouette-cameo-2"]);
+        assert!(presets_of(0x0b4d, 0x11ff).is_empty());
+        // Remembered: the same list each time.
+        assert!(std::ptr::eq(
+            presets_of(0x0483, 0x5750),
+            presets_of(0x0483, 0x5750)
+        ));
+    }
+
+    #[test]
+    fn usb_printer_label_names_the_strings_it_has() {
+        use super::usb_printer_label;
+        let with = |manufacturer: Option<&str>, product: Option<&str>| Found {
+            strings: flatcraft_device::link::UsbStrings {
+                manufacturer: manufacturer.map(str::to_string),
+                product: product.map(str::to_string),
+            },
+            vid: 0x0483,
+            pid: 0x5750,
+            serial: None,
+            port: "p".into(),
+        };
+        assert_eq!(
+            usb_printer_label(&with(Some("XILI"), Some("STM32 USB DEVICE"))),
+            "USB cutter 0483:5750 (XILI STM32 USB DEVICE)"
+        );
+        assert_eq!(
+            usb_printer_label(&with(None, Some("CH554_CDC"))),
+            "USB cutter 0483:5750 (CH554_CDC)"
+        );
+        assert_eq!(
+            usb_printer_label(&with(Some("GigaDevice"), None)),
+            "USB cutter 0483:5750 (GigaDevice)"
+        );
+        assert_eq!(usb_printer_label(&with(None, None)), "USB cutter 0483:5750");
+        assert_eq!(
+            usb_printer_label(&with(Some(" "), Some(""))),
+            "USB cutter 0483:5750"
+        );
+    }
+
+    #[test]
+    fn untested_card_follows_send_only() {
+        use super::{UNTESTED_CARD, UNTESTED_HPGL_CARD, untested_card};
+        assert_eq!(untested_card(false), UNTESTED_CARD);
+        assert_eq!(untested_card(true), UNTESTED_HPGL_CARD);
+        assert!(UNTESTED_HPGL_CARD.contains("100 mm"));
     }
 
     #[test]

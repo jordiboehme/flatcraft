@@ -2365,3 +2365,306 @@ fn a_usb_plotter_is_never_added_with_another_models_preset() {
     assert_eq!(all.len(), before.len() + 1);
     assert_eq!(all.last().unwrap().profile_id, "fc20");
 }
+
+// ---------------------------------------------------------------- HPGL cutters on USB
+
+/// A printer-class HPGL cutter on the fake bus, with its USB strings.
+fn cutter(
+    (vid, pid): (u16, u16),
+    serial: Option<&str>,
+    port: &str,
+    (manufacturer, product): (Option<&str>, Option<&str>),
+) -> Found {
+    Found {
+        strings: flatcraft_device::link::UsbStrings {
+            manufacturer: manufacturer.map(str::to_string),
+            product: product.map(str::to_string),
+        },
+        vid,
+        pid,
+        serial: serial.map(str::to_string),
+        port: port.into(),
+    }
+}
+
+const SHARED: (u16, u16) = (0x0483, 0x5750);
+const MH_MK2: (u16, u16) = (0x7447, 0x5419);
+
+/// A Jinka XL Pro on its STM32 board.
+fn jinka() -> Found {
+    cutter(
+        SHARED,
+        Some("STM3210"),
+        "usb-j",
+        (Some("XILI"), Some("STM32 USB DEVICE")),
+    )
+}
+
+/// The five models of the shared id `0483:5750`, by their preset names.
+const SHARED_MODELS: [&str; 5] = [
+    "Jinka XL Pro 721",
+    "Jinka XL Pro 1351",
+    "Skycut / Monoprice MakerCraft",
+    "Vevor EH-720TS",
+    "Vevor SK-720T",
+];
+
+/// Opens the submenu of the offer `label` in Add machine.
+fn open_offer(h: &mut AppHarness, label: &str) {
+    h.get_by_label(label).click();
+    h.run_plan();
+    h.run_plan();
+}
+
+#[test]
+fn a_shared_usb_id_offers_every_model_and_picks_none() {
+    let label = "USB cutter 0483:5750 (XILI STM32 USB DEVICE)";
+    assert_eq!(usb_ui::usb_printer_label(&jinka()), label);
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![jinka()]);
+    let (s, _) = usb_session(&dir, &bus, &[]);
+    let (mut h, _clock) = window(&dir, &s);
+    open_manage(&mut h);
+    open_add_menu(&mut h);
+    let before = stored(dir.path());
+    // Never dimmed as an unknown model, and no report line.
+    assert!(
+        !h.get_by_label(label).accesskit_node().is_disabled(),
+        "offered"
+    );
+    assert!(
+        h.query_by_label(&usb_ui::unknown_report(SHARED.0, SHARED.1))
+            .is_none()
+    );
+    open_offer(&mut h, label);
+    h.get_by_label(usb_ui::PICK_MODEL);
+    for name in SHARED_MODELS {
+        let b = h.get_by_role_and_label(Role::Button, name);
+        assert!(!b.accesskit_node().is_disabled(), "{name}");
+    }
+    assert!(
+        h.query_by_label("USCutter MH MK2").is_none(),
+        "another USB id"
+    );
+    assert_eq!(stored(dir.path()), before, "the listing adds nothing");
+    // Each model's card is the add card with the HPGL untested card.
+    let card = format!(
+        "{} {}",
+        usb_ui::add_card("Jinka XL Pro 1351"),
+        usb_ui::UNTESTED_HPGL_CARD
+    );
+    h.get_by_role_and_label(Role::Button, "Jinka XL Pro 1351")
+        .hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(h.query_all_by_label_contains(&card).next().is_some());
+    h.get_by_role_and_label(Role::Button, "Jinka XL Pro 1351")
+        .click();
+    h.run_plan();
+    h.run_plan();
+    let all = stored(dir.path());
+    assert_eq!(all.len(), before.len() + 1);
+    let added = all.last().unwrap();
+    assert_eq!(added.profile_id, "jinka-xl-pro-1351");
+    assert_eq!(added.serial.as_deref(), Some("STM3210"));
+    // The new machine is picked: its Plotter preset row is its own model,
+    // never another model of the shared id.
+    assert_eq!(app(&h).ui.manage.selected.as_ref(), Some(&added.id));
+    h.get_by_label(&manage::preset_line("Jinka XL Pro 1351"));
+    assert!(h.query_by_label("Vevor EH-720TS").is_none());
+    assert!(
+        h.query_by_role_and_label(Role::ComboBox, manage::PRESET)
+            .is_none()
+    );
+}
+
+#[test]
+fn the_mh_mk2_is_one_click() {
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![cutter(MH_MK2, Some("MK2"), "usb-m", (None, None))]);
+    let (s, _) = usb_session(&dir, &bus, &[]);
+    let (mut h, _clock) = window(&dir, &s);
+    open_manage(&mut h);
+    open_add_menu(&mut h);
+    assert!(h.query_by_label(usb_ui::PICK_MODEL).is_none());
+    let b = h.get_by_role_and_label(Role::Button, "USCutter MH MK2");
+    assert!(!b.accesskit_node().is_disabled());
+    let before = stored(dir.path()).len();
+    b.click();
+    h.run_plan();
+    let all = stored(dir.path());
+    assert_eq!(all.len(), before + 1);
+    let added = all.last().unwrap();
+    assert_eq!(added.profile_id, "uscutter-mh-mk2");
+    assert_eq!(added.serial.as_deref(), Some("MK2"));
+}
+
+#[test]
+fn a_ch554_cdc_cutter_offer_says_it_needs_a_later_version() {
+    let ch554 = cutter(SHARED, None, "usb-c", (None, Some("CH554_CDC")));
+    let label = usb_ui::usb_printer_label(&ch554);
+    assert_eq!(label, "USB cutter 0483:5750 (CH554_CDC)");
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![ch554]);
+    let (s, _) = usb_session(&dir, &bus, &[]);
+    let (mut h, _clock) = window(&dir, &s);
+    open_manage(&mut h);
+    open_add_menu(&mut h);
+    open_offer(&mut h, &label);
+    h.get_by_label(usb_ui::PICK_MODEL).hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(usb_ui::CH554_LATER)
+            .next()
+            .is_some()
+    );
+    // A Jinka board does not say it.
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![jinka()]);
+    let (s, _) = usb_session(&dir, &bus, &[]);
+    let (mut h, _clock) = window(&dir, &s);
+    open_manage(&mut h);
+    open_add_menu(&mut h);
+    open_offer(&mut h, &usb_ui::usb_printer_label(&jinka()));
+    h.get_by_label(usb_ui::PICK_MODEL).hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(usb_ui::PICK_MODEL_CARD)
+            .next()
+            .is_some()
+    );
+    assert!(
+        h.query_all_by_label_contains(usb_ui::CH554_LATER)
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
+fn hpgl_untested_card_asks_for_a_100_mm_line() {
+    assert!(usb_ui::UNTESTED_HPGL_CARD.contains("100 mm"));
+    assert!(usb_ui::UNTESTED_HPGL_CARD.contains("GitHub"));
+    assert_eq!(usb_ui::untested_card(true), usb_ui::UNTESTED_HPGL_CARD);
+    assert_eq!(usb_ui::untested_card(false), usb_ui::UNTESTED_CARD);
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![jinka(), plotter(0x1121, Some("C1"), "usb-c1")]);
+    let (s, _) = usb_session(&dir, &bus, &[]);
+    let (mut h, _clock) = window(&dir, &s);
+    open_manage(&mut h);
+    open_add_menu(&mut h);
+    // Both are marked: the Jinka offer first, then the Cameo 1.
+    assert_eq!(h.query_all_by_label(usb_ui::UNTESTED).count(), 2);
+    let tag = |h: &mut AppHarness, i: usize| {
+        h.input_mut()
+            .events
+            .push(egui::Event::PointerMoved(egui::pos2(1.0, 1.0)));
+        h.run_plan();
+        h.query_all_by_label(usb_ui::UNTESTED)
+            .nth(i)
+            .unwrap()
+            .hover();
+        h.run_plan();
+        h.run_plan();
+    };
+    tag(&mut h, 0);
+    assert!(
+        h.query_all_by_label_contains(usb_ui::UNTESTED_HPGL_CARD)
+            .next()
+            .is_some()
+    );
+    tag(&mut h, 1);
+    assert!(
+        h.query_all_by_label_contains(usb_ui::UNTESTED_CARD)
+            .next()
+            .is_some()
+    );
+    assert!(card_says(&mut h, "Silhouette Cameo", usb_ui::UNTESTED_CARD));
+    // The start check of a Jinka machine says it too.
+    let dir = tempfile::tempdir().unwrap();
+    let bus = Arc::new(FakeFinder::new(vec![(jinka(), Vec::new())]));
+    let (s, ids) = usb_session(
+        &dir,
+        &bus,
+        &[("jinka-xl-pro-721", "Jinka", Some("STM3210"))],
+    );
+    run(&s, "job.set_plotter", json!({ "id": "jinka-xl-pro-721" }));
+    import_square(&s);
+    let (mut h, _clock) = window(&dir, &s);
+    let id = send(&s, &ids[0]);
+    runner(&s).wait_settled(id);
+    step_until(&mut h, "the start check opens", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    h.run_plan();
+    let check = app(&h).ui.start_check.open.as_ref().unwrap().check.clone();
+    assert!(check.untested && check.send_only);
+    assert!(card_says(
+        &mut h,
+        usb_ui::UNTESTED,
+        usb_ui::UNTESTED_HPGL_CARD
+    ));
+    runner(&s).cancel(id);
+    // Its row in Manage machines and its card in the Machines panel too.
+    app_mut(&mut h).ui.start_check.open = None;
+    open_manage(&mut h);
+    assert!(card_says(
+        &mut h,
+        usb_ui::UNTESTED,
+        usb_ui::UNTESTED_HPGL_CARD
+    ));
+    app_mut(&mut h).ui.manage.open = false;
+    h.run_plan();
+    open_panel(&mut h);
+    assert!(card_says(
+        &mut h,
+        usb_ui::UNTESTED,
+        usb_ui::UNTESTED_HPGL_CARD
+    ));
+}
+
+#[test]
+fn no_plotter_card_names_the_printer_usb_mode() {
+    assert!(
+        usb_ui::NO_PLOTTER_DESC.ends_with(
+            " A Jinka XL Pro shows up only when its panel's USB mode is set to Printer."
+        )
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(Vec::new());
+    let (s, _) = usb_session(&dir, &bus, &[]);
+    let (mut h, _clock) = window(&dir, &s);
+    open_manage(&mut h);
+    open_add_menu(&mut h);
+    assert!(card_says(
+        &mut h,
+        usb_ui::NO_PLOTTER_FOUND,
+        "USB mode is set to Printer"
+    ));
+}
+
+#[test]
+fn two_cutters_of_the_shared_id_are_told_apart_by_serial() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = cutter(
+        SHARED,
+        Some("GD3299"),
+        "usb-g",
+        (Some("GigaDevice"), Some("GD32-USB_Printer")),
+    );
+    let bus = finder(vec![jinka(), other]);
+    let (s, _) = usb_session(
+        &dir,
+        &bus,
+        &[("jinka-xl-pro-721", "Jinka", Some("STM3210"))],
+    );
+    let (mut h, _clock) = window(&dir, &s);
+    open_manage(&mut h);
+    open_add_menu(&mut h);
+    // The one in the list is dimmed and says so; the other is offered.
+    let taken = h.get_by_label("USB cutter 0483:5750 (XILI STM32 USB DEVICE) (STM3210)");
+    assert!(taken.accesskit_node().is_disabled());
+    let free = h.get_by_label("USB cutter 0483:5750 (GigaDevice GD32-USB_Printer) (GD3299)");
+    assert!(!free.accesskit_node().is_disabled());
+}

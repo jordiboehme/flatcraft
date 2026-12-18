@@ -1810,3 +1810,49 @@ fn the_machine_combo_groups_hpgl_forms_in_one_submenu() {
         "file-output-hpgl-lines"
     );
 }
+
+/// An HPGL cutter on USB gets no file: Speed and Force say the cutter's
+/// panel sets them, and no card of theirs speaks of a file.
+#[test]
+fn hpgl_usb_cards_speak_of_the_panel_not_a_file() {
+    use cut_bar::CutValue;
+    let (_d, s, mut h) = cut_with_square();
+    no_tooltip_delay(&mut h);
+    run(&s, "job.set_plotter", json!({ "id": "jinka-xl-pro-721" }));
+    h.run_plan();
+    let p = s
+        .lock()
+        .unwrap()
+        .profiles
+        .plotter("jinka-xl-pro-721")
+        .unwrap();
+    let force = cut_bar::hpgl_reason(&p, CutValue::Force).unwrap();
+    let speed = cut_bar::hpgl_reason(&p, CutValue::Speed).unwrap();
+    let card = cut_bar::hpgl_card(&p);
+    assert!(force.contains("panel"), "{force}");
+    let ladder = flatcraft::ui::inspector::pattern::ladder_hpgl_line(&p);
+    for t in [force.as_str(), speed.as_str(), card, ladder] {
+        assert!(!t.to_lowercase().contains("file"), "{t}");
+        assert!(t.contains("panel"), "{t}");
+    }
+    // A File preset keeps its file texts.
+    let file = s
+        .lock()
+        .unwrap()
+        .profiles
+        .plotter("file-output-hpgl")
+        .unwrap();
+    assert_eq!(cut_bar::hpgl_card(&file), cut_bar::HPGL_CARD);
+    // Speed and Force stay dimmed; the hovered Force says the panel.
+    let node = |h: &AppHarness, name: &str| h.get_by_label(name).accesskit_node().is_disabled();
+    assert!(node(&h, "Speed"));
+    assert!(node(&h, "Force"));
+    let at = h.get_by_label("Force").rect().center();
+    h.hover_at(at);
+    wait(&mut h, "the force reason", |h| {
+        h.query_by_label_contains(&force).is_some()
+    });
+    wait(&mut h, "the USB card", |h| {
+        h.query_by_label_contains(card).is_some()
+    });
+}

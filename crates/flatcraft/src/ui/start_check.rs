@@ -439,7 +439,7 @@ pub fn show(
                     |ui| {
                         // A model nobody has cut with in FlatCraft yet.
                         if c.untested {
-                            use super::devices::{UNTESTED, UNTESTED_CARD};
+                            use super::devices::{UNTESTED, untested_card};
                             let r = ui.add(
                                 egui::Label::new(
                                     RichText::new(UNTESTED)
@@ -448,7 +448,7 @@ pub fn show(
                                 )
                                 .sense(egui::Sense::hover()),
                             );
-                            card(&r, UNTESTED, UNTESTED_CARD, None, false);
+                            card(&r, UNTESTED, untested_card(c.send_only), None, false);
                         }
                     },
                 );

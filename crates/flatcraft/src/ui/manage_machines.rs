@@ -323,8 +323,9 @@ struct Row {
     busy: bool,
     /// It waits for a reset ([`machines_panel::shows_reset`]).
     reset: bool,
-    /// A plotter of a model nobody has cut with in FlatCraft yet.
-    untested: bool,
+    /// A plotter of a model nobody has cut with in FlatCraft yet: the
+    /// card of its "Untested" mark ([`super::devices::untested_card`]).
+    untested: Option<&'static str>,
     /// The Plotter choice of a machine over USB.
     plotter: Option<PlotterRow>,
     /// The Plotter preset choice of a machine over USB; filled for the
@@ -389,8 +390,16 @@ struct UsbOffer {
     /// id and name, the system preset first. Two or more make a submenu.
     /// Filled only for an offer that can be added.
     presets: Vec<(String, String)>,
+    /// The models of a USB id that several system presets share
+    /// ([`super::devices::presets_of`]): the person picks one, FlatCraft
+    /// never does. Empty for an id of one model (or none).
+    models: Vec<ModelOffer>,
+    /// The board calls itself "CH554_CDC" ([`super::devices::CH554_LATER`]).
+    ch554: bool,
     serial: Option<String>,
-    untested: bool,
+    /// The card of its "Untested" mark, for a model nobody has cut with
+    /// in FlatCraft yet ([`super::devices::untested_card`]).
+    untested: Option<&'static str>,
     /// The machine of the list that is this plotter already.
     taken_by: Option<String>,
     /// A plotter without a serial: the machine of its model without a
@@ -398,12 +407,35 @@ struct UsbOffer {
     same_model: Option<String>,
 }
 
+/// One model of a USB id that several models share, in Add machine.
+struct ModelOffer {
+    /// Its system preset: id and name.
+    id: String,
+    name: String,
+    /// The presets of its family to add it with ([`machines::usb_family`]),
+    /// the system preset first. Two or more make a submenu.
+    presets: Vec<(String, String)>,
+    /// The card of its "Untested" mark ([`super::devices::untested_card`]).
+    untested: Option<&'static str>,
+}
+
 /// True if the plotter `f` is of the model with USB ids `ids`: the same
-/// ids, or ids of the same system preset (a model with two product ids).
+/// ids, or ids of the same one system preset (a model with two product
+/// ids). The models of a shared id ([`super::devices::presets_of`]) count
+/// by the exact ids only: FlatCraft cannot tell them apart.
 fn same_model(f: &flatcraft_device::link::Found, (vid, pid): (u16, u16)) -> bool {
-    use super::devices::preset_of;
+    use super::devices::presets_of;
     (f.vid, f.pid) == (vid, pid)
-        || preset_of(f.vid, f.pid).is_some_and(|a| preset_of(vid, pid) == Some(a))
+        || matches!(
+            (presets_of(f.vid, f.pid), presets_of(vid, pid)),
+            ([a], [b]) if a == b
+        )
+}
+
+/// The card of the "Untested" mark of `profile`, `None` for a model
+/// someone has cut with in FlatCraft.
+fn untested_of(profile: &flatcraft_device::PlotterProfile) -> Option<&'static str> {
+    (!profile.tested).then(|| super::devices::untested_card(profile.is_send_only()))
 }
 
 /// The USB ids of `profile`'s model, `None` for a profile not on USB.
@@ -441,10 +473,14 @@ fn read(app: &mut FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
         .filter(|p| !p.simulator)
         .collect();
     let log = s.cut_log();
+    // The Silhouette plotters and the printer-class HPGL cutters.
     let found: Vec<&flatcraft_device::link::Found> = watch
         .found()
         .iter()
-        .filter(|f| flatcraft_device::link::SILHOUETTE_VENDORS.contains(&f.vid))
+        .filter(|f| {
+            flatcraft_device::link::SILHOUETTE_VENDORS.contains(&f.vid)
+                || flatcraft_device::link::HPGL_PRINTER_IDS.contains(&(f.vid, f.pid))
+        })
         .collect();
     // The machines over USB: name, serial and the USB ids of their model.
     let mut usb_machines: Vec<(&machines::Machine, (u16, u16))> = Vec::new();
@@ -511,7 +547,10 @@ fn read(app: &mut FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
             blade: blade_row(&s, &log, m),
             busy: mine.iter().any(|j| started(j)),
             reset,
-            untested: kind == Some(MachineKind::Usb) && profile.as_ref().is_some_and(|p| !p.tested),
+            untested: profile
+                .as_ref()
+                .filter(|_| kind == Some(MachineKind::Usb))
+                .and_then(untested_of),
             plotter: ids.map(|_| PlotterRow {
                 current: serial_of(m.serial.as_ref()).map(str::to_string),
                 choices: Vec::new(),
@@ -598,27 +637,54 @@ fn read(app: &mut FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
         }
     }
     // The plotters plugged in now, by the last poll.
-    let preset = |f: &flatcraft_device::link::Found| super::devices::preset_of(f.vid, f.pid);
     let families = &mut app.ui.manage.families;
     let revision = s.profiles.revision();
+    let listed = s.profiles.plotters();
+    let name_of = |id: &str, profile: Option<&flatcraft_device::PlotterProfile>| {
+        listed
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.name.clone())
+            .or_else(|| profile.map(|p| p.name.clone()))
+    };
     let mut usb: Vec<UsbOffer> = found
         .iter()
         .map(|f| {
-            let id = preset(f);
+            let all = super::devices::presets_of(f.vid, f.pid);
+            // A USB id of several models: the person picks the model.
+            let models: Vec<ModelOffer> = if all.len() > 1 {
+                all.iter()
+                    .filter_map(|id| {
+                        let profile = s.profiles.plotter(id).ok()?;
+                        Some(ModelOffer {
+                            id: profile.id.clone(),
+                            name: name_of(id, Some(&profile))?,
+                            presets: Vec::new(),
+                            untested: untested_of(&profile),
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let id = match all {
+                [one] => Some(*one),
+                _ => None,
+            };
             let profile = id.and_then(|id| s.profiles.plotter(id).ok());
-            let name = id.and_then(|id| s.profiles.plotters().into_iter().find(|p| p.id == id));
             let serial = f.serial.clone().filter(|x| !x.trim().is_empty());
-            let label = match (&name, &profile) {
-                (Some(n), _) => n.name.clone(),
-                (None, Some(p)) => p.name.clone(),
+            let label = match (id, &profile) {
+                _ if !models.is_empty() => super::devices::usb_printer_label(f),
+                (Some(id), Some(p)) => name_of(id, Some(p)).unwrap_or_else(|| p.name.clone()),
                 _ => super::devices::unknown_model(f.vid, f.pid),
             };
             // Two of one model: the serial (or the port) tells them apart.
-            let twins = found
-                .iter()
-                .filter(|g| preset(g) == id && id.is_some())
-                .count()
-                > 1;
+            let twins = !all.is_empty()
+                && found
+                    .iter()
+                    .filter(|g| same_model(g, (f.vid, f.pid)))
+                    .count()
+                    > 1;
             let label = match (&serial, twins) {
                 (Some(x), true) => format!("{label} ({x})"),
                 (None, true) => format!("{label} ({})", f.port),
@@ -629,7 +695,12 @@ fn read(app: &mut FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
                 ids: (f.vid, f.pid),
                 preset: profile.as_ref().map(|p| p.id.clone()),
                 presets: Vec::new(),
-                untested: profile.as_ref().is_some_and(|p| !p.tested),
+                untested: profile
+                    .as_ref()
+                    .and_then(untested_of)
+                    .or_else(|| models.iter().find_map(|m| m.untested)),
+                models,
+                ch554: f.strings.product.as_deref() == Some("CH554_CDC"),
                 taken_by: serial.as_ref().and_then(|x| {
                     s.machines
                         .list
@@ -655,21 +726,29 @@ fn read(app: &mut FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
             }
         })
         .collect();
-    // The presets of each offer that can be added, by its model's family.
-    for o in usb
-        .iter_mut()
-        .filter(|o| o.taken_by.is_none() && o.same_model.is_none())
-    {
-        let Some(root) = &o.preset else { continue };
+    // The presets of each offer that can be added (of each model of a
+    // shared id), by its model's family.
+    let mut family = |root: &str| {
         let fresh = families.get(root).is_some_and(|(r, _)| *r == revision);
         if !fresh {
             let list = machines::usb_family(&s.profiles, root)
                 .into_iter()
                 .map(|i| (i.id, i.name))
                 .collect();
-            families.insert(root.clone(), (revision, list));
+            families.insert(root.to_string(), (revision, list));
         }
-        o.presets = families[root].1.clone();
+        families[root].1.clone()
+    };
+    for o in usb
+        .iter_mut()
+        .filter(|o| o.taken_by.is_none() && o.same_model.is_none())
+    {
+        if let Some(root) = &o.preset {
+            o.presets = family(root);
+        }
+        for m in &mut o.models {
+            m.presets = family(&m.id);
+        }
     }
     (rows, offers, usb, developer)
 }
@@ -915,7 +994,7 @@ fn list_row(ui: &mut Ui, t: &Tokens, r: &Row, on: bool) -> bool {
                     .font(metrics::secondary())
                     .color(t.text_dim),
             );
-            if r.untested {
+            if r.untested.is_some() {
                 ui.label(
                     RichText::new(super::devices::UNTESTED)
                         .font(metrics::caption())
@@ -945,12 +1024,8 @@ fn list_row(ui: &mut Ui, t: &Tokens, r: &Row, on: bool) -> bool {
         "{kind}: {}. Click to see and change it on the right.",
         r.preset
     );
-    if r.untested {
-        text = format!(
-            "{text} {}: {}",
-            super::devices::UNTESTED,
-            super::devices::UNTESTED_CARD
-        );
+    if let Some(untested) = r.untested {
+        text = format!("{text} {}: {untested}", super::devices::UNTESTED);
     }
     card(&resp, &r.name, &text, None, true);
     resp.clicked()
@@ -1017,8 +1092,8 @@ fn details_ui(
             None => row.preset.clone(),
         };
         ui.add(egui::Label::new(RichText::new(kind).color(t.text)).wrap());
-        if row.untested {
-            machines_panel::untested(ui, t);
+        if let Some(untested) = row.untested {
+            machines_panel::untested(ui, t, untested);
         }
     });
     if !row.formats.is_empty() {
@@ -1402,17 +1477,27 @@ fn usb_offers(ui: &mut Ui, t: &Tokens, usb: &[UsbOffer], out: &mut Vec<Do>) {
             .as_deref()
             .map(d::already_added)
             .or_else(|| o.same_model.as_deref().map(d::same_model_added));
-        let why = match (&o.preset, &taken) {
-            (None, _) => Some(d::UNKNOWN_WHY),
-            (Some(_), Some(t)) => Some(t.as_str()),
-            (Some(_), None) => None,
+        // A shared USB id is no unknown model: its models are known.
+        let known = o.preset.is_some() || !o.models.is_empty();
+        let why = match (known, &taken) {
+            (false, _) => Some(d::UNKNOWN_WHY),
+            (true, Some(t)) => Some(t.as_str()),
+            (true, None) => None,
         };
         ui.horizontal(|ui| {
             let mut text = d::add_card(&o.label);
-            if o.untested {
-                text = format!("{text} {}", d::UNTESTED_CARD);
+            if let Some(untested) = o.untested {
+                text = format!("{text} {untested}");
             }
-            if why.is_none() && o.presets.len() > 1 {
+            if why.is_none() && !o.models.is_empty() {
+                // Several models share this USB id: the person picks.
+                let mut pick = d::PICK_MODEL_CARD.to_string();
+                if o.ch554 {
+                    pick = format!("{pick} {}", d::CH554_LATER);
+                }
+                let r = ui.menu_button(&o.label, |ui| model_menu(ui, t, o, &pick, out));
+                card(&r.response, &o.label, &pick, None, true);
+            } else if why.is_none() && o.presets.len() > 1 {
                 // The person's own copies of its preset: which one to
                 // cut with.
                 let r = ui.menu_button(&o.label, |ui| {
@@ -1430,7 +1515,7 @@ fn usb_offers(ui: &mut Ui, t: &Tokens, usb: &[UsbOffer], out: &mut Vec<Do>) {
                     out.push(Do::AddUsb(p.clone(), o.serial.clone(), p.clone()));
                 }
             }
-            if o.untested {
+            if let Some(untested) = o.untested {
                 let u = ui.add(
                     egui::Label::new(
                         RichText::new(d::UNTESTED)
@@ -1439,10 +1524,10 @@ fn usb_offers(ui: &mut Ui, t: &Tokens, usb: &[UsbOffer], out: &mut Vec<Do>) {
                     )
                     .sense(Sense::hover()),
                 );
-                card(&u, d::UNTESTED, d::UNTESTED_CARD, None, true);
+                card(&u, d::UNTESTED, untested, None, true);
             }
         });
-        if o.preset.is_none() {
+        if !known {
             let (vid, pid) = o.ids;
             ui.add(
                 egui::Label::new(
@@ -1456,6 +1541,45 @@ fn usb_offers(ui: &mut Ui, t: &Tokens, usb: &[UsbOffer], out: &mut Vec<Do>) {
             card(&link, d::REPORT_MODEL, d::REPORT_MODEL_CARD, None, true);
             if link.clicked() {
                 out.push(Do::OpenUrl(d::report_url(vid, pid)));
+            }
+        }
+    }
+}
+
+/// The submenu of a cutter on a USB id that several models share
+/// ([`UsbOffer::models`]): the caption "Which cutter is this?" with its
+/// card `pick`, then one entry per model. A model with the person's own
+/// copies of its preset is a submenu of its presets
+/// ([`preset_menu`]); each entry adds the cutter as a machine of that
+/// model.
+fn model_menu(ui: &mut Ui, t: &Tokens, o: &UsbOffer, pick: &str, out: &mut Vec<Do>) {
+    use super::devices as d;
+    let h = ui.label(
+        RichText::new(d::PICK_MODEL)
+            .font(metrics::caption())
+            .color(t.text_dim),
+    );
+    // The submenu opens on hover and hides the button's card: the
+    // caption carries it too.
+    card(&h, d::PICK_MODEL, pick, None, true);
+    for m in &o.models {
+        let mut text = d::add_card(&m.name);
+        if let Some(untested) = m.untested {
+            text = format!("{text} {untested}");
+        }
+        if m.id == "skycut-makercraft" {
+            text = format!("{text} {}", d::SKYCUT_WIDER);
+        }
+        if m.presets.len() > 1 {
+            let r = ui.menu_button(&m.name, |ui| {
+                preset_menu(ui, t, &m.name, &m.id, &m.presets, &o.serial, out);
+            });
+            card(&r.response, &m.name, &text, None, true);
+        } else {
+            let b = ui.add(egui::Button::new(&m.name).frame(false));
+            card(&b, &m.name, &text, None, true);
+            if b.clicked() {
+                out.push(Do::AddUsb(m.id.clone(), o.serial.clone(), m.id.clone()));
             }
         }
     }

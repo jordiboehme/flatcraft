@@ -17,7 +17,7 @@ use flatcraft_materials::suggest::{Suggestion, lower_standard_higher};
 use flatcraft_materials::{MaterialProfile, ValueSource};
 
 use super::super::calc::{self, Number};
-use super::super::cut_bar::{CutValue, HPGL_CARD, dimmed_text, hpgl_reason, hpgl_shown};
+use super::super::cut_bar::{CutValue, dimmed_text, hpgl_card, hpgl_reason, hpgl_shown};
 use super::super::icons::Icon;
 use super::super::prepare::{Eleven, Override, PrepareState, Snapshot};
 use super::super::rails::Dot;
@@ -585,7 +585,7 @@ fn values(
                 }
                 .and_then(|v| Some((hpgl_reason(plotter, v)?, hpgl_shown(plotter, v))));
                 if let Some((why, shown)) = hpgl {
-                    blocks::row_dimmed(ui, label, HPGL_CARD, Some(&why), None, |ui| {
+                    blocks::row_dimmed(ui, label, hpgl_card(plotter), Some(&why), None, |ui| {
                         dimmed_text(ui, label, &shown)
                     });
                     continue;

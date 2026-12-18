@@ -907,7 +907,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     let hpgl = |i: usize| {
         let p = snap.plotter.as_ref()?;
         let value = [CutValue::Speed, CutValue::Force].get(i).copied()?;
-        Some((hpgl_reason(p, value)?, hpgl_shown(p, value)))
+        Some((hpgl_reason(p, value)?, hpgl_shown(p, value), hpgl_card(p)))
     };
     let mut over: Option<(bool, f64)> = None;
     let mut column = |ui: &mut Ui, id: &str, which: &[usize]| {
@@ -922,10 +922,10 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                         let shown = format!("{}", value.or(unset(i)).unwrap_or(preset).round());
                         dimmed_value(ui, name, &shown, EXPORT_CARD, why);
                     }
-                    (Some(_), None) if let Some((why, shown)) = hpgl(i) => {
+                    (Some(_), None) if let Some((why, shown, text)) = hpgl(i) => {
                         let (name, _) = names[i];
-                        label(ui, name, HPGL_CARD, Some(&why));
-                        dimmed_value(ui, name, &shown, HPGL_CARD, &why);
+                        label(ui, name, text, Some(&why));
+                        dimmed_value(ui, name, &shown, text, &why);
                     }
                     (Some(rows), None) => {
                         let (name, key, setting, value, preset, range) = rows[i];
@@ -1967,16 +1967,59 @@ pub enum CutValue {
     Force,
 }
 
-/// The card of Speed and Force on an HPGL machine.
+/// The card of Speed and Force on an HPGL machine that writes a file.
 pub const HPGL_CARD: &str = "This machine writes an HPGL file. HPGL carries no force, and a speed only when its preset sends one. Your cutter's panel sets the rest.";
+/// The card of Speed and Force on an HPGL cutter over USB.
+pub const HPGL_USB_CARD: &str = "This cutter takes HPGL over USB. FlatCraft sends no force, and a speed only when its preset sends one. Set them on the cutter's panel.";
+
+/// The card of Speed and Force on the HPGL machine `plotter`: a file
+/// ([`HPGL_CARD`]) or a cutter over USB ([`HPGL_USB_CARD`]).
+pub fn hpgl_card(plotter: &PlotterProfile) -> &'static str {
+    if plotter.is_send_only() {
+        HPGL_USB_CARD
+    } else {
+        HPGL_CARD
+    }
+}
+
+/// Why Force is dimmed on an HPGL cutter over USB.
+pub const USB_NO_FORCE: &str =
+    "FlatCraft sends no force to this cutter. Set the force on its panel.";
+/// Why Speed is dimmed on an HPGL cutter over USB whose speed unit
+/// nobody knows yet (no `vs_range`).
+pub const USB_NO_SPEED: &str =
+    "FlatCraft sends no speed to this cutter. Set the speed on its panel.";
+/// Why Speed is dimmed on an HPGL cutter over USB that could take a
+/// speed, while its preset sends none.
+pub const USB_NO_SPEED_YET: &str = "FlatCraft sends no speed to this cutter, so it cuts at the speed on its panel. A user preset can send one (VS) in Profiles.";
+
+/// Why Speed is dimmed on an HPGL cutter over USB whose preset sends
+/// `VS{v}`.
+pub fn usb_speed_sent(v: u16) -> String {
+    format!(
+        "FlatCraft sends speed VS{v} from this cutter's preset, over the speed on its panel. Change it in Profiles."
+    )
+}
 
 /// Why `value` is dimmed on an HPGL machine; `None` for any other
 /// machine. HPGL carries no force, and a speed (`VS`) only when the
-/// preset sets one; the cutter's panel sets the rest.
+/// preset sets one; the cutter's panel sets the rest. A cutter over USB
+/// gets no file, so its texts speak of the panel only.
 pub fn hpgl_reason(plotter: &PlotterProfile, value: CutValue) -> Option<String> {
-    let Protocol::Hpgl { speed, .. } = plotter.protocol else {
+    let Protocol::Hpgl {
+        speed, vs_range, ..
+    } = plotter.protocol
+    else {
         return None;
     };
+    if plotter.is_send_only() {
+        return Some(match (value, speed) {
+            (CutValue::Force, _) => USB_NO_FORCE.into(),
+            (CutValue::Speed, None) if vs_range.is_none() => USB_NO_SPEED.into(),
+            (CutValue::Speed, None) => USB_NO_SPEED_YET.into(),
+            (CutValue::Speed, Some(v)) => usb_speed_sent(v),
+        });
+    }
     Some(match (value, speed) {
         (CutValue::Force, _) => {
             "An HPGL file has no force in it. Set the force on your cutter.".into()
