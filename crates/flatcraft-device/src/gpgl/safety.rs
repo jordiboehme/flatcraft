@@ -52,6 +52,14 @@ pub enum SafetyError {
     Unrecognised { offset: usize, bytes: String },
     #[error("the job does not end with the home command H")]
     NotTerminated,
+    /// The HPGL check (`hpgl::check_safe`) found a token of hpgl.md section 4.
+    #[error(
+        "forbidden HPGL command '{command}': FlatCraft never writes force, blade offset, relative moves or device control into an HPGL file"
+    )]
+    ForbiddenHpgl { command: String },
+    /// The HPGL check found a clean prefix of a job without its end.
+    #[error("the HPGL job does not end with PU0,0; and its padding")]
+    HpglNotTerminated,
 }
 
 /// One allowlisted token, borrowed from the input.

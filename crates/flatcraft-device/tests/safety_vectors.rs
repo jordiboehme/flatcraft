@@ -20,6 +20,9 @@ fn result_name(r: &Result<(), SafetyError>) -> &'static str {
         Err(SafetyError::Forbidden { .. }) => "forbidden",
         Err(SafetyError::Unrecognised { .. }) => "unrecognised",
         Err(SafetyError::NotTerminated) => "not_terminated",
+        // The HPGL check only; the GPGL check never gives these.
+        Err(SafetyError::ForbiddenHpgl { .. }) => "forbidden",
+        Err(SafetyError::HpglNotTerminated) => "not_terminated",
     }
 }
 
