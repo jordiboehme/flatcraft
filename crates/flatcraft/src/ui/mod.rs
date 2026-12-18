@@ -629,6 +629,13 @@ pub enum Action {
     /// Save the rows the shown Debug tab shows to a file in this format
     /// (the tab's Export... menu).
     ExportDebug(flatcraft_engine::debug_export::ExportFormat),
+    /// Ask where to save a debug report and write it there (the Debug
+    /// window's Save debug report...), with the design file and the
+    /// serial numbers when their boxes are ticked.
+    SaveDebugReport {
+        include_design: bool,
+        include_serials: bool,
+    },
     /// Open the Settings window (Settings button, Settings menu item, Cmd+,).
     ShowSettings,
     /// Open Manage machines (the Machines row in Settings).
@@ -2241,6 +2248,7 @@ impl FlatCraftApp {
                 }
             },
             long::Then::Export(path) => self.exported(&path, &v),
+            long::Then::DebugReport(path) => self.debug_report_saved(&path, &v),
             long::Then::Open { path, replaces } => {
                 self.opened(&path, &v);
                 if let Some(old) = replaces {
@@ -3472,6 +3480,10 @@ impl FlatCraftApp {
                 }
             }
             Action::ExportDebug(format) => self.export_debug(format),
+            Action::SaveDebugReport {
+                include_design,
+                include_serials,
+            } => self.save_debug_report(include_design, include_serials),
             Action::ShowSettings => self.ui.show_settings = true,
             Action::ManageMachines => self.ui.manage.show(),
             Action::OpenMaterials { select } => self.ui.materials.show(select),
@@ -4083,6 +4095,56 @@ impl FlatCraftApp {
                 display_name(&path)
             ))),
         }
+    }
+
+    /// Asks where to save a debug report, then runs `debug.report` as the
+    /// person on the long worker: the zip is packed off the session lock
+    /// and off the window's thread. The report is about the machine a send
+    /// goes to now. A failed write is an error toast with the reason.
+    fn save_debug_report(&mut self, include_design: bool, include_serials: bool) {
+        let date = jiff::ZonedDateTime::now().strftime("%Y-%m-%d").to_string();
+        let req = files::FileRequest {
+            title: "Save debug report".into(),
+            filters: vec![files::filter("Zip archive", &["zip"])],
+            file_name: Some(flatcraft_engine::debug_report::file_name(&date)),
+            directory: None,
+        };
+        let Some(path) = self.files.save_file(&req) else {
+            return;
+        };
+        let machine_id = self
+            .ui
+            .cut
+            .machine_cache
+            .as_ref()
+            .and_then(|(_, c)| c.machine.as_ref())
+            .map(|m| m.id.0.clone());
+        self.run_long(long::LongJob {
+            work: long::Work::Command {
+                doc_id: None,
+                command: "debug.report",
+                params: json!({
+                    "path": path,
+                    "include_design": include_design,
+                    "include_serials": include_serials,
+                    "machine_id": machine_id,
+                }),
+            },
+            then: long::Then::DebugReport(path),
+        });
+    }
+
+    /// The toast of a debug report saved to `path`.
+    fn debug_report_saved(&mut self, path: &Path, _: &Value) {
+        let path = path.to_path_buf();
+        self.toast(
+            Toast::success("Debug report saved. Time to hunt some bugs!")
+                .with_detail(format!(
+                    "Wrote {}. Attach it to your bug report.",
+                    display_name(&path)
+                ))
+                .with_reveal(path),
+        );
     }
 
     /// The toast of a finished export to `path`.
@@ -4880,6 +4942,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     }
     if app.ui.show_debug && workspace != Workspace::Home {
         app.ui.debug.refresh_log(&app.session);
+        app.ui.debug.refresh_report(&app.session);
         app.ui.debug.refresh_last_sent(&app.session);
     }
     #[cfg(target_os = "macos")]

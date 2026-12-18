@@ -1535,6 +1535,7 @@ dependencies = [
  "toml",
  "usvg",
  "windows-sys 0.101.0",
+ "zip",
 ]
 
 [[package]]

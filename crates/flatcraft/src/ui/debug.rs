@@ -82,6 +82,24 @@ pub const PREVIEW_NO_CLEAR: &str = "The preview follows your document, so there 
 /// What the Last sent listing says after a Clear.
 pub const LISTING_CLEARED: &str = "Cleared. The next send shows up here.";
 
+/// The button that saves a debug report.
+pub const SAVE_REPORT: &str = "Save debug report...";
+/// The card of Save debug report...
+pub const SAVE_REPORT_CARD: &str = "Packs everything we need to chase a plotter bug into one zip: version, system, your machine and its preset, the material, the USB devices FlatCraft sees, the byte log, the last listing, the status timeline and the newest cut log entries. Serial numbers and your home folder are left out, and your own names for machines, presets and materials are swapped for placeholders. Job and document names stay in, so we can tell the jobs apart. Attach the zip to a bug report on GitHub.";
+/// The box that puts the design into the report.
+pub const ADD_DESIGN: &str = "Add the design file";
+/// The card of Add the design file.
+pub const ADD_DESIGN_CARD: &str = "Puts the open document into the report as design.flatcraft, so we can cut exactly what you cut. It shows your design, so only tick it if you are happy to share it.";
+/// Why Add the design file is dimmed.
+pub const ADD_DESIGN_EMPTY: &str = "The document is empty, so there is no design to add yet.";
+/// The box that keeps the serial numbers in the report.
+pub const ADD_SERIALS: &str = "Add serial numbers";
+/// The card of Add serial numbers.
+pub const ADD_SERIALS_CARD: &str = "Keeps the serial numbers of your plotters in the report. Only needed when two plotters of the same model behave differently.";
+/// Why Add serial numbers is dimmed.
+pub const NO_SERIALS: &str =
+    "FlatCraft knows no serial number right now: no plotter with one is saved or plugged in.";
+
 /// What a table row holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowKind {
@@ -283,6 +301,15 @@ pub struct DebugState {
     pub listing_cleared: Option<(u64, u64)>,
     /// What Undo clear puts back. Dropped when the window closes.
     pub undo: Option<DebugUndo>,
+    /// The report's "Add the design file" box. In memory only, off at
+    /// start.
+    pub report_design: bool,
+    /// The report's "Add serial numbers" box. In memory only, off at start.
+    pub report_serials: bool,
+    /// The active document has objects, so there is a design to add.
+    pub design_available: bool,
+    /// A saved machine or a plotter plugged in has a serial number.
+    pub serials_known: bool,
 }
 
 impl DebugState {
@@ -340,6 +367,29 @@ impl DebugState {
             }
             self.jobs = jobs;
         }
+    }
+
+    /// Whether the report's two boxes apply now: the active document has
+    /// objects; a saved machine or a plotter in the last USB listing has a
+    /// serial (a blank one is none). Reads no USB.
+    pub fn refresh_report(&mut self, session: &flatcraft_mcp::SharedSession) {
+        let s = lock(session);
+        self.design_available = !s.doc().document.objects.is_empty();
+        let real = |serial: Option<&str>| serial.is_some_and(|x| !x.trim().is_empty());
+        self.serials_known = s.machines.list.iter().any(|m| real(m.serial.as_deref()))
+            || flatcraft_engine::devices::lock(&s.devices)
+                .found()
+                .iter()
+                .any(|f| real(f.serial.as_deref()));
+    }
+
+    /// The report's switches as they apply now: a dimmed box counts as
+    /// unticked, so a box ticked earlier never sneaks into a later report.
+    pub fn report_switches(&self) -> (bool, bool) {
+        (
+            self.report_design && self.design_available,
+            self.report_serials && self.serials_known,
+        )
     }
 
     /// The rows the Byte log tab shows: the tail of the log, only the
@@ -911,6 +961,51 @@ fn byte_log_tools(ui: &mut Ui, st: &mut DebugState, out: &mut Tools<'_>) {
     });
 }
 
+/// The report row under the device line: Save debug report... and its
+/// two boxes. A dimmed box shows unticked.
+fn report_row(ui: &mut Ui, st: &mut DebugState, busy: bool, actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        let r = ui.add_enabled(
+            !busy,
+            egui::Button::new(SAVE_REPORT).min_size(egui::vec2(0.0, metrics::CONTROL)),
+        );
+        let why = busy.then_some(super::long::BUSY_CARD);
+        super::groups::card(&r, SAVE_REPORT, SAVE_REPORT_CARD, why, false);
+        let (include_design, include_serials) = st.report_switches();
+        if r.clicked() {
+            actions.push(Action::SaveDebugReport {
+                include_design,
+                include_serials,
+            });
+        }
+        let design_card = format!(
+            "{ADD_DESIGN_CARD} {}",
+            flatcraft_engine::debug_report::DESIGN_PICTURES_NOTE
+        );
+        for (on, applies, label, card, why) in [
+            (
+                &mut st.report_design,
+                st.design_available,
+                ADD_DESIGN,
+                design_card.as_str(),
+                ADD_DESIGN_EMPTY,
+            ),
+            (
+                &mut st.report_serials,
+                st.serials_known,
+                ADD_SERIALS,
+                ADD_SERIALS_CARD,
+                NO_SERIALS,
+            ),
+        ] {
+            let mut off = false;
+            let value = if applies { on } else { &mut off };
+            let r = ui.add_enabled(applies, egui::Checkbox::new(value, label));
+            super::groups::card(&r, label, card, (!applies).then_some(why), false);
+        }
+    });
+}
+
 /// The Debug panel at the bottom-right of the window.
 pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Action>) {
     let t = app.tokens;
@@ -923,6 +1018,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     let listed = listing_job(app);
     let mut copy = false;
     let mut clear = None;
+    let busy = app.long.busy();
     let st = &mut app.ui.debug;
     st.keep_selection_in_view(listed.as_ref());
     let shown = egui::Window::new("Debug")
@@ -940,6 +1036,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                 actions,
             };
             ui.label(RichText::new(device_status(transport.as_ref())).color(t.text_dim));
+            report_row(ui, st, busy, out.actions);
             ui.horizontal(|ui| {
                 for tab in DebugTab::ALL {
                     let on = st.tab == tab;
