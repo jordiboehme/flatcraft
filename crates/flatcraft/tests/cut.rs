@@ -2509,6 +2509,34 @@ fn four_hundred_hidden_copies_make_one_note() {
 }
 
 #[test]
+fn an_earlier_warning_keeps_its_own_card_beside_the_hidden_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    hidden_ellipses(&s, 3);
+    s.lock().unwrap().doc_mut().document.job.media_id = "gone".into();
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    common::wait_for_workers(&mut h);
+    let texts = painted_texts(&h);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("The mat 'gone' is not available")),
+        "{texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "3 objects are hidden and will not be cut."),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.contains("'Ellipse 1' is hidden")),
+        "{texts:?}"
+    );
+}
+
+#[test]
 fn show_them_shows_the_hidden_objects() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
@@ -2611,7 +2639,7 @@ fn outside_objects_group_into_one_red_card() {
     to_cut(&mut h);
     common::wait_for_workers(&mut h);
     let texts = painted_texts(&h);
-    let text = "3 objects are outside the cutting area.";
+    let text = "3 objects are outside or sticking out of the cutting area.";
     assert_eq!(texts.iter().filter(|t| *t == text).count(), 1, "{texts:?}");
     assert!(
         h.query_by_label("'square' is outside the cutting area.")

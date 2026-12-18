@@ -461,9 +461,27 @@ fn quoted(name: &str) -> String {
     format!("'{name}'")
 }
 
-/// "'a'", "'a' and 'b'", "'a', 'b' and 'c'", "'a', 'b' and 3 more".
+/// "'a'", "'a' and 'b'", "'a', 'b' and 'c'", "'a', 'b' and 3 more". Equal
+/// names are listed once with their count: "'Ellipse 1' (330) and 'Star'".
 fn names(list: &[&str]) -> String {
-    let q: Vec<String> = list.iter().map(|n| quoted(n)).collect();
+    let mut counted: Vec<(String, usize)> = Vec::new();
+    for name in list {
+        let name = quoted(name);
+        match counted.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, count)) => *count += 1,
+            None => counted.push((name, 1)),
+        }
+    }
+    let q: Vec<String> = counted
+        .iter()
+        .map(|(name, count)| {
+            if *count > 1 {
+                format!("{name} ({count})")
+            } else {
+                name.clone()
+            }
+        })
+        .collect();
     match q.len() {
         0 => String::new(),
         1 => q[0].clone(),
@@ -4020,6 +4038,10 @@ pub(crate) mod tests {
         assert_eq!(names(&["a", "b"]), "'a' and 'b'");
         assert_eq!(names(&["a", "b", "c"]), "'a', 'b' and 'c'");
         assert_eq!(names(&["a", "b", "c", "d", "e"]), "'a', 'b' and 3 more");
+        let mut many = vec!["Ellipse 1"; 398];
+        many.push("Star");
+        assert_eq!(names(&many), "'Ellipse 1' (398) and 'Star'");
+        assert_eq!(names(&["a", "a"]), "'a' (2)");
     }
 
     #[test]

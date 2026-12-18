@@ -30,7 +30,7 @@ pub const SHOW_EACH_CARD: &str = "Shows one card per object, each with its own f
 pub const HIDE_EACH: &str = "Hide each";
 /// The card of [`HIDE_EACH`].
 pub const HIDE_EACH_CARD: &str =
-    "Folds the cards of each object away again, back to this one card.";
+    "Hides the card of each object again, so only this one card is left.";
 
 /// The title card of the note on hidden objects.
 pub const HIDDEN_CARD: &str = "Hidden objects stay in your project, the knife just skips them. Show them to cut them, or select them to see which ones they are.";
@@ -94,9 +94,13 @@ pub fn note_text(kind: LeftOutKind, names: &[&str]) -> String {
     }
 }
 
-/// "4 objects are outside the cutting area."
+/// "4 objects are outside or sticking out of the cutting area."
 pub fn outside_text(n: usize) -> String {
-    format!("{n} objects are outside the cutting area.")
+    if n == 1 {
+        "1 object is outside or sticking out of the cutting area.".to_string()
+    } else {
+        format!("{n} objects are outside or sticking out of the cutting area.")
+    }
 }
 
 /// [`SELECT_IT`] or [`SELECT_THEM`], by how many objects.
@@ -306,6 +310,13 @@ mod tests {
             note_text(LeftOutKind::Skipped, &["a", "b", "c"]),
             "3 objects are set to skip and will not be cut."
         );
-        assert_eq!(outside_text(4), "4 objects are outside the cutting area.");
+        assert_eq!(
+            outside_text(4),
+            "4 objects are outside or sticking out of the cutting area."
+        );
+        assert_eq!(
+            outside_text(1),
+            "1 object is outside or sticking out of the cutting area."
+        );
     }
 }
