@@ -2188,3 +2188,47 @@ fn line_styles_unused_offers_object_outlines_with_a_projection() {
         "its own projection does not count as another object: {i}"
     );
 }
+
+#[test]
+fn nothing_to_cut_fixes_are_the_shared_ones() {
+    use flatcraft_engine::job::{JobInput, build_classified};
+    use flatcraft_engine::report::{Code, cut_fix, show_fix};
+    let mut t = t();
+    let (a, _) = import(&mut t.s, "a", RECT);
+    let (b, _) = import(&mut t.s, "b", RECT);
+    run(
+        &mut t.s,
+        "object.set_visible",
+        json!({ "ids": [a], "visible": false }),
+    );
+    run(
+        &mut t.s,
+        "object.set_cut",
+        json!({ "ids": [b], "cut": false }),
+    );
+    let failure = build_classified(&JobInput::of(&t.s).unwrap()).unwrap_err();
+    assert!(failure.nothing_to_cut);
+    let hidden = failure
+        .issues
+        .iter()
+        .find(|i| i.code == Code::Hidden)
+        .unwrap();
+    assert_eq!(hidden.fixes, vec![show_fix(&[a])]);
+    let skipped = failure
+        .issues
+        .iter()
+        .find(|i| i.code == Code::Skipped)
+        .unwrap();
+    assert_eq!(skipped.fixes, vec![cut_fix(&[b])]);
+    assert_eq!(show_fix(&[1]).label, "Show it");
+    assert_eq!(show_fix(&[1, 2]).label, "Show them");
+    assert_eq!(cut_fix(&[1]).label, "Cut it");
+    assert_eq!(cut_fix(&[1, 2]).label, "Cut them");
+    assert_eq!(show_fix(&[1, 2]).command, "object.set_visible");
+    assert_eq!(
+        show_fix(&[1, 2]).args,
+        json!({ "ids": [1, 2], "visible": true })
+    );
+    assert_eq!(cut_fix(&[1]).command, "object.set_cut");
+    assert_eq!(cut_fix(&[1]).args, json!({ "ids": [1], "cut": true }));
+}

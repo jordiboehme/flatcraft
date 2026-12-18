@@ -41,6 +41,26 @@ pub const DEFAULT_NAME: &str = "flatcraft-job";
 /// Longest job name, in characters.
 pub const MAX_NAME_LEN: usize = 100;
 
+/// Why an object is left out of a job by the person's own choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LeftOutKind {
+    /// The object is hidden.
+    Hidden,
+    /// The object is set to skip (cut turned off).
+    Skipped,
+}
+
+/// One object a job leaves out by the person's own choice, for the Cut
+/// panel's notes. Its text is in [`JobResult::warnings`] too.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LeftOut {
+    pub kind: LeftOutKind,
+    pub id: ObjectId,
+    pub name: String,
+    /// The index of its text in [`JobResult::warnings`].
+    pub warning: usize,
+}
+
 /// Result of the last job build.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobResult {
@@ -53,6 +73,9 @@ pub struct JobResult {
     /// path outside the area, a mat that is not there, paths that are not
     /// cut). The window's state dot counts only those.
     pub choice_warnings: usize,
+    /// The hidden and skipped objects the job leaves out, in document
+    /// order, each with the index of its warning.
+    pub left_out: Vec<LeftOut>,
     /// Problems of a job that does cut (filled shapes the cut mode cuts
     /// nothing of), with their fixes. See `report`.
     pub issues: Vec<Issue>,
@@ -1709,6 +1732,7 @@ pub(crate) fn build_planned_with(
 
     let mut warnings: Vec<String> = mat_warning.into_iter().collect();
     let mut choice_warnings = 0;
+    let mut left_out = Vec::new();
     let mut facts = BuildFacts {
         objects: objects
             .iter()
@@ -1728,6 +1752,12 @@ pub(crate) fn build_planned_with(
         if !o.visible {
             facts.hidden.push(o.id);
             choice_warnings += 1;
+            left_out.push(LeftOut {
+                kind: LeftOutKind::Hidden,
+                id: o.id,
+                name: o.name.clone(),
+                warning: warnings.len(),
+            });
             warnings.push(format!(
                 "'{}' is hidden and will not be cut.",
                 one_line(&o.name)
@@ -1768,6 +1798,12 @@ pub(crate) fn build_planned_with(
         if !o.cut_enabled {
             facts.skipped.push(o.id);
             choice_warnings += 1;
+            left_out.push(LeftOut {
+                kind: LeftOutKind::Skipped,
+                id: o.id,
+                name: o.name.clone(),
+                warning: warnings.len(),
+            });
             warnings.push(format!(
                 "'{}' is skipped and will not be cut.",
                 one_line(&o.name)
@@ -1967,6 +2003,7 @@ pub(crate) fn build_planned_with(
         settings,
         warnings,
         choice_warnings,
+        left_out,
         issues,
         covered_warnings,
         sent: None,

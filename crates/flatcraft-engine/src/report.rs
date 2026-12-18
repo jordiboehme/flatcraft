@@ -3626,6 +3626,35 @@ pub struct BuildFacts {
     pub placed: Vec<ObjectId>,
 }
 
+/// The fix that shows hidden objects again: "Show it" or "Show them".
+pub fn show_fix(ids: &[u64]) -> Fix {
+    Fix {
+        label: if ids.len() == 1 {
+            "Show it".into()
+        } else {
+            "Show them".into()
+        },
+        description: "Makes the hidden objects visible again, so they are cut.".into(),
+        command: "object.set_visible".into(),
+        args: json!({ "ids": ids_value(ids), "visible": true }),
+    }
+}
+
+/// The fix that turns cutting back on for skipped objects: "Cut it" or
+/// "Cut them".
+pub fn cut_fix(ids: &[u64]) -> Fix {
+    Fix {
+        label: if ids.len() == 1 {
+            "Cut it".into()
+        } else {
+            "Cut them".into()
+        },
+        description: "Turns cutting back on for the skipped objects.".into(),
+        command: "object.set_cut".into(),
+        args: json!({ "ids": ids_value(ids), "cut": true }),
+    }
+}
+
 /// Every reason the job has nothing to cut, each with its fixes.
 /// `too_short` is true when the planner dropped every path as shorter
 /// than half a plotter step.
@@ -3671,16 +3700,7 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
                 names(&list)
             ),
             hint: format!("Show {them} again to cut {them}."),
-            fixes: vec![Fix {
-                label: if ids.len() == 1 {
-                    "Show it".into()
-                } else {
-                    "Show them".into()
-                },
-                description: "Makes the hidden objects visible again, so they are cut.".into(),
-                command: "object.set_visible".into(),
-                args: json!({ "ids": ids_value(&ids), "visible": true }),
-            }],
+            fixes: vec![show_fix(&ids)],
         });
     }
     if !facts.skipped.is_empty() {
@@ -3701,16 +3721,7 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
                 names(&list)
             ),
             hint: format!("Turn cutting back on for {them}."),
-            fixes: vec![Fix {
-                label: if ids.len() == 1 {
-                    "Cut it".into()
-                } else {
-                    "Cut them".into()
-                },
-                description: "Turns cutting back on for the skipped objects.".into(),
-                command: "object.set_cut".into(),
-                args: json!({ "ids": ids_value(&ids), "cut": true }),
-            }],
+            fixes: vec![cut_fix(&ids)],
         });
     }
     if !facts.cut_alone.is_empty() {

@@ -1635,3 +1635,44 @@ mod materials_db {
         assert!(freeze(&s, s.doc().id(), &machine, None, None).is_ok());
     }
 }
+
+#[test]
+fn left_out_names_hidden_and_skipped_objects() {
+    use flatcraft_core::document::ObjectId;
+    use flatcraft_engine::job::LeftOutKind;
+    let d = dirs();
+    let mut s = session(&d);
+    import_square(&mut s, "a");
+    let b = import_square(&mut s, "b");
+    let c = import_square(&mut s, "c");
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [b], "visible": false }),
+    );
+    run(
+        &mut s,
+        "object.set_cut",
+        json!({ "ids": [c], "cut": false }),
+    );
+    let r = flatcraft_engine::job::build(&s).unwrap();
+    assert_eq!(r.left_out.len(), 2, "{:?}", r.left_out);
+    let hidden = &r.left_out[0];
+    assert_eq!(hidden.kind, LeftOutKind::Hidden);
+    assert_eq!(hidden.id, ObjectId(b));
+    assert_eq!(hidden.name, "b");
+    assert_eq!(
+        r.warnings[hidden.warning],
+        "'b' is hidden and will not be cut."
+    );
+    let skipped = &r.left_out[1];
+    assert_eq!(skipped.kind, LeftOutKind::Skipped);
+    assert_eq!(skipped.id, ObjectId(c));
+    assert_eq!(skipped.name, "c");
+    assert_eq!(
+        r.warnings[skipped.warning],
+        "'c' is skipped and will not be cut."
+    );
+    // The MCP side is unchanged: both are still choice warnings.
+    assert_eq!(r.choice_warnings, 2);
+}
