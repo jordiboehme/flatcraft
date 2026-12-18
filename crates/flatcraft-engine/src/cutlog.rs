@@ -539,8 +539,16 @@ pub fn archive_path(config_dir: &Path, year: i32) -> PathBuf {
 /// `archive-<year>.jsonl` with the year in digits, and anything that is
 /// not a file, is ignored.
 pub fn archive_files(config_dir: &Path) -> Vec<(i32, PathBuf)> {
-    let Ok(dir) = std::fs::read_dir(config_dir.join(ARCHIVE_DIR)) else {
-        return Vec::new();
+    list_archives(config_dir).unwrap_or_default()
+}
+
+/// [`archive_files`], with the error when the folder exists but cannot be
+/// listed. No folder is no error.
+fn list_archives(config_dir: &Path) -> std::io::Result<Vec<(i32, PathBuf)>> {
+    let dir = match std::fs::read_dir(config_dir.join(ARCHIVE_DIR)) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
     };
     let mut files: Vec<(i32, PathBuf)> = dir
         .filter_map(Result::ok)
@@ -556,7 +564,7 @@ pub fn archive_files(config_dir: &Path) -> Vec<(i32, PathBuf)> {
         })
         .collect();
     files.sort();
-    files
+    Ok(files)
 }
 
 /// The year of a text that starts with it in four digits, like the date of
@@ -639,13 +647,23 @@ pub fn read(config_dir: &Path) -> CutLog {
 /// A file that cannot be read gives a diagnostic and the others still
 /// count. Diagnostics name the file, like
 /// `journal/archive-2025.jsonl line 3 was skipped (damaged)`.
+///
+/// The archives are read without the lock: a read during a compaction can
+/// see a half-written last archive line once (a false "damaged"
+/// diagnostic; the entry is not lost, its log copy was read first).
 pub fn read_all(config_dir: &Path) -> CutLog {
     let mut reader = Reader {
         one_per_id: true,
         ..Reader::default()
     };
     let log = read_whole(&path(config_dir));
-    for (year, file) in archive_files(config_dir) {
+    let archives = list_archives(config_dir).unwrap_or_else(|e| {
+        let plain = "The journal folder could not be read, so older jobs are missing.";
+        reader.log.diagnostics.push(format!("{plain} ({e})"));
+        reader.log.plain_diagnostics.push(plain.to_string());
+        Vec::new()
+    });
+    for (year, file) in archives {
         let label = format!("{ARCHIVE_DIR}/archive-{year}.jsonl");
         match read_whole(&file) {
             Ok(Some(t)) => reader.feed(&t, &label),

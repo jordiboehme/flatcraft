@@ -348,3 +348,44 @@ fn an_archived_cut_can_be_rated_from_the_loaded_entry() {
         Some("That job was removed from the journal.")
     );
 }
+
+#[test]
+fn an_unreadable_journal_folder_gives_a_diagnostic() {
+    let d = dirs();
+    let dir = d.config.path();
+    write_log(dir, &[cut_line("c-0001", "2026-12-10T10:00:00Z", VINYL)]);
+    // No folder is no problem.
+    let log = read_all(dir);
+    assert!(log.diagnostics.is_empty() && log.plain_diagnostics.is_empty());
+    // A plain file where the folder should be cannot be listed.
+    std::fs::write(dir.join(cutlog::ARCHIVE_DIR), "x").unwrap();
+    let log = read_all(dir);
+    assert_eq!(ids(&log), ["c-0001"]);
+    assert_eq!(
+        log.plain_diagnostics,
+        ["The journal folder could not be read, so older jobs are missing."]
+    );
+    assert_eq!(log.diagnostics.len(), 1);
+}
+
+#[test]
+fn a_stale_loaded_copy_rates_the_logs_copy() {
+    let d = dirs();
+    let mut s = ready(&d);
+    run(&mut s, "job.send", json!({}));
+    let id = s.cut_log().entries.last().unwrap().id.clone();
+    let mut stale = s.cut_log().get(&id).unwrap().clone();
+    // The loaded copy is out of date: it says the job did not finish.
+    stale.end = Some(cutlog::JobEnd::Stopped);
+    s.record_rating_loaded(&stale, &[answer(0)], "", false)
+        .unwrap();
+    assert_eq!(
+        s.cut_log()
+            .get(&id)
+            .unwrap()
+            .rating
+            .as_ref()
+            .map(|r| r.steps.clone()),
+        Some(vec![(0, CutResult::Worked)])
+    );
+}
