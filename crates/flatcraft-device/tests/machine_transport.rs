@@ -1081,7 +1081,9 @@ fn machine_transport_refuses_an_hpgl_job_before_any_byte() {
     assert!(ctl.progress.is_empty());
 }
 
-/// A 40-byte plain HPGL job.
+/// A 40-byte plain HPGL job, made by hand. The space at its end is the
+/// padding of the plain form: one space is the last byte (hpgl.md
+/// section 5).
 fn hpgl_job() -> CheckedJob {
     let job = CheckedJob::check(EmittedJob {
         bytes: b"IN;PU;PA1000,1000;PD;PA4000,1000;PU0,0; ".to_vec(),
@@ -1132,7 +1134,6 @@ fn an_hpgl_job_goes_out_in_paced_chunks() {
         [Duration::from_millis(10); 2],
         "a pause between writes, none after the last"
     );
-    assert!(Duration::from_millis(10) <= WAIT_SLICE);
     assert!(
         r.calls.lock().unwrap().iter().all(|c| *c == "write"),
         "an HPGL cutter is never read from"
@@ -1230,8 +1231,93 @@ fn a_busy_later_hpgl_write_needs_a_reset_never_an_eject() {
             kind: LinkError::Busy(String::new()),
         }],
     );
-    let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::default()).unwrap_err();
-    assert!(matches!(e, TransportError::NeedsReset(_)), "{e:?}");
+    let mut log = ByteLog::new();
+    let e = send(&mut r, &job, &mut log, &mut Ctl::default()).unwrap_err();
+    assert_eq!(
+        e,
+        TransportError::NeedsReset("The connection to the plotter failed while sending.".into())
+    );
     assert_eq!(r.log.writes().len(), 1, "nothing after the busy write");
+    assert_eq!(r.log.written(), job.bytes[..16]);
+    assert_eq!(
+        outs(&log).concat(),
+        job.bytes[..16],
+        "the busy write sent nothing, so it is not logged"
+    );
     assert_eq!(*r.calls.lock().unwrap(), ["write", "write"]);
+}
+
+#[test]
+fn a_gone_or_partial_hpgl_write_needs_a_reset() {
+    // Also on the very first write: bytes may have left, so the cutter may
+    // hold a part of the job.
+    let job = hpgl_job();
+    for at in [0, 20] {
+        for kind in [LinkError::Gone, LinkError::MaybePartial("cable".into())] {
+            let mut r = hpgl_rig(
+                0x0483,
+                0x5750,
+                Some(SK720T),
+                vec![FakeEvent::FailWriteAfter {
+                    bytes: at,
+                    kind: kind.clone(),
+                }],
+            );
+            let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::default()).unwrap_err();
+            assert!(
+                matches!(e, TransportError::NeedsReset(_)),
+                "{at} {kind:?}: {e:?}"
+            );
+            let writes = if at == 0 { 1 } else { 2 };
+            assert_eq!(
+                r.calls.lock().unwrap().len(),
+                writes,
+                "{at} {kind:?}: nothing after the failed write"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_busy_first_hpgl_write_is_a_plain_refusal() {
+    let job = hpgl_job();
+    let mut r = hpgl_rig(
+        0x0483,
+        0x5750,
+        Some(SK720T),
+        vec![FakeEvent::FailWriteAfter {
+            bytes: 0,
+            kind: LinkError::Busy(String::new()),
+        }],
+    );
+    let mut log = ByteLog::new();
+    let e = send(&mut r, &job, &mut log, &mut Ctl::default()).unwrap_err();
+    assert_eq!(
+        e,
+        TransportError::Refused(LinkError::Busy(String::new()).to_string()),
+        "no byte left: no reset and never an Eject"
+    );
+    assert!(r.log.writes().is_empty());
+    assert!(log.is_empty(), "nothing left, so nothing is logged");
+    assert_eq!(*r.calls.lock().unwrap(), ["write"]);
+}
+
+#[test]
+fn a_stop_during_a_long_hpgl_pause_is_stopped_with_reset() {
+    // A pause longer than one slice: the stop ends it after the first
+    // slice. Checkpoint 1 hands out the first write, 2 the pause, 3 comes
+    // before the second slice.
+    let job = hpgl_job();
+    let pacing = HpglPacing {
+        max_write: 16,
+        pause_ms: 250,
+    };
+    assert!(Duration::from_millis(pacing.pause_ms.into()) > WAIT_SLICE);
+    let mut r = hpgl_rig(0x0483, 0x5750, Some(pacing), vec![]);
+    let mut ctl = Ctl::stop_at(3);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut ctl).unwrap_err();
+    assert_eq!(e, TransportError::Stopped);
+    assert_eq!(*r.pieces.lock().unwrap(), [WAIT_SLICE], "part of the wait");
+    assert_eq!(r.log.writes(), [job.bytes[..16].to_vec()], "nothing more");
+    assert_eq!(ctl.checkpoints, 3, "no checkpoint after the stop");
 }
