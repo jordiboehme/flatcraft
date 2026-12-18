@@ -115,7 +115,9 @@ pub struct Dialog {
     /// Enter answers Cancel, never the primary action, and the primary
     /// button cannot take the keyboard focus: it needs a click. For an
     /// action that must never run by accident (the start check, before a
-    /// knife moves).
+    /// knife moves). An Enter that ends typing in a text field (the field
+    /// had the focus at the start of the frame) is no answer at all.
+    /// Escape still cancels.
     pub safe_default: bool,
     /// Clicks and keys are ignored in this frame: a dialog that opened by
     /// itself a moment ago is not answered by a click or key meant for
@@ -135,6 +137,14 @@ pub struct Dialog {
     /// A marker dot before the title, in this colour: a step's pause card
     /// shows the step's colour. The title stays in the text colour.
     pub title_marker: Option<egui::Color32>,
+}
+
+/// The layer of the dialog `id` (see [`Dialog::id`]).
+pub fn layer_of(id: &'static str) -> egui::LayerId {
+    egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique(("flatcraft-dialog", id)),
+    )
 }
 
 /// The card of Cancel when the dialog says nothing else.
@@ -286,6 +296,11 @@ impl Dialog {
         t: &Tokens,
         content: impl FnOnce(&mut Ui) -> Option<String>,
     ) -> Option<Answer> {
+        // A text field that had the keyboard at the start of this frame
+        // takes an Enter for itself: it ends the typing (see
+        // [`Dialog::safe_default`]). Read before the field draws, which
+        // gives up the focus on Enter.
+        let typing = ctx.text_edit_focused();
         // Keys count only once every key that was down when this question
         // appeared is up again: a key still held (or repeating) from the
         // answer before never answers this one.
@@ -326,7 +341,7 @@ impl Dialog {
             .stroke(egui::Stroke::new(1.0, t.border))
             .corner_radius(t.ribbon_radius * 3)
             .inner_margin(0);
-        let modal = egui::Modal::new(egui::Id::unique(("flatcraft-dialog", self.id)))
+        let modal = egui::Modal::new(layer_of(self.id).id)
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_width(WIDTH);
@@ -562,6 +577,10 @@ impl Dialog {
             return Some(Answer::Cancel);
         }
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+        if enter && self.safe_default && typing {
+            // The Enter that ends typing in a field is no answer here.
+            return None;
+        }
         if enter {
             return match &self.primary {
                 _ if self.safe_default => Some(Answer::Cancel),

@@ -91,7 +91,11 @@ fn usb_session(
     let profiles = flatcraft_device::ProfileStore::load(&dir.path().join("profiles")).unwrap();
     let s = Session::with_finder(
         profiles,
-        flatcraft_engine::prefs::Preferences::default(),
+        // These tests send unsaved designs; `tests/save_offer.rs` has the offer.
+        flatcraft_engine::prefs::Preferences {
+            offer_save: false,
+            ..flatcraft_engine::prefs::Preferences::default()
+        },
         true,
         dir.path().to_path_buf(),
         Arc::clone(bus) as Arc<dyn Finder>,

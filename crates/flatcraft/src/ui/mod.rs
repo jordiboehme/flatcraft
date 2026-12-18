@@ -4777,6 +4777,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // One wait budget for the whole frame (long commands and the plan).
     app.frame_deadline = Some(Instant::now() + long::LONG_WAIT);
     app.pump_long();
+    // A save the start check ran off the UI thread: the job starts now.
+    app.pump_saves(&ctx);
     app.pump_clipboard();
     app.pump_sends(&ctx);
     app.pump_simulator_sends();
@@ -5278,6 +5280,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // question or "How did it go?" stays above the notices.
     if journal_on_top(&app.ui) && !app.ui.toasts.is_empty() {
         toasts::bring_to_front(&ctx);
+    } else if app.ui.start_check.open.is_some() && !app.ui.toasts.is_empty() {
+        // A notice that shows up while the start check is open (the
+        // "Saved" of a save) rises by itself: the check goes back above it.
+        ctx.move_to_top(dialog::layer_of(start_check::DIALOG_ID));
     }
     // Repaint often only while a countdown ring moves; otherwise when the
     // next toast expires.

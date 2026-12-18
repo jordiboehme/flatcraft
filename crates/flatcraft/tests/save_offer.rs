@@ -11,15 +11,20 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{app_mut, harness, import_square, session, wait_for_long};
+use common::{
+    AppHarness, FakePicker, RunPlan, app, app_mut, harness, harness_with, import_square, session,
+    wait_for_long,
+};
 use egui::Key;
-use egui::accesskit::Toggled;
+use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use flatcraft::ui::Action;
 use flatcraft::ui::save_offer::{self, *};
+use flatcraft::ui::start_check;
 use flatcraft::ui::theme::Tokens;
+use flatcraft::ui::{Action, FlatCraftApp, Workspace};
 use flatcraft_device::PresetInfo;
+use flatcraft_engine::cutlog::{self, CutEntry};
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{CheckReason, JobState};
 use flatcraft_engine::machines::Machines;
@@ -28,7 +33,14 @@ use flatcraft_engine::save_offer::{NO_NAME, SaveTarget};
 use flatcraft_engine::session::{Origin, SaveWriteHook};
 use flatcraft_mcp::SharedSession;
 use jiff::civil::date;
-use serde_json::json;
+use serde_json::{Value, json};
+
+fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
+    s.lock()
+        .unwrap()
+        .execute(cmd, params, Origin::User)
+        .unwrap()
+}
 
 #[test]
 fn saving_a_project_remembers_its_folder() {
@@ -432,4 +444,699 @@ fn the_saver_answers_off_the_ui_thread() {
         Some(want),
         "the path is noted on the job"
     );
+}
+
+// ------------------------------------------------- the area in the start check
+
+/// Switches the save offer on, with `folder` as the last save folder.
+/// Written through the preferences file, as the Settings window does.
+fn offer_on(s: &SharedSession, folder: Option<&Path>) {
+    s.lock()
+        .unwrap()
+        .update_prefs(|p| {
+            p.offer_save = true;
+            p.last_save_folder = folder.map(Path::to_path_buf);
+        })
+        .unwrap();
+}
+
+/// The window's clock, moved by hand.
+type Clock = Arc<Mutex<Instant>>;
+
+/// Moves the window's clock past the quiet moment of a check that opened
+/// by itself.
+fn past_quiet(h: &mut AppHarness, clock: &Clock) {
+    *clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
+    h.run_plan();
+}
+
+/// Steps frames until `done` holds; fails after 10 s. Never waits for the
+/// window to settle, so it also runs while a save is held.
+fn step_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> bool) {
+    let start = Instant::now();
+    while !done(h) {
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The person's send of the active document to the test machine.
+fn send(s: &SharedSession) -> JobId {
+    let r = s
+        .lock()
+        .unwrap()
+        .execute("job.send", json!({}), Origin::User)
+        .unwrap();
+    JobId(r["job_id"].as_u64().unwrap())
+}
+
+/// A window on Cut whose start check opened by itself and is past its
+/// quiet moment. `setup` adjusts the app first.
+fn window(
+    dir: &tempfile::TempDir,
+    s: &SharedSession,
+    setup: impl FnOnce(FlatCraftApp) -> FlatCraftApp,
+) -> AppHarness {
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let c = clock.clone();
+    let mut h = harness_with(dir, s.clone(), move |a| {
+        setup(a.with_clock(move || *c.lock().unwrap()))
+    });
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    step_until(&mut h, "the start check", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    past_quiet(&mut h, &clock);
+    h
+}
+
+fn state(s: &SharedSession, id: JobId) -> JobState {
+    s.lock().unwrap().jobs.get(id).unwrap().state
+}
+
+fn is_waiting(s: &SharedSession, id: JobId) -> bool {
+    matches!(state(s, id), JobState::Waiting(c) if c.reason == CheckReason::Start)
+}
+
+fn start(h: &mut AppHarness) {
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
+    h.step();
+}
+
+fn until_done(h: &mut AppHarness, s: &SharedSession, id: JobId) {
+    step_until(h, "the job is done", |_| state(s, id) == JobState::Done);
+}
+
+/// The one entry of the cut log.
+fn entry(dir: &tempfile::TempDir) -> CutEntry {
+    let log = cutlog::read(dir.path());
+    assert_eq!(log.entries.len(), 1, "{:#?}", log.entries);
+    log.entries[0].clone()
+}
+
+fn check_open(h: &AppHarness) -> bool {
+    app(h).ui.start_check.open.is_some()
+}
+
+/// Not now, then the message's button opens the check again.
+fn not_now_and_back(h: &mut AppHarness) {
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert!(!check_open(h));
+    open_again(h);
+}
+
+fn open_again(h: &mut AppHarness) {
+    h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
+        .click();
+    h.run_plan();
+    assert!(check_open(h));
+}
+
+fn shows(h: &AppHarness, text: &str) -> bool {
+    h.query_by_label(text).is_some()
+}
+
+fn saved_toast(h: &AppHarness) -> bool {
+    app(h).ui.toasts.iter().any(|t| t.text == "Saved")
+}
+
+/// True when hovering `label` shows a card with `text`, stepping frames
+/// only (a spinner never lets the window settle).
+fn card_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    h.input_mut()
+        .events
+        .push(egui::Event::PointerMoved(egui::pos2(1.0, 1.0)));
+    for _ in 0..4 {
+        h.step();
+    }
+    let before = h.query_all_by_label_contains(text).count();
+    h.query_all_by_label(label)
+        .next()
+        .unwrap_or_else(|| panic!("no {label}"))
+        .hover();
+    for _ in 0..12 {
+        h.step();
+    }
+    h.query_all_by_label_contains(text).count() > before
+}
+
+fn start_disabled(h: &AppHarness) -> bool {
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .accesskit_node()
+        .is_disabled()
+}
+
+/// A write hook that holds the first write until the returned sender is
+/// used (or dropped, or 10 s pass).
+fn hold_write(s: &SharedSession) -> std::sync::mpsc::Sender<()> {
+    let (go, go_rx) = channel::<()>();
+    let once = Mutex::new(Some(go_rx));
+    s.lock().unwrap().save_write_hook = Some(SaveWriteHook(Arc::new(move |_: &Path| {
+        if let Some(go_rx) = once.lock().unwrap().take() {
+            let _ = go_rx.recv_timeout(Duration::from_secs(10));
+        }
+    })));
+    go
+}
+
+/// Imports a square from a file in `dir`: a linked source, which a first
+/// save moves (a new revision).
+fn import_linked(s: &SharedSession, dir: &Path) {
+    let svg = dir.join("linked.svg");
+    std::fs::write(&svg, common::SQUARE_SVG).unwrap();
+    s.lock()
+        .unwrap()
+        .execute("object.import", json!({ "path": svg }), Origin::User)
+        .unwrap();
+}
+
+fn flatcraft_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            out.extend(flatcraft_files(&p));
+        } else if p.extension().is_some_and(|x| x == "flatcraft") {
+            out.push(p);
+        }
+    }
+    out
+}
+
+#[test]
+fn start_saves_first_then_cuts() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    test_machine(&s);
+    offer_on(&s, Some(&projects));
+    let id = send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    assert_eq!(
+        h.get_by_label(TICK_KNIFE).accesskit_node().toggled(),
+        Some(Toggled::True)
+    );
+    start(&mut h);
+    until_done(&mut h, &s, id);
+    h.run_plan();
+    let file = projects.join("Untitled 1.flatcraft");
+    assert!(file.is_file());
+    let doc_id = s.lock().unwrap().doc().id();
+    assert_eq!(app(&h).doc_name(doc_id), "Untitled 1");
+    assert!(!s.lock().unwrap().doc().dirty, "no dirty dot");
+    assert_eq!(entry(&dir).path, Some(file));
+    assert!(saved_toast(&h));
+}
+
+#[test]
+fn save_as_new_file_switches_the_tab_to_the_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    let card = dir.path().join("Card.flatcraft");
+    run(&s, "project.save", json!({ "path": card }));
+    import_square(&s);
+    let bytes = std::fs::read(&card).unwrap();
+    offer_on(&s, None);
+    let id = send(&s);
+    // 2026-12-18 12:00 UTC.
+    let now = std::time::UNIX_EPOCH + Duration::from_secs(1_797_552_000 + 12 * 3600);
+    let mut h = window(&dir, &s, move |a| a.with_wall_clock(move || now));
+    h.get_by_label(SAVE_COPY).click();
+    h.run_plan();
+    start(&mut h);
+    until_done(&mut h, &s, id);
+    h.run_plan();
+    let day = today(now, &jiff::tz::TimeZone::system());
+    let name = flatcraft_engine::save_offer::copy_name("Card", day);
+    let doc_id = s.lock().unwrap().doc().id();
+    assert_eq!(app(&h).doc_name(doc_id), name);
+    assert_eq!(std::fs::read(&card).unwrap(), bytes, "the old file is kept");
+    let copy = dir.path().join(format!("{name}.flatcraft"));
+    assert!(copy.is_file());
+    assert_eq!(entry(&dir).path, Some(copy));
+}
+
+#[test]
+fn a_failed_save_keeps_the_check_open_and_dont_save_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    let sub = dir.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    run(
+        &s,
+        "project.save",
+        json!({ "path": sub.join("Card.flatcraft") }),
+    );
+    import_square(&s);
+    std::fs::remove_dir_all(&sub).unwrap();
+    offer_on(&s, None);
+    let id = send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    start(&mut h);
+    step_until(&mut h, "the save ends", |h| !app(h).saver.busy());
+    h.run_plan();
+    assert!(check_open(&h));
+    let error = app(&h)
+        .ui
+        .start_check
+        .open
+        .as_ref()
+        .unwrap()
+        .offer
+        .as_ref()
+        .unwrap()
+        .error
+        .clone();
+    let error = error.expect("the area says why");
+    assert!(error.starts_with("Could not save the design:"), "{error}");
+    assert!(error.ends_with(WAY_OUT_KNIFE_CHANGES), "{error}");
+    assert!(shows(&h, &error));
+    assert!(is_waiting(&s, id));
+    h.get_by_label(DONT_SAVE).click();
+    h.run_plan();
+    start(&mut h);
+    until_done(&mut h, &s, id);
+    assert!(entry(&dir).unsaved_changes);
+}
+
+#[test]
+fn a_slow_save_keeps_the_window_alive_and_starts_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    test_machine(&s);
+    offer_on(&s, Some(&projects));
+    let id = send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    let go = hold_write(&s);
+    start(&mut h);
+    // Collected while the write is held, asserted after it is let go.
+    for _ in 0..20 {
+        h.step();
+    }
+    let open = check_open(&h);
+    let saving = shows(&h, SAVING);
+    let waits = is_waiting(&s, id);
+    let card = card_says(&mut h, "Start cutting", SAVING_WHY);
+    let disabled = start_disabled(&h);
+    go.send(()).unwrap();
+    assert!(open, "the check stays open while the file is written");
+    assert!(saving, "it says so");
+    assert!(waits, "nothing started yet");
+    assert!(card, "the start button says why it waits");
+    assert!(disabled, "the start button waits");
+    until_done(&mut h, &s, id);
+    assert!(projects.join("Untitled 1.flatcraft").is_file());
+}
+
+#[test]
+fn not_now_while_saving_starts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_linked(&s, dir.path());
+    test_machine(&s);
+    offer_on(&s, Some(&projects));
+    let id = send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    let go = hold_write(&s);
+    start(&mut h);
+    for _ in 0..5 {
+        h.step();
+    }
+    let not_now = h
+        .query_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .is_some();
+    h.key_press(Key::Escape);
+    for _ in 0..5 {
+        h.step();
+    }
+    let closed = !check_open(&h);
+    go.send(()).unwrap();
+    assert!(not_now, "Not now is there while saving");
+    assert!(closed, "Escape is Not now while saving");
+    step_until(&mut h, "the save ends", |h| !app(h).saver.busy());
+    h.run_plan();
+    for _ in 0..5 {
+        h.step();
+    }
+    assert!(is_waiting(&s, id), "nothing started");
+    let file = projects.join("Untitled 1.flatcraft");
+    assert!(file.is_file());
+    open_again(&mut h);
+    assert!(!shows(&h, TICK_KNIFE));
+    assert!(!shows(&h, CHANGES));
+    assert!(!shows(&h, CHANGED_HEADING));
+    start(&mut h);
+    until_done(&mut h, &s, id);
+    assert_eq!(entry(&dir).path, Some(file));
+}
+
+#[test]
+fn enter_in_the_name_field_keeps_the_check_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    offer_on(&s, Some(dir.path()));
+    let id = send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    h.get_by_label(NAME).focus();
+    h.run_plan();
+    h.key_press(Key::End);
+    h.run_plan();
+    h.get_by_label(NAME).type_text(" card");
+    h.run_plan();
+    h.key_press(Key::Enter);
+    h.run_plan();
+    assert!(check_open(&h), "Enter that ends typing is no answer");
+    assert_eq!(
+        h.get_by_label(NAME).accesskit_node().value().as_deref(),
+        Some("Untitled 1 card")
+    );
+    h.key_press(Key::Enter);
+    h.run_plan();
+    assert!(!check_open(&h), "Enter is Not now");
+    assert!(is_waiting(&s, id));
+}
+
+#[test]
+fn no_folder_dims_start_with_a_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    test_machine(&s);
+    offer_on(&s, None);
+    let _id = send(&s);
+    let picker = FakePicker::answering([projects.clone()]);
+    let p = picker.clone();
+    let mut h = window(&dir, &s, move |a| a.with_file_picker(p));
+    assert!(start_disabled(&h));
+    assert!(card_says(&mut h, "Start cutting", NO_FOLDER_KNIFE));
+    h.run_plan();
+    h.get_by_label(PICK_FOLDER).click();
+    h.run_plan();
+    assert_eq!(*picker.kinds.lock().unwrap(), vec!["pick_folder"]);
+    assert_eq!(picker.requests.lock().unwrap()[0].title, PICKER_TITLE);
+    assert!(!start_disabled(&h));
+    assert!(shows(&h, &projects.display().to_string()));
+    // Cancel keeps the folder.
+    h.get_by_label(PICK_FOLDER).click();
+    h.run_plan();
+    assert!(!start_disabled(&h));
+    assert!(shows(&h, &projects.display().to_string()));
+}
+
+#[test]
+fn an_agents_job_has_no_save_area() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    offer_on(&s, Some(dir.path()));
+    let r = flatcraft_engine::unlocked::execute(&s, "job.send", json!({}), Origin::Agent).unwrap();
+    let id = JobId(r["job_id"].as_u64().unwrap());
+    let mut h = window(&dir, &s, |a| a);
+    assert!(!shows(&h, TICK_KNIFE));
+    start(&mut h);
+    until_done(&mut h, &s, id);
+    assert!(flatcraft_files(dir.path()).is_empty());
+}
+
+#[test]
+fn no_save_area_between_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    {
+        let mut g = s.lock().unwrap();
+        let job = &mut g.doc_mut().document.job;
+        let material = job.primary().material_id.clone();
+        let step = flatcraft_core::document::Step::new(
+            flatcraft_core::document::StepId(2),
+            "Draw",
+            material,
+        );
+        job.steps.push(step);
+        common::square_in_step(&mut g, 2);
+    }
+    offer_on(&s, Some(dir.path()));
+    let id = send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    assert!(shows(&h, TICK_KNIFE), "the first step offers to save");
+    start(&mut h);
+    step_until(&mut h, "the check of step 2", |h| {
+        app(h)
+            .ui
+            .start_check
+            .open
+            .as_ref()
+            .is_some_and(|o| o.check.reason == CheckReason::NextStep)
+    });
+    h.run_plan();
+    assert!(!shows(&h, TICK_KNIFE));
+    assert!(!shows(&h, CHANGES));
+    s.lock().unwrap().jobs.stop(id);
+}
+
+#[test]
+fn the_preference_off_hides_the_area() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    let id = send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    assert!(!shows(&h, TICK_KNIFE));
+    start(&mut h);
+    until_done(&mut h, &s, id);
+    assert!(flatcraft_files(dir.path()).is_empty());
+}
+
+#[test]
+fn a_design_saved_meanwhile_logs_its_file_with_the_offer_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    let id = send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    h.key_press(Key::Escape);
+    h.run_plan();
+    let doc_id = s.lock().unwrap().doc().id();
+    let path = dir.path().join("Card.flatcraft");
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(
+        &ctx,
+        vec![Action::SaveTo {
+            doc_id,
+            path: path.clone(),
+        }],
+    );
+    h.run_plan();
+    open_again(&mut h);
+    start(&mut h);
+    until_done(&mut h, &s, id);
+    let e = entry(&dir);
+    assert_eq!(e.path, Some(path));
+    assert!(!e.unsaved_changes);
+}
+
+#[test]
+fn an_edit_after_send_shows_the_changed_note() {
+    // No file at the click.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    offer_on(&s, Some(dir.path()));
+    let id = send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    h.key_press(Key::Escape);
+    h.run_plan();
+    import_square(&s);
+    open_again(&mut h);
+    assert!(shows(&h, CHANGED_HEADING));
+    assert!(!shows(&h, TICK_KNIFE));
+    assert!(!shows(&h, SAVE_CHANGES));
+    start(&mut h);
+    until_done(&mut h, &s, id);
+    assert!(flatcraft_files(dir.path()).is_empty());
+
+    // A file with changes at the click.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    run(
+        &s,
+        "project.save",
+        json!({ "path": dir.path().join("Card.flatcraft") }),
+    );
+    import_square(&s);
+    offer_on(&s, None);
+    let id = send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    assert!(shows(&h, CHANGES));
+    not_now_and_back(&mut h);
+    h.key_press(Key::Escape);
+    h.run_plan();
+    import_square(&s);
+    open_again(&mut h);
+    assert!(shows(&h, CHANGED_HEADING));
+    assert!(!shows(&h, SAVE_CHANGES));
+    start(&mut h);
+    until_done(&mut h, &s, id);
+    assert!(entry(&dir).unsaved_changes);
+}
+
+#[test]
+fn a_design_saved_meanwhile_shows_no_area_and_logs_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_linked(&s, dir.path());
+    test_machine(&s);
+    offer_on(&s, Some(dir.path()));
+    let id = send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    assert!(shows(&h, TICK_KNIFE));
+    h.key_press(Key::Escape);
+    h.run_plan();
+    let doc_id = s.lock().unwrap().doc().id();
+    let path = dir.path().join("Card.flatcraft");
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(
+        &ctx,
+        vec![Action::SaveTo {
+            doc_id,
+            path: path.clone(),
+        }],
+    );
+    h.run_plan();
+    open_again(&mut h);
+    assert!(!shows(&h, TICK_KNIFE));
+    assert!(!shows(&h, CHANGES));
+    assert!(!shows(&h, CHANGED_HEADING));
+    start(&mut h);
+    until_done(&mut h, &s, id);
+    let e = entry(&dir);
+    assert_eq!(e.path, Some(path));
+    assert!(!e.unsaved_changes);
+}
+
+/// Over the Journal (it counts as a dialog, and notices rise above it
+/// only while no other dialog stands over it): the folder picker opens
+/// from the area, a check opened again while its save runs waits for it,
+/// and the "Saved" notice never covers the check.
+#[test]
+fn the_save_area_works_over_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    test_machine(&s);
+    offer_on(&s, None);
+    let id = send(&s);
+    let picker = FakePicker::answering([projects.clone()]);
+    let p = picker.clone();
+    let mut h = window(&dir, &s, move |a| a.with_file_picker(p));
+    h.key_press(Key::Escape);
+    h.run_plan();
+    app_mut(&mut h).ui.journal.show();
+    h.run_plan();
+    app_mut(&mut h).ui.start_check.ask(id);
+    step_until(&mut h, "the check opens over the journal", check_open);
+    h.run_plan();
+    h.get_by_label(PICK_FOLDER).click();
+    h.run_plan();
+    assert_eq!(*picker.kinds.lock().unwrap(), vec!["pick_folder"]);
+    assert!(!start_disabled(&h));
+    let go = hold_write(&s);
+    start(&mut h);
+    for _ in 0..5 {
+        h.step();
+    }
+    h.key_press(Key::Escape);
+    for _ in 0..5 {
+        h.step();
+    }
+    app_mut(&mut h).ui.start_check.ask(id);
+    for _ in 0..5 {
+        h.step();
+    }
+    // Opened again while its save runs: Start waits for it.
+    let open = check_open(&h);
+    let held = start_disabled(&h);
+    let card = card_says(&mut h, "Start cutting", SAVING_WHY);
+    go.send(()).unwrap();
+    assert!(open, "the check opens again");
+    assert!(held, "Start waits for the save");
+    assert!(card, "and says why");
+    step_until(&mut h, "the save ends", |h| !app(h).saver.busy());
+    h.run_plan();
+    assert!(check_open(&h), "the save never starts a check opened again");
+    assert!(is_waiting(&s, id));
+    assert!(saved_toast(&h));
+    // The notice lies under the check's backdrop.
+    let at = h.get_by_label("Saved").rect().center();
+    let top = h.ctx.layer_id_at(at).expect("a layer there");
+    assert_ne!(
+        top.id,
+        egui::Id::unique("flatcraft-toasts"),
+        "the notices cover the start check"
+    );
+    // It offers nothing now: the file is noted on the job.
+    assert!(!shows(&h, TICK_KNIFE));
+    assert!(!start_disabled(&h));
+    start(&mut h);
+    until_done(&mut h, &s, id);
+    assert_eq!(
+        entry(&dir).path,
+        Some(projects.join("Untitled 1.flatcraft"))
+    );
+}
+
+/// Another dialog that opens while the save runs (Settings, say) does not
+/// push the check aside: the job still starts once the file is written.
+#[test]
+fn a_saving_check_never_steps_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    test_machine(&s);
+    offer_on(&s, Some(&projects));
+    let id = send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    let go = hold_write(&s);
+    start(&mut h);
+    for _ in 0..3 {
+        h.step();
+    }
+    app_mut(&mut h).ui.show_settings = true;
+    for _ in 0..5 {
+        h.step();
+    }
+    let open = check_open(&h);
+    go.send(()).unwrap();
+    assert!(open, "the saving check stays");
+    until_done(&mut h, &s, id);
 }

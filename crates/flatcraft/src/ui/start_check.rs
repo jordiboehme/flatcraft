@@ -19,9 +19,20 @@
 //! No "Queued." message is shown for a job that goes straight to its
 //! check.
 //!
+//! The check of a job's first step (a start, or after a failure) also
+//! offers to save the person's design first ([`super::save_offer`]): a
+//! design without a file gets a tick box, a name and a folder, one with
+//! unsaved changes gets three choices, and one that changed after Send a
+//! note. The save runs on the [`super::save_offer::Saver`]; the check
+//! stays open meanwhile and the job starts once the file is written
+//! ([`super::FlatCraftApp::pump_saves`]). "Not now" stays available, and
+//! then nothing starts. An Enter that ends typing in the name field is no
+//! answer.
+//!
 //! The runner is only called with the session lock released.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::{RichText, Ui};
@@ -29,13 +40,19 @@ use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::JobRunner;
 use flatcraft_engine::jobs::runner::OTHER_CHECK;
 use flatcraft_engine::jobs::state::{Change, Check, CheckReason, JobState, ToolLine};
+use flatcraft_engine::save_offer::{JobOffer, job_offer};
 use flatcraft_engine::session::CommandError;
 use flatcraft_engine::session::Origin;
 
 use super::dialog::{Answer, Dialog, Kind};
+use super::files::FileRequest;
 use super::groups::card;
 use super::inspector::blocks::{Tone, tone_card};
 use super::metrics;
+use super::save_offer::{
+    After, OfferState, PICKER_TITLE, SAVE_BUSY, SAVING_WHY, SaveWork, Saved, WAY_OUT_KNIFE_CHANGES,
+    WAY_OUT_KNIFE_NEW, Where, changed_note, save_failed, today,
+};
 use super::settings::set_name;
 use super::theme::Tokens;
 use super::toasts::{Toast, ToastAction};
@@ -80,6 +97,9 @@ pub const TICK_HINT: &str = "Tick it once this is right on your machine. Ticking
 /// The line under the test machine's name: it moves nothing and is
 /// always ready.
 pub const TEST_MACHINE_LINE: &str = "Test machine, ready";
+
+/// The start check's [`Dialog::id`].
+pub const DIALOG_ID: &str = "start-check";
 
 /// How long a check that opened by itself ignores clicks and keys: a
 /// click or key meant for something else never answers it.
@@ -226,10 +246,29 @@ pub struct StartCheck {
     /// When it opened by itself (not from a button), by the window's
     /// clock: it ignores clicks and keys for [`QUIET`] from then.
     pub opened_by_itself: Option<std::time::Instant>,
+    /// The save area: the person's design has no file or unsaved changes
+    /// (only at the check of the first step, with "Offer to save" on).
+    pub offer: Option<OfferState>,
+    /// The design changed after Send: a note says it goes without saving.
+    pub changed: bool,
+    /// The design was saved meanwhile exactly as clicked: Start notes
+    /// this file on the job (with "Offer to save" on or off).
+    pub adopt: Option<PathBuf>,
+    /// A save of this job runs ([`JobRunner::is_saving`]), from a check
+    /// the person closed with "Not now": Start waits for it.
+    pub job_saving: bool,
+    /// The window's one [`super::save_offer::Saver`] is busy with a save
+    /// that is not this check's: Start waits when it would save too.
+    pub saver_busy: bool,
     /// The job's thumbnail (PNG): the mat with the sheet and the shapes.
     drawing: Option<Arc<Vec<u8>>>,
     texture: Option<egui::TextureHandle>,
 }
+
+/// What the start check of a job offers about saving its design: the
+/// area, the "changed after Send" note, and a file saved meanwhile (see
+/// [`super::FlatCraftApp::job_offer_state`]).
+pub type OfferOf = (Option<OfferState>, bool, Option<PathBuf>);
 
 impl std::fmt::Debug for StartCheck {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -249,11 +288,35 @@ impl StartCheck {
             colour: None,
             ticked: [false; 4],
             opened_by_itself: None,
+            offer: None,
+            changed: false,
+            adopt: None,
+            job_saving: false,
+            saver_busy: false,
             drawing: drawing.filter(|d| !d.is_empty()),
             texture: None,
         }
     }
 
+    /// With what the check offers about saving (see [`OfferOf`]).
+    pub fn with_offer(mut self, (offer, changed, adopt): OfferOf) -> Self {
+        self.offer = offer;
+        self.changed = changed;
+        self.adopt = adopt;
+        self
+    }
+
+    /// True while this check's own save runs.
+    pub fn saving(&self) -> bool {
+        self.offer.as_ref().is_some_and(|o| o.saving)
+    }
+
+    /// Why the start button waits for a save (a save of this job, the
+    /// area's own reason, then a save of another design), read after the
+    /// area drew in this frame.
+    pub fn save_hold(&self) -> Option<&'static str> {
+        save_hold(self.offer.as_ref(), self.job_saving, self.saver_busy)
+    }
     /// A dot of the step colour `colour` before the head (see
     /// [`StartCheck::colour`]).
     pub fn with_colour(mut self, colour: Option<u8>) -> Self {
@@ -293,6 +356,23 @@ impl StartCheck {
         }
         self.texture.clone()
     }
+}
+
+/// See [`StartCheck::save_hold`]. Another design's save holds Start back
+/// only when this check would save too: without a save, Start works.
+fn save_hold(
+    offer: Option<&OfferState>,
+    job_saving: bool,
+    saver_busy: bool,
+) -> Option<&'static str> {
+    // This job's save first: whatever the area says, it waits for that.
+    job_saving
+        .then_some(SAVING_WHY)
+        .or_else(|| offer.and_then(|o| o.blocked(Where::Knife)))
+        .or_else(|| {
+            let saves = offer.is_some_and(|o| !o.saving && o.target().is_some());
+            (saver_busy && saves).then_some(SAVE_BUSY)
+        })
 }
 
 /// The start checks of the window: the open one, and the ones the person
@@ -374,7 +454,7 @@ pub fn show(
     let head = open
         .colour
         .and_then(|i| t.step_colours.get(usize::from(i)).copied());
-    let mut dialog = Dialog::new("start-check", Kind::Warning, title(&c))
+    let mut dialog = Dialog::new(DIALOG_ID, Kind::Warning, title(&c))
         .title_marker(head)
         .about(open.job.0.wrapping_mul(1024) + c.step_index as u64)
         .primary(start_label(&c))
@@ -396,7 +476,18 @@ pub fn show(
     }
     let texture = open.texture(ctx);
     let ticked = &mut open.ticked;
-    dialog.show(ctx, t, |ui| {
+    let offer = &mut open.offer;
+    let changed = open.changed;
+    let (job_saving, saver_busy) = (open.job_saving, open.saver_busy);
+    dialog.show_with(ctx, t, |ui| {
+        // What happens to the design first: above everything else.
+        if let Some(offer) = offer.as_mut() {
+            ui.add_space(metrics::SPACE_8);
+            super::save_offer::area(ui, t, offer, Where::Knife);
+        } else if changed {
+            ui.add_space(metrics::SPACE_8);
+            changed_note(ui, t);
+        }
         if !c.hand_actions.is_empty() {
             ui.add_space(metrics::SPACE_8);
             tone_card(
@@ -504,13 +595,17 @@ pub fn show(
             )
             .wrap(),
         );
+        // After the area drew: a tick or a name typed in this frame counts.
+        let hold = save_hold(offer.as_ref(), job_saving, saver_busy);
+        c.blocked.clone().or(hold.map(str::to_string))
     })
 }
 
-/// The start check `c` of job `id`, with the job's drawing and, between
-/// steps, the colour of the step it is about (a run of the force ladder
-/// has the colour of the step that holds the pattern).
-fn check_of(runner: &JobRunner, id: JobId, c: Check) -> StartCheck {
+/// The start check `c` of job `id`, with the job's drawing, what it
+/// offers about saving (`offer`, see [`OfferOf`]) and, between steps, the
+/// colour of the step it is about (a run of the force ladder has the
+/// colour of the step that holds the pattern).
+fn check_of(runner: &JobRunner, id: JobId, c: Check, offer: OfferOf) -> StartCheck {
     let frozen = runner.frozen(id);
     let drawing = frozen.as_ref().map(|j| Arc::clone(&j.thumbnail));
     let colour = frozen
@@ -518,7 +613,9 @@ fn check_of(runner: &JobRunner, id: JobId, c: Check) -> StartCheck {
         .filter(|_| c.reason == CheckReason::NextStep)
         .and_then(|j| j.steps.get(c.step_index))
         .map(|s| s.step.colour.0);
-    StartCheck::new(id, c, drawing).with_colour(colour)
+    StartCheck::new(id, c, drawing)
+        .with_colour(colour)
+        .with_offer(offer)
 }
 
 impl super::FlatCraftApp {
@@ -572,11 +669,67 @@ impl super::FlatCraftApp {
         reaching.first().map(|o| needs_reset_of(&o.name))
     }
 
+    /// What the start check `c` of job `id` offers about saving the
+    /// person's design (see [`OfferOf`]): nothing but at the check of the
+    /// first step (a start, or after a failure). The area and the
+    /// "changed after Send" note need "Offer to save"; a design saved
+    /// meanwhile exactly as clicked is noted on the job with it on or off.
+    /// Never call it while holding the session lock.
+    pub fn job_offer_state(&self, id: JobId, c: &Check) -> OfferOf {
+        let nothing = (None, false, None);
+        let first = c.step_index == 0
+            && matches!(c.reason, CheckReason::Start | CheckReason::AfterFailure(_));
+        if !first {
+            return nothing;
+        }
+        let (offer, on, last, doc_id) = {
+            let s = super::lock(&self.session);
+            // Lock order: the session, then the runner.
+            let runner = Arc::clone(&s.jobs);
+            let Some(job) = runner.frozen(id) else {
+                return nothing;
+            };
+            let doc_id = job.at_click.map(|at| at.doc_id);
+            let live = doc_id.and_then(|d| s.doc_index(d).ok()).map(|i| &s.docs[i]);
+            let offer = job_offer(&job, runner.saved_path(id).as_deref(), live);
+            (
+                offer,
+                s.prefs.offer_save,
+                s.prefs.last_save_folder.clone(),
+                doc_id,
+            )
+        };
+        match offer {
+            JobOffer::Adopt(path) => (None, false, Some(path)),
+            _ if !on => nothing,
+            JobOffer::NoFile => {
+                let name = doc_id.map(|d| self.doc_name(d)).unwrap_or_default();
+                let folder = last.filter(|f| f.is_dir());
+                (Some(OfferState::no_file(name, folder)), false, None)
+            }
+            JobOffer::Changes(path) => {
+                let day = today((self.wall_clock)(), &jiff::tz::TimeZone::system());
+                (Some(OfferState::changes(path, day)), false, None)
+            }
+            JobOffer::Changed => (None, true, None),
+            JobOffer::None => nothing,
+        }
+    }
+
+    /// The start check `c` of job `id`, as [`check_of`] builds it, with
+    /// what it offers about saving.
+    fn build_check(&self, runner: &JobRunner, id: JobId, c: Check) -> StartCheck {
+        let offer = self.job_offer_state(id, &c);
+        check_of(runner, id, c, offer)
+    }
+
     /// Opens the start check of the first job that waits at one, keeps
     /// the open one current, and drops it when its job no longer waits.
     /// One dialog at a time: while another dialog is open, the open check
     /// steps aside (the job keeps waiting) and comes back after it, and no
-    /// new check opens. Never call it while holding the session lock.
+    /// new check opens. A check whose save runs never steps aside: it
+    /// stays while its job waits at it, so the job starts once the file is
+    /// written. Never call it while holding the session lock.
     pub(crate) fn pump_start_checks(&mut self, ctx: &egui::Context) {
         let (runner, has_ui) = {
             let s = super::lock(&self.session);
@@ -588,6 +741,7 @@ impl super::FlatCraftApp {
         }
         let revision = runner.revision();
         let sc = &mut self.ui.start_check;
+        let mut rebuild = None;
         if sc.scanned != Some(revision) {
             sc.scanned = Some(revision);
             sc.waits = runner
@@ -601,15 +755,12 @@ impl super::FlatCraftApp {
             let keys: HashSet<Key> = sc.waits.iter().map(|(id, c)| key(*id, c)).collect();
             sc.dismissed.retain(|k| keys.contains(k));
             // The open check follows its job: gone when it no longer
-            // waits, new when it waits at another check.
+            // waits, new when it waits at another check. The same check
+            // keeps what the person picked in its save area.
             if let Some(open) = &sc.open {
                 match sc.waits.iter().find(|(id, _)| *id == open.job) {
                     Some((_, c)) if key(open.job, c) == key(open.job, &open.check) => {}
-                    Some((id, c)) => {
-                        sc.open = Some(
-                            check_of(&runner, *id, c.clone()).opened_by_itself((self.clock)()),
-                        );
-                    }
+                    Some((id, c)) => rebuild = Some((*id, c.clone())),
                     None => sc.open = None,
                 }
             }
@@ -619,16 +770,27 @@ impl super::FlatCraftApp {
                 _ => true,
             });
         }
+        if let Some((id, c)) = rebuild {
+            let check = self.build_check(&runner, id, c);
+            self.ui.start_check.open = Some(check.opened_by_itself((self.clock)()));
+        }
+        let saving = self
+            .ui
+            .start_check
+            .open
+            .as_ref()
+            .is_some_and(StartCheck::saving);
         // A simulated job's next check waits until Simulate played the
         // step before (`pump_sim_jobs`): it steps aside meanwhile.
         if let Some(open) = &self.ui.start_check.open
+            && !saving
             && self.sim_holds(open.job)
         {
             self.ui.start_check.open = None;
         }
         if super::other_modal_open(&self.ui) {
             let sc = &mut self.ui.start_check;
-            if let Some(open) = sc.open.take() {
+            if !saving && let Some(open) = sc.open.take() {
                 sc.aside = Some(open.job);
             }
             return;
@@ -659,8 +821,8 @@ impl super::FlatCraftApp {
             .cloned();
         if let Some((id, c)) = next {
             sc.dismissed.remove(&key(id, &c));
-            let check = check_of(&runner, id, c);
-            sc.open = Some(if asked.is_some_and(|a| a == id) {
+            let check = self.build_check(&runner, id, c);
+            self.ui.start_check.open = Some(if asked.is_some_and(|a| a == id) {
                 check
             } else {
                 check.opened_by_itself((self.clock)())
@@ -675,44 +837,46 @@ impl super::FlatCraftApp {
     /// Shows the open start check and does what the person answered.
     pub(crate) fn start_check_dialog(&mut self, ctx: &egui::Context) {
         let t = self.tokens;
-        if self.ui.start_check.open.is_none() {
+        let Some(job) = self.ui.start_check.open.as_ref().map(|o| o.job) else {
             return;
-        }
+        };
         let now = (self.clock)();
         let keyboard = super::lock(&self.session).prefs.keyboard_start;
-        let blocked = self
-            .ui
-            .start_check
-            .open
-            .as_ref()
-            .and_then(|o| self.start_blocked(o.job));
+        let blocked = self.start_blocked(job);
+        let runner: Arc<JobRunner> = Arc::clone(&super::lock(&self.session).jobs);
+        let job_saving = runner.is_saving(job);
+        let saver_busy = self.saver.busy();
         let Some(open) = &mut self.ui.start_check.open else {
             return;
         };
         open.check.blocked = blocked;
-        let Some(answer) = show(ctx, open, &t, now, keyboard) else {
+        open.job_saving = job_saving && !open.saving();
+        open.saver_busy = saver_busy && !open.saving();
+        let answer = show(ctx, open, &t, now, keyboard);
+        // "Pick a folder..." in the area: the picker opens after the frame
+        // drew. Cancel keeps the folder there was.
+        if let Some(offer) = open.offer.as_mut()
+            && offer.take_pick()
+        {
+            let req = FileRequest {
+                title: PICKER_TITLE.to_string(),
+                directory: super::sends::start_dir(
+                    offer.folder.as_deref(),
+                    self.documents_dir.as_deref(),
+                ),
+                ..FileRequest::default()
+            };
+            if let Some(dir) = self.files.pick_folder(&req) {
+                offer.folder = Some(dir);
+            }
+            ctx.request_repaint();
+        }
+        let Some(answer) = answer else {
             return;
         };
         let open = self.ui.start_check.open.take().expect("open");
-        let runner: Arc<JobRunner> = Arc::clone(&super::lock(&self.session).jobs);
         match answer {
-            Answer::Primary => {
-                let c = &open.check;
-                match runner.start_if(open.job, c.step_index, &c.reason, Origin::User, false) {
-                    Ok(()) => {}
-                    // The job waits at another check than the one shown:
-                    // show that one, with its quiet moment.
-                    Err(CommandError::Refused(why)) if why == OTHER_CHECK => {
-                        if let Some(JobState::Waiting(c)) = runner.get(open.job).map(|j| j.state)
-                            && is_start_check(&c)
-                        {
-                            self.ui.start_check.open =
-                                Some(check_of(&runner, open.job, c).opened_by_itself(now));
-                        }
-                    }
-                    Err(e) => self.toast(Toast::error(super::person_text(&e))),
-                }
-            }
+            Answer::Primary => self.start_or_save(ctx, &runner, open, now),
             Answer::Secondary => runner.stop(open.job),
             Answer::Cancel => {
                 self.ui
@@ -729,5 +893,170 @@ impl super::FlatCraftApp {
             }
         }
         ctx.request_repaint();
+    }
+
+    /// The start button of `open`: saves the design first when the area
+    /// says so (the check stays open meanwhile and the job starts once the
+    /// file is written, see [`Self::pump_saves`]), else starts the job now.
+    fn start_or_save(
+        &mut self,
+        ctx: &egui::Context,
+        runner: &JobRunner,
+        mut open: StartCheck,
+        now: std::time::Instant,
+    ) {
+        // Checked before the target: a ticked box without a folder has no
+        // target, and must never start without saving.
+        if open.save_hold().is_some() {
+            self.ui.start_check.open = Some(open);
+            return;
+        }
+        let job = open.job;
+        let c = open.check.clone();
+        if let Some(target) = open.offer.as_ref().and_then(OfferState::target) {
+            let after = After::Start {
+                job,
+                step_index: c.step_index,
+                reason: c.reason.clone(),
+            };
+            let work = SaveWork::ForJob { job, target };
+            let started = self.saver.start(ctx, &self.session, work, after);
+            if let Some(offer) = open.offer.as_mut()
+                && started
+            {
+                offer.saving = true;
+                offer.error = None;
+            }
+            self.ui.start_check.open = Some(open);
+            return;
+        }
+        // Saved meanwhile exactly as clicked: the job names that file.
+        if let Some(path) = open.adopt.take() {
+            let _ = runner.note_saved(job, path, Origin::User);
+        }
+        self.start_job(runner, job, c.step_index, &c.reason, now);
+    }
+
+    /// The person's start of job `job` at its check `step_index`, `reason`.
+    fn start_job(
+        &mut self,
+        runner: &JobRunner,
+        job: JobId,
+        step_index: usize,
+        reason: &CheckReason,
+        now: std::time::Instant,
+    ) {
+        match runner.start_if(job, step_index, reason, Origin::User, false) {
+            Ok(()) => {}
+            // The job waits at another check than the one shown: show that
+            // one, with its quiet moment.
+            Err(CommandError::Refused(why)) if why == OTHER_CHECK => {
+                if let Some(JobState::Waiting(c)) = runner.get(job).map(|j| j.state)
+                    && is_start_check(&c)
+                {
+                    let check = self.build_check(runner, job, c);
+                    self.ui.start_check.open = Some(check.opened_by_itself(now));
+                }
+            }
+            Err(e) => self.toast(Toast::error(super::person_text(&e))),
+        }
+    }
+
+    /// Takes the finished save of the [`super::save_offer::Saver`] and does
+    /// what follows it. Every frame calls it.
+    pub(crate) fn pump_saves(&mut self, ctx: &egui::Context) {
+        let Some((after, saved)) = self.saver.poll() else {
+            return;
+        };
+        match after {
+            After::Start {
+                job,
+                step_index,
+                reason,
+            } => self.saved_for_start(job, step_index, &reason, saved),
+            // A save before a send: the bookkeeping of a save, or why it
+            // failed.
+            After::Send { .. } => match saved {
+                Ok((_, path)) => self.saved(&serde_json::json!({ "path": path })),
+                Err(e) => self.toast(Toast::error(super::person_text(&e))),
+            },
+        }
+        ctx.request_repaint();
+    }
+
+    /// The save the start check of job `job` ran before its start: written,
+    /// the job starts if its check still waits for it; else the area says
+    /// why, with the way to start without saving.
+    fn saved_for_start(
+        &mut self,
+        job: JobId,
+        step_index: usize,
+        reason: &CheckReason,
+        saved: Saved,
+    ) {
+        let runner: Arc<JobRunner> = Arc::clone(&super::lock(&self.session).jobs);
+        let now = (self.clock)();
+        match saved {
+            Ok((_, path)) => {
+                // The "Saved" message, the recent list and the last folder.
+                self.saved(&serde_json::json!({ "path": path }));
+                let ours = self
+                    .ui
+                    .start_check
+                    .open
+                    .as_ref()
+                    .is_some_and(|o| o.job == job && o.saving());
+                if ours {
+                    self.ui.start_check.open = None;
+                    self.start_job(&runner, job, step_index, reason, now);
+                } else if let Some(c) = self
+                    .ui
+                    .start_check
+                    .open
+                    .as_ref()
+                    .filter(|o| o.job == job)
+                    .map(|o| o.check.clone())
+                {
+                    // Opened again after "Not now" while the file was
+                    // written: it offers what is left now (the file is
+                    // noted on the job). The person starts it.
+                    let offer = self.job_offer_state(job, &c);
+                    if let Some(open) = &mut self.ui.start_check.open {
+                        let (offer, changed, adopt) = offer;
+                        open.offer = offer;
+                        open.changed = changed;
+                        open.adopt = adopt;
+                    }
+                }
+                // Else "Not now", or the job ended: nothing starts, and the
+                // job keeps the file noted.
+            }
+            Err(e) => {
+                let open = self
+                    .ui
+                    .start_check
+                    .open
+                    .as_mut()
+                    .filter(|o| o.job == job)
+                    .and_then(|o| o.offer.as_mut());
+                let new = match &open {
+                    Some(offer) => offer.file.is_none(),
+                    None => runner.frozen(job).is_none_or(|j| j.path.is_none()),
+                };
+                let way_out = if new {
+                    WAY_OUT_KNIFE_NEW
+                } else {
+                    WAY_OUT_KNIFE_CHANGES
+                };
+                let text = save_failed(&super::person_text(&e), way_out);
+                match open {
+                    Some(offer) => {
+                        offer.saving = false;
+                        offer.error = Some(text);
+                    }
+                    None => self.toast(Toast::error(text)),
+                }
+            }
+        }
     }
 }
