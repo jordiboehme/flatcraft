@@ -961,3 +961,69 @@ fn a_usb_machine_is_offered_its_family_only() {
     m.put_profile(&cameo, "gone");
     assert!(ids(&m, &cameo).is_empty());
 }
+
+/// A profile store with the user preset "fc20", a copy of the Cameo 2.
+fn with_fc20(dir: &Path) -> ProfileStore {
+    user_preset(
+        dir,
+        "fc20",
+        "inherits = \"silhouette-cameo-2\"\nknife_compensation = { Firmware = { fc = 20 } }\n",
+    );
+    ProfileStore::load(dir).unwrap()
+}
+
+/// Sets when the machine `id` was used last.
+fn used_at(m: &mut Machines, id: &MachineId, at: &str) {
+    m.list
+        .iter_mut()
+        .find(|x| &x.id == id)
+        .unwrap()
+        .remembered
+        .last_used = Some(at.into());
+}
+
+#[test]
+fn an_exact_preset_match_wins_over_the_family() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = with_fc20(dir.path());
+    let mut m = Machines::seeded(Some(dir.path().to_path_buf()));
+    let mut a = info("silhouette-cameo-2");
+    a.name = "A".into();
+    let a = m.add_with_serial(&a, false, Some("SER1".into()));
+    let mut b = info("fc20");
+    b.name = "B".into();
+    let b = m.add_with_serial(&b, false, Some("SER2".into()));
+    used_at(&mut m, &a, "2026-12-10T10:00:00Z");
+    used_at(&mut m, &b, "2026-12-11T10:00:00Z");
+    let of = |m: &Machines, plotter: &str| m.for_plotter(&p, plotter).map(|x| x.id.clone());
+    assert_eq!(of(&m, "silhouette-cameo-2"), Some(a.clone()));
+    assert_eq!(of(&m, "fc20"), Some(b.clone()));
+    // With only B, the Cameo 2 document finds B through the family.
+    m.remove(&a);
+    assert_eq!(of(&m, "silhouette-cameo-2"), Some(b.clone()));
+    // Among several of the family, the one used last.
+    let mut c = info("fc20");
+    c.name = "C".into();
+    let c = m.add_with_serial(&c, false, Some("SER3".into()));
+    used_at(&mut m, &c, "2026-12-12T10:00:00Z");
+    assert_eq!(of(&m, "silhouette-cameo-2"), Some(c));
+    // The exact preset still wins over a family member used later.
+    m.put_profile(&b, "silhouette-cameo-2");
+    assert_eq!(of(&m, "silhouette-cameo-2"), Some(b));
+}
+
+#[test]
+fn a_file_output_document_never_finds_the_usb_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = with_fc20(dir.path());
+    let mut m = Machines::seeded(Some(dir.path().to_path_buf()));
+    let file_output = m.list[0].id.clone();
+    m.add_with_serial(&info("fc20"), false, Some("SER1".into()));
+    let of = |m: &Machines, plotter: &str| m.for_plotter(&p, plotter).map(|x| x.id.clone());
+    assert_eq!(of(&m, "file-output-gpgl-cameo2"), Some(file_output.clone()));
+    m.remove(&file_output);
+    assert_eq!(of(&m, "file-output-gpgl-cameo2"), None);
+    assert_eq!(of(&m, "test-machine"), None);
+    assert_eq!(of(&m, "simulator:silhouette-cameo-2"), None);
+    assert_eq!(of(&m, "nope"), None);
+}

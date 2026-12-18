@@ -3026,3 +3026,167 @@ fn the_preset_changes_only_while_the_machine_is_idle_and_unmarked() {
     assert_eq!(on_disk(&r), CAMEO2);
     assert_eq!(r.s.machines.get(&r.machine).unwrap().profile_id, CAMEO2);
 }
+
+#[test]
+fn a_document_on_the_system_preset_cuts_with_the_machines_copy() {
+    let mut r = rig_with(Setup {
+        preset: "fc20",
+        before_session: Box::new(fc20),
+        ..Setup::default()
+    });
+    run(&mut r.s, "job.set_plotter", json!({ "id": CAMEO2 }));
+    let id = r.send(Origin::User);
+    let bytes = r.frozen_bytes(id);
+    assert!(contains(&bytes, b"FC20\x03"));
+    assert!(!contains(&bytes, b"FC18\x03"));
+    assert_eq!(r.s.jobs.get(id).unwrap().machine, r.machine);
+    // Finding the machine does not change the document's preset.
+    assert_eq!(r.s.doc().document.job.plotter_id, CAMEO2);
+}
+
+/// The plotter preset of the rig's machine in `machines.toml`.
+fn preset_on_disk(r: &Rig) -> String {
+    Machines::read(r.config.path())
+        .unwrap()
+        .get(&r.machine)
+        .unwrap()
+        .profile_id
+        .clone()
+}
+
+/// `change` applied to `machines.toml` as another FlatCraft would write it,
+/// behind this session's back.
+fn written_elsewhere(r: &Rig, change: impl FnOnce(&mut flatcraft_engine::machines::Machine)) {
+    let mut m = Machines::read(r.config.path()).unwrap();
+    change(m.list.iter_mut().find(|x| x.id == r.machine).unwrap());
+    m.save(r.config.path()).unwrap();
+}
+
+#[test]
+fn the_same_preset_again_is_ok_and_writes_nothing_even_while_busy() {
+    let mut r = rig_with(Setup {
+        before_session: Box::new(fc20),
+        ..Setup::default()
+    });
+    let id = r.send(Origin::User);
+    r.waiting(id);
+    let file = r.config.path().join("machines.toml");
+    let bytes = std::fs::read(&file).unwrap();
+    let mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
+    let revision = r.s.materials.revision;
+    // Nothing to change comes before the busy check: the job keeps its
+    // preset either way.
+    assert_eq!(r.s.set_machine_preset(&r.machine, CAMEO2), Ok(()));
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), mtime);
+    assert_eq!(r.s.materials.revision, revision);
+    r.s.jobs.cancel(id);
+    r.s.jobs.wait_finished(id).unwrap();
+}
+
+#[test]
+fn busy_and_marked_together_says_busy_first() {
+    let mut r = rig_with(Setup {
+        before_session: Box::new(fc20),
+        ..Setup::default()
+    });
+    let id = r.send(Origin::User);
+    r.waiting(id);
+    written_elsewhere(&r, |m| m.needs_reset = true);
+    r.s.machines
+        .list
+        .iter_mut()
+        .find(|m| m.id == r.machine)
+        .unwrap()
+        .needs_reset = true;
+    assert_eq!(
+        r.s.set_machine_preset(&r.machine, "fc20"),
+        Err(PRESET_BUSY.to_string())
+    );
+    assert_eq!(preset_on_disk(&r), CAMEO2);
+    r.s.jobs.cancel(id);
+    r.s.jobs.wait_finished(id).unwrap();
+}
+
+#[test]
+fn a_mark_saved_elsewhere_after_the_pre_check_refuses_inside_the_write() {
+    let mut r = rig_with(Setup {
+        before_session: Box::new(fc20),
+        ..Setup::default()
+    });
+    // This session's copy has no mark, so only the check on the fresh
+    // file inside the write can see it.
+    written_elsewhere(&r, |m| m.needs_reset = true);
+    assert!(!r.s.machines.get(&r.machine).unwrap().needs_reset);
+    let revision = r.s.materials.revision;
+    assert_eq!(
+        r.s.set_machine_preset(&r.machine, "fc20"),
+        Err(PRESET_MARKED.to_string())
+    );
+    assert_eq!(preset_on_disk(&r), CAMEO2);
+    let m = r.s.machines.get(&r.machine).unwrap();
+    assert_eq!(m.profile_id, CAMEO2);
+    assert!(m.needs_reset, "the session took the fresh file");
+    assert_eq!(r.s.materials.revision, revision);
+}
+
+#[test]
+fn a_job_lock_taken_while_the_machines_file_is_locked_refuses_inside_the_write() {
+    let mut r = rig_with(Setup {
+        before_session: Box::new(fc20),
+        ..Setup::default()
+    });
+    let config = r.config.path().to_path_buf();
+    let machine = r.machine.clone();
+    // Another FlatCraft holds the machines file: the change passes its
+    // pre-check and then waits for the file. Meanwhile that FlatCraft
+    // begins to send to the machine.
+    let file_lock = flatcraft_engine::locks::MachinesFileLock::wait(&config).unwrap();
+    let result = std::thread::scope(|scope| {
+        let s = &mut r.s;
+        let change = scope.spawn(|| s.set_machine_preset(&machine, "fc20"));
+        // Time for the pre-check; a late thread is refused by the
+        // pre-check instead, with the same answer.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let sending = hold_sending_lock(&config, &machine);
+        drop(file_lock);
+        let result = change.join().unwrap();
+        drop(sending);
+        result
+    });
+    assert_eq!(result, Err(PRESET_BUSY.to_string()));
+    assert_eq!(preset_on_disk(&r), CAMEO2);
+    assert_eq!(r.s.machines.get(&r.machine).unwrap().profile_id, CAMEO2);
+}
+
+#[test]
+fn a_machine_sending_elsewhere_keeps_its_preset() {
+    let mut r = rig_with(Setup {
+        before_session: Box::new(fc20),
+        ..Setup::default()
+    });
+    let sending = hold_sending_lock(r.config.path(), &r.machine);
+    assert_eq!(
+        r.s.set_machine_preset(&r.machine, "fc20"),
+        Err(PRESET_BUSY.to_string())
+    );
+    assert_eq!(preset_on_disk(&r), CAMEO2);
+    drop(sending);
+    assert_eq!(r.s.set_machine_preset(&r.machine, "fc20"), Ok(()));
+    assert_eq!(preset_on_disk(&r), "fc20");
+}
+
+#[test]
+fn a_preset_another_window_picked_first_still_counts_for_the_materials() {
+    let mut r = rig_with(Setup {
+        before_session: Box::new(fc20),
+        ..Setup::default()
+    });
+    // Another window already picked "fc20"; this session still has the
+    // Cameo 2 and asks for the same.
+    written_elsewhere(&r, |m| m.profile_id = "fc20".into());
+    let revision = r.s.materials.revision;
+    assert_eq!(r.s.set_machine_preset(&r.machine, "fc20"), Ok(()));
+    assert_eq!(r.s.machines.get(&r.machine).unwrap().profile_id, "fc20");
+    assert!(r.s.materials.revision > revision);
+}

@@ -62,11 +62,14 @@ fn no_machine(profile: &PlotterProfile) -> CommandError {
 ///
 /// - `machine_id` given: that machine (a test machine only while the
 ///   developer preference is on), with its own profile.
-/// - else the document's machine: the one of its plotter preset that was
-///   used last. A Simulator preset is no machine: the job runs on a
-///   machine of its own that is never saved. A file preset without a
-///   machine of its own (a preset derived from File Output) runs on the
-///   File Output machine, with its folder, but keeps its own profile.
+/// - else the document's machine ([`machines::Machines::for_plotter`]): the one of
+///   its plotter preset that was used last, else the one used last on
+///   another preset of the same plotter model, with the machine's own
+///   profile (the document's preset stays as it is). A Simulator preset
+///   is no machine: the job runs on a machine of its own that is never
+///   saved. A file preset without a machine of its own (a preset
+///   derived from File Output) runs on the File Output machine, with its
+///   folder, but keeps its own profile.
 ///   Any other preset without a machine has none (`None`).
 fn pick(
     s: &Session,
@@ -84,10 +87,11 @@ fn pick(
         }
         return Ok((Some(m.clone()), profile));
     }
-    let profile = s.profiles.plotter(plotter_id).map_err(profile_error)?;
-    if let Some(m) = s.machines.for_profile(plotter_id) {
+    if let Some(m) = s.machines.for_plotter(&s.profiles, plotter_id) {
+        let profile = s.profiles.plotter(&m.profile_id).map_err(profile_error)?;
         return Ok((Some(m.clone()), profile));
     }
+    let profile = s.profiles.plotter(plotter_id).map_err(profile_error)?;
     if profile.transport == TransportSpec::Simulator {
         return Ok((Some(simulator_machine(&profile)), profile));
     }

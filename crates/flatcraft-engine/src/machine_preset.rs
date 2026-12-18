@@ -67,26 +67,24 @@ impl Session {
         // First on this session's copy, so a refusal writes nothing.
         check(&self.machines)?;
         let mut refused = None;
-        let mut changed = false;
         let (fresh, written) = Machines::update(&self.config_dir, &self.machines, |all| {
             if all.get(machine).is_some_and(|m| m.profile_id == preset_id) {
                 return;
             }
             match check(all) {
                 Err(why) => refused = Some(why),
-                Ok(()) => {
-                    all.put_profile(machine, preset_id);
-                    changed = true;
-                }
+                Ok(()) => all.put_profile(machine, preset_id),
             }
         });
+        let preset_of = |all: &Machines| all.get(machine).map(|m| m.profile_id.clone());
+        if preset_of(&fresh) != preset_of(&self.machines) {
+            // The material machine and the blade may differ for the new
+            // preset, also when another window picked it meanwhile.
+            self.materials.revision += 1;
+        }
         self.machines = fresh;
         if let Some(why) = refused {
             return Err(why.to_string());
-        }
-        if changed {
-            // The material machine and the blade may differ for the new preset.
-            self.materials.revision += 1;
         }
         written.map_err(|e| format!("The machines could not be saved: {e}"))
     }

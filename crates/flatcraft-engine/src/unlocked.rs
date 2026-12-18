@@ -568,7 +568,7 @@ fn window_click(
     let machine_id = machine_id.filter(|m| {
         s.machines
             .get(&crate::machines::MachineId((*m).to_string()))
-            .is_some_and(|m| m.profile_id == plotter_id)
+            .is_some_and(|m| crate::machines::same_plotter(&s.profiles, &m.profile_id, plotter_id))
     });
     let click = crate::jobs::send::click(s, doc_id, machine_id, None, only, origin)?;
     if click.simulates() {

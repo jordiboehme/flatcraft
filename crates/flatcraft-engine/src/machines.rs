@@ -596,6 +596,30 @@ impl Machines {
         best
     }
 
+    /// The machine a document on the plotter preset `plotter_id` cuts on:
+    /// a machine on that very preset ([`Machines::for_profile`]), else the
+    /// one used last (the first on a tie) among the machines on another
+    /// preset of the same USB plotter model ([`same_plotter`]), so a
+    /// document on the system preset finds the machine that cuts with a
+    /// copy of it, and the other way round. A file, export, test or
+    /// simulator preset matches only exactly. The family of `plotter_id`
+    /// is resolved once, and each machine's preset once.
+    pub fn for_plotter(&self, profiles: &ProfileStore, plotter_id: &str) -> Option<&Machine> {
+        if let Some(m) = self.for_profile(plotter_id) {
+            return Some(m);
+        }
+        let root = family_root(profiles, plotter_id)?;
+        let mut best: Option<&Machine> = None;
+        for m in &self.list {
+            if best.is_none_or(|b| m.remembered.last_used > b.remembered.last_used)
+                && family_root(profiles, &m.profile_id).as_deref() == Some(root.as_str())
+            {
+                best = Some(m);
+            }
+        }
+        best
+    }
+
     /// Marks the machine `id` as needing a reset (the plotter off and on)
     /// after a failed send, in the file and in this copy. Only the flag
     /// changes.

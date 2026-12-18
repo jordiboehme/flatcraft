@@ -294,11 +294,15 @@ impl Session {
     }
 
     /// The person's machine a job on the plotter preset `plotter_id` cuts
-    /// on: a simulator plays as its plotter would cut, so
+    /// on ([`crate::machines::Machines::for_plotter`], so a copy of the preset
+    /// counts): a simulator plays as its plotter would cut, so
     /// `simulator:<plotter>` uses the machine of `<plotter>`.
     fn machine_of(&self, plotter_id: &str) -> Option<MachineId> {
         self.machines
-            .for_profile(flatcraft_device::imitated_or_self(plotter_id))
+            .for_plotter(
+                &self.profiles,
+                flatcraft_device::imitated_or_self(plotter_id),
+            )
             .map(|m| m.id.clone())
     }
 
