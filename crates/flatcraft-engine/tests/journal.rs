@@ -753,3 +753,288 @@ fn a_0_1_0_entry_without_an_end_counts_as_done() {
     assert_eq!(by(EndKind::Done), ["c-0001"]);
     assert!(by(EndKind::Failed).is_empty());
 }
+
+// ---- "Use these settings" ----
+
+use flatcraft_core::document::StepId;
+
+const SMALL: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><path d="M0 0H20V20H0Z"/></svg>"#;
+
+/// Adds a step after the active one and puts a new square into it.
+fn step_with_square(s: &mut Session) -> u64 {
+    let step = run(s, "steps.add", json!({}))["id"].as_u64().unwrap();
+    let id = import_svg(s, "small", SMALL);
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": 120.0, "y_mm": 120.0 }),
+    );
+    run(s, "object.set_step", json!({ "ids": [id], "step": step }));
+    step
+}
+
+fn step_row(s: &mut Session, id: u64) -> serde_json::Value {
+    run(s, "steps.list", json!({}))["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id)
+        .cloned()
+        .unwrap()
+}
+
+/// `entry` with `n` copies of its logged step, named "Cut", "Cut 2", ...
+fn entry_of_steps(n: usize) -> CutEntry {
+    let mut e = entry("u-0001", "2026-12-10T10:00:00Z", VINYL);
+    let first = e.steps[0].clone();
+    e.steps = (0..n)
+        .map(|i| {
+            let mut st = first.clone();
+            st.step_id = Some(i as u32 + 1);
+            if i > 0 {
+                st.name = format!("Cut {}", i + 1);
+            }
+            st
+        })
+        .collect();
+    e
+}
+
+#[test]
+fn use_plan_puts_each_logged_step_on_its_step() {
+    let d = dirs();
+    let mut s = ready(&d);
+    let two = step_with_square(&mut s);
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "speed": 3, "force": 15 }),
+    );
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": two, "material_id": PAPER, "speed": 4, "force": 9, "passes": 2 }),
+    );
+    run(&mut s, "job.send", json!({}));
+    let e = s.cut_log().entries.last().unwrap().clone();
+    assert_eq!(journal::logged_steps(&e).len(), 2);
+    // The person changes the steps afterwards.
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "material_id": PAPER, "speed": 8 }),
+    );
+    run(&mut s, "steps.set", json!({ "id": two, "force": 20 }));
+    let plan = journal::use_plan(&s, &e).unwrap();
+    assert!(plan.left_out.is_empty(), "{:?}", plan.left_out);
+    assert_eq!(plan.applied, 2);
+    let items = plan.params["steps"].as_array().unwrap();
+    assert_eq!(items[0]["id"], 1);
+    assert_eq!(items[0]["material_id"], VINYL);
+    assert_eq!(items[0]["speed"], 3);
+    assert_eq!(items[0]["force"], 15);
+    assert_eq!(items[1]["id"], two);
+    assert_eq!(items[1]["material_id"], PAPER);
+    assert_eq!(items[1]["passes"], 2);
+    // steps.apply takes the plan as it is.
+    let undo = s.doc().undo.undo_len();
+    run(&mut s, "steps.apply", plan.params);
+    assert_eq!(s.doc().undo.undo_len(), undo + 1);
+    let one = step_row(&mut s, 1);
+    assert_eq!(
+        (&one["material_id"], &one["speed"], &one["force"]),
+        (&json!(VINYL), &json!(3), &json!(15))
+    );
+    let other = step_row(&mut s, two);
+    assert_eq!(
+        (
+            &other["material_id"],
+            &other["speed"],
+            &other["force"],
+            &other["passes"]
+        ),
+        (&json!(PAPER), &json!(4), &json!(9), &json!(2))
+    );
+}
+
+#[test]
+fn a_document_with_an_empty_step_matches_its_own_entry() {
+    let d = dirs();
+    let mut s = ready(&d);
+    let empty = run(&mut s, "steps.add", json!({}))["id"].as_u64().unwrap();
+    run(&mut s, "steps.show", json!({ "id": empty, "active": true }));
+    let three = step_with_square(&mut s);
+    let order: Vec<u64> = run(&mut s, "steps.list", json!({}))["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(order, [1, empty, three]);
+    run(&mut s, "steps.set", json!({ "id": three, "force": 7 }));
+    assert_eq!(
+        journal::cutting_steps(&s.doc().document),
+        [StepId(1), StepId(three as u32)]
+    );
+    run(&mut s, "job.send", json!({}));
+    let e = s.cut_log().entries.last().unwrap().clone();
+    let plan = journal::use_plan(&s, &e).unwrap();
+    let items = plan.params["steps"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["id"], 1);
+    assert_eq!(items[1]["id"], three);
+    assert_eq!(items[1]["force"], 7);
+}
+
+#[test]
+fn use_plan_matches_by_position_without_step_ids() {
+    let d = dirs();
+    let mut s = ready(&d);
+    // The document's one step is not step 1 any more.
+    let two = step_with_square(&mut s);
+    let first = s.doc().document.objects[0].id.0;
+    run(
+        &mut s,
+        "object.set_step",
+        json!({ "ids": [first], "step": two }),
+    );
+    run(&mut s, "steps.remove", json!({ "id": 1 }));
+    let mut old = entry("old", "2026-12-10T10:00:00Z", VINYL);
+    old.steps.clear();
+    old.speed = 6;
+    old.force = 14;
+    old.passes = 2;
+    let plan = journal::use_plan(&s, &old).unwrap();
+    let items = plan.params["steps"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], two);
+    assert_eq!(items[0]["material_id"], VINYL);
+    assert_eq!(
+        (&items[0]["speed"], &items[0]["force"], &items[0]["passes"]),
+        (&json!(6), &json!(14), &json!(2))
+    );
+}
+
+#[test]
+fn a_different_step_count_says_why() {
+    let d = dirs();
+    let s = ready(&d);
+    let e = entry_of_steps(2);
+    assert_eq!(
+        journal::use_plan(&s, &e).unwrap_err(),
+        "This job had 2 steps and the open document has 1, so FlatCraft cannot tell which settings go where."
+    );
+}
+
+#[test]
+fn values_outside_the_plotters_range_are_left_out_and_named() {
+    let d = dirs();
+    let s = ready(&d);
+    let mut e = entry_of_steps(1);
+    e.steps[0].speed = 12;
+    e.steps[0].passes = 3;
+    let plan = journal::use_plan(&s, &e).unwrap();
+    // The name is the logged step's: the document's step is "Step 1".
+    assert_eq!(
+        plan.left_out,
+        ["speed 12 on step Cut (this plotter takes 1 to 10)"]
+    );
+    let item = &plan.params["steps"][0];
+    assert!(item.get("speed").is_none(), "{item}");
+    assert_eq!((&item["force"], &item["passes"]), (&json!(12), &json!(3)));
+    let mut e = entry_of_steps(1);
+    e.steps[0].force = 40;
+    e.steps[0].passes = 99;
+    let plan = journal::use_plan(&s, &e).unwrap();
+    assert_eq!(
+        plan.left_out,
+        [
+            "force 40 on step Cut (this plotter takes 1 to 33)",
+            "passes 99 on step Cut (this plotter takes 1 to 20)"
+        ]
+    );
+}
+
+#[test]
+fn a_missing_material_is_left_out_and_the_rest_applies() {
+    let d = dirs();
+    let s = ready(&d);
+    let mut e = entry_of_steps(1);
+    e.steps[0].material_id = "glitter-vinyl-gone".into();
+    e.steps[0].material = "Glitter vinyl".into();
+    let plan = journal::use_plan(&s, &e).unwrap();
+    assert!(
+        plan.left_out
+            .contains(&"material Glitter vinyl (not there any more)".to_string()),
+        "{:?}",
+        plan.left_out
+    );
+    let item = &plan.params["steps"][0];
+    assert!(item.get("material_id").is_none(), "{item}");
+    assert_eq!((&item["speed"], &item["force"]), (&json!(5), &json!(12)));
+    assert_eq!(plan.applied, 1);
+}
+
+#[test]
+fn the_blade_setting_goes_only_where_the_step_has_one() {
+    let d = dirs();
+    let mut s = ready(&d);
+    let two = step_with_square(&mut s);
+    run(&mut s, "steps.set", json!({ "id": 1, "blade_setting": 5 }));
+    let blade = "silhouette-ratchet";
+    assert!(s.materials.data.blade(blade).is_some());
+    let mut e = entry_of_steps(2);
+    e.steps[0].blade_depth = Some(3);
+    e.steps[1].blade_depth = Some(4);
+    let plan = journal::use_plan(&s, &e).unwrap();
+    assert!(plan.left_out.is_empty(), "{:?}", plan.left_out);
+    assert_eq!(plan.params["steps"][0]["blade_setting"], 3);
+    assert!(plan.params["steps"][1].get("blade_setting").is_none());
+
+    // A blade that is gone is left out and named.
+    e.steps[0].blade = Some("gone-blade".into());
+    let plan = journal::use_plan(&s, &e).unwrap();
+    assert_eq!(plan.left_out, ["blade gone-blade (not there any more)"]);
+    assert!(plan.params["steps"][0].get("blade_setting").is_none());
+
+    // A pen step takes no blade setting.
+    e.steps[0].blade = Some(blade.into());
+    run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    run(&mut s, "steps.set", json!({ "id": 1, "blade_setting": 5 }));
+    assert_eq!(step_row(&mut s, 1)["blade_setting"], 5);
+    let plan = journal::use_plan(&s, &e).unwrap();
+    assert!(plan.params["steps"][0].get("blade_setting").is_none());
+    assert!(plan.left_out.is_empty(), "{:?}", plan.left_out);
+    assert_eq!(plan.params["steps"][1]["id"], two);
+}
+
+#[test]
+fn use_plan_leaves_hpgl_speed_and_force_alone() {
+    let d = dirs();
+    let s = ready(&d);
+    let mut e = entry_of_steps(1);
+    e.language = cutlog::CutLanguage::Hpgl;
+    e.hpgl_speed = Some(20);
+    e.steps[0].passes = 2;
+    let plan = journal::use_plan(&s, &e).unwrap();
+    let item = &plan.params["steps"][0];
+    assert_eq!(item["material_id"], VINYL);
+    assert_eq!(item["passes"], 2);
+    assert!(item.get("speed").is_none(), "{item}");
+    assert!(item.get("force").is_none(), "{item}");
+    assert!(
+        plan.left_out
+            .contains(&"speed and force on step Cut (set on the cutter's panel)".to_string()),
+        "{:?}",
+        plan.left_out
+    );
+}
+
+#[test]
+fn a_test_machine_job_can_be_used() {
+    let d = dirs();
+    let s = ready(&d);
+    let mut e = entry_of_steps(1);
+    e.target = cutlog::Target::Test;
+    assert_eq!(journal::use_plan(&s, &e).unwrap().applied, 1);
+}

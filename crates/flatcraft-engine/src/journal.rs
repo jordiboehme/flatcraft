@@ -1,9 +1,12 @@
 //! The Journal's filters, text search and sort over the entries of
-//! [`cutlog::read_all`]. Pure: nothing here reads the clock, the time zone
-//! or a file; the caller passes `now` and the zone.
+//! [`cutlog::read_all`], and "Use these settings" ([`use_plan`]). Pure:
+//! nothing here reads the clock, the time zone or a file; the caller
+//! passes `now` and the zone.
 
-use crate::cutlog::{CutEntry, JobEnd, LoggedStep, Target};
+use crate::cutlog::{CutEntry, CutLanguage, JobEnd, LoggedStep, Target};
 use crate::jobs::StepState;
+use crate::session::Session;
+use flatcraft_core::document::{Document, StepId, Tool};
 use flatcraft_materials::record::CutResult;
 use std::cmp::Ordering;
 
@@ -346,4 +349,146 @@ fn rating_rank(e: &CutEntry) -> u8 {
         Some(false) => 1,
         Some(true) => 2,
     }
+}
+
+// ---------------------------------------------------------------- use
+
+/// What "Use these settings" does to the open document: `params` for
+/// `steps.apply`, the settings it leaves out (one plain line each, for the
+/// toast) and how many steps it changes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsePlan {
+    /// `{steps: [{id, material_id?, speed?, force?, passes?,
+    /// blade_setting?}]}`; a step that gets nothing is not in it.
+    pub params: serde_json::Value,
+    pub left_out: Vec<String>,
+    /// The items in `params`.
+    pub applied: usize,
+}
+
+/// The steps of `doc` a send would run, in cut order, by the rule of
+/// [`crate::jobs::freeze`]: a step that is empty, or holds only bridges or
+/// hidden, skipped or greyed objects, is left out. With no step to run,
+/// the primary step.
+pub fn cutting_steps(doc: &Document) -> Vec<StepId> {
+    let left = crate::offset::links::left_out(doc);
+    let run: Vec<StepId> = doc
+        .job
+        .steps
+        .iter()
+        .filter(|st| crate::jobs::freeze::holds_a_cut(doc, &left, st))
+        .map(|st| st.id)
+        .collect();
+    if run.is_empty() {
+        vec![doc.job.primary().id]
+    } else {
+        run
+    }
+}
+
+/// Plans the settings of the job `entry` for the active document: logged
+/// step `i` goes onto `cutting_steps(doc)[i]` (step ids are not used: every
+/// document starts at step 1). Per step: the material when the material
+/// database still knows it; speed, force and passes when inside the
+/// plotter's ranges; the blade depth as the blade setting only where the
+/// document's step has one (never on a pen step) and the blade is still
+/// known. An HPGL job's speed and force are never put back: the cutter's
+/// panel sets them. Everything left out gets a line that names it.
+///
+/// Refused when the job and the document have a different number of steps.
+pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
+    let doc = &s.doc().document;
+    let logged = logged_steps(entry);
+    let steps = cutting_steps(doc);
+    if logged.len() != steps.len() {
+        return Err(format!(
+            "This job had {} steps and the open document has {}, so FlatCraft cannot tell which settings go where.",
+            logged.len(),
+            steps.len()
+        ));
+    }
+    let plotter = s
+        .profiles
+        .plotter(&doc.job.plotter_id)
+        .map_err(|e| crate::commands::profile_error(e).to_string())?;
+    let hpgl = entry.language == CutLanguage::Hpgl;
+    let [passes_lo, passes_hi] = plotter.passes_range;
+    let passes_range = [passes_lo.max(1), passes_hi];
+    let mut items = Vec::new();
+    let mut left_out = Vec::new();
+    for (l, id) in logged.iter().zip(steps) {
+        let Some(step) = doc.job.step(id) else {
+            continue;
+        };
+        let mut item = serde_json::Map::new();
+        let mut put = |what: &str, value: u32, [lo, hi]: [u32; 2], left_out: &mut Vec<String>| {
+            if (lo..=hi).contains(&value) {
+                item.insert(what.into(), value.into());
+            } else {
+                left_out.push(format!(
+                    "{what} {value} on step {} (this plotter takes {lo} to {hi})",
+                    l.name
+                ));
+            }
+        };
+        let range = |r: [u8; 2]| [u32::from(r[0]), u32::from(r[1])];
+        if hpgl {
+            // The VS belongs to the preset, and the step's speed is
+            // another unit.
+            left_out.push(format!(
+                "speed and force on step {} (set on the cutter's panel)",
+                l.name
+            ));
+        } else {
+            put(
+                "speed",
+                u32::from(l.speed),
+                range(plotter.speed_range),
+                &mut left_out,
+            );
+            put(
+                "force",
+                u32::from(l.force),
+                range(plotter.force_range),
+                &mut left_out,
+            );
+        }
+        put("passes", l.passes, passes_range, &mut left_out);
+        if !l.material_id.is_empty() {
+            if s.materials.data.material_ref(&l.material_id).is_some() {
+                item.insert("material_id".into(), l.material_id.clone().into());
+            } else {
+                let name = if l.material.is_empty() {
+                    &l.material_id
+                } else {
+                    &l.material
+                };
+                left_out.push(format!("material {name} (not there any more)"));
+            }
+        }
+        if step.tool != Tool::Pen
+            && step.blade_setting.is_some()
+            && let (Some(blade), Some(depth)) = (&l.blade, l.blade_depth)
+        {
+            if s.materials.data.blade(blade).is_none() {
+                left_out.push(format!("blade {blade} (not there any more)"));
+            } else if (1..=10).contains(&depth) {
+                item.insert("blade_setting".into(), depth.into());
+            } else {
+                left_out.push(format!(
+                    "blade {depth} on step {} (this plotter takes 1 to 10)",
+                    l.name
+                ));
+            }
+        }
+        if !item.is_empty() {
+            item.insert("id".into(), id.0.into());
+            items.push(serde_json::Value::Object(item));
+        }
+    }
+    Ok(UsePlan {
+        applied: items.len(),
+        params: serde_json::json!({ "steps": items }),
+        left_out,
+    })
 }

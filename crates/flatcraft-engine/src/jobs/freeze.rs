@@ -34,6 +34,20 @@ pub fn snapshot_of(s: &Session, doc_id: u64) -> Result<Session, CommandError> {
     Ok(s.scratch_of(index))
 }
 
+/// Whether `step` of `doc` holds something to cut: an object that is no
+/// bridge and is cut (not hidden, skipped or greyed; `left` from
+/// [`crate::offset::links::left_out`]). A job of several steps runs only
+/// such steps.
+pub(crate) fn holds_a_cut(
+    doc: &Document,
+    left: &crate::offset::links::LeftOut,
+    step: &Step,
+) -> bool {
+    doc.objects
+        .iter()
+        .any(|o| o.step == step.id && o.bridge.is_none() && crate::offset::links::is_cut(o, left))
+}
+
 /// The open document `doc_id` of `s` frozen as a job for `machine`: one
 /// [`FrozenStep`] per step of its job settings that holds an object that
 /// is cut, in cut order, each planned and checked on its own from the objects of
@@ -118,11 +132,7 @@ pub fn freeze(
     let mut left_out = Vec::new();
     let run: Vec<Step> = if several {
         let left = crate::offset::links::left_out(&doc);
-        let holds = |step: &Step| {
-            doc.objects.iter().any(|o| {
-                o.step == step.id && o.bridge.is_none() && crate::offset::links::is_cut(o, &left)
-            })
-        };
+        let holds = |step: &Step| holds_a_cut(&doc, &left, step);
         let run: Vec<Step> = doc
             .job
             .steps

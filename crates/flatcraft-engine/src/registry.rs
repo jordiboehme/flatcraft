@@ -94,6 +94,7 @@ static ALL: &[&dyn Command] = &[
     &steps::StepsList,
     &steps::StepsAdd,
     &steps::StepsSet,
+    &steps::StepsApply,
     &steps::StepsMove,
     &steps::StepsRemove,
     &steps::StepsShow,
