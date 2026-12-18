@@ -2055,7 +2055,7 @@ impl Session {
 pub(crate) fn internal_error(id: &str) -> CommandError {
     const REPORT: &str = "Please report it at https://github.com/jordiboehme/flatcraft/issues.";
     let written = match id {
-        "project.save" | "tools.test_patterns" | "document.export" => {
+        "project.save" | "tools.test_patterns" | "document.export" | "debug.report" => {
             Some("the file may have been written")
         }
         "job.send" => Some("the job may have been written or sent"),
@@ -2328,6 +2328,9 @@ mod tests {
                 "fonts.list",
                 "document.preview",
                 "document.export",
+                // A zip and a snapshot: never a document or a setting.
+                "debug.report",
+                "debug.report_inline",
             ]
         );
     }

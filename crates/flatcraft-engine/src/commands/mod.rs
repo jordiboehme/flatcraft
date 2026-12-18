@@ -6,6 +6,7 @@ pub mod basic_shape;
 pub mod bridge;
 pub mod check;
 pub mod clipboard;
+pub mod debug;
 pub mod edit;
 pub mod export;
 pub mod group;

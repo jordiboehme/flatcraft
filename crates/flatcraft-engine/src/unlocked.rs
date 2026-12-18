@@ -90,10 +90,14 @@ pub fn runs_unlocked(id: &str) -> bool {
 /// [`runs_unlocked`], `job.send` (planned and queued off the lock) and the
 /// job controls `jobs.start`, `jobs.pause`, `jobs.stop` and
 /// `jobs.cancel`, which call the job runner, whose listeners may take the
-/// session lock. A caller that does not hold the lock sends these through
+/// session lock, and the debug reports (`debug.report` and
+/// `debug.report_inline`), built off the lock. A caller that does not hold the lock sends these through
 /// [`execute`].
 pub fn may_run_unlocked(id: &str) -> bool {
-    runs_unlocked(id) || id == "job.send" || crate::commands::jobs::controls(id)
+    runs_unlocked(id)
+        || id == "job.send"
+        || crate::commands::jobs::controls(id)
+        || crate::commands::debug::is_report(id)
 }
 
 /// The error of a command whose document changed on both tries.
@@ -249,6 +253,19 @@ fn execute_on(
         // Read from the file, off the lock.
         let allow = crate::commands::jobs::agent_cuts_now(&config_dir, origin, id);
         return crate::commands::jobs::control(&runner, id, params, origin, allow);
+    }
+    if crate::commands::debug::is_report(id) {
+        // The snapshot and the checked target under the lock; the
+        // redaction, the USB listing, the zip and the write off it.
+        let (prepared, hook) = {
+            let mut s = lock(session);
+            begin(&mut s, origin);
+            (
+                crate::commands::debug::prepare(&s, id, params, origin)?,
+                s.unlocked_hook.clone(),
+            )
+        };
+        return compute(id, hook, || prepared.finish());
     }
     let Some(what) = stale_policy(id) else {
         return locked(session, doc, id, params, origin);

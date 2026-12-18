@@ -246,6 +246,18 @@ impl Snapshot {
     /// Builds the report off the session lock: reads the cut log, lists
     /// the USB plotters, renders the byte log and redacts every text.
     pub fn build(self) -> Report {
+        self.build_with(None).0
+    }
+
+    /// [`Snapshot::build`], and the newest `rows` rows of the byte log as
+    /// text (Part 3's `Text` format, markers rewritten), cleaned by the same
+    /// redactor as every entry of the zip.
+    pub fn build_inline(self, rows: usize) -> (Report, InlineLog) {
+        let (report, log) = self.build_with(Some(rows));
+        (report, log.expect("asked for the rows"))
+    }
+
+    fn build_with(self, inline_rows: Option<usize>) -> (Report, Option<InlineLog>) {
         let opts = self.options;
         let serials = opts.include_serials;
         let mut notes: Vec<String> = Vec::new();
@@ -354,6 +366,19 @@ impl Snapshot {
         };
         let bytelog_jsonl = render(LogFormat::Jsonl);
         let bytelog_txt = render(LogFormat::Text);
+        let inline = inline_rows.map(|n| {
+            let newest = &rows[rows.len().saturating_sub(n)..];
+            InlineLog {
+                rows_total: rows.len(),
+                rows_returned: newest.len(),
+                text: names.redactor.text(&debug_export::export(
+                    newest.iter().map(ExportRow::from),
+                    LogFormat::Text,
+                    &jiff::tz::TimeZone::UTC,
+                    ExportOptions { serials },
+                )),
+            }
+        });
         let timeline = timeline::status_timeline(&rows);
         for t in timeline.iter().filter(|t| t.left_out > 0) {
             notes.push(format!(
@@ -469,9 +494,26 @@ impl Snapshot {
             "notes": notes,
         });
         names.redactor.value(&mut json);
-        Report { json, files }
+        (Report { json, files }, inline)
     }
 }
+
+/// The newest rows of the byte log as `debug.report_inline` returns them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct InlineLog {
+    /// How many rows the session log holds.
+    pub rows_total: usize,
+    /// How many of the newest rows `text` holds.
+    pub rows_returned: usize,
+    /// Those rows in Part 3's `Text` format, a header line first, redacted.
+    pub text: String,
+}
+
+// The report is built off the session lock, on another thread.
+const _: fn() = || {
+    fn send<T: Send>() {}
+    send::<Snapshot>();
+};
 
 /// The source extensions whose text a report cleans. Any other file
 /// (a picture, a PDF with its byte offsets) is kept as it is.

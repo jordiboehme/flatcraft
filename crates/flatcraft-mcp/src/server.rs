@@ -48,7 +48,8 @@ about close objects, never blocking, with \"Ignore for this object pair\" (docum
 empty_document, hidden, skipped, cut_alone, too_small (job.preview, nothing to cut; cut_alone: a test pattern a job.send with ids cut on its own already, put it back with job.put_back). describe_command document.check explains each code. \
 When a cut went wrong, run job.troubleshoot {symptom: not_through, tore_or_dragged, pieces_moved or wrong_place_or_size}: it returns the checklist \
 the window's \"It didn't cut right...\" helper shows, in order, so give the same advice in the same order. Its items have fixes in the same shape; \
-speed, force and passes fixes change only this job's overrides, never the material or the plotter preset. Propose them to the person: you may run them, but the person decides when a cut starts.";
+speed, force and passes fixes change only this job's overrides, never the material or the plotter preset. Propose them to the person: you may run them, but the person decides when a cut starts. \
+When something went wrong with a plotter or a job, debug.report writes a zip the person can attach to a bug report; debug.report_inline shows the same report to you.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListArgs {

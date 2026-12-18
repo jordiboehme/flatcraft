@@ -19,7 +19,7 @@ use flatcraft_engine::jobs::{JobId, JobPhase, JobState};
 use flatcraft_engine::machines::{MachineId, Machines, SaveTo};
 use flatcraft_engine::materials::NewMaterial;
 use flatcraft_engine::prefs::Preferences;
-use flatcraft_engine::session::{Origin, Session};
+use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_materials::model::FactsOverride;
 use serde_json::{Value, json};
 
@@ -1045,4 +1045,270 @@ fn material_notes_are_left_out() {
     let material = &j["materials"][0]["material"];
     assert_eq!(material["id"], json!(id));
     assert!(material.get("notes").is_none(), "{material}");
+}
+
+// The registry commands `debug.report` and `debug.report_inline`.
+
+/// The file names right in `dir`, sorted.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut n: Vec<String> = std::fs::read_dir(dir)
+        .map(|r| {
+            r.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    n.sort();
+    n
+}
+
+fn no_plotter() -> Arc<FakeFinder> {
+    Arc::new(FakeFinder::new(Vec::new()))
+}
+
+#[test]
+fn an_agent_cannot_write_a_report_into_the_config_dir() {
+    let (h, mut s) = fresh(no_plotter());
+    let before = names_in(&h.config);
+    for path in [
+        h.config.join("report.zip"),
+        h.config.join("sub").join("..").join("report.zip"),
+    ] {
+        let e = s
+            .execute("debug.report", json!({ "path": path }), Origin::Agent)
+            .unwrap_err();
+        assert!(matches!(e, CommandError::Refused(_)), "{e}");
+        assert!(e.to_string().contains("config directory"), "{e}");
+    }
+    assert_eq!(
+        names_in(&h.config),
+        before,
+        "nothing went into the config dir"
+    );
+    let path = h.config.join("report.zip");
+    s.execute("debug.report", json!({ "path": path }), Origin::User)
+        .unwrap();
+    assert!(path.is_file(), "the person may save it there");
+}
+
+#[test]
+fn the_report_command_writes_the_zip_and_returns_its_summary() {
+    let mut r = usb_rig(SERIAL);
+    let out = tempfile::tempdir().unwrap();
+    let path = out.path().join("r.zip");
+    let v = run(&mut r.s, "debug.report", json!({ "path": path }));
+    assert_eq!(v["path"], json!(path), "{v}");
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(v["bytes"], json!(bytes.len()), "{v}");
+    assert!(
+        v["files"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("report.json")),
+        "{v}"
+    );
+    assert_eq!(
+        v["left_out"],
+        json!(["serial numbers", "design file"]),
+        "{v}"
+    );
+    assert_nowhere(&bytes, SERIAL);
+    assert!(entry(&bytes, "design.flatcraft").is_none());
+
+    let v = run(
+        &mut r.s,
+        "debug.report",
+        json!({ "path": path, "include_design": true, "include_serials": true, "machine_id": r.machine.0 }),
+    );
+    assert_eq!(v["left_out"], json!([]), "{v}");
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(entry(&bytes, "design.flatcraft").is_some());
+    assert_eq!(report_json(&bytes)["machine"]["id"], json!(r.machine.0));
+
+    let unknown = CommandError::NotFound(
+        "There is no machine with the id 'nope'. machines.list names them.".into(),
+    );
+    let e =
+        r.s.execute(
+            "debug.report",
+            json!({ "path": path, "machine_id": "nope" }),
+            Origin::Agent,
+        )
+        .unwrap_err();
+    assert_eq!(e, unknown);
+    let e =
+        r.s.execute(
+            "debug.report_inline",
+            json!({ "machine_id": "nope" }),
+            Origin::Agent,
+        )
+        .unwrap_err();
+    assert_eq!(e, unknown);
+}
+
+#[test]
+fn the_inline_report_matches_the_zip_and_writes_nothing() {
+    let mut r = usb_rig(SERIAL);
+    let out = tempfile::tempdir().unwrap();
+    let path = out.path().join("r.zip");
+    run(&mut r.s, "debug.report", json!({ "path": path }));
+    let mut zipped = report_json(&std::fs::read(&path).unwrap());
+    let config = names_in(&r.h.config);
+    let folder = names_in(out.path());
+    let v =
+        r.s.execute("debug.report_inline", json!({}), Origin::Agent)
+            .unwrap();
+    let mut inline = v["report"].clone();
+    zipped.as_object_mut().unwrap().remove("created");
+    inline.as_object_mut().unwrap().remove("created");
+    assert_eq!(inline, zipped);
+    assert_eq!(names_in(&r.h.config), config);
+    assert_eq!(names_in(out.path()), folder);
+    let text = v["byte_log"]["text"].as_str().unwrap();
+    assert!(text.starts_with("time_s\tdir\thex\tmeaning\n"), "{text}");
+    assert!(!text.contains(SERIAL), "{text}");
+    assert!(!text.contains(OWN_NAME), "{text}");
+    assert!(!text.contains(r.h.home.to_str().unwrap()), "{text}");
+    let total = v["byte_log"]["rows_total"].as_u64().unwrap();
+    assert!(total > 0, "{v}");
+    assert_eq!(v["byte_log"]["rows_returned"], json!(total.min(200)));
+}
+
+#[test]
+fn a_full_byte_log_is_packed_whole_and_capped_inline() {
+    use flatcraft_device::bytelog::{CAPACITY, Dir, LogEntry};
+    let (h, mut s) = fresh(no_plotter());
+    assert_eq!(CAPACITY, 100_000);
+    for i in 0..CAPACITY {
+        s.jobs.push_byte_log_entry(LogEntry {
+            t_ms: i as u64,
+            dir: Dir::Out,
+            bytes: ESC_ENQ.to_vec(),
+        });
+    }
+    let path = h.out.join("r.zip");
+    run(&mut s, "debug.report", json!({ "path": path }));
+    let jsonl = entry(&std::fs::read(&path).unwrap(), "bytelog.jsonl").unwrap();
+    assert_eq!(jsonl.lines().count(), CAPACITY);
+
+    // The registry checks the schema range first ...
+    let e = s
+        .execute(
+            "debug.report_inline",
+            json!({ "rows": 5000 }),
+            Origin::Agent,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&e, CommandError::InvalidParams(m) if m.contains("rows") && m.contains("2000")),
+        "{e}"
+    );
+    let v = run(&mut s, "debug.report_inline", json!({}));
+    assert_eq!(v["byte_log"]["rows_total"], json!(CAPACITY));
+    assert_eq!(v["byte_log"]["rows_returned"], json!(200));
+    let text = v["byte_log"]["text"].as_str().unwrap();
+    assert_eq!(text.lines().count(), 201, "a header and 200 rows");
+    // The newest rows: the last one is at 99.999 s.
+    assert!(text.lines().last().unwrap().starts_with("99.999"), "{text}");
+    let v = run(&mut s, "debug.report_inline", json!({ "rows": 2000 }));
+    assert_eq!(v["byte_log"]["rows_returned"], json!(2000));
+    let v = run(&mut s, "debug.report_inline", json!({ "rows": 0 }));
+    assert_eq!(v["byte_log"]["rows_returned"], json!(0));
+    // ... and the agents' path, which builds off the lock, refuses itself.
+    let shared = Mutex::new(s);
+    let e = flatcraft_engine::unlocked::execute(
+        &shared,
+        "debug.report_inline",
+        json!({ "rows": 5000 }),
+        Origin::Agent,
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        CommandError::InvalidParams("rows is at most 2000".into())
+    );
+    let v = flatcraft_engine::unlocked::execute(
+        &shared,
+        "debug.report_inline",
+        json!({}),
+        Origin::Agent,
+    )
+    .unwrap();
+    assert_eq!(v["byte_log"]["rows_returned"], json!(200));
+}
+
+#[test]
+fn the_agents_path_refuses_the_config_dir_and_unknown_machines() {
+    use flatcraft_engine::unlocked;
+    let (h, s) = fresh(no_plotter());
+    assert!(unlocked::may_run_unlocked("debug.report"));
+    assert!(unlocked::may_run_unlocked("debug.report_inline"));
+    let shared = Mutex::new(s);
+    let before = names_in(&h.config);
+    let e = unlocked::execute(
+        &shared,
+        "debug.report",
+        json!({ "path": h.config.join("x.zip") }),
+        Origin::Agent,
+    )
+    .unwrap_err();
+    assert!(matches!(e, CommandError::Refused(_)), "{e}");
+    assert!(e.to_string().contains("config directory"), "{e}");
+    assert_eq!(names_in(&h.config), before);
+    let unknown = CommandError::NotFound(
+        "There is no machine with the id 'nope'. machines.list names them.".into(),
+    );
+    let path = h.out.join("r.zip");
+    for (id, params) in [
+        (
+            "debug.report",
+            json!({ "path": path, "machine_id": "nope" }),
+        ),
+        ("debug.report_inline", json!({ "machine_id": "nope" })),
+    ] {
+        let e = unlocked::execute(&shared, id, params, Origin::Agent).unwrap_err();
+        assert_eq!(e, unknown, "{id}");
+    }
+    assert!(!path.exists());
+    let v = unlocked::execute(
+        &shared,
+        "debug.report",
+        json!({ "path": path }),
+        Origin::Agent,
+    )
+    .unwrap();
+    assert_eq!(v["bytes"], json!(std::fs::metadata(&path).unwrap().len()));
+}
+
+#[test]
+fn the_report_commands_change_nothing() {
+    let mut r = usb_rig(SERIAL);
+    let prefs = r.h.config.join("preferences.toml");
+    let machines = r.h.config.join("machines.toml");
+    let before = (
+        r.s.doc().revision(),
+        r.s.doc().undo.undo_len(),
+        r.s.doc().dirty,
+        std::fs::read(&prefs).unwrap(),
+        std::fs::read(&machines).unwrap(),
+    );
+    let out = tempfile::tempdir().unwrap();
+    let all = json!({ "path": out.path().join("r.zip"), "include_design": true, "include_serials": true });
+    for origin in [Origin::User, Origin::Agent] {
+        r.s.execute("debug.report", all.clone(), origin).unwrap();
+        r.s.execute(
+            "debug.report_inline",
+            json!({ "include_serials": true }),
+            origin,
+        )
+        .unwrap();
+    }
+    let after = (
+        r.s.doc().revision(),
+        r.s.doc().undo.undo_len(),
+        r.s.doc().dirty,
+        std::fs::read(&prefs).unwrap(),
+        std::fs::read(&machines).unwrap(),
+    );
+    assert_eq!(after, before);
 }

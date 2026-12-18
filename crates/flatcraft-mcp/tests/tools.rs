@@ -628,6 +628,101 @@ async fn agent_writes_into_the_config_dir_are_refused() {
     assert!(!svg.exists());
 }
 
+/// A fixture whose session lists plotters through a `FakeFinder` with no
+/// plotter, so no test touches the real USB bus.
+async fn connect_without_usb() -> Fixture {
+    use flatcraft_device::link::Finder;
+    use flatcraft_device::link::fake::FakeFinder;
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = ProfileStore::load(dir.path()).unwrap();
+    std::fs::create_dir_all(dir.path().join("output")).unwrap();
+    flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
+        .save(dir.path())
+        .unwrap();
+    let session: SharedSession = Arc::new(Mutex::new(Session::with_finder(
+        profiles,
+        Preferences::default(),
+        false,
+        dir.path().to_path_buf(),
+        Arc::new(FakeFinder::new(Vec::new())) as Arc<dyn Finder>,
+    )));
+    let server = FlatcraftMcp::new(session.clone(), Arc::new(|| {}));
+    let (server_io, client_io) = tokio::io::duplex(1 << 20);
+    tokio::spawn(async move {
+        let running = server.serve(server_io).await.expect("server starts");
+        let _ = running.waiting().await;
+    });
+    let client = ().serve(client_io).await.expect("client connects");
+    Fixture {
+        _dir: dir,
+        session,
+        client,
+    }
+}
+
+/// debug.report builds and writes the zip off the session lock, and an
+/// agent's report into the config directory is refused and not written.
+#[tokio::test]
+async fn debug_report_runs_off_the_lock_and_refuses_the_config_dir() {
+    use flatcraft_engine::session::UnlockedHook;
+    let f = connect_without_usb().await;
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    let weak = Arc::downgrade(&f.session);
+    let config = {
+        let mut s = f.session.lock().unwrap();
+        s.unlocked_hook = Some(UnlockedHook(Arc::new(move |id: &str| {
+            let s = weak.upgrade().expect("the session lives");
+            assert!(s.try_lock().is_ok(), "the lock is free while {id} builds");
+            log.lock().unwrap().push(id.to_string());
+        })));
+        s.config_dir.clone()
+    };
+    let sneaky = config.join("x.zip");
+    let r = call(
+        &f,
+        "execute",
+        json!({ "command": "debug.report", "params": { "path": sneaky } }),
+    )
+    .await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert!(text(&r).contains("config directory"), "{}", text(&r));
+    assert!(!sneaky.exists());
+    let out = tempfile::tempdir().unwrap();
+    let path = out.path().join("report.zip");
+    let r = call(
+        &f,
+        "execute",
+        json!({ "command": "debug.report", "params": { "path": path } }),
+    )
+    .await;
+    assert_ne!(r.is_error, Some(true), "{}", text(&r));
+    let v: Value = serde_json::from_str(&text(&r)).unwrap();
+    assert_eq!(v["bytes"], json!(std::fs::metadata(&path).unwrap().len()));
+    let r = call(
+        &f,
+        "execute",
+        json!({ "command": "debug.report_inline", "params": { "rows": 10 } }),
+    )
+    .await;
+    assert_ne!(r.is_error, Some(true), "{}", text(&r));
+    let v: Value = serde_json::from_str(&text(&r)).unwrap();
+    assert_eq!(
+        v["report"]["format"],
+        json!("flatcraft-debug-report"),
+        "{v}"
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["debug.report", "debug.report_inline"],
+        "both built off the lock"
+    );
+    assert!(
+        flatcraft_mcp::server::INSTRUCTIONS
+            .contains("debug.report_inline shows the same report to you")
+    );
+}
+
 /// Agents read a job's start check (jobs.get) before they confirm it
 /// (jobs.start), and the old "the person confirms the send" wording is
 /// gone: an agent's knife job waits for the person at its check.
