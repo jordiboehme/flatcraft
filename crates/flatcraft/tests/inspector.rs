@@ -2459,6 +2459,59 @@ fn steady_feed_follows_the_preset_a_derived_file_preset_sends_with() {
     assert!(job::advanced_summary(&sn).contains("track off"));
 }
 
+/// A USB machine on a user copy of the Cameo 2 preset (the same model
+/// family) sends with the copy: the job settings show the copy's Steady
+/// feed, the plotter the send plans with, not the document's preset.
+#[test]
+fn steady_feed_follows_the_family_copy_a_usb_machine_sends_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("my-cameo.toml"),
+        "id = \"my-cameo\"\nname = \"My Cameo\"\ninherits = \"silhouette-cameo-2\"\n\n[capabilities]\ntrack_enhancing = false\n",
+    )
+    .unwrap();
+    let (s, mut h) = window(&dir, 1400.0, |s| {
+        {
+            let mut g = s.lock().unwrap();
+            let info = g
+                .profiles
+                .plotters()
+                .into_iter()
+                .find(|p| p.id == "my-cameo")
+                .unwrap();
+            let mut machines =
+                flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")));
+            machines.add_with_serial(&info, false, Some("SER1".into()));
+            machines.save(dir.path()).unwrap();
+            g.machines = machines;
+        }
+        run(s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+        steady_material(s);
+    });
+    let sn = snap(&mut h);
+    // The document is on the Cameo 2 preset; the machine is the copy.
+    assert_eq!(
+        s.lock().unwrap().docs[0].document.job.plotter_id,
+        "silhouette-cameo-2"
+    );
+    let machine = sn.choice.machine.as_ref().unwrap();
+    assert_eq!(machine.profile_id, "my-cameo");
+    // The window shows what the send plans with.
+    let shown = sn.cut_plotter.as_ref().unwrap();
+    assert_eq!(shown.id, machine.profile_id);
+    assert!(!shown.capabilities.track_enhancing);
+    let sent = {
+        let g = s.lock().unwrap();
+        let doc = g.docs[0].id();
+        flatcraft_engine::jobs::send::click(&g, doc, None, None, None, Origin::User).unwrap()
+    };
+    assert_eq!(sent.machine().profile_id, shown.id);
+    let (value, _) = job::steady_feed_row(sn.material.as_ref().unwrap(), false, Some(shown));
+    assert_eq!(value, "Off");
+}
+
 /// On a Cameo 4 the job sends no Steady feed, so the Advanced summary
 /// never says "on" for it, whatever the material says.
 #[test]
