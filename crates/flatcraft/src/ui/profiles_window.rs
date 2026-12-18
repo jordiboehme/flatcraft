@@ -37,7 +37,7 @@ pub const AUTO_RELOAD_HELP: &str = "When an imported file changes on disk, FlatC
 pub const MAT_IN_USE: &str = "This mat is in use. Pick another mat in the job first.";
 
 /// Why an export preset's Protocol cannot be changed.
-pub const EXPORT_PROTOCOL_FIXED: &str = "An export preset always writes a file for other cutting software. To send plotter commands, pick a GPGL preset like File Output.";
+pub const EXPORT_PROTOCOL_FIXED: &str = "An export preset always writes a file for other cutting software. To send plotter commands, pick a GPGL preset like File Output (GPGL Cameo 2) for a Silhouette, or an HPGL preset like File Output (HPGL) for most vinyl cutters.";
 /// Why an HPGL preset's Protocol cannot be changed.
 pub const HPGL_PROTOCOL_FIXED: &str = "An HPGL preset always writes HPGL. For a Silhouette, pick a GPGL preset like File Output (GPGL Cameo 2).";
 /// Why an HPGL preset's Transport is dimmed.
@@ -2405,6 +2405,20 @@ mod tests {
             let p = store.plotter(&p.id).unwrap();
             assert_eq!(plotter_problems(&p), Vec::<String>::new(), "{}", p.id);
         }
+    }
+
+    #[test]
+    fn export_protocol_card_names_a_gpgl_and_an_hpgl_preset() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
+        for id in ["file-output-gpgl-cameo2", "file-output-hpgl"] {
+            let name = store.plotter(id).unwrap().name;
+            assert!(
+                EXPORT_PROTOCOL_FIXED.contains(&name),
+                "{name}: {EXPORT_PROTOCOL_FIXED}"
+            );
+        }
+        assert!(!EXPORT_PROTOCOL_FIXED.contains('\u{2014}'));
     }
 
     #[test]

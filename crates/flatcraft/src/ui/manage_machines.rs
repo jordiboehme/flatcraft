@@ -1582,28 +1582,29 @@ impl FlatCraftApp {
     /// pick in the Cut bar does, so the Cut panel plans for the new format
     /// at once. Other open documents keep theirs.
     fn pick_format(&mut self, id: &MachineId, preset_id: &str) {
-        let (old, doc) = {
+        // The machine's preset, the active document and that document's
+        // preset, read together so they belong to one moment.
+        let (old, doc, current) = {
             let s = lock(&self.session);
             let Some(m) = s.machines.get(id) else {
                 return;
             };
-            (m.profile_id.clone(), s.doc().id())
+            let d = s.doc();
+            (
+                m.profile_id.clone(),
+                d.id(),
+                d.document.job.plotter_id.clone(),
+            )
         };
         if old == preset_id {
             return;
         }
         let new = preset_id.to_string();
         self.change_machine(id, |m| m.profile_id = new);
-        let current = {
-            let mut s = lock(&self.session);
-            // The material machine of the new preset may differ (an HPGL
-            // file has none), as for a USB machine's preset.
-            s.materials.revision += 1;
-            s.doc_index(doc)
-                .ok()
-                .map(|i| s.docs[i].document.job.plotter_id.clone())
-        };
-        if current.as_deref() == Some(old.as_str()) {
+        // The material machine of the new preset may differ (an HPGL file
+        // has none), as for a USB machine's preset.
+        lock(&self.session).materials.revision += 1;
+        if current == old {
             self.run_on(
                 doc,
                 "job.set_plotter",
