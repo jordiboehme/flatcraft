@@ -598,11 +598,14 @@ impl Machines {
 
     /// The File Output machine: where a file preset without a machine of
     /// its own (a user preset derived from File Output) saves. The machine
-    /// on the seed preset ([`SEED_PROFILE`]) that was used last, else the
-    /// first machine that writes a file of the plotter's commands, so the
-    /// seeded machine is still found after its Format changed (the seed
-    /// has no fixed id; it is the first machine of every install). An
-    /// export or simulator machine never takes one.
+    /// on the seed preset ([`SEED_PROFILE`]) that was used last. When no
+    /// machine is on the seed preset, the fallback is the first machine in
+    /// list order whose preset has a File transport and is of kind
+    /// [`MachineKind::File`] (a file of the plotter's commands); when it
+    /// was used last does not count. So the seeded machine is still found
+    /// after its Format changed (the seed has no fixed id; it is the first
+    /// machine of every install). An export or simulator machine never
+    /// takes one.
     pub fn file_output(&self, profiles: &ProfileStore) -> Option<&Machine> {
         self.for_profile(SEED_PROFILE).or_else(|| {
             self.list.iter().find(|m| {

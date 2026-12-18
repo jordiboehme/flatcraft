@@ -1602,9 +1602,14 @@ impl FlatCraftApp {
         let new = preset_id.to_string();
         self.change_machine(id, |m| m.profile_id = new);
         // The material machine of the new preset may differ (an HPGL file
-        // has none), as for a USB machine's preset.
-        lock(&self.session).materials.revision += 1;
-        if current == old {
+        // has none), as for a USB machine's preset. The document may have
+        // closed since the read: then there is nothing to move.
+        let open = {
+            let mut s = lock(&self.session);
+            s.materials.revision += 1;
+            s.doc_index(doc).is_ok()
+        };
+        if open && current == old {
             self.run_on(
                 doc,
                 "job.set_plotter",

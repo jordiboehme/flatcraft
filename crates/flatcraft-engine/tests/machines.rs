@@ -2,7 +2,7 @@
 
 use flatcraft_device::{PresetInfo, ProfileStore};
 use flatcraft_engine::machines::{
-    FILE_NAME, MachineId, MachineKind, Machines, NeedsAsk, SaveTo, kind, save_folder,
+    FILE_NAME, MachineId, MachineKind, Machines, NeedsAsk, SEED_PROFILE, SaveTo, kind, save_folder,
 };
 use flatcraft_engine::prefs::Preferences;
 
@@ -208,6 +208,23 @@ fn for_profile_prefers_the_machine_used_last() {
     m.list[1].remembered.last_used = Some("2026-12-02T10:00:00Z".into());
     assert_eq!(m.for_profile("p").unwrap().id, second);
     assert!(m.for_profile("other").is_none());
+}
+
+#[test]
+fn file_output_falls_back_to_the_first_file_machine_in_list_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ProfileStore::load(dir.path()).unwrap();
+    let mut m = Machines::default();
+    // An export machine first: it never takes the place of File Output.
+    m.add(&preset("cricut-design-space-svg", "Cricut"), true);
+    let first = m.add(&preset("file-output-hpgl-lines", "HPGL lines"), true);
+    m.add(&preset("file-output-hpgl", "HPGL"), true);
+    // The later one was used last: list order still decides.
+    m.list[2].remembered.last_used = Some("2026-12-02T10:00:00Z".into());
+    assert_eq!(m.file_output(&store).unwrap().id, first);
+    // A machine on the seed preset wins over list order.
+    let seed = m.add(&preset(SEED_PROFILE, "File Output"), true);
+    assert_eq!(m.file_output(&store).unwrap().id, seed);
 }
 
 #[test]
