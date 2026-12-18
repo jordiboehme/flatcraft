@@ -63,7 +63,7 @@ pub const TITLE: &str = "Machines";
 pub const INDICATOR_HINT: &str = "See what each machine is doing, pause or stop a job and manage your machines. While jobs are going, it counts the machines that cut right now and the jobs that wait for you (a start check, a folder to pick, a pause). Click to open or fold the panel.";
 pub const MANAGE: &str = super::manage_machines::OPEN;
 const MANAGE_HINT: &str = super::manage_machines::OPEN_HINT;
-const ALL_JOBS_HINT: &str = "Opens the list of every job, also the ones that ended before this start of FlatCraft, with their files and ratings.";
+const ALL_JOBS_HINT: &str = "Opens the jobs list: the jobs going on now and the latest ones that ended, with their files and ratings. Every job is in the journal there.";
 pub const PAUSE: &str = "Pause";
 /// The card of Pause.
 pub const PAUSE_HINT: &str = "Pause stops sending. The plotter still cuts what it already has, and that can be the whole job.";

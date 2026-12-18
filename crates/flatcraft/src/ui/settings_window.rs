@@ -28,7 +28,8 @@ use egui::{
 };
 use flatcraft_core::document::CutStrategy;
 use flatcraft_engine::prefs::{
-    PanelUser, Preferences, SNAP_DISTANCE_PX, Theme, default_ribbon_pins,
+    JOBS_LIST_RANGE, JobsListLimit, PanelUser, Preferences, SNAP_DISTANCE_PX, Theme,
+    default_ribbon_pins,
 };
 
 use super::calc;
@@ -51,6 +52,9 @@ pub const NO_HIDDEN_TIPS: &str = "No tip is hidden. Hide one with the X in its t
 
 /// The switch that lets Tab reach the start check's start button.
 pub const KEYBOARD_START: &str = "Reach the start button with the keyboard";
+
+/// The card of the jobs list's limit.
+pub const JOBS_LIST_CARD: &str = "How many finished jobs the jobs list shows under the ones going on now: the last few jobs, or the jobs of the last few days. Every job stays in the journal either way.";
 
 /// The accessible name of the × at the top right.
 pub const CLOSE_NAME: &str = "Close settings";
@@ -238,7 +242,7 @@ const fn other(
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 30] = [
+pub const ROWS: [Row; 31] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -411,6 +415,14 @@ pub const ROWS: [Row; 30] = [
         "keyboard tab enter space start check knife focus click accessibility",
     ),
     pref(
+        "jobs_list",
+        Page::Cutting,
+        "Machines",
+        "Jobs list shows",
+        Card::Text(JOBS_LIST_CARD),
+        "jobs list history latest recent days count limit journal",
+    ),
+    pref(
         "allow_agent_cuts",
         Page::Agents,
         "Agent cuts",
@@ -561,6 +573,7 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "rotate_each" => to.rotate_each = from.rotate_each,
         "developer" => to.developer = from.developer,
         "keyboard_start" => to.keyboard_start = from.keyboard_start,
+        "jobs_list" => to.jobs_list = from.jobs_list,
         "ribbon_pins" => to.ribbon_pins.clone_from(&from.ribbon_pins),
         "panel_objects" => to.panel_objects = from.panel_objects,
         "panel_settings" => to.panel_settings = from.panel_settings,
@@ -1778,6 +1791,7 @@ fn cutting(
         });
     });
     section(ui, cx, "Machines", |ui, cx| {
+        let t = *cx.t;
         row_ui(ui, cx, "machines", |ui| {
             let r = ui.button(super::manage_machines::OPEN);
             if r.clicked() {
@@ -1794,6 +1808,44 @@ fn cutting(
         });
         row_ui(ui, cx, "keyboard_start", |ui| {
             Some(ui.checkbox(&mut d.keyboard_start, KEYBOARD_START))
+        });
+        row_ui(ui, cx, "jobs_list", |ui| {
+            ui.horizontal(|ui| {
+                // The segments pick the kind and keep the count; the
+                // number field beside them sets the count.
+                let mut days = matches!(d.jobs_list, JobsListLimit::Days(_));
+                segmented(
+                    ui,
+                    &t,
+                    row("jobs_list"),
+                    &mut days,
+                    &[(false, "Last jobs", ""), (true, "Last days", "")],
+                    false,
+                );
+                let mut count = d.jobs_list.count();
+                let spec =
+                    calc::Number::new(flatcraft_core::numexpr::Field::plain().integer().range(
+                        f64::from(*JOBS_LIST_RANGE.start()),
+                        f64::from(*JOBS_LIST_RANGE.end()),
+                    ));
+                let (field, _) = calc::number(
+                    ui,
+                    ("flatcraft-settings", "Jobs list count"),
+                    true,
+                    &mut count,
+                    &spec,
+                );
+                set_name(ui, &field, "Jobs list count");
+                d.jobs_list = if days {
+                    JobsListLimit::Days(count)
+                } else {
+                    JobsListLimit::Last(count)
+                }
+                .clamped();
+                field
+            })
+            .inner
+            .into()
         });
     });
 }
@@ -2086,6 +2138,7 @@ mod tests {
                 distance_px: 12.0,
                 ..Default::default()
             },
+            jobs_list: JobsListLimit::Days(30),
         };
         for f in fields() {
             assert!(differs(f, &other, &def), "{f} is not copied");

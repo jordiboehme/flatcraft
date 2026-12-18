@@ -21,6 +21,7 @@ use flatcraft_engine::cutlog::{self, CutEntry, CutLanguage, JobEnd, JobSize, Log
 use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView};
 use flatcraft_engine::jobs::{JobId, JobRunner};
 use flatcraft_engine::machines::{MachineId, Machines};
+use flatcraft_engine::prefs::JobsListLimit;
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::{Value, json};
@@ -726,7 +727,8 @@ fn an_entry_without_its_end_is_not_done() {
 #[test]
 fn a_long_list_draws_as_many_rows_as_fit() {
     let dir = tempfile::tempdir().unwrap();
-    let (_s, mut h) = plain_window(&dir, |a| a);
+    let (s, mut h) = plain_window(&dir, |a| a);
+    s.lock().unwrap().prefs.jobs_list = JobsListLimit::Last(365);
     let names: Vec<String> = (0..60).map(|i| format!("Sticker {i:02}")).collect();
     for (i, name) in names.iter().enumerate() {
         let date = format!("2026-11-01T10:{:02}:00Z", 59 - i);
@@ -1601,4 +1603,119 @@ fn clear_leaves_hidden_test_jobs_alone() {
     s.lock().unwrap().prefs.developer = true;
     h.run_plan();
     assert_eq!(app(&h).ui.jobs.count(), 1);
+}
+
+// ---------------------------------------------------------------- the limit
+
+/// `n` logged USB cuts named "Old job <i>", one a minute, the newest
+/// first in `0..n`.
+fn log_old_jobs(dir: &tempfile::TempDir, n: usize) {
+    for i in 0..n {
+        let date = format!("2026-11-01T10:{:02}:00Z", 59 - i);
+        log(
+            dir,
+            &entry(
+                &format!("old{i}"),
+                &format!("Old job {i}"),
+                Target::Usb,
+                JobEnd::Done,
+                &date,
+            ),
+        );
+    }
+}
+
+#[test]
+fn the_list_shows_only_the_last_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = plain_window(&dir, |a| a);
+    assert_eq!(s.lock().unwrap().prefs.jobs_list, JobsListLimit::Last(7));
+    log_old_jobs(&dir, 9);
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.count(), 7);
+    assert!(shown(&h, "Old job 0"), "the newest is listed");
+    assert!(shown(&h, "Old job 6"));
+    assert!(
+        !shown(&h, "Old job 7"),
+        "the older ones wait in the journal"
+    );
+    app_mut(&mut h).set_machines_open(true);
+    h.run_plan();
+    assert!(h.query_by_label(&panel::all_jobs(7)).is_some());
+}
+
+#[test]
+fn the_list_shows_the_jobs_of_the_last_days() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = "2026-12-18T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
+    let wall = std::time::UNIX_EPOCH + Duration::from_secs(now.as_second() as u64);
+    let (s, mut h) = plain_window(&dir, move |a| a.with_wall_clock(move || wall));
+    s.lock().unwrap().prefs.jobs_list = JobsListLimit::Days(2);
+    for (days, name) in [
+        (1, "One day old"),
+        (3, "Three days old"),
+        (5, "Five days old"),
+    ] {
+        let date = now
+            .checked_sub(jiff::SignedDuration::from_hours(24 * days))
+            .unwrap()
+            .to_string();
+        log(&dir, &entry(name, name, Target::Usb, JobEnd::Done, &date));
+    }
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.count(), 1);
+    assert!(shown(&h, "One day old"));
+    assert!(!shown(&h, "Three days old"));
+}
+
+#[test]
+fn running_jobs_always_show() {
+    let (dir, s, mut h, _machine, running, _go) = running_window();
+    s.lock().unwrap().prefs.jobs_list = JobsListLimit::Last(1);
+    log_old_jobs(&dir, 3);
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.count(), 2, "the running job and one more");
+    assert!(shown(&h, &job(&s, running).name));
+    assert!(shown(&h, "Old job 0"));
+    runner(&s).stop(running);
+}
+
+#[test]
+fn a_removed_job_of_this_session_leaves_the_jobs_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    h.run_plan();
+    let id = file_job(&s, &mut h);
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.count(), 1);
+    let entry = job(&s, id).cut_log_entry.unwrap();
+    s.lock().unwrap().remove_cut_entries(&[entry]).unwrap();
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.count(), 0, "no row for the removed job");
+}
+
+#[test]
+fn clear_does_not_fill_the_list_from_older_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    s.lock().unwrap().prefs.jobs_list = JobsListLimit::Last(2);
+    log_old_jobs(&dir, 2);
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    h.run_plan();
+    file_job(&s, &mut h);
+    file_job(&s, &mut h);
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.count(), 2);
+    assert!(!shown(&h, "Old job 0"));
+    click_clear(&mut h, jw::CLEAR);
+    assert_eq!(app(&h).ui.jobs.count(), 0, "no history rows");
+    assert!(!shown(&h, "Old job 0"));
 }

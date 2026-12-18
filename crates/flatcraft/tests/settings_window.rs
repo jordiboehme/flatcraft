@@ -12,7 +12,7 @@ use flatcraft::ui::rails::SidePanel;
 use flatcraft::ui::settings_window::{self, CLOSE_NAME, Page, ROWS, SEARCH_NAME};
 use flatcraft::ui::theme::Tokens;
 use flatcraft_core::document::CutStrategy;
-use flatcraft_engine::prefs::{PanelUser, Preferences, Theme};
+use flatcraft_engine::prefs::{JobsListLimit, PanelUser, Preferences, Theme};
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::json;
@@ -48,7 +48,7 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 30] = [
+const REACHABLE: [(&str, &[&str]); 31] = [
     ("hidden_tips", &["Show hidden tips again"]),
     (
         "snap_distance_px",
@@ -94,6 +94,14 @@ const REACHABLE: [(&str, &[&str]); 30] = [
         &[flatcraft::ui::materials_window::text::SETTINGS_OPEN],
     ),
     ("keyboard_start", &[settings_window::KEYBOARD_START]),
+    (
+        "jobs_list",
+        &[
+            "Jobs list shows: Last jobs",
+            "Jobs list shows: Last days",
+            "Jobs list count",
+        ],
+    ),
     ("allow_agent_cuts", &["Allow agents to start cuts"]),
     (
         "mcp",
@@ -993,4 +1001,23 @@ fn search_finds_the_hpgl_rows() {
         assert_eq!(hits.first().map(|r| r.id), Some(id), "{query}");
         assert_eq!(hits[0].page, Page::Plotters);
     }
+}
+
+#[test]
+fn the_jobs_list_choice_is_stored_on_ok() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Cutting");
+    click(&mut h, "Jobs list shows: Last days");
+    h.get_by_label("Jobs list count").click();
+    h.run_plan();
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    h.run_plan();
+    h.get_by_label("Jobs list count").type_text("14");
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    click(&mut h, "OK");
+    assert_eq!(stored(&dir).jobs_list, JobsListLimit::Days(14));
+    assert_eq!(s.lock().unwrap().prefs.jobs_list, JobsListLimit::Days(14));
 }

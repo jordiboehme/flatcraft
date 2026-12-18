@@ -1,6 +1,9 @@
-//! The jobs list: one window with every job, the ones of this run on top
-//! (running, paused, waiting for you, in line) and the cut log's history
-//! below, newest first, so it survives a restart. A table: thumbnail,
+//! The jobs list: one window with the jobs of this run on top (running,
+//! paused, waiting for you, in line) and the latest jobs that ended
+//! below, newest first, from the cut log, so they survive a restart. How
+//! many ended jobs show is the person's choice in Settings (the last few
+//! jobs, or the jobs of the last few days, [`JobsListLimit`]); every job
+//! stays in the journal. A table: thumbnail,
 //! Job, Machine, State, When and Rating, with the filters All, Running
 //! (every job that is not finished), Done and Failed (failed or stopped).
 //!
@@ -15,8 +18,8 @@
 //! question, the start check, "How did it go?") show over it; Escape
 //! closes it only when none of them, no text field and no menu has the
 //! keys. Rows are built again only when the jobs changed (not their
-//! progress, which the live rows take as it comes), the cut log or the
-//! Developer switch changed; thumbnails are decoded and files looked for
+//! progress, which the live rows take as it comes), the cut log, the
+//! Developer switch or the jobs list's limit changed; thumbnails are decoded and files looked for
 //! once per row and opening. The runner is only called with the session
 //! lock released.
 
@@ -29,6 +32,7 @@ use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, Target};
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{CheckReason, JobPhase, JobState, JobView, StepState};
 use flatcraft_engine::machines::{self, MachineId, MachineKind};
+use flatcraft_engine::prefs::JobsListLimit;
 
 use super::groups::card;
 use super::icons::Icon;
@@ -47,7 +51,7 @@ pub const CLOSE_NAME: &str = "Close Jobs";
 const CLOSE_HINT: &str = "Closes the jobs list. Escape closes it too. Your jobs go on.";
 /// The filters.
 pub const ALL: &str = "All";
-const ALL_HINT: &str = "Shows every job: the ones going on now and the ones that ended, also after a restart of FlatCraft.";
+const ALL_HINT: &str = "Shows the jobs going on now and the latest ones that ended, as many as Settings > Cutting > Jobs list shows. The journal has every job.";
 pub const RUNNING: &str = "Running";
 const RUNNING_HINT: &str =
     "Shows the jobs that are not finished: cutting, paused, waiting for you or in line.";
@@ -516,6 +520,7 @@ struct Built {
     shape: u64,
     log: Arc<cutlog::CutLog>,
     developer: bool,
+    limit: JobsListLimit,
 }
 
 /// The shape of the jobs: which jobs there are, their states (a wait with
@@ -555,9 +560,14 @@ fn seconds(when: Option<&str>) -> i64 {
 /// The rows: the jobs of this run that are not finished on top, oldest
 /// first, then the ended ones, newest first: the cut log's entries and
 /// the jobs that ended without one (a plan that failed, a log that could
-/// not be written). Cancelled jobs never ran and are left out; ended test
-/// machine jobs show only with the Developer switch on. Rows Clear took off
-/// (`cleared`) are left out, also the cut log entry of a cleared job.
+/// not be written). Cancelled jobs never ran and are left out, and so is
+/// a job whose entry was removed from the journal; ended test machine
+/// jobs show only with the Developer switch on. Of the ended rows only
+/// the latest ones show, as `limit` says (`now` in seconds since 1970).
+/// The limit is taken before the rows Clear took off (`cleared`, also the
+/// cut log entry of a cleared job) are left out, so a Clear never fills
+/// the list back up with older jobs.
+#[allow(clippy::too_many_arguments)]
 fn build(
     jobs: Vec<JobView>,
     log: &cutlog::CutLog,
@@ -565,6 +575,8 @@ fn build(
     tests: &HashSet<MachineId>,
     config_dir: &std::path::Path,
     cleared: &HashSet<RowKey>,
+    limit: JobsListLimit,
+    now: i64,
 ) -> Vec<Row> {
     let in_log: HashSet<&str> = log.entries.iter().map(|e| e.id.as_str()).collect();
     let mut cleared = cleared.clone();
@@ -575,10 +587,6 @@ fn build(
             cleared.insert(RowKey::Entry(e.clone()));
         }
     }
-    let jobs: Vec<JobView> = jobs
-        .into_iter()
-        .filter(|j| j.state.is_active() || !cleared.contains(&RowKey::Job(j.id)))
-        .collect();
     let mut active = Vec::new();
     let mut ended = Vec::new();
     for j in jobs {
@@ -589,19 +597,27 @@ fn build(
         let logged = j
             .cut_log_entry
             .as_deref()
-            .is_some_and(|e| in_log.contains(e));
+            .is_some_and(|e| in_log.contains(e) || log.removed.contains(e));
         if j.state == JobState::Cancelled || logged || (tests.contains(&j.machine) && !developer) {
             continue;
         }
         ended.push(job_row(j));
     }
     for e in log.entries.iter().rev() {
-        if (e.is_test() && !developer) || cleared.contains(&RowKey::Entry(e.id.clone())) {
+        if e.is_test() && !developer {
             continue;
         }
         ended.push(entry_row(e, config_dir));
     }
     ended.sort_by_key(|r| std::cmp::Reverse(r.at));
+    match limit.clamped() {
+        JobsListLimit::Last(n) => ended.truncate(n as usize),
+        JobsListLimit::Days(n) => {
+            let since = now - i64::from(n) * 86_400;
+            ended.retain(|r| r.at >= since);
+        }
+    }
+    ended.retain(|r| !cleared.contains(&r.key));
     active.extend(ended);
     active
 }
@@ -991,21 +1007,29 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
 // ---------------------------------------------------------------- app
 
 impl FlatCraftApp {
-    /// Builds the rows again when the runner, the cut log or the
-    /// Developer switch changed, while the window or the Machines panel
+    /// Builds the rows again when the runner, the cut log, the
+    /// Developer switch or the jobs list's limit changed, while the window or the Machines panel
     /// (its "All jobs (n)") is open. Never call it while holding the
     /// session lock.
     pub(crate) fn pump_jobs_list(&mut self) {
         if !self.ui.jobs.open && !self.machines_open() {
             return;
         }
-        let (runner, log, developer) = {
+        let (runner, log, developer, limit) = {
             let s = lock(&self.session);
-            (Arc::clone(&s.jobs), s.cut_log(), s.prefs.developer)
+            (
+                Arc::clone(&s.jobs),
+                s.cut_log(),
+                s.prefs.developer,
+                s.prefs.jobs_list,
+            )
         };
         let at = (Arc::as_ptr(&runner) as usize, runner.revision());
         let same_rest = self.ui.jobs.built.as_ref().is_some_and(|b| {
-            b.runner == at.0 && Arc::ptr_eq(&b.log, &log) && b.developer == developer
+            b.runner == at.0
+                && Arc::ptr_eq(&b.log, &log)
+                && b.developer == developer
+                && b.limit == limit
         });
         if same_rest && self.ui.jobs.read_at == Some(at) {
             return;
@@ -1061,15 +1085,28 @@ impl FlatCraftApp {
                 tests.insert(j.machine.clone());
             }
         }
+        let now = (self.wall_clock)()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
         let w = &mut self.ui.jobs;
         w.finished = finished_keys(&jobs);
-        w.rows = build(jobs, &log, developer, &tests, &config_dir, &w.cleared);
+        w.rows = build(
+            jobs,
+            &log,
+            developer,
+            &tests,
+            &config_dir,
+            &w.cleared,
+            limit,
+            now,
+        );
         w.builds += 1;
         w.built = Some(Built {
             runner: at.0,
             shape,
             log,
             developer,
+            limit,
         });
         // Forget the pictures of rows no longer listed.
         let keys: HashSet<&RowKey> = w.rows.iter().map(|r| &r.key).collect();

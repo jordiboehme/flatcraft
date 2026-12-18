@@ -1,7 +1,8 @@
-//! The Machines panel's choice in the preferences: older files load with
-//! "auto", the choice round-trips.
+//! The Machines panel's choice and the jobs list's limit in the
+//! preferences: older files load with "auto" and the last 7 jobs, the
+//! choices round-trip.
 
-use flatcraft_engine::prefs::{PanelUser, Preferences};
+use flatcraft_engine::prefs::{JobsListLimit, PanelUser, Preferences, Theme};
 
 fn load(toml: &str) -> Preferences {
     let dir = tempfile::tempdir().unwrap();
@@ -18,6 +19,53 @@ fn a_0_1_0_preferences_file_loads_with_auto_machines() {
     assert_eq!(p.panel_objects, PanelUser::Collapsed);
     assert_eq!(p.panel_settings, PanelUser::Open);
     assert_eq!(p.panel_cut, PanelUser::Open);
+}
+
+#[test]
+fn a_0_1_0_preferences_file_loads_with_the_last_7_jobs() {
+    let p = load(
+        "theme = \"Dark\"\npanel_objects = \"collapsed\"\npanel_settings = \"open\"\npanel_cut = \"open\"\nribbon_pins = [\"undo\"]\n",
+    );
+    assert_eq!(p.jobs_list, JobsListLimit::Last(7));
+    assert_eq!(p.theme, Theme::Dark);
+}
+
+#[test]
+fn a_0_2_0_preferences_file_loads_with_the_last_7_jobs() {
+    let p = load(
+        "theme = \"Light\"\npanel_objects = \"collapsed\"\npanel_settings = \"collapsed\"\npanel_cut = \"open\"\nribbon_pins = [\"undo\"]\nmat_color_dark = \"#010203\"\n\n[snap]\non = false\n",
+    );
+    assert_eq!(p.jobs_list, JobsListLimit::Last(7));
+    assert_eq!(p.mat_color_dark, [1, 2, 3]);
+}
+
+#[test]
+fn a_bad_jobs_list_value_falls_back_and_the_rest_loads() {
+    let p = load("theme = \"Dark\"\njobs_list = { last = 0 }\n");
+    assert_eq!(p.jobs_list, JobsListLimit::Last(1));
+    assert_eq!(p.theme, Theme::Dark);
+    let p = load("theme = \"Dark\"\njobs_list = { days = 9000 }\n");
+    assert_eq!(p.jobs_list, JobsListLimit::Days(365));
+    let p = load("theme = \"Dark\"\njobs_list = \"x\"\n");
+    assert_eq!(p.jobs_list, JobsListLimit::Last(7));
+    assert_eq!(p.theme, Theme::Dark);
+    let p = load("theme = \"Dark\"\njobs_list = { weeks = 2 }\n");
+    assert_eq!(p.jobs_list, JobsListLimit::Last(7));
+    assert_eq!(p.theme, Theme::Dark);
+}
+
+#[test]
+fn the_jobs_list_choice_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Preferences {
+        jobs_list: JobsListLimit::Days(30),
+        ..Preferences::default()
+    };
+    p.save(dir.path()).unwrap();
+    assert_eq!(
+        Preferences::load(dir.path()).jobs_list,
+        JobsListLimit::Days(30)
+    );
 }
 
 #[test]

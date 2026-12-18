@@ -13,6 +13,60 @@ fn lenient_strategy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<CutStrateg
     Ok(CutStrategy::deserialize(value).unwrap_or_default())
 }
 
+/// A jobs list limit this version knows, held inside [`JOBS_LIST_RANGE`],
+/// else the default: one unknown or broken value never resets every other
+/// preference.
+fn lenient_jobs_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<JobsListLimit, D::Error> {
+    let value = toml::Value::deserialize(d)?;
+    Ok(JobsListLimit::deserialize(value)
+        .map(JobsListLimit::clamped)
+        .unwrap_or_default())
+}
+
+/// The counts the jobs list's limit takes: jobs or days.
+pub const JOBS_LIST_RANGE: std::ops::RangeInclusive<u32> = 1..=365;
+
+/// How many finished jobs the jobs list shows under the ones going on
+/// now: the last `n` jobs, or the jobs of the last `n` days. Every job
+/// stays in the journal either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobsListLimit {
+    Last(u32),
+    Days(u32),
+}
+
+impl Default for JobsListLimit {
+    fn default() -> Self {
+        JobsListLimit::Last(7)
+    }
+}
+
+impl JobsListLimit {
+    /// The count, jobs or days.
+    pub fn count(self) -> u32 {
+        match self {
+            JobsListLimit::Last(n) | JobsListLimit::Days(n) => n,
+        }
+    }
+
+    /// The same kind with the count `n`.
+    pub fn with_count(self, n: u32) -> Self {
+        match self {
+            JobsListLimit::Last(_) => JobsListLimit::Last(n),
+            JobsListLimit::Days(_) => JobsListLimit::Days(n),
+        }
+    }
+
+    /// The count held inside [`JOBS_LIST_RANGE`].
+    pub fn clamped(self) -> Self {
+        self.with_count(
+            self.count()
+                .clamp(*JOBS_LIST_RANGE.start(), *JOBS_LIST_RANGE.end()),
+        )
+    }
+}
+
 /// A `#RRGGBB` colour in the file, with the profile files' parser. One that
 /// does not parse gives the theme's default (`DARK`), so a hand-edit never
 /// resets every other preference.
@@ -153,6 +207,12 @@ pub struct Preferences {
     /// Only the window writes it (a UI preference); no registry command reads
     /// or changes it.
     pub snap: SnapPrefs,
+    /// How many finished jobs the jobs list shows. Only the Settings
+    /// window writes it (a UI preference); no registry command reads or
+    /// changes it. A file without the key (0.1.0 and 0.2.0) gets the last
+    /// 7 jobs.
+    #[serde(deserialize_with = "lenient_jobs_list")]
+    pub jobs_list: JobsListLimit,
 }
 
 /// The range of the snap distance, in screen pixels.
@@ -398,6 +458,7 @@ impl Default for Preferences {
             mat_color_light: flatcraft_device::DEFAULT_MAT_COLOR_LIGHT,
             mat_color_dark: flatcraft_device::DEFAULT_MAT_COLOR_DARK,
             snap: SnapPrefs::default(),
+            jobs_list: JobsListLimit::default(),
         }
     }
 }
