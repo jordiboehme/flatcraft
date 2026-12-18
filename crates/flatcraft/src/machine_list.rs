@@ -1,6 +1,7 @@
 //! The list of supported machines, built from the system plotter presets.
 //!
-//! The README holds the list between [`START`] and [`END`].
+//! The README and the website (`site/index.html`) hold the list between
+//! [`START`] and [`END`].
 //! `cargo run -p flatcraft --example machine_list` rewrites it, and
 //! `tests/supported_machines.rs` fails when it is out of date.
 
@@ -165,26 +166,91 @@ fn html(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// The site list for the given rows: one list item per machine.
+/// The site list for the given rows: one paragraph per brand with its
+/// models, then the HPGL file formats, then a line that links the plotter
+/// form. A model with several presets (the Cameo 2 on USB and as File
+/// Output) is named once: tested when one of them is, else untested, else
+/// a file export.
 pub fn rows_to_site(rows: &[MachineRow]) -> String {
-    let mut out = String::from("<ul class=\"machines\">\n");
-    for r in rows {
-        let status = match r.status {
-            Status::Untested => format!("<a href=\"{PLOTTER_FORM}\">Untested</a>"),
-            s => html(s.label()),
+    let mut brands: Vec<(&str, Vec<(&str, Status)>)> = Vec::new();
+    for r in rows.iter().filter(|r| r.status != Status::AnyHpglCutter) {
+        let models = match brands.iter_mut().find(|(v, _)| *v == r.vendor) {
+            Some((_, models)) => models,
+            None => {
+                brands.push((&r.vendor, Vec::new()));
+                &mut brands.last_mut().unwrap().1
+            }
         };
-        let name = if r.status == Status::AnyHpglCutter {
-            html(&r.model)
-        } else {
-            format!("{} {}", html(&r.vendor), html(&r.model))
-        };
+        match models.iter_mut().find(|(m, _)| *m == r.model) {
+            Some((_, status)) => *status = best(*status, r.status),
+            None => models.push((&r.model, r.status)),
+        }
+    }
+    let mut out = String::new();
+    for (vendor, models) in brands {
+        let names: Vec<String> = models
+            .into_iter()
+            .map(|(model, status)| {
+                let note = match status {
+                    Status::Untested => format!(" (<a href=\"{PLOTTER_FORM}\">Untested</a>)"),
+                    Status::FileExport => " (File export)".to_string(),
+                    _ => String::new(),
+                };
+                site_name(model, &note)
+            })
+            .collect();
         out.push_str(&format!(
-            "  <li>{name}, {} ({status})</li>\n",
-            html(r.connection)
+            "<p><strong>{}</strong> {}</p>\n",
+            html(vendor),
+            names.join(", ")
         ));
     }
-    out.push_str("</ul>");
+    let files: Vec<String> = rows
+        .iter()
+        .filter(|r| r.status == Status::AnyHpglCutter)
+        .map(|r| html(&r.model))
+        .collect();
+    if !files.is_empty() {
+        out.push_str(&format!(
+            "<p><strong>File output</strong> {} (works with any cutter that reads HPGL files)</p>\n",
+            files.join(", ")
+        ));
+    }
+    out.push_str(&format!(
+        "<p class=\"machine-list-note\">A name without a note is tested: someone cut with it. \
+         Untested means FlatCraft speaks its language, but nobody \
+         has cut with it yet. Start with a test cut and \
+         <a href=\"{PLOTTER_FORM}\">tell us how it went</a>.</p>"
+    ));
     out
+}
+
+/// A model name that does not break inside, with its note glued to the end.
+/// A preset for several models ("C16, C24, D24, MakerCraft") may break
+/// between them.
+fn site_name(model: &str, note: &str) -> String {
+    let parts: Vec<&str> = model.split(", ").collect();
+    let last = parts.len() - 1;
+    parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let note = if i == last { note } else { "" };
+            format!("<span class=\"nw\">{}{note}</span>", html(part))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The status of a model with two presets: the one that says more.
+fn best(a: Status, b: Status) -> Status {
+    let rank = |s: Status| match s {
+        Status::Tested => 0,
+        Status::Untested => 1,
+        Status::FileExport => 2,
+        Status::AnyHpglCutter => 3,
+    };
+    if rank(a) <= rank(b) { a } else { b }
 }
 
 /// Puts `block` between the `start` and `end` marker lines of `doc`.

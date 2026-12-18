@@ -1,8 +1,9 @@
-//! The supported machines list in the README comes from the presets.
+//! The supported machines lists in the README and on the website come from
+//! the presets.
 
 use flatcraft::machine_list::{
-    END, MachineRow, START, Status, readme_block, replace_between, rows, rows_to_readme,
-    rows_to_site, site_block,
+    END, MachineRow, PLOTTER_FORM, START, Status, readme_block, replace_between, rows,
+    rows_to_readme, rows_to_site, site_block,
 };
 use flatcraft_device::presets::{Connection, summaries};
 
@@ -72,7 +73,9 @@ fn untested_rows_link_the_plotter_form() {
     let block = readme_block();
     let mut untested = 0;
     for line in block.lines() {
-        if line.contains("Untested") {
+        // The intro line names Untested and holds the form link too: count
+        // only the table rows.
+        if line.starts_with("| ") && line.contains("Untested") {
             untested += 1;
             assert!(line.contains(FORM), "no form link: {line}");
         }
@@ -179,4 +182,84 @@ fn cameo_2_file_output_is_tested() {
         ("Silhouette", "Cameo 2", "File Output")
     );
     assert_eq!(row.status, Status::Tested);
+}
+
+#[test]
+fn site_list_is_current() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../site/index.html");
+    let site = std::fs::read_to_string(path).unwrap();
+    let want = replace_between(&site, START, END, &site_block()).unwrap();
+    assert!(
+        want == site,
+        "the machine list in site/index.html is out of date: run `cargo run -p flatcraft --example machine_list`"
+    );
+}
+
+#[test]
+fn site_groups_by_brand() {
+    let html = site_block();
+    let rows = rows();
+    let mut brands: Vec<_> = rows
+        .iter()
+        .filter(|r| r.status != Status::AnyHpglCutter)
+        .map(|r| r.vendor.as_str())
+        .collect();
+    brands.dedup();
+    assert!(brands.len() > 3, "{brands:?}");
+    for brand in brands {
+        let tag = format!("<p><strong>{brand}</strong> ");
+        assert_eq!(html.matches(&tag).count(), 1, "{brand}: {html}");
+    }
+    assert!(!html.contains("Generic"), "{html}");
+    assert!(!html.contains("<table"), "{html}");
+}
+
+#[test]
+fn site_lists_a_model_once() {
+    let html = site_block();
+    let silhouette = html
+        .lines()
+        .find(|l| l.starts_with("<p><strong>Silhouette</strong> "))
+        .expect("a Silhouette line");
+    // The Cameo 2 is a USB and a File Output preset: one name, tested.
+    assert_eq!(silhouette.matches(">Cameo 2<").count(), 1, "{silhouette}");
+    assert!(
+        silhouette.contains(&format!(
+            "<span class=\"nw\">Cameo 3 (<a href=\"{PLOTTER_FORM}\">Untested</a>)</span>"
+        )),
+        "{silhouette}"
+    );
+    assert!(
+        silhouette.contains("<span class=\"nw\">Studio Basic (File export)</span>"),
+        "{silhouette}"
+    );
+    // A preset for several models may break between them.
+    let skycut = html
+        .lines()
+        .find(|l| l.starts_with("<p><strong>Skycut</strong> "))
+        .expect("a Skycut line");
+    assert!(
+        skycut.contains("<span class=\"nw\">C16</span>, <span class=\"nw\">C24</span>"),
+        "{skycut}"
+    );
+}
+
+#[test]
+fn site_file_output_line() {
+    let html = site_block();
+    let line = html
+        .lines()
+        .find(|l| l.contains("<strong>File output</strong>"))
+        .expect("a File output line");
+    assert_eq!(
+        line,
+        "<p><strong>File output</strong> HPGL, HPGL with pen select, HPGL, one command per line \
+         (works with any cutter that reads HPGL files)</p>"
+    );
+    let last = html.lines().last().unwrap();
+    assert!(
+        last.contains(FORM),
+        "the closing line links the form: {last}"
+    );
+    assert!(last.contains("tell us how it went"), "{last}");
 }

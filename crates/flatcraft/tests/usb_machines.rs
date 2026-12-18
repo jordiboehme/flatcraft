@@ -944,8 +944,8 @@ const SOON: [&str; 12] = [
 ];
 
 /// The files of the window, the README and docs/. The website is not read: CI
-/// counts `site/` as documentation, so no test may read it
-/// (`tests/ci_paths.rs`).
+/// counts most of `site/` as documentation, so a test may read only the
+/// files it classes as code (`tests/ci_paths.rs`).
 fn texts() -> Vec<(PathBuf, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
