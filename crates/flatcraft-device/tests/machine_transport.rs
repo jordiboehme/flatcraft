@@ -13,8 +13,8 @@ use flatcraft_device::transport::HPGL_NOT_OVER_USB;
 use flatcraft_device::transport::MachineTransport;
 use flatcraft_device::transport::machine::WAIT_SLICE;
 use flatcraft_device::{
-    ByteLog, Checkpoint, Dir, GpglDialect, HpglVariant, JobLanguage, RunControl, Transport,
-    TransportError,
+    ByteLog, Checkpoint, Dir, GpglDialect, HpglPacing, HpglVariant, JobLanguage, RunControl,
+    Transport, TransportError,
 };
 
 const ESC_ENQ: &[u8] = &[0x1b, 0x05];
@@ -1079,4 +1079,159 @@ fn machine_transport_refuses_an_hpgl_job_before_any_byte() {
     assert!(log.is_empty(), "nothing in the byte log");
     assert_eq!(ctl.checkpoints, 0);
     assert!(ctl.progress.is_empty());
+}
+
+/// A 40-byte plain HPGL job.
+fn hpgl_job() -> CheckedJob {
+    let job = CheckedJob::check(EmittedJob {
+        bytes: b"IN;PU;PA1000,1000;PD;PA4000,1000;PU0,0; ".to_vec(),
+        listing: vec![],
+        collapsed: vec![],
+        language: JobLanguage::Hpgl(HpglVariant::Plain),
+    })
+    .unwrap();
+    assert_eq!(job.bytes.len(), 40);
+    job
+}
+
+/// A rig over a fake printer-class cutter with the id `vid:pid` that could
+/// read, and the HPGL pacing `pacing` when it is given.
+fn hpgl_rig(vid: u16, pid: u16, pacing: Option<HpglPacing>, script: Vec<FakeEvent>) -> Rig {
+    let (fake, log) = FakePlotter::new(script);
+    let fake = fake.with_info(LinkInfo {
+        vid,
+        pid,
+        serial: None,
+        can_read: true,
+        max_write: 4096,
+    });
+    let mut r = rig(fake, log);
+    if let Some(pacing) = pacing {
+        r.transport = r.transport.with_hpgl(pacing);
+    }
+    r
+}
+
+const SK720T: HpglPacing = HpglPacing {
+    max_write: 16,
+    pause_ms: 10,
+};
+
+#[test]
+fn an_hpgl_job_goes_out_in_paced_chunks() {
+    let job = hpgl_job();
+    let mut r = hpgl_rig(0x0483, 0x5750, Some(SK720T), vec![]);
+    let mut log = ByteLog::new();
+    let mut ctl = Ctl::default();
+    let report = send(&mut r, &job, &mut log, &mut ctl).unwrap();
+    let sizes: Vec<usize> = r.log.writes().iter().map(Vec::len).collect();
+    assert_eq!(sizes, [16, 16, 8]);
+    assert_eq!(r.log.written(), job.bytes);
+    assert_eq!(
+        *r.pieces.lock().unwrap(),
+        [Duration::from_millis(10); 2],
+        "a pause between writes, none after the last"
+    );
+    assert!(Duration::from_millis(10) <= WAIT_SLICE);
+    assert!(
+        r.calls.lock().unwrap().iter().all(|c| *c == "write"),
+        "an HPGL cutter is never read from"
+    );
+    assert!(log.entries().all(|e| e.dir == Dir::Out));
+    assert_eq!(outs(&log).concat(), job.bytes);
+    assert_eq!(*ctl.progress.last().unwrap(), 1.0);
+    assert!(!report.end_confirmed);
+    assert_eq!(report.bytes_sent, 40);
+    assert!(report.files.is_empty());
+}
+
+#[test]
+fn hpgl_goes_out_to_the_second_known_id_too() {
+    let job = hpgl_job();
+    let mut r = hpgl_rig(0x7447, 0x5419, Some(HpglPacing::default()), vec![]);
+    let report = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::default()).unwrap();
+    assert_eq!(
+        r.log.writes(),
+        std::slice::from_ref(&job.bytes),
+        "64 bytes a write"
+    );
+    assert!(r.pieces.lock().unwrap().is_empty(), "no pause by default");
+    assert_eq!(report.bytes_sent, 40);
+}
+
+#[test]
+fn hpgl_is_refused_to_an_unknown_id_or_without_pacing() {
+    let job = hpgl_job();
+    for (vid, pid, pacing) in [
+        (0x0b4d, 0x112b, Some(SK720T)),
+        (0x0483, 0x5750, None),
+        (0x7447, 0x5419, None),
+    ] {
+        let mut r = hpgl_rig(vid, pid, pacing, vec![]);
+        let mut log = ByteLog::new();
+        let mut ctl = Ctl::default();
+        let e = send(&mut r, &job, &mut log, &mut ctl).unwrap_err();
+        let at = format!("{vid:04x}:{pid:04x} {pacing:?}");
+        assert_eq!(e, TransportError::Refused(HPGL_NOT_OVER_USB.into()), "{at}");
+        assert!(
+            r.calls.lock().unwrap().is_empty(),
+            "{at}: no call on the link"
+        );
+        assert!(log.is_empty(), "{at}");
+        assert_eq!(ctl.checkpoints, 0, "{at}");
+    }
+}
+
+#[test]
+fn a_gpgl_job_on_an_hpgl_connection_is_refused() {
+    let job = c12_job(3);
+    let mut r = hpgl_rig(0x0483, 0x5750, Some(SK720T), vec![FakeEvent::status("0")]);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::default()).unwrap_err();
+    assert_eq!(
+        e,
+        TransportError::Refused(
+            "internal: a GPGL job on an HPGL connection, nothing was sent.".into()
+        )
+    );
+    assert!(r.calls.lock().unwrap().is_empty(), "no call on the link");
+}
+
+#[test]
+fn a_stop_mid_hpgl_job_is_stopped_with_reset() {
+    let job = hpgl_job();
+    let mut r = hpgl_rig(0x0483, 0x5750, Some(SK720T), vec![]);
+    // Checkpoint 1 hands out the first write; the stop comes at checkpoint 2.
+    let mut ctl = Ctl::stop_at(2);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut ctl).unwrap_err();
+    assert_eq!(e, TransportError::Stopped);
+    assert_eq!(r.log.writes(), [job.bytes[..16].to_vec()], "nothing more");
+    assert!(r.pieces.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_stop_before_any_hpgl_byte_is_a_plain_stop() {
+    let job = hpgl_job();
+    let mut r = hpgl_rig(0x0483, 0x5750, Some(SK720T), vec![]);
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::stop_at(1)).unwrap_err();
+    assert_eq!(e, TransportError::StoppedNothingSent);
+    assert!(r.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_busy_later_hpgl_write_needs_a_reset_never_an_eject() {
+    // The first 16 bytes go out whole, the second write is refused as busy.
+    let job = hpgl_job();
+    let mut r = hpgl_rig(
+        0x0483,
+        0x5750,
+        Some(SK720T),
+        vec![FakeEvent::FailWriteAfter {
+            bytes: 20,
+            kind: LinkError::Busy(String::new()),
+        }],
+    );
+    let e = send(&mut r, &job, &mut ByteLog::new(), &mut Ctl::default()).unwrap_err();
+    assert!(matches!(e, TransportError::NeedsReset(_)), "{e:?}");
+    assert_eq!(r.log.writes().len(), 1, "nothing after the busy write");
+    assert_eq!(*r.calls.lock().unwrap(), ["write", "write"]);
 }

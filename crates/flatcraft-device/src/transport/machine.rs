@@ -7,7 +7,12 @@
 //! failed write (job bytes or a status question) or a partial write, this
 //! loop makes no more calls on the link, whatever the driver says.
 //!
-//! Clean-room: written only from `docs/protocol/driving.md`.
+//! HPGL jobs go to the send-only driver of `docs/protocol/driving-hpgl.md`
+//! through the same loop, only on a connection made with
+//! [`MachineTransport::with_hpgl`] to a cutter with a known USB id.
+//!
+//! Clean-room: written only from `docs/protocol/driving.md` and
+//! `docs/protocol/driving-hpgl.md`.
 
 use std::time::Duration;
 
@@ -15,11 +20,12 @@ use super::{Checkpoint, HPGL_NOT_OVER_USB, RunControl, SendReport, Transport, Tr
 use crate::bytelog::{ByteLog, Dir};
 use crate::driver::{
     DRAIN, DRAIN_READS_MAX, Driver, DriverConfig, Refusal, STATUS_ANSWER, STILL_SENDING, Step,
-    gpgl_driver,
+    gpgl_driver, hpgl_driver,
 };
 use crate::gpgl::CheckedJob;
+use crate::link::HPGL_PRINTER_IDS;
 use crate::link::{Drained, Link, LinkError, WRITE_TIMEOUT, drain, read_reply};
-use crate::profile::JobLanguage;
+use crate::profile::{HpglPacing, JobLanguage};
 
 /// The status question: `ESC 0x05`, always one write of these two bytes.
 const STATUS_QUESTION: &[u8] = &[0x1b, 0x05];
@@ -38,6 +44,8 @@ pub type Sleeper = Box<dyn FnMut(Duration) + Send>;
 pub struct MachineTransport {
     link: Box<dyn Link>,
     sleep: Sleeper,
+    /// The pacing of HPGL jobs; `None` refuses every HPGL job.
+    hpgl: Option<HpglPacing>,
 }
 
 impl MachineTransport {
@@ -48,7 +56,19 @@ impl MachineTransport {
 
     /// A transport that hands every `Wait` to `sleep`, so tests never sleep.
     pub fn with_sleeper(link: Box<dyn Link>, sleep: Sleeper) -> Self {
-        Self { link, sleep }
+        Self {
+            link,
+            sleep,
+            hpgl: None,
+        }
+    }
+
+    /// Makes this an HPGL connection: HPGL jobs go out with `pacing`
+    /// (driving-hpgl.md section 3), when the link's USB id is one of
+    /// [`HPGL_PRINTER_IDS`]. GPGL jobs are refused from now on.
+    pub fn with_hpgl(mut self, pacing: HpglPacing) -> Self {
+        self.hpgl = Some(pacing);
+        self
     }
 }
 
@@ -61,19 +81,29 @@ impl Transport for MachineTransport {
         ctl: &mut dyn RunControl,
     ) -> Result<SendReport, TransportError> {
         // The one place that decides which language goes over USB, before
-        // any call on the link.
-        let dialect = match job.language() {
-            JobLanguage::Gpgl(d) => d,
-            JobLanguage::Hpgl(_) => {
-                return Err(TransportError::Refused(HPGL_NOT_OVER_USB.into()));
-            }
-        };
+        // any call on the link. `info()` only reads what the link learned
+        // when it was opened.
         let info = self.link.info();
         let cfg = DriverConfig {
             can_read: info.can_read,
             max_write: info.max_write,
         };
-        let mut driver = gpgl_driver(job, dialect, cfg);
+        let mut driver = match (job.language(), self.hpgl) {
+            // HPGL goes only to the printer-class cutters FlatCraft has
+            // presets for, and only on a connection made for HPGL.
+            (JobLanguage::Hpgl(_), Some(pacing))
+                if HPGL_PRINTER_IDS.contains(&(info.vid, info.pid)) =>
+            {
+                hpgl_driver(job, pacing, cfg)
+            }
+            (JobLanguage::Hpgl(_), _) => {
+                return Err(TransportError::Refused(HPGL_NOT_OVER_USB.into()));
+            }
+            (JobLanguage::Gpgl(_), Some(_)) => {
+                return Err(TransportError::Refused(GPGL_ON_HPGL.into()));
+            }
+            (JobLanguage::Gpgl(dialect), None) => gpgl_driver(job, dialect, cfg),
+        };
         drive(
             driver.as_mut(),
             self.link.as_mut(),
@@ -102,6 +132,10 @@ fn log_failed_write(log: &mut ByteLog, bytes: &[u8], e: &LinkError) {
         log.push(Dir::Out, bytes);
     }
 }
+
+/// A GPGL job reached a connection made for HPGL. It never happens: the
+/// engine builds the job for the machine it sends to.
+const GPGL_ON_HPGL: &str = "internal: a GPGL job on an HPGL connection, nothing was sent.";
 
 /// The texts of the refusals that carry none of their own.
 const NO_MEDIA: &str = "Load the material.";
