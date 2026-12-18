@@ -113,7 +113,9 @@ pub struct DriverConfig {
     /// The link can read replies; `false` is a send-only link.
     pub can_read: bool,
     /// The most bytes one write may carry: the link's transfer buffer for
-    /// one write, not the USB packet size. At least 256 (driving.md section 5).
+    /// one write, not the USB packet size. The GPGL driver needs at least
+    /// 256 (driving.md section 5); the HPGL driver takes any value and
+    /// treats 0 as 1 (driving-hpgl.md section 3).
     pub max_write: usize,
 }
 

@@ -766,6 +766,9 @@ mod tests {
             }
         }
 
+        /// Random pieces are rarely a whole job: `tests/hpgl_vectors.rs` holds
+        /// the "exactly one form" property over the goldens and over
+        /// emitted jobs of every form.
         #[test]
         fn bytes_are_accepted_by_at_most_one_form(bytes in hpgl_like()) {
             let accepted: Vec<HpglVariant> = VARIANTS

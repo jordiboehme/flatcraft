@@ -91,7 +91,10 @@ impl Driver for HpglDriver {
             return Step::Wait(pause);
         }
         let Some(chunk) = self.chunks.get(self.pos).cloned() else {
-            // The write with the last byte went out whole (section 4).
+            // The write with the last byte went out whole (section 4). An
+            // empty job would end here on the first `next()`, with no write
+            // at all; it never reaches the driver, as `CheckedJob::check`
+            // refuses it (every form starts with `IN;`).
             self.ended = Some(Step::Done);
             return Step::Done;
         };

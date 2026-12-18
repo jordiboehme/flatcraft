@@ -8,6 +8,7 @@ use flatcraft_device::{
     Grid, HpglVariant, KnifeCompensation, Media, MediaKind, PlotterProfile, ProfileStore, Protocol,
 };
 use kurbo::Point;
+use proptest::prelude::*;
 
 fn vector_file(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -242,4 +243,78 @@ fn split_keeps_cr_lf_and_the_vevor_padding_whole() {
         hpgl::split_commands(&padded).last().copied(),
         Some(hpgl::VEVOR_PADDING)
     );
+}
+
+/// The forms whose check takes `bytes`.
+fn accepting_forms(bytes: &[u8]) -> Vec<HpglVariant> {
+    HpglVariant::ALL
+        .into_iter()
+        .filter(|v| hpgl::check_safe(bytes, *v).is_ok())
+        .collect()
+}
+
+#[test]
+fn each_golden_job_is_taken_by_exactly_its_form() {
+    let all = cases("jobs.json");
+    assert_eq!(all.len(), 8);
+    for case in all {
+        let v = variant(case["variant"].as_str().unwrap());
+        assert_eq!(accepting_forms(&bytes_of(&case)), [v], "{}", case["name"]);
+    }
+}
+
+#[test]
+fn an_empty_job_is_taken_by_no_form() {
+    assert!(accepting_forms(b"").is_empty());
+}
+
+/// The seed of every property run in CI, as in `tests/gpgl.rs`: CI draws
+/// the same cases on every run.
+const CI_SEED: u64 = 0x5eed_f1a7_c4af_7016;
+
+fn ci_config(cases: u32) -> proptest::test_runner::Config {
+    proptest::test_runner::Config {
+        cases,
+        rng_seed: proptest::test_runner::RngSeed::Fixed(CI_SEED),
+        ..proptest::test_runner::Config::default()
+    }
+}
+
+/// Up to 5 paths of 1 to 6 points inside the vector mat's grid, also when
+/// x and y are swapped.
+fn arb_paths() -> impl Strategy<Value = Vec<EmitPath>> {
+    let point = (0.0..350.0f64, 0.0..350.0f64).prop_map(|(x, y)| Point::new(x, y));
+    let path = prop::collection::vec(point, 1..7);
+    prop::collection::vec(path, 1..6).prop_map(|paths| {
+        paths
+            .into_iter()
+            .enumerate()
+            .map(|(i, points)| EmitPath {
+                points,
+                note: format!("path {i}"),
+            })
+            .collect()
+    })
+}
+
+proptest! {
+    #![proptest_config(ci_config(64))]
+    #[test]
+    fn an_emitted_job_is_taken_by_exactly_its_form(
+        paths in arb_paths(),
+        speed in prop::option::of(1u16..=40),
+        swap_xy in any::<bool>(),
+    ) {
+        let media = json_file("jobs.json")["media"].clone();
+        for v in HpglVariant::ALL {
+            // The Jinka form takes no speed (hpgl.md section 5).
+            let speed = if v == HpglVariant::JinkaPage { None } else { speed };
+            let plotter = vector_plotter(&media, v, speed, swap_xy);
+            match hpgl::emit_job(&paths, GeometryKind::Tip, &plotter, "vector") {
+                Ok(job) => prop_assert_eq!(accepting_forms(&job.bytes), vec![v]),
+                Err(flatcraft_device::gpgl::EmitError::EmptyJob) => {}
+                Err(e) => prop_assert!(false, "{:?}: {}", v, e),
+            }
+        }
+    }
 }

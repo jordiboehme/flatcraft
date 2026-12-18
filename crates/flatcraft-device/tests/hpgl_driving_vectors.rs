@@ -72,7 +72,7 @@ fn script(v: &Value) -> Script {
         } else if let Some(bytes) = n("stop_after_bytes") {
             assert!(stop.is_none(), "a vector gives at most one stop entry");
             stop = Some(bytes);
-        } else if e.get("unplugged").is_some() {
+        } else if e.get("unplugged") == Some(&Value::Bool(true)) {
             unplugged = true;
         } else {
             panic!("not an HPGL plotter entry {e}");
@@ -322,4 +322,15 @@ fn every_hpgl_driving_vector_holds() {
     for file in &files {
         check_vector(file);
     }
+}
+
+#[test]
+fn unplugged_counts_only_when_true() {
+    assert!(script(&serde_json::json!([{ "unplugged": true }])).unplugged);
+}
+
+#[test]
+#[should_panic(expected = "not an HPGL plotter entry")]
+fn unplugged_false_is_not_an_entry() {
+    script(&serde_json::json!([{ "unplugged": false }]));
 }
