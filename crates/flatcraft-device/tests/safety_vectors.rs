@@ -98,3 +98,27 @@ fn dialects_keep_their_saved_names() {
     );
     assert_eq!(dialect("Cameo4Plus"), GpglDialect::Cameo4Plus);
 }
+
+#[test]
+fn hpgl_variants_keep_their_saved_names() {
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct P {
+        protocol: flatcraft_device::Protocol,
+    }
+    let p: P = toml::from_str("protocol = { Hpgl = { variant = \"LinePerCommand\" } }").unwrap();
+    assert_eq!(
+        p.protocol,
+        flatcraft_device::Protocol::Hpgl {
+            variant: flatcraft_device::HpglVariant::LinePerCommand,
+            speed: None
+        }
+    );
+    let back = toml::to_string(&p).unwrap();
+    assert!(!back.contains("speed"), "{back}");
+    assert!(back.contains("LinePerCommand"), "{back}");
+    for name in ["Plain", "PenSelect", "LinePerCommand"] {
+        let v: flatcraft_device::HpglVariant =
+            serde_json::from_value(serde_json::Value::String(name.into())).unwrap();
+        assert_eq!(serde_json::to_value(v).unwrap(), name);
+    }
+}

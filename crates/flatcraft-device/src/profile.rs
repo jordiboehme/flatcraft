@@ -11,10 +11,35 @@ pub enum GpglDialect {
     Cameo4Plus,
 }
 
+/// The HPGL flavour a machine reads. All write the core commands `IN`,
+/// `SP`, `PU`, `PD` and `PA` (see `docs/protocol/hpgl.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HpglVariant {
+    /// No pen select.
+    Plain,
+    /// Selects pen 1 with `SP1;` at the start.
+    PenSelect,
+    /// One command per line.
+    LinePerCommand,
+}
+
+/// HPGL device units per millimetre (0.025 mm a unit).
+pub const HPGL_UNITS_PER_MM: f64 = 40.0;
+
+/// The range FlatCraft allows for the HPGL speed (`VS`).
+pub const HPGL_SPEED_RANGE: [u16; 2] = [1, 1000];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Protocol {
     Gpgl {
         dialect: GpglDialect,
+    },
+    /// HPGL, written to a `.plt` file. `speed` is the optional `VS` value;
+    /// without it no `VS` is written.
+    Hpgl {
+        variant: HpglVariant,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speed: Option<u16>,
     },
     /// A file for another program's cutting software (SVG or DXF), not a
     /// plotter language.
@@ -22,6 +47,24 @@ pub enum Protocol {
         format: ExportFile,
         flavour: ExportFlavour,
     },
+}
+
+/// The plotter language a job is written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobLanguage {
+    Gpgl(GpglDialect),
+    Hpgl(HpglVariant),
+}
+
+impl Protocol {
+    /// The plotter language of this protocol; `None` for an export file.
+    pub fn language(&self) -> Option<JobLanguage> {
+        match *self {
+            Protocol::Gpgl { dialect } => Some(JobLanguage::Gpgl(dialect)),
+            Protocol::Hpgl { variant, .. } => Some(JobLanguage::Hpgl(variant)),
+            Protocol::Export { .. } => None,
+        }
+    }
 }
 
 /// The file format an export machine writes.
@@ -520,10 +563,10 @@ impl PlotterProfile {
             ));
         }
         // The rest is plotter language: an export machine has none of it.
-        if !matches!(self.protocol, Protocol::Gpgl { .. }) {
+        if matches!(self.protocol, Protocol::Export { .. }) {
             return Ok(());
         }
-        if !(1..=2).contains(&self.holders) {
+        if matches!(self.protocol, Protocol::Gpgl { .. }) && !(1..=2).contains(&self.holders) {
             return Err(format!(
                 "a plotter has 1 or 2 tool holders (got {})",
                 self.holders
@@ -542,6 +585,25 @@ impl PlotterProfile {
                     SCALE_RANGE.start(),
                     SCALE_RANGE.end()
                 ));
+            }
+        }
+        if let Protocol::Hpgl { speed, .. } = self.protocol {
+            if self.units_per_mm != HPGL_UNITS_PER_MM {
+                return Err(format!(
+                    "an HPGL machine has 40 device units per mm (got {}); calibrate with the x and y scale",
+                    self.units_per_mm
+                ));
+            }
+            if matches!(self.knife_compensation, KnifeCompensation::Firmware { .. }) {
+                return Err(
+                    "HPGL has no blade offset command: use host compensation or none".to_string(),
+                );
+            }
+            let [lo, hi] = HPGL_SPEED_RANGE;
+            if let Some(v) = speed
+                && !(lo..=hi).contains(&v)
+            {
+                return Err(format!("the HPGL speed (VS) must be 1 to 1000 (got {v})"));
             }
         }
         self.knife_compensation.validate()

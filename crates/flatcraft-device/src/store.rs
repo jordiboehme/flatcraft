@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use toml::{Table, Value};
 
 use crate::presets;
-use crate::profile::{PlotterProfile, TransportSpec, imitated, simulator_id};
+use crate::profile::{PlotterProfile, Protocol, TransportSpec, imitated, simulator_id};
 
 const PLOTTER_REPLACE_KEYS: &[&str] = &[
     "protocol",
@@ -293,7 +293,21 @@ fn no_simulator_transport(p: &PlotterProfile) -> Result<(), ProfileError> {
     Ok(())
 }
 
-/// Plotter-language values a GPGL machine must have (own or inherited).
+/// Refuses USB on an HPGL preset: HPGL is only written to a file in this
+/// version. This is the only preset-level USB refusal.
+fn hpgl_only_to_file(p: &PlotterProfile) -> Result<(), ProfileError> {
+    if matches!(p.protocol, Protocol::Hpgl { .. })
+        && matches!(p.transport, TransportSpec::Usb { .. })
+    {
+        return Err(invalid(
+            &p.id,
+            "HPGL is written to a file in this version: set the transport to File.".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Plotter-language values a GPGL or HPGL machine must have (own or inherited).
 /// Export machines may leave them out.
 const GPGL_REQUIRED_KEYS: &[&str] = &[
     "units_per_mm",
@@ -310,15 +324,15 @@ const GPGL_REQUIRED_KEYS: &[&str] = &[
 ];
 
 fn require_gpgl_keys(id: &str, t: &Table) -> Result<(), ProfileError> {
-    let is_gpgl = t
+    let is_plotter = t
         .get("protocol")
         .and_then(Value::as_table)
-        .is_some_and(|p| p.contains_key("Gpgl"));
-    if is_gpgl && let Some(k) = GPGL_REQUIRED_KEYS.iter().find(|k| !t.contains_key(**k)) {
+        .is_some_and(|p| p.contains_key("Gpgl") || p.contains_key("Hpgl"));
+    if is_plotter && let Some(k) = GPGL_REQUIRED_KEYS.iter().find(|k| !t.contains_key(**k)) {
         return Err(invalid(
             id,
             format!(
-                "a GPGL machine needs '{k}' (set it here or inherit it from a preset that has it)"
+                "a GPGL or HPGL machine needs '{k}' (set it here or inherit it from a preset that has it)"
             ),
         ));
     }
@@ -1007,6 +1021,7 @@ impl ProfileStore {
         validate_media(id, &p)?;
         p.validate_values().map_err(|reason| invalid(id, reason))?;
         no_simulator_transport(&p)?;
+        hpgl_only_to_file(&p)?;
         self.resolved().plotters.insert(id.to_string(), p.clone());
         Ok(p)
     }

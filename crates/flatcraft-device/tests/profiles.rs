@@ -1306,3 +1306,151 @@ fn holders_outside_one_or_two_are_refused_on_load() {
     let reason = p.validate_values().unwrap_err();
     assert!(reason.contains("tool holders"), "{reason}");
 }
+
+const HPGL_BODY: &str = r#"
+id = "my-hpgl"
+name = "My HPGL"
+vendor = "Generic"
+model = "HPGL"
+protocol = { Hpgl = { variant = "PenSelect", speed = 20 } }
+transport = { File = { extension = "plt" } }
+units_per_mm = 40.0
+scale_x = 1.0
+scale_y = 1.0
+knife_compensation = { Host = { offset_mm = 0.25, pivot_threshold_deg = 0.0 } }
+ring_direction = "ccw"
+blade_offset_mm = 0.25
+speed_range = [1, 10]
+force_range = [1, 33]
+passes_range = [1, 20]
+flatten_tolerance_mm = 0.01
+media = [ { id = "roll", name = "Roll", kind = "Roll", width_mm = 1200.0, height_mm = 5000.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 1200.0, height_mm = 5000.0 } } ]
+[axis]
+mirror_x = false
+mirror_y = false
+[capabilities]
+track_enhancing = false
+registration_marks = false
+auto_blade = false
+"#;
+
+/// The error text of the HPGL preset `body` (it must be refused).
+fn hpgl_refusal(body: &str) -> String {
+    let d = tempdir().unwrap();
+    write(d.path(), "plotters", "my-hpgl", body);
+    let s = ProfileStore::load(d.path()).unwrap();
+    match s.plotter("my-hpgl") {
+        Ok(p) => panic!("refused nothing: {:?}", p.protocol),
+        Err(e) => e.to_string(),
+    }
+}
+
+#[test]
+fn an_hpgl_user_preset_loads() {
+    let d = tempdir().unwrap();
+    write(d.path(), "plotters", "my-hpgl", HPGL_BODY);
+    let s = ProfileStore::load(d.path()).unwrap();
+    let p = s.plotter("my-hpgl").unwrap();
+    assert_eq!(
+        p.protocol,
+        Protocol::Hpgl {
+            variant: HpglVariant::PenSelect,
+            speed: Some(20)
+        }
+    );
+    assert_eq!(
+        p.protocol.language(),
+        Some(JobLanguage::Hpgl(HpglVariant::PenSelect))
+    );
+    assert_eq!(p.units_per_mm, HPGL_UNITS_PER_MM);
+}
+
+#[test]
+fn protocol_language_names_the_job_language() {
+    let gpgl = Protocol::Gpgl {
+        dialect: GpglDialect::Cameo4Plus,
+    };
+    assert_eq!(
+        gpgl.language(),
+        Some(JobLanguage::Gpgl(GpglDialect::Cameo4Plus))
+    );
+    let export = Protocol::Export {
+        format: flatcraft_device::profile::ExportFile::Svg,
+        flavour: flatcraft_device::profile::ExportFlavour::Outlines,
+    };
+    assert_eq!(export.language(), None);
+    assert_eq!(HPGL_SPEED_RANGE, [1, 1000]);
+}
+
+#[test]
+fn hpgl_preset_with_usb_is_refused() {
+    let body = HPGL_BODY.replace(
+        "transport = { File = { extension = \"plt\" } }",
+        "transport = { Usb = { vid = 0x0b75, pid = 0x0302 } }",
+    );
+    let e = hpgl_refusal(&body);
+    assert!(e.contains("HPGL") && e.contains("File"), "{e}");
+}
+
+#[test]
+fn hpgl_preset_rules_are_checked() {
+    let units = hpgl_refusal(&HPGL_BODY.replace("units_per_mm = 40.0", "units_per_mm = 20.0"));
+    assert!(units.contains("40"), "{units}");
+    let firmware = hpgl_refusal(&HPGL_BODY.replace(
+        "knife_compensation = { Host = { offset_mm = 0.25, pivot_threshold_deg = 0.0 } }",
+        "knife_compensation = { Firmware = { fc = 18 } }",
+    ));
+    assert!(firmware.contains("host"), "{firmware}");
+    for speed in ["speed = 0", "speed = 1001"] {
+        let e = hpgl_refusal(&HPGL_BODY.replace("speed = 20", speed));
+        assert!(e.contains("1 to 1000"), "{speed}: {e}");
+    }
+    let missing = hpgl_refusal(&HPGL_BODY.replace("units_per_mm = 40.0\n", ""));
+    assert!(missing.contains("units_per_mm"), "{missing}");
+    assert!(missing.contains("HPGL"), "{missing}");
+}
+
+#[test]
+fn hpgl_speed_bounds_load() {
+    for speed in ["speed = 1", "speed = 1000"] {
+        let d = tempdir().unwrap();
+        write(
+            d.path(),
+            "plotters",
+            "my-hpgl",
+            &HPGL_BODY.replace("speed = 20", speed),
+        );
+        let s = ProfileStore::load(d.path()).unwrap();
+        assert!(s.plotter("my-hpgl").is_ok(), "{speed}");
+    }
+}
+
+#[test]
+fn presets_of_0_1_0_and_0_2_0_still_load() {
+    let d = tempdir().unwrap();
+    // As 0.1.0 wrote a user preset.
+    write(
+        d.path(),
+        "plotters",
+        "mine",
+        "id = \"mine\"\nname = \"Mine\"\ninherits = \"file-output-gpgl-cameo2\"\n",
+    );
+    // As 0.2.0 wrote one (with notes and holders).
+    write(
+        d.path(),
+        "plotters",
+        "mine-two",
+        "id = \"mine-two\"\nname = \"Mine two\"\ninherits = \"file-output-gpgl-cameo2\"\nnotes = \"x\"\nholders = 1\n",
+    );
+    let s = ProfileStore::load(d.path()).unwrap();
+    for id in ["mine", "mine-two"] {
+        let p = s.plotter(id).unwrap();
+        assert_eq!(
+            p.protocol,
+            Protocol::Gpgl {
+                dialect: GpglDialect::Cameo12
+            },
+            "{id}"
+        );
+    }
+}

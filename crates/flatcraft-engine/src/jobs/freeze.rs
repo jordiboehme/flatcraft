@@ -260,7 +260,9 @@ pub fn freeze(
                 // first step carries it (filled in below).
                 (Payload::Export(Vec::new()), summary, 0.0)
             }
-            Protocol::Gpgl { .. } => {
+            // HPGL is refused by the emitter (`EmitError::NotGpgl`) until
+            // it has its own.
+            Protocol::Gpgl { .. } | Protocol::Hpgl { .. } => {
                 let planned = planned.take();
                 let result: Arc<JobResult> = if profile.transport == TransportSpec::Simulator {
                     // Simulated now, off the session lock, so the window
