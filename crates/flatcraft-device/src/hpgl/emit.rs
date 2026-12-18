@@ -10,7 +10,7 @@ use crate::gpgl::quantize::device_grid;
 use crate::job::{EmitPath, EmittedJob, GeometryKind, ListingLine};
 use crate::profile::{
     HPGL_SPEED_RANGE, HPGL_UNITS_PER_MM, HpglVariant, JobLanguage, KnifeCompensation, Media,
-    PlotterProfile, Protocol,
+    PlotterProfile, Protocol, hpgl_units_error,
 };
 
 /// How close the offset of host axis paths must be to the profile's offset
@@ -45,11 +45,15 @@ fn check_compensation(k: KnifeCompensation, geometry: GeometryKind) -> Result<()
     Ok(())
 }
 
+/// The largest number of [`super::MAX_DIGITS`] digits (hpgl.md section 8).
+const MAX_NUMBER: f64 = 9_999_999.0;
+
 /// The media size on one axis in units: the largest coordinate allowed
-/// (hpgl.md section 2, both ends included).
+/// (hpgl.md section 2, both ends included). A size past [`super::MAX_DIGITS`]
+/// digits is refused (hpgl.md section 8).
 fn media_limit(mm: f64, what: &str) -> Result<i32, EmitError> {
     let u = (mm * HPGL_UNITS_PER_MM).round();
-    if !u.is_finite() || u < 1.0 || u > f64::from(i32::MAX) {
+    if !u.is_finite() || !(1.0..=MAX_NUMBER).contains(&u) {
         return Err(EmitError::InvalidProfile {
             reason: format!("media {what} {mm} mm gives {u} HPGL units"),
         });
@@ -140,10 +144,7 @@ pub fn emit_job(
     };
     if plotter.units_per_mm != HPGL_UNITS_PER_MM {
         return Err(EmitError::InvalidProfile {
-            reason: format!(
-                "an HPGL machine has 40 device units per mm (got {}); calibrate with the x and y scale",
-                plotter.units_per_mm
-            ),
+            reason: hpgl_units_error(plotter.units_per_mm),
         });
     }
     // The scale, firmware compensation and host values. The speed is left
@@ -339,6 +340,60 @@ mod tests {
             matches!(r, Err(EmitError::CoordinateOutOfRange { axis: "x", .. })),
             "{r:?}"
         );
+    }
+
+    #[test]
+    fn a_point_past_the_far_edge_is_refused() {
+        // (393 + 7.5) * 40 = 16020 > 400 * 40 = 16000.
+        let p = plotter(HpglVariant::Plain);
+        let r = emit(&[path(&[(0.0, 0.0), (393.0, 0.0)], "far")], &p);
+        assert!(
+            matches!(r, Err(EmitError::CoordinateOutOfRange { axis: "x", value, max: 16000, .. }) if value == 16020.0),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn the_scale_moves_a_point_out_of_range() {
+        // (390 + 7.5) * 40 = 15900 fits; at scale 1.01 it is 16059.
+        let a = path(&[(0.0, 0.0), (390.0, 0.0)], "a");
+        let p = plotter(HpglVariant::Plain);
+        let job = emit(std::slice::from_ref(&a), &p).unwrap();
+        assert!(text(&job).contains("PA15900,500;"), "{}", text(&job));
+        let mut s = p.clone();
+        s.scale_x = 1.01;
+        let r = emit(std::slice::from_ref(&a), &s);
+        assert!(
+            matches!(r, Err(EmitError::CoordinateOutOfRange { axis: "x", value, .. }) if value == 16059.0),
+            "{r:?}"
+        );
+        // x stays 7.5 * 40 = 300; y is (0 + 12.5) * 40 * 1.01 = 505.
+        let b = path(&[(0.0, 0.0), (0.0, 10.0)], "b");
+        let mut s = p.clone();
+        s.scale_y = 1.01;
+        let job = emit(&[b], &s).unwrap();
+        assert!(
+            text(&job).contains("PA300,505;PD;PA300,909;"),
+            "{}",
+            text(&job)
+        );
+    }
+
+    #[test]
+    fn media_past_seven_digits_is_refused_before_any_byte() {
+        // 250 000 mm * 40 = 10 000 000 units: 8 digits (hpgl.md section 8).
+        let mut p = plotter(HpglVariant::Plain);
+        p.media = vec![mat(250_000.0, 600.0, 7.5, 12.5)];
+        let r = emit_job(
+            &[path(&[(0.0, 0.0), (10.0, 0.0)], "a")],
+            GeometryKind::Tip,
+            &p,
+            "m",
+        );
+        assert!(matches!(r, Err(EmitError::InvalidProfile { .. })), "{r:?}");
+        // 249 999.975 mm gives 9 999 999 units, the largest that fits.
+        p.media = vec![mat(249_999.975, 600.0, 7.5, 12.5)];
+        emit(&[path(&[(0.0, 0.0), (10.0, 0.0)], "a")], &p).unwrap();
     }
 
     #[test]

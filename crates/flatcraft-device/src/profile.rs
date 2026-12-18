@@ -26,6 +26,14 @@ pub enum HpglVariant {
 /// HPGL device units per millimetre (0.025 mm a unit).
 pub const HPGL_UNITS_PER_MM: f64 = 40.0;
 
+/// The refusal of an HPGL profile whose units per mm are not
+/// [`HPGL_UNITS_PER_MM`].
+pub(crate) fn hpgl_units_error(got: f64) -> String {
+    format!(
+        "an HPGL machine has 40 device units per mm (got {got}); calibrate with the x and y scale"
+    )
+}
+
 /// The range FlatCraft allows for the HPGL speed (`VS`).
 pub const HPGL_SPEED_RANGE: [u16; 2] = [1, 1000];
 
@@ -589,10 +597,7 @@ impl PlotterProfile {
         }
         if let Protocol::Hpgl { speed, .. } = self.protocol {
             if self.units_per_mm != HPGL_UNITS_PER_MM {
-                return Err(format!(
-                    "an HPGL machine has 40 device units per mm (got {}); calibrate with the x and y scale",
-                    self.units_per_mm
-                ));
+                return Err(hpgl_units_error(self.units_per_mm));
             }
             if matches!(self.knife_compensation, KnifeCompensation::Firmware { .. }) {
                 return Err(
