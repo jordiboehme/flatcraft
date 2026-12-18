@@ -212,7 +212,9 @@ pub fn check_safe(bytes: &[u8], variant: HpglVariant) -> Result<(), SafetyError>
     let mut offset = 0;
     for piece in split_commands(bytes) {
         if ended(at, variant) {
-            return if piece == [PADDING] && offset + 1 == bytes.len() {
+            // A piece without `;` is always the last one (see `split_commands`), so the
+            // padding piece ends the file.
+            return if piece == [PADDING] {
                 Ok(())
             } else {
                 Err(unrecognised(offset, &bytes[offset..]))
@@ -235,6 +237,7 @@ pub fn check_safe(bytes: &[u8], variant: HpglVariant) -> Result<(), SafetyError>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::ci_config;
     use proptest::prelude::*;
 
     const PLAIN: &[u8] =
@@ -432,17 +435,35 @@ mod tests {
         );
     }
 
-    /// The seed of every property run in CI, as in `gpgl/safety.rs`: CI draws the same cases
-    /// on every run and every OS, so a red run is real and repeats.
-    const CI_SEED: u64 = 0x5eed_f1a7_c4af_7016;
-
-    /// The proptest settings of a CI property run of `cases` cases.
-    fn ci_config(cases: u32) -> proptest::test_runner::Config {
-        proptest::test_runner::Config {
-            cases,
-            rng_seed: proptest::test_runner::RngSeed::Fixed(CI_SEED),
-            ..proptest::test_runner::Config::default()
+    /// A plain job of `paths` paths with `per_path` points each (one move, then draws of
+    /// up to 16 points).
+    fn big_plain_job(paths: usize, per_path: usize) -> Vec<u8> {
+        let mut job = b"IN;".to_vec();
+        for p in 0..paths {
+            let y = p * 10;
+            job.extend_from_slice(format!("PU;PA0,{y};PD;").as_bytes());
+            let draws: Vec<String> = (1..per_path).map(|x| format!("{x},{y}")).collect();
+            for chunk in draws.chunks(MAX_PA_POINTS) {
+                job.extend_from_slice(format!("PA{};", chunk.join(",")).as_bytes());
+            }
         }
+        job.extend_from_slice(b"PU0,0; ");
+        job
+    }
+
+    #[test]
+    fn a_large_job_checks_in_linear_time() {
+        // 100 000 points. A check that is linear in the bytes takes a few milliseconds even
+        // in a debug build; a quadratic one takes far longer than the limit.
+        let job = big_plain_job(1_000, 100);
+        let start = std::time::Instant::now();
+        assert_eq!(check_safe(&job, HpglVariant::Plain), Ok(()));
+        let took = start.elapsed();
+        assert!(
+            took < std::time::Duration::from_secs(1),
+            "{} bytes took {took:?}",
+            job.len()
+        );
     }
 
     /// Bytes made mostly of HPGL pieces, so the parser gets past the first command.

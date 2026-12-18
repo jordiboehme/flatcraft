@@ -13,6 +13,8 @@ pub mod link;
 pub mod presets;
 pub mod profile;
 pub mod store;
+#[cfg(test)]
+mod test_support;
 pub mod transport;
 
 pub use bytelog::{ByteLog, Dir, LogEntry};

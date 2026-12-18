@@ -1,5 +1,6 @@
 use std::fs;
 
+use flatcraft_device::profile::{ExportFile, ExportFlavour};
 use flatcraft_device::*;
 use kurbo::Rect;
 use tempfile::tempdir;
@@ -1462,7 +1463,74 @@ fn presets_of_0_1_0_and_0_2_0_still_load() {
         "mine-two",
         "id = \"mine-two\"\nname = \"Mine two\"\ninherits = \"file-output-gpgl-cameo2\"\nnotes = \"x\"\nholders = 1\n",
     );
+    // User presets that carry their own `protocol`, in every form 0.1.0 (Cameo12, Cameo3Plus,
+    // Export Svg and Dxf) and 0.2.0 (also Cameo4Plus) wrote. The load-time protocol check
+    // must take each of them.
+    let own = [
+        (
+            "own-c12",
+            "file-output-gpgl-cameo2",
+            "{ Gpgl = { dialect = \"Cameo12\" } }",
+            Protocol::Gpgl {
+                dialect: GpglDialect::Cameo12,
+            },
+        ),
+        (
+            "own-c3",
+            "file-output-gpgl-cameo2",
+            "{ Gpgl = { dialect = \"Cameo3Plus\" } }",
+            Protocol::Gpgl {
+                dialect: GpglDialect::Cameo3Plus,
+            },
+        ),
+        (
+            "own-c4",
+            "file-output-gpgl-cameo2",
+            "{ Gpgl = { dialect = \"Cameo4Plus\" } }",
+            Protocol::Gpgl {
+                dialect: GpglDialect::Cameo4Plus,
+            },
+        ),
+        (
+            "own-svg",
+            "silhouette-studio-designer-svg",
+            "{ Export = { format = \"Svg\", flavour = \"Outlines\" } }",
+            Protocol::Export {
+                format: ExportFile::Svg,
+                flavour: ExportFlavour::Outlines,
+            },
+        ),
+        (
+            "own-svg-filled",
+            "cricut-design-space-svg",
+            "{ Export = { format = \"Svg\", flavour = \"FilledShapes\" } }",
+            Protocol::Export {
+                format: ExportFile::Svg,
+                flavour: ExportFlavour::FilledShapes,
+            },
+        ),
+        (
+            "own-dxf",
+            "silhouette-studio-basic-dxf",
+            "{ Export = { format = \"Dxf\", flavour = \"Outlines\" } }",
+            Protocol::Export {
+                format: ExportFile::Dxf,
+                flavour: ExportFlavour::Outlines,
+            },
+        ),
+    ];
+    for (id, parent, protocol, _) in &own {
+        write(
+            d.path(),
+            "plotters",
+            id,
+            &format!(
+                "id = \"{id}\"\nname = \"{id}\"\ninherits = \"{parent}\"\nprotocol = {protocol}\n"
+            ),
+        );
+    }
     let s = ProfileStore::load(d.path()).unwrap();
+    assert!(s.diagnostics().is_empty(), "{:?}", s.diagnostics());
     for id in ["mine", "mine-two"] {
         let p = s.plotter(id).unwrap();
         assert_eq!(
@@ -1472,5 +1540,8 @@ fn presets_of_0_1_0_and_0_2_0_still_load() {
             },
             "{id}"
         );
+    }
+    for (id, _, _, want) in own {
+        assert_eq!(s.plotter(id).unwrap().protocol, want, "{id}");
     }
 }
