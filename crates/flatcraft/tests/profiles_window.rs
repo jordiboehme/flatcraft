@@ -135,7 +135,11 @@ fn system_preset_fields_are_read_only() {
     let s = session(&dir);
     let mut h = harness(&dir, &s);
     open(&mut h, "Plotters");
-    for preset in ["Silhouette Cameo 2", "File Output (GPGL Cameo 2)"] {
+    for preset in [
+        "Silhouette Cameo 2",
+        "File Output (GPGL Cameo 2)",
+        "File Output (HPGL)",
+    ] {
         click(&mut h, preset);
         for field in [
             "Name",
@@ -991,7 +995,11 @@ fn every_control_in_the_preset_pages_has_a_hover_card() {
     };
     // Both system plotters: everything dimmed.
     open(&mut h, "Plotters");
-    for preset in ["Silhouette Cameo 2", "File Output (GPGL Cameo 2)"] {
+    for preset in [
+        "Silhouette Cameo 2",
+        "File Output (GPGL Cameo 2)",
+        "File Output (HPGL)",
+    ] {
         click(&mut h, preset);
         check(&mut h, close, preset);
     }
@@ -1405,4 +1413,84 @@ fn resizing_the_grid_of_a_mat_drops_its_mat_code() {
     assert_eq!(code(&h), Some(8));
     type_into(&mut h, "Grid width (mm)", "300");
     assert_eq!(code(&h), None, "a resized grid has no code of its own");
+}
+
+/// A user copy of an HPGL preset picks its HPGL form and whether the file
+/// sends a speed; Protocol, Transport and Units per mm stay fixed, and
+/// Knife compensation offers no Firmware.
+#[test]
+fn an_hpgl_user_preset_edits_its_form_and_speed() {
+    use flatcraft::ui::profiles_window::{
+        HPGL_FILE_ONLY, HPGL_NO_FIRMWARE, HPGL_PROTOCOL_FIXED, HPGL_UNITS_FIXED, SPEED_OFF,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = common::harness_sized(&dir, s.clone(), [1400.0, 2400.0], 8, |app| app);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    open(&mut h, "Plotters");
+    click(&mut h, "File Output (HPGL)");
+    // A system preset keeps every row read-only.
+    assert!(disabled(&h, "HPGL form"));
+    assert!(disabled(&h, "Send speed (VS)"));
+    click(&mut h, "Save as user preset...");
+    type_into(&mut h, "Preset name", "My Vinyl Cutter");
+    assert!(h.query_by_label("Dialect").is_none());
+    // The Protocol is a label, which a label query leaves out.
+    let label_node = |h: &AppHarness, label: &str| {
+        let label = label.to_string();
+        h.get_by(move |n| n.role() == Role::Label && n.label().as_deref() == Some(&label))
+            .rect()
+    };
+    let protocol =
+        h.get_by(|n| n.role() == Role::Label && n.label().as_deref() == Some("Protocol"));
+    assert!(protocol.accesskit_node().is_disabled());
+    assert_eq!(protocol.accesskit_node().value().as_deref(), Some("HPGL"));
+    for label in ["Transport", "Units per mm", "Speed (VS)"] {
+        assert!(disabled(&h, label), "{label}");
+    }
+    assert!(!disabled(&h, "HPGL form"));
+    assert!(!disabled(&h, "Send speed (VS)"));
+    let says = |h: &mut AppHarness, label: &str, text: &str| {
+        clear_hover(h);
+        let at = h
+            .query_by_label(label)
+            .map_or_else(|| label_node(h, label), |n| n.rect())
+            .center();
+        h.hover_at(egui::pos2(at.x, at.y));
+        for _ in 0..10 {
+            h.run_plan();
+        }
+        h.query_all_by_label_contains(text).next().is_some()
+    };
+    assert!(says(&mut h, "Protocol", HPGL_PROTOCOL_FIXED));
+    assert!(says(&mut h, "Transport", HPGL_FILE_ONLY));
+    assert!(says(&mut h, "Units per mm", HPGL_UNITS_FIXED));
+    assert!(says(&mut h, "Speed (VS)", SPEED_OFF));
+    assert!(says(&mut h, "Knife compensation", HPGL_NO_FIRMWARE));
+    clear_hover(&mut h);
+    // Knife compensation: Host and None, no Firmware.
+    h.get_by_role_and_label(Role::ComboBox, "Knife compensation")
+        .click();
+    h.run_plan();
+    assert!(h.query_by_label("None").is_some());
+    assert!(h.query_by_label("Firmware").is_none());
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    // The form and the speed.
+    h.get_by_role_and_label(Role::ComboBox, "HPGL form").click();
+    h.run_plan();
+    assert!(h.query_by_label("With pen select").is_some());
+    click(&mut h, "One command per line");
+    click(&mut h, "Send speed (VS)");
+    assert!(!disabled(&h, "Speed (VS)"));
+    click(&mut h, "Send speed (VS)");
+    assert!(disabled(&h, "Speed (VS)"));
+    click(&mut h, "Send speed (VS)");
+    click(&mut h, "Save preset");
+    let t = plotter_toml(&dir, "user-my-vinyl-cutter");
+    assert_eq!(t["inherits"].as_str(), Some("file-output-hpgl"));
+    let hpgl = &t["protocol"]["Hpgl"];
+    assert_eq!(hpgl["variant"].as_str(), Some("LinePerCommand"));
+    assert_eq!(hpgl["speed"].as_integer(), Some(20));
 }

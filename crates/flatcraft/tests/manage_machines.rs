@@ -973,3 +973,55 @@ fn export_machines_have_no_blade_row() {
     assert!(h.query_by_label(manage::NEW_BLADE).is_none());
     assert!(h.query_by_label(manage::NO_NEW_BLADE).is_none());
 }
+
+/// The HPGL File Output presets sit in one submenu of the File group, so
+/// the menu stays short.
+#[test]
+fn add_machine_offers_hpgl_forms_in_one_submenu() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = window(&dir, &s);
+    no_tooltip_delay(&mut h);
+    open_from_panel(&mut h);
+    open_add_menu(&mut h);
+    h.get_by_label(manage::FILE);
+    h.get_by_role_and_label(Role::Button, "File Output (GPGL Cameo 2)");
+    assert!(
+        h.query_by_role_and_label(Role::Button, "File Output (HPGL)")
+            .is_none()
+    );
+    // The submenu opens on hover; its caption carries the card.
+    h.get_by_label(manage::HPGL_MENU).hover();
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label(manage::HPGL_FORM_CAPTION).hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(manage::HPGL_MENU_CARD)
+            .next()
+            .is_some(),
+        "the submenu has its card"
+    );
+    for name in [
+        "File Output (HPGL)",
+        "File Output (HPGL, one command per line)",
+    ] {
+        h.get_by_role_and_label(Role::Button, name);
+    }
+    let before = stored(&dir).len();
+    h.get_by_role_and_label(Role::Button, "File Output (HPGL with pen select)")
+        .click();
+    h.run_plan();
+    let s = s.lock().unwrap();
+    let list = &s.machines.list;
+    assert_eq!(list.len(), before + 1);
+    let added = list.last().unwrap();
+    assert_eq!(added.profile_id, "file-output-hpgl-pen-select");
+    assert_eq!(added.name, "File Output (HPGL with pen select)");
+    let profile = s.profiles.plotter(&added.profile_id).unwrap();
+    assert_eq!(
+        flatcraft_engine::machines::kind(&profile),
+        flatcraft_engine::machines::MachineKind::File
+    );
+}

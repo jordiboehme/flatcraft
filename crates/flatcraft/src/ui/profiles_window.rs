@@ -15,8 +15,8 @@ use egui::{Color32, Response, RichText, Sense, Ui, vec2};
 use flatcraft_core::numexpr::{Field, Kind as NumKind};
 use flatcraft_device::profile::MAX_SIZE_MM;
 use flatcraft_device::{
-    GpglDialect, Grid, KnifeCompensation, Media, MediaField, MediaKind, PlotterProfile, PresetInfo,
-    Protocol, RingDirection, TransportSpec,
+    GpglDialect, Grid, HPGL_SPEED_RANGE, HpglVariant, KnifeCompensation, Media, MediaField,
+    MediaKind, PlotterProfile, PresetInfo, Protocol, RingDirection, TransportSpec,
 };
 
 use super::calc::{self, Number};
@@ -36,9 +36,21 @@ pub const AUTO_RELOAD_HELP: &str = "When an imported file changes on disk, FlatC
 /// Why a mat cannot be hidden or deleted.
 pub const MAT_IN_USE: &str = "This mat is in use. Pick another mat in the job first.";
 
-/// Why a field of a system preset is dimmed, on its hover card.
 /// Why an export preset's Protocol cannot be changed.
 pub const EXPORT_PROTOCOL_FIXED: &str = "An export preset always writes a file for other cutting software. To send plotter commands, pick a GPGL preset like File Output.";
+/// Why an HPGL preset's Protocol cannot be changed.
+pub const HPGL_PROTOCOL_FIXED: &str = "An HPGL preset always writes HPGL. For a Silhouette, pick a GPGL preset like File Output (GPGL Cameo 2).";
+/// Why an HPGL preset's Transport is dimmed.
+pub const HPGL_FILE_ONLY: &str =
+    "HPGL goes into a file for now. Sending it to a plotter over USB comes in a later version.";
+/// Why an HPGL preset's Units per mm are dimmed.
+pub const HPGL_UNITS_FIXED: &str = "HPGL is always 40 units per mm. If your cuts come out a little too big or small, calibrate with the x and y scale.";
+/// What the Knife compensation card adds on an HPGL preset.
+pub const HPGL_NO_FIRMWARE: &str = "HPGL has no command for the blade offset, so FlatCraft steers the blade itself (Host), or not at all (None).";
+/// Why Speed (VS) is dimmed while Send speed (VS) is off.
+pub const SPEED_OFF: &str = "Turn on Send speed first.";
+
+/// Why a field of a system preset is dimmed, on its hover card.
 pub const SYSTEM_READ_ONLY: &str =
     "This is a system preset, so it cannot be changed. Save a user preset to change it.";
 
@@ -610,11 +622,26 @@ impl Form<'_> {
         reason: Option<&str>,
         add: impl FnOnce(&mut Ui) -> Response,
     ) {
+        self.row_noted(ui, label, key, setting, reason, None, add);
+    }
+
+    /// Like [`Self::row_dimmed`], with `note` added to the card's text.
+    #[allow(clippy::too_many_arguments)]
+    fn row_noted(
+        &self,
+        ui: &mut Ui,
+        label: &str,
+        key: &str,
+        setting: Setting,
+        reason: Option<&str>,
+        note: Option<&str>,
+        add: impl FnOnce(&mut Ui) -> Response,
+    ) {
         let dot = self.is_modified(key).then_some(self.t.accent_prepare);
         let at = paint_text(ui, label, ui.visuals().text_color(), dot);
         let r = add(ui);
         set_name(ui, &r, &self.name(label, key));
-        self.card(&r, label, setting, reason);
+        self.card(&r, label, setting, reason, note);
         self.mark(ui, label, at.union(r.rect));
         ui.end_row();
     }
@@ -630,17 +657,29 @@ impl Form<'_> {
         action_card(r, title, text, reason);
     }
 
-    /// The hover card of `setting` on `r`. On a system preset it says why
-    /// the field is dimmed; otherwise `reason` does, when there is one.
-    fn card(&self, r: &Response, label: &str, setting: Setting, reason: Option<&str>) {
+    /// The hover card of `setting` on `r`, with `note` after its text. On
+    /// a system preset it says why the field is dimmed; otherwise `reason`
+    /// does, when there is one.
+    fn card(
+        &self,
+        r: &Response,
+        label: &str,
+        setting: Setting,
+        reason: Option<&str>,
+        note: Option<&str>,
+    ) {
         let reason = if self.system {
             Some(SYSTEM_READ_ONLY)
         } else {
             reason
         };
-        let text = match setting.number_kind() {
-            Some(kind) => calc::with_hint(setting.card(), kind),
+        let base = match note {
+            Some(note) => format!("{} {note}", setting.card()),
             None => setting.card().to_string(),
+        };
+        let text = match setting.number_kind() {
+            Some(kind) => calc::with_hint(&base, kind),
+            None => base,
         };
         super::groups::card(r, label, &text, reason, false);
     }
@@ -663,7 +702,7 @@ impl Form<'_> {
         let at = paint_text(ui, "", ui.visuals().text_color(), dot);
         let r = ui.checkbox(v, label);
         set_name(ui, &r, &self.name(label, key));
-        self.card(&r, label, setting, None);
+        self.card(&r, label, setting, None, None);
         self.mark(ui, label, at.union(r.rect));
         ui.end_row();
     }
@@ -1144,6 +1183,16 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                         Some(EXPORT_PROTOCOL_FIXED),
                         |ui| ui.add_enabled(false, egui::Label::new(text)),
                     );
+                } else if let Protocol::Hpgl { .. } = &p.protocol {
+                    // Fixed for an HPGL preset; the card says why.
+                    f.row_dimmed(
+                        ui,
+                        "Protocol",
+                        "protocol",
+                        Setting::Protocol,
+                        Some(HPGL_PROTOCOL_FIXED),
+                        |ui| ui.add_enabled(false, egui::Label::new("HPGL").sense(Sense::hover())),
+                    );
                 } else {
                     f.row(ui, "Protocol", "protocol", Setting::Protocol, |ui| {
                         let mut v = 0;
@@ -1164,10 +1213,24 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                         )
                     });
                 }
+                if let Protocol::Hpgl { variant, speed } = &mut p.protocol {
+                    hpgl_rows(ui, &f, variant, speed);
+                }
+                let hpgl = matches!(p.protocol, Protocol::Hpgl { .. });
                 let mut usb = matches!(p.transport, TransportSpec::Usb { .. });
-                f.row(ui, "Transport", "transport", Setting::Transport, |ui| {
-                    combo(ui, "transport", &mut usb, &[(true, "USB"), (false, "File")])
-                });
+                f.row_dimmed(
+                    ui,
+                    "Transport",
+                    "transport",
+                    Setting::Transport,
+                    hpgl.then_some(HPGL_FILE_ONLY),
+                    |ui| {
+                        ui.add_enabled_ui(!hpgl, |ui| {
+                            combo(ui, "transport", &mut usb, &[(true, "USB"), (false, "File")])
+                        })
+                        .inner
+                    },
+                );
                 match (&mut p.transport, usb) {
                     (TransportSpec::Usb { vid, pid }, true) => {
                         f.row(
@@ -1208,12 +1271,13 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                         }
                     }
                 }
-                f.row(
+                f.row_dimmed(
                     ui,
                     "Units per mm",
                     "units_per_mm",
                     Setting::UnitsPerMm,
-                    |ui| num(ui, true, &mut p.units_per_mm, 3, NumKind::Plain),
+                    hpgl.then_some(HPGL_UNITS_FIXED),
+                    |ui| num(ui, !hpgl, &mut p.units_per_mm, 3, NumKind::Plain),
                 );
                 f.check(
                     ui,
@@ -1319,6 +1383,58 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
     });
 }
 
+/// The rows of an HPGL preset: its form, whether the file sends a speed
+/// (`VS`), and that speed, dimmed while none is sent.
+fn hpgl_rows(ui: &mut Ui, f: &Form<'_>, variant: &mut HpglVariant, speed: &mut Option<u16>) {
+    f.row(ui, "HPGL form", "protocol", Setting::HpglForm, |ui| {
+        combo(
+            ui,
+            "hpgl-form",
+            variant,
+            &[
+                (HpglVariant::Plain, "Plain"),
+                (HpglVariant::PenSelect, "With pen select"),
+                (HpglVariant::LinePerCommand, "One command per line"),
+            ],
+        )
+    });
+    let mut send = speed.is_some();
+    f.check(
+        ui,
+        "Send speed (VS)",
+        "protocol",
+        Setting::HpglSpeed,
+        &mut send,
+    );
+    if send != speed.is_some() {
+        *speed = send.then_some(HPGL_SPEED_DEFAULT);
+    }
+    let mut v = speed.unwrap_or(HPGL_SPEED_DEFAULT);
+    f.row_dimmed(
+        ui,
+        "Speed (VS)",
+        "protocol",
+        Setting::HpglSpeed,
+        (!send).then_some(SPEED_OFF),
+        |ui| {
+            let salt = ui.next_auto_id();
+            let [lo, hi] = HPGL_SPEED_RANGE;
+            let field = Field {
+                min: f64::from(lo),
+                max: f64::from(hi),
+                ..Field::plain()
+            };
+            calc::number(ui, salt, send, &mut v, &Number::new(field)).0
+        },
+    );
+    if let Some(s) = speed {
+        *s = v;
+    }
+}
+
+/// The speed Send speed (VS) starts with.
+const HPGL_SPEED_DEFAULT: u16 = 20;
+
 fn knife(ui: &mut Ui, f: &Form<'_>, p: &mut PlotterProfile) {
     #[derive(Clone, Copy, PartialEq)]
     enum K {
@@ -1332,23 +1448,25 @@ fn knife(ui: &mut Ui, f: &Form<'_>, p: &mut PlotterProfile) {
         KnifeCompensation::None => K::None,
     };
     let before = k;
-    f.row(
+    // HPGL has no blade offset command: no Firmware to pick.
+    let hpgl = matches!(p.protocol, Protocol::Hpgl { .. });
+    let choices: &[(K, &str)] = if hpgl {
+        &[(K::Host, "Host"), (K::None, "None")]
+    } else {
+        &[
+            (K::Firmware, "Firmware"),
+            (K::Host, "Host"),
+            (K::None, "None"),
+        ]
+    };
+    f.row_noted(
         ui,
         "Knife compensation",
         "knife_compensation",
         Setting::KnifeCompensation,
-        |ui| {
-            combo(
-                ui,
-                "knife",
-                &mut k,
-                &[
-                    (K::Firmware, "Firmware"),
-                    (K::Host, "Host"),
-                    (K::None, "None"),
-                ],
-            )
-        },
+        None,
+        hpgl.then_some(HPGL_NO_FIRMWARE),
+        |ui| combo(ui, "knife", &mut k, choices),
     );
     if k != before {
         p.knife_compensation = match k {
@@ -1588,7 +1706,7 @@ fn mats(
             let mut hide = at.is_none();
             let r = ui.checkbox(&mut hide, "Hidden");
             set_name(ui, &r, "Hidden");
-            f.card(&r, "Hidden", Setting::HiddenMat, None);
+            f.card(&r, "Hidden", Setting::HiddenMat, None, None);
             if r.changed() {
                 match (hide, at) {
                     (true, Some(_)) if in_use.contains(&id.as_str()) => {

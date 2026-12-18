@@ -2134,10 +2134,12 @@ pub enum Setting {
     ShapeHidden,
     ShapeReset,
     ShapesEdited,
+    HpglForm,
+    HpglSpeed,
 }
 
 impl Setting {
-    pub const ALL: [Setting; 100] = [
+    pub const ALL: [Setting; 102] = [
         Setting::PositionX,
         Setting::PositionY,
         Setting::Width,
@@ -2238,6 +2240,8 @@ impl Setting {
         Setting::ShapeHidden,
         Setting::ShapeReset,
         Setting::ShapesEdited,
+        Setting::HpglForm,
+        Setting::HpglSpeed,
     ];
 
     /// The kind of number a field of this setting holds, for the
@@ -2388,6 +2392,12 @@ impl Setting {
             }
             Setting::Protocol => {
                 "The command language the plotter understands. GPGL is the language of Silhouette plotters, and the only one FlatCraft speaks to a plotter. An export preset speaks none: it writes an SVG or DXF file that Cricut Design Space, Silhouette Studio or ScanNCut can open, and it cuts there."
+            }
+            Setting::HpglForm => {
+                "How the HPGL file is laid out. Plain is what most cutters read. With pen select adds SP1 at the start and SP0 at the end, for cutters that wait for a tool. One command per line puts every command on its own line, for cheap cutters that mix up long lines."
+            }
+            Setting::HpglSpeed => {
+                "Send speed (VS) puts a speed into the file. The number is in your cutter's own unit (cm/s or mm/s, see its manual), 1 to 1000. Off, the cutter uses the speed on its panel."
             }
             Setting::Dialect => {
                 "Which family of GPGL this plotter speaks. Cameo 1 and 2 share one; the Cameo 3 has its own, with a mat code and a tool number in its commands; the Cameo 4 line (also the Cameo 5, the Pro MK-II and the Portrait 3 and 4) has another one with its own values. Pick the one of your machine: the wrong one sends commands it does not understand."

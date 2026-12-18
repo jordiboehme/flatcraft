@@ -35,7 +35,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
-use flatcraft_device::PresetInfo;
+use flatcraft_device::{PresetInfo, Protocol};
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
 use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_MARKED, PRESET_NOT_OFFERED};
@@ -90,6 +90,14 @@ pub const USB: &str = "PLOTTER OVER USB";
 pub const FILE: &str = "FILE";
 pub const EXPORT: &str = "EXPORT FOR ANOTHER PLOTTER";
 pub const DEVELOPER: &str = "DEVELOPER";
+/// The submenu of the HPGL File Output presets in the File group of Add
+/// machine, and its card.
+pub const HPGL_MENU: &str = "HPGL file";
+pub const HPGL_MENU_CARD: &str = "Plotter commands in HPGL, the language most vinyl cutters read. Pick the form your cutter's software wants. Not sure? Start with File Output (HPGL).";
+/// The caption at the top of the HPGL submenu. It carries
+/// [`HPGL_MENU_CARD`] too: the submenu opens on hover, which hides the
+/// card of its button.
+pub const HPGL_FORM_CAPTION: &str = "HPGL form";
 /// Why the Cut bar does not add a plotter over USB: Manage machines adds
 /// the very plotter that is plugged in.
 pub const USB_WHY: &str = "Plug the plotter in and switch it on, then add it in Manage machines under Plotter over USB. There FlatCraft sees which plotter it is, so its jobs never go to another one.";
@@ -352,6 +360,8 @@ struct BladeRow {
 struct Offer {
     kind: MachineKind,
     preset: PresetInfo,
+    /// It writes HPGL: it goes into the HPGL submenu of the File group.
+    hpgl: bool,
 }
 
 /// A plotter on USB the Add machine menu offers.
@@ -554,6 +564,7 @@ fn read(app: &mut FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
             offers.push(Offer {
                 kind: machines::kind(&profile),
                 preset: p,
+                hpgl: matches!(profile.protocol, Protocol::Hpgl { .. }),
             });
         }
     }
@@ -1249,25 +1260,46 @@ fn add_menu(
             }
             ui.separator();
             heading(ui, t, kind);
-            for o in mine {
-                let b = ui.add(egui::Button::new(&o.preset.name).frame(false));
-                card(
-                    &b,
-                    &o.preset.name,
-                    &format!(
-                        "Adds a machine called {}. You can rename it.",
-                        o.preset.name
-                    ),
-                    None,
-                    true,
-                );
-                if b.clicked() {
-                    out.push(Do::Add(o.preset.id.clone()));
-                }
+            let (hpgl, plain): (Vec<&Offer>, Vec<&Offer>) = mine.into_iter().partition(|o| o.hpgl);
+            for o in plain {
+                offer_button(ui, o, out);
+            }
+            // The HPGL forms in one submenu, so the menu stays short.
+            if !hpgl.is_empty() {
+                let r = ui.menu_button(HPGL_MENU, |ui| {
+                    let c = ui.label(
+                        RichText::new(HPGL_FORM_CAPTION)
+                            .font(metrics::caption())
+                            .color(t.text_dim),
+                    );
+                    card(&c, HPGL_MENU, HPGL_MENU_CARD, None, true);
+                    for o in hpgl {
+                        offer_button(ui, o, out);
+                    }
+                });
+                card(&r.response, HPGL_MENU, HPGL_MENU_CARD, None, true);
             }
         }
     });
     card(&r.response, ADD, ADD_HINT, None, false);
+}
+
+/// The button of a kind in the Add machine menu, with its card.
+fn offer_button(ui: &mut Ui, o: &Offer, out: &mut Vec<Do>) {
+    let b = ui.add(egui::Button::new(&o.preset.name).frame(false));
+    card(
+        &b,
+        &o.preset.name,
+        &format!(
+            "Adds a machine called {}. You can rename it.",
+            o.preset.name
+        ),
+        None,
+        true,
+    );
+    if b.clicked() {
+        out.push(Do::Add(o.preset.id.clone()));
+    }
 }
 
 /// The heading of a kind's group in the Add machine menu, with its card.
