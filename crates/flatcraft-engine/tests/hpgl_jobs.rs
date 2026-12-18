@@ -299,3 +299,48 @@ fn the_line_form_preset_writes_one_command_per_line() {
     }
     check_safe(bytes, HpglVariant::LinePerCommand).unwrap();
 }
+
+/// A user preset derived from the GPGL File Output has no machine of its
+/// own: it saves with the File Output machine, also once that machine's
+/// Format is HPGL, and still writes GPGL there.
+#[test]
+fn a_derived_gpgl_preset_saves_with_file_output_after_its_format_turned_hpgl() {
+    let d = dirs();
+    let plotters = d.config.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("mine.toml"),
+        "id = \"mine\"\nname = \"Mine\"\ninherits = \"file-output-gpgl-cameo2\"\n",
+    )
+    .unwrap();
+    // The seeded File Output machine writes HPGL now.
+    let mut s = session(&d, "file-output-hpgl");
+    run(&mut s, "job.set_plotter", json!({ "id": "mine" }));
+    import(&mut s, SQUARE, "square");
+    run(&mut s, "job.preview", json!({}));
+    let preview = s.doc().last_job().unwrap().job.bytes.clone();
+    let sent = run(&mut s, "job.send", json!({ "name": "sq" }));
+    assert_eq!(sent["state"], "done", "{sent}");
+    let written = files(&sent);
+    assert!(
+        written.iter().all(|f| f.parent() == Some(d.out.path())),
+        "{written:?}"
+    );
+    let job = written
+        .iter()
+        .find(|f| {
+            f.extension()
+                .is_some_and(|e| e != "plt" && e != "txt" && e != "jsonl")
+        })
+        .unwrap_or_else(|| panic!("no GPGL file: {written:?}"));
+    let bytes = std::fs::read(job).unwrap();
+    assert_eq!(bytes, preview, "the file differs from job.preview");
+    assert!(!contains(&bytes, b"PU0,0;"), "HPGL instead of GPGL");
+    assert!(
+        bytes.ends_with(b"H\x03"),
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    // The machine keeps its HPGL format.
+    assert_eq!(s.machines.list[0].profile_id, "file-output-hpgl");
+}

@@ -1773,7 +1773,7 @@ impl MachineChoice {
                 .or_else(|| {
                     plotter
                         .filter(|p| matches!(p.transport, TransportSpec::File { .. }))
-                        .and_then(|_| s.machines.for_profile(machines::SEED_PROFILE))
+                        .and_then(|_| s.machines.file_output(&s.profiles))
                         .cloned()
                 })
         };

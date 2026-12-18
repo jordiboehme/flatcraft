@@ -596,6 +596,24 @@ impl Machines {
         best
     }
 
+    /// The File Output machine: where a file preset without a machine of
+    /// its own (a user preset derived from File Output) saves. The machine
+    /// on the seed preset ([`SEED_PROFILE`]) that was used last, else the
+    /// first machine that writes a file of the plotter's commands, so the
+    /// seeded machine is still found after its Format changed (the seed
+    /// has no fixed id; it is the first machine of every install). An
+    /// export or simulator machine never takes one.
+    pub fn file_output(&self, profiles: &ProfileStore) -> Option<&Machine> {
+        self.for_profile(SEED_PROFILE).or_else(|| {
+            self.list.iter().find(|m| {
+                profiles.plotter(&m.profile_id).is_ok_and(|p| {
+                    matches!(p.transport, TransportSpec::File { .. })
+                        && kind(&p) == MachineKind::File
+                })
+            })
+        })
+    }
+
     /// The machine a document on the plotter preset `plotter_id` cuts on:
     /// a machine on that very preset ([`Machines::for_profile`]), else the
     /// one used last (the first on a tie) among the machines on another

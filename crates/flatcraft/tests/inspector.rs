@@ -2459,6 +2459,35 @@ fn steady_feed_follows_the_preset_a_derived_file_preset_sends_with() {
     assert!(job::advanced_summary(&sn).contains("track off"));
 }
 
+/// The File Output machine stays the one a derived file preset saves
+/// through once its Format is HPGL: the Cut panel shows that machine
+/// and plans with the derived preset, as the send does.
+#[test]
+fn a_derived_file_preset_shows_file_output_after_its_format_turned_hpgl() {
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("custom.toml"),
+        "id = \"custom\"\nname = \"Custom\"\ninherits = \"file-output-gpgl-cameo2\"\n",
+    )
+    .unwrap();
+    let mut seed = None;
+    let (_s, mut h) = window(&dir, 1400.0, |s| {
+        {
+            let mut g = s.lock().unwrap();
+            let m = &mut g.machines.list[0];
+            m.profile_id = "file-output-hpgl".into();
+            seed = Some(m.id.clone());
+        }
+        run(s, "job.set_plotter", json!({ "id": "custom" }));
+    });
+    let sn = snap(&mut h);
+    let machine = sn.choice.machine.as_ref().expect("no machine shown");
+    assert_eq!(Some(&machine.id), seed.as_ref());
+    assert_eq!(sn.cut_plotter.as_ref().unwrap().id, "custom");
+}
+
 /// A USB machine on a user copy of the Cameo 2 preset (the same model
 /// family) sends with the copy: the job settings show the copy's Steady
 /// feed, the plotter the send plans with, not the document's preset.

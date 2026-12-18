@@ -30,7 +30,7 @@ use super::state::{FrozenJob, JobId, JobState, JobView, Payload};
 use crate::commands::profile_error;
 use crate::gate::{self, GateDecision};
 use crate::job::{self, JobResult};
-use crate::machines::{self, Machine, MachineId, MachineKind, SEED_PROFILE, SaveTo};
+use crate::machines::{self, Machine, MachineId, MachineKind, SaveTo};
 use crate::session::{CommandError, Origin, Session};
 use crate::unlocked::Planned;
 
@@ -99,7 +99,7 @@ fn pick(
         return Ok((Some(simulator_machine(&profile)), profile));
     }
     if matches!(profile.transport, TransportSpec::File { .. })
-        && let Some(m) = s.machines.for_profile(SEED_PROFILE)
+        && let Some(m) = s.machines.file_output(&s.profiles)
     {
         let mut m = m.clone();
         m.profile_id = plan_profile_id(&s.profiles, Some(&m), &profile.id).to_string();
