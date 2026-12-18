@@ -3803,11 +3803,18 @@ impl FlatCraftApp {
     /// session lock), and the window closes once nothing runs any more
     /// ([`Self::quit_when_stopped`]). Nothing is sent after a stop.
     fn stop_jobs_and_quit(&mut self) {
+        // Asked before the stop: a plotter that has its whole job cuts on,
+        // and the notice must not say FlatCraft waits for it to stop.
+        let watching = self.watching_a_plotter();
         let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
         runner.stop_all();
         self.ui.quit_after_stop = Some(Instant::now() + QUIT_STOP_WAIT);
         if runner.busy() {
-            self.toast(Toast::info(QUIT_STOPPING));
+            self.toast(Toast::info(if watching {
+                QUIT_STOPPING_WATCH
+            } else {
+                QUIT_STOPPING
+            }));
         }
     }
 
@@ -5184,6 +5191,10 @@ pub const QUIT_STOP_WAIT: Duration = Duration::from_secs(5);
 /// The notice while "Quit anyway" waits for the running step to stop.
 pub const QUIT_STOPPING: &str =
     "Stopping... FlatCraft quits once the machine has stopped, in 5 seconds at most.";
+/// [`QUIT_STOPPING`] while FlatCraft watched a plotter cut: quitting
+/// stops the sending, not the plotter.
+pub const QUIT_STOPPING_WATCH: &str = "Stopping... FlatCraft quits once nothing more is being sent, in 5 seconds at most. The plotter cuts on with what it already has.";
+
 /// The notice when a job failed or stopped while "Quit FlatCraft?" was
 /// open: the quit does not go on by itself.
 pub const QUIT_HELD_BACK: &str =
@@ -5199,20 +5210,26 @@ pub const QUIT_WATCH_HINT: &str = "Stop what is still being sent, drop the queue
 /// The line of "Quit FlatCraft?" for `n` jobs that are not finished while
 /// FlatCraft watches a plotter cut ([`QUIT_WATCH_LINE`] follows).
 pub fn quit_watch_jobs_line(n: usize) -> String {
-    let jobs = match n {
+    format!(
+        "{} not finished. What is still being sent stops, and queued jobs are dropped.",
+        jobs_are(n)
+    )
+}
+
+/// "1 job is" or "<n> jobs are".
+fn jobs_are(n: usize) -> String {
+    match n {
         1 => "1 job is".to_string(),
         n => format!("{n} jobs are"),
-    };
-    format!("{jobs} not finished. What is still being sent stops, and queued jobs are dropped.")
+    }
 }
 
 /// The line of "Quit FlatCraft?" for `n` jobs that are not finished.
 pub fn quit_jobs_line(n: usize) -> String {
-    let jobs = match n {
-        1 => "1 job is".to_string(),
-        n => format!("{n} jobs are"),
-    };
-    format!("{jobs} not finished. A running cut stops, and queued jobs are dropped.")
+    format!(
+        "{} not finished. A running cut stops, and queued jobs are dropped.",
+        jobs_are(n)
+    )
 }
 
 /// The unsaved-changes dialog: "Save changes to <name>?" with Don't

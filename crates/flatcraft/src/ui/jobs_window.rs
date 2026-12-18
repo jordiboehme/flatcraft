@@ -75,7 +75,7 @@ const STOPPED: &str = "Stopped";
 /// The state of a job cancelled on the plotter's touchscreen.
 pub const CANCELLED_AT_PLOTTER: &str = "Cancelled on the plotter";
 /// The card of [`CANCELLED_AT_PLOTTER`].
-pub const CANCELLED_CARD: &str = "Someone cancelled this job on the plotter's touchscreen after FlatCraft sent all of it. The steps after it were not sent. There is no finished cut, so it cannot be rated.";
+pub const CANCELLED_CARD: &str = "Someone cancelled this job on the plotter's touchscreen while it cut a step FlatCraft had sent whole. No step after that one was sent. There is no finished cut, so it cannot be rated.";
 /// The card of a logged job whose line does not say how it ended.
 pub const NO_END: &str = "The cut log does not say how this job ended, so FlatCraft counts it as not finished. Send it again if you need it.";
 const NO_JOBS: &str = "No jobs yet. Send one from Cut, and it shows up here.";
@@ -517,6 +517,10 @@ fn live_state(j: &JobView) -> (String, bool) {
             phase,
         } if j.usb => match phase {
             JobPhase::Sending => (format!("Sending {}", at(*step, *progress)), false),
+            JobPhase::Cutting if count > 1 => (
+                machines_panel::of_step(*step, count, &machines_panel::cut_left(*left_s)),
+                false,
+            ),
             JobPhase::Cutting => (machines_panel::cut_left(*left_s), false),
             JobPhase::PausedOnPlotter => (machines_panel::PAUSED_ON_PLOTTER.to_string(), true),
         },

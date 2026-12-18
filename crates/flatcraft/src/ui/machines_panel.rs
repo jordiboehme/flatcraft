@@ -100,7 +100,7 @@ const SHOW_HINT: &str =
 const SHOWS_WHY: &str = super::jobs_window::MISSING;
 /// The meta line of a job's machine that is no longer in the list.
 pub const GONE: &str = "This machine is no longer in your list. Its job can still be stopped.";
-const DOT_HINT: &str = "Magenta: cutting. Amber: waiting for you, also a plotter that needs a reset. Green: ready. An empty ring: not connected.";
+const DOT_HINT: &str = "Magenta: cutting. Amber: waiting for you, also a plotter that needs a reset or waits for Eject. Green: ready. An empty ring: not connected.";
 
 /// The indicator's name and text for `c`: the title while nothing is
 /// going on, else what cuts and what waits.
@@ -147,7 +147,13 @@ pub fn connected(last_used: Option<&str>) -> String {
 
 /// The line of a running step of a job with several: "step 1 of 2 · 42%".
 pub fn step_line(step: usize, count: usize, progress: f64) -> String {
-    format!("step {} of {count} \u{b7} {}", step + 1, percent(progress))
+    of_step(step, count, &percent(progress))
+}
+
+/// `text` about step `step` of a job with `count` steps: "step 1 of 2 ·
+/// <text>".
+pub fn of_step(step: usize, count: usize, text: &str) -> String {
+    format!("step {} of {count} \u{b7} {text}", step + 1)
 }
 
 pub(crate) fn percent(progress: f64) -> String {
@@ -156,8 +162,11 @@ pub(crate) fn percent(progress: f64) -> String {
 
 /// The first word of the sent line of a job to a plotter over USB.
 pub const SENT: &str = "Sent";
-/// The sent line once the plotter has every byte of the step.
+/// The sent line once the plotter has every byte of a job of one step.
 pub const SENT_ALL: &str = "Sent: the plotter has the whole job";
+/// The sent line once the plotter has every byte of a step of a job with
+/// several (after "step 1 of 2 · ").
+pub const SENT_STEP_ALL: &str = "Sent: the plotter has all of this step";
 /// The cutting line of a job past its estimate.
 pub const SOON: &str = "Cutting, should be done soon";
 /// The line of a job paused on the plotter's touchscreen while FlatCraft
@@ -173,6 +182,17 @@ pub fn sent_line(progress: f64) -> String {
         SENT_ALL.to_string()
     } else {
         format!("{SENT} {}", percent(progress))
+    }
+}
+
+/// The sent line of step `step` of a job with `count` steps to a plotter
+/// over USB: [`sent_line`] for one step, else "step 1 of 2 · Sent 45%" and
+/// [`SENT_STEP_ALL`] once that step went out whole.
+pub fn sent_of_step(step: usize, count: usize, progress: f64) -> String {
+    match count {
+        0 | 1 => sent_line(progress),
+        _ if progress >= 1.0 => of_step(step, count, SENT_STEP_ALL),
+        _ => of_step(step, count, &sent_line(progress)),
     }
 }
 
@@ -421,14 +441,16 @@ pub(crate) fn shown_mark(m: &Machine, sending: bool, elsewhere: bool) -> Option<
     m.mark().filter(|_| !sending && !elsewhere)
 }
 
-/// The dot of a machine over USB with the plug `plug` and no job: a
-/// machine that needs a reset ([`shows_reset`]) keeps the reset dot,
+/// The dot of a machine over USB with the plug `plug`, the shown mark
+/// `mark` ([`shown_mark`]) and no job: a machine that needs a reset keeps
+/// the reset dot, one with an Eject mark waits for the person (amber),
 /// whatever the plug says.
-pub(crate) fn idle_status(plug: Plug, reset: bool) -> Status {
-    if reset && plug != Plug::SendingElsewhere {
-        Status::NeedsReset
-    } else {
-        plug.status()
+pub(crate) fn idle_status(plug: Plug, mark: Option<MarkKind>) -> Status {
+    match mark {
+        _ if plug == Plug::SendingElsewhere => plug.status(),
+        Some(MarkKind::PowerCycle) => Status::NeedsReset,
+        Some(MarkKind::Eject(_)) => Status::Waiting,
+        None => plug.status(),
     }
 }
 
@@ -564,7 +586,7 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
             meta,
             status: status_of(
                 &active,
-                plug.map_or(Status::Ready, |p| idle_status(p, reset)),
+                plug.map_or(Status::Ready, |p| idle_status(p, mark)),
             ),
             meta_card,
             mark,
@@ -873,15 +895,7 @@ fn watch_lines(
     left_s: f64,
     phase: JobPhase,
 ) {
-    let sent = if count > 1 {
-        format!(
-            "step {} of {count} \u{b7} {}",
-            step + 1,
-            sent_line(progress)
-        )
-    } else {
-        sent_line(progress)
-    };
+    let sent = sent_of_step(step, count, progress);
     let (cut, ink) = match phase {
         JobPhase::PausedOnPlotter => (PAUSED_ON_PLOTTER.to_string(), t.warn_text),
         JobPhase::Sending | JobPhase::Cutting => (cut_left(left_s), t.text_dim),
@@ -1256,6 +1270,35 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
 // ---------------------------------------------------------------- app
 
 impl FlatCraftApp {
+    /// What the indicator counts: the jobs ([`MachinesPanel::counts`]),
+    /// and as waiting for the person every plotter over USB without an
+    /// active job that shows a mark (a reset, Eject, or "Is it done?"),
+    /// as its amber dot does ([`idle_status`]).
+    pub fn indicator_counts(&self) -> Counts {
+        let p = &self.ui.machines;
+        let mut c = p.counts();
+        let s = lock(&self.session);
+        for m in &s.machines.list {
+            let sending = self.devices.sending.contains(&m.id);
+            let elsewhere = self.devices.elsewhere.contains(&m.id);
+            if shown_mark(m, sending, elsewhere).is_none()
+                || p.jobs
+                    .iter()
+                    .any(|j| j.machine == m.id && j.state.is_active())
+            {
+                continue;
+            }
+            let usb = s
+                .profiles
+                .plotter(&m.profile_id)
+                .is_ok_and(|pr| machines::kind(&pr) == MachineKind::Usb);
+            if usb {
+                c.waiting += 1;
+            }
+        }
+        c
+    }
+
     /// Reads the runner's jobs when they changed, for the indicator and
     /// the panel. A job that ended makes the window read `machines.toml`
     /// again: the runner wrote the machine's last use there (and a
@@ -1455,4 +1498,27 @@ pub fn indicator(ui: &mut Ui, t: &Tokens, counts: Counts) -> egui::Response {
     set_name(ui, &r, &label);
     card(&r, TITLE, INDICATOR_HINT, None, false);
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Plug, Status, idle_status};
+    use flatcraft_engine::machines::{EjectReason, MarkKind};
+
+    #[test]
+    fn an_eject_mark_waits_for_the_person() {
+        for reason in [
+            EjectReason::EndNotSeen,
+            EjectReason::CancelledAtPlotter,
+            EjectReason::StoppedBeforeHome,
+        ] {
+            let mark = Some(MarkKind::Eject(reason));
+            assert_eq!(idle_status(Plug::Connected, mark), Status::Waiting);
+            assert_eq!(idle_status(Plug::NotConnected, mark), Status::Waiting);
+            assert_eq!(idle_status(Plug::SendingElsewhere, mark), Status::Cutting);
+        }
+        let reset = Some(MarkKind::PowerCycle);
+        assert_eq!(idle_status(Plug::Connected, reset), Status::NeedsReset);
+        assert_eq!(idle_status(Plug::Connected, None), Status::Ready);
+    }
 }

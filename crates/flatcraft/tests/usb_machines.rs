@@ -1459,6 +1459,11 @@ fn the_card_shows_sent_and_cutting_apart() {
     h.run_plan();
     h.get_by_label(panel::PAUSED_ON_PLOTTER);
     h.get_by_label(panel::SENT_ALL);
+    assert_eq!(
+        app(&h).ui.machines.counts().cutting,
+        1,
+        "paused on the plotter, the job still counts as cutting"
+    );
     drop(go);
     assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
 }
@@ -1768,11 +1773,20 @@ fn quit_during_a_watch_says_the_plotter_keeps_cutting() {
         "Quit anyway",
         flatcraft::ui::QUIT_WATCH_HINT
     ));
-    h.get_by_role_and_label(Role::Button, "Keep working")
-        .click();
+    // Quit anyway: the notice does not wait for the plotter to stop.
+    h.get_by_role_and_label(Role::Button, "Quit anyway").click();
     h.run_plan();
+    let toasts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
+    assert!(
+        toasts
+            .iter()
+            .any(|t| t == flatcraft::ui::QUIT_STOPPING_WATCH),
+        "{toasts:?}"
+    );
+    assert!(!toasts.iter().any(|t| t == flatcraft::ui::QUIT_STOPPING));
     drop(go);
-    assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
+    let end = runner(&s).wait_finished(id).unwrap().state;
+    assert!(!end.is_active(), "{end:?}");
 }
 
 #[test]
@@ -1818,4 +1832,127 @@ fn a_hidden_window_keeps_polling_the_plotters() {
     // Shown again: the card says what FlatCraft saw meanwhile.
     h.run_plan();
     h.get_by_label(usb_ui::BACK_AGAIN);
+}
+
+/// A second square in a step of its own: a job of two steps.
+fn second_step(s: &SharedSession) {
+    let piece = run(
+        s,
+        "object.import_svg",
+        json!({
+            "svg": r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="100" y="100" width="30" height="30"/></svg>"#,
+            "name": "piece"
+        }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let step = run(s, "steps.add", json!({ "tool": "blade" }))["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        s,
+        "object.set_step",
+        json!({ "ids": [piece], "step": step }),
+    );
+}
+
+/// Opens the jobs list over a closed Machines panel.
+fn open_jobs_list(h: &mut AppHarness) {
+    app_mut(h).ui.machines.open = false;
+    app_mut(h).ui.jobs.show();
+    h.run_plan();
+    h.run_plan();
+}
+
+#[test]
+fn the_jobs_list_shows_sending_and_cutting() {
+    use flatcraft_engine::jobs::JobPhase;
+    let (_dir, bus, s, mut h, _clock, machine) = scripted_usb(&["0", "1", "3", "1", "0"]);
+    let (inside, go) = hold_writes(&bus);
+    let id = started(&s, &machine);
+    open_jobs_list(&mut h);
+    until_phase(&s, id, &inside, &go, JobPhase::Sending);
+    let progress = match runner(&s).get(id).unwrap().state {
+        JobState::Running { progress, .. } => progress,
+        other => panic!("{other:?}"),
+    };
+    h.run_plan();
+    h.get_by_label(&format!(
+        "Sending {}",
+        panel::sent_line(progress).trim_start_matches("Sent ")
+    ));
+    go.send(()).unwrap();
+    until_phase(&s, id, &inside, &go, JobPhase::Cutting);
+    h.run_plan();
+    let cutting = lines_starting(&h, "Cutting, ");
+    assert!(
+        !cutting.is_empty()
+            && cutting
+                .iter()
+                .all(|l| l == panel::SOON || l.ends_with("(estimate)")),
+        "{cutting:?}"
+    );
+    go.send(()).unwrap();
+    until_phase(&s, id, &inside, &go, JobPhase::PausedOnPlotter);
+    h.run_plan();
+    h.get_by_label(panel::PAUSED_ON_PLOTTER);
+    drop(go);
+    assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
+}
+
+#[test]
+fn a_step_of_two_says_the_plotter_has_this_step() {
+    use flatcraft_engine::jobs::JobPhase;
+    let (_dir, bus, s, mut h, _clock, machine) = scripted_usb(&["0", "1", "0", "0", "0", "0"]);
+    second_step(&s);
+    let (inside, go) = hold_writes(&bus);
+    let id = started(&s, &machine);
+    assert_eq!(runner(&s).get(id).unwrap().steps.len(), 2);
+    until_phase(&s, id, &inside, &go, JobPhase::Cutting);
+    open_panel(&mut h);
+    h.run_plan();
+    let sent = panel::of_step(0, 2, panel::SENT_STEP_ALL);
+    assert_eq!(
+        sent,
+        "step 1 of 2 \u{b7} Sent: the plotter has all of this step"
+    );
+    h.get_by_label(&sent);
+    assert!(
+        h.query_by_label_contains(panel::SENT_ALL).is_none(),
+        "not the whole job"
+    );
+    // The jobs list says which step the plotter cuts.
+    open_jobs_list(&mut h);
+    let cutting = lines_starting(&h, "step 1 of 2 \u{b7} Cutting, ");
+    assert_eq!(cutting.len(), 1, "{cutting:?}");
+    drop(go);
+    runner(&s).stop(id);
+    let end = runner(&s).wait_finished(id).unwrap().state;
+    assert!(!end.is_active(), "{end:?}");
+}
+
+#[test]
+fn an_eject_mark_counts_as_waiting_for_you() {
+    use flatcraft_engine::machines::EjectReason;
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    let (s, ids) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", Some("SER1"))]);
+    let mut all = Machines::read(dir.path()).unwrap();
+    all.set_marks(
+        dir.path(),
+        &ids[0],
+        false,
+        Some(EjectReason::CancelledAtPlotter),
+    )
+    .unwrap();
+    let (mut h, _clock) = window(&dir, &s);
+    let counts = app(&h).indicator_counts();
+    assert_eq!(counts.waiting, 1, "{counts:?}");
+    h.get_by_role_and_label(Role::Button, &panel::indicator_label(&counts));
+    // Cleared: nothing waits any more.
+    open_panel(&mut h);
+    h.get_by_role_and_label(Role::Button, usb_ui::EJECT_BUTTON)
+        .click();
+    h.run_plan();
+    assert_eq!(app(&h).indicator_counts(), panel::Counts::default());
 }

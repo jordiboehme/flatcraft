@@ -196,7 +196,7 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
         super::export_dialog::why_nothing(&objects, true)
     };
     let agent = app.agent_status((app.clock)());
-    let counts = app.ui.machines.counts();
+    let counts = app.indicator_counts();
     let inset = left_inset(app.title_bar, ui.ctx());
     // The two sides are separate closures; the right one collects here.
     let mut right_actions = Vec::new();

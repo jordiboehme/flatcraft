@@ -26,14 +26,24 @@ pub const END_NOT_SEEN: &str = "FlatCraft did not see the end of the last job on
 /// when it skipped the check.
 pub const EJECT_FIRST: &str = "Press Eject on the plotter, then load the mat again. Or switch it off and on. The head stopped where the job ended, not at home.";
 
+/// The text both ready lines share, as a literal for `concat!`.
+macro_rules! ready_head_left {
+    () => {
+        "Is the plotter ready, head on the left? FlatCraft may not be able to ask the plotter here, so check it yourself: the mat or the material is loaded and the head is parked on the left."
+    };
+}
+
 /// The first hand action of the start check of a USB job when the link
 /// may turn out to be send-only (Windows, spec answer 2): FlatCraft may not
 /// be able to ask the plotter, so the person looks.
-pub const READY_HEAD_LEFT: &str = "Is the plotter ready, head on the left? FlatCraft may not be able to ask the plotter here, so check it yourself: the mat or the material is loaded and the head is parked on the left. If you cancelled a job on the plotter, press Eject first.";
+pub const READY_HEAD_LEFT: &str = concat!(
+    ready_head_left!(),
+    " If you cancelled a job on the plotter, press Eject first."
+);
 
 /// [`READY_HEAD_LEFT`] without its Eject sentence, for a check whose first
 /// line already asks about Eject ([`EJECT_FIRST`], [`END_NOT_SEEN`]).
-pub const READY_HEAD_LEFT_PLAIN: &str = "Is the plotter ready, head on the left? FlatCraft may not be able to ask the plotter here, so check it yourself: the mat or the material is loaded and the head is parked on the left.";
+pub const READY_HEAD_LEFT_PLAIN: &str = ready_head_left!();
 
 /// The line of the check between the steps of a USB job: the job holds
 /// its connection across the steps, and a plotter switched off and on

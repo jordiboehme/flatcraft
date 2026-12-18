@@ -535,6 +535,9 @@ pub fn after_send(entry: &CutEntry, s: &Session) -> Option<RatingDialog> {
     if !cutlog::asks_after(&entry.target) {
         return None;
     }
+    // A machines file that cannot be read counts as no mark, so the
+    // question is asked: the person can always cancel it, while a
+    // question never asked is easy to miss.
     let marked = entry.machine_id.as_ref().is_some_and(|id| {
         flatcraft_engine::machines::Machines::read(&s.config_dir)
             .ok()
