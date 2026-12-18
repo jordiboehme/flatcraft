@@ -489,3 +489,133 @@ fn a_narrow_window_drops_material_then_machine() {
         assert_eq!(heads(&h), want, "a window {width} wide");
     }
 }
+
+// ---------------------------------------------------------------- fix round 1
+
+/// A `px` square PNG, as freeze writes job pictures.
+fn png(px: u32) -> Vec<u8> {
+    let mut p = tiny_skia::Pixmap::new(px, px).unwrap();
+    p.fill(tiny_skia::Color::from_rgba8(200, 60, 40, 255));
+    p.encode_png().unwrap()
+}
+
+/// `n` logged jobs that share one 320 px picture, one a minute.
+fn log_pictured(dir: &tempfile::TempDir, n: usize) {
+    let name = cutlog::write_thumbnail(dir.path(), "shared", &png(320)).unwrap();
+    for i in 0..n {
+        let date = jiff::Timestamp::from_second(1_765_000_000 + 60 * i as i64)
+            .unwrap()
+            .to_string();
+        let mut e = entry(&format!("e{i:04}"), &format!("Job {i}"), &date);
+        e.thumbnail = Some(name.clone());
+        log(dir, &e);
+    }
+}
+
+/// Wheels the table down by `points`.
+fn scroll_down(h: &mut AppHarness, points: f32) {
+    let rect = app(h).ui.journal.rect.unwrap();
+    h.hover_at(rect.center());
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -points),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Trackpad,
+        modifiers: egui::Modifiers::NONE,
+    });
+    for _ in 0..3 {
+        h.step();
+    }
+}
+
+#[test]
+fn thumbnails_are_small_and_the_cache_stays_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    log_pictured(&dir, 400);
+    let (_s, mut h) = window(&dir);
+    open(&mut h);
+    for _ in 0..6 {
+        h.step();
+    }
+    let top = rows(&h)[0].clone();
+    let size = app(&h)
+        .ui
+        .journal
+        .thumb_size(&top)
+        .expect("the top row's picture");
+    assert!(
+        size[0] <= jw::THUMB_TEXTURE_PX && size[1] <= jw::THUMB_TEXTURE_PX,
+        "{size:?}: no larger than twice its drawn size"
+    );
+    for _ in 0..80 {
+        scroll_down(&mut h, 200.0);
+        let held = app(&h).ui.journal.thumbs_held();
+        assert!(held <= jn::THUMBS_KEPT, "{held} pictures held");
+    }
+    let last = rows(&h).last().unwrap().clone();
+    step_until(&mut h, "the bottom row's picture", |h| {
+        app(h).ui.journal.thumb_size(&last).is_some()
+    });
+    assert!(
+        app(&h).ui.journal.thumb_size(&top).is_none(),
+        "the top row's picture was let go"
+    );
+}
+
+#[test]
+fn a_frame_decodes_only_a_few_pictures() {
+    let dir = tempfile::tempdir().unwrap();
+    log_pictured(&dir, 60);
+    let (_s, mut h) = window(&dir);
+    app_mut(&mut h).ui.journal.show();
+    let mut before = 0;
+    let start = Instant::now();
+    // From the first frame with rows on: no frame decodes more than a few.
+    let mut after_load = 0;
+    while after_load < 6 {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        h.step();
+        let now = app(&h).ui.journal.thumbs_held();
+        assert!(now - before <= jn::DECODES_PER_FRAME, "{before} -> {now}");
+        before = now;
+        if !app(&h).ui.journal.loading() {
+            after_load += 1;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(before > jn::DECODES_PER_FRAME, "the pictures still come");
+}
+
+#[test]
+fn a_reader_that_fails_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = window(&dir);
+    let calls = Arc::new(Mutex::new(0));
+    let n = calls.clone();
+    with_reader(
+        &mut h,
+        Arc::new(move |_| {
+            *n.lock().unwrap() += 1;
+            panic!("a broken disk")
+        }),
+    );
+    app_mut(&mut h).ui.journal.show();
+    step_until(&mut h, "the read fails", |h| shown(h, jn::FAILED_READ));
+    assert_eq!(
+        jn::FAILED_READ,
+        "The journal could not be read. Close it and open it again."
+    );
+    assert!(!app(&h).ui.journal.loading());
+    assert!(!shown(&h, jn::LOADING));
+    for _ in 0..10 {
+        h.step();
+    }
+    assert_eq!(*calls.lock().unwrap(), 1, "no retry by itself");
+    // Opening again tries again.
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    app_mut(&mut h).ui.journal.show();
+    step_until(&mut h, "the second read fails", |_| {
+        *calls.lock().unwrap() == 2
+    });
+}

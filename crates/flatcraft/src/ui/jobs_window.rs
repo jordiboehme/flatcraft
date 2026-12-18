@@ -135,6 +135,9 @@ const SIZE: Vec2 = vec2(1040.0, 600.0);
 pub const ROW_H: f32 = metrics::ROW + metrics::SPACE_8;
 /// The thumbnail, a square.
 const THUMB: f32 = metrics::ROW;
+/// The largest side of a row picture's texture: twice its drawn size,
+/// sharp on a Retina screen.
+pub const THUMB_TEXTURE_PX: usize = 2 * metrics::ROW as usize;
 /// The columns (fixed sizes, see docs/design/ui-rules.md); the actions
 /// take the rest.
 const JOB_W: f32 = 184.0;
@@ -413,19 +416,11 @@ impl Cache {
             Thumb::Png(b) => Some(b.as_ref().clone()),
             Thumb::File(p) => std::fs::read(p).ok(),
         };
-        let tex = bytes
-            .and_then(|b| tiny_skia::Pixmap::decode_png(&b).ok())
-            .map(|p| {
-                let image = egui::ColorImage::from_rgba_premultiplied(
-                    [p.width() as usize, p.height() as usize],
-                    p.data(),
-                );
-                let name = match &row.key {
-                    RowKey::Job(id) => format!("flatcraft-jobs-job-{}", id.0),
-                    RowKey::Entry(e) => format!("flatcraft-jobs-entry-{e}"),
-                };
-                ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
-            });
+        let name = match &row.key {
+            RowKey::Job(id) => format!("flatcraft-jobs-job-{}", id.0),
+            RowKey::Entry(e) => format!("flatcraft-jobs-entry-{e}"),
+        };
+        let tex = bytes.and_then(|b| decode_thumbnail(ctx, &b, name));
         self.thumbs.insert(row.key.clone(), tex.clone());
         tex
     }
@@ -457,6 +452,63 @@ fn not_rated(e: &CutEntry) -> Option<&'static str> {
     outcome::why_not_rated(e)
 }
 
+/// How many steps of a logged job were never sent (a job cancelled on
+/// the plotter), for [`cancelled_card`].
+pub(crate) fn not_sent_of(e: &CutEntry) -> usize {
+    e.steps
+        .iter()
+        .filter(|s| s.state == StepState::Pending)
+        .count()
+}
+
+/// Decodes a job picture (a PNG) and uploads it as the texture `name`,
+/// shrunk so its larger side is at most [`THUMB_TEXTURE_PX`]: a row draws
+/// it at [`metrics::ROW`], and a full-size picture would hold about 400 KB
+/// per row. `None` when the bytes are not a PNG.
+pub(crate) fn decode_thumbnail(
+    ctx: &egui::Context,
+    png: &[u8],
+    name: String,
+) -> Option<egui::TextureHandle> {
+    let p = shrink(
+        tiny_skia::Pixmap::decode_png(png).ok()?,
+        THUMB_TEXTURE_PX as u32,
+    );
+    let image = egui::ColorImage::from_rgba_premultiplied(
+        [p.width() as usize, p.height() as usize],
+        p.data(),
+    );
+    Some(ctx.load_texture(name, image, egui::TextureOptions::LINEAR))
+}
+
+/// `p` scaled down so its larger side is at most `max` pixels; as it is
+/// when it is that small already.
+fn shrink(p: tiny_skia::Pixmap, max: u32) -> tiny_skia::Pixmap {
+    let side = p.width().max(p.height());
+    if side <= max {
+        return p;
+    }
+    let scale = max as f32 / side as f32;
+    let w = ((p.width() as f32 * scale).round() as u32).max(1);
+    let h = ((p.height() as f32 * scale).round() as u32).max(1);
+    let Some(mut out) = tiny_skia::Pixmap::new(w, h) else {
+        return p;
+    };
+    let paint = tiny_skia::PixmapPaint {
+        quality: tiny_skia::FilterQuality::Bicubic,
+        ..tiny_skia::PixmapPaint::default()
+    };
+    out.draw_pixmap(
+        0,
+        0,
+        p.as_ref(),
+        &paint,
+        tiny_skia::Transform::from_scale(w as f32 / p.width() as f32, h as f32 / p.height() as f32),
+        None,
+    );
+    out
+}
+
 fn entry_row(e: &CutEntry, config_dir: &std::path::Path) -> Row {
     let end = match &e.end {
         Some(JobEnd::Done) => End::Done,
@@ -480,11 +532,7 @@ fn entry_row(e: &CutEntry, config_dir: &std::path::Path) -> Row {
         rating: outcome::rating_word(e).map(|w| (w, outcome::rating_card(e))),
         rate: rate_of(e),
         not_rated: not_rated(e),
-        not_sent: e
-            .steps
-            .iter()
-            .filter(|s| s.state == StepState::Pending)
-            .count(),
+        not_sent: not_sent_of(e),
         thumb: cutlog::thumbnail_path(config_dir, e).map_or(Thumb::None, Thumb::File),
     }
 }
@@ -732,7 +780,8 @@ fn text(ui: &mut Ui, text: RichText) -> egui::Response {
     ui.add(egui::Label::new(text).truncate())
 }
 
-fn picture(ui: &mut Ui, t: &Tokens, tex: Option<egui::TextureHandle>) {
+/// A row's picture, or an empty square when there is none.
+pub(crate) fn picture(ui: &mut Ui, t: &Tokens, tex: Option<egui::TextureHandle>) {
     let size = Vec2::splat(THUMB);
     let r = match tex {
         Some(tex) => ui.add(
@@ -1176,5 +1225,28 @@ impl FlatCraftApp {
         if let Some(d) = asked {
             self.ui.outcome = Some(d);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        tiny_skia::Pixmap::new(w, h).unwrap().encode_png().unwrap()
+    }
+
+    #[test]
+    fn a_row_picture_is_uploaded_small() {
+        let ctx = egui::Context::default();
+        let big = decode_thumbnail(&ctx, &png(320, 160), "big".into()).unwrap();
+        assert_eq!(big.resolution(), [THUMB_TEXTURE_PX, THUMB_TEXTURE_PX / 2]);
+        let small = decode_thumbnail(&ctx, &png(20, 10), "small".into()).unwrap();
+        assert_eq!(
+            small.resolution(),
+            [20, 10],
+            "a small picture stays as it is"
+        );
+        assert!(decode_thumbnail(&ctx, b"not a png", "x".into()).is_none());
     }
 }

@@ -6,8 +6,10 @@
 //! The journal is read on a thread of its own, never on the UI thread:
 //! when the window opens and whenever the session's cut log changes (a
 //! send, a rating, a Remove) while it is open. The table says
-//! [`LOADING`] until the first read is in; a read that ends after a newer
-//! one started is dropped. What was read is kept while the window is
+//! [`LOADING`] until the first read is in, or [`FAILED_READ`] when the
+//! read failed; a read that ends after a newer one started is dropped.
+//! Row pictures are decoded small, a few a frame, and only those of rows
+//! near the visible ones stay held. What was read is kept while the window is
 //! open and dropped when it closes.
 //!
 //! It opens from the jobs list's "Open the journal" and from Window >
@@ -21,7 +23,6 @@ use std::sync::{Arc, mpsc};
 
 use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog, JobEnd};
-use flatcraft_engine::jobs::StepState;
 use flatcraft_engine::journal::{self, EndKind, Filter, Sort};
 
 use super::groups::card;
@@ -45,6 +46,17 @@ pub const LOADING: &str = "Loading the journal...";
 /// What the table says when the journal has no job.
 pub const EMPTY: &str =
     "No jobs in the journal yet. Every job you send lands here, so you can make it again later.";
+/// What the table says when the journal could not be read.
+pub const FAILED_READ: &str = "The journal could not be read. Close it and open it again.";
+/// How many row pictures the window holds at most.
+pub const THUMBS_KEPT: usize = 96;
+/// How many row pictures a frame decodes at most; the rest come in the
+/// next frames.
+pub const DECODES_PER_FRAME: usize = 8;
+/// The rows above and below the visible ones whose pictures stay held.
+/// The window shows at most 21 rows (720 pt), so 21 + 2 × 32 stays under
+/// [`THUMBS_KEPT`].
+const THUMB_MARGIN: usize = 32;
 /// The column heads.
 pub const COL_WHEN: &str = "When";
 pub const COL_DOCUMENT: &str = "Document";
@@ -52,7 +64,6 @@ pub const COL_MACHINE: &str = "Machine";
 pub const COL_MATERIAL: &str = "Material";
 pub const COL_END: &str = "How it ended";
 pub const COL_RATING: &str = "Rating";
-const PICTURE_NAME: &str = "Job picture";
 
 // ---------------------------------------------------------------- sizes
 
@@ -142,6 +153,12 @@ pub struct JournalWindow {
     config_dir: PathBuf,
     /// The decoded thumbnails, by entry id; `None` when there is none.
     thumbs: HashMap<String, Option<egui::TextureHandle>>,
+    /// How many pictures this frame may still decode.
+    decodes_left: usize,
+    /// The last read failed (the reader panicked or no thread started):
+    /// no read is tried again until the cut log changes or the window
+    /// opens again.
+    failed: bool,
 }
 
 impl Default for JournalWindow {
@@ -159,6 +176,8 @@ impl Default for JournalWindow {
             ids: Vec::new(),
             config_dir: PathBuf::new(),
             thumbs: HashMap::new(),
+            decodes_left: DECODES_PER_FRAME,
+            failed: false,
         }
     }
 }
@@ -199,9 +218,9 @@ impl JournalWindow {
         &self.ids
     }
 
-    /// The window is open and the journal not read yet.
+    /// The window is open and the journal not read yet (nor failed).
     pub fn loading(&self) -> bool {
-        self.open && self.log.is_none()
+        self.open && self.log.is_none() && !self.failed
     }
 
     /// The entry `id` as read, also a removed one.
@@ -228,6 +247,7 @@ impl JournalWindow {
                     ctx.request_repaint();
                 }
             });
+        self.failed = started.is_err();
         self.pending = started.is_ok().then_some(rx);
     }
 
@@ -240,7 +260,11 @@ impl JournalWindow {
                 self.pending = None;
             }
             Err(mpsc::TryRecvError::Empty) => {}
-            Err(mpsc::TryRecvError::Disconnected) => self.pending = None,
+            // The reader panicked: say so, and do not try again by itself.
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.pending = None;
+                self.failed = true;
+            }
         }
     }
 
@@ -270,25 +294,48 @@ impl JournalWindow {
         self.thumbs.retain(|k, _| ids.contains(k));
     }
 
-    /// The thumbnail of `e`, decoded once per opening.
+    /// Lets go of the pictures of rows more than [`THUMB_MARGIN`] rows
+    /// away from the visible `rows` (indexes into the listed rows).
+    fn keep_thumbs_near(&mut self, rows: std::ops::Range<usize>) {
+        let from = rows.start.saturating_sub(THUMB_MARGIN);
+        let to = (rows.end + THUMB_MARGIN).min(self.ids.len());
+        let near: std::collections::HashSet<&String> = self.ids[from..to].iter().collect();
+        self.thumbs.retain(|k, _| near.contains(k));
+    }
+
+    /// How many row pictures are held (tests).
+    #[doc(hidden)]
+    pub fn thumbs_held(&self) -> usize {
+        self.thumbs.values().filter(|t| t.is_some()).count()
+    }
+
+    /// The size in pixels of the held picture of the row `id` (tests).
+    #[doc(hidden)]
+    pub fn thumb_size(&self, id: &str) -> Option<[usize; 2]> {
+        self.thumbs
+            .get(id)?
+            .as_ref()
+            .map(egui::TextureHandle::resolution)
+    }
+
+    /// The thumbnail of `e`, decoded once while its row is near the
+    /// visible ones, at most [`DECODES_PER_FRAME`] a frame.
     fn thumb(&mut self, ctx: &egui::Context, e: &CutEntry) -> Option<egui::TextureHandle> {
         if let Some(t) = self.thumbs.get(&e.id) {
             return t.clone();
         }
-        let tex = cutlog::thumbnail_path(&self.config_dir, e)
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|b| tiny_skia::Pixmap::decode_png(&b).ok())
-            .map(|p| {
-                let image = egui::ColorImage::from_rgba_premultiplied(
-                    [p.width() as usize, p.height() as usize],
-                    p.data(),
-                );
-                ctx.load_texture(
-                    format!("flatcraft-journal-entry-{}", e.id),
-                    image,
-                    egui::TextureOptions::LINEAR,
-                )
-            });
+        let file = cutlog::thumbnail_path(&self.config_dir, e);
+        if file.is_some() {
+            if self.decodes_left == 0 {
+                // Its turn comes in a next frame.
+                ctx.request_repaint();
+                return None;
+            }
+            self.decodes_left -= 1;
+        }
+        let tex = file.and_then(|p| std::fs::read(p).ok()).and_then(|b| {
+            jobs_window::decode_thumbnail(ctx, &b, format!("flatcraft-journal-entry-{}", e.id))
+        });
         self.thumbs.insert(e.id.clone(), tex.clone());
         tex
     }
@@ -346,23 +393,6 @@ fn text(ui: &mut Ui, text: RichText) -> egui::Response {
     ui.add(egui::Label::new(text).truncate())
 }
 
-fn picture(ui: &mut Ui, t: &Tokens, tex: Option<egui::TextureHandle>) {
-    let size = Vec2::splat(THUMB);
-    let r = match tex {
-        Some(tex) => ui.add(
-            egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), size))
-                .fit_to_exact_size(size)
-                .corner_radius(t.radius),
-        ),
-        None => {
-            let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
-            ui.painter().rect_filled(rect, t.radius, t.surface);
-            r
-        }
-    };
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, PICTURE_NAME));
-}
-
 /// The column heads.
 fn heads(ui: &mut Ui, t: &Tokens, cols: Cols) {
     ui.horizontal(|ui| {
@@ -405,7 +435,7 @@ fn row_ui(
         ui.allocate_ui_with_layout(
             vec2(THUMB, ROW_H),
             Layout::left_to_right(Align::Center),
-            |ui| picture(ui, t, tex),
+            |ui| jobs_window::picture(ui, t, tex),
         );
         cell(ui, WHEN_W, |ui| {
             text(ui, RichText::new(when_text(&e.date, tz)).color(t.text_dim));
@@ -435,11 +465,7 @@ fn row_ui(
                     card(&r, word, reason, None, false);
                 }
                 (_, EndKind::CancelledAtPlotter) => {
-                    let not_sent = e
-                        .steps
-                        .iter()
-                        .filter(|s| s.state == StepState::Pending)
-                        .count();
+                    let not_sent = jobs_window::not_sent_of(e);
                     let r = text(ui, RichText::new(word).color(t.text_dim));
                     card(
                         &r,
@@ -547,8 +573,9 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
                     let line = ui.cursor().top();
                     ui.painter().hline(table.x_range(), line, stroke);
                     let Some(log) = st.log.clone() else {
+                        let say = if st.failed { FAILED_READ } else { LOADING };
                         ui.add_space(metrics::SPACE_8);
-                        ui.label(RichText::new(LOADING).color(t.text_dim));
+                        ui.label(RichText::new(say).color(t.text_dim));
                         return;
                     };
                     if st.shown.is_empty() {
@@ -564,11 +591,12 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
                         .id_salt("flatcraft-journal-rows")
                         .auto_shrink([false, false])
                         .show_rows(ui, ROW_H, shown.len(), |ui, range| {
-                            for &i in &shown[range] {
+                            for &i in &shown[range.clone()] {
                                 let e = &log.entries[i];
                                 let tex = st.thumb(ui.ctx(), e);
                                 ui.push_id(&e.id, |ui| row_ui(ui, &t, tex, e, cols, tz));
                             }
+                            st.keep_thumbs_near(range);
                         });
                 },
             );
@@ -614,6 +642,7 @@ impl FlatCraftApp {
             w.start_read(ctx, config_dir);
         }
         w.take_read();
+        w.decodes_left = DECODES_PER_FRAME;
         w.build(developer, now, tz);
     }
 
