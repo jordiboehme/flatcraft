@@ -241,3 +241,32 @@ fn note_saved_refuses_agents_and_started_jobs() {
         Err(CommandError::NotFound(_))
     ));
 }
+
+#[test]
+fn a_changed_design_saved_for_its_job_logs_no_unsaved_changes() {
+    let b = bench();
+    let p = b.out.path().join("Card.flatcraft");
+    b.save(&p);
+    b.edit();
+    let id = send_to(&b.s, &b.machine("Bench"), Origin::User);
+    b.waiting(id);
+    assert!(b.runner().frozen(id).unwrap().at_click.unwrap().dirty);
+    b.runner().note_saved(id, p.clone(), Origin::User).unwrap();
+    b.start_and_finish(id);
+    let entry = b.last_entry();
+    assert_eq!(entry.path, Some(p));
+    assert!(!entry.unsaved_changes);
+}
+
+#[test]
+fn a_design_without_a_file_logs_no_unsaved_changes() {
+    let b = bench();
+    assert!(b.s.lock().unwrap().doc().dirty);
+    assert_eq!(b.s.lock().unwrap().doc().path, None);
+    let id = send_to(&b.s, &b.machine("Bench"), Origin::User);
+    b.waiting(id);
+    b.start_and_finish(id);
+    let entry = b.last_entry();
+    assert_eq!(entry.path, None);
+    assert!(!entry.unsaved_changes);
+}
