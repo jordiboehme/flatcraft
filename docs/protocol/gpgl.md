@@ -180,8 +180,8 @@ Used by the USB transport (M3). File Output has no device and does no check.
 | 1 | Send `ESC 0x05` (`\x1b\x05`). Read until `ETX`. | FlatCraft rule; command [M] | R, U |
 | `0` exactly | Ready. Start the job. | FlatCraft rule; meaning [M] | R, U |
 | `2` | No media. Send nothing. Tell the user to load media. | FlatCraft rule; meaning [M] | R, U |
-| `1` | Not ready. Send nothing. Tell the user "The plotter is still busy with a job." | FlatCraft rule; meaning [M] | R, B |
-| `3` | Not ready. Send nothing. Tell the user "The plotter is paused. Go on or cancel on its touchscreen first." | FlatCraft rule; meaning [M] | R, B |
+| `1` | Not ready. Send nothing. Tell the user "The plotter is still busy with a job." This text holds for Cameo12 in driving contract version 2 (`driving.md` section 4). Version 1, and Cameo3+ and Cameo4+, keep the head-parked-left text of the last row. | FlatCraft rule; meaning [M] | R, B |
+| `3` | Not ready. Send nothing. Tell the user "The plotter is paused. Go on or cancel on its touchscreen first." This text holds for Cameo12 in driving contract version 2 (`driving.md` section 4). Version 1, and Cameo3+ and Cameo4+, keep the head-parked-left text of the last row. | FlatCraft rule; meaning [M] | R, B |
 | `4` or anything else | Not ready. Send nothing. Tell the user the device is not ready and to check that the head is parked on the left. | FlatCraft rule; meanings [M] / [1] | R |
 
 There is no command to check the head position. The not-ready message covers it (section 7). [1] R

@@ -295,7 +295,8 @@ After the write with `H`:
 
 The status during the end wait keeps the next job's start check from coming while the knife still moves.
 FlatCraft asks the person "Has the machine stopped?" before the next job when `end_confirmed()` is false.
-The bench check answered whether the Cameo 2 answers the status while it moves: it answers `1` while it cuts (gpgl §4, B).
+The bench check answered whether the Cameo 2 answers the status while it moves: it answers `1` while
+it cuts (gpgl §4, B).
 
 ### The watch after `H` (Cameo12, version 2)
 
@@ -368,9 +369,9 @@ Further rules, all FlatCraft rule:
 - A `next()` while a status question is still open (the loop called neither `reply` nor `link_failed`) is
   a loop error: `Refused(Failed(text))`. In the wait after `H` it is `Done` (section 7); in the watch of
   version 2 it is `Done`, or `CancelledAtPlotter` once a cancel was seen. A `stop()` held during that
-  question wins over the loop error: `Refused(Stopped)`, or after `H` the same end as the loop error. Nothing more is
-  written either way. No vector pins these loop-error rules, because the reference loop never makes a
-  loop error. A driver must keep them all the same. FlatCraft's unit tests for them are
+  question wins over the loop error: `Refused(Stopped)`, or after `H` the same end as the loop error.
+  Nothing more is written either way. No vector pins these loop-error rules, because the reference loop
+  never makes a loop error. A driver must keep them all the same. FlatCraft's unit tests for them are
   `a_step_asked_while_a_question_is_open_is_a_loop_error`, `a_held_stop_wins_over_a_loop_error` and
   `a_loop_error_in_the_wait_after_home_is_done` in `crates/flatcraft-device/src/driver/gpgl.rs`.
 - After `Stopped` or `Failed` with job bytes sent, the plotter still cuts what is in its buffer, so the knife

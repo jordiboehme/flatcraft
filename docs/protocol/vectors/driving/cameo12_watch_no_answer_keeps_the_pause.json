@@ -1,5 +1,5 @@
 {
-  "description": "Cameo12, the watch after H: 3, a no-answer, 4, then 0: a no-answer does not change the state, so it is cancelled at the plotter, Eject first.",
+  "description": "Cameo12, the watch after H: 3 (paused), a no-answer, then 0: a no-answer does not change the state, so the pause still stands and the 0 is a cancel. Cancelled at the plotter, Eject first. A driver that dropped the pause on a no-answer would give done, end confirmed.",
   "contract": 2,
   "dialect": "Cameo12",
   "can_read": true,
@@ -16,9 +16,6 @@
       "no_reply": true
     },
     {
-      "status": "4"
-    },
-    {
       "status": "0"
     }
   ],
@@ -27,10 +24,9 @@
     "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003",
     "\u001b\u0005",
     "\u001b\u0005",
-    "\u001b\u0005",
     "\u001b\u0005"
   ],
-  "waited_ms": 6000,
+  "waited_ms": 4000,
   "result": "cancelled_at_plotter",
   "bytes_out": 115,
   "needs_reset": false,
