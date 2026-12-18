@@ -1527,7 +1527,7 @@ fn the_export_protocol_label_shows_its_card() {
 /// dimmed, and Send speed (VS) only where the speed unit is known.
 #[test]
 fn an_hpgl_usb_preset_dims_speed_without_a_range() {
-    use flatcraft::ui::profiles_window::{HPGL_FILE_ONLY, SPEED_UNKNOWN};
+    use flatcraft::ui::profiles_window::{HPGL_FILE_ONLY, HPGL_USB_IDS_FIXED, SPEED_UNKNOWN};
     use flatcraft_device::store::HPGL_USB_IDS_ONLY;
     assert!(HPGL_FILE_ONLY.starts_with("HPGL goes into a file here."));
     let dir = tempfile::tempdir().unwrap();
@@ -1555,6 +1555,17 @@ fn an_hpgl_usb_preset_dims_speed_without_a_range() {
     };
     assert!(says(&mut h, "Send speed (VS)", SPEED_UNKNOWN));
     assert!(says(&mut h, "Transport", HPGL_USB_IDS_ONLY));
+    // The id rows give their own reason: the Transport card's advice
+    // (set the transport to File) cannot be followed on them.
+    for row in ["USB vendor id", "USB product id"] {
+        assert!(says(&mut h, row, HPGL_USB_IDS_FIXED), "{row}");
+        assert!(
+            h.query_all_by_label_contains(HPGL_USB_IDS_ONLY)
+                .next()
+                .is_none(),
+            "{row} shows the Transport card"
+        );
+    }
     clear_hover(&mut h);
     h.get_by_role_and_label(Role::ComboBox, "HPGL form").click();
     h.run_plan();

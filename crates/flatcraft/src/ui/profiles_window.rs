@@ -44,12 +44,16 @@ pub const HPGL_PROTOCOL_FIXED: &str = "An HPGL preset always writes HPGL. For a 
 pub const HPGL_FILE_ONLY: &str = "HPGL goes into a file here. For a cutter on USB, start from its preset (Jinka, Skycut, Vevor or USCutter).";
 /// Why an HPGL preset's Units per mm are dimmed.
 pub const HPGL_UNITS_FIXED: &str = "HPGL is always 40 units per mm. If your cuts come out a little too big or small, calibrate with the x and y scale.";
+/// Why the USB vendor id and product id of an HPGL cutter on USB are
+/// dimmed. The Transport row says the rest (`HPGL_USB_IDS_ONLY`).
+pub const HPGL_USB_IDS_FIXED: &str =
+    "FlatCraft knows this cutter by these USB ids. They stay as the preset sets them.";
 /// What the Knife compensation card adds on an HPGL preset.
 pub const HPGL_NO_FIRMWARE: &str = "HPGL has no command for the blade offset, so FlatCraft steers the blade itself (Host), or not at all (None).";
-/// Why Speed (VS) is dimmed while Send speed (VS) is off.
 /// Why Send speed (VS) is dimmed on an HPGL cutter over USB whose
 /// preset has no speed range (`vs_range`).
 pub const SPEED_UNKNOWN: &str = "Nobody has found out yet which speed unit this cutter reads, so FlatCraft leaves the speed to its panel.";
+/// Why Speed (VS) is dimmed while Send speed (VS) is off.
 pub const SPEED_OFF: &str = "Turn on Send speed first.";
 
 /// Why a field of a system preset is dimmed, on its hover card.
@@ -1270,6 +1274,9 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                         .inner
                     },
                 );
+                // The ids of a known cutter stay: the Transport card's
+                // advice cannot be followed on these rows.
+                let ids_fixed = fixed.map(|_| HPGL_USB_IDS_FIXED);
                 match (&mut p.transport, usb) {
                     (TransportSpec::Usb { vid, pid }, true) => {
                         f.row_dimmed(
@@ -1277,7 +1284,7 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                             "USB vendor id",
                             "transport",
                             Setting::UsbVendorId,
-                            fixed,
+                            ids_fixed,
                             |ui| hex_id(ui, fixed.is_none(), vid),
                         );
                         f.row_dimmed(
@@ -1285,7 +1292,7 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                             "USB product id",
                             "transport",
                             Setting::UsbProductId,
-                            fixed,
+                            ids_fixed,
                             |ui| hex_id(ui, fixed.is_none(), pid),
                         );
                     }

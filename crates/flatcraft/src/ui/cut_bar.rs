@@ -1997,7 +1997,7 @@ pub const USB_NO_SPEED_YET: &str = "FlatCraft sends no speed to this cutter, so 
 /// `VS{v}`.
 pub fn usb_speed_sent(v: u16) -> String {
     format!(
-        "FlatCraft sends speed VS{v} from this cutter's preset, over the speed on its panel. Change it in Profiles."
+        "FlatCraft sends speed VS{v} from this cutter's preset, instead of the speed on its panel. Change it in Profiles."
     )
 }
 

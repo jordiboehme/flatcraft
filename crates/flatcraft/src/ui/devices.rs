@@ -236,6 +236,8 @@ pub fn texts() -> Vec<String> {
         super::inspector::pattern::LADDER_HPGL_USB_LINE.into(),
         super::profiles_window::HPGL_FILE_ONLY.into(),
         super::profiles_window::SPEED_UNKNOWN.into(),
+        flatcraft_device::store::HPGL_USB_IDS_ONLY.into(),
+        super::profiles_window::HPGL_USB_IDS_FIXED.into(),
         UNKNOWN_WHY.into(),
         unknown_model(0x0b4d, 0x1234),
         unknown_report(0x0b4d, 0x1234),

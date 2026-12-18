@@ -1013,6 +1013,25 @@ fn usb_texts_have_no_em_dash() {
     }
 }
 
+/// The wording checks cover the dimmed reasons of the HPGL USB rows in
+/// Profiles, and the Speed card says the preset's speed replaces the
+/// panel's.
+#[test]
+fn usb_texts_cover_the_hpgl_usb_rows() {
+    let all = usb_ui::texts();
+    for t in [
+        flatcraft_device::store::HPGL_USB_IDS_ONLY,
+        flatcraft::ui::profiles_window::HPGL_USB_IDS_FIXED,
+    ] {
+        assert!(all.iter().any(|a| a == t), "{t}");
+    }
+    let speed = flatcraft::ui::cut_bar::usb_speed_sent(20);
+    assert!(
+        speed.contains("VS20 from this cutter's preset, instead of the speed on its panel."),
+        "{speed}"
+    );
+}
+
 /// No window test can reach the real USB ports: every session of the
 /// window's code and tests lists plotters through a fake finder (only
 /// `main` builds a session on the real ports), and only `main` turns the
@@ -2476,6 +2495,82 @@ fn a_shared_usb_id_offers_every_model_and_picks_none() {
         h.query_by_role_and_label(Role::ComboBox, manage::PRESET)
             .is_none()
     );
+}
+
+/// The Add menu knows the Skycut model by its preset id: its card says
+/// a C24 or D24 cuts wider, and no other model's card does.
+#[test]
+fn the_skycut_card_says_it_cuts_wider() {
+    let ids = flatcraft_device::presets::presets_for(SHARED.0, SHARED.1);
+    assert!(ids.contains(&"skycut-makercraft"), "{ids:?}");
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![jinka()]);
+    let (s, _) = usb_session(&dir, &bus, &[]);
+    let (mut h, _clock) = window(&dir, &s);
+    open_manage(&mut h);
+    open_add_menu(&mut h);
+    open_offer(&mut h, &usb_ui::usb_printer_label(&jinka()));
+    let hover = |h: &mut AppHarness, name: &str| {
+        h.input_mut()
+            .events
+            .push(egui::Event::PointerMoved(egui::pos2(1.0, 1.0)));
+        h.run_plan();
+        h.get_by_role_and_label(Role::Button, name).hover();
+        h.run_plan();
+        h.run_plan();
+    };
+    hover(&mut h, "Skycut / Monoprice MakerCraft");
+    let card = format!(
+        "{} {} {}",
+        usb_ui::add_card("Skycut / Monoprice MakerCraft"),
+        usb_ui::UNTESTED_HPGL_CARD,
+        usb_ui::SKYCUT_WIDER
+    );
+    assert!(h.query_all_by_label_contains(&card).next().is_some());
+    hover(&mut h, "Vevor EH-720TS");
+    assert!(
+        h.query_all_by_label_contains(&usb_ui::add_card("Vevor EH-720TS"))
+            .next()
+            .is_some()
+    );
+    assert!(
+        h.query_all_by_label_contains(usb_ui::SKYCUT_WIDER)
+            .next()
+            .is_none()
+    );
+}
+
+/// A model of the shared id with a user copy is a submenu of its own:
+/// the Plotter preset caption, then the system preset and the copy. The
+/// other models stay one click.
+#[test]
+fn a_shared_id_model_with_a_copy_asks_for_the_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    user_preset(dir.path(), "myjinka", "inherits = \"jinka-xl-pro-721\"\n");
+    let bus = finder(vec![jinka()]);
+    let (s, _) = usb_session(&dir, &bus, &[]);
+    let (mut h, _clock) = window(&dir, &s);
+    open_manage(&mut h);
+    open_add_menu(&mut h);
+    open_offer(&mut h, &usb_ui::usb_printer_label(&jinka()));
+    assert!(h.query_by_label(manage::ADD_WITH_PRESET).is_none());
+    assert_eq!(h.query_all_by_label("myjinka").count(), 0);
+    let before = h.query_all_by_label("Jinka XL Pro 721").count();
+    h.get_by_role_and_label(Role::Button, "Jinka XL Pro 721")
+        .click();
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label(manage::ADD_WITH_PRESET);
+    assert_eq!(h.query_all_by_label("Jinka XL Pro 721").count(), before + 1);
+    let stored_before = stored(dir.path()).len();
+    h.get_by_role_and_label(Role::Button, "myjinka").click();
+    h.run_plan();
+    h.run_plan();
+    let all = stored(dir.path());
+    assert_eq!(all.len(), stored_before + 1);
+    let added = all.last().unwrap();
+    assert_eq!(added.profile_id, "myjinka");
+    assert_eq!(added.serial.as_deref(), Some("STM3210"));
 }
 
 #[test]
