@@ -22,6 +22,13 @@
 //! Lines of the old thumbs (`"kind":"outcome"`) are skipped with one
 //! diagnostic for all of them.
 //!
+//! What a compaction drops goes to the journal archives,
+//! `<config dir>/journal/archive-<year>.jsonl` ([`archive_path`]), with the
+//! same line kinds: cut lines, and superseded or removed result lines with
+//! their removal. Removal and restore lines of entries and the result
+//! lines `read` counts never leave the log, since the material tips read
+//! only the log.
+//!
 //! A line that cannot be read (a crash cut it short, a hand edit broke it)
 //! is skipped and named in [`CutLog::diagnostics`]; the rest of the log
 //! still counts.
@@ -517,6 +524,51 @@ pub fn path(config_dir: &Path) -> PathBuf {
     config_dir.join(FILE)
 }
 
+/// The folder beside the log that holds the journal archives: what a
+/// compaction drops from the log ([`compact`]), one file per year.
+pub const ARCHIVE_DIR: &str = "journal";
+
+/// The archive of `year`: `<config>/journal/archive-<year>.jsonl`.
+pub fn archive_path(config_dir: &Path, year: i32) -> PathBuf {
+    config_dir
+        .join(ARCHIVE_DIR)
+        .join(format!("archive-{year}.jsonl"))
+}
+
+/// The archives that exist, oldest year first. A name that is not
+/// `archive-<year>.jsonl` with the year in digits, and anything that is
+/// not a file, is ignored.
+pub fn archive_files(config_dir: &Path) -> Vec<(i32, PathBuf)> {
+    let Ok(dir) = std::fs::read_dir(config_dir.join(ARCHIVE_DIR)) else {
+        return Vec::new();
+    };
+    let mut files: Vec<(i32, PathBuf)> = dir
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| {
+            let name = e.file_name();
+            let year = name
+                .to_str()?
+                .strip_prefix("archive-")?
+                .strip_suffix(".jsonl")?;
+            (year.len() == 4).then_some(())?;
+            Some((year_of(year)?, e.path()))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// The year of a text that starts with it in four digits, like the date of
+/// an entry or the `at` of a result.
+fn year_of(text: &str) -> Option<i32> {
+    let year = text.get(..4)?;
+    year.bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| year.parse().ok())
+        .flatten()
+}
+
 /// The folder beside the log that holds the job pictures.
 pub const THUMBNAIL_DIR: &str = "cut-log-thumbnails";
 
@@ -721,22 +773,38 @@ fn read_tail(file: &Path) -> std::io::Result<Option<String>> {
 
 /// Makes a log larger than [`COMPACT_ABOVE_BYTES`] small again, down to
 /// about [`COMPACT_TO_BYTES`]. The newest [`KEEP_PER_MATERIAL`] cuts of
-/// each material that are not removed from the journal always stay. Of the older ones, the oldest unrated cuts
-/// go first, then, only if that is not enough, the oldest rated ones (a cut
-/// is rated when a result line names it). Result lines that `read` counts
-/// always stay, also when their cut goes; superseded and removed ones go.
-/// Lines of the old thumbs (`"kind":"outcome"`) go. A line this version
-/// cannot read otherwise stays as it is. The kept lines stay in
-/// their order and as they were written. The file is replaced
-/// crash-safely, so a crash leaves the old log or the new one.
+/// each material that are not removed from the journal always stay. Of
+/// the older ones, the oldest unrated cuts go first, then, only if that is
+/// not enough, the oldest rated ones (a cut is rated when a result line
+/// names it).
 ///
-/// A log that cannot shrink to the target is only rewritten when that
-/// frees at least the room between the two limits, so a log of cuts that
-/// all must stay is not rewritten on every append. Such an attempt is
-/// noted in the lock file (`lock`, its log size), and the log is read in
-/// full again only once it has grown by that room, so it is not read on
-/// every append either. The caller holds the log lock ([`LOCK_FILE`]).
-fn compact(file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
+/// What goes is moved, not lost: the dropped cut lines and the superseded
+/// and removed result lines (with the removal line) are appended to the
+/// journal archive of their year ([`archive_path`]) before the log is
+/// rewritten, in their order and as they were written. The year is the
+/// entry's date year: a result goes with the entry it names, else with its
+/// own `local.at`, else this year. If an archive cannot be written,
+/// nothing is trimmed and the error is returned.
+///
+/// What stays: result lines that `read` counts (also when their cut goes),
+/// the last removal or restore line of each entry (superseded ones go
+/// nowhere: `read` must know every removed entry, archived or not), and a
+/// line this version cannot read. Lines of the old thumbs
+/// (`"kind":"outcome"`) go nowhere. The kept lines stay in their order and
+/// as they were written. The file is replaced crash-safely, so a crash
+/// leaves the old log or the new one; a crash between the archive and the
+/// rewrite may leave lines in both, which the journal reads once.
+///
+/// A log that cannot shrink to the target is only rewritten (and archives
+/// nothing) when that frees at least the room between the two limits, so
+/// a log of cuts that all must stay is not rewritten on every append. Such
+/// an attempt is noted in the lock file (`lock`, its log size), and the
+/// log is read in full again only once it has grown by that room, so it is
+/// not read on every append either. A compaction that failed after it
+/// wrote to an archive is noted the same way, so the next append does not
+/// archive the same lines again. The caller holds the log lock
+/// ([`LOCK_FILE`]).
+fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
     let len = std::fs::metadata(file)?.len();
     if len <= COMPACT_ABOVE_BYTES {
         return Ok(());
@@ -868,23 +936,86 @@ fn compact(file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
             drop.insert(c.id);
         }
     }
-    let mut out = String::new();
-    for (i, (raw, line)) in lines.iter().enumerate() {
-        let kept = match line {
-            Some(Line::Cut(e)) => !drop.contains(e.id.as_str()),
-            Some(Line::Result { record, .. }) => {
-                record.schema > flatcraft_materials::SCHEMA || live.contains(&i)
+    // Where a line that leaves the log goes: the archive of its entry's
+    // year (a cut's own date; a result's entry, else its own `at`; a
+    // result removal with its result), else of this year.
+    let this_year = || year_of(&now()).unwrap_or(1970);
+    let entry_dates: std::collections::HashMap<&str, &str> = lines
+        .iter()
+        .filter_map(|(_, l)| match l {
+            Some(Line::Cut(e)) => Some((e.id.as_str(), e.date.as_str())),
+            _ => None,
+        })
+        .collect();
+    let result_years: std::collections::HashMap<&str, i32> = lines
+        .iter()
+        .filter_map(|(_, l)| match l {
+            Some(Line::Result { local, .. }) => {
+                let year = local
+                    .entry
+                    .as_deref()
+                    .and_then(|e| entry_dates.get(e))
+                    .and_then(|d| year_of(d))
+                    .or_else(|| year_of(&local.at))
+                    .unwrap_or_else(this_year);
+                Some((local.id.as_str(), year))
             }
-            Some(Line::ResultRemoved { id }) => !read_ids.contains(id.as_str()),
-            Some(Line::EntryRemoved { .. } | Line::EntryRestored { .. }) => true,
+            _ => None,
+        })
+        .collect();
+    // Of the removal and restore lines of an entry only the last stays:
+    // it decides.
+    let last_state: std::collections::HashMap<&str, usize> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, l))| match l {
+            Some(Line::EntryRemoved { id } | Line::EntryRestored { id }) => Some((id.as_str(), i)),
+            _ => None,
+        })
+        .collect();
+    enum Fate {
+        Keep,
+        Archive(i32),
+        Nowhere,
+    }
+    let mut out = String::new();
+    let mut archives: std::collections::BTreeMap<i32, String> = Default::default();
+    for (i, (raw, line)) in lines.iter().enumerate() {
+        let fate = match line {
+            Some(Line::Cut(e)) if drop.contains(e.id.as_str()) => {
+                Fate::Archive(year_of(&e.date).unwrap_or_else(this_year))
+            }
+            Some(Line::Cut(_)) => Fate::Keep,
+            Some(Line::Result { record, local }) => {
+                if record.schema > flatcraft_materials::SCHEMA || live.contains(&i) {
+                    Fate::Keep
+                } else {
+                    Fate::Archive(result_years[local.id.as_str()])
+                }
+            }
+            Some(Line::ResultRemoved { id }) if read_ids.contains(id.as_str()) => {
+                Fate::Archive(result_years[id.as_str()])
+            }
+            Some(Line::ResultRemoved { .. }) => Fate::Keep,
+            Some(Line::EntryRemoved { id } | Line::EntryRestored { id }) => {
+                if last_state[id.as_str()] == i {
+                    Fate::Keep
+                } else {
+                    Fate::Nowhere
+                }
+            }
             // A line this version cannot read may be a newer FlatCraft's
             // own record: it stays as it is. The old thumbs' lines go.
-            None => !raw.trim().is_empty() && !old_rating(raw),
+            None if !raw.trim().is_empty() && !old_rating(raw) => Fate::Keep,
+            None => Fate::Nowhere,
         };
-        if kept {
-            out.push_str(raw);
-            out.push('\n');
-        }
+        let to = match fate {
+            Fate::Keep => &mut out,
+            Fate::Archive(year) => archives.entry(year).or_default(),
+            Fate::Nowhere => continue,
+        };
+        to.push_str(raw);
+        to.push('\n');
     }
     let new_len = out.len() as u64;
     if new_len > COMPACT_TO_BYTES && len.saturating_sub(new_len) < step {
@@ -893,11 +1024,57 @@ fn compact(file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
     }
     #[cfg(test)]
     tests::during_compaction();
-    flatcraft_device::fsio::write_atomic(file, out.as_bytes())?;
+    // The archives first: if one cannot be written, nothing is trimmed.
+    let mut archived = false;
+    let rewritten = (|| {
+        for (year, text) in &archives {
+            let archive = archive_path(config_dir, *year);
+            std::fs::create_dir_all(config_dir.join(ARCHIVE_DIR))?;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .read(true)
+                .open(&archive)?;
+            archived = true;
+            append_text(&mut f, text)?;
+        }
+        #[cfg(test)]
+        if let Some(fail) = tests::WRITE_ERROR.with(std::cell::Cell::get) {
+            return Err(fail());
+        }
+        flatcraft_device::fsio::write_atomic(file, out.as_bytes())
+    })();
+    if let Err(e) = rewritten {
+        // Archive lines may be written: the next append must not archive
+        // them again, so it waits for the step like a log that cannot
+        // shrink.
+        if archived {
+            note_attempt(lock, Some(len));
+        }
+        return Err(e);
+    }
     // Still above the limit after the rewrite: the cuts that are left must
     // stay, so the next full read waits for the step as well.
     note_attempt(lock, (new_len > COMPACT_ABOVE_BYTES).then_some(new_len));
     Ok(())
+}
+
+/// Appends `text` (whole lines) to `f`, opened for appending and reading,
+/// and syncs it. A last line that a crash left without its line end gets
+/// one first, so the new lines stay readable.
+fn append_text(f: &mut std::fs::File, text: &str) -> std::io::Result<()> {
+    let mut all = String::new();
+    if f.metadata()?.len() > 0 {
+        f.seek(SeekFrom::End(-1))?;
+        let mut last = [0u8; 1];
+        f.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            all.push('\n');
+        }
+    }
+    all.push_str(text);
+    f.write_all(all.as_bytes())?;
+    f.sync_data()
 }
 
 /// The log size of the last compaction that could not shrink the log, as
@@ -1008,27 +1185,18 @@ fn append_lines(config_dir: &Path, lines: &[Line]) -> std::io::Result<()> {
     let file = path(config_dir);
     locked(config_dir, |lock| {
         // Best effort: a log that cannot be compacted still takes the line.
-        let _ = compact(&file, lock);
+        let _ = compact(config_dir, &file, lock);
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .read(true)
             .open(&file)?;
         let mut text = String::new();
-        if f.metadata()?.len() > 0 {
-            f.seek(SeekFrom::End(-1))?;
-            let mut last = [0u8; 1];
-            f.read_exact(&mut last)?;
-            if last[0] != b'\n' {
-                text.push('\n');
-            }
-        }
         for line in lines {
             text.push_str(&serde_json::to_string(line).map_err(std::io::Error::other)?);
             text.push('\n');
         }
-        f.write_all(text.as_bytes())?;
-        f.sync_data()
+        append_text(&mut f, &text)
     })
 }
 
@@ -1100,6 +1268,8 @@ mod tests {
         pub(super) static FULL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// Makes taking the log lock fail with this error.
         pub(super) static LOCK_ERROR: std::cell::Cell<Option<fn() -> std::io::Error>> = const { std::cell::Cell::new(None) };
+        /// Makes the rewrite of the log in a compaction fail with this error.
+        pub(super) static WRITE_ERROR: std::cell::Cell<Option<fn() -> std::io::Error>> = const { std::cell::Cell::new(None) };
     }
 
     pub(super) fn during_compaction() {
@@ -1602,5 +1772,349 @@ mod tests {
         let lines: Vec<&str> = file.lines().collect();
         let at = |t: &str| lines.iter().position(|l| *l == t).unwrap();
         assert!(at(odd) < at(&removal("n")));
+    }
+
+    // Archives.
+
+    const Y2025: &str = "2025-06-01T10:00:00Z";
+    const Y2026: &str = "2026-03-01T10:00:00Z";
+
+    /// A cut line of `id` with `material`, about `pad` bytes, sent at `date`.
+    fn cut_at(id: &str, material: &str, pad: usize, date: &str) -> String {
+        let mut e = entry(id, material, pad);
+        e.date = date.into();
+        serde_json::to_string(&Line::Cut(Box::new(e))).unwrap()
+    }
+
+    /// `n` cut lines `<prefix><i>` (see [`cut_at`]).
+    fn cuts(prefix: &str, n: usize, material: &str, pad: usize, date: &str) -> Vec<String> {
+        (0..n)
+            .map(|i| cut_at(&format!("{prefix}{i}"), material, pad, date))
+            .collect()
+    }
+
+    fn write_raw(dir: &Path, lines: &[String]) -> String {
+        let mut text = String::new();
+        for l in lines {
+            text.push_str(l);
+            text.push('\n');
+        }
+        std::fs::write(path(dir), &text).unwrap();
+        text
+    }
+
+    /// The lines of the archive of `year`, none when it does not exist.
+    fn archived(dir: &Path, year: i32) -> Vec<String> {
+        std::fs::read_to_string(archive_path(dir, year))
+            .map(|t| t.lines().map(str::to_string).collect())
+            .unwrap_or_default()
+    }
+
+    fn log_lines(dir: &Path) -> Vec<String> {
+        std::fs::read_to_string(path(dir))
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn cut_ids(lines: &[String]) -> Vec<String> {
+        lines
+            .iter()
+            .filter_map(|l| match serde_json::from_str::<Line>(l) {
+                Ok(Line::Cut(e)) => Some(e.id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn now_line() -> CutEntry {
+        entry("now", "adhesive-vinyl-permanent", 10)
+    }
+
+    #[test]
+    fn archive_path_and_files() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            archive_path(dir.path(), 2025),
+            dir.path().join("journal").join("archive-2025.jsonl")
+        );
+        assert!(archive_files(dir.path()).is_empty());
+        let journal = dir.path().join(ARCHIVE_DIR);
+        std::fs::create_dir_all(&journal).unwrap();
+        for name in [
+            "archive-2026.jsonl",
+            "archive-2025.jsonl",
+            "archive-+2024.jsonl",
+            "archive-x.jsonl",
+            "archive-2023.json",
+            "notes.txt",
+        ] {
+            std::fs::write(journal.join(name), "").unwrap();
+        }
+        std::fs::create_dir(journal.join("archive-2022.jsonl")).unwrap();
+        assert_eq!(
+            archive_files(dir.path()),
+            vec![
+                (2025, archive_path(dir.path(), 2025)),
+                (2026, archive_path(dir.path(), 2026)),
+            ]
+        );
+    }
+
+    #[test]
+    fn compaction_moves_dropped_cuts_into_the_yearly_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = "adhesive-vinyl-permanent";
+        let mut old = cuts("a", 2000, m, 2000, Y2025);
+        old.extend(cuts("b", 2500, m, 2000, Y2026));
+        write_raw(dir.path(), &old);
+        append(dir.path(), &now_line()).unwrap();
+        let log = log_lines(dir.path());
+        let (a25, a26) = (archived(dir.path(), 2025), archived(dir.path(), 2026));
+        assert!(!a25.is_empty() && !a26.is_empty(), "both years archived");
+        // Every old line is in exactly one place; the archives hold the
+        // dropped lines byte for byte, in their old order.
+        let dropped: Vec<&String> = old.iter().filter(|l| !log.contains(l)).collect();
+        let moved: Vec<&String> = a25.iter().chain(&a26).collect();
+        assert_eq!(moved, dropped);
+        assert!(cut_ids(&a25).iter().all(|id| id.starts_with('a')));
+        assert!(cut_ids(&a26).iter().all(|id| id.starts_with('b')));
+        let mut all = cut_ids(&log);
+        all.extend(cut_ids(&a25));
+        all.extend(cut_ids(&a26));
+        all.sort();
+        let mut expected = cut_ids(&old);
+        expected.push("now".into());
+        expected.sort();
+        assert_eq!(all, expected);
+        assert!(std::fs::metadata(path(dir.path())).unwrap().len() <= COMPACT_TO_BYTES + 4096);
+    }
+
+    #[test]
+    fn removal_lines_stay_in_the_log_and_only_the_last_per_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut old = vec![cut_at("a", "felt", 10, Y2025)];
+        old.extend(cuts("u", 4500, "adhesive-vinyl-permanent", 2000, Y2026));
+        let removed = r#"{"kind":"entry_removed","id":"a"}"#.to_string();
+        let restored = r#"{"kind":"entry_restored","id":"a"}"#.to_string();
+        old.extend([removed.clone(), restored.clone(), removed.clone()]);
+        write_raw(dir.path(), &old);
+        append(dir.path(), &now_line()).unwrap();
+        let log = log_lines(dir.path());
+        assert_eq!(log.iter().filter(|l| **l == removed).count(), 1);
+        assert!(!log.contains(&restored));
+        let a25 = archived(dir.path(), 2025);
+        assert_eq!(cut_ids(&a25), ["a"], "the cut went to its archive");
+        for year in [2025, 2026] {
+            assert!(
+                archived(dir.path(), year)
+                    .iter()
+                    .all(|l| !l.contains("entry_removed") && !l.contains("entry_restored")),
+                "a removal or restore line in archive {year}"
+            );
+        }
+        assert!(read(dir.path()).removed.contains("a"));
+    }
+
+    #[test]
+    fn a_removal_of_an_archived_entry_stays_in_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let removed = r#"{"kind":"entry_removed","id":"gone"}"#.to_string();
+        let mut old = vec![removed.clone()];
+        old.extend(cuts("u", 4500, "adhesive-vinyl-permanent", 2000, Y2026));
+        write_raw(dir.path(), &old);
+        append(dir.path(), &now_line()).unwrap();
+        assert!(log_lines(dir.path()).contains(&removed));
+        assert!(!archived(dir.path(), 2026).is_empty());
+        assert!(read(dir.path()).removed.contains("gone"));
+    }
+
+    /// Cut `a` of felt from 2025, rated worked, then `extra`, then 10 MB of
+    /// newer unrated felt cuts: compaction drops `a` into the archive.
+    fn rated_and_dropped(extra: &[&str]) -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let rating = result_json("ra", Some(("a", 0)), 1);
+        let mut old = vec![cut_at("a", "felt", 10, Y2025), rating.clone()];
+        old.extend(extra.iter().map(|l| l.to_string()));
+        old.extend(cuts("f", 1000, "felt", 10_000, Y2026));
+        write_raw(dir.path(), &old);
+        append(dir.path(), &now_line()).unwrap();
+        assert_eq!(
+            cut_ids(&archived(dir.path(), 2025)),
+            ["a"],
+            "the rated cut went to its archive"
+        );
+        (dir, rating)
+    }
+
+    #[test]
+    fn a_removed_rated_entry_stays_out_of_the_tips_after_compaction() {
+        let (dir, _) = rated_and_dropped(&[r#"{"kind":"entry_removed","id":"a"}"#]);
+        let log = read(dir.path());
+        assert!(log.removed.contains("a"));
+        assert!(
+            log.records()
+                .iter()
+                .all(|r| r.local.entry.as_deref() != Some("a"))
+        );
+        assert!(log.last_good("felt").is_none_or(|e| e.id != "a"));
+    }
+
+    #[test]
+    fn a_restored_rated_entry_counts_again_after_compaction() {
+        let (dir, _) = rated_and_dropped(&[
+            r#"{"kind":"entry_removed","id":"a"}"#,
+            r#"{"kind":"entry_restored","id":"a"}"#,
+        ]);
+        let log = read(dir.path());
+        assert!(log.removed.is_empty());
+        assert!(
+            log.records()
+                .iter()
+                .any(|r| r.local.entry.as_deref() == Some("a"))
+        );
+    }
+
+    #[test]
+    fn live_result_lines_stay_in_the_log() {
+        let (dir, rating) = rated_and_dropped(&[]);
+        assert!(log_lines(dir.path()).contains(&rating));
+        assert!(!archived(dir.path(), 2025).contains(&rating));
+        assert!(!archived(dir.path(), 2026).contains(&rating));
+    }
+
+    /// `result_json` with `local.at` set to `at`.
+    fn result_at(id: &str, entry: Option<(&str, u32)>, at: &str) -> String {
+        let mut v: serde_json::Value = serde_json::from_str(&result_json(id, entry, 1)).unwrap();
+        v["local"]["at"] = at.into();
+        v.to_string()
+    }
+
+    /// A superseded result goes to the archive of its entry's year; a
+    /// removed one without an entry to the year of its own `local.at`,
+    /// with its removal after it, so the archive never brings it back.
+    #[test]
+    fn superseded_and_removed_results_go_to_the_archive_of_their_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = result_json("r1", Some(("a", 0)), 1);
+        let second = result_json("r2", Some(("a", 0)), 1);
+        let loose = result_at("r3", None, "2024-02-01T10:00:00Z");
+        let mut old = vec![
+            cut_at("a", "felt", 10, Y2025),
+            first.clone(),
+            second.clone(),
+            loose.clone(),
+            removal("r3"),
+        ];
+        old.extend(cuts("u", 4500, "adhesive-vinyl-permanent", 2000, Y2026));
+        write_raw(dir.path(), &old);
+        append(dir.path(), &now_line()).unwrap();
+        let log = log_lines(dir.path());
+        assert!(log.contains(&second));
+        assert!(!log.contains(&first) && !log.contains(&loose) && !log.contains(&removal("r3")));
+        // Cut a stays (the newest of felt); its superseded result goes.
+        assert_eq!(archived(dir.path(), 2025), [first]);
+        assert_eq!(archived(dir.path(), 2024), [loose, removal("r3")]);
+        // The archive alone, read as a log, has no live record of r3.
+        let alone = tempfile::tempdir().unwrap();
+        std::fs::copy(archive_path(dir.path(), 2024), path(alone.path())).unwrap();
+        assert!(read(alone.path()).records().is_empty());
+    }
+
+    #[test]
+    fn a_failed_archive_write_trims_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(ARCHIVE_DIR), "not a folder").unwrap();
+        let old = cuts("u", 4500, "adhesive-vinyl-permanent", 2000, Y2025);
+        let text = write_raw(dir.path(), &old);
+        append(dir.path(), &now_line()).unwrap();
+        let after = std::fs::read_to_string(path(dir.path())).unwrap();
+        assert!(after.starts_with(&text), "the log was trimmed");
+        assert_eq!(cut_ids(&log_lines(dir.path())).len(), 4501);
+    }
+
+    #[test]
+    fn a_torn_archive_line_gets_its_line_end_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let torn = r#"{"kind":"cut","id":"to"#;
+        std::fs::create_dir_all(dir.path().join(ARCHIVE_DIR)).unwrap();
+        std::fs::write(archive_path(dir.path(), 2025), torn).unwrap();
+        write_raw(
+            dir.path(),
+            &cuts("u", 4500, "adhesive-vinyl-permanent", 2000, Y2025),
+        );
+        append(dir.path(), &now_line()).unwrap();
+        let lines = archived(dir.path(), 2025);
+        assert_eq!(lines[0], torn);
+        assert!(lines.len() > 1);
+        assert!(
+            lines[1..]
+                .iter()
+                .all(|l| serde_json::from_str::<Line>(l).is_ok())
+        );
+    }
+
+    /// Dropped cuts of 2025 and 2026 under `setup`, then two appends.
+    /// Returns the length of archive-2025 after each, and the dir.
+    fn two_failing(setup: impl Fn(&Path)) -> (u64, u64, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        setup(dir.path());
+        let mut old = cuts("a", 2000, "adhesive-vinyl-permanent", 2000, Y2025);
+        old.extend(cuts("b", 2500, "adhesive-vinyl-permanent", 2000, Y2026));
+        let text = write_raw(dir.path(), &old);
+        let len = text.len() as u64;
+        let archive_len = || {
+            std::fs::metadata(archive_path(dir.path(), 2025))
+                .unwrap()
+                .len()
+        };
+        append(dir.path(), &entry("n1", "adhesive-vinyl-permanent", 10)).unwrap();
+        let first = archive_len();
+        assert!(first > 0, "archive-2025 was written");
+        let noted = std::fs::read_to_string(dir.path().join(LOCK_FILE)).unwrap();
+        assert_eq!(
+            noted.trim(),
+            len.to_string(),
+            "the lock file notes the length"
+        );
+        append(dir.path(), &entry("n2", "adhesive-vinyl-permanent", 10)).unwrap();
+        let second = archive_len();
+        let after = std::fs::read_to_string(path(dir.path())).unwrap();
+        assert!(after.starts_with(&text), "the log was trimmed");
+        assert_eq!(cut_ids(&log_lines(dir.path())).len(), 4502);
+        (first, second, dir)
+    }
+
+    #[test]
+    fn two_failing_compactions_do_not_grow_the_archive_twice() {
+        let (first, second, _dir) = two_failing(|dir| {
+            std::fs::create_dir_all(archive_path(dir, 2026)).unwrap();
+        });
+        assert_eq!(first, second);
+        WRITE_ERROR.with(|e| e.set(Some(|| std::io::Error::other("disk full"))));
+        let (first, second, dir) = two_failing(|_| {});
+        WRITE_ERROR.with(|e| e.set(None));
+        assert_eq!(first, second);
+        assert!(!archived(dir.path(), 2026).is_empty());
+    }
+
+    #[test]
+    fn a_log_that_cannot_shrink_archives_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        write_log(
+            dir.path(),
+            KEEP_PER_MATERIAL,
+            "adhesive-vinyl-permanent",
+            20_000,
+        );
+        for i in 0..2 {
+            append(
+                dir.path(),
+                &entry(&format!("new{i}"), "adhesive-vinyl-permanent", 20_000),
+            )
+            .unwrap();
+        }
+        assert!(!dir.path().join(ARCHIVE_DIR).exists());
     }
 }
