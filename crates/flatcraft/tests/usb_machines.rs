@@ -1091,6 +1091,27 @@ fn a_job_sent_by_another_window_shows_no_reset() {
 }
 
 #[test]
+fn an_eject_mark_of_a_job_sent_by_another_window_says_sending_elsewhere() {
+    use flatcraft_engine::jobs::usb::SENDING_ELSEWHERE;
+    use flatcraft_engine::machines::EjectReason;
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    let (s, ids) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", Some("SER1"))]);
+    // Another window's job is in its watch: only "end not seen" on disk.
+    let mut all = Machines::read(dir.path()).unwrap();
+    all.set_marks(dir.path(), &ids[0], false, Some(EjectReason::EndNotSeen))
+        .unwrap();
+    let _other = hold_sending_lock(dir.path(), &ids[0]);
+    let (mut h, _clock) = window(&dir, &s);
+    open_panel(&mut h);
+    h.run_plan();
+    assert!(
+        h.query_all_by_label(SENDING_ELSEWHERE).next().is_some(),
+        "the panel says another window is sending"
+    );
+}
+
+#[test]
 fn the_start_check_follows_a_mark_of_another_machine_on_the_plotter() {
     use flatcraft_engine::jobs::usb::needs_reset_of;
     // "Cameo" (marked) and "Cameo B" (no serial) reach the one plotter.

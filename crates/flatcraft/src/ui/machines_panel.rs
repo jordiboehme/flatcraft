@@ -375,7 +375,9 @@ impl Plug {
         elsewhere: bool,
     ) -> Self {
         use flatcraft_engine::devices::PlotterPick;
-        if m.needs_reset && elsewhere && !sending {
+        // Any mark of a job another process sends is that job's own,
+        // the Eject mark "end not seen" of its watch too.
+        if m.has_mark() && elsewhere && !sending {
             return Plug::SendingElsewhere;
         }
         if shows_reset(m, sending || elsewhere) {

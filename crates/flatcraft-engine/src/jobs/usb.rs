@@ -46,7 +46,7 @@ use crate::locks::{self, SendingLock};
 use crate::machines::{EjectReason, Machine, MachineId, Machines, MarkKind};
 
 /// A USB send to a machine whose plotter needs a reset.
-pub const NEEDS_RESET: &str = "This plotter needs a reset: a job was stopped or broke off. Switch the plotter off and on, then click \"I turned it off and on again\" in the FlatCraft window.";
+pub const NEEDS_RESET: &str = "This plotter needs a reset: a write to it broke off, so it may hold half a command. Switch the plotter off and on, then click \"I turned it off and on again\" in the FlatCraft window.";
 
 /// A USB send to a plotter that another machine, `name`, marked as needing
 /// a reset. That machine may never be watched (its preset is gone, or it
@@ -54,7 +54,7 @@ pub const NEEDS_RESET: &str = "This plotter needs a reset: a job was stopped or 
 /// how to get rid of it.
 pub fn needs_reset_of(name: &str) -> String {
     format!(
-        "\"{name}\" on this plotter needs a reset: a job there was stopped or broke off. Switch the plotter off and on, then click \"I turned it off and on again\" for {name} in the FlatCraft window. If that machine is gone, remove it in Manage machines."
+        "\"{name}\" on this plotter needs a reset: a write to it broke off, so it may hold half a command. Switch the plotter off and on, then click \"I turned it off and on again\" for {name} in the FlatCraft window. If that machine is gone, remove it in Manage machines."
     )
 }
 

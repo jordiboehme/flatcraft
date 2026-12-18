@@ -2740,6 +2740,32 @@ fn agents_see_the_phase_and_never_a_job_running_at_full_progress_without_it() {
 }
 
 #[test]
+fn an_eject_mark_of_a_job_sent_elsewhere_is_no_eject_for_agents() {
+    let mut r = rig();
+    let dir = r.config.path().to_path_buf();
+    // Another process's job is in its watch: only "end not seen" on disk.
+    let mut all = Machines::read(&dir).unwrap();
+    all.set_marks(&dir, &r.machine, false, Some(EjectReason::EndNotSeen))
+        .unwrap();
+    let other = hold_sending_lock(&dir, &r.machine);
+    let m = listed(&mut r);
+    assert_eq!(
+        m["plotter"],
+        flatcraft_engine::commands::machines::SENDING_ELSEWHERE_WORD,
+        "{m}"
+    );
+    assert_eq!(m["eject"], Value::Null, "{m}");
+    assert_eq!(m["needs_reset"], false);
+    assert_eq!(m["ready"], false);
+    // That job ended and left the mark: an Eject to ask for.
+    drop(other);
+    let m = listed(&mut r);
+    assert_eq!(m["plotter"], Value::Null, "{m}");
+    assert_eq!(m["eject"], "end_not_seen");
+    assert_eq!(m["ready"], false);
+}
+
+#[test]
 fn agents_see_a_cancel_and_the_eject_mark() {
     let mut r = rig_with(Setup {
         plotters: vec![(

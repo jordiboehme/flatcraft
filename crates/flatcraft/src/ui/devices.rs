@@ -226,11 +226,11 @@ pub struct DevicePoll {
     pub(crate) soon: bool,
     /// Manage machines was open at the last frame.
     manage_open: bool,
-    /// The machines with a reset mark whose job is being sent now
+    /// The machines with a mark (reset or Eject) whose job is being sent now
     /// (`JobRunner::sending_on`): the mark is the job's own, so no view
     /// says they need a reset (`machines_panel::shows_reset`).
     pub sending: HashSet<MachineId>,
-    /// The machines with a reset mark whose job another FlatCraft process
+    /// The machines with a mark (reset or Eject) whose job another FlatCraft process
     /// (a second window, or the server an agent runs) is sending now: it
     /// holds their sending lock (`flatcraft_engine::locks`). The mark is
     /// that job's own, so no view offers a reset for them.
@@ -285,7 +285,7 @@ impl super::FlatCraftApp {
                 .machines
                 .list
                 .iter()
-                .filter(|m| m.needs_reset)
+                .filter(|m| m.has_mark())
                 .map(|m| m.id.clone())
                 .collect();
             (std::sync::Arc::clone(&s.jobs), marked, s.config_dir.clone())
