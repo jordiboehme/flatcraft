@@ -108,6 +108,18 @@ fn started(state: &crate::jobs::JobState) -> bool {
     }
 }
 
+/// The note `text` as kept: trimmed, 1 to [`MAX_NOTE_CHARS`] characters.
+pub fn note_text(text: &str) -> Result<&str, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Write a few words first.".into());
+    }
+    if text.chars().count() > MAX_NOTE_CHARS {
+        return Err("A note can be at most 1000 characters.".into());
+    }
+    Ok(text)
+}
+
 /// The recipe name `name` as kept: line breaks become spaces, then it is
 /// trimmed.
 fn recipe_name(name: &str) -> Result<String, String> {
@@ -1613,8 +1625,13 @@ impl Session {
         entry: &crate::cutlog::CutEntry,
         name: &str,
     ) -> Result<(), String> {
-        Self::journal_copy(&self.cut_log(), entry)?;
+        let log = self.cut_log();
+        let current = Self::journal_copy(&log, entry)?;
         let name = recipe_name(name)?;
+        if current.recipe.as_deref() == Some(name.as_str()) {
+            // Already pinned under that name: no line.
+            return Ok(());
+        }
         let written = crate::cutlog::append_recipe(&self.config_dir, &entry.id, &name);
         // Also after a failed write: a part of it may be on disk.
         self.note_result_lines();
@@ -1624,7 +1641,10 @@ impl Session {
     /// Takes the pin off. The window only: no registry command reaches
     /// it.
     pub fn unpin_recipe(&mut self, entry: &crate::cutlog::CutEntry) -> Result<(), String> {
-        Self::journal_copy(&self.cut_log(), entry)?;
+        if Self::journal_copy(&self.cut_log(), entry)?.recipe.is_none() {
+            // No pin to take off: no line.
+            return Ok(());
+        }
         let written = crate::cutlog::append_recipe_removed(&self.config_dir, &entry.id);
         self.note_result_lines();
         written.map_err(cut_log_write_error)
@@ -1643,30 +1663,37 @@ impl Session {
         text: &str,
         by: crate::cutlog::NoteBy,
     ) -> Result<crate::cutlog::JournalNote, String> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Err("Write a few words first.".into());
-        }
-        if text.chars().count() > MAX_NOTE_CHARS {
-            return Err("A note can be at most 1000 characters.".into());
-        }
-        let log = self.cut_log();
+        let text = note_text(text)?;
         let (id, count) = match target {
             NoteTarget::Entry(entry) => {
+                let log = self.cut_log();
                 let e = Self::journal_copy(&log, entry)?;
-                (e.id.clone(), e.notes.len())
+                // An archived entry: the caller's copy may be older than
+                // the notes the log holds for it.
+                let logged = if log.get(&e.id).is_some() {
+                    0
+                } else {
+                    log.loose_notes.get(&e.id).map_or(0, Vec::len)
+                };
+                (e.id.clone(), e.notes.len().max(logged))
             }
             NoteTarget::Job { job, entry_id } => {
+                // The job first, the log after it: the runner writes the
+                // job's entry before it marks the job ended, so a job seen
+                // ended here has its entry in the log read below. Read the
+                // other way round, a job that ends in between would be
+                // refused.
+                let live = self
+                    .jobs
+                    .get(job)
+                    .is_some_and(|v| v.entry_id == entry_id && started(&v.state));
+                let log = self.cut_log();
                 if log.removed.contains(&entry_id) {
                     return Err(REMOVED_FROM_JOURNAL.into());
                 }
                 let count = match log.get(&entry_id) {
                     Some(e) => e.notes.len(),
                     None => {
-                        let live = self
-                            .jobs
-                            .get(job)
-                            .is_some_and(|v| v.entry_id == entry_id && started(&v.state));
                         if !live {
                             return Err(NOT_IN_JOURNAL.into());
                         }
@@ -1717,8 +1744,14 @@ impl Session {
     /// fresh start of the app), the entry of `cut_log()` with the latest
     /// `date`. `None` only when the log has no entry either.
     pub fn note_target(&self) -> Option<OwnedNoteTarget> {
+        // The jobs first, the log after them: the runner writes a job's
+        // entry before it marks the job ended, so every job seen ended
+        // here has its entry in the log read below. Read the other way
+        // round, a job that ends in between would be skipped and the note
+        // would go to an older job.
+        let jobs = self.jobs.jobs();
         let log = self.cut_log();
-        for v in self.jobs.jobs().into_iter().rev() {
+        for v in jobs.into_iter().rev() {
             if started(&v.state) {
                 return Some(OwnedNoteTarget::Job {
                     job: v.id,
@@ -1741,6 +1774,9 @@ impl Session {
     /// `Ok(None)` when neither has it: the caller then looks in the
     /// archives off the lock. Refused for an id in `cut_log().removed`.
     pub fn note_entry(&self, entry_id: &str) -> Result<Option<OwnedNoteTarget>, String> {
+        // The jobs first, the log after them, as in `note_target`: a job
+        // that ends in between is then found in the log.
+        let jobs = self.jobs.jobs();
         let log = self.cut_log();
         if log.removed.contains(entry_id) {
             return Err(REMOVED_FROM_JOURNAL.into());
@@ -1748,9 +1784,7 @@ impl Session {
         if let Some(e) = log.get(entry_id) {
             return Ok(Some(OwnedNoteTarget::Entry(Box::new(e.clone()))));
         }
-        Ok(self
-            .jobs
-            .jobs()
+        Ok(jobs
             .into_iter()
             .rev()
             .find(|v| v.entry_id == entry_id && started(&v.state))

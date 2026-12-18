@@ -1807,3 +1807,56 @@ fn the_recipes_filter_keeps_only_recipes() {
     assert_eq!(all(&es, &only), ["c", "a"]);
     assert_eq!(all(&es, &Filter::default()), ["c", "a", "b"]);
 }
+
+#[test]
+fn a_stale_copy_of_an_archived_job_still_counts_the_logs_notes() {
+    let d = dirs();
+    let dir = d.config.path();
+    write_archive(dir, 2026, &[cut_line("a", D2026, VINYL)]);
+    // The copy was loaded before the notes were written to the log.
+    let stale = read_all(dir).get("a").unwrap().clone();
+    let mut lines = vec![cut_line("b", D2026, VINYL)];
+    for i in 0..MAX_NOTES_PER_JOB {
+        lines.push(note_line("a", &format!("n{i}"), "x"));
+    }
+    let mut s = over(&d, &lines);
+    assert!(stale.notes.is_empty());
+    assert_eq!(
+        s.add_journal_note(NoteTarget::Entry(&stale), "one more", NoteBy::Agent)
+            .err()
+            .as_deref(),
+        Some("This job has 100 notes already. That is the most one job takes.")
+    );
+    assert_eq!(read_all(dir).get("a").unwrap().notes.len(), 100);
+}
+
+fn line_count(dir: &std::path::Path) -> usize {
+    std::fs::read_to_string(cutlog::path(dir))
+        .unwrap()
+        .lines()
+        .count()
+}
+
+#[test]
+fn a_pin_that_changes_nothing_writes_nothing() {
+    let d = dirs();
+    let dir = d.config.path();
+    let mut s = over(&d, &[cut_line("a", D2026, VINYL)]);
+    let e = logged(&s, "a");
+    // No recipe: taking the pin off writes no line.
+    s.unpin_recipe(&e).unwrap();
+    assert_eq!(line_count(dir), 1);
+    s.pin_recipe(&e, "Fox").unwrap();
+    assert_eq!(line_count(dir), 2);
+    // The same name (after the trim) writes no line, from a stale copy too.
+    s.pin_recipe(&e, " Fox ").unwrap();
+    s.pin_recipe(&logged(&s, "a"), "Fox").unwrap();
+    assert_eq!(line_count(dir), 2);
+    s.pin_recipe(&e, "Fox 2").unwrap();
+    assert_eq!(line_count(dir), 3);
+    s.unpin_recipe(&e).unwrap();
+    assert_eq!(line_count(dir), 4);
+    s.unpin_recipe(&e).unwrap();
+    assert_eq!(line_count(dir), 4);
+    assert_eq!(logged(&s, "a").recipe, None);
+}

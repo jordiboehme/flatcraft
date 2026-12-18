@@ -1877,3 +1877,57 @@ fn note_entry_finds_a_started_job_by_its_entry_id() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_paused_job_and_one_waiting_to_resume_count_as_started() {
+    let b = bench();
+    b.fake.gate("Bench");
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_state(id, "running", |s| matches!(s, JobState::Running { .. }));
+    let entry_id = b.s.jobs.get(id).unwrap().entry_id;
+    assert_eq!(target_of(b.s.note_target()), Ok((id, entry_id.clone())));
+    b.s.jobs.pause(id);
+    assert!(matches!(b.state(id), JobState::Paused { .. }));
+    assert_eq!(target_of(b.s.note_target()), Ok((id, entry_id.clone())));
+    assert!(matches!(
+        b.s.note_entry(&entry_id),
+        Ok(Some(OwnedNoteTarget::Job { .. }))
+    ));
+    b.fake.release("Bench", 1);
+    b.s.jobs.resume(id);
+    let check = b.wait_waiting(id);
+    assert_eq!(check.reason, CheckReason::Resume);
+    assert_eq!(target_of(b.s.note_target()), Ok((id, entry_id.clone())));
+    assert!(matches!(
+        b.s.note_entry(&entry_id),
+        Ok(Some(OwnedNoteTarget::Job { .. }))
+    ));
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.fake.release("Bench", 1);
+    b.wait_done(id);
+}
+
+#[test]
+fn with_jobs_but_none_to_note_the_newest_logged_job_takes_it() {
+    let mut b = bench();
+    // A job that ran, whose entry was then removed from the journal.
+    let ran = b.submit("File Output", "ran");
+    b.wait_done(ran);
+    let ran_entry = b.s.jobs.get(ran).unwrap().cut_log_entry.unwrap();
+    let mut other = b.log().get(&ran_entry).unwrap().clone();
+    other.id = "other".into();
+    other.date = "2026-01-01T10:00:00Z".into();
+    cutlog::append(b.config.path(), &other).unwrap();
+    b.s.remove_cut_entries(std::slice::from_ref(&ran_entry))
+        .unwrap();
+    // A job at its first start check, and one cancelled in the queue.
+    let waiting = b.submit("Bench", "waiting");
+    b.wait_waiting(waiting);
+    let cancelled = b.submit("Bench", "cancelled");
+    b.s.jobs.cancel(cancelled);
+    b.wait_state(cancelled, "cancelled", |s| *s == JobState::Cancelled);
+    assert_eq!(target_of(b.s.note_target()), Err("other".to_string()));
+    b.s.jobs.cancel(waiting);
+}
