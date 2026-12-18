@@ -140,6 +140,27 @@ fn vector_paths(v: &serde_json::Value) -> Vec<EmitPath> {
         .collect()
 }
 
+/// The `swap_xy` of a `jobs.json` case. The first cases have no `swap_xy`: it
+/// is off there. A `swap_xy` that is there but not a bool fails the runner.
+fn swap_xy_of(case: &serde_json::Value, label: &str) -> bool {
+    case.get("swap_xy").is_some_and(|s| {
+        s.as_bool()
+            .unwrap_or_else(|| panic!("{label}: swap_xy is not a bool: {s}"))
+    })
+}
+
+#[test]
+fn swap_xy_is_off_when_missing() {
+    assert!(!swap_xy_of(&serde_json::json!({}), "none"));
+    assert!(swap_xy_of(&serde_json::json!({ "swap_xy": true }), "on"));
+}
+
+#[test]
+#[should_panic(expected = "not a bool")]
+fn swap_xy_that_is_not_a_bool_fails() {
+    swap_xy_of(&serde_json::json!({ "swap_xy": "yes" }), "bad");
+}
+
 #[test]
 fn hpgl_jobs_match_the_vectors() {
     let v = json_file("jobs.json");
@@ -155,8 +176,7 @@ fn hpgl_jobs_match_the_vectors() {
         let label = case["name"].as_str().unwrap();
         let variant = variant(case["variant"].as_str().unwrap());
         let speed = case["speed"].as_u64().map(|s| u16::try_from(s).unwrap());
-        // The first cases have no `swap_xy`: it is off there.
-        let swap_xy = case["swap_xy"].as_bool().unwrap_or(false);
+        let swap_xy = swap_xy_of(case, label);
         let plotter = vector_plotter(&v["media"], variant, speed, swap_xy);
         let job = hpgl::emit_job(&paths, GeometryKind::Tip, &plotter, "vector")
             .unwrap_or_else(|e| panic!("{label}: {e}"));

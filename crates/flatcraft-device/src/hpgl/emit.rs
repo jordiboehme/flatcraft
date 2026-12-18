@@ -666,6 +666,35 @@ mod tests {
     }
 
     #[test]
+    fn swap_writes_feed_first_in_the_line_forms_too() {
+        let paths = [path(&[(10.0, 20.0), (40.0, 20.0)], "a")];
+        for (variant, end) in [
+            (HpglVariant::LinePerCommand, "\n"),
+            (HpglVariant::LinePerCommandCrLf, "\r\n"),
+            (HpglVariant::LinePerCommandPadded, "\n"),
+        ] {
+            let plain = text(&emit(&paths, &with_protocol(variant, None, false)).unwrap());
+            let swapped = emit(&paths, &with_protocol(variant, None, true)).unwrap();
+            let t = text(&swapped);
+            // x = 10 mm + 7.5 mm origin = 700, y = 20 mm + 12.5 mm origin = 1300.
+            assert!(
+                plain.contains(&format!("PU;{end}PA700,1300;{end}")),
+                "{plain}"
+            );
+            assert!(
+                t.contains(&format!("PU;{end}PA1300,700;{end}")),
+                "{variant:?}: {t}"
+            );
+            assert!(
+                t.contains(&format!("PD;{end}PA1300,1900;{end}")),
+                "{variant:?}: {t}"
+            );
+            assert!(t.contains(&format!("PU0,0;{end}")), "{variant:?}: {t}");
+            assert_eq!(check_safe(&swapped.bytes, variant), Ok(()), "{variant:?}");
+        }
+    }
+
+    #[test]
     fn padded_form_ends_with_vevor_padding() {
         use crate::hpgl::VEVOR_PADDING;
         let paths = [path(&[(10.0, 20.0), (40.0, 20.0), (40.0, 30.0)], "a")];
