@@ -612,128 +612,230 @@ pub fn new_id() -> String {
 /// Reads the log in `config_dir`. A missing file is an empty log; a file
 /// that cannot be read is an empty log with a diagnostic. Of a file larger
 /// than 16 MB only the newest part is read; compaction keeps the log well
-/// below that.
+/// below that. The archives are not read: [`read_all`] reads them too.
 pub fn read(config_dir: &Path) -> CutLog {
-    let file = path(config_dir);
-    let mut log = CutLog::default();
-    let text = match read_tail(&file) {
-        Ok(Some(t)) => t,
-        Ok(None) => return log,
+    let mut reader = Reader::default();
+    match read_tail(&path(config_dir)) {
+        Ok(Some(t)) => reader.feed(&t, FILE),
+        Ok(None) => return CutLog::default(),
         Err(e) => {
-            log.diagnostics.push(format!("{FILE} cannot be read: {e}"));
-            log.plain_diagnostics.push(format!("{FILE} cannot be read"));
-            return log;
+            reader.unreadable(FILE, &e);
+            return reader.log;
         }
+    }
+    reader.finish()
+}
+
+/// Reads the whole journal: the log in full and every archive
+/// ([`archive_files`]), with no size cap. It takes no lock, so it runs off
+/// the UI thread and off the session lock.
+///
+/// The lines count as if the archives came first, oldest year first, then
+/// the log: the later line wins, so a removal or restore in the log beats
+/// one in an archive. A cut id read twice (in an archive and the log after
+/// a crash, or twice in archives after a retried compaction) is one entry:
+/// the copy read last. The log is read before the archives are listed, so
+/// an entry a compaction moves meanwhile is read twice, never not at all.
+/// A file that cannot be read gives a diagnostic and the others still
+/// count. Diagnostics name the file, like
+/// `journal/archive-2025.jsonl line 3 was skipped (damaged)`.
+pub fn read_all(config_dir: &Path) -> CutLog {
+    let mut reader = Reader {
+        one_per_id: true,
+        ..Reader::default()
     };
-    let mut removed_results: std::collections::HashSet<String> = Default::default();
-    let mut old_ratings = 0usize;
-    for (i, line) in text.lines().enumerate() {
-        let n = i + 1;
-        if line.trim().is_empty() {
-            continue;
+    let log = read_whole(&path(config_dir));
+    for (year, file) in archive_files(config_dir) {
+        let label = format!("{ARCHIVE_DIR}/archive-{year}.jsonl");
+        match read_whole(&file) {
+            Ok(Some(t)) => reader.feed(&t, &label),
+            Ok(None) => {}
+            Err(e) => reader.unreadable(&label, &e),
         }
-        match serde_json::from_str::<Line>(line) {
-            Ok(Line::Cut(e)) => log.entries.push(*e),
-            Ok(Line::Result { record, local }) => {
-                if record.schema > flatcraft_materials::SCHEMA {
-                    log.diagnostics.push(format!(
-                        "{FILE} line {n} was skipped: the result is schema {}, but this FlatCraft reads {}",
-                        record.schema,
-                        flatcraft_materials::SCHEMA
-                    ));
-                    log.plain_diagnostics.push(damaged(n));
-                } else {
-                    let own = OwnRecord {
-                        record: *record,
-                        local: *local,
-                    };
-                    // A re-rating of the same step replaces the earlier one.
-                    if let (Some(entry), Some(step)) = (&own.local.entry, own.local.step) {
-                        log.records.retain(|r| {
-                            !(r.local.entry.as_ref() == Some(entry) && r.local.step == Some(step))
+    }
+    match log {
+        Ok(Some(t)) => reader.feed(&t, FILE),
+        Ok(None) => {}
+        Err(e) => reader.unreadable(FILE, &e),
+    }
+    reader.finish()
+}
+
+/// The text of `file`, all of it. `None` when there is no file.
+fn read_whole(file: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read(file) {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Reads journal files, in the order their lines count, into one
+/// [`CutLog`].
+#[derive(Default)]
+struct Reader {
+    log: CutLog,
+    /// The ids of the removed results.
+    removed_results: std::collections::HashSet<String>,
+    /// Lines of the old thumbs.
+    old_ratings: usize,
+    /// A cut id read twice is one entry, the copy read last.
+    one_per_id: bool,
+}
+
+impl Reader {
+    /// The file `label` could not be read.
+    fn unreadable(&mut self, label: &str, e: &std::io::Error) {
+        self.log
+            .diagnostics
+            .push(format!("{label} cannot be read: {e}"));
+        self.log
+            .plain_diagnostics
+            .push(format!("{label} cannot be read"));
+    }
+
+    /// The lines of the file `label`, which count after those fed before.
+    fn feed(&mut self, text: &str, label: &str) {
+        let log = &mut self.log;
+        for (i, line) in text.lines().enumerate() {
+            let n = i + 1;
+            if line.trim().is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<Line>(line) {
+                Ok(Line::Cut(e)) => log.entries.push(*e),
+                Ok(Line::Result { record, local }) => {
+                    if record.schema > flatcraft_materials::SCHEMA {
+                        log.diagnostics.push(format!(
+                            "{label} line {n} was skipped: the result is schema {}, but this FlatCraft reads {}",
+                            record.schema,
+                            flatcraft_materials::SCHEMA
+                        ));
+                        log.plain_diagnostics.push(damaged(label, n));
+                    } else {
+                        // A re-rating of the same step replaces this one
+                        // in `finish`.
+                        log.records.push(OwnRecord {
+                            record: *record,
+                            local: *local,
                         });
                     }
-                    log.records.push(own);
+                }
+                Ok(Line::ResultRemoved { id }) => {
+                    self.removed_results.insert(id);
+                }
+                // In line order, so the later of a removal and a restore wins.
+                Ok(Line::EntryRemoved { id }) => {
+                    log.removed.insert(id);
+                }
+                Ok(Line::EntryRestored { id }) => {
+                    log.removed.remove(&id);
+                }
+                Err(_) if old_rating(line) => self.old_ratings += 1,
+                Err(e) => {
+                    log.diagnostics
+                        .push(format!("{label} line {n} was skipped: {e}"));
+                    log.plain_diagnostics.push(damaged(label, n));
                 }
             }
-            Ok(Line::ResultRemoved { id }) => {
-                removed_results.insert(id);
-            }
-            // In line order, so the later of a removal and a restore wins.
-            Ok(Line::EntryRemoved { id }) => {
-                log.removed.insert(id);
-            }
-            Ok(Line::EntryRestored { id }) => {
-                log.removed.remove(&id);
-            }
-            Err(_) if old_rating(line) => old_ratings += 1,
-            Err(e) => {
-                log.diagnostics
-                    .push(format!("{FILE} line {n} was skipped: {e}"));
-                log.plain_diagnostics.push(damaged(n));
-            }
         }
     }
-    log.records
-        .retain(|r| !removed_results.contains(&r.local.id));
-    if old_ratings > 0 {
-        let text = if old_ratings == 1 {
-            "1 old rating was skipped".to_string()
-        } else {
-            format!("{old_ratings} old ratings were skipped")
-        };
-        log.diagnostics.push(text.clone());
-        log.plain_diagnostics.push(text);
-    }
-    // Each entry's rating, from its result lines.
-    let mut ratings: std::collections::HashMap<&str, EntryRating> = Default::default();
-    for r in &log.records {
-        let (Some(entry), Some(step)) = (r.local.entry.as_deref(), r.local.step) else {
-            continue;
-        };
-        let rating = ratings.entry(entry).or_insert(EntryRating {
-            steps: Vec::new(),
-            note: String::new(),
-        });
-        let runs = log.entries.iter().find(|e| e.id == entry).map(|e| {
-            e.ladder_runs(step as usize)
-                .map(|i| (i as u32, e.steps[i].force))
-                .collect::<Vec<_>>()
-        });
-        for c in &r.record.cut {
-            // A ladder square names the run of its force.
-            let at = match r.record.origin {
-                RecordOrigin::Ladder => runs
-                    .as_ref()
-                    .and_then(|runs| runs.iter().find(|(_, f)| *f == c.force))
-                    .map_or(step, |(i, _)| *i),
-                _ => step,
-            };
-            rating.steps.push((at, c.result));
+
+    /// The log of every line fed: ratings merged into their entries,
+    /// removed entries and their results set apart.
+    fn finish(self) -> CutLog {
+        let Reader {
+            mut log,
+            removed_results,
+            old_ratings,
+            one_per_id,
+        } = self;
+        if one_per_id {
+            let mut seen = std::collections::HashSet::new();
+            let mut entries = std::mem::take(&mut log.entries);
+            entries.reverse();
+            entries.retain(|e| seen.insert(e.id.clone()));
+            entries.reverse();
+            log.entries = entries;
         }
-        if !r.local.note.is_empty() {
-            rating.note.clone_from(&r.local.note);
-        }
-    }
-    for rating in ratings.values_mut() {
-        rating.steps.sort_by_key(|(i, _)| *i);
-    }
-    for e in &mut log.entries {
-        e.rating = ratings.get(e.id.as_str()).cloned();
-    }
-    // Removed entries leave, with their ratings merged, and so do their
-    // results.
-    if !log.removed.is_empty() {
-        let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut log.entries)
-            .into_iter()
-            .partition(|e| log.removed.contains(&e.id));
-        log.entries = kept;
-        log.removed_entries = removed;
-        let gone = &log.removed;
+        // A re-rating of a step replaces the earlier ones: the last
+        // record of each (entry, step) stays, where it was read.
+        let mut rated = std::collections::HashSet::new();
+        log.records.reverse();
         log.records
-            .retain(|r| !r.local.entry.as_ref().is_some_and(|e| gone.contains(e)));
+            .retain(|r| match (&r.local.entry, r.local.step) {
+                (Some(entry), Some(step)) => rated.insert((entry.clone(), step)),
+                _ => true,
+            });
+        log.records.reverse();
+        log.records
+            .retain(|r| !removed_results.contains(&r.local.id));
+        if old_ratings > 0 {
+            let text = if old_ratings == 1 {
+                "1 old rating was skipped".to_string()
+            } else {
+                format!("{old_ratings} old ratings were skipped")
+            };
+            log.diagnostics.push(text.clone());
+            log.plain_diagnostics.push(text);
+        }
+        // Each entry's rating, from its result lines. The first entry of
+        // an id, as `CutLog::get` finds it.
+        let by_id: std::collections::HashMap<&str, &CutEntry> = log
+            .entries
+            .iter()
+            .rev()
+            .map(|e| (e.id.as_str(), e))
+            .collect();
+        let mut ratings: std::collections::HashMap<&str, EntryRating> = Default::default();
+        for r in &log.records {
+            let (Some(entry), Some(step)) = (r.local.entry.as_deref(), r.local.step) else {
+                continue;
+            };
+            let rating = ratings.entry(entry).or_insert(EntryRating {
+                steps: Vec::new(),
+                note: String::new(),
+            });
+            let runs = by_id.get(entry).map(|e| {
+                e.ladder_runs(step as usize)
+                    .map(|i| (i as u32, e.steps[i].force))
+                    .collect::<Vec<_>>()
+            });
+            for c in &r.record.cut {
+                // A ladder square names the run of its force.
+                let at = match r.record.origin {
+                    RecordOrigin::Ladder => runs
+                        .as_ref()
+                        .and_then(|runs| runs.iter().find(|(_, f)| *f == c.force))
+                        .map_or(step, |(i, _)| *i),
+                    _ => step,
+                };
+                rating.steps.push((at, c.result));
+            }
+            if !r.local.note.is_empty() {
+                rating.note.clone_from(&r.local.note);
+            }
+        }
+        for rating in ratings.values_mut() {
+            rating.steps.sort_by_key(|(i, _)| *i);
+        }
+        for e in &mut log.entries {
+            e.rating = ratings.get(e.id.as_str()).cloned();
+        }
+        // Removed entries leave, with their ratings merged, and so do their
+        // results.
+        if !log.removed.is_empty() {
+            let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut log.entries)
+                .into_iter()
+                .partition(|e| log.removed.contains(&e.id));
+            log.entries = kept;
+            log.removed_entries = removed;
+            let gone = &log.removed;
+            log.records
+                .retain(|r| !r.local.entry.as_ref().is_some_and(|e| gone.contains(e)));
+        }
+        log
     }
-    log
 }
 
 /// A line of the old thumbs (`"kind":"outcome"`), which is not read.
@@ -742,9 +844,9 @@ fn old_rating(line: &str) -> bool {
         .is_ok_and(|v| v.get("kind").and_then(serde_json::Value::as_str) == Some("outcome"))
 }
 
-/// A skipped line, said without its content.
-fn damaged(n: usize) -> String {
-    format!("{FILE} line {n} was skipped (damaged)")
+/// A skipped line of the file `label`, said without its content.
+fn damaged(label: &str, n: usize) -> String {
+    format!("{label} line {n} was skipped (damaged)")
 }
 
 /// The file's text, or its newest [`MAX_READ_BYTES`] from the first whole
@@ -2054,6 +2156,19 @@ mod tests {
                 .iter()
                 .all(|l| serde_json::from_str::<Line>(l).is_ok())
         );
+        // The journal skips the torn line once, names its file and reads
+        // the rest.
+        let all = read_all(dir.path());
+        assert_eq!(
+            all.plain_diagnostics,
+            ["journal/archive-2025.jsonl line 1 was skipped (damaged)"]
+        );
+        assert_eq!(all.diagnostics.len(), 1, "{:?}", all.diagnostics);
+        assert_eq!(
+            all.entries.len(),
+            cut_ids(&lines).len() + read(dir.path()).entries.len()
+        );
+        assert!(all.get("u0").is_some() && all.get("now").is_some());
     }
 
     /// Dropped cuts of 2025 and 2026 under `setup`, then two appends.

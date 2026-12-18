@@ -607,16 +607,27 @@ impl Session {
         written.map_err(|e| format!("The machines could not be saved: {e}"))
     }
 
-    /// The entry `entry` of the cut log, if the person can rate it
+    /// The entry `entry`, if the person can rate it
     /// ([`CutEntry::rateable`]): a cut of a design (no calibration, no
-    /// test machine job) that ended done, with a blade step.
-    fn rateable_entry(&self, entry: &str) -> Result<CutEntry, String> {
+    /// test machine job) that ended done, with a blade step. The log's
+    /// copy when the log has it, else `loaded` (an archived entry the
+    /// caller read with [`cutlog::read_all`]) when it is `entry` and not
+    /// removed from the journal. The journal is never read here: this
+    /// runs on the UI thread, under the session lock.
+    fn rateable_entry(&self, entry: &str, loaded: Option<&CutEntry>) -> Result<CutEntry, String> {
         let log = self.cut_log();
-        let e = log
-            .get(entry)
-            .ok_or_else(|| format!("The cut log has no cut {entry}."))?;
+        let e = match (log.get(entry), loaded) {
+            (Some(e), _) => e.clone(),
+            (None, Some(l)) if l.id == entry => {
+                if log.removed.contains(entry) {
+                    return Err("That job was removed from the journal.".into());
+                }
+                l.clone()
+            }
+            (None, _) => return Err(format!("The cut log has no cut {entry}.")),
+        };
         e.rateable().map_err(str::to_string)?;
-        Ok(e.clone())
+        Ok(e)
     }
 
     /// The record of the step `step` (at `index`) of the entry `e`:
@@ -704,7 +715,32 @@ impl Session {
         note: &str,
         new_blade: bool,
     ) -> Result<RatingSaved, String> {
-        let e = self.rateable_entry(entry)?;
+        self.rate(entry, None, blocks, note, new_blade)
+    }
+
+    /// [`Session::record_rating`] of an entry the caller already loaded,
+    /// such as an archived one from [`cutlog::read_all`]: the log's copy
+    /// still wins when the log has it. Refused when the entry is removed
+    /// from the journal.
+    pub fn record_rating_loaded(
+        &mut self,
+        loaded: &CutEntry,
+        blocks: &[StepAnswer],
+        note: &str,
+        new_blade: bool,
+    ) -> Result<RatingSaved, String> {
+        self.rate(&loaded.id, Some(loaded), blocks, note, new_blade)
+    }
+
+    fn rate(
+        &mut self,
+        entry: &str,
+        loaded: Option<&CutEntry>,
+        blocks: &[StepAnswer],
+        note: &str,
+        new_blade: bool,
+    ) -> Result<RatingSaved, String> {
+        let e = self.rateable_entry(entry, loaded)?;
         if blocks.is_empty() {
             return Err("Answer the questions for at least one step.".into());
         }
@@ -851,7 +887,32 @@ impl Session {
         squares: &[(u8, Option<CutResult>)],
         note: &str,
     ) -> Result<Option<String>, String> {
-        let e = self.rateable_entry(entry)?;
+        self.rate_ladder(entry, None, run, squares, note)
+    }
+
+    /// [`Session::record_ladder`] of an entry the caller already loaded,
+    /// such as an archived one from [`cutlog::read_all`]: the log's copy
+    /// still wins when the log has it. Refused when the entry is removed
+    /// from the journal.
+    pub fn record_ladder_loaded(
+        &mut self,
+        loaded: &CutEntry,
+        run: u32,
+        squares: &[(u8, Option<CutResult>)],
+        note: &str,
+    ) -> Result<Option<String>, String> {
+        self.rate_ladder(&loaded.id, Some(loaded), run, squares, note)
+    }
+
+    fn rate_ladder(
+        &mut self,
+        entry: &str,
+        loaded: Option<&CutEntry>,
+        run: u32,
+        squares: &[(u8, Option<CutResult>)],
+        note: &str,
+    ) -> Result<Option<String>, String> {
+        let e = self.rateable_entry(entry, loaded)?;
         let first = e
             .steps
             .get(run as usize)
