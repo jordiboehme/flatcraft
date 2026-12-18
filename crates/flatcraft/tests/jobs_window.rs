@@ -1177,9 +1177,15 @@ fn cancelled_card_shown(later: usize) -> String {
         e.steps.push(s);
     }
     log(&dir, &e);
-    app_mut(&mut h).ui.jobs.show();
+    cancelled_card_of(&mut h)
+}
+
+/// Opens the jobs list and hovers the one "Cancelled on the plotter"
+/// state: the card it shows.
+fn cancelled_card_of(h: &mut AppHarness) -> String {
+    app_mut(h).ui.jobs.show();
     h.run_plan();
-    in_window(&h, None, jw::CANCELLED_AT_PLOTTER)[0].hover();
+    in_window(h, None, jw::CANCELLED_AT_PLOTTER)[0].hover();
     h.run_plan();
     let cards: Vec<String> = h
         .query_all_by_label_contains("cancelled this job")
@@ -1212,4 +1218,80 @@ fn the_cancelled_card_names_later_steps_only_when_there_were_some() {
     let two = cancelled_card_shown(1);
     assert!(two.contains(&jw::cancelled_card(1)), "{two}");
     assert!(two.contains(&jw::not_sent_line(1)), "{two}");
+}
+
+/// Cancels every step of the test machine as if on the plotter's
+/// touchscreen; other machines get the real transports.
+struct CancelOnPlotter;
+
+struct CancelledTransport;
+
+impl flatcraft_device::Transport for CancelledTransport {
+    fn send_job(
+        &mut self,
+        _job: &flatcraft_device::gpgl::CheckedJob,
+        _name: &str,
+        _log: &mut flatcraft_device::bytelog::ByteLog,
+        _ctl: &mut dyn flatcraft_device::RunControl,
+    ) -> Result<flatcraft_device::SendReport, flatcraft_device::TransportError> {
+        Err(flatcraft_device::TransportError::CancelledAtPlotter)
+    }
+}
+
+impl flatcraft_engine::jobs::TransportFactory for CancelOnPlotter {
+    fn open(
+        &self,
+        machine: &flatcraft_engine::machines::Machine,
+        profile: &flatcraft_device::PlotterProfile,
+        folder: Option<flatcraft_engine::jobs::runner::OutputFolder>,
+        estimate_s: f64,
+    ) -> Result<Box<dyn flatcraft_device::Transport + Send>, flatcraft_device::TransportError> {
+        if profile.transport == flatcraft_device::TransportSpec::Test {
+            return Ok(Box::new(CancelledTransport));
+        }
+        flatcraft_engine::jobs::runner::DeviceTransports.open(machine, profile, folder, estimate_s)
+    }
+}
+
+/// A job of this run cancelled on the plotter in its first of two steps,
+/// whose cut log entry could not be written: its row comes from the
+/// runner, and its card says the next step was not sent.
+#[test]
+fn a_live_job_cancelled_on_the_plotter_names_the_step_not_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let machine = test_machine(&s);
+    {
+        let mut g = s.lock().unwrap();
+        let step = g.execute("steps.add", json!({}), Origin::User).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        common::square_in_step(&mut g, u32::try_from(step).unwrap());
+    }
+    // The cut log cannot be written: a folder stands in its place.
+    std::fs::create_dir(cutlog::path(dir.path())).unwrap();
+    s.lock().unwrap().use_transports(Box::new(CancelOnPlotter));
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    h.run_plan();
+    let id = send(&s, &machine);
+    runner(&s).start(id, Origin::User, false).unwrap();
+    step_until(&mut h, "the job is cancelled on the plotter", |_| {
+        job(&s, id).state == JobState::CancelledAtPlotter
+    });
+    let j = job(&s, id);
+    assert_eq!(
+        j.cut_log_entry, None,
+        "no cut log entry: the live row shows"
+    );
+    assert_eq!(
+        j.steps.iter().map(|(_, st)| *st).collect::<Vec<_>>(),
+        [
+            flatcraft_engine::jobs::StepState::Stopped,
+            flatcraft_engine::jobs::StepState::Pending
+        ]
+    );
+    let card = cancelled_card_of(&mut h);
+    assert!(card.contains(&jw::cancelled_card(1)), "{card}");
+    assert!(card.contains(&jw::not_sent_line(1)), "{card}");
 }

@@ -2848,3 +2848,100 @@ fn agents_see_a_cancel_and_the_eject_mark() {
         assert_eq!(listed(&mut r)["eject"], name);
     }
 }
+
+#[test]
+fn a_stop_in_the_watch_of_step_one_sends_nothing_of_step_two() {
+    let mut r = rig_with(Setup {
+        plotters: vec![(
+            plotter(PORT, Some(SERIAL)),
+            ["0", "1", "1", "0", "0", "0"]
+                .map(FakeEvent::status)
+                .to_vec(),
+        )],
+        ..Setup::default()
+    });
+    r.s.set_usb_sleep(Arc::new(|_| {}));
+    two_steps(&mut r);
+    let (inside, go) = hold_writes(&r);
+    let id = r.send(Origin::User);
+    r.waiting(id);
+    r.s.jobs.start(id, Origin::User, false).unwrap();
+    // The pre-send question, then step 1's write.
+    assert_eq!(inside.recv().unwrap(), ESC_ENQ);
+    go.send(()).unwrap();
+    assert_ne!(inside.recv().unwrap(), ESC_ENQ);
+    go.send(()).unwrap();
+    // The first question after H: step 1 is in its watch. Stop now.
+    assert_eq!(inside.recv().unwrap(), ESC_ENQ);
+    assert_eq!(running(&r, id).0, JobPhase::Cutting);
+    r.s.jobs.stop(id);
+    drop(go);
+    assert_eq!(r.s.jobs.wait_finished(id).unwrap().state, JobState::Stopped);
+    let view = r.s.jobs.get(id).unwrap();
+    assert_eq!(view.steps[0].1, StepState::Done, "step 1 went out whole");
+    assert_eq!(view.steps[1].1, StepState::Pending, "step 2 never started");
+    assert_eq!(r.finder.opens().len(), 1, "no second open");
+    // The pre-send question, step 1 and the one watch question in hand:
+    // nothing of step 2.
+    let want = [ESC_ENQ, &r.step_bytes(id, 0), ESC_ENQ].concat();
+    assert_eq!(r.written(), want);
+}
+
+#[test]
+fn a_stop_as_step_one_ends_confirmed_does_not_start_step_two() {
+    // Step 2 starts by itself: its pause is off and it asks nothing.
+    let mut r = rig_with(Setup {
+        plotters: vec![(
+            plotter(PORT, Some(SERIAL)),
+            ["0", "0", "0", "0"].map(FakeEvent::status).to_vec(),
+        )],
+        ..Setup::default()
+    });
+    r.s.set_usb_sleep(Arc::new(|_| {}));
+    two_steps(&mut r);
+    let steps = run(&mut r.s, "steps.list", json!({}));
+    let second = steps["steps"][1]["id"].as_u64().unwrap();
+    run(
+        &mut r.s,
+        "steps.set",
+        json!({ "id": second, "pause_before": false }),
+    );
+    // Without a stop, the job runs both steps with one check.
+    let id = r.send(Origin::User);
+    r.waiting(id);
+    r.s.jobs.start(id, Origin::User, false).unwrap();
+    loop {
+        match r.s.jobs.wait_settled(id).unwrap().state {
+            JobState::Waiting(c) if c.step_index > 0 => {
+                panic!("waited at step {}", c.step_index + 1)
+            }
+            s if s.is_active() => std::thread::yield_now(),
+            s => {
+                assert_eq!(s, JobState::Done);
+                break;
+            }
+        }
+    }
+    // The stop comes while the plotter answers step 1's watch with "0":
+    // step 1 ends confirmed, and the stop ends the job before step 2.
+    let (inside, go) = hold_writes(&r);
+    let id = r.send(Origin::User);
+    r.waiting(id);
+    r.s.jobs.start(id, Origin::User, false).unwrap();
+    assert_eq!(inside.recv().unwrap(), ESC_ENQ);
+    go.send(()).unwrap();
+    assert_ne!(inside.recv().unwrap(), ESC_ENQ);
+    go.send(()).unwrap();
+    assert_eq!(inside.recv().unwrap(), ESC_ENQ);
+    r.s.jobs.stop(id);
+    drop(go);
+    assert_eq!(r.s.jobs.wait_finished(id).unwrap().state, JobState::Stopped);
+    let view = r.s.jobs.get(id).unwrap();
+    assert_eq!(view.steps[0].1, StepState::Done, "step 1 ended confirmed");
+    assert_eq!(view.steps[1].1, StepState::Pending, "step 2 never started");
+    assert_eq!(r.finder.opens().len(), 2, "one open per job");
+    // The bytes of this job's link: nothing of step 2.
+    let want = [ESC_ENQ, &r.step_bytes(id, 0), ESC_ENQ].concat();
+    assert_eq!(r.written(), want);
+    assert!(!r.marked_on_disk());
+}
