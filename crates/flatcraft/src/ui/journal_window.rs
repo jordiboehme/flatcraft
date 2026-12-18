@@ -464,7 +464,9 @@ fn row_ui(
             }
             None => {
                 let r = text(ui, RichText::new(jobs_window::NOT_RATED).color(t.text_dim));
-                if let Some(why) = outcome::why_not_rated(e) {
+                // An entry without its end (0.1.0) shows Done: the card
+                // that says it did not finish would contradict that.
+                if let Some(why) = outcome::why_not_rated(e).filter(|_| e.end.is_some()) {
                     card(&r, jobs_window::NOT_RATED, why, None, false);
                 }
             }

@@ -193,6 +193,52 @@ fn open_the_journal_from_the_window_menu() {
     assert!(app(&h).menu_gate(vec![Action::OpenJournal]).is_empty());
 }
 
+/// Whether the menu bar's item `cmd` is enabled now.
+fn menu_enabled(h: &AppHarness, cmd: &Cmd) -> bool {
+    let m = app(h).menu_model(&h.ctx, None);
+    m.leaves()
+        .into_iter()
+        .find(|l| &l.cmd == cmd)
+        .unwrap_or_else(|| panic!("{cmd:?}"))
+        .enabled
+}
+
+#[test]
+fn window_journal_stays_enabled_over_the_jobs_list_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = window(&dir);
+    assert!(menu_enabled(&h, &Cmd::Journal));
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    assert!(menu_enabled(&h, &Cmd::Journal), "over the jobs list");
+    assert!(!menu_enabled(&h, &Cmd::Materials), "the rest stays dimmed");
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    app_mut(&mut h).ui.show_settings = true;
+    h.run_plan();
+    assert!(!menu_enabled(&h, &Cmd::Journal), "over another dialog");
+}
+
+#[test]
+fn a_job_logged_without_its_end_shows_done() {
+    let dir = tempfile::tempdir().unwrap();
+    // 0.1.0 wrote no end, and only a send that finished.
+    let mut e = entry("a", "Old fox", "2026-12-01T10:00:00Z");
+    e.end = None;
+    log(&dir, &e);
+    let (_s, mut h) = window(&dir);
+    open(&mut h);
+    assert_eq!(rows(&h), ["a"]);
+    assert!(in_journal(&h, jw::DONE));
+    assert!(!in_journal(&h, jw::FAILED));
+    // "Not rated" carries no card that says it did not finish.
+    assert!(!card_shows(
+        &mut h,
+        jw::NOT_RATED,
+        flatcraft_engine::cutlog::NOT_DONE_NOT_RATED
+    ));
+}
+
 #[test]
 fn loading_shows_until_the_read_is_done() {
     let dir = tempfile::tempdir().unwrap();

@@ -1125,7 +1125,7 @@ impl FlatCraftApp {
                 s.prefs.recent_projects.clone(),
             )
         };
-        menu_model::MenuModel::build(&menu_model::MenuInput {
+        let mut model = menu_model::MenuModel::build(&menu_model::MenuInput {
             workspace: self.ui.workspace,
             snap,
             prepare: &self.ui.prepare,
@@ -1138,7 +1138,13 @@ impl FlatCraftApp {
             selected_ready: snap.is_some_and(|sn| cut::selected_gate(&self.ui.cut, sn).is_ok()),
             recent: &recent,
             modal: modal_open(self),
-        })
+        });
+        // Window > Journal works over the jobs list: it closes the list
+        // and opens the Journal (see `menu_gate_with`).
+        if modal_open(self) && !dialog_open(self) {
+            model.enable(&menu_model::Cmd::Journal);
+        }
+        model
     }
 
     /// Updates the menu bar to the state of this frame. Only a model that
