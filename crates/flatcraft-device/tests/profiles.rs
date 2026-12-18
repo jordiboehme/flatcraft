@@ -1411,6 +1411,26 @@ fn hpgl_preset_rules_are_checked() {
 }
 
 #[test]
+fn a_preset_with_an_unknown_protocol_is_skipped_with_a_diagnostic() {
+    let d = tempdir().unwrap();
+    let body = HPGL_BODY
+        .replace("id = \"my-hpgl\"", "id = \"my-hpgl2\"")
+        .replace("{ Hpgl = {", "{ Hpgl2 = {");
+    assert!(body.contains("Hpgl2"), "{body}");
+    write(d.path(), "plotters", "my-hpgl2", &body);
+    write(d.path(), "plotters", "my-hpgl", HPGL_BODY);
+    let s = ProfileStore::load(d.path()).unwrap();
+    assert!(s.plotter("my-hpgl").is_ok(), "the other presets still load");
+    assert!(s.plotter("silhouette-cameo-2").is_ok());
+    assert!(s.plotter("my-hpgl2").is_err());
+    let diags = s.diagnostics();
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(diags[0].path.ends_with("my-hpgl2.toml"), "{diags:?}");
+    assert_eq!(diags[0].id.as_deref(), Some("my-hpgl2"));
+    assert!(diags[0].reason.contains("Hpgl2"), "{}", diags[0].reason);
+}
+
+#[test]
 fn hpgl_speed_bounds_load() {
     for speed in ["speed = 1", "speed = 1000"] {
         let d = tempdir().unwrap();

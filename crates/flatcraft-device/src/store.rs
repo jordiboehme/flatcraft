@@ -309,7 +309,7 @@ fn hpgl_only_to_file(p: &PlotterProfile) -> Result<(), ProfileError> {
 
 /// Plotter-language values a GPGL or HPGL machine must have (own or inherited).
 /// Export machines may leave them out.
-const GPGL_REQUIRED_KEYS: &[&str] = &[
+const PLOTTER_LANGUAGE_KEYS: &[&str] = &[
     "units_per_mm",
     "axis",
     "scale_x",
@@ -323,12 +323,12 @@ const GPGL_REQUIRED_KEYS: &[&str] = &[
     "flatten_tolerance_mm",
 ];
 
-fn require_gpgl_keys(id: &str, t: &Table) -> Result<(), ProfileError> {
+fn require_plotter_language_keys(id: &str, t: &Table) -> Result<(), ProfileError> {
     let is_plotter = t
         .get("protocol")
         .and_then(Value::as_table)
         .is_some_and(|p| p.contains_key("Gpgl") || p.contains_key("Hpgl"));
-    if is_plotter && let Some(k) = GPGL_REQUIRED_KEYS.iter().find(|k| !t.contains_key(**k)) {
+    if is_plotter && let Some(k) = PLOTTER_LANGUAGE_KEYS.iter().find(|k| !t.contains_key(**k)) {
         return Err(invalid(
             id,
             format!(
@@ -737,6 +737,18 @@ impl ProfileStore {
         if self.map(kind).get(&id).is_some_and(|e| e.system) {
             return Err(ProfileError::ShadowsSystem { id });
         }
+        // `protocol` is replaced whole on inheritance, so a file's own value is complete:
+        // one this version cannot read (an unknown protocol) skips the file here, with a
+        // diagnostic, instead of failing later on every use.
+        if kind == Kind::Plotter
+            && let Some(p) = table.get("protocol")
+            && let Err(e) = p.clone().try_into::<Protocol>()
+        {
+            return Err(invalid(
+                &id,
+                format!("this version cannot read its protocol: {e}"),
+            ));
+        }
         if let Some(first) = seen.get(&id) {
             return Err(ProfileError::Invalid {
                 id,
@@ -985,7 +997,7 @@ impl ProfileStore {
             };
         }
         if kind == Kind::Plotter {
-            require_gpgl_keys(id, &table)?;
+            require_plotter_language_keys(id, &table)?;
             // `tested` is never read from a user file: it is the value of the shipped preset
             // at the root of the inheritance chain, false when there is none.
             let tested = self.shipped_tested(id, &table);
