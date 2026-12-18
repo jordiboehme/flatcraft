@@ -655,9 +655,10 @@ fn folder_message(v: &mut Value, check: &super::state::Check) {
 
 /// A job as agents see it (`jobs.get`, `jobs.list`): `id`, `name`,
 /// `machine_id`, `machine`, `state`, `steps: [{name, state}]`, `files`,
-/// and by state: `check` (waiting), `step`, `progress` and `left_s`
-/// (running), `step` and `progress` (paused), `reason` (failed); a job
-/// that ended has `ended_at` and, when it ran, `cut_log_entry`.
+/// and by state: `check` (waiting), `step`, `progress`, `left_s` and
+/// `phase` (running: sending, cutting or paused_on_plotter), `step` and
+/// `progress` (paused), `reason` (failed); a job that ended has
+/// `ended_at` and, when it ran, `cut_log_entry`.
 pub fn job_json(view: &JobView) -> Value {
     let mut v = json!({
         "id": view.id,
@@ -694,11 +695,12 @@ pub fn job_json(view: &JobView) -> Value {
             step,
             progress,
             left_s,
-            ..
+            phase,
         } => {
             v["step"] = json!(step);
             v["progress"] = json!(progress);
             v["left_s"] = json!(left_s);
+            v["phase"] = json!(phase);
         }
         JobState::Paused { step, progress } => {
             v["step"] = json!(step);

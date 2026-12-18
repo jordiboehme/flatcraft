@@ -2526,8 +2526,9 @@ fn a_second_step_after_an_unseen_end_asks_and_marks_again() {
         json!({ "id": second, "pause_before": false }),
     );
     let id = r.send(Origin::User);
-    // Step 2's first job write sees the reset mark on disk.
-    let seen = Arc::new(Mutex::new(None::<bool>));
+    // Step 2's first job write sees the reset mark on disk, and no Eject
+    // mark: the go cleared the job's own "end not seen".
+    let seen = Arc::new(Mutex::new(None::<(bool, Option<EjectReason>)>));
     {
         let (seen, dir, machine) = (
             Arc::clone(&seen),
@@ -2541,7 +2542,8 @@ fn a_second_step_after_an_unseen_end_asks_and_marks_again() {
             } else if questions.load(Ordering::SeqCst) > 1 {
                 let m = Machines::read(&dir).unwrap();
                 let mut seen = seen.lock().unwrap();
-                seen.get_or_insert(m.get(&machine).unwrap().needs_reset);
+                let m = m.get(&machine).unwrap();
+                seen.get_or_insert((m.needs_reset, m.eject));
             }
         });
     }
@@ -2557,7 +2559,11 @@ fn a_second_step_after_an_unseen_end_asks_and_marks_again() {
     assert_eq!(check.hand_actions, [END_NOT_SEEN], "{check:?}");
     r.s.jobs.start(id, Origin::User, false).unwrap();
     assert_eq!(r.s.jobs.wait_finished(id).unwrap().state, JobState::Done);
-    assert_eq!(*seen.lock().unwrap(), Some(true), "step 2 was sent marked");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        Some((true, None)),
+        "step 2 was sent marked, its Eject mark confirmed"
+    );
     assert!(!r.marked_on_disk());
 }
 
@@ -2673,4 +2679,104 @@ fn an_eject_that_cannot_be_cleared_fails_the_job_before_any_byte() {
     assert_eq!(end.steps[0].1, StepState::Pending, "nothing was sent");
     assert!(r.finder.opens().is_empty());
     assert_eq!(r.eject_on_disk(), Some(EjectReason::StoppedBeforeHome));
+}
+
+/// `jobs.get` of `id` as an agent reads it.
+fn job_as_agent(r: &mut Rig, id: JobId) -> Value {
+    run(&mut r.s, "jobs.get", json!({ "id": id.0 }))
+}
+
+#[test]
+fn agents_see_the_phase_and_never_a_job_running_at_full_progress_without_it() {
+    let mut r = rig_with(Setup {
+        plotters: vec![(
+            plotter(PORT, Some(SERIAL)),
+            ["0", "1", "3", "1", "0"].map(FakeEvent::status).to_vec(),
+        )],
+        ..Setup::default()
+    });
+    r.s.set_usb_sleep(Arc::new(|_| {}));
+    let (inside, go) = hold_writes(&r);
+    let id = r.send(Origin::User);
+    r.waiting(id);
+    r.s.jobs.start(id, Origin::User, false).unwrap();
+    // The pre-send question, then the job write: sending.
+    assert_eq!(inside.recv().unwrap(), ESC_ENQ);
+    go.send(()).unwrap();
+    assert_ne!(inside.recv().unwrap(), ESC_ENQ);
+    let j = job_as_agent(&mut r, id);
+    assert_eq!(
+        (&j["state"], &j["phase"]),
+        (&json!("running"), &json!("sending"))
+    );
+    go.send(()).unwrap();
+    // The watch: the plotter has it all and cuts.
+    assert_eq!(inside.recv().unwrap(), ESC_ENQ);
+    let j = job_as_agent(&mut r, id);
+    assert_eq!(j["state"], "running");
+    assert_eq!(j["phase"], "cutting");
+    assert_eq!(j["progress"], 1.0);
+    assert!(j["left_s"].as_f64().is_some(), "{j}");
+    let list = run(&mut r.s, "jobs.list", json!({}));
+    assert_eq!(list["queue"][0]["phase"], "cutting", "{list}");
+    // The job's own mark is no Eject for agents while it runs.
+    assert_eq!(listed(&mut r)["eject"], Value::Null);
+    go.send(()).unwrap();
+    // "1", then "3": paused on the touchscreen.
+    assert_eq!(inside.recv().unwrap(), ESC_ENQ);
+    go.send(()).unwrap();
+    assert_eq!(inside.recv().unwrap(), ESC_ENQ);
+    assert_eq!(job_as_agent(&mut r, id)["phase"], "paused_on_plotter");
+    let list = run(&mut r.s, "jobs.list", json!({}));
+    assert_eq!(list["queue"][0]["phase"], "paused_on_plotter", "{list}");
+    // "1": resumed there, cutting again.
+    go.send(()).unwrap();
+    assert_eq!(inside.recv().unwrap(), ESC_ENQ);
+    assert_eq!(job_as_agent(&mut r, id)["phase"], "cutting");
+    drop(go);
+    assert_eq!(r.s.jobs.wait_finished(id).unwrap().state, JobState::Done);
+    // An ended job has no phase.
+    assert!(job_as_agent(&mut r, id).get("phase").is_none());
+}
+
+#[test]
+fn agents_see_a_cancel_and_the_eject_mark() {
+    let mut r = rig_with(Setup {
+        plotters: vec![(
+            plotter(PORT, Some(SERIAL)),
+            ["0", "1", "3", "4", "0"].map(FakeEvent::status).to_vec(),
+        )],
+        ..Setup::default()
+    });
+    r.s.set_usb_sleep(Arc::new(|_| {}));
+    assert_eq!(listed(&mut r)["eject"], Value::Null);
+    let id = r.send(Origin::User);
+    assert_eq!(r.start_and_finish(id), JobState::CancelledAtPlotter);
+    assert_eq!(job_as_agent(&mut r, id)["state"], "cancelled_at_plotter");
+    r.s.devices.lock().unwrap().expire_listing();
+    let m = listed(&mut r);
+    assert_eq!(m["eject"], "cancelled_at_plotter", "{m}");
+    assert_eq!(m["needs_reset"], false);
+    assert_eq!(m["connected"], true);
+    assert_eq!(m["ready"], false);
+    // The other machines get null.
+    let all = run(&mut r.s, "machines.list", json!({}));
+    let file = all["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["kind"] == "file")
+        .unwrap();
+    assert!(file["eject"].is_null(), "{file}");
+    // Every reason by its name.
+    let dir = r.config.path().to_path_buf();
+    for (reason, name) in [
+        (EjectReason::EndNotSeen, "end_not_seen"),
+        (EjectReason::StoppedBeforeHome, "stopped_before_home"),
+    ] {
+        let mut all = Machines::read(&dir).unwrap();
+        all.set_marks(&dir, &r.machine, false, Some(reason))
+            .unwrap();
+        assert_eq!(listed(&mut r)["eject"], name);
+    }
 }

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::{NoParams, command};
 use crate::devices::PlotterPick;
-use crate::machines::{self, MachineId, MachineKind, SaveTo};
+use crate::machines::{self, EjectReason, MachineId, MachineKind, SaveTo};
 use crate::session::{CommandError, Origin, Session};
 use flatcraft_device::link::Found;
 
@@ -35,6 +35,8 @@ pub const SENDING_ELSEWHERE_WORD: &str = "sending elsewhere";
 struct UsbView {
     pick: Result<Found, PlotterPick>,
     needs_reset: bool,
+    /// The Eject mark: unload the mat before the next job.
+    eject: Option<EjectReason>,
     /// Another FlatCraft process is sending to it: its mark is that job's
     /// own.
     elsewhere: bool,
@@ -82,15 +84,18 @@ fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandErr
         let usb = match (&profile, kind) {
             (Some(p), Some(MachineKind::Usb)) => {
                 let pick = crate::devices::lock(&s.devices).plotter_for(m, p);
-                let marked = on_disk
-                    .as_ref()
-                    .and_then(|d| d.get(&m.id))
-                    .map_or(m.needs_reset, |d| d.needs_reset);
-                let elsewhere =
-                    marked && !sending && crate::locks::sending_elsewhere(&s.config_dir, &m.id);
+                let saved = on_disk.as_ref().and_then(|d| d.get(&m.id)).unwrap_or(m);
+                // A job being sent keeps a mark of its own on disk (a reset
+                // mark, or "end not seen" once its end went out): no mark
+                // to report while it runs, here or in another process.
+                let elsewhere = saved.has_mark()
+                    && !sending
+                    && crate::locks::sending_elsewhere(&s.config_dir, &m.id);
+                let shown = !sending && !elsewhere;
                 Some(UsbView {
                     pick,
-                    needs_reset: marked && !sending && !elsewhere,
+                    needs_reset: saved.needs_reset && shown,
+                    eject: saved.eject.filter(|_| shown),
                     elsewhere,
                     tested: p.tested,
                 })
@@ -100,7 +105,7 @@ fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandErr
         let ready = match (kind, &usb) {
             (Some(MachineKind::File | MachineKind::Export), _) => machines::save_folder(m).is_ok(),
             (Some(MachineKind::Test), _) => true,
-            (_, Some(u)) => u.pick.is_ok() && !u.needs_reset && !u.elsewhere,
+            (_, Some(u)) => u.pick.is_ok() && !u.needs_reset && u.eject.is_none() && !u.elsewhere,
             // An unknown profile cannot run.
             _ => false,
         };
@@ -132,6 +137,7 @@ fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandErr
                 Err(PlotterPick::WrongSerial) => json!("other serial"),
             }),
             "needs_reset": usb_field(|u| json!(u.needs_reset)),
+            "eject": usb_field(|u| json!(u.eject)),
             "tested": usb_field(|u| json!(u.tested)),
             "save_mode": save_mode,
             "folder": folder,
@@ -148,7 +154,7 @@ command!(
     mutates: false,
     params: NoParams,
     run: run_list,
-    description: "The machines jobs are sent to (job.send machine_id). The person adds and removes machines in the window; an agent may only set the folder of a file machine that remembers its folder (machines.set_folder). Returns {machines: [{id, name, kind (usb: a plotter over USB; file: plotter commands written to a file; export: an SVG or DXF file for other cutting software; test: the developer's test machine, listed only while the developer preference is on; unknown: its plotter preset is missing), profile_id (its plotter preset, see profiles.get), ready (a job sent now can run without anything else from you. A file or export machine: its remembered folder exists, and it has no start check. The test machine: always. A USB plotter: it is connected, does not need a reset and no other FlatCraft is sending to it, and its start check still comes first. A USB send can still be refused when the plotter is busy with another job or needs a reset. job.send then says why), connected (usb: the plotter FlatCraft would send to was found, by a listing at most 2 seconds old; null for the others), plotter (usb: why connected is false, or why a connected plotter is not ready: \"not found\" (not plugged in or not switched on), \"several\" (several plotters of the model, and the machine has no saved serial: the person picks one in Manage machines), \"other serial\" (only another plotter of the model is there), \"sending elsewhere\" (another FlatCraft window or another agent is sending a job to it right now: wait until that job ends); null when it was found and for the others), needs_reset (usb: a job was stopped or broke off, so FlatCraft sends nothing more to that plotter until the person has switched it off and on and said so in the window. An agent cannot clear this and cannot point the machine at another plotter; only the person can. null for the others), tested (usb: false means the plotter model says \"Untested\": nobody has cut with it yet, so suggest a test cut first; true: it was tested on hardware; null for the others), save_mode (file and export machines: \"remember\", it saves into the folder used last, or \"ask\", it asks where to save each file; null for the others), folder (file and export machines that remember: the folder, which may no longer exist, or \"no folder yet\"; null otherwise; set one the person gave you with machines.set_folder), queue (its jobs that are not finished)}]}.",
+    description: "The machines jobs are sent to (job.send machine_id). The person adds and removes machines in the window; an agent may only set the folder of a file machine that remembers its folder (machines.set_folder). Returns {machines: [{id, name, kind (usb: a plotter over USB; file: plotter commands written to a file; export: an SVG or DXF file for other cutting software; test: the developer's test machine, listed only while the developer preference is on; unknown: its plotter preset is missing), profile_id (its plotter preset, see profiles.get), ready (a job sent now can run without anything else from you. A file or export machine: its remembered folder exists, and it has no start check. The test machine: always. A USB plotter: it is connected, does not need a reset, has no Eject mark and no other FlatCraft is sending to it, and its start check still comes first. A USB send can still be refused when the plotter is busy with another job or needs a reset. job.send then says why), connected (usb: the plotter FlatCraft would send to was found, by a listing at most 2 seconds old; null for the others), plotter (usb: why connected is false, or why a connected plotter is not ready: \"not found\" (not plugged in or not switched on), \"several\" (several plotters of the model, and the machine has no saved serial: the person picks one in Manage machines), \"other serial\" (only another plotter of the model is there), \"sending elsewhere\" (another FlatCraft window or another agent is sending a job to it right now: wait until that job ends); null when it was found and for the others), needs_reset (usb: a job was stopped or broke off, so FlatCraft sends nothing more to that plotter until the person has switched it off and on and said so in the window. An agent cannot clear this and cannot point the machine at another plotter; only the person can. null for the others), eject (usb: the Eject mark, null when there is none: end_not_seen (the plotter had the whole job, but FlatCraft never saw it finish), cancelled_at_plotter (someone cancelled the job on the touchscreen) or stopped_before_home (a job was stopped before the plotter got all of it). Press Eject on the plotter and load the mat again before the next job; the start check asks, and jobs.start confirms it when the person allowed agents to start cuts. needs_reset wins over it: switch the plotter off and on first. null for the others), tested (usb: false means the plotter model says \"Untested\": nobody has cut with it yet, so suggest a test cut first; true: it was tested on hardware; null for the others), save_mode (file and export machines: \"remember\", it saves into the folder used last, or \"ask\", it asks where to save each file; null for the others), folder (file and export machines that remember: the folder, which may no longer exist, or \"no folder yet\"; null otherwise; set one the person gave you with machines.set_folder), queue (its jobs that are not finished)}]}.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

@@ -21,7 +21,7 @@ use flatcraft_engine::jobs::{
     Change, ChangeKind, CheckReason, FrozenJob, JobId, JobRunner, JobState, Payload, StepState,
     TransportFactory, freeze, snapshot_of,
 };
-use flatcraft_engine::machines::{Machine, Machines};
+use flatcraft_engine::machines::{EjectReason, Machine, MachineId, Machines};
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use serde_json::json;
@@ -49,6 +49,11 @@ struct ScriptState {
     /// Machines whose next send ends without the plotter saying it is done
     /// (`end_confirmed` false).
     unconfirmed: std::collections::HashSet<String>,
+    /// Machines whose next send ends with another writer saving an Eject
+    /// mark for them.
+    mark_after: std::collections::HashSet<String>,
+    /// The Eject marks as saved now, by machine id.
+    eject: HashMap<MachineId, EjectReason>,
 }
 
 #[derive(Clone, Default)]
@@ -83,6 +88,13 @@ impl Fake {
         st.unconfirmed.insert(machine.into());
     }
 
+    /// At the end of the next send of `machine` another writer saves an
+    /// Eject mark for it.
+    fn mark_after_next(&self, machine: &str) {
+        let mut st = self.0.state.lock().unwrap();
+        st.mark_after.insert(machine.into());
+    }
+
     fn fail_next(&self, machine: &str, why: &str) {
         let mut st = self.0.state.lock().unwrap();
         st.fail.insert(machine.into(), why.into());
@@ -95,6 +107,7 @@ const UNITS: usize = 2;
 struct FakeTransport {
     script: Arc<Script>,
     machine: String,
+    id: MachineId,
     folder: Option<PathBuf>,
 }
 
@@ -138,6 +151,13 @@ impl Transport for FakeTransport {
             }
             ctl.progress(k as f64 / UNITS as f64);
         }
+        {
+            let mut st = self.script.state.lock().unwrap();
+            if st.mark_after.remove(&self.machine) {
+                st.eject
+                    .insert(self.id.clone(), EjectReason::StoppedBeforeHome);
+            }
+        }
         Ok(SendReport {
             files: self
                 .folder
@@ -161,8 +181,13 @@ impl TransportFactory for Fake {
         Ok(Box::new(FakeTransport {
             script: Arc::clone(&self.0),
             machine: machine.name.clone(),
+            id: machine.id.clone(),
             folder: folder.map(|f| f.shown),
         }))
+    }
+
+    fn eject_mark(&self, machine: &MachineId) -> Option<EjectReason> {
+        self.0.state.lock().unwrap().eject.get(machine).copied()
     }
 }
 
@@ -1417,6 +1442,26 @@ fn a_step_without_pause_starts_by_itself() {
     let check = b.wait_check(id, 1);
     assert_eq!(check.reason, CheckReason::NextStep);
     b.s.jobs.cancel(id);
+}
+
+#[test]
+fn an_eject_mark_saved_during_a_job_makes_the_next_step_wait() {
+    let mut b = bench();
+    let mut two = b.blade_step(2, "Second pass");
+    two.pause_before = false;
+    b.push_step(two);
+    // Step 2 would start by itself; another writer saves an Eject mark
+    // for the machine while step 1 runs.
+    b.fake.mark_after_next("Bench");
+    let id = b.submit("Bench", "twice");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    let check = b.wait_check(id, 1);
+    assert_eq!(check.reason, CheckReason::NextStep);
+    assert_eq!(b.fake.sent().len(), 1, "step 2 waits for the person");
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_done(id);
+    assert_eq!(b.fake.sent().len(), 2);
 }
 
 #[test]

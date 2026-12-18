@@ -1409,8 +1409,11 @@ impl JobRunner {
             }
         }
         // The person confirmed the Eject marks the check asked for. Saved
-        // outside the state lock: it writes the machines file. Never a
-        // reset mark.
+        // outside the state lock: it writes the machines file. The list was
+        // fixed when the check was built: a mark of a listed machine that
+        // changed between the check and the go is cleared too. A
+        // power-cycle mark is never cleared here (confirm_eject clears
+        // only `eject`).
         let mut confirmed: Vec<MachineId> = plotter.eject.map(|a| a.machines).unwrap_or_default();
         if own_mark && !confirmed.contains(&job.machine) {
             confirmed.push(job.machine.clone());
