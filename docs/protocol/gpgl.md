@@ -123,7 +123,7 @@ values and allowlist, and wins over the Cameo3+ column below where they differ.
 | Blade offset | `FC<p>` | `FC<p>,<q>,<tool>` | Firmware blade offset compensation. `FC0` = no compensation (pen, or host does it). `FC18` is the common knife value. | unknown. FlatCraft limits FC to 0-100 until captures say more. | [M] | R, K |
 | Lift | `FE0,0` | `FE<l>,<tool>`; FlatCraft sends `FE0,1` (section 10) | Lift setting between paths and at corners | FlatCraft sends `FE0,0` only | [M] | R, K |
 | Corner sharpening | `FF<s>,<e>,<tool>` | same | Sharpen corners, start and end values | FlatCraft sends `FF0,0,0` only | [M] | R, K |
-| Track enhancing | `FY0` = on, `FY1` = off | `FY0` = on only; `FY1` is never sent there (section 10) | Feed roller track enhancing. Said to need force 19 or more. Meaning disputed. | 0 or 1 | [1] | R |
+| Track enhancing | `FY0` = on, `FY1` = off | `FY0` = on only; `FY1` is never sent there (section 10) (FlatCraft asks for it only on Cameo12, section 10) | Feed roller track enhancing. Said to need force 19 or more. Meaning disputed. | 0 or 1 | [1] | R |
 | Orientation | `FN0` | same | Portrait orientation | FlatCraft sends `FN0` only | [M] | R |
 | Orientation (TB50) | `TB50,0` / `TB50,1` | same | Portrait / landscape | 0 or 1 | [M] | R |
 | Work area upper-left | `\<y>,<x>` | same | Sets the upper-left corner of the work area | units | [M] | R |
@@ -454,6 +454,9 @@ Notes:
   `p` is the firmware blade offset (`FC18` by default), or 0 for host compensation, "none" and a pen, as in
   section 9. With `p` = 0 the job sends `FC0,1,1` twice. [1] S 4, 9
 - `FY1` is never sent on Cameo3+ or Cameo4+: one sender uses it as an AutoBlade reset there. [1] S 4, 9
+- FlatCraft choice (0.3.0): a job asks for track enhancing (`FY0`) only on a Cameo12 plotter. On Cameo3+ and
+  Cameo4+ nothing turns it off again (`FY1` is never sent there), so FlatCraft leaves it off there, whatever
+  the material says. [M] FlatCraft choice, reason as stated
 - `TJ0` and `TJ3` are on Cameo4+ only. Their meaning is acceleration (S section 4, [1]). FlatCraft sends
   them with these fixed values.
 - Mid-job `TF`, `TC`, `ESC 0x15` and `BE` are never sent. `ESC 0x05` is never part of a job (section 4).
