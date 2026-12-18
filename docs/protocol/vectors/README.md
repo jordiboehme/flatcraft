@@ -136,10 +136,10 @@ driver must keep these rules all the same. FlatCraft pins them with the unit tes
 
 `hpgl/` pins the HPGL spec (`../hpgl.md`, sections 7 and 8). The vectors are FlatCraft-only: the Maker
 Uplink box does not run HPGL. The runner is `crates/flatcraft-device/tests/hpgl_vectors.rs`. It checks the
-exact number of cases: 38 in `safety.json` and 8 in `jobs.json`.
+exact number of cases: 39 in `safety.json` and 8 in `jobs.json`.
 
 The text encoding is the same as in the safety vectors: each character is one byte, LF (0x0a) is written
-`\n` and CR (0x0d) is written `\r`. Every job ends with its form's trailer (`hpgl.md` section 8): one space,
+`\n` and CR (0x0d) is written `\r`. Every `ok` job ends with its form's trailer (`hpgl.md` section 8): one space,
 the Vevor padding `@ @` and 101 spaces in the padded form, or CR LF after `PG;` in the Jinka page form.
 
 `jinka-signmaster-250mm.plt` is a real job, kept byte for byte (51 bytes): the SignMaster Cut job that cut

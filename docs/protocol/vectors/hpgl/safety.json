@@ -227,6 +227,12 @@
       "variant": "LinePerCommandCrLf",
       "bytes": "IN;\r\nPU;\r\nPA700,1300;\r\nPD;\nPA1900,1300;\r\nPA1900,1900;\r\nPA701,1900;\r\nPA700,1300;\r\nPU;\r\nPA2300,700;\r\nPD;\r\nPA3500,700;\r\nPU0,0;\r\n ",
       "result": "unrecognised"
+    },
+    {
+      "name": "empty job",
+      "variant": "Plain",
+      "bytes": "",
+      "result": "not_terminated"
     }
   ]
 }

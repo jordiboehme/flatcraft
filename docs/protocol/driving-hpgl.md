@@ -96,7 +96,9 @@ bytes goes out in `n` writes, with no empty write after them.
 
 ## 5. Stop and failure
 
-These follow `driving §8` exactly, without its status-question rules. FlatCraft rule.
+These follow the version 1 rules of `driving §8` (section "When the machine needs a reset (version 1, and
+Cameo3+ and Cameo4+ in version 2)") exactly, without its status-question rules and without the Eject
+mark of version 2. FlatCraft rule.
 
 | Event | Then | `needs_reset()` |
 |---|---|---|
@@ -136,6 +138,7 @@ mark for HPGL, ever. FlatCraft rule.
 
 | Case | Text |
 |---|---|
+| `Stopped` before any byte was sent (a plain stop) | Stopped before anything was sent, so the cutter has nothing of this job. |
 | `Stopped` after job bytes | Stopped. The cutter may hold part of the job, so switch it off and on before the next job. |
 | `Failed` | The text of the link error. |
 

@@ -214,7 +214,7 @@ JI-T3). Controller ruling, 2026-12-18. The `!PG;` form stays a contradiction (H 
 ### Padding
 
 In the five PA forms, exactly one space (`0x20`) is the last byte of the job, after the last command (after
-its line end in the line forms). The padded form ends with `@ @` and 101 spaces instead (106 bytes). The
+its line end in the line forms). The padded form ends with `@ @` and 101 spaces instead (104 bytes). The
 Jinka page form has no padding: it ends with `PG;` and one CR LF. Padding at the end is used by several
 senders, to flush the cutter's input buffer: [M] for the padding, [I] for the reason, H 2.1 (VEV-EH, INK,
 IC#118). One space as Inkscape writes it: [1] H 2.1 (INK `plotter.py:110`). FlatCraft choice
@@ -417,7 +417,8 @@ The check decides in this order. The first step that applies gives the result.
 3. **`not_terminated`** when the job is a clean prefix of a valid job of its form, and nothing more:
    every byte so far fits the grammar and the limits, and the job ends either right after a complete
    command (its `;`, and its line end in the line forms), or inside the trailer after the last command
-   (any part of the trailer, the empty part included). This covers:
+   (any part of the trailer, the empty part included), or is empty. This covers:
+   - an empty job (no byte at all), in every form;
    - a job whose commands stop before the end (`PU0,0;`, in the pen select form `SP0;`, in the Jinka
      page form `PG;`);
    - a job with all end commands but without its trailer, or with only a part of it: no padding space;
@@ -489,8 +490,8 @@ facts and rules it rests on.
 | Never a byte before the job starts: no probe, no status question. | FlatCraft rule | spec |
 | Write size and pause per preset (`pacing { max_write, pause_ms }`): SK-720T 16 bytes and 10 ms. | [1] | H 1.8, H 5 (TRF) |
 | Every other preset: 64 bytes and 0 ms. One full-speed USB packet, the size MCM found safe on a Vevor board; USB NAKs give back pressure. | FlatCraft choice (provisional); 64 bytes [1] | H 6, H 8 (MCM) |
-| Speed (`VS`): sent only when the preset gives a `vs_range` from the research (EH-720TS: 20 to 400 mm/s), and off by default. | [1] for the range; the rest FlatCraft rule | H 4, H 1.8 (VEV-EH) |
+| Speed (`VS`): sent only when the preset gives a `vs_range` from the research (EH-720TS: 20 to 400 mm/s), and off by default. A speed outside the preset's `vs_range` is refused when the preset is checked (`validate_values`), and the emitter refuses it as an error before any byte is built. FlatCraft never clamps it silently. | [1] for the range; the rest FlatCraft rule | H 4, H 1.8 (VEV-EH) |
 | Never `FS`. | FlatCraft rule | section 4 |
 | The axis swap per preset (`swap_xy`, section 2). | FlatCraft choice (provisional) | section 2 |
-| Speed and force come from the cutter's panel. | FlatCraft rule | H 1.8 (column "Panel"), I53-SM |
+| Speed and force come from the cutter's panel, unless the preset sends a speed (`VS`); force always comes from the panel. | FlatCraft rule | H 1.8 (column "Panel"), I53-SM |
 | FlatCraft never knows when the cut ends: the job is done when its last byte went out (`driving-hpgl.md` section 4). | FlatCraft rule | spec |
