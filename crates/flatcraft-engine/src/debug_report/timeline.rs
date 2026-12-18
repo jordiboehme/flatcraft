@@ -12,6 +12,10 @@ use crate::jobs::state::JobId;
 /// How many jobs the timeline keeps (the newest).
 pub const TIMELINE_JOBS: usize = 5;
 
+/// How many runs a job keeps at each end. A status that flips for hours
+/// would make a long list; the runs in the middle are counted instead.
+pub const RUNS_KEPT: usize = 20;
+
 /// The name of the group of byte rows that belong to no job.
 const OUTSIDE: &str = "outside a job";
 
@@ -34,7 +38,15 @@ pub struct StatusRun {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct JobTimeline {
     pub job: String,
+    /// The first and the last [`RUNS_KEPT`] runs.
     pub runs: Vec<StatusRun>,
+    /// How many runs in the middle were left out.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub left_out: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// One job's state while walking the rows.
@@ -122,7 +134,16 @@ pub fn status_timeline(rows: &[LogRow]) -> Vec<JobTimeline> {
                     }
                 }
             };
-            JobTimeline { job, runs: g.runs }
+            let mut runs = g.runs;
+            let left_out = runs.len().saturating_sub(2 * RUNS_KEPT);
+            if left_out > 0 {
+                runs.drain(RUNS_KEPT..RUNS_KEPT + left_out);
+            }
+            JobTimeline {
+                job,
+                runs,
+                left_out,
+            }
         })
         .collect();
     let skip = out.len().saturating_sub(TIMELINE_JOBS);
@@ -269,6 +290,35 @@ mod tests {
         assert_eq!(t.len(), 2);
         assert_eq!(t[0].runs, vec![run("3", 0.04, 0.04, 1)]);
         assert_eq!(t[1].runs, vec![run("1", 0.03, 0.03, 1)]);
+    }
+
+    #[test]
+    fn a_long_flip_keeps_the_first_and_last_runs_and_counts_the_rest() {
+        let mut rows = Vec::new();
+        let n = 2 * RUNS_KEPT + 7;
+        for i in 0..n as u64 {
+            rows.push(ask(Some(1), i * 1000));
+            let s = if i % 2 == 0 { "1" } else { "3" };
+            rows.push(reply(Some(1), i * 1000 + 5, &format!("{s}\x03")));
+        }
+        let t = status_timeline(&rows);
+        assert_eq!(t[0].runs.len(), 2 * RUNS_KEPT);
+        assert_eq!(t[0].left_out, 7);
+        assert_eq!(t[0].runs[0].from_s, 0.005);
+        assert_eq!(
+            t[0].runs[2 * RUNS_KEPT - 1].from_s,
+            (n as u64 - 1) as f64 + 0.005
+        );
+        let json = serde_json::to_value(&t[0]).unwrap();
+        assert_eq!(json["left_out"], 7);
+        let short = status_timeline(&[ask(Some(2), 1), reply(Some(2), 2, "0")]);
+        assert_eq!(short[0].left_out, 0);
+        assert!(
+            serde_json::to_value(&short[0])
+                .unwrap()
+                .get("left_out")
+                .is_none()
+        );
     }
 
     #[test]
