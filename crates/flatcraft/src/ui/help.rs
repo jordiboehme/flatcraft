@@ -82,16 +82,7 @@ impl HelpItem {
 
 /// The text FlatCraft puts in the bug form's "System" field.
 pub fn system() -> String {
-    format!(
-        "{} {}",
-        match std::env::consts::OS {
-            "macos" => "macOS",
-            "windows" => "Windows",
-            "linux" => "Linux",
-            other => other,
-        },
-        std::env::consts::ARCH
-    )
+    flatcraft_engine::debug_report::system_line()
 }
 
 /// Percent-encodes a query value (RFC 3986 unreserved characters stay).

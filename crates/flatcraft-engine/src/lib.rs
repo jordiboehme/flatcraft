@@ -12,6 +12,7 @@ pub mod commands;
 pub mod cutgeom;
 pub mod cutlog;
 pub mod debug_export;
+pub mod debug_report;
 pub mod devices;
 pub mod export;
 pub mod gate;

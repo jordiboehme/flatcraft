@@ -92,10 +92,7 @@ pub const THIRD_PARTY: &str = include_str!("../../../../assets/licenses/THIRD-PA
 
 /// The build id: `FLATCRAFT_BUILD` at compile time (a release build sets
 /// it), else "dev".
-pub const BUILD: &str = match option_env!("FLATCRAFT_BUILD") {
-    Some(b) => b,
-    None => "dev",
-};
+pub const BUILD: &str = flatcraft_engine::debug_report::BUILD;
 
 /// The number of changes after the last release when `build` is a main
 /// build id (`main.<N>.<commit>`, set by the main build in release.yml),
