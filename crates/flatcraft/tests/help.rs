@@ -83,6 +83,33 @@ fn report_a_problem_fills_in_version_build_and_system() {
     // The ids are the form's own field ids.
     let form = include_str!("../../../.github/ISSUE_TEMPLATE/bug_report.yml");
     assert!(form.contains("id: version") && form.contains("id: system"));
+    assert!(HelpItem::ReportProblem.hint().contains("debug report"));
+}
+
+#[test]
+fn the_bug_form_asks_for_the_debug_report() {
+    let form = include_str!("../../../.github/ISSUE_TEMPLATE/bug_report.yml");
+    assert!(form.contains("id: debug_report") && form.contains("Save debug report"));
+    assert!(form.contains("id: version") && form.contains("id: system"));
+}
+
+#[test]
+fn the_plotter_form_links_the_support_guide() {
+    let form = include_str!("../../../.github/ISSUE_TEMPLATE/plotter_support.yml");
+    assert!(form.contains("docs/plotter-support.md") && form.contains("id: usb"));
+    assert!(form.contains("id: model"));
+    let guide = include_str!("../../../docs/plotter-support.md");
+    for must in [
+        "system_profiler",
+        "lsusb",
+        "Hardware Ids",
+        "USBPcap",
+        "print to file",
+        "Save debug report",
+    ] {
+        assert!(guide.contains(must), "{must}");
+    }
+    assert!(!guide.contains('\u{2014}') && !form.contains('\u{2014}'));
 }
 
 #[test]
