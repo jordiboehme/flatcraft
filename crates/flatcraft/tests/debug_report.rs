@@ -149,23 +149,24 @@ fn the_design_box_is_dimmed_on_an_empty_document_and_adds_the_design() {
         debug::ADD_DESIGN,
         debug::ADD_DESIGN_EMPTY
     ));
-    // A box ticked while dimmed never sneaks a design in later.
+    // A box ticked while dimmed never sneaks a design in later: it is
+    // cleared, so it must be ticked again on purpose.
     app_mut(&mut h).ui.debug.report_design = true;
     h.run_plan();
     assert_eq!(toggled(&h, debug::ADD_DESIGN), Some(Toggled::False));
+    assert!(!app(&h).ui.debug.report_design);
     // Saved now, it is left out.
     let first = dir.path().join("first.zip");
     picker.answers.lock().unwrap().insert(0, first.clone());
     save_report(&mut h);
     let files = names(&first);
     assert!(!files.iter().any(|f| f == "design.flatcraft"), "{files:?}");
-    app_mut(&mut h).ui.debug.report_design = false;
     import_square(&s);
     h.run_plan();
     h.run_plan();
     assert!(!disabled(&h, debug::ADD_DESIGN));
     // The card says what the design file shows, and that pictures and
-    // PDFs stay as they are.
+    // PDFs go in as they are.
     assert!(card_says(
         &mut h,
         Role::CheckBox,
@@ -176,7 +177,7 @@ fn the_design_box_is_dimmed_on_an_empty_document_and_adds_the_design() {
         &mut h,
         Role::CheckBox,
         debug::ADD_DESIGN,
-        flatcraft_engine::debug_report::DESIGN_PICTURES_NOTE
+        debug::ADD_DESIGN_CLEANED
     ));
     assert_eq!(toggled(&h, debug::ADD_DESIGN), Some(Toggled::False));
     tick(&mut h, debug::ADD_DESIGN);
@@ -185,6 +186,32 @@ fn the_design_box_is_dimmed_on_an_empty_document_and_adds_the_design() {
     save_report(&mut h);
     let files = names(&out);
     assert!(files.iter().any(|f| f == "design.flatcraft"), "{files:?}");
+    // The document empties: the tick goes, and the box comes back
+    // unticked with the next design.
+    let ids: Vec<u64> = s
+        .lock()
+        .unwrap()
+        .doc()
+        .document
+        .objects
+        .iter()
+        .map(|o| o.id.0)
+        .collect();
+    s.lock()
+        .unwrap()
+        .execute(
+            "object.delete",
+            serde_json::json!({ "ids": ids }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+    h.run_plan();
+    assert!(disabled(&h, debug::ADD_DESIGN));
+    assert!(!app(&h).ui.debug.report_design);
+    import_square(&s);
+    h.run_plan();
+    assert!(!disabled(&h, debug::ADD_DESIGN));
+    assert_eq!(toggled(&h, debug::ADD_DESIGN), Some(Toggled::False));
 }
 
 #[test]
@@ -210,11 +237,18 @@ fn the_serials_box_is_dimmed_without_a_known_serial() {
         debug::ADD_SERIALS,
         debug::ADD_SERIALS_CARD
     ));
-    // A blank serial is none.
+    tick(&mut h, debug::ADD_SERIALS);
+    assert!(app(&h).ui.debug.report_serials);
+    // A blank serial is none, and the tick goes with it.
     s.lock().unwrap().machines.list[0].serial = Some("  ".into());
     h.run_plan();
     h.run_plan();
     assert!(disabled(&h, debug::ADD_SERIALS));
+    assert!(!app(&h).ui.debug.report_serials);
+    s.lock().unwrap().machines.list[0].serial = Some("AB12345".into());
+    h.run_plan();
+    assert!(!disabled(&h, debug::ADD_SERIALS));
+    assert_eq!(toggled(&h, debug::ADD_SERIALS), Some(Toggled::False));
 }
 
 #[test]
@@ -225,7 +259,47 @@ fn a_report_into_a_missing_folder_says_why() {
     save_report(&mut h);
     let toast = app(&h).ui.toasts.last().cloned().unwrap();
     assert_eq!(toast.kind, ToastKind::Error);
-    assert!(toast.text.contains("r.zip"), "{}", toast.text);
+    assert_eq!(
+        toast.text,
+        "Cannot save the debug report r.zip: the folder is not there."
+    );
+    plain_words(&toast, dir.path());
+    assert!(!out.exists());
+}
+
+/// A toast in plain words: no folder path (it shows the account name),
+/// no "Failed:" and no OS error code. People screenshot it.
+fn plain_words(toast: &flatcraft::ui::toasts::Toast, dir: &Path) {
+    let all = format!(
+        "{} {}",
+        toast.text,
+        toast.detail.clone().unwrap_or_default()
+    );
+    let dir = dir.to_str().unwrap();
+    for bad in [dir, "Failed:", "os error"] {
+        assert!(!all.contains(bad), "{bad} in {all}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_report_into_a_locked_folder_says_why() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let locked = dir.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let out = locked.join("r.zip");
+    let (mut h, _) = window(&dir, session(&dir), FakePicker::answering([out.clone()]));
+    save_report(&mut h);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let toast = app(&h).ui.toasts.last().cloned().unwrap();
+    assert_eq!(toast.kind, ToastKind::Error);
+    assert_eq!(
+        toast.text,
+        "Cannot save the debug report r.zip: FlatCraft may not write there."
+    );
+    plain_words(&toast, dir.path());
     assert!(!out.exists());
 }
 
@@ -286,6 +360,7 @@ fn no_em_dash_in_the_report_texts() {
         debug::ADD_SERIALS,
         debug::ADD_SERIALS_CARD,
         debug::NO_SERIALS,
+        debug::ADD_DESIGN_CLEANED,
         flatcraft_engine::debug_report::DESIGN_PICTURES_NOTE,
     ] {
         assert!(!text.contains('\u{2014}'), "{text}");

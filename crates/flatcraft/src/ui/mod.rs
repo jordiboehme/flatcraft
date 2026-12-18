@@ -2220,6 +2220,21 @@ impl FlatCraftApp {
                 self.toast(Toast::warning(person_text(&e)));
                 return;
             }
+            // A failed write of a file the person picked: plain words with
+            // only the file name, no folder path and no OS error code.
+            Err(e)
+                if let long::Then::Export(path) | long::Then::DebugReport(path) = &job.then
+                    && let Some(why) = write_failed(path, &e) =>
+            {
+                let name = display_name(path);
+                self.toast(Toast::error(match job.then {
+                    long::Then::DebugReport(_) => {
+                        format!("Cannot save the debug report {name}: {why}.")
+                    }
+                    _ => format!("Cannot export {name}: {why}."),
+                }));
+                return;
+            }
             Err(e) => {
                 self.toast(Toast::error(person_text(&e)));
                 return;
@@ -4511,6 +4526,36 @@ impl FlatCraftApp {
 /// The text of a command error for a person. Missing things and refusals
 /// read without their "Not found: " or "Refused: " prefix, so a refusal
 /// shows as "The plotter is not connected. ..."
+/// Why the write of `path` failed, in plain words, when `e` is the
+/// engine's "cannot write <path>: ..." failure; `None` for any other error.
+/// The reason is read from the file system and the OS error code, never
+/// from the OS's own words.
+pub fn write_failed(path: &Path, e: &CommandError) -> Option<&'static str> {
+    let CommandError::Failed(m) = e else {
+        return None;
+    };
+    if !m.starts_with(&format!("cannot write {}", path.display())) {
+        return None;
+    }
+    if path.parent().is_some_and(|p| !p.is_dir()) {
+        return Some("the folder is not there");
+    }
+    let code = m
+        .rsplit_once("(os error ")
+        .and_then(|(_, c)| c.trim_end_matches(')').parse::<i32>().ok());
+    use std::io::ErrorKind;
+    Some(
+        match code.map(|c| std::io::Error::from_raw_os_error(c).kind()) {
+            Some(ErrorKind::NotFound) => "the folder is not there",
+            Some(ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem) => {
+                "FlatCraft may not write there"
+            }
+            Some(ErrorKind::StorageFull) => "the disk is full",
+            _ => "the file could not be written there",
+        },
+    )
+}
+
 pub fn person_text(e: &CommandError) -> String {
     match e {
         CommandError::NotFound(m) | CommandError::Refused(m) => m.clone(),

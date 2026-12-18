@@ -163,7 +163,17 @@ fn a_failed_write_shows_an_error_toast_with_the_reason() {
     click_export(&mut h);
     let toast = last_toast(&h).unwrap();
     assert_eq!(toast.kind, ToastKind::Error, "{toast:?}");
-    assert!(toast.text.contains("x.svg"), "{}", toast.text);
+    assert_eq!(toast.text, "Cannot export x.svg: the folder is not there.");
+    // No folder path (it shows the account name), no "Failed:" and no
+    // OS error code.
+    let all = format!(
+        "{} {}",
+        toast.text,
+        toast.detail.clone().unwrap_or_default()
+    );
+    for bad in [dir.path().to_str().unwrap(), "Failed:", "os error"] {
+        assert!(!all.contains(bad), "{bad} in {all}");
+    }
     assert!(!out.exists());
 }
 

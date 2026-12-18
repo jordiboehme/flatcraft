@@ -90,6 +90,10 @@ pub const SAVE_REPORT_CARD: &str = "Packs everything we need to chase a plotter 
 pub const ADD_DESIGN: &str = "Add the design file";
 /// The card of Add the design file.
 pub const ADD_DESIGN_CARD: &str = "Puts the open document into the report as design.flatcraft, so we can cut exactly what you cut. It shows your design, so only tick it if you are happy to share it.";
+/// The second half of the card of Add the design file: what the report
+/// cleans inside the design file (`debug_report::DESIGN_PICTURES_NOTE`
+/// says it in the report, after the fact).
+pub const ADD_DESIGN_CLEANED: &str = "Inside it, FlatCraft cleans text files it can read, like SVG, of your home folder and names. Pictures and PDFs go in as they are.";
 /// Why Add the design file is dimmed.
 pub const ADD_DESIGN_EMPTY: &str = "The document is empty, so there is no design to add yet.";
 /// The box that keeps the serial numbers in the report.
@@ -373,6 +377,8 @@ impl DebugState {
     /// objects; a saved machine or a plotter in the last USB listing has a
     /// serial (a blank one is none). Reads no USB.
     pub fn refresh_report(&mut self, session: &flatcraft_mcp::SharedSession) {
+        // Per frame while the panel is open, as `refresh_last_sent` does:
+        // two cheap reads under the lock, no copy, no file, no USB.
         let s = lock(session);
         self.design_available = !s.doc().document.objects.is_empty();
         let real = |serial: Option<&str>| serial.is_some_and(|x| !x.trim().is_empty());
@@ -381,6 +387,10 @@ impl DebugState {
                 .found()
                 .iter()
                 .any(|f| real(f.serial.as_deref()));
+        // A box that stops applying loses its tick: it must be ticked
+        // again on purpose.
+        self.report_design &= self.design_available;
+        self.report_serials &= self.serials_known;
     }
 
     /// The report's switches as they apply now: a dimmed box counts as
@@ -978,10 +988,7 @@ fn report_row(ui: &mut Ui, st: &mut DebugState, busy: bool, actions: &mut Vec<Ac
                 include_serials,
             });
         }
-        let design_card = format!(
-            "{ADD_DESIGN_CARD} {}",
-            flatcraft_engine::debug_report::DESIGN_PICTURES_NOTE
-        );
+        let design_card = format!("{ADD_DESIGN_CARD} {ADD_DESIGN_CLEANED}");
         for (on, applies, label, card, why) in [
             (
                 &mut st.report_design,
