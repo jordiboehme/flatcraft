@@ -233,7 +233,8 @@ fn hpgl_object_outside_the_roll_is_refused_by_name() {
         "object.move",
         json!({ "ids": [id], "x_mm": 5.0, "y_mm": 5.0 }),
     );
-    run(&mut s, "job.preview", json!({}));
+    let moved = run(&mut s, "job.preview", json!({}));
+    assert_eq!(moved["ready"], true, "{moved}");
     assert!(!std::fs::read_dir(d.out.path()).unwrap().any(|_| true));
 }
 
@@ -270,7 +271,8 @@ fn hpgl_axis_past_the_roll_edge_is_refused_by_name() {
         "object.move",
         json!({ "ids": [id], "x_mm": 1.0, "y_mm": 1.0 }),
     );
-    run(&mut s, "job.preview", json!({}));
+    let moved = run(&mut s, "job.preview", json!({}));
+    assert_eq!(moved["ready"], true, "{moved}");
 }
 
 #[test]

@@ -46,7 +46,7 @@ fn check_compensation(k: KnifeCompensation, geometry: GeometryKind) -> Result<()
 }
 
 /// The largest number of [`super::MAX_DIGITS`] digits (hpgl.md section 8).
-const MAX_NUMBER: f64 = 9_999_999.0;
+const MAX_NUMBER: f64 = (10_u32.pow(super::MAX_DIGITS as u32) - 1) as f64;
 
 /// The media size on one axis in units: the largest coordinate allowed
 /// (hpgl.md section 2, both ends included). A size past [`super::MAX_DIGITS`]

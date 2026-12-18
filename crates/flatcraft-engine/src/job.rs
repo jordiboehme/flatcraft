@@ -496,12 +496,13 @@ fn emit_paths(plan: &CutPlan, objects: &[JobObject], cut: &CutGeometry) -> Vec<E
 }
 
 /// Emits a plan for `plotter`: the one way from a [`CutPlan`] to GPGL or
-/// HPGL bytes, by the plotter's protocol. The geometry kind is what the plan says it applied, never a
-/// claim of the caller, and every toolpath must carry axis runs exactly
-/// when that compensation is host compensation: a plan that does not is
-/// refused before anything is emitted. The emitter then refuses geometry
-/// that does not fit the plotter's knife compensation. `objects` and the
-/// pieces of `cut` name the toolpaths in the listing.
+/// HPGL bytes, by the plotter's protocol. The geometry kind is what the
+/// plan says it applied, never a claim of the caller, and every toolpath
+/// must carry axis runs exactly when that compensation is host
+/// compensation: a plan that does not is refused before anything is
+/// emitted. The emitter then refuses geometry that does not fit the
+/// plotter's knife compensation. `objects` and the pieces of `cut` name
+/// the toolpaths in the listing.
 pub fn emit_plan(
     plan: &CutPlan,
     objects: &[JobObject],
