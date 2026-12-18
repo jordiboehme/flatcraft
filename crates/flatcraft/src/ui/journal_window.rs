@@ -1270,6 +1270,9 @@ fn step_cells(e: &CutEntry, st: &cutlog::LoggedStep, names: &Names) -> [Cell; 7]
             Cell::Text(st.material.clone())
         } else if let Some(name) = names.get(&st.material_id) {
             Cell::Text(name.clone())
+        } else if st.material_id.is_empty() {
+            // Nothing to name and no id to show: an empty cell, no card.
+            Cell::Text(String::new())
         } else {
             Cell::Unknown(st.material_id.clone())
         },

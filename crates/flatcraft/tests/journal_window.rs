@@ -2149,6 +2149,21 @@ fn a_step_without_a_material_name_shows_the_database_name_or_unknown() {
 }
 
 #[test]
+fn a_step_with_neither_material_name_nor_id_shows_an_empty_cell() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut blank = filed("blank", "Blank job", None);
+    blank.steps[0].material.clear();
+    blank.steps[0].material_id.clear();
+    let (_s, mut h, _log) = journal_of(&dir, vec![blank], vec![]);
+    pick_only(&mut h, "Blank job");
+    assert!(detail_nodes(&h, jn::UNKNOWN_MATERIAL).is_empty());
+    assert!(
+        h.query_all_by_label_contains("(id: )").next().is_none(),
+        "no card with an empty id"
+    );
+}
+
+#[test]
 fn show_the_file_reveals_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Fox.flatcraft");
