@@ -638,7 +638,7 @@ fn calibration_is_its_own_kind() {
 #[test]
 fn machine_material_and_end_filters() {
     let mut a = entry("a", "2026-12-10T10:00:00Z", VINYL);
-    a.end = None;
+    a.end = Some(cutlog::JobEnd::Failed { reason: "x".into() });
     let mut b = entry("b", "2026-12-11T10:00:00Z", "paper");
     b.machine = None;
     b.plotter = "Cameo".into();
@@ -726,4 +726,30 @@ fn a_ladder_counts_once_in_logged_steps() {
     let steps = journal::logged_steps(&e);
     assert_eq!(steps.len(), 2);
     assert_eq!(steps[1].force, 10);
+}
+
+#[test]
+fn a_0_1_0_entry_without_an_end_counts_as_done() {
+    // 0.1.0 wrote no `end` and no `steps`, only for a send that finished.
+    let mut v: serde_json::Value = serde_json::from_str(BASE).unwrap();
+    v.as_object_mut().unwrap().remove("end");
+    v.as_object_mut().unwrap().remove("steps");
+    let e: CutEntry = serde_json::from_value(v).unwrap();
+    assert!(e.end.is_none() && e.steps.is_empty());
+    assert_eq!(journal::end_kind(&e), EndKind::Done);
+    assert_eq!(
+        journal::logged_steps(&e)[0].state,
+        flatcraft_engine::jobs::StepState::Done
+    );
+    let by = |k| {
+        all(
+            std::slice::from_ref(&e),
+            &Filter {
+                end: Some(k),
+                ..Filter::default()
+            },
+        )
+    };
+    assert_eq!(by(EndKind::Done), ["c-0001"]);
+    assert!(by(EndKind::Failed).is_empty());
 }

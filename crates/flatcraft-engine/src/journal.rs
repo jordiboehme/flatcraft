@@ -24,7 +24,7 @@ pub enum When {
     },
 }
 
-/// How a job ended. A job with no end was never finished: Failed.
+/// How a job ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndKind {
     Done,
@@ -98,13 +98,15 @@ pub struct Filter {
     pub developer: bool,
 }
 
-/// How the job ended; no end counts as Failed.
+/// How the job ended. An entry without `end` counts as Done: 0.1.0 wrote
+/// no `end` and logged only a send that finished, and every entry the job
+/// runner writes since 0.2.0 has one.
 pub fn end_kind(e: &CutEntry) -> EndKind {
     match e.end {
-        Some(JobEnd::Done) => EndKind::Done,
         Some(JobEnd::Stopped) => EndKind::Stopped,
         Some(JobEnd::CancelledAtPlotter) => EndKind::CancelledAtPlotter,
-        Some(JobEnd::Failed { .. }) | None => EndKind::Failed,
+        Some(JobEnd::Failed { .. }) => EndKind::Failed,
+        Some(JobEnd::Done) | None => EndKind::Done,
     }
 }
 
