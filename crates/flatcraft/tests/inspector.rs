@@ -2397,3 +2397,102 @@ fn steady_feed_in_the_job_says_how_to_change_it() {
         assert!(!card.contains('\u{2014}'), "{card}");
     }
 }
+
+/// An own material with Steady feed on, picked for the document.
+fn steady_material(s: &SharedSession) {
+    let id = s
+        .lock()
+        .unwrap()
+        .new_material(flatcraft_engine::materials::NewMaterial {
+            name: "Steady vinyl".into(),
+            type_id: "adhesive-vinyl-permanent".into(),
+            facts: flatcraft_materials::model::FactsOverride {
+                track_enhancing: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    run(s, "job.set_material", json!({ "id": id }));
+}
+
+/// What the job sends: `settings.track_enhancing` of `job.preview`.
+fn plans_steady(s: &SharedSession) -> bool {
+    run(s, "job.preview", json!({}))["settings"]["track_enhancing"]
+        .as_bool()
+        .unwrap()
+}
+
+/// A preset derived from File Output saves through the File Output
+/// machine but plans with its own preset: the job settings show what
+/// that preset does, as the send does.
+#[test]
+fn steady_feed_follows_the_preset_a_derived_file_preset_sends_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("custom.toml"),
+        "id = \"custom\"\nname = \"Custom\"\ninherits = \"file-output-gpgl-cameo2\"\n\n[capabilities]\ntrack_enhancing = false\n",
+    )
+    .unwrap();
+    let (s, mut h) = window(&dir, 1400.0, |s| {
+        run(s, "job.set_plotter", json!({ "id": "custom" }));
+        steady_material(s);
+    });
+    let sn = snap(&mut h);
+    // The machine is the File Output one; the job plans with Custom.
+    assert_eq!(
+        sn.choice.machine.as_ref().unwrap().profile_id,
+        flatcraft_engine::machines::SEED_PROFILE
+    );
+    assert_eq!(sn.cut_plotter.as_ref().unwrap().id, "custom");
+    assert!(!plans_steady(&s));
+    let m = sn.material.as_ref().unwrap();
+    assert!(m.track_enhancing);
+    let (value, card) = job::steady_feed_row(m, false, sn.cut_plotter.as_ref());
+    assert_eq!(value, "Off");
+    assert!(
+        card.contains(flatcraft_engine::materials::STEADY_NO_CAPABILITY),
+        "{card}"
+    );
+    assert!(job::advanced_summary(&sn).contains("track off"));
+}
+
+/// On a Cameo 4 the job sends no Steady feed, so the Advanced summary
+/// never says "on" for it, whatever the material says.
+#[test]
+fn the_advanced_summary_says_track_off_on_a_cameo_4() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = window(&dir, 1400.0, |s| {
+        let info = flatcraft_device::PresetInfo {
+            id: "silhouette-cameo-4".into(),
+            name: "Cameo 4".into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: false,
+            import_hint: None,
+        };
+        let mut g = s.lock().unwrap();
+        let config = g.config_dir.clone();
+        let (fresh, written) =
+            flatcraft_engine::machines::Machines::update(&config, &g.machines, |m| {
+                m.add(&info, true);
+            });
+        written.unwrap();
+        g.machines = fresh;
+        drop(g);
+        run(s, "job.set_plotter", json!({ "id": "silhouette-cameo-4" }));
+        steady_material(s);
+    });
+    let sn = snap(&mut h);
+    assert_eq!(
+        sn.choice.machine.as_ref().unwrap().profile_id,
+        "silhouette-cameo-4"
+    );
+    assert!(sn.material.as_ref().unwrap().track_enhancing);
+    let summary = job::advanced_summary(&sn);
+    assert!(summary.contains("track off"), "{summary}");
+    assert!(!plans_steady(&s));
+}

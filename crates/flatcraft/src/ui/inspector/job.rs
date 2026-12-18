@@ -1310,7 +1310,23 @@ fn built_in(snap: &Snapshot, m: &MaterialProfile) -> bool {
 /// Advanced: the blade depth, the overcut and track enhancing of the
 /// material. They show here; they come from the material database.
 fn advanced(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
-    let summary = match &snap.material {
+    let summary = advanced_summary(snap);
+    blocks::section(
+        ui,
+        ADVANCED,
+        "Advanced",
+        "Values of the material you rarely need: the blade depth to set by hand, the overcut, track enhancing and the corner mode. They come from the material: its type, or the product when it sets its own. Below them, Lower, Standard and Higher try another force for this job, and Save as my setting keeps the job's values for next time.",
+        &summary,
+        false,
+        |ui| advanced_rows(ui, snap, t, actions),
+        None,
+    );
+}
+
+/// The one-line summary of the Advanced section: blade depth, overcut
+/// and Steady feed as the job does it ([`steady_feed_row`]).
+pub fn advanced_summary(snap: &Snapshot) -> String {
+    match &snap.material {
         Some(m) => {
             let mut parts = Vec::new();
             if let Some(d) = m.blade_depth {
@@ -1322,17 +1338,7 @@ fn advanced(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>)
             parts.join(" · ")
         }
         None => "no material".into(),
-    };
-    blocks::section(
-        ui,
-        ADVANCED,
-        "Advanced",
-        "Values of the material you rarely need: the blade depth to set by hand, the overcut, track enhancing and the corner mode. They come from the material: its type, or the product when it sets its own. Below them, Lower, Standard and Higher try another force for this job, and Save as my setting keeps the job's values for next time.",
-        &summary,
-        false,
-        |ui| advanced_rows(ui, snap, t, actions),
-        None,
-    );
+    }
 }
 
 /// The rows of the Advanced section: the material's blade depth,

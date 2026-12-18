@@ -88,7 +88,10 @@ fn pick(
         return Ok((Some(m.clone()), profile));
     }
     if let Some(m) = s.machines.for_plotter(&s.profiles, plotter_id) {
-        let profile = s.profiles.plotter(&m.profile_id).map_err(profile_error)?;
+        let profile = s
+            .profiles
+            .plotter(plan_profile_id(&s.profiles, Some(m), plotter_id))
+            .map_err(profile_error)?;
         return Ok((Some(m.clone()), profile));
     }
     let profile = s.profiles.plotter(plotter_id).map_err(profile_error)?;
@@ -99,10 +102,27 @@ fn pick(
         && let Some(m) = s.machines.for_profile(SEED_PROFILE)
     {
         let mut m = m.clone();
-        m.profile_id = profile.id.clone();
+        m.profile_id = plan_profile_id(&s.profiles, Some(&m), &profile.id).to_string();
         return Ok((Some(m), profile));
     }
     Ok((None, profile))
+}
+
+/// The preset a job of a document on the preset `plotter_id` plans
+/// with on `machine`, the document's machine or one picked for it: the
+/// machine's own preset while it is one of that plotter model
+/// ([`machines::same_plotter`]), else the document's preset (the File
+/// Output machine that saves for a derived file preset, a simulator, no
+/// machine). [`pick`] plans with it, and the window shows what a job
+/// will do with it, so the two cannot drift.
+pub fn plan_profile_id<'a>(
+    profiles: &flatcraft_device::store::ProfileStore,
+    machine: Option<&'a Machine>,
+    plotter_id: &'a str,
+) -> &'a str {
+    machine
+        .filter(|m| machines::same_plotter(profiles, &m.profile_id, plotter_id))
+        .map_or(plotter_id, |m| m.profile_id.as_str())
 }
 
 /// The machine a Simulator preset plays on: never saved, never asks.

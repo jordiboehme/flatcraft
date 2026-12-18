@@ -1691,6 +1691,12 @@ pub struct MachineChoice {
     /// The machine has no folder to save into (it always asks, has none
     /// yet, or its folder is gone): a send asks where to save.
     pub asks: bool,
+    /// The preset a send plans with on [`MachineChoice::machine`]
+    /// ([`flatcraft_engine::jobs::send::plan_profile_id`]): the machine's
+    /// own preset while it is one of the document's plotter model (a copy
+    /// with its own capabilities perhaps), else the document's preset.
+    /// What the job settings say the job does.
+    pub cut_plotter: Option<PlotterProfile>,
 }
 
 impl MachineChoice {
@@ -1793,6 +1799,16 @@ impl MachineChoice {
             plotter.is_some_and(|p| matches!(p.transport, TransportSpec::File { .. }))
                 && machines::needs_a_pick(m)
         });
+        let plans_with = flatcraft_engine::jobs::send::plan_profile_id(
+            &s.profiles,
+            machine.as_ref(),
+            plotter_id,
+        );
+        let cut_plotter = if plans_with == plotter_id {
+            plotter.cloned()
+        } else {
+            s.profiles.plotter(plans_with).ok()
+        };
         Self {
             machines,
             machine,
@@ -1802,6 +1818,7 @@ impl MachineChoice {
             ahead: 0,
             written: None,
             asks,
+            cut_plotter,
         }
     }
 

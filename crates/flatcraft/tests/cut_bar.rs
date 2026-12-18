@@ -971,6 +971,48 @@ fn the_material_lists_steady_feed_is_read_only() {
     });
 }
 
+/// An own material with Steady feed on, on File Output (a Cameo 2 at
+/// heart): the Material list says "On", as the job sends it.
+#[test]
+fn the_material_lists_steady_feed_says_on_where_the_job_sends_it() {
+    let (_d, s, mut h) = cut_with_square();
+    let id = s
+        .lock()
+        .unwrap()
+        .new_material(flatcraft_engine::materials::NewMaterial {
+            name: "Steady vinyl".into(),
+            type_id: "adhesive-vinyl-permanent".into(),
+            facts: flatcraft_materials::model::FactsOverride {
+                track_enhancing: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    s.lock()
+        .unwrap()
+        .execute("job.set_material", json!({ "id": id }), Origin::User)
+        .unwrap();
+    h.run_plan();
+    no_tooltip_delay(&mut h);
+    open_list(&mut h, BarGroup::Material);
+    let label = flatcraft::ui::profiles_window::STEADY_FEED;
+    let node = h.get_by_role_and_label(Role::TextInput, label);
+    assert_eq!(node.accesskit_node().value().as_deref(), Some("On"));
+    let at = node.rect().center();
+    h.hover_at(at);
+    wait(&mut h, "the card", |h| {
+        h.query_by_label_contains(flatcraft::ui::inspector::job::STEADY_EDIT_TO_CHANGE)
+            .is_some()
+    });
+    let plan = s
+        .lock()
+        .unwrap()
+        .execute("job.preview", json!({}), Origin::User)
+        .unwrap();
+    assert_eq!(plan["settings"]["track_enhancing"], json!(true));
+}
+
 #[test]
 fn compare_strategies_opens_the_simulation_and_back() {
     let (_d, _s, mut h) = cut_with_square();

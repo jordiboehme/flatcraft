@@ -3409,6 +3409,8 @@ fn the_steady_feed_switch_says_why_it_is_dimmed() {
     // A machine whose preset is gone cannot be asked for it either.
     st_mut(&mut h).machine = Some(gone);
     h.run_plan();
+    // ...and it is no export machine: the units switch stays live.
+    assert!(!disabled_button(&h, text::GRAMS));
     new_form(&mut h, "Dimmed vinyl", "Adhesive vinyl (permanent)");
     assert!(tick_disabled(&h, text::FORM_STEADY));
     assert!(card_says(
