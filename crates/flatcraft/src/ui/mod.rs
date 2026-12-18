@@ -611,13 +611,16 @@ pub enum Action {
     /// Record the person's answers about a cut in the cut log: the two
     /// questions of each blade step (`blocks`), the rated squares of each
     /// force ladder (`(first run, squares)`), the note and whether a new
-    /// blade went in. Not a command: only the person rates.
+    /// blade went in. Not a command: only the person rates. `loaded` is
+    /// the Journal's copy of the entry, which is rated from it (an entry
+    /// only in an archive too); `None`: the cut log has it.
     RecordOutcome {
         entry: String,
         blocks: Vec<flatcraft_engine::materials::StepAnswer>,
         ladders: Vec<outcome::LadderAnswers>,
         note: String,
         new_blade: bool,
+        loaded: Option<Box<flatcraft_engine::cutlog::CutEntry>>,
     },
     /// Show this error as a toast.
     Error(String),
@@ -1566,7 +1569,9 @@ impl FlatCraftApp {
     /// that has a rated square. The toast says what came of it: "This is
     /// your setting now" when a step worked. A saved rating of the blocks
     /// marks the new blade itself; else, once a ladder is saved, the tick
-    /// marks the machine here. A part that fails says which.
+    /// marks the machine here. A part that fails says which. With
+    /// `loaded` (the Journal's copy of the entry) the rating is saved from
+    /// that copy, so an entry only in an archive is rated too.
     fn record_outcome(
         &mut self,
         entry: &str,
@@ -1574,6 +1579,7 @@ impl FlatCraftApp {
         ladders: &[outcome::LadderAnswers],
         note: &str,
         new_blade: bool,
+        loaded: Option<&flatcraft_engine::cutlog::CutEntry>,
     ) {
         let mut worked = false;
         let mut saved = 0;
@@ -1584,7 +1590,11 @@ impl FlatCraftApp {
         {
             let mut s = lock(&self.session);
             if !blocks.is_empty() {
-                match s.record_rating(entry, blocks, note, new_blade) {
+                let rated = match loaded {
+                    Some(e) => s.record_rating_loaded(e, blocks, note, new_blade),
+                    None => s.record_rating(entry, blocks, note, new_blade),
+                };
+                match rated {
                     Ok(r) => {
                         saved += 1;
                         blade_marked = true;
@@ -1597,7 +1607,11 @@ impl FlatCraftApp {
             for (run, squares) in ladders {
                 // The note goes with the questions when there are some.
                 let note = if blocks.is_empty() { note } else { "" };
-                match s.record_ladder(entry, *run, squares, note) {
+                let rated = match loaded {
+                    Some(e) => s.record_ladder_loaded(e, *run, squares, note),
+                    None => s.record_ladder(entry, *run, squares, note),
+                };
+                match rated {
                     Ok(warning) => {
                         saved += 1;
                         warnings.extend(warning);
@@ -1606,7 +1620,10 @@ impl FlatCraftApp {
                 }
             }
             if !blade_marked && new_blade && saved > 0 {
-                let machine = s.cut_log().get(entry).and_then(|e| e.machine_id.clone());
+                let machine = match loaded {
+                    Some(e) => e.machine_id.clone(),
+                    None => s.cut_log().get(entry).and_then(|e| e.machine_id.clone()),
+                };
                 if let Some(m) = machine
                     && let Err(e) = s.mark_new_blade(&m)
                 {
@@ -3455,7 +3472,15 @@ impl FlatCraftApp {
                 ladders,
                 note,
                 new_blade,
-            } => self.record_outcome(&entry, &blocks, &ladders, &note, new_blade),
+                loaded,
+            } => self.record_outcome(
+                &entry,
+                &blocks,
+                &ladders,
+                &note,
+                new_blade,
+                loaded.as_deref(),
+            ),
             Action::CopyPath(path) => {
                 let text = path.display().to_string();
                 ctx.copy_text(text.clone());

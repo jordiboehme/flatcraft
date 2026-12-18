@@ -172,6 +172,10 @@ pub struct RatingDialog {
     /// The cut names a machine of the person's: the new-blade tick can
     /// mark it.
     pub has_machine: bool,
+    /// The entry as the Journal loaded it (also one only in an archive):
+    /// Save rates it from this copy, never from a read of the journal.
+    /// `None` everywhere else: the cut log has the entry.
+    pub loaded: Option<Box<CutEntry>>,
 }
 
 /// What a block counts as, live: `None` until it is answered. The tick
@@ -230,6 +234,14 @@ fn through_of(answer: &str) -> Option<Through> {
 }
 
 impl RatingDialog {
+    /// The question saves from `e`, the Journal's loaded copy of its
+    /// entry ([`RatingDialog::loaded`]).
+    #[must_use]
+    pub fn with_loaded(mut self, e: &CutEntry) -> Self {
+        self.loaded = Some(Box::new(e.clone()));
+        self
+    }
+
     /// The question about `entry`, with its earlier answers when it has
     /// some. `None` when the cut cannot be rated ([`CutEntry::rateable`])
     /// or has nothing to ask about.
@@ -356,6 +368,7 @@ impl RatingDialog {
                 .unwrap_or_default(),
             new_blade: false,
             has_machine: entry.machine_id.is_some(),
+            loaded: None,
         })
     }
 
@@ -408,6 +421,7 @@ impl RatingDialog {
             ladders,
             note: self.note.clone(),
             new_blade: self.new_blade,
+            loaded: self.loaded.clone(),
         }
     }
 }

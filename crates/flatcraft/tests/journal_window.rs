@@ -1165,8 +1165,13 @@ fn a_job_without_a_material_id_adds_no_empty_material() {
 /// Clicks the row whose Document is `doc`, with `mods` held.
 fn pick_row(h: &mut AppHarness, doc: &str, mods: egui::Modifiers) {
     let rect = app(h).ui.journal.rect.expect("the journal is drawn");
+    let detail = app(h).ui.journal.detail;
     h.query_all_by_label(doc)
-        .find(|n| n.accesskit_node().role() == Role::Label && rect.contains(n.rect().center()))
+        .find(|n| {
+            n.accesskit_node().role() == Role::Label
+                && rect.contains(n.rect().center())
+                && !detail.is_some_and(|d| d.contains(n.rect().center()))
+        })
         .unwrap_or_else(|| panic!("no row {doc}"))
         .click_modifiers(mods);
     h.run_plan();
@@ -1822,4 +1827,923 @@ fn the_removed_list_says_when_it_is_empty() {
     press(&mut h, jn::REMOVED);
     assert!(rows(&h).is_empty());
     assert!(shown(&h, jn::NO_REMOVED));
+}
+
+// ---------------------------------------------------------------- the detail area (Task 11)
+
+/// A window of 1400 x 900 on a session without jobs, built with `setup`
+/// (a revealer, say).
+fn window_with(
+    dir: &tempfile::TempDir,
+    setup: impl FnOnce(flatcraft::ui::FlatCraftApp) -> flatcraft::ui::FlatCraftApp,
+) -> (SharedSession, AppHarness) {
+    let s = session(dir);
+    let start = Instant::now();
+    let mut h = common::harness_sized(dir, s.clone(), [1400.0, 900.0], 4, move |a| {
+        setup(a.with_clock(move || start))
+    });
+    h.run_plan();
+    (s, h)
+}
+
+/// The nodes labelled `label` in the detail area (text runs left out).
+fn detail_nodes<'a>(h: &'a AppHarness, label: &'a str) -> Vec<egui_kittest::Node<'a>> {
+    let Some(rect) = app(h).ui.journal.detail else {
+        return Vec::new();
+    };
+    h.query_all_by_label(label)
+        .filter(|n| n.accesskit_node().role() != Role::TextRun && rect.contains(n.rect().center()))
+        .collect()
+}
+
+/// Whether a node labelled `label` shows in the detail area.
+fn in_detail(h: &AppHarness, label: &str) -> bool {
+    !detail_nodes(h, label).is_empty()
+}
+
+/// The button `name` in the detail area.
+fn detail_button<'a>(h: &'a AppHarness, name: &'a str) -> egui_kittest::Node<'a> {
+    let rect = app(h).ui.journal.detail.expect("the detail is drawn");
+    h.query_all_by_role_and_label(Role::Button, name)
+        .find(|n| rect.contains(n.rect().center()))
+        .unwrap_or_else(|| panic!("no button {name} in the detail"))
+}
+
+/// Hovers the button `name` of the detail and returns whether its card
+/// says `card`; the pointer goes away again.
+fn detail_card(h: &mut AppHarness, name: &str, card: &str) -> bool {
+    detail_button(h, name).hover();
+    h.run_plan();
+    h.run_plan();
+    let shows = h.query_all_by_label_contains(card).next().is_some();
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    shows
+}
+
+/// Picks the one row of the document `doc`.
+fn pick_only(h: &mut AppHarness, doc: &str) {
+    pick_row(h, doc, egui::Modifiers::NONE);
+    h.run_plan();
+}
+
+/// Whether the button `name` of the detail is dimmed.
+fn dimmed(h: &AppHarness, name: &str) -> bool {
+    detail_button(h, name).accesskit_node().is_disabled()
+}
+
+/// A rateable job with a project file at `path`.
+fn filed(id: &str, doc: &str, path: Option<&std::path::Path>) -> CutEntry {
+    let mut e = bladed(entry(id, doc, "2026-12-10T10:00:00Z"));
+    e.path = path.map(std::path::Path::to_path_buf);
+    e
+}
+
+#[test]
+fn the_detail_texts_are_as_written() {
+    assert_eq!(jn::SHOW_FILE, "Show the file");
+    assert_eq!(
+        jn::SHOW_FILE_CARD,
+        "Opens the folder of the project file this job was sent from, with the file selected."
+    );
+    assert_eq!(jn::OPEN_FILE, "Open the file");
+    assert_eq!(
+        jn::OPEN_FILE_CARD,
+        "Opens the project file this job was sent from as a document, so you can cut it again."
+    );
+    assert_eq!(jn::GONE, "The file is not there any more.");
+    assert_eq!(
+        jn::NO_FILE,
+        "This job was sent from a document that was never saved, so there is no file to show."
+    );
+    assert_eq!(
+        jn::UNSAVED_CHANGES,
+        "Sent with unsaved changes: the file may differ."
+    );
+    assert_eq!(jn::USE, "Use these settings");
+    assert_eq!(
+        jn::USE_CARD,
+        "Puts this job's material and passes on the open document, step by step, and speed and force where FlatCraft sent them, as one change you can undo. Use it to cut the same thing again the same way."
+    );
+    assert_eq!(
+        jn::NO_DOC,
+        "Open a document first: the settings go onto the document that is open."
+    );
+    assert_eq!(
+        jn::NONE_PICKED,
+        "Pick a job to see how it was made and to make it again."
+    );
+    assert_eq!(
+        jn::many_picked(3),
+        "3 jobs picked. Pick one to see how it was made."
+    );
+    assert_eq!(
+        jn::NOT_SENT,
+        "Set on the cutter's panel. FlatCraft did not send it."
+    );
+    assert_eq!(
+        jn::OLD_NOT_RATED,
+        "FlatCraft 0.1.0 did not write down how this job ended, so it cannot be rated. Use these settings still works."
+    );
+    assert_eq!(
+        jn::NEW_MATERIAL_VALUES,
+        "Steps with a new material start from that material's own values."
+    );
+    for text in [
+        jn::SHOW_FILE_CARD,
+        jn::OPEN_FILE_CARD,
+        jn::USE_CARD,
+        jn::NOT_SENT,
+        jn::OLD_NOT_RATED,
+    ] {
+        assert!(!text.contains('\u{2014}'), "{text}");
+    }
+}
+
+#[test]
+fn the_detail_shows_how_a_job_was_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Fox.flatcraft");
+    let e = filed("fox", "Fox", Some(&path));
+    let (_s, mut h, _log) = journal_of(&dir, vec![e.clone()], vec![]);
+    pick_only(&mut h, "Fox");
+    assert!(in_detail(&h, "Fox"), "the document");
+    assert!(in_detail(&h, &path.display().to_string()), "its path");
+    let sent = jn::sent_text(&e.date, &jiff::tz::TimeZone::system());
+    for (label, value) in [
+        (jn::SENT, sent.as_str()),
+        (jn::PLOTTER, "File Output (GPGL, Cameo 2)"),
+        (jn::MACHINE, "File Output"),
+        (jn::MAT, "Cameo 12 x 12 in"),
+    ] {
+        assert!(in_detail(&h, label), "{label}");
+        assert!(in_detail(&h, value), "{label}: {value}");
+    }
+    for head in jn::STEP_HEADS {
+        assert!(in_detail(&h, head), "{head}");
+    }
+    // The one step: Step 1, Blade, Adhesive vinyl, speed 5, force 10, 1 pass.
+    for value in ["Step 1", "Blade", "Adhesive vinyl", "5", "10", "1"] {
+        assert!(in_detail(&h, value), "{value}");
+    }
+    assert!(in_detail(&h, jn::HOW_IT_ENDED));
+    assert!(in_detail(&h, jw::DONE));
+    assert!(!in_detail(&h, jn::UNSAVED_CHANGES));
+}
+
+#[test]
+fn the_sent_time_reads_like_a_date() {
+    let tz = jiff::tz::TimeZone::get("Europe/Berlin").unwrap();
+    assert_eq!(
+        jn::sent_text("2026-12-18T12:05:00Z", &tz),
+        "Fri 18 Dec 2026, 13:05"
+    );
+    assert_eq!(
+        jn::sent_text("2026-12-01T08:00:00Z", &tz),
+        "Tue 1 Dec 2026, 09:00"
+    );
+    assert_eq!(jn::sent_text("soon", &tz), "soon");
+}
+
+#[test]
+fn a_force_ladder_shows_its_first_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = bladed(entry("lad", "Ladder", "2026-12-10T10:00:00Z"));
+    let first = e.steps[0].clone();
+    let ladder = flatcraft_core::test_pattern::Ladder {
+        start_force: 6,
+        step: 2,
+        count: 3,
+    };
+    e.steps = ladder
+        .forces()
+        .into_iter()
+        .map(|f| {
+            let mut st = first.clone();
+            st.force = f;
+            st.ladder = Some(ladder);
+            st
+        })
+        .collect();
+    let (_s, mut h, _log) = journal_of(&dir, vec![e], vec![]);
+    pick_only(&mut h, "Ladder");
+    assert!(in_detail(&h, "Force ladder 6 to 10"));
+    assert_eq!(
+        detail_nodes(&h, "Step 1").len(),
+        1,
+        "one row for the ladder"
+    );
+}
+
+#[test]
+fn an_hpgl_entry_shows_what_it_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = filed("vs", "Sent VS", None);
+    file.language = cutlog::CutLanguage::Hpgl;
+    file.hpgl_speed = Some(20);
+    file.steps[0].speed = 7;
+    file.steps[0].force = 13;
+    let mut usb = filed("jinka", "Jinka job", None);
+    usb.target = Target::Usb;
+    usb.language = cutlog::CutLanguage::Hpgl;
+    usb.hpgl_speed = None;
+    usb.steps[0].speed = 7;
+    usb.steps[0].force = 13;
+    let (_s, mut h, _log) = journal_of(&dir, vec![file, usb], vec![]);
+    pick_only(&mut h, "Sent VS");
+    assert!(in_detail(&h, "20"), "the VS that was sent");
+    assert_eq!(detail_nodes(&h, "-").len(), 1, "force");
+    assert!(
+        !in_detail(&h, "7") && !in_detail(&h, "13"),
+        "no material values"
+    );
+    detail_nodes(&h, "-")[0].hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(h.query_all_by_label_contains(jn::NOT_SENT).next().is_some());
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    pick_only(&mut h, "Jinka job");
+    assert_eq!(detail_nodes(&h, "-").len(), 2, "speed and force");
+    assert!(
+        !in_detail(&h, "7") && !in_detail(&h, "13"),
+        "no material values"
+    );
+    for i in 0..2 {
+        detail_nodes(&h, "-")[i].hover();
+        h.run_plan();
+        h.run_plan();
+        assert!(
+            h.query_all_by_label_contains(jn::NOT_SENT).next().is_some(),
+            "cell {i}"
+        );
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.run_plan();
+    }
+}
+
+#[test]
+fn show_the_file_reveals_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Fox.flatcraft");
+    std::fs::write(&path, b"zip").unwrap();
+    log(&dir, &filed("fox", "Fox", Some(&path)));
+    let revealed = common::FakeRevealer::default();
+    let r = revealed.clone();
+    let (_s, mut h) = window_with(&dir, move |a| a.with_revealer(r));
+    open(&mut h);
+    pick_only(&mut h, "Fox");
+    assert!(!dimmed(&h, jn::SHOW_FILE));
+    assert!(!dimmed(&h, jn::OPEN_FILE));
+    detail_button(&h, jn::SHOW_FILE).click();
+    h.run_plan();
+    assert_eq!(*revealed.0.lock().unwrap(), vec![path]);
+}
+
+#[test]
+fn show_and_open_are_dimmed_for_a_missing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Gone.flatcraft");
+    let (_s, mut h, _log) = journal_of(&dir, vec![filed("g", "Gone", Some(&path))], vec![]);
+    pick_only(&mut h, "Gone");
+    for name in [jn::SHOW_FILE, jn::OPEN_FILE] {
+        assert!(dimmed(&h, name), "{name}");
+        assert!(detail_card(&mut h, name, jn::GONE), "{name}");
+    }
+}
+
+#[test]
+fn a_job_without_a_file_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, vec![filed("n", "Untitled", None)], vec![]);
+    pick_only(&mut h, "Untitled");
+    for name in [jn::SHOW_FILE, jn::OPEN_FILE] {
+        assert!(dimmed(&h, name), "{name}");
+        assert!(detail_card(&mut h, name, jn::NO_FILE), "{name}");
+    }
+}
+
+#[test]
+fn open_the_file_opens_it_as_a_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("Saved.flatcraft");
+    let s = session(&dir);
+    common::import_square(&s);
+    s.lock()
+        .unwrap()
+        .execute(
+            "project.save",
+            serde_json::json!({ "path": project }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+    s.lock()
+        .unwrap()
+        .execute(
+            "document.new",
+            serde_json::json!({}),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+    assert_ne!(
+        s.lock().unwrap().doc().path.as_deref(),
+        Some(project.as_path())
+    );
+    log(&dir, &filed("sv", "Saved", Some(&project)));
+    let start = Instant::now();
+    let mut h = common::harness_sized(&dir, s.clone(), [1400.0, 900.0], 4, move |a| {
+        a.with_clock(move || start)
+    });
+    h.run_plan();
+    open(&mut h);
+    pick_only(&mut h, "Saved");
+    detail_button(&h, jn::OPEN_FILE).click();
+    h.run_plan();
+    common::wait_for_source_check(&mut h);
+    assert_eq!(
+        s.lock().unwrap().doc().path.as_deref(),
+        Some(project.as_path()),
+        "the active document is the file"
+    );
+}
+
+#[test]
+fn unsaved_changes_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut changed = filed("ch", "Changed", None);
+    changed.unsaved_changes = true;
+    let (_s, mut h, _log) = journal_of(&dir, vec![changed, filed("cl", "Clean", None)], vec![]);
+    pick_only(&mut h, "Changed");
+    assert!(in_detail(&h, jn::UNSAVED_CHANGES));
+    pick_only(&mut h, "Clean");
+    assert!(!in_detail(&h, jn::UNSAVED_CHANGES));
+}
+
+#[test]
+fn the_unsaved_changes_line_is_info_not_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut changed = filed("ch", "Changed", None);
+    changed.unsaved_changes = true;
+    let (_s, mut h, _log) = journal_of(&dir, vec![changed], vec![]);
+    pick_only(&mut h, "Changed");
+    let t = app(&h).tokens;
+    let line = detail_nodes(&h, jn::UNSAVED_CHANGES)[0].rect();
+    let framed: Vec<egui::epaint::RectShape> = common::painted(&h)
+        .into_iter()
+        .filter_map(|sh| match sh {
+            egui::Shape::Rect(r) if r.rect.contains_rect(line) && r.rect.width() < 400.0 => Some(r),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        framed
+            .iter()
+            .any(|r| r.fill == t.surface && r.stroke.color == t.border),
+        "no info frame around the line: {framed:?}"
+    );
+    assert!(
+        !framed
+            .iter()
+            .any(|r| r.stroke.color == t.warn.gamma_multiply(0.6)),
+        "a warning frame"
+    );
+}
+
+/// The real cut log: a rateable job only in the archive of 2025.
+fn archived_job(dir: &tempfile::TempDir) -> CutEntry {
+    let e = filed("old", "Archived fox", None);
+    archive(dir, 2025, std::slice::from_ref(&e));
+    e
+}
+
+#[test]
+fn rate_opens_how_did_it_go_for_that_job() {
+    let dir = tempfile::tempdir().unwrap();
+    log(&dir, &filed("new", "Logged fox", None));
+    let e = archived_job(&dir);
+    let (_s, mut h) = window(&dir);
+    open(&mut h);
+    for (id, doc) in [("new", "Logged fox"), ("old", "Archived fox")] {
+        pick_only(&mut h, doc);
+        assert!(!dimmed(&h, jw::RATE), "{doc}");
+        assert!(detail_card(&mut h, jw::RATE, jw::RATE_HINT));
+        detail_button(&h, jw::RATE).click();
+        h.run_plan();
+        let d = app(&h).ui.outcome.as_ref().expect("How did it go? opens");
+        assert_eq!(d.entry, id);
+        assert_eq!(d.loaded.as_deref().map(|l| l.id.as_str()), Some(id));
+        if id == "old" {
+            assert_eq!(d.loaded.as_deref(), Some(&e));
+        }
+        assert!(shown(&h, flatcraft::ui::outcome::TITLE));
+        assert!(app(&h).ui.journal.open, "the journal stays under it");
+        h.key_press(egui::Key::Escape);
+        h.run_plan();
+        assert!(app(&h).ui.outcome.is_none());
+        assert!(app(&h).ui.journal.open, "Escape closed only the question");
+    }
+}
+
+#[test]
+fn rating_an_archived_job_saves_from_the_loaded_entry() {
+    use flatcraft::ui::outcome;
+    let dir = tempfile::tempdir().unwrap();
+    let e = archived_job(&dir);
+    let (_s, mut h) = window(&dir);
+    open(&mut h);
+    pick_only(&mut h, "Archived fox");
+    detail_button(&h, jw::RATE).click();
+    h.run_plan();
+    assert_eq!(
+        app(&h)
+            .ui
+            .outcome
+            .as_ref()
+            .and_then(|d| d.loaded.as_deref()),
+        Some(&e)
+    );
+    for label in [outcome::THROUGH_YES, outcome::BACKING_NO] {
+        h.get_by_role_and_label(Role::RadioButton, label).click();
+        h.run_plan();
+    }
+    // The question's Save (the app bar has one too).
+    h.root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() == Role::Dialog)
+        .find(|d| d.query_by_label(outcome::TITLE).is_some())
+        .expect("the question is open")
+        .query_by_role_and_label(Role::Button, outcome::SAVE)
+        .expect("Save in the question")
+        .click();
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none());
+    let read = cutlog::read_all(dir.path());
+    let rating = read.get("old").and_then(|e| e.rating.clone());
+    assert!(rating.is_some(), "rated: {:?}", app(&h).ui.toasts);
+    assert!(
+        !app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("not saved")),
+        "{:?}",
+        app(&h).ui.toasts
+    );
+}
+
+#[test]
+fn a_notice_does_not_cover_rate_over_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    log(&dir, &filed("f", "Fox", None));
+    let (_s, mut h) = window(&dir);
+    const NOTICE: &str = "Something else went wrong.";
+    app_mut(&mut h).toast(flatcraft::ui::toasts::Toast::error(NOTICE));
+    open(&mut h);
+    pick_only(&mut h, "Fox");
+    detail_button(&h, jw::RATE).click();
+    for _ in 0..4 {
+        h.step();
+    }
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_some());
+    let at = h.get_by_label(NOTICE).rect().center();
+    let top = h.ctx.layer_id_at(at).expect("a layer there");
+    assert_ne!(
+        top.id,
+        egui::Id::unique("flatcraft-toasts"),
+        "the notices cover How did it go?"
+    );
+    let cancel = h
+        .get_by_role_and_label(Role::Button, flatcraft::ui::outcome::CANCEL)
+        .rect()
+        .center();
+    common::click_at(&mut h, cancel);
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none(), "Cancel closed it");
+    assert!(app(&h).ui.journal.open);
+}
+
+#[test]
+fn a_job_from_0_1_0_cannot_be_rated_but_can_be_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = filed("o", "Old fox", None);
+    e.end = None;
+    let (_s, mut h, _log) = journal_of(&dir, vec![e], vec![]);
+    common::to_prepare(&mut h);
+    pick_only(&mut h, "Old fox");
+    assert!(in_detail(&h, jw::DONE), "it shows Done");
+    assert!(!in_detail(&h, jw::NO_END));
+    assert!(dimmed(&h, jw::RATE), "Rate... stays, dimmed");
+    assert!(detail_card(&mut h, jw::RATE, jn::OLD_NOT_RATED));
+    assert!(!detail_card(&mut h, jw::RATE, cutlog::NOT_DONE_NOT_RATED));
+    assert!(!dimmed(&h, jn::USE), "Use these settings still works");
+}
+
+#[test]
+fn a_removed_job_cannot_be_rated_or_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = window(&dir);
+    let log_ = Arc::new(Mutex::new(CutLog {
+        entries: vec![filed("k", "Kept", None)],
+        removed_entries: vec![filed("r", "Gone fox", None)],
+        ..CutLog::default()
+    }));
+    shared_reader(&mut h, &log_);
+    open(&mut h);
+    common::to_prepare(&mut h);
+    press(&mut h, jn::REMOVED);
+    pick_only(&mut h, "Gone fox");
+    for name in [jw::RATE, jn::USE] {
+        assert!(dimmed(&h, name), "{name}");
+        assert!(detail_card(&mut h, name, jn::REMOVED_WHY), "{name}");
+    }
+}
+
+#[test]
+fn the_rating_and_note_show() {
+    use flatcraft_materials::record::CutResult;
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = filed("r", "Rated fox", None);
+    let mut second = e.steps[0].clone();
+    second.name = "Kiss cut".into();
+    second.step_id = Some(2);
+    e.steps.push(second);
+    e.rating = Some(cutlog::EntryRating {
+        steps: vec![(0, CutResult::Worked), (1, CutResult::TooDeep)],
+        note: "clean edges".into(),
+    });
+    let mut plain = filed("p", "Plain fox", None);
+    plain.calibration = Some(cutlog::Calibration::OffsetSeries {
+        offsets_mm: vec![0.1],
+    });
+    let (_s, mut h, _log) = journal_of(&dir, vec![e, plain], vec![]);
+    pick_only(&mut h, "Rated fox");
+    assert!(in_detail(&h, jn::RATING));
+    assert!(in_detail(&h, "Step 1: Worked"));
+    assert!(in_detail(&h, "Kiss cut: Too deep"));
+    assert!(in_detail(&h, "Note: clean edges"));
+    assert!(
+        detail_nodes(&h, jw::RATE).is_empty(),
+        "no Rate... once rated"
+    );
+    pick_only(&mut h, "Plain fox");
+    assert!(in_detail(&h, jw::NOT_RATED));
+    assert!(detail_nodes(&h, jw::RATE).is_empty());
+    detail_nodes(&h, jw::NOT_RATED)[0].hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(cutlog::CALIBRATION_NOT_RATED)
+            .next()
+            .is_some()
+    );
+}
+
+#[test]
+fn many_picks_show_no_detail() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    assert!(in_detail(&h, jn::NONE_PICKED));
+    pick_row(&mut h, "Fox", egui::Modifiers::NONE);
+    pick_row(&mut h, "Bee", egui::Modifiers::COMMAND);
+    pick_row(&mut h, "Owl", egui::Modifiers::COMMAND);
+    assert!(in_detail(&h, &jn::many_picked(3)));
+    assert!(detail_nodes(&h, jn::USE).is_empty());
+    assert!(detail_nodes(&h, jn::SHOW_FILE).is_empty());
+}
+
+// ---------------------------------------------------------------- Use these settings
+
+const VINYL: &str = "adhesive-vinyl-permanent";
+const PAPER: &str = "copy-paper";
+
+fn exec(s: &SharedSession, id: &str, params: serde_json::Value) -> serde_json::Value {
+    s.lock()
+        .unwrap()
+        .execute(id, params, flatcraft_engine::session::Origin::User)
+        .unwrap_or_else(|e| panic!("{id}: {e}"))
+}
+
+/// The open document's step `id` as `steps.list` gives it.
+fn step_row(s: &SharedSession, id: u64) -> serde_json::Value {
+    exec(s, "steps.list", serde_json::json!({}))["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id)
+        .cloned()
+        .unwrap()
+}
+
+/// A document with a square in step 1 and one in a second step; returns
+/// the second step's id.
+fn two_steps(s: &SharedSession) -> u64 {
+    common::import_square(s);
+    let two = exec(s, "steps.add", serde_json::json!({}))["id"]
+        .as_u64()
+        .unwrap();
+    let sq = common::import_square(s);
+    exec(
+        s,
+        "object.move",
+        serde_json::json!({ "ids": [sq], "x_mm": 120.0, "y_mm": 120.0 }),
+    );
+    exec(
+        s,
+        "object.set_step",
+        serde_json::json!({ "ids": [sq], "step": two }),
+    );
+    two
+}
+
+/// A two-step job: step 1 vinyl 3 / 15 / 1 pass, step 2 `second` 4 / 9 /
+/// 2 passes.
+fn two_step_job(two: u64, second: (&str, &str)) -> CutEntry {
+    let mut e = filed("use", "Two steps", None);
+    e.material_id = VINYL.into();
+    e.material = "Adhesive vinyl".into();
+    e.steps[0].material_id = VINYL.into();
+    e.steps[0].material = "Adhesive vinyl".into();
+    e.steps[0].speed = 3;
+    e.steps[0].force = 15;
+    let mut st = e.steps[0].clone();
+    st.name = "Step 2".into();
+    st.step_id = Some(two as u32);
+    st.material_id = second.0.into();
+    st.material = second.1.into();
+    st.speed = 4;
+    st.force = 9;
+    st.passes = 2;
+    e.steps.push(st);
+    e
+}
+
+/// A window on `s` with the journal reading `entries`, in Prepare.
+fn use_window(dir: &tempfile::TempDir, s: &SharedSession, entries: Vec<CutEntry>) -> AppHarness {
+    let start = Instant::now();
+    let mut h = common::harness_sized(dir, s.clone(), [1400.0, 900.0], 4, move |a| {
+        a.with_clock(move || start)
+    });
+    h.run_plan();
+    common::to_prepare(&mut h);
+    let log_ = Arc::new(Mutex::new(CutLog {
+        entries,
+        ..CutLog::default()
+    }));
+    shared_reader(&mut h, &log_);
+    open(&mut h);
+    h
+}
+
+#[test]
+fn use_these_settings_is_one_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let two = two_steps(&s);
+    exec(
+        &s,
+        "steps.set",
+        serde_json::json!({ "id": 1, "material_id": VINYL }),
+    );
+    exec(
+        &s,
+        "steps.set",
+        serde_json::json!({ "id": two, "material_id": PAPER }),
+    );
+    let e = two_step_job(two, (PAPER, "Copy paper"));
+    // The steps changed by hand after the job.
+    exec(&s, "steps.set", serde_json::json!({ "id": 1, "speed": 8 }));
+    exec(
+        &s,
+        "steps.set",
+        serde_json::json!({ "id": two, "force": 20 }),
+    );
+    let mut h = use_window(&dir, &s, vec![e]);
+    pick_only(&mut h, "Two steps");
+    assert!(!dimmed(&h, jn::USE));
+    assert!(detail_card(&mut h, jn::USE, jn::USE_CARD));
+    let undo = common::undo_len(&s);
+    detail_button(&h, jn::USE).click();
+    h.run_plan();
+    assert_eq!(common::undo_len(&s), undo + 1, "one undo step");
+    let one = step_row(&s, 1);
+    assert_eq!((&one["speed"], &one["force"]), (&3.into(), &15.into()));
+    let other = step_row(&s, two);
+    assert_eq!(
+        (&other["speed"], &other["force"], &other["passes"]),
+        (&4.into(), &9.into(), &2.into())
+    );
+    let toast = app(&h).ui.toasts.last().unwrap();
+    assert_eq!(toast.text, "Used the settings of Two steps.");
+    assert_eq!(toast.detail, None, "nothing left out");
+    exec(&s, "edit.undo", serde_json::json!({}));
+    assert_eq!(step_row(&s, 1)["speed"], 8, "the hand values again");
+    assert_eq!(step_row(&s, two)["force"], 20);
+}
+
+#[test]
+fn use_these_settings_names_what_it_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let two = two_steps(&s);
+    exec(
+        &s,
+        "steps.set",
+        serde_json::json!({ "id": 1, "material_id": VINYL }),
+    );
+    exec(
+        &s,
+        "steps.set",
+        serde_json::json!({ "id": two, "material_id": VINYL }),
+    );
+    let e = two_step_job(two, ("glitter-vinyl-gone", "Glitter vinyl"));
+    let mut h = use_window(&dir, &s, vec![e]);
+    pick_only(&mut h, "Two steps");
+    detail_button(&h, jn::USE).click();
+    h.run_plan();
+    let toast = app(&h).ui.toasts.last().unwrap();
+    assert_eq!(toast.text, "Used the settings of Two steps.");
+    assert_eq!(
+        toast.detail.as_deref(),
+        Some("Left out: material Glitter vinyl (not there any more).")
+    );
+    assert_eq!(step_row(&s, two)["force"], 9, "the rest applied");
+}
+
+#[test]
+fn a_new_material_with_a_value_left_out_says_where_values_come_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let two = two_steps(&s);
+    exec(
+        &s,
+        "steps.set",
+        serde_json::json!({ "id": 1, "material_id": VINYL }),
+    );
+    exec(
+        &s,
+        "steps.set",
+        serde_json::json!({ "id": two, "material_id": VINYL }),
+    );
+    // Step 2 goes to copy paper, and its force is out of range.
+    let mut e = two_step_job(two, (PAPER, "Copy paper"));
+    e.steps[1].force = 99;
+    let mut h = use_window(&dir, &s, vec![e]);
+    pick_only(&mut h, "Two steps");
+    detail_button(&h, jn::USE).click();
+    h.run_plan();
+    let toast = app(&h).ui.toasts.last().unwrap();
+    let detail = toast.detail.clone().unwrap();
+    assert!(
+        detail.starts_with("Left out: force 99 on step Step 2"),
+        "{detail}"
+    );
+    assert!(
+        detail.ends_with(&format!(". {}", jn::NEW_MATERIAL_VALUES)),
+        "{detail}"
+    );
+    // No new material: the sentence stays away.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let two = two_steps(&s);
+    exec(
+        &s,
+        "steps.set",
+        serde_json::json!({ "id": 1, "material_id": VINYL }),
+    );
+    exec(
+        &s,
+        "steps.set",
+        serde_json::json!({ "id": two, "material_id": PAPER }),
+    );
+    let mut e = two_step_job(two, (PAPER, "Copy paper"));
+    e.steps[1].force = 99;
+    let mut h = use_window(&dir, &s, vec![e]);
+    pick_only(&mut h, "Two steps");
+    detail_button(&h, jn::USE).click();
+    h.run_plan();
+    let detail = app(&h).ui.toasts.last().unwrap().detail.clone().unwrap();
+    assert!(!detail.contains(jn::NEW_MATERIAL_VALUES), "{detail}");
+}
+
+#[test]
+fn use_these_settings_is_dimmed_without_a_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, vec![filed("f", "Fox", None)], vec![]);
+    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Home);
+    pick_only(&mut h, "Fox");
+    assert!(dimmed(&h, jn::USE));
+    assert!(detail_card(&mut h, jn::USE, jn::NO_DOC));
+}
+
+#[test]
+fn use_these_settings_is_dimmed_when_the_steps_differ() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    common::import_square(&s);
+    let e = two_step_job(2, (PAPER, "Copy paper"));
+    let mut h = use_window(&dir, &s, vec![e]);
+    pick_only(&mut h, "Two steps");
+    assert!(dimmed(&h, jn::USE));
+    assert!(detail_card(
+        &mut h,
+        jn::USE,
+        "This job had 2 steps and the open document has 1, so FlatCraft cannot tell which settings go where."
+    ));
+    // A second step makes it fit, without picking again.
+    let two = exec(&s, "steps.add", serde_json::json!({}))["id"]
+        .as_u64()
+        .unwrap();
+    let sq = common::import_square(&s);
+    exec(
+        &s,
+        "object.move",
+        serde_json::json!({ "ids": [sq], "x_mm": 120.0, "y_mm": 120.0 }),
+    );
+    exec(
+        &s,
+        "object.set_step",
+        serde_json::json!({ "ids": [sq], "step": two }),
+    );
+    h.run_plan();
+    assert!(!dimmed(&h, jn::USE));
+}
+
+#[test]
+fn the_detail_buttons_take_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Fox.flatcraft");
+    std::fs::write(&path, b"zip").unwrap();
+    let s = session(&dir);
+    common::import_square(&s);
+    let mut h = use_window(&dir, &s, vec![filed("f", "Fox", Some(&path))]);
+    pick_only(&mut h, "Fox");
+    h.hover_at(egui::pos2(1.0, 1.0));
+    node(&h, Role::TextInput, jn::SEARCH_NAME).click();
+    h.run_plan();
+    let names = [jn::SHOW_FILE, jn::OPEN_FILE, jw::RATE, jn::USE];
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..40 {
+        let rect = app(&h).ui.journal.detail.unwrap();
+        for n in names {
+            if h.query_all_by_role_and_label(Role::Button, n)
+                .any(|x| rect.contains(x.rect().center()) && x.accesskit_node().is_focused())
+            {
+                seen.insert(n);
+            }
+        }
+        h.key_press(egui::Key::Tab);
+        h.run_plan();
+    }
+    for name in names {
+        assert!(seen.contains(name), "{name}: {seen:?}");
+    }
+}
+
+#[test]
+fn a_new_blade_on_an_archived_ladder_marks_its_machine() {
+    use flatcraft_materials::record::CutResult;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = window(&dir);
+    let machine = s.lock().unwrap().machines.list[0].id.clone();
+    let mut e = bladed(entry("lad", "Ladder", "2026-12-10T10:00:00Z"));
+    e.machine_id = Some(machine.clone());
+    let ladder = flatcraft_core::test_pattern::Ladder {
+        start_force: 6,
+        step: 2,
+        count: 2,
+    };
+    let first = e.steps[0].clone();
+    e.steps = ladder
+        .forces()
+        .into_iter()
+        .map(|f| {
+            let mut st = first.clone();
+            st.force = f;
+            st.ladder = Some(ladder);
+            st
+        })
+        .collect();
+    archive(&dir, 2025, std::slice::from_ref(&e));
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(
+        &ctx,
+        vec![Action::RecordOutcome {
+            entry: e.id.clone(),
+            blocks: Vec::new(),
+            ladders: vec![(0, vec![(6, Some(CutResult::Worked)), (8, None)])],
+            note: String::new(),
+            new_blade: true,
+            loaded: Some(Box::new(e.clone())),
+        }],
+    );
+    assert!(
+        !app(&h).ui.toasts.iter().any(|t| t.text.contains("not")),
+        "{:?}",
+        app(&h).ui.toasts
+    );
+    let marked = flatcraft_engine::machines::Machines::load(dir.path())
+        .get(&machine)
+        .and_then(|m| m.new_blade_at.clone());
+    assert!(marked.is_some(), "the archived job's machine got its mark");
 }
