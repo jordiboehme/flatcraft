@@ -118,6 +118,10 @@ impl Names {
             names
                 .preset_markers
                 .push((p.name.clone(), format!("own preset {n}")));
+            names.preset_markers.push((
+                format!("Simulator ({})", p.name),
+                format!("Simulator (own preset {n})"),
+            ));
         }
         for (i, c) in machines.iter().enumerate() {
             let m = &c.machine;
@@ -192,6 +196,37 @@ impl Names {
             .unwrap_or_else(|| REMOVED_MACHINE.to_string())
     }
 
+    /// The label of the machine `id` that was called `name` then: a
+    /// machine of the list by its label; a simulator (`simulator:<preset
+    /// id>`, never in the list) by its name, "Simulator (own preset <n>)"
+    /// for an own preset's; else [`REMOVED_MACHINE`].
+    pub fn machine_of(&mut self, id: &MachineId, name: &str) -> String {
+        if let Some(label) = self.machines.get(id) {
+            return label.clone();
+        }
+        match id.0.strip_prefix("simulator:") {
+            Some(base) if self.is_own_preset_id(base) => {
+                let n = self.own_preset(base, "");
+                format!("Simulator (own preset {n})")
+            }
+            Some(_) => name.to_string(),
+            None => REMOVED_MACHINE.to_string(),
+        }
+    }
+
+    /// A preset id as the report writes it: an own one (or one that was
+    /// deleted) as "own-preset-<n>", its simulator as
+    /// "simulator:own-preset-<n>", a system one as it is.
+    pub fn preset_id(&mut self, id: &str) -> String {
+        if !self.is_own_preset_id(id) {
+            return id.to_string();
+        }
+        match id.strip_prefix("simulator:") {
+            Some(base) => format!("simulator:own-preset-{}", self.own_preset(base, "")),
+            None => format!("own-preset-{}", self.own_preset(id, "")),
+        }
+    }
+
     /// True if `id` (a simulator id counts as its plotter's) is no system
     /// preset: an own one, or one that was deleted.
     fn is_own_preset_id(&self, id: &str) -> bool {
@@ -231,8 +266,7 @@ fn kind_word(kind: MachineKind) -> &'static str {
 /// profile_id, preset, modified_fields, serial, blade, new_blade_at,
 /// folder, marks, current}`.
 pub(crate) fn machine(
-    names: &Names,
-    i: usize,
+    names: &mut Names,
     c: &MachineCopy,
     focus: Option<&MachineId>,
     serials: bool,
@@ -240,31 +274,24 @@ pub(crate) fn machine(
     let m = &c.machine;
     let name = names.machine(&m.id);
     let preset_name = c.preset.as_ref().map(|p| p.name.as_str());
-    let own_n = c
-        .preset
-        .as_ref()
-        .filter(|_| c.own_preset)
-        .and_then(|p| names.presets.iter().position(|x| *x == p.id))
-        .map(|i| i + 1);
+    let profile_id = names.preset_id(&m.profile_id);
+    let own = profile_id != m.profile_id;
     let preset = c.preset.as_ref().map(|p| {
         let mut v = without(serde_json::to_value(p).unwrap_or(Value::Null), &["notes"]);
-        if let (Some(n), Some(map)) = (own_n, v.as_object_mut()) {
-            map.insert("id".into(), json!(format!("own-preset-{n}")));
+        if let (true, Some(map)) = (own, v.as_object_mut()) {
+            let n = profile_id.trim_start_matches("own-preset-");
+            map.insert("id".into(), json!(profile_id));
             map.insert("name".into(), json!(format!("own preset {n}")));
         }
         v
     });
-    let profile_id = match own_n {
-        Some(n) => format!("own-preset-{n}"),
-        None => m.profile_id.clone(),
-    };
     let folder = match &m.save_to {
         Some(SaveTo::Remember(Some(p))) => json!(p.to_string_lossy()),
         Some(SaveTo::Ask) => json!("(asks at every send)"),
         Some(SaveTo::Remember(None)) | None => Value::Null,
     };
     json!({
-        "label": format!("machine {}", i + 1),
+        "label": name,
         "id": m.id.0,
         "kind": c.preset.as_ref().map(|p| kind_word(machines::kind(p))),
         "name": name,
@@ -299,11 +326,14 @@ pub(crate) fn material(names: &mut Names, mut v: Value) -> Value {
 }
 
 /// The jobs, each with its machine's label.
-pub(crate) fn jobs(names: &Names, jobs: &[JobView]) -> Vec<Value> {
+pub(crate) fn jobs(names: &mut Names, jobs: &[JobView]) -> Vec<Value> {
     jobs.iter()
         .map(|j| {
             let mut v = serde_json::to_value(j).unwrap_or(Value::Null);
-            v["machine_name"] = json!(names.machine(&j.machine));
+            v["machine_name"] = json!(names.machine_of(&j.machine, &j.machine_name));
+            if j.machine.0.starts_with("simulator:") {
+                v["machine"] = json!(names.preset_id(&j.machine.0));
+            }
             v
         })
         .collect()
@@ -312,12 +342,12 @@ pub(crate) fn jobs(names: &Names, jobs: &[JobView]) -> Vec<Value> {
 /// The session log rows with each marker's machine as its label, an own
 /// preset's plotter text as its placeholder, and the serial only when
 /// asked for.
-pub(crate) fn markers_rewritten(names: &Names, rows: &[LogRow], serials: bool) -> Vec<LogRow> {
+pub(crate) fn markers_rewritten(names: &mut Names, rows: &[LogRow], serials: bool) -> Vec<LogRow> {
     rows.iter()
         .map(|row| match row {
             LogRow::Marker(m) => {
                 let mut m = m.clone();
-                m.machine = names.machine(&m.machine_id);
+                m.machine = names.machine_of(&m.machine_id, &m.machine);
                 m.plotter = names.marker_plotter(&m.plotter);
                 if !serials {
                     m.serial = None;
@@ -358,7 +388,12 @@ pub(crate) fn note_cut_entry(names: &mut Names, e: &CutEntry) {
 pub(crate) fn cut_entry(names: &mut Names, e: &CutEntry) -> Value {
     let mut v = serde_json::to_value(e).unwrap_or(Value::Null);
     let machine = match (&e.machine_id, &e.machine) {
-        (Some(id), _) => Some(names.machine(id)),
+        (Some(id), name) => {
+            if id.0.starts_with("simulator:") {
+                v["machine_id"] = json!(names.preset_id(&id.0));
+            }
+            Some(names.machine_of(id, name.as_deref().unwrap_or_default()))
+        }
         (None, Some(name)) => Some(
             names
                 .machine_names

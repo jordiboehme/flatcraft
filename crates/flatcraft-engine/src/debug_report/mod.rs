@@ -67,6 +67,10 @@ pub const REPORT_VERSION: u32 = 1;
 /// Which USB devices the report lists.
 pub const USB_SCOPE: &str = "Silhouette vendor ids only";
 
+/// The note of a report whose design file holds pictures: text files are
+/// cleaned like every other entry, pictures are not.
+pub const DESIGN_PICTURES_NOTE: &str = "Pictures inside design.flatcraft are kept as they are. Only its text files were cleaned of your home folder and names.";
+
 /// What `report.json` calls itself.
 pub const FORMAT: &str = "flatcraft-debug-report";
 
@@ -322,7 +326,7 @@ impl Snapshot {
             .collect();
 
         // The byte log, its markers rewritten.
-        let rows = collect::markers_rewritten(&names, &self.rows, serials);
+        let rows = collect::markers_rewritten(&mut names, &self.rows, serials);
         if rows.is_empty() {
             notes.push("The byte log is empty: nothing went to a plotter in this session.".into());
         }
@@ -360,7 +364,12 @@ impl Snapshot {
 
         let design = match self.design {
             Some(Ok(bytes)) => match redacted_design(&names.redactor, &bytes) {
-                Ok(b) => Some(b),
+                Ok((b, pictures)) => {
+                    if pictures {
+                        notes.push(DESIGN_PICTURES_NOTE.into());
+                    }
+                    Some(b)
+                }
                 Err(e) => {
                     notes.push(format!("The design file could not be added: {e}"));
                     None
@@ -383,9 +392,13 @@ impl Snapshot {
         let machines: Vec<Value> = self
             .machines
             .iter()
-            .enumerate()
-            .map(|(i, c)| collect::machine(&names, i, c, self.focus.as_ref(), serials))
+            .map(|c| collect::machine(&mut names, c, self.focus.as_ref(), serials))
             .collect();
+        let jobs = collect::jobs(&mut names, &self.jobs);
+        let mut document = self.document;
+        if let Some(id) = document["plotter_id"].as_str().map(str::to_string) {
+            document["plotter_id"] = json!(names.preset_id(&id));
+        }
         let focus = self
             .focus
             .as_ref()
@@ -434,7 +447,7 @@ impl Snapshot {
                 "design": files.iter().any(|(n, _)| n == "design.flatcraft"),
                 "home": "~",
             },
-            "document": self.document,
+            "document": document,
             "machine": focus,
             "machines": machines,
             "materials": materials,
@@ -443,7 +456,7 @@ impl Snapshot {
                 "devices": usb_devices,
                 "error": usb_error,
             },
-            "jobs": collect::jobs(&names, &self.jobs),
+            "jobs": jobs,
             "status_timeline": timeline,
             "cut_log": { "entries": log.entries.len(), "tail_entries": tail.len() },
             "files": file_names,
@@ -454,11 +467,56 @@ impl Snapshot {
     }
 }
 
-/// `bytes` (a project file) with its `project.json` redacted.
-fn redacted_design(r: &Redactor, bytes: &[u8]) -> Result<Vec<u8>, String> {
+/// `bytes` (a project file) with its `project.json` and its text sources
+/// (valid UTF-8: SVG, DXF, plain text) redacted. A changed source gets the
+/// name of its new sha256, and `project.json` follows, so the file still
+/// opens. Pictures stay as they are: the flag says whether there are any.
+fn redacted_design(r: &Redactor, bytes: &[u8]) -> Result<(Vec<u8>, bool), String> {
+    use sha2::Digest;
     let mut a = flatcraft_core::project::Archive::from_bytes(bytes).map_err(|e| e.to_string())?;
+    let mut pictures = false;
+    let mut renamed: Vec<(String, String)> = Vec::new();
+    let mut sources = std::collections::BTreeMap::new();
+    for (name, data) in std::mem::take(&mut a.sources) {
+        let Ok(text) = std::str::from_utf8(&data) else {
+            pictures = true;
+            sources.insert(name, data);
+            continue;
+        };
+        let clean = r.text(text);
+        if clean == text {
+            sources.insert(name, data);
+            continue;
+        }
+        let sha: String = sha2::Sha256::digest(clean.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        // `sources/<sha256>.<ext>`: the folder and extension stay.
+        let dir = name.rsplit_once('/').map_or("", |(d, _)| d);
+        let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
+        let new = format!("{dir}/{sha}.{ext}");
+        renamed.push((name, new.clone()));
+        sources.insert(new, Arc::from(clean.into_bytes()));
+    }
+    a.sources = sources;
+    rename_strings(&mut a.project, &renamed);
     r.value(&mut a.project);
-    a.to_bytes().map_err(|e| e.to_string())
+    Ok((a.to_bytes().map_err(|e| e.to_string())?, pictures))
+}
+
+/// Every string of `v` that equals an old name becomes its new name.
+fn rename_strings(v: &mut Value, renamed: &[(String, String)]) {
+    match v {
+        Value::String(s) => {
+            if let Some((_, new)) = renamed.iter().find(|(old, _)| old == s) {
+                *s = new.clone();
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|i| rename_strings(i, renamed)),
+        Value::Object(map) => map.values_mut().for_each(|i| rename_strings(i, renamed)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
 }
 
 impl Report {

@@ -11,8 +11,10 @@ use flatcraft_device::link::fake::{FakeEvent, FakeFinder};
 use flatcraft_device::link::{Finder, Found, LinkError, UsbStrings};
 use flatcraft_engine::cutlog;
 use flatcraft_engine::debug_export::{self, ExportFormat as LogFormat, ExportOptions, ExportRow};
-use flatcraft_engine::debug_report::{Redactor, Report, ReportOptions, SERIAL_MARK, Snapshot};
-use flatcraft_engine::jobs::log::LogRow;
+use flatcraft_engine::debug_report::{
+    DESIGN_PICTURES_NOTE, Redactor, Report, ReportOptions, SERIAL_MARK, Snapshot,
+};
+use flatcraft_engine::jobs::log::{JobMarker, LogRow, MarkerEdge};
 use flatcraft_engine::jobs::{JobId, JobPhase, JobState};
 use flatcraft_engine::machines::{MachineId, Machines, SaveTo};
 use flatcraft_engine::materials::NewMaterial;
@@ -30,6 +32,15 @@ const USER: &str = "jordi-test-name";
 const ESC_ENQ: &[u8] = &[0x1b, 0x05];
 
 const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="30" height="30"/></svg>"#;
+
+/// An SVG as Inkscape saves it: absolute paths in the home in an export
+/// file name and in a `file:///` link.
+fn inkscape_svg(home: &Path) -> String {
+    let home = home.display();
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="100mm" height="100mm" viewBox="0 0 100 100" inkscape:export-filename="{home}/Exports/star.png"><a xlink:href="file://{home}/Art/photo.png"><rect x="20" y="20" width="30" height="30"/></a></svg>"#
+    )
+}
 
 fn plotter() -> Found {
     Found {
@@ -735,11 +746,12 @@ fn file_output_folder(s: &mut Session, config: &Path, folder: PathBuf) {
 fn no_personal_text_reaches_any_entry() {
     let mut r = usb_rig(SERIAL);
     garage_cameo(&mut r);
-    // A linked file in the home and a project saved there.
+    // A linked file in the home, as Inkscape saves it, and a project
+    // saved there.
     let art = r.h.home.join("Art");
     std::fs::create_dir_all(&art).unwrap();
     let star = art.join("star.svg");
-    std::fs::write(&star, SQUARE).unwrap();
+    std::fs::write(&star, inkscape_svg(&r.h.home)).unwrap();
     run(&mut r.s, "object.import", json!({ "path": star }));
     let projects = r.h.home.join("Projects");
     std::fs::create_dir_all(&projects).unwrap();
@@ -795,6 +807,11 @@ fn no_personal_text_reaches_any_entry() {
         }
         let all = all_texts(&zip);
         let any = |s: &str| all.iter().any(|(_, t)| t.contains(s));
+        if opts.include_design {
+            assert!(any("~/Exports/star.png"), "the export file name as ~");
+            assert!(any("file://~/Art/photo.png"), "the file link as ~");
+            design_opens_with_matching_hashes(&zip);
+        }
         assert!(any("~/Projects/Badge.flatcraft"));
         assert!(any("~/held.lock"), "the error text keeps its path as ~");
     }
@@ -804,4 +821,183 @@ fn no_personal_text_reaches_any_entry() {
         assert_nowhere(&zip, needle);
     }
     assert!(entry(&zip, "report.json").unwrap().contains(SERIAL));
+}
+
+/// The `design.flatcraft` entry opens as a project: every source is there
+/// under the sha256 its name claims.
+fn design_opens_with_matching_hashes(zip: &[u8]) {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut z.by_name("design.flatcraft").unwrap(), &mut bytes).unwrap();
+    let a = flatcraft_core::project::Archive::from_bytes(&bytes).unwrap();
+    for (name, b) in &a.sources {
+        use sha2::Digest;
+        let sha: String = sha2::Sha256::digest(b.as_ref())
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect();
+        assert!(name.contains(&sha), "{name} holds other bytes");
+    }
+    flatcraft_core::project::load_report_bytes(&bytes).unwrap();
+}
+
+/// A 40 x 40 px PNG with a black square: a picture source.
+fn png() -> Vec<u8> {
+    let img = image::GrayImage::from_fn(40, 40, |x, y| {
+        let inside = (10..30).contains(&x) && (10..30).contains(&y);
+        image::Luma([if inside { 0 } else { 255 }])
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+#[test]
+fn text_sources_are_cleaned_and_pictures_are_kept_with_a_note() {
+    let mut r = usb_rig(SERIAL);
+    let art = r.h.home.join("Art");
+    std::fs::create_dir_all(&art).unwrap();
+    let star = art.join("star.svg");
+    std::fs::write(&star, inkscape_svg(&r.h.home)).unwrap();
+    run(&mut r.s, "object.import", json!({ "path": star }));
+    let design = ReportOptions {
+        include_design: true,
+        ..ReportOptions::default()
+    };
+    let zip = report(&r.s, design).to_zip().unwrap();
+    assert_nowhere(&zip, USER);
+    design_opens_with_matching_hashes(&zip);
+    assert!(!notes(&report_json(&zip)).contains("Pictures"));
+
+    let photo = art.join("photo.png");
+    std::fs::write(&photo, png()).unwrap();
+    run(&mut r.s, "object.import", json!({ "path": photo }));
+    let zip = report(&r.s, design).to_zip().unwrap();
+    design_opens_with_matching_hashes(&zip);
+    let n = notes(&report_json(&zip));
+    assert!(n.contains(DESIGN_PICTURES_NOTE), "{n}");
+}
+
+#[test]
+fn machine_labels_are_the_names_markers_jobs_and_the_cut_log_use() {
+    let r = usb_rig(SERIAL);
+    let zip = report(&r.s, ReportOptions::default()).to_zip().unwrap();
+    let j = report_json(&zip);
+    let labels: Vec<&str> = j["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["File Output", "machine 2"]);
+    for m in j["machines"].as_array().unwrap() {
+        assert_eq!(m["label"], m["name"]);
+    }
+    let start = start_marker(&entry(&zip, "bytelog.jsonl").unwrap());
+    assert_eq!(start["machine"], json!(labels[1]));
+    assert_eq!(j["jobs"][0]["machine_name"], json!(labels[1]));
+    let tail = entry(&zip, "cutlog-tail.jsonl").unwrap();
+    let line: Value = serde_json::from_str(tail.lines().next().unwrap()).unwrap();
+    assert_eq!(line["machine"], json!(labels[1]));
+}
+
+/// A session with an own preset "Rx" (id "rx", no maker or model, so a
+/// marker names it by its name), a machine "Studio X" on it, and a send
+/// to its simulator.
+fn rx_rig() -> (Home, Session) {
+    let h = home();
+    let plotters = h.config.join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("rx.toml"),
+        "id = \"rx\"\nname = \"Rx\"\ninherits = \"silhouette-cameo-2\"\nvendor = \"\"\nmodel = \"\"\n",
+    )
+    .unwrap();
+    let mut m = Machines::seeded(Some(h.out.clone()));
+    let studio = m.add(&info("rx", "Rx"), false);
+    m.rename(&studio, "Studio X").unwrap();
+    m.save(&h.config).unwrap();
+    let profiles = ProfileStore::load(&h.config).unwrap();
+    let mut s = Session::with_finder(
+        profiles,
+        Preferences::default(),
+        true,
+        h.config.clone(),
+        Arc::new(FakeFinder::new(vec![])) as Arc<dyn Finder>,
+    );
+    s.home_dir = Some(h.home.clone());
+    run(
+        &mut s,
+        "object.import_svg",
+        json!({ "svg": SQUARE, "name": "square" }),
+    );
+    run(&mut s, "job.set_plotter", json!({ "id": "simulator:rx" }));
+    let sent = run(&mut s, "job.send", json!({}));
+    if let Some(id) = sent["job_id"].as_u64() {
+        s.jobs.wait_finished(JobId(id)).unwrap();
+    }
+    (h, s)
+}
+
+#[test]
+fn short_own_presets_and_their_simulator_become_placeholders() {
+    let (_h, s) = rx_rig();
+    let zip = report(&s, ReportOptions::default()).to_zip().unwrap();
+    let j = report_json(&zip);
+    assert_eq!(j["document"]["plotter_id"], json!("simulator:own-preset-1"));
+    let studio = &j["machines"][1];
+    assert_eq!(studio["profile_id"], json!("own-preset-1"));
+    assert_eq!(studio["preset"]["name"], json!("own preset 1"));
+    let job = &j["jobs"][0];
+    assert_eq!(job["machine"], json!("simulator:own-preset-1"), "{job}");
+    assert_eq!(job["machine_name"], json!("Simulator (own preset 1)"));
+    // A simulator run writes no markers; one put in by hand, as a
+    // simulator of an own preset would name itself, and one of the own
+    // machine on the preset with no maker or model.
+    let marker = |machine_id: &str, machine: &str, plotter: &str| {
+        LogRow::Marker(JobMarker {
+            edge: MarkerEdge::Start,
+            at: "2026-12-18T10:00:00Z".into(),
+            job: JobId(77),
+            name: "badge".into(),
+            step: None,
+            machine: machine.into(),
+            machine_id: MachineId(machine_id.into()),
+            plotter: plotter.into(),
+            serial: None,
+        })
+    };
+    s.jobs
+        .push_log_row(marker("simulator:rx", "Simulator (Rx)", "Simulator (Rx)"));
+    let studio_id = s.machines.list[1].id.0.clone();
+    s.jobs.push_log_row(marker(&studio_id, "Studio X", "Rx"));
+    let zip = report(&s, ReportOptions::default()).to_zip().unwrap();
+    let markers: Vec<Value> = entry(&zip, "bytelog.jsonl")
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["marker"] == json!("start"))
+        .collect();
+    assert_eq!(markers[0]["machine"], json!("Simulator (own preset 1)"));
+    assert_eq!(markers[0]["plotter"], json!("Simulator (own preset 1)"));
+    assert_eq!(markers[1]["machine"], json!("machine 2"));
+    assert_eq!(markers[1]["plotter"], json!("own preset 1"));
+    for (name, text) in all_texts(&zip) {
+        for leak in ["\"Rx\"", "(Rx)", "simulator:rx", "\"rx\"", "on Rx"] {
+            assert!(!text.contains(leak), "{name} holds {leak}: {text}");
+        }
+    }
+}
+
+#[test]
+fn material_notes_are_left_out() {
+    let mut r = usb_rig(SERIAL);
+    let id = r.s.doc().document.job.primary().material_id.clone();
+    r.s.set_notes(&id, "Behind the red door").unwrap();
+    let zip = report(&r.s, ReportOptions::default()).to_zip().unwrap();
+    assert_nowhere(&zip, "Behind the red door");
+    let j = report_json(&zip);
+    let material = &j["materials"][0]["material"];
+    assert_eq!(material["id"], json!(id));
+    assert!(material.get("notes").is_none(), "{material}");
 }
