@@ -2340,6 +2340,117 @@ fn the_job_shows_sending_then_cutting_then_paused_on_the_plotter() {
 }
 
 #[test]
+fn watch_rows_reach_the_session_log_while_the_plotter_cuts() {
+    use flatcraft_device::bytelog::Dir;
+    use flatcraft_engine::jobs::log::{LogRow, MarkerEdge, MarkerEnd};
+    let mut r = rig_with(Setup {
+        plotters: vec![(
+            plotter(PORT, Some(SERIAL)),
+            ["0", "1", "1", "0"].map(FakeEvent::status).to_vec(),
+        )],
+        ..Setup::default()
+    });
+    r.s.set_usb_sleep(Arc::new(|_| {}));
+    let (inside, go) = hold_writes(&r);
+    let id = r.send(Origin::User);
+    r.waiting(id);
+    r.s.jobs.start(id, Origin::User, false).unwrap();
+    // The pre-send question, the job write, two questions after H ("1",
+    // "1"), and the third one is held.
+    assert_eq!(inside.recv().unwrap(), ESC_ENQ);
+    go.send(()).unwrap();
+    assert_ne!(inside.recv().unwrap(), ESC_ENQ);
+    go.send(()).unwrap();
+    for _ in 0..2 {
+        assert_eq!(inside.recv().unwrap(), ESC_ENQ);
+        go.send(()).unwrap();
+    }
+    assert_eq!(inside.recv().unwrap(), ESC_ENQ);
+    assert_eq!(running(&r, id).0, JobPhase::Cutting);
+    let job_bytes = r.frozen_bytes(id);
+    let rows: Vec<LogRow> =
+        r.s.jobs
+            .with_log(|l| l.rows().map(|(_, row)| row.clone()).collect());
+    let LogRow::Marker(start) = &rows[0] else {
+        panic!("no start marker first: {:?}", rows.first());
+    };
+    assert_eq!((start.job, start.edge), (id, MarkerEdge::Start));
+    let mut sent = Vec::new();
+    let mut after_job = Vec::new();
+    for row in &rows[1..] {
+        let LogRow::Bytes { job, entry, .. } = row else {
+            panic!("a marker while the plotter cuts: {row:?}");
+        };
+        assert_eq!(*job, Some(id));
+        if contains(&sent, &job_bytes) {
+            after_job.push((entry.dir, entry.bytes.clone()));
+        } else if entry.dir == Dir::Out {
+            sent.extend_from_slice(&entry.bytes);
+        }
+    }
+    assert!(contains(&sent, &job_bytes), "the job bytes are in the log");
+    let questions = after_job
+        .windows(2)
+        .filter(|w| w[0] == (Dir::Out, ESC_ENQ.to_vec()) && w[1].0 == Dir::In)
+        .count();
+    assert!(questions >= 2, "{after_job:?}");
+    drop(go);
+    assert_eq!(r.s.jobs.wait_finished(id).unwrap().state, JobState::Done);
+    let last =
+        r.s.jobs
+            .with_log(|l| l.rows().last().map(|(_, row)| row.clone()));
+    let Some(LogRow::Marker(end)) = last else {
+        panic!("no end marker last: {last:?}");
+    };
+    assert_eq!((end.job, end.edge), (id, MarkerEdge::End(MarkerEnd::Done)));
+    // Every byte row once: each write to the plotter and each of its four
+    // answers.
+    let entries: Vec<_> = r.s.jobs.with_log(|l| l.byte_entries().cloned().collect());
+    let outs: Vec<Vec<u8>> = entries
+        .iter()
+        .filter(|e| e.dir == Dir::Out)
+        .map(|e| e.bytes.clone())
+        .collect();
+    assert_eq!(outs, r.finder.log(PORT).unwrap().writes());
+    assert_eq!(entries.iter().filter(|e| e.dir == Dir::In).count(), 4);
+}
+
+#[test]
+fn the_start_marker_names_the_plotter_serial() {
+    use flatcraft_device::bytelog::{Dir, PROVISIONAL_IN_EP, PROVISIONAL_OUT_EP};
+    use flatcraft_engine::jobs::log::{LogRow, MarkerEdge};
+    let mut r = rig();
+    let id = r.send(Origin::User);
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+    let rows: Vec<LogRow> =
+        r.s.jobs
+            .with_log(|l| l.rows().map(|(_, row)| row.clone()).collect());
+    let LogRow::Marker(start) = &rows[0] else {
+        panic!("no start marker first: {:?}", rows.first());
+    };
+    assert_eq!(start.edge, MarkerEdge::Start);
+    assert_eq!(start.serial, Some(SERIAL.into()));
+    assert_eq!(start.machine, "Cameo");
+    assert_eq!(start.machine_id, r.machine);
+    // The preset's model (its name only when it has none).
+    assert_eq!(start.plotter, "Cameo 2");
+    // The fake bus has no descriptor of its own: the log's endpoints are
+    // the Cameo 2 ones the byte log writes.
+    let mut eps = std::collections::BTreeSet::new();
+    for row in &rows {
+        if let LogRow::Bytes { ep, entry, .. } = row {
+            let want = match entry.dir {
+                Dir::Out => PROVISIONAL_OUT_EP,
+                Dir::In => PROVISIONAL_IN_EP,
+            };
+            assert_eq!(*ep, want);
+            eps.insert(*ep);
+        }
+    }
+    assert_eq!(eps.len(), 2, "out and in rows differ");
+}
+
+#[test]
 fn the_cutting_estimate_counts_down_and_then_says_soon() {
     let mut r = rig_with(Setup {
         plotters: vec![(

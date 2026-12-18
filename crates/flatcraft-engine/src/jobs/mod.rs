@@ -4,6 +4,7 @@
 
 pub mod check;
 pub mod freeze;
+pub mod log;
 pub mod runner;
 pub mod send;
 pub mod state;

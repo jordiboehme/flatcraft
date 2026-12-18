@@ -1585,6 +1585,7 @@ dependencies = [
  "flate2",
  "i_overlay",
  "image",
+ "jiff",
  "kurbo",
  "pdf-writer",
  "proptest",

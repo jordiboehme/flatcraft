@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Instant;
 
-use flatcraft_device::bytelog::ByteLog;
+use flatcraft_device::bytelog::{ByteLog, Dir, LogEntry, PROVISIONAL_IN_EP, PROVISIONAL_OUT_EP};
 use flatcraft_device::driver::EndWatch;
 use flatcraft_device::{
     Checkpoint, FileTransport, PlotterProfile, RunControl, TestTransport, Transport,
@@ -21,6 +21,7 @@ use flatcraft_device::{
 };
 
 use super::check;
+use super::log::{JobMarker, LogRow, MarkerEdge, MarkerEnd, SessionLog};
 use super::state::{
     CheckReason, FrozenJob, JobId, JobPhase, JobState, JobView, Payload, Setup, StepState,
 };
@@ -360,8 +361,10 @@ pub struct JobRunner {
     folder_hook: Mutex<Option<FolderHook>>,
     /// Where the cut log and the machines are; `None`: neither is written.
     config_dir: Option<PathBuf>,
-    /// The bytes the steps sent.
-    byte_log: Mutex<ByteLog>,
+    /// The session log: the bytes the steps sent and read, with a marker
+    /// where each job starts and ends. Shared with the sink of each step's
+    /// byte log, which adds rows while the transport runs. Memory only.
+    byte_log: Arc<Mutex<SessionLog>>,
     /// The clock of the time left ([`JobRunner::set_clock`]).
     clock: Mutex<Clock>,
     me: Weak<JobRunner>,
@@ -490,7 +493,7 @@ impl JobRunner {
             pick_hook: Mutex::default(),
             folder_hook: Mutex::default(),
             config_dir,
-            byte_log: Mutex::default(),
+            byte_log: Arc::default(),
             clock: Mutex::new(Arc::new(Instant::now)),
             me: me.clone(),
         })
@@ -1239,26 +1242,46 @@ impl JobRunner {
         self.changed();
     }
 
-    /// The bytes the steps of this runner sent.
+    /// A copy of the bytes the steps of this runner sent and read, without
+    /// the markers.
     pub fn byte_log(&self) -> ByteLog {
-        self.byte_log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        let mut copy = ByteLog::new();
+        self.with_log(|log| {
+            for entry in log.byte_entries() {
+                copy.push_entry(entry.clone());
+            }
+        });
+        copy
     }
 
-    /// Runs `f` on the bytes the steps sent, without a copy.
-    pub fn with_byte_log<R>(&self, f: impl FnOnce(&ByteLog) -> R) -> R {
+    /// Runs `f` on the session log, without a copy.
+    pub fn with_log<R>(&self, f: impl FnOnce(&SessionLog) -> R) -> R {
         f(&self.byte_log.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// Adds an entry to the byte log, as a transport does (tests).
+    /// Adds an entry to the byte log without a job, as a transport does
+    /// (tests).
     #[doc(hidden)]
-    pub fn push_byte_log_entry(&self, entry: flatcraft_device::bytelog::LogEntry) {
+    pub fn push_byte_log_entry(&self, entry: LogEntry) {
+        let ep = match entry.dir {
+            Dir::Out => PROVISIONAL_OUT_EP,
+            Dir::In => PROVISIONAL_IN_EP,
+        };
+        self.push_log_row(LogRow::Bytes {
+            job: None,
+            ep,
+            entry,
+        });
+    }
+
+    /// Adds any row to the session log: a marker, or bytes tagged with a
+    /// job (tests).
+    #[doc(hidden)]
+    pub fn push_log_row(&self, row: LogRow) {
         self.byte_log
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push_entry(entry);
+            .push(row);
     }
 
     /// The worker of `machine`: runs its jobs in order until none is left.
@@ -1451,6 +1474,8 @@ impl JobRunner {
         let machine = self.machine(&job.machine);
         let mut end = JobEnd::Done;
         let mut ran = false;
+        // The step the job ran last (0-based), for its end marker.
+        let mut last = 0;
         // The connection to a USB plotter, held across the job's steps. On
         // every way out of here (an early return too) it is closed, and
         // then the job no longer counts as sending.
@@ -1542,6 +1567,7 @@ impl JobRunner {
                 }
                 self.changed();
                 ran = true;
+                last = i;
                 let sent = catch_unwind(AssertUnwindSafe(|| {
                     self.send_step(id, job, i, machine.as_ref(), &mut held.link)
                 }))
@@ -1586,6 +1612,23 @@ impl JobRunner {
         // The job is over: the connection closes before it is shown as
         // ended (a USB plotter's mark is settled then).
         drop(held);
+        // A job of plotter commands ends its rows in the session log with a
+        // marker, before it is shown as ended.
+        if ran
+            && matches!(
+                job.steps.first().map(|s| &s.payload),
+                Some(Payload::Gpgl(_))
+            )
+            && let Some(machine) = machine.as_ref()
+        {
+            self.push_log_row(LogRow::Marker(marker(
+                MarkerEdge::End(MarkerEnd::of(&end)),
+                id,
+                job,
+                last,
+                machine,
+            )));
+        }
         if let JobEnd::Failed { reason } = &end
             && knife
         {
@@ -1670,15 +1713,30 @@ impl JobRunner {
                     unreachable!("opened above")
                 };
                 let name = step_file_name(job, i);
-                let mut log = ByteLog::new();
+                self.push_log_row(LogRow::Marker(marker(
+                    MarkerEdge::Start,
+                    id,
+                    job,
+                    i,
+                    machine,
+                )));
+                // Each entry reaches the session log the moment the
+                // transport adds it, so the status questions of a long
+                // watch show while the plotter cuts. The sink locks only the
+                // session log, never the state.
+                let session_log = Arc::clone(&self.byte_log);
+                let mut log = ByteLog::new().with_sink(Arc::new(move |ep, entry: &LogEntry| {
+                    session_log
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(LogRow::Bytes {
+                            job: Some(id),
+                            ep,
+                            entry: entry.clone(),
+                        });
+                }));
                 let mut ctl = Control { runner: self, id };
                 let sent = transport.send_job(checked, &name, &mut log, &mut ctl);
-                {
-                    let mut all = self.byte_log.lock().unwrap_or_else(PoisonError::into_inner);
-                    for entry in log.entries() {
-                        all.push_entry(entry.clone());
-                    }
-                }
                 match sent {
                     Ok(report) => Ok((report.files, report.end_confirmed)),
                     // A stop before H leaves an Eject mark (the transport
@@ -1887,6 +1945,26 @@ impl JobRunner {
 
 /// The file name of step `i` of `job`: the job name for a job of one step,
 /// else `<job>-<n>-<step name>`, sanitised.
+/// A marker row of job `id` at step `i` (0-based) on `machine`.
+fn marker(edge: MarkerEdge, id: JobId, job: &FrozenJob, i: usize, machine: &Machine) -> JobMarker {
+    let plotter = if job.profile.model.trim().is_empty() {
+        &job.profile.name
+    } else {
+        &job.profile.model
+    };
+    JobMarker {
+        edge,
+        at: cutlog::now(),
+        job: id,
+        name: job.name.replace(['\n', '\r'], " "),
+        step: (job.steps.len() > 1).then_some((i + 1, job.steps.len())),
+        machine: machine.name.clone(),
+        machine_id: machine.id.clone(),
+        plotter: plotter.clone(),
+        serial: machine.serial.clone(),
+    }
+}
+
 fn step_file_name(job: &FrozenJob, i: usize) -> String {
     if job.steps.len() == 1 {
         crate::job::sanitize_name(&job.name)

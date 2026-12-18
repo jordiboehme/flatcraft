@@ -37,6 +37,7 @@ tiny-skia.workspace = true
 usvg.workspace = true
 sha2.workspace = true
 pdf-writer.workspace = true
+jiff.workspace = true
 
 [dev-dependencies]
 # The crate's own tests read the build counters and run the benchmarks.

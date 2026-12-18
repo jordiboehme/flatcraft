@@ -118,7 +118,7 @@ pub struct Capture {
 #[derive(Debug, Clone, Default)]
 pub struct DebugState {
     pub tab: DebugTab,
-    /// `ByteLog::revision` of the log the rows were made from.
+    /// `SessionLog::revision` of the log the rows were made from.
     log_key: Option<u64>,
     pub log_rows: Vec<Row>,
     /// Entries of the log, including those not shown.
@@ -138,15 +138,16 @@ impl DebugState {
         // The bytes the job runner's steps sent, read without the
         // session lock.
         let runner = std::sync::Arc::clone(&lock(app_session).jobs);
-        let tail = runner.with_byte_log(|log| {
+        let tail = runner.with_log(|log| {
             let key = Some(log.revision());
             if key == self.log_key {
                 None
             } else {
                 self.log_key = key;
-                self.log_len = log.len();
-                let skip = log.len().saturating_sub(MAX_ROWS);
-                Some(log.entries().skip(skip).cloned().collect::<Vec<_>>())
+                let len = log.byte_entries().count();
+                self.log_len = len;
+                let skip = len.saturating_sub(MAX_ROWS);
+                Some(log.byte_entries().skip(skip).cloned().collect::<Vec<_>>())
             }
         });
         if let Some(tail) = tail {

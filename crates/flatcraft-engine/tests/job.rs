@@ -117,6 +117,45 @@ fn send_square_to_file_output_end_to_end() {
 }
 
 #[test]
+fn a_send_brackets_its_bytes_with_markers() {
+    use flatcraft_engine::jobs::log::{LogRow, MarkerEdge, MarkerEnd};
+    let d = dirs();
+    let mut s = session(&d);
+    import_square(&mut s, "square");
+    let r = s
+        .execute("job.send", json!({ "name": "square" }), Origin::Agent)
+        .unwrap();
+    let written = std::fs::read(&sent_paths(&r)[0]).unwrap();
+    let rows: Vec<LogRow> = s
+        .jobs
+        .with_log(|l| l.rows().map(|(_, r)| r.clone()).collect());
+    let LogRow::Marker(start) = rows.first().unwrap() else {
+        panic!("the first row is no marker: {:?}", rows.first());
+    };
+    assert_eq!(start.edge, MarkerEdge::Start);
+    assert_eq!(start.name, "square");
+    assert_eq!(start.step, None);
+    assert_eq!(start.machine, "File Output");
+    assert_eq!(start.serial, None);
+    let LogRow::Marker(end) = rows.last().unwrap() else {
+        panic!("the last row is no marker: {:?}", rows.last());
+    };
+    assert_eq!(end.edge, MarkerEdge::End(MarkerEnd::Done));
+    assert_eq!(end.job, start.job);
+    let mut bytes = Vec::new();
+    for row in &rows[1..rows.len() - 1] {
+        match row {
+            LogRow::Bytes { job, entry, .. } => {
+                assert_eq!(*job, Some(start.job));
+                bytes.extend_from_slice(&entry.bytes);
+            }
+            LogRow::Marker(m) => panic!("a marker between the bytes: {m:?}"),
+        }
+    }
+    assert_eq!(bytes, written);
+}
+
+#[test]
 fn default_name_comes_from_the_project_file() {
     let d = dirs();
     let mut s = session(&d);

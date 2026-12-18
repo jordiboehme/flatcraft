@@ -631,6 +631,52 @@ fn stop_drops_the_remaining_steps() {
     assert_eq!(b.wait_waiting(next).reason, CheckReason::Start);
 }
 
+/// The markers of the session log, oldest first.
+fn markers(r: &JobRunner) -> Vec<flatcraft_engine::jobs::log::JobMarker> {
+    use flatcraft_engine::jobs::log::LogRow;
+    r.with_log(|l| {
+        l.rows()
+            .filter_map(|(_, row)| match row {
+                LogRow::Marker(m) => Some(m.clone()),
+                LogRow::Bytes { .. } => None,
+            })
+            .collect()
+    })
+}
+
+#[test]
+fn a_stopped_job_ends_its_markers_stopped() {
+    use flatcraft_engine::jobs::log::{MarkerEdge, MarkerEnd};
+    let b = bench();
+    b.fake.gate("Bench");
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_state(id, "running", |s| matches!(s, JobState::Running { .. }));
+    b.s.jobs.stop(id);
+    b.fake.release("Bench", 1);
+    b.wait_state(id, "stopped", |s| *s == JobState::Stopped);
+    let m = markers(&b.s.jobs);
+    assert_eq!(
+        m.iter().map(|m| (m.job, m.edge)).collect::<Vec<_>>(),
+        [
+            (id, MarkerEdge::Start),
+            (id, MarkerEdge::End(MarkerEnd::Stopped))
+        ]
+    );
+    assert_eq!(m[0].machine, "Bench");
+    assert_eq!(m[0].machine_id, b.machine("Bench").id);
+}
+
+#[test]
+fn a_job_without_bytes_writes_no_marker() {
+    let b = bench_with(|_| {}, false);
+    let id = b.submit("Cricut", "tags");
+    b.wait_done(id);
+    assert!(markers(&b.s.jobs).is_empty());
+    assert!(b.s.jobs.with_log(|l| l.is_empty()));
+}
+
 #[test]
 fn stop_between_steps_ends_the_job() {
     let mut b = bench();

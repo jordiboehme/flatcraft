@@ -31,7 +31,11 @@ pub struct LogEntry {
 pub const PROVISIONAL_OUT_EP: u8 = 0x01;
 pub const PROVISIONAL_IN_EP: u8 = 0x82;
 
-#[derive(Debug, Clone)]
+/// Called for every entry the moment it is added, with the endpoint of its direction.
+pub type LogSink = std::sync::Arc<dyn Fn(u8, &LogEntry) + Send + Sync>;
+
+/// A clone shares the sink of the log it was made from.
+#[derive(Clone)]
 pub struct ByteLog {
     out_ep: u8,
     in_ep: u8,
@@ -40,6 +44,19 @@ pub struct ByteLog {
     /// Counts the entries ever added, so a viewer can spot a change even
     /// when a full log keeps its length.
     revision: u64,
+    sink: Option<LogSink>,
+}
+
+impl std::fmt::Debug for ByteLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ByteLog")
+            .field("out_ep", &self.out_ep)
+            .field("in_ep", &self.in_ep)
+            .field("start", &self.start)
+            .field("entries", &self.entries)
+            .field("revision", &self.revision)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for ByteLog {
@@ -61,7 +78,15 @@ impl ByteLog {
             start: Instant::now(),
             entries: VecDeque::new(),
             revision: 0,
+            sink: None,
         }
+    }
+
+    /// The same log, calling `sink` for every entry the moment it is added
+    /// (so a viewer sees a long job while it runs).
+    pub fn with_sink(mut self, sink: LogSink) -> Self {
+        self.sink = Some(sink);
+        self
     }
 
     /// Milliseconds since the log was created.
@@ -87,6 +112,9 @@ impl ByteLog {
         }
         self.entries.push_back(entry);
         self.revision += 1;
+        if let (Some(sink), Some(added)) = (&self.sink, self.entries.back()) {
+            sink(self.endpoint(added.dir), added);
+        }
     }
 
     /// Counts the entries ever added. It changes with every entry, also
@@ -107,15 +135,16 @@ impl ByteLog {
         self.entries.is_empty()
     }
 
-    /// One JSON object per line, in the capture fixture format:
-    /// `{"t": <seconds>, "dir": "out"|"in", "ep": "0x01"|"0x82", "hex": ".."}`.
-    fn endpoint(&self, dir: Dir) -> u8 {
+    /// The USB endpoint address of a direction.
+    pub fn endpoint(&self, dir: Dir) -> u8 {
         match dir {
             Dir::Out => self.out_ep,
             Dir::In => self.in_ep,
         }
     }
 
+    /// One JSON object per line, in the capture fixture format:
+    /// `{"t": <seconds>, "dir": "out"|"in", "ep": "0x01"|"0x82", "hex": ".."}`.
     pub fn to_jsonl(&self) -> String {
         let mut out = String::new();
         for e in &self.entries {
@@ -198,5 +227,36 @@ mod tests {
         assert!(text.contains("\"ep\":\"0x03\""));
         assert!(text.contains("\"ep\":\"0x84\""));
         assert!(!text.contains("dev"));
+    }
+
+    #[test]
+    fn a_sink_sees_each_entry_as_it_is_pushed() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(u8, LogEntry)>::new()));
+        let sink: LogSink = {
+            let seen = std::sync::Arc::clone(&seen);
+            std::sync::Arc::new(move |ep, entry: &LogEntry| {
+                seen.lock().unwrap().push((ep, entry.clone()));
+            })
+        };
+        let mut log = ByteLog::with_endpoints(0x03, 0x84).with_sink(sink);
+        log.push(Dir::Out, b"\x1b\x05");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(seen.lock().unwrap()[0].0, 0x03);
+        log.push(Dir::In, b"0\x03");
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        assert_eq!(seen.lock().unwrap()[1].0, 0x84);
+        assert_eq!(seen.lock().unwrap()[1].1.bytes, b"0\x03");
+        // A clone feeds the same sink.
+        let mut copy = log.clone();
+        copy.push_entry(LogEntry {
+            t_ms: 1,
+            dir: Dir::Out,
+            bytes: b"H".to_vec(),
+        });
+        assert_eq!(seen.lock().unwrap().len(), 3);
+        assert_eq!(
+            seen.lock().unwrap()[2],
+            (0x03, copy.entries().last().unwrap().clone())
+        );
     }
 }

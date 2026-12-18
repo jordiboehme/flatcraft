@@ -149,6 +149,36 @@ fn each_step_cuts_only_its_objects() {
 }
 
 #[test]
+fn each_step_gets_a_start_marker_and_the_job_one_end() {
+    use flatcraft_engine::jobs::log::{LogRow, MarkerEdge, MarkerEnd};
+    let d = dirs();
+    let mut s = session(&d);
+    place(&mut s, "a", SQUARE, 10.0, 10.0);
+    let b = place(&mut s, "b", SQUARE, 60.0, 10.0);
+    let two = add_step(&mut s, "blade");
+    set_step(&mut s, &[b], two);
+    let reply = run(&mut s, "job.send", json!({ "name": "tags" }));
+    assert_eq!(reply["state"], "done", "{reply}");
+    let markers: Vec<(MarkerEdge, Option<(usize, usize)>)> = s.jobs.with_log(|l| {
+        l.rows()
+            .filter_map(|(_, r)| match r {
+                LogRow::Marker(m) => Some((m.edge, m.step)),
+                LogRow::Bytes { .. } => None,
+            })
+            .collect()
+    });
+    // The end names the step the job ended in.
+    assert_eq!(
+        markers,
+        [
+            (MarkerEdge::Start, Some((1, 2))),
+            (MarkerEdge::Start, Some((2, 2))),
+            (MarkerEdge::End(MarkerEnd::Done), Some((2, 2))),
+        ]
+    );
+}
+
+#[test]
 fn keep_of_one_step_ignores_the_other_step() {
     let d = dirs();
     let mut s = session(&d);
