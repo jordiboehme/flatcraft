@@ -113,8 +113,10 @@ impl<'a> From<&'a CaptureRecord> for ExportRow<'a> {
 }
 
 /// What the bytes mean: the decoded commands going out ("; " between), "reply <text>" coming in.
+/// HPGL going out (see [`hpgl_meaning`]) shows its commands as they are.
 pub fn meaning(dir: Dir, bytes: &[u8]) -> String {
     match dir {
+        Dir::Out if let Some(text) = hpgl_meaning(bytes) => text,
         Dir::Out => decode(bytes)
             .into_iter()
             .map(|c| c.meaning)
@@ -132,6 +134,51 @@ pub fn meaning(dir: Dir, bytes: &[u8]) -> String {
             format!("reply {text}")
         }
     }
+}
+
+/// Is `b` a padding byte of HPGL: a space, or the `@` of the Vevor padding.
+fn is_padding(b: u8) -> bool {
+    matches!(b, b' ' | b'@')
+}
+
+/// HPGL bytes going out: their commands split on `;`, CR and LF dropped,
+/// "; " between, and trailing padding as "padding (N bytes)". `None` for
+/// bytes that are not HPGL: an `ESC` or `ETX`, a byte that is not
+/// printable ASCII, CR or LF, or neither a `;` nor only padding. GPGL never
+/// holds a `;`, so a GPGL write cut in a long command (no `ETX`) still
+/// reads as GPGL.
+fn hpgl_meaning(bytes: &[u8]) -> Option<String> {
+    let text: Vec<u8> = bytes
+        .iter()
+        .copied()
+        .filter(|b| !matches!(b, b'\r' | b'\n'))
+        .collect();
+    let hpgl = bytes
+        .iter()
+        .all(|&b| matches!(b, 0x20..=0x7e | b'\r' | b'\n'))
+        && (text.contains(&b';') || (!text.is_empty() && text.iter().all(|&b| is_padding(b))));
+    if !hpgl {
+        return None;
+    }
+    let mut parts: Vec<String> = text
+        .split(|&b| b == b';')
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect();
+    // After the last `;`: padding, part of a command, or nothing.
+    let rest = parts.pop().unwrap_or_default();
+    let mut parts: Vec<String> = parts.into_iter().filter(|c| !c.is_empty()).collect();
+    if !rest.is_empty() {
+        if rest.bytes().all(is_padding) {
+            let n = rest.len();
+            parts.push(format!(
+                "padding ({n} byte{})",
+                if n == 1 { "" } else { "s" }
+            ));
+        } else {
+            parts.push(rest);
+        }
+    }
+    Some(parts.join("; "))
 }
 
 /// A marker time (RFC 3339) local to `tz`, to the second. A text that is

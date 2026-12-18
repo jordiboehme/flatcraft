@@ -348,3 +348,45 @@ fn meaning_decodes_out_and_shows_replies() {
     assert_eq!(meaning(Dir::Out, b"H\x03"), "home");
     assert_eq!(meaning(Dir::In, b"0\x03"), "reply 0");
 }
+
+#[test]
+fn hpgl_bytes_mean_their_commands() {
+    use flatcraft_device::hpgl::VEVOR_PADDING;
+    assert_eq!(meaning(Dir::Out, b"IN;PU0,0;PG;\r\n"), "IN; PU0,0; PG");
+    // A USB write of 64 bytes may end or start in a command.
+    assert_eq!(
+        meaning(Dir::Out, b"0,40;PD80,40,80,0;PU0,0;PA12"),
+        "0,40; PD80,40,80,0; PU0,0; PA12"
+    );
+    assert_eq!(meaning(Dir::Out, b"SP0;\nPU0,0;\n"), "SP0; PU0,0");
+    // The one padding space of the plain forms.
+    assert_eq!(
+        meaning(Dir::Out, b"PU0,0;SP0; "),
+        "PU0,0; SP0; padding (1 byte)"
+    );
+    // The Vevor padding: the LF is no padding byte.
+    let mut padded = b"PU0,0;\nPG;\n".to_vec();
+    padded.extend_from_slice(VEVOR_PADDING);
+    assert_eq!(meaning(Dir::Out, &padded), "PU0,0; PG; padding (104 bytes)");
+    // A write that holds only the rest of the padding.
+    assert_eq!(meaning(Dir::Out, &[b' '; 40]), "padding (40 bytes)");
+    assert_eq!(meaning(Dir::Out, b"@ @   "), "padding (6 bytes)");
+}
+
+#[test]
+fn hpgl_rules_leave_gpgl_meanings_as_they_were() {
+    assert_eq!(meaning(Dir::Out, b"H\x03"), "home");
+    assert_eq!(
+        meaning(Dir::Out, b"\x1b\x05"),
+        flatcraft_device::gpgl::decode(b"\x1b\x05")[0].meaning
+    );
+    // A GPGL write cut in a long draw command holds no ETX: it still
+    // reads as GPGL.
+    for b in [&b"D100,200,300,400,500,600"[..], b"H", b"700,800"] {
+        let gpgl: Vec<_> = flatcraft_device::gpgl::decode(b)
+            .into_iter()
+            .map(|c| c.meaning)
+            .collect();
+        assert_eq!(meaning(Dir::Out, b), gpgl.join("; "), "{b:?}");
+    }
+}

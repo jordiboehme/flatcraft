@@ -3687,3 +3687,39 @@ fn an_agent_confirms_ready_at_origin_only_when_allowed() {
     assert_eq!(r.s.jobs.wait_finished(id).unwrap().state, JobState::Done);
     assert!(!r.written().is_empty());
 }
+
+// The byte log of an HPGL USB job (Part 6 Task 9).
+
+#[test]
+fn an_hpgl_usb_send_brackets_its_bytes_with_markers() {
+    use flatcraft_device::bytelog::Dir;
+    use flatcraft_engine::jobs::log::{LogRow, MarkerEdge, MarkerEnd};
+    let mut r = jinka_rig();
+    let id = r.send(Origin::User);
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+    let job_bytes = r.frozen_bytes(id);
+    let rows: Vec<LogRow> =
+        r.s.jobs
+            .with_log(|l| l.rows().map(|(_, row)| row.clone()).collect());
+    let (Some(LogRow::Marker(start)), Some(LogRow::Marker(end))) = (rows.first(), rows.last())
+    else {
+        panic!("not bracketed by markers: {rows:?}");
+    };
+    assert_eq!((start.job, start.edge), (id, MarkerEdge::Start));
+    // The maker and the model, as on a Cameo's markers.
+    assert_eq!(start.plotter, "Jinka XL Pro 721");
+    assert_eq!((end.job, end.edge), (id, MarkerEdge::End(MarkerEnd::Done)));
+    let mut sent = Vec::new();
+    let mut writes = Vec::new();
+    for row in &rows[1..rows.len() - 1] {
+        let LogRow::Bytes { job, entry, .. } = row else {
+            panic!("a marker between the markers: {row:?}");
+        };
+        assert_eq!(*job, Some(id));
+        assert_eq!(entry.dir, Dir::Out, "an HPGL cutter is never read from");
+        sent.extend_from_slice(&entry.bytes);
+        writes.push(entry.bytes.clone());
+    }
+    assert_eq!(sent, job_bytes, "the job bytes, nothing else");
+    assert_eq!(writes, r.finder.log(PORT).unwrap().writes());
+}
