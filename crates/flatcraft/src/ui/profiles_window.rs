@@ -573,6 +573,14 @@ fn paint_text(ui: &mut Ui, text: &str, color: Color32, dot: Option<Color32>) -> 
     rect
 }
 
+/// What a row's card says beyond its setting: why the row is dimmed, and
+/// a note after the setting's text.
+#[derive(Clone, Copy)]
+struct CardExtra<'a> {
+    reason: Option<&'a str>,
+    note: Option<&'a str>,
+}
+
 /// Rows of a form with "modified" dots from the modified fields of the
 /// stored preset.
 struct Form<'a> {
@@ -622,26 +630,26 @@ impl Form<'_> {
         reason: Option<&str>,
         add: impl FnOnce(&mut Ui) -> Response,
     ) {
-        self.row_noted(ui, label, key, setting, reason, None, add);
+        let extra = CardExtra { reason, note: None };
+        self.row_noted(ui, label, key, setting, extra, add);
     }
 
-    /// Like [`Self::row_dimmed`], with `note` added to the card's text.
-    #[allow(clippy::too_many_arguments)]
+    /// Like [`Self::row_dimmed`], with the note of `extra` added to the
+    /// card's text.
     fn row_noted(
         &self,
         ui: &mut Ui,
         label: &str,
         key: &str,
         setting: Setting,
-        reason: Option<&str>,
-        note: Option<&str>,
+        extra: CardExtra<'_>,
         add: impl FnOnce(&mut Ui) -> Response,
     ) {
         let dot = self.is_modified(key).then_some(self.t.accent_prepare);
         let at = paint_text(ui, label, ui.visuals().text_color(), dot);
         let r = add(ui);
         set_name(ui, &r, &self.name(label, key));
-        self.card(&r, label, setting, reason, note);
+        self.card(&r, label, setting, extra.reason, extra.note);
         self.mark(ui, label, at.union(r.rect));
         ui.end_row();
     }
@@ -1181,7 +1189,7 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                         "protocol",
                         Setting::Protocol,
                         Some(EXPORT_PROTOCOL_FIXED),
-                        |ui| ui.add_enabled(false, egui::Label::new(text)),
+                        |ui| ui.add_enabled(false, egui::Label::new(text).sense(Sense::hover())),
                     );
                 } else if let Protocol::Hpgl { .. } = &p.protocol {
                     // Fixed for an HPGL preset; the card says why.
@@ -1464,8 +1472,10 @@ fn knife(ui: &mut Ui, f: &Form<'_>, p: &mut PlotterProfile) {
         "Knife compensation",
         "knife_compensation",
         Setting::KnifeCompensation,
-        None,
-        hpgl.then_some(HPGL_NO_FIRMWARE),
+        CardExtra {
+            reason: None,
+            note: hpgl.then_some(HPGL_NO_FIRMWARE),
+        },
         |ui| combo(ui, "knife", &mut k, choices),
     );
     if k != before {

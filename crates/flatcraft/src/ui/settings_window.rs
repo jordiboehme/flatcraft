@@ -238,7 +238,7 @@ const fn other(
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 28] = [
+pub const ROWS: [Row; 30] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -465,6 +465,22 @@ pub const ROWS: [Row; 28] = [
         "Blade offset (mm)",
         Card::Setting(Setting::BladeOffset),
         "blade tip trail",
+    ),
+    other(
+        "plotter.hpgl_form",
+        Page::Plotters,
+        "Preset",
+        "HPGL form",
+        Card::Setting(Setting::HpglForm),
+        "hpgl plt vinyl cutter layout pen select line",
+    ),
+    other(
+        "plotter.hpgl_speed",
+        Page::Plotters,
+        "Preset",
+        "Send speed (VS)",
+        Card::Setting(Setting::HpglSpeed),
+        "hpgl plt vinyl cutter speed vs",
     ),
     other(
         "plotter.units",

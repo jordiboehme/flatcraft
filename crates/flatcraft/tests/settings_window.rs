@@ -48,7 +48,7 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 28] = [
+const REACHABLE: [(&str, &[&str]); 30] = [
     ("hidden_tips", &["Show hidden tips again"]),
     (
         "snap_distance_px",
@@ -109,6 +109,10 @@ const REACHABLE: [(&str, &[&str]); 28] = [
         &["Silhouette Cameo 2", "Knife compensation"],
     ),
     ("plotter.blade_offset", &["Blade offset (mm)"]),
+    // The HPGL rows show on an HPGL preset: its entry in the preset list
+    // leads there.
+    ("plotter.hpgl_form", &["File Output (HPGL)"]),
+    ("plotter.hpgl_speed", &["File Output (HPGL)"]),
     ("plotter.units", &["Units per mm", "Save as user preset..."]),
     (
         "mat.origin",
@@ -976,4 +980,17 @@ fn restoring_the_cutting_page_resets_only_the_snap_distance() {
     assert_eq!(d.distance_px, 8.0);
     assert_eq!(d.on, kept.on);
     assert_eq!(d.targets, kept.targets);
+}
+
+/// The HPGL rows of a plotter preset are in the Settings search.
+#[test]
+fn search_finds_the_hpgl_rows() {
+    for (query, id) in [
+        ("HPGL form", "plotter.hpgl_form"),
+        ("Send speed (VS)", "plotter.hpgl_speed"),
+    ] {
+        let hits = settings_window::search(query);
+        assert_eq!(hits.first().map(|r| r.id), Some(id), "{query}");
+        assert_eq!(hits[0].page, Page::Plotters);
+    }
 }

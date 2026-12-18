@@ -1320,22 +1320,34 @@ fn add_menu(
             }
             // The HPGL forms in one submenu, so the menu stays short.
             if !hpgl.is_empty() {
-                let r = ui.menu_button(HPGL_MENU, |ui| {
-                    let c = ui.label(
-                        RichText::new(HPGL_FORM_CAPTION)
-                            .font(metrics::caption())
-                            .color(t.text_dim),
-                    );
-                    card(&c, HPGL_MENU, HPGL_MENU_CARD, None, true);
+                hpgl_menu(ui, t.text_dim, |ui| {
                     for o in hpgl {
                         offer_button(ui, o, out);
                     }
                 });
-                card(&r.response, HPGL_MENU, HPGL_MENU_CARD, None, true);
             }
         }
     });
     card(&r.response, ADD, ADD_HINT, None, false);
+}
+
+/// The "HPGL file" submenu of the HPGL File Output presets, with the
+/// caption "HPGL form" in `caption` ink on top; `items` draws its entries.
+/// Add machine here and the Add part of the Cut bar's Machine list share
+/// it.
+pub(crate) fn hpgl_menu(ui: &mut Ui, caption: egui::Color32, items: impl FnOnce(&mut Ui)) {
+    let r = ui.menu_button(HPGL_MENU, |ui| {
+        let c = ui.label(
+            RichText::new(HPGL_FORM_CAPTION)
+                .font(metrics::caption())
+                .color(caption),
+        );
+        // The submenu opens on hover and hides the button's card: the
+        // caption carries it too.
+        card(&c, HPGL_MENU, HPGL_MENU_CARD, None, true);
+        items(ui);
+    });
+    card(&r.response, HPGL_MENU, HPGL_MENU_CARD, None, true);
 }
 
 /// The button of a kind in the Add machine menu, with its card.

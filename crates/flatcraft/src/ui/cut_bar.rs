@@ -658,7 +658,7 @@ pub fn machine_list(
             if !choice.add.is_empty() {
                 ui.separator();
                 heading(ui, ADD_HEADING, ADD_CARD);
-                for p in &choice.add {
+                let mut add_entry = |ui: &mut Ui, p: &PresetInfo| {
                     let usb = choice.add_usb.contains(&p.id);
                     let r = ui.add_enabled(!usb, egui::Button::selectable(false, &p.name));
                     let add = format!("Add {}", p.name);
@@ -673,6 +673,20 @@ pub fn machine_list(
                     if r.clicked() && !usb {
                         picked = Some(Picked::Add(p.id.clone()));
                     }
+                };
+                let (hpgl, plain): (Vec<&PresetInfo>, Vec<&PresetInfo>) =
+                    choice.add.iter().partition(|p| choice.add_hpgl.contains(&p.id));
+                for p in plain {
+                    add_entry(ui, p);
+                }
+                // The HPGL forms in one submenu, as in Add machine.
+                if !hpgl.is_empty() {
+                    let dim = ui.visuals().weak_text_color();
+                    super::manage_machines::hpgl_menu(ui, dim, |ui| {
+                        for p in hpgl {
+                            add_entry(ui, p);
+                        }
+                    });
                 }
             }
         })
@@ -1702,6 +1716,9 @@ pub struct MachineChoice {
     /// Manage machines adds the very plotter that is plugged in
     /// ([`super::manage_machines::USB_WHY`]).
     pub add_usb: Vec<String>,
+    /// The ids in `add` of the HPGL File Output presets: they sit in one
+    /// submenu ([`super::manage_machines::HPGL_MENU`]), as in Add machine.
+    pub add_hpgl: Vec<String>,
     /// How many jobs of the machine are not finished: a send now queues
     /// behind them.
     pub ahead: usize,
@@ -1814,6 +1831,16 @@ impl MachineChoice {
             })
             .map(|p| p.id.clone())
             .collect();
+        let add_hpgl = add
+            .iter()
+            .filter(|p| {
+                s.profiles.plotter(&p.id).is_ok_and(|x| {
+                    machines::kind(&x) == machines::MachineKind::File
+                        && matches!(x.protocol, Protocol::Hpgl { .. })
+                })
+            })
+            .map(|p| p.id.clone())
+            .collect();
         let asks = machine.as_ref().is_some_and(|m| {
             plotter.is_some_and(|p| matches!(p.transport, TransportSpec::File { .. }))
                 && machines::needs_a_pick(m)
@@ -1834,6 +1861,7 @@ impl MachineChoice {
             simulators,
             add,
             add_usb,
+            add_hpgl,
             ahead: 0,
             written: None,
             asks,

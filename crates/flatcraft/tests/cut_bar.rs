@@ -1766,3 +1766,47 @@ fn the_passes_field_reads_the_pool_of_the_steps_blade_setting() {
     // Unset, it has no change dot.
     assert!(h.query_by_label("Passes (modified)").is_none());
 }
+
+/// The Cut bar's Machine list groups the HPGL forms under Add in one
+/// submenu, as Manage machines does.
+#[test]
+fn the_machine_combo_groups_hpgl_forms_in_one_submenu() {
+    use flatcraft::ui::manage_machines as manage;
+    let (dir, s, mut h) = cut_with_square();
+    no_tooltip_delay(&mut h);
+    open_machines(&mut h);
+    assert!(
+        h.query_by_label("Add File Output (HPGL)").is_none(),
+        "no flat HPGL entries"
+    );
+    h.get_by_label(manage::HPGL_MENU).hover();
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label(manage::HPGL_FORM_CAPTION).hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(manage::HPGL_MENU_CARD)
+            .next()
+            .is_some(),
+        "the submenu has its card"
+    );
+    h.get_by_label("Add File Output (HPGL)");
+    h.get_by_label("Add File Output (HPGL with pen select)");
+    h.get_by_label("Add File Output (HPGL, one command per line)")
+        .click();
+    h.run_plan();
+    h.run_plan();
+    let on_disk = Machines::read(dir.path()).unwrap();
+    assert!(
+        on_disk
+            .list
+            .iter()
+            .any(|m| m.profile_id == "file-output-hpgl-lines"),
+        "added to machines.toml"
+    );
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.plotter_id,
+        "file-output-hpgl-lines"
+    );
+}

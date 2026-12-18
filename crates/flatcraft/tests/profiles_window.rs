@@ -1494,3 +1494,31 @@ fn an_hpgl_user_preset_edits_its_form_and_speed() {
     assert_eq!(hpgl["variant"].as_str(), Some("LinePerCommand"));
     assert_eq!(hpgl["speed"].as_integer(), Some(20));
 }
+
+/// The Protocol of an export preset is a dimmed label that still shows
+/// its card on hover, as the HPGL one does.
+#[test]
+fn the_export_protocol_label_shows_its_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = common::harness_sized(&dir, s.clone(), [1400.0, 2400.0], 8, |app| app);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    open(&mut h, "Plotters");
+    click(&mut h, "Cricut Design Space (SVG)");
+    let at = h
+        .get_by(|n| n.role() == Role::Label && n.label().as_deref() == Some("Protocol"))
+        .rect()
+        .center();
+    clear_hover(&mut h);
+    h.hover_at(egui::pos2(at.x, at.y));
+    for _ in 0..10 {
+        h.run_plan();
+    }
+    assert!(
+        h.query_all_by_label_contains("An HPGL preset writes HPGL into a file.")
+            .next()
+            .is_some(),
+        "the Protocol card shows on the export label"
+    );
+}

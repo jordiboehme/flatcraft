@@ -2391,7 +2391,7 @@ impl Setting {
                 "The model name of this plotter, for your own reference. It does not change the cut."
             }
             Setting::Protocol => {
-                "The command language the plotter understands. GPGL is the language of Silhouette plotters, and the only one FlatCraft speaks to a plotter. An export preset speaks none: it writes an SVG or DXF file that Cricut Design Space, Silhouette Studio or ScanNCut can open, and it cuts there."
+                "The command language the plotter understands. GPGL is the language of Silhouette plotters, and the only one FlatCraft speaks to a plotter. An HPGL preset writes HPGL into a file. An export preset speaks none: it writes an SVG or DXF file that Cricut Design Space, Silhouette Studio or ScanNCut can open, and it cuts there."
             }
             Setting::HpglForm => {
                 "How the HPGL file is laid out. Plain is what most cutters read. With pen select adds SP1 at the start and SP0 at the end, for cutters that wait for a tool. One command per line puts every command on its own line, for cheap cutters that mix up long lines."
