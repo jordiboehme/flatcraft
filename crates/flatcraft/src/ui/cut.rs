@@ -16,6 +16,7 @@
 
 use crate::ui::metrics;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
@@ -28,6 +29,7 @@ use super::canvas::{self, CanvasView};
 use super::inspector::blocks;
 use super::prepare::Snapshot;
 use super::rails::{self, Side, SidePanel};
+use super::save_offer::{NO_FOLDER_FILE, OfferState, SAVE_BUSY, SAVING_FIRST, Where};
 use super::theme::Tokens;
 use super::timeline::{self, Timeline};
 use super::{Action, FlatCraftApp, fonts, person_text, settings};
@@ -534,6 +536,154 @@ pub struct CutState {
     pub pending_selected: Option<(u64, Vec<u64>)>,
     /// The time of each step of a document of several steps.
     pub estimates: Estimates,
+    /// The document whose save before a send to a file machine runs
+    /// (`FlatCraftApp::send`): Send waits for it ([`SAVING_FIRST`]).
+    pub saving: Option<u64>,
+    /// The window's one save worker is busy (copied every frame before
+    /// the workspace draws): an area that would save waits ([`SAVE_BUSY`]).
+    pub save_busy: bool,
+    /// "Offer to save before sending" (copied every frame before the
+    /// workspace draws): the area shows, and holds Send back, only then.
+    pub offer_on: bool,
+    /// The save area above Send per document, with the case it was built
+    /// for: `None` no file, `Some` changes to that file.
+    offers: HashMap<u64, (Option<PathBuf>, OfferState)>,
+    /// The passes the area of a document was drawn in, without a gap: the
+    /// first and the last.
+    offer_drawn: HashMap<u64, (u64, u64)>,
+    /// The height the area took in the last pass: the room kept for it
+    /// above Send.
+    offer_h: f32,
+}
+
+/// The case of the save area above Send for a document with the file
+/// `project` (`dirty`: unsaved changes), sent with the preset
+/// `cut_plotter`, with "Offer to save" `on`: `None` when no area shows,
+/// `Some(None)` for a design without a file, `Some(Some(file))` for
+/// changes to `file`. Only a file or export machine gets it, never the
+/// Simulator (which `machines::kind` counts as a file kind).
+pub fn offer_case(
+    cut_plotter: Option<&flatcraft_device::profile::PlotterProfile>,
+    project: Option<&std::path::Path>,
+    dirty: bool,
+    on: bool,
+) -> Option<Option<PathBuf>> {
+    use flatcraft_engine::machines::{self, MachineKind};
+    let p = cut_plotter?;
+    let file_kind = matches!(machines::kind(p), MachineKind::File | MachineKind::Export)
+        && !matches!(p.transport, TransportSpec::Simulator);
+    if !on || !file_kind {
+        return None;
+    }
+    match project {
+        None => Some(None),
+        Some(file) if dirty => Some(Some(file.to_path_buf())),
+        Some(_) => None,
+    }
+}
+
+/// True when Send of `snap` gets the save area: "Offer to save" is on
+/// (`offer_save`), Send goes to a file or export machine (not the
+/// Simulator), and the design has no file or unsaved changes.
+pub fn file_offer_applies(snap: &Snapshot, offer_save: bool) -> bool {
+    offer_case(
+        snap.cut_plotter.as_ref(),
+        snap.project.as_deref(),
+        snap.dirty,
+        offer_save,
+    )
+    .is_some()
+}
+
+impl CutState {
+    /// The area of `doc_id`: kept while the document stays in the same
+    /// case (no file, or changes to the same file), built fresh when the
+    /// case changes; `None` when no area shows. The caller checks
+    /// [`file_offer_applies`] first.
+    pub fn offer(
+        &mut self,
+        snap: &Snapshot,
+        build: impl FnOnce() -> OfferState,
+    ) -> Option<&mut OfferState> {
+        let Some(case) = offer_case(
+            snap.cut_plotter.as_ref(),
+            snap.project.as_deref(),
+            snap.dirty,
+            true,
+        ) else {
+            self.offers.remove(&snap.doc_id);
+            self.offer_drawn.remove(&snap.doc_id);
+            return None;
+        };
+        let kept = self
+            .offers
+            .get(&snap.doc_id)
+            .is_some_and(|(c, _)| *c == case);
+        if !kept {
+            // A new area: it counts as seen only once drawn again.
+            self.offer_drawn.remove(&snap.doc_id);
+            self.offers.insert(snap.doc_id, (case, build()));
+        }
+        self.offers.get_mut(&snap.doc_id).map(|(_, o)| o)
+    }
+
+    /// True when the area of `doc_id` was drawn in this pass or the one
+    /// before, and already in a pass before this one: a send that fires
+    /// in the very pass the area first shows (Cut the test, on the first
+    /// frame of Cut) never saves with picks nobody saw.
+    pub fn offer_seen(&self, doc_id: u64, pass: u64) -> bool {
+        self.offer_drawn
+            .get(&doc_id)
+            .is_some_and(|&(first, last)| first < pass && last + 1 >= pass)
+    }
+
+    /// Notes that the area of `doc_id` was drawn in `pass`.
+    fn offer_drawn_in(&mut self, doc_id: u64, pass: u64) {
+        let e = self.offer_drawn.entry(doc_id).or_insert((pass, pass));
+        if e.1 + 1 < pass {
+            e.0 = pass;
+        }
+        e.1 = pass;
+    }
+
+    /// The area of `doc_id` kept for `case` ([`offer_case`]), if any.
+    pub fn offer_in(&mut self, doc_id: u64, case: &Option<PathBuf>) -> Option<&mut OfferState> {
+        self.offers
+            .get_mut(&doc_id)
+            .filter(|(c, _)| c == case)
+            .map(|(_, o)| o)
+    }
+
+    /// The save area of `doc_id`, if one is kept.
+    pub fn offer_of(&mut self, doc_id: u64) -> Option<&mut OfferState> {
+        self.offers.get_mut(&doc_id).map(|(_, o)| o)
+    }
+
+    /// The area that holds Send of `snap` now: the kept one, while the
+    /// area applies and the design is still in its case. An area that
+    /// went away (saved by hand, the offer turned off, another machine)
+    /// holds nothing back, also while the panel is folded.
+    fn offer_now(&self, snap: &Snapshot) -> Option<&OfferState> {
+        let case = offer_case(
+            snap.cut_plotter.as_ref(),
+            snap.project.as_deref(),
+            snap.dirty,
+            self.offer_on,
+        )?;
+        self.offers
+            .get(&snap.doc_id)
+            .filter(|(c, _)| *c == case)
+            .map(|(_, o)| o)
+    }
+
+    /// Drops the areas of documents that are no longer open.
+    pub fn keep_offers(&mut self, open: &[u64]) {
+        self.offers.retain(|d, _| open.contains(d));
+        self.offer_drawn.retain(|d, _| open.contains(d));
+        if self.saving.is_some_and(|d| !open.contains(&d)) {
+            self.saving = None;
+        }
+    }
 }
 
 impl Default for CutState {
@@ -567,6 +717,12 @@ impl Default for CutState {
             flip_cache: None,
             pending_selected: None,
             estimates: Estimates::default(),
+            saving: None,
+            save_busy: false,
+            offer_on: false,
+            offers: HashMap::new(),
+            offer_drawn: HashMap::new(),
+            offer_h: 0.0,
         }
     }
 }
@@ -1015,6 +1171,11 @@ fn take_pending_selected(app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
         ))),
     }
 }
+
+/// The notice when Send went while the save area was not on screen.
+pub const CHECK_SAVE_FIRST: &str = "Pick how to save the design above Send, then send again.";
+/// The compact Send's text for a reason the save area gives.
+pub const COMPACT_SAVE: &str = "Open the Cut panel to pick how to save first.";
 
 /// The name of the compact Send block, for tests and screen readers.
 pub const COMPACT_SEND: &str = "Send, compact";
@@ -1607,8 +1768,32 @@ fn cut_panel(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut
         step_picker(ui, &app.ui.cut, snap, &app.tokens, actions);
         ui.add_space(metrics::SPACE_8);
     }
+    // The save area above Send, for a file or export machine: built
+    // only when its case changed (`CutState::offer`).
+    let applies = file_offer_applies(snap, app.ui.cut.offer_on);
+    let untitled = (applies && snap.project.is_none()).then(|| app.ui.untitled_name(snap.doc_id));
+    let session = app.session.clone();
+    let wall = Arc::clone(&app.wall_clock);
+    let build = move || match &snap.project {
+        None => {
+            let last = super::lock(&session).prefs.last_save_folder.clone();
+            OfferState::no_file(untitled.unwrap_or_default(), last)
+        }
+        Some(file) => OfferState::changes(
+            file.clone(),
+            super::save_offer::today(wall(), &jiff::tz::TimeZone::system()),
+        ),
+    };
+    let t = app.tokens;
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-        send_block(ui, &app.ui.cut, snap, &app.tokens, actions);
+        send_block(
+            ui,
+            &mut app.ui.cut,
+            snap,
+            &t,
+            actions,
+            applies.then_some(build),
+        );
         ui.add_space(metrics::SPACE_8);
         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
             egui::ScrollArea::vertical()
@@ -2197,13 +2382,15 @@ pub const SENT_JUST_NOW: &str =
 /// How long Send rests after a send ([`SENT_JUST_NOW`]).
 pub const SEND_REST: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Why the job cannot be sent now, or `Ok` when it can: a plotter, a mat
+/// Why the job cannot be sent now, or `Ok` when it can: the save area
+/// above Send holds nothing back ([`save_gate`]), a plotter, a mat
 /// and a material are picked, the plan of the latest change is ready and
 /// has no problem (the plan of the snapshot's own input, never an older
 /// one), no send of it runs or just went out, and a machine sends it (a
 /// simulator needs none). Whether a plotter on USB is plugged in is said
 /// by the start check and the Machines panel, not here.
 pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
+    save_gate(st, snap)?;
     let Some(p) = &snap.plotter else {
         return Err(NO_PLOTTER);
     };
@@ -2251,6 +2438,26 @@ pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
         return Err(NO_MACHINE);
     }
     Ok(())
+}
+
+/// What the save area above Send holds back, first in both gates: this
+/// document's save runs ([`SAVING_FIRST`]), another save runs while the
+/// area would save too ([`SAVE_BUSY`]), or the area's own reason (no
+/// folder, a bad name).
+fn save_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
+    if st.saving == Some(snap.doc_id) {
+        return Err(SAVING_FIRST);
+    }
+    let Some(offer) = st.offer_now(snap) else {
+        return Ok(());
+    };
+    if st.save_busy && offer.target().is_some() {
+        return Err(SAVE_BUSY);
+    }
+    match offer.blocked(Where::File) {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
 }
 
 /// What the steps other than the active one hold, for Send.
@@ -2336,7 +2543,12 @@ pub fn written_to(dir: &std::path::Path) -> String {
 /// Every line the Send button's line can show, for its fixed height.
 /// (The lines with a number or a folder in them take the height of one
 /// of these; a long folder is shortened in the middle.)
-pub const SEND_LINES: [&str; 15] = [
+pub const SEND_LINES: [&str; 20] = [
+    SAVING_FIRST,
+    SAVE_BUSY,
+    NO_FOLDER_FILE,
+    flatcraft_engine::save_offer::NO_NAME,
+    flatcraft_engine::save_offer::BAD_NAME,
     READY_FILE,
     READY_SIMULATOR,
     READY_PLOTTER,
@@ -2386,9 +2598,18 @@ pub fn ready_line(snap: &Snapshot) -> &'static str {
 
 /// The Send button, named after the device, with its line under it: why
 /// it is dimmed, or what happens. Laid out from the bottom up. Above it,
-/// once the last send of the document ended, "Rate this cut"
-/// ([`rate_offer`]): it comes and goes above Send, so Send never moves.
-fn send_block(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
+/// for a file or export machine, the save area (`offer` builds it when
+/// its case changed, see [`file_offer_applies`]), then, once the last
+/// send of the document ended, "Rate this cut" ([`rate_offer`]): they
+/// come and go above Send, so Send never moves.
+fn send_block(
+    ui: &mut Ui,
+    st: &mut CutState,
+    snap: &Snapshot,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+    offer: Option<impl FnOnce() -> OfferState>,
+) {
     let gate = send_gate(st, snap);
     let line = match gate {
         Ok(()) => send_hint(snap),
@@ -2398,6 +2619,9 @@ fn send_block(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: 
     send_line(ui, &line, &SEND_LINES, w, t);
     ui.add_space(metrics::SPACE_4);
     send_button(ui, snap, gate, selected_gate(st, snap), w, t, actions);
+    if let Some(build) = offer {
+        save_area(ui, st, snap, t, w, build);
+    }
     if let Some(e) = &snap.rate_now {
         ui.add_space(metrics::SPACE_4);
         let b = ui.add_sized([w, metrics::CONTROL], egui::Button::new(RATE_THIS_CUT));
@@ -2406,6 +2630,42 @@ fn send_block(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: 
             actions.push(Action::AskOutcome(e.id.clone()));
         }
     }
+}
+
+/// The save area above Send (`Where::File`), `w` wide. In the panel's
+/// bottom-up layout it gets the room it took in the last pass, laid out
+/// from the top; when its height changed, the pass is drawn again, so it
+/// never covers Send. Notes the pass it was drawn in ([`CutState::offer_seen`]).
+fn save_area(
+    ui: &mut Ui,
+    st: &mut CutState,
+    snap: &Snapshot,
+    t: &Tokens,
+    w: f32,
+    build: impl FnOnce() -> OfferState,
+) {
+    let saving = st.saving == Some(snap.doc_id);
+    let room = st.offer_h;
+    let Some(offer) = st.offer(snap, build) else {
+        return;
+    };
+    // The save runs: the area says so until the answer is in.
+    offer.saving = saving;
+    ui.add_space(metrics::SPACE_8);
+    let drawn = ui.allocate_ui_with_layout(
+        Vec2::new(w, room),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_width(w);
+            super::save_offer::area(ui, t, offer, Where::File);
+        },
+    );
+    let h = drawn.response.rect.height();
+    if (h - room).abs() > 0.5 {
+        st.offer_h = h;
+        ui.ctx().request_discard("the save area changed height");
+    }
+    st.offer_drawn_in(snap.doc_id, ui.ctx().cumulative_pass_nr());
 }
 
 /// The button above Send once the last send of the document ended.
@@ -2478,12 +2738,15 @@ fn send_line(ui: &mut Ui, line: &str, lines: &[&str], w: f32, t: &Tokens) {
 }
 
 /// The compact Send's own text for a reason that points at the Cut
-/// panel's cards: in a narrow window they are folded into the rail, not
-/// above the button.
+/// panel's cards or its save area: in a narrow window they are folded
+/// into the rail, not above the button.
 pub fn compact_reason(why: &'static str) -> &'static str {
     match why {
         FIX_FIRST => COMPACT_FIX_FIRST,
         NOTHING_TO_SEND => COMPACT_NOTHING_TO_SEND,
+        NO_FOLDER_FILE
+        | flatcraft_engine::save_offer::NO_NAME
+        | flatcraft_engine::save_offer::BAD_NAME => COMPACT_SAVE,
         other => other,
     }
 }
@@ -2606,15 +2869,16 @@ fn selected_objects(snap: &Snapshot) -> Vec<&super::prepare::ObjView> {
         .collect()
 }
 
-/// Why Cut selected only cannot run now, or `Ok` when it can: the Send
-/// gate's own lines for the plotter, the mat, the material, the machine,
+/// Why Cut selected only cannot run now, or `Ok` when it can: the save
+/// area's holds as for Send, the Send gate's own lines for the plotter, the mat, the material, the machine,
 /// the rest and USB, a simulator (it plays the whole job), and the
 /// selection: something must be selected, and something it keeps must be
 /// cut. Like [`flatcraft_engine::job::restrict`], a selected object brings
 /// its linked outlines and their sources, and a test cut on its own
 /// before is cut again. It never reads the plan: the one-off is planned
 /// on the runner for the selection alone.
-pub fn selected_gate(_st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
+pub fn selected_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
+    save_gate(st, snap)?;
     let Some(p) = &snap.plotter else {
         return Err(NO_PLOTTER);
     };

@@ -1436,3 +1436,498 @@ fn a_failed_save_without_its_check_names_no_way_out() {
     }
     assert!(!toast.contains("Nothing started"), "{toast}");
 }
+
+// ------------------------------------------------- the area above Send
+
+use flatcraft::ui::cut::{CHECK_SAVE_FIRST, COMPACT_SEND};
+use flatcraft::ui::rails::SidePanel;
+
+const SEND_FILE: &str = "Send to File Output";
+
+/// A window on Cut, `size` points large, sending to File Output.
+fn file_window(dir: &tempfile::TempDir, s: &SharedSession, size: [f32; 2]) -> AppHarness {
+    let mut h = common::harness_sized(dir, s.clone(), size, 8, |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    h
+}
+
+fn jobs(s: &SharedSession) -> Vec<flatcraft_engine::jobs::JobView> {
+    let runner = s.lock().unwrap().jobs.clone();
+    runner.jobs()
+}
+
+fn send_button(h: &AppHarness) -> egui::Rect {
+    h.get_by_role_and_label(Role::Button, SEND_FILE).rect()
+}
+
+fn send_disabled(h: &AppHarness) -> bool {
+    h.get_by_role_and_label(Role::Button, SEND_FILE)
+        .accesskit_node()
+        .is_disabled()
+}
+
+fn click_send(h: &mut AppHarness) {
+    h.get_by_role_and_label(Role::Button, SEND_FILE).click();
+    h.step();
+}
+
+/// The person's Send of the active document, as the menu or a key would
+/// ask for it: past every button.
+fn send_action(h: &mut AppHarness, s: &SharedSession) {
+    let (doc_id, plotter_id) = {
+        let g = s.lock().unwrap();
+        (g.doc().id(), g.doc().document.job.plotter_id.clone())
+    };
+    let ctx = h.ctx.clone();
+    app_mut(h).apply(&ctx, vec![Action::Send { doc_id, plotter_id }]);
+    h.step();
+}
+
+/// Steps until the one job is done.
+fn one_job_done(h: &mut AppHarness, s: &SharedSession) -> JobId {
+    step_until(h, "the job is done", |_| {
+        jobs(s).iter().any(|j| j.state == JobState::Done)
+    });
+    h.run_plan();
+    let all = jobs(s);
+    assert_eq!(all.len(), 1, "{all:#?}");
+    all[0].id
+}
+
+fn output_files(dir: &tempfile::TempDir) -> Vec<String> {
+    std::fs::read_dir(dir.path().join("output"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+fn toasted(h: &AppHarness, text: &str) -> bool {
+    app(h).ui.toasts.iter().any(|t| t.text == text)
+}
+
+/// The objects of the project file `path`, opened in a session of its own.
+fn objects_in(path: &Path) -> usize {
+    let other = tempfile::tempdir().unwrap();
+    let s = session(&other);
+    run(&s, "project.open", json!({ "path": path }));
+    s.lock().unwrap().doc().document.objects.len()
+}
+
+#[test]
+fn file_output_send_saves_a_new_design_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    offer_on(&s, Some(&projects));
+    let mut h = file_window(&dir, &s, [1400.0, 900.0]);
+    assert_eq!(
+        h.get_by_label(save_offer::TICK_FILE)
+            .accesskit_node()
+            .toggled(),
+        Some(Toggled::True)
+    );
+    let send = send_button(&h);
+    let tick = h.get_by_label(save_offer::TICK_FILE).rect();
+    assert!(
+        tick.bottom() <= send.top(),
+        "the area sits above Send: {tick:?} {send:?}"
+    );
+    click_send(&mut h);
+    let id = one_job_done(&mut h, &s);
+    let file = projects.join("Untitled 1.flatcraft");
+    assert!(file.is_file());
+    assert!(
+        output_files(&dir)
+            .iter()
+            .any(|n| n.starts_with("Untitled_1")),
+        "{:?}",
+        output_files(&dir)
+    );
+    assert_eq!(entry(&dir).path, Some(file));
+    assert!(saved_toast(&h));
+    assert!(!shows(&h, save_offer::TICK_FILE), "the design is saved");
+    assert_eq!(send_button(&h), send, "Send never moves");
+    assert_eq!(
+        app(&h).ui.cut.last_job.get(&s.lock().unwrap().doc().id()),
+        Some(&id)
+    );
+}
+
+#[test]
+fn file_output_dont_save_logs_unsaved_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let p = dir.path().join("Card.flatcraft");
+    run(&s, "project.save", json!({ "path": p }));
+    import_square(&s);
+    let bytes = std::fs::read(&p).unwrap();
+    offer_on(&s, None);
+    let mut h = file_window(&dir, &s, [1400.0, 900.0]);
+    assert!(shows(&h, CHANGES));
+    h.get_by_label(DONT_SAVE).click();
+    h.run_plan();
+    click_send(&mut h);
+    one_job_done(&mut h, &s);
+    assert_eq!(std::fs::read(&p).unwrap(), bytes, "the file is kept");
+    assert!(entry(&dir).unsaved_changes);
+}
+
+#[test]
+fn a_send_while_the_area_is_hidden_opens_the_cut_panel() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    offer_on(&s, Some(&projects));
+    let mut h = file_window(&dir, &s, [1400.0, 900.0]);
+    app_mut(&mut h)
+        .ui
+        .prepare
+        .panels
+        .set_collapsed(SidePanel::Cut, true);
+    h.run_plan();
+    assert!(shows(&h, COMPACT_SEND));
+    assert!(!shows(&h, save_offer::TICK_FILE));
+    click_send(&mut h);
+    h.run_plan();
+    assert!(jobs(&s).is_empty(), "nothing is sent unseen");
+    assert!(!app(&h).ui.prepare.panels.collapsed(SidePanel::Cut));
+    assert!(toasted(&h, CHECK_SAVE_FIRST));
+    assert!(shows(&h, save_offer::TICK_FILE));
+    click_send(&mut h);
+    one_job_done(&mut h, &s);
+    assert!(projects.join("Untitled 1.flatcraft").is_file());
+}
+
+#[test]
+fn at_the_smallest_window_the_redirect_leaves_the_area_on_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    offer_on(&s, Some(&projects));
+    let mut h = file_window(&dir, &s, flatcraft::ui::MIN_WINDOW);
+    assert!(
+        app(&h).ui.prepare.panels.collapsed(SidePanel::Cut),
+        "Auto folds the Cut panel here"
+    );
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Enter);
+    h.run_plan();
+    assert!(jobs(&s).is_empty());
+    assert!(toasted(&h, CHECK_SAVE_FIRST));
+    let screen = h.ctx.content_rect();
+    for _ in 0..5 {
+        h.run_plan();
+        let tick = h.get_by_label(save_offer::TICK_FILE).rect();
+        assert!(screen.contains_rect(tick), "{tick:?} in {screen:?}");
+        assert!(!app(&h).ui.prepare.panels.collapsed(SidePanel::Cut));
+    }
+    click_send(&mut h);
+    one_job_done(&mut h, &s);
+}
+
+#[test]
+fn a_running_save_holds_another_save_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    test_machine(&s);
+    offer_on(&s, Some(&projects));
+    let knife = send(&s);
+    // Another unsaved design, on File Output.
+    run(&s, "document.new", json!({}));
+    import_square(&s);
+    let mut h = window(&dir, &s, |a| a);
+    let go = hold_write(&s);
+    start(&mut h);
+    for _ in 0..3 {
+        h.step();
+    }
+    h.key_press(Key::Escape);
+    for _ in 0..5 {
+        h.step();
+    }
+    let closed = !check_open(&h);
+    let busy = shows(&h, SAVE_BUSY);
+    let disabled = send_disabled(&h);
+    click_send(&mut h);
+    send_action(&mut h, &s);
+    for _ in 0..3 {
+        h.step();
+    }
+    let queued = jobs(&s).len();
+    let said = toasted(&h, SAVE_BUSY);
+    go.send(()).unwrap();
+    assert!(closed, "Not now closed the check");
+    assert!(busy, "the Send line says another save runs");
+    assert!(disabled, "Send waits");
+    assert_eq!(queued, 1, "only the knife job");
+    assert!(said, "a send past the button hears why");
+    step_until(&mut h, "the save ends", |h| !app(h).saver.busy());
+    app_mut(&mut h).ui.toasts.clear();
+    h.run_plan();
+    assert!(!shows(&h, SAVE_BUSY));
+    click_send(&mut h);
+    step_until(&mut h, "the file job is done", |_| {
+        jobs(&s)
+            .iter()
+            .any(|j| j.id != knife && j.state == JobState::Done)
+    });
+    assert!(projects.join("Untitled 2.flatcraft").is_file());
+}
+
+#[test]
+fn the_send_line_says_saving_first_while_it_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    offer_on(&s, Some(&projects));
+    let mut h = file_window(&dir, &s, [1400.0, 900.0]);
+    let go = hold_write(&s);
+    click_send(&mut h);
+    for _ in 0..5 {
+        h.step();
+    }
+    let line = shows(&h, SAVING_FIRST);
+    let spinner = shows(&h, SAVING);
+    let disabled = send_disabled(&h);
+    click_send(&mut h);
+    send_action(&mut h, &s);
+    for _ in 0..3 {
+        h.step();
+    }
+    let none = jobs(&s).is_empty();
+    let said = toasted(&h, SAVING_FIRST);
+    go.send(()).unwrap();
+    assert!(line, "the Send line says it saves first");
+    assert!(spinner, "the area says it saves");
+    assert!(disabled, "Send waits");
+    assert!(none, "nothing is queued while the file is written");
+    assert!(said, "a send past the button hears why");
+    one_job_done(&mut h, &s);
+    app_mut(&mut h).ui.toasts.clear();
+    h.run_plan();
+    assert!(!shows(&h, SAVING_FIRST));
+}
+
+#[test]
+fn an_edit_while_saving_is_not_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    offer_on(&s, Some(&projects));
+    let mut h = file_window(&dir, &s, [1400.0, 900.0]);
+    let at_click = s.lock().unwrap().doc().revision();
+    // The write waits; `entered` says the click was taken and the file
+    // is being written.
+    let (entered_tx, entered) = channel::<()>();
+    let (go, go_rx) = channel::<()>();
+    let once = Mutex::new(Some((entered_tx, go_rx)));
+    s.lock().unwrap().save_write_hook = Some(SaveWriteHook(Arc::new(move |_: &Path| {
+        if let Some((entered_tx, go_rx)) = once.lock().unwrap().take() {
+            let _ = entered_tx.send(());
+            let _ = go_rx.recv_timeout(Duration::from_secs(10));
+        }
+    })));
+    click_send(&mut h);
+    let writing = entered.recv_timeout(Duration::from_secs(10));
+    // The write runs off the session lock: the edit goes through now.
+    import_square(&s);
+    go.send(()).unwrap();
+    assert_eq!(writing, Ok(()), "the save got to its write");
+    let id = one_job_done(&mut h, &s);
+    let file = projects.join("Untitled 1.flatcraft");
+    assert_eq!(objects_in(&file), 1, "the file holds the design as clicked");
+    {
+        let g = s.lock().unwrap();
+        assert_eq!(g.doc().document.objects.len(), 2);
+        assert_eq!(g.doc().path.as_deref(), Some(file.as_path()));
+        assert!(g.doc().dirty, "the edit is not saved");
+    }
+    let runner = s.lock().unwrap().jobs.clone();
+    let frozen = runner.frozen(id).unwrap();
+    assert_eq!(frozen.at_click.unwrap().revision, at_click);
+}
+
+#[test]
+fn a_failed_file_save_sends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    offer_on(&s, Some(&projects));
+    let mut h = file_window(&dir, &s, [1400.0, 900.0]);
+    assert!(shows(&h, &projects.display().to_string()));
+    // An unplugged drive: a file where the folder was.
+    std::fs::remove_dir_all(&projects).unwrap();
+    std::fs::write(&projects, b"not a folder").unwrap();
+    click_send(&mut h);
+    step_until(&mut h, "the save ends", |h| !app(h).saver.busy());
+    h.run_plan();
+    let doc_id = s.lock().unwrap().doc().id();
+    let error = app_mut(&mut h)
+        .ui
+        .cut
+        .offer_of(doc_id)
+        .and_then(|o| o.error.clone())
+        .expect("the area says why");
+    assert!(error.starts_with("Could not save the design:"), "{error}");
+    assert!(error.ends_with(WAY_OUT_FILE_NEW), "{error}");
+    assert!(shows(&h, &error));
+    assert!(jobs(&s).is_empty());
+    assert!(!send_disabled(&h), "Send is back");
+    h.get_by_label(save_offer::TICK_FILE).click();
+    h.run_plan();
+    click_send(&mut h);
+    one_job_done(&mut h, &s);
+    assert!(entry(&dir).path.is_none());
+}
+
+#[test]
+fn the_simulator_gets_no_save_area() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let plotter = s.lock().unwrap().doc().document.job.plotter_id.clone();
+    let sim = {
+        let g = s.lock().unwrap();
+        g.profiles
+            .plotters()
+            .into_iter()
+            .find(|p| p.simulator)
+            .map(|p| p.id)
+            .expect("a simulator")
+    };
+    assert_ne!(sim, plotter);
+    run(&s, "job.set_plotter", json!({ "id": sim }));
+    offer_on(&s, None);
+    let h = file_window(&dir, &s, [1400.0, 900.0]);
+    assert!(!shows(&h, save_offer::TICK_FILE));
+    assert!(!shows(&h, save_offer::NO_FOLDER_FILE));
+}
+
+/// Cut the test fires its send in the first frame of Cut: the area was
+/// not on screen before, so nothing is saved with picks nobody saw.
+#[test]
+fn cut_the_test_waits_until_the_area_was_seen() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    offer_on(&s, Some(&projects));
+    let mut h = common::harness_sized(&dir, s.clone(), [1400.0, 900.0], 8, |a| a);
+    let doc_id = s.lock().unwrap().doc().id();
+    app_mut(&mut h).cut_the_test(doc_id);
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    assert!(jobs(&s).is_empty(), "nothing is sent unseen");
+    assert!(flatcraft_files(dir.path()).is_empty(), "nothing is saved");
+    assert!(toasted(&h, CHECK_SAVE_FIRST));
+    assert!(shows(&h, save_offer::TICK_FILE));
+}
+
+/// The area holds Send back only while it shows: saved by hand, or with
+/// the offer turned off, Send goes again.
+#[test]
+fn an_area_that_is_gone_holds_nothing_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    offer_on(&s, None);
+    let mut h = file_window(&dir, &s, [1400.0, 900.0]);
+    assert!(shows(&h, save_offer::NO_FOLDER_FILE));
+    assert!(send_disabled(&h));
+    s.lock()
+        .unwrap()
+        .update_prefs(|p| p.offer_save = false)
+        .unwrap();
+    h.run_plan();
+    assert!(!shows(&h, save_offer::TICK_FILE));
+    assert!(!send_disabled(&h), "the offer is off");
+    offer_on(&s, None);
+    h.run_plan();
+    assert!(send_disabled(&h));
+    // Folded, the area is not drawn; a save by hand still frees Send.
+    app_mut(&mut h)
+        .ui
+        .prepare
+        .panels
+        .set_collapsed(SidePanel::Cut, true);
+    h.run_plan();
+    assert!(send_disabled(&h), "the compact Send says why too");
+    run(
+        &s,
+        "project.save",
+        json!({ "path": dir.path().join("Card.flatcraft") }),
+    );
+    h.run_plan();
+    assert!(!send_disabled(&h), "the design is saved");
+}
+
+/// After "Save the changes" went through, the next change offers the
+/// area again, ready to send: it never stays saving.
+#[test]
+fn the_area_is_ready_again_after_a_save_and_send() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let p = dir.path().join("Card.flatcraft");
+    run(&s, "project.save", json!({ "path": p }));
+    import_square(&s);
+    offer_on(&s, None);
+    let mut h = file_window(&dir, &s, [1400.0, 900.0]);
+    assert!(shows(&h, CHANGES));
+    click_send(&mut h);
+    one_job_done(&mut h, &s);
+    assert!(!s.lock().unwrap().doc().dirty);
+    assert!(!shows(&h, CHANGES));
+    import_square(&s);
+    // Send rests a moment after a send; let it pass.
+    std::thread::sleep(flatcraft::ui::cut::SEND_REST);
+    h.run_plan();
+    assert!(shows(&h, CHANGES));
+    assert!(!shows(&h, SAVING_FIRST));
+    assert!(!shows(&h, SAVING));
+    assert!(!send_disabled(&h));
+}
+
+/// The name typed into the area is the file's name.
+#[test]
+fn a_typed_name_names_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    offer_on(&s, Some(&projects));
+    let mut h = file_window(&dir, &s, [1400.0, 900.0]);
+    h.get_by_label(NAME).click();
+    h.run_plan();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_plan();
+    h.get_by_label(NAME).type_text("My Card");
+    h.run_plan();
+    assert_eq!(
+        s.lock().unwrap().doc().document.objects.len(),
+        1,
+        "the keys typed, nothing more"
+    );
+    assert!(shows(&h, &saves_as("My Card.flatcraft")));
+    click_send(&mut h);
+    one_job_done(&mut h, &s);
+    assert!(projects.join("My Card.flatcraft").is_file());
+}

@@ -50,8 +50,9 @@ use super::groups::card;
 use super::inspector::blocks::{Tone, tone_card};
 use super::metrics;
 use super::save_offer::{
-    After, OfferState, PICKER_TITLE, SAVE_BUSY, SAVING_WHY, SaveWork, Saved, WAY_OUT_KNIFE_CHANGES,
-    WAY_OUT_KNIFE_NEW, Where, changed_note, save_failed, today,
+    After, OfferState, PICKER_TITLE, SAVE_BUSY, SAVING_WHY, SaveWork, Saved, WAY_OUT_FILE_CHANGES,
+    WAY_OUT_FILE_NEW, WAY_OUT_KNIFE_CHANGES, WAY_OUT_KNIFE_NEW, Where, changed_note, save_failed,
+    today,
 };
 use super::settings::set_name;
 use super::theme::Tokens;
@@ -1017,14 +1018,61 @@ impl super::FlatCraftApp {
                 step_index,
                 reason,
             } => self.saved_for_start(job, step_index, &reason, saved),
-            // A save before a send: the bookkeeping of a save, or why it
-            // failed.
-            After::Send { .. } => match saved {
-                Ok((_, path)) => self.saved(&serde_json::json!({ "path": path })),
-                Err(e) => self.toast(Toast::error(super::person_text(&e))),
-            },
+            After::Send { doc_id, material } => self.saved_for_send(ctx, doc_id, material, saved),
         }
         ctx.request_repaint();
+    }
+
+    /// The save before a send of `doc_id` to a file machine: written, the
+    /// queued send is followed like any send of the window; else the area
+    /// above Send says why, with the way to send without saving, and
+    /// nothing was queued. Send is back either way.
+    fn saved_for_send(
+        &mut self,
+        ctx: &egui::Context,
+        doc_id: u64,
+        material: Option<String>,
+        saved: Saved,
+    ) {
+        if self.ui.cut.saving == Some(doc_id) {
+            self.ui.cut.saving = None;
+        }
+        let offer = self.ui.cut.offer_of(doc_id);
+        match saved {
+            Ok((id, path)) => {
+                if let Some(offer) = offer {
+                    offer.saving = false;
+                    offer.error = None;
+                }
+                // The "Saved" message, the recent list and the last folder.
+                self.saved(&serde_json::json!({ "path": path }));
+                if let Some(id) = id {
+                    self.ui.cut.last_job.insert(doc_id, id);
+                    self.sends.watch(super::sends::Pending {
+                        id,
+                        doc_id,
+                        material,
+                    });
+                    self.pump_sends(ctx);
+                }
+            }
+            Err(e) => {
+                let why = super::person_text(&e);
+                match offer {
+                    Some(offer) => {
+                        let way_out = if offer.file.is_none() {
+                            WAY_OUT_FILE_NEW
+                        } else {
+                            WAY_OUT_FILE_CHANGES
+                        };
+                        offer.saving = false;
+                        offer.error = Some(save_failed(&why, way_out));
+                    }
+                    // The document was closed meanwhile: only why.
+                    None => self.toast(Toast::error(save_failed(&why, ""))),
+                }
+            }
+        }
     }
 
     /// The save the start check of job `job` ran before its start: written,

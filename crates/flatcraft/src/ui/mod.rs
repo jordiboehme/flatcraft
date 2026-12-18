@@ -166,6 +166,17 @@ pub fn agent_card(status: &str) -> &'static str {
     }
 }
 
+/// What a send to a file machine does about the save area first
+/// ([`FlatCraftApp::save_first`]).
+enum SaveFirst {
+    /// No area, Don't save or an unticked box: it sends as it is.
+    No,
+    /// Nothing goes now: the area was not seen, or it holds Send back.
+    Held,
+    /// Saves to this target, then sends.
+    Save(flatcraft_engine::save_offer::SaveTarget),
+}
+
 /// The three places of the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Workspace {
@@ -1705,6 +1716,14 @@ impl FlatCraftApp {
             .iter()
             .find(|d| d.id() == doc_id)
             .map(|d| active_material(&d.document));
+        match self.save_first(ctx, doc_id, plotter_id) {
+            SaveFirst::No => {}
+            SaveFirst::Held => return,
+            SaveFirst::Save(target) => {
+                self.save_and_send(ctx, doc_id, plotter_id, None, target, material);
+                return;
+            }
+        }
         let then = long::Then::Command {
             doc_id: Some(doc_id),
         };
@@ -1770,10 +1789,18 @@ impl FlatCraftApp {
             .find(|d| d.id() == doc_id)
             .map(|d| active_material(&d.document));
         let machine = self.ui.cut.machine_pick.get(&doc_id).map(|m| m.0.clone());
-        let ids = ids
+        let ids: std::collections::BTreeSet<_> = ids
             .iter()
             .map(|id| flatcraft_core::document::ObjectId(*id))
             .collect();
+        match self.save_first(ctx, doc_id, plotter_id) {
+            SaveFirst::No => {}
+            SaveFirst::Held => return,
+            SaveFirst::Save(target) => {
+                self.save_and_send(ctx, doc_id, plotter_id, Some(ids), target, material);
+                return;
+            }
+        }
         match flatcraft_engine::unlocked::queue_window_send_only(
             &self.session,
             doc_id,
@@ -1792,6 +1819,106 @@ impl FlatCraftApp {
             }
             Err(e) => self.toast(Toast::error(person_text(&e))),
         }
+    }
+
+    /// What the save area above Send says about a send of `doc_id` to
+    /// `plotter_id` now (see [`cut::offer_case`]). Nothing is saved with a
+    /// choice the person did not see: when the area was not on screen
+    /// (the compact Send, the Send key or the menu with the panel folded,
+    /// outside Cut, Cut the test on the first frame of Cut), the window
+    /// goes to Cut, opens the Cut panel (at a width where Auto folds it,
+    /// that stores Open, as a click on the rail does) and says so; nothing
+    /// is sent. The area's holds come before its target: a ticked box
+    /// without a folder has no target and must never send unsaved.
+    fn save_first(&mut self, ctx: &egui::Context, doc_id: u64, plotter_id: &str) -> SaveFirst {
+        if flatcraft_device::imitated(plotter_id).is_some() {
+            return SaveFirst::No;
+        }
+        let case = {
+            let s = lock(&self.session);
+            let Ok(i) = s.doc_index(doc_id) else {
+                return SaveFirst::No;
+            };
+            let doc = &s.docs[i];
+            let plotter = s.profiles.plotter(plotter_id).ok();
+            let pick = self.ui.cut.machine_pick.get(&doc_id);
+            let choice = cut_bar::MachineChoice::of(&s, pick, plotter_id, plotter.as_ref());
+            cut::offer_case(
+                choice.cut_plotter.as_ref(),
+                doc.path.as_deref(),
+                doc.dirty,
+                s.prefs.offer_save,
+            )
+        };
+        let Some(case) = case else {
+            return SaveFirst::No;
+        };
+        let pass = ctx.cumulative_pass_nr();
+        let seen = self.ui.cut.offer_seen(doc_id, pass);
+        let held = |why: &'static str| (why, false);
+        let saving = self.ui.cut.saving == Some(doc_id);
+        let answer = match self.ui.cut.offer_in(doc_id, &case) {
+            _ if saving => Err(held(save_offer::SAVING_FIRST)),
+            Some(offer) if seen => match offer.blocked(save_offer::Where::File) {
+                Some(why) => Err(held(why)),
+                None => match offer.target() {
+                    Some(_) if self.saver.busy() => Err(held(save_offer::SAVE_BUSY)),
+                    Some(target) => Ok(Some(target)),
+                    None => Ok(None),
+                },
+            },
+            _ => Err((cut::CHECK_SAVE_FIRST, true)),
+        };
+        match answer {
+            Ok(Some(target)) => SaveFirst::Save(target),
+            Ok(None) => SaveFirst::No,
+            Err((why, open)) => {
+                if open {
+                    self.ui.workspace = Workspace::Cut;
+                    self.ui
+                        .prepare
+                        .panels
+                        .set_collapsed(rails::SidePanel::Cut, false);
+                }
+                self.toast(Toast::info(why));
+                ctx.request_repaint();
+                SaveFirst::Held
+            }
+        }
+    }
+
+    /// Saves `doc_id` to `target` on the save worker, then queues its send
+    /// to `plotter_id` (`only`: Cut selected only's objects); the reply
+    /// comes in [`Self::pump_saves`]. Send waits meanwhile
+    /// ([`save_offer::SAVING_FIRST`]).
+    fn save_and_send(
+        &mut self,
+        ctx: &egui::Context,
+        doc_id: u64,
+        plotter_id: &str,
+        only: Option<std::collections::BTreeSet<flatcraft_core::document::ObjectId>>,
+        target: flatcraft_engine::save_offer::SaveTarget,
+        material: Option<String>,
+    ) {
+        let machine_id = self.ui.cut.machine_pick.get(&doc_id).map(|m| m.0.clone());
+        let work = save_offer::SaveWork::AndSend {
+            doc_id,
+            plotter_id: plotter_id.to_string(),
+            machine_id,
+            only,
+            target,
+        };
+        let after = save_offer::After::Send { doc_id, material };
+        if !self.saver.start(ctx, &self.session, work, after) {
+            self.toast(Toast::info(save_offer::SAVE_BUSY));
+            return;
+        }
+        self.ui.cut.saving = Some(doc_id);
+        if let Some(offer) = self.ui.cut.offer_of(doc_id) {
+            offer.saving = true;
+            offer.error = None;
+        }
+        ctx.request_repaint();
     }
 
     /// Cut the test (the test cut card's button and the troubleshooter's
@@ -4772,13 +4899,18 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // A closed document's machine pick goes with it.
     app.ui.cut.machine_pick.retain(|d, _| open.contains(d));
     app.ui.cut.last_job.retain(|d, _| open.contains(d));
+    app.ui.cut.keep_offers(&open);
     guard_close(&ctx, app);
     refresh_prefs(&ctx, app);
     // One wait budget for the whole frame (long commands and the plan).
     app.frame_deadline = Some(Instant::now() + long::LONG_WAIT);
     app.pump_long();
-    // A save the start check ran off the UI thread: the job starts now.
+    // A save the start check or a send ran off the UI thread: the job
+    // starts or is followed now.
     app.pump_saves(&ctx);
+    // What the save area above Send reads in this frame.
+    app.ui.cut.save_busy = app.saver.busy();
+    app.ui.cut.offer_on = lock(&app.session).prefs.offer_save;
     app.pump_clipboard();
     app.pump_sends(&ctx);
     app.pump_simulator_sends();

@@ -1787,6 +1787,8 @@ pub struct Snapshot {
     pub config_dir: PathBuf,
     /// The document's project file, if it has one.
     pub project: Option<PathBuf>,
+    /// The document has changes that are not in its file (or no file).
+    pub dirty: bool,
     /// The project's one-line description (empty when none).
     pub description: String,
     /// The project's notes (empty when none).
@@ -3009,6 +3011,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             choice,
             config_dir: s.config_dir.clone(),
             project: st.path.clone(),
+            dirty: st.dirty,
             description: st.document.description.clone(),
             notes: st.document.notes.clone(),
             last_time: cut_log.last_time(&step_material_id).cloned(),
