@@ -789,6 +789,28 @@ fn track_enhancing_is_refused_without_the_capability() {
 }
 
 #[test]
+fn steady_feed_is_never_asked_for_outside_cameo12() {
+    // gpgl.md: FY0 only on a Cameo12 plotter; a Cameo3+ or Cameo4+ one
+    // cannot be told to turn it off again, so FlatCraft leaves it off.
+    let mut r = rig_with(Setup {
+        before_session: Box::new(track_type),
+        ..Setup::default()
+    });
+    use_track_foil(&mut r.s);
+    let planned = |s: &mut Session, preset: &str| {
+        run(s, "job.set_plotter", json!({ "id": preset }));
+        run(s, "job.preview", json!({}))["settings"]["track_enhancing"].clone()
+    };
+    assert_eq!(planned(&mut r.s, "silhouette-cameo-4"), json!(false));
+    assert_eq!(planned(&mut r.s, "silhouette-cameo-3"), json!(false));
+    assert_eq!(planned(&mut r.s, CAMEO2), json!(true));
+    // The Cameo 2 sends it: FY0 in the frozen bytes.
+    let id = r.send(Origin::User);
+    assert!(contains(&r.frozen_bytes(id), b"FY0\x03"));
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+}
+
+#[test]
 fn prefs_are_read_fresh_and_fail_closed() {
     use flatcraft_engine::gate::{HEADLESS_REFUSAL, PREFS_UNREADABLE};
     let allowed = Preferences {

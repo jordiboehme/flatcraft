@@ -719,3 +719,79 @@ fn editing_an_own_products_overcut_changes_the_cut() {
     assert!((second - 82.0).abs() < 1e-4, "{second}");
     assert!(s.current_cut_geometry().is_some(), "built again, cached");
 }
+
+#[test]
+fn own_material_files_of_0_1_0_and_0_2_0_load_and_take_steady_feed() {
+    // What 0.1.0 and 0.2.0 wrote into the own folder (the shape is the
+    // same in both): a product with no track_enhancing key, a "my copy"
+    // with no facts, a full own type with it off.
+    let d = dirs();
+    let own = own_dir(&d);
+    std::fs::create_dir_all(own.join("products")).unwrap();
+    std::fs::create_dir_all(own.join("types")).unwrap();
+    std::fs::write(
+        own.join("products/own-glitter.toml"),
+        "id = \"own-glitter\"\ntype = \"adhesive-vinyl-permanent\"\nbrand = \"Sparkle\"\n\
+         product = \"Glitter vinyl\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        own.join("products/own-copy.toml"),
+        "id = \"own-copy\"\ntype = \"adhesive-vinyl-permanent\"\nbrand = \"ORAFOL\"\n\
+         product = \"ORACAL 651 (my copy)\"\nregion = \"eu\"\nbased_on = \"orafol-oracal-651-eu\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        own.join("types/own-cork.toml"),
+        "id = \"own-cork\"\nname = \"Cork\"\ngroup = \"other\"\n\
+         cut_intent = \"kiss\"\nbacking = true\ncut_from_back = false\nmat_tack = \"light\"\n\
+         overcut_mm = 0.5\ncorner_mode = \"Arc\"\ntrack_enhancing = false\n\
+         reverse_alternate_passes = false\ntips = \"\"\n",
+    )
+    .unwrap();
+    let layer = OwnLayer::load(d.config.path());
+    assert!(layer.diagnostics.is_empty(), "{:?}", layer.diagnostics);
+    assert_eq!((layer.products.len(), layer.types.len()), (2, 1));
+    let (mut s, _) = ready(&d);
+    let steady = |s: &Session, id: &str| {
+        s.materials
+            .data
+            .material_ref(id)
+            .unwrap_or_else(|| panic!("{id} loads"))
+            .facts
+            .track_enhancing
+    };
+    for id in ["own-glitter", "own-copy", "own-cork"] {
+        assert!(!steady(&s, id), "{id}");
+    }
+    // Steady feed on, then off again, on the product and the own type.
+    for on in [true, false] {
+        let facts = FactsOverride {
+            track_enhancing: Some(on),
+            ..FactsOverride::default()
+        };
+        let glitter = NewMaterial {
+            facts: facts.clone(),
+            ..product("Glitter vinyl", "Sparkle", VINYL)
+        };
+        s.edit_material("own-glitter", glitter).unwrap();
+        let cork = NewMaterial {
+            facts,
+            ..new_kind("Cork", "own-cork")
+        };
+        s.edit_material("own-cork", cork).unwrap();
+        assert_eq!(
+            product_file(&d, "own-glitter").facts.track_enhancing,
+            Some(on)
+        );
+        assert_eq!(type_file(&d, "own-cork").track_enhancing, on);
+        let layer = OwnLayer::load(d.config.path());
+        assert!(layer.diagnostics.is_empty(), "{:?}", layer.diagnostics);
+        let s2 = session(&d);
+        for id in ["own-glitter", "own-cork"] {
+            assert_eq!(steady(&s, id), on, "{id}");
+            assert_eq!(steady(&s2, id), on, "{id} after a reload");
+        }
+        assert!(!steady(&s2, "own-copy"));
+    }
+}

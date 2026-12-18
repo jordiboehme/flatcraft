@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use flatcraft_core::document::{Document, Step, Tool};
-use flatcraft_device::profile::{PlotterProfile, imitated_or_self};
+use flatcraft_device::profile::{GpglDialect, PlotterProfile, Protocol, imitated_or_self};
 use flatcraft_device::store::ProfileStore;
 use flatcraft_materials::layers::MaterialRef;
 use flatcraft_materials::model::MachineFile;
@@ -39,6 +39,32 @@ pub fn material_machine_of(profiles: &ProfileStore, plotter_id: &str) -> Option<
         .plotter(imitated_or_self(plotter_id))
         .ok()?
         .material_machine
+}
+
+/// Why Steady feed stays off on a plotter whose preset has no such
+/// capability (export presets included).
+pub const STEADY_NO_CAPABILITY: &str = "This plotter has no Steady feed, so it stays off here. If yours does have it, turn on Steady feed in its preset (Settings, Plotters).";
+
+/// Why Steady feed stays off on a plotter that is no Cameo12 one.
+pub const STEADY_NOT_CAMEO12: &str = "Steady feed works on the Cameo 1, Cameo 2 and Portrait 1 for now. Newer plotters cannot be told to turn it off again, so FlatCraft leaves it off there.";
+
+/// Why a job on `plotter` never asks for Steady feed (track enhancing),
+/// whatever its material says, or `None` when it may. `docs/protocol/gpgl.md`:
+/// a job asks for it (`FY0`) only on a Cameo12 plotter; on Cameo3+ and
+/// Cameo4+ FlatCraft leaves it off. The material's own setting is never
+/// changed by this.
+pub fn steady_feed_why(plotter: &PlotterProfile) -> Option<&'static str> {
+    if !plotter.capabilities.track_enhancing {
+        Some(STEADY_NO_CAPABILITY)
+    } else if plotter.protocol
+        != (Protocol::Gpgl {
+            dialect: GpglDialect::Cameo12,
+        })
+    {
+        Some(STEADY_NOT_CAMEO12)
+    } else {
+        None
+    }
 }
 
 /// The material `step` names on this computer, for its facts and its

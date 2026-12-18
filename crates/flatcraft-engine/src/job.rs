@@ -1623,7 +1623,8 @@ pub(crate) fn pipeline_settings(
 }
 
 /// Speed, force and track enhancing of `input`'s job: the job overrides,
-/// else the material's values.
+/// else the material's values. Track enhancing only where the plotter
+/// may be asked for it ([`crate::materials::steady_feed_why`]).
 pub(crate) fn cut_settings(input: &JobInput) -> CutSettings {
     let JobInput {
         job,
@@ -1634,7 +1635,8 @@ pub(crate) fn cut_settings(input: &JobInput) -> CutSettings {
     CutSettings {
         speed: job.primary().speed.unwrap_or(material.speed),
         force: job.primary().force.unwrap_or(material.force),
-        track_enhancing: material.track_enhancing && plotter.capabilities.track_enhancing,
+        track_enhancing: material.track_enhancing
+            && crate::materials::steady_feed_why(plotter).is_none(),
     }
 }
 
