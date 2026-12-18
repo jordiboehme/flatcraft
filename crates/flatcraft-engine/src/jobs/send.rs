@@ -338,6 +338,17 @@ impl Click {
         self.knife
     }
 
+    /// The design was saved to `path` as it was at the click: the
+    /// snapshot's document has that file and no unsaved changes, so the
+    /// job is named after the file and its cut log entry names it.
+    pub fn saved_as(&mut self, path: &Path) {
+        if let Ok(i) = self.snapshot.doc_index(self.doc_id) {
+            let st = &mut self.snapshot.docs[i];
+            st.path = Some(path.to_path_buf());
+            st.dirty = false;
+        }
+    }
+
     /// Step 2, off the lock: the job planned on the snapshot (`planned`,
     /// the plan the Cut panel shows, is used when it still fits).
     pub fn freeze(self, planned: Option<Planned>) -> Result<Ready, CommandError> {

@@ -580,6 +580,57 @@ pub fn queue_window_send_only(
     Ok(click.queue_preparing())
 }
 
+/// The window's Send to a machine that saves its file at once (File
+/// Output), with the design saved first to `target`: the click
+/// ([`window_click`], every rule of [`queue_window_send`]), the check of
+/// the target and the snapshot of the save share one hold of the session
+/// lock, so the file holds exactly what the job cuts. The job is queued
+/// as Preparing only once the file is written, named after it and logged
+/// with it ([`crate::jobs::send::Click::saved_as`]). A refused or failed
+/// save queues nothing. Only the window calls it: it is no registry
+/// command and runs as the person. `only` makes it a one-off send of
+/// those objects. Returns the job's id and the saved file.
+pub fn queue_window_send_saving(
+    session: &Mutex<Session>,
+    doc_id: u64,
+    plotter_id: &str,
+    machine_id: Option<&str>,
+    only: Option<BTreeSet<ObjectId>>,
+    target: &crate::save_offer::SaveTarget,
+) -> Result<(crate::jobs::JobId, std::path::PathBuf), CommandError> {
+    use crate::commands::project::{SaveParams, begin_save, save_with};
+    use crate::save_offer::{NO_FILE_YET, SaveTarget, new_file};
+    let mut only = Some(only);
+    let mut clicked = None;
+    save_with(session, &mut |s| {
+        let click = window_click(
+            s,
+            doc_id,
+            plotter_id,
+            machine_id,
+            only.take().expect("runs once"),
+        )?;
+        let index = s.doc_index(doc_id).map_err(|_| closed("job.send"))?;
+        let path = match target {
+            SaveTarget::Over => s.docs[index]
+                .path
+                .clone()
+                .ok_or_else(|| CommandError::Refused(NO_FILE_YET.into()))?,
+            SaveTarget::NewFile { folder, name } => new_file(folder, name)?,
+        };
+        let params = SaveParams {
+            path: Some(path.clone()),
+            doc_id: Some(doc_id),
+        };
+        let begun = begin_save(s, params, Origin::User)?;
+        clicked = Some((click, path));
+        Ok(begun)
+    })?;
+    let (mut click, path) = clicked.expect("begun");
+    click.saved_as(&path);
+    Ok((click.queue_preparing(), path))
+}
+
 /// The click of the window's Send under the held lock: the document must
 /// still be active and on `plotter_id`. `machine_id` is the machine the
 /// person picked in the Cut bar; it counts only while it is a machine of

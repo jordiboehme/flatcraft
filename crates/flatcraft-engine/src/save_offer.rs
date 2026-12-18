@@ -1,0 +1,316 @@
+//! Saving a design for a send: the start check of a job whose design had
+//! no file or unsaved changes at the click offers to save it first, as it
+//! was at the click, never over another file.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use crate::commands::project::{SaveParams, begin_save, save_with};
+use crate::jobs::runner::{ONLY_THE_PERSON_SAVES, STARTED_ALREADY};
+use crate::jobs::{FrozenJob, JobId, JobRunner};
+use crate::session::{CommandError, DocState, Origin, Session};
+
+/// Where the design of a job is saved.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SaveTarget {
+    /// Over the document's own file ("Save the changes").
+    Over,
+    /// A new file `<folder>/<name>.flatcraft`, never over an existing one (a document
+    /// without a file, or "Save as a new file, keep the old one").
+    NewFile { folder: PathBuf, name: String },
+}
+
+/// What the start check of a job offers to save.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JobOffer {
+    /// No area: clean at the click, an agent's job, a later step, or the document is closed.
+    None,
+    /// No file at the click: name, folder and the tick box.
+    NoFile,
+    /// A file with unsaved changes at the click: the three choices.
+    Changes(PathBuf),
+    /// Saved meanwhile exactly as clicked: no area; Start notes this path on the job.
+    Adopt(PathBuf),
+    /// Changed since the click: a note, no choices; the job goes without saving.
+    Changed,
+}
+
+/// The extension of a project file, without the dot.
+pub const EXTENSION: &str = "flatcraft";
+
+/// The file name is empty.
+pub const NO_NAME: &str = "Type a file name first.";
+
+/// The file name holds a character no file name can hold.
+pub const BAD_NAME: &str = "A file name cannot hold / \\ : * ? \" < > or |. Type another name.";
+
+/// The design changed after the click: saving it now would not save the job.
+pub const CHANGED_SINCE_SEND: &str = "The design changed after Send, so this job no longer matches it. Start it without saving, or send it again.";
+
+/// [`save_for_job`] when the start check offers nothing to save.
+pub const NOTHING_TO_SAVE: &str =
+    "Nothing to save for this job. Its design is saved already, or it was closed.";
+
+/// "Save the changes" for a design that has no file yet.
+pub const NO_FILE_YET: &str = "This design has no file yet. Give it a name and a folder.";
+
+/// The folder picked for a new file is not there (or is no folder).
+pub fn folder_gone(dir: &Path) -> String {
+    format!(
+        "The folder {} is not there any more. Pick another folder.",
+        dir.display()
+    )
+}
+
+/// Why `name` cannot be a file name: empty ([`NO_NAME`]) or holding a
+/// character a file name cannot hold ([`BAD_NAME`]). `None` when it is fine.
+pub fn name_problem(name: &str) -> Option<&'static str> {
+    let stem = stem_of(name);
+    if stem.is_empty() {
+        return Some(NO_NAME);
+    }
+    if stem.chars().any(|c| {
+        matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()
+    }) {
+        return Some(BAD_NAME);
+    }
+    None
+}
+
+/// `name` trimmed, without a trailing ".flatcraft" (any case).
+fn stem_of(name: &str) -> &str {
+    let name = name.trim();
+    let dotted = EXTENSION.len() + 1;
+    match name.len().checked_sub(dotted).and_then(|cut| {
+        let tail = name.get(cut..)?;
+        (tail.starts_with('.') && tail[1..].eq_ignore_ascii_case(EXTENSION)).then_some(cut)
+    }) {
+        Some(cut) => name[..cut].trim_end(),
+        None => name,
+    }
+}
+
+/// `<folder>/<name>.flatcraft`, or with " 2", " 3"... before the extension when taken.
+/// A trailing ".flatcraft" (any case) in `name` is dropped first; the name is trimmed.
+pub fn free_path(folder: &Path, name: &str) -> PathBuf {
+    let stem = stem_of(name);
+    let taken = |p: &Path| p.symlink_metadata().is_ok();
+    let first = folder.join(format!("{stem}.{EXTENSION}"));
+    if !taken(&first) {
+        return first;
+    }
+    (2u64..)
+        .map(|n| folder.join(format!("{stem} {n}.{EXTENSION}")))
+        .find(|p| !taken(p))
+        .expect("a free number")
+}
+
+/// `<stem> <YYYY-MM-DD>`; an old " YYYY-MM-DD" or " YYYY-MM-DD N" at the end of `stem` is replaced.
+pub fn copy_name(stem: &str, today: jiff::civil::Date) -> String {
+    let date = format!(
+        "{:04}-{:02}-{:02}",
+        today.year(),
+        today.month(),
+        today.day()
+    );
+    let base = without_date(stem).trim_end();
+    if base.is_empty() {
+        date
+    } else {
+        format!("{base} {date}")
+    }
+}
+
+/// `stem` without a trailing " YYYY-MM-DD" or " YYYY-MM-DD N".
+fn without_date(stem: &str) -> &str {
+    let numbered = stem
+        .rsplit_once(' ')
+        .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|(head, _)| strip_date(head));
+    numbered.or_else(|| strip_date(stem)).unwrap_or(stem)
+}
+
+/// `s` without a trailing " YYYY-MM-DD", if it ends in one.
+fn strip_date(s: &str) -> Option<&str> {
+    let (head, tail) = s.rsplit_once(' ')?;
+    let b = tail.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    (b.len() == 10 && b[4] == b'-' && b[7] == b'-' && digits(0..4) && digits(5..7) && digits(8..10))
+        .then_some(head)
+}
+
+/// What the start check offers for job `job`, given the path already noted on it
+/// (`JobRunner::saved_path`) and the live document (`None`: closed).
+pub fn job_offer(job: &FrozenJob, noted: Option<&Path>, live: Option<&DocState>) -> JobOffer {
+    if noted.is_some() || job.origin == Origin::Agent {
+        return JobOffer::None;
+    }
+    let (Some(at), Some(live)) = (job.at_click, live) else {
+        return JobOffer::None;
+    };
+    if live.id() != at.doc_id {
+        return JobOffer::None;
+    }
+    let same = live.revision() == at.revision;
+    // Saved meanwhile, exactly as clicked: a save that moved links raised
+    // the revision, `saved_from` still names the clicked one.
+    if !live.dirty
+        && let Some(path) = &live.path
+        && (at.dirty || job.path.is_none())
+        && (same || live.saved_from == Some(at.revision))
+    {
+        return JobOffer::Adopt(path.clone());
+    }
+    if same {
+        match &job.path {
+            None => JobOffer::NoFile,
+            Some(path) if at.dirty => JobOffer::Changes(path.clone()),
+            Some(_) => JobOffer::None,
+        }
+    } else if job.path.is_none() || at.dirty {
+        JobOffer::Changed
+    } else {
+        JobOffer::None
+    }
+}
+
+/// The file a [`SaveTarget::NewFile`] writes: a good name in a folder that
+/// is there, at the next free number.
+pub(crate) fn new_file(folder: &Path, name: &str) -> Result<PathBuf, CommandError> {
+    if let Some(problem) = name_problem(name) {
+        return Err(CommandError::Refused(problem.into()));
+    }
+    if !folder.is_dir() {
+        return Err(CommandError::Refused(folder_gone(folder)));
+    }
+    Ok(free_path(folder, name))
+}
+
+/// Clears the save mark of a job ([`JobRunner::end_saving`]) when the
+/// save ends, written, refused, failed or panicked.
+struct Unmark<'a> {
+    runner: &'a JobRunner,
+    id: JobId,
+}
+
+impl Drop for Unmark<'_> {
+    fn drop(&mut self) {
+        self.runner.end_saving(self.id);
+    }
+}
+
+/// Saves the document of job `id` (waiting at its first start check) to `target` and
+/// notes the path on the job. Not a registry command; refuses an agent's job.
+///
+/// The check that the design is still as clicked and the snapshot the
+/// file is written from share one hold of the session lock, so the file
+/// never holds a state the job did not cut. While it runs, no agent
+/// starts the job ([`JobRunner::begin_saving`]).
+pub fn save_for_job(
+    session: &Mutex<Session>,
+    id: JobId,
+    target: &SaveTarget,
+) -> Result<PathBuf, CommandError> {
+    let runner: Arc<JobRunner> =
+        Arc::clone(&session.lock().unwrap_or_else(PoisonError::into_inner).jobs);
+    // Dropped last: the path is noted on the job before an agent may start it.
+    let _unmark = Unmark {
+        runner: &runner,
+        id,
+    };
+    let mut chosen = None;
+    save_with(session, &mut |s| {
+        // Lock order: the session, then the runner.
+        let view = runner
+            .get(id)
+            .ok_or_else(|| CommandError::NotFound(format!("job {}", id.0)))?;
+        if view.origin == Origin::Agent {
+            return Err(CommandError::Refused(ONLY_THE_PERSON_SAVES.into()));
+        }
+        runner.begin_saving(id)?;
+        let job = runner
+            .frozen(id)
+            .ok_or_else(|| CommandError::Refused(STARTED_ALREADY.into()))?;
+        let index = job.at_click.and_then(|at| s.doc_index(at.doc_id).ok());
+        let live = index.map(|i| &s.docs[i]);
+        match job_offer(&job, runner.saved_path(id).as_deref(), live) {
+            JobOffer::NoFile | JobOffer::Changes(_) => {}
+            JobOffer::Changed => return Err(CommandError::Refused(CHANGED_SINCE_SEND.into())),
+            JobOffer::None | JobOffer::Adopt(_) => {
+                return Err(CommandError::Refused(NOTHING_TO_SAVE.into()));
+            }
+        }
+        let index = index.expect("an offer has a live document");
+        let path = match target {
+            SaveTarget::Over => job
+                .path
+                .clone()
+                .ok_or_else(|| CommandError::Refused(NO_FILE_YET.into()))?,
+            SaveTarget::NewFile { folder, name } => new_file(folder, name)?,
+        };
+        let params = SaveParams {
+            path: Some(path.clone()),
+            doc_id: Some(s.docs[index].id()),
+        };
+        let begun = begin_save(s, params, Origin::User)?;
+        chosen = Some(path);
+        Ok(begun)
+    })?;
+    let path = chosen.expect("begun");
+    // Refused when the job was cancelled or started meanwhile: the file is
+    // written and the document is that file all the same.
+    let _ = runner.note_saved(id, path.clone(), Origin::User);
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::civil::date;
+
+    #[test]
+    fn a_taken_name_gets_the_next_free_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Card.flatcraft"), b"x").unwrap();
+        std::fs::write(dir.path().join("Card 2.flatcraft"), b"x").unwrap();
+        assert_eq!(
+            free_path(dir.path(), "Card"),
+            dir.path().join("Card 3.flatcraft")
+        );
+        assert_eq!(
+            free_path(empty.path(), " Card "),
+            empty.path().join("Card.flatcraft")
+        );
+    }
+
+    #[test]
+    fn a_typed_extension_is_not_doubled() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            free_path(dir.path(), "Card.FlatCraft"),
+            dir.path().join("Card.flatcraft")
+        );
+    }
+
+    #[test]
+    fn copy_name_replaces_an_old_date() {
+        let today = date(2026, 12, 18);
+        assert_eq!(copy_name("Card", today), "Card 2026-12-18");
+        assert_eq!(copy_name("Card 2026-11-02", today), "Card 2026-12-18");
+        assert_eq!(copy_name("Card 2026-11-02 3", today), "Card 2026-12-18");
+        assert_eq!(copy_name("Year 2026", today), "Year 2026 2026-12-18");
+    }
+
+    #[test]
+    fn bad_names_are_refused_with_a_reason() {
+        assert_eq!(name_problem(""), Some(NO_NAME));
+        assert_eq!(name_problem("   "), Some(NO_NAME));
+        for bad in ["a/b", "a:b", "a\\b", "a?b"] {
+            assert_eq!(name_problem(bad), Some(BAD_NAME), "{bad}");
+        }
+        assert_eq!(name_problem("Card 2026-12-18"), None);
+        assert!(!include_str!("save_offer.rs").contains('\u{2014}'));
+        assert!(!folder_gone(Path::new("/x")).contains('\u{2014}'));
+    }
+}

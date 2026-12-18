@@ -99,6 +99,13 @@ pub struct DocState {
     pub undo: UndoStack<Document>,
     pub path: Option<PathBuf>,
     pub dirty: bool,
+    /// The revision the last successful save started from, before it moved
+    /// the links of imported files and touched the document. `None` when
+    /// the document changed while that save was written. A save that moves
+    /// links raises the revision, so this tells a job clicked just before
+    /// the save that the file holds what it cut
+    /// ([`crate::save_offer::job_offer`]).
+    pub saved_from: Option<u64>,
     /// The job last built by `job.preview` or `job.send`.
     last_job: Option<Arc<JobResult>>,
     /// The job last sent from this document, kept apart from previews.
@@ -218,6 +225,7 @@ impl Clone for DocState {
             undo: self.undo.clone(),
             path: self.path.clone(),
             dirty: self.dirty,
+            saved_from: self.saved_from,
             last_job: self.last_job.clone(),
             last_sent: self.last_sent.clone(),
             last_sim: self.last_sim.clone(),
@@ -245,6 +253,7 @@ impl DocState {
             undo: UndoStack::default(),
             path: None,
             dirty: false,
+            saved_from: None,
             last_job: None,
             last_sent: None,
             last_sim: None,
@@ -469,6 +478,7 @@ impl DocState {
             undo: UndoStack::default(),
             path: self.path.clone(),
             dirty: self.dirty,
+            saved_from: self.saved_from,
             last_job: self.last_job.clone(),
             last_sent: self.last_sent.clone(),
             last_sim: self.last_sim.clone(),
@@ -715,6 +725,7 @@ struct DocSnapshot {
     undo: UndoStack<Document>,
     path: Option<PathBuf>,
     dirty: bool,
+    saved_from: Option<u64>,
     /// Only for a document the command removed: the rest of its state.
     revision: u64,
     last_job: Option<Arc<JobResult>>,
@@ -2044,6 +2055,7 @@ impl Session {
                     undo: d.undo.clone(),
                     path: d.path.clone(),
                     dirty: d.dirty,
+                    saved_from: d.saved_from,
                     revision: d.revision,
                     last_job: d.last_job.clone(),
                     last_sent: d.last_sent.clone(),
@@ -2072,6 +2084,7 @@ impl Session {
                     st.undo = d.undo;
                     st.path = d.path;
                     st.dirty = d.dirty;
+                    st.saved_from = d.saved_from;
                     st
                 }
                 None => DocState {
@@ -2081,6 +2094,7 @@ impl Session {
                     undo: d.undo,
                     path: d.path,
                     dirty: d.dirty,
+                    saved_from: d.saved_from,
                     last_job: d.last_job,
                     last_sent: d.last_sent,
                     last_sim: None,

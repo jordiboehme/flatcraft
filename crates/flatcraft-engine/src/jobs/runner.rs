@@ -56,6 +56,11 @@ pub const ONLY_THE_PERSON_SAVES: &str =
 pub const STARTED_ALREADY: &str =
     "This job has started already, so the file it came from cannot change any more.";
 
+/// `jobs.start` by an agent while the person saves the job's design
+/// ([`JobRunner::begin_saving`]).
+pub const SAVE_RUNNING: &str =
+    "The person is saving the design for this job right now. Start it once the file is written.";
+
 /// Failure of a file job without a folder: the machine asks where to save
 /// and nobody answered.
 pub const NEEDS_FOLDER: &str = "This machine asks where to save each file, and nobody picked a place, so nothing was written. Send it again from the FlatCraft window.";
@@ -248,6 +253,9 @@ struct Entry {
     /// The file the person saved the job's document to before the job
     /// started ([`JobRunner::note_saved`]).
     saved: Option<PathBuf>,
+    /// The person saves the job's design right now
+    /// ([`JobRunner::begin_saving`]): no agent starts the job meanwhile.
+    saving: bool,
     /// The machine's folder as read once when the job started
     /// ([`JobRunner::folder_now`]): what its folder check and its write
     /// use, unless the person picked one.
@@ -620,6 +628,7 @@ impl JobRunner {
             go: false,
             picked_folder: None,
             saved: None,
+            saving: false,
             start_folder: None,
             progress: 0.0,
             step: 0,
@@ -798,6 +807,11 @@ impl JobRunner {
             if origin == Origin::Agent && !allow_agent_cuts && !plays {
                 return Err(CommandError::Refused(AGENT_START_REFUSAL.into()));
             }
+            // Read in the hold that lets the job go, so no agent start
+            // slips in between the save's check and its mark.
+            if origin == Origin::Agent && e.saving {
+                return Err(CommandError::Refused(SAVE_RUNNING.into()));
+            }
             if check.reason == CheckReason::Resume {
                 e.pause = false;
                 e.state = e.running(self.now());
@@ -884,6 +898,37 @@ impl JobRunner {
         }
         self.changed();
         Ok(())
+    }
+
+    /// The person starts saving the design of job `id` for it: only while
+    /// the job waits at the start check of its first step (a start or
+    /// after a failure) and that check was not confirmed yet; else
+    /// [`STARTED_ALREADY`]. Until [`Self::end_saving`], an agent's start
+    /// of the job is refused with [`SAVE_RUNNING`].
+    pub fn begin_saving(&self, id: JobId) -> Result<(), CommandError> {
+        let mut g = self.lock();
+        let e = g
+            .entry(id)
+            .ok_or_else(|| CommandError::NotFound(format!("job {}", id.0)))?;
+        let first_check = match &e.state {
+            JobState::Waiting(c) => {
+                c.step_index == 0
+                    && matches!(c.reason, CheckReason::Start | CheckReason::AfterFailure(_))
+            }
+            _ => false,
+        };
+        if !first_check || e.go {
+            return Err(CommandError::Refused(STARTED_ALREADY.into()));
+        }
+        e.saving = true;
+        Ok(())
+    }
+
+    /// The save [`Self::begin_saving`] marked ended, written or not.
+    pub fn end_saving(&self, id: JobId) {
+        if let Some(e) = self.lock().entry(id) {
+            e.saving = false;
+        }
     }
 
     /// The path [`Self::note_saved`] put on job `id`, if any.
