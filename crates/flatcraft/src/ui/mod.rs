@@ -4523,9 +4523,6 @@ impl FlatCraftApp {
     }
 }
 
-/// The text of a command error for a person. Missing things and refusals
-/// read without their "Not found: " or "Refused: " prefix, so a refusal
-/// shows as "The plotter is not connected. ..."
 /// Why the write of `path` failed, in plain words, when `e` is the
 /// engine's "cannot write <path>: ..." failure; `None` for any other error.
 /// The reason is read from the file system and the OS error code, never
@@ -4556,6 +4553,9 @@ pub fn write_failed(path: &Path, e: &CommandError) -> Option<&'static str> {
     )
 }
 
+/// The text of a command error for a person. Missing things and refusals
+/// read without their "Not found: " or "Refused: " prefix, so a refusal
+/// shows as "The plotter is not connected. ..."
 pub fn person_text(e: &CommandError) -> String {
     match e {
         CommandError::NotFound(m) | CommandError::Refused(m) => m.clone(),
