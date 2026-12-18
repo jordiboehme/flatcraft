@@ -14,6 +14,7 @@ use flatcraft_sim::{TimeModel, estimate_seconds};
 
 use super::state::{FrozenJob, FrozenStep, Payload, Setup, SimPlay, ToolLine};
 use crate::commands::{effective_media, profile_error};
+use crate::cutgeom::Knife;
 use crate::export::{ExportLayer, collect, layer_colour, layer_name, write_layers};
 use crate::job::{self, JobInput, JobResult};
 use crate::machines::{Machine, SaveTo};
@@ -43,8 +44,11 @@ pub fn snapshot_of(s: &Session, doc_id: u64) -> Result<Session, CommandError> {
 /// in `s` (one step, same input); otherwise the job is planned here, so
 /// call it on a snapshot ([`snapshot_of`]) off the session lock.
 ///
-/// With `only`, a one-off send of those objects (Cut selected only): the
-/// document is narrowed by [`job::restrict`], `planned` is ignored and the
+/// With `only`, a one-off send of those objects (Cut selected only) and
+/// the knife it was checked with at the click ([`super::send::click`]):
+/// the document is narrowed by [`job::restrict`] with that knife, which
+/// the mirror flip uses too (a whole job uses the knife of the preset the
+/// machine cuts with), `planned` is ignored and the
 /// input gets no seed of the document's cut geometry, so covering in
 /// Visible outline and group welding are worked out for the selection
 /// alone. Only the steps that hold a selected object that is cut run,
@@ -61,13 +65,20 @@ pub fn freeze(
     doc_id: u64,
     machine: &Machine,
     planned: Option<Planned>,
-    only: Option<&BTreeSet<ObjectId>>,
+    only: Option<(&BTreeSet<ObjectId>, Knife)>,
 ) -> Result<FrozenJob, CommandError> {
     let st = &s.docs[s.doc_index(doc_id)?];
     let profile = s
         .profiles
         .plotter(&machine.profile_id)
         .map_err(profile_error)?;
+    // The knife of the preset the machine cuts with; a one-off send's is
+    // the one it was narrowed with at the click.
+    let knife = only.map_or_else(
+        || crate::commands::knife_of_plotter(&profile),
+        |(_, knife)| knife,
+    );
+    let only = only.map(|(ids, _)| ids);
     let mut doc = st.document.clone();
     doc.job.plotter_id = profile.id.clone();
     let (media, _) = effective_media(&profile, &doc.job)?;
@@ -82,20 +93,11 @@ pub fn freeze(
     let flip = if export {
         None
     } else {
-        crate::mirror::cut_flip(
-            &doc,
-            &facts,
-            crate::commands::knife_for(&s.profiles, &profile.id),
-        )
+        crate::mirror::cut_flip(&doc, &facts, knife)
     };
 
     let tests_alone = match only {
-        Some(ids) => job::restrict(
-            &mut doc,
-            ids,
-            crate::commands::knife_for(&s.profiles, &profile.id),
-            st.cached_cut_geometry(),
-        )?,
+        Some(ids) => job::restrict(&mut doc, ids, knife, st.cached_cut_geometry())?,
         None => Vec::new(),
     };
     // The document's cut geometry and the Cut panel's plan are of the

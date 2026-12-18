@@ -762,14 +762,10 @@ fn the_answer_is_saved_with_the_project() {
 /// [`frozen`] of a one-off send of `ids` (Cut selected only).
 fn frozen_only(s: &Session, ids: &[u64]) -> FrozenJob {
     let only: std::collections::BTreeSet<ObjectId> = ids.iter().map(|i| ObjectId(*i)).collect();
-    freeze(
-        s,
-        s.doc().id(),
-        &machine(s, "File Output"),
-        None,
-        Some(&only),
-    )
-    .unwrap_or_else(|e| panic!("freeze failed: {e}"))
+    let m = machine(s, "File Output");
+    let knife = flatcraft_engine::commands::knife_for(&s.profiles, &m.profile_id);
+    freeze(s, s.doc().id(), &m, None, Some((&only, knife)))
+        .unwrap_or_else(|e| panic!("freeze failed: {e}"))
 }
 
 #[test]

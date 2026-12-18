@@ -56,12 +56,14 @@ fn machine(s: &Session, name: &str) -> Machine {
 fn frozen(s: &Session, only: Option<&[u64]>) -> FrozenJob {
     let only: Option<BTreeSet<ObjectId>> =
         only.map(|ids| ids.iter().map(|i| ObjectId(*i)).collect());
+    let m = machine(s, "File Output");
+    let knife = flatcraft_engine::commands::knife_for(&s.profiles, &m.profile_id);
     freeze(
         s,
         s.doc().id(),
-        &machine(s, "File Output"),
+        &m,
         None,
-        only.as_ref(),
+        only.as_ref().map(|ids| (ids, knife)),
     )
     .unwrap_or_else(|e| panic!("freeze failed: {e}"))
 }

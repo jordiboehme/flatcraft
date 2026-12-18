@@ -321,7 +321,7 @@ impl Click {
             self.doc_id,
             &self.machine,
             planned,
-            self.only.as_ref(),
+            self.only.as_ref().zip(self.knife),
         )?;
         self.ready(&mut job);
         Ok(Ready {
