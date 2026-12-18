@@ -1,5 +1,6 @@
 {
   "description": "Cameo12 with 64 bytes per write, Stop after the first write: nothing more, no H, no status question.",
+  "replaced_in": 2,
   "dialect": "Cameo12",
   "can_read": true,
   "max_write": 64,

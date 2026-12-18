@@ -24,5 +24,6 @@
   "result": "done",
   "bytes_out": 894,
   "needs_reset": false,
-  "end_confirmed": true
+  "end_confirmed": true,
+  "mark": "none"
 }

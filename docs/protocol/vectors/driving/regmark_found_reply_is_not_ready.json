@@ -15,5 +15,6 @@
   "waited_ms": 0,
   "result": "not_ready",
   "bytes_out": 0,
-  "needs_reset": false
+  "needs_reset": false,
+  "mark": "none"
 }

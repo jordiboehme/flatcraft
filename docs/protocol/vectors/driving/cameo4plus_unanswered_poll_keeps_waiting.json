@@ -35,5 +35,6 @@
   "result": "done",
   "bytes_out": 149,
   "needs_reset": false,
-  "end_confirmed": true
+  "end_confirmed": true,
+  "mark": "none"
 }

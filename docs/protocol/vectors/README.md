@@ -28,11 +28,23 @@ Both FlatCraft and the Maker Uplink box run these files against their own code. 
 `driving/` holds one file per case for the driver contract (`../driving.md`). The file name is the name of the
 case. The runner is `crates/flatcraft-device/tests/driving_vectors.rs`; it checks the exact number of files.
 
+### Contract versions
+
+The driver contract has versions (`driving.md` section 0, "Contract versions"). Version 1 is the rule set
+of FlatCraft 0.2.0; version 2 adds the watch after `H` and the Eject mark on Cameo12. Each file names the
+version it pins in `contract` (a missing field means 1). A file whose case version 2 decides differently
+names `replaced_in: 2`, and a version 2 file pins the new outcome.
+
+A runner of version N runs every file with `contract` <= N and no `replaced_in` <= N. It skips the rest.
+The exact-count check counts all files, the skipped ones included. FlatCraft's runner is version 2; the
+Maker Uplink box runs version 1 for now.
+
 ### File shape
 
 ```json
 {
   "description": "what the case shows",
+  "contract": 2,
   "dialect": "Cameo12",
   "can_read": true,
   "max_write": 4096,
@@ -43,13 +55,16 @@ case. The runner is `crates/flatcraft-device/tests/driving_vectors.rs`; it check
   "result": "done",
   "bytes_out": 115,
   "needs_reset": false,
-  "end_confirmed": true
+  "end_confirmed": true,
+  "mark": "none"
 }
 ```
 
 | Field | Meaning |
 |---|---|
 | `description` | Plain words, for people. |
+| `contract` | The contract version the case pins. A missing field means 1. |
+| `replaced_in` | The contract version that decides this case differently. A runner of that version or later skips the file. Missing means the case holds in every version from `contract` on. |
 | `dialect` | `Cameo12`, `Cameo3Plus` or `Cameo4Plus`. |
 | `can_read` | Whether the link can read replies. `false` is a send-only link (`driving.md` section 10). |
 | `max_write` | The most bytes one write may carry on the link (`driving.md` sections 1 and 5; the limit is inclusive). Required, there is no default. Some vectors use small values below the 256 bytes a real link must offer, to show the grouping. The scripted plotter fails a longer write with `NothingSent`, so a driver that ignores it cannot pass. |
@@ -57,10 +72,11 @@ case. The runner is `crates/flatcraft-device/tests/driving_vectors.rs`; it check
 | `plotter` | The script of the plotter, see below. |
 | `writes` | Every write the plotter received, in order, one string per write. A status question is its own write `"\u001b\u0005"`. When a write fails part way, the part that arrived is the last entry. |
 | `waited_ms` | The sum of all `Wait` steps, in milliseconds. |
-| `result` | How the run ends: `done`, `no_media`, `not_ready`, `no_answer`, `stopped` or `failed` (the step `Done`, or the kind of `Refused`). |
+| `result` | How the run ends: `done`, `cancelled_at_plotter`, `no_media`, `not_ready`, `no_answer`, `stopped` or `failed` (the step `Done`, the step `CancelledAtPlotter`, or the kind of `Refused`). |
 | `bytes_out` | What `bytes_out()` returns at the end: the job bytes handed out in `Write` steps, status questions not counted, and a job write that failed with `nothing_sent`, `busy` or `denied` taken back. |
 | `needs_reset` | What `needs_reset()` returns at the end (`driving.md` section 8). Every vector states it. |
 | `end_confirmed` | Only when `result` is `done`: what `end_confirmed()` returns at the end. |
+| `mark` | The mark the machine gets at the end: `none`, `power_cycle` when `needs_reset()` is true, `eject` when `needs_eject()` is true (`driving.md` section 8). Required on every file a version 2 runner runs. A version 1 runner ignores it. |
 
 ### The plotter script
 
@@ -77,33 +93,39 @@ The entries are read in order. Status answers, no-answers and late answers form 
 | `{"gone_after": n}` | The same as `fail_write_after` with the kind `gone`. |
 | `{"unplugged": true}` | The plotter is gone from the start: every write and read fails with `gone`. The drain before the first status question fails, and the reference loop reports it as `nothing_sent` (`driving.md` sections 3 and 8). |
 | `{"stop_after_bytes": n}` | Not a plotter event: the runner calls `stop()` once, before the first `next()` at which `bytes_out()` is `n` or more. `stop_after_bytes: 0` stops before the first step. |
+| `{"stop_after_questions": n}` | Not a plotter event: the runner calls `stop()` once, before the first `next()` at which `n` status questions were written. The pre-send question counts. |
 
 - A status question is a write that is exactly `ESC 0x05`. It takes the next entry of the answer queue. When
   the queue is empty, the question gets no answer.
 - The two counters differ: `fail_write_after` and `gone_after` count every byte the plotter received, the
   2-byte status questions included. `stop_after_bytes` counts `bytes_out()`, the job bytes handed out in
-  `Write` steps only.
+  `Write` steps only. `stop_after_questions` counts the status questions written, the pre-send one included.
 - Only the first `fail_write_after` or `gone_after` entry counts.
 - Every entry of the script is used by the run: each answer and no-answer is taken by a status question,
-  the failure fires and the stop is called. The runner checks this, so a vector never scripts something
-  that does not happen.
+  the failure fires and the stop (`stop_after_bytes` or `stop_after_questions`) is called. The runner
+  checks this, so a vector never scripts something that does not happen.
 
 ### The runner
 
 The runner builds the driver from `dialect`, `can_read` and `max_write`, runs the reference loop of
 `driving.md` section 3 over the scripted plotter (a `Wait` does not sleep, it is only added to `waited_ms`)
-and compares `writes`, `waited_ms`, `result`, `bytes_out`, `needs_reset` and `end_confirmed`. It also checks:
+and compares `writes`, `waited_ms`, `result`, `bytes_out`, `needs_reset` and `end_confirmed`, and in
+version 2 also `mark`. It also checks:
 
 - After `stop()` and after a failed write of a status question, the next step is `Done` or `Refused`
-  (`Done` once the write with `H` went out, `driving.md` section 7). After a failed `Write` and after a
+  (`Done` once the write with `H` went out, `driving.md` section 7), or `CancelledAtPlotter` once the
+  watch after `H` saw the cancel (version 2). After a failed `Write` and after a
   `Refused` step, every later step is `Refused`, many
   times over, never `Write` and never `AskStatus`. The scripted plotter drops writes after a failure, so
   this check is made on the steps, not on the recorded writes.
-- When `result` is `done`, the job writes joined (all writes but the status questions) are the job, exactly.
+- When `result` is `done` or `cancelled_at_plotter`, the job writes joined (all writes but the status
+  questions) are the job, exactly, and `progress()` is 1.0.
+- After `CancelledAtPlotter`, every later `next()` returns `CancelledAtPlotter` again, many times over.
 
 The vector format cannot express a loop error (a `next()` while a status question is still open), because
 the reference loop never makes one. So no vector pins the loop-error rules of `driving.md` section 8: a
-loop error is `Refused(Failed)`, `Done` in the wait after `H`, and a stop held during that question wins
+loop error is `Refused(Failed)`, `Done` in the wait after `H` (in the watch of version 2 `CancelledAtPlotter`
+once a cancel was seen), and a stop held during that question wins
 over it. A driver must keep these rules all the same. FlatCraft pins them with the unit tests
 `a_step_asked_while_a_question_is_open_is_a_loop_error`, `a_held_stop_wins_over_a_loop_error` and
 `a_loop_error_in_the_wait_after_home_is_done` in `crates/flatcraft-device/src/driver/gpgl.rs`.

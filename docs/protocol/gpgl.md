@@ -53,6 +53,7 @@ way FlatCraft uses it is our choice.
 - B: bench check on Jordi's Cameo 2 (serial `805061H`), 2026-12-17, macOS 27.2.1, direct cable,
   `docs/capture.md` Part 10.1 items 1 and 2 (Crystalline
   `projects/flatcraft/flatcraft-cameo-2-usb-bench-check-2026-12`).
+- J: Jordi's statement about his Cameo 2 (2026-12-18). Not seen in a capture or a bench check.
 
 ### Notation
 
@@ -179,7 +180,9 @@ Used by the USB transport (M3). File Output has no device and does no check.
 | 1 | Send `ESC 0x05` (`\x1b\x05`). Read until `ETX`. | FlatCraft rule; command [M] | R, U |
 | `0` exactly | Ready. Start the job. | FlatCraft rule; meaning [M] | R, U |
 | `2` | No media. Send nothing. Tell the user to load media. | FlatCraft rule; meaning [M] | R, U |
-| `1`, `3`, `4` or anything else | Not ready. Send nothing. Tell the user the device is not ready and to check that the head is parked on the left. | FlatCraft rule; meanings [M] / [1] | R |
+| `1` | Not ready. Send nothing. Tell the user "The plotter is still busy with a job." | FlatCraft rule; meaning [M] | R, B |
+| `3` | Not ready. Send nothing. Tell the user "The plotter is paused. Go on or cancel on its touchscreen first." | FlatCraft rule; meaning [M] | R, B |
+| `4` or anything else | Not ready. Send nothing. Tell the user the device is not ready and to check that the head is parked on the left. | FlatCraft rule; meanings [M] / [1] | R |
 
 There is no command to check the head position. The not-ready message covers it (section 7). [1] R
 
@@ -238,6 +241,7 @@ Rules for FlatCraft (FlatCraft rule, not provisional):
 | Head parked left | A Cameo 2 does not start a job unless the head is parked on the left. There is no command to check it. When the pre-send check (section 4) says not ready, the message tells the user to check that the head is parked left. | [1] | R |
 | Head not at home | Not true on the Cameo 2 (firmware 1.60): after a cancel in the middle of a cut, or after a job that ended without `H`, it answers `0` and starts the next job from wherever the head stands, as if that were its origin. Once that cut the job off-place, once it did not cut and moved fully right before it homed. Eject on the plotter brings the head home. | [C] | B |
 | Cancel on the touchscreen | The Cameo 2 answers `3` for a few seconds, then `0`. Cancelled while the head travels: no `4`, and the plotter homes by itself. Cancelled while the knife cuts: a single `4` between the `3` answers and `0`, and the head stays where it stopped. The `4` answers one status question only; the next one gets `0`. The touchscreen then says the job is done and offers Eject. Seen in three runs. | [C] | B |
+| Pause on the touchscreen | The Cameo 2 has pause and resume on its touchscreen. While paused it answers `3`; after resume it answers `1` again. So a `1` after a `3` means the job goes on, and the plotter is not cancelled. That reading of "`1` after `3` means resumed" is FlatCraft's (FlatCraft choice (provisional)), not seen on the bench. The watch after `H` in `driving.md` section 7 uses it. | [1] | J |
 | Job without `H` | When the host stops sending in the middle of a job (no `H`), the Cameo 2 cuts all it has in its buffer, then stops where the data ends. The head stays there, and the touchscreen says the job is done and offers Eject. | [C] | B |
 | What a host stop reaches | Since the Cameo 2 takes in up to 63 KB or more quickly (see section 1), a host that stops sending stops only the sending. The knife goes on until the buffer is empty: about 15 s at speed 10 and more than 10 s at speed 1 in our tests, and the whole job when it fit. Only the touchscreen cancel or power off stops the knife. | [C] | B |
 | Never USB-reset | Do not reset the USB device by default. It broke usbip setups (#10). | [M] | R, #10 |
