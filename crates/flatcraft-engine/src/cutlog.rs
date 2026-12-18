@@ -800,9 +800,9 @@ fn read_tail(file: &Path) -> std::io::Result<Option<String>> {
 /// a log of cuts that all must stay is not rewritten on every append. Such
 /// an attempt is noted in the lock file (`lock`, its log size), and the
 /// log is read in full again only once it has grown by that room, so it is
-/// not read on every append either. A compaction that failed after it
-/// wrote to an archive is noted the same way, so the next append does not
-/// archive the same lines again. The caller holds the log lock
+/// not read on every append either. A compaction that failed (an archive
+/// or the rewrite) is noted the same way, so the next append neither
+/// archives the same lines again nor reads the whole log again. The caller holds the log lock
 /// ([`LOCK_FILE`]).
 fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
     let len = std::fs::metadata(file)?.len();
@@ -1025,7 +1025,6 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
     #[cfg(test)]
     tests::during_compaction();
     // The archives first: if one cannot be written, nothing is trimmed.
-    let mut archived = false;
     let rewritten = (|| {
         for (year, text) in &archives {
             let archive = archive_path(config_dir, *year);
@@ -1035,7 +1034,6 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
                 .append(true)
                 .read(true)
                 .open(&archive)?;
-            archived = true;
             append_text(&mut f, text)?;
         }
         #[cfg(test)]
@@ -1045,12 +1043,11 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
         flatcraft_device::fsio::write_atomic(file, out.as_bytes())
     })();
     if let Err(e) = rewritten {
-        // Archive lines may be written: the next append must not archive
-        // them again, so it waits for the step like a log that cannot
-        // shrink.
-        if archived {
-            note_attempt(lock, Some(len));
-        }
+        // Archive lines may be written, and the next append must not
+        // archive them again; an archive that cannot be written at all
+        // must not make every append read the whole log. So the next
+        // appends wait for the step, like for a log that cannot shrink.
+        note_attempt(lock, Some(len));
         return Err(e);
     }
     // Still above the limit after the rewrite: the cuts that are left must
@@ -2032,6 +2029,10 @@ mod tests {
         let after = std::fs::read_to_string(path(dir.path())).unwrap();
         assert!(after.starts_with(&text), "the log was trimmed");
         assert_eq!(cut_ids(&log_lines(dir.path())).len(), 4501);
+        // The next appends wait for the step instead of reading the whole
+        // log again.
+        let noted = std::fs::read_to_string(dir.path().join(LOCK_FILE)).unwrap();
+        assert_eq!(noted.trim(), text.len().to_string());
     }
 
     #[test]
@@ -2102,12 +2103,12 @@ mod tests {
     #[test]
     fn a_log_that_cannot_shrink_archives_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        write_log(
-            dir.path(),
-            KEEP_PER_MATERIAL,
-            "adhesive-vinyl-permanent",
-            20_000,
-        );
+        // 10 old unrated cuts could go (about 100 KB), but the 500 newest
+        // (10 MB) must stay: freeing 100 KB is less than the step.
+        let m = "adhesive-vinyl-permanent";
+        let mut old = cuts("old", 10, m, 10_000, Y2025);
+        old.extend(cuts("c", KEEP_PER_MATERIAL, m, 20_000, Y2026));
+        write_raw(dir.path(), &old);
         for i in 0..2 {
             append(
                 dir.path(),
