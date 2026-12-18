@@ -29,7 +29,8 @@
 //! `TJ3`. `FY1` (an AutoBlade reset there) and the Cameo12 forms are not on it.
 //!
 //! [`check_safe`] also requires the raw bytes to end with exactly `H` + ETX. A
-//! [`CheckedJob`](crate::job::CheckedJob) is a job that passed it; transports take only that.
+//! [`CheckedJob`](crate::job::CheckedJob) is a job that passed the safety check of its
+//! language (this one for GPGL); transports take only that.
 //! [`check_safe_fragment`] uses the same allowlist without that rule.
 
 use super::command::{ACCELERATIONS, FC_RANGE, MAT_CODES, force_range, speed_range};

@@ -5,9 +5,9 @@
 
 use std::time::Duration;
 
-use crate::GpglDialect;
 use crate::gpgl::CheckedJob;
 use crate::link::LinkError;
+use crate::{GpglDialect, JobLanguage};
 
 use super::{
     CAMEO12_MAX, CHUNK_MAX, DRAIN, Driver, DriverConfig, END_POLL, END_SILENT, EndWatch, NOT_READY,
@@ -529,6 +529,7 @@ impl Driver for GpglDriver {
 /// job was checked for: the caller takes it from `JobLanguage::Gpgl`, so this
 /// driver never sees an HPGL job.
 pub fn gpgl_driver(job: &CheckedJob, dialect: GpglDialect, cfg: DriverConfig) -> Box<dyn Driver> {
+    debug_assert_eq!(job.language(), JobLanguage::Gpgl(dialect));
     Box::new(GpglDriver::new(&job.bytes, dialect, cfg))
 }
 

@@ -120,7 +120,7 @@ impl RunControl for NoControl {
 
 pub trait Transport {
     /// Sends a complete job. Only a [`CheckedJob`] can be sent, so every
-    /// job passed `check_safe` before its first byte leaves.
+    /// job passed the safety check of its language before its first byte leaves.
     fn send_job(
         &mut self,
         job: &CheckedJob,
