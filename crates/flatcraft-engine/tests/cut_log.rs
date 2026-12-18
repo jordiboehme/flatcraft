@@ -519,12 +519,60 @@ fn agents_read_the_history_newest_first() {
     assert_eq!(log_text(&dir), before, "reading changes nothing");
 }
 
+/// [`ready`], with a finder that lists no plotter: no real USB port is
+/// ever looked at.
+fn ready_without_usb(dir: &tempfile::TempDir) -> Session {
+    let profiles = ProfileStore::load(dir.path()).unwrap();
+    let out = dir.path().join("output");
+    std::fs::create_dir_all(&out).unwrap();
+    let seeded = flatcraft_engine::machines::Machines::seeded(Some(out));
+    flatcraft_engine::machines::Machines::update(dir.path(), &seeded, |_| {})
+        .1
+        .unwrap();
+    let finder = std::sync::Arc::new(flatcraft_device::link::fake::FakeFinder::new(vec![]));
+    let mut s = Session::with_finder(
+        profiles,
+        Preferences::default(),
+        false,
+        dir.path().to_path_buf(),
+        finder,
+    );
+    run(
+        &mut s,
+        "object.import_svg",
+        json!({ "svg": SQUARE, "name": "square" }),
+    );
+    run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
+    s
+}
+
+/// The kinds of the lines appended to the log since it held `before`.
+fn appended_kinds(dir: &tempfile::TempDir, before: &str) -> Vec<(String, Value)> {
+    let now = log_text(dir);
+    assert!(now.starts_with(before), "the log was rewritten");
+    now[before.len()..]
+        .lines()
+        .map(|l| {
+            let v: Value = serde_json::from_str(l).unwrap();
+            (v["kind"].as_str().unwrap_or_default().to_string(), v)
+        })
+        .collect()
+}
+
 #[test]
-fn agents_cannot_write_the_log() {
+fn agents_only_add_notes_to_the_log() {
     let dir = tempfile::tempdir().unwrap();
-    let mut s = ready(&dir);
+    let mut s = ready_without_usb(&dir);
     run(&mut s, "job.send", json!({}));
-    let before = log_text(&dir);
     // No command rates a cut: an agent cannot rate its own cut.
     for c in registry::all() {
         let schema = serde_json::to_value(c.params_schema()).unwrap().to_string();
@@ -538,14 +586,21 @@ fn agents_cannot_write_the_log() {
                 && !id.contains("rating"),
             "{id} could rate a cut"
         );
-        // Nor remove or restore a journal entry.
-        assert!(
-            !id.contains("remove_entr")
-                && !id.contains("restore")
-                && !id.contains("journal.remove"),
-            "{id} could remove or restore a journal entry"
-        );
+        // Nor remove or restore a journal entry, pin a recipe or remove a
+        // note.
+        for word in [
+            "remove_entr",
+            "restore",
+            "journal.remove",
+            "recipe",
+            "pin",
+            "remove_note",
+            "note_removed",
+        ] {
+            assert!(!id.contains(word), "{id} contains {word}");
+        }
     }
+    let before = log_text(&dir);
     let r = s.execute(
         "job.history",
         json!({ "rating": { "worked": true } }),
@@ -563,6 +618,32 @@ fn agents_cannot_write_the_log() {
     );
     assert!(matches!(r, Err(CommandError::Refused(_))), "{r:?}");
     assert_eq!(log_text(&dir), before);
+
+    // Every command as an agent, with no params: only a send adds lines,
+    // and only cut lines.
+    for c in registry::all() {
+        let id = c.id();
+        match id {
+            // Later commands need the ready document.
+            "document.close" => continue,
+            // Slow, and they write no line.
+            "job.simulate" | "job.compare_strategies" => continue,
+            _ => {}
+        }
+        let before = log_text(&dir);
+        let _ = s.execute(id, json!({}), Origin::Agent);
+        for (kind, line) in appended_kinds(&dir, &before) {
+            assert_eq!(kind, "cut", "{id} appended {line}");
+        }
+    }
+    // journal.note adds one note line, by the agent.
+    let before = log_text(&dir);
+    s.execute("journal.note", json!({ "text": "x" }), Origin::Agent)
+        .unwrap();
+    let added = appended_kinds(&dir, &before);
+    assert_eq!(added.len(), 1, "{added:?}");
+    assert_eq!(added[0].0, "note");
+    assert_eq!(added[0].1["by"], "agent");
 }
 
 #[test]

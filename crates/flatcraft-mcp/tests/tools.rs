@@ -857,3 +857,13 @@ fn instructions_name_the_journal() {
         "{text}"
     );
 }
+
+#[test]
+fn instructions_name_journal_note() {
+    let text = flatcraft_mcp::server::INSTRUCTIONS;
+    assert!(
+        text.contains("When the person tells you something about a cut (\"note: the vinyl lifted\"), journal.note keeps it with the job; you can only add notes, never change or remove them."),
+        "{text}"
+    );
+    assert!(!text.contains('\u{2014}'));
+}

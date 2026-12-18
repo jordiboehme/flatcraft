@@ -1126,3 +1126,79 @@ fn journal_list_reads_off_the_session_lock() {
     let v = t.join().unwrap().unwrap();
     assert_eq!(v["total"], 1);
 }
+
+#[test]
+fn journal_note_reads_the_archives_off_the_session_lock() {
+    assert!(unlocked::may_run_unlocked("journal.note"));
+    let dir = tempfile::tempdir().unwrap();
+    let s = shared(dir.path());
+    let config = s.lock().unwrap().config_dir.clone();
+    std::fs::create_dir_all(config.join(flatcraft_engine::cutlog::ARCHIVE_DIR)).unwrap();
+    std::fs::write(
+        flatcraft_engine::cutlog::archive_path(&config, 2025),
+        concat!(
+            r#"{"kind":"cut","id":"old","date":"2025-12-10T12:00:00Z","document":"Fox","plotter_id":"p","plotter":"P","material_id":"m","material":"M","mat_id":"mat","mat":"Mat","speed":5,"force":12,"passes":1,"strategy":"quality","size":{"bytes":1,"toolpaths":1,"cut_mm":1.0,"travel_mm":1.0},"target":{"kind":"usb"}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let (reading_tx, reading_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let go_rx = Mutex::new(go_rx);
+    let reading_tx = Mutex::new(reading_tx);
+    s.lock().unwrap().journal_reader =
+        flatcraft_engine::session::JournalReader(Arc::new(move |dir: &std::path::Path| {
+            reading_tx.lock().unwrap().send(()).unwrap();
+            go_rx.lock().unwrap().recv().unwrap();
+            flatcraft_engine::cutlog::read_all(dir)
+        }));
+    let t = {
+        let s = Arc::clone(&s);
+        std::thread::spawn(move || {
+            unlocked_run(
+                &s,
+                "journal.note",
+                json!({ "entry_id": "old", "text": "Still sharp" }),
+            )
+        })
+    };
+    reading_rx.recv().unwrap();
+    // The reader runs, and the session lock is free.
+    assert!(s.try_lock().is_ok());
+    go_tx.send(()).unwrap();
+    let v = t.join().unwrap().unwrap();
+    assert_eq!(v["entry_id"], "old");
+    assert_eq!(v["by"], "agent");
+    let all = flatcraft_engine::cutlog::read_all(&config);
+    let notes = &all.get("old").unwrap().notes;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].text, "Still sharp");
+}
+
+#[test]
+fn journal_note_on_a_logged_job_reads_no_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shared(dir.path());
+    let config = s.lock().unwrap().config_dir.clone();
+    std::fs::write(
+        flatcraft_engine::cutlog::path(&config),
+        concat!(
+            r#"{"kind":"cut","id":"a","date":"2026-12-10T12:00:00Z","document":"Fox","plotter_id":"p","plotter":"P","material_id":"m","material":"M","mat_id":"mat","mat":"Mat","speed":5,"force":12,"passes":1,"strategy":"quality","size":{"bytes":1,"toolpaths":1,"cut_mm":1.0,"travel_mm":1.0},"target":{"kind":"usb"}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    s.lock().unwrap().journal_reader =
+        flatcraft_engine::session::JournalReader(Arc::new(|_: &std::path::Path| {
+            panic!("the archives were read")
+        }));
+    for params in [
+        json!({ "text": "One" }),
+        json!({ "entry_id": "a", "text": "Two" }),
+    ] {
+        let v = unlocked_run(&s, "journal.note", params).unwrap();
+        assert_eq!(v["entry_id"], "a");
+    }
+    let log = flatcraft_engine::cutlog::read(&config);
+    assert_eq!(log.get("a").unwrap().notes.len(), 2);
+}

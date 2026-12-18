@@ -252,7 +252,7 @@ Everything a person can do, an agent can do too, from the same command list: imp
 
 Units are millimetres. The origin is the 0,0 of the grid printed on the mat, y points down.
 
-An agent can read the journal (`journal.list`) but can never remove anything from it. The blade stays your call. An agent can't change your preferences. A cut started by an agent needs your click in the window, or a setting you turned on yourself. An agent can confirm that Eject was pressed, but only at a start check and only when you allowed agents to start cuts. An agent can't say that a plotter was switched off and on: only you can, in the window.
+An agent can read the journal (`journal.list`) and add a note to a job (`journal.note`), but can never change or remove anything in it. The blade stays your call. An agent can't change your preferences. A cut started by an agent needs your click in the window, or a setting you turned on yourself. An agent can confirm that Eject was pressed, but only at a start check and only when you allowed agents to start cuts. An agent can't say that a plotter was switched off and on: only you can, in the window.
 
 ## Safety first
 

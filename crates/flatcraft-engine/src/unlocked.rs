@@ -91,8 +91,9 @@ pub fn runs_unlocked(id: &str) -> bool {
 /// job controls `jobs.start`, `jobs.pause`, `jobs.stop` and
 /// `jobs.cancel`, which call the job runner, whose listeners may take the
 /// session lock, and the debug reports (`debug.report` and
-/// `debug.report_inline`), built off the lock, and `journal.list`, which
-/// reads the whole journal off the lock. A caller that does not hold the
+/// `debug.report_inline`), built off the lock, `journal.list`, which
+/// reads the whole journal off the lock, and `journal.note`, which reads
+/// the archives off it. A caller that does not hold the
 /// lock sends these through [`execute`].
 pub fn may_run_unlocked(id: &str) -> bool {
     runs_unlocked(id)
@@ -255,6 +256,27 @@ fn execute_on(
         // Read from the file, off the lock.
         let allow = crate::commands::jobs::agent_cuts_now(&config_dir, origin, id);
         return crate::commands::jobs::control(&runner, id, params, origin, allow);
+    }
+    if id == "journal.note" {
+        // The target and, for a job of this session or one in the cut
+        // log, the note under the lock at once. Only for an archived job
+        // the lock is let go while the archives are read, then taken again
+        // to write.
+        let (begun, hook) = {
+            let mut s = lock(session);
+            begin(&mut s, origin);
+            (
+                crate::commands::journal::note_begin(&mut s, params, origin)?,
+                s.unlocked_hook.clone(),
+            )
+        };
+        let pending = match begun {
+            crate::commands::journal::NoteStep::Noted(v) => return Ok(v),
+            crate::commands::journal::NoteStep::Pending(pending) => pending,
+        };
+        let entry = compute(id, hook, || pending.find())?;
+        let mut s = lock(session);
+        return crate::commands::journal::note_archived(&mut s, &entry, &pending, origin);
     }
     if crate::commands::journal::reads_off_the_lock(id) {
         // The snapshot under the lock; the journal read off it.

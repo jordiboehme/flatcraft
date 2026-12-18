@@ -136,6 +136,7 @@ static ALL: &[&dyn Command] = &[
     &job::JobPutBack,
     &job::JobHistory,
     &journal::JournalList,
+    &journal::JournalNote,
     &job::JobTroubleshoot,
     &machines::MachinesList,
     &machines::MachinesSetFolder,

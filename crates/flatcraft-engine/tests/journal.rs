@@ -1214,9 +1214,11 @@ fn journal_list_reads_the_log_and_the_archives_newest_first() {
             "language",
             "machine",
             "material",
+            "notes",
             "path",
             "plotter",
             "rating",
+            "recipe",
             "steps",
             "unsaved_changes",
         ]
@@ -1859,4 +1861,193 @@ fn a_pin_that_changes_nothing_writes_nothing() {
     s.unpin_recipe(&e).unwrap();
     assert_eq!(line_count(dir), 4);
     assert_eq!(logged(&s, "a").recipe, None);
+}
+
+// ------------------------------------------------------- journal.note
+
+fn journal_note(
+    s: &mut Session,
+    params: serde_json::Value,
+    origin: Origin,
+) -> Result<serde_json::Value, CommandError> {
+    s.execute("journal.note", params, origin)
+}
+
+#[test]
+fn journal_note_goes_to_the_newest_job_without_an_entry_id() {
+    let d = dirs();
+    let mut s = ready(&d);
+    let first = run(&mut s, "job.send", json!({}));
+    let second = run(&mut s, "job.send", json!({}));
+    assert_ne!(first["cut_log_entry"], second["cut_log_entry"]);
+    let v = journal_note(&mut s, json!({ "text": " Corners lifted " }), Origin::Agent).unwrap();
+    assert_eq!(v["entry_id"], second["cut_log_entry"]);
+    assert_eq!(v["job_id"], second["job_id"]);
+    assert_eq!(v["by"], "agent");
+    assert_eq!(v["text"], "Corners lifted");
+    let id = second["cut_log_entry"].as_str().unwrap();
+    assert_eq!(v["document"], logged(&s, id).document.as_str());
+    assert!(v["note_id"].as_str().is_some_and(|n| !n.is_empty()));
+    assert!(v["at"].as_str().unwrap().parse::<jiff::Timestamp>().is_ok());
+    let keys: std::collections::BTreeSet<&str> =
+        v.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "at", "by", "document", "entry_id", "job_id", "note_id", "text"
+        ]
+        .into_iter()
+        .collect()
+    );
+    let v = journal_note(&mut s, json!({ "text": "Mine" }), Origin::User).unwrap();
+    assert_eq!(v["by"], "you");
+    let notes = logged(&s, id).notes;
+    assert_eq!(
+        notes
+            .iter()
+            .map(|n| (n.by, n.text.as_str()))
+            .collect::<Vec<_>>(),
+        [(NoteBy::Agent, "Corners lifted"), (NoteBy::You, "Mine")]
+    );
+}
+
+#[test]
+fn journal_note_with_an_entry_id_reaches_an_archived_job() {
+    let d = dirs();
+    let dir = d.config.path();
+    write_archive(dir, 2025, &[cut_line("old", D2025, VINYL)]);
+    let mut s = over(&d, &[cut_line("b", D2026, VINYL)]);
+    let v = journal_note(
+        &mut s,
+        json!({ "entry_id": "old", "text": "Still sharp" }),
+        Origin::Agent,
+    )
+    .unwrap();
+    assert_eq!(v["entry_id"], "old");
+    assert_eq!(v["document"], "Fox");
+    assert_eq!(v["job_id"], serde_json::Value::Null);
+    let old = read_all(dir).get("old").unwrap().clone();
+    assert_eq!(note_texts(&old), ["Still sharp"]);
+    assert_eq!(old.notes[0].by, NoteBy::Agent);
+    // One in the log is found too.
+    let v = journal_note(
+        &mut s,
+        json!({ "entry_id": "b", "text": "Fine" }),
+        Origin::Agent,
+    )
+    .unwrap();
+    assert_eq!(v["entry_id"], "b");
+    assert_eq!(note_texts(&logged(&s, "b")), ["Fine"]);
+}
+
+#[test]
+fn journal_note_without_a_job_goes_to_the_newest_logged_job() {
+    let d = dirs();
+    let mut s = over(
+        &d,
+        &[
+            cut_line("late", "2026-12-10T10:00:00Z", VINYL),
+            cut_line("early", "2026-12-01T10:00:00Z", VINYL),
+        ],
+    );
+    let v = journal_note(&mut s, json!({ "text": "Later on" }), Origin::Agent).unwrap();
+    assert_eq!(v["entry_id"], "late");
+    assert_eq!(v["job_id"], serde_json::Value::Null);
+    assert_eq!(note_texts(&logged(&s, "late")), ["Later on"]);
+
+    let d = dirs();
+    let mut s = over(&d, &[]);
+    assert_eq!(
+        invalid(journal_note(&mut s, json!({ "text": "x" }), Origin::Agent)),
+        "No job to note yet: send one first, or pass entry_id from journal.list."
+    );
+}
+
+#[test]
+fn journal_note_refuses_empty_long_and_unknown() {
+    let d = dirs();
+    let dir = d.config.path();
+    write_archive(dir, 2025, &[cut_line("old", D2025, VINYL)]);
+    let mut s = over(
+        &d,
+        &[
+            cut_line("a", D2026, VINYL),
+            cut_line("gone", D2026, VINYL),
+            removed_line("gone"),
+        ],
+    );
+    let before = std::fs::read(cutlog::path(dir)).unwrap();
+    let long = "x".repeat(MAX_NOTE_CHARS + 1);
+    let cases = [
+        (json!({ "text": "  " }), "Write a few words first."),
+        (
+            json!({ "text": long }),
+            "A note can be at most 1000 characters.",
+        ),
+        (
+            json!({ "entry_id": "old", "text": "" }),
+            "Write a few words first.",
+        ),
+        (
+            json!({ "entry_id": "nope", "text": "hi" }),
+            "That job is not in the journal.",
+        ),
+        (
+            json!({ "entry_id": "gone", "text": "hi" }),
+            "That job was removed from the journal.",
+        ),
+        (json!({}), ""),
+        (json!({ "entry_id": 5, "text": "hi" }), ""),
+    ];
+    for (params, want) in cases {
+        let got = invalid(journal_note(&mut s, params.clone(), Origin::Agent));
+        if !want.is_empty() {
+            assert_eq!(got, want, "{params}");
+        }
+    }
+    assert_eq!(std::fs::read(cutlog::path(dir)).unwrap(), before);
+}
+
+#[test]
+fn journal_note_has_no_by_parameter() {
+    let d = dirs();
+    let dir = d.config.path();
+    let mut s = over(&d, &[cut_line("a", D2026, VINYL)]);
+    let before = std::fs::read(cutlog::path(dir)).unwrap();
+    invalid(journal_note(
+        &mut s,
+        json!({ "text": "x", "by": "you" }),
+        Origin::Agent,
+    ));
+    assert_eq!(std::fs::read(cutlog::path(dir)).unwrap(), before);
+}
+
+#[test]
+fn journal_list_returns_notes_and_the_recipe() {
+    let d = dirs();
+    let mut s = over(
+        &d,
+        &[
+            cut_line("a", D2026, VINYL),
+            cut_line("b", "2026-12-10T10:00:00Z", VINYL),
+        ],
+    );
+    s.pin_recipe(&logged(&s, "a"), "Fox again").unwrap();
+    journal_note(
+        &mut s,
+        json!({ "entry_id": "a", "text": "Corners lifted" }),
+        Origin::Agent,
+    )
+    .unwrap();
+    let v = journal_list(&mut s, json!({})).unwrap();
+    // The recipe sits at the top.
+    assert_eq!(listed(&v), ["a", "b"]);
+    assert_eq!(v["entries"][0]["recipe"], "Fox again");
+    assert_eq!(v["entries"][0]["notes"][0]["by"], "agent");
+    assert_eq!(v["entries"][0]["notes"][0]["text"], "Corners lifted");
+    let note = v["entries"][0]["notes"][0].as_object().unwrap();
+    let keys: Vec<&str> = note.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["at", "by", "text"]);
+    assert_eq!(v["entries"][1]["recipe"], serde_json::Value::Null);
+    assert_eq!(v["entries"][1]["notes"], json!([]));
 }

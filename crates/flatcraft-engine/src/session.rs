@@ -2663,6 +2663,9 @@ mod tests {
                 "job.history",
                 // Reads the journal files, never writes them.
                 "journal.list",
+                // Only appends a note line to the cut log, like job.send
+                // appends its cut line.
+                "journal.note",
                 "job.troubleshoot",
                 // The jobs live in the runner, outside the session.
                 "machines.list",

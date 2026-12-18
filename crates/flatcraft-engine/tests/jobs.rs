@@ -1931,3 +1931,40 @@ fn with_jobs_but_none_to_note_the_newest_logged_job_takes_it() {
     assert_eq!(target_of(b.s.note_target()), Err("other".to_string()));
     b.s.jobs.cancel(waiting);
 }
+
+#[test]
+fn a_note_on_a_running_job_shows_once_it_ends() {
+    let mut b = bench();
+    b.add_step("Draw", Tool::Blade);
+    let id = b.submit("Bench", "two");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_check(id, 1);
+    let view = b.s.jobs.get(id).unwrap();
+    let v =
+        b.s.execute(
+            "journal.note",
+            json!({ "text": "The mat slipped" }),
+            Origin::Agent,
+        )
+        .unwrap();
+    assert_eq!(v["entry_id"], view.entry_id.as_str());
+    assert_eq!(v["job_id"], json!(id));
+    assert_eq!(v["document"], view.name.as_str());
+    assert_eq!(v["by"], "agent");
+    // With its entry id too.
+    b.s.execute(
+        "journal.note",
+        json!({ "entry_id": view.entry_id, "text": "Second" }),
+        Origin::Agent,
+    )
+    .unwrap();
+    assert!(b.s.cut_log().get(&view.entry_id).is_none());
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_done(id);
+    let log = b.s.cut_log();
+    let notes = &log.get(&view.entry_id).unwrap().notes;
+    assert_eq!(notes[0].text, "The mat slipped");
+    assert_eq!(notes[1].text, "Second");
+    assert_eq!(notes[0].by, NoteBy::Agent);
+}

@@ -39,6 +39,7 @@ A job on a plotter or the test machine waits at its start check. Read the check 
 and only then confirm it with jobs.start. jobs.start works only if the person turned on 'Allow agents to start cuts'; otherwise the person starts the job at the FlatCraft window, \
 and without a window the send is refused. You may always pause, stop or cancel a job (jobs.pause, jobs.stop, jobs.cancel). jobs.list shows the queue and the history. \
 journal.list finds the jobs of the past (by date, machine, material or text), with their files and settings, so you can answer how something was made. \
+When the person tells you something about a cut (\"note: the vinyl lifted\"), journal.note keeps it with the job; you can only add notes, never change or remove them. \
 Problems come as issues you can act on: object.import and object.import_svg return report.issues, document.check checks objects again, \
 and job.preview returns issues (with ready false instead of an error) when nothing can be cut or objects are off the mat. \
 Each issue has a stable code, a severity (info, warning or error), object_ids, paths, message (the text the person sees), hint, \
