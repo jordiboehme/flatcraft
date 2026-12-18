@@ -1693,6 +1693,15 @@ impl JobRunner {
             }
             Payload::Gpgl(checked) => {
                 let machine = machine.ok_or_else(|| StepEnd::Failed(MACHINE_GONE.into()))?;
+                // Before the open: a refused open still shows as a start
+                // and its failure.
+                self.push_log_row(LogRow::Marker(marker(
+                    MarkerEdge::Start,
+                    id,
+                    job,
+                    i,
+                    machine,
+                )));
                 let folder = match job.profile.transport {
                     TransportSpec::File { .. } => {
                         Some(self.open_folder(id, job).map_err(StepEnd::Failed)?)
@@ -1713,13 +1722,6 @@ impl JobRunner {
                     unreachable!("opened above")
                 };
                 let name = step_file_name(job, i);
-                self.push_log_row(LogRow::Marker(marker(
-                    MarkerEdge::Start,
-                    id,
-                    job,
-                    i,
-                    machine,
-                )));
                 // Each entry reaches the session log the moment the
                 // transport adds it, so the status questions of a long
                 // watch show while the plotter cuts. The sink locks only the
@@ -1947,10 +1949,12 @@ impl JobRunner {
 /// else `<job>-<n>-<step name>`, sanitised.
 /// A marker row of job `id` at step `i` (0-based) on `machine`.
 fn marker(edge: MarkerEdge, id: JobId, job: &FrozenJob, i: usize, machine: &Machine) -> JobMarker {
-    let plotter = if job.profile.model.trim().is_empty() {
-        &job.profile.name
-    } else {
-        &job.profile.model
+    // The maker and model ("Silhouette Cameo 2"), else the preset's name.
+    let p = &job.profile;
+    let plotter = match (p.vendor.trim(), p.model.trim()) {
+        (_, "") => p.name.clone(),
+        ("", model) => model.to_string(),
+        (vendor, model) => format!("{vendor} {model}"),
     };
     JobMarker {
         edge,
@@ -1960,7 +1964,7 @@ fn marker(edge: MarkerEdge, id: JobId, job: &FrozenJob, i: usize, machine: &Mach
         step: (job.steps.len() > 1).then_some((i + 1, job.steps.len())),
         machine: machine.name.clone(),
         machine_id: machine.id.clone(),
-        plotter: plotter.clone(),
+        plotter,
         serial: machine.serial.clone(),
     }
 }

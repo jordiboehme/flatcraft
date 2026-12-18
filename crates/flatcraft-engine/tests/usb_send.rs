@@ -929,6 +929,25 @@ fn a_busy_plotter_is_refused_without_a_mark() {
     assert!(r.written().is_empty());
     assert!(!r.marked_on_disk());
     assert!(!r.watched());
+    // The session log still brackets the job: a start, then its failure.
+    use flatcraft_engine::jobs::log::{LogRow, MarkerEdge, MarkerEnd};
+    let rows: Vec<LogRow> =
+        r.s.jobs
+            .with_log(|l| l.rows().map(|(_, row)| row.clone()).collect());
+    let edges: Vec<_> = rows
+        .iter()
+        .map(|row| match row {
+            LogRow::Marker(m) => (m.job, m.edge),
+            other => panic!("bytes of a refused job: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        edges,
+        [
+            (id, MarkerEdge::Start),
+            (id, MarkerEdge::End(MarkerEnd::Failed))
+        ]
+    );
 }
 
 #[test]
@@ -2432,8 +2451,8 @@ fn the_start_marker_names_the_plotter_serial() {
     assert_eq!(start.serial, Some(SERIAL.into()));
     assert_eq!(start.machine, "Cameo");
     assert_eq!(start.machine_id, r.machine);
-    // The preset's model (its name only when it has none).
-    assert_eq!(start.plotter, "Cameo 2");
+    // The preset's maker and model (its name only when it has no model).
+    assert_eq!(start.plotter, "Silhouette Cameo 2");
     // The fake bus has no descriptor of its own: the log's endpoints are
     // the Cameo 2 ones the byte log writes.
     let mut eps = std::collections::BTreeSet::new();

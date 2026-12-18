@@ -26,7 +26,7 @@ pub struct JobMarker {
     /// The machine's id. Never shown and never written by an export; Part 4 Task 4 swaps the
     /// name for a placeholder through it, so a renamed machine's old name cannot leak.
     pub machine_id: MachineId,
-    /// The plotter preset's model, else its name ("Cameo 2").
+    /// The plotter preset's maker and model, else its name ("Silhouette Cameo 2").
     pub plotter: String,
     /// The USB serial of the machine, if it has one. Shown in the window only.
     pub serial: Option<String>,
