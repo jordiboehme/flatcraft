@@ -2352,10 +2352,10 @@ impl Setting {
                 "Who steers the blade around corners. Firmware lets the plotter do it, Host lets FlatCraft do it, None cuts the plain lines."
             }
             Setting::MirrorX => {
-                "Flips the x axis: x runs from the far edge of the mat instead of the near one. Turn it on only when this plotter counts x the other way round (without it, its cuts come out mirrored left to right). The Cameo 2 leaves it off."
+                "Flips the x axis: x runs from the far edge of the mat instead of the near one, and on a roll from the far edge of the roll width on the Job card. Turn it on only when this plotter counts x the other way round (without it, its cuts come out mirrored left to right). The Cameo 2 leaves it off."
             }
             Setting::MirrorY => {
-                "Flips the y axis: y runs from the far end of the mat instead of the start. Turn it on only when this plotter counts y the other way round (without it, its cuts come out upside down). The Cameo 2 leaves it off."
+                "Flips the y axis: y runs from the far end of the mat instead of the start, and on a roll from the end of the length your design uses on the Job card's roll. Turn it on only when this plotter counts y the other way round (without it, its cuts come out upside down). The Cameo 2 leaves it off."
             }
             Setting::TrackEnhancingSupport => {
                 "Steady feed: says whether this plotter has track enhancing, a mode for the feed rollers (the rubber wheels that move the mat or sheet) that is meant to help long or heavy material run straight. A material can only use it when this is on."
@@ -2784,6 +2784,17 @@ mod tests {
         assert_eq!(ids, flatcraft_engine::prefs::RIBBON_PIN_IDS);
         for id in flatcraft_engine::prefs::default_ribbon_pins() {
             assert!(by_id(&id).is_some(), "{id}");
+        }
+    }
+
+    #[test]
+    fn the_mirror_cards_name_the_jobs_roll() {
+        // On a roll the far edge is the job's roll, not the preset's
+        // medium (hpgl.md section 2).
+        for s in [Setting::MirrorX, Setting::MirrorY] {
+            let card = s.card();
+            assert!(card.contains("roll"), "{card}");
+            assert!(card.contains("Job card"), "{card}");
         }
     }
 
