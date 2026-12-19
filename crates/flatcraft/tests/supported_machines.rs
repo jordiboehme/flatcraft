@@ -162,7 +162,8 @@ fn replace_between_swaps_the_block() {
 #[test]
 fn readme_list_is_current() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md");
-    let readme = std::fs::read_to_string(path).unwrap();
+    // A Windows checkout may have CRLF line ends.
+    let readme = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
     let want = replace_between(&readme, START, END, &readme_block()).unwrap();
     assert!(
         want == readme,
@@ -187,7 +188,8 @@ fn cameo_2_file_output_is_tested() {
 #[test]
 fn site_list_is_current() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../site/index.html");
-    let site = std::fs::read_to_string(path).unwrap();
+    // A Windows checkout may have CRLF line ends.
+    let site = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
     let want = replace_between(&site, START, END, &site_block()).unwrap();
     assert!(
         want == site,
