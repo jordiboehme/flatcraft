@@ -115,7 +115,12 @@ fn open_sample(s: &SharedSession, id: &str) {
 /// The rocket (71 mm at 300 dpi), traced from a PNG and placed at `x`, `y`.
 /// The link to the temp file is dropped, so no path shows anywhere.
 fn add_rocket(dir: &tempfile::TempDir, s: &SharedSession, x: f64, y: f64) -> u64 {
-    let tree = usvg::Tree::from_str(ROCKET_SVG, &usvg::Options::default(), &usvg::Resolvers::default()).unwrap();
+    let tree = usvg::Tree::from_str(
+        ROCKET_SVG,
+        &usvg::Options::default(),
+        &usvg::Resolvers::default(),
+    )
+    .unwrap();
     let mut pixmap = tiny_skia::Pixmap::new(840, 840).unwrap();
     resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());
     let png = dir.path().join("Rocket.png");
@@ -569,6 +574,9 @@ fn rating(theme: Theme, name: &str) {
     // Send names no temp folder. The cut seems to be from one fixed day.
     file_output_asks(&s);
     common::materials::pin_days(&s);
+    // Saved after its last change, so the tab shows no unsaved dot.
+    let path = dir.path().join("Rocket tags.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
     let entry = s.lock().unwrap().cut_log().entries.last().unwrap().clone();
     let d = RatingDialog::about(&entry, &s.lock().unwrap()).expect("the cut can be rated");
     let forces: Vec<u8> = d.ladders[0].squares.iter().map(|q| q.0).collect();
@@ -609,33 +617,34 @@ fn journal(theme: Theme, out: Out) {
     use flatcraft_engine::cutlog::{self, CutEntry, CutLog, EntryRating, JournalNote, NoteBy};
     use flatcraft_materials::record::CutResult;
     const BASE: &str = r#"{"kind":"cut","id":"j0","date":"2026-12-10T10:00:00Z","document":"Fox","plotter_id":"silhouette-cameo-2","plotter":"Silhouette Cameo 2","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","mat_id":"cameo-12x12","mat":"Cameo 12 x 12 in","speed":5,"force":12,"passes":1,"strategy":"quality","keep_mode":"pieces","size":{"bytes":1200,"toolpaths":3,"cut_mm":400.0,"travel_mm":120.0},"target":{"kind":"file","files":["/Users/maker/Cuts/Fox.gpgl"]},"machine_id":"m-0123456789abcdef","machine":"Cameo 2","end":{"state":"done"}}"#;
-    let make = |id: &str, doc: &str, date: &str, machine: &str, mat: (&str, &str), s: (u8, u8, u32)| {
-        let mut e: CutEntry = serde_json::from_str(BASE).unwrap();
-        e.id = id.into();
-        e.document = doc.into();
-        e.date = date.into();
-        e.machine = Some(machine.into());
-        e.material_id = mat.0.into();
-        e.material = mat.1.into();
-        (e.speed, e.force, e.passes) = s;
-        e.steps = vec![cutlog::LoggedStep {
-            name: "Cut through".into(),
-            tool: flatcraft_core::document::Tool::Blade,
-            material_id: e.material_id.clone(),
-            material: e.material.clone(),
-            speed: s.0,
-            force: s.1,
-            passes: s.2,
-            state: flatcraft_engine::jobs::StepState::Done,
-            blade: None,
-            blade_depth: Some(3),
-            cut_intent: Some(flatcraft_materials::facts::CutIntent::Through),
-            ladder: None,
-            step_id: Some(1),
-            material_type: e.material_id.clone(),
-        }];
-        e
-    };
+    let make =
+        |id: &str, doc: &str, date: &str, machine: &str, mat: (&str, &str), s: (u8, u8, u32)| {
+            let mut e: CutEntry = serde_json::from_str(BASE).unwrap();
+            e.id = id.into();
+            e.document = doc.into();
+            e.date = date.into();
+            e.machine = Some(machine.into());
+            e.material_id = mat.0.into();
+            e.material = mat.1.into();
+            (e.speed, e.force, e.passes) = s;
+            e.steps = vec![cutlog::LoggedStep {
+                name: "Cut through".into(),
+                tool: flatcraft_core::document::Tool::Blade,
+                material_id: e.material_id.clone(),
+                material: e.material.clone(),
+                speed: s.0,
+                force: s.1,
+                passes: s.2,
+                state: flatcraft_engine::jobs::StepState::Done,
+                blade: None,
+                blade_depth: Some(3),
+                cut_intent: Some(flatcraft_materials::facts::CutIntent::Through),
+                ladder: None,
+                step_id: Some(1),
+                material_type: e.material_id.clone(),
+            }];
+            e
+        };
     let rate = |e: &mut CutEntry, r: CutResult, note: &str| {
         e.rating = Some(EntryRating {
             steps: vec![(0, r)],
@@ -653,7 +662,11 @@ fn journal(theme: Theme, out: Out) {
         felt,
         (3, 18, 2),
     );
-    rate(&mut coasters, CutResult::Worked, "Two passes, a fresh blade.");
+    rate(
+        &mut coasters,
+        CutResult::Worked,
+        "Two passes, a fresh blade.",
+    );
     coasters.recipe = Some("Felt coasters, the good ones".into());
     // One note: with a second one the detail area cannot show it and
     // "Show the file" at once.
