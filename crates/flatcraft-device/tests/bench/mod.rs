@@ -198,6 +198,12 @@ const fn with_fc0(mut s: Spec) -> Spec {
     s
 }
 
+/// The job goes on vinyl piece 2.
+const fn vinyl_2(mut s: Spec) -> Spec {
+    s.sheet = Sheet::Vinyl(2);
+    s
+}
+
 /// The job goes on A4 paper sheet 2.
 const fn paper_2(mut s: Spec) -> Spec {
     s.sheet = Sheet::Paper(2);
@@ -225,6 +231,7 @@ const T5_WATCH: &str =
 const T6_WATCH: &str =
     "Time per circle, stutter (sound, video). Compare with the table in section 5.2.";
 const CIRCLE_WATCH: &str = "Listen: the motor pitch follows the speed. Look: the head speed, a stop or ink dot at each change point.";
+const T9_WATCH: &str = "Corners with a loupe: compare b with a and ref. Trips to the left edge.";
 const T8_WATCH: &str = "Cut depth of each line: scored or cut through.";
 
 /// Every job, in the order of the checklist.
@@ -373,6 +380,30 @@ pub const JOBS: &[Spec] = &[
         "One trip to the left edge if the ! causes it, none if not.",
         "Count the trips of the head to the left edge of the mat.",
     ))),
+    vinyl_2(with_fc0(fixed_tool(spec(
+        "t9-host-a",
+        "T9 (a)",
+        "two 20 mm squares with FlatCraft's host compensation (0.25 mm, an arc at every corner), all at !10",
+        B,
+        "Sharp corners from the host arcs at speed 10.",
+        T9_WATCH,
+    )))),
+    vinyl_2(with_fc0(fixed_tool(spec(
+        "t9-host-b",
+        "T9 (b)",
+        "the same squares, !2 right before each corner arc and !10 right after it",
+        B,
+        "Corners like t9-host-ref if slowing down at the arcs helps. No trip to the left edge (FC0).",
+        T9_WATCH,
+    )))),
+    vinyl_2(with_fc0(fixed_tool(spec(
+        "t9-host-ref",
+        "T9 reference",
+        "the same squares at plain !2",
+        B,
+        "Corners of host compensation at speed 2.",
+        T9_WATCH,
+    )))),
     spec(
         "t6-r2-s10",
         "T6",
@@ -726,6 +757,99 @@ fn t5_one(x0: f64, y0: f64) -> Vec<Cmd> {
     ]
 }
 
+/// Vinyl piece 2: the two squares of each T9 job, side by side, one row per job.
+pub const T9_X: [f64; 2] = [15.0, 45.0];
+pub const T9_ROWS: [f64; 3] = [15.0, 45.0, 75.0];
+/// FlatCraft's default blade offset (`AGENTS.md`).
+pub const HOST_OFFSET_MM: f64 = 0.25;
+
+/// Two 20 mm squares through FlatCraft's own knife stage
+/// (`flatcraft_path::plan` with host compensation): blade offset 0.25 mm,
+/// pivot threshold 0 (an arc at every corner), overcut 0.5 mm, rounded to
+/// the Cameo 2 units by the knife stage itself. With `slow_arcs` each
+/// corner arc gets `!2` right before it and `!10` right after it.
+///
+/// The squares are planned once in the first row and moved down by whole
+/// millimetres to the row `y0`, so all three T9 jobs cut the same path in
+/// the same order (the planner's order depends on where the head starts).
+fn host_squares(y0: f64, slow_arcs: bool) -> Option<Vec<Cmd>> {
+    let dy = y0 - T9_ROWS[0];
+    let y0 = T9_ROWS[0];
+    use flatcraft_core::device_grid::DeviceGrid;
+    use flatcraft_core::document::ObjectId;
+    use flatcraft_path::{
+        Compensation, CornerMode, HostSettings, PathRef, PipelineSettings, PlacedPath, WASTE_SEG,
+    };
+    use kurbo::{BezPath, Point, Rect, Size};
+
+    let placed: Vec<PlacedPath> = T9_X
+        .iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let mut p = BezPath::new();
+            p.move_to((*x, y0));
+            p.line_to((x + 20.0, y0));
+            p.line_to((x + 20.0, y0 + 20.0));
+            p.line_to((*x, y0 + 20.0));
+            p.close_path();
+            PlacedPath {
+                path: p,
+                source: PathRef {
+                    object: ObjectId(i as u64 + 1),
+                    path_index: 0,
+                },
+            }
+        })
+        .collect();
+    let mut grid = DeviceGrid::new(20.0, Point::ZERO);
+    grid.media_size = Size::new(f64::from(MAT_UNITS) / 20.0, f64::from(MAT_UNITS) / 20.0);
+    let mut s =
+        PipelineSettings::with_defaults(Rect::new(MIN_MM, MIN_MM, MAX_MM, MAX_MM), Point::ZERO);
+    s.compensation = Compensation::Host(HostSettings {
+        device_grid: Some(grid),
+        ..HostSettings::new(HOST_OFFSET_MM, 0.0)
+    });
+    s.corner_mode = CornerMode::Arc;
+    s.overcut_mm = 0.5;
+    let plan = flatcraft_path::plan(&placed, &s).ok()?;
+    let mut out = Vec::new();
+    let flush = |out: &mut Vec<Cmd>, pending: &mut Vec<Mm>| {
+        out.extend(pending.chunks(D_MAX).map(|c| Cmd::Draw(c.to_vec())));
+        pending.clear();
+    };
+    for t in &plan.toolpaths {
+        for run in t.runs() {
+            let pts: Vec<Mm> = run.points.iter().map(|p| (p.x, p.y + dy)).collect();
+            out.push(Cmd::Move(*pts.first()?));
+            let mut pending: Vec<Mm> = Vec::new();
+            let mut i = 1;
+            while i < pts.len() {
+                // One group: the points that carry the same segment. Its
+                // first point ends the straight move along the segment, the
+                // rest is the pivot arc round the segment's end vertex.
+                let seg = run.seg[i];
+                let mut j = i + 1;
+                while j < pts.len() && run.seg[j] == seg {
+                    j += 1;
+                }
+                if slow_arcs && seg != WASTE_SEG && j - i > 1 {
+                    pending.push(pts[i]);
+                    flush(&mut out, &mut pending);
+                    out.push(Cmd::Speed(2));
+                    pending.extend_from_slice(&pts[i + 1..j]);
+                    flush(&mut out, &mut pending);
+                    out.push(Cmd::Speed(10));
+                } else {
+                    pending.extend_from_slice(&pts[i..j]);
+                }
+                i = j;
+            }
+            flush(&mut out, &mut pending);
+        }
+    }
+    Some(out)
+}
+
 /// The grid of `t6-dense`: 10 columns and 5 rows of circles r 2 mm, 8 mm apart.
 const DENSE_COLS: usize = 10;
 const DENSE_ROWS: usize = 5;
@@ -906,6 +1030,14 @@ fn plan(name: &str) -> Option<Plan> {
         area: area(T8_X0 - 1.0, T8_X1 + 1.0, y - 1.0, y + 7.0),
     };
     let half = (LINE_X0 + LINE_X1) / 2.0;
+    let t9 = |speed: u8, y0: f64, slow_arcs: bool| {
+        host_squares(y0, slow_arcs).map(|body| Plan {
+            speed,
+            force: None,
+            body,
+            area: area(T9_X[0] - 2.0, T9_X[1] + 22.0, y0 - 2.0, y0 + 22.0),
+        })
+    };
     Some(match name {
         // A4 paper 2: the two large circles, one above the other.
         "circle-passes" => big_circle(CIRCLE_PASSES, &BIG_PASSES),
@@ -1010,6 +1142,10 @@ fn plan(name: &str) -> Option<Plan> {
                 T5_ONE.1 + 21.0,
             ),
         },
+        // Vinyl piece 2: FlatCraft's own host compensation.
+        "t9-host-a" => t9(10, T9_ROWS[0], false)?,
+        "t9-host-b" => t9(10, T9_ROWS[1], true)?,
+        "t9-host-ref" => t9(2, T9_ROWS[2], false)?,
         "t8" => t8(5, 20, T8_Y[0]),
         "t8-ctrl" => t8(20, 5, T8_Y[1]),
         _ => return None,

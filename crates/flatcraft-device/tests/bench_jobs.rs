@@ -5,8 +5,8 @@
 mod bench;
 
 use bench::{
-    Area, BIG_PASSES, BIG_QUARTERS, BIG_R, BIG_TOL, Cmd, Header, JOBS, Options, Sheet, Tool,
-    big_circle_points, build, emit,
+    Area, BIG_PASSES, BIG_QUARTERS, BIG_R, BIG_TOL, Cmd, HOST_OFFSET_MM, Header, JOBS, Options,
+    Sheet, T9_ROWS, T9_X, Tool, big_circle_points, build, emit,
 };
 use flatcraft_device::gpgl::check_safe;
 
@@ -617,7 +617,7 @@ fn every_job_lies_on_its_paper_or_vinyl() {
                 spec.name
             );
         }
-        let vinyl = spec.name.starts_with("t5") || spec.name.starts_with("t8");
+        let vinyl = ["t5", "t8", "t9"].iter().any(|p| spec.name.starts_with(p));
         assert_eq!(
             matches!(spec.sheet, Sheet::Vinyl(_)),
             vinyl,
@@ -625,4 +625,97 @@ fn every_job_lies_on_its_paper_or_vinyl() {
             spec.name
         );
     }
+}
+
+#[test]
+fn t9_host_squares_come_from_flatcraft_s_own_knife_stage() {
+    let job = |n: &str| build(n, &default()).unwrap();
+    let (a, b, r) = (job("t9-host-a"), job("t9-host-b"), job("t9-host-ref"));
+    for j in [&a, &b, &r] {
+        let c = commands(&j.bytes);
+        assert_eq!(c[2], "FC0", "{}: host compensation sends FC0", j.spec.name);
+        assert_eq!(j.spec.sheet, Sheet::Vinyl(2), "{}", j.spec.name);
+        assert_eq!(
+            c.iter().filter(|c| c.starts_with('M')).count(),
+            2,
+            "two squares"
+        );
+    }
+    let speeds = |j: &bench::BenchJob| -> Vec<String> {
+        commands(&j.bytes)
+            .into_iter()
+            .filter(|c| c.starts_with('!'))
+            .collect()
+    };
+    assert_eq!(speeds(&a), ["!10"]);
+    assert_eq!(speeds(&r), ["!2"]);
+    // b: !2 right before each corner arc, !10 right after: 8 per square.
+    let sb = speeds(&b);
+    assert_eq!(sb.len(), 1 + 2 * 8);
+    for (i, s) in sb[1..].iter().enumerate() {
+        assert_eq!(s, if i % 2 == 0 { "!2" } else { "!10" });
+    }
+    // The same axis path in a, b and ref (only the D split and the speeds
+    // differ), moved to its own row.
+    let shape = |j: &bench::BenchJob| {
+        let (p, _) = motion(&j.bytes);
+        let (y0, x0) = p[0];
+        p.iter().map(|(y, x)| (y - y0, x - x0)).collect::<Vec<_>>()
+    };
+    assert_eq!(shape(&a), shape(&b));
+    assert_eq!(shape(&a), shape(&r));
+    // Every point between !2 and !10 in b lies on a corner arc: about the
+    // offset (0.25 mm, 5 units) from a corner of a square.
+    let corners: Vec<(i64, i64)> = T9_X
+        .iter()
+        .flat_map(|x| {
+            let y = T9_ROWS[1];
+            [(y, *x), (y, x + 20.0), (y + 20.0, x + 20.0), (y + 20.0, *x)]
+        })
+        .map(|(y, x)| ((y * 20.0).round() as i64, (x * 20.0).round() as i64))
+        .collect();
+    let cmds = commands(&b.bytes);
+    let mut slow = false;
+    let mut arc_points = 0;
+    for c in &cmds {
+        match c.as_str() {
+            "!2" => slow = true,
+            "!10" => slow = false,
+            d if d.starts_with('D') && slow => {
+                let n: Vec<i64> = d[1..].split(',').map(|v| v.parse().unwrap()).collect();
+                for p in n.chunks(2) {
+                    let near = corners
+                        .iter()
+                        .map(|c| (((p[0] - c.0).pow(2) + (p[1] - c.1).pow(2)) as f64).sqrt());
+                    let dist = near.fold(f64::MAX, f64::min);
+                    assert!(
+                        (dist - 5.0).abs() <= 1.5,
+                        "arc point {p:?} is {dist} units off"
+                    );
+                    arc_points += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(arc_points >= 8 * 4, "{arc_points}");
+    // Overcut 0.5 mm along the first edge, the axis the offset beyond it:
+    // each square ends 0.75 mm past its start corner, on the first edge.
+    let (p, _) = motion(&a.bytes);
+    let units = |mm: f64| (mm * 20.0).round() as i64;
+    let y = T9_ROWS[0];
+    for x in T9_X {
+        let end = (units(y + 0.5 + HOST_OFFSET_MM), units(x));
+        assert!(p.contains(&end), "no overcut end {end:?} in {p:?}");
+    }
+    assert!(
+        build(
+            "t9-host-a",
+            &Options {
+                tool: Some(Tool::Pen),
+                force: None
+            }
+        )
+        .is_err()
+    );
 }
