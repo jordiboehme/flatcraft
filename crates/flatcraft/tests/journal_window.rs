@@ -2836,13 +2836,13 @@ fn the_detail_buttons_take_tab() {
     h.run_plan();
     let names = [jn::SHOW_FILE, jn::OPEN_FILE, jw::RATE, jn::USE];
     let mut seen = std::collections::HashSet::new();
-    for _ in 0..60 {
+    for _ in 0..40 {
         let rect = app(&h).ui.journal.detail.unwrap();
         for n in names {
-            // The detail scrolls: a button may sit below what shows.
-            if h.query_all_by_role_and_label(Role::Button, n).any(|x| {
-                rect.x_range().contains(x.rect().center().x) && x.accesskit_node().is_focused()
-            }) {
+            // The detail scrolls: a focused button scrolls into view.
+            if h.query_all_by_role_and_label(Role::Button, n)
+                .any(|x| rect.contains(x.rect().center()) && x.accesskit_node().is_focused())
+            {
                 seen.insert(n);
             }
         }

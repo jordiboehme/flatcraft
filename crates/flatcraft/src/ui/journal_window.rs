@@ -1304,12 +1304,21 @@ fn recipe_cell(ui: &mut Ui, t: &Tokens, name: &str, document: &str) {
     });
 }
 
-/// A text button with its card, dimmed with `why`; returns whether it was
-/// clicked.
+/// A text button of the detail area with its card, dimmed with `why`;
+/// returns whether it was clicked.
 fn button(ui: &mut Ui, label: &str, hint: &str, why: Option<&str>) -> bool {
     let r = ui.add_enabled(why.is_none(), egui::Button::new(label));
+    in_view_on_focus(&r);
     card(&r, label, hint, why, false);
     r.clicked()
+}
+
+/// The detail area scrolls: a control that Tab reaches below or above
+/// what shows scrolls into view.
+fn in_view_on_focus(r: &egui::Response) {
+    if r.gained_focus() {
+        r.scroll_to_me(None);
+    }
 }
 
 /// A section's title in the detail area.
@@ -1528,6 +1537,7 @@ fn detail_field(
             .char_limit(limit)
             .desired_width(ui.available_width()),
     );
+    in_view_on_focus(&r);
     super::settings::set_name(ui, &r, name);
     card(&r, name, hint, why, false);
 }
@@ -1597,6 +1607,7 @@ fn notes_ui(
             let r = ui.add(egui::Label::new(RichText::new(&line).color(t.text)).wrap());
             card(&r, NOTES, NOTES_CARD, None, false);
             let b = ui.add_enabled(gone.is_none(), egui::Button::new(REMOVE_NOTE).small());
+            in_view_on_focus(&b);
             super::settings::set_name(ui, &b, &remove_note_name(i + 1));
             card(&b, REMOVE_NOTE, REMOVE_NOTE_CARD, gone, false);
             if b.clicked() {
