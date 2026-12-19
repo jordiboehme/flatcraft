@@ -1,0 +1,89 @@
+Button	Help	1607 11 1641 37
+Button	Settings	1571 11 1605 37
+Button	Machines	1535 11 1569 37
+Button	Home	184 11 218 37
+Button	File	220 12 257 37
+Button	Save	259 11 293 37
+Button	Undo	295 11 329 37
+Button	Redo	331 11 365 37
+Button	Untitled 1 •	378 11 480 37
+Button	Close Untitled 1	459 16 475 32
+Button	New document	482 11 516 37
+Button	Workspace	16 44 111 132
+TextInput	Search commands	1484 44 1684 65
+Tab	Layout	119 47 182 66
+Tab	View	184 47 236 66
+Button	Import	123 69 166 115
+Button	Trace	170 69 210 115
+Button	Reload	214 69 256 115
+Button	Files	123 115 256 129
+Button	Text	270 69 310 115
+Button	Shapes: Rectangle	314 69 346 115
+Button	Shapes	346 69 360 115
+Button	Test pattern	364 69 431 115
+Button	Bridge	435 69 475 115
+Button	Auto bridges	475 69 489 115
+Button	Create	270 115 489 129
+Button	Duplicate	503 69 558 115
+Button	Copies	562 69 604 115
+Button	Rectangular pattern	608 69 652 115
+Button	Offset	656 69 696 115
+Button	Delete	700 69 741 115
+CheckBox	Select	745 69 805 91
+CheckBox	Lasso	745 93 803 115
+Button	Edit	503 115 805 129
+TextInput	X (mm)	831 69 899 90
+TextInput	Y (mm)	831 94 899 115
+TextInput	Width (mm)	933 69 995 90
+TextInput	Height (mm)	933 94 995 115
+TextInput	Scale (%)	1015 69 1070 90
+TextInput	Angle (degrees)	1015 94 1070 115
+CheckBox	Keep aspect	899 74 913 111
+Button	Move / Copy	1084 69 1152 115
+Button	Rotate -90	1156 70 1176 90
+Button	Rotate +90	1180 70 1200 90
+Button	Mirror horizontally	1156 94 1176 114
+Button	Mirror vertically	1180 94 1200 114
+CheckBox	Each object	1204 81 1224 103
+Button	Transform	1084 115 1224 129
+Button	Arrange once	1238 69 1312 115
+Button	Arrange once...	1312 69 1326 115
+Button	Group	1330 82 1350 102
+CheckBox	Snap	1354 81 1408 103
+Button	Snap to	1408 81 1422 103
+Button	Arrange	1238 115 1422 129
+Button	Collapse the Objects panel	197 147 219 169
+Button	Add step	167 147 189 169
+TextInput	Filter objects by name	20 174 219 198
+Button	Notes	20 856 219 884
+Button	square	20 198 219 226
+Image	SVG	45 204 61 220
+Button	Skip cutting square	173 201 195 223
+Button	Hide square	195 201 217 223
+Splitter	Resize panel	229 136 235 892
+Button	Job: File Output · Copy paper · Mat 12x12 · Quality	1409 144 1654 172
+Button	Collapse the Cut and Job panel	1654 144 1680 172
+Button	Go to Cut	1409 860 1680 884
+Label	square	1409 180 1680 208
+Button	Cut	1409 208 1680 236
+ComboBox	Cut mode	1485 238 1652 262
+ComboBox	Keep	1485 266 1626 290
+Button	Pick on the mat...	1630 267 1652 291
+ComboBox	Strokes	1485 294 1652 318
+ComboBox	Line style	1485 322 1652 346
+TextInput	Overcut	1485 350 1625 374
+Button	Advanced	1409 376 1680 400
+Button	Position and size	1409 400 1680 428
+Button	Arrange objects	1409 428 1680 456
+Button	Source	1409 456 1680 484
+Button	Hints	1409 484 1680 512
+Label	all good	1638 490 1680 506
+Splitter	Resize panel	1393 136 1399 892
+Button	Collapse the Machines panel	1362 147 1384 169
+Button	All jobs (0)	1069 858 1147 883
+Button	Manage machines...	1155 858 1287 883
+Splitter	Resize panel	1053 136 1059 892
+canvas.prepare	232 136 1056 892
+canvas.cut	inf inf -inf -inf
+machines.rect	1056 136 1396 892
+machines.rail	none

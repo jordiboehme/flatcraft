@@ -1,0 +1,34 @@
+Button	Help	907 11 941 37
+Button	Settings	871 11 905 37
+Button	Machines	835 11 869 37
+Button	Home	184 11 218 37
+Button	File	220 12 257 37
+Button	Save	259 11 293 37
+Button	Undo	295 11 329 37
+Button	Redo	331 11 365 37
+Button	Untitled 1 •	378 11 480 37
+Button	Close Untitled 1	459 16 475 32
+Button	New document	482 11 516 37
+Button	Workspace	16 44 111 132
+Button	Debug panel	954 70 980 92
+ComboBox	Machine	176 58 288 79
+ComboBox	Mat	176 84 288 105
+Button	Machine list	123 115 288 129
+Button	Material	302 47 351 129
+Button	Mirror	365 47 405 129
+Button	Cut order	419 47 473 129
+Button	Weeding	487 47 538 129
+Button	Show	552 47 592 129
+Button	Open the Cut panel. Send to File Output · Ready to cut	965 136 992 892
+Button	Open the Machines panel. Machines	937 136 964 892
+Button	Play	16 858 50 884
+Button	Simulate	860 859 928 884
+Slider	Toolpath	66 861 811 881
+Label	Ready. Send writes the plotter's commands to a file. Nothing is cut. To cut today, pick your cutter's app under Machine.	649 784 921 832
+Button	Send to File Output	649 754 907 780
+Button	Send menu	907 754 921 780
+Group	Send, compact	640 745 930 841
+canvas.prepare	inf inf -inf -inf
+canvas.cut	8 136 936 849
+machines.rect	none
+machines.rail	936 136 964 892
