@@ -226,13 +226,41 @@ fn all_texts(zip: &[u8]) -> Vec<(String, String)> {
     out
 }
 
+/// `text` as it reads inside a JSON string: on Windows the `\\` of a path
+/// is doubled there.
+fn in_json(text: &str) -> String {
+    let quoted = serde_json::to_string(text).unwrap();
+    quoted[1..quoted.len() - 1].to_string()
+}
+
+/// The home path `~` with `parts` below it, with this system's separator,
+/// as plain text and as it reads inside a JSON string (the same on Linux
+/// and macOS).
+fn tilde(parts: &[&str]) -> [String; 2] {
+    let path = parts
+        .iter()
+        .fold(PathBuf::from("~"), |p, part| p.join(part));
+    let plain = path.to_str().unwrap().to_string();
+    let json = in_json(&plain);
+    [plain, json]
+}
+
+/// Whether `text` holds the path `~/<parts>` in either form of [`tilde`].
+fn holds_tilde(text: &str, parts: &[&str]) -> bool {
+    tilde(parts).iter().any(|form| text.contains(form.as_str()))
+}
+
+/// No entry holds `needle`, as plain text or as it reads inside a JSON
+/// string.
 fn assert_nowhere(zip: &[u8], needle: &str) {
     for (name, text) in all_texts(zip) {
-        assert!(
-            !text.contains(needle),
-            "{name} holds {needle:?}:\n{}",
-            context(&text, needle)
-        );
+        for needle in [needle.to_string(), in_json(needle)] {
+            assert!(
+                !text.contains(&needle),
+                "{name} holds {needle:?}:\n{}",
+                context(&text, &needle)
+            );
+        }
     }
 }
 
@@ -293,7 +321,10 @@ fn home_paths_become_a_tilde_everywhere() {
     assert_nowhere(&zip, r.h.home.to_str().unwrap());
     assert_nowhere(&zip, USER);
     let tail = entry(&zip, "cutlog-tail.jsonl").unwrap();
-    assert!(tail.contains("~/Projects/Badge.flatcraft"), "{tail}");
+    assert!(
+        holds_tilde(&tail, &["Projects", "Badge.flatcraft"]),
+        "{tail}"
+    );
     let j = report_json(&zip);
     let file_output = j["machines"]
         .as_array()
@@ -334,9 +365,11 @@ fn the_design_file_is_only_in_with_the_switch() {
     std::io::Read::read_to_end(&mut z.by_name("design.flatcraft").unwrap(), &mut bytes).unwrap();
     let a = flatcraft_core::project::Archive::from_bytes(&bytes).unwrap();
     let project = a.project.to_string();
-    assert!(!project.contains(r.h.home.to_str().unwrap()), "{project}");
-    assert!(!project.contains(USER), "{project}");
-    assert!(project.contains("~/Art/star.svg"), "{project}");
+    let home = r.h.home.to_str().unwrap();
+    for needle in [home.to_string(), in_json(home), USER.to_string()] {
+        assert!(!project.contains(&needle), "{project}");
+    }
+    assert!(holds_tilde(&project, &["Art", "star.svg"]), "{project}");
 }
 
 /// Saves an own plotter preset "Garage Cameo" (a copy of the Cameo 2) and
@@ -849,8 +882,12 @@ fn no_personal_text_reaches_any_entry() {
             assert!(any("file://~/Art/photo.png"), "the file link as ~");
             design_opens_with_matching_hashes(&zip);
         }
-        assert!(any("~/Projects/Badge.flatcraft"));
-        assert!(any("~/held.lock"), "the error text keeps its path as ~");
+        let any_tilde = |parts: &[&str]| all.iter().any(|(_, t)| holds_tilde(t, parts));
+        assert!(any_tilde(&["Projects", "Badge.flatcraft"]));
+        assert!(
+            any_tilde(&["held.lock"]),
+            "the error text keeps its path as ~"
+        );
     }
     // With the serials switch, the serial is in, and only the serial.
     let zip = report(&r.s, with_serials()).to_zip().unwrap();
