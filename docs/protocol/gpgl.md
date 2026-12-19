@@ -53,6 +53,8 @@ way FlatCraft uses it is our choice.
 - B: bench check on Jordi's Cameo 2 (serial `805061H`), 2026-12-17, macOS 27.2.1, direct cable,
   `docs/capture.md` Part 10.1 items 1 and 2 (Crystalline
   `projects/flatcraft/flatcraft-cameo-2-usb-bench-check-2026-12`).
+- B2: corner speed bench on the same Cameo 2, 2026-12-19, jobs `circle-passes`, `circle-quarters` and `t1` of
+  `docs/protocol/bench/corner-speed-cameo2.md`, results in `docs/protocol/research/corner-speed-cutters.md` section 3.
 - J: Jordi's statement about his Cameo 2 (2026-12-18). Not seen in a capture or a bench check.
 
 ### Notation
@@ -236,6 +238,7 @@ Rules for FlatCraft (FlatCraft rule, not provisional):
 | Quirk | What to do | Conf. | Source |
 |---|---|---|---|
 | One command of look-ahead | The device holds back the last command until the next one arrives (it needs it for the blade offset). The last `D` of a job is not cut until another command follows. Every job that was sent completely ends with `H` (FlatCraft rule). | [M] | R |
+| Speed change in a job | On the Cameo 2 (firmware 1.60) a new `!` takes effect at its place in the stream: between paths and between two `D` commands of one pen-down run. The head does not stop or lift at the change, and the new speed does not come one command early. Not yet known at a corner with `FC18` (the look-ahead above) and for `FX`. | [C] | B2 |
 | Never resend | After a timeout or a partial write, part of the data may already be in the device. Sending it again cuts twice. | [M] | R |
 | Failure stop | After a write timeout, a partial write or a user cancel, FlatCraft sends nothing more on that connection: no `H`, no retry, no status poll (`ESC 0x05`). This lasts until the user has reset the machine with its own button and reconnects (a new transport session). Reason: a half-sent command plus any new bytes can merge into a different command. | FlatCraft rule, based on "Never resend" above [M] | R |
 | Head parked left | A Cameo 2 does not start a job unless the head is parked on the left. There is no command to check it. When the pre-send check (section 4) says not ready, the message tells the user to check that the head is parked left. | [1] | R |

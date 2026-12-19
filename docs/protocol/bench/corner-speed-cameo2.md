@@ -150,8 +150,8 @@ skipped.
 
 | Job | Total time (tool) | Pass or quarter times (video) | Stop or dot at a change | Pitch change heard | Notes |
 |---|---|---|---|---|---|
-| `circle-passes` | | | | | |
-| `circle-quarters` | | | | | |
+| `circle-passes` | 121 s | - | none | yes, at every pass | 2026-12-19, blade at depth 1, force 3, plain paper. Model: 111.5 s if every change works, 301.6 s if not. |
+| `circle-quarters` | - | - | none | yes, at every quarter | 2026-12-19, blade at depth 1, force 3. The speed changed inside the pen-down run. |
 
 ## T1 and T2: speed between paths (sheet 1, pen on paper)
 
@@ -176,7 +176,7 @@ cargo run -p flatcraft-device --example cameo_bench -- send t1-ctrl-b
 
 | Job | Total time (tool) | Line 1 time (video) | Line 2 time (video) | Stop or dot | Notes |
 |---|---|---|---|---|---|
-| `t1` | | | | | |
+| `t1` | - | about 20 s | about 2 s | none | 2026-12-19, blade at depth 1, force 3. Line 1 kept speed 1, so the `!10` did not come one command early (T2). |
 | `t1-ctrl-a-slow` | | | - | | |
 | `t1-ctrl-a-fast` | | | - | | |
 | `t1-ctrl-b` | | | | | |
