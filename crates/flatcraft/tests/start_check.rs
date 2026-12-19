@@ -120,7 +120,7 @@ fn fresh_check() -> (tempfile::TempDir, SharedSession, AppHarness, Clock) {
 
 fn title_of(h: &AppHarness) -> String {
     match &app(h).ui.start_check.open {
-        Some(c) => start_check::title(&c.check),
+        Some(c) => c.title(),
         None => "no start check open".into(),
     }
 }
@@ -133,10 +133,10 @@ fn waiting(s: &SharedSession) -> bool {
 
 #[test]
 fn the_check_lists_machine_mat_material_and_blade() {
-    let (_d, s, h) = waiting_check();
-    let job = jobs(&s)[0].name.clone();
-    let title = format!("Start \"{job}\" on Workbench test?");
-    h.get_by_label(&title);
+    let (_d, _s, h) = waiting_check();
+    // A design without a file: the title names its tab.
+    let title = "Start \"Untitled 1\" on Workbench test?";
+    h.get_by_label(title);
     h.get_by_label(start_check::LEAD);
     for line in ["Machine", "Mat", "Material", "Blade"] {
         let tick = h.get_by_role_and_label(Role::CheckBox, line);
@@ -2537,4 +2537,134 @@ fn a_hidden_window_asks_from_its_logic_pass() {
     for j in runner.jobs() {
         runner.stop(j.id);
     }
+}
+
+// ------------------------------------------------- polish (0.3.0)
+
+use flatcraft::ui::{metrics, save_offer};
+
+/// A square sent after a good cut at another force, with the save area
+/// on and a long folder path: the check with every block, in a window
+/// `size` big, past its quiet moment.
+fn crowded_check(size: [f32; 2]) -> (tempfile::TempDir, SharedSession, AppHarness) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
+    good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
+    let deep = dir
+        .path()
+        .join("A folder with a rather long name for all the projects")
+        .join("Cards and stickers for the summer fair this year")
+        .join("Projects");
+    std::fs::create_dir_all(&deep).unwrap();
+    s.lock()
+        .unwrap()
+        .update_prefs(|p| {
+            p.offer_save = true;
+            p.last_save_folder = Some(deep.clone());
+        })
+        .unwrap();
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let c = clock.clone();
+    let mut h = common::harness_sized(&dir, s.clone(), size, 8, move |a| {
+        a.with_clock(move || *c.lock().unwrap())
+    });
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to Workbench test")
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the start check", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    off_cut(&mut h);
+    past_quiet(&mut h, &clock);
+    (dir, s, h)
+}
+
+/// With the save area, the recall card and a long folder the check still
+/// fits the smallest window: the title and Start cutting stay on screen,
+/// and the lines between scroll.
+#[test]
+fn the_start_check_fits_the_smallest_window() {
+    let (_d, _s, mut h) = crowded_check([1400.0, flatcraft::ui::MIN_WINDOW[1]]);
+    let screen = h.ctx.content_rect();
+    assert!(
+        h.query_by_label(recall::HEADING).is_some(),
+        "the recall card"
+    );
+    assert!(
+        h.query_by_label(save_offer::TICK_KNIFE).is_some(),
+        "the save area"
+    );
+    let start = h
+        .get_by_role_and_label(Role::Button, "Start cutting")
+        .rect();
+    assert!(screen.contains_rect(start), "{start:?} in {screen:?}");
+    let title = h.get_by_label_contains("on Workbench test?").rect();
+    assert!(screen.contains_rect(title), "{title:?} in {screen:?}");
+    // The last line scrolls into view between the title and the footer.
+    h.get_by_role_and_label(Role::CheckBox, "Blade")
+        .scroll_to_me();
+    h.run_plan();
+    let blade = h.get_by_role_and_label(Role::CheckBox, "Blade").rect();
+    assert!(
+        blade.top() >= title.bottom() && blade.bottom() <= start.top(),
+        "{blade:?} between {title:?} and {start:?}"
+    );
+    assert_eq!(
+        h.get_by_role_and_label(Role::Button, "Start cutting")
+            .rect(),
+        start,
+        "the footer stays"
+    );
+}
+
+/// A design without a file is named after its tab in the title, as the
+/// save area right under it names it.
+#[test]
+fn the_title_names_the_tab_of_a_design_without_a_file() {
+    let (_d, s, h) = waiting_check();
+    assert_eq!(jobs(&s)[0].name, "flatcraft-job");
+    h.get_by_label("Start \"Untitled 1\" on Workbench test?");
+    assert!(h.query_by_label_contains("flatcraft-job").is_none());
+}
+
+/// The save area and the check part are kept apart by a hairline, with
+/// `SPACE_12` on each side.
+#[test]
+fn a_hairline_parts_the_save_area_from_the_check() {
+    let (_d, _s, h) = crowded_check([1400.0, 900.0]);
+    let border = app(&h).tokens.border;
+    let above = h
+        .get_by_role_and_label(Role::Button, save_offer::PICK_FOLDER)
+        .rect();
+    let below = h.get_by_label(recall::HEADING).rect();
+    let lines: Vec<f32> = common::painted(&h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::LineSegment { points, stroke }
+                if stroke.color == border
+                    && (points[0].y - points[1].y).abs() < 0.01
+                    && points[0].y > above.bottom()
+                    && points[0].y < below.top() =>
+            {
+                Some(points[0].y)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "one hairline between {above:?} and {below:?}"
+    );
+    let y = lines[0];
+    assert!(
+        y - above.bottom() >= metrics::SPACE_12 - 0.5,
+        "{y} {above:?}"
+    );
+    assert!(below.top() - y >= metrics::SPACE_12 - 0.5, "{y} {below:?}");
 }

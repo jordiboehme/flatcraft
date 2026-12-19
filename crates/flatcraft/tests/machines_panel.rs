@@ -1494,3 +1494,76 @@ fn pause_is_dimmed_for_a_usb_job() {
     go.send(()).unwrap();
     assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
 }
+
+// ---------------------------------------------------------------- polish (0.3.0)
+
+/// The footer's buttons stay inside the window, with the panel's bottom
+/// padding under them.
+#[test]
+fn the_footer_buttons_stay_inside_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    // More cards than the panel has room for: the list scrolls.
+    for i in 1..=8 {
+        add_machine(&s, "file-output-gpgl-cameo2", &format!("Spare {i}"), None);
+    }
+    let mut h = common::harness_sized(&dir, s.clone(), [1440.0, 900.0], 8, |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    app_mut(&mut h).set_machines_open(true);
+    h.run_plan();
+    // The window's bottom: the harness draws the window inside the
+    // margin of egui's central panel.
+    let margin = egui::Frame::central_panel(&h.ctx.global_style()).inner_margin;
+    let bottom = h.ctx.content_rect().bottom() - f32::from(margin.bottom);
+    for label in [panel::MANAGE.to_string(), panel::all_jobs(0)] {
+        let r = h.get_by_role_and_label(Role::Button, &label).rect();
+        assert!(
+            r.bottom() <= bottom - metrics::PANEL_PAD_BOTTOM + 0.5,
+            "{label} {r:?} keeps the panel's bottom padding above {bottom}"
+        );
+    }
+}
+
+/// A filled frame painted right at `r` in the last frame.
+fn framed(h: &AppHarness, r: egui::Rect) -> bool {
+    painted(h).into_iter().any(|s| match s {
+        egui::Shape::Rect(rs) => {
+            (rs.rect.center() - r.center()).length() < 1.0
+                && (rs.rect.width() - r.width()).abs() < 3.0
+                && (rs.rect.height() - r.height()).abs() < 3.0
+                && rs.fill.a() > 0
+        }
+        _ => false,
+    })
+}
+
+/// The indicator looks pressed while the panel is open: its selected
+/// frame shows without the pointer on it, as the icon alone and with the
+/// counts.
+#[test]
+fn the_indicator_looks_pressed_while_the_panel_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = common::harness_sized(&dir, s.clone(), [1440.0, 900.0], 8, |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    let rect = |h: &AppHarness| h.get_by_role_and_label(Role::Button, &indicator(h)).rect();
+    assert!(!framed(&h, rect(&h)), "no frame while folded");
+    app_mut(&mut h).set_machines_open(true);
+    h.run_plan();
+    assert!(framed(&h, rect(&h)), "the icon alone looks pressed");
+    // With the counts: a job waiting at its start check.
+    test_machine(&s);
+    run(&s, "job.send", json!({}));
+    let start = Instant::now();
+    while indicator(&h) == panel::TITLE {
+        assert!(start.elapsed() < Duration::from_secs(10), "the job waits");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.run_plan();
+    assert!(framed(&h, rect(&h)), "the counts look pressed");
+}

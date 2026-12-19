@@ -114,8 +114,17 @@ pub const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
 /// The largest side of the mat drawing, in points.
 pub const DRAWING: f32 = 160.0;
 
+/// Under the dimmed start button while the design waits for a folder.
+pub const NO_FOLDER_LINE: &str = "Pick a folder above to start.";
+
 /// The title of `c`.
 pub fn title(c: &Check) -> String {
+    title_as(c, &c.job)
+}
+
+/// The title of `c` for the job named `job` (the tab's name of a design
+/// without a file, see [`StartCheck::name`]).
+pub fn title_as(c: &Check, job: &str) -> String {
     match &c.reason {
         CheckReason::NextStep => format!(
             "Step {} of {} - {}",
@@ -123,8 +132,8 @@ pub fn title(c: &Check) -> String {
             c.step_count,
             c.step_name
         ),
-        CheckReason::Resume => format!("Resume \"{}\" on {}?", c.job, c.machine),
-        _ => format!("Start \"{}\" on {}?", c.job, c.machine),
+        CheckReason::Resume => format!("Resume \"{job}\" on {}?", c.machine),
+        _ => format!("Start \"{job}\" on {}?", c.machine),
     }
 }
 
@@ -245,6 +254,10 @@ pub fn numbered(actions: &[String]) -> String {
 pub struct StartCheck {
     pub job: JobId,
     pub check: Check,
+    /// The name the title gives the job: the tab's name of the design
+    /// when the job has no file name of its own (the save area under the
+    /// title names it the same way); `None` keeps the job's own name.
+    pub name: Option<String>,
     /// The colour of the step it is about (`Tokens::step_colours`), a dot
     /// before the head of the card between steps; `None` shows no dot.
     pub colour: Option<u8>,
@@ -301,6 +314,7 @@ impl StartCheck {
         Self {
             job,
             check,
+            name: None,
             colour: None,
             ticked: [false; 4],
             opened_by_itself: None,
@@ -315,6 +329,17 @@ impl StartCheck {
             drawing: drawing.filter(|d| !d.is_empty()),
             texture: None,
         }
+    }
+
+    /// The title of this check (see [`StartCheck::name`]).
+    pub fn title(&self) -> String {
+        title_as(&self.check, self.name.as_deref().unwrap_or(&self.check.job))
+    }
+
+    /// Names the job `name` in the title (see [`StartCheck::name`]).
+    pub fn with_name(mut self, name: Option<String>) -> Self {
+        self.name = name;
+        self
     }
 
     /// With what the check offers about saving (see [`OfferOf`]).
@@ -502,7 +527,7 @@ pub fn show(
     let head = open
         .colour
         .and_then(|i| t.step_colours.get(usize::from(i)).copied());
-    let mut dialog = Dialog::new(DIALOG_ID, Kind::Warning, title(&c))
+    let mut dialog = Dialog::new(DIALOG_ID, Kind::Warning, open.title())
         .title_marker(head)
         .about(open.job.0.wrapping_mul(1024) + c.step_index as u64)
         .primary(start_label(&c))
@@ -514,7 +539,11 @@ pub fn show(
         // or Enter or Space once Tab reached it when the person asked so.
         .safe_default()
         .keyboard_primary(keyboard)
-        .quiet(quiet.is_some());
+        .quiet(quiet.is_some())
+        // The save area, the recall card and the lines may be taller than
+        // the window: they scroll, the title and the buttons stay.
+        .scrolls()
+        .blocked_line(super::save_offer::NO_FOLDER_KNIFE, NO_FOLDER_LINE);
     if let Some(failed) = failure_line(&c) {
         dialog = dialog.body(failed);
     }
@@ -531,16 +560,34 @@ pub fn show(
     let use_why = open.use_why;
     let mut use_clicked = false;
     let answer = dialog.show_with(ctx, t, |ui| {
-        // What happens to the design first: above everything else.
-        if let Some(offer) = offer.as_mut() {
+        // The room before the next block: SPACE_8, SPACE_12 after the line.
+        let mut gap = metrics::SPACE_8;
+        // What happens to the design first: above everything else, apart
+        // from the check below by a hairline.
+        let parted = if let Some(offer) = offer.as_mut() {
             ui.add_space(metrics::SPACE_8);
             super::save_offer::area(ui, t, offer, Where::Knife);
+            true
         } else if changed {
             ui.add_space(metrics::SPACE_8);
             changed_note(ui, t);
+            true
+        } else {
+            false
+        };
+        if parted {
+            ui.add_space(metrics::SPACE_12);
+            let y = ui.cursor().top();
+            ui.painter().hline(
+                ui.max_rect().x_range(),
+                y,
+                egui::Stroke::new(metrics::HAIRLINE, t.border),
+            );
+            gap = metrics::SPACE_12;
         }
+        let mut space = |ui: &mut Ui| ui.add_space(std::mem::replace(&mut gap, metrics::SPACE_8));
         if !c.hand_actions.is_empty() {
-            ui.add_space(metrics::SPACE_8);
+            space(ui);
             tone_card(
                 ui,
                 t,
@@ -555,7 +602,7 @@ pub fn show(
         }
         // What differs from the last good cut: only a hint.
         if !recalls.is_empty() {
-            ui.add_space(metrics::SPACE_8);
+            space(ui);
             // An HPGL cutter takes no force or speed from FlatCraft
             // (ruling X2).
             let card = if recalls
@@ -569,7 +616,7 @@ pub fn show(
             use_clicked = super::recall::show(ui, t, recalls, card, use_why);
         }
         if !c.machine_changes.is_empty() {
-            ui.add_space(metrics::SPACE_8);
+            space(ui);
             ui.label(RichText::new(MACHINE_CHANGES_HEADING).color(t.text_dim));
             ui.add(
                 egui::Label::new(RichText::new(Change::line(&c.machine_changes)).color(t.text))
@@ -577,10 +624,10 @@ pub fn show(
             );
         }
         for line in &c.info {
-            ui.add_space(metrics::SPACE_8);
+            space(ui);
             ui.add(egui::Label::new(RichText::new(line).color(t.text_dim)).wrap());
         }
-        ui.add_space(metrics::SPACE_8);
+        space(ui);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
             {
@@ -790,7 +837,28 @@ impl super::FlatCraftApp {
     /// what it offers about saving.
     fn build_check(&self, runner: &JobRunner, id: JobId, c: Check) -> StartCheck {
         let offer = self.job_offer_state(id, &c);
-        self.with_recall(check_of(runner, id, c, offer))
+        let name = self.tab_name(runner, id, &c);
+        self.with_recall(check_of(runner, id, c, offer).with_name(name))
+    }
+
+    /// The tab's name of the design of job `id` when the job has no file
+    /// name of its own (the design had no file and nobody named the job),
+    /// so the title names it as the tab and the save area do: "Untitled 1",
+    /// "Untitled 1-selection" for Cut selected only. `None` while the job
+    /// has its own name or the tab is closed. Never call it while holding
+    /// the session lock.
+    fn tab_name(&self, runner: &JobRunner, id: JobId, c: &Check) -> Option<String> {
+        let job = runner.frozen(id)?;
+        if job.path.is_some() {
+            return None;
+        }
+        let rest = c.job.strip_prefix(flatcraft_engine::job::DEFAULT_NAME)?;
+        if !(rest.is_empty() || rest == "-selection") {
+            return None;
+        }
+        let doc = job.at_click?.doc_id;
+        super::lock(&self.session).doc_index(doc).ok()?;
+        Some(format!("{}{rest}", self.doc_name(doc)))
     }
 
     /// Fills `recall` of `check`: on a Start or AfterFailure check every

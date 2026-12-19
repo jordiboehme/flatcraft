@@ -2581,3 +2581,58 @@ fn the_advanced_summary_says_track_off_on_a_cameo_4() {
     assert!(summary.contains("track off"), "{summary}");
     assert!(!plans_steady(&s));
 }
+
+/// Scrolled to its end, the inspector's last row stands clear of Go to
+/// Cut: the body ends with `SPACE_8` of room, on top of the gap.
+#[test]
+fn the_inspector_scrolls_its_last_row_clear_of_go_to_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    s.lock().unwrap().prefs.panel_settings = PanelUser::Open;
+    // A text: its inspector is taller than the panel.
+    s.lock()
+        .unwrap()
+        .set_fonts(flatcraft_import::text::library::FontLibrary::shipped());
+    let id = run(
+        &s,
+        "object.text",
+        json!({ "text": "Hello maker", "at": { "x": 20, "y": 30 } }),
+    )["id"]
+        .clone();
+    run(&s, "object.select", json!({ "ids": [id] }));
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 600.0], 8, |a| a);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    let go = h.get_by_role_and_label(Role::Button, job::GO_TO_CUT).rect();
+    h.hover_at(go.center() - egui::vec2(0.0, 150.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -20000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Trackpad,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_plan();
+    let rows = [
+        Role::Label,
+        Role::Button,
+        Role::CheckBox,
+        Role::TextInput,
+        Role::ComboBox,
+        Role::SpinButton,
+        Role::Slider,
+    ];
+    let last = h
+        .query_all_by(|n| rows.contains(&n.role()))
+        .map(|n| n.rect())
+        .filter(|r| {
+            r.left() >= go.left() - 1.0 && r.right() <= go.right() + 1.0 && r.bottom() <= go.top()
+        })
+        .map(|r| r.bottom())
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        go.top() - last >= 2.0 * flatcraft::ui::metrics::SPACE_8 - 0.5,
+        "the last row ends at {last}, Go to Cut starts at {}",
+        go.top()
+    );
+}

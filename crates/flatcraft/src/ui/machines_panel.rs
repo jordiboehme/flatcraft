@@ -1214,8 +1214,15 @@ pub(crate) fn dock(ui: &mut Ui, app: &mut FlatCraftApp) {
                     TITLE,
                 );
                 ui.add_space(metrics::SPACE_8);
-                let footer = metrics::ROW + metrics::SPACE_8;
-                let body = (ui.available_height() - footer).max(0.0);
+                // The footer row in its own rect at the foot of the panel's
+                // room, so it never reaches past the bottom padding; the
+                // cards scroll above it.
+                let room = ui.max_rect();
+                let foot = egui::Rect::from_x_y_ranges(
+                    room.x_range(),
+                    (room.bottom() - metrics::ROW)..=room.bottom(),
+                );
+                let body = (foot.top() - metrics::SPACE_8 - ui.cursor().top()).max(0.0);
                 egui::ScrollArea::vertical()
                     .max_height(body)
                     .auto_shrink([false, true])
@@ -1225,16 +1232,19 @@ pub(crate) fn dock(ui: &mut Ui, app: &mut FlatCraftApp) {
                             ui.push_id(&c.id.0, |ui| machine_card(ui, &t, panel, c, &mut out));
                         }
                     });
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    ui.horizontal(|ui| {
-                        if button(ui, &all_jobs(count), ALL_JOBS_HINT, None) {
-                            out.push(Do::AllJobs);
-                        }
-                        if button(ui, MANAGE, MANAGE_HINT, None) {
-                            out.push(Do::Manage);
-                        }
-                    });
-                });
+                let mut footer = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("flatcraft-machines-footer")
+                        .max_rect(foot)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                if button(&mut footer, &all_jobs(count), ALL_JOBS_HINT, None) {
+                    out.push(Do::AllJobs);
+                }
+                if button(&mut footer, MANAGE, MANAGE_HINT, None) {
+                    out.push(Do::Manage);
+                }
+                ui.advance_cursor_after_rect(foot);
             });
         });
     panel.rect = Some(shown.response.rect);
@@ -1488,9 +1498,10 @@ pub fn indicator(ui: &mut Ui, t: &Tokens, counts: Counts, open: bool) -> egui::R
             job.append(&waiting_part(m), 0.0, format(t.warn_text));
         }
     }
+    // Flat until the pointer is on it, framed while the panel is open.
     let r = ui.add(
         egui::Button::image_and_text(image, job)
-            .frame_when_inactive(false)
+            .frame_when_inactive(open)
             .selected(open),
     );
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, &label));

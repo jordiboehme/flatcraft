@@ -126,9 +126,12 @@ fn a_new_design_shows_tick_name_and_folder() {
         h.get_by_label(NAME).accesskit_node().value().as_deref(),
         Some("Untitled 1")
     );
+    // The folder by its own name; the whole path is in its card.
+    let last = folder.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(h.query_by_label(&last).is_some(), "the folder is shown");
     assert!(
-        h.query_by_label(&folder.display().to_string()).is_some(),
-        "the folder is shown"
+        h.query_by_label(&folder.display().to_string()).is_none(),
+        "the path is not shown"
     );
     assert!(
         h.query_by_label(&saves_as("Untitled 1.flatcraft"))
@@ -263,6 +266,13 @@ fn every_area_text_is_plain() {
         assert!(c.starts_with(|ch: char| ch.is_uppercase()), "{c}");
     }
     assert_eq!(saves_as("Card.flatcraft"), "Saves as Card.flatcraft");
+    let projects = Path::new("/Users/me/Projects");
+    assert_eq!(folder_name(projects), "Projects");
+    assert_eq!(
+        saves_into(projects),
+        "Saves into /Users/me/Projects. Pick a folder... to change it."
+    );
+    assert_eq!(start_check::NO_FOLDER_LINE, "Pick a folder above to start.");
     assert_eq!(
         save_failed("the disk is full", WAY_OUT_KNIFE_NEW),
         "Could not save the design: the disk is full. Nothing started. Untick Save it before the knife moves to start without saving."
@@ -864,12 +874,12 @@ fn no_folder_dims_start_with_a_reason() {
     assert_eq!(*picker.kinds.lock().unwrap(), vec!["pick_folder"]);
     assert_eq!(picker.requests.lock().unwrap()[0].title, PICKER_TITLE);
     assert!(!start_disabled(&h));
-    assert!(shows(&h, &projects.display().to_string()));
+    assert!(shows(&h, "Projects"));
     // Cancel keeps the folder.
     h.get_by_label(PICK_FOLDER).click();
     h.run_plan();
     assert!(!start_disabled(&h));
-    assert!(shows(&h, &projects.display().to_string()));
+    assert!(shows(&h, "Projects"));
 }
 
 #[test]
@@ -1774,7 +1784,7 @@ fn a_failed_file_save_sends_nothing() {
     import_square(&s);
     offer_on(&s, Some(&projects));
     let mut h = file_window(&dir, &s, [1400.0, 900.0]);
-    assert!(shows(&h, &projects.display().to_string()));
+    assert!(shows(&h, "Projects"));
     // An unplugged drive: a file where the folder was.
     std::fs::remove_dir_all(&projects).unwrap();
     std::fs::write(&projects, b"not a folder").unwrap();
@@ -2234,4 +2244,149 @@ fn use_those_while_the_save_area_shows() {
 fn off_cut(h: &mut AppHarness) {
     app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
+}
+
+// ------------------------------------------------- polish (0.3.0)
+
+/// The font the last frame painted the text `text` in.
+fn font_of<S>(h: &Harness<'_, S>, text: &str) -> Option<egui::FontId> {
+    fn walk(shape: &egui::Shape, text: &str, out: &mut Option<egui::FontId>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, text, out)),
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                *out = t
+                    .galley
+                    .job
+                    .sections
+                    .first()
+                    .map(|s| s.format.font_id.clone());
+            }
+            _ => {}
+        }
+    }
+    let mut out = None;
+    // output: what the last frame painted is the state to read
+    for c in &h.output().shapes {
+        walk(&c.shape, text, &mut out);
+    }
+    out
+}
+
+/// The folder line shows the folder's own name; the whole path is in the
+/// row's card, which says how to change it.
+#[test]
+fn the_folder_line_names_the_last_folder_and_its_card_the_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Crafts").join("Projects");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut h = area_of(
+        OfferState::no_file("Untitled 1".into(), Some(folder.clone())),
+        Where::Knife,
+    );
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    assert!(h.query_by_label(&folder.display().to_string()).is_none());
+    h.get_by_label("Projects").hover();
+    for _ in 0..6 {
+        h.step();
+    }
+    let card = format!(
+        "Saves into {}. Pick a folder... to change it.",
+        folder.display()
+    );
+    assert!(
+        h.query_by_label_contains(&card).is_some(),
+        "the card says {card}"
+    );
+}
+
+/// The heading of a design with unsaved changes is a section title.
+#[test]
+fn the_changes_heading_is_a_section_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Card.flatcraft");
+    let h = area_of(OfferState::changes(file, date(2026, 12, 19)), Where::Knife);
+    assert_eq!(
+        font_of(&h, CHANGES),
+        Some(flatcraft::ui::metrics::section_title())
+    );
+}
+
+/// Rows of the area sit on the panel's rhythm: `ROW_GAP` between rows,
+/// `SPACE_2` between the name field and the line under it.
+#[test]
+fn the_area_rows_keep_the_row_rhythm() {
+    use flatcraft::ui::metrics;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Projects");
+    std::fs::create_dir_all(&folder).unwrap();
+    let h = area_of(
+        OfferState::no_file("Untitled 1".into(), Some(folder)),
+        Where::Knife,
+    );
+    let tick = h.get_by_label(TICK_KNIFE).rect();
+    let field = h.get_by_label(NAME).rect();
+    let under = h.get_by_label(&saves_as("Untitled 1.flatcraft")).rect();
+    let folder = h.get_by_label("Projects").rect();
+    let gap = |a: egui::Rect, b: egui::Rect| b.top() - a.bottom();
+    assert!(
+        (gap(tick, field) - metrics::ROW_GAP).abs() < 0.5,
+        "{tick:?} {field:?}"
+    );
+    assert!(
+        (gap(field, under) - metrics::SPACE_2).abs() < 0.5,
+        "{field:?} {under:?}"
+    );
+    assert!(
+        (gap(under, folder) - metrics::ROW_GAP).abs() < 0.5,
+        "{under:?} {folder:?}"
+    );
+}
+
+/// In the Cut panel the area's values start where the values of Details
+/// start: one fitted label column.
+#[test]
+fn in_the_cut_panel_the_area_lines_up_with_details() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    offer_on(&s, Some(&projects));
+    let mut h = file_window(&dir, &s, [1400.0, 900.0]);
+    step_until(&mut h, "the plan", |h| h.query_by_label("Paths").is_some());
+    h.run_plan();
+    let paths = h.get_by_label("Paths").rect();
+    let value = h
+        .query_all_by_role(Role::Label)
+        .map(|n| n.rect())
+        .filter(|r| (r.top() - paths.top()).abs() < 0.5 && r.left() > paths.right())
+        .map(|r| r.left())
+        .fold(f32::INFINITY, f32::min);
+    assert!(value.is_finite(), "a value beside Paths");
+    let field = h.get_by_label(NAME).rect();
+    assert!(
+        (field.left() - value).abs() < 0.5,
+        "the name field at {} and the Details values at {value}",
+        field.left()
+    );
+}
+
+/// Start cutting dimmed for want of a folder says why under the footer.
+#[test]
+fn no_folder_says_why_under_the_footer() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    offer_on(&s, None);
+    let _id = send(&s);
+    let h = window(&dir, &s, |a| a);
+    assert!(start_disabled(&h));
+    let start = h
+        .get_by_role_and_label(Role::Button, "Start cutting")
+        .rect();
+    let line = h.get_by_label("Pick a folder above to start.").rect();
+    assert!(line.top() >= start.bottom(), "{line:?} under {start:?}");
+    assert!(h.ctx.content_rect().contains_rect(line), "{line:?}");
 }

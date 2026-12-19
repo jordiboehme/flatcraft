@@ -5013,7 +5013,9 @@ fn icon_button_on(
         egui::Vec2::splat(ICON_SIZE),
     ))
     .alt_text(name);
-    let mut button = egui::Button::image(image).frame_when_inactive(look == IconLook::Boxed);
+    // A flat toggle shows its pressed frame while it is on.
+    let framed = look == IconLook::Boxed || on == Some(true);
+    let mut button = egui::Button::image(image).frame_when_inactive(framed);
     if let Some(on) = on {
         button = button.selected(on);
     }

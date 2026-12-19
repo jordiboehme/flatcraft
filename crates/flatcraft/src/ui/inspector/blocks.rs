@@ -841,6 +841,13 @@ fn label_column_id(ui: &Ui) -> Id {
 /// `LABEL_MAX`). Every section calls it first with all its labels, so
 /// its rows line up and the column never changes from frame to frame.
 pub fn labels(ui: &Ui, labels: &[&str]) {
+    let w = label_column_of(ui, labels);
+    let id = label_column_id(ui);
+    ui.ctx().data_mut(|d| d.insert_temp(id, w));
+}
+
+/// The label column [`labels`] sets for `labels`, without setting it.
+pub fn label_column_of(ui: &Ui, labels: &[&str]) -> f32 {
     let font = metrics::body();
     let widest = labels
         .iter()
@@ -851,9 +858,7 @@ pub fn labels(ui: &Ui, labels: &[&str]) {
                 .x
         })
         .fold(0.0, f32::max);
-    let w = metrics::label_column(widest);
-    let id = label_column_id(ui);
-    ui.ctx().data_mut(|d| d.insert_temp(id, w));
+    metrics::label_column(widest)
 }
 
 /// Forgets the label column (a section's end).

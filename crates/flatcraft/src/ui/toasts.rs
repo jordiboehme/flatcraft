@@ -649,13 +649,15 @@ fn card(
                     let job = detail_job(detail, t.text_dim, ui.available_width());
                     ui.add(egui::Label::new(job));
                 }
+                // A rating note asks while it has its buttons; the thanks
+                // and a note that lost them ask no more.
+                if matches!(toast.action, Some(ToastAction::Rate { .. })) {
+                    let job = detail_job(super::outcome::TITLE, t.text_dim, ui.available_width());
+                    ui.add(egui::Label::new(job));
+                }
                 match &toast.action {
-                    Some(ToastAction::Rate {
-                        entry,
-                        step: Some(step),
-                    }) => {
-                        clicked = one_tap(ui, toast.id, entry, *step);
-                    }
+                    // The one-tap row goes under the text, at full width.
+                    Some(ToastAction::Rate { step: Some(_), .. }) => {}
                     Some(ToastAction::ChangeRating { entry }) => {
                         let label = super::outcome::CHANGE_TAP;
                         let b = ui.button(label);
@@ -684,6 +686,15 @@ fn card(
                 }
             });
         });
+        // The one-tap rating under the text, as wide as the card's inside:
+        // its four buttons fit one row.
+        if let Some(ToastAction::Rate {
+            entry,
+            step: Some(step),
+        }) = &toast.action
+        {
+            clicked = one_tap(ui, toast.id, entry, *step);
+        }
     });
     let rect = inner.response.rect;
     let id = egui::Id::unique(("flatcraft-toast", toast.id));

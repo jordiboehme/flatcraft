@@ -197,5 +197,7 @@ fn scroll(
                 }
                 job::panel(ui, st, snap, t, actions);
             }
+            // Room under the last row, so it scrolls clear of Go to Cut.
+            ui.add_space(metrics::SPACE_8);
         });
 }

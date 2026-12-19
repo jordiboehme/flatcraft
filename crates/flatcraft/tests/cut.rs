@@ -3566,3 +3566,45 @@ fn the_waiting_texts_are_as_written() {
         "A job of this design waits for a folder, with the values it had when you pressed Send. Stop it, then press Use those here and send again."
     );
 }
+
+/// Scrolled to its end, the Cut panel's last row stands clear of the Send
+/// block: the body ends with `SPACE_8` of room, on top of the gap.
+#[test]
+fn the_cut_panel_scrolls_its_last_row_clear_of_send() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let notes: Vec<String> = (1..=40)
+        .map(|i| format!("Line {i} of the notes."))
+        .collect();
+    run(
+        &s,
+        "document.set_notes",
+        json!({ "notes": notes.join("\n") }),
+    );
+    let mut h = common::harness_sized(&dir, s, [1400.0, 600.0], 8, |a| a);
+    to_cut(&mut h);
+    details(&mut h);
+    let header = h.get_by_role_and_label(Role::Button, "Details").rect();
+    h.hover_at(header.center() + egui::vec2(0.0, 120.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -20000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Trackpad,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_plan();
+    // The top of the Send block: the save area when it shows, else Send.
+    let block = [flatcraft::ui::save_offer::TICK_FILE, "Send to File Output"]
+        .iter()
+        .filter_map(|l| h.query_by_label(l).map(|n| n.rect().top()))
+        .fold(f32::INFINITY, f32::min);
+    let last = h
+        .get_by_role_and_label(Role::Button, flatcraft::ui::troubleshoot::LABEL)
+        .rect();
+    assert!(
+        block - last.bottom() >= 2.0 * flatcraft::ui::metrics::SPACE_8 - 0.5,
+        "the last row {last:?} and the Send block at {block}"
+    );
+}

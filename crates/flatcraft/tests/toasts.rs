@@ -679,3 +679,47 @@ fn a_rating_note_never_sits_over_a_dialog() {
     r.h.run_plan();
     assert!(r.h.ctx.memory(|m| m.allows_interaction(layer)));
 }
+
+/// The rating note asks its question, and its four buttons sit in one row
+/// under the text at the note's full inner width: More... never wraps
+/// alone.
+#[test]
+fn the_rating_note_asks_and_keeps_its_buttons_in_one_row() {
+    use flatcraft::ui::outcome;
+    let mut r = rig(false);
+    // A cut nobody rated yet, for the note to ask about.
+    let entry = {
+        let s = app(&r.h).session.clone();
+        import_square(&s);
+        let mut g = s.lock().unwrap();
+        g.execute(
+            "job.send",
+            serde_json::json!({}),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+        g.cut_log().entries.last().unwrap().id.clone()
+    };
+    r.show(
+        Toast::success("Sent. \"The best way to predict the future is to invent it.\" - Alan Kay")
+            .with_action(flatcraft::ui::toasts::ToastAction::Rate {
+                entry,
+                step: Some(0),
+            }),
+    );
+    let tops: Vec<f32> = [
+        outcome::TOO_SHALLOW,
+        outcome::WORKED,
+        outcome::TOO_DEEP,
+        outcome::MORE_TAP,
+    ]
+    .iter()
+    .map(|l| r.h.get_by_role_and_label(Role::Button, l).rect().top())
+    .collect();
+    assert!(
+        tops.iter().all(|t| (t - tops[0]).abs() < 0.5),
+        "one row: {tops:?}"
+    );
+    let question = r.h.get_by_label(outcome::TITLE).rect();
+    assert!(tops[0] > question.bottom() - 0.5, "{question:?} {tops:?}");
+}

@@ -1841,6 +1841,8 @@ fn cut_panel(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut
                     } else {
                         cut_body(ui, app, snap, actions);
                     }
+                    // Room under the last row, so it scrolls clear of Send.
+                    ui.add_space(metrics::SPACE_8);
                 });
         });
     });
@@ -2731,7 +2733,12 @@ fn save_area(
         egui::Layout::top_down(egui::Align::Min),
         |ui| {
             ui.set_width(w);
-            super::save_offer::area(ui, t, offer, Where::File);
+            // The values start where the values of Details start: its
+            // label column and change dot, less the room the row puts
+            // between its label and its value.
+            let label_w = blocks::label_column_of(ui, &PLAN_ROWS) + metrics::DOT_SLOT
+                - ui.spacing().item_spacing.x;
+            super::save_offer::area_with_labels(ui, t, offer, Where::File, label_w);
         },
     );
     let h = drawn.response.rect.height();

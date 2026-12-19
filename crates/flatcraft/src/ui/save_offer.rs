@@ -114,6 +114,24 @@ pub fn saves_as(file: &str) -> String {
     format!("Saves as {file}")
 }
 
+/// The folder line's text: the folder's own name ("Projects"), or the
+/// whole path when it has none (a drive's root).
+pub fn folder_name(folder: &Path) -> String {
+    folder.file_name().map_or_else(
+        || folder.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// The card of the folder line once a folder is picked: the whole path,
+/// and how to change it.
+pub fn saves_into(folder: &Path) -> String {
+    format!(
+        "Saves into {}. {PICK_FOLDER} to change it.",
+        folder.display()
+    )
+}
+
 /// "Could not save the design: <why>. <way_out>". A `why` that ends in a
 /// full stop keeps only that one; an empty `way_out` ends after `why`.
 pub fn save_failed(why: &str, way_out: &str) -> String {
@@ -285,14 +303,15 @@ fn hover_label(ui: &mut Ui, text: RichText) -> egui::Response {
     ui.add(egui::Label::new(text).wrap().sense(egui::Sense::hover()))
 }
 
-/// A row: the painted `label` in the label column, then `value`.
-fn row(ui: &mut Ui, label: &str, value: impl FnOnce(&mut Ui)) {
+/// A row: the painted `label` in a label column `label_w` wide, then
+/// `value`.
+fn row(ui: &mut Ui, label: &str, label_w: f32, value: impl FnOnce(&mut Ui)) {
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(
-            egui::vec2(metrics::LABEL_MAX, metrics::CONTROL),
+            egui::vec2(label_w, metrics::CONTROL),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                ui.set_min_width(metrics::LABEL_MAX);
+                ui.set_min_width(label_w);
                 painted_label(ui, label);
             },
         );
@@ -302,8 +321,10 @@ fn row(ui: &mut Ui, label: &str, value: impl FnOnce(&mut Ui)) {
 
 /// The name field and the line under it: the file it saves as, or why
 /// the name cannot be one. `reason`: why it is dimmed.
-fn name_field(ui: &mut Ui, t: &Tokens, st: &mut OfferState, reason: Option<&str>) {
-    row(ui, NAME, |ui| {
+fn name_field(ui: &mut Ui, t: &Tokens, st: &mut OfferState, label_w: f32, reason: Option<&str>) {
+    row(ui, NAME, label_w, |ui| {
+        // The line under the field sits close to it.
+        ui.spacing_mut().item_spacing.y = metrics::SPACE_2;
         let width = ui.available_width();
         let r = ui.add_sized(
             [width, metrics::CONTROL],
@@ -331,15 +352,16 @@ fn name_field(ui: &mut Ui, t: &Tokens, st: &mut OfferState, reason: Option<&str>
     });
 }
 
-/// The folder line and its button. `reason`: why it is dimmed.
-fn folder_line(ui: &mut Ui, t: &Tokens, st: &mut OfferState, reason: Option<&str>) {
-    row(ui, FOLDER, |ui| {
-        let (text, ink) = match &st.folder {
-            Some(f) => (f.display().to_string(), t.text),
-            None => (FOLDER_NONE.to_string(), t.text_dim),
+/// The folder line and its button: the folder by its own name, the whole
+/// path in the card. `reason`: why it is dimmed.
+fn folder_line(ui: &mut Ui, t: &Tokens, st: &mut OfferState, label_w: f32, reason: Option<&str>) {
+    row(ui, FOLDER, label_w, |ui| {
+        let (text, ink, about) = match &st.folder {
+            Some(f) => (folder_name(f), t.text, saves_into(f)),
+            None => (FOLDER_NONE.to_string(), t.text_dim, FOLDER_CARD.to_string()),
         };
         let r = hover_label(ui, RichText::new(text).color(ink));
-        card(&r, FOLDER, FOLDER_CARD, reason, false);
+        card(&r, FOLDER, &about, reason, false);
         let r = ui.button(PICK_FOLDER);
         card(&r, PICK_FOLDER, PICK_FOLDER_CARD, reason, false);
         if r.clicked() {
@@ -349,10 +371,18 @@ fn folder_line(ui: &mut Ui, t: &Tokens, st: &mut OfferState, reason: Option<&str
 }
 
 /// The area: the no-file block or the three choices, then the last
-/// failed save. Everything is dimmed while its save runs.
+/// failed save. Everything is dimmed while its save runs. Its labels take
+/// [`metrics::LABEL_MAX`], the tick box column of the start check.
 pub fn area(ui: &mut Ui, t: &Tokens, st: &mut OfferState, at: Where) {
+    area_with_labels(ui, t, st, at, metrics::LABEL_MAX);
+}
+
+/// [`area`] with a label column `label_w` wide (the Cut panel's fitted
+/// column, so its values line up with Details).
+pub fn area_with_labels(ui: &mut Ui, t: &Tokens, st: &mut OfferState, at: Where, label_w: f32) {
     ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
+        // The panel's row rhythm (`metrics::ROW`).
+        ui.spacing_mut().item_spacing.y = metrics::ROW_GAP;
         let saving = st.saving.then_some(match at {
             Where::Knife => SAVING_WHY,
             Where::File => SAVING_FIRST,
@@ -366,9 +396,9 @@ pub fn area(ui: &mut Ui, t: &Tokens, st: &mut OfferState, at: Where) {
         }
         ui.add_enabled_ui(saving.is_none(), |ui| {
             if st.file.is_none() {
-                new_file_block(ui, t, st, at, saving);
+                new_file_block(ui, t, st, at, label_w, saving);
             } else {
-                changes_block(ui, t, st, saving);
+                changes_block(ui, t, st, label_w, saving);
             }
         });
         if let Some(error) = &st.error {
@@ -383,6 +413,7 @@ fn new_file_block(
     t: &Tokens,
     st: &mut OfferState,
     at: Where,
+    label_w: f32,
     saving: Option<&'static str>,
 ) {
     let (tick, unticked) = match at {
@@ -394,15 +425,26 @@ fn new_file_block(
     let reason = saving.or((!st.tick).then_some(unticked));
     let on = st.tick;
     ui.add_enabled_ui(on, |ui| {
-        name_field(ui, t, st, reason);
-        folder_line(ui, t, st, reason);
+        name_field(ui, t, st, label_w, reason);
+        folder_line(ui, t, st, label_w, reason);
     });
 }
 
 /// A design with unsaved changes: the heading, then the three choices;
 /// the copy's name under the second one.
-fn changes_block(ui: &mut Ui, t: &Tokens, st: &mut OfferState, saving: Option<&'static str>) {
-    let r = hover_label(ui, RichText::new(CHANGES).color(t.text).strong());
+fn changes_block(
+    ui: &mut Ui,
+    t: &Tokens,
+    st: &mut OfferState,
+    label_w: f32,
+    saving: Option<&'static str>,
+) {
+    let r = hover_label(
+        ui,
+        RichText::new(CHANGES)
+            .font(metrics::section_title())
+            .color(t.text),
+    );
     card(&r, CHANGES, CHANGES_CARD, None, false);
     let r = ui.radio_value(&mut st.choice, Choice::SaveChanges, SAVE_CHANGES);
     card(&r, SAVE_CHANGES, SAVE_CHANGES_CARD, saving, false);
@@ -413,7 +455,7 @@ fn changes_block(ui: &mut Ui, t: &Tokens, st: &mut OfferState, saving: Option<&'
     ui.horizontal(|ui| {
         ui.add_space(metrics::INDENT);
         ui.vertical(|ui| {
-            ui.add_enabled_ui(copy, |ui| name_field(ui, t, st, reason));
+            ui.add_enabled_ui(copy, |ui| name_field(ui, t, st, label_w, reason));
         });
     });
     let r = ui.radio_value(&mut st.choice, Choice::DontSave, DONT_SAVE);
