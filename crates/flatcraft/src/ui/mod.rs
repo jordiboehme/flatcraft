@@ -4980,7 +4980,7 @@ pub fn icon_button(
     card: &str,
     why: Option<&str>,
 ) -> egui::Response {
-    icon_button_sized(ui, icon, ICON_SIZE, look, name, card, why, None)
+    icon_button_sized(ui, icon, false, look, name, card, why, None)
 }
 
 /// [`icon_button`] for an icon that opens a panel: it looks pressed
@@ -4993,7 +4993,7 @@ pub fn icon_toggle(
     card: &str,
     on: bool,
 ) -> egui::Response {
-    icon_button_sized(ui, icon, ICON_SIZE, look, name, card, None, Some(on))
+    icon_button_sized(ui, icon, false, look, name, card, None, Some(on))
 }
 
 /// [`icon_button`] with a [`metrics::ICON_SMALL`] icon in a square of
@@ -5007,23 +5007,29 @@ pub fn small_icon_button(
     card: &str,
     why: Option<&str>,
 ) -> egui::Response {
-    icon_button_sized(ui, icon, metrics::ICON_SMALL, look, name, card, why, None)
+    icon_button_sized(ui, icon, true, look, name, card, why, None)
 }
 
 /// The one builder of [`icon_button`], [`icon_toggle`] and
-/// [`small_icon_button`]: an icon of `size`; `on` is the pressed state of
-/// a toggle, `None` for a plain button.
+/// [`small_icon_button`]: an [`ICON_SIZE`] icon, or a `small`
+/// [`metrics::ICON_SMALL`] one in an [`metrics::ICON_BUTTON`] square; `on`
+/// is the pressed state of a toggle, `None` for a plain button.
 #[allow(clippy::too_many_arguments)]
 fn icon_button_sized(
     ui: &mut egui::Ui,
     icon: Icon,
-    size: f32,
+    small: bool,
     look: IconLook,
     name: &str,
     card: &str,
     why: Option<&str>,
     on: Option<bool>,
 ) -> egui::Response {
+    let size = if small {
+        metrics::ICON_SMALL
+    } else {
+        ICON_SIZE
+    };
     let tex = icons::texture(ui.ctx(), icon, size);
     let image = egui::Image::from_texture(egui::load::SizedTexture::new(
         tex.id(),
@@ -5036,7 +5042,7 @@ fn icon_button_sized(
     if let Some(on) = on {
         button = button.selected(on);
     }
-    let r = if size == ICON_SIZE {
+    let r = if !small {
         ui.add_enabled(why.is_none(), button)
     } else {
         // A small icon in a square of the compact icon button.
@@ -5056,7 +5062,7 @@ fn icon_button_sized(
     // Remembered, so a layout that must know the width before it draws
     // the button (the app bar's tabs) uses the real one; a small button
     // never stands in for those.
-    if size == ICON_SIZE {
+    if !small {
         let width = r.rect.width();
         ui.ctx()
             .data_mut(|d| d.insert_temp(icon_button_id(look), width));

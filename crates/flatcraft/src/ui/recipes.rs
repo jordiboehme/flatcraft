@@ -422,7 +422,7 @@ impl FlatCraftApp {
     /// [`Self::made_again_opened`]).
     pub(crate) fn make_again(&mut self, e: CutEntry) {
         let Some(path) = e.path.clone() else {
-            self.toast(Toast::warning(jn::NO_FILE));
+            self.toast(Toast::warning(NEVER_SAVED));
             return;
         };
         let abs = std::path::absolute(&path).unwrap_or_else(|_| path.clone());

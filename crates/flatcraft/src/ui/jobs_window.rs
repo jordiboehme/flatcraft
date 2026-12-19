@@ -827,7 +827,7 @@ fn row_ui(
     st: &mut Cache,
     row: &Row,
     cols: Cols,
-    now: u64,
+    (now, tz): (u64, &jiff::tz::TimeZone),
     out: &mut Vec<Do>,
 ) {
     ui.horizontal(|ui| {
@@ -882,7 +882,7 @@ fn row_ui(
                 && !when.is_empty()
                 && let Ok(ts) = jiff::Timestamp::from_second(row.at)
             {
-                let full = super::journal_window::sent_at(ts, &jiff::tz::TimeZone::system());
+                let full = super::journal_window::sent_at(ts, tz);
                 card(&r, &when, &full, None, false);
             }
         });
@@ -925,6 +925,8 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
     let now = (app.wall_clock)()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    // Looked up once a frame, for the full dates in the When cards.
+    let tz = jiff::tz::TimeZone::system();
     // Escape closes the window, unless a text field, a menu or a dialog
     // it opened has it.
     let others = super::dialog_open(app);
@@ -1069,7 +1071,7 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
                             for &i in &shown[range] {
                                 let row = &st.rows[i];
                                 ui.push_id(&row.key, |ui| {
-                                    row_ui(ui, &t, &mut st.cache, row, cols, now, &mut out);
+                                    row_ui(ui, &t, &mut st.cache, row, cols, (now, &tz), &mut out);
                                 });
                             }
                         });

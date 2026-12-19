@@ -1482,9 +1482,7 @@ fn undo_in_the_notice_brings_the_jobs_back_while_the_journal_is_open() {
     let at = h
         .query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
         .map(|n| n.rect().center())
-        // The lowest: the notice at the foot of the screen, over the
-        // journal's corner now that the journal is screen high.
-        .filter(|c| c.y > journal.center().y)
+        .filter(|c| !journal.contains(*c))
         .max_by(|a, b| a.y.total_cmp(&b.y))
         .expect("the notice's Undo");
     common::click_at(&mut h, at);
@@ -1789,9 +1787,7 @@ fn an_undo_that_cannot_write_says_so_and_changes_nothing() {
     let at = h
         .query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
         .map(|n| n.rect().center())
-        // The lowest: the notice at the foot of the screen, over the
-        // journal's corner now that the journal is screen high.
-        .filter(|c| c.y > journal.center().y)
+        .filter(|c| !journal.contains(*c))
         .max_by(|a, b| a.y.total_cmp(&b.y))
         .expect("the notice's Undo");
     common::click_at(&mut h, at);
@@ -1910,6 +1906,18 @@ fn reveal(h: &mut AppHarness, role: Role, name: &str) {
         return;
     };
     n.scroll_to_me();
+    h.run_plan();
+    h.run_plan();
+}
+
+/// Scrolls the note line that holds `text` into the detail's view.
+fn reveal_note(h: &mut AppHarness, text: &str) {
+    let rect = app(h).ui.journal.detail.expect("the detail is drawn");
+    if let Some(n) = h.query_all_by_label_contains(text).find(|n| {
+        n.accesskit_node().role() == Role::Label && rect.x_range().contains(n.rect().center().x)
+    }) {
+        n.scroll_to_me();
+    }
     h.run_plan();
     h.run_plan();
 }
@@ -2948,7 +2956,10 @@ fn the_recipe_and_note_texts_are_as_written() {
             "Your notes on this job, and the ones an agent added when you told it something. Newest last.",
         ),
         (jn::REMOVE_NOTE, "Remove"),
-        (jn::REMOVE_NOTE_CARD, "Removes this note."),
+        (
+            jn::REMOVE_NOTE_CARD,
+            "Removes this note. Agents can never remove one.",
+        ),
         (jn::NEW_NOTE, "New note"),
         (
             jn::NEW_NOTE_CARD,
@@ -3262,6 +3273,8 @@ fn an_agents_note_shows_and_the_person_can_remove_it() {
         e.notes.len() == 1
     });
     reveal(&mut h, Role::Button, &jn::remove_note_name(1));
+    // The trash stands at the note's top: bring the whole note in view.
+    reveal_note(&mut h, "the roll was curly");
     let lines = detail_lines(&h, "the roll was curly");
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
@@ -4214,26 +4227,14 @@ fn the_list_dates_read_like_the_detail() {
     assert!(shown(&h, &text), "{text}");
 }
 
-/// The window is as high as the screen allows, with the window margin
-/// above and below.
-#[test]
-fn the_window_height_follows_the_screen() {
-    let pad = 2.0 * metrics::WINDOW_PAD;
-    assert_eq!(jn::window_size(egui::vec2(1400.0, 900.0)).y, 900.0 - pad);
-    assert_eq!(jn::window_size(egui::vec2(1920.0, 1200.0)).y, 1200.0 - pad);
-    let min = flatcraft::ui::MIN_WINDOW;
-    assert_eq!(
-        jn::window_size(egui::vec2(min[0], min[1])),
-        egui::vec2(min[0] - pad, min[1] - pad)
-    );
-    assert_eq!(jn::window_size(egui::vec2(1920.0, 1200.0)).x, 1180.0);
-}
-
 /// A note's Remove is a small trash button at the note's right.
 #[test]
 fn a_note_is_removed_with_a_trash_button() {
     use flatcraft::ui::icons::{self, Icon};
-    assert_eq!(jn::REMOVE_NOTE_CARD, "Removes this note.");
+    assert_eq!(
+        jn::REMOVE_NOTE_CARD,
+        "Removes this note. Agents can never remove one."
+    );
     let dir = tempfile::tempdir().unwrap();
     let mut e = filed("f", "Fox", None);
     e.notes.push(cutlog::JournalNote {

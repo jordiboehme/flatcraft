@@ -78,6 +78,9 @@ pub const COL_MATERIAL: &str = "Material";
 pub const COL_END: &str = "How it ended";
 pub const COL_RATING: &str = "Rating";
 /// The card of each column head.
+/// The accessible names of the sort mark: the sorted column's chevron.
+pub const SORTED_DOWN: &str = "Sorted descending";
+pub const SORTED_UP: &str = "Sorted ascending";
 pub const SORT_CARD: &str = "Sorts the jobs by this column. Click again to turn the order around. Newest first is where it starts.";
 /// What the table says when jobs are there but none passes the search
 /// and the filters.
@@ -218,10 +221,7 @@ pub const NOTES: &str = "Notes";
 pub const NOTES_CARD: &str =
     "Your notes on this job, and the ones an agent added when you told it something. Newest last.";
 pub const REMOVE_NOTE: &str = "Remove";
-/// The accessible names of the sort mark: the sorted column's chevron.
-pub const SORTED_DOWN: &str = "Sorted descending";
-pub const SORTED_UP: &str = "Sorted ascending";
-pub const REMOVE_NOTE_CARD: &str = "Removes this note.";
+pub const REMOVE_NOTE_CARD: &str = "Removes this note. Agents can never remove one.";
 pub const NEW_NOTE: &str = "New note";
 pub const NEW_NOTE_CARD: &str =
     "A few words to keep with this job: the roll, the room, what to change next time.";
@@ -331,14 +331,14 @@ pub fn put_back(n: usize) -> String {
 
 // ---------------------------------------------------------------- sizes
 
-/// The window's width on a large screen (a fixed width, see
-/// docs/design/ui-rules.md); its height follows the screen.
-const WIDTH: f32 = 1180.0;
+/// The window's size on a large screen (a fixed size, see
+/// docs/design/ui-rules.md).
+const SIZE: Vec2 = vec2(1180.0, 720.0);
 /// The detail area on the right.
 const DETAIL_W: f32 = 320.0;
 /// The columns (fixed sizes, see docs/design/ui-rules.md). Each holds the
 /// room before its text ([`GAP`]), so together with the thumbnail they
-/// fill the table of a window [`WIDTH`] wide.
+/// fill the table of a window at [`SIZE`].
 const WHEN_W: f32 = 128.0;
 const DOC_W: f32 = 176.0;
 const MACHINE_W: f32 = 128.0;
@@ -365,13 +365,9 @@ const RATING_FILTER_W: f32 = 104.0;
 const KIND_FILTER_W: f32 = 176.0;
 const DATE_W: f32 = 96.0;
 
-/// The window's size on a screen of `screen`: [`WIDTH`] wide where it
-/// fits, and as high as the screen with [`PAD`] above and below, so the
-/// detail shows the notes and the file buttons together. On a screen of
-/// at least 720 plus the pads that is 720 or more; a smaller screen (down
-/// to `MIN_WINDOW`) gets what fits.
+/// The window's size on a screen of `screen`.
 pub fn window_size(screen: Vec2) -> Vec2 {
-    vec2(WIDTH.min(screen.x - 2.0 * MARGIN), screen.y - 2.0 * PAD)
+    SIZE.min(screen - vec2(2.0 * MARGIN, 2.0 * MARGIN))
 }
 
 /// The widths of the columns that change with the window: Document takes
@@ -1691,7 +1687,7 @@ fn notes_ui(
     );
     card(&r, NOTES, NOTES_CARD, None, false);
     for (i, n) in e.notes.iter().enumerate() {
-        ui.horizontal_top(|ui| {
+        let row = ui.horizontal_top(|ui| {
             // The note wraps in what is left beside its trash button,
             // which stands at the right.
             let text_w =
@@ -1715,15 +1711,21 @@ fn notes_ui(
                     )
                 })
                 .inner;
-            in_view_on_focus(&b);
             super::settings::set_name(ui, &b, &remove_note_name(i + 1));
-            if b.clicked() {
-                out.push(Do::RemoveNote {
-                    id: e.id.clone(),
-                    note: n.note.clone(),
-                });
-            }
+            b
         });
+        let b = row.inner;
+        // Tab to the trash shows the whole note it removes, not only the
+        // button at its top.
+        if b.gained_focus() {
+            ui.scroll_to_rect(row.response.rect, None);
+        }
+        if b.clicked() {
+            out.push(Do::RemoveNote {
+                id: e.id.clone(),
+                note: n.note.clone(),
+            });
+        }
     }
     ui.add_space(metrics::SPACE_4);
     detail_field(

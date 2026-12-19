@@ -1750,3 +1750,22 @@ fn a_never_saved_recipe_says_there_is_no_file() {
         recipes::NEVER_SAVED
     ));
 }
+
+/// Make it again on a recipe that was never saved says so in the same
+/// words as its row.
+#[test]
+fn make_it_again_without_a_file_says_it_was_never_saved() {
+    use flatcraft::ui::{Action, recipes};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let e = cut("n", "Nameless", "2026-12-10T10:00:00Z", None);
+    let mut h = home_window(&dir, &s);
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![Action::MakeAgain(Box::new(e))]);
+    h.run_plan();
+    let texts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
+    assert!(
+        texts.contains(&recipes::NEVER_SAVED.to_string()),
+        "{texts:?}"
+    );
+}
