@@ -271,6 +271,7 @@ section { padding: 88px 0; }
 /* ---------- Spotlights ---------- */
 .spot { display: grid; grid-template-columns: 1fr 1.5fr; gap: 56px; align-items: center; }
 .spot + .spot { margin-top: 96px; }
+#remembers .spot { margin-bottom: 48px; }
 .spot.flip { grid-template-columns: 1.5fr 1fr; }
 .spot.flip .spot-text { order: 2; }
 .spot .shot { margin: 0; }
