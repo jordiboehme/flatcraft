@@ -123,7 +123,7 @@ Built with ADHD and other neurodivergent makers in mind: in hyperfocus nobody ta
 
 > "The Only Difference Between Screwing Around and Science Is Writing It Down" (Adam Savage)
 
-![The Journal window over FlatCraft in the Light theme: a table of jobs over several months with their material, machine, how they ended and rating. The recipe "Felt coasters, the good ones" sits at the top and is picked. Its details show the settings of the step, two notes and a Make it again button.](docs/images/journal.png)
+![The Journal window over FlatCraft in the Light theme: a table of jobs over several months with their material, machine, how they ended and rating. The recipe "Felt coasters, the good ones" sits at the top and is picked. Its details show the settings of the step, its rating, a note and a Make it again button.](docs/images/journal.png)
 
 *The journal: every job you sent, with its settings and your notes.*
 

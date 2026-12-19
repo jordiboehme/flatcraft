@@ -72,10 +72,8 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
   the window poll it on the frame thread, so the panel shows a Cameo 2 on USB as connected.
   Every shot sets the Machines panel to folded (a slim rail beside the Cut panel), so the crops keep
   their framing; the Machines shot opens it, and it docks between the canvas and the Cut panel.
-- The Machines and start check shots turn on the Developer switch in their own temp config and use
-  the test machine, its steps held at 42 % until the shot is done (`tests/common/held.rs`). They add a
-  Cameo 2 (not connected) and a Cricut export machine; File Output asks where to save, so no temp
-  folder shows.
+- The Machines shot adds the Cameo 2 on its fake bus and a Cricut export machine
+  (`tests/common/held.rs`); File Output asks where to save, so no temp folder shows.
 
 ## The shots
 
@@ -90,7 +88,7 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
 | `materials-list.png` | The Materials window over Prepare, its list on copy paper: your setting and the suggestion in the list, the details on the right |
 | `materials-graph.png` | The Materials window's graph on ORACAL 651 (EU): the shaded areas of the types and the product's rated cuts as marks |
 | `rating.png` | "How did it go?" over Cut after a job of permanent vinyl and a force ladder of copy paper: both questions answered, four squares rated |
-| `journal.png` | The Journal window with seven jobs over several months (Cameo 2 and File Output; felt, vinyl and cardstock; ratings and notes), the recipe "Felt coasters, the good ones" at the top and picked, so the detail area shows its settings per step, its notes and "Make it again". The jobs come through the journal's reader, and the recipe points at a made-up path under Projects and the Journal's file check says it is there, so its buttons are live and no temp path shows, and the wall clock stands on 18 Dec 2026, so the dates read the same on every run (the Journal shows times in the local time zone) |
+| `journal.png` | The Journal window with seven jobs over several months (Cameo 2 and File Output; felt, vinyl and cardstock; ratings and notes), the recipe "Felt coasters, the good ones" at the top and picked, so the detail area shows its settings per step, its rating, its note and "Make it again". The detail area is scrolled down just far enough that the note shows whole, with "Show the file" and "Open the file" at its top. The jobs come through the journal's reader, and the recipe points at a made-up path under Projects and the Journal's file check says it is there, so its buttons are live and no temp path shows, and the wall clock stands on 18 Dec 2026, so the dates read the same on every run (the Journal shows times in the local time zone) |
 
 To add a shot, add a function to `readme_shots.rs`, call it from `readme_shots()` and add it to the
 README and to this table.

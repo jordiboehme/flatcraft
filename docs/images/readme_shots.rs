@@ -599,7 +599,7 @@ fn rating(theme: Theme, name: &str) {
 /// The Journal: seven jobs over several months on two machines and
 /// three materials (felt, vinyl and cardstock), a mix of ratings and
 /// notes, and one recipe, "Felt coasters, the good ones", picked so the
-/// detail area shows its settings per step, its notes and "Make it
+/// detail area shows its settings per step, its note and "Make it
 /// again". The journal reads these entries through a reader (no cut log
 /// file) and its file check says every file is there; the wall clock
 /// stands on 18 Dec 2026, so the dates read the same on every run (the
@@ -655,20 +655,14 @@ fn journal(theme: Theme, out: Out) {
     );
     rate(&mut coasters, CutResult::Worked, "Two passes, a fresh blade.");
     coasters.recipe = Some("Felt coasters, the good ones".into());
-    coasters.notes = vec![
-        JournalNote {
-            note: "n1".into(),
-            at: "2026-11-29T09:10:00Z".into(),
-            by: NoteBy::You,
-            text: "The new roll of felt is 2 mm thick. Two passes cut it clean.".into(),
-        },
-        JournalNote {
-            note: "n2".into(),
-            at: "2026-12-12T18:45:00Z".into(),
-            by: NoteBy::You,
-            text: "Tape the felt down at the corners, or it creeps.".into(),
-        },
-    ];
+    // One note: with a second one the detail area cannot show it and
+    // "Show the file" at once.
+    coasters.notes = vec![JournalNote {
+        note: "n1".into(),
+        at: "2026-12-12T18:45:00Z".into(),
+        by: NoteBy::You,
+        text: "Tape the felt down at the corners, or it creeps.".into(),
+    }];
     let mut shirt = make(
         "j2",
         "Band shirt",
@@ -762,6 +756,42 @@ fn journal(theme: Theme, out: Out) {
         .expect("the recipe row")
         .click();
     settle(&mut h);
+    // The detail area scrolls just far enough that the note shows whole,
+    // so "Show the file", "Make it again" and the note are in the picture.
+    let detail = app(&h).ui.journal.detail.expect("the detail area");
+    let in_detail = |h: &AppHarness, text: &str| {
+        h.query_all_by_label_contains(text)
+            .map(|n| n.rect())
+            .find(|r| detail.x_range().contains(r.center().x))
+            .unwrap_or_else(|| panic!("{text} in the detail area"))
+    };
+    let last = in_detail(&h, "or it creeps")
+        .bottom()
+        .max(in_detail(&h, "Remove note 1").bottom());
+    let shift = last + 6.0 - detail.bottom();
+    if shift > 0.0 {
+        h.hover_at(in_detail(&h, "Silhouette Cameo 2").center());
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -shift),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+            modifiers: egui::Modifiers::NONE,
+        });
+        settle(&mut h);
+    }
+    for text in [
+        "Show the file",
+        "Make it again",
+        "or it creeps",
+        "Remove note 1",
+    ] {
+        let r = in_detail(&h, text);
+        assert!(
+            r.top() >= detail.top() && r.bottom() <= detail.bottom(),
+            "{text} shows whole in the detail area: {r:?} in {detail:?}"
+        );
+    }
     // The pointer leaves the window, so no card covers the detail.
     h.event(egui::Event::PointerGone);
     put(&mut h, out, theme);
