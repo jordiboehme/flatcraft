@@ -2092,9 +2092,9 @@ impl FlatCraftApp {
                     self.sends.park(pending);
                 }
                 // Not done yet: queued behind another job, or a knife job
-                // at its start check. Nothing went out yet. The toast, the
-                // last sent job and the outcome question come once, when
-                // it is done (`take_finished`). A file job queued behind
+                // at its start check. Nothing went out yet. The toast (with
+                // its one-tap rating after a USB job) and the last sent job
+                // come once, when it is done (`take_finished`). A file job queued behind
                 // another says "Queued." now; a knife job says nothing,
                 // its start check speaks for it.
                 Ok(sent) if sent.value["state"].as_str() != Some("done") => {
@@ -4445,18 +4445,13 @@ impl FlatCraftApp {
         if let Some(e) = result["cut_log_error"].as_str() {
             self.toast(Toast::error(e.to_string()));
         }
-        // "How did it go?" right after a cut on a plotter, never after
-        // File Output.
-        if let Some(id) = result["cut_log_entry"].as_str() {
-            let log = lock(&self.session).cut_log();
-            let asked = log
-                .get(id)
-                .and_then(|e| outcome::after_send(e, &lock(&self.session)));
-            if let Some(d) = asked {
-                // Asked once no other dialog is open (`ask_outcome`).
-                self.ui.outcome_next.push_back(d);
-            }
-        }
+        // The one-tap rating on the end note of a cut on a plotter, never
+        // after File Output. "How did it go?" no longer opens by itself.
+        let rating = result["cut_log_entry"].as_str().and_then(|id| {
+            let s = lock(&self.session);
+            let log = s.cut_log();
+            log.get(id).and_then(|e| outcome::toast_rating(e, &s))
+        });
         let files: Vec<PathBuf> = result["files"]
             .as_array()
             .into_iter()
@@ -4476,11 +4471,15 @@ impl FlatCraftApp {
             }
         };
         let Some(first) = files.first().cloned() else {
-            self.toast(Toast::success(if punch {
+            let note = Toast::success(if punch {
                 PUNCH_IT.to_string()
             } else {
                 format!("Sent. {quote}")
-            }));
+            });
+            match rating {
+                Some(rate) => self.rating_note(note.with_action(rate)),
+                None => self.toast(note),
+            }
             return;
         };
         if punch {
@@ -4501,6 +4500,81 @@ impl FlatCraftApp {
                 .with_detail(format!("Wrote {} to {dir}", names.join(", ")))
                 .with_reveal(first),
         );
+    }
+
+    /// Shows the end note `note` with its one-tap rating. One rating note
+    /// has buttons at a time: an older one loses them and fades from now.
+    fn rating_note(&mut self, note: Toast) {
+        let now = (self.clock)();
+        for t in &mut self.ui.toasts {
+            if matches!(t.action, Some(toasts::ToastAction::Rate { .. })) {
+                t.action = None;
+                t.restart(now);
+            }
+        }
+        self.toast(note);
+    }
+
+    /// A one-tap rating on the end note `toast`: step `step` of the cut
+    /// `entry` came out `result`. Kept as "How did it go?" keeps it (an
+    /// own record of origin Send); the same note then says thanks, with
+    /// Change..., and fades like a success note. A failure is an error
+    /// note with the reason, and the buttons stay.
+    fn rate_in_toast(
+        &mut self,
+        toast: u64,
+        entry: &str,
+        step: u32,
+        result: flatcraft_materials::record::CutResult,
+    ) {
+        use flatcraft_materials::record::CutResult;
+        let answer = outcome::one_tap_answer(step, result);
+        let rated = lock(&self.session).record_rating(entry, &[answer], "", false);
+        match rated {
+            Ok(r) => {
+                let now = (self.clock)();
+                if let Some(t) = self.ui.toasts.iter_mut().find(|t| t.id == toast) {
+                    t.text = if result == CutResult::Worked && r.worked {
+                        outcome::THANKS_SETTING
+                    } else {
+                        outcome::THANKS
+                    }
+                    .to_string();
+                    t.action = Some(toasts::ToastAction::ChangeRating {
+                        entry: entry.to_string(),
+                    });
+                    t.restart(now);
+                }
+                if let Some(w) = r.warning {
+                    self.toast(Toast::warning(w));
+                }
+            }
+            Err(e) => self.toast(Toast::error(e)),
+        }
+    }
+
+    /// More..., Rate... and Change... of a rating note: "How did it go?"
+    /// about `entry` (with its answers so far) opens once no other dialog
+    /// is open, and the note loses its button and fades from now.
+    fn rate_in_dialog(&mut self, toast: u64, entry: &str) {
+        let now = (self.clock)();
+        if let Some(t) = self.ui.toasts.iter_mut().find(|t| t.id == toast) {
+            t.action = None;
+            t.restart(now);
+        }
+        let asked = {
+            let s = lock(&self.session);
+            let log = s.cut_log();
+            match log.get(entry) {
+                Some(e) => outcome::RatingDialog::about(e, &s)
+                    .ok_or(outcome::why_not_rated(e).unwrap_or(outcome::NOTHING_TO_RATE)),
+                None => Err(outcome::NOT_IN_JOURNAL),
+            }
+        };
+        match asked {
+            Ok(d) => self.ui.outcome_next.push_back(d),
+            Err(why) => self.toast(Toast::error(why)),
+        }
     }
 
     /// Opens a project file off the session lock (see [`long`]); then
@@ -5443,6 +5517,17 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         // Not over a dialog opened after it (a saving check never steps
         // aside): that one stays on top and keeps its clicks.
         ctx.move_to_top(dialog::layer_of(start_check::DIALOG_ID));
+    } else if app.ui.toasts.iter().any(|t| {
+        matches!(
+            t.action,
+            Some(toasts::ToastAction::Rate { .. } | toasts::ToastAction::ChangeRating { .. })
+        )
+    }) && let Some(top) = ctx.memory(|m| m.top_modal_layer())
+    {
+        // A rating note never sits over a dialog (the Stop question, a
+        // quit question): egui raises the stack when it shows up, so the
+        // dialog on top goes back above it and keeps its clicks.
+        ctx.move_to_top(top);
     }
     // Repaint often only while a countdown ring moves; otherwise when the
     // next toast expires.
@@ -5463,6 +5548,26 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 app.ui.start_check.ask(job);
                 ctx.request_repaint();
             }
+            toasts::Event::Rate {
+                toast,
+                entry,
+                step,
+                pick,
+            } => {
+                match pick {
+                    toasts::RatePick::Result(result) => {
+                        app.rate_in_toast(toast, &entry, step, result)
+                    }
+                    toasts::RatePick::More => app.rate_in_dialog(toast, &entry),
+                }
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(toast, toasts::ToastAction::Rate { entry, .. })
+            | toasts::Event::ChangeRating { toast, entry } => {
+                app.rate_in_dialog(toast, &entry);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(_, toasts::ToastAction::ChangeRating { .. }) => {}
             toasts::Event::Action(id, toasts::ToastAction::RestoreEntries { ids }) => {
                 app.ui.toasts.retain(|t| t.id != id);
                 let put = lock(&app.session).restore_cut_entries(&ids);

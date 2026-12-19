@@ -600,3 +600,64 @@ fn a_material_change_with_overrides_says_so_with_undo() {
     let force = s.lock().unwrap().doc().document.job.primary().force;
     assert_eq!(force, Some(20));
 }
+
+fn rate_action() -> flatcraft::ui::toasts::ToastAction {
+    flatcraft::ui::toasts::ToastAction::Rate {
+        entry: "e".into(),
+        step: Some(0),
+    }
+}
+
+/// A rating note stays until it is answered or closed.
+#[test]
+fn a_rate_toast_has_no_lifetime() {
+    let t = Toast::success("Sent.").with_action(rate_action());
+    assert_eq!(t.lifetime(), None);
+}
+
+/// The thanks note with Change... fades like any success notice.
+#[test]
+fn a_change_rating_toast_keeps_its_lifetime() {
+    use flatcraft::ui::outcome::THANKS;
+    use flatcraft::ui::toasts::ToastAction;
+    let t = Toast::success(THANKS).with_action(ToastAction::ChangeRating { entry: "e".into() });
+    assert_eq!(t.lifetime(), Toast::success(THANKS).lifetime());
+    assert!(t.lifetime().is_some());
+}
+
+/// A restarted toast counts its lifetime from then, without the time the
+/// pointer rested on it before.
+#[test]
+fn a_restarted_toast_counts_from_then() {
+    let t0 = Instant::now();
+    let mut t = Toast::success("Thanks");
+    t.created = Some(t0);
+    t.set_hovered(true, t0 + Duration::from_secs(1));
+    t.restart(t0 + Duration::from_secs(60));
+    assert_eq!(t.age(t0 + Duration::from_secs(62)), Duration::from_secs(2));
+    assert!(t.expired(t0 + Duration::from_secs(60) + LIFETIME));
+}
+
+/// A rating note that shows up while a dialog is open (the Stop question)
+/// never sits over it: the dialog stays on top and keeps its clicks.
+#[test]
+fn a_rating_note_never_sits_over_a_dialog() {
+    let mut r = rig(false);
+    app_mut(&mut r.h).ui.machines.stop = Some(flatcraft::ui::machines_panel::StopAsk {
+        job: flatcraft_engine::jobs::JobId(1),
+        name: "Square".into(),
+        plotter: true,
+    });
+    r.h.run_plan();
+    r.show(Toast::success("Sent.").with_action(rate_action()));
+    r.h.run_plan();
+    let layer = flatcraft::ui::toasts::layer();
+    assert!(
+        !r.h.ctx.memory(|m| m.is_above_modal_layer(layer)),
+        "the note sits over the Stop question"
+    );
+    // Once the question is gone, the note takes clicks again.
+    app_mut(&mut r.h).ui.machines.stop = None;
+    r.h.run_plan();
+    assert!(r.h.ctx.memory(|m| m.allows_interaction(layer)));
+}

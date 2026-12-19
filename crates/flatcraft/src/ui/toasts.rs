@@ -9,9 +9,11 @@
 //! (no ring). Hovering a toast pauses its clock. A toast with a file
 //! (a saved project, a written job) shows that file in Finder or Explorer
 //! when clicked. A toast that asks the person to do something (an
-//! agent's job waits for a folder) has a button for it and stays until
-//! it is answered or closed, at the bottom of the stack, below newer
-//! toasts. A notice that must not be missed (shape changes a reload
+//! agent's job waits for a folder, the one-tap rating on the end note of
+//! a USB job) has a button for it and stays until it is answered or
+//! closed, at the bottom of the stack, below newer toasts. The thanks
+//! note after a one-tap rating keeps its Change... and fades like a
+//! success toast. A notice that must not be missed (shape changes a reload
 //! reset) stays until closed, also once its Undo is gone. With reduced
 //! motion the ring is not drawn;
 //! the lifetime stays the same.
@@ -89,6 +91,22 @@ pub enum ToastAction {
     /// moment ago in the Journal. Only while the Journal is open: closing
     /// it drops the toast.
     RestoreEntries { ids: Vec<String> },
+    /// Rate the cut `entry`: `step: Some(i)` draws Too shallow, Worked,
+    /// Too deep and More... for its one blade step; `None` draws Rate...
+    /// (several blade steps or a force ladder).
+    Rate { entry: String, step: Option<u32> },
+    /// The thanks note's "Change...": opens How did it go? for `entry`
+    /// with the answer in it. The one action that keeps the toast's
+    /// success lifetime (it fades as before).
+    ChangeRating { entry: String },
+}
+
+/// What a one-tap rating button picked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RatePick {
+    Result(flatcraft_materials::record::CutResult),
+    /// More...: the question, for what the buttons do not say.
+    More,
 }
 
 impl ToastAction {
@@ -98,6 +116,8 @@ impl ToastAction {
             Self::PickFolder(_) => PICK_FOLDER,
             Self::StartCheck(_) => super::start_check::OPEN_AGAIN,
             Self::Undo { .. } | Self::RestoreEntries { .. } => UNDO,
+            Self::Rate { .. } => super::outcome::RATE_TAP,
+            Self::ChangeRating { .. } => super::outcome::CHANGE_TAP,
         }
     }
 
@@ -108,6 +128,8 @@ impl ToastAction {
             Self::StartCheck(_) => super::start_check::OPEN_AGAIN_CARD,
             Self::Undo { card, .. } => card,
             Self::RestoreEntries { .. } => RESTORE_CARD,
+            Self::Rate { .. } => super::outcome::RATE_TAP_CARD,
+            Self::ChangeRating { .. } => super::outcome::CHANGE_TAP_CARD,
         }
     }
 }
@@ -215,9 +237,14 @@ impl Toast {
     }
 
     /// How long it stays; `None` for an error, a sticky toast or a toast
-    /// with a button, which stay until closed (or answered).
+    /// with a button, which stay until closed (or answered). Change... on
+    /// a thanks note is the one button that keeps the lifetime.
     pub fn lifetime(&self) -> Option<Duration> {
-        if self.action.is_some() || self.sticky {
+        let asks = self
+            .action
+            .as_ref()
+            .is_some_and(|a| !matches!(a, ToastAction::ChangeRating { .. }));
+        if asks || self.sticky {
             return None;
         }
         match self.kind {
@@ -236,6 +263,14 @@ impl Toast {
         self.created
             .map_or(Duration::ZERO, |c| now.saturating_duration_since(c))
             .saturating_sub(self.paused + resting)
+    }
+
+    /// Its clock starts again at `now`, with no time from before: the
+    /// pointer's earlier rest does not count either.
+    pub fn restart(&mut self, now: Instant) {
+        self.created = Some(now);
+        self.paused = Duration::ZERO;
+        self.hovered_since = None;
     }
 
     /// Time left at `now`; `None` for a toast that stays.
@@ -283,8 +318,19 @@ pub enum Event {
     Reveal(PathBuf),
     /// Close the toast with this id.
     Close(u64),
-    /// The button of the toast with this id was clicked.
+    /// The button of the toast with this id was clicked. Rate... of a
+    /// rating note comes as `Action(id, ToastAction::Rate { step: None, .. })`.
     Action(u64, ToastAction),
+    /// A one-tap button of the rating note `toast` about step `step` of
+    /// the cut `entry`.
+    Rate {
+        toast: u64,
+        entry: String,
+        step: u32,
+        pick: RatePick,
+    },
+    /// Change... of the thanks note `toast`.
+    ChangeRating { toast: u64, entry: String },
 }
 
 /// Where the notices go: the canvas, and what already sits on it that
@@ -329,7 +375,7 @@ pub const FOLD_LABEL: &str = "Hide notices";
 pub const FOLD_HINT: &str = "Folds the notices back into one line, so the canvas is free again.";
 
 /// The layer the notice stack is drawn on.
-fn layer() -> egui::LayerId {
+pub fn layer() -> egui::LayerId {
     egui::LayerId::new(
         egui::Order::Foreground,
         egui::Id::unique("flatcraft-toasts"),
@@ -582,12 +628,38 @@ fn card(
                     let job = detail_job(detail, t.text_dim, ui.available_width());
                     ui.add(egui::Label::new(job));
                 }
-                if let Some(action) = &toast.action {
-                    let b = ui.button(action.label());
-                    super::groups::card(&b, action.label(), action.card(), None, false);
-                    if b.clicked() {
-                        clicked = Some(Event::Action(toast.id, action.clone()));
+                match &toast.action {
+                    Some(ToastAction::Rate {
+                        entry,
+                        step: Some(step),
+                    }) => {
+                        clicked = one_tap(ui, toast.id, entry, *step);
                     }
+                    Some(ToastAction::ChangeRating { entry }) => {
+                        let label = super::outcome::CHANGE_TAP;
+                        let b = ui.button(label);
+                        super::groups::card(
+                            &b,
+                            label,
+                            super::outcome::CHANGE_TAP_CARD,
+                            None,
+                            false,
+                        );
+                        if b.clicked() {
+                            clicked = Some(Event::ChangeRating {
+                                toast: toast.id,
+                                entry: entry.clone(),
+                            });
+                        }
+                    }
+                    Some(action) => {
+                        let b = ui.button(action.label());
+                        super::groups::card(&b, action.label(), action.card(), None, false);
+                        if b.clicked() {
+                            clicked = Some(Event::Action(toast.id, action.clone()));
+                        }
+                    }
+                    None => {}
                 }
             });
         });
@@ -659,6 +731,47 @@ fn card(
     }
     let hovered = body.hovered() || x.hovered() || ui.rect_contains_pointer(rect);
     (event, hovered)
+}
+
+/// The one-tap rating of one blade step: Too shallow, Worked, Too deep
+/// and More..., in one row that wraps. Each takes Tab and has its card.
+fn one_tap(ui: &mut egui::Ui, toast: u64, entry: &str, step: u32) -> Option<Event> {
+    use super::outcome as o;
+    use flatcraft_materials::record::CutResult;
+    let buttons = [
+        (
+            o::TOO_SHALLOW,
+            o::TOO_SHALLOW_CARD,
+            RatePick::Result(CutResult::TooShallow),
+        ),
+        (
+            o::WORKED,
+            o::WORKED_CARD,
+            RatePick::Result(CutResult::Worked),
+        ),
+        (
+            o::TOO_DEEP,
+            o::TOO_DEEP_CARD,
+            RatePick::Result(CutResult::TooDeep),
+        ),
+        (o::MORE_TAP, o::MORE_TAP_CARD, RatePick::More),
+    ];
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        for (label, card, pick) in buttons {
+            let b = ui.button(label);
+            super::groups::card(&b, label, card, None, false);
+            if b.clicked() {
+                picked = Some(Event::Rate {
+                    toast,
+                    entry: entry.to_string(),
+                    step,
+                    pick,
+                });
+            }
+        }
+    });
+    picked
 }
 
 /// The part of a ring that is left: from the top, clockwise.

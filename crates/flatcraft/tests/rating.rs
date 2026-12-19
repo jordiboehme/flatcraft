@@ -810,3 +810,65 @@ fn re_rating_a_ladder_replaces_its_record() {
         ]
     );
 }
+
+/// The one-tap answers of the end note classify as the result they name.
+#[test]
+fn one_tap_answers_classify_as_their_result() {
+    use flatcraft_engine::materials::classify;
+    for r in [
+        CutResult::TooShallow,
+        CutResult::Worked,
+        CutResult::TooDeep,
+        CutResult::Other,
+    ] {
+        let a = outcome::one_tap_answer(3, r);
+        assert_eq!(a.step, 3);
+        assert_eq!(a.blade_depth, None, "the logged depth");
+        assert_eq!(classify(a.through, a.backing, a.something_else), r);
+    }
+    let worked = outcome::one_tap_answer(0, CutResult::Worked);
+    assert_eq!(
+        (worked.through, worked.backing, worked.something_else),
+        (Through::Yes, Some(Backing::No), false)
+    );
+    let shallow = outcome::one_tap_answer(0, CutResult::TooShallow);
+    assert_eq!(shallow.through, Through::No);
+    let deep = outcome::one_tap_answer(0, CutResult::TooDeep);
+    assert_eq!(
+        (deep.through, deep.backing, deep.something_else),
+        (Through::Yes, Some(Backing::Yes), false)
+    );
+}
+
+/// Ruling X2: an HPGL cut rated Worked is kept, but it is no setting. The
+/// card of "This counts as: Worked" says so for an HPGL job; a GPGL job
+/// keeps the table's card.
+#[test]
+fn worked_on_an_hpgl_entry_names_no_force() {
+    assert_eq!(
+        outcome::WORKED_HPGL,
+        "Cut through, backing fine. FlatCraft keeps this cut in the journal. It does not become your setting: an HPGL cutter takes its force from its own panel, so FlatCraft cannot know it."
+    );
+    assert!(outcome::WORKED_HPGL.contains("does not become your setting"));
+    assert!(!outcome::WORKED_HPGL.contains('\u{2014}'));
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    run(&s, "job.set_plotter", json!({ "id": "file-output-hpgl" }));
+    import_square(&s);
+    run(&s, "job.set_material", json!({ "id": VINYL }));
+    run(&s, "job.send", json!({}));
+    assert_eq!(newest(&s).language, cutlog::CutLanguage::Hpgl);
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    pick(&mut h, outcome::THROUGH_YES, 0);
+    pick(&mut h, outcome::BACKING_NO, 0);
+    let worked = outcome::counts_as_text(Some(CutResult::Worked));
+    h.get_by_label(&worked).hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(&h, outcome::WORKED_HPGL));
+    assert!(!shows(&h, outcome::COUNTS_AS_HINT));
+    // Saved, it thanks without "your setting".
+    save(&mut h);
+    assert_eq!(toasts(&h), [outcome::SAVED]);
+}

@@ -982,7 +982,7 @@ fn an_outcome() -> flatcraft::ui::outcome::RatingDialog {
 }
 
 /// Makes the cut log's newest entry a cut on a USB plotter, the only
-/// kind that asks "How did it go?" (USB sends are refused at the click
+/// kind whose end note offers the rating (USB sends are refused at the click
 /// for now, so a test machine's entry stands in for one).
 fn as_usb_cut(s: &SharedSession) {
     let path = flatcraft_engine::cutlog::path(&s.lock().unwrap().config_dir);
@@ -1140,7 +1140,7 @@ fn two_held_back_questions_are_both_asked() {
 }
 
 #[test]
-fn a_queued_knife_job_asks_how_it_went_once() {
+fn a_queued_knife_job_offers_the_rating_once() {
     let (_d, s, mut h, clock, machine, go) = held_window();
     go.0.release();
     send_from_window(&mut h);
@@ -1170,15 +1170,22 @@ fn a_queued_knife_job_asks_how_it_went_once() {
     runner(&s).start(second, Origin::User, false).unwrap();
     runner(&s).wait_finished(second);
     as_usb_cut(&s);
-    step_until(&mut h, "How did it go?", |h| app(h).ui.outcome.is_some());
+    step_until(&mut h, "the rating note", |h| rating_notes(h) == 1);
     let entry = job(&s, second).cut_log_entry.unwrap();
-    assert_eq!(app(&h).ui.outcome.as_ref().unwrap().entry, entry);
-    // Once: answered (closed), it does not come back.
-    app_mut(&mut h).ui.outcome = None;
+    assert!(app(&h).ui.toasts.iter().any(|t| matches!(
+        &t.action,
+        Some(toasts::ToastAction::Rate { entry: e, .. }) if *e == entry
+    )));
+    // No question opens by itself, and the note comes once: closed, it
+    // does not come back.
+    assert!(app(&h).ui.outcome.is_none());
+    assert!(app(&h).ui.outcome_next.is_empty());
+    app_mut(&mut h).ui.toasts.clear();
     for _ in 0..5 {
         h.step();
     }
     h.run_plan();
+    assert_eq!(rating_notes(&h), 0);
     assert!(app(&h).ui.outcome.is_none());
     assert!(app(&h).ui.outcome_next.is_empty());
     // An agent's job never gets the person's question.
@@ -1190,8 +1197,19 @@ fn a_queued_knife_job_asks_how_it_went_once() {
         h.step();
     }
     h.run_plan();
+    assert_eq!(rating_notes(&h), 0, "an agent's job gets no rating note");
     assert!(app(&h).ui.outcome.is_none());
     assert!(app(&h).ui.outcome_next.is_empty());
+}
+
+/// The notices that offer the one-tap rating.
+fn rating_notes(h: &AppHarness) -> usize {
+    app(h)
+        .ui
+        .toasts
+        .iter()
+        .filter(|t| matches!(t.action, Some(toasts::ToastAction::Rate { .. })))
+        .count()
 }
 
 #[test]

@@ -19,6 +19,8 @@ use common::{AppHarness, app, app_mut, harness_with, import_square};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::devices::{self as usb_ui, Polling};
+use flatcraft::ui::outcome;
+use flatcraft::ui::toasts::ToastAction;
 use flatcraft::ui::{machines_panel as panel, manage_machines as manage};
 use flatcraft_device::PresetInfo;
 use flatcraft_device::link::fake::{FakeEvent, FakeFinder};
@@ -1681,26 +1683,387 @@ fn ended(h: &mut AppHarness, s: &SharedSession) -> flatcraft_engine::jobs::state
     runner(s).jobs().last().unwrap().clone()
 }
 
-fn rating_asked(h: &AppHarness) -> bool {
-    app(h).ui.outcome.is_some() || !app(h).ui.outcome_next.is_empty()
+/// The Rate action of a notice, if one offers the rating.
+fn rating_offered(h: &AppHarness) -> Option<ToastAction> {
+    app(h).ui.toasts.iter().find_map(|t| match &t.action {
+        Some(a @ ToastAction::Rate { .. }) => Some(a.clone()),
+        _ => None,
+    })
 }
 
-#[test]
-fn a_confirmed_end_asks_how_it_went() {
-    // The control of the two tests below: the same send with an end the
-    // plotter confirmed asks at once.
-    let (_dir, _bus, s, mut h, clock, machine) = scripted_usb(&["0", "0", "0"]);
+/// The status answers of a few jobs with an end the plotter confirms.
+const DONE_SCRIPT: [&str; 16] = ["0"; 16];
+
+/// A USB job of the person's sent through the window that ended Done.
+fn usb_job_done() -> (
+    tempfile::TempDir,
+    SharedSession,
+    AppHarness,
+    Clock,
+    MachineId,
+) {
+    let (dir, _bus, s, mut h, clock, machine) = scripted_usb(&DONE_SCRIPT);
     send_in_window(&mut h, &clock, &s, &machine);
     assert_eq!(ended(&mut h, &s).state, JobState::Done);
-    assert!(rating_asked(&h), "How did it go? opens");
+    (dir, s, h, clock, machine)
+}
+
+/// The newest cut log entry.
+fn newest_entry(s: &SharedSession) -> flatcraft_engine::cutlog::CutEntry {
+    s.lock().unwrap().cut_log().entries.last().unwrap().clone()
+}
+
+/// Clicks the notice button `label` and lets the window answer.
+fn tap(h: &mut AppHarness, label: &str) {
+    h.get_by_role_and_label(Role::Button, label).click();
+    h.run_plan();
+    h.run_plan();
+}
+
+/// The notices with the text `text`.
+fn toasts_saying(h: &AppHarness, text: &str) -> Vec<flatcraft::ui::Toast> {
+    app(h)
+        .ui
+        .toasts
+        .iter()
+        .filter(|t| t.text == text)
+        .cloned()
+        .collect()
 }
 
 #[test]
-fn an_hpgl_usb_job_is_not_asked_how_it_went() {
+fn a_confirmed_end_offers_the_rating_on_the_end_note() {
+    // The control of the two tests below: the same send with an end the
+    // plotter confirmed offers the rating on its end note at once.
+    let (_dir, s, mut h, _clock, _machine) = usb_job_done();
+    let entry = newest_entry(&s);
+    match rating_offered(&h) {
+        Some(ToastAction::Rate { entry: e, step }) => {
+            assert_eq!(e, entry.id);
+            assert_eq!(step, Some(0));
+        }
+        other => panic!("no rating on the end note: {other:?}"),
+    }
+    assert!(app(&h).ui.outcome.is_none() && app(&h).ui.outcome_next.is_empty());
+    // The four buttons with their cards, in one row in this order.
+    let buttons = [
+        (outcome::TOO_SHALLOW, outcome::TOO_SHALLOW_CARD),
+        (outcome::WORKED, outcome::WORKED_CARD),
+        (outcome::TOO_DEEP, outcome::TOO_DEEP_CARD),
+        (outcome::MORE_TAP, outcome::MORE_TAP_CARD),
+    ];
+    // In reading order: right of the one before, or on a row below it.
+    let mut before: Option<egui::Rect> = None;
+    for (label, card) in buttons {
+        let at = h.get_by_role_and_label(Role::Button, label).rect();
+        if let Some(b) = before {
+            assert!(
+                (at.top() == b.top() && at.left() > b.left()) || at.top() >= b.bottom(),
+                "{label} comes after the one before"
+            );
+        }
+        before = Some(at);
+        assert!(card_says(&mut h, label, card), "{label}");
+        assert!(!card.contains('\u{2014}') && !label.contains('\u{2014}'));
+    }
+    assert_eq!(outcome::TOO_SHALLOW, "Too shallow");
+    assert_eq!(outcome::WORKED, "Worked");
+    assert_eq!(outcome::TOO_DEEP, "Too deep");
+    assert_eq!(outcome::MORE_TAP, "More...");
+    assert_eq!(
+        outcome::TOO_SHALLOW_CARD,
+        "The blade did not get all the way through. FlatCraft keeps it as too shallow and suggests more force next time."
+    );
+    assert_eq!(
+        outcome::WORKED_CARD,
+        "Cut through, backing fine. FlatCraft keeps it, and these values become your setting for this material on this machine."
+    );
+    assert_eq!(
+        outcome::TOO_DEEP_CARD,
+        "It cut into the backing or the mat. FlatCraft keeps it as too deep and suggests less force next time."
+    );
+    assert_eq!(
+        outcome::MORE_TAP_CARD,
+        "Opens How did it go? for this cut: for Other, a note, the blade depth you used or a new blade."
+    );
+}
+
+#[test]
+fn worked_in_the_note_records_the_rating_and_says_thanks() {
+    use flatcraft_materials::record::{CutResult, RecordOrigin};
+    let (_dir, s, mut h, _clock, _machine) = usb_job_done();
+    let entry = newest_entry(&s);
+    tap(&mut h, outcome::WORKED);
+    let rated = newest_entry(&s);
+    assert_eq!(rated.id, entry.id);
+    assert_eq!(
+        rated.rating.as_ref().map(|r| r.steps.clone()),
+        Some(vec![(0, CutResult::Worked)])
+    );
+    let log = s.lock().unwrap().cut_log();
+    let record = log
+        .records()
+        .iter()
+        .find(|r| r.local.entry.as_deref() == Some(entry.id.as_str()))
+        .expect("an own record")
+        .clone();
+    assert_eq!(record.record.origin, RecordOrigin::Send);
+    assert_eq!(outcome::THANKS_SETTING, "Thanks! This is your setting now.");
+    let thanks = toasts_saying(&h, outcome::THANKS_SETTING);
+    assert_eq!(thanks.len(), 1, "one thanks, in the same note");
+    assert_eq!(
+        thanks[0].action,
+        Some(ToastAction::ChangeRating { entry: entry.id })
+    );
+    assert!(rating_offered(&h).is_none());
+    assert!(h.query_by_label(outcome::WORKED).is_none());
+    h.get_by_role_and_label(Role::Button, outcome::CHANGE_TAP);
+    assert_eq!(outcome::CHANGE_TAP, "Change...");
+    assert!(card_says(
+        &mut h,
+        outcome::CHANGE_TAP,
+        outcome::CHANGE_TAP_CARD
+    ));
+    assert_eq!(
+        outcome::CHANGE_TAP_CARD,
+        "Opens How did it go? with your answer in it, so you can change it or add a note. Clicked the wrong one? No worries, it happens to the best of us."
+    );
+}
+
+#[test]
+fn the_thanks_note_fades_with_change_on_it() {
+    let (_dir, _s, mut h, clock, _machine) = usb_job_done();
+    // The pointer rests on the note for a while before the tap.
+    h.get_by_role_and_label(Role::Button, outcome::WORKED)
+        .hover();
+    h.run_plan();
+    *clock.lock().unwrap() += Duration::from_secs(30);
+    h.run_plan();
+    tap(&mut h, outcome::WORKED);
+    assert_eq!(toasts_saying(&h, outcome::THANKS_SETTING).len(), 1);
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    *clock.lock().unwrap() += flatcraft::ui::toasts::LIFETIME + Duration::from_millis(100);
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        toasts_saying(&h, outcome::THANKS_SETTING).is_empty(),
+        "the thanks fades like a success notice"
+    );
+}
+
+#[test]
+fn change_opens_how_did_it_go_with_the_answer() {
+    use flatcraft_engine::materials::{Backing, Through};
+    let (_dir, s, mut h, _clock, _machine) = usb_job_done();
+    let entry = newest_entry(&s);
+    tap(&mut h, outcome::WORKED);
+    tap(&mut h, outcome::CHANGE_TAP);
+    let d = app(&h).ui.outcome.as_ref().expect("How did it go? opens");
+    assert_eq!(d.entry, entry.id);
+    assert_eq!(d.blocks[0].through, Some(Through::Yes));
+    assert_eq!(d.blocks[0].backing, Some(Backing::No));
+    assert!(h.query_by_label(outcome::CHANGE_TAP).is_none());
+}
+
+#[test]
+fn too_shallow_and_too_deep_record_their_result() {
+    use flatcraft_materials::record::CutResult;
+    let (_dir, bus, s, mut h, clock, machine) = scripted_usb(&DONE_SCRIPT);
+    drop(bus);
+    for (label, result) in [
+        (outcome::TOO_SHALLOW, CutResult::TooShallow),
+        (outcome::TOO_DEEP, CutResult::TooDeep),
+    ] {
+        *clock.lock().unwrap() += Duration::from_secs(10);
+        send_in_window(&mut h, &clock, &s, &machine);
+        assert_eq!(ended(&mut h, &s).state, JobState::Done);
+        let entry = newest_entry(&s);
+        tap(&mut h, label);
+        let rated = s.lock().unwrap().cut_log().get(&entry.id).unwrap().clone();
+        assert_eq!(
+            rated.rating.map(|r| r.steps),
+            Some(vec![(0, result)]),
+            "{label}"
+        );
+        assert_eq!(outcome::THANKS, "Thanks! FlatCraft will remember.");
+        assert_eq!(toasts_saying(&h, outcome::THANKS).len(), 1, "{label}");
+        app_mut(&mut h).ui.toasts.clear();
+        h.run_plan();
+    }
+}
+
+#[test]
+fn more_opens_how_did_it_go_and_the_buttons_go() {
+    let (_dir, s, mut h, _clock, _machine) = usb_job_done();
+    let entry = newest_entry(&s);
+    tap(&mut h, outcome::MORE_TAP);
+    let d = app(&h).ui.outcome.as_ref().expect("How did it go? opens");
+    assert_eq!(d.entry, entry.id);
+    assert!(rating_offered(&h).is_none(), "the buttons go");
+    assert!(newest_entry(&s).rating.is_none(), "nothing recorded yet");
+}
+
+#[test]
+fn the_rating_note_stays_until_answered() {
+    let (_dir, s, mut h, clock, _machine) = usb_job_done();
+    *clock.lock().unwrap() += Duration::from_secs(60);
+    h.run_plan();
+    h.run_plan();
+    assert!(rating_offered(&h).is_some(), "still there after a minute");
+    let x = h
+        .query_all_by_label(flatcraft::ui::toasts::CLOSE_NAME)
+        .map(|n| n.rect())
+        .max_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("its ×")
+        .center();
+    h.hover_at(x);
+    h.run_plan();
+    common::click_at(&mut h, x);
+    h.run_plan();
+    assert!(rating_offered(&h).is_none(), "closed");
+    assert!(newest_entry(&s).rating.is_none(), "nothing recorded");
+    assert!(app(&h).ui.outcome.is_none() && app(&h).ui.outcome_next.is_empty());
+}
+
+#[test]
+fn a_new_rating_note_takes_the_buttons_off_the_older_one() {
+    let (_dir, bus, s, mut h, clock, machine) = scripted_usb(&DONE_SCRIPT);
+    drop(bus);
+    send_in_window(&mut h, &clock, &s, &machine);
+    assert_eq!(ended(&mut h, &s).state, JobState::Done);
+    let first = newest_entry(&s);
+    *clock.lock().unwrap() += Duration::from_secs(10);
+    send_in_window(&mut h, &clock, &s, &machine);
+    assert_eq!(ended(&mut h, &s).state, JobState::Done);
+    let second = newest_entry(&s);
+    assert_ne!(first.id, second.id);
+    let rating: Vec<_> = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .filter_map(|t| match &t.action {
+            Some(ToastAction::Rate { entry, .. }) => Some(entry.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rating, [second.id], "only the newer note has the buttons");
+    assert_eq!(
+        h.query_all_by_role_and_label(Role::Button, outcome::WORKED)
+            .count(),
+        1
+    );
+    // The older note fades from now.
+    let ends = app(&h).ui.toasts.len();
+    assert!(ends >= 2, "both end notes show");
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    *clock.lock().unwrap() += flatcraft::ui::toasts::LIFETIME + Duration::from_millis(100);
+    h.run_plan();
+    h.run_plan();
+    assert_eq!(app(&h).ui.toasts.len(), 1, "the older note faded");
+    assert!(rating_offered(&h).is_some());
+}
+
+#[test]
+fn a_job_with_two_blade_steps_shows_only_rate() {
+    let (_dir, bus, s, mut h, clock, machine) = scripted_usb(&DONE_SCRIPT);
+    drop(bus);
+    {
+        let mut g = s.lock().unwrap();
+        let other = g
+            .execute(
+                "object.import_svg",
+                json!({ "svg": common::SQUARE_SVG.replace("x=\"20\"", "x=\"120\""), "name": "other" }),
+                Origin::User,
+            )
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        g.execute("steps.add", json!({ "ids": [other] }), Origin::User)
+            .unwrap();
+    }
+    send_in_window(&mut h, &clock, &s, &machine);
+    // The second step waits at its own check: the person goes on.
+    step_until(&mut h, "the job ends", |h| {
+        let r = runner(&app(h).session);
+        let last = r.jobs().last().cloned();
+        if let Some(j) = &last
+            && matches!(j.state, JobState::Waiting(_))
+        {
+            let _ = r.start(j.id, Origin::User, false);
+        }
+        last.is_some_and(|j| !j.state.is_active())
+    });
+    app_mut(&mut h).ui.start_check.open = None;
+    assert_eq!(ended(&mut h, &s).state, JobState::Done);
+    assert!(matches!(
+        rating_offered(&h),
+        Some(ToastAction::Rate { step: None, .. })
+    ));
+    assert!(h.query_by_label(outcome::WORKED).is_none());
+    assert_eq!(outcome::RATE_TAP, "Rate...");
+    assert!(card_says(&mut h, outcome::RATE_TAP, outcome::RATE_TAP_CARD));
+    assert_eq!(
+        outcome::RATE_TAP_CARD,
+        "Opens How did it go? for this cut. It has several blade steps or a force ladder, so each one gets its own answer."
+    );
+    tap(&mut h, outcome::RATE_TAP);
+    let d = app(&h).ui.outcome.as_ref().expect("How did it go? opens");
+    assert_eq!(d.blocks.len(), 2);
+    assert!(rating_offered(&h).is_none());
+}
+
+#[test]
+fn an_agents_job_gets_no_rating_buttons() {
+    let (_dir, _bus, s, mut h, _clock, machine) = scripted_usb(&DONE_SCRIPT);
+    let s2 = s.clone();
+    let m = machine.0.clone();
+    let r = std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(
+            &s2,
+            "job.send",
+            json!({ "machine_id": m }),
+            Origin::Agent,
+        )
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    let id = JobId(r["job_id"].as_u64().unwrap());
+    runner(&s).wait_settled(id);
+    runner(&s).start(id, Origin::User, false).unwrap();
+    assert_eq!(ended(&mut h, &s).state, JobState::Done);
+    assert!(rating_offered(&h).is_none());
+    assert!(app(&h).ui.outcome.is_none() && app(&h).ui.outcome_next.is_empty());
+}
+
+#[test]
+fn tab_reaches_the_rating_buttons() {
+    let (_dir, _s, mut h, _clock, _machine) = usb_job_done();
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    let mut reached = false;
+    for _ in 0..80 {
+        h.key_press(egui::Key::Tab);
+        h.run_plan();
+        if h.get_by_role_and_label(Role::Button, outcome::WORKED)
+            .accesskit_node()
+            .is_focused()
+        {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab never reaches Worked");
+}
+
+#[test]
+fn a_send_only_hpgl_job_gets_no_rating_buttons() {
     // Ruling X2: a send-only cutter never says when it is done, so the
-    // window does not ask right after the last byte. "Rate..." stays.
-    // (A Cameo 2 job with a confirmed end still asks:
-    // a_confirmed_end_asks_how_it_went.)
+    // end note offers no rating and no question opens. "Rate..." stays.
+    // (A Cameo 2 job with a confirmed end offers it:
+    // a_confirmed_end_offers_the_rating_on_the_end_note.)
     use flatcraft::ui::jobs_window as jw;
     let dir = tempfile::tempdir().unwrap();
     let jinka = Found {
@@ -1720,6 +2083,7 @@ fn an_hpgl_usb_job_is_not_asked_how_it_went() {
     let job = ended(&mut h, &s);
     assert_eq!(job.state, JobState::Done);
     assert!(!bus.log("usb-1").unwrap().written().is_empty());
+    assert!(rating_offered(&h).is_none(), "no rating buttons");
     assert!(app(&h).ui.outcome.is_none(), "no question");
     assert!(app(&h).ui.outcome_next.is_empty(), "none queued either");
     let stored = stored_one(dir.path(), &ids[0]);
@@ -1747,7 +2111,11 @@ fn no_rating_question_while_the_end_was_not_seen() {
         stored_one(dir.path(), &machine).eject,
         Some(EjectReason::EndNotSeen)
     );
-    assert!(!rating_asked(&h), "no question while the plotter may cut");
+    assert!(
+        rating_offered(&h).is_none(),
+        "no rating while the plotter may cut"
+    );
+    assert!(app(&h).ui.outcome.is_none() && app(&h).ui.outcome_next.is_empty());
     // The person says it is done; the jobs list offers Rate.
     app_mut(&mut h).ui.start_check.open = None;
     open_panel(&mut h);
@@ -1781,7 +2149,8 @@ fn a_job_cancelled_on_the_plotter_is_never_rated() {
     let (dir, bus, s, mut h, clock, machine) = scripted_usb(&CANCEL_SCRIPT);
     send_in_window(&mut h, &clock, &s, &machine);
     assert_eq!(ended(&mut h, &s).state, JobState::CancelledAtPlotter);
-    assert!(!rating_asked(&h));
+    assert!(rating_offered(&h).is_none());
+    assert!(app(&h).ui.outcome.is_none() && app(&h).ui.outcome_next.is_empty());
     let list = |h: &mut AppHarness| {
         app_mut(h).set_machines_open(false);
         app_mut(h).ui.jobs.show();
