@@ -1222,6 +1222,22 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
             attached.entry(id).or_default().push(i);
         }
     }
+    // The removed entries, as `read` finds them: the later of a removal and
+    // a restore wins. They are not among the newest kept per material, so
+    // they never push out a cut that is still shown, and a removed rated HPGL
+    // cut is not kept.
+    let mut removed_entries: std::collections::HashSet<&str> = Default::default();
+    for (_, line) in &lines {
+        match line {
+            Some(Line::EntryRemoved { id }) => {
+                removed_entries.insert(id.as_str());
+            }
+            Some(Line::EntryRestored { id }) => {
+                removed_entries.remove(id.as_str());
+            }
+            _ => {}
+        }
+    }
     let mut counted: std::collections::HashSet<&str> = Default::default();
     let mut cuts: Vec<Cut> = Vec::new();
     for (i, (_, line)) in lines.iter().enumerate() {
@@ -1239,23 +1255,10 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
                 id: e.id.as_str(),
                 bytes: line_bytes(i) + with,
                 rated: rated.contains(e.id.as_str()),
-                keep: e.language == CutLanguage::Hpgl && rated.contains(e.id.as_str()),
+                keep: e.language == CutLanguage::Hpgl
+                    && rated.contains(e.id.as_str())
+                    && !removed_entries.contains(e.id.as_str()),
             });
-        }
-    }
-    // The removed entries, as `read` finds them: the later of a removal and
-    // a restore wins. They are not among the newest kept per material, so
-    // they never push out a cut that is still shown.
-    let mut removed_entries: std::collections::HashSet<&str> = Default::default();
-    for (_, line) in &lines {
-        match line {
-            Some(Line::EntryRemoved { id }) => {
-                removed_entries.insert(id.as_str());
-            }
-            Some(Line::EntryRestored { id }) => {
-                removed_entries.remove(id.as_str());
-            }
-            _ => {}
         }
     }
     let mut per_material: std::collections::HashMap<&str, usize> = Default::default();
@@ -2001,6 +2004,62 @@ mod tests {
         assert!(log.get("r10").is_none(), "the log was compacted");
         assert!(
             (0..10).all(|i| log.get(&format!("r{i}")).is_some()),
+            "a rated HPGL cut went"
+        );
+    }
+
+    /// A removed rated HPGL cut is not kept: it leaves the log like any
+    /// other removed cut.
+    #[test]
+    fn compaction_lets_removed_rated_hpgl_cuts_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut text = String::new();
+        let mut push = |line: &Line| {
+            text.push_str(&serde_json::to_string(line).unwrap());
+            text.push('\n');
+        };
+        // 1500 rated cuts of about 7 KB, the oldest ten of them HPGL, the
+        // oldest five of those removed.
+        for i in 0..1500 {
+            let mut e = entry(&format!("r{i}"), "felt", 7_000);
+            if i < 10 {
+                e.language = CutLanguage::Hpgl;
+            }
+            push(&Line::Cut(Box::new(e)));
+            push(
+                &serde_json::from_str(&result_json(
+                    &format!("res{i}"),
+                    Some((&format!("r{i}"), 0)),
+                    1,
+                ))
+                .unwrap(),
+            );
+        }
+        for i in 0..5 {
+            push(&Line::EntryRemoved {
+                id: format!("r{i}"),
+            });
+        }
+        std::fs::write(path(dir.path()), text).unwrap();
+        append(dir.path(), &entry("now", "felt", 10)).unwrap();
+        let cut_ids: Vec<String> = std::fs::read_to_string(path(dir.path()))
+            .unwrap()
+            .lines()
+            .filter_map(|l| match serde_json::from_str::<Line>(l) {
+                Ok(Line::Cut(e)) => Some(e.id),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !cut_ids.iter().any(|id| id == "r10"),
+            "the log was compacted"
+        );
+        assert!(
+            (0..5).all(|i| !cut_ids.contains(&format!("r{i}"))),
+            "a removed rated HPGL cut stayed in the log"
+        );
+        assert!(
+            (5..10).all(|i| cut_ids.contains(&format!("r{i}"))),
             "a rated HPGL cut went"
         );
     }
