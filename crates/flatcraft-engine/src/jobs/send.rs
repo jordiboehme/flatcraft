@@ -480,6 +480,7 @@ impl Ready {
         let last = last_of(&job);
         let numbers = numbers(&job);
         let tests = job.tests_alone.clone();
+        let plotter_id = job.profile.id.clone();
         let id = runner.submit(job);
         let lost = || CommandError::Failed(format!("internal: job {} is gone", id.0));
         let view = if instant {
@@ -488,7 +489,7 @@ impl Ready {
             runner.wait_placed(id)
         }
         .ok_or_else(lost)?;
-        reply(instant, numbers, last, tests, &view, doc_id)
+        reply(instant, numbers, last, tests, &view, doc_id, &plotter_id)
     }
 }
 
@@ -504,6 +505,9 @@ fn last_of(job: &FrozenJob) -> Option<Arc<JobResult>> {
 
 /// The reply of a send whose job `view` has found its place (a knife
 /// machine) or has settled (an instant machine): see [`Ready::send`].
+/// Every reply names `plotter_id`, the preset the job was planned with:
+/// it may differ from the document's (and job.preview's), for a File
+/// Output machine whose Format decides.
 fn reply(
     instant: bool,
     numbers: Value,
@@ -511,13 +515,16 @@ fn reply(
     tests_alone: Vec<ObjectId>,
     view: &JobView,
     doc_id: u64,
+    plotter_id: &str,
 ) -> Result<Sent, CommandError> {
     // A knife job answers once placed; a file job without a folder to
     // save into waits for the person to pick one, and one queued behind
     // such a job answers with its place in the queue.
     if !instant || matches!(view.state, JobState::Waiting(_) | JobState::Queued) {
+        let mut value = placed_json(view);
+        value["plotter_id"] = json!(plotter_id);
         return Ok(Sent {
-            value: placed_json(view),
+            value,
             last,
             doc_id,
             tests_alone,
@@ -543,6 +550,7 @@ fn reply(
     value["files"] = json!(view.files);
     value["job_id"] = json!(view.id);
     value["state"] = json!(state_name(&view.state));
+    value["plotter_id"] = json!(plotter_id);
     if let Some(entry) = &view.cut_log_entry {
         value["cut_log_entry"] = json!(entry);
     }
@@ -592,6 +600,7 @@ pub fn prepared_reply(
         job.tests_alone.clone(),
         &view,
         doc_id,
+        &job.profile.id,
     ))
 }
 
@@ -620,6 +629,7 @@ pub fn finished_reply(
         job.tests_alone.clone(),
         &view,
         doc_id,
+        &job.profile.id,
     ))
 }
 

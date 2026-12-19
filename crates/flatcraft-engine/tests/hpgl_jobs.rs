@@ -478,3 +478,15 @@ fn an_hpgl_document_writes_gpgl_when_the_format_is_gpgl() {
         String::from_utf8_lossy(&bytes)
     );
 }
+
+/// job.send names the plotter preset it planned with, so an agent
+/// sees when it differs from the document's (and job.preview's).
+#[test]
+fn job_send_names_the_preset_it_planned_with() {
+    let d = dirs();
+    let mut s = machine_on(&d, "file-output-hpgl");
+    import(&mut s, SQUARE, "square");
+    let sent = run(&mut s, "job.send", json!({}));
+    assert_eq!(sent["plotter_id"], "file-output-hpgl", "{sent}");
+    assert!(sent["files"].is_array(), "the old fields stay: {sent}");
+}
