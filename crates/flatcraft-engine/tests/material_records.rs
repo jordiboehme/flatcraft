@@ -1569,32 +1569,29 @@ fn an_hpgl_worked_cut_sets_neither_force_nor_speed() {
     }
 }
 
+/// A new session on the saved config, with the first machine on `profile`.
+fn reopen_on(d: &Dirs, profile: &str) -> Session {
+    let mut ms = Machines::load(d.config.path());
+    ms.list[0].profile_id = profile.into();
+    ms.save(d.config.path()).unwrap();
+    let profiles = flatcraft_device::ProfileStore::load(d.config.path()).unwrap();
+    Session::new(
+        profiles,
+        flatcraft_engine::prefs::Preferences::default(),
+        false,
+        d.config.path().to_path_buf(),
+    )
+}
+
 /// A GPGL Worked cut is the setting; a later HPGL Worked cut of the same
 /// material, machine and blade, and a later HPGL Too deep one, neither
 /// replace nor end it.
 #[test]
 fn an_hpgl_cut_neither_makes_nor_ends_the_gpgl_setting() {
     let d = dirs();
-    // The machine cuts GPGL first.
-    let mut s = hpgl_ready(&d, Some(20));
-    run(
-        &mut s,
-        "job.set_plotter",
-        json!({ "id": "file-output-gpgl-cameo2" }),
-    );
-    let mut ms = Machines::load(d.config.path());
-    ms.list[0].profile_id = "file-output-gpgl-cameo2".into();
-    ms.save(d.config.path()).unwrap();
-    let profiles = flatcraft_device::ProfileStore::load(d.config.path()).unwrap();
-    let mut s = {
-        drop(s);
-        Session::new(
-            profiles,
-            flatcraft_engine::prefs::Preferences::default(),
-            false,
-            d.config.path().to_path_buf(),
-        )
-    };
+    // The hp preset is written; the machine cuts GPGL first.
+    drop(hpgl_ready(&d, Some(20)));
+    let mut s = reopen_on(&d, "file-output-gpgl-cameo2");
     run(
         &mut s,
         "job.set_plotter",
@@ -1616,17 +1613,9 @@ fn an_hpgl_cut_neither_makes_nor_ends_the_gpgl_setting() {
     assert_eq!((gpgl.0, gpgl.1, gpgl.2), (4, 12, 1));
 
     // The same machine now writes HPGL.
-    let mut ms = Machines::load(d.config.path());
-    let machine_id = ms.list[0].id.clone();
-    ms.list[0].profile_id = "hp".into();
-    ms.save(d.config.path()).unwrap();
-    let profiles = flatcraft_device::ProfileStore::load(d.config.path()).unwrap();
-    let mut s = Session::new(
-        profiles,
-        flatcraft_engine::prefs::Preferences::default(),
-        false,
-        d.config.path().to_path_buf(),
-    );
+    let machine_id = s.machines.list[0].id.clone();
+    drop(s);
+    let mut s = reopen_on(&d, "hp");
     assert_eq!(s.machines.list[0].id, machine_id);
     run(&mut s, "job.set_plotter", json!({ "id": "hp" }));
     import_svg(&mut s, "square", SQUARE);
@@ -1640,13 +1629,10 @@ fn an_hpgl_cut_neither_makes_nor_ends_the_gpgl_setting() {
     let h = newest(&s);
     assert_eq!(h.language, cutlog::CutLanguage::Hpgl);
     s.record_rating(&h.id, &worked, "", false).unwrap();
-    assert_eq!(s.your_setting(VINYL, &machine_id, None), {
-        let SettingState::Active(x) = s.your_setting(VINYL, &machine_id, None) else {
-            panic!("the GPGL setting is gone")
-        };
-        assert_eq!((x.speed, x.force, x.passes), (4, 12, 1));
-        SettingState::Active(x)
-    });
+    let SettingState::Active(x) = s.your_setting(VINYL, &machine_id, None) else {
+        panic!("the GPGL setting is gone")
+    };
+    assert_eq!((x.speed, x.force, x.passes), (4, 12, 1));
     // An HPGL Too deep at the setting's speed, force and passes does not
     // end it either.
     run(
