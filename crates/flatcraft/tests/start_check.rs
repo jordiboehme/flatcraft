@@ -1450,3 +1450,609 @@ fn a_start_check_over_the_journal_stays_above_the_notices() {
     assert!(app(&h).ui.start_check.open.is_none(), "Not now closed it");
     assert!(app(&h).ui.journal.open, "the journal stays");
 }
+
+// ------------------------------------------------- the last good cut
+
+use flatcraft::ui::recall;
+
+/// The material of [`test_machine`].
+const CARD: &str = "cardstock-light";
+
+/// Appends a cut of cardstock to the cut log in `dir`, sent to `plotter`
+/// at speed 3, force `force` and `passes` passes on 3 Dec 2026, of the
+/// design "Fox", with its step 0 rated Worked. `extra` goes into the cut
+/// line (blade, cut_intent, language).
+fn good_cut(dir: &std::path::Path, id: &str, plotter: &str, force: u8, passes: u32, extra: Value) {
+    use std::io::Write as _;
+    let date = "2026-12-03T10:00:00Z";
+    let mut cut = json!({
+        "kind": "cut", "id": id, "date": date, "document": "Fox",
+        "plotter_id": plotter, "plotter": "Plotter",
+        "material_id": CARD, "material": "Cardstock",
+        "mat_id": "cameo-12x12", "mat": "Mat",
+        "speed": 3, "force": force, "passes": passes,
+        "strategy": "quality",
+        "size": { "bytes": 1, "toolpaths": 1, "cut_mm": 1.0, "travel_mm": 1.0 },
+        "target": { "kind": "usb" },
+        "end": { "state": "done" },
+    });
+    for (k, v) in extra.as_object().into_iter().flatten() {
+        cut[k] = v.clone();
+    }
+    let result = json!({
+        "kind": "result",
+        "record": {
+            "schema": 1, "app": "0.3.0", "type": CARD,
+            "machine": "silhouette-cameo-2", "blade": "silhouette-ratchet",
+            "cut_intent": "through", "date": "2026-12", "origin": "send",
+            "cut": [{ "speed": 3, "force": force, "passes": passes, "result": "worked" }],
+        },
+        "local": {
+            "id": format!("r-{id}"), "machine_id": "m-1", "material": CARD,
+            "at": date, "entry": id, "step": 0,
+        },
+    });
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(flatcraft_engine::cutlog::path(dir))
+        .unwrap();
+    writeln!(f, "{cut}\n{result}").unwrap();
+    let log = flatcraft_engine::cutlog::read(dir);
+    assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+}
+
+/// Sets values of the one step of the active document.
+fn set_step(s: &SharedSession, values: Value) {
+    let mut item = json!({ "id": 1 });
+    for (k, v) in values.as_object().into_iter().flatten() {
+        item[k] = v.clone();
+    }
+    run(s, "steps.apply", json!({ "steps": [item] }));
+}
+
+/// The step's force in the document now.
+fn step_force(s: &SharedSession) -> u8 {
+    s.lock().unwrap().doc().document.job.steps[0]
+        .force
+        .expect("a force on the step")
+}
+
+/// A square on the test machine at speed 3, force 18, one pass, after a
+/// good cut at force 14; the person's Send queued it and its check is
+/// open, past its quiet moment.
+fn recall_check() -> (tempfile::TempDir, SharedSession, AppHarness, Clock) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
+    good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
+    let (h, clock) = sent(&dir, &s, "Send to Workbench test");
+    (dir, s, h, clock)
+}
+
+/// A window on Cut; the Send button `send` clicked, the check open and
+/// past its quiet moment.
+fn sent(dir: &tempfile::TempDir, s: &SharedSession, send: &str) -> (AppHarness, Clock) {
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let c = clock.clone();
+    let mut h = harness_with(dir, s.clone(), move |a| {
+        a.with_clock(move || *c.lock().unwrap())
+    });
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, send).click();
+    h.run_plan();
+    step_until(&mut h, "the start check", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    past_quiet(&mut h, &clock);
+    (h, clock)
+}
+
+fn open_job(h: &AppHarness) -> JobId {
+    app(h).ui.start_check.open.as_ref().expect("a check").job
+}
+
+/// True when hovering the first `label` shows a card with `text`.
+fn card_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    let before = h.query_all_by_label_contains(text).count();
+    h.query_all_by_label(label)
+        .next()
+        .unwrap_or_else(|| panic!("no {label}"))
+        .hover();
+    h.run_plan();
+    h.run_plan();
+    h.query_all_by_label_contains(text).count() > before
+}
+
+fn use_disabled(h: &AppHarness) -> bool {
+    h.get_by_role_and_label(Role::Button, recall::USE)
+        .accesskit_node()
+        .is_disabled()
+}
+
+fn error_toasts(h: &AppHarness) -> Vec<String> {
+    app(h)
+        .ui
+        .toasts
+        .iter()
+        .filter(|t| t.kind == flatcraft::ui::toasts::ToastKind::Error)
+        .map(|t| t.text.clone())
+        .collect()
+}
+
+#[test]
+fn the_recall_texts_are_plain() {
+    assert_eq!(recall::HEADING, "Different from your last good cut");
+    assert_eq!(
+        recall::HEADING_CARD,
+        "FlatCraft compares these values with your newest cut of this material on this plotter that you rated Worked, a kiss cut with a kiss cut and a through cut with a through cut. It is only a hint: what you set now is what gets cut."
+    );
+    assert_eq!(recall::USE, "Use those");
+    assert_eq!(
+        recall::USE_CARD,
+        "Puts the force, speed, passes and blade depth of your last good cut back on this step, as one change you can undo. Handy when something changed by accident, or when you want what worked last time."
+    );
+    assert_eq!(
+        recall::USE_CHECK_CARD,
+        "Puts the force, speed, passes and blade depth of your last good cut back on the design, as one change you can undo, and sends it again. This check closes and a new one opens with those values; the new job goes to the end of this machine's line. Nothing is cut until you start it."
+    );
+    assert_eq!(
+        recall::ONE_OFF_WHY,
+        "This job cuts only part of the design. Change the values in the Cut panel, then send that part again."
+    );
+    assert_eq!(
+        recall::RUNNING_WHY,
+        "A job of this document is running. Change the values once it is done."
+    );
+    assert_eq!(
+        recall::AGENT_JOB_WHY,
+        "An agent sent this job. Change the values in the Cut panel and send again, or ask the agent to."
+    );
+    assert_eq!(recall::SAVING_WHY, "Wait until the design is saved.");
+    assert_eq!(
+        recall::BLADE_DIFFERS_WHY,
+        "The blade differs from your last good cut, and the blade sits in your machine. Its force and depth only fit that blade: put in the one named here, or change the values by hand."
+    );
+    assert_eq!(
+        recall::DOC_CLOSED_WHY,
+        "The document of this job is closed. Open it to change its values."
+    );
+    assert_eq!(
+        recall::CHANGED_WHY,
+        "The design changed after Send, so this job no longer matches it. Change the values in the Cut panel and send again."
+    );
+    for text in [
+        recall::HEADING,
+        recall::HEADING_CARD,
+        recall::USE,
+        recall::USE_CARD,
+        recall::USE_CHECK_CARD,
+        recall::ONE_OFF_WHY,
+        recall::RUNNING_WHY,
+        recall::AGENT_JOB_WHY,
+        recall::SAVING_WHY,
+        recall::BLADE_DIFFERS_WHY,
+        recall::DOC_CLOSED_WHY,
+        recall::CHANGED_WHY,
+    ] {
+        assert!(!text.contains('\u{2014}'), "{text}");
+    }
+}
+
+#[test]
+fn the_check_names_what_differs_from_the_last_good_cut() {
+    let (_dir, _s, mut h, _clock) = recall_check();
+    h.get_by_label(recall::HEADING);
+    h.get_by_label("Force 18 (last good: 14)");
+    assert!(card_says(&mut h, recall::HEADING, recall::HEADING_CARD));
+    assert!(!use_disabled(&h), "Use those works");
+    assert!(card_says(&mut h, recall::USE, recall::USE_CHECK_CARD));
+    // Under the lead ("Do this now" has nothing here), above the lines
+    // of the machine and the footer.
+    let heading = h.get_by_label(recall::HEADING).rect();
+    let lead = h.get_by_label(start_check::LEAD).rect();
+    let footer = h.get_by_label(start_check::FOOTER).rect();
+    assert!(lead.bottom() <= heading.top());
+    assert!(heading.bottom() <= footer.top());
+}
+
+#[test]
+fn tab_reaches_use_those() {
+    let (_dir, _s, mut h, _clock) = recall_check();
+    let mut reached = false;
+    for _ in 0..40 {
+        h.key_press(Key::Tab);
+        h.run_plan();
+        if h.get_by_role_and_label(Role::Button, recall::USE)
+            .accesskit_node()
+            .is_focused()
+        {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab never reaches Use those");
+}
+
+#[test]
+fn no_line_when_nothing_differs() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    set_step(&s, json!({ "speed": 3, "force": 14, "passes": 1 }));
+    good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
+    let (h, _clock) = sent(&dir, &s, "Send to Workbench test");
+    assert!(h.query_by_label(recall::HEADING).is_none());
+    assert!(h.query_by_label(recall::USE).is_none());
+    assert!(
+        app(&h)
+            .ui
+            .start_check
+            .open
+            .as_ref()
+            .unwrap()
+            .recall
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_line_card_names_the_job_and_day() {
+    let (_dir, _s, mut h, _clock) = recall_check();
+    let r = app(&h).ui.start_check.open.as_ref().unwrap().recall[0].clone();
+    let card = recall::card(&r);
+    assert!(card.starts_with("Last good cut: \"Fox\" on "), "{card}");
+    assert!(card.ends_with(", rated Worked."), "{card}");
+    assert!(card.contains(" Dec 2026"), "{card}");
+    assert!(!card.contains("blade sits"), "{card}");
+    assert!(card_says(&mut h, "Force 18 (last good: 14)", &card));
+}
+
+#[test]
+fn use_those_sends_again_with_the_last_good_values() {
+    let (_dir, s, mut h, _clock) = recall_check();
+    let old = open_job(&h);
+    h.get_by_role_and_label(Role::Button, recall::USE).click();
+    h.run_plan();
+    step_until(&mut h, "the new check", |h| {
+        app(h)
+            .ui
+            .start_check
+            .open
+            .as_ref()
+            .is_some_and(|o| o.job != old)
+    });
+    let runner = s.lock().unwrap().jobs.clone();
+    assert_eq!(runner.get(old).unwrap().state, JobState::Cancelled);
+    let new = open_job(&h);
+    let frozen = runner.frozen(new).unwrap();
+    assert_eq!(frozen.steps[0].force, 14);
+    assert_eq!(frozen.machine, runner.frozen(old).unwrap().machine);
+    assert!(matches!(
+        runner.get(new).unwrap().state,
+        JobState::Waiting(c) if c.reason == CheckReason::Start
+    ));
+    assert_eq!(step_force(&s), 14);
+    // The new check names nothing: the values are the good ones.
+    h.run_plan();
+    assert!(h.query_by_label(recall::HEADING).is_none());
+    assert!(error_toasts(&h).is_empty(), "{:?}", error_toasts(&h));
+    // One step back gives 18 again.
+    run(&s, "edit.undo", json!({}));
+    assert_eq!(step_force(&s), 18);
+}
+
+#[test]
+fn a_failed_apply_keeps_the_waiting_job() {
+    let (_dir, s, mut h, _clock) = recall_check();
+    let old = open_job(&h);
+    let doc_id = s.lock().unwrap().doc().id();
+    let count = jobs(&s).len();
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(
+        &ctx,
+        vec![flatcraft::ui::Action::UseLastGood {
+            job: Some(old),
+            doc_id,
+            params: json!({ "steps": [{ "id": 99, "force": 14 }] }),
+        }],
+    );
+    h.run_plan();
+    assert_eq!(error_toasts(&h).len(), 1, "{:?}", app(&h).ui.toasts);
+    assert!(waiting(&s), "the old job still waits");
+    assert_eq!(open_job(&h), old, "its check stays open");
+    assert_eq!(jobs(&s).len(), count, "no new job");
+    assert_eq!(step_force(&s), 18, "the document as it was");
+}
+
+#[test]
+fn use_those_is_dimmed_after_an_edit() {
+    let (_dir, s, mut h, _clock) = recall_check();
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert!(app(&h).ui.start_check.open.is_none());
+    import_square(&s);
+    h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
+        .click();
+    h.run_plan();
+    assert!(use_disabled(&h));
+    assert!(card_says(&mut h, recall::USE, recall::CHANGED_WHY));
+}
+
+#[test]
+fn use_those_is_dimmed_for_an_agents_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
+    good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
+    let s2 = s.clone();
+    let r = std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(&s2, "job.send", json!({}), Origin::Agent)
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    let id = JobId(r["job_id"].as_u64().unwrap());
+    s.lock().unwrap().jobs.clone().wait_settled(id);
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let c = clock.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| {
+        a.with_clock(move || *c.lock().unwrap())
+    });
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    step_until(&mut h, "the start check", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    past_quiet(&mut h, &clock);
+    h.get_by_label("Force 18 (last good: 14)");
+    assert!(use_disabled(&h));
+    assert!(card_says(&mut h, recall::USE, recall::AGENT_JOB_WHY));
+}
+
+#[test]
+fn use_those_is_dimmed_between_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    {
+        let mut g = s.lock().unwrap();
+        g.use_transports(Box::new(Instantly));
+        let job = &mut g.doc_mut().document.job;
+        let material = job.primary().material_id.clone();
+        job.steps.push(flatcraft_core::document::Step::new(
+            flatcraft_core::document::StepId(2),
+            "Second",
+            material,
+        ));
+        common::square_in_step(&mut g, 2);
+    }
+    set_step(&s, json!({ "speed": 3, "passes": 1 }));
+    // Step 2 cuts at the material's force: not the good cut's.
+    good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
+    let (mut h, clock) = sent(&dir, &s, "Send to Workbench test");
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
+    step_until(&mut h, "the next step's check", |h| {
+        h.query_by_label("Step 2 of 2 - Second").is_some()
+    });
+    past_quiet(&mut h, &clock);
+    h.get_by_label(recall::HEADING);
+    assert!(use_disabled(&h));
+    assert!(card_says(&mut h, recall::USE, recall::RUNNING_WHY));
+}
+
+#[test]
+fn use_those_is_dimmed_whenever_the_blade_differs() {
+    for force in [10, 18] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        import_square(&s);
+        test_machine(&s);
+        set_step(&s, json!({ "speed": 3, "force": force, "passes": 1 }));
+        good_cut(
+            dir.path(),
+            "good",
+            "test-machine",
+            10,
+            1,
+            json!({ "blade": "another-blade" }),
+        );
+        let (mut h, _clock) = sent(&dir, &s, "Send to Workbench test");
+        h.get_by_label(recall::HEADING);
+        let r = app(&h).ui.start_check.open.as_ref().unwrap().recall[0].clone();
+        assert!(
+            recall::card(&r).ends_with(
+                " FlatCraft cannot swap the blade for you: the blade sits in your machine."
+            ),
+            "{}",
+            recall::card(&r)
+        );
+        assert!(use_disabled(&h), "force {force}");
+        assert!(card_says(&mut h, recall::USE, recall::BLADE_DIFFERS_WHY));
+    }
+}
+
+#[test]
+fn a_good_cut_of_another_intent_shows_no_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
+    // The cardstock step cuts through: a good kiss cut is no match.
+    good_cut(
+        dir.path(),
+        "good",
+        "test-machine",
+        14,
+        1,
+        json!({ "cut_intent": "kiss" }),
+    );
+    let (h, _clock) = sent(&dir, &s, "Send to Workbench test");
+    let open = app(&h).ui.start_check.open.as_ref().unwrap();
+    let frozen = s.lock().unwrap().jobs.frozen(open.job).unwrap();
+    assert_eq!(
+        frozen.steps[0].cut_intent,
+        Some(flatcraft_materials::facts::CutIntent::Through)
+    );
+    assert!(h.query_by_label(recall::HEADING).is_none());
+}
+
+#[test]
+fn use_those_is_dimmed_for_cut_selected_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let square = import_square(&s);
+    import_square(&s);
+    test_machine(&s);
+    set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
+    good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let c = clock.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| {
+        a.with_clock(move || *c.lock().unwrap())
+    });
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    let doc_id = s.lock().unwrap().doc().id();
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(
+        &ctx,
+        vec![flatcraft::ui::Action::SendSelected {
+            doc_id,
+            plotter_id: "test-machine".into(),
+            ids: vec![square],
+        }],
+    );
+    step_until(&mut h, "the start check", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    past_quiet(&mut h, &clock);
+    h.get_by_label(recall::HEADING);
+    assert!(use_disabled(&h));
+    assert!(card_says(&mut h, recall::USE, recall::ONE_OFF_WHY));
+}
+
+/// A session with the USB HPGL cutter "Jinka" picked for a square of
+/// cardstock at force 18 and `passes` passes, after a good cut on it at
+/// force 14 and one pass (logged as HPGL when `logged_hpgl`, else as a
+/// cut of the same plotter id before its preset spoke HPGL); the person's
+/// Send queued it.
+fn hpgl_check(
+    passes: u32,
+    logged_hpgl: bool,
+) -> (tempfile::TempDir, SharedSession, AppHarness, Clock) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    {
+        let mut g = s.lock().unwrap();
+        let info = PresetInfo {
+            id: "jinka-xl-pro-721".into(),
+            name: "Jinka".into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: false,
+            import_hint: None,
+        };
+        let dir = g.config_dir.clone();
+        let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
+            m.add(&info, false);
+        });
+        written.unwrap();
+        g.machines = fresh;
+    }
+    run(&s, "job.set_plotter", json!({ "id": "jinka-xl-pro-721" }));
+    run(&s, "job.set_material", json!({ "id": CARD }));
+    set_step(&s, json!({ "speed": 3, "force": 18, "passes": passes }));
+    good_cut(
+        dir.path(),
+        "good",
+        "jinka-xl-pro-721",
+        14,
+        1,
+        if logged_hpgl {
+            json!({ "language": "hpgl" })
+        } else {
+            json!({})
+        },
+    );
+    let (h, clock) = sent(&dir, &s, "Send to Jinka");
+    (dir, s, h, clock)
+}
+
+#[test]
+fn an_hpgl_check_names_no_force() {
+    // Ruling X2: an HPGL job never sends force.
+    let (_dir, _s, h, _clock) = hpgl_check(1, true);
+    assert!(h.query_by_label(recall::HEADING).is_none());
+    drop(h);
+    // The job now is HPGL, the good cut was not: still no force.
+    let (_dir, _s, h, _clock) = hpgl_check(1, false);
+    assert!(h.query_by_label(recall::HEADING).is_none());
+    drop(h);
+    // Two passes against one: the line names the passes only, and Use
+    // those puts back no force.
+    let (_dir, s, mut h, _clock) = hpgl_check(2, true);
+    h.get_by_label(recall::HEADING);
+    h.get_by_label("Passes 2 (last good: 1)");
+    let old = open_job(&h);
+    h.get_by_role_and_label(Role::Button, recall::USE).click();
+    h.run_plan();
+    step_until(&mut h, "the new check", |h| {
+        app(h)
+            .ui
+            .start_check
+            .open
+            .as_ref()
+            .is_some_and(|o| o.job != old)
+    });
+    let step = s.lock().unwrap().doc().document.job.steps[0].clone();
+    assert_eq!(step.passes, Some(1));
+    assert_eq!(step.force, Some(18), "no force put back");
+    assert_eq!(step.speed, Some(3), "no speed put back");
+}
+
+#[test]
+fn use_those_ignores_a_click_in_the_first_moment() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
+    good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let c = clock.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| {
+        a.with_clock(move || *c.lock().unwrap())
+    });
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to Workbench test")
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the start check", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    let old = open_job(&h);
+    h.get_by_role_and_label(Role::Button, recall::USE).click();
+    h.run_plan();
+    assert_eq!(open_job(&h), old, "the same check");
+    assert!(waiting(&s));
+    assert_eq!(step_force(&s), 18, "nothing put back");
+}

@@ -29,6 +29,11 @@
 //! then nothing starts. An Enter that ends typing in the name field is no
 //! answer.
 //!
+//! When a step differs from the last good cut of its material on the
+//! job's plotter, a card names what differs ([`super::recall`]); its "Use
+//! those" puts the good values on the design and sends it again, and this
+//! job is cancelled once the new one is queued.
+//!
 //! The runner is only called with the session lock released.
 
 use std::collections::HashSet;
@@ -40,6 +45,7 @@ use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::JobRunner;
 use flatcraft_engine::jobs::runner::OTHER_CHECK;
 use flatcraft_engine::jobs::state::{Change, Check, CheckReason, JobState, ToolLine};
+use flatcraft_engine::recall::{StepNow, StepRecall, blade_differs, use_params};
 use flatcraft_engine::save_offer::{JobOffer, job_offer};
 use flatcraft_engine::session::CommandError;
 use flatcraft_engine::session::Origin;
@@ -262,6 +268,14 @@ pub struct StartCheck {
     /// The window's one [`super::save_offer::Saver`] is busy with a save
     /// that is not this check's: Start waits when it would save too.
     pub saver_busy: bool,
+    /// What differs from the last good cut, step by step
+    /// ([`super::FlatCraftApp::with_recall`]); empty shows no card.
+    pub recall: Vec<StepRecall>,
+    /// Why "Use those" is dimmed now, set every frame
+    /// ([`super::FlatCraftApp::use_why`]).
+    pub use_why: Option<&'static str>,
+    /// "Use those" was clicked in this frame.
+    use_clicked: bool,
     /// The job's thumbnail (PNG): the mat with the sheet and the shapes.
     drawing: Option<Arc<Vec<u8>>>,
     texture: Option<egui::TextureHandle>,
@@ -295,6 +309,9 @@ impl StartCheck {
             adopt: None,
             job_saving: false,
             saver_busy: false,
+            recall: Vec::new(),
+            use_why: None,
+            use_clicked: false,
             drawing: drawing.filter(|d| !d.is_empty()),
             texture: None,
         }
@@ -510,7 +527,10 @@ pub fn show(
     let offer = &mut open.offer;
     let changed = open.changed;
     let (job_saving, saver_busy) = (open.job_saving, open.saver_busy);
-    dialog.show_with(ctx, t, |ui| {
+    let recalls = &open.recall;
+    let use_why = open.use_why;
+    let mut use_clicked = false;
+    let answer = dialog.show_with(ctx, t, |ui| {
         // What happens to the design first: above everything else.
         if let Some(offer) = offer.as_mut() {
             ui.add_space(metrics::SPACE_8);
@@ -532,6 +552,12 @@ pub fn show(
                 Tone::Warn,
                 &[],
             );
+        }
+        // What differs from the last good cut: only a hint.
+        if !recalls.is_empty() {
+            ui.add_space(metrics::SPACE_8);
+            let has_params = use_params(recalls).is_some() || blade_differs(recalls);
+            use_clicked = super::recall::show(ui, t, recalls, has_params, use_why);
         }
         if !c.machine_changes.is_empty() {
             ui.add_space(metrics::SPACE_8);
@@ -629,7 +655,11 @@ pub fn show(
         // After the area drew: a tick or a name typed in this frame counts.
         let hold = save_hold(offer.as_ref(), job_saving, saver_busy);
         c.blocked.clone().or(hold.map(str::to_string))
-    })
+    });
+    // Too soon after it opened by itself: the click was meant for
+    // something else, as for the start button.
+    open.use_clicked = use_clicked && quiet.is_none() && use_why.is_none();
+    answer
 }
 
 /// The start check `c` of job `id`, with the job's drawing, what it
@@ -751,7 +781,204 @@ impl super::FlatCraftApp {
     /// what it offers about saving.
     fn build_check(&self, runner: &JobRunner, id: JobId, c: Check) -> StartCheck {
         let offer = self.job_offer_state(id, &c);
-        check_of(runner, id, c, offer)
+        self.with_recall(check_of(runner, id, c, offer))
+    }
+
+    /// Fills `recall` of `check`: on a Start or AfterFailure check every
+    /// step of the frozen job, on NextStep or Resume its own step, against
+    /// the last good cut on the job's plotter. An HPGL job's steps compare
+    /// no force, and speed only as the preset's `VS` (ruling X2). Never
+    /// call it while holding the session lock.
+    pub(crate) fn with_recall(&self, mut check: StartCheck) -> StartCheck {
+        use flatcraft_device::Protocol;
+        use flatcraft_engine::cutlog::CutLanguage;
+        let s = super::lock(&self.session);
+        // Lock order: the session, then the runner.
+        let Some(job) = s.jobs.frozen(check.job) else {
+            return check;
+        };
+        let (language, hpgl_speed) = match job.profile.protocol {
+            Protocol::Hpgl { speed, .. } => (CutLanguage::Hpgl, speed),
+            _ => (CutLanguage::Gpgl, None),
+        };
+        let steps: Vec<_> = match check.check.reason {
+            CheckReason::Start | CheckReason::AfterFailure(_) => job.steps.iter().collect(),
+            CheckReason::NextStep | CheckReason::Resume => {
+                job.steps.get(check.check.step_index).into_iter().collect()
+            }
+            CheckReason::Folder => Vec::new(),
+        };
+        let now: Vec<StepNow> = steps
+            .into_iter()
+            .filter_map(StepNow::from_frozen)
+            .map(|n| StepNow {
+                language,
+                hpgl_speed,
+                ..n
+            })
+            .collect();
+        if now.is_empty() {
+            return check;
+        }
+        let log = s.cut_log();
+        let name = |id: &str| {
+            s.materials
+                .data
+                .blade(id)
+                .map_or_else(|| id.to_string(), |b| b.name.clone())
+        };
+        check.recall = flatcraft_engine::recall::recall(&log, &job.profile.id, &now, &name);
+        check
+    }
+
+    /// Why "Use those" of the open check `open` is dimmed now (the first
+    /// that applies): an agent's job, a one-off, a job between steps or
+    /// another job of the document running, the document closed, changed
+    /// after Send or being saved, a blade that differs. Never call it while
+    /// holding the session lock.
+    fn use_why(&self, open: &StartCheck) -> Option<&'static str> {
+        use super::recall as r;
+        if open.recall.is_empty() {
+            return None;
+        }
+        let runner = Arc::clone(&super::lock(&self.session).jobs);
+        let job = runner.frozen(open.job)?;
+        if job.origin == Origin::Agent {
+            return Some(r::AGENT_JOB_WHY);
+        }
+        if !job.tests_alone.is_empty() || self.sends.one_off(open.job) {
+            return Some(r::ONE_OFF_WHY);
+        }
+        let Some(at) = job.at_click else {
+            return Some(r::DOC_CLOSED_WHY);
+        };
+        let between = matches!(
+            open.check.reason,
+            CheckReason::NextStep | CheckReason::Resume
+        );
+        let busy = || {
+            runner.jobs().into_iter().any(|j| {
+                let running = match &j.state {
+                    JobState::Running { .. } | JobState::Paused { .. } => true,
+                    JobState::Waiting(c) => {
+                        matches!(c.reason, CheckReason::NextStep | CheckReason::Resume)
+                    }
+                    _ => false,
+                };
+                j.id != open.job
+                    && running
+                    && runner
+                        .frozen(j.id)
+                        .and_then(|f| f.at_click)
+                        .is_some_and(|a| a.doc_id == at.doc_id)
+            })
+        };
+        if between || busy() {
+            return Some(r::RUNNING_WHY);
+        }
+        let revision = {
+            let s = super::lock(&self.session);
+            s.doc_index(at.doc_id).ok().map(|i| s.docs[i].revision())
+        };
+        match revision {
+            None => return Some(r::DOC_CLOSED_WHY),
+            Some(rev) if rev != at.revision => return Some(r::CHANGED_WHY),
+            Some(_) => {}
+        }
+        if open.saving() || open.job_saving {
+            return Some(r::SAVING_WHY);
+        }
+        blade_differs(&open.recall).then_some(r::BLADE_DIFFERS_WHY)
+    }
+
+    /// "Use those" (see [`super::Action::UseLastGood`]), in this order, so
+    /// a failure never leaves the person without a job:
+    /// 1. `params` go onto the document `doc_id` as one `steps.apply` (one
+    ///    undo step); refused, an error toast says why and nothing else
+    ///    happens.
+    /// 2. With `job`: the document is sent again to that job's machine,
+    ///    whatever Send's rest; refused, an error toast says why and the
+    ///    old job keeps waiting at its check (the values stay, one Undo
+    ///    away).
+    /// 3. Only once the new job is queued, the old check closes and the
+    ///    old job is forgotten and cancelled, with no toast.
+    ///
+    /// Never call it while holding the session lock.
+    pub(crate) fn use_last_good(
+        &mut self,
+        ctx: &egui::Context,
+        job: Option<JobId>,
+        doc_id: u64,
+        params: serde_json::Value,
+    ) {
+        let runner = Arc::clone(&super::lock(&self.session).jobs);
+        // The click came from a frame drawn before: the job must still
+        // wait for the design as it was sent.
+        if let Some(job) = job {
+            let waits = runner
+                .get(job)
+                .is_some_and(|v| matches!(v.state, JobState::Waiting(_)));
+            let at = runner.frozen(job).and_then(|f| f.at_click);
+            let current = {
+                let s = super::lock(&self.session);
+                s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
+            };
+            if !waits {
+                return;
+            }
+            if at.is_none_or(|a| a.doc_id != doc_id || Some(a.revision) != current) {
+                self.toast(Toast::error(super::recall::CHANGED_WHY));
+                return;
+            }
+        }
+        let applied =
+            super::lock(&self.session).execute_in(doc_id, "steps.apply", params, Origin::User);
+        if let Err(e) = applied {
+            self.toast(Toast::error(super::person_text(&e)));
+            return;
+        }
+        let Some(job) = job else {
+            return;
+        };
+        let Some(machine) = runner.get(job).map(|v| v.machine) else {
+            return;
+        };
+        // The send needs its document active: the check is about it.
+        if super::lock(&self.session).doc().id() != doc_id {
+            super::inside::leave(&mut self.ui.prepare);
+            let switched = super::lock(&self.session).execute(
+                "document.switch",
+                serde_json::json!({ "doc_id": doc_id }),
+                Origin::User,
+            );
+            if let Err(e) = switched {
+                self.toast(Toast::error(super::person_text(&e)));
+                return;
+            }
+        }
+        let (plotter_id, material) = {
+            let s = super::lock(&self.session);
+            let d = &s.doc().document;
+            (d.job.plotter_id.clone(), super::active_material(d))
+        };
+        self.ui.cut.machine_pick.insert(doc_id, machine);
+        match self.queue_send(doc_id, &plotter_id) {
+            Ok(new) => {
+                if self
+                    .ui
+                    .start_check
+                    .open
+                    .as_ref()
+                    .is_some_and(|o| o.job == job)
+                {
+                    self.ui.start_check.open = None;
+                }
+                self.sends.forget(job);
+                runner.cancel(job);
+                self.follow_send(ctx, new, doc_id, Some(material), false);
+            }
+            Err(e) => self.toast(Toast::error(super::person_text(&e))),
+        }
     }
 
     /// Opens the start check of the first job that waits at one, keeps
@@ -889,7 +1116,29 @@ impl super::FlatCraftApp {
         open.check.blocked = blocked;
         open.job_saving = job_saving && !open.saving();
         open.saver_busy = saver_busy && !open.saving();
+        let use_why = self
+            .ui
+            .start_check
+            .open
+            .as_ref()
+            .and_then(|o| self.use_why(o));
+        let Some(open) = &mut self.ui.start_check.open else {
+            return;
+        };
+        open.use_why = use_why;
         let answer = show(ctx, open, &t, now, keyboard);
+        // "Use those": the values of the last good cut, then a new send.
+        if std::mem::take(&mut open.use_clicked)
+            && let Some(params) = use_params(&open.recall)
+            && let Some(at) = runner.frozen(job).and_then(|f| f.at_click)
+        {
+            self.use_last_good(ctx, Some(job), at.doc_id, params);
+            ctx.request_repaint();
+            return;
+        }
+        let Some(open) = &mut self.ui.start_check.open else {
+            return;
+        };
         // "Pick a folder..." in the area: the picker opens after the frame
         // drew. Cancel keeps the folder there was.
         if let Some(offer) = open.offer.as_mut()
@@ -1048,10 +1297,13 @@ impl super::FlatCraftApp {
                 self.saved(&serde_json::json!({ "path": path }));
                 if let Some(id) = id {
                     self.ui.cut.last_job.insert(doc_id, id);
+                    // A file machine's job: it has no start check, so
+                    // whether it was a one-off matters to nobody.
                     self.sends.watch(super::sends::Pending {
                         id,
                         doc_id,
                         material,
+                        only: false,
                     });
                     self.pump_sends(ctx);
                 }

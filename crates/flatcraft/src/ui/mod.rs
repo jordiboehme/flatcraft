@@ -52,6 +52,7 @@ pub mod picks;
 pub mod prepare;
 pub mod profiles_window;
 pub mod rails;
+pub mod recall;
 pub mod report;
 pub mod ribbon;
 pub mod rng;
@@ -569,6 +570,16 @@ pub enum Action {
         doc_id: u64,
         plotter_id: String,
         ids: Vec<u64>,
+    },
+    /// "Use those": puts the values of the last good cut (`params`, a
+    /// `steps.apply`) back on the document `doc_id` as one undo step, and
+    /// with `job` (a job waiting at its start check) sends the document
+    /// again to that job's machine and cancels `job` once the new one is
+    /// queued ([`FlatCraftApp::use_last_good`]).
+    UseLastGood {
+        job: Option<flatcraft_engine::jobs::JobId>,
+        doc_id: u64,
+        params: Value,
     },
     /// Put it back: the tests of this document that were cut on their own
     /// go back into the next full send (`job.put_back`).
@@ -1753,30 +1764,53 @@ impl FlatCraftApp {
             });
             return;
         }
+        match self.queue_send(doc_id, plotter_id) {
+            Ok(id) => self.follow_send(ctx, id, doc_id, material, false),
+            Err(e) => self.toast(Toast::error(person_text(&e))),
+        }
+    }
+
+    /// Queues the send of `doc_id` to `plotter_id` on the machine picked in
+    /// the Cut bar (else the document's machine), with the plan the Cut
+    /// panel shows when it is still the document's. The window never waits
+    /// on the runner: the job is queued (planned there first when the plan
+    /// shown is not the document's now) and its reply comes in
+    /// `pump_sends` once [`Self::follow_send`] watches it.
+    fn queue_send(
+        &mut self,
+        doc_id: u64,
+        plotter_id: &str,
+    ) -> Result<flatcraft_engine::jobs::JobId, CommandError> {
         let planned = self.ui.cut.planned(doc_id);
         let machine = self.ui.cut.machine_pick.get(&doc_id).map(|m| m.0.clone());
-        // The window never waits on the runner: the job is queued (planned
-        // there first when the plan shown is not the document's now) and
-        // its reply comes in `pump_sends`. Send rests while it is out
-        // (`Sends::sending`), and a moment after it went through.
-        match flatcraft_engine::unlocked::queue_window_send(
+        flatcraft_engine::unlocked::queue_window_send(
             &self.session,
             doc_id,
             plotter_id,
             machine.as_deref(),
             planned,
-        ) {
-            Ok(id) => {
-                self.ui.cut.last_job.insert(doc_id, id);
-                self.sends.watch(sends::Pending {
-                    id,
-                    doc_id,
-                    material,
-                });
-                self.pump_sends(ctx);
-            }
-            Err(e) => self.toast(Toast::error(person_text(&e))),
-        }
+        )
+    }
+
+    /// Follows the queued send `id` of `doc_id` (see [`sends`]): Send
+    /// rests while it is out (`Sends::sending`), and a moment after it went
+    /// through. `only`: a one-off send (Cut selected only).
+    fn follow_send(
+        &mut self,
+        ctx: &egui::Context,
+        id: flatcraft_engine::jobs::JobId,
+        doc_id: u64,
+        material: Option<String>,
+        only: bool,
+    ) {
+        self.ui.cut.last_job.insert(doc_id, id);
+        self.sends.watch(sends::Pending {
+            id,
+            doc_id,
+            material,
+            only,
+        });
+        self.pump_sends(ctx);
     }
 
     /// Cut selected only: a one-off send of the objects `ids` of `doc_id`
@@ -1823,15 +1857,7 @@ impl FlatCraftApp {
             machine.as_deref(),
             ids,
         ) {
-            Ok(id) => {
-                self.ui.cut.last_job.insert(doc_id, id);
-                self.sends.watch(sends::Pending {
-                    id,
-                    doc_id,
-                    material,
-                });
-                self.pump_sends(ctx);
-            }
+            Ok(id) => self.follow_send(ctx, id, doc_id, material, true),
             Err(e) => self.toast(Toast::error(person_text(&e))),
         }
     }
@@ -3592,6 +3618,11 @@ impl FlatCraftApp {
                 self.send_selected(ctx, doc_id, &plotter_id, &ids);
                 self.fold_sent(ctx);
             }
+            Action::UseLastGood {
+                job,
+                doc_id,
+                params,
+            } => self.use_last_good(ctx, job, doc_id, params),
             Action::PutBack { doc_id } => {
                 self.run_on(doc_id, "job.put_back", json!({}));
             }

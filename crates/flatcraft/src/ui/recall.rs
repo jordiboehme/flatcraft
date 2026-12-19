@@ -1,0 +1,109 @@
+//! What differs from the last good cut, in the start check: the texts,
+//! the card under the heading [`HEADING`] with one line per step and its
+//! own hover card, and why "Use those" is dimmed. The comparison is
+//! [`flatcraft_engine::recall`]; the window fills it in
+//! [`super::FlatCraftApp::with_recall`] and runs "Use those" in
+//! [`super::FlatCraftApp::use_last_good`].
+
+use egui::{RichText, Ui};
+use flatcraft_engine::recall::{StepRecall, What, line};
+
+use super::groups;
+use super::inspector::blocks::{HintButton, Tone, tone_card_with};
+use super::theme::Tokens;
+
+/// The heading of the card.
+pub const HEADING: &str = "Different from your last good cut";
+/// The hover card of [`HEADING`].
+pub const HEADING_CARD: &str = "FlatCraft compares these values with your newest cut of this material on this plotter that you rated Worked, a kiss cut with a kiss cut and a through cut with a through cut. It is only a hint: what you set now is what gets cut.";
+/// The button that puts the last good values back.
+pub const USE: &str = "Use those";
+/// The hover card of [`USE`] on a step (no job to send again).
+pub const USE_CARD: &str = "Puts the force, speed, passes and blade depth of your last good cut back on this step, as one change you can undo. Handy when something changed by accident, or when you want what worked last time.";
+/// The hover card of [`USE`] in the start check.
+pub const USE_CHECK_CARD: &str = "Puts the force, speed, passes and blade depth of your last good cut back on the design, as one change you can undo, and sends it again. This check closes and a new one opens with those values; the new job goes to the end of this machine's line. Nothing is cut until you start it.";
+/// Why [`USE`] is dimmed: a one-off send (Cut selected only, Cut the
+/// test).
+pub const ONE_OFF_WHY: &str = "This job cuts only part of the design. Change the values in the Cut panel, then send that part again.";
+/// Why [`USE`] is dimmed: between steps, at a resume, or while another
+/// job of the document runs.
+pub const RUNNING_WHY: &str =
+    "A job of this document is running. Change the values once it is done.";
+/// Why [`USE`] is dimmed: an agent's job.
+pub const AGENT_JOB_WHY: &str = "An agent sent this job. Change the values in the Cut panel and send again, or ask the agent to.";
+/// Why [`USE`] is dimmed: the design of the job is being saved.
+pub const SAVING_WHY: &str = "Wait until the design is saved.";
+/// Why [`USE`] is dimmed: a blade differs, so its force and depth do not
+/// carry over.
+pub const BLADE_DIFFERS_WHY: &str = "The blade differs from your last good cut, and the blade sits in your machine. Its force and depth only fit that blade: put in the one named here, or change the values by hand.";
+/// Why [`USE`] is dimmed: the document of the job is closed.
+pub const DOC_CLOSED_WHY: &str =
+    "The document of this job is closed. Open it to change its values.";
+/// Why [`USE`] is dimmed: the design changed after Send.
+pub const CHANGED_WHY: &str = "The design changed after Send, so this job no longer matches it. Change the values in the Cut panel and send again.";
+
+/// The end of [`card`] when the blade differs.
+const BLADE_SITS: &str =
+    " FlatCraft cannot swap the blade for you: the blade sits in your machine.";
+
+/// The hover card of the line of `r`: "Last good cut: \"Fox\" on 3 Dec
+/// 2026, rated Worked." in the local time zone, and when the blade
+/// differs, that FlatCraft cannot swap it.
+pub fn card(r: &StepRecall) -> String {
+    card_in(r, &jiff::tz::TimeZone::system())
+}
+
+/// [`card`] in the time zone `tz`.
+pub fn card_in(r: &StepRecall, tz: &jiff::tz::TimeZone) -> String {
+    let day = r.good.date.parse::<jiff::Timestamp>().map_or_else(
+        |_| r.good.date.clone(),
+        |ts| tz.to_datetime(ts).strftime("%-d %b %Y").to_string(),
+    );
+    let mut text = format!(
+        "Last good cut: \"{}\" on {day}, rated Worked.",
+        r.good.document
+    );
+    if r.differences.iter().any(|d| d.what == What::Blade) {
+        text.push_str(BLADE_SITS);
+    }
+    text
+}
+
+/// The card of `recalls` (not empty) with its "Use those" button: shown
+/// when `has_params` (something can be put back), dimmed with `why`.
+/// True when the button was clicked.
+pub fn show(
+    ui: &mut Ui,
+    t: &Tokens,
+    recalls: &[StepRecall],
+    has_params: bool,
+    why: Option<&str>,
+) -> bool {
+    let several = recalls.len() > 1;
+    let button = [HintButton {
+        label: USE,
+        card: USE_CHECK_CARD,
+        why,
+    }];
+    let actions: &[HintButton<'_>] = if has_params { &button } else { &[] };
+    let clicked = tone_card_with(
+        ui,
+        t,
+        None,
+        Some((HEADING, HEADING_CARD)),
+        Tone::Info,
+        actions,
+        |ui| {
+            for r in recalls {
+                let text = line(r, several);
+                let l = ui.add(
+                    egui::Label::new(RichText::new(&text).color(t.text))
+                        .wrap()
+                        .sense(egui::Sense::hover()),
+                );
+                groups::card(&l, &text, &card(r), None, false);
+            }
+        },
+    );
+    clicked.is_some()
+}

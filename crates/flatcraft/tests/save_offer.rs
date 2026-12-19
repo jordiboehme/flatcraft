@@ -2128,3 +2128,82 @@ fn a_send_refused_at_the_save_is_no_failed_save() {
     assert!(jobs(&s).is_empty());
     assert!(flatcraft_files(&projects).is_empty(), "nothing was written");
 }
+
+/// "Use those" with the offer on: the clean, saved design gets the good
+/// values as a change, and the new check offers to save that change.
+#[test]
+fn use_those_with_the_save_offer_open() {
+    use flatcraft::ui::recall;
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    run(&s, "job.set_material", json!({ "id": "cardstock-light" }));
+    run(
+        &s,
+        "steps.apply",
+        json!({ "steps": [{ "id": 1, "speed": 3, "force": 18, "passes": 1 }] }),
+    );
+    run(
+        &s,
+        "project.save",
+        json!({ "path": dir.path().join("Card.flatcraft") }),
+    );
+    offer_on(&s, Some(dir.path()));
+    // A good cut of cardstock on the test machine at force 14.
+    let date = "2026-12-03T10:00:00Z";
+    let cut = json!({
+        "kind": "cut", "id": "good", "date": date, "document": "Fox",
+        "plotter_id": "test-machine", "plotter": "Plotter",
+        "material_id": "cardstock-light", "material": "Cardstock",
+        "mat_id": "cameo-12x12", "mat": "Mat",
+        "speed": 3, "force": 14, "passes": 1, "strategy": "quality",
+        "size": { "bytes": 1, "toolpaths": 1, "cut_mm": 1.0, "travel_mm": 1.0 },
+        "target": { "kind": "usb" }, "end": { "state": "done" },
+    });
+    let result = json!({
+        "kind": "result",
+        "record": {
+            "schema": 1, "app": "0.3.0", "type": "cardstock-light",
+            "machine": "silhouette-cameo-2", "blade": "silhouette-ratchet",
+            "cut_intent": "through", "date": "2026-12", "origin": "send",
+            "cut": [{ "speed": 3, "force": 14, "passes": 1, "result": "worked" }],
+        },
+        "local": {
+            "id": "r-good", "machine_id": "m-1", "material": "cardstock-light",
+            "at": date, "entry": "good", "step": 0,
+        },
+    });
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(cutlog::path(dir.path()))
+        .unwrap();
+    writeln!(f, "{cut}\n{result}").unwrap();
+    drop(f);
+    let old = send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    assert!(!shows(&h, CHANGES), "a clean design: no save area");
+    assert!(!shows(&h, TICK_KNIFE));
+    h.get_by_label("Force 18 (last good: 14)");
+    h.get_by_role_and_label(Role::Button, recall::USE).click();
+    h.run_plan();
+    step_until(&mut h, "the new check", |h| {
+        app(h)
+            .ui
+            .start_check
+            .open
+            .as_ref()
+            .is_some_and(|o| o.job != old)
+    });
+    h.run_plan();
+    assert!(
+        shows(&h, CHANGES),
+        "the new check offers to save the change"
+    );
+    let new = app(&h).ui.start_check.open.as_ref().unwrap().job;
+    let runner = s.lock().unwrap().jobs.clone();
+    assert_eq!(runner.frozen(new).unwrap().steps[0].force, 14);
+    assert_eq!(state(&s, old), JobState::Cancelled);
+}

@@ -1080,6 +1080,7 @@ fn a_knife_job_at_its_start_check_says_nothing_until_done() {
         id,
         doc_id,
         material: None,
+        only: false,
     });
     let start = Instant::now();
     while !matches!(job(&s, id).state, JobState::Waiting(_)) {

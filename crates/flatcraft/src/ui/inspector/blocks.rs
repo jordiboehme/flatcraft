@@ -1423,6 +1423,44 @@ pub fn tone_card(
     tone: Tone,
     actions: &[HintButton<'_>],
 ) -> Option<usize> {
+    tone_card_with(ui, t, dismiss, title, tone, actions, |ui| {
+        if slot.is_empty() {
+            ui.add(egui::Label::new(RichText::new(issue).color(t.text)).wrap());
+        } else {
+            let w = ui.available_width();
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let tallest = slot
+                .iter()
+                .map(|s| {
+                    ui.painter()
+                        .layout(s.to_string(), font.clone(), t.text, w)
+                        .size()
+                        .y
+                })
+                .fold(0.0f32, f32::max);
+            ui.allocate_ui_with_layout(vec2(w, tallest), Layout::top_down(Align::Min), |ui| {
+                ui.set_min_height(tallest);
+                ui.add(egui::Label::new(RichText::new(issue).color(t.text)).wrap());
+            });
+        }
+        if let Some(detail) = detail {
+            ui.add(egui::Label::new(RichText::new(detail).color(t.text_dim)).wrap());
+        }
+    })
+}
+
+/// [`tone_card`] with its own `body` between the title and the buttons
+/// (lines with their own hover cards, say). Returns the index of the
+/// button clicked.
+pub fn tone_card_with(
+    ui: &mut Ui,
+    t: &Tokens,
+    dismiss: Option<&str>,
+    title: Option<(&str, &str)>,
+    tone: Tone,
+    actions: &[HintButton<'_>],
+    body: impl FnOnce(&mut Ui),
+) -> Option<usize> {
     let (fill, stroke, title_ink) = match tone {
         Tone::Danger => (
             t.danger.gamma_multiply(0.10),
@@ -1466,28 +1504,7 @@ pub fn tone_card(
                     }
                 });
             }
-            if slot.is_empty() {
-                ui.add(egui::Label::new(RichText::new(issue).color(t.text)).wrap());
-            } else {
-                let w = ui.available_width();
-                let font = egui::TextStyle::Body.resolve(ui.style());
-                let tallest = slot
-                    .iter()
-                    .map(|s| {
-                        ui.painter()
-                            .layout(s.to_string(), font.clone(), t.text, w)
-                            .size()
-                            .y
-                    })
-                    .fold(0.0f32, f32::max);
-                ui.allocate_ui_with_layout(vec2(w, tallest), Layout::top_down(Align::Min), |ui| {
-                    ui.set_min_height(tallest);
-                    ui.add(egui::Label::new(RichText::new(issue).color(t.text)).wrap());
-                });
-            }
-            if let Some(detail) = detail {
-                ui.add(egui::Label::new(RichText::new(detail).color(t.text_dim)).wrap());
-            }
+            body(ui);
             if !actions.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     for (i, b) in actions.iter().enumerate() {
