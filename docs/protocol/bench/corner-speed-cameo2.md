@@ -391,11 +391,16 @@ cargo run -p flatcraft-device --example cameo_bench -- send t9-host-b --force 8
 cargo run -p flatcraft-device --example cameo_bench -- send t9-host-ref --force 8
 ```
 
+Result of 2026-12-19: Jordi says "They all don't look perfect". In the photos the three rows look
+alike, so the slower arcs and the slower job made no visible difference. Next steps: calibrate the
+host offset with FlatCraft's calibration pattern and repeat `t9-host-a`, and try a closed path that
+starts and ends in the middle of an edge (research file section 7, questions 8 and 9).
+
 | Job | Total time (tool) | Corner look | Trips to the left edge | Notes |
 |---|---|---|---|---|
-| `t9-host-a` | | | | |
-| `t9-host-b` | | | | |
-| `t9-host-ref` | | | | |
+| `t9-host-a` | - | most sharp or nearly sharp, some (often lower right) slightly rounded | none | 2026-12-19, FC0, force 8, vinyl. No trip to the left edge. Small tail at the top-left (start) corner: the closing cut runs past the corner by about the overcut, and a short spur sticks out where the cut began. |
+| `t9-host-b` | - | like `t9-host-a`, no visible gain | none | 2026-12-19, FC0, force 8, vinyl. No trip to the left edge. Small tail at the top-left (start) corner: the closing cut runs past the corner by about the overcut, and a short spur sticks out where the cut began. |
+| `t9-host-ref` | - | like `t9-host-a`, no visible gain | none | 2026-12-19, FC0, force 8, vinyl. No trip to the left edge. Small tail at the top-left (start) corner: the closing cut runs past the corner by about the overcut, and a short spur sticks out where the cut began. |
 
 ## T7: intake per write (left out)
 
