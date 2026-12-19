@@ -715,6 +715,12 @@ fn a_report_of_a_fresh_session_has_notes_not_errors() {
         assert!(n.contains(want), "{n}");
     }
     assert!(!n.contains('\u{2014}'), "{n}");
+    // HPGL cutters over USB count too, not only Silhouette plotters.
+    assert!(
+        n.contains("No plotter on USB: FlatCraft sees no cutter it knows on USB."),
+        "{n}"
+    );
+    assert!(!n.contains("Silhouette"), "{n}");
     let names: Vec<String> = entries(&zip).into_iter().map(|(n, _)| n).collect();
     assert_eq!(
         names,

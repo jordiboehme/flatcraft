@@ -287,7 +287,7 @@ impl Snapshot {
         match &usb_error {
             Some(_) => notes.push("The USB listing failed, see usb.error.".into()),
             None if devices.is_empty() => {
-                notes.push("No plotter on USB: FlatCraft sees no Silhouette plotter.".into())
+                notes.push("No plotter on USB: FlatCraft sees no cutter it knows on USB.".into())
             }
             None => {}
         }
