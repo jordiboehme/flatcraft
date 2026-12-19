@@ -129,8 +129,8 @@ Built with ADHD and other neurodivergent makers in mind: in hyperfocus nobody ta
 
 - **The journal:** every job you ever sent. Find it by date, material or machine, see its settings and cut it again the same way.
 - **The save offer:** send a design that is not saved, and FlatCraft offers to save it first, so the journal points to a file that matches the cut.
-- **Your last good cut:** the start check says what differs from your last good cut on this plotter, and "Use those" puts the old values back.
-- **One-tap rating:** after a cut on a USB plotter, the end note has Too shallow, Worked and Too deep. One tap and FlatCraft knows.
+- **Your last good cut:** the start check says what differs from your last good cut of this material on this plotter, and "Use those" puts the old values back.
+- **One-tap rating:** after a cut on a USB plotter with one blade step, the end note has Too shallow, Worked, Too deep and More... One tap and FlatCraft knows. A cutter that only takes a file, like an HPGL cutter, gets no buttons.
 - **Recipes:** keep a job as a recipe. It sits on Home under "Make it again", and one click opens the file with the settings back in place.
 - **Notes:** write what to change next time on any job. An agent can add a note too, by voice or by text.
 - **Waiting:** a job that waits for you puts "Waiting:" in the window title. After ten minutes in the background the Dock icon bounces once, or the taskbar button flashes once. Then it stays quiet.

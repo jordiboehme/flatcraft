@@ -596,12 +596,12 @@ fn rating(theme: Theme, name: &str) {
     save(&mut h, name);
 }
 
-/// The Journal: about eight jobs over several months on two machines and
+/// The Journal: seven jobs over several months on two machines and
 /// three materials (felt, vinyl and cardstock), a mix of ratings and
 /// notes, and one recipe, "Felt coasters, the good ones", picked so the
 /// detail area shows its settings per step, its notes and "Make it
 /// again". The journal reads these entries through a reader (no cut log
-/// file, no real paths); the wall clock stands on 18 Dec 2026, so the
+/// file); the wall clock stands on 18 Dec 2026, so the
 /// relative times read the same on every run. Rendered with the other
 /// shots in the release's screenshot task, never by hand.
 fn journal(theme: Theme, out: Out) {
@@ -654,7 +654,6 @@ fn journal(theme: Theme, out: Out) {
     );
     rate(&mut coasters, CutResult::Worked, "Two passes, a fresh blade.");
     coasters.recipe = Some("Felt coasters, the good ones".into());
-    coasters.path = Some("/Users/maker/Projects/Felt coasters.flatcraft".into());
     coasters.notes = vec![
         JournalNote {
             note: "n1".into(),
@@ -729,6 +728,14 @@ fn journal(theme: Theme, out: Out) {
     }];
     let dir = tempfile::tempdir().unwrap();
     let s = shot_session(&dir, theme);
+    // The recipe's file is a small real project in a Projects folder, so
+    // Show, Open and Make it again are live.
+    rocket_tags(&dir, &s, None);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    let file = projects.join("Felt coasters.flatcraft");
+    run(&s, "project.save", json!({ "path": file }));
+    coasters.path = Some(file);
     let mut h = harness(&dir, s);
     app_mut(&mut h).ui.workspace = Workspace::Home;
     let now: std::time::SystemTime = {

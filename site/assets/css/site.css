@@ -221,7 +221,7 @@ section { padding: 88px 0; }
 }
 .menu-toggle { display: none; }
 
-@media (max-width: 1020px) {
+@media (max-width: 1080px) {
   .menu-toggle { display: inline-grid; }
   .nav {
     display: none; position: absolute; left: 0; right: 0; top: 100%;
