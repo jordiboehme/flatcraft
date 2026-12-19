@@ -117,6 +117,45 @@ fn send_square_to_file_output_end_to_end() {
 }
 
 #[test]
+fn a_send_brackets_its_bytes_with_markers() {
+    use flatcraft_engine::jobs::log::{LogRow, MarkerEdge, MarkerEnd};
+    let d = dirs();
+    let mut s = session(&d);
+    import_square(&mut s, "square");
+    let r = s
+        .execute("job.send", json!({ "name": "square" }), Origin::Agent)
+        .unwrap();
+    let written = std::fs::read(&sent_paths(&r)[0]).unwrap();
+    let rows: Vec<LogRow> = s
+        .jobs
+        .with_log(|l| l.rows().map(|(_, r)| r.clone()).collect());
+    let LogRow::Marker(start) = rows.first().unwrap() else {
+        panic!("the first row is no marker: {:?}", rows.first());
+    };
+    assert_eq!(start.edge, MarkerEdge::Start);
+    assert_eq!(start.name, "square");
+    assert_eq!(start.step, None);
+    assert_eq!(start.machine, "File Output");
+    assert_eq!(start.serial, None);
+    let LogRow::Marker(end) = rows.last().unwrap() else {
+        panic!("the last row is no marker: {:?}", rows.last());
+    };
+    assert_eq!(end.edge, MarkerEdge::End(MarkerEnd::Done));
+    assert_eq!(end.job, start.job);
+    let mut bytes = Vec::new();
+    for row in &rows[1..rows.len() - 1] {
+        match row {
+            LogRow::Bytes { job, entry, .. } => {
+                assert_eq!(*job, Some(start.job));
+                bytes.extend_from_slice(&entry.bytes);
+            }
+            LogRow::Marker(m) => panic!("a marker between the bytes: {m:?}"),
+        }
+    }
+    assert_eq!(bytes, written);
+}
+
+#[test]
 fn default_name_comes_from_the_project_file() {
     let d = dirs();
     let mut s = session(&d);
@@ -1038,6 +1077,8 @@ fn an_agent_folder_swapped_for_a_link_after_the_click_is_refused_at_the_write() 
         text.contains("agents may not write into the FlatCraft config directory"),
         "{text}"
     );
+    // The path would show the account name.
+    assert!(!text.contains(config.path().to_str().unwrap()), "{text}");
     assert_eq!(
         listing(config.path()),
         before,
@@ -1595,4 +1636,87 @@ mod materials_db {
         run(&mut s, "job.set_overrides", json!({ "force": 9 }));
         assert!(freeze(&s, s.doc().id(), &machine, None, None).is_ok());
     }
+}
+
+#[test]
+fn left_out_names_hidden_and_skipped_objects() {
+    use flatcraft_core::document::ObjectId;
+    use flatcraft_engine::job::LeftOutKind;
+    let d = dirs();
+    let mut s = session(&d);
+    import_square(&mut s, "a");
+    let b = import_square(&mut s, "b");
+    let c = import_square(&mut s, "c");
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [b], "visible": false }),
+    );
+    run(
+        &mut s,
+        "object.set_cut",
+        json!({ "ids": [c], "cut": false }),
+    );
+    let r = flatcraft_engine::job::build(&s).unwrap();
+    assert_eq!(r.left_out.len(), 2, "{:?}", r.left_out);
+    let hidden = &r.left_out[0];
+    assert_eq!(hidden.kind, LeftOutKind::Hidden);
+    assert_eq!(hidden.id, ObjectId(b));
+    assert_eq!(hidden.name, "b");
+    assert_eq!(
+        r.warnings[hidden.warning],
+        "'b' is hidden and will not be cut."
+    );
+    let skipped = &r.left_out[1];
+    assert_eq!(skipped.kind, LeftOutKind::Skipped);
+    assert_eq!(skipped.id, ObjectId(c));
+    assert_eq!(skipped.name, "c");
+    assert_eq!(
+        r.warnings[skipped.warning],
+        "'c' is skipped and will not be cut."
+    );
+    // The MCP side is unchanged: both are still choice warnings.
+    assert_eq!(r.choice_warnings, 2);
+}
+
+#[test]
+fn left_out_indexes_point_past_an_earlier_warning() {
+    use flatcraft_engine::job::LeftOutKind;
+    let d = dirs();
+    let mut s = session(&d);
+    import_square(&mut s, "a");
+    let b = import_square(&mut s, "b");
+    let c = import_square(&mut s, "c");
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [b], "visible": false }),
+    );
+    run(
+        &mut s,
+        "object.set_cut",
+        json!({ "ids": [c], "cut": false }),
+    );
+    // A mat nobody has: its warning comes first.
+    s.doc_mut().document.job.media_id = "a-mat-nobody-has".into();
+    let r = flatcraft_engine::job::build(&s).unwrap();
+    assert!(
+        r.warnings[0].starts_with("The mat 'a-mat-nobody-has'"),
+        "{:?}",
+        r.warnings
+    );
+    let hidden = &r.left_out[0];
+    assert_eq!(hidden.kind, LeftOutKind::Hidden);
+    assert_eq!(hidden.warning, 1);
+    assert_eq!(
+        r.warnings[hidden.warning],
+        "'b' is hidden and will not be cut."
+    );
+    let skipped = &r.left_out[1];
+    assert_eq!(skipped.kind, LeftOutKind::Skipped);
+    assert_eq!(skipped.warning, 2);
+    assert_eq!(
+        r.warnings[skipped.warning],
+        "'c' is skipped and will not be cut."
+    );
 }

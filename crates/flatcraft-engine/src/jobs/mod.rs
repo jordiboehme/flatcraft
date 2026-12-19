@@ -4,6 +4,7 @@
 
 pub mod check;
 pub mod freeze;
+pub mod log;
 pub mod runner;
 pub mod send;
 pub mod state;
@@ -12,6 +13,6 @@ pub mod usb;
 pub use freeze::{freeze, snapshot_of};
 pub use runner::{JobRunner, TransportFactory};
 pub use state::{
-    Change, ChangeKind, Check, CheckReason, FrozenJob, FrozenStep, JobId, JobState, JobView,
-    Payload, Setup, SimPlay, StepState, ToolLine,
+    Change, ChangeKind, Check, CheckReason, DocAtClick, FrozenJob, FrozenStep, JobId, JobPhase,
+    JobState, JobView, Payload, Setup, SimPlay, StepState, ToolLine,
 };

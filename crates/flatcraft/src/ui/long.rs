@@ -92,11 +92,19 @@ pub enum Then {
     ImportToPrepare,
     /// The "Exported" toast for `path`.
     Export(PathBuf),
+    /// The "Debug report saved" toast for `path`.
+    DebugReport(PathBuf),
     /// Recent list, thumbnail, warnings and Prepare; `replaces` is a
     /// recent entry the file was located for.
     Open {
         path: PathBuf,
         replaces: Option<PathBuf>,
+    },
+    /// What [`Then::Open`] does, then the settings of the recipe `entry`
+    /// on the document that opened ("Make it again").
+    MakeAgain {
+        path: PathBuf,
+        entry: Box<flatcraft_engine::cutlog::CutEntry>,
     },
     /// The warnings and Prepare.
     Sample,
@@ -148,6 +156,7 @@ pub fn note(command: &str) -> &'static str {
         "object.reload" => "Reading the files again...",
         "object.relink" => "Reading the file...",
         "document.export" => "Exporting...",
+        "debug.report" => "Packing the debug report...",
         "project.open" => "Opening...",
         "job.send" => "Sending...",
         _ => "Working...",
@@ -163,6 +172,7 @@ pub fn next_text(command: &str) -> &'static str {
         "object.reload" => "reading the files again",
         "object.relink" => "reading the file",
         "document.export" => "exporting",
+        "debug.report" => "packing the debug report",
         "project.open" => "opening",
         "job.send" => "sending",
         _ => "more work",

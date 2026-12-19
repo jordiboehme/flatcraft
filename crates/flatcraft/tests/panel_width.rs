@@ -128,11 +128,25 @@ fn the_cut_panel_keeps_its_width_while_the_pointer_moves() {
         let (_d, mut h) = window(ppp);
         app_mut(&mut h).ui.workspace = Workspace::Cut;
         wait_for_workers(&mut h);
-        // The job (with Details open), then the simulation.
-        for (sim, name) in [(false, "the job"), (true, "the simulation")] {
-            app_mut(&mut h).ui.cut.sim_view = sim;
-            wait_for_workers(&mut h);
-            sweep(&mut h, &format!("{name} at {ppp}x"));
+        // The job (with Details open), then the simulation; then both
+        // again with the Machines panel docked beside the Cut panel.
+        for machines in [false, true] {
+            app_mut(&mut h).set_machines_open(machines);
+            h.run_plan();
+            let docked = app(&h).ui.machines.rect;
+            assert_eq!(docked.is_some(), machines);
+            for (sim, name) in [(false, "the job"), (true, "the simulation")] {
+                app_mut(&mut h).ui.cut.sim_view = sim;
+                wait_for_workers(&mut h);
+                sweep(&mut h, &format!("{name} at {ppp}x, Machines {machines}"));
+                // The Machines panel keeps its width too.
+                let now = app(&h).ui.machines.rect;
+                assert_eq!(
+                    now.map(|r| r.width().round()),
+                    docked.map(|r| r.width().round()),
+                    "{name} at {ppp}x"
+                );
+            }
         }
     }
 }
@@ -330,5 +344,5 @@ fn every_resizable_side_panel_holds_its_content_to_its_width() {
             );
         }
     }
-    assert_eq!(found, 3, "Objects, Cut and Job, Cut");
+    assert_eq!(found, 4, "Objects, Cut and Job, Cut, Machines");
 }

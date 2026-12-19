@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use flatcraft_core::document::{Document, Step, Tool};
-use flatcraft_device::profile::{PlotterProfile, imitated_or_self};
+use flatcraft_device::profile::{GpglDialect, PlotterProfile, Protocol, imitated_or_self};
 use flatcraft_device::store::ProfileStore;
 use flatcraft_materials::layers::MaterialRef;
 use flatcraft_materials::model::MachineFile;
@@ -39,6 +39,61 @@ pub fn material_machine_of(profiles: &ProfileStore, plotter_id: &str) -> Option<
         .plotter(imitated_or_self(plotter_id))
         .ok()?
         .material_machine
+}
+
+/// The own records "Your setting" reads: all but those of an HPGL cut
+/// (ruling X2). The setting is the 1-10 speed and force, which an HPGL job
+/// never sends (force not at all, speed only as the preset's VS), so such
+/// a record neither makes nor ends it; its passes alone make no setting.
+/// It still counts everywhere else (the fit, the results list). The reader
+/// sees only the log: an HPGL entry rated through `record_rating_loaded`
+/// after it was archived still counts. A compaction keeps rated HPGL cuts
+/// in the log, so no other one does.
+pub(crate) fn setting_records(
+    log: &crate::cutlog::CutLog,
+) -> std::borrow::Cow<'_, [flatcraft_materials::record::OwnRecord]> {
+    let hpgl: std::collections::HashSet<&str> = log
+        .entries
+        .iter()
+        .filter(|e| e.language == crate::cutlog::CutLanguage::Hpgl)
+        .map(|e| e.id.as_str())
+        .collect();
+    if hpgl.is_empty() {
+        return std::borrow::Cow::Borrowed(log.records());
+    }
+    std::borrow::Cow::Owned(
+        log.records()
+            .iter()
+            .filter(|r| r.local.entry.as_deref().is_none_or(|e| !hpgl.contains(e)))
+            .cloned()
+            .collect(),
+    )
+}
+
+/// Why Steady feed stays off on a plotter whose preset has no such
+/// capability (export presets included).
+pub const STEADY_NO_CAPABILITY: &str = "This plotter has no Steady feed, so it stays off here. If yours does have it, turn on Steady feed in its preset (Settings, Plotters).";
+
+/// Why Steady feed stays off on a plotter that is no Cameo12 one.
+pub const STEADY_NOT_CAMEO12: &str = "Steady feed works on the Cameo 1, Cameo 2 and Portrait 1 for now. Newer plotters cannot be told to turn it off again, so FlatCraft leaves it off there.";
+
+/// Why a job on `plotter` never asks for Steady feed (track enhancing),
+/// whatever its material says, or `None` when it may. `docs/protocol/gpgl.md`:
+/// a job asks for it (`FY0`) only on a Cameo12 plotter; on Cameo3+ and
+/// Cameo4+ FlatCraft leaves it off. The material's own setting is never
+/// changed by this.
+pub fn steady_feed_why(plotter: &PlotterProfile) -> Option<&'static str> {
+    if !plotter.capabilities.track_enhancing {
+        Some(STEADY_NO_CAPABILITY)
+    } else if plotter.protocol
+        != (Protocol::Gpgl {
+            dialect: GpglDialect::Cameo12,
+        })
+    {
+        Some(STEADY_NOT_CAMEO12)
+    } else {
+        None
+    }
 }
 
 /// The material `step` names on this computer, for its facts and its
@@ -294,11 +349,15 @@ impl Session {
     }
 
     /// The person's machine a job on the plotter preset `plotter_id` cuts
-    /// on: a simulator plays as its plotter would cut, so
+    /// on ([`crate::machines::Machines::for_plotter`], so a copy of the preset
+    /// counts): a simulator plays as its plotter would cut, so
     /// `simulator:<plotter>` uses the machine of `<plotter>`.
     fn machine_of(&self, plotter_id: &str) -> Option<MachineId> {
         self.machines
-            .for_profile(flatcraft_device::imitated_or_self(plotter_id))
+            .for_plotter(
+                &self.profiles,
+                flatcraft_device::imitated_or_self(plotter_id),
+            )
             .map(|m| m.id.clone())
     }
 
@@ -356,7 +415,7 @@ impl Session {
             step_depth: step.and_then(|s| s.blade_setting),
             step_passes: step.and_then(|s| s.passes),
         };
-        flatcraft_materials::setting::your_setting(&self.materials.data, log.records(), &q)
+        flatcraft_materials::setting::your_setting(&self.materials.data, &setting_records(&log), &q)
     }
 
     /// FlatCraft's suggestion for `material` on `plotter` (the person's
@@ -399,7 +458,11 @@ impl Session {
             step_passes,
         };
         let setting = if t.own.is_some() {
-            flatcraft_materials::setting::your_setting(&self.materials.data, log.records(), &q)
+            flatcraft_materials::setting::your_setting(
+                &self.materials.data,
+                &setting_records(&log),
+                &q,
+            )
         } else {
             SettingState::None
         };
@@ -604,5 +667,40 @@ impl Session {
             ),
         };
         Ok(MaterialProfile::new(data, &m, values, ranges))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steady_feed_why_says_where_a_job_may_ask_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProfileStore::load(dir.path()).unwrap();
+        let plotter = |id: &str| store.plotter(id).unwrap();
+        // A Cameo12 plotter with the capability may be asked.
+        for id in [
+            "silhouette-cameo-1",
+            "silhouette-cameo-2",
+            "silhouette-portrait-1",
+            "file-output-gpgl-cameo2",
+        ] {
+            assert_eq!(steady_feed_why(&plotter(id)), None, "{id}");
+        }
+        // The capability off, or an export preset: it has none.
+        let mut off = plotter("silhouette-cameo-2");
+        off.capabilities.track_enhancing = false;
+        assert_eq!(steady_feed_why(&off), Some(STEADY_NO_CAPABILITY));
+        assert_eq!(
+            steady_feed_why(&plotter("cricut-design-space-svg")),
+            Some(STEADY_NO_CAPABILITY)
+        );
+        // A Cameo3+ or Cameo4+ plotter with the capability: not Cameo12.
+        for id in ["silhouette-cameo-3", "silhouette-cameo-4"] {
+            let p = plotter(id);
+            assert!(p.capabilities.track_enhancing, "{id}");
+            assert_eq!(steady_feed_why(&p), Some(STEADY_NOT_CAMEO12), "{id}");
+        }
     }
 }

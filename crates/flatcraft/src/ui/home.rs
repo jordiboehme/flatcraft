@@ -166,6 +166,8 @@ fn page(ui: &mut Ui, app: &mut FlatCraftApp, t: &Tokens, width: f32, actions: &m
     );
     ui.add_space(metrics::SPACE_24);
 
+    super::recipes::section(ui, app, t, actions);
+
     let mut missing = Vec::new();
     if !app.ui.home.recovered.is_empty() {
         let resp = heading(ui, t, RECOVERED);
@@ -184,7 +186,7 @@ fn page(ui: &mut Ui, app: &mut FlatCraftApp, t: &Tokens, width: f32, actions: &m
 }
 
 /// A section heading: small, dim capitals.
-fn heading(ui: &mut Ui, t: &Tokens, text: &str) -> egui::Response {
+pub(super) fn heading(ui: &mut Ui, t: &Tokens, text: &str) -> egui::Response {
     let resp = ui.label(
         RichText::new(text.to_uppercase())
             .font(metrics::caption())
@@ -276,7 +278,7 @@ pub const SHOWN_RECENT: usize = 8;
 /// The height of a recent row.
 pub const ROW_HEIGHT: f32 = 60.0;
 /// The side of the picture box in a recent row.
-const THUMB_BOX: f32 = 44.0;
+pub(super) const THUMB_BOX: f32 = 44.0;
 
 /// Draws the picture of a project file (a PNG), on a worker thread.
 pub type Thumbnailer = std::sync::Arc<
@@ -577,7 +579,7 @@ fn start_worker(app: &mut FlatCraftApp, ctx: &egui::Context, missing: Vec<Wanted
     });
 }
 
-/// "2 hours ago": the time between `then` and `now` (seconds since 1970)
+/// "2 hours ago", "just now", "yesterday": the time between `then` and `now` (seconds since 1970)
 /// in plain words. Empty when `then` is unknown (0).
 pub fn ago(now: u64, then: u64) -> String {
     if then == 0 {
@@ -592,14 +594,25 @@ pub fn ago(now: u64, then: u64) -> String {
         }
     };
     match s {
-        0..60 => "Just now".into(),
+        0..60 => "just now".into(),
         60..3600 => n(s / 60, "minute", "minutes"),
         3600..86_400 => n(s / 3600, "hour", "hours"),
-        86_400..172_800 => "Yesterday".into(),
+        86_400..172_800 => "yesterday".into(),
         172_800..1_209_600 => n(s / 86_400, "day", "days"),
         1_209_600..5_184_000 => n(s / 604_800, "week", "weeks"),
         5_184_000..31_536_000 => n(s / 2_592_000, "month", "months"),
-        _ => "Over a year ago".into(),
+        _ => "over a year ago".into(),
+    }
+}
+
+/// `ago` with the first letter upper case, for places where the text stands
+/// alone ("Just now", "Yesterday").
+pub fn ago_title(now: u64, then: u64) -> String {
+    let when = ago(now, then);
+    let mut chars = when.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
     }
 }
 
@@ -872,7 +885,7 @@ fn recent_row(
                 actions.push(Action::ShowOpen(doc, w));
             }
         } else {
-            let when = ago(now, row.opened);
+            let when = ago_title(now, row.opened);
             let ws = row.workspace;
             let when_g = painter.layout_no_wrap(when.clone(), metrics::secondary(), t.text_dim);
             let ws_g =
@@ -935,7 +948,7 @@ fn recent_row(
 
 /// The picture of a row on its tile, fitted in its box; a plain icon
 /// while there is none (a broken link icon when the file is `gone`).
-fn picture(
+pub(super) fn picture(
     ui: &Ui,
     painter: &egui::Painter,
     t: &Tokens,
@@ -1039,10 +1052,10 @@ pub fn recovered_gone(name: &str) -> String {
 /// "Recovered 12 minutes ago": the second line of a recovered row.
 pub fn recovered_line(now: u64, saved: u64) -> String {
     let when = ago(now, saved);
-    let mut chars = when.chars();
-    match chars.next() {
-        Some(first) => format!("{RECOVERED} {}{}", first.to_lowercase(), chars.as_str()),
-        None => RECOVERED.to_string(),
+    if when.is_empty() {
+        RECOVERED.to_string()
+    } else {
+        format!("{RECOVERED} {when}")
     }
 }
 
@@ -1196,7 +1209,12 @@ pub fn discard_dialog(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut
 }
 
 /// One line of text cut with "…" at `width`.
-fn trunc(text: &str, font: egui::FontId, colour: Color32, width: f32) -> egui::text::LayoutJob {
+pub(super) fn trunc(
+    text: &str,
+    font: egui::FontId,
+    colour: Color32,
+    width: f32,
+) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, colour);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width);
     job
@@ -1413,16 +1431,20 @@ mod tests {
     fn times_read_in_plain_words() {
         let now = 1_000_000_000;
         assert_eq!(ago(now, 0), "");
-        assert_eq!(ago(now, now - 5), "Just now");
+        assert_eq!(ago(now, now - 5), "just now");
         assert_eq!(ago(now, now - 60), "1 minute ago");
         assert_eq!(ago(now, now - 7200), "2 hours ago");
-        assert_eq!(ago(now, now - 90_000), "Yesterday");
+        assert_eq!(ago(now, now - 90_000), "yesterday");
         assert_eq!(ago(now, now - 3 * 86_400), "3 days ago");
         assert_eq!(ago(now, now - 15 * 86_400), "2 weeks ago");
         assert_eq!(ago(now, now - 90 * 86_400), "3 months ago");
-        assert_eq!(ago(now, now - 400 * 86_400), "Over a year ago");
-        // A clock that went back is "Just now", not a panic.
-        assert_eq!(ago(now, now + 50), "Just now");
+        assert_eq!(ago(now, now - 400 * 86_400), "over a year ago");
+        // A clock that went back is "just now", not a panic.
+        assert_eq!(ago(now, now + 50), "just now");
+        assert_eq!(ago_title(now, now - 5), "Just now");
+        assert_eq!(ago_title(now, now - 90_000), "Yesterday");
+        assert_eq!(ago_title(now, now - 7200), "2 hours ago");
+        assert_eq!(ago_title(now, 0), "");
         assert_eq!(recovered_line(now, now - 5), "Recovered just now");
         assert_eq!(recovered_line(now, now - 120), "Recovered 2 minutes ago");
         assert_eq!(recovered_line(now, 0), "Recovered");

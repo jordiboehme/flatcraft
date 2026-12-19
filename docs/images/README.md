@@ -70,10 +70,10 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
 - Every shot's session lists plotters through an empty fake USB bus (`common::session`), never the
   real ports. The Machines shot puts one fake Cameo 2 on its bus (`common::session_on`) and lets
   the window poll it on the frame thread, so the panel shows a Cameo 2 on USB as connected.
-- The Machines and start check shots turn on the Developer switch in their own temp config and use
-  the test machine, its steps held at 42 % until the shot is done (`tests/common/held.rs`). They add a
-  Cameo 2 (not connected) and a Cricut export machine; File Output asks where to save, so no temp
-  folder shows.
+  Every shot sets the Machines panel to folded (a slim rail beside the Cut panel), so the crops keep
+  their framing; the Machines shot opens it, and it docks between the canvas and the Cut panel.
+- The Machines shot also adds a Cricut export machine (`tests/common/held.rs`); File Output asks
+  where to save, so no temp folder shows.
 
 ## The shots
 
@@ -84,10 +84,11 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
 | `simulation.png` | Cut with the simulation open on File Output: "Your plotter: Not graded", the grade with FlatCraft's correction, the numbers and the three cut orders |
 | `home.png` | Home with the samples |
 | `cut-dark.png` | Cut in the Dark theme |
-| `machines.png` | The Machines panel over Cut: a Cameo 2 on USB, connected, File Output, which asks where to save each file, and a Cricut export machine, all with nothing to do |
+| `machines.png` | The Machines panel docked beside the Cut panel in Cut: a Cameo 2 on USB, connected, File Output, which asks where to save each file, and a Cricut export machine, all with nothing to do |
 | `materials-list.png` | The Materials window over Prepare, its list on copy paper: your setting and the suggestion in the list, the details on the right |
 | `materials-graph.png` | The Materials window's graph on ORACAL 651 (EU): the shaded areas of the types and the product's rated cuts as marks |
 | `rating.png` | "How did it go?" over Cut after a job of permanent vinyl and a force ladder of copy paper: both questions answered, four squares rated |
+| `journal.png` | The Journal window with seven jobs over several months (Cameo 2 and File Output; felt, vinyl and cardstock; ratings and notes), the recipe "Felt coasters, the good ones" at the top and picked, so the detail area shows its settings per step, its rating, its note and "Make it again". The detail area is scrolled down just far enough that the note shows whole, with "Show the file" and "Open the file" at its top. The jobs come through the journal's reader, and the recipe points at a made-up path under Projects and the Journal's file check says it is there, so its buttons are live and no temp path shows, and the wall clock stands on 18 Dec 2026, so the dates read the same on every run (the Journal shows times in the local time zone) |
 
 To add a shot, add a function to `readme_shots.rs`, call it from `readme_shots()` and add it to the
 README and to this table.
@@ -100,7 +101,8 @@ README and to this table.
 | Slot | What it shows |
 |---|---|
 | `hero` | Prepare with the gift tags and the traced rocket in its 3 mm outline |
-| `machines` | The Machines panel, as `machines.png` |
+| `machines` | The Machines panel docked beside the Cut panel, as `machines.png` |
+| `journal` | The Journal window, as `journal.png` |
 | `trace` | The Trace dialog on the rocket with its preview |
 | `weeding` | The iron-on shirt sample in Cut with a weed box and weed lines |
 | `materials` | An 800 x 500 point crop of the Materials window from its top left corner, rendered at 2x (1600 x 1000 pixels): the filters and the list sorted by Your setting, copy paper picked with its setting in the first row |

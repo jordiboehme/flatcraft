@@ -56,12 +56,14 @@ fn machine(s: &Session, name: &str) -> Machine {
 fn frozen(s: &Session, only: Option<&[u64]>) -> FrozenJob {
     let only: Option<BTreeSet<ObjectId>> =
         only.map(|ids| ids.iter().map(|i| ObjectId(*i)).collect());
+    let m = machine(s, "File Output");
+    let knife = flatcraft_engine::commands::knife_for(&s.profiles, &m.profile_id);
     freeze(
         s,
         s.doc().id(),
-        &machine(s, "File Output"),
+        &m,
         None,
-        only.as_ref(),
+        only.as_ref().map(|ids| (ids, knife)),
     )
     .unwrap_or_else(|e| panic!("freeze failed: {e}"))
 }
@@ -144,6 +146,36 @@ fn each_step_cuts_only_its_objects() {
     };
     assert_eq!(ids(&listing("tags-1-Step_1.")), BTreeSet::from([a]));
     assert_eq!(ids(&listing("tags-2-Step_2.")), BTreeSet::from([b]));
+}
+
+#[test]
+fn each_step_gets_a_start_marker_and_the_job_one_end() {
+    use flatcraft_engine::jobs::log::{LogRow, MarkerEdge, MarkerEnd};
+    let d = dirs();
+    let mut s = session(&d);
+    place(&mut s, "a", SQUARE, 10.0, 10.0);
+    let b = place(&mut s, "b", SQUARE, 60.0, 10.0);
+    let two = add_step(&mut s, "blade");
+    set_step(&mut s, &[b], two);
+    let reply = run(&mut s, "job.send", json!({ "name": "tags" }));
+    assert_eq!(reply["state"], "done", "{reply}");
+    let markers: Vec<(MarkerEdge, Option<(usize, usize)>)> = s.jobs.with_log(|l| {
+        l.rows()
+            .filter_map(|(_, r)| match r {
+                LogRow::Marker(m) => Some((m.edge, m.step)),
+                LogRow::Bytes { .. } => None,
+            })
+            .collect()
+    });
+    // The end names the step the job ended in.
+    assert_eq!(
+        markers,
+        [
+            (MarkerEdge::Start, Some((1, 2))),
+            (MarkerEdge::Start, Some((2, 2))),
+            (MarkerEdge::End(MarkerEnd::Done), Some((2, 2))),
+        ]
+    );
 }
 
 #[test]

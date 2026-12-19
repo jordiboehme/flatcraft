@@ -1,0 +1,24 @@
+{
+  "description": "The link carries only 16 bytes per write and the preset asks for 64: the smaller limit wins, so the Jinka page golden goes out in 16-byte writes.",
+  "max_write": 16,
+  "pacing": {
+    "max_write": 64,
+    "pause_ms": 0
+  },
+  "job": "IN;PU700,1300;PD1900,1300;PD1900,1900;PD701,1900;PD700,1300;PU2300,700;PD3500,700;PU0,0;PG;\r\n",
+  "plotter": [],
+  "writes": [
+    "IN;PU700,1300;PD",
+    "1900,1300;PD1900",
+    ",1900;PD701,1900",
+    ";PD700,1300;PU23",
+    "00,700;PD3500,70",
+    "0;PU0,0;PG;\r\n"
+  ],
+  "waited_ms": 0,
+  "result": "done",
+  "bytes_out": 93,
+  "needs_reset": false,
+  "end_confirmed": false,
+  "mark": "none"
+}

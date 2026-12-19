@@ -114,6 +114,37 @@ fn hovering_a_toast_pauses_it() {
     assert!(r.titles().is_empty());
 }
 
+/// a notice raised while Materials or Manage machines stands over
+/// the notices cannot be clicked there, so its clock stands until the
+/// dialog closes; then it gets its whole lifetime.
+#[test]
+fn notices_behind_materials_or_manage_machines_wait_for_the_dialog() {
+    for materials in [true, false] {
+        let mut r = rig(false);
+        let ctx = r.h.ctx.clone();
+        let open = if materials {
+            Action::OpenMaterials { select: None }
+        } else {
+            Action::ManageMachines
+        };
+        app_mut(&mut r.h).apply(&ctx, vec![open]);
+        r.h.run_plan();
+        r.show(Toast::info("Saved"));
+        r.later(Duration::from_secs(30));
+        assert_eq!(r.titles(), ["Saved"], "materials {materials}");
+        {
+            let ui = &mut app_mut(&mut r.h).ui;
+            ui.materials.open = false;
+            ui.manage.open = false;
+        }
+        r.h.run_plan();
+        r.later(LIFETIME - Duration::from_millis(100));
+        assert_eq!(r.titles(), ["Saved"], "materials {materials}");
+        r.later(Duration::from_millis(100));
+        assert!(r.titles().is_empty(), "materials {materials}");
+    }
+}
+
 #[test]
 fn a_click_on_a_toast_with_a_file_shows_the_file() {
     let mut r = rig(false);
@@ -169,6 +200,15 @@ fn the_newest_toast_is_at_the_bottom() {
     let third = r.h.get_by_label("third").rect();
     let window = r.h.ctx.content_rect();
     assert!(third.right() > window.center().x && third.bottom() > window.center().y);
+    // Left of Home's Machines rail: no notice covers it.
+    let rail = app(&r.h).ui.machines.rail.expect("the Machines rail");
+    for t in ["first", "second", "third"] {
+        let card = r.h.get_by_label(t).rect();
+        assert!(
+            card.right() <= rail.left(),
+            "{t} at {card:?} covers {rail:?}"
+        );
+    }
 }
 
 #[test]
@@ -491,6 +531,7 @@ fn notices_keep_the_banner_free() {
         pills: None,
         bar: None,
         banner: Some(banner),
+        debug: None,
     };
     let input = || egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -508,6 +549,7 @@ fn notices_keep_the_banner_free() {
                 Instant::now(),
                 true,
                 Some(place),
+                0.0,
             );
         });
         // Nothing renders here: the font atlas is not uploaded.
@@ -588,4 +630,135 @@ fn a_material_change_with_overrides_says_so_with_undo() {
     h.run_plan();
     let force = s.lock().unwrap().doc().document.job.primary().force;
     assert_eq!(force, Some(20));
+}
+
+fn rate_action() -> flatcraft::ui::toasts::ToastAction {
+    flatcraft::ui::toasts::ToastAction::Rate {
+        entry: "e".into(),
+        step: Some(0),
+    }
+}
+
+/// A rating note stays until it is answered or closed.
+#[test]
+fn a_rate_toast_has_no_lifetime() {
+    let t = Toast::success("Sent.").with_action(rate_action());
+    assert_eq!(t.lifetime(), None);
+}
+
+/// The thanks note with Change... fades like any success notice.
+#[test]
+fn a_change_rating_toast_keeps_its_lifetime() {
+    use flatcraft::ui::outcome::THANKS;
+    use flatcraft::ui::toasts::ToastAction;
+    let t = Toast::success(THANKS).with_action(ToastAction::ChangeRating { entry: "e".into() });
+    assert_eq!(t.lifetime(), Toast::success(THANKS).lifetime());
+    assert!(t.lifetime().is_some());
+}
+
+/// A restarted toast counts its lifetime from then, without the time the
+/// pointer rested on it before.
+#[test]
+fn a_restarted_toast_counts_from_then() {
+    let t0 = Instant::now();
+    let mut t = Toast::success("Thanks");
+    t.created = Some(t0);
+    t.set_hovered(true, t0 + Duration::from_secs(1));
+    t.restart(t0 + Duration::from_secs(60));
+    assert_eq!(t.age(t0 + Duration::from_secs(62)), Duration::from_secs(2));
+    assert!(t.expired(t0 + Duration::from_secs(60) + LIFETIME));
+}
+
+/// A rating note that shows up while a dialog is open (About here; the
+/// Stop question and the rest the same) never sits over it: the dialog stays on top and keeps its clicks.
+#[test]
+fn a_rating_note_never_sits_over_a_dialog() {
+    let mut r = rig(false);
+    // A cut nobody rated yet, for the note to ask about.
+    let entry = {
+        let s = app(&r.h).session.clone();
+        import_square(&s);
+        let mut g = s.lock().unwrap();
+        g.execute(
+            "job.send",
+            serde_json::json!({}),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+        g.cut_log().entries.last().unwrap().id.clone()
+    };
+    app_mut(&mut r.h).ui.about.open = true;
+    r.h.run_plan();
+    r.show(
+        Toast::success("Sent.").with_action(flatcraft::ui::toasts::ToastAction::Rate {
+            entry,
+            step: Some(0),
+        }),
+    );
+    r.h.run_plan();
+    assert!(
+        app(&r.h).ui.toasts[0].action.is_some(),
+        "the note still asks"
+    );
+    let layer = flatcraft::ui::toasts::layer();
+    assert!(
+        !r.h.ctx.memory(|m| m.is_above_modal_layer(layer)),
+        "the note sits over the dialog"
+    );
+    // Once the dialog is gone, the note takes clicks again.
+    app_mut(&mut r.h).ui.about.open = false;
+    r.h.run_plan();
+    assert!(r.h.ctx.memory(|m| m.allows_interaction(layer)));
+}
+
+/// The rating note asks its question, and its four buttons sit in one row
+/// under the text, in its column like every toast button: More... never wraps
+/// alone.
+#[test]
+fn the_rating_note_asks_and_keeps_its_buttons_in_one_row() {
+    use flatcraft::ui::outcome;
+    let mut r = rig(false);
+    // A cut nobody rated yet, for the note to ask about.
+    let entry = {
+        let s = app(&r.h).session.clone();
+        import_square(&s);
+        let mut g = s.lock().unwrap();
+        g.execute(
+            "job.send",
+            serde_json::json!({}),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+        g.cut_log().entries.last().unwrap().id.clone()
+    };
+    r.show(
+        Toast::success("Sent. \"The best way to predict the future is to invent it.\" - Alan Kay")
+            .with_action(flatcraft::ui::toasts::ToastAction::Rate {
+                entry,
+                step: Some(0),
+            }),
+    );
+    let tops: Vec<f32> = [
+        outcome::TOO_SHALLOW,
+        outcome::WORKED,
+        outcome::TOO_DEEP,
+        outcome::MORE_TAP,
+    ]
+    .iter()
+    .map(|l| r.h.get_by_role_and_label(Role::Button, l).rect().top())
+    .collect();
+    assert!(
+        tops.iter().all(|t| (t - tops[0]).abs() < 0.5),
+        "one row: {tops:?}"
+    );
+    let question = r.h.get_by_label(outcome::TITLE).rect();
+    assert!(tops[0] > question.bottom() - 0.5, "{question:?} {tops:?}");
+    // The row starts in the text column, like every other toast button.
+    let first =
+        r.h.get_by_role_and_label(Role::Button, outcome::TOO_SHALLOW)
+            .rect();
+    assert!(
+        (first.left() - question.left()).abs() < 0.5,
+        "{first:?} under {question:?}"
+    );
 }

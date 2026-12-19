@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use toml::{Table, Value};
 
 use crate::presets;
-use crate::profile::{PlotterProfile, TransportSpec, imitated, simulator_id};
+use crate::profile::{PlotterProfile, Protocol, TransportSpec, imitated, simulator_id};
 
 const PLOTTER_REPLACE_KEYS: &[&str] = &[
     "protocol",
@@ -293,9 +293,25 @@ fn no_simulator_transport(p: &PlotterProfile) -> Result<(), ProfileError> {
     Ok(())
 }
 
-/// Plotter-language values a GPGL machine must have (own or inherited).
+/// Why an HPGL preset over USB is refused: its ids are not one of
+/// [`HPGL_PRINTER_IDS`](crate::link::HPGL_PRINTER_IDS).
+pub const HPGL_USB_IDS_ONLY: &str = "HPGL goes over USB only to the printer-class cutters FlatCraft knows (0483:5750 and 7447:5419). Set the transport to File, or start from one of those presets.";
+
+/// Refuses an HPGL preset over USB unless its ids are those of a
+/// printer-class cutter FlatCraft knows (hpgl.md section 10). This is the
+/// only preset-level USB refusal of HPGL.
+fn hpgl_usb_ids_only(p: &PlotterProfile) -> Result<(), ProfileError> {
+    if let (Protocol::Hpgl { .. }, TransportSpec::Usb { vid, pid }) = (&p.protocol, &p.transport)
+        && !crate::link::HPGL_PRINTER_IDS.contains(&(*vid, *pid))
+    {
+        return Err(invalid(&p.id, HPGL_USB_IDS_ONLY.into()));
+    }
+    Ok(())
+}
+
+/// Plotter-language values a GPGL or HPGL machine must have (own or inherited).
 /// Export machines may leave them out.
-const GPGL_REQUIRED_KEYS: &[&str] = &[
+const PLOTTER_LANGUAGE_KEYS: &[&str] = &[
     "units_per_mm",
     "axis",
     "scale_x",
@@ -309,16 +325,16 @@ const GPGL_REQUIRED_KEYS: &[&str] = &[
     "flatten_tolerance_mm",
 ];
 
-fn require_gpgl_keys(id: &str, t: &Table) -> Result<(), ProfileError> {
-    let is_gpgl = t
+fn require_plotter_language_keys(id: &str, t: &Table) -> Result<(), ProfileError> {
+    let is_plotter = t
         .get("protocol")
         .and_then(Value::as_table)
-        .is_some_and(|p| p.contains_key("Gpgl"));
-    if is_gpgl && let Some(k) = GPGL_REQUIRED_KEYS.iter().find(|k| !t.contains_key(**k)) {
+        .is_some_and(|p| p.contains_key("Gpgl") || p.contains_key("Hpgl"));
+    if is_plotter && let Some(k) = PLOTTER_LANGUAGE_KEYS.iter().find(|k| !t.contains_key(**k)) {
         return Err(invalid(
             id,
             format!(
-                "a GPGL machine needs '{k}' (set it here or inherit it from a preset that has it)"
+                "a GPGL or HPGL machine needs '{k}' (set it here or inherit it from a preset that has it)"
             ),
         ));
     }
@@ -723,6 +739,18 @@ impl ProfileStore {
         if self.map(kind).get(&id).is_some_and(|e| e.system) {
             return Err(ProfileError::ShadowsSystem { id });
         }
+        // `protocol` is replaced whole on inheritance, so a file's own value is complete:
+        // one this version cannot read (an unknown protocol) skips the file here, with a
+        // diagnostic, instead of failing later on every use.
+        if kind == Kind::Plotter
+            && let Some(p) = table.get("protocol")
+            && let Err(e) = p.clone().try_into::<Protocol>()
+        {
+            return Err(invalid(
+                &id,
+                format!("this version cannot read its protocol: {e}"),
+            ));
+        }
         if let Some(first) = seen.get(&id) {
             return Err(ProfileError::Invalid {
                 id,
@@ -971,7 +999,7 @@ impl ProfileStore {
             };
         }
         if kind == Kind::Plotter {
-            require_gpgl_keys(id, &table)?;
+            require_plotter_language_keys(id, &table)?;
             // `tested` is never read from a user file: it is the value of the shipped preset
             // at the root of the inheritance chain, false when there is none.
             let tested = self.shipped_tested(id, &table);
@@ -1005,6 +1033,9 @@ impl ProfileStore {
         }
         let p: PlotterProfile = self.resolve(Kind::Plotter, id)?;
         validate_media(id, &p)?;
+        // The ids first: a cutter FlatCraft cannot drive is the more basic
+        // refusal than a value of its preset.
+        hpgl_usb_ids_only(&p)?;
         p.validate_values().map_err(|reason| invalid(id, reason))?;
         no_simulator_transport(&p)?;
         self.resolved().plotters.insert(id.to_string(), p.clone());

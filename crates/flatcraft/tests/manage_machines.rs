@@ -125,7 +125,7 @@ fn shown(h: &AppHarness) -> bool {
 
 /// Opens Manage machines from the Machines panel's footer.
 fn open_from_panel(h: &mut AppHarness) {
-    if !app(h).ui.machines.open {
+    if !app(h).machines_open() {
         let label = machines_panel::indicator_label(&app(h).ui.machines.counts());
         h.get_by_role_and_label(Role::Button, &label).click();
         h.run_plan();
@@ -637,7 +637,7 @@ fn the_developer_switch_reveals_the_test_machine_kind() {
     assert!(s.lock().unwrap().prefs.developer);
     assert!(flatcraft_engine::prefs::Preferences::load(dir.path()).developer);
     // The Developer group offers the test machine.
-    app_mut(&mut h).ui.machines.open = false;
+    app_mut(&mut h).set_machines_open(false);
     h.run_plan();
     open_from_panel(&mut h);
     open_add_menu(&mut h);
@@ -847,7 +847,12 @@ fn logged_cut(id: &MachineId, date: &str) -> flatcraft_engine::cutlog::CutEntry 
         blade_depth: None,
         cut_intent: None,
         blade_cut_m: None,
+        unsaved_changes: false,
+        language: flatcraft_engine::cutlog::CutLanguage::Gpgl,
+        hpgl_speed: None,
         rating: None,
+        recipe: None,
+        notes: Vec::new(),
     }
 }
 
@@ -972,4 +977,289 @@ fn export_machines_have_no_blade_row() {
     assert!(h.query_by_label("Ratchet blade").is_none());
     assert!(h.query_by_label(manage::NEW_BLADE).is_none());
     assert!(h.query_by_label(manage::NO_NEW_BLADE).is_none());
+}
+
+/// The HPGL File Output presets sit in one submenu of the File group, so
+/// the menu stays short.
+#[test]
+fn add_machine_offers_hpgl_forms_in_one_submenu() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = window(&dir, &s);
+    no_tooltip_delay(&mut h);
+    open_from_panel(&mut h);
+    open_add_menu(&mut h);
+    h.get_by_label(manage::FILE);
+    h.get_by_role_and_label(Role::Button, "File Output (GPGL Cameo 2)");
+    assert!(
+        h.query_by_role_and_label(Role::Button, "File Output (HPGL)")
+            .is_none()
+    );
+    // The submenu opens on hover; its caption carries the card.
+    h.get_by_label(manage::HPGL_MENU).hover();
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label(manage::HPGL_FORM_CAPTION).hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(manage::HPGL_MENU_CARD)
+            .next()
+            .is_some(),
+        "the submenu has its card"
+    );
+    for name in [
+        "File Output (HPGL)",
+        "File Output (HPGL, one command per line)",
+    ] {
+        h.get_by_role_and_label(Role::Button, name);
+    }
+    let before = stored(&dir).len();
+    h.get_by_role_and_label(Role::Button, "File Output (HPGL with pen select)")
+        .click();
+    h.run_plan();
+    let s = s.lock().unwrap();
+    let list = &s.machines.list;
+    assert_eq!(list.len(), before + 1);
+    let added = list.last().unwrap();
+    assert_eq!(added.profile_id, "file-output-hpgl-pen-select");
+    assert_eq!(added.name, "File Output (HPGL with pen select)");
+    let profile = s.profiles.plotter(&added.profile_id).unwrap();
+    assert_eq!(
+        flatcraft_engine::machines::kind(&profile),
+        flatcraft_engine::machines::MachineKind::File
+    );
+}
+
+/// A File Output machine changes its format in Manage machines: its
+/// preset changes, its folder, id and name stay, and the active document
+/// plans for the new format at once.
+#[test]
+fn the_format_of_file_output_switches_to_hpgl_and_keeps_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    let id = file_machine(&s);
+    let out = dir.path().join("output");
+    let before = stored_one(&dir, &id);
+    assert_eq!(before.saving(), SaveTo::Remember(Some(out.clone())));
+    let mut h = window(&dir, &s);
+    no_tooltip_delay(&mut h);
+    open_from_panel(&mut h);
+    pick(&mut h, "File Output");
+    let combo = h.get_by_role_and_label(Role::ComboBox, manage::FORMAT);
+    combo.hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(manage::FORMAT_CARD)
+            .next()
+            .is_some(),
+        "the Format row has its card"
+    );
+    h.get_by_role_and_label(Role::ComboBox, manage::FORMAT)
+        .click();
+    h.run_plan();
+    // Only File presets: no USB plotter, export or test machine.
+    assert!(
+        h.query_by_label("Cricut Design Space (SVG)").is_none(),
+        "no export preset among the formats"
+    );
+    h.get_by_label("File Output (HPGL, one command per line)")
+        .click();
+    h.run_plan();
+    let after = stored_one(&dir, &id);
+    assert_eq!(after.profile_id, "file-output-hpgl-lines");
+    assert_eq!(after.saving(), SaveTo::Remember(Some(out.clone())));
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.name, before.name);
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.plotter_id,
+        "file-output-hpgl-lines",
+        "the active document plans for the new format"
+    );
+    drop(h);
+    let job = send(&s, &id);
+    let start = Instant::now();
+    while self::job(&s, job).state != JobState::Done {
+        assert!(start.elapsed() < Duration::from_secs(10), "the send ends");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let plt: Vec<PathBuf> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "plt"))
+        .collect();
+    assert_eq!(plt.len(), 1, "one .plt in the folder: {plt:?}");
+    let bytes = std::fs::read(&plt[0]).unwrap();
+    assert!(
+        bytes.starts_with(b"IN;"),
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+}
+
+/// Picks `format` in the Format row of the File Output machine, in
+/// Manage machines.
+fn switch_format(dir: &tempfile::TempDir, s: &SharedSession, format: &str) {
+    let mut h = window(dir, s);
+    open_from_panel(&mut h);
+    pick(&mut h, "File Output");
+    h.get_by_role_and_label(Role::ComboBox, manage::FORMAT)
+        .click();
+    h.run_plan();
+    h.get_by_label(format).click();
+    h.run_plan();
+}
+
+/// Waits until the job `id` is done.
+fn wait_done(s: &SharedSession, id: JobId) {
+    let start = Instant::now();
+    while self::job(s, id).state != JobState::Done {
+        assert!(start.elapsed() < Duration::from_secs(10), "the send ends");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The `.plt` files in `out`.
+fn plt_files(out: &std::path::Path) -> Vec<PathBuf> {
+    std::fs::read_dir(out)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "plt"))
+        .collect()
+}
+
+/// Ruling: a Format switch moves every open document on the
+/// old preset, not only the active one, and new documents start on the
+/// new one (the window stores it as the default plotter).
+#[test]
+fn a_format_switch_moves_every_open_document_and_new_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "document.new", json!({}));
+    import_square(&s);
+    assert_eq!(s.lock().unwrap().active, 1);
+    switch_format(&dir, &s, "File Output (HPGL, one command per line)");
+    let config = {
+        let g = s.lock().unwrap();
+        for d in &g.docs {
+            assert_eq!(d.document.job.plotter_id, "file-output-hpgl-lines");
+        }
+        assert_eq!(g.prefs.default_plotter, "file-output-hpgl-lines");
+        g.config_dir.clone()
+    };
+    assert_eq!(
+        flatcraft_engine::prefs::Preferences::load(&config).default_plotter,
+        "file-output-hpgl-lines",
+        "the default is stored"
+    );
+    run(&s, "document.new", json!({}));
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.plotter_id,
+        "file-output-hpgl-lines",
+        "a new document starts on the new format"
+    );
+}
+
+/// A File Output machine on a user preset derived from File Output
+/// switches its Format: the active document on that preset follows, as
+/// before; other tabs and the default plotter keep the user preset.
+#[test]
+fn a_format_switch_from_a_user_preset_moves_only_the_active_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("mine.toml"),
+        "id = \"mine\"\nname = \"Mine\"\ninherits = \"file-output-gpgl-cameo2\"\n",
+    )
+    .unwrap();
+    let s = session(&dir);
+    common::file_output_format(&s, "mine");
+    run(&s, "job.set_plotter", json!({ "id": "mine" }));
+    run(&s, "document.new", json!({}));
+    run(&s, "job.set_plotter", json!({ "id": "mine" }));
+    switch_format(&dir, &s, "File Output (HPGL, one command per line)");
+    let g = s.lock().unwrap();
+    assert_eq!(g.docs[1].document.job.plotter_id, "file-output-hpgl-lines");
+    assert_eq!(g.docs[0].document.job.plotter_id, "mine");
+    assert_eq!(g.prefs.default_plotter, "file-output-gpgl-cameo2");
+}
+
+/// Ruling: a document still on the old File Output preset
+/// (an older project) writes the machine's format through the window's
+/// Send, also with the machine picked in the Cut bar, and the Cut bar
+/// shows that machine and the preset it writes with.
+#[test]
+fn an_old_preset_document_sends_the_machines_format_from_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = file_machine(&s);
+    {
+        let mut g = s.lock().unwrap();
+        let dir = g.config_dir.clone();
+        let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
+            m.list[0].profile_id = "file-output-hpgl".into();
+        });
+        written.unwrap();
+        g.machines = fresh;
+    }
+    let (doc_id, choice) = {
+        let g = s.lock().unwrap();
+        let gpgl = g.profiles.plotter("file-output-gpgl-cameo2").unwrap();
+        assert_eq!(g.doc().document.job.plotter_id, gpgl.id);
+        let choice = flatcraft::ui::cut_bar::MachineChoice::of(
+            &g,
+            Some(&id),
+            "file-output-gpgl-cameo2",
+            Some(&gpgl),
+        );
+        (g.doc().id(), choice)
+    };
+    assert_eq!(choice.machine.map(|m| m.id), Some(id.clone()));
+    assert_eq!(
+        choice.cut_plotter.map(|p| p.id).as_deref(),
+        Some("file-output-hpgl"),
+        "the Cut bar shows the preset the file is written with"
+    );
+    let job = flatcraft_engine::unlocked::queue_window_send(
+        &s,
+        doc_id,
+        "file-output-gpgl-cameo2",
+        Some(id.0.as_str()),
+        None,
+    )
+    .unwrap();
+    wait_done(&s, job);
+    let plt = plt_files(&dir.path().join("output"));
+    assert_eq!(plt.len(), 1, "one .plt in the folder: {plt:?}");
+    assert!(std::fs::read(&plt[0]).unwrap().starts_with(b"IN;"));
+}
+
+/// Only a File Output machine has a Format row: an export machine has
+/// none.
+#[test]
+fn only_file_machines_have_a_format_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    add_machine(
+        &s,
+        "cricut-design-space-svg",
+        "Cricut Design Space (SVG)",
+        SaveTo::Remember(None),
+    );
+    let mut h = window(&dir, &s);
+    open_from_panel(&mut h);
+    pick(&mut h, "File Output");
+    h.get_by_role_and_label(Role::ComboBox, manage::FORMAT);
+    pick(&mut h, "Cricut Design Space (SVG)");
+    assert!(h.query_by_label(manage::FORMAT).is_none());
 }

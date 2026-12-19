@@ -1,0 +1,33 @@
+# Provisional: from the research (docs/protocol/research/hpgl.md), not cut on hardware.
+# X is the media feed on Vevor cutters (swap_xy, hpgl.md section 2).
+# No speed by default: the panel rules. A speed must lie in vs_range (20 to 400 mm/s).
+id = "vevor-eh-720ts"
+name = "Vevor EH-720TS"
+vendor = "Vevor"
+model = "EH-720TS"
+protocol = { Hpgl = { variant = "LinePerCommandPadded", swap_xy = true, vs_range = [20, 400] } }
+transport = { Usb = { vid = 0x0483, pid = 0x5750 } }
+tested = false
+units_per_mm = 40.0
+scale_x = 1.0
+scale_y = 1.0
+knife_compensation = { Host = { offset_mm = 0.25, pivot_threshold_deg = 0.0 } }
+# Closed shapes are cut counter-clockwise, as seen on the canvas.
+ring_direction = "ccw"
+blade_offset_mm = 0.25
+speed_range = [1, 10]
+force_range = [1, 33]
+passes_range = [1, 20]
+flatten_tolerance_mm = 0.01
+media = [
+  { id = "roll", name = "Roll", kind = "Roll", width_mm = 720.0, height_mm = 5000.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 720.0, height_mm = 5000.0 } },
+]
+
+[axis]
+mirror_x = false
+mirror_y = false
+
+[capabilities]
+track_enhancing = false
+registration_marks = false
+auto_blade = false

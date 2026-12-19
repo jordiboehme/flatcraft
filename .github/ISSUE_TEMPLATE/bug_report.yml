@@ -18,6 +18,11 @@ body:
     attributes:
       label: Steps to reproduce
       description: The steps, and the design file if you can share it.
+  - type: textarea
+    id: debug_report
+    attributes:
+      label: Debug report
+      description: "In FlatCraft open the Debug panel and press \"Save debug report...\". In Prepare it is Debug in the Panels group of the ribbon. In Cut it is the bug button at the right end of the Cut bar. Drag the zip into this box. It cleans your home folder and the names of your own presets, machines and materials. Serial numbers are left out unless you tick \"Add serial numbers\". Look into it before you attach it."
   - type: input
     id: version
     attributes:
@@ -41,4 +46,4 @@ body:
     id: output
     attributes:
       label: Job files
-      description: If the cut looks wrong, attach the `.gpgl.txt` listing from File Output.
+      description: Or the `.gpgl.txt` listing from File Output.

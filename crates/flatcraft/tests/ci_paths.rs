@@ -141,7 +141,8 @@ fn the_classifier_reads_as_expected() {
         ("CONTRIBUTING.md", "docs"),
         ("release-notes/0.1.0.md", "docs"),
         ("LICENSE", "docs"),
-        ("site/index.html", "docs"),
+        ("site/index.html", "code"),
+        ("site/404.html", "docs"),
     ] {
         assert_eq!(verdict(&rules, path), want, "{path}");
     }
@@ -156,6 +157,7 @@ fn every_file_a_test_reads_runs_the_tests() {
         "DESIGN.md",
         "docs/materials.md",
         "site/assets/css/site.css",
+        "site/index.html",
     ] {
         assert!(
             read.iter().any(|(p, _)| p == must),

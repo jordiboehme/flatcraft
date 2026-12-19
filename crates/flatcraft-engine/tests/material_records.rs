@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use common::{Dirs, dirs, import_svg, run, session};
 use flatcraft_core::test_pattern::Ladder;
-use flatcraft_engine::cutlog::{self, CutEntry};
+use flatcraft_engine::cutlog::{self, CANCELLED_NOT_RATED, CutEntry, JobEnd};
 use flatcraft_engine::machines::{Machine, MachineId, Machines, Remembered, blade_cut_m};
 use flatcraft_engine::materials::{
     self, ADD_NEEDS_MACHINE, AddedResult, Backing, CutValues, HiddenPoint, NOTHING_TO_NARROW,
@@ -373,6 +373,44 @@ fn a_rating_keeps_the_type_of_a_material_that_is_gone_and_refuses_a_job_that_did
     assert!(s.record_rating("nope", &answers, "", false).is_err());
 }
 
+#[test]
+fn a_job_cancelled_on_the_plotter_is_never_rated() {
+    let d = dirs();
+    let mut s = ready(&d);
+    run(&mut s, "job.send", json!({}));
+    let done = newest(&s);
+    // The same cut, done, is rateable: only the cancelled end refuses it.
+    assert_eq!(done.rateable(), Ok(()));
+    assert_eq!(
+        s.cut_log().to_rate(VINYL).map(|e| e.id.clone()),
+        Some(done.id.clone())
+    );
+    let file = d.config.path().join(cutlog::FILE);
+    let mut e: serde_json::Value =
+        serde_json::from_str(std::fs::read_to_string(&file).unwrap().trim()).unwrap();
+    e["end"] = json!({ "state": "cancelled_at_plotter" });
+    std::fs::write(&file, format!("{e}\n")).unwrap();
+    let id = done.id.clone();
+    let cancelled = newest(&s);
+    assert_eq!(cancelled.end, Some(JobEnd::CancelledAtPlotter));
+    assert_eq!(cancelled.rateable(), Err(CANCELLED_NOT_RATED));
+
+    let answers = [answer(0, Through::Yes, Some(Backing::No))];
+    assert_eq!(
+        s.record_rating(&id, &answers, "", false).map(|_| ()),
+        Err(CANCELLED_NOT_RATED.to_string())
+    );
+    assert_eq!(
+        s.record_ladder(&id, 0, &[(12, Some(CutResult::Worked))], ""),
+        Err(CANCELLED_NOT_RATED.to_string())
+    );
+    assert_eq!(newest(&s).rating, None, "nothing was rated");
+    assert!(records(&s).is_empty(), "no result line was written");
+    assert!(s.cut_log().to_rate(VINYL).is_none());
+    // No registry command rates a cut, so an agent cannot rate it either
+    // (`cut_log.rs`, `agents_cannot_write_the_log`).
+}
+
 /// A document holding only a force ladder of copy paper, `ladder`, on File
 /// Output; sent. Returns the entry and the index of the ladder's first run.
 fn cut_a_ladder(s: &mut Session, ladder: Option<Ladder>, narrow: bool) -> (CutEntry, u32) {
@@ -635,6 +673,7 @@ fn add_result_is_refused_for_an_export_machine() {
         new_blade_at: None,
         serial: None,
         needs_reset: false,
+        eject: None,
     });
     let r = AddedResult {
         material: PAPER.into(),
@@ -1444,4 +1483,174 @@ fn a_worked_export_rating_changes_no_setting_and_no_override() {
     );
     let force = s.doc().document.job.primary().force;
     assert_eq!(force, Some(21), "the force set by hand stays");
+}
+
+/// A session on a user HPGL File Output preset that FlatCraft knows as a
+/// Cameo 2 and that sends `VS{vs}` (none for `None`), cutting vinyl.
+fn hpgl_ready(d: &Dirs, vs: Option<u16>) -> Session {
+    let plotters = d.config.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    let speed = vs.map_or_else(String::new, |v| format!(", speed = {v}"));
+    std::fs::write(
+        plotters.join("hp.toml"),
+        format!(
+            "id = \"hp\"\nname = \"HP\"\ninherits = \"file-output-hpgl\"\nmaterial_machine = \"{CAMEO}\"\nprotocol = {{ Hpgl = {{ variant = \"Plain\"{speed} }} }}\n"
+        ),
+    )
+    .unwrap();
+    let profiles = flatcraft_device::ProfileStore::load(d.config.path()).unwrap();
+    let mut machines = Machines::seeded(Some(d.out.path().to_path_buf()));
+    machines.list[0].profile_id = "hp".into();
+    machines.save(d.config.path()).unwrap();
+    let mut s = Session::new(
+        profiles,
+        flatcraft_engine::prefs::Preferences::default(),
+        false,
+        d.config.path().to_path_buf(),
+    );
+    run(&mut s, "job.set_plotter", json!({ "id": "hp" }));
+    import_svg(&mut s, "square", SQUARE);
+    run(&mut s, "job.set_material", json!({ "id": VINYL }));
+    s
+}
+
+/// Ruling X2: an HPGL job never sent its force, and its speed only as the
+/// preset's VS (another unit than the 1-10 scale). A Worked rating keeps
+/// the logged values in its record and leaves the force and speed set by
+/// hand in the document (the passes override goes), but the record is no
+/// "Your setting": the setting is the 1-10 speed and force.
+#[test]
+fn an_hpgl_worked_cut_sets_neither_force_nor_speed() {
+    for vs in [None, Some(20)] {
+        let d = dirs();
+        let mut s = hpgl_ready(&d, vs);
+        run(
+            &mut s,
+            "job.set_overrides",
+            json!({ "speed": 4, "force": 12, "passes": 2 }),
+        );
+        let path = d.out.path().join("hp.flatcraft");
+        run(&mut s, "project.save", json!({ "path": path }));
+        run(&mut s, "job.send", json!({ "name": "hp" }));
+        let e = newest(&s);
+        assert_eq!(e.language, cutlog::CutLanguage::Hpgl);
+        assert_eq!(e.hpgl_speed, vs);
+        let saved = s
+            .record_rating(
+                &e.id,
+                &[answer(0, Through::Yes, Some(Backing::No))],
+                "",
+                false,
+            )
+            .unwrap();
+        assert!(!saved.worked, "an hpgl cut is no setting (vs {vs:?})");
+        // The record keeps what was logged.
+        let r = records(&s);
+        assert_eq!(r.len(), 1);
+        assert_eq!(
+            (r[0].record.cut[0].speed, r[0].record.cut[0].force),
+            (4, 12)
+        );
+        assert_eq!(r[0].record.cut[0].passes, 2);
+        // It is no setting, so it clears no override.
+        let st = s.doc().document.job.primary().clone();
+        assert_eq!(
+            (st.speed, st.force, st.passes),
+            (Some(4), Some(12), Some(2)),
+            "vs {vs:?}"
+        );
+        // No setting from it.
+        let m = s.machines.list[0].id.clone();
+        assert_eq!(
+            s.your_setting(VINYL, &m, None),
+            SettingState::None,
+            "vs {vs:?}"
+        );
+    }
+}
+
+/// A new session on the saved config, with the first machine on `profile`.
+fn reopen_on(d: &Dirs, profile: &str) -> Session {
+    let mut ms = Machines::load(d.config.path());
+    ms.list[0].profile_id = profile.into();
+    ms.save(d.config.path()).unwrap();
+    let profiles = flatcraft_device::ProfileStore::load(d.config.path()).unwrap();
+    Session::new(
+        profiles,
+        flatcraft_engine::prefs::Preferences::default(),
+        false,
+        d.config.path().to_path_buf(),
+    )
+}
+
+/// A GPGL Worked cut is the setting; a later HPGL Worked cut of the same
+/// material, machine and blade, and a later HPGL Too deep one, neither
+/// replace nor end it.
+#[test]
+fn an_hpgl_cut_neither_makes_nor_ends_the_gpgl_setting() {
+    let d = dirs();
+    // The hp preset is written; the machine cuts GPGL first.
+    drop(hpgl_ready(&d, Some(20)));
+    let mut s = reopen_on(&d, "file-output-gpgl-cameo2");
+    run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    import_svg(&mut s, "square", SQUARE);
+    run(&mut s, "job.set_material", json!({ "id": VINYL }));
+    run(
+        &mut s,
+        "job.set_overrides",
+        json!({ "speed": 4, "force": 12, "passes": 1 }),
+    );
+    run(&mut s, "job.send", json!({ "name": "gpgl" }));
+    let e = newest(&s);
+    assert_eq!(e.language, cutlog::CutLanguage::Gpgl);
+    let worked = [answer(0, Through::Yes, Some(Backing::No))];
+    s.record_rating(&e.id, &worked, "", false).unwrap();
+    let gpgl = active(&s, VINYL);
+    assert_eq!((gpgl.0, gpgl.1, gpgl.2), (4, 12, 1));
+
+    // The same machine now writes HPGL.
+    let machine_id = s.machines.list[0].id.clone();
+    drop(s);
+    let mut s = reopen_on(&d, "hp");
+    assert_eq!(s.machines.list[0].id, machine_id);
+    run(&mut s, "job.set_plotter", json!({ "id": "hp" }));
+    import_svg(&mut s, "square", SQUARE);
+    run(&mut s, "job.set_material", json!({ "id": VINYL }));
+    run(
+        &mut s,
+        "job.set_overrides",
+        json!({ "speed": 6, "force": 20, "passes": 2 }),
+    );
+    run(&mut s, "job.send", json!({ "name": "hp" }));
+    let h = newest(&s);
+    assert_eq!(h.language, cutlog::CutLanguage::Hpgl);
+    s.record_rating(&h.id, &worked, "", false).unwrap();
+    let SettingState::Active(x) = s.your_setting(VINYL, &machine_id, None) else {
+        panic!("the GPGL setting is gone")
+    };
+    assert_eq!((x.speed, x.force, x.passes), (4, 12, 1));
+    // An HPGL Too deep at the setting's speed, force and passes does not
+    // end it either.
+    run(
+        &mut s,
+        "job.set_overrides",
+        json!({ "speed": 4, "force": 12, "passes": 1 }),
+    );
+    run(&mut s, "job.send", json!({ "name": "hp2" }));
+    let deep = newest(&s);
+    s.record_rating(
+        &deep.id,
+        &[answer(0, Through::Yes, Some(Backing::Yes))],
+        "",
+        false,
+    )
+    .unwrap();
+    match s.your_setting(VINYL, &machine_id, None) {
+        SettingState::Active(x) => assert_eq!((x.speed, x.force, x.passes), (4, 12, 1)),
+        other => panic!("the GPGL setting ended: {other:?}"),
+    }
 }

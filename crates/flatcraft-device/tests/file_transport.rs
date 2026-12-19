@@ -59,7 +59,7 @@ fn only_checked_jobs_reach_a_transport() {
             bytes: bad.to_vec(),
             listing: vec![],
             collapsed: vec![],
-            dialect: GpglDialect::Cameo12,
+            language: JobLanguage::Gpgl(GpglDialect::Cameo12),
         };
         assert!(CheckedJob::check(job).is_err());
     }
@@ -67,7 +67,7 @@ fn only_checked_jobs_reach_a_transport() {
         bytes: b"\x1b\x04!5\x03".to_vec(),
         listing: vec![],
         collapsed: vec![],
-        dialect: GpglDialect::Cameo12,
+        language: JobLanguage::Gpgl(GpglDialect::Cameo12),
     })
     .unwrap_err();
     assert_eq!(e, SafetyError::NotTerminated);
@@ -253,4 +253,52 @@ fn leftover_temp_files_do_not_block_the_job_name_and_are_kept() {
         .filter(|n| n.ends_with(".tmp"))
         .collect();
     assert_eq!(tmps.len(), 2, "no temp file of ours is left: {tmps:?}");
+}
+
+#[test]
+fn an_hpgl_job_is_written_with_its_listing_and_log() {
+    let bytes = b"IN;\nPU;\nPA0,0;\nPD;\nPA40,0;\nPU0,0;\n ".to_vec();
+    let listing = ["IN;", "PU;", "PA0,0;", "PD;", "PA40,0;", "PU0,0;"]
+        .iter()
+        .map(|c| ListingLine {
+            command: (*c).into(),
+            note: "line".into(),
+        })
+        .collect();
+    let job = EmittedJob {
+        bytes: bytes.clone(),
+        listing,
+        collapsed: vec![],
+        language: JobLanguage::Hpgl(HpglVariant::LinePerCommand),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = ByteLog::new();
+    let mut t = FileTransport::new(dir.path().to_path_buf(), "plt".into());
+    let r = t
+        .send_job(
+            &CheckedJob::check(job).unwrap(),
+            "j",
+            &mut log,
+            &mut NoControl,
+        )
+        .unwrap();
+    assert_eq!(names(dir.path()), ["j.bytelog.jsonl", "j.plt", "j.plt.txt"]);
+    assert_eq!(r.bytes_sent, bytes.len());
+    assert_eq!(std::fs::read(dir.path().join("j.plt")).unwrap(), bytes);
+    let txt = std::fs::read_to_string(dir.path().join("j.plt.txt")).unwrap();
+    assert_eq!(txt.lines().count(), 6);
+    assert!(txt.starts_with("IN;\t# line\n"));
+
+    let rows: Vec<serde_json::Value> = std::fs::read_to_string(dir.path().join("j.bytelog.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 7);
+    assert!(rows.iter().all(|row| row["dir"] == "out"));
+    assert_eq!(rows[0]["hex"], hex(b"IN;\n"));
+    assert_eq!(rows[6]["hex"], hex(b" "));
+    let outs: Vec<&[u8]> = log.entries().map(|e| e.bytes.as_slice()).collect();
+    assert_eq!(outs.len(), 7);
+    assert_eq!(outs.concat(), bytes);
 }

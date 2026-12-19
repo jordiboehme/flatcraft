@@ -1,0 +1,23 @@
+{
+  "description": "SK-720T pacing, Stop after two writes (32 bytes): nothing more is sent. The cutter may hold part of the job or of a command, so the machine needs a power cycle.",
+  "max_write": 4096,
+  "pacing": {
+    "max_write": 16,
+    "pause_ms": 10
+  },
+  "job": "IN;\r\nPU;\r\nPA700,1300;\r\nPD;\r\nPA1900,1300;\r\nPA1900,1900;\r\nPA701,1900;\r\nPA700,1300;\r\nPU;\r\nPA2300,700;\r\nPD;\r\nPA3500,700;\r\nPU0,0;\r\n ",
+  "plotter": [
+    {
+      "stop_after_bytes": 32
+    }
+  ],
+  "writes": [
+    "IN;\r\nPU;\r\nPA700,",
+    "1300;\r\nPD;\r\nPA19"
+  ],
+  "waited_ms": 10,
+  "result": "stopped",
+  "bytes_out": 32,
+  "needs_reset": true,
+  "mark": "power_cycle"
+}

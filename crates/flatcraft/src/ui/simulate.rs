@@ -1838,7 +1838,17 @@ fn panel_with(
             blocks::data_row(ui, name, card, value, None);
         }
     });
-    let n = run.warnings.len();
+    // The job's warnings come first in `run.warnings`, at their own
+    // indexes: the hidden and skipped objects among them are one note per
+    // kind, as in the Cut panel.
+    let warnings: Vec<&String> = run
+        .warnings
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !super::left_out::in_a_note(&run.job, *i))
+        .map(|(_, w)| w)
+        .collect();
+    let n = warnings.len() + super::left_out::note_count(&run.job);
     blocks::section(
         ui,
         HINTS,
@@ -1851,12 +1861,16 @@ fn panel_with(
                 blocks::status_line(ui, "Nothing to tell.", t.text_dim);
                 return;
             }
-            for (i, w) in run.warnings.iter().enumerate() {
+            for (i, w) in warnings.iter().enumerate() {
                 if i > 0 {
                     ui.add_space(metrics::SPACE_4);
                 }
                 blocks::hint_card(ui, t, None, None, w, &[]);
             }
+            if !warnings.is_empty() && !run.job.left_out.is_empty() {
+                ui.add_space(metrics::SPACE_4);
+            }
+            super::left_out::left_out_notes(ui, &run.job, snap.doc_id, t, actions);
             ui.add_space(metrics::SPACE_4);
         },
         None,

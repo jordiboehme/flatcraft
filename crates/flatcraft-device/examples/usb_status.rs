@@ -1,29 +1,38 @@
-//! Lists the Silhouette plotters on USB, opens the first and asks it for its
+//! Lists the Silhouette plotters and the printer-class HPGL cutters on USB
+//! with their USB strings, opens the first Silhouette and asks it for its
 //! status. It sends only the status question `ESC 0x05`, never a job. On
 //! Windows, opening the plotter also sends that question once, as a probe.
+//! An HPGL cutter is only listed: it never gets a byte outside a job.
 //!
 //! Run: `cargo run -p flatcraft-device --example usb_status`
 
 use flatcraft_device::driver::{DRAIN, DRAIN_READS_MAX, STATUS_ANSWER, STILL_SENDING};
-use flatcraft_device::link::{Drained, WRITE_TIMEOUT, drain, read_reply, system_finder};
+use flatcraft_device::link::{
+    Drained, SILHOUETTE_VENDORS, WRITE_TIMEOUT, drain, read_reply, system_finder,
+};
 
 fn main() {
     let finder = system_finder();
     let found = finder.find();
     if found.is_empty() {
-        println!("No Silhouette plotter found on USB.");
+        println!("No plotter found on USB.");
         return;
     }
     for f in &found {
         println!(
-            "Found {:04x}:{:04x} at {} (serial {})",
+            "Found {:04x}:{:04x} at {} (serial {}, manufacturer {}, product {})",
             f.vid,
             f.pid,
             f.port,
-            f.serial.as_deref().unwrap_or("none")
+            f.serial.as_deref().unwrap_or("none"),
+            f.strings.manufacturer.as_deref().unwrap_or("none"),
+            f.strings.product.as_deref().unwrap_or("none"),
         );
     }
-    let first = &found[0];
+    let Some(first) = found.iter().find(|f| SILHOUETTE_VENDORS.contains(&f.vid)) else {
+        println!("No Silhouette found, so nothing was asked. An HPGL cutter gets no byte here.");
+        return;
+    };
     let mut link = match finder.open(first) {
         Ok(link) => link,
         Err(e) => {

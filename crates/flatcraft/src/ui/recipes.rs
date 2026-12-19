@@ -1,0 +1,536 @@
+//! "Make it again": the recipes (jobs kept in the journal to cut again)
+//! on Home, between New and Recovered, and the button of a recipe in the
+//! Journal's detail area.
+//!
+//! The recipes are read with [`cutlog::read_all`] on a thread of its own,
+//! never on the UI thread: when Home first shows and again whenever the
+//! session's cut log changes ([`Recipes::poll`]). The same thread looks
+//! once per read whether each recipe's file is still there and loads the
+//! pictures of the rows Home shows.
+//!
+//! "Make it again" opens the recipe's file (or goes to its tab when it is
+//! open), then puts the job's settings on it as one `steps.apply` (one
+//! undo step), as the Journal's "Use these settings" does
+//! ([`flatcraft_engine::journal::use_plan`]). A recipe whose file is gone
+//! offers only "Use these settings", which needs a document, so on Home
+//! it is dimmed.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+
+use egui::{Rect, RichText, Sense, Ui, Vec2};
+use egui::{Role, WidgetInfo};
+use flatcraft_engine::cutlog::{self, CutEntry, CutLog, Target};
+use flatcraft_engine::journal;
+
+use super::groups;
+use super::home::{self, Thumb};
+use super::journal_window as jn;
+use super::metrics;
+use super::theme::Tokens;
+use super::toasts::Toast;
+use super::{Action, FlatCraftApp, lock};
+
+// ---------------------------------------------------------------- texts
+
+/// The heading of the section on Home, and its card.
+pub const HEADING: &str = "Make it again";
+pub const HEADING_CARD: &str = "Your recipes: jobs you kept in the journal to cut again. One click opens the file and puts the job's settings back.";
+/// The button of a recipe, on Home and in the Journal, and its card.
+pub const MAKE_AGAIN: &str = "Make it again";
+pub const MAKE_AGAIN_CARD: &str = "Opens the file of this job and puts its material and passes back on it, and speed and force where FlatCraft sent them, as one change you can undo. Check the mat, then send.";
+/// The card of the link to the Journal with only the recipes.
+pub const ALL_RECIPES_CARD: &str = "Opens the journal with only your recipes.";
+
+/// How many recipes Home shows.
+pub const SHOWN_RECIPES: usize = 4;
+
+/// The notice after "Make it again".
+pub fn made_again(name: &str) -> String {
+    format!("Ready to make {name} again. Check the mat, then send.")
+}
+
+/// The link to the Journal with only the recipes: "All recipes (7)".
+pub fn all_recipes(n: usize) -> String {
+    format!("All recipes ({n})")
+}
+
+/// The name of the recipe `e` (its document's when it has none).
+pub fn name(e: &CutEntry) -> &str {
+    e.recipe.as_deref().unwrap_or(&e.document)
+}
+
+/// The second line of a recipe row: "Fox - 10 Dec 2026", the day the job
+/// was sent in the local time zone.
+pub fn row_line(e: &CutEntry) -> String {
+    row_line_in(e, &jiff::tz::TimeZone::system())
+}
+
+/// [`row_line`] in the time zone `tz`; a date that is not a time shows as
+/// it is.
+pub fn row_line_in(e: &CutEntry, tz: &jiff::tz::TimeZone) -> String {
+    let day = e.date.parse::<jiff::Timestamp>().map_or_else(
+        |_| e.date.clone(),
+        |ts| tz.to_datetime(ts).strftime("%-d %b %Y").to_string(),
+    );
+    format!("{} - {day}", e.document)
+}
+
+// ---------------------------------------------------------------- reading
+
+/// What reads the journal: [`cutlog::read_all`], or a test's stand-in.
+pub type Reader = Arc<dyn Fn(&Path) -> CutLog + Send + Sync>;
+
+/// One read: the recipes, newest job first, and for each whether its file
+/// is there and its picture (only for the rows Home can show).
+struct Read {
+    list: Vec<CutEntry>,
+    there: Vec<bool>,
+    thumbs: Vec<Option<egui::TextureHandle>>,
+}
+
+/// The recipes, newest job first, read with [`cutlog::read_all`] on a
+/// thread of its own, again when `Session::cut_log()` gives a new `Arc`.
+/// The UI thread never reads.
+pub struct Recipes {
+    reader: Reader,
+    /// The session's cut log the last read was started for.
+    read_for: Option<Arc<CutLog>>,
+    /// The read under way, the latest one.
+    pending: Option<mpsc::Receiver<Read>>,
+    /// The last read that came in.
+    read: Option<Read>,
+    /// The last read failed (the reader panicked or no thread started):
+    /// no read is tried again until the cut log changes.
+    failed: bool,
+}
+
+impl Default for Recipes {
+    fn default() -> Self {
+        Recipes {
+            reader: Arc::new(cutlog::read_all),
+            read_for: None,
+            pending: None,
+            read: None,
+            failed: false,
+        }
+    }
+}
+
+impl std::fmt::Debug for Recipes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Recipes")
+            .field("recipes", &self.list().len())
+            .field("loading", &self.loading())
+            .field("failed", &self.failed)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether the entry `e` shows in a list with the Developer switch
+/// `developer`: test machine jobs only with it on, as in the Journal.
+fn listed(e: &CutEntry, developer: bool) -> bool {
+    developer || e.target != Target::Test
+}
+
+impl Recipes {
+    /// Starts a read when the session's cut log is a new one, and takes a
+    /// read that came in. `config_dir` is where the journal is.
+    pub fn poll(&mut self, ctx: &egui::Context, config_dir: &Path, log: &Arc<CutLog>) {
+        if !self.read_for.as_ref().is_some_and(|l| Arc::ptr_eq(l, log)) {
+            self.read_for = Some(Arc::clone(log));
+            self.start_read(ctx, config_dir.to_path_buf());
+        }
+        self.take_read();
+    }
+
+    /// The recipes as last read, newest job first.
+    pub fn list(&self) -> &[CutEntry] {
+        self.read.as_ref().map_or(&[], |r| &r.list)
+    }
+
+    /// A read is under way.
+    pub fn loading(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Reads with `f` in place of [`cutlog::read_all`] (tests).
+    #[doc(hidden)]
+    pub fn with_reader(mut self, f: Arc<dyn Fn(&Path) -> CutLog + Send + Sync>) -> Self {
+        self.reader = f;
+        self.read_for = None;
+        self
+    }
+
+    /// Whether the file of the recipe at `i` was there at the last read.
+    fn there(&self, i: usize) -> bool {
+        self.read
+            .as_ref()
+            .and_then(|r| r.there.get(i).copied())
+            .unwrap_or(false)
+    }
+
+    /// The picture of the recipe at `i`, if it has one.
+    fn thumb(&self, i: usize) -> Option<egui::TextureHandle> {
+        self.read.as_ref()?.thumbs.get(i).cloned().flatten()
+    }
+
+    /// Starts a read in `config_dir` on a thread of its own. It replaces
+    /// the read under way.
+    fn start_read(&mut self, ctx: &egui::Context, config_dir: PathBuf) {
+        let (tx, rx) = mpsc::channel();
+        let reader = Arc::clone(&self.reader);
+        let ctx = ctx.clone();
+        let started = std::thread::Builder::new()
+            .name("flatcraft-recipes-read".into())
+            .spawn(move || {
+                let read = read_recipes(&ctx, &config_dir, &reader);
+                // Gone when a newer read started.
+                if tx.send(read).is_ok() {
+                    ctx.request_repaint();
+                }
+            });
+        self.failed = started.is_err();
+        self.pending = started.is_ok().then_some(rx);
+    }
+
+    /// Takes the result of the read under way, when it is in.
+    fn take_read(&mut self) {
+        let Some(rx) = &self.pending else { return };
+        match rx.try_recv() {
+            Ok(read) => {
+                self.read = Some(read);
+                self.pending = None;
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            // The reader panicked: keep what was read before, and do not
+            // try again until the cut log changes.
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.pending = None;
+                self.failed = true;
+            }
+        }
+    }
+}
+
+/// On the reader's thread: the recipes of the journal in `config_dir`,
+/// newest job first, whether each file is there, and the pictures of the
+/// rows Home can show (the first [`SHOWN_RECIPES`] with the Developer
+/// switch on and with it off).
+fn read_recipes(ctx: &egui::Context, config_dir: &Path, reader: &Reader) -> Read {
+    let log = reader(config_dir);
+    let filter = journal::Filter {
+        developer: true,
+        recipes_only: true,
+        ..journal::Filter::default()
+    };
+    let list: Vec<CutEntry> = journal::select(
+        &log.entries,
+        &filter,
+        journal::Sort::default(),
+        jiff::Timestamp::now(),
+        &jiff::tz::TimeZone::UTC,
+    )
+    .into_iter()
+    .map(|i| log.entries[i].clone())
+    .collect();
+    let there = list
+        .iter()
+        .map(|e| e.path.as_ref().is_some_and(|p| p.exists()))
+        .collect();
+    let mut plain = 0;
+    let thumbs = list
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let shows = i < SHOWN_RECIPES || (listed(e, false) && plain < SHOWN_RECIPES);
+            if listed(e, false) {
+                plain += 1;
+            }
+            if !shows {
+                return None;
+            }
+            let bytes = std::fs::read(cutlog::thumbnail_path(config_dir, e)?).ok()?;
+            super::jobs_window::decode_thumbnail(ctx, &bytes, format!("flatcraft-recipe-{}", e.id))
+        })
+        .collect();
+    Read {
+        list,
+        there,
+        thumbs,
+    }
+}
+
+// ---------------------------------------------------------------- Home
+
+/// The "Make it again" section of Home: only when there are recipes, so
+/// Home with none looks as before. Up to [`SHOWN_RECIPES`] rows, newest
+/// first, then a link to the Journal with only the recipes when there are
+/// more.
+pub fn section(ui: &mut Ui, app: &mut FlatCraftApp, t: &Tokens, actions: &mut Vec<Action>) {
+    let (log, config_dir, developer) = {
+        let s = lock(&app.session);
+        (s.cut_log(), s.config_dir.clone(), s.prefs.developer)
+    };
+    app.ui.recipes.poll(ui.ctx(), &config_dir, &log);
+    let shown: Vec<usize> = (0..app.ui.recipes.list().len())
+        .filter(|&i| listed(&app.ui.recipes.list()[i], developer))
+        .collect();
+    if shown.is_empty() {
+        return;
+    }
+    let resp = home::heading(ui, t, HEADING);
+    groups::card(&resp, HEADING, HEADING_CARD, None, false);
+    let width = ui.available_width();
+    egui::Frame::new()
+        .fill(t.panel)
+        .stroke(egui::Stroke::new(metrics::HAIRLINE, t.border))
+        .corner_radius(t.ribbon_radius)
+        .show(ui, |ui| {
+            ui.set_width(width - 2.0 * metrics::HAIRLINE);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (row, &i) in shown.iter().take(SHOWN_RECIPES).enumerate() {
+                if row > 0 {
+                    let y = ui.cursor().top();
+                    let x = ui.max_rect().x_range();
+                    ui.painter()
+                        .hline(x, y, egui::Stroke::new(metrics::HAIRLINE, t.border));
+                }
+                let recipes = &app.ui.recipes;
+                let e = &recipes.list()[i];
+                let (there, thumb) = (recipes.there(i), recipes.thumb(i));
+                let held = if there { app.make_again_held(e) } else { None };
+                ui.push_id(("flatcraft-recipe", &e.id), |ui| {
+                    recipe_row(ui, t, e, (there, held), thumb, actions);
+                });
+            }
+        });
+    if shown.len() > SHOWN_RECIPES {
+        ui.add_space(metrics::SPACE_8);
+        let label = all_recipes(shown.len());
+        let r = ui.add(egui::Button::new(RichText::new(&label).color(t.prepare_ink)).frame(false));
+        groups::card(&r, &label, ALL_RECIPES_CARD, None, false);
+        if r.clicked() {
+            app.open_recipes();
+        }
+    }
+    ui.add_space(metrics::SPACE_24);
+}
+
+/// The line of a recipe that was never saved.
+pub const NEVER_SAVED: &str = "This cut was never saved, so FlatCraft has no file of it.";
+
+/// One recipe row: the picture, the recipe name, "{document} - {day}"
+/// under it, and Make it again. A recipe whose file is gone (or that had
+/// none) says so in place of the second line and offers only Use these
+/// settings, dimmed on Home: there is no document to put them on.
+fn recipe_row(
+    ui: &mut Ui,
+    t: &Tokens,
+    e: &CutEntry,
+    (there, held): (bool, Option<&str>),
+    thumb: Option<egui::TextureHandle>,
+    actions: &mut Vec<Action>,
+) {
+    let name = name(e);
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), home::ROW_HEIGHT),
+        Sense::hover(),
+    );
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, name));
+    let painter = ui.painter().clone();
+    let tile = Rect::from_min_size(
+        egui::pos2(
+            rect.left() + metrics::SPACE_12,
+            rect.center().y - home::THUMB_BOX / 2.0,
+        ),
+        Vec2::splat(home::THUMB_BOX),
+    );
+    home::picture(ui, &painter, t, tile, thumb.map(Thumb::Ready), !there);
+
+    let label = if there { MAKE_AGAIN } else { jn::USE };
+    let padding = ui.spacing().button_padding.x;
+    let text_w = painter
+        .layout_no_wrap(
+            label.to_string(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            t.text,
+        )
+        .size()
+        .x;
+    let button = Vec2::new(
+        (text_w + 2.0 * padding).max(metrics::BUTTON_MIN_W),
+        metrics::CONTROL,
+    );
+    let at = Rect::from_min_size(
+        egui::pos2(
+            rect.right() - metrics::SPACE_12 - button.x,
+            rect.center().y - button.y / 2.0,
+        ),
+        button,
+    );
+
+    let x = tile.right() + metrics::SPACE_12;
+    let room = (at.left() - metrics::SPACE_12 - x).max(metrics::BUTTON_MIN_W);
+    let name_g = painter.layout_job(home::trunc(name, metrics::heading(), t.text, room));
+    let (line, ink) = match (&e.path, there) {
+        (_, true) => (row_line(e), t.text_dim),
+        (Some(_), false) => (jn::GONE.to_string(), t.warn_text),
+        (None, false) => (NEVER_SAVED.to_string(), t.warn_text),
+    };
+    let line_g = painter.layout_job(home::trunc(&line, metrics::secondary(), ink, room));
+    let gap = metrics::SPACE_2;
+    let top = rect.center().y - (name_g.size().y + gap + line_g.size().y) / 2.0;
+    painter.galley(egui::pos2(x, top), name_g.clone(), t.text);
+    painter.galley(egui::pos2(x, top + name_g.size().y + gap), line_g, ink);
+
+    if there {
+        // Dimmed while a job of the file's open document waits or runs.
+        let b = ui
+            .add_enabled_ui(held.is_none(), |ui| {
+                ui.place(at, egui::Button::new(MAKE_AGAIN))
+            })
+            .inner;
+        groups::card(&b, MAKE_AGAIN, MAKE_AGAIN_CARD, held, false);
+        if b.clicked() {
+            actions.push(Action::MakeAgain(Box::new(e.clone())));
+        }
+    } else {
+        // Settings only, and they go on the open document: Home has none.
+        let b = ui
+            .add_enabled_ui(false, |ui| ui.place(at, egui::Button::new(jn::USE)))
+            .inner;
+        groups::card(&b, jn::USE, jn::USE_CARD, Some(jn::NO_DOC), false);
+    }
+
+    let mut card = jn::recipe_of(&e.document);
+    match (&e.path, there) {
+        (Some(p), true) => card = format!("{card}\n{}", p.display()),
+        (Some(p), false) => card = format!("{card}\n{} {}", jn::GONE, p.display()),
+        (None, _) => card = format!("{card}\n{NEVER_SAVED}"),
+    }
+    groups::card(&resp, name, &card, None, false);
+}
+
+// ---------------------------------------------------------------- app
+
+impl FlatCraftApp {
+    /// "All recipes (n)": the Journal, with only the recipes listed.
+    pub(crate) fn open_recipes(&mut self) {
+        self.open_journal();
+        self.ui.journal.only_recipes();
+    }
+
+    /// "Make it again" of the recipe `e`: its file's tab becomes the
+    /// active one, in Prepare as after an open, and the settings go on it
+    /// at once; a file that is not open opens first (off the session
+    /// lock), and the settings follow ([`super::long::Then::MakeAgain`],
+    /// [`Self::made_again_opened`]).
+    /// The open document of the file `path`, if any, and whether it is
+    /// the active one.
+    fn open_doc_of(&self, path: &std::path::Path) -> Option<(u64, bool)> {
+        let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let s = lock(&self.session);
+        s.docs
+            .iter()
+            .find(|d| {
+                d.path
+                    .as_deref()
+                    .is_some_and(|p| std::path::absolute(p).unwrap_or_else(|_| p.into()) == abs)
+            })
+            .map(|d| (d.id(), d.id() == s.doc().id()))
+    }
+
+    /// Why Make it again of `e` is dimmed now: its file is open and a job
+    /// of that document waits or runs, with the Cut panel's reason
+    /// ([`FlatCraftApp::doc_job_holds_now`]). Never call it while holding
+    /// the session lock.
+    pub(crate) fn make_again_held(&self, e: &CutEntry) -> Option<&'static str> {
+        let (doc_id, _) = self.open_doc_of(e.path.as_deref()?)?;
+        self.doc_job_holds_now(doc_id)
+    }
+
+    pub(crate) fn make_again(&mut self, e: CutEntry) {
+        let Some(path) = e.path.clone() else {
+            self.toast(Toast::warning(NEVER_SAVED));
+            return;
+        };
+        let open = self.open_doc_of(&path);
+        // The click may come from a frame drawn before a job of the file's
+        // document waited.
+        if let Some(why) = open.and_then(|(doc_id, _)| self.doc_job_holds_now(doc_id)) {
+            self.toast(Toast::warning(why));
+            return;
+        }
+        match open {
+            Some((doc_id, active)) => {
+                if !active {
+                    super::inside::leave(&mut self.ui.prepare);
+                    if self
+                        .execute("document.switch", serde_json::json!({ "doc_id": doc_id }))
+                        .is_none()
+                    {
+                        return;
+                    }
+                }
+                // Where an open lands, also from Cut.
+                self.ui.workspace = super::Workspace::Prepare;
+                self.make_again_here(&e);
+            }
+            None => self.run_long(super::long::LongJob {
+                work: super::long::Work::Open(path.clone()),
+                then: super::long::Then::MakeAgain {
+                    path,
+                    entry: Box::new(e),
+                },
+            }),
+        }
+    }
+
+    /// The file of the recipe `e` opened (`v`, the reply of
+    /// `project.open`): the usual follow-up of an open, then its settings
+    /// on the document that opened, while it is the active one.
+    pub(crate) fn made_again_opened(&mut self, path: &Path, e: &CutEntry, v: &serde_json::Value) {
+        self.opened(path, v);
+        let (opened, active) = {
+            let s = lock(&self.session);
+            let opened = v["doc_id"].as_u64().or_else(|| {
+                v["index"]
+                    .as_u64()
+                    .and_then(|i| s.docs.get(usize::try_from(i).ok()?))
+                    .map(|d| d.id())
+            });
+            (opened, s.doc().id())
+        };
+        if opened != Some(active) {
+            // The reply names no document, or another tab became active
+            // meanwhile (an agent): the settings never go on a document
+            // the person did not pick.
+            self.toast(Toast::warning(flatcraft_engine::unlocked::NOT_ACTIVE));
+            return;
+        }
+        self.make_again_here(e);
+    }
+
+    /// Puts the settings of the recipe `e` on the active document as one
+    /// undo step, then the notice: what was left out, and when the job was
+    /// sent with unsaved changes, that the file may differ. A plan that
+    /// does not fit is a warning with why; the file stays open.
+    fn make_again_here(&mut self, e: &CutEntry) {
+        match self.apply_entry(e) {
+            jn::Applied::Done { detail } => {
+                let mut lines: Vec<String> = detail.into_iter().collect();
+                if e.unsaved_changes {
+                    lines.push(jn::UNSAVED_CHANGES.to_string());
+                }
+                let mut toast = Toast::info(made_again(name(e)));
+                if !lines.is_empty() {
+                    toast = toast.with_detail(lines.join("\n"));
+                }
+                self.toast(toast);
+            }
+            jn::Applied::Refused(why) => self.toast(Toast::warning(why)),
+            jn::Applied::Failed => {}
+        }
+    }
+}

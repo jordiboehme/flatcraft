@@ -28,7 +28,8 @@ use egui::{
 };
 use flatcraft_core::document::CutStrategy;
 use flatcraft_engine::prefs::{
-    PanelUser, Preferences, SNAP_DISTANCE_PX, Theme, default_ribbon_pins,
+    JOBS_LIST_RANGE, JobsListLimit, PanelUser, Preferences, SNAP_DISTANCE_PX, Theme,
+    default_ribbon_pins,
 };
 
 use super::calc;
@@ -51,6 +52,11 @@ pub const NO_HIDDEN_TIPS: &str = "No tip is hidden. Hide one with the X in its t
 
 /// The switch that lets Tab reach the start check's start button.
 pub const KEYBOARD_START: &str = "Reach the start button with the keyboard";
+/// The switch that offers to save a design with changes before a send.
+pub const OFFER_SAVE: &str = "Offer to save before sending";
+
+/// The card of the jobs list's limit.
+pub const JOBS_LIST_CARD: &str = "How many finished jobs the jobs list shows under the ones going on now: the last few jobs, or the jobs of the last few days. Every job stays in the journal either way.";
 
 /// The accessible name of the × at the top right.
 pub const CLOSE_NAME: &str = "Close settings";
@@ -238,7 +244,7 @@ const fn other(
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 27] = [
+pub const ROWS: [Row; 32] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -328,6 +334,16 @@ pub const ROWS: [Row; 27] = [
         "cut workspace sidebar rail fold",
     ),
     pref(
+        "panel_machines",
+        Page::Layout,
+        "Side panels",
+        "Machines panel",
+        Card::Text(
+            "The panel with your machines and their jobs, left of the right panel. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width. The machines button in the title bar opens and folds it too.",
+        ),
+        "printer machines queue jobs sidebar rail fold",
+    ),
+    pref(
         "ribbon_pins",
         Page::Layout,
         "Ribbon",
@@ -401,6 +417,24 @@ pub const ROWS: [Row; 27] = [
         "keyboard tab enter space start check knife focus click accessibility",
     ),
     pref(
+        "jobs_list",
+        Page::Cutting,
+        "Machines",
+        "Jobs list shows",
+        Card::Text(JOBS_LIST_CARD),
+        "jobs list history latest recent days count limit journal",
+    ),
+    pref(
+        "offer_save",
+        Page::Cutting,
+        "Machines",
+        "Save offer",
+        Card::Text(
+            "On: before a job starts, FlatCraft offers to save a design that has no file yet or has unsaved changes, so the journal always points to the file you cut from. Off: jobs go without the offer, as before.",
+        ),
+        "save file project journal unsaved changes copy new file before send start offer",
+    ),
+    pref(
         "allow_agent_cuts",
         Page::Agents,
         "Agent cuts",
@@ -455,6 +489,22 @@ pub const ROWS: [Row; 27] = [
         "Blade offset (mm)",
         Card::Setting(Setting::BladeOffset),
         "blade tip trail",
+    ),
+    other(
+        "plotter.hpgl_form",
+        Page::Plotters,
+        "Preset",
+        "HPGL form",
+        Card::Setting(Setting::HpglForm),
+        "hpgl plt vinyl cutter layout pen select line",
+    ),
+    other(
+        "plotter.hpgl_speed",
+        Page::Plotters,
+        "Preset",
+        "Send speed (VS)",
+        Card::Setting(Setting::HpglSpeed),
+        "hpgl plt vinyl cutter speed vs",
     ),
     other(
         "plotter.units",
@@ -535,10 +585,13 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "rotate_each" => to.rotate_each = from.rotate_each,
         "developer" => to.developer = from.developer,
         "keyboard_start" => to.keyboard_start = from.keyboard_start,
+        "jobs_list" => to.jobs_list = from.jobs_list,
+        "offer_save" => to.offer_save = from.offer_save,
         "ribbon_pins" => to.ribbon_pins.clone_from(&from.ribbon_pins),
         "panel_objects" => to.panel_objects = from.panel_objects,
         "panel_settings" => to.panel_settings = from.panel_settings,
         "panel_cut" => to.panel_cut = from.panel_cut,
+        "panel_machines" => to.panel_machines = from.panel_machines,
         "default_strategy" => to.default_strategy = from.default_strategy,
         "hidden_tips" => to.hidden_tips.clone_from(&from.hidden_tips),
         "mat_color_light" => to.mat_color_light = from.mat_color_light,
@@ -1582,13 +1635,14 @@ fn layout(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
             ("panel_objects", &mut d.panel_objects),
             ("panel_settings", &mut d.panel_settings),
             ("panel_cut", &mut d.panel_cut),
+            ("panel_machines", &mut d.panel_machines),
         ] {
             row_ui(ui, cx, id, |ui| {
                 segmented(ui, &t, row(id), v, &PANEL_CHOICES, false);
                 None
             });
         }
-        // One explanation for the three rows.
+        // One explanation for the four rows.
         page_note(ui, &t, PANELS_HELP);
     });
     section(ui, cx, "Ribbon", |ui, cx| {
@@ -1750,6 +1804,7 @@ fn cutting(
         });
     });
     section(ui, cx, "Machines", |ui, cx| {
+        let t = *cx.t;
         row_ui(ui, cx, "machines", |ui| {
             let r = ui.button(super::manage_machines::OPEN);
             if r.clicked() {
@@ -1766,6 +1821,49 @@ fn cutting(
         });
         row_ui(ui, cx, "keyboard_start", |ui| {
             Some(ui.checkbox(&mut d.keyboard_start, KEYBOARD_START))
+        });
+        row_ui(ui, cx, "jobs_list", |ui| {
+            ui.horizontal(|ui| {
+                // The segments pick the kind and keep the count; the
+                // number field beside them sets the count.
+                let mut days = matches!(d.jobs_list, JobsListLimit::Days(_));
+                segmented(
+                    ui,
+                    &t,
+                    row("jobs_list"),
+                    &mut days,
+                    &[(false, "Last jobs", ""), (true, "Last days", "")],
+                    false,
+                );
+                let mut count = d.jobs_list.count();
+                let spec =
+                    calc::Number::new(flatcraft_core::numexpr::Field::plain().integer().range(
+                        f64::from(*JOBS_LIST_RANGE.start()),
+                        f64::from(*JOBS_LIST_RANGE.end()),
+                    ));
+                let (field, _) = calc::number(
+                    ui,
+                    ("flatcraft-settings", "Jobs list count"),
+                    true,
+                    &mut count,
+                    &spec,
+                );
+                set_name(ui, &field, "Jobs list count");
+                // The count's unit follows the choice.
+                ui.label(RichText::new(if days { "days" } else { "jobs" }).color(t.text_dim));
+                d.jobs_list = if days {
+                    JobsListLimit::Days(count)
+                } else {
+                    JobsListLimit::Last(count)
+                }
+                .clamped();
+                field
+            })
+            .inner
+            .into()
+        });
+        row_ui(ui, cx, "offer_save", |ui| {
+            Some(ui.checkbox(&mut d.offer_save, OFFER_SAVE))
         });
     });
 }
@@ -2004,10 +2102,15 @@ mod tests {
             // settings; the open panel sections are where the person left
             // the panels, changed by a click on them; the tool card values
             // are what the cards last ran with, kept by the cards themselves;
-            // the snapping switches are kept by the ribbon.
+            // the snapping switches are kept by the ribbon; the last save
+            // folder is where a save went (history).
             if matches!(
                 key.as_str(),
-                "recent_projects" | "recent_details" | "panel_sections" | "tool_cards"
+                "recent_projects"
+                    | "recent_details"
+                    | "panel_sections"
+                    | "tool_cards"
+                    | "last_save_folder"
             ) {
                 continue;
             }
@@ -2047,6 +2150,7 @@ mod tests {
             panel_objects: PanelUser::Open,
             panel_settings: PanelUser::Collapsed,
             panel_cut: PanelUser::Open,
+            panel_machines: PanelUser::Collapsed,
             default_strategy: CutStrategy::Fast,
             recent_details: Vec::new(),
             panel_sections: Default::default(),
@@ -2057,6 +2161,9 @@ mod tests {
                 distance_px: 12.0,
                 ..Default::default()
             },
+            jobs_list: JobsListLimit::Days(30),
+            offer_save: false,
+            last_save_folder: None,
         };
         for f in fields() {
             assert!(differs(f, &other, &def), "{f} is not copied");

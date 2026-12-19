@@ -572,6 +572,10 @@ pub const FORM_MAT_TACK: &str = "Mat tack";
 pub const FORM_MAT_TACK_HINT: &str = "How sticky the cutting mat should be: light for thin paper, standard for most things, strong for stiff card that would shift.";
 pub const FORM_OVERCUT: &str = "Overcut (mm)";
 pub const FORM_FROM_BACK: &str = "Cut from the back";
+/// The same word as the plotter preset's box (Settings, Plotters).
+pub const FORM_STEADY: &str = "Steady feed";
+/// Added to the Steady feed card.
+pub const FORM_STEADY_HINT: &str = "FlatCraft sends it on the Cameo 1, Cameo 2 and Portrait 1. Like a good bassline, you notice it most on the long runs.";
 pub const FORM_NEW_KIND: &str = "This is a new kind of material, not a brand product";
 pub const FORM_NEW_KIND_HINT: &str = "Tick it for a material that is no brand product, like a paper you make yourself. It becomes a type of its own and starts from the closest type's values.";
 pub const FORM_SAVE: &str = "Save material";

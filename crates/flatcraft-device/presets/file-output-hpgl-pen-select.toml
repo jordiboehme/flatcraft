@@ -1,0 +1,5 @@
+id = "file-output-hpgl-pen-select"
+name = "File Output (HPGL with pen select)"
+inherits = "file-output-hpgl"
+model = "HPGL with pen select"
+protocol = { Hpgl = { variant = "PenSelect" } }

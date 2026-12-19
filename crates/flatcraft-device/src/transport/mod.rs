@@ -9,11 +9,17 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 use crate::bytelog::ByteLog;
+use crate::driver::EndWatch;
 use crate::gpgl::{CheckedJob, SafetyError};
 
 pub use file::FileTransport;
 pub use machine::MachineTransport;
 pub use test_machine::{Clock, RealClock, TestTransport};
+
+/// Why a plotter connection does not take an HPGL job: it is not one of the
+/// printer-class cutters FlatCraft has presets for.
+pub const HPGL_NOT_OVER_USB: &str =
+    "FlatCraft sends HPGL over USB only to the printer-class cutters it has presets for.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendReport {
@@ -46,6 +52,16 @@ pub enum TransportError {
     /// false): a plain stop, no reset is needed.
     #[error("The job was stopped.")]
     StoppedNothingSent,
+    /// Cameo 1/2: the person stopped the job after job bytes went out, every
+    /// write whole, before the write with `H`. The plotter holds part of the
+    /// job: Eject, not a reset (driving.md section 8).
+    #[error("The job was stopped.")]
+    StoppedBeforeHome,
+    /// Cameo 1/2: the whole job went out, and the plotter said it was
+    /// cancelled on its touchscreen (driving.md section 7). Eject before the
+    /// next job.
+    #[error("The job was cancelled on the plotter.")]
+    CancelledAtPlotter,
     /// The plotter may hold part of what was sent (job bytes, or a part of a
     /// status question), so nothing more may go to it until it was turned
     /// off and on. The text says why, as whole sentences that end with a
@@ -54,6 +70,15 @@ pub enum TransportError {
         "{0} The plotter may hold part of what was sent, so turn it off and on before you send anything else."
     )]
     NeedsReset(String),
+    /// Cameo 1/2: the job ended part way after job bytes went out, every
+    /// write whole (driving.md section 8). The plotter holds part of the job,
+    /// so the person presses Eject and loads the mat again; no reset is
+    /// needed. The text says why, as whole sentences that end with a period;
+    /// the shown message adds what to do.
+    #[error(
+        "{0} The plotter has part of the job, so press Eject on the plotter and load the mat again before you send anything else."
+    )]
+    NeedsEject(String),
     /// The plotter did not take the job, and nothing that could stay in the
     /// plotter was sent: no job byte, and no part of a status question. The
     /// text is for the person.
@@ -76,6 +101,9 @@ pub trait RunControl {
     fn progress(&mut self, done: f64);
     /// Blocks while the job is paused; returns `Stop` when it was stopped.
     fn checkpoint(&mut self) -> Checkpoint;
+    /// What the plotter does while the transport watches the end of a job
+    /// after `H`. Called once each time it changes.
+    fn watching(&mut self, _w: EndWatch) {}
 }
 
 /// A control that never pauses or stops and ignores progress.
@@ -92,7 +120,7 @@ impl RunControl for NoControl {
 
 pub trait Transport {
     /// Sends a complete job. Only a [`CheckedJob`] can be sent, so every
-    /// job passed `check_safe` before its first byte leaves.
+    /// job passed the safety check of its language before its first byte leaves.
     fn send_job(
         &mut self,
         job: &CheckedJob,
@@ -102,7 +130,7 @@ pub trait Transport {
     ) -> Result<SendReport, TransportError>;
 }
 
-/// Splits checked job bytes into commands: `ESC` plus one byte, or the bytes
+/// Splits checked GPGL job bytes into commands: `ESC` plus one byte, or the bytes
 /// up to and including ETX. Trailing bytes without ETX form a last piece.
 pub fn split_commands(bytes: &[u8]) -> Vec<&[u8]> {
     const ESC: u8 = 0x1b;

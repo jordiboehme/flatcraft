@@ -1,0 +1,30 @@
+{
+  "description": "Cameo12, the watch after H: 3 (paused), then Stop: done, end not confirmed, no further question.",
+  "contract": 2,
+  "dialect": "Cameo12",
+  "can_read": true,
+  "max_write": 4096,
+  "job": "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003",
+  "plotter": [
+    {
+      "status": "0"
+    },
+    {
+      "status": "3"
+    },
+    {
+      "stop_after_questions": 2
+    }
+  ],
+  "writes": [
+    "\u001b\u0005",
+    "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003",
+    "\u001b\u0005"
+  ],
+  "waited_ms": 0,
+  "result": "done",
+  "bytes_out": 115,
+  "needs_reset": false,
+  "end_confirmed": false,
+  "mark": "none"
+}

@@ -111,6 +111,15 @@ A failed run can be started again with "Re-run failed jobs". The release step re
 
 A later fix to the release notes is a commit to the notes file on main. `release-notes.yml` copies it to the release page.
 
+After the release, bring the repository's description, website and topics up to date with what the release can do:
+
+```bash
+gh repo view jordiboehme/flatcraft --json description,homepageUrl,repositoryTopics
+gh repo edit jordiboehme/flatcraft --description "..." --add-topic <topic> --remove-topic <topic>
+```
+
+The description is short, in plain words and has no em-dash.
+
 ## The Mac app on your own Mac
 
 `.github/scripts/macos-app.sh` makes the app and the DMG. The workflow calls it step by step. On a Mac with both Rust targets (`rustup target add aarch64-apple-darwin x86_64-apple-darwin`) one command does it all:

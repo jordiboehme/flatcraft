@@ -1783,3 +1783,45 @@ fn simulate_is_dimmed_on_an_empty_document() {
     assert!(!timeline::NOTHING_TO_SIMULATE.contains('\u{2014}'));
     assert!(timeline::NOTHING_TO_SIMULATE.contains("Import"));
 }
+
+#[test]
+fn the_simulation_hints_group_hidden_objects_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = plotter_session(&dir, "host", HOST);
+    common::import_square(&s);
+    let first = run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><ellipse cx="10" cy="10" rx="4" ry="3"/></svg>"#, "name": "Ellipse 1" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let copies = run(
+        &s,
+        "object.copies",
+        json!({ "id": first, "count": 19, "gap_mm": 1.0 }),
+    );
+    let mut ids = vec![first];
+    ids.extend(
+        copies["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap()),
+    );
+    run(
+        &s,
+        "object.set_visible",
+        json!({ "ids": ids, "visible": false }),
+    );
+    let mut h = harness(&dir, s.clone(), false);
+    to_simulate(&mut h);
+    common::wait_for_workers(&mut h);
+    let texts = painted_texts(&h);
+    let note = "20 objects are hidden and will not be cut.";
+    assert_eq!(texts.iter().filter(|t| *t == note).count(), 1, "{texts:?}");
+    assert!(
+        !texts.iter().any(|t| t.contains("'Ellipse 1' is hidden")),
+        "{texts:?}"
+    );
+}

@@ -1,0 +1,23 @@
+{
+  "description": "The Jinka page golden in 64-byte writes, the cutter is gone after 80 bytes: nothing more is sent, and the machine needs a power cycle.",
+  "max_write": 4096,
+  "pacing": {
+    "max_write": 64,
+    "pause_ms": 0
+  },
+  "job": "IN;PU700,1300;PD1900,1300;PD1900,1900;PD701,1900;PD700,1300;PU2300,700;PD3500,700;PU0,0;PG;\r\n",
+  "plotter": [
+    {
+      "gone_after": 80
+    }
+  ],
+  "writes": [
+    "IN;PU700,1300;PD1900,1300;PD1900,1900;PD701,1900;PD700,1300;PU23",
+    "00,700;PD3500,70"
+  ],
+  "waited_ms": 0,
+  "result": "failed",
+  "bytes_out": 93,
+  "needs_reset": true,
+  "mark": "power_cycle"
+}

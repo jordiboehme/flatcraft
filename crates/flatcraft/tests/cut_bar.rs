@@ -952,6 +952,67 @@ fn open_in_materials_opens_the_material() {
     assert!(job.contains("in the Materials window"), "{job}");
 }
 
+/// Steady feed in the Material list is read-only and says how to change
+/// it: Copy paper is built in, so the person makes a copy.
+#[test]
+fn the_material_lists_steady_feed_is_read_only() {
+    let (_d, _s, mut h) = cut_with_square();
+    no_tooltip_delay(&mut h);
+    open_list(&mut h, BarGroup::Material);
+    let label = flatcraft::ui::profiles_window::STEADY_FEED;
+    let node = h.get_by_role_and_label(Role::TextInput, label);
+    assert!(node.accesskit_node().is_read_only());
+    assert_eq!(node.accesskit_node().value().as_deref(), Some("Off"));
+    let at = node.rect().center();
+    h.hover_at(at);
+    wait(&mut h, "the card", |h| {
+        h.query_by_label_contains(flatcraft::ui::inspector::job::STEADY_COPY_TO_CHANGE)
+            .is_some()
+    });
+}
+
+/// An own material with Steady feed on, on File Output (a Cameo 2 at
+/// heart): the Material list says "On", as the job sends it.
+#[test]
+fn the_material_lists_steady_feed_says_on_where_the_job_sends_it() {
+    let (_d, s, mut h) = cut_with_square();
+    let id = s
+        .lock()
+        .unwrap()
+        .new_material(flatcraft_engine::materials::NewMaterial {
+            name: "Steady vinyl".into(),
+            type_id: "adhesive-vinyl-permanent".into(),
+            facts: flatcraft_materials::model::FactsOverride {
+                track_enhancing: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    s.lock()
+        .unwrap()
+        .execute("job.set_material", json!({ "id": id }), Origin::User)
+        .unwrap();
+    h.run_plan();
+    no_tooltip_delay(&mut h);
+    open_list(&mut h, BarGroup::Material);
+    let label = flatcraft::ui::profiles_window::STEADY_FEED;
+    let node = h.get_by_role_and_label(Role::TextInput, label);
+    assert_eq!(node.accesskit_node().value().as_deref(), Some("On"));
+    let at = node.rect().center();
+    h.hover_at(at);
+    wait(&mut h, "the card", |h| {
+        h.query_by_label_contains(flatcraft::ui::inspector::job::STEADY_EDIT_TO_CHANGE)
+            .is_some()
+    });
+    let plan = s
+        .lock()
+        .unwrap()
+        .execute("job.preview", json!({}), Origin::User)
+        .unwrap();
+    assert_eq!(plan["settings"]["track_enhancing"], json!(true));
+}
+
 #[test]
 fn compare_strategies_opens_the_simulation_and_back() {
     let (_d, _s, mut h) = cut_with_square();
@@ -1082,6 +1143,8 @@ fn cut_texts_have_no_em_dash() {
         cut_bar::MACHINE_CARD,
         cut_bar::ADD_HEADING,
         cut_bar::EXPORT_CARD,
+        cut_bar::HPGL_CARD,
+        flatcraft::ui::inspector::pattern::LADDER_HPGL_LINE,
         cut::ASKS_WHERE,
         flatcraft::ui::toasts::PICK_FOLDER,
         flatcraft::ui::toasts::PICK_FOLDER_CARD,
@@ -1136,6 +1199,7 @@ fn cut_texts_have_no_em_dash() {
         "file-output-gpgl-cameo2",
         "silhouette-cameo-2",
         "simulator:silhouette-cameo-2",
+        "file-output-hpgl",
     ] {
         run(&s, "job.set_plotter", json!({ "id": id }));
         h.run_plan();
@@ -1563,6 +1627,72 @@ fn export_machines_dim_the_material_values_with_a_reason() {
     assert_eq!(cut_bar::export_software("Brother"), Some("CanvasWorkspace"));
 }
 
+/// An HPGL file holds no force and a speed only from its preset: Speed
+/// and Force show what the file holds, dimmed, and say the cutter's panel
+/// sets them. Passes change the file and stay.
+#[test]
+fn hpgl_dims_speed_and_force_but_not_passes() {
+    let (_d, s, mut h) = cut_with_square();
+    no_tooltip_delay(&mut h);
+    // The File Output machine's Format decides what is written.
+    common::file_output_format(&s, "file-output-hpgl");
+    run(&s, "job.set_plotter", json!({ "id": "file-output-hpgl" }));
+    h.run_plan();
+    let node = |h: &AppHarness, name: &str| {
+        let n = h.get_by_label(name);
+        let a = n.accesskit_node();
+        (a.is_disabled(), a.value())
+    };
+    assert_eq!(node(&h, "Speed"), (true, Some("-".into())));
+    assert_eq!(node(&h, "Force"), (true, Some("-".into())));
+    assert!(!node(&h, "Passes").0);
+    assert!(!node(&h, "Material").0);
+    let why = "An HPGL file has no force in it. Set the force on your cutter.";
+    let at = h.get_by_label("Force").rect().center();
+    h.hover_at(at);
+    wait(&mut h, "the force reason", |h| {
+        h.query_by_label_contains(why).is_some()
+    });
+    wait(&mut h, "the HPGL card", |h| {
+        h.query_by_label_contains(cut_bar::HPGL_CARD).is_some()
+    });
+}
+
+/// The File Output machine's Format decides what is written, so Speed
+/// and Force follow it: a document on the GPGL preset sent through an
+/// HPGL File Output shows them dimmed as for HPGL, and a document on an
+/// HPGL preset sent through a GPGL File Output does not.
+#[test]
+fn speed_and_force_follow_the_file_output_format() {
+    let (_d, s, mut h) = cut_with_square();
+    no_tooltip_delay(&mut h);
+    let node = |h: &AppHarness, name: &str| {
+        let n = h.get_by_label(name);
+        let a = n.accesskit_node();
+        (a.is_disabled(), a.value())
+    };
+    common::file_output_format(&s, "file-output-hpgl");
+    h.run_plan();
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.plotter_id,
+        "file-output-gpgl-cameo2"
+    );
+    assert_eq!(node(&h, "Speed"), (true, Some("-".into())));
+    assert_eq!(node(&h, "Force"), (true, Some("-".into())));
+    let why = "An HPGL file has no force in it. Set the force on your cutter.";
+    let at = h.get_by_label("Force").rect().center();
+    h.hover_at(at);
+    wait(&mut h, "the force reason", |h| {
+        h.query_by_label_contains(why).is_some()
+    });
+    h.hover_at(egui::pos2(1.0, 1.0));
+    common::file_output_format(&s, "file-output-gpgl-cameo2");
+    run(&s, "job.set_plotter", json!({ "id": "file-output-hpgl" }));
+    h.run_plan();
+    assert!(!node(&h, "Speed").0);
+    assert!(!node(&h, "Force").0);
+}
+
 #[test]
 fn a_closed_document_forgets_its_machine_pick() {
     let (_d, s, mut h) = cut_with_square();
@@ -1672,4 +1802,94 @@ fn the_passes_field_reads_the_pool_of_the_steps_blade_setting() {
     assert_eq!(passes(&h).as_deref(), Some("1"));
     // Unset, it has no change dot.
     assert!(h.query_by_label("Passes (modified)").is_none());
+}
+
+/// The Cut bar's Machine list groups the HPGL forms under Add in one
+/// submenu, as Manage machines does.
+#[test]
+fn the_machine_combo_groups_hpgl_forms_in_one_submenu() {
+    use flatcraft::ui::manage_machines as manage;
+    let (dir, s, mut h) = cut_with_square();
+    no_tooltip_delay(&mut h);
+    open_machines(&mut h);
+    assert!(
+        h.query_by_label("Add File Output (HPGL)").is_none(),
+        "no flat HPGL entries"
+    );
+    h.get_by_label(manage::HPGL_MENU).hover();
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label(manage::HPGL_FORM_CAPTION).hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(manage::HPGL_MENU_CARD)
+            .next()
+            .is_some(),
+        "the submenu has its card"
+    );
+    h.get_by_label("Add File Output (HPGL)");
+    h.get_by_label("Add File Output (HPGL with pen select)");
+    h.get_by_label("Add File Output (HPGL, one command per line)")
+        .click();
+    h.run_plan();
+    h.run_plan();
+    let on_disk = Machines::read(dir.path()).unwrap();
+    assert!(
+        on_disk
+            .list
+            .iter()
+            .any(|m| m.profile_id == "file-output-hpgl-lines"),
+        "added to machines.toml"
+    );
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.plotter_id,
+        "file-output-hpgl-lines"
+    );
+}
+
+/// An HPGL cutter on USB gets no file: Speed and Force say the cutter's
+/// panel sets them, and no card of theirs speaks of a file.
+#[test]
+fn hpgl_usb_cards_speak_of_the_panel_not_a_file() {
+    use cut_bar::CutValue;
+    let (_d, s, mut h) = cut_with_square();
+    no_tooltip_delay(&mut h);
+    run(&s, "job.set_plotter", json!({ "id": "jinka-xl-pro-721" }));
+    h.run_plan();
+    let p = s
+        .lock()
+        .unwrap()
+        .profiles
+        .plotter("jinka-xl-pro-721")
+        .unwrap();
+    let force = cut_bar::hpgl_reason(&p, CutValue::Force).unwrap();
+    let speed = cut_bar::hpgl_reason(&p, CutValue::Speed).unwrap();
+    let card = cut_bar::hpgl_card(&p);
+    assert!(force.contains("panel"), "{force}");
+    let ladder = flatcraft::ui::inspector::pattern::ladder_hpgl_line(&p);
+    for t in [force.as_str(), speed.as_str(), card, ladder] {
+        assert!(!t.to_lowercase().contains("file"), "{t}");
+        assert!(t.contains("panel"), "{t}");
+    }
+    // A File preset keeps its file texts.
+    let file = s
+        .lock()
+        .unwrap()
+        .profiles
+        .plotter("file-output-hpgl")
+        .unwrap();
+    assert_eq!(cut_bar::hpgl_card(&file), cut_bar::HPGL_CARD);
+    // Speed and Force stay dimmed; the hovered Force says the panel.
+    let node = |h: &AppHarness, name: &str| h.get_by_label(name).accesskit_node().is_disabled();
+    assert!(node(&h, "Speed"));
+    assert!(node(&h, "Force"));
+    let at = h.get_by_label("Force").rect().center();
+    h.hover_at(at);
+    wait(&mut h, "the force reason", |h| {
+        h.query_by_label_contains(&force).is_some()
+    });
+    wait(&mut h, "the USB card", |h| {
+        h.query_by_label_contains(card).is_some()
+    });
 }

@@ -1,0 +1,50 @@
+{
+  "description": "Cameo12, the watch after H: 4 (cancelled), then the plotter falls silent. After END_SILENT (6) no-answers in a row the watch ends, and since the cancel was seen it is cancelled at the plotter, Eject first.",
+  "contract": 2,
+  "dialect": "Cameo12",
+  "can_read": true,
+  "max_write": 4096,
+  "job": "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003",
+  "plotter": [
+    {
+      "status": "0"
+    },
+    {
+      "status": "4"
+    },
+    {
+      "no_reply": true
+    },
+    {
+      "no_reply": true
+    },
+    {
+      "no_reply": true
+    },
+    {
+      "no_reply": true
+    },
+    {
+      "no_reply": true
+    },
+    {
+      "no_reply": true
+    }
+  ],
+  "writes": [
+    "\u001b\u0005",
+    "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z6096,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003",
+    "\u001b\u0005",
+    "\u001b\u0005",
+    "\u001b\u0005",
+    "\u001b\u0005",
+    "\u001b\u0005",
+    "\u001b\u0005",
+    "\u001b\u0005"
+  ],
+  "waited_ms": 12000,
+  "result": "cancelled_at_plotter",
+  "bytes_out": 115,
+  "needs_reset": false,
+  "mark": "eject"
+}

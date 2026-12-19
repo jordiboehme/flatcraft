@@ -24,6 +24,15 @@ async fn connect() -> Fixture {
 }
 
 async fn connect_with(setup: impl FnOnce(FlatcraftMcp) -> FlatcraftMcp) -> Fixture {
+    connect_on(None, setup).await
+}
+
+/// The fixture's session and server: plotters are listed through
+/// `finder` when given, else through the system's finder.
+async fn connect_on(
+    finder: Option<Arc<dyn flatcraft_device::link::Finder>>,
+    setup: impl FnOnce(FlatcraftMcp) -> FlatcraftMcp,
+) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let profiles = ProfileStore::load(dir.path()).unwrap();
     // A send never makes the folder: it is there.
@@ -32,12 +41,12 @@ async fn connect_with(setup: impl FnOnce(FlatcraftMcp) -> FlatcraftMcp) -> Fixtu
         .save(dir.path())
         .unwrap();
     let prefs = Preferences::default();
-    let session: SharedSession = Arc::new(Mutex::new(Session::new(
-        profiles,
-        prefs,
-        false,
-        dir.path().to_path_buf(),
-    )));
+    let config_dir = dir.path().to_path_buf();
+    let session = match finder {
+        Some(finder) => Session::with_finder(profiles, prefs, false, config_dir, finder),
+        None => Session::new(profiles, prefs, false, config_dir),
+    };
+    let session: SharedSession = Arc::new(Mutex::new(session));
     let server = setup(FlatcraftMcp::new(session.clone(), Arc::new(|| {})));
     let (server_io, client_io) = tokio::io::duplex(1 << 20);
     tokio::spawn(async move {
@@ -628,6 +637,76 @@ async fn agent_writes_into_the_config_dir_are_refused() {
     assert!(!svg.exists());
 }
 
+/// A fixture whose session lists plotters through a `FakeFinder` with no
+/// plotter, so no test touches the real USB bus.
+async fn connect_without_usb() -> Fixture {
+    use flatcraft_device::link::fake::FakeFinder;
+    connect_on(Some(Arc::new(FakeFinder::new(Vec::new()))), |server| server).await
+}
+
+/// debug.report builds and writes the zip off the session lock, and an
+/// agent's report into the config directory is refused and not written.
+#[tokio::test]
+async fn debug_report_runs_off_the_lock_and_refuses_the_config_dir() {
+    use flatcraft_engine::session::UnlockedHook;
+    let f = connect_without_usb().await;
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    let weak = Arc::downgrade(&f.session);
+    let config = {
+        let mut s = f.session.lock().unwrap();
+        s.unlocked_hook = Some(UnlockedHook(Arc::new(move |id: &str| {
+            let s = weak.upgrade().expect("the session lives");
+            assert!(s.try_lock().is_ok(), "the lock is free while {id} builds");
+            log.lock().unwrap().push(id.to_string());
+        })));
+        s.config_dir.clone()
+    };
+    let sneaky = config.join("x.zip");
+    let r = call(
+        &f,
+        "execute",
+        json!({ "command": "debug.report", "params": { "path": sneaky } }),
+    )
+    .await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert!(text(&r).contains("config directory"), "{}", text(&r));
+    assert!(!sneaky.exists());
+    let out = tempfile::tempdir().unwrap();
+    let path = out.path().join("report.zip");
+    let r = call(
+        &f,
+        "execute",
+        json!({ "command": "debug.report", "params": { "path": path } }),
+    )
+    .await;
+    assert_ne!(r.is_error, Some(true), "{}", text(&r));
+    let v: Value = serde_json::from_str(&text(&r)).unwrap();
+    assert_eq!(v["bytes"], json!(std::fs::metadata(&path).unwrap().len()));
+    let r = call(
+        &f,
+        "execute",
+        json!({ "command": "debug.report_inline", "params": { "rows": 10 } }),
+    )
+    .await;
+    assert_ne!(r.is_error, Some(true), "{}", text(&r));
+    let v: Value = serde_json::from_str(&text(&r)).unwrap();
+    assert_eq!(
+        v["report"]["format"],
+        json!("flatcraft-debug-report"),
+        "{v}"
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["debug.report", "debug.report_inline"],
+        "both built off the lock"
+    );
+    assert!(
+        flatcraft_mcp::server::INSTRUCTIONS
+            .contains("debug.report_inline shows the same report to you")
+    );
+}
+
 /// Agents read a job's start check (jobs.get) before they confirm it
 /// (jobs.start), and the old "the person confirms the send" wording is
 /// gone: an agent's knife job waits for the person at its check.
@@ -768,4 +847,23 @@ fn instructions_name_the_materials_commands() {
     }
     assert!(text.contains("Only the person rates cuts"), "{text}");
     assert!(!text.contains('\u{2014}'), "no em-dash");
+}
+
+#[test]
+fn instructions_name_the_journal() {
+    let text = flatcraft_mcp::server::INSTRUCTIONS;
+    assert!(
+        text.contains("jobs.list shows the queue and the history. journal.list finds the jobs of the past (by date, machine, material or text), with their files and settings, so you can answer how something was made. "),
+        "{text}"
+    );
+}
+
+#[test]
+fn instructions_name_journal_note() {
+    let text = flatcraft_mcp::server::INSTRUCTIONS;
+    assert!(
+        text.contains("When the person tells you something about a cut (\"note: the vinyl lifted\"), journal.note keeps it with the job; you can only add notes, never change or remove them."),
+        "{text}"
+    );
+    assert!(!text.contains('\u{2014}'));
 }

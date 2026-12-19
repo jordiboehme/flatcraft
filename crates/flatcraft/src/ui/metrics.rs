@@ -75,7 +75,7 @@ pub const INDENT: f32 = SPACE_16;
 /// The width a side panel opens with.
 pub const RIGHT_PANEL_W: f32 = 296.0;
 pub const LEFT_PANEL_W: f32 = 224.0;
-/// The width of the Machines panel that slides over the right side.
+/// The width the docked Machines panel opens with.
 pub const MACHINES_PANEL_W: f32 = 340.0;
 /// Room beside the simulation's time slider for its clock ("0:42 of 2:10").
 pub const TIMELINE_CLOCK_W: f32 = 200.0;

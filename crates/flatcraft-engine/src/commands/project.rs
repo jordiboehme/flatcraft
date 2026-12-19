@@ -552,10 +552,8 @@ pub(crate) fn write_target(
 ) -> Result<CheckedTarget, CommandError> {
     let given = absolute(path);
     let refused = || {
-        CommandError::Refused(format!(
-            "agents may not write into the FlatCraft config directory ({})",
-            config_dir.display()
-        ))
+        // No path: it would show the account name.
+        CommandError::Refused("agents may not write into the FlatCraft config directory".into())
     };
     let failed =
         |e: std::io::Error| CommandError::Failed(format!("cannot write {}: {e}", path.display()));
@@ -634,6 +632,9 @@ pub struct SaveJob {
     mat_light: [u8; 3],
     /// The document's revision when the save began.
     revision: u64,
+    /// The document's revision before the links were moved for the save:
+    /// [`crate::session::DocState::saved_from`] once it is written.
+    from_revision: u64,
     /// The links before `relink_for_save`, to put back if the save fails.
     previous: Vec<(
         flatcraft_core::document::ObjectId,
@@ -649,6 +650,9 @@ pub struct SaveJob {
     /// The cut geometry the thumbnail was drawn from, given to the
     /// document's cache when it was built here (see [`finish_save`]).
     built_cut: std::sync::OnceLock<std::sync::Arc<crate::cutgeom::CutGeometry>>,
+    /// The new file reserved for this save, if any: kept once written,
+    /// removed when the save fails.
+    pub(crate) reserved: Option<crate::save_offer::Reserved>,
 }
 
 /// The first step of a save: checks the target, refreshes the paths of
@@ -677,6 +681,7 @@ pub fn begin_save(s: &mut Session, p: SaveParams, origin: Origin) -> Result<Save
     let profiles_revision = s.profiles.revision();
     let materials_revision = s.materials.revision;
     let st = &mut s.docs[index];
+    let from_revision = st.revision();
     let previous = relink_for_save(&mut st.document, st.path.as_deref(), &path);
     if !previous.is_empty() {
         st.touch();
@@ -693,12 +698,14 @@ pub fn begin_save(s: &mut Session, p: SaveParams, origin: Origin) -> Result<Save
         plotter,
         mat_light: s.prefs.mat_color_light,
         revision,
+        from_revision,
         previous,
         hook,
         cut_seed: st.cached_cut_geometry(),
         profiles_revision,
         materials_revision,
         built_cut: std::sync::OnceLock::new(),
+        reserved: None,
     })
 }
 
@@ -743,6 +750,14 @@ pub fn finish_save(
     job: SaveJob,
     written: Result<(), CommandError>,
 ) -> Result<Value, CommandError> {
+    let mut job = job;
+    // Written: the reserved file is the project now. Else it goes when
+    // `job` is dropped.
+    if written.is_ok()
+        && let Some(reserved) = job.reserved.take()
+    {
+        reserved.keep();
+    }
     let st = s.docs.iter_mut().find(|d| d.id() == job.doc_id);
     let unchanged = st.as_ref().is_some_and(|d| d.revision() == job.revision);
     if let Err(e) = written {
@@ -762,6 +777,7 @@ pub fn finish_save(
         st.path = Some(job.path.clone());
         // Changed while it was written: the file holds the older state.
         st.dirty = !unchanged;
+        st.saved_from = unchanged.then_some(job.from_revision);
         // The cut geometry the thumbnail built goes into the cache, so the
         // next preview or job does not cut it again. Only while the
         // document, the profiles and the material data are as they were.
@@ -799,9 +815,28 @@ pub fn save_unlocked(
     params: Value,
     origin: Origin,
 ) -> Result<Value, CommandError> {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     let p: SaveParams =
         serde_json::from_value(params).map_err(|e| CommandError::InvalidParams(e.to_string()))?;
+    let mut p = Some(p);
+    save_with(session, &mut |s| {
+        if origin == Origin::Agent {
+            s.mark_agent_activity();
+        }
+        begin_save(s, p.take().expect("runs once"), origin)
+    })
+}
+
+/// A save with the slow part outside the lock, begun by `begin` (which
+/// runs once, under the session lock, and usually ends in [`begin_save`]):
+/// one save at a time (the save gate), then `begin` under the lock, the
+/// write without it and [`finish_save`] under it again. A panic in any
+/// step is a plain error and puts the session back as it was before
+/// that step.
+pub fn save_with(
+    session: &std::sync::Mutex<Session>,
+    begin: &mut dyn FnMut(&mut Session) -> Result<SaveJob, CommandError>,
+) -> Result<Value, CommandError> {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     let lock = || session.lock().unwrap_or_else(|e| e.into_inner());
     // One save at a time, taken before the session lock and never while
     // holding it; other commands go on while the file is written.
@@ -823,14 +858,9 @@ pub fn save_unlocked(
     let mut job = None;
     {
         let mut s = lock();
-        if origin == Origin::Agent {
-            s.mark_agent_activity();
-        }
         s.refresh_prefs(std::time::Instant::now());
-        let mut p = Some(p);
         let begun = caught(&mut s, &mut |s| {
-            let p = p.take().expect("runs once");
-            job = Some(begin_save(s, p, origin)?);
+            job = Some(begin(s)?);
             Ok(Value::Null)
         });
         begun?;

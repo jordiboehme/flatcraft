@@ -658,7 +658,7 @@ pub fn machine_list(
             if !choice.add.is_empty() {
                 ui.separator();
                 heading(ui, ADD_HEADING, ADD_CARD);
-                for p in &choice.add {
+                let mut add_entry = |ui: &mut Ui, p: &PresetInfo| {
                     let usb = choice.add_usb.contains(&p.id);
                     let r = ui.add_enabled(!usb, egui::Button::selectable(false, &p.name));
                     let add = format!("Add {}", p.name);
@@ -673,6 +673,20 @@ pub fn machine_list(
                     if r.clicked() && !usb {
                         picked = Some(Picked::Add(p.id.clone()));
                     }
+                };
+                let (hpgl, plain): (Vec<&PresetInfo>, Vec<&PresetInfo>) =
+                    choice.add.iter().partition(|p| choice.add_hpgl.contains(&p.id));
+                for p in plain {
+                    add_entry(ui, p);
+                }
+                // The HPGL forms in one submenu, as in Add machine.
+                if !hpgl.is_empty() {
+                    let dim = ui.visuals().weak_text_color();
+                    super::manage_machines::hpgl_menu(ui, dim, |ui| {
+                        for p in hpgl {
+                            add_entry(ui, p);
+                        }
+                    });
                 }
             }
         })
@@ -888,6 +902,13 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     // says so while the clamped speed is still the job's (as in the Job
     // panel).
     let eleven = job::eleven_shown(cx.prepare, snap).then_some(super::settings::ELEVEN);
+    // An HPGL machine: speed and force are what the file holds, and the
+    // cutter's panel sets the rest. Passes change the file and stay.
+    let hpgl = |i: usize| {
+        let p = written_with(snap)?;
+        let value = [CutValue::Speed, CutValue::Force].get(i).copied()?;
+        Some((hpgl_reason(p, value)?, hpgl_shown(p, value), hpgl_card(p)))
+    };
     let mut over: Option<(bool, f64)> = None;
     let mut column = |ui: &mut Ui, id: &str, which: &[usize]| {
         grid(ui, mode, id, |ui| {
@@ -899,7 +920,12 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                         let (name, _, _, value, preset, _) = rows[i];
                         label(ui, name, EXPORT_CARD, Some(why));
                         let shown = format!("{}", value.or(unset(i)).unwrap_or(preset).round());
-                        dimmed_value(ui, name, &shown, why);
+                        dimmed_value(ui, name, &shown, EXPORT_CARD, why);
+                    }
+                    (Some(_), None) if let Some((why, shown, text)) = hpgl(i) => {
+                        let (name, _) = names[i];
+                        label(ui, name, text, Some(&why));
+                        dimmed_value(ui, name, &shown, text, &why);
                     }
                     (Some(rows), None) => {
                         let (name, key, setting, value, preset, range) = rows[i];
@@ -952,9 +978,16 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     }
 }
 
-/// A value that does not apply now, dimmed, named `name`, with `why` in
-/// its card: read-only and disabled for screen readers too.
-fn dimmed_value(ui: &mut Ui, name: &str, value: &str, why: &str) {
+/// A value that does not apply now, dimmed, named `name`, with `card` and
+/// `why` in its card: read-only and disabled for screen readers too.
+fn dimmed_value(ui: &mut Ui, name: &str, value: &str, card: &str, why: &str) {
+    let r = dimmed_text(ui, name, value);
+    groups::card(&r, name, card, Some(why), false);
+}
+
+/// A read-only value, dimmed, named `name`, disabled for screen readers
+/// too; the caller gives it its card.
+pub(crate) fn dimmed_text(ui: &mut Ui, name: &str, value: &str) -> Response {
     let color = ui.visuals().weak_text_color();
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(value.to_string(), font, color);
@@ -966,7 +999,7 @@ fn dimmed_value(ui: &mut Ui, name: &str, value: &str, why: &str) {
         node.set_disabled();
         node.set_value(value);
     });
-    groups::card(&r, name, EXPORT_CARD, Some(why), false);
+    r
 }
 
 /// What a [`bar_number`] did this frame.
@@ -1669,9 +1702,12 @@ pub struct MachineChoice {
     /// the developer switch is on.
     pub machines: Vec<Machine>,
     /// The machine a send goes to: the one picked in the bar while it is a
-    /// machine of the document's plotter preset, else the one of that
-    /// preset used last (for a file preset without a machine of its own,
-    /// File Output). `None` for a simulator or a preset without a machine.
+    /// machine of the document's plotter model (its preset or a copy), or
+    /// a File Output machine for a document on a shipped File Output
+    /// preset ([`machines::plans_with_machine`]), else the document's machine
+    /// ([`machines::Machines::for_plotter`]; for a file preset without a
+    /// machine of its own, File Output). `None` for a simulator or a preset
+    /// without a machine.
     pub machine: Option<Machine>,
     /// "Simulator (<plotter>)", one per plotter model among your machines.
     pub simulators: Vec<PresetInfo>,
@@ -1681,6 +1717,9 @@ pub struct MachineChoice {
     /// Manage machines adds the very plotter that is plugged in
     /// ([`super::manage_machines::USB_WHY`]).
     pub add_usb: Vec<String>,
+    /// The ids in `add` of the HPGL File Output presets: they sit in one
+    /// submenu ([`super::manage_machines::HPGL_MENU`]), as in Add machine.
+    pub add_hpgl: Vec<String>,
     /// How many jobs of the machine are not finished: a send now queues
     /// behind them.
     pub ahead: usize,
@@ -1689,6 +1728,14 @@ pub struct MachineChoice {
     /// The machine has no folder to save into (it always asks, has none
     /// yet, or its folder is gone): a send asks where to save.
     pub asks: bool,
+    /// The preset a send plans with on [`MachineChoice::machine`]
+    /// ([`flatcraft_engine::jobs::send::plan_profile_id`]): the machine's
+    /// own preset while it is one of the document's plotter model (a copy
+    /// with its own capabilities perhaps) or the File Output machine's
+    /// Format for a document on a shipped File Output preset, else the
+    /// document's preset.
+    /// What the job settings say the job does.
+    pub cut_plotter: Option<PlotterProfile>,
 }
 
 impl MachineChoice {
@@ -1718,13 +1765,18 @@ impl MachineChoice {
             None
         } else {
             pick.and_then(|id| machines.iter().find(|m| &m.id == id))
-                .filter(|m| m.profile_id == plotter_id)
+                .filter(|m| machines::plans_with_machine(&s.profiles, &m.profile_id, plotter_id))
                 .cloned()
-                .or_else(|| s.machines.for_profile(plotter_id).filter(visible).cloned())
+                .or_else(|| {
+                    s.machines
+                        .for_plotter(&s.profiles, plotter_id)
+                        .filter(visible)
+                        .cloned()
+                })
                 .or_else(|| {
                     plotter
                         .filter(|p| matches!(p.transport, TransportSpec::File { .. }))
-                        .and_then(|_| s.machines.for_profile(machines::SEED_PROFILE))
+                        .and_then(|_| s.machines.file_output(&s.profiles))
                         .cloned()
                 })
         };
@@ -1749,7 +1801,23 @@ impl MachineChoice {
                     .and_then(|p| p.inherits.clone());
             }
         }
-        let have = |id: &str| s.machines.list.iter().any(|m| m.profile_id == id);
+        // A kind you have a machine of, also on another preset of the same
+        // plotter model (a copy): each machine's model is resolved once.
+        let roots: Vec<(&str, Option<String>)> = s
+            .machines
+            .list
+            .iter()
+            .map(|m| {
+                let root = machines::family_root(&s.profiles, &m.profile_id);
+                (m.profile_id.as_str(), root)
+            })
+            .collect();
+        let have = |id: &str| {
+            let root = machines::family_root(&s.profiles, id);
+            roots
+                .iter()
+                .any(|(p, r)| *p == id || (root.is_some() && *r == root))
+        };
         let add: Vec<PresetInfo> = plotters
             .iter()
             .filter(|p| !p.simulator)
@@ -1766,19 +1834,41 @@ impl MachineChoice {
             })
             .map(|p| p.id.clone())
             .collect();
+        let add_hpgl = add
+            .iter()
+            .filter(|p| {
+                s.profiles.plotter(&p.id).is_ok_and(|x| {
+                    machines::kind(&x) == machines::MachineKind::File
+                        && matches!(x.protocol, Protocol::Hpgl { .. })
+                })
+            })
+            .map(|p| p.id.clone())
+            .collect();
         let asks = machine.as_ref().is_some_and(|m| {
             plotter.is_some_and(|p| matches!(p.transport, TransportSpec::File { .. }))
                 && machines::needs_a_pick(m)
         });
+        let plans_with = flatcraft_engine::jobs::send::plan_profile_id(
+            &s.profiles,
+            machine.as_ref(),
+            plotter_id,
+        );
+        let cut_plotter = if plans_with == plotter_id {
+            plotter.cloned()
+        } else {
+            s.profiles.plotter(plans_with).ok()
+        };
         Self {
             machines,
             machine,
             simulators,
             add,
             add_usb,
+            add_hpgl,
             ahead: 0,
             written: None,
             asks,
+            cut_plotter,
         }
     }
 
@@ -1873,6 +1963,94 @@ pub fn export_software(vendor: &str) -> Option<&'static str> {
 /// The card of a value an export machine does not use.
 pub const EXPORT_CARD: &str = "This machine writes a file for another program's cutting software. FlatCraft exports only the shapes, so the material and its speed, force and passes do not change the file.";
 
+/// A cut value an HPGL machine may leave to the cutter's panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutValue {
+    Speed,
+    Force,
+}
+
+/// The card of Speed and Force on an HPGL machine that writes a file.
+pub const HPGL_CARD: &str = "This machine writes an HPGL file. HPGL carries no force, and a speed only when its preset sends one. Your cutter's panel sets the rest.";
+/// The card of Speed and Force on an HPGL cutter over USB.
+pub const HPGL_USB_CARD: &str = "This cutter takes HPGL over USB. FlatCraft sends no force, and a speed only when its preset sends one. Set them on the cutter's panel.";
+
+/// The card of Speed and Force on the HPGL machine `plotter`: a file
+/// ([`HPGL_CARD`]) or a cutter over USB ([`HPGL_USB_CARD`]).
+pub fn hpgl_card(plotter: &PlotterProfile) -> &'static str {
+    if plotter.is_send_only() {
+        HPGL_USB_CARD
+    } else {
+        HPGL_CARD
+    }
+}
+
+/// Why Force is dimmed on an HPGL cutter over USB.
+pub const USB_NO_FORCE: &str =
+    "FlatCraft sends no force to this cutter. Set the force on its panel.";
+/// Why Speed is dimmed on an HPGL cutter over USB whose speed unit
+/// nobody knows yet (no `vs_range`).
+pub const USB_NO_SPEED: &str =
+    "FlatCraft sends no speed to this cutter. Set the speed on its panel.";
+/// Why Speed is dimmed on an HPGL cutter over USB that could take a
+/// speed, while its preset sends none.
+pub const USB_NO_SPEED_YET: &str = "FlatCraft sends no speed to this cutter, so it cuts at the speed on its panel. A user preset can send one (VS) in Profiles.";
+
+/// Why Speed is dimmed on an HPGL cutter over USB whose preset sends
+/// `VS{v}`.
+pub fn usb_speed_sent(v: u16) -> String {
+    format!(
+        "FlatCraft sends speed VS{v} from this cutter's preset, instead of the speed on its panel. Change it in Profiles."
+    )
+}
+
+/// Why `value` is dimmed on an HPGL machine; `None` for any other
+/// machine. HPGL carries no force, and a speed (`VS`) only when the
+/// preset sets one; the cutter's panel sets the rest. A cutter over USB
+/// gets no file, so its texts speak of the panel only.
+pub fn hpgl_reason(plotter: &PlotterProfile, value: CutValue) -> Option<String> {
+    let Protocol::Hpgl {
+        speed, vs_range, ..
+    } = plotter.protocol
+    else {
+        return None;
+    };
+    if plotter.is_send_only() {
+        return Some(match (value, speed) {
+            (CutValue::Force, _) => USB_NO_FORCE.into(),
+            (CutValue::Speed, None) if vs_range.is_none() => USB_NO_SPEED.into(),
+            (CutValue::Speed, None) => USB_NO_SPEED_YET.into(),
+            (CutValue::Speed, Some(v)) => usb_speed_sent(v),
+        });
+    }
+    Some(match (value, speed) {
+        (CutValue::Force, _) => {
+            "An HPGL file has no force in it. Set the force on your cutter.".into()
+        }
+        (CutValue::Speed, None) => "This file sends no speed, so your cutter uses its own. A user preset can send one (VS) in Profiles.".into(),
+        (CutValue::Speed, Some(v)) => {
+            format!("This file sends speed VS{v} from its preset. Change it in Profiles.")
+        }
+    })
+}
+
+/// The preset the job is written with: the machine's
+/// ([`MachineChoice::cut_plotter`]; a File Output machine's Format decides
+/// for a document on a shipped File Output preset), else the document's.
+/// Speed and Force follow it, so they say what the file holds.
+pub(crate) fn written_with(snap: &Snapshot) -> Option<&PlotterProfile> {
+    snap.cut_plotter.as_ref().or(snap.plotter.as_ref())
+}
+
+/// What a dimmed `value` shows on an HPGL machine: what the file holds.
+/// "-" when the file holds none, never the material's number.
+pub(crate) fn hpgl_shown(plotter: &PlotterProfile, value: CutValue) -> String {
+    match (value, &plotter.protocol) {
+        (CutValue::Speed, Protocol::Hpgl { speed: Some(v), .. }) => v.to_string(),
+        _ => "-".into(),
+    }
+}
+
 /// Why Material, Speed, Force and Passes are dimmed for an export
 /// machine; `None` for any other machine.
 pub fn export_reason(snap: &Snapshot) -> Option<String> {
@@ -1884,4 +2062,53 @@ pub fn export_reason(snap: &Snapshot) -> Option<String> {
     Some(format!(
         "Your {software} sets the material and the cut settings."
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flatcraft_device::ProfileStore;
+
+    fn plotter(id: &str) -> PlotterProfile {
+        let dir = tempfile::tempdir().unwrap();
+        ProfileStore::load(dir.path())
+            .unwrap()
+            .plotter(id)
+            .unwrap()
+            .clone()
+    }
+
+    const FORCE: &str = "An HPGL file has no force in it. Set the force on your cutter.";
+    const NO_SPEED: &str = "This file sends no speed, so your cutter uses its own. A user preset can send one (VS) in Profiles.";
+
+    #[test]
+    fn hpgl_reason_names_what_the_file_leaves_to_the_cutter() {
+        for id in ["silhouette-cameo-2", "cricut-design-space-svg"] {
+            let p = plotter(id);
+            assert_eq!(hpgl_reason(&p, CutValue::Speed), None, "{id}");
+            assert_eq!(hpgl_reason(&p, CutValue::Force), None, "{id}");
+        }
+        let mut p = plotter("file-output-hpgl");
+        let force = hpgl_reason(&p, CutValue::Force).unwrap();
+        let no_speed = hpgl_reason(&p, CutValue::Speed).unwrap();
+        assert_eq!(force, FORCE);
+        assert_eq!(no_speed, NO_SPEED);
+        assert_eq!(hpgl_shown(&p, CutValue::Speed), "-");
+        assert_eq!(hpgl_shown(&p, CutValue::Force), "-");
+        let Protocol::Hpgl { speed, .. } = &mut p.protocol else {
+            panic!("{:?}", p.protocol)
+        };
+        *speed = Some(5);
+        let vs = hpgl_reason(&p, CutValue::Speed).unwrap();
+        assert_eq!(
+            vs,
+            "This file sends speed VS5 from its preset. Change it in Profiles."
+        );
+        assert_eq!(hpgl_reason(&p, CutValue::Force).unwrap(), FORCE);
+        assert_eq!(hpgl_shown(&p, CutValue::Speed), "5");
+        assert_eq!(hpgl_shown(&p, CutValue::Force), "-");
+        for t in [HPGL_CARD, &force, &no_speed, &vs] {
+            assert!(!t.contains('\u{2014}'), "{t}");
+        }
+    }
 }

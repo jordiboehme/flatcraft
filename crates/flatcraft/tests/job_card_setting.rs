@@ -427,6 +427,88 @@ fn export_machines_show_neither_line() {
     h.get_by_label(flatcraft::ui::settings::TIPS_HEADING);
 }
 
+/// On an HPGL machine the Job card's Speed and Force stay, dimmed, show
+/// what the file holds and say why; on the GPGL File Output they work.
+#[test]
+fn hpgl_job_card_dims_speed_and_force_with_reasons() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    job_panel(&mut h, &s);
+    let field = |h: &AppHarness, name: &str| {
+        let n = h.get_by_role_and_label(Role::TextInput, name);
+        let a = n.accesskit_node();
+        (a.is_disabled(), a.value())
+    };
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.plotter_id,
+        "file-output-gpgl-cameo2"
+    );
+    for name in ["Speed", "Force", "Passes"] {
+        assert!(!field(&h, name).0, "{name}");
+    }
+    // The File Output machine's Format decides what is written.
+    file_output_format(&s, "file-output-hpgl");
+    run(&s, "job.set_plotter", json!({ "id": "file-output-hpgl" }));
+    h.run_plan();
+    assert_eq!(field(&h, "Speed"), (true, Some("-".into())));
+    assert_eq!(field(&h, "Force"), (true, Some("-".into())));
+    assert!(!field(&h, "Passes").0);
+    assert!(card_says(
+        &mut h,
+        Role::TextInput,
+        "Force",
+        "An HPGL file has no force in it. Set the force on your cutter."
+    ));
+    assert!(card_says(
+        &mut h,
+        Role::TextInput,
+        "Speed",
+        "This file sends no speed, so your cutter uses its own."
+    ));
+    assert!(card_says(
+        &mut h,
+        Role::TextInput,
+        "Speed",
+        flatcraft::ui::cut_bar::HPGL_CARD
+    ));
+    file_output_format(&s, "file-output-gpgl-cameo2");
+    run(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    h.run_plan();
+    for name in ["Speed", "Force"] {
+        assert!(!field(&h, name).0, "{name}");
+    }
+}
+
+/// Folded on an HPGL machine, the Cut values summary shows what the file
+/// holds: "-" for a speed and a force the file leaves out, even with
+/// overrides on the step, and no "changed" for them.
+#[test]
+fn hpgl_cut_values_summary_shows_what_the_file_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    job_panel(&mut h, &s);
+    // The File Output machine's Format decides what is written.
+    file_output_format(&s, "file-output-hpgl");
+    run(&s, "job.set_plotter", json!({ "id": "file-output-hpgl" }));
+    run(&s, "job.set_overrides", json!({ "speed": 3, "force": 12 }));
+    h.run_plan();
+    press(&mut h, "Cut values");
+    // The summary is painted in the folded header.
+    let painted = common::painted_texts(&h);
+    let summary = painted
+        .iter()
+        .find(|t| t.starts_with("Speed ") && t.contains(" · Force "))
+        .unwrap_or_else(|| panic!("no summary in {painted:?}"));
+    assert!(summary.starts_with("Speed - · Force - · "), "{summary}");
+    assert!(!summary.contains("changed"), "{summary}");
+}
+
 #[test]
 fn lower_standard_higher_and_save_as_my_setting_sit_in_advanced() {
     let dir = tempfile::tempdir().unwrap();

@@ -1,0 +1,238 @@
+{
+  "cases": [
+    {
+      "name": "plain golden",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "ok"
+    },
+    {
+      "name": "pen select golden",
+      "variant": "PenSelect",
+      "bytes": "IN;SP1;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0;SP0; ",
+      "result": "ok"
+    },
+    {
+      "name": "line golden",
+      "variant": "LinePerCommand",
+      "bytes": "IN;\nPU;\nPA700,1300;\nPD;\nPA1900,1300;\nPA1900,1900;\nPA701,1900;\nPA700,1300;\nPU;\nPA2300,700;\nPD;\nPA3500,700;\nPU0,0;\n ",
+      "result": "ok"
+    },
+    {
+      "name": "plain with speed",
+      "variant": "Plain",
+      "bytes": "IN;VS20;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "ok"
+    },
+    {
+      "name": "plain bytes checked as pen select",
+      "variant": "PenSelect",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "SP1 in plain",
+      "variant": "Plain",
+      "bytes": "IN;SP1;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "LF in plain",
+      "variant": "Plain",
+      "bytes": "IN;\nPU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "line form missing one LF",
+      "variant": "LinePerCommand",
+      "bytes": "IN;\nPU;\nPA700,1300;\nPD;PA1900,1300;\nPA1900,1900;\nPA701,1900;\nPA700,1300;\nPU;\nPA2300,700;\nPD;\nPA3500,700;\nPU0,0;\n ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "force",
+      "variant": "Plain",
+      "bytes": "IN;FS80;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "forbidden"
+    },
+    {
+      "name": "relative move",
+      "variant": "Plain",
+      "bytes": "IN;PR10,10;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "forbidden"
+    },
+    {
+      "name": "device control",
+      "variant": "Plain",
+      "bytes": "IN;\u001b.B;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "forbidden"
+    },
+    {
+      "name": "Graphtec offset",
+      "variant": "Plain",
+      "bytes": "IN;FC1;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "forbidden"
+    },
+    {
+      "name": "Mimaki offset",
+      "variant": "Plain",
+      "bytes": "IN;ZO25;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "forbidden"
+    },
+    {
+      "name": "GCC offset",
+      "variant": "Plain",
+      "bytes": "IN;TO1;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "forbidden"
+    },
+    {
+      "name": "DM/PL end",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0;@ ",
+      "result": "forbidden"
+    },
+    {
+      "name": "speed 0",
+      "variant": "Plain",
+      "bytes": "IN;VS0;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "speed 1001",
+      "variant": "Plain",
+      "bytes": "IN;VS1001;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "negative coordinate",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA-40,5;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "decimal coordinate",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA1.5,2;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "odd number count",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA700,1300,1900;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "no end command",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;",
+      "result": "not_terminated"
+    },
+    {
+      "name": "IN not first",
+      "variant": "Plain",
+      "bytes": "PU;IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "two spaces of padding",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0;  ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "bytes after the padding",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; IN;",
+      "result": "unrecognised"
+    },
+    {
+      "name": "lowercase command",
+      "variant": "Plain",
+      "bytes": "in;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "no padding",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0;",
+      "result": "not_terminated"
+    },
+    {
+      "name": "jinka golden",
+      "variant": "JinkaPage",
+      "bytes": "IN;PU700,1300;PD1900,1300;PD1900,1900;PD701,1900;PD700,1300;PU2300,700;PD3500,700;PU0,0;PG;\r\n",
+      "result": "ok"
+    },
+    {
+      "name": "jinka golden swapped",
+      "variant": "JinkaPage",
+      "bytes": "IN;PU1300,700;PD1300,1900;PD1900,1900;PD1900,701;PD1300,700;PU700,2300;PD700,3500;PU0,0;PG;\r\n",
+      "result": "ok"
+    },
+    {
+      "name": "crlf golden",
+      "variant": "LinePerCommandCrLf",
+      "bytes": "IN;\r\nPU;\r\nPA700,1300;\r\nPD;\r\nPA1900,1300;\r\nPA1900,1900;\r\nPA701,1900;\r\nPA700,1300;\r\nPU;\r\nPA2300,700;\r\nPD;\r\nPA3500,700;\r\nPU0,0;\r\n ",
+      "result": "ok"
+    },
+    {
+      "name": "padded golden",
+      "variant": "LinePerCommandPadded",
+      "bytes": "IN;\nPU;\nPA700,1300;\nPD;\nPA1900,1300;\nPA1900,1900;\nPA701,1900;\nPA700,1300;\nPU;\nPA2300,700;\nPD;\nPA3500,700;\nPU0,0;\n@ @                                                                                                     ",
+      "result": "ok"
+    },
+    {
+      "name": "jinka without PG",
+      "variant": "JinkaPage",
+      "bytes": "IN;PU700,1300;PD1900,1300;PD1900,1900;PD701,1900;PD700,1300;PU2300,700;PD3500,700;PU0,0;",
+      "result": "not_terminated"
+    },
+    {
+      "name": "PG in plain",
+      "variant": "Plain",
+      "bytes": "IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0;PG; ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "!PG in jinka",
+      "variant": "JinkaPage",
+      "bytes": "IN;PU700,1300;PD1900,1300;PD1900,1900;PD701,1900;PD700,1300;PU2300,700;PD3500,700;PU0,0;!PG;\r\n",
+      "result": "unrecognised"
+    },
+    {
+      "name": "tester's job",
+      "variant": "JinkaPage",
+      "bytes": "IN;PU81,97;PD81,177;PU81,97;PD95,10097;PU94,0;PG;\r\n",
+      "result": "ok"
+    },
+    {
+      "name": "VS in jinka",
+      "variant": "JinkaPage",
+      "bytes": "IN;VS20;PU700,1300;PD1900,1300;PD1900,1900;PD701,1900;PD700,1300;PU2300,700;PD3500,700;PU0,0;PG;\r\n",
+      "result": "unrecognised"
+    },
+    {
+      "name": "@ padding in line form",
+      "variant": "LinePerCommand",
+      "bytes": "IN;\nPU;\nPA700,1300;\nPD;\nPA1900,1300;\nPA1900,1900;\nPA701,1900;\nPA700,1300;\nPU;\nPA2300,700;\nPD;\nPA3500,700;\nPU0,0;\n@ @                                                                                                     ",
+      "result": "forbidden"
+    },
+    {
+      "name": "padding of 100 spaces",
+      "variant": "LinePerCommandPadded",
+      "bytes": "IN;\nPU;\nPA700,1300;\nPD;\nPA1900,1300;\nPA1900,1900;\nPA701,1900;\nPA700,1300;\nPU;\nPA2300,700;\nPD;\nPA3500,700;\nPU0,0;\n@ @                                                                                                    ",
+      "result": "not_terminated"
+    },
+    {
+      "name": "lone LF in crlf form",
+      "variant": "LinePerCommandCrLf",
+      "bytes": "IN;\r\nPU;\r\nPA700,1300;\r\nPD;\nPA1900,1300;\r\nPA1900,1900;\r\nPA701,1900;\r\nPA700,1300;\r\nPU;\r\nPA2300,700;\r\nPD;\r\nPA3500,700;\r\nPU0,0;\r\n ",
+      "result": "unrecognised"
+    },
+    {
+      "name": "empty job",
+      "variant": "Plain",
+      "bytes": "",
+      "result": "not_terminated"
+    }
+  ]
+}

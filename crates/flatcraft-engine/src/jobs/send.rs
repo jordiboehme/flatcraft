@@ -30,7 +30,7 @@ use super::state::{FrozenJob, JobId, JobState, JobView, Payload};
 use crate::commands::profile_error;
 use crate::gate::{self, GateDecision};
 use crate::job::{self, JobResult};
-use crate::machines::{self, Machine, MachineId, MachineKind, SEED_PROFILE, SaveTo};
+use crate::machines::{self, Machine, MachineId, MachineKind, SaveTo};
 use crate::session::{CommandError, Origin, Session};
 use crate::unlocked::Planned;
 
@@ -62,11 +62,15 @@ fn no_machine(profile: &PlotterProfile) -> CommandError {
 ///
 /// - `machine_id` given: that machine (a test machine only while the
 ///   developer preference is on), with its own profile.
-/// - else the document's machine: the one of its plotter preset that was
-///   used last. A Simulator preset is no machine: the job runs on a
-///   machine of its own that is never saved. A file preset without a
-///   machine of its own (a preset derived from File Output) runs on the
-///   File Output machine, with its folder, but keeps its own profile.
+/// - else the document's machine ([`machines::Machines::for_plotter`]): the one of
+///   its plotter preset that was used last, else the one used last on
+///   another preset of the same plotter model, with the machine's own
+///   profile (the document's preset stays as it is). A Simulator preset
+///   is no machine: the job runs on a machine of its own that is never
+///   saved. A file preset without a machine of its own runs on the File
+///   Output machine, with its folder: a shipped File Output preset with
+///   the machine's preset (its Format decides), a preset derived from
+///   File Output with its own profile.
 ///   Any other preset without a machine has none (`None`).
 fn pick(
     s: &Session,
@@ -84,21 +88,51 @@ fn pick(
         }
         return Ok((Some(m.clone()), profile));
     }
-    let profile = s.profiles.plotter(plotter_id).map_err(profile_error)?;
-    if let Some(m) = s.machines.for_profile(plotter_id) {
+    if let Some(m) = s.machines.for_plotter(&s.profiles, plotter_id) {
+        let profile = s
+            .profiles
+            .plotter(plan_profile_id(&s.profiles, Some(m), plotter_id))
+            .map_err(profile_error)?;
         return Ok((Some(m.clone()), profile));
     }
+    let profile = s.profiles.plotter(plotter_id).map_err(profile_error)?;
     if profile.transport == TransportSpec::Simulator {
         return Ok((Some(simulator_machine(&profile)), profile));
     }
     if matches!(profile.transport, TransportSpec::File { .. })
-        && let Some(m) = s.machines.for_profile(SEED_PROFILE)
+        && let Some(m) = s.machines.file_output(&s.profiles)
     {
         let mut m = m.clone();
-        m.profile_id = profile.id.clone();
+        m.profile_id = plan_profile_id(&s.profiles, Some(&m), &profile.id).to_string();
+        // A document on a shipped File Output preset writes the machine's
+        // Format: the click checks with the preset the job plans with.
+        let profile = if m.profile_id == profile.id {
+            profile
+        } else {
+            s.profiles.plotter(&m.profile_id).map_err(profile_error)?
+        };
         return Ok((Some(m), profile));
     }
     Ok((None, profile))
+}
+
+/// The preset a job of a document on the preset `plotter_id` plans
+/// with on `machine`, the document's machine or one picked for it: the
+/// machine's own preset while it is one of that plotter model, or while
+/// the document is on a shipped File Output preset and the machine is a
+/// File Output machine, whose Format decides
+/// ([`machines::plans_with_machine`]); else the document's preset (the
+/// File Output machine that saves for a derived file preset, a
+/// simulator, no machine). [`pick`] plans with it, and the window shows what a job
+/// will do with it, so the two cannot drift.
+pub fn plan_profile_id<'a>(
+    profiles: &flatcraft_device::store::ProfileStore,
+    machine: Option<&'a Machine>,
+    plotter_id: &'a str,
+) -> &'a str {
+    machine
+        .filter(|m| machines::plans_with_machine(profiles, &m.profile_id, plotter_id))
+        .map_or(plotter_id, |m| m.profile_id.as_str())
 }
 
 /// The machine a Simulator preset plays on: never saved, never asks.
@@ -113,6 +147,7 @@ fn simulator_machine(profile: &PlotterProfile) -> Machine {
         new_blade_at: None,
         serial: None,
         needs_reset: false,
+        eject: None,
     }
 }
 
@@ -226,6 +261,8 @@ pub struct Click {
     /// The objects of a one-off send (Cut selected only); `None` for the
     /// whole job.
     only: Option<BTreeSet<ObjectId>>,
+    /// The knife a one-off send was narrowed with at the click.
+    knife: Option<crate::cutgeom::Knife>,
     origin: Origin,
     runner: Arc<JobRunner>,
     snapshot: Session,
@@ -255,16 +292,20 @@ pub fn click(
     }
     let media_id = s.docs[index].document.job.media_id.clone();
     let machine = refusals(s, machine, &profile, &media_id, origin)?;
-    // A one-off send is checked on what it cuts.
-    let narrowed = match &only {
-        Some(ids) => {
-            let knife = crate::commands::knife_for(&s.profiles, &plotter_id);
+    // A one-off send is checked on what it cuts, with the knife of the
+    // preset the machine cuts with (as freeze plans it), which may be a
+    // copy of the document's preset.
+    let knife = only
+        .as_ref()
+        .map(|_| crate::commands::knife_of_plotter(&profile));
+    let narrowed = match (&only, knife) {
+        (Some(ids), Some(knife)) => {
             let seed = s.docs[index].cached_cut_geometry();
             let mut doc = s.docs[index].document.clone();
             job::restrict(&mut doc, ids, knife, seed)?;
             Some(doc)
         }
-        None => None,
+        _ => None,
     };
     // Material cut from the back waits for the job's mirror answer; test
     // patterns alone never flip, so a test cut on its own never waits.
@@ -278,6 +319,7 @@ pub fn click(
         profile,
         name: name.map(|n| job::display_name(&n)),
         only,
+        knife,
         origin,
         runner: Arc::clone(&s.jobs),
         snapshot: super::snapshot_of(s, doc_id)?,
@@ -295,6 +337,28 @@ impl Click {
         &self.machine
     }
 
+    /// The preset the send plans with ([`plan_profile_id`]).
+    pub fn profile(&self) -> &PlotterProfile {
+        &self.profile
+    }
+
+    /// The knife a one-off send was checked with at the click: the one of
+    /// the preset the machine cuts with. `None` for a whole job.
+    pub fn one_off_knife(&self) -> Option<crate::cutgeom::Knife> {
+        self.knife
+    }
+
+    /// The design was saved to `path` as it was at the click: the
+    /// snapshot's document has that file and no unsaved changes, so the
+    /// job is named after the file and its cut log entry names it.
+    pub fn saved_as(&mut self, path: &Path) {
+        if let Ok(i) = self.snapshot.doc_index(self.doc_id) {
+            let st = &mut self.snapshot.docs[i];
+            st.path = Some(path.to_path_buf());
+            st.dirty = false;
+        }
+    }
+
     /// Step 2, off the lock: the job planned on the snapshot (`planned`,
     /// the plan the Cut panel shows, is used when it still fits).
     pub fn freeze(self, planned: Option<Planned>) -> Result<Ready, CommandError> {
@@ -303,7 +367,7 @@ impl Click {
             self.doc_id,
             &self.machine,
             planned,
-            self.only.as_ref(),
+            self.only.as_ref().zip(self.knife),
         )?;
         self.ready(&mut job);
         Ok(Ready {
@@ -416,6 +480,7 @@ impl Ready {
         let last = last_of(&job);
         let numbers = numbers(&job);
         let tests = job.tests_alone.clone();
+        let plotter_id = job.profile.id.clone();
         let id = runner.submit(job);
         let lost = || CommandError::Failed(format!("internal: job {} is gone", id.0));
         let view = if instant {
@@ -424,7 +489,7 @@ impl Ready {
             runner.wait_placed(id)
         }
         .ok_or_else(lost)?;
-        reply(instant, numbers, last, tests, &view, doc_id)
+        reply(instant, numbers, last, tests, &view, doc_id, &plotter_id)
     }
 }
 
@@ -440,6 +505,9 @@ fn last_of(job: &FrozenJob) -> Option<Arc<JobResult>> {
 
 /// The reply of a send whose job `view` has found its place (a knife
 /// machine) or has settled (an instant machine): see [`Ready::send`].
+/// Every reply names `plotter_id`, the preset the job was planned with:
+/// it may differ from the document's (and job.preview's), for a File
+/// Output machine whose Format decides.
 fn reply(
     instant: bool,
     numbers: Value,
@@ -447,13 +515,16 @@ fn reply(
     tests_alone: Vec<ObjectId>,
     view: &JobView,
     doc_id: u64,
+    plotter_id: &str,
 ) -> Result<Sent, CommandError> {
     // A knife job answers once placed; a file job without a folder to
     // save into waits for the person to pick one, and one queued behind
     // such a job answers with its place in the queue.
     if !instant || matches!(view.state, JobState::Waiting(_) | JobState::Queued) {
+        let mut value = placed_json(view);
+        value["plotter_id"] = json!(plotter_id);
         return Ok(Sent {
-            value: placed_json(view),
+            value,
             last,
             doc_id,
             tests_alone,
@@ -479,6 +550,7 @@ fn reply(
     value["files"] = json!(view.files);
     value["job_id"] = json!(view.id);
     value["state"] = json!(state_name(&view.state));
+    value["plotter_id"] = json!(plotter_id);
     if let Some(entry) = &view.cut_log_entry {
         value["cut_log_entry"] = json!(entry);
     }
@@ -528,6 +600,7 @@ pub fn prepared_reply(
         job.tests_alone.clone(),
         &view,
         doc_id,
+        &job.profile.id,
     ))
 }
 
@@ -556,6 +629,7 @@ pub fn finished_reply(
         job.tests_alone.clone(),
         &view,
         doc_id,
+        &job.profile.id,
     ))
 }
 
@@ -599,7 +673,7 @@ fn numbers(job: &FrozenJob) -> Value {
     let mut warnings = Vec::new();
     for s in &job.steps {
         bytes += match &s.payload {
-            Payload::Gpgl(c) => c.bytes.len(),
+            Payload::Commands(c) => c.bytes.len(),
             Payload::Export(b) => b.len(),
             Payload::Simulate(_) => 0,
         };
@@ -618,7 +692,7 @@ fn numbers(job: &FrozenJob) -> Value {
 }
 
 /// The name of a job state: preparing, queued, waiting, running, paused,
-/// done, failed, stopped or cancelled.
+/// done, failed, stopped, cancelled_at_plotter or cancelled.
 pub fn state_name(state: &JobState) -> &'static str {
     match state {
         JobState::Preparing => "preparing",
@@ -629,6 +703,7 @@ pub fn state_name(state: &JobState) -> &'static str {
         JobState::Done => "done",
         JobState::Failed(_) => "failed",
         JobState::Stopped => "stopped",
+        JobState::CancelledAtPlotter => "cancelled_at_plotter",
         JobState::Cancelled => "cancelled",
     }
 }
@@ -653,9 +728,10 @@ fn folder_message(v: &mut Value, check: &super::state::Check) {
 
 /// A job as agents see it (`jobs.get`, `jobs.list`): `id`, `name`,
 /// `machine_id`, `machine`, `state`, `steps: [{name, state}]`, `files`,
-/// and by state: `check` (waiting), `step`, `progress` and `left_s`
-/// (running), `step` and `progress` (paused), `reason` (failed); a job
-/// that ended has `ended_at` and, when it ran, `cut_log_entry`.
+/// and by state: `check` (waiting), `step`, `progress`, `left_s` and
+/// `phase` (running: sending, cutting or paused_on_plotter), `step` and
+/// `progress` (paused), `reason` (failed); a job that ended has
+/// `ended_at` and, when it ran, `cut_log_entry`.
 pub fn job_json(view: &JobView) -> Value {
     let mut v = json!({
         "id": view.id,
@@ -692,10 +768,12 @@ pub fn job_json(view: &JobView) -> Value {
             step,
             progress,
             left_s,
+            phase,
         } => {
             v["step"] = json!(step);
             v["progress"] = json!(progress);
             v["left_s"] = json!(left_s);
+            v["phase"] = json!(phase);
         }
         JobState::Paused { step, progress } => {
             v["step"] = json!(step);

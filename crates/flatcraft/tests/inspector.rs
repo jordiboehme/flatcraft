@@ -2335,3 +2335,304 @@ fn an_empty_hints_section_is_one_row() {
         "Nothing to tell. These objects are good to go."
     ));
 }
+
+#[test]
+fn steady_feed_in_the_job_says_how_to_change_it() {
+    use flatcraft_engine::materials::{STEADY_NO_CAPABILITY, STEADY_NOT_CAMEO12};
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = window(&dir, 1400.0, |_| {});
+    let sn = snap(&mut h);
+    // The job cuts with the preset of the machine it goes to.
+    let machine = sn.choice.machine.as_ref().unwrap();
+    assert_eq!(
+        sn.cut_plotter.as_ref().map(|p| p.id.as_str()),
+        Some(machine.profile_id.as_str())
+    );
+    let (cameo2, cameo4, cricut) = {
+        let g = s.lock().unwrap();
+        let p = |id: &str| g.profiles.plotter(id).unwrap();
+        (
+            p("silhouette-cameo-2"),
+            p("silhouette-cameo-4"),
+            p("cricut-design-space-svg"),
+        )
+    };
+    let mut m = sn.material.clone().unwrap();
+    m.name = "My vinyl".into();
+    m.track_enhancing = true;
+    let mut cards = Vec::new();
+    let (value, card) = job::steady_feed_row(&m, false, Some(&cameo2));
+    assert_eq!(value, "On");
+    assert!(card.contains(job::STEADY_EDIT_TO_CHANGE), "{card}");
+    assert!(
+        card.contains("It comes from the material My vinyl."),
+        "{card}"
+    );
+    assert!(!card.contains(STEADY_NOT_CAMEO12), "{card}");
+    cards.push(card);
+    // No plotter: nothing says no.
+    assert_eq!(job::steady_feed_row(&m, false, None).0, "On");
+    let (value, card) = job::steady_feed_row(&m, true, Some(&cameo2));
+    assert_eq!(value, "On");
+    assert!(card.contains(job::STEADY_COPY_TO_CHANGE), "{card}");
+    assert!(!card.contains(job::STEADY_EDIT_TO_CHANGE), "{card}");
+    cards.push(card);
+    // On a Cameo 4 the job sends none: off, and why.
+    let (value, card) = job::steady_feed_row(&m, false, Some(&cameo4));
+    assert_eq!(value, "Off");
+    assert!(card.contains(STEADY_NOT_CAMEO12), "{card}");
+    cards.push(card);
+    let (value, card) = job::steady_feed_row(&m, true, Some(&cricut));
+    assert_eq!(value, "Off");
+    assert!(card.contains(STEADY_NO_CAPABILITY), "{card}");
+    cards.push(card);
+    // The material has it off: no reason to give.
+    m.track_enhancing = false;
+    let (value, card) = job::steady_feed_row(&m, false, Some(&cameo4));
+    assert_eq!(value, "Off");
+    assert!(!card.contains(STEADY_NOT_CAMEO12), "{card}");
+    assert!(card.contains(job::STEADY_EDIT_TO_CHANGE), "{card}");
+    cards.push(card);
+    for card in &cards {
+        assert!(!card.contains('\u{2014}'), "{card}");
+    }
+}
+
+/// An own material with Steady feed on, picked for the document.
+fn steady_material(s: &SharedSession) {
+    let id = s
+        .lock()
+        .unwrap()
+        .new_material(flatcraft_engine::materials::NewMaterial {
+            name: "Steady vinyl".into(),
+            type_id: "adhesive-vinyl-permanent".into(),
+            facts: flatcraft_materials::model::FactsOverride {
+                track_enhancing: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    run(s, "job.set_material", json!({ "id": id }));
+}
+
+/// What the job sends: `settings.track_enhancing` of `job.preview`.
+fn plans_steady(s: &SharedSession) -> bool {
+    run(s, "job.preview", json!({}))["settings"]["track_enhancing"]
+        .as_bool()
+        .unwrap()
+}
+
+/// A preset derived from File Output saves through the File Output
+/// machine but plans with its own preset: the job settings show what
+/// that preset does, as the send does.
+#[test]
+fn steady_feed_follows_the_preset_a_derived_file_preset_sends_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("custom.toml"),
+        "id = \"custom\"\nname = \"Custom\"\ninherits = \"file-output-gpgl-cameo2\"\n\n[capabilities]\ntrack_enhancing = false\n",
+    )
+    .unwrap();
+    let (s, mut h) = window(&dir, 1400.0, |s| {
+        run(s, "job.set_plotter", json!({ "id": "custom" }));
+        steady_material(s);
+    });
+    let sn = snap(&mut h);
+    // The machine is the File Output one; the job plans with Custom.
+    assert_eq!(
+        sn.choice.machine.as_ref().unwrap().profile_id,
+        flatcraft_engine::machines::SEED_PROFILE
+    );
+    assert_eq!(sn.cut_plotter.as_ref().unwrap().id, "custom");
+    assert!(!plans_steady(&s));
+    let m = sn.material.as_ref().unwrap();
+    assert!(m.track_enhancing);
+    let (value, card) = job::steady_feed_row(m, false, sn.cut_plotter.as_ref());
+    assert_eq!(value, "Off");
+    assert!(
+        card.contains(flatcraft_engine::materials::STEADY_NO_CAPABILITY),
+        "{card}"
+    );
+    assert!(job::advanced_summary(&sn).contains("track off"));
+}
+
+/// The File Output machine stays the one a derived file preset saves
+/// through once its Format is HPGL: the Cut panel shows that machine
+/// and plans with the derived preset, as the send does.
+#[test]
+fn a_derived_file_preset_shows_file_output_after_its_format_turned_hpgl() {
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("custom.toml"),
+        "id = \"custom\"\nname = \"Custom\"\ninherits = \"file-output-gpgl-cameo2\"\n",
+    )
+    .unwrap();
+    let mut seed = None;
+    let (_s, mut h) = window(&dir, 1400.0, |s| {
+        {
+            let mut g = s.lock().unwrap();
+            let m = &mut g.machines.list[0];
+            m.profile_id = "file-output-hpgl".into();
+            seed = Some(m.id.clone());
+        }
+        run(s, "job.set_plotter", json!({ "id": "custom" }));
+    });
+    let sn = snap(&mut h);
+    let machine = sn.choice.machine.as_ref().expect("no machine shown");
+    assert_eq!(Some(&machine.id), seed.as_ref());
+    assert_eq!(sn.cut_plotter.as_ref().unwrap().id, "custom");
+}
+
+/// A USB machine on a user copy of the Cameo 2 preset (the same model
+/// family) sends with the copy: the job settings show the copy's Steady
+/// feed, the plotter the send plans with, not the document's preset.
+#[test]
+fn steady_feed_follows_the_family_copy_a_usb_machine_sends_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("my-cameo.toml"),
+        "id = \"my-cameo\"\nname = \"My Cameo\"\ninherits = \"silhouette-cameo-2\"\n\n[capabilities]\ntrack_enhancing = false\n",
+    )
+    .unwrap();
+    let (s, mut h) = window(&dir, 1400.0, |s| {
+        {
+            let mut g = s.lock().unwrap();
+            let info = g
+                .profiles
+                .plotters()
+                .into_iter()
+                .find(|p| p.id == "my-cameo")
+                .unwrap();
+            let mut machines =
+                flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")));
+            machines.add_with_serial(&info, false, Some("SER1".into()));
+            machines.save(dir.path()).unwrap();
+            g.machines = machines;
+        }
+        run(s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+        steady_material(s);
+    });
+    let sn = snap(&mut h);
+    // The document is on the Cameo 2 preset; the machine is the copy.
+    assert_eq!(
+        s.lock().unwrap().docs[0].document.job.plotter_id,
+        "silhouette-cameo-2"
+    );
+    let machine = sn.choice.machine.as_ref().unwrap();
+    assert_eq!(machine.profile_id, "my-cameo");
+    // The window shows what the send plans with.
+    let shown = sn.cut_plotter.as_ref().unwrap();
+    assert_eq!(shown.id, machine.profile_id);
+    assert!(!shown.capabilities.track_enhancing);
+    let sent = {
+        let g = s.lock().unwrap();
+        let doc = g.docs[0].id();
+        flatcraft_engine::jobs::send::click(&g, doc, None, None, None, Origin::User).unwrap()
+    };
+    assert_eq!(sent.machine().profile_id, "my-cameo");
+    // The preset the send plans with is the one the window shows.
+    assert_eq!(sent.profile().id, shown.id);
+    assert_eq!(&shown.capabilities, &sent.profile().capabilities);
+    let (value, _) = job::steady_feed_row(sn.material.as_ref().unwrap(), false, Some(shown));
+    assert_eq!(value, "Off");
+}
+
+/// On a Cameo 4 the job sends no Steady feed, so the Advanced summary
+/// never says "on" for it, whatever the material says.
+#[test]
+fn the_advanced_summary_says_track_off_on_a_cameo_4() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = window(&dir, 1400.0, |s| {
+        let info = flatcraft_device::PresetInfo {
+            id: "silhouette-cameo-4".into(),
+            name: "Cameo 4".into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: false,
+            import_hint: None,
+        };
+        let mut g = s.lock().unwrap();
+        let config = g.config_dir.clone();
+        let (fresh, written) =
+            flatcraft_engine::machines::Machines::update(&config, &g.machines, |m| {
+                m.add(&info, true);
+            });
+        written.unwrap();
+        g.machines = fresh;
+        drop(g);
+        run(s, "job.set_plotter", json!({ "id": "silhouette-cameo-4" }));
+        steady_material(s);
+    });
+    let sn = snap(&mut h);
+    assert_eq!(
+        sn.choice.machine.as_ref().unwrap().profile_id,
+        "silhouette-cameo-4"
+    );
+    assert!(sn.material.as_ref().unwrap().track_enhancing);
+    let summary = job::advanced_summary(&sn);
+    assert!(summary.contains("track off"), "{summary}");
+    assert!(!plans_steady(&s));
+}
+
+/// Scrolled to its end, the inspector's last row stands clear of Go to
+/// Cut: the body ends with `SPACE_8` of room, on top of the gap.
+#[test]
+fn the_inspector_scrolls_its_last_row_clear_of_go_to_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    s.lock().unwrap().prefs.panel_settings = PanelUser::Open;
+    // A text: its inspector is taller than the panel.
+    s.lock()
+        .unwrap()
+        .set_fonts(flatcraft_import::text::library::FontLibrary::shipped());
+    let id = run(
+        &s,
+        "object.text",
+        json!({ "text": "Hello maker", "at": { "x": 20, "y": 30 } }),
+    )["id"]
+        .clone();
+    run(&s, "object.select", json!({ "ids": [id] }));
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 600.0], 8, |a| a);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    let go = h.get_by_role_and_label(Role::Button, job::GO_TO_CUT).rect();
+    h.hover_at(go.center() - egui::vec2(0.0, 150.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -20000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Trackpad,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_plan();
+    let rows = [
+        Role::Label,
+        Role::Button,
+        Role::CheckBox,
+        Role::TextInput,
+        Role::ComboBox,
+        Role::SpinButton,
+        Role::Slider,
+    ];
+    let last = h
+        .query_all_by(|n| rows.contains(&n.role()))
+        .map(|n| n.rect())
+        .filter(|r| {
+            r.left() >= go.left() - 1.0 && r.right() <= go.right() + 1.0 && r.bottom() <= go.top()
+        })
+        .map(|r| r.bottom())
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        go.top() - last >= 2.0 * flatcraft::ui::metrics::SPACE_8 - 0.5,
+        "the last row ends at {last}, Go to Cut starts at {}",
+        go.top()
+    );
+}

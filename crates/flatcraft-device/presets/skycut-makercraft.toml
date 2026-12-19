@@ -1,0 +1,33 @@
+# Provisional: from the research (docs/protocol/research/hpgl.md), not cut on hardware.
+# 200 mm is the usable width of the MakerCraft (IC#448), the smallest known width of the
+# family. The C24 and D24 widths are not in the research: make a user preset with a wider roll.
+id = "skycut-makercraft"
+name = "Skycut / Monoprice MakerCraft"
+vendor = "Skycut"
+model = "C16, C24, D24, MakerCraft"
+protocol = { Hpgl = { variant = "Plain" } }
+transport = { Usb = { vid = 0x0483, pid = 0x5750 } }
+tested = false
+units_per_mm = 40.0
+scale_x = 1.0
+scale_y = 1.0
+knife_compensation = { Host = { offset_mm = 0.25, pivot_threshold_deg = 0.0 } }
+# Closed shapes are cut counter-clockwise, as seen on the canvas.
+ring_direction = "ccw"
+blade_offset_mm = 0.25
+speed_range = [1, 10]
+force_range = [1, 33]
+passes_range = [1, 20]
+flatten_tolerance_mm = 0.01
+media = [
+  { id = "roll", name = "Roll", kind = "Roll", width_mm = 200.0, height_mm = 5000.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 200.0, height_mm = 5000.0 } },
+]
+
+[axis]
+mirror_x = false
+mirror_y = false
+
+[capabilities]
+track_enhancing = false
+registration_marks = false
+auto_blade = false

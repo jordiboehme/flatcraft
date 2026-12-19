@@ -37,7 +37,15 @@ A plotter has a blade. These rules are not up for change in a pull request:
 
 ## Report a plotter
 
-Have a plotter FlatCraft doesn't support yet? Open an issue with the model, the USB vendor and product ID (on a Mac: `system_profiler SPUSBHostDataType`) and, if you have one, a USB capture of a simple cut.
+Have a plotter FlatCraft doesn't support yet? Read [Help us support your plotter](docs/plotter-support.md). It tells you how to find the USB ID on macOS, Linux and Windows and which other facts help. Then open an issue with what you have.
+
+## How a new plotter gets added
+
+1. Facts with their sources go into `docs/protocol/` (`gpgl.md`, `driving.md`, or a new file per language such as `hpgl.md`). Research notes go into `docs/protocol/research/`.
+2. Test vectors go into `docs/protocol/vectors/`.
+3. A preset goes into `crates/flatcraft-device/presets/`, marked untested (`tested = false`).
+4. Then the code, written only from those files.
+5. A bench check on a real machine, and only then `tested = true`.
 
 ## Commits
 

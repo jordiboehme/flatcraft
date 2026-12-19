@@ -26,6 +26,7 @@ use crate::ui::groups::card;
 use crate::ui::metrics;
 use crate::ui::settings::set_name;
 use crate::ui::theme::Tokens;
+use crate::ui::tools::Setting;
 
 /// The form open over the window.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +60,8 @@ pub struct FactFields {
     pub mat_tack: MatTack,
     pub overcut: String,
     pub cut_from_back: bool,
+    /// Steady feed: the plotter's track enhancing for this material.
+    pub track_enhancing: bool,
 }
 
 /// A number as a field shows it: "0.5", "80".
@@ -102,6 +105,7 @@ impl FactFields {
             mat_tack: f.mat_tack,
             overcut: num(f.overcut_mm),
             cut_from_back: f.cut_from_back,
+            track_enhancing: f.track_enhancing,
         }
     }
 
@@ -126,6 +130,9 @@ impl FactFields {
         }
         if self.cut_from_back == old.cut_from_back {
             self.cut_from_back = new.cut_from_back;
+        }
+        if self.track_enhancing == old.track_enhancing {
+            self.track_enhancing = new.track_enhancing;
         }
     }
 }
@@ -276,6 +283,9 @@ impl MaterialForm {
         }
         if now.cut_from_back != shown.cut_from_back {
             o.cut_from_back = Some(now.cut_from_back);
+        }
+        if now.track_enhancing != shown.track_enhancing {
+            o.track_enhancing = Some(now.track_enhancing);
         }
         Ok(o)
     }
@@ -707,14 +717,17 @@ fn form_modal(
 }
 
 /// Draws the form; `types` are the types for the type combo (id, name).
+/// `steady_why` dims the Steady feed switch: why the window's machine
+/// never asks for it ([`materials::steady_feed_why`]).
 pub fn show(
     ctx: &egui::Context,
     form: &mut Form,
     types: &[(String, String)],
+    steady_why: Option<&str>,
     t: &Tokens,
 ) -> Option<Submit> {
     match form {
-        Form::Material(f) => material_form(ctx, f, types, t),
+        Form::Material(f) => material_form(ctx, f, types, steady_why, t),
         Form::Delete(d) => delete_question(ctx, d, t),
         Form::Link(f) => link_form(ctx, f, t),
         Form::AddResult(f) => result_form(ctx, f, t),
@@ -725,6 +738,7 @@ fn material_form(
     ctx: &egui::Context,
     f: &mut MaterialForm,
     types: &[(String, String)],
+    steady_why: Option<&str>,
     t: &Tokens,
 ) -> Option<Submit> {
     let title = if f.editing.is_some() {
@@ -787,15 +801,16 @@ fn material_form(
                 ui.ctx().request_repaint();
             }
             if let Some((now, _)) = f.facts.as_mut() {
-                facts_fields(ui, now);
+                facts_fields(ui, now, steady_why);
             }
             (f.error.clone(), f.blocked().map(str::to_string))
         },
     )
 }
 
-/// The facts of the form, prefilled from the type.
-fn facts_fields(ui: &mut Ui, now: &mut FactFields) {
+/// The facts of the form, prefilled from the type. Steady feed is dimmed
+/// with `steady_why` and still shows the material's value.
+fn facts_fields(ui: &mut Ui, now: &mut FactFields, steady_why: Option<&str>) {
     let cut = match now.cut_intent {
         CutIntent::Kiss => text::KISS,
         CutIntent::Through => text::THROUGH,
@@ -847,6 +862,18 @@ fn facts_fields(ui: &mut Ui, now: &mut FactFields) {
         text::FACT_FROM_BACK_HINT,
         &mut now.cut_from_back,
         None,
+    );
+    let steady_hint = format!(
+        "{} {}",
+        Setting::TrackEnhancing.card(),
+        text::FORM_STEADY_HINT
+    );
+    tick(
+        ui,
+        text::FORM_STEADY,
+        &steady_hint,
+        &mut now.track_enhancing,
+        steady_why,
     );
 }
 

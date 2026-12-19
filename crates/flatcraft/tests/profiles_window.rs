@@ -135,7 +135,11 @@ fn system_preset_fields_are_read_only() {
     let s = session(&dir);
     let mut h = harness(&dir, &s);
     open(&mut h, "Plotters");
-    for preset in ["Silhouette Cameo 2", "File Output (GPGL Cameo 2)"] {
+    for preset in [
+        "Silhouette Cameo 2",
+        "File Output (GPGL Cameo 2)",
+        "File Output (HPGL)",
+    ] {
         click(&mut h, preset);
         for field in [
             "Name",
@@ -386,6 +390,53 @@ fn preset_in_use_is_not_deleted() {
 }
 
 #[test]
+fn a_preset_a_machine_uses_is_not_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles/plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    let file = plotters.join("fc20.toml");
+    std::fs::write(
+        &file,
+        "id = \"fc20\"\nname = \"fc20\"\ninherits = \"silhouette-cameo-2\"\nknife_compensation = { Firmware = { fc = 20 } }\n",
+    )
+    .unwrap();
+    let s = session(&dir);
+    {
+        let mut s = s.lock().unwrap();
+        let info = s
+            .profiles
+            .plotters()
+            .into_iter()
+            .find(|p| p.id == "fc20")
+            .unwrap();
+        let mut machines = flatcraft_engine::machines::Machines::read(dir.path()).unwrap();
+        let id = machines.add_with_serial(&info, false, Some("SER1".into()));
+        machines.rename(&id, "Cameo").unwrap();
+        machines.save(dir.path()).unwrap();
+        s.machines = machines;
+    }
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Plotters");
+    click(&mut h, "fc20");
+    click(&mut h, "Delete preset");
+    click(&mut h, "Yes, delete");
+    assert!(file.exists());
+    assert!(store(&s).plotter("fc20").is_ok());
+    let toast = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .find(|t| {
+            t.text
+                .contains("The machine Cameo uses it, so it was not deleted.")
+        })
+        .map(|t| t.text.clone())
+        .expect("a toast names the machine");
+    assert!(toast.contains("Pick another preset for Cameo in Manage machines first."));
+    assert!(!toast.contains('\u{2014}'));
+}
+
+#[test]
 fn theme_switch_applies_and_persists() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
@@ -559,7 +610,7 @@ fn save_as_a_taken_name_gets_the_next_id() {
     click(&mut h, "Save as user preset...");
     type_into(&mut h, "Preset name", "My Cameo");
     assert!(store(&s).plotter("user-my-cameo-2").is_ok());
-    assert_eq!(presets(&s), 20);
+    assert_eq!(presets(&s), 29);
 }
 
 #[test]
@@ -600,7 +651,7 @@ fn invalid_field_blocks_save_and_save_as() {
     assert!(disabled(&h, "Save preset"));
     assert!(disabled(&h, "Save as user preset..."));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
-    assert_eq!(presets(&s), 19);
+    assert_eq!(presets(&s), 28);
 }
 
 #[test]
@@ -944,7 +995,11 @@ fn every_control_in_the_preset_pages_has_a_hover_card() {
     };
     // Both system plotters: everything dimmed.
     open(&mut h, "Plotters");
-    for preset in ["Silhouette Cameo 2", "File Output (GPGL Cameo 2)"] {
+    for preset in [
+        "Silhouette Cameo 2",
+        "File Output (GPGL Cameo 2)",
+        "File Output (HPGL)",
+    ] {
         click(&mut h, preset);
         check(&mut h, close, preset);
     }
@@ -1358,4 +1413,183 @@ fn resizing_the_grid_of_a_mat_drops_its_mat_code() {
     assert_eq!(code(&h), Some(8));
     type_into(&mut h, "Grid width (mm)", "300");
     assert_eq!(code(&h), None, "a resized grid has no code of its own");
+}
+
+/// A user copy of an HPGL preset picks its HPGL form and whether the file
+/// sends a speed; Protocol, Transport and Units per mm stay fixed, and
+/// Knife compensation offers no Firmware.
+#[test]
+fn an_hpgl_user_preset_edits_its_form_and_speed() {
+    use flatcraft::ui::profiles_window::{
+        HPGL_FILE_ONLY, HPGL_NO_FIRMWARE, HPGL_PROTOCOL_FIXED, HPGL_UNITS_FIXED, SPEED_OFF,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = common::harness_sized(&dir, s.clone(), [1400.0, 2400.0], 8, |app| app);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    open(&mut h, "Plotters");
+    click(&mut h, "File Output (HPGL)");
+    // A system preset keeps every row read-only.
+    assert!(disabled(&h, "HPGL form"));
+    assert!(disabled(&h, "Send speed (VS)"));
+    click(&mut h, "Save as user preset...");
+    type_into(&mut h, "Preset name", "My Vinyl Cutter");
+    assert!(h.query_by_label("Dialect").is_none());
+    // The Protocol is a label, which a label query leaves out.
+    let label_node = |h: &AppHarness, label: &str| {
+        let label = label.to_string();
+        h.get_by(move |n| n.role() == Role::Label && n.label().as_deref() == Some(&label))
+            .rect()
+    };
+    let protocol =
+        h.get_by(|n| n.role() == Role::Label && n.label().as_deref() == Some("Protocol"));
+    assert!(protocol.accesskit_node().is_disabled());
+    assert_eq!(protocol.accesskit_node().value().as_deref(), Some("HPGL"));
+    for label in ["Transport", "Units per mm", "Speed (VS)"] {
+        assert!(disabled(&h, label), "{label}");
+    }
+    assert!(!disabled(&h, "HPGL form"));
+    assert!(!disabled(&h, "Send speed (VS)"));
+    let says = |h: &mut AppHarness, label: &str, text: &str| {
+        clear_hover(h);
+        let at = h
+            .query_by_label(label)
+            .map_or_else(|| label_node(h, label), |n| n.rect())
+            .center();
+        h.hover_at(egui::pos2(at.x, at.y));
+        for _ in 0..10 {
+            h.run_plan();
+        }
+        h.query_all_by_label_contains(text).next().is_some()
+    };
+    assert!(says(&mut h, "Protocol", HPGL_PROTOCOL_FIXED));
+    assert!(says(&mut h, "Transport", HPGL_FILE_ONLY));
+    assert!(says(&mut h, "Units per mm", HPGL_UNITS_FIXED));
+    assert!(says(&mut h, "Speed (VS)", SPEED_OFF));
+    assert!(says(&mut h, "Knife compensation", HPGL_NO_FIRMWARE));
+    clear_hover(&mut h);
+    // Knife compensation: Host and None, no Firmware.
+    h.get_by_role_and_label(Role::ComboBox, "Knife compensation")
+        .click();
+    h.run_plan();
+    assert!(h.query_by_label("None").is_some());
+    assert!(h.query_by_label("Firmware").is_none());
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    // The form and the speed.
+    h.get_by_role_and_label(Role::ComboBox, "HPGL form").click();
+    h.run_plan();
+    assert!(h.query_by_label("With pen select").is_some());
+    click(&mut h, "One command per line");
+    click(&mut h, "Send speed (VS)");
+    assert!(!disabled(&h, "Speed (VS)"));
+    click(&mut h, "Send speed (VS)");
+    assert!(disabled(&h, "Speed (VS)"));
+    click(&mut h, "Send speed (VS)");
+    click(&mut h, "Save preset");
+    let t = plotter_toml(&dir, "user-my-vinyl-cutter");
+    assert_eq!(t["inherits"].as_str(), Some("file-output-hpgl"));
+    let hpgl = &t["protocol"]["Hpgl"];
+    assert_eq!(hpgl["variant"].as_str(), Some("LinePerCommand"));
+    assert_eq!(hpgl["speed"].as_integer(), Some(20));
+}
+
+/// The Protocol of an export preset is a dimmed label that still shows
+/// its card on hover, as the HPGL one does.
+#[test]
+fn the_export_protocol_label_shows_its_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = common::harness_sized(&dir, s.clone(), [1400.0, 2400.0], 8, |app| app);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    open(&mut h, "Plotters");
+    click(&mut h, "Cricut Design Space (SVG)");
+    let at = h
+        .get_by(|n| n.role() == Role::Label && n.label().as_deref() == Some("Protocol"))
+        .rect()
+        .center();
+    clear_hover(&mut h);
+    h.hover_at(egui::pos2(at.x, at.y));
+    for _ in 0..10 {
+        h.run_plan();
+    }
+    assert!(
+        h.query_all_by_label_contains("An HPGL preset writes HPGL into a file.")
+            .next()
+            .is_some(),
+        "the Protocol card shows on the export label"
+    );
+}
+
+/// A user copy of an HPGL cutter on USB: every HPGL form, the USB ids
+/// dimmed, and Send speed (VS) only where the speed unit is known.
+#[test]
+fn an_hpgl_usb_preset_dims_speed_without_a_range() {
+    use flatcraft::ui::profiles_window::{HPGL_FILE_ONLY, HPGL_USB_IDS_FIXED, SPEED_UNKNOWN};
+    use flatcraft_device::store::HPGL_USB_IDS_ONLY;
+    assert!(HPGL_FILE_ONLY.starts_with("HPGL goes into a file here."));
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = common::harness_sized(&dir, s.clone(), [1400.0, 2400.0], 8, |app| app);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    open(&mut h, "Plotters");
+    click(&mut h, "Jinka XL Pro 721");
+    click(&mut h, "Save as user preset...");
+    type_into(&mut h, "Preset name", "My Jinka");
+    assert!(!disabled(&h, "HPGL form"));
+    assert!(disabled(&h, "Send speed (VS)"), "no speed unit known");
+    assert!(disabled(&h, "Transport"));
+    assert!(disabled(&h, "USB vendor id"));
+    assert!(disabled(&h, "USB product id"));
+    let says = |h: &mut AppHarness, label: &str, text: &str| {
+        clear_hover(h);
+        let at = h.get_by_label(label).rect().center();
+        h.hover_at(egui::pos2(at.x, at.y));
+        for _ in 0..10 {
+            h.run_plan();
+        }
+        h.query_all_by_label_contains(text).next().is_some()
+    };
+    assert!(says(&mut h, "Send speed (VS)", SPEED_UNKNOWN));
+    assert!(says(&mut h, "Transport", HPGL_USB_IDS_ONLY));
+    // The id rows give their own reason: the Transport card's advice
+    // (set the transport to File) cannot be followed on them.
+    for row in ["USB vendor id", "USB product id"] {
+        assert!(says(&mut h, row, HPGL_USB_IDS_FIXED), "{row}");
+        assert!(
+            h.query_all_by_label_contains(HPGL_USB_IDS_ONLY)
+                .next()
+                .is_none(),
+            "{row} shows the Transport card"
+        );
+    }
+    clear_hover(&mut h);
+    h.get_by_role_and_label(Role::ComboBox, "HPGL form").click();
+    h.run_plan();
+    for v in flatcraft_device::HpglVariant::ALL {
+        assert!(h.query_by_label(v.label()).is_some(), "{}", v.label());
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    click(&mut h, "Save preset");
+    let t = plotter_toml(&dir, "user-my-jinka");
+    let speed = t
+        .get("protocol")
+        .and_then(|p| p.get("Hpgl"))
+        .and_then(|p| p.get("speed"));
+    assert!(speed.is_none(), "{t:?}");
+    // A Vevor knows its speed unit: Send speed (VS) is on offer, and its
+    // first speed is in its range.
+    click(&mut h, "Vevor EH-720TS");
+    click(&mut h, "Save as user preset...");
+    type_into(&mut h, "Preset name", "My Vevor");
+    assert!(!disabled(&h, "Send speed (VS)"));
+    click(&mut h, "Send speed (VS)");
+    assert!(!disabled(&h, "Speed (VS)"));
+    click(&mut h, "Save preset");
+    let t = plotter_toml(&dir, "user-my-vevor");
+    assert_eq!(t["protocol"]["Hpgl"]["speed"].as_integer(), Some(20));
 }

@@ -11,10 +11,157 @@ pub enum GpglDialect {
     Cameo4Plus,
 }
 
+/// The HPGL flavour a machine reads. All write the core commands `IN`,
+/// `SP`, `PU`, `PD` and `PA` (see `docs/protocol/hpgl.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HpglVariant {
+    /// No pen select.
+    Plain,
+    /// Selects pen 1 with `SP1;` at the start.
+    PenSelect,
+    /// One command per line, each ending with LF.
+    LinePerCommand,
+    /// The Jinka page form: `PU` and `PD` with one point each, ending
+    /// `PU0,0;PG;` and CR LF. Takes no speed.
+    JinkaPage,
+    /// One command per line, each ending with CR LF.
+    LinePerCommandCrLf,
+    /// One command per line (LF), ending with the Vevor padding.
+    LinePerCommandPadded,
+}
+
+impl HpglVariant {
+    /// Every form, in the order the window lists them.
+    pub const ALL: [HpglVariant; 6] = [
+        HpglVariant::Plain,
+        HpglVariant::PenSelect,
+        HpglVariant::LinePerCommand,
+        HpglVariant::JinkaPage,
+        HpglVariant::LinePerCommandCrLf,
+        HpglVariant::LinePerCommandPadded,
+    ];
+
+    /// The name of the form in the window.
+    pub fn label(self) -> &'static str {
+        match self {
+            HpglVariant::Plain => "Plain",
+            HpglVariant::PenSelect => "With pen select",
+            HpglVariant::LinePerCommand => "One command per line",
+            HpglVariant::JinkaPage => "Jinka form (ends with PG)",
+            HpglVariant::LinePerCommandCrLf => "One command per line, CR LF",
+            HpglVariant::LinePerCommandPadded => "One command per line, Vevor end",
+        }
+    }
+}
+
+/// How an HPGL job is cut into USB writes (`driving-hpgl.md` section 3):
+/// at most `max_write` bytes a write, and `pause_ms` between writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HpglPacing {
+    pub max_write: u16,
+    pub pause_ms: u16,
+}
+
+impl Default for HpglPacing {
+    /// One full-speed USB packet, no pause (hpgl.md section 10).
+    fn default() -> Self {
+        HpglPacing {
+            max_write: 64,
+            pause_ms: 0,
+        }
+    }
+}
+
+impl HpglPacing {
+    /// True for the default pacing, which a saved preset leaves out.
+    pub fn is_default(&self) -> bool {
+        *self == HpglPacing::default()
+    }
+}
+
+/// The write sizes a preset may give its pacing, in bytes.
+pub const HPGL_MAX_WRITE_RANGE: [u16; 2] = [1, 4096];
+/// The pauses a preset may give its pacing, in ms.
+pub const HPGL_PAUSE_MS_RANGE: [u16; 2] = [0, 1000];
+
+/// HPGL device units per millimetre (0.025 mm a unit).
+pub const HPGL_UNITS_PER_MM: f64 = 40.0;
+
+/// The refusal of an HPGL profile whose units per mm are not
+/// [`HPGL_UNITS_PER_MM`].
+pub(crate) fn hpgl_units_error(got: f64) -> String {
+    format!(
+        "an HPGL machine has 40 device units per mm (got {got}); calibrate with the x and y scale"
+    )
+}
+
+/// The range FlatCraft allows for the HPGL speed (`VS`).
+pub const HPGL_SPEED_RANGE: [u16; 2] = [1, 1000];
+
+/// Checks the HPGL speed (hpgl.md sections 5 and 10): the Jinka form takes
+/// none; a `vs_range` lies in [`HPGL_SPEED_RANGE`], low end first; a speed
+/// lies in [`HPGL_SPEED_RANGE`] and in the `vs_range` when there is one;
+/// over USB (`usb`) a speed needs a `vs_range`. Never clamps.
+fn check_hpgl_speed(
+    variant: HpglVariant,
+    speed: Option<u16>,
+    vs_range: Option<[u16; 2]>,
+    usb: bool,
+) -> Result<(), String> {
+    let [min, max] = HPGL_SPEED_RANGE;
+    if variant == HpglVariant::JinkaPage
+        && let Some(v) = speed
+    {
+        return Err(format!(
+            "the Jinka form takes its speed from the cutter's panel: remove the speed (VS) (got {v})"
+        ));
+    }
+    if let Some([lo, hi]) = vs_range
+        && !(min <= lo && lo <= hi && hi <= max)
+    {
+        return Err(format!(
+            "the HPGL speed range (vs_range) must lie within {min} to {max}, low end first (got [{lo}, {hi}])"
+        ));
+    }
+    let Some(v) = speed else {
+        return Ok(());
+    };
+    if !(min..=max).contains(&v) {
+        return Err(format!(
+            "the HPGL speed (VS) must be {min} to {max} (got {v})"
+        ));
+    }
+    match vs_range {
+        Some([lo, hi]) if !(lo..=hi).contains(&v) => Err(format!(
+            "the HPGL speed (VS) must be {lo} to {hi} on this cutter (got {v})"
+        )),
+        None if usb => Err(format!(
+            "an HPGL speed (VS) over USB needs the speed range of the cutter (vs_range): remove the speed or set vs_range (got {v})"
+        )),
+        _ => Ok(()),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Protocol {
     Gpgl {
         dialect: GpglDialect,
+    },
+    /// HPGL, written to a `.plt` file or sent over USB to a printer-class
+    /// cutter. `speed` is the optional `VS` value; without it no `VS` is
+    /// written. `swap_xy` writes each point `Y,X`; `pacing` cuts a USB job
+    /// into writes; `vs_range` is the speed range the cutter takes, needed
+    /// for a speed over USB. Presets of 0.2 have none of the three.
+    Hpgl {
+        variant: HpglVariant,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speed: Option<u16>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        swap_xy: bool,
+        #[serde(default, skip_serializing_if = "HpglPacing::is_default")]
+        pacing: HpglPacing,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vs_range: Option<[u16; 2]>,
     },
     /// A file for another program's cutting software (SVG or DXF), not a
     /// plotter language.
@@ -22,6 +169,24 @@ pub enum Protocol {
         format: ExportFile,
         flavour: ExportFlavour,
     },
+}
+
+/// The plotter language a job is written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobLanguage {
+    Gpgl(GpglDialect),
+    Hpgl(HpglVariant),
+}
+
+impl Protocol {
+    /// The plotter language of this protocol; `None` for an export file.
+    pub fn language(&self) -> Option<JobLanguage> {
+        match *self {
+            Protocol::Gpgl { dialect } => Some(JobLanguage::Gpgl(dialect)),
+            Protocol::Hpgl { variant, .. } => Some(JobLanguage::Hpgl(variant)),
+            Protocol::Export { .. } => None,
+        }
+    }
 }
 
 /// The file format an export machine writes.
@@ -520,10 +685,10 @@ impl PlotterProfile {
             ));
         }
         // The rest is plotter language: an export machine has none of it.
-        if !matches!(self.protocol, Protocol::Gpgl { .. }) {
+        if matches!(self.protocol, Protocol::Export { .. }) {
             return Ok(());
         }
-        if !(1..=2).contains(&self.holders) {
+        if matches!(self.protocol, Protocol::Gpgl { .. }) && !(1..=2).contains(&self.holders) {
             return Err(format!(
                 "a plotter has 1 or 2 tool holders (got {})",
                 self.holders
@@ -544,7 +709,46 @@ impl PlotterProfile {
                 ));
             }
         }
+        if let Protocol::Hpgl {
+            variant,
+            speed,
+            pacing,
+            vs_range,
+            ..
+        } = self.protocol
+        {
+            if self.units_per_mm != HPGL_UNITS_PER_MM {
+                return Err(hpgl_units_error(self.units_per_mm));
+            }
+            if matches!(self.knife_compensation, KnifeCompensation::Firmware { .. }) {
+                return Err(
+                    "HPGL has no blade offset command: use host compensation or none".to_string(),
+                );
+            }
+            check_hpgl_speed(variant, speed, vs_range, self.is_send_only())?;
+            let [lo, hi] = HPGL_MAX_WRITE_RANGE;
+            if !(lo..=hi).contains(&pacing.max_write) {
+                return Err(format!(
+                    "the HPGL write size (pacing.max_write) must be {lo} to {hi} bytes (got {})",
+                    pacing.max_write
+                ));
+            }
+            let [lo, hi] = HPGL_PAUSE_MS_RANGE;
+            if !(lo..=hi).contains(&pacing.pause_ms) {
+                return Err(format!(
+                    "the HPGL pause (pacing.pause_ms) must be {lo} to {hi} ms (got {})",
+                    pacing.pause_ms
+                ));
+            }
+        }
         self.knife_compensation.validate()
+    }
+
+    /// True for a cutter FlatCraft only sends to and never reads from: an
+    /// HPGL machine over USB (`driving-hpgl.md`).
+    pub fn is_send_only(&self) -> bool {
+        matches!(self.protocol, Protocol::Hpgl { .. })
+            && matches!(self.transport, TransportSpec::Usb { .. })
     }
 
     /// The mat `media_id`, or the plotter's first mat when it no longer

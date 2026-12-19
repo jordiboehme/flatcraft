@@ -2,12 +2,17 @@
 //!
 //! The indicator sits before the Settings button in every workspace: the
 //! machines icon alone while nothing is going on, else "<n> cutting" and
-//! " · <m> waiting for you" (in `warn_text`). A click opens or closes the
-//! panel.
+//! " · <m> waiting for you" (in `warn_text`). A click opens or folds the
+//! panel, and it looks pressed while the panel is open.
 //!
-//! The panel slides over the right side of the window, under the app bar,
-//! [`metrics::MACHINES_PANEL_W`] wide; nothing in the layout moves. It
-//! closes with its ×, Escape or the indicator. One card per machine: a
+//! The panel is docked ([`dock`]): left of the right panel (or its rail)
+//! in Cut and Prepare, at the window's right edge on Home, under the
+//! ribbon, [`metrics::MACHINES_PANEL_W`] wide when it opens; the canvas
+//! makes room, so nothing covers Send. It is in the rails system
+//! ([`super::rails`]): its chevron folds it to a rail with a state dot and
+//! the indicator's words, it folds first below
+//! [`super::rails::MACHINES_BELOW`], and the choice is kept in the
+//! preferences. Escape does not fold it. One card per machine: a
 //! status dot, the name, a tag for the kind and a meta line; the current
 //! job with its progress, its steps and Pause, Resume or Stop; the queue
 //! with Cancel; after a file job, the button that shows the file. A job
@@ -15,9 +20,12 @@
 //! start check, or the folder picker. Stop asks first. A plotter over USB
 //! says whether it is connected (by the window's last poll, see
 //! [`super::devices`]), an untested model says "Untested", and one that
-//! needs a reset says so and offers "I turned it off and on again" (never while
-//! its job is being sent: that job saves a mark of its own, see
-//! [`shows_reset`]).
+//! needs a reset says so under the connection line and offers "I turned it
+//! off and on again"; one with an Eject mark asks for Eject ("I pressed
+//! Eject") or whether the last job is done ("It is done"). Never while its
+//! job is being sent: that job saves a mark of its own, see
+//! [`shown_mark`]. A job to a plotter over USB shows what was sent and
+//! what the plotter cuts apart ([`sent_line`], [`cut_left`]).
 //!
 //! The jobs are read from the runner only when it changed
 //! ([`JobRunner::revision`]); a job that ended makes the window read
@@ -34,8 +42,10 @@ use egui::{RichText, Ui};
 use flatcraft_device::Protocol;
 use flatcraft_device::profile::ExportFile;
 use flatcraft_engine::jobs::JobId;
-use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
-use flatcraft_engine::machines::{self, Machine, MachineId, MachineKind, SaveTo};
+use flatcraft_engine::jobs::state::{CheckReason, JobPhase, JobState, JobView, StepState};
+use flatcraft_engine::machines::{
+    self, EjectReason, Machine, MachineId, MachineKind, MarkKind, SaveTo,
+};
 
 use super::dialog::{Answer, Dialog, Kind};
 use super::groups::card;
@@ -43,28 +53,26 @@ use super::icons::Icon;
 use super::metrics;
 use super::settings::set_name;
 use super::theme::Tokens;
-use super::{Action, FlatCraftApp, IconLook, icon_button, lock};
+use super::{Action, FlatCraftApp, IconLook, icon_toggle, lock};
 
 // ---------------------------------------------------------------- texts
 
 /// The panel's title, and the indicator's name while nothing is going on.
 pub const TITLE: &str = "Machines";
 /// The indicator's hover card.
-pub const INDICATOR_HINT: &str = "See what each machine is doing, pause or stop a job and manage your machines. While jobs are going, it counts the machines that cut right now and the jobs that wait for you (a start check, a folder to pick, a pause). Click to open or close the panel.";
-/// The accessible name of the panel's ×.
-pub const CLOSE_NAME: &str = "Close Machines";
-const CLOSE_HINT: &str =
-    "Closes this panel. Escape or the Machines button in the bar close it too. Your jobs go on.";
+pub const INDICATOR_HINT: &str = "See what each machine is doing, pause or stop a job and manage your machines. While jobs are going, it counts the machines that cut right now and the jobs that wait for you (a start check, a folder to pick, a pause). Click to open or fold the panel.";
 pub const MANAGE: &str = super::manage_machines::OPEN;
 const MANAGE_HINT: &str = super::manage_machines::OPEN_HINT;
-const ALL_JOBS_HINT: &str = "Opens the list of every job, also the ones that ended before this start of FlatCraft, with their files and ratings.";
+const ALL_JOBS_HINT: &str = "Opens the jobs list: the jobs going on now and the latest ones that ended, with their files and ratings. Every job is in the journal there.";
 pub const PAUSE: &str = "Pause";
 /// The card of Pause.
-pub const PAUSE_HINT: &str = "Pause stops sending. The plotter still finishes what it already has, so the knife may move a little longer.";
+pub const PAUSE_HINT: &str = "Pause stops sending. The plotter still cuts what it already has, and that can be the whole job.";
 pub const RESUME: &str = "Resume";
 const RESUME_HINT: &str = "Goes on with the paused job. On a machine with a knife, the start check comes first, since the mat may have been touched.";
 pub const STOP: &str = "Stop";
 const STOP_HINT: &str = "Ends this job here. FlatCraft asks first. The steps that did not run are dropped, and the cut stays unfinished.";
+/// The card of Stop on a job to a plotter over USB: what Stop reaches.
+pub const STOP_USB_HINT: &str = "Stop ends the sending. What the plotter already holds is cut unless you cancel on its touchscreen. Only the touchscreen or the power switch stops the knife.";
 pub const CANCEL: &str = "Cancel";
 const CANCEL_HINT: &str =
     "Takes this job out of the queue. Nothing of it was sent, so nothing is lost on the mat.";
@@ -93,7 +101,7 @@ const SHOW_HINT: &str =
 const SHOWS_WHY: &str = super::jobs_window::MISSING;
 /// The meta line of a job's machine that is no longer in the list.
 pub const GONE: &str = "This machine is no longer in your list. Its job can still be stopped.";
-const DOT_HINT: &str = "Magenta: cutting. Amber: waiting for you, also a plotter that needs a reset. Green: ready. An empty ring: not connected.";
+const DOT_HINT: &str = "Magenta: cutting. Amber: waiting for you, also a plotter that needs a reset or waits for Eject. Green: ready. An empty ring: not connected.";
 
 /// The indicator's name and text for `c`: the title while nothing is
 /// going on, else what cuts and what waits.
@@ -140,11 +148,76 @@ pub fn connected(last_used: Option<&str>) -> String {
 
 /// The line of a running step of a job with several: "step 1 of 2 · 42%".
 pub fn step_line(step: usize, count: usize, progress: f64) -> String {
-    format!("step {} of {count} \u{b7} {}", step + 1, percent(progress))
+    of_step(step, count, &percent(progress))
+}
+
+/// `text` about step `step` of a job with `count` steps: "step 1 of 2 ·
+/// <text>".
+pub fn of_step(step: usize, count: usize, text: &str) -> String {
+    format!("step {} of {count} \u{b7} {text}", step + 1)
 }
 
 pub(crate) fn percent(progress: f64) -> String {
     format!("{:.0}%", (progress.clamp(0.0, 1.0) * 100.0).floor())
+}
+
+/// The first word of the sent line of a job to a plotter over USB.
+pub const SENT: &str = "Sent";
+/// The sent line once the plotter has every byte of a job of one step.
+pub const SENT_ALL: &str = "Sent: the plotter has the whole job";
+/// The sent line once the plotter has every byte of a step of a job with
+/// several (after "step 1 of 2 · ").
+pub const SENT_STEP_ALL: &str = "Sent: the plotter has all of this step";
+/// The cutting line of a job past its estimate.
+pub const SOON: &str = "Cutting, should be done soon";
+/// The line of a job paused on the plotter's touchscreen while FlatCraft
+/// watches it cut.
+pub const PAUSED_ON_PLOTTER: &str = "Paused on the plotter. Go on or cancel on its touchscreen.";
+/// The card of the sent and cutting lines.
+pub const WATCH_CARD: &str = "Sent counts the bytes that went down the cable. Cutting is what the plotter does with them: it has a buffer and cuts on after the last byte. FlatCraft keeps asking it until it says it is done. The time left is a guess from the paths and the speed, like a GPS arrival time.";
+
+/// The sent line of a job to a plotter over USB: "Sent 45%", or
+/// [`SENT_ALL`] once every byte went out.
+pub fn sent_line(progress: f64) -> String {
+    if progress >= 1.0 {
+        SENT_ALL.to_string()
+    } else {
+        format!("{SENT} {}", percent(progress))
+    }
+}
+
+/// The sent line of step `step` of a job with `count` steps to a plotter
+/// over USB: [`sent_line`] for one step, else "step 1 of 2 · Sent 45%" and
+/// [`SENT_STEP_ALL`] once that step went out whole.
+pub fn sent_of_step(step: usize, count: usize, progress: f64) -> String {
+    match count {
+        0 | 1 => sent_line(progress),
+        _ if progress >= 1.0 => of_step(step, count, SENT_STEP_ALL),
+        _ => of_step(step, count, &sent_line(progress)),
+    }
+}
+
+/// The cutting line of a job to a plotter over USB with `seconds` left
+/// by the estimate: [`SOON`] at 0.
+pub fn cut_left(seconds: f64) -> String {
+    if seconds <= 0.0 {
+        return SOON.to_string();
+    }
+    if seconds < 60.0 {
+        return "Cutting, less than a minute left (estimate)".to_string();
+    }
+    let minutes = (seconds / 60.0).ceil() as u64;
+    if minutes < 60 {
+        format!("Cutting, about {minutes} min left (estimate)")
+    } else if minutes.is_multiple_of(60) {
+        format!("Cutting, about {} h left (estimate)", minutes / 60)
+    } else {
+        format!(
+            "Cutting, about {} h {} min left (estimate)",
+            minutes / 60,
+            minutes % 60
+        )
+    }
 }
 
 /// The time left of a running job, rounded up to minutes.
@@ -184,16 +257,17 @@ pub struct StopAsk {
 /// The Machines panel's state in the window.
 #[derive(Default)]
 pub struct MachinesPanel {
-    /// The panel is open (it may still slide).
-    pub open: bool,
-    /// Where the panel was drawn last frame; `None` while it is closed.
+    /// Where the docked panel was drawn this frame; `None` while it is a
+    /// rail.
     pub rect: Option<egui::Rect>,
+    /// Where the rail was drawn this frame; `None` while the panel is
+    /// open. On Home the notices stay left of it.
+    pub rail: Option<egui::Rect>,
     /// The open Stop question.
     pub stop: Option<StopAsk>,
-    /// At the end of the last frame a text field, a list or a menu had
-    /// the keyboard: egui drops that focus on Escape before the next
-    /// frame runs, so that Escape was theirs, not the panel's.
-    pub keys_taken: bool,
+    /// What the person asked for in the panel this frame, done after the
+    /// frame's drawing ([`FlatCraftApp::machines_panel`]).
+    asked: Vec<Do>,
     /// The runner (its address) and revision of the last read.
     scanned: Option<(usize, u64)>,
     /// Every job of the runner, oldest first, as last read.
@@ -210,7 +284,7 @@ pub struct MachinesPanel {
 impl std::fmt::Debug for MachinesPanel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MachinesPanel")
-            .field("open", &self.open)
+            .field("rect", &self.rect)
             .field("stop", &self.stop)
             .field("jobs", &self.jobs.len())
             .finish_non_exhaustive()
@@ -262,13 +336,14 @@ impl MachinesPanel {
 /// What the person asked for in the panel this frame.
 #[derive(Debug, Clone, PartialEq)]
 enum Do {
-    Close,
     Job(JobAsk),
     Reveal(PathBuf),
     Manage,
     AllJobs,
     /// "I turned it off and on again" for this machine.
     Reset(MachineId),
+    /// "I pressed Eject" or "It is done" for this machine.
+    Eject(MachineId),
 }
 
 /// What a button of a job asks for.
@@ -346,8 +421,6 @@ pub(crate) enum Plug {
     NotConnected,
     /// Several plotters of its model and no saved serial.
     Several,
-    /// It waits for a switch off and on.
-    NeedsReset,
     /// Another FlatCraft window or an agent is sending to it: its reset
     /// mark is that job's own.
     SendingElsewhere,
@@ -362,11 +435,33 @@ pub(crate) fn shows_reset(m: &Machine, sending: bool) -> bool {
     m.needs_reset && !sending
 }
 
+/// The mark the window shows for machine `m`: none while a job of `m` is
+/// being sent here (`sending`) or by another FlatCraft process
+/// (`elsewhere`), because the mark is then that job's own.
+pub(crate) fn shown_mark(m: &Machine, sending: bool, elsewhere: bool) -> Option<MarkKind> {
+    m.mark().filter(|_| !sending && !elsewhere)
+}
+
+/// The dot of a machine over USB with the plug `plug`, the shown mark
+/// `mark` ([`shown_mark`]) and no job: a machine that needs a reset keeps
+/// the reset dot, one with an Eject mark waits for the person (amber),
+/// whatever the plug says.
+pub(crate) fn idle_status(plug: Plug, mark: Option<MarkKind>) -> Status {
+    match mark {
+        _ if plug == Plug::SendingElsewhere => plug.status(),
+        Some(MarkKind::PowerCycle) => Status::NeedsReset,
+        Some(MarkKind::Eject(_)) => Status::Waiting,
+        None => plug.status(),
+    }
+}
+
 impl Plug {
     /// The plug of machine `m` (on `profile`) by the watch's last listing;
     /// `sending` while a job of `m` is being sent ([`shows_reset`]),
     /// `elsewhere` while another FlatCraft process sends one
     /// ([`super::devices::DevicePoll::elsewhere`]). No listing runs here.
+    /// A reset mark does not hide the plotter: the card says both
+    /// ([`shown_mark`] and [`idle_status`]).
     pub(crate) fn of(
         watch: &flatcraft_engine::devices::DeviceWatch,
         m: &Machine,
@@ -375,11 +470,10 @@ impl Plug {
         elsewhere: bool,
     ) -> Self {
         use flatcraft_engine::devices::PlotterPick;
-        if m.needs_reset && elsewhere && !sending {
+        // Any mark of a job another process sends is that job's own,
+        // the Eject mark "end not seen" of its watch too.
+        if m.has_mark() && elsewhere && !sending {
             return Plug::SendingElsewhere;
-        }
-        if shows_reset(m, sending || elsewhere) {
-            return Plug::NeedsReset;
         }
         match watch.plotter_for(m, profile) {
             Ok(_) => Plug::Connected,
@@ -393,7 +487,6 @@ impl Plug {
         match self {
             Plug::Connected => Status::Ready,
             Plug::NotConnected | Plug::Several => Status::NotConnected,
-            Plug::NeedsReset => Status::NeedsReset,
             // It cuts, from another window.
             Plug::SendingElsewhere => Status::Cutting,
         }
@@ -410,13 +503,15 @@ struct Card {
     /// The card of the meta line: what "Connected" or "Not connected"
     /// means and what to do.
     meta_card: Option<(&'static str, String)>,
-    /// A plotter that waits for a reset: the card offers "I turned it off
-    /// and on again".
-    reset: bool,
-    /// A plotter of a model nobody has cut with in FlatCraft yet.
-    untested: bool,
-    /// It needs a reset, and FlatCraft saw its plotter go away and come
-    /// back: the card says so above the button ([`super::devices::BACK_AGAIN`]).
+    /// The mark the card shows, in its own line under the meta line. A
+    /// [`MarkKind::PowerCycle`] offers "I turned it off and on again".
+    mark: Option<MarkKind>,
+    /// A plotter of a model nobody has cut with in FlatCraft yet: the
+    /// card of its mark ([`super::devices::untested_card`]).
+    untested: Option<&'static str>,
+    /// It needs a reset ([`MarkKind::PowerCycle`]), and FlatCraft saw its
+    /// plotter go away and come back: the card says so above the button
+    /// ([`super::devices::BACK_AGAIN`]).
     back_again: bool,
     /// The active jobs, oldest first: the first is the current one.
     jobs: Vec<JobView>,
@@ -479,9 +574,11 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
         let elsewhere = app.devices.elsewhere.contains(&m.id);
         let plug =
             (kind == MachineKind::Usb).then(|| Plug::of(&watch, m, &profile, sending, elsewhere));
-        let reset = plug == Some(Plug::NeedsReset);
+        // A mark of a job that is being sent is that job's own: not shown.
+        let mark = plug.and(shown_mark(m, sending, elsewhere));
+        let reset = mark == Some(MarkKind::PowerCycle);
         let (meta, meta_card) = match plug {
-            Some(plug) => usb_meta(m, plug, now),
+            Some(plug) => usb_meta(m, plug, now, mark.is_some()),
             None => (meta(m, kind, &profile, &s.materials.data, now), None),
         };
         out.push(Card {
@@ -489,10 +586,14 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
             name: m.name.clone(),
             tag: tag(kind, &profile),
             meta,
-            status: status_of(&active, plug.map_or(Status::Ready, Plug::status)),
+            status: status_of(
+                &active,
+                plug.map_or(Status::Ready, |p| idle_status(p, mark)),
+            ),
             meta_card,
-            reset,
-            untested: kind == MachineKind::Usb && !profile.tested,
+            mark,
+            untested: (kind == MachineKind::Usb && !profile.tested)
+                .then(|| super::devices::untested_card(profile.is_send_only())),
             back_again: reset && watch.seen_away_and_back(m),
             jobs: active,
             file,
@@ -516,8 +617,8 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
             meta: GONE.to_string(),
             status: status_of(&active, Status::Ready),
             meta_card: None,
-            reset: false,
-            untested: false,
+            mark: None,
+            untested: None,
             back_again: false,
             jobs: active,
             file: None,
@@ -554,16 +655,19 @@ pub(crate) fn status_of(active: &[JobView], idle: Status) -> Status {
 
 /// The meta line of a plotter over USB with the plug `plug`, and the card
 /// of the line: whether it is connected (and when it was used last), that
-/// it needs a reset, or that several of its model are connected.
+/// another FlatCraft sends to it, or that several of its model are
+/// connected. A mark has a line of its own ([`Card::mark`]); `marked`
+/// says one is shown, so the card of "Connected" does not promise that a
+/// job goes down the cable now.
 fn usb_meta(
     m: &Machine,
     plug: Plug,
     now: std::time::SystemTime,
+    marked: bool,
 ) -> (String, Option<(&'static str, String)>) {
-    use flatcraft_engine::jobs::usb::{NEEDS_RESET, SENDING_ELSEWHERE, SEVERAL};
+    use flatcraft_engine::jobs::usb::{SENDING_ELSEWHERE, SEVERAL};
     let last = m.remembered.last_used.as_deref().and_then(|w| ago(w, now));
     match plug {
-        Plug::NeedsReset => (NEEDS_RESET.to_string(), None),
         Plug::SendingElsewhere => (
             SENDING_ELSEWHERE.to_string(),
             Some((
@@ -577,7 +681,15 @@ fn usb_meta(
         ),
         Plug::Connected => (
             connected(last.as_deref()),
-            Some(("Connected", super::devices::CONNECTED_CARD.to_string())),
+            Some((
+                "Connected",
+                if marked {
+                    super::devices::CONNECTED_MARKED_CARD
+                } else {
+                    super::devices::CONNECTED_CARD
+                }
+                .to_string(),
+            )),
         ),
         Plug::NotConnected => (
             not_connected(last.as_deref()),
@@ -597,7 +709,7 @@ fn meta(
     now: std::time::SystemTime,
 ) -> String {
     match kind {
-        MachineKind::Usb => usb_meta(m, Plug::NotConnected, now).0,
+        MachineKind::Usb => usb_meta(m, Plug::NotConnected, now, false).0,
         MachineKind::File | MachineKind::Export => match &m.saving() {
             SaveTo::Ask => "Asks where to save each file".to_string(),
             SaveTo::Remember(None) => "Asks where to save at the first send".to_string(),
@@ -721,6 +833,15 @@ fn current(
             step,
             progress,
             left_s,
+            phase,
+        } if j.usb => {
+            watch_lines(ui, t, *step, count, *progress, *left_s, *phase);
+        }
+        JobState::Running {
+            step,
+            progress,
+            left_s,
+            ..
         } => {
             ui.horizontal(|ui| {
                 let line = if count > 1 {
@@ -764,6 +885,34 @@ fn current(
     }
 }
 
+/// The two lines of a running job to a plotter over USB: what was sent
+/// ("Sent 45%", or [`SENT_ALL`]) and what the plotter does (the time left
+/// by the estimate, or [`PAUSED_ON_PLOTTER`]), both with
+/// [`WATCH_CARD`].
+fn watch_lines(
+    ui: &mut Ui,
+    t: &Tokens,
+    step: usize,
+    count: usize,
+    progress: f64,
+    left_s: f64,
+    phase: JobPhase,
+) {
+    let sent = sent_of_step(step, count, progress);
+    let (cut, ink) = match phase {
+        JobPhase::PausedOnPlotter => (PAUSED_ON_PLOTTER.to_string(), t.warn_text),
+        JobPhase::Sending | JobPhase::Cutting => (cut_left(left_s), t.text_dim),
+    };
+    for (line, color) in [(sent, t.text), (cut, ink)] {
+        let r = ui.add(
+            egui::Label::new(RichText::new(&line).color(color))
+                .wrap()
+                .sense(egui::Sense::hover()),
+        );
+        card(&r, &line, WATCH_CARD, None, false);
+    }
+}
+
 /// The buttons of a job that is not finished, in a row: Pause or Resume
 /// and Stop while it runs; the way back to a wait (the start check, the
 /// next step's check, the folder picker) with Stop or Cancel; Cancel
@@ -772,12 +921,14 @@ fn current(
 pub(crate) fn job_buttons(ui: &mut Ui, j: &JobView) -> Vec<JobAsk> {
     let mut out = Vec::new();
     let mut ask = |verb| out.push(JobAsk::new(verb, j));
+    // Stop cannot halt a plotter over USB: its card says what it reaches.
+    let stop_hint = if j.usb { STOP_USB_HINT } else { STOP_HINT };
     ui.horizontal(|ui| match &j.state {
         JobState::Running { .. } => {
             if button(ui, PAUSE, PAUSE_HINT, j.pause_refused) {
                 ask(JobVerb::Pause);
             }
-            if button(ui, STOP, STOP_HINT, None) {
+            if button(ui, STOP, stop_hint, None) {
                 ask(JobVerb::Stop);
             }
         }
@@ -785,7 +936,7 @@ pub(crate) fn job_buttons(ui: &mut Ui, j: &JobView) -> Vec<JobAsk> {
             if button(ui, RESUME, RESUME_HINT, None) {
                 ask(JobVerb::Resume);
             }
-            if button(ui, STOP, STOP_HINT, None) {
+            if button(ui, STOP, stop_hint, None) {
                 ask(JobVerb::Stop);
             }
         }
@@ -818,7 +969,7 @@ pub(crate) fn job_buttons(ui: &mut Ui, j: &JobView) -> Vec<JobAsk> {
                 }
             }
             if ran(j) {
-                if button(ui, STOP, STOP_HINT, None) {
+                if button(ui, STOP, stop_hint, None) {
                     ask(JobVerb::Stop);
                 }
             } else if button(ui, CANCEL, CANCEL_HINT, None) {
@@ -880,8 +1031,8 @@ fn queued(
 }
 
 /// The "Untested" caption of a plotter model nobody has cut with in
-/// FlatCraft yet, with its card.
-pub(crate) fn untested(ui: &mut Ui, t: &Tokens) {
+/// FlatCraft yet, with its card `text` ([`super::devices::untested_card`]).
+pub(crate) fn untested(ui: &mut Ui, t: &Tokens, text: &str) {
     let r = ui.add(
         egui::Label::new(
             RichText::new(super::devices::UNTESTED)
@@ -890,13 +1041,51 @@ pub(crate) fn untested(ui: &mut Ui, t: &Tokens) {
         )
         .sense(egui::Sense::hover()),
     );
-    card(
-        &r,
-        super::devices::UNTESTED,
-        super::devices::UNTESTED_CARD,
-        None,
-        false,
+    card(&r, super::devices::UNTESTED, text, None, false);
+}
+
+/// The line of a card's mark and its button: a switch off and on
+/// ([`MarkKind::PowerCycle`], with what FlatCraft saw of the plotter), an
+/// end nobody saw ("It is done"), or Eject after a cancel or a stop.
+fn mark_lines(ui: &mut Ui, t: &Tokens, c: &Card, out: &mut Vec<Do>) {
+    use super::devices as d;
+    let (line, title, label, hint, act) = match c.mark {
+        None => return,
+        Some(MarkKind::PowerCycle) => (
+            flatcraft_engine::jobs::usb::NEEDS_RESET,
+            "Needs a reset",
+            d::RESET_BUTTON,
+            d::RESET_HINT,
+            Do::Reset(c.id.clone()),
+        ),
+        Some(MarkKind::Eject(EjectReason::EndNotSeen)) => (
+            d::END_NOT_SEEN_TEXT,
+            "Is it done?",
+            d::END_SEEN_BUTTON,
+            d::END_SEEN_HINT,
+            Do::Eject(c.id.clone()),
+        ),
+        Some(MarkKind::Eject(_)) => (
+            d::EJECT_TEXT,
+            "Eject first",
+            d::EJECT_BUTTON,
+            d::EJECT_HINT,
+            Do::Eject(c.id.clone()),
+        ),
+    };
+    // The line's card says what the button below it does.
+    let r = ui.add(
+        egui::Label::new(RichText::new(line).color(t.warn_text))
+            .wrap()
+            .sense(egui::Sense::hover()),
     );
+    card(&r, title, hint, None, false);
+    if c.back_again {
+        ui.add(egui::Label::new(RichText::new(d::BACK_AGAIN).color(t.text_dim)).wrap());
+    }
+    if button(ui, label, hint, None) {
+        out.push(act);
+    }
 }
 
 /// One machine's card.
@@ -924,36 +1113,20 @@ fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, ou
                             .font(metrics::caption())
                             .color(t.text_dim),
                     );
-                    if c.untested {
-                        untested(ui, t);
+                    if let Some(text) = c.untested {
+                        untested(ui, t, text);
                     }
                 });
             });
-            let ink = if c.reset { t.warn_text } else { t.text_dim };
             let meta = ui.add(
-                egui::Label::new(RichText::new(&c.meta).color(ink))
+                egui::Label::new(RichText::new(&c.meta).color(t.text_dim))
                     .wrap()
                     .sense(egui::Sense::hover()),
             );
             if let Some((title, text)) = &c.meta_card {
                 card(&meta, title, text, None, false);
             }
-            if c.back_again {
-                ui.add(
-                    egui::Label::new(RichText::new(super::devices::BACK_AGAIN).color(t.text_dim))
-                        .wrap(),
-                );
-            }
-            if c.reset
-                && button(
-                    ui,
-                    super::devices::RESET_BUTTON,
-                    super::devices::RESET_HINT,
-                    None,
-                )
-            {
-                out.push(Do::Reset(c.id.clone()));
-            }
+            mark_lines(ui, t, c, out);
             match c.jobs.split_first() {
                 Some((head, rest)) => {
                     let tex = panel.thumb(ui.ctx(), head);
@@ -970,7 +1143,7 @@ fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, ou
                         }
                     }
                 }
-                None if !dim && !c.reset => {
+                None if !dim && c.mark.is_none() => {
                     ui.label(RichText::new(NO_JOB).color(t.text_dim));
                 }
                 None => {}
@@ -988,112 +1161,154 @@ fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, ou
         });
 }
 
-/// Draws the panel when it is open (or still sliding) and returns what
-/// the person asked for.
-fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
-    let mut out = Vec::new();
-    let reduce = (app.reduce_motion)();
-    let id = egui::Id::unique("flatcraft-machines-panel");
-    let shown = if reduce {
-        if app.ui.machines.open { 1.0 } else { 0.0 }
-    } else {
-        ctx.animate_bool_with_time(id, app.ui.machines.open, 0.15)
-    };
-    if shown <= 0.0 {
+/// Draws the panel (or its rail) docked on the right of `ui`'s remaining
+/// room and keeps what was asked in `MachinesPanel::asked` for
+/// [`FlatCraftApp::machines_panel`] to do after the frame's drawing. Cut
+/// and Prepare call it right after their right panel (or its rail), so
+/// it sits left of it; Home calls it first, so it sits at the window's
+/// right edge. Never call it while holding the session lock.
+pub(crate) fn dock(ui: &mut Ui, app: &mut FlatCraftApp) {
+    let t = app.tokens;
+    if !app.machines_open() {
         app.ui.machines.rect = None;
         // The next opening looks at the files again.
         app.ui.machines.exists.clear();
-        return out;
+        let summary = super::rails::machines_summary(app.indicator_counts());
+        let (clicked, rail) = super::rails::show_rail_at(
+            ui,
+            super::rails::SidePanel::Machines,
+            super::rails::Side::Right,
+            &t,
+            &summary,
+        );
+        app.ui.machines.rail = Some(rail);
+        if clicked {
+            app.set_machines_open(true);
+        }
+        return;
     }
-    let t = app.tokens;
+    app.ui.machines.rail = None;
+    // "All jobs (n)" counts the rows as they are now, also in the frame
+    // the panel opened.
+    app.pump_jobs_list();
     let jobs = app.ui.machines.jobs.clone();
     let cards = cards(app, &jobs);
-    let screen = ctx.content_rect();
-    let top = screen.top() + super::app_bar::BAR_HEIGHT;
-    let w = metrics::MACHINES_PANEL_W;
-    let left = screen.right() - w * shown;
-    let rect = egui::Rect::from_min_size(
-        egui::pos2(left, top),
-        egui::vec2(w, (screen.bottom() - top).max(0.0)),
-    );
-    app.ui.machines.rect = Some(rect);
     let count = app.ui.jobs.count();
+    let mut fold = false;
+    let mut out = Vec::new();
     let panel = &mut app.ui.machines;
-    egui::Area::new(id)
-        .order(egui::Order::Middle)
-        .fixed_pos(rect.min)
-        .movable(false)
-        .show(ctx, |ui| {
-            // The panel takes every click on it: nothing falls through to
-            // the canvas.
-            ui.interact(rect, id.with("background"), egui::Sense::click());
-            ui.painter().rect_filled(rect, 0.0, t.panel);
-            ui.painter().vline(
-                rect.left(),
-                rect.y_range(),
-                egui::Stroke::new(metrics::HAIRLINE, t.border),
-            );
-            ui.set_min_size(rect.size());
-            ui.set_max_size(rect.size());
+    let shown = egui::Panel::right("flatcraft-machines-panel")
+        .resizable(true)
+        .default_size(metrics::MACHINES_PANEL_W)
+        .frame(
             egui::Frame::new()
-                .inner_margin(metrics::panel_margin())
-                .show(ui, |ui| {
-                    ui.set_width(w - 2.0 * metrics::PANEL_PAD_X);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(TITLE).font(metrics::heading()).color(t.text));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let x = icon_button(
-                                ui,
-                                Icon::Close,
-                                IconLook::Flat,
-                                CLOSE_NAME,
-                                CLOSE_HINT,
-                                None,
-                            );
-                            if x.clicked() {
-                                out.push(Do::Close);
-                            }
-                        });
+                .fill(t.panel)
+                .inner_margin(metrics::panel_margin()),
+        )
+        .show(ui, |ui| {
+            super::rails::panel_body(ui, |ui| {
+                fold = super::rails::header(
+                    ui,
+                    super::rails::SidePanel::Machines,
+                    super::rails::Side::Right,
+                    TITLE,
+                );
+                ui.add_space(metrics::SPACE_8);
+                // The footer row in its own rect at the foot of the panel's
+                // room, so it never reaches past the bottom padding; the
+                // cards scroll above it.
+                let room = ui.max_rect();
+                let foot = egui::Rect::from_x_y_ranges(
+                    room.x_range(),
+                    (room.bottom() - metrics::ROW)..=room.bottom(),
+                );
+                let body = (foot.top() - metrics::SPACE_8 - ui.cursor().top()).max(0.0);
+                egui::ScrollArea::vertical()
+                    .max_height(body)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
+                        for c in &cards {
+                            ui.push_id(&c.id.0, |ui| machine_card(ui, &t, panel, c, &mut out));
+                        }
                     });
-                    ui.add_space(metrics::SPACE_8);
-                    let footer = metrics::ROW + metrics::SPACE_8;
-                    let body = (ui.available_height() - footer).max(0.0);
-                    egui::ScrollArea::vertical()
-                        .max_height(body)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
-                            for c in &cards {
-                                ui.push_id(&c.id.0, |ui| machine_card(ui, &t, panel, c, &mut out));
-                            }
-                        });
-                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                        ui.horizontal(|ui| {
-                            if button(ui, &all_jobs(count), ALL_JOBS_HINT, None) {
-                                out.push(Do::AllJobs);
-                            }
-                            if button(ui, MANAGE, MANAGE_HINT, None) {
-                                out.push(Do::Manage);
-                            }
-                        });
-                    });
-                });
+                let mut footer = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("flatcraft-machines-footer")
+                        .max_rect(foot)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                if button(&mut footer, &all_jobs(count), ALL_JOBS_HINT, None) {
+                    out.push(Do::AllJobs);
+                }
+                if button(&mut footer, MANAGE, MANAGE_HINT, None) {
+                    out.push(Do::Manage);
+                }
+                ui.advance_cursor_after_rect(foot);
+            });
         });
+    panel.rect = Some(shown.response.rect);
+    panel.asked.extend(out);
     // Forget the thumbnails of jobs no longer shown.
     let shown_ids: HashSet<JobId> = cards
         .iter()
         .flat_map(|c| c.jobs.iter().map(|j| j.id))
         .collect();
-    app.ui
-        .machines
-        .thumbs
-        .retain(|id, _| shown_ids.contains(id));
-    out
+    panel.thumbs.retain(|id, _| shown_ids.contains(id));
+    if fold {
+        app.set_machines_open(false);
+    }
 }
 
 // ---------------------------------------------------------------- app
 
 impl FlatCraftApp {
+    /// Whether the Machines panel shows docked (not folded to its rail).
+    pub fn machines_open(&self) -> bool {
+        !self
+            .ui
+            .prepare
+            .panels
+            .collapsed(super::rails::SidePanel::Machines)
+    }
+
+    /// Opens or folds the Machines panel, as the person's own choice.
+    pub fn set_machines_open(&mut self, open: bool) {
+        self.ui
+            .prepare
+            .panels
+            .set_collapsed(super::rails::SidePanel::Machines, !open);
+    }
+
+    /// What the indicator counts: the jobs ([`MachinesPanel::counts`]),
+    /// and as waiting for the person every plotter over USB without an
+    /// active job that shows a mark (a reset, Eject, or "Is it done?"),
+    /// as its amber dot does ([`idle_status`]).
+    pub fn indicator_counts(&self) -> Counts {
+        let p = &self.ui.machines;
+        let mut c = p.counts();
+        let s = lock(&self.session);
+        for m in &s.machines.list {
+            let sending = self.devices.sending.contains(&m.id);
+            let elsewhere = self.devices.elsewhere.contains(&m.id);
+            if shown_mark(m, sending, elsewhere).is_none()
+                || p.jobs
+                    .iter()
+                    .any(|j| j.machine == m.id && j.state.is_active())
+            {
+                continue;
+            }
+            let usb = s
+                .profiles
+                .plotter(&m.profile_id)
+                .is_ok_and(|pr| machines::kind(&pr) == MachineKind::Usb);
+            if usb {
+                c.waiting += 1;
+            }
+        }
+        c
+    }
+
     /// Reads the runner's jobs when they changed, for the indicator and
     /// the panel. A job that ended makes the window read `machines.toml`
     /// again: the runner wrote the machine's last use there (and a
@@ -1129,29 +1344,23 @@ impl FlatCraftApp {
         }
     }
 
-    /// Draws the panel and does what the person asked for there, with
-    /// the session lock released.
+    /// Does what the person asked for in the docked panel this frame
+    /// ([`dock`] drew it), with the session lock released.
     pub(crate) fn machines_panel(&mut self, ctx: &egui::Context) {
-        // "All jobs (n)" counts the rows as they are now, also in the
-        // frame the panel opened.
-        self.pump_jobs_list();
-        let asked = draw(ctx, self);
+        let asked = std::mem::take(&mut self.ui.machines.asked);
         if asked.is_empty() {
             return;
         }
         for a in asked {
             match a {
-                Do::Close => self.ui.machines.open = false,
                 Do::Job(ask) => self.act_on_job(ask),
                 Do::Reveal(file) => self.apply(ctx, vec![Action::Reveal(file)]),
                 Do::Manage => self.ui.manage.show(),
-                // The list covers the panel: it closes, and nothing of
-                // it shows through.
-                Do::AllJobs => {
-                    self.ui.machines.open = false;
-                    self.ui.jobs.show();
-                }
+                // The list opens over the workspace; the panel stays as
+                // it is.
+                Do::AllJobs => self.ui.jobs.show(),
                 Do::Reset(id) => self.clear_reset_mark(&id),
+                Do::Eject(id) => self.clear_eject_mark(&id),
             }
         }
         ctx.request_repaint();
@@ -1252,17 +1461,18 @@ impl FlatCraftApp {
 }
 
 /// The indicator in the app bar: the machines icon while nothing is
-/// going on, else what cuts and what waits. Returns its response.
-pub fn indicator(ui: &mut Ui, t: &Tokens, counts: Counts) -> egui::Response {
+/// going on, else what cuts and what waits. It looks pressed while the
+/// panel is `open`. Returns its response.
+pub fn indicator(ui: &mut Ui, t: &Tokens, counts: Counts, open: bool) -> egui::Response {
     let label = indicator_label(&counts);
     if counts == Counts::default() {
-        return icon_button(
+        return icon_toggle(
             ui,
             Icon::Machines,
             IconLook::Flat,
             TITLE,
             INDICATOR_HINT,
-            None,
+            open,
         );
     }
     let tex = super::icons::texture(ui.ctx(), Icon::Machines, super::ICON_SIZE);
@@ -1288,8 +1498,56 @@ pub fn indicator(ui: &mut Ui, t: &Tokens, counts: Counts) -> egui::Response {
             job.append(&waiting_part(m), 0.0, format(t.warn_text));
         }
     }
-    let r = ui.add(egui::Button::image_and_text(image, job).frame_when_inactive(false));
+    // Flat until the pointer is on it, framed while the panel is open.
+    let r = ui.add(
+        egui::Button::image_and_text(image, job)
+            .frame_when_inactive(open)
+            .selected(open),
+    );
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, &label));
     set_name(ui, &r, &label);
     card(&r, TITLE, INDICATOR_HINT, None, false);
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Plug, Status, ago, connected, idle_status};
+    use flatcraft_engine::machines::{EjectReason, MarkKind};
+
+    #[test]
+    fn last_used_reads_in_lower_case() {
+        let now_s = 1_800_000_000_i64;
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now_s as u64);
+        let at = |back: i64| {
+            jiff::Timestamp::from_second(now_s - back)
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            connected(ago(&at(10), now).as_deref()),
+            "Connected, last used just now"
+        );
+        assert_eq!(
+            connected(ago(&at(90_000), now).as_deref()),
+            "Connected, last used yesterday"
+        );
+    }
+
+    #[test]
+    fn an_eject_mark_waits_for_the_person() {
+        for reason in [
+            EjectReason::EndNotSeen,
+            EjectReason::CancelledAtPlotter,
+            EjectReason::StoppedBeforeHome,
+        ] {
+            let mark = Some(MarkKind::Eject(reason));
+            assert_eq!(idle_status(Plug::Connected, mark), Status::Waiting);
+            assert_eq!(idle_status(Plug::NotConnected, mark), Status::Waiting);
+            assert_eq!(idle_status(Plug::SendingElsewhere, mark), Status::Cutting);
+        }
+        let reset = Some(MarkKind::PowerCycle);
+        assert_eq!(idle_status(Plug::Connected, reset), Status::NeedsReset);
+        assert_eq!(idle_status(Plug::Connected, None), Status::Ready);
+    }
 }

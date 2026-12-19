@@ -1,5 +1,6 @@
 use std::fs;
 
+use flatcraft_device::profile::{ExportFile, ExportFlavour};
 use flatcraft_device::*;
 use kurbo::Rect;
 use tempfile::tempdir;
@@ -19,7 +20,8 @@ fn store() -> (tempfile::TempDir, ProfileStore) {
 #[test]
 fn system_presets_load() {
     let (_d, s) = store();
-    assert_eq!(s.plotters().len(), 31);
+    // 27 presets (the test machine is hidden) and a simulator for each of the 19 USB ones.
+    assert_eq!(s.plotters().len(), 46);
     assert!(s.plotters().iter().all(|p| p.system));
 }
 
@@ -283,7 +285,7 @@ fn save_writes_only_differences_and_round_trips() {
 fn missing_user_dir_is_fine() {
     let d = tempdir().unwrap();
     let s = ProfileStore::load(&d.path().join("nope")).unwrap();
-    assert_eq!(s.plotters().len(), 31);
+    assert_eq!(s.plotters().len(), 46);
 }
 
 #[test]
@@ -1116,6 +1118,15 @@ fn simulator_entries_follow_real_plotters_in_the_list() {
             "brother-scanncut-svg",
             "cricut-design-space-svg",
             "file-output-gpgl-cameo2",
+            // Sorted by name: "(HPGL with pen select)", "(HPGL)", "(HPGL, one ...)".
+            "file-output-hpgl-pen-select",
+            "file-output-hpgl",
+            "file-output-hpgl-lines",
+            // Sorted by name: "Jinka XL Pro 1351" before "Jinka XL Pro 721".
+            "jinka-xl-pro-1351",
+            "simulator:jinka-xl-pro-1351",
+            "jinka-xl-pro-721",
+            "simulator:jinka-xl-pro-721",
             "silhouette-cameo-1",
             "simulator:silhouette-cameo-1",
             "silhouette-cameo-2",
@@ -1144,6 +1155,14 @@ fn simulator_entries_follow_real_plotters_in_the_list() {
             "simulator:silhouette-portrait-4",
             "silhouette-studio-basic-dxf",
             "silhouette-studio-designer-svg",
+            "skycut-makercraft",
+            "simulator:skycut-makercraft",
+            "uscutter-mh-mk2",
+            "simulator:uscutter-mh-mk2",
+            "vevor-eh-720ts",
+            "simulator:vevor-eh-720ts",
+            "vevor-sk-720t",
+            "simulator:vevor-sk-720t",
             "mine",
             "simulator:mine",
         ]
@@ -1305,4 +1324,415 @@ fn holders_outside_one_or_two_are_refused_on_load() {
     p.holders = 3;
     let reason = p.validate_values().unwrap_err();
     assert!(reason.contains("tool holders"), "{reason}");
+}
+
+const HPGL_BODY: &str = r#"
+id = "my-hpgl"
+name = "My HPGL"
+vendor = "Generic"
+model = "HPGL"
+protocol = { Hpgl = { variant = "PenSelect", speed = 20 } }
+transport = { File = { extension = "plt" } }
+units_per_mm = 40.0
+scale_x = 1.0
+scale_y = 1.0
+knife_compensation = { Host = { offset_mm = 0.25, pivot_threshold_deg = 0.0 } }
+ring_direction = "ccw"
+blade_offset_mm = 0.25
+speed_range = [1, 10]
+force_range = [1, 33]
+passes_range = [1, 20]
+flatten_tolerance_mm = 0.01
+media = [ { id = "roll", name = "Roll", kind = "Roll", width_mm = 1200.0, height_mm = 5000.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 1200.0, height_mm = 5000.0 } } ]
+[axis]
+mirror_x = false
+mirror_y = false
+[capabilities]
+track_enhancing = false
+registration_marks = false
+auto_blade = false
+"#;
+
+/// The error text of the HPGL preset `body` (it must be refused).
+fn hpgl_refusal(body: &str) -> String {
+    let d = tempdir().unwrap();
+    write(d.path(), "plotters", "my-hpgl", body);
+    let s = ProfileStore::load(d.path()).unwrap();
+    match s.plotter("my-hpgl") {
+        Ok(p) => panic!("refused nothing: {:?}", p.protocol),
+        Err(e) => e.to_string(),
+    }
+}
+
+#[test]
+fn an_hpgl_user_preset_loads() {
+    let d = tempdir().unwrap();
+    write(d.path(), "plotters", "my-hpgl", HPGL_BODY);
+    let s = ProfileStore::load(d.path()).unwrap();
+    let p = s.plotter("my-hpgl").unwrap();
+    assert_eq!(
+        p.protocol,
+        Protocol::Hpgl {
+            variant: HpglVariant::PenSelect,
+            speed: Some(20),
+            swap_xy: false,
+            pacing: HpglPacing::default(),
+            vs_range: None,
+        }
+    );
+    assert!(!p.is_send_only(), "a File preset is not send-only");
+    assert_eq!(
+        p.protocol.language(),
+        Some(JobLanguage::Hpgl(HpglVariant::PenSelect))
+    );
+    assert_eq!(p.units_per_mm, HPGL_UNITS_PER_MM);
+}
+
+#[test]
+fn protocol_language_names_the_job_language() {
+    let gpgl = Protocol::Gpgl {
+        dialect: GpglDialect::Cameo4Plus,
+    };
+    assert_eq!(
+        gpgl.language(),
+        Some(JobLanguage::Gpgl(GpglDialect::Cameo4Plus))
+    );
+    let export = Protocol::Export {
+        format: flatcraft_device::profile::ExportFile::Svg,
+        flavour: flatcraft_device::profile::ExportFlavour::Outlines,
+    };
+    assert_eq!(export.language(), None);
+    assert_eq!(HPGL_SPEED_RANGE, [1, 1000]);
+}
+
+#[test]
+fn hpgl_preset_with_usb_is_refused() {
+    let body = HPGL_BODY.replace(
+        "transport = { File = { extension = \"plt\" } }",
+        "transport = { Usb = { vid = 0x0b75, pid = 0x0302 } }",
+    );
+    let e = hpgl_refusal(&body);
+    assert!(e.contains(HPGL_USB_IDS_ONLY), "{e}");
+    assert!(e.contains("HPGL") && e.contains("File"), "{e}");
+}
+
+/// `HPGL_BODY` over USB to `vid:pid`, without a speed (a USB speed needs a
+/// `vs_range`, checked in `hpgl_usb_values_are_checked`).
+fn hpgl_usb_body(vid: u16, pid: u16) -> String {
+    HPGL_BODY
+        .replace(
+            "transport = { File = { extension = \"plt\" } }",
+            &format!("transport = {{ Usb = {{ vid = 0x{vid:04x}, pid = 0x{pid:04x} }} }}"),
+        )
+        .replace(", speed = 20", "")
+}
+
+#[test]
+fn a_part5_hpgl_preset_loads_with_the_new_defaults() {
+    let d = tempdir().unwrap();
+    write(d.path(), "plotters", "my-hpgl", HPGL_BODY);
+    let s = ProfileStore::load(d.path()).unwrap();
+    let p = s.plotter("my-hpgl").unwrap();
+    assert_eq!(
+        p.protocol,
+        Protocol::Hpgl {
+            variant: HpglVariant::PenSelect,
+            speed: Some(20),
+            swap_xy: false,
+            pacing: HpglPacing {
+                max_write: 64,
+                pause_ms: 0
+            },
+            vs_range: None,
+        }
+    );
+    assert!(HpglPacing::default().is_default());
+    assert!(
+        !HpglPacing {
+            max_write: 16,
+            pause_ms: 10
+        }
+        .is_default()
+    );
+    let back = toml::to_string(&p).unwrap();
+    for key in ["swap_xy", "pacing", "vs_range"] {
+        assert!(!back.contains(key), "{key} in {back}");
+    }
+    assert!(back.contains("PenSelect"), "{back}");
+}
+
+#[test]
+fn the_usb_refusal_names_every_known_hpgl_id() {
+    // The text is written by hand: it must keep up with the list of ids.
+    for (vid, pid) in flatcraft_device::link::HPGL_PRINTER_IDS {
+        let id = format!("{vid:04x}:{pid:04x}");
+        assert!(HPGL_USB_IDS_ONLY.contains(&id), "{id}: {HPGL_USB_IDS_ONLY}");
+    }
+}
+
+#[test]
+fn hpgl_over_usb_only_to_the_known_ids() {
+    assert_eq!(
+        flatcraft_device::link::HPGL_PRINTER_IDS,
+        [(0x0483, 0x5750), (0x7447, 0x5419)]
+    );
+    for (vid, pid) in [(0x0483, 0x5750), (0x7447, 0x5419)] {
+        let d = tempdir().unwrap();
+        write(d.path(), "plotters", "my-hpgl", &hpgl_usb_body(vid, pid));
+        let s = ProfileStore::load(d.path()).unwrap();
+        let p = s
+            .plotter("my-hpgl")
+            .unwrap_or_else(|e| panic!("{vid:04x}:{pid:04x}: {e}"));
+        assert!(p.is_send_only(), "{vid:04x}:{pid:04x}");
+    }
+    for (vid, pid) in [(0x0b75, 0x0302), (0x0483, 0x5740)] {
+        let e = hpgl_refusal(&hpgl_usb_body(vid, pid));
+        assert!(e.contains("0483:5750"), "{vid:04x}:{pid:04x}: {e}");
+    }
+    // A GPGL USB preset is not send-only.
+    let (_d, s) = store();
+    assert!(!s.plotter("silhouette-cameo-2").unwrap().is_send_only());
+}
+
+#[test]
+fn hpgl_usb_values_are_checked() {
+    let usb = hpgl_usb_body(0x0483, 0x5750);
+    let with = |protocol: &str| {
+        usb.replace(
+            "protocol = { Hpgl = { variant = \"PenSelect\" } }",
+            &format!("protocol = {{ Hpgl = {{ {protocol} }} }}"),
+        )
+    };
+    let loads = |body: &str| {
+        let d = tempdir().unwrap();
+        write(d.path(), "plotters", "my-hpgl", body);
+        let s = ProfileStore::load(d.path()).unwrap();
+        s.plotter("my-hpgl")
+            .unwrap_or_else(|e| panic!("{body}: {e}"))
+    };
+    for max_write in [0, 4097] {
+        let e = hpgl_refusal(&with(&format!(
+            "variant = \"PenSelect\", pacing = {{ max_write = {max_write}, pause_ms = 0 }}"
+        )));
+        assert!(e.contains("1 to 4096"), "{max_write}: {e}");
+    }
+    let e = hpgl_refusal(&with(
+        "variant = \"PenSelect\", pacing = { max_write = 16, pause_ms = 1001 }",
+    ));
+    assert!(e.contains("0 to 1000"), "{e}");
+    let p = loads(&with(
+        "variant = \"LinePerCommandCrLf\", pacing = { max_write = 16, pause_ms = 10 }",
+    ));
+    assert!(matches!(
+        p.protocol,
+        Protocol::Hpgl {
+            pacing: HpglPacing {
+                max_write: 16,
+                pause_ms: 10
+            },
+            ..
+        }
+    ));
+    // A speed over USB needs the range the cutter takes.
+    let e = hpgl_refusal(&with("variant = \"PenSelect\", speed = 20"));
+    assert!(e.contains("speed"), "{e}");
+    let p = loads(&with(
+        "variant = \"PenSelect\", speed = 20, vs_range = [20, 400]",
+    ));
+    assert!(matches!(
+        p.protocol,
+        Protocol::Hpgl {
+            speed: Some(20),
+            vs_range: Some([20, 400]),
+            ..
+        }
+    ));
+    let e = hpgl_refusal(&with(
+        "variant = \"PenSelect\", speed = 500, vs_range = [20, 400]",
+    ));
+    assert!(e.contains("20 to 400"), "{e}");
+    // A range must lie in 1 to 1000, low end first.
+    for range in ["[0, 400]", "[20, 1001]", "[400, 20]"] {
+        let e = hpgl_refusal(&with(&format!(
+            "variant = \"PenSelect\", vs_range = {range}"
+        )));
+        assert!(e.contains("vs_range"), "{range}: {e}");
+    }
+    // The Jinka form takes its speed from the panel only, on any transport.
+    let e = hpgl_refusal(&with(
+        "variant = \"JinkaPage\", speed = 20, vs_range = [20, 400]",
+    ));
+    assert!(e.contains("Jinka form"), "{e}");
+    let e = hpgl_refusal(&HPGL_BODY.replace("\"PenSelect\"", "\"JinkaPage\""));
+    assert!(e.contains("Jinka form"), "{e}");
+    loads(&with("variant = \"JinkaPage\", swap_xy = true"));
+}
+
+#[test]
+fn hpgl_variants_have_labels() {
+    let labels: Vec<&str> = HpglVariant::ALL.iter().map(|v| v.label()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Plain",
+            "With pen select",
+            "One command per line",
+            "Jinka form (ends with PG)",
+            "One command per line, CR LF",
+            "One command per line, Vevor end",
+        ]
+    );
+}
+
+#[test]
+fn hpgl_preset_rules_are_checked() {
+    let units = hpgl_refusal(&HPGL_BODY.replace("units_per_mm = 40.0", "units_per_mm = 20.0"));
+    assert!(units.contains("40"), "{units}");
+    let firmware = hpgl_refusal(&HPGL_BODY.replace(
+        "knife_compensation = { Host = { offset_mm = 0.25, pivot_threshold_deg = 0.0 } }",
+        "knife_compensation = { Firmware = { fc = 18 } }",
+    ));
+    assert!(firmware.contains("host"), "{firmware}");
+    for speed in ["speed = 0", "speed = 1001"] {
+        let e = hpgl_refusal(&HPGL_BODY.replace("speed = 20", speed));
+        assert!(e.contains("1 to 1000"), "{speed}: {e}");
+    }
+    let missing = hpgl_refusal(&HPGL_BODY.replace("units_per_mm = 40.0\n", ""));
+    assert!(missing.contains("units_per_mm"), "{missing}");
+    assert!(missing.contains("HPGL"), "{missing}");
+}
+
+#[test]
+fn a_preset_with_an_unknown_protocol_is_skipped_with_a_diagnostic() {
+    let d = tempdir().unwrap();
+    let body = HPGL_BODY
+        .replace("id = \"my-hpgl\"", "id = \"my-hpgl2\"")
+        .replace("{ Hpgl = {", "{ Hpgl2 = {");
+    assert!(body.contains("Hpgl2"), "{body}");
+    write(d.path(), "plotters", "my-hpgl2", &body);
+    write(d.path(), "plotters", "my-hpgl", HPGL_BODY);
+    let s = ProfileStore::load(d.path()).unwrap();
+    assert!(s.plotter("my-hpgl").is_ok(), "the other presets still load");
+    assert!(s.plotter("silhouette-cameo-2").is_ok());
+    assert!(s.plotter("my-hpgl2").is_err());
+    let diags = s.diagnostics();
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(diags[0].path.ends_with("my-hpgl2.toml"), "{diags:?}");
+    assert_eq!(diags[0].id.as_deref(), Some("my-hpgl2"));
+    assert!(diags[0].reason.contains("Hpgl2"), "{}", diags[0].reason);
+}
+
+#[test]
+fn hpgl_speed_bounds_load() {
+    for speed in ["speed = 1", "speed = 1000"] {
+        let d = tempdir().unwrap();
+        write(
+            d.path(),
+            "plotters",
+            "my-hpgl",
+            &HPGL_BODY.replace("speed = 20", speed),
+        );
+        let s = ProfileStore::load(d.path()).unwrap();
+        assert!(s.plotter("my-hpgl").is_ok(), "{speed}");
+    }
+}
+
+#[test]
+fn presets_of_0_1_0_and_0_2_0_still_load() {
+    let d = tempdir().unwrap();
+    // As 0.1.0 wrote a user preset.
+    write(
+        d.path(),
+        "plotters",
+        "mine",
+        "id = \"mine\"\nname = \"Mine\"\ninherits = \"file-output-gpgl-cameo2\"\n",
+    );
+    // As 0.2.0 wrote one (with notes and holders).
+    write(
+        d.path(),
+        "plotters",
+        "mine-two",
+        "id = \"mine-two\"\nname = \"Mine two\"\ninherits = \"file-output-gpgl-cameo2\"\nnotes = \"x\"\nholders = 1\n",
+    );
+    // User presets that carry their own `protocol`, in every form 0.1.0 (Cameo12, Cameo3Plus,
+    // Export Svg and Dxf) and 0.2.0 (also Cameo4Plus) wrote. The load-time protocol check
+    // must take each of them.
+    let own = [
+        (
+            "own-c12",
+            "file-output-gpgl-cameo2",
+            "{ Gpgl = { dialect = \"Cameo12\" } }",
+            Protocol::Gpgl {
+                dialect: GpglDialect::Cameo12,
+            },
+        ),
+        (
+            "own-c3",
+            "file-output-gpgl-cameo2",
+            "{ Gpgl = { dialect = \"Cameo3Plus\" } }",
+            Protocol::Gpgl {
+                dialect: GpglDialect::Cameo3Plus,
+            },
+        ),
+        (
+            "own-c4",
+            "file-output-gpgl-cameo2",
+            "{ Gpgl = { dialect = \"Cameo4Plus\" } }",
+            Protocol::Gpgl {
+                dialect: GpglDialect::Cameo4Plus,
+            },
+        ),
+        (
+            "own-svg",
+            "silhouette-studio-designer-svg",
+            "{ Export = { format = \"Svg\", flavour = \"Outlines\" } }",
+            Protocol::Export {
+                format: ExportFile::Svg,
+                flavour: ExportFlavour::Outlines,
+            },
+        ),
+        (
+            "own-svg-filled",
+            "cricut-design-space-svg",
+            "{ Export = { format = \"Svg\", flavour = \"FilledShapes\" } }",
+            Protocol::Export {
+                format: ExportFile::Svg,
+                flavour: ExportFlavour::FilledShapes,
+            },
+        ),
+        (
+            "own-dxf",
+            "silhouette-studio-basic-dxf",
+            "{ Export = { format = \"Dxf\", flavour = \"Outlines\" } }",
+            Protocol::Export {
+                format: ExportFile::Dxf,
+                flavour: ExportFlavour::Outlines,
+            },
+        ),
+    ];
+    for (id, parent, protocol, _) in &own {
+        write(
+            d.path(),
+            "plotters",
+            id,
+            &format!(
+                "id = \"{id}\"\nname = \"{id}\"\ninherits = \"{parent}\"\nprotocol = {protocol}\n"
+            ),
+        );
+    }
+    let s = ProfileStore::load(d.path()).unwrap();
+    assert!(s.diagnostics().is_empty(), "{:?}", s.diagnostics());
+    for id in ["mine", "mine-two"] {
+        let p = s.plotter(id).unwrap();
+        assert_eq!(
+            p.protocol,
+            Protocol::Gpgl {
+                dialect: GpglDialect::Cameo12
+            },
+            "{id}"
+        );
+    }
+    for (id, _, _, want) in own {
+        assert_eq!(s.plotter(id).unwrap().protocol, want, "{id}");
+    }
 }

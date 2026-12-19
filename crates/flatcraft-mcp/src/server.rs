@@ -38,6 +38,8 @@ Without a window nobody can pick, so such a send is refused: set a folder with m
 A job on a plotter or the test machine waits at its start check. Read the check first with jobs.get (machine, mat, material, tool and blade setting, hand_actions: what the person does by hand, machine_changes: what FlatCraft changes on its own), tell the person what it says, \
 and only then confirm it with jobs.start. jobs.start works only if the person turned on 'Allow agents to start cuts'; otherwise the person starts the job at the FlatCraft window, \
 and without a window the send is refused. You may always pause, stop or cancel a job (jobs.pause, jobs.stop, jobs.cancel). jobs.list shows the queue and the history. \
+journal.list finds the jobs of the past (by date, machine, material or text), with their files and settings, so you can answer how something was made. \
+When the person tells you something about a cut (\"note: the vinyl lifted\"), journal.note keeps it with the job; you can only add notes, never change or remove them. \
 Problems come as issues you can act on: object.import and object.import_svg return report.issues, document.check checks objects again, \
 and job.preview returns issues (with ready false instead of an error) when nothing can be cut or objects are off the mat. \
 Each issue has a stable code, a severity (info, warning or error), object_ids, paths, message (the text the person sees), hint, \
@@ -48,7 +50,8 @@ about close objects, never blocking, with \"Ignore for this object pair\" (docum
 empty_document, hidden, skipped, cut_alone, too_small (job.preview, nothing to cut; cut_alone: a test pattern a job.send with ids cut on its own already, put it back with job.put_back). describe_command document.check explains each code. \
 When a cut went wrong, run job.troubleshoot {symptom: not_through, tore_or_dragged, pieces_moved or wrong_place_or_size}: it returns the checklist \
 the window's \"It didn't cut right...\" helper shows, in order, so give the same advice in the same order. Its items have fixes in the same shape; \
-speed, force and passes fixes change only this job's overrides, never the material or the plotter preset. Propose them to the person: you may run them, but the person decides when a cut starts.";
+speed, force and passes fixes change only this job's overrides, never the material or the plotter preset. Propose them to the person: you may run them, but the person decides when a cut starts. \
+When something went wrong with a plotter or a job, debug.report writes a zip the person can attach to a bug report; debug.report_inline shows the same report to you.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListArgs {

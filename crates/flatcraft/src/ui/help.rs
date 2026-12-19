@@ -57,7 +57,7 @@ impl HelpItem {
             }
             HelpItem::Troubleshoot => super::troubleshoot::OPEN_HINT,
             HelpItem::ReportProblem => {
-                "Opens the bug form on GitHub in your browser, with the FlatCraft version and your system filled in. Say what you did and what went wrong."
+                "Opens the bug form on GitHub in your browser, with the FlatCraft version and your system filled in. Say what you did and what went wrong. Attach a debug report from the Debug panel."
             }
             HelpItem::AskPlotter => {
                 "Opens a form on GitHub in your browser to ask for support of your cutting plotter. Name the maker and model."
@@ -82,16 +82,7 @@ impl HelpItem {
 
 /// The text FlatCraft puts in the bug form's "System" field.
 pub fn system() -> String {
-    format!(
-        "{} {}",
-        match std::env::consts::OS {
-            "macos" => "macOS",
-            "windows" => "Windows",
-            "linux" => "Linux",
-            other => other,
-        },
-        std::env::consts::ARCH
-    )
+    flatcraft_engine::debug_report::system_line()
 }
 
 /// Percent-encodes a query value (RFC 3986 unreserved characters stay).

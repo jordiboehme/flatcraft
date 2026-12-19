@@ -5,19 +5,22 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use flatcraft_device::GpglDialect;
 use flatcraft_device::driver::{
-    DRAIN, DRAIN_READS_MAX, Driver, DriverConfig, Refusal, STATUS_ANSWER, STILL_SENDING, Step,
-    gpgl_driver,
+    CONTRACT_VERSION, DRAIN, DRAIN_READS_MAX, Driver, DriverConfig, Refusal, STATUS_ANSWER,
+    STILL_SENDING, Step, gpgl_driver,
 };
 use flatcraft_device::gpgl::{CheckedJob, EmittedJob};
-use flatcraft_device::link::fake::{FakeEvent, FakePlotter};
+use flatcraft_device::link::fake::{FakeEvent, FakeLog, FakePlotter};
 use flatcraft_device::link::{Drained, Link, LinkError, drain, read_reply};
+use flatcraft_device::{GpglDialect, JobLanguage};
 use serde_json::Value;
 
 const STATUS_QUESTION: &[u8] = b"\x1b\x05";
-/// The exact number of vector files; a file that goes missing is noticed.
-const VECTOR_COUNT: usize = 39;
+/// The exact number of vector files, the skipped ones included; a file that
+/// goes missing is noticed.
+const VECTOR_COUNT: usize = 55;
+/// The files a runner of `CONTRACT_VERSION` runs (the rest are replaced).
+const VECTORS_RUN: usize = 52;
 /// No vector needs more steps; a driver that loops forever fails here.
 const MAX_STEPS: usize = 100_000;
 
@@ -49,11 +52,20 @@ fn kind(name: &str) -> LinkError {
     }
 }
 
-/// The plotter script: its events, the `stop_after_bytes` value if there is
-/// one, and whether the plotter is gone from the start (`unplugged`).
+/// When the runner calls `stop()`.
+#[derive(Debug, Clone, Copy)]
+enum StopAt {
+    /// `stop_after_bytes`: once `bytes_out()` is at least this.
+    Bytes(usize),
+    /// `stop_after_questions`: once this many status questions were written.
+    Questions(usize),
+}
+
+/// The plotter script: its events, the stop entry if there is one, and
+/// whether the plotter is gone from the start (`unplugged`).
 struct Script {
     events: Vec<FakeEvent>,
-    stop_after: Option<usize>,
+    stop_at: Option<StopAt>,
     unplugged: bool,
 }
 
@@ -61,6 +73,10 @@ fn script(v: &Value) -> Script {
     let mut events = Vec::new();
     let mut stop = None;
     let mut unplugged = false;
+    let mut set_stop = |at: StopAt| {
+        assert!(stop.is_none(), "a vector gives at most one stop entry");
+        stop = Some(at);
+    };
     for e in v.as_array().expect("plotter is a list") {
         let n = |k: &str| e[k].as_u64().map(|n| n as usize);
         if let Some(s) = e.get("status") {
@@ -84,7 +100,9 @@ fn script(v: &Value) -> Script {
         } else if let Some(bytes) = n("gone_after") {
             events.push(FakeEvent::GoneAfter { bytes });
         } else if let Some(bytes) = n("stop_after_bytes") {
-            stop = Some(bytes);
+            set_stop(StopAt::Bytes(bytes));
+        } else if let Some(questions) = n("stop_after_questions") {
+            set_stop(StopAt::Questions(questions));
         } else if e.get("unplugged").is_some() {
             unplugged = true;
         } else {
@@ -93,7 +111,7 @@ fn script(v: &Value) -> Script {
     }
     Script {
         events,
-        stop_after: stop,
+        stop_at: stop,
         unplugged,
     }
 }
@@ -101,6 +119,7 @@ fn script(v: &Value) -> Script {
 fn result_name(step: &Step) -> &'static str {
     match step {
         Step::Done => "done",
+        Step::CancelledAtPlotter => "cancelled_at_plotter",
         Step::Refused(Refusal::NoMedia) => "no_media",
         Step::Refused(Refusal::NotReady(_)) => "not_ready",
         Step::Refused(Refusal::NoAnswer) => "no_answer",
@@ -127,30 +146,43 @@ struct Outcome {
     waited: Duration,
     end_confirmed: bool,
     needs_reset: bool,
-    /// `stop()` was called by the `stop_after_bytes` entry.
+    needs_eject: bool,
+    /// `stop()` was called by the stop entry.
     stopped: bool,
+}
+
+/// The status questions the plotter received so far.
+fn questions(log: &FakeLog) -> usize {
+    log.writes()
+        .iter()
+        .filter(|w| *w == STATUS_QUESTION)
+        .count()
 }
 
 /// The reference loop of driving.md section 3 over the scripted plotter.
 fn run(
     driver: &mut dyn Driver,
     link: &mut dyn Link,
-    stop_after: Option<usize>,
+    log: &FakeLog,
+    stop_at: Option<StopAt>,
     label: &str,
 ) -> Outcome {
     let mut pending = Vec::new();
     let mut waited = Duration::ZERO;
     let mut stopped = false;
     // After a stop or a failed status question: an end step only (Done is
-    // allowed once the whole job is written, R12). After a failed job write:
-    // a refusal only.
+    // allowed once the whole job is written, R12, and CancelledAtPlotter once
+    // the watch after H saw a cancel). After a failed job write: a refusal
+    // only.
     let mut must_end = false;
     let mut must_refuse = false;
     for _ in 0..MAX_STEPS {
-        if let Some(n) = stop_after
-            && !stopped
-            && driver.bytes_out() >= n
-        {
+        let stop_now = match stop_at {
+            Some(StopAt::Bytes(n)) => driver.bytes_out() >= n,
+            Some(StopAt::Questions(n)) => questions(log) >= n,
+            None => false,
+        };
+        if stop_now && !stopped {
             driver.stop();
             stopped = true;
             must_end = true;
@@ -158,7 +190,10 @@ fn run(
         let step = driver.next();
         if must_end {
             assert!(
-                matches!(step, Step::Refused(_) | Step::Done),
+                matches!(
+                    step,
+                    Step::Refused(_) | Step::Done | Step::CancelledAtPlotter
+                ),
                 "{label}: a step after a stop or a failed question: {step:?}"
             );
         }
@@ -169,9 +204,13 @@ fn run(
             );
         }
         if stopped {
-            // R12: a stop after the whole job is written still ends with Done.
+            // R12: a stop after the whole job is written still ends with Done,
+            // or with a cancel the watch after H saw.
             assert!(
-                matches!(step, Step::Refused(Refusal::Stopped) | Step::Done),
+                matches!(
+                    step,
+                    Step::Refused(Refusal::Stopped) | Step::Done | Step::CancelledAtPlotter
+                ),
                 "{label}: {step:?} after a stop"
             );
         }
@@ -224,7 +263,7 @@ fn run(
                 }
             }
             Step::Wait(d) => waited += d,
-            end @ (Step::Done | Step::Refused(_)) => {
+            end @ (Step::Done | Step::CancelledAtPlotter | Step::Refused(_)) => {
                 // The first end wins: nothing changes it, and it repeats.
                 driver.stop();
                 driver.reply("0");
@@ -240,6 +279,7 @@ fn run(
                     waited,
                     end_confirmed: driver.end_confirmed(),
                     needs_reset: driver.needs_reset(),
+                    needs_eject: driver.needs_eject(),
                     stopped,
                 };
             }
@@ -248,9 +288,28 @@ fn run(
     panic!("{label}: no end after {MAX_STEPS} steps");
 }
 
-fn check_vector(file: &Path) {
+/// Whether a runner of `CONTRACT_VERSION` runs this file (driving.md
+/// section 0): `contract` (default 1) at most that version, and no
+/// `replaced_in` at or below it.
+fn runs(v: &Value, label: &str) -> bool {
+    let version = |key: &str| {
+        v.get(key)
+            .map(|n| n.as_u64().unwrap_or_else(|| panic!("{label}: {key}")))
+    };
+    let contract = version("contract").unwrap_or(1);
+    let replaced = version("replaced_in");
+    contract <= u64::from(CONTRACT_VERSION)
+        && replaced.is_none_or(|r| r > u64::from(CONTRACT_VERSION))
+}
+
+/// Runs one vector file. Returns whether it ran (a file of another contract
+/// version is skipped).
+fn check_vector(file: &Path) -> bool {
     let label = file.file_name().unwrap().to_string_lossy().into_owned();
     let v: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    if !runs(&v, &label) {
+        return false;
+    }
     let dialect: GpglDialect = serde_json::from_value(v["dialect"].clone()).unwrap();
     let can_read = v["can_read"].as_bool().expect("can_read");
     let max_write = v["max_write"].as_u64().expect("max_write") as usize;
@@ -259,12 +318,12 @@ fn check_vector(file: &Path) {
         bytes: job_bytes.clone(),
         listing: vec![],
         collapsed: vec![],
-        dialect,
+        language: JobLanguage::Gpgl(dialect),
     })
     .unwrap_or_else(|e| panic!("{label}: the job fails the safety check: {e:?}"));
     let Script {
         events,
-        stop_after,
+        stop_at,
         unplugged,
     } = script(&v["plotter"]);
     let (fake, log) = FakePlotter::new(events);
@@ -274,12 +333,13 @@ fn check_vector(file: &Path) {
     let mut fake = fake.with_max_write(max_write).with_can_read(can_read);
     let mut driver = gpgl_driver(
         &job,
+        dialect,
         DriverConfig {
             can_read,
             max_write,
         },
     );
-    let out = run(driver.as_mut(), &mut fake, stop_after, &label);
+    let out = run(driver.as_mut(), &mut fake, &log, stop_at, &label);
 
     // Every script entry is used: no answer nobody asked for, no failure that
     // never fired, no stop that never came.
@@ -288,11 +348,7 @@ fn check_vector(file: &Path) {
         vec![],
         "{label}: unused plotter events"
     );
-    assert_eq!(
-        out.stopped,
-        stop_after.is_some(),
-        "{label}: stop_after_bytes unused"
-    );
+    assert_eq!(out.stopped, stop_at.is_some(), "{label}: the stop unused");
 
     let want: Vec<String> = v["writes"]
         .as_array()
@@ -317,6 +373,23 @@ fn check_vector(file: &Path) {
         v["bytes_out"].as_u64().expect("bytes_out"),
         "{label}: bytes_out"
     );
+    // Version 2: the mark the machine gets; never both.
+    assert!(
+        !(out.needs_reset && out.needs_eject),
+        "{label}: needs_reset and needs_eject"
+    );
+    let mark = if out.needs_reset {
+        "power_cycle"
+    } else if out.needs_eject {
+        "eject"
+    } else {
+        "none"
+    };
+    assert_eq!(
+        v["mark"].as_str().expect("mark is required"),
+        mark,
+        "{label}: mark"
+    );
     let result = v["result"].as_str().unwrap();
     assert_eq!(result_name(&out.end), result, "{label}: {:?}", out.end);
     if result == "done" {
@@ -325,6 +398,11 @@ fn check_vector(file: &Path) {
             v["end_confirmed"].as_bool(),
             "{label}: end_confirmed"
         );
+    } else {
+        assert!(v.get("end_confirmed").is_none(), "{label}");
+        assert!(!out.end_confirmed, "{label}");
+    }
+    if result == "done" || result == "cancelled_at_plotter" {
         let job_writes: Vec<u8> = log
             .writes()
             .into_iter()
@@ -333,10 +411,8 @@ fn check_vector(file: &Path) {
             .collect();
         assert_eq!(text(&job_writes), text(&job_bytes), "{label}: the job");
         assert_eq!(driver.progress(), 1.0, "{label}");
-    } else {
-        assert!(v.get("end_confirmed").is_none(), "{label}");
-        assert!(!out.end_confirmed, "{label}");
     }
+    true
 }
 
 #[test]
@@ -348,7 +424,45 @@ fn every_driving_vector_holds() {
         .collect();
     files.sort();
     assert_eq!(files.len(), VECTOR_COUNT, "a vector file was added or lost");
-    for file in &files {
-        check_vector(file);
-    }
+    let ran = files.iter().filter(|file| check_vector(file)).count();
+    assert_eq!(
+        ran, VECTORS_RUN,
+        "vectors run by a version {CONTRACT_VERSION} runner"
+    );
+}
+
+/// The watch after `H` waits and counts what driving.md section 11 says:
+/// `END_POLL` = 2 s, `END_SILENT` = 6. A change of either changes the doc
+/// first.
+#[test]
+fn the_watch_values_are_those_of_section_11() {
+    use flatcraft_device::driver::{END_POLL, END_SILENT};
+    let doc = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/protocol/driving.md"),
+    )
+    .unwrap();
+    let values = doc
+        .split("## 11. Values")
+        .nth(1)
+        .and_then(|s| s.split("\n## ").next())
+        .expect("driving.md has section 11");
+    let row = |name: &str| {
+        values
+            .lines()
+            .find(|l| l.starts_with(&format!("| `{name}` |")))
+            .unwrap_or_else(|| panic!("section 11 names {name}"))
+            .to_string()
+    };
+    assert!(
+        row("END_POLL").starts_with(&format!("| `END_POLL` | {} s ", END_POLL.as_secs())),
+        "{}",
+        row("END_POLL")
+    );
+    assert_eq!(END_POLL, Duration::from_secs(2));
+    assert!(
+        row("END_SILENT").starts_with(&format!("| `END_SILENT` | {END_SILENT} no-answers")),
+        "{}",
+        row("END_SILENT")
+    );
+    assert_eq!(END_SILENT, 6);
 }

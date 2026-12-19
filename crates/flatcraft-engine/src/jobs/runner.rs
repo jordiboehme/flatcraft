@@ -11,16 +11,21 @@ use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Instant;
 
-use flatcraft_device::bytelog::ByteLog;
+use flatcraft_device::bytelog::{ByteLog, Dir, LogEntry, PROVISIONAL_IN_EP, PROVISIONAL_OUT_EP};
+use flatcraft_device::driver::EndWatch;
 use flatcraft_device::{
-    Checkpoint, FileTransport, PlotterProfile, RunControl, TestTransport, Transport,
+    Checkpoint, FileTransport, PlotterProfile, Protocol, RunControl, TestTransport, Transport,
     TransportError, TransportSpec,
 };
 
 use super::check;
-use super::state::{CheckReason, FrozenJob, JobId, JobState, JobView, Payload, Setup, StepState};
-use crate::cutlog::{self, CutEntry, JobEnd, JobSize, LoggedStep, Target};
+use super::log::{JobMarker, LogRow, MarkerEdge, MarkerEnd, SessionLog};
+use super::state::{
+    CheckReason, FrozenJob, JobId, JobPhase, JobState, JobView, Payload, Setup, StepState,
+};
+use crate::cutlog::{self, CutEntry, CutLanguage, JobEnd, JobSize, LoggedStep, Target};
 use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
 use crate::session::{CommandError, Origin};
 
@@ -43,13 +48,25 @@ pub const FOLDER_WAIT_START: &str =
 /// [`JobRunner::set_folder`] from an agent.
 pub const ONLY_THE_PERSON_PICKS: &str = "Only the person picks a folder for a job, at the FlatCraft window. An agent can set a machine's folder with machines.set_folder before it sends.";
 
+/// [`JobRunner::note_saved`] from an agent.
+pub const ONLY_THE_PERSON_SAVES: &str =
+    "Only the person at the window can save a design for a job. An agent's send never saves.";
+
+/// [`JobRunner::note_saved`] for a job past its first start check.
+pub const STARTED_ALREADY: &str =
+    "This job has started already, so the file it came from cannot change any more.";
+
+/// `jobs.start` by an agent while the person saves the job's design
+/// ([`JobRunner::begin_saving`]).
+pub const SAVE_RUNNING: &str =
+    "The person is saving the design for this job right now. Start it once the file is written.";
+
 /// Failure of a file job without a folder: the machine asks where to save
 /// and nobody answered.
 pub const NEEDS_FOLDER: &str = "This machine asks where to save each file, and nobody picked a place, so nothing was written. Send it again from the FlatCraft window.";
 
 /// Why a job on a USB plotter cannot be paused.
-pub const PAUSE_WAITS: &str =
-    "FlatCraft cannot pause a USB plotter yet. Use Stop if the knife must halt now.";
+pub const PAUSE_WAITS: &str = "FlatCraft cannot pause a USB plotter yet. To halt the knife now, pause or cancel on the plotter's touchscreen.";
 
 /// Failure of a job whose machine was removed before it ran.
 pub const MACHINE_GONE: &str = "The machine of this job was removed, so nothing was sent.";
@@ -89,8 +106,22 @@ pub trait TransportFactory: Send + Sync {
     fn plotter_state(&self, machine: &MachineId, profile: &PlotterProfile) -> PlotterState {
         PlotterState {
             connected: self.connected(machine, profile),
+            send_only: profile.is_send_only(),
             ..PlotterState::default()
         }
+    }
+
+    /// The person confirmed the Eject marks of `machines` (the mat was
+    /// unloaded, or the plotter switched off and on): clears them, never a
+    /// reset mark. By default there are none.
+    fn confirm_eject(&self, _machines: &[MachineId]) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// The Eject mark of `machine` as saved now, without listing the USB
+    /// ports. By default there is none.
+    fn eject_mark(&self, _machine: &MachineId) -> Option<machines::EjectReason> {
+        None
     }
 }
 
@@ -104,6 +135,13 @@ pub struct PlotterState {
     /// Its link may turn out to be send-only: the start check asks
     /// whether the plotter is ready ([`check::READY_HEAD_LEFT`]).
     pub may_be_send_only: bool,
+    /// The machine is a send-only cutter ([`PlotterProfile::is_send_only`]):
+    /// every step asks [`check::READY_AT_ORIGIN`] first.
+    pub send_only: bool,
+    /// The Eject marks of this machine and of other machines that may
+    /// reach the same plotter, skipping machines whose job this process
+    /// sends.
+    pub eject: Option<super::usb::EjectAsk>,
 }
 
 /// The folder a file step writes into: resolved once, checked (for an
@@ -212,6 +250,12 @@ struct Entry {
     go: bool,
     /// The folder the person picked for a job that waited for one.
     picked_folder: Option<PathBuf>,
+    /// The file the person saved the job's document to before the job
+    /// started ([`JobRunner::note_saved`]).
+    saved: Option<PathBuf>,
+    /// How many saves of the job's design run right now
+    /// ([`JobRunner::begin_saving`]): no agent starts the job meanwhile.
+    saving: u32,
     /// The machine's folder as read once when the job started
     /// ([`JobRunner::folder_now`]): what its folder check and its write
     /// use, unless the person picked one.
@@ -221,6 +265,10 @@ struct Entry {
     /// The running step and its estimated time.
     step: usize,
     estimate_s: f64,
+    /// What the running step does now.
+    phase: JobPhase,
+    /// When the running step started, on the runner's clock.
+    step_started: Option<Instant>,
     /// The id of the cut log entry of a job that ran, or why it could not
     /// be written.
     cut_log_entry: Option<String>,
@@ -230,6 +278,8 @@ struct Entry {
     /// The job holds the connection to its USB plotter, from its first
     /// step until it ends.
     holds_plotter: bool,
+    /// The id the job's cut log entry gets, minted when the job is submitted.
+    entry_id: String,
 }
 
 impl Entry {
@@ -254,6 +304,7 @@ impl Entry {
             files: self.files.clone(),
             origin: self.job.as_ref().map_or(self.origin, |j| j.origin),
             thumbnail: Arc::clone(&self.thumbnail),
+            entry_id: self.entry_id.clone(),
             cut_log_entry: self.cut_log_entry.clone(),
             cut_log_error: self.cut_log_error.clone(),
             ended_at: self.ended_at.clone(),
@@ -262,14 +313,33 @@ impl Entry {
                 .as_ref()
                 .filter(|j| machines::kind(&j.profile) == MachineKind::Usb)
                 .map(|_| PAUSE_WAITS),
+            usb: self
+                .job
+                .as_ref()
+                .is_some_and(|j| machines::kind(&j.profile) == MachineKind::Usb),
         }
     }
 
-    fn running(&self) -> JobState {
+    /// The running state at `now`: on a USB plotter the time left is the
+    /// step's estimate less the time since it started, in every phase (the
+    /// plotter cuts on after the last byte); elsewhere the estimate times
+    /// the share not sent yet.
+    fn running(&self, now: Instant) -> JobState {
+        let usb = self
+            .job
+            .as_ref()
+            .is_some_and(|j| machines::kind(&j.profile) == MachineKind::Usb);
+        let left_s = match self.step_started {
+            Some(started) if usb => {
+                self.estimate_s - now.saturating_duration_since(started).as_secs_f64()
+            }
+            _ => self.estimate_s * (1.0 - self.progress),
+        };
         JobState::Running {
             step: self.step,
             progress: self.progress,
-            left_s: (self.estimate_s * (1.0 - self.progress)).max(0.0),
+            left_s: left_s.max(0.0),
+            phase: self.phase,
         }
     }
 }
@@ -286,9 +356,12 @@ struct Inner {
     /// What each machine holds after the last step that ran on it.
     setups: HashMap<MachineId, Setup>,
     /// Machines whose last step ended without the plotter saying it was
-    /// done (`SendReport::end_confirmed` false): the knife may still move,
-    /// so their next check asks first ([`check::HAS_IT_STOPPED`]). Kept in
-    /// memory only: after a restart the question is gone (a known limit).
+    /// done (`SendReport::end_confirmed` false), on every kind of machine:
+    /// the knife may still move, so their next check asks first
+    /// ([`check::END_NOT_SEEN`]). Between the steps of one USB job it is the
+    /// only source, since the start check skips the Eject mark of a machine
+    /// whose job this process sends. The Eject mark "end not seen" in
+    /// `machines.toml` covers a restart and other processes.
     unconfirmed: HashSet<MachineId>,
 }
 
@@ -314,8 +387,12 @@ pub struct JobRunner {
     folder_hook: Mutex<Option<FolderHook>>,
     /// Where the cut log and the machines are; `None`: neither is written.
     config_dir: Option<PathBuf>,
-    /// The bytes the steps sent.
-    byte_log: Mutex<ByteLog>,
+    /// The session log: the bytes the steps sent and read, with a marker
+    /// where each job starts and ends. Shared with the sink of each step's
+    /// byte log, which adds rows while the transport runs. Memory only.
+    byte_log: Arc<Mutex<SessionLog>>,
+    /// The clock of the time left ([`JobRunner::set_clock`]).
+    clock: Mutex<Clock>,
     me: Weak<JobRunner>,
 }
 
@@ -332,6 +409,9 @@ type PickHook = Arc<dyn Fn(&JobRunner, JobId) + Send + Sync>;
 
 /// A test hook (see [`JobRunner::set_folder_hook`]).
 type FolderHook = Arc<dyn Fn(FolderStage) + Send + Sync>;
+
+/// The runner's clock (see [`JobRunner::set_clock`]).
+type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 /// Gives a machine back when its worker thread ends by a panic, so the
 /// next job starts a new worker. A worker that ends normally gave the
@@ -385,6 +465,9 @@ impl Drop for HeldLink<'_> {
 /// How a step ended, when not done.
 enum StepEnd {
     Stopped,
+    /// Cancelled on the plotter's touchscreen after the whole step went
+    /// out.
+    CancelledAtPlotter,
     Failed(String),
 }
 
@@ -436,7 +519,8 @@ impl JobRunner {
             pick_hook: Mutex::default(),
             folder_hook: Mutex::default(),
             config_dir,
-            byte_log: Mutex::default(),
+            byte_log: Arc::default(),
+            clock: Mutex::new(Arc::new(Instant::now)),
             me: me.clone(),
         })
     }
@@ -546,14 +630,19 @@ impl JobRunner {
             pause: false,
             go: false,
             picked_folder: None,
+            saved: None,
+            saving: 0,
             start_folder: None,
             progress: 0.0,
             step: 0,
             estimate_s: 0.0,
+            phase: JobPhase::Sending,
+            step_started: None,
             cut_log_entry: None,
             cut_log_error: None,
             ended_at: None,
             holds_plotter: false,
+            entry_id: cutlog::new_id(),
         }
     }
 
@@ -722,9 +811,14 @@ impl JobRunner {
             if origin == Origin::Agent && !allow_agent_cuts && !plays {
                 return Err(CommandError::Refused(AGENT_START_REFUSAL.into()));
             }
+            // Read in the hold that lets the job go, so no agent start
+            // slips in between the save's check and its mark.
+            if origin == Origin::Agent && e.saving > 0 {
+                return Err(CommandError::Refused(SAVE_RUNNING.into()));
+            }
             if check.reason == CheckReason::Resume {
                 e.pause = false;
-                e.state = e.running();
+                e.state = e.running(self.now());
             } else {
                 e.go = true;
             }
@@ -776,6 +870,81 @@ impl JobRunner {
         }
         self.changed();
         Ok(())
+    }
+
+    /// The person saved the job's document before the job started: its
+    /// cut log entry names `path` (and its file stem as the document), and
+    /// `unsaved_changes` stays false. Only while job `id` is preparing,
+    /// queued, or waits at the start check of its first step (a start or
+    /// after a failure); later it is refused with [`STARTED_ALREADY`]. An
+    /// agent is refused with [`ONLY_THE_PERSON_SAVES`].
+    pub fn note_saved(&self, id: JobId, path: PathBuf, origin: Origin) -> Result<(), CommandError> {
+        if origin == Origin::Agent {
+            return Err(CommandError::Refused(ONLY_THE_PERSON_SAVES.into()));
+        }
+        {
+            let mut g = self.lock();
+            let e = g
+                .entry(id)
+                .ok_or_else(|| CommandError::NotFound(format!("job {}", id.0)))?;
+            let before_start = match &e.state {
+                JobState::Preparing | JobState::Queued => true,
+                JobState::Waiting(c) => {
+                    c.step_index == 0
+                        && matches!(c.reason, CheckReason::Start | CheckReason::AfterFailure(_))
+                }
+                _ => false,
+            };
+            if !before_start {
+                return Err(CommandError::Refused(STARTED_ALREADY.into()));
+            }
+            e.saved = Some(path);
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// The person starts saving the design of job `id` for it: only while
+    /// the job waits at the start check of its first step (a start or
+    /// after a failure) and that check was not confirmed yet; else
+    /// [`STARTED_ALREADY`]. Until [`Self::end_saving`], an agent's start
+    /// of the job is refused with [`SAVE_RUNNING`].
+    pub fn begin_saving(&self, id: JobId) -> Result<(), CommandError> {
+        let mut g = self.lock();
+        let e = g
+            .entry(id)
+            .ok_or_else(|| CommandError::NotFound(format!("job {}", id.0)))?;
+        let first_check = match &e.state {
+            JobState::Waiting(c) => {
+                c.step_index == 0
+                    && matches!(c.reason, CheckReason::Start | CheckReason::AfterFailure(_))
+            }
+            _ => false,
+        };
+        if !first_check || e.go {
+            return Err(CommandError::Refused(STARTED_ALREADY.into()));
+        }
+        e.saving += 1;
+        Ok(())
+    }
+
+    /// True while a save [`Self::begin_saving`] marked for job `id` runs.
+    pub fn is_saving(&self, id: JobId) -> bool {
+        self.lock().entry(id).is_some_and(|e| e.saving > 0)
+    }
+
+    /// One save [`Self::begin_saving`] marked ended, written or not. Call
+    /// it once for every `begin_saving` that succeeded, never for one that
+    /// was refused: the mark counts the saves that run.
+    pub fn end_saving(&self, id: JobId) {
+        if let Some(e) = self.lock().entry(id) {
+            e.saving = e.saving.saturating_sub(1);
+        }
+    }
+
+    /// The path [`Self::note_saved`] put on job `id`, if any.
+    pub fn saved_path(&self, id: JobId) -> Option<PathBuf> {
+        self.lock().jobs.iter().find(|e| e.id == id)?.saved.clone()
     }
 
     /// Keeps `folder` as the folder of `machine` in `machines.toml`, if
@@ -877,7 +1046,7 @@ impl JobRunner {
                 e.state = JobState::Waiting(c);
             } else {
                 e.pause = false;
-                e.state = e.running();
+                e.state = e.running(self.now());
             }
         }
         self.changed();
@@ -979,6 +1148,20 @@ impl JobRunner {
             .pick_hook
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(f));
+    }
+
+    /// Tests only: `f` becomes the clock the time left of a running step
+    /// is counted on (by default [`Instant::now`]). It is called with the
+    /// state lock held, so it must not call the runner.
+    #[doc(hidden)]
+    pub fn set_clock(&self, f: impl Fn() -> Instant + Send + Sync + 'static) {
+        *self.clock.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(f);
+    }
+
+    /// Now, on the runner's clock.
+    fn now(&self) -> Instant {
+        let clock = Arc::clone(&self.clock.lock().unwrap_or_else(PoisonError::into_inner));
+        clock()
     }
 
     /// Tests only: ends job `id` as cancelled whatever its state, as no
@@ -1105,6 +1288,14 @@ impl JobRunner {
         self.lock().jobs.iter().any(|e| e.state.is_active())
     }
 
+    /// The person said the plotter of `machine` is done with the last job
+    /// (the window's "It is done", "I pressed Eject" or "I turned it off
+    /// and on again"): its next check does not ask about an end this
+    /// process did not see ([`check::END_NOT_SEEN`]) again.
+    pub fn end_confirmed_by_person(&self, machine: &MachineId) {
+        self.lock().unconfirmed.remove(machine);
+    }
+
     /// How many jobs are not finished: preparing, queued, waiting, running
     /// or paused.
     pub fn unfinished(&self) -> usize {
@@ -1160,26 +1351,45 @@ impl JobRunner {
         self.changed();
     }
 
-    /// The bytes the steps of this runner sent.
+    /// A copy of the bytes the steps of this runner sent and read, without
+    /// the markers.
     pub fn byte_log(&self) -> ByteLog {
-        self.byte_log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        let mut copy = ByteLog::new();
+        self.with_log(|log| {
+            for entry in log.byte_entries() {
+                copy.push_entry(entry.clone());
+            }
+        });
+        copy
     }
 
-    /// Runs `f` on the bytes the steps sent, without a copy.
-    pub fn with_byte_log<R>(&self, f: impl FnOnce(&ByteLog) -> R) -> R {
+    /// Runs `f` on the session log, without a copy.
+    pub fn with_log<R>(&self, f: impl FnOnce(&SessionLog) -> R) -> R {
         f(&self.byte_log.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// Adds an entry to the byte log, as a transport does (tests).
+    /// Adds an entry to the byte log without a job, as a transport does
+    /// (tests).
     #[doc(hidden)]
-    pub fn push_byte_log_entry(&self, entry: flatcraft_device::bytelog::LogEntry) {
+    pub fn push_byte_log_entry(&self, entry: LogEntry) {
+        let ep = match entry.dir {
+            Dir::Out => PROVISIONAL_OUT_EP,
+            Dir::In => PROVISIONAL_IN_EP,
+        };
+        self.push_log_row(LogRow::Bytes {
+            job: None,
+            ep,
+            entry,
+        });
+    }
+
+    /// Adds any row to the session log: the start and end markers of a
+    /// run, or bytes tagged with a job (tests add those by hand).
+    pub fn push_log_row(&self, row: LogRow) {
         self.byte_log
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push_entry(entry);
+            .push(row);
     }
 
     /// The worker of `machine`: runs its jobs in order until none is left.
@@ -1240,20 +1450,34 @@ impl JobRunner {
 
     /// Waits for the start check of step `i` of job `id`, or with
     /// `folder` for the person to pick a folder. `Ok(true)`: go;
-    /// `Ok(false)`: the job was cancelled; `Err`: it was stopped.
+    /// `Ok(false)`: the job was cancelled; `Err(StepEnd::Stopped)`: it was
+    /// stopped; `Err(StepEnd::Failed)`: the Eject marks the person
+    /// confirmed could not be cleared, so nothing is sent.
     fn wait_for_start(
         &self,
         id: JobId,
         job: &FrozenJob,
         i: usize,
         folder: bool,
-    ) -> Result<bool, ()> {
+    ) -> Result<bool, StepEnd> {
         // Asked before the state lock: it may list the USB ports.
         let plotter = if folder {
             PlotterState::default()
         } else {
             self.transports.plotter_state(&job.machine, &job.profile)
         };
+        // A send-only cutter (an HPGL cutter over USB): the plotter state
+        // says it, and the job's own profile too. It never has an Eject
+        // mark.
+        let send_only = !folder && (plotter.send_only || job.profile.is_send_only());
+        // Between the steps of one USB job the start check skips the job's
+        // own Eject mark ("end not seen" after a step whose end was not
+        // seen); the person's go clears it too.
+        let own_mark = !folder
+            && !send_only
+            && i > 0
+            && machines::kind(&job.profile) == MachineKind::Usb
+            && self.transports.eject_mark(&job.machine).is_some();
         let unconfirmed;
         {
             let mut g = self.lock();
@@ -1279,20 +1503,38 @@ impl JobRunner {
                 return Ok(false);
             }
             if e.stop {
-                return Err(());
+                return Err(StepEnd::Stopped);
             }
             let mut c = check::build(reason, job, &e.machine_name, plotter.connected, i, &before);
-            c.blocked = plotter.blocked;
+            c.blocked = plotter.blocked.clone();
             e.go = false;
-            if i == 0 && plotter.may_be_send_only {
-                // The link may not answer (spec answer 2): the person looks.
-                c.hand_actions.insert(0, check::READY_HEAD_LEFT.to_string());
-            }
             unconfirmed = !folder && g.unconfirmed.contains(&job.machine);
-            if unconfirmed {
-                // The knife may still move from the step before: that
-                // comes first.
-                c.hand_actions.insert(0, check::HAS_IT_STOPPED.to_string());
+            // What the plotter may still do or hold from the job before
+            // comes first, one line: a cancel or a stop before the end asks
+            // for Eject, an end nobody saw asks whether it is done. A
+            // send-only cutter never answers: every step asks whether it
+            // is ready at the origin, and nothing else of the kind.
+            let first = match plotter.eject.as_ref().map(|a| a.reason) {
+                _ if send_only => Some(check::READY_AT_ORIGIN),
+                Some(machines::EjectReason::CancelledAtPlotter)
+                | Some(machines::EjectReason::StoppedBeforeHome) => Some(check::EJECT_FIRST),
+                Some(machines::EjectReason::EndNotSeen) => Some(check::END_NOT_SEEN),
+                None if unconfirmed || own_mark => Some(check::END_NOT_SEEN),
+                None => None,
+            };
+            if i == 0 && plotter.may_be_send_only && !send_only {
+                // The link may not answer (spec answer 2): the person looks.
+                // Both first lines name Eject already: the ready line then
+                // leaves its own Eject sentence out.
+                let ready = if first.is_some() {
+                    check::READY_HEAD_LEFT_PLAIN
+                } else {
+                    check::READY_HEAD_LEFT
+                };
+                c.hand_actions.insert(0, ready.to_string());
+            }
+            if let Some(line) = first {
+                c.hand_actions.insert(0, line.to_string());
             }
             let Some(e) = g.entry(id) else {
                 return Ok(false);
@@ -1300,27 +1542,50 @@ impl JobRunner {
             e.state = JobState::Waiting(c);
         }
         self.changed();
-        let mut g = self.lock();
-        loop {
-            let Some(e) = g.entry(id) else {
-                return Ok(false);
-            };
-            if e.state == JobState::Cancelled {
-                return Ok(false);
-            }
-            if e.stop {
-                return Err(());
-            }
-            if e.go {
-                e.go = false;
-                if unconfirmed {
-                    // The person said it has stopped.
-                    g.unconfirmed.remove(&job.machine);
+        {
+            let mut g = self.lock();
+            loop {
+                let Some(e) = g.entry(id) else {
+                    return Ok(false);
+                };
+                if e.state == JobState::Cancelled {
+                    return Ok(false);
                 }
-                return Ok(true);
+                if e.stop {
+                    return Err(StepEnd::Stopped);
+                }
+                if e.go {
+                    e.go = false;
+                    if unconfirmed {
+                        // The person said it is done.
+                        g.unconfirmed.remove(&job.machine);
+                    }
+                    break;
+                }
+                g = self.wait(g);
             }
-            g = self.wait(g);
         }
+        // The person confirmed the Eject marks the check asked for. Saved
+        // outside the state lock: it writes the machines file. The list was
+        // fixed when the check was built: a mark of a listed machine that
+        // changed between the check and the go is cleared too. A
+        // power-cycle mark is never cleared here (confirm_eject clears
+        // only `eject`).
+        // A send-only check never shows an Eject line, so it confirms no
+        // Eject mark either.
+        let mut confirmed: Vec<MachineId> = match send_only {
+            true => Vec::new(),
+            false => plotter.eject.map(|a| a.machines).unwrap_or_default(),
+        };
+        if own_mark && !confirmed.contains(&job.machine) {
+            confirmed.push(job.machine.clone());
+        }
+        if !confirmed.is_empty() {
+            self.transports
+                .confirm_eject(&confirmed)
+                .map_err(StepEnd::Failed)?;
+        }
+        Ok(true)
     }
 
     /// Runs job `id` step by step on this worker.
@@ -1330,6 +1595,8 @@ impl JobRunner {
         let machine = self.machine(&job.machine);
         let mut end = JobEnd::Done;
         let mut ran = false;
+        // The step the job ran last (0-based), for its end marker.
+        let mut last = 0;
         // The connection to a USB plotter, held across the job's steps. On
         // every way out of here (an early return too) it is closed, and
         // then the job no longer counts as sending.
@@ -1370,17 +1637,27 @@ impl JobRunner {
                 // later step whose pause is off and that asks nothing of
                 // the person starts by itself.
                 // A step never starts by itself while the plotter may
-                // still move from the step before.
-                let unconfirmed = self.lock().unconfirmed.contains(&job.machine);
-                if (knife || (plays && i > 0)) && (!check::starts_by_itself(job, i) || unconfirmed)
-                {
+                // still move from the step before, or holds an Eject mark
+                // (saved by this process or another).
+                // A send-only cutter never says when a step ended: every
+                // step waits.
+                let waits = !check::starts_by_itself(job, i)
+                    || job.profile.is_send_only()
+                    || self.lock().unconfirmed.contains(&job.machine)
+                    || self.transports.eject_mark(&job.machine).is_some();
+                if (knife || (plays && i > 0)) && waits {
                     match self.wait_for_start(id, job, i, false) {
                         Ok(true) => {}
                         Ok(false) => {
                             self.changed();
                             return;
                         }
-                        Err(()) => {
+                        Err(StepEnd::Failed(reason)) => {
+                            // Nothing of this step was sent.
+                            end = JobEnd::Failed { reason };
+                            break;
+                        }
+                        Err(_) => {
                             end = JobEnd::Stopped;
                             break;
                         }
@@ -1403,14 +1680,18 @@ impl JobRunner {
                     e.pause = false;
                     e.progress = 0.0;
                     e.estimate_s = job.steps[i].estimate_s;
+                    e.phase = JobPhase::Sending;
+                    let now = self.now();
+                    e.step_started = Some(now);
                     e.steps[i].1 = StepState::Running;
-                    e.state = e.running();
+                    e.state = e.running(now);
                     // From here the machine holds this step's tool and material.
                     g.setups
                         .insert(job.machine.clone(), check::setup_after(job, i));
                 }
                 self.changed();
                 ran = true;
+                last = i;
                 let sent = catch_unwind(AssertUnwindSafe(|| {
                     self.send_step(id, job, i, machine.as_ref(), &mut held.link)
                 }))
@@ -1438,6 +1719,12 @@ impl JobRunner {
                         end = JobEnd::Stopped;
                         break;
                     }
+                    // The later steps stay pending: not sent.
+                    Err(StepEnd::CancelledAtPlotter) => {
+                        e.steps[i].1 = StepState::Stopped;
+                        end = JobEnd::CancelledAtPlotter;
+                        break;
+                    }
                     Err(StepEnd::Failed(reason)) => {
                         e.steps[i].1 = StepState::Failed;
                         end = JobEnd::Failed { reason };
@@ -1449,6 +1736,23 @@ impl JobRunner {
         // The job is over: the connection closes before it is shown as
         // ended (a USB plotter's mark is settled then).
         drop(held);
+        // A job of plotter commands ends its rows in the session log with a
+        // marker, before it is shown as ended.
+        if ran
+            && matches!(
+                job.steps.first().map(|s| &s.payload),
+                Some(Payload::Commands(_))
+            )
+            && let Some(machine) = machine.as_ref()
+        {
+            self.push_log_row(LogRow::Marker(marker(
+                MarkerEdge::End(MarkerEnd::of(&end)),
+                id,
+                job,
+                last,
+                machine,
+            )));
+        }
         if let JobEnd::Failed { reason } = &end
             && knife
         {
@@ -1470,6 +1774,7 @@ impl JobRunner {
                     JobEnd::Done => JobState::Done,
                     JobEnd::Failed { reason } => JobState::Failed(reason),
                     JobEnd::Stopped => JobState::Stopped,
+                    JobEnd::CancelledAtPlotter => JobState::CancelledAtPlotter,
                 };
                 e.pause = false;
                 e.ended_at = Some(cutlog::now());
@@ -1510,8 +1815,17 @@ impl JobRunner {
                 .map_err(|e| StepEnd::Failed(e.to_string()))?;
                 Ok((vec![path], true))
             }
-            Payload::Gpgl(checked) => {
+            Payload::Commands(checked) => {
                 let machine = machine.ok_or_else(|| StepEnd::Failed(MACHINE_GONE.into()))?;
+                // Before the open: a refused open still shows as a start
+                // and its failure.
+                self.push_log_row(LogRow::Marker(marker(
+                    MarkerEdge::Start,
+                    id,
+                    job,
+                    i,
+                    machine,
+                )));
                 let folder = match job.profile.transport {
                     TransportSpec::File { .. } => {
                         Some(self.open_folder(id, job).map_err(StepEnd::Failed)?)
@@ -1532,20 +1846,37 @@ impl JobRunner {
                     unreachable!("opened above")
                 };
                 let name = step_file_name(job, i);
-                let mut log = ByteLog::new();
+                // Each entry is kept in the step's own ByteLog (the one the
+                // transport writes into, dropped after the step) and cloned
+                // into the session log by this sink the moment the transport
+                // adds it, so the status questions of a long watch show
+                // while the plotter cuts. The sink locks only the session
+                // log, never the state.
+                let session_log = Arc::clone(&self.byte_log);
+                let mut log = ByteLog::new().with_sink(Arc::new(move |ep, entry: &LogEntry| {
+                    session_log
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(LogRow::Bytes {
+                            job: Some(id),
+                            ep,
+                            entry: entry.clone(),
+                        });
+                }));
                 let mut ctl = Control { runner: self, id };
                 let sent = transport.send_job(checked, &name, &mut log, &mut ctl);
-                {
-                    let mut all = self.byte_log.lock().unwrap_or_else(PoisonError::into_inner);
-                    for entry in log.entries() {
-                        all.push_entry(entry.clone());
-                    }
-                }
                 match sent {
                     Ok(report) => Ok((report.files, report.end_confirmed)),
-                    Err(TransportError::Stopped | TransportError::StoppedNothingSent) => {
-                        Err(StepEnd::Stopped)
-                    }
+                    // A stop before H leaves an Eject mark (the transport
+                    // saved it); the job ends as a stop all the same.
+                    Err(
+                        TransportError::Stopped
+                        | TransportError::StoppedNothingSent
+                        | TransportError::StoppedBeforeHome,
+                    ) => Err(StepEnd::Stopped),
+                    Err(TransportError::CancelledAtPlotter) => Err(StepEnd::CancelledAtPlotter),
+                    // NeedsEject, NeedsReset and the rest fail with their
+                    // text, which says what to do.
                     Err(e) => Err(StepEnd::Failed(e.to_string())),
                 }
             }
@@ -1616,11 +1947,27 @@ impl JobRunner {
     /// remembers.
     fn record(&self, id: JobId, job: &FrozenJob, kind: MachineKind, end: &JobEnd) {
         let Some(dir) = &self.config_dir else { return };
-        let (steps, files, machine_name) = {
+        let (steps, files, machine_name, saved, entry_id) = {
             let mut g = self.lock();
             let Some(e) = g.entry(id) else { return };
-            (e.steps.clone(), e.files.clone(), e.machine_name.clone())
+            (
+                e.steps.clone(),
+                e.files.clone(),
+                e.machine_name.clone(),
+                e.saved.clone(),
+                e.entry_id.clone(),
+            )
         };
+        // A design saved for the job names that file; one with a file and
+        // unsaved changes at the click that was not saved for the job
+        // (the person said no, the offer is off, an agent sent it, or it
+        // changed after Send) is flagged, since the file may differ.
+        let document = saved.as_ref().and_then(|p| p.file_stem()).map_or_else(
+            || job.document.clone(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let unsaved_changes =
+            saved.is_none() && job.path.is_some() && job.at_click.is_some_and(|d| d.dirty);
         let first = &job.steps[0];
         let mut size = JobSize {
             bytes: 0,
@@ -1630,7 +1977,7 @@ impl JobRunner {
         };
         for s in &job.steps {
             size.bytes += match &s.payload {
-                Payload::Gpgl(c) => c.bytes.len(),
+                Payload::Commands(c) => c.bytes.len(),
                 Payload::Export(b) => b.len(),
                 Payload::Simulate(_) => 0,
             };
@@ -1638,11 +1985,20 @@ impl JobRunner {
             size.cut_mm += s.summary.cut_mm;
             size.travel_mm += s.summary.travel_mm;
         }
+        // The plotter language of the job's frozen, checked profile (ruling
+        // X3): an HPGL job to a file or over USB, with the `VS` it sent.
+        // An export or test machine job has none of its own.
+        let (language, hpgl_speed) = match (kind, job.profile.protocol) {
+            (MachineKind::File | MachineKind::Usb, Protocol::Hpgl { speed, .. }) => {
+                (CutLanguage::Hpgl, speed)
+            }
+            _ => (CutLanguage::Gpgl, None),
+        };
         let entry = CutEntry {
-            id: cutlog::new_id(),
+            id: entry_id,
             date: cutlog::now(),
-            document: job.document.clone(),
-            path: job.path.clone(),
+            document,
+            path: saved.or_else(|| job.path.clone()),
             plotter_id: job.profile.id.clone(),
             plotter: job.profile.name.clone(),
             material_id: first.step.material_id.clone(),
@@ -1692,7 +2048,12 @@ impl JobRunner {
             blade_depth: first.blade_depth,
             cut_intent: first.cut_intent,
             blade_cut_m: job.blade_cut_m,
+            unsaved_changes,
+            language,
+            hpgl_speed,
             rating: None,
+            recipe: None,
+            notes: Vec::new(),
         };
         let mut entry = entry;
         if !job.thumbnail.is_empty() {
@@ -1737,6 +2098,28 @@ impl JobRunner {
                 eprintln!("warning: cannot write {}: {e}", machines::FILE_NAME);
             }
         }
+    }
+}
+
+/// A marker row of job `id` at step `i` (0-based) on `machine`.
+fn marker(edge: MarkerEdge, id: JobId, job: &FrozenJob, i: usize, machine: &Machine) -> JobMarker {
+    // The maker and model ("Silhouette Cameo 2"), else the preset's name.
+    let p = &job.profile;
+    let plotter = match (p.vendor.trim(), p.model.trim()) {
+        (_, "") => p.name.clone(),
+        ("", model) => model.to_string(),
+        (vendor, model) => format!("{vendor} {model}"),
+    };
+    JobMarker {
+        edge,
+        at: cutlog::now(),
+        job: id,
+        name: job.name.replace(['\n', '\r'], " "),
+        step: (job.steps.len() > 1).then_some((i + 1, job.steps.len())),
+        machine: machine.name.clone(),
+        machine_id: machine.id.clone(),
+        plotter,
+        serial: machine.serial.clone(),
     }
 }
 
@@ -1816,14 +2199,33 @@ struct Control<'a> {
     id: JobId,
 }
 
+impl Control<'_> {
+    /// The running state again at the runner's clock: changed is true
+    /// when the time left shows another whole second (the watch checks
+    /// many times a second).
+    fn refresh(e: &mut Entry, now: Instant) -> bool {
+        let before = match e.state {
+            JobState::Running { left_s, phase, .. } => Some((left_s.ceil(), phase)),
+            _ => return false,
+        };
+        e.state = e.running(now);
+        let after = match e.state {
+            JobState::Running { left_s, phase, .. } => Some((left_s.ceil(), phase)),
+            _ => None,
+        };
+        before != after
+    }
+}
+
 impl RunControl for Control<'_> {
     fn progress(&mut self, done: f64) {
         {
+            let now = self.runner.now();
             let mut g = self.runner.lock();
             let Some(e) = g.entry(self.id) else { return };
             e.progress = done.clamp(0.0, 1.0);
             match e.state {
-                JobState::Running { .. } => e.state = e.running(),
+                JobState::Running { .. } => e.state = e.running(now),
                 JobState::Paused { step, .. } => {
                     e.state = JobState::Paused {
                         step,
@@ -1837,7 +2239,18 @@ impl RunControl for Control<'_> {
     }
 
     fn checkpoint(&mut self) -> Checkpoint {
+        let now = self.runner.now();
         let mut g = self.runner.lock();
+        // During the watch the time left counts down on the clock.
+        let ticked = g
+            .entry(self.id)
+            .filter(|e| e.phase != JobPhase::Sending)
+            .is_some_and(|e| Self::refresh(e, now));
+        if ticked {
+            drop(g);
+            self.runner.changed();
+            g = self.runner.lock();
+        }
         loop {
             let Some(e) = g.entry(self.id) else {
                 return Checkpoint::Stop;
@@ -1850,5 +2263,19 @@ impl RunControl for Control<'_> {
             }
             g = self.runner.wait(g);
         }
+    }
+
+    fn watching(&mut self, w: EndWatch) {
+        {
+            let now = self.runner.now();
+            let mut g = self.runner.lock();
+            let Some(e) = g.entry(self.id) else { return };
+            e.phase = match w {
+                EndWatch::Cutting => JobPhase::Cutting,
+                EndWatch::Paused => JobPhase::PausedOnPlotter,
+            };
+            Self::refresh(e, now);
+        }
+        self.runner.changed();
     }
 }

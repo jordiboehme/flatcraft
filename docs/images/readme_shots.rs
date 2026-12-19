@@ -90,6 +90,10 @@ fn shot_session_on(
         // The panels' sections as a new install opens them (the window
         // tests open Cut values and Order to type into them).
         g.prefs.panel_sections.clear();
+        // The Machines panel folded: the film window is wider than
+        // `rails::MACHINES_BELOW`, and the crops keep their framing. The
+        // machines shot opens it.
+        g.prefs.panel_machines = flatcraft_engine::prefs::PanelUser::Collapsed;
         // The shipped fonts and one test font, never this computer's: no
         // shot shows a font only this machine has.
         g.set_fonts(FontLibrary::fixed(vec![testing::fixture_font(
@@ -111,7 +115,12 @@ fn open_sample(s: &SharedSession, id: &str) {
 /// The rocket (71 mm at 300 dpi), traced from a PNG and placed at `x`, `y`.
 /// The link to the temp file is dropped, so no path shows anywhere.
 fn add_rocket(dir: &tempfile::TempDir, s: &SharedSession, x: f64, y: f64) -> u64 {
-    let tree = usvg::Tree::from_str(ROCKET_SVG, &usvg::Options::default(), &usvg::Resolvers::default()).unwrap();
+    let tree = usvg::Tree::from_str(
+        ROCKET_SVG,
+        &usvg::Options::default(),
+        &usvg::Resolvers::default(),
+    )
+    .unwrap();
     let mut pixmap = tiny_skia::Pixmap::new(840, 840).unwrap();
     resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());
     let png = dir.path().join("Rocket.png");
@@ -318,6 +327,7 @@ fn machines(theme: Theme, out: Out) {
         pid: 0x112b,
         serial: Some("SHOT".into()),
         port: "usb-shot".into(),
+        strings: Default::default(),
     };
     let bus: Arc<dyn flatcraft_device::link::Finder> =
         Arc::new(FakeFinder::new(vec![(cameo, Vec::new())]));
@@ -355,7 +365,7 @@ fn machines(theme: Theme, out: Out) {
     app_mut(&mut h).devices.mode = flatcraft::ui::devices::Polling::Inline;
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     settle(&mut h);
-    app_mut(&mut h).ui.machines.open = true;
+    app_mut(&mut h).set_machines_open(true);
     put(&mut h, out, theme);
 }
 
@@ -564,6 +574,9 @@ fn rating(theme: Theme, name: &str) {
     // Send names no temp folder. The cut seems to be from one fixed day.
     file_output_asks(&s);
     common::materials::pin_days(&s);
+    // Saved after its last change, so the tab shows no unsaved dot.
+    let path = dir.path().join("Rocket tags.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
     let entry = s.lock().unwrap().cut_log().entries.last().unwrap().clone();
     let d = RatingDialog::about(&entry, &s.lock().unwrap()).expect("the cut can be rated");
     let forces: Vec<u8> = d.ladders[0].squares.iter().map(|q| q.0).collect();
@@ -589,6 +602,212 @@ fn rating(theme: Theme, name: &str) {
     // The pointer leaves the window, so no card covers the dialog.
     h.event(egui::Event::PointerGone);
     save(&mut h, name);
+}
+
+/// The Journal: seven jobs over several months on two machines and
+/// three materials (felt, vinyl and cardstock), a mix of ratings and
+/// notes, and one recipe, "Felt coasters, the good ones", picked so the
+/// detail area shows its settings per step, its note and "Make it
+/// again". The journal reads these entries through a reader (no cut log
+/// file) and its file check says every file is there; the wall clock
+/// stands on 18 Dec 2026, so the dates read the same on every run (the
+/// Journal shows them in the local time zone). Rendered with the other
+/// shots in the release's screenshot task, never by hand.
+fn journal(theme: Theme, out: Out) {
+    use flatcraft_engine::cutlog::{self, CutEntry, CutLog, EntryRating, JournalNote, NoteBy};
+    use flatcraft_materials::record::CutResult;
+    const BASE: &str = r#"{"kind":"cut","id":"j0","date":"2026-12-10T10:00:00Z","document":"Fox","plotter_id":"silhouette-cameo-2","plotter":"Silhouette Cameo 2","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","mat_id":"cameo-12x12","mat":"Cameo 12 x 12 in","speed":5,"force":12,"passes":1,"strategy":"quality","keep_mode":"pieces","size":{"bytes":1200,"toolpaths":3,"cut_mm":400.0,"travel_mm":120.0},"target":{"kind":"file","files":["/Users/maker/Cuts/Fox.gpgl"]},"machine_id":"m-0123456789abcdef","machine":"Cameo 2","end":{"state":"done"}}"#;
+    let make =
+        |id: &str, doc: &str, date: &str, machine: &str, mat: (&str, &str), s: (u8, u8, u32)| {
+            let mut e: CutEntry = serde_json::from_str(BASE).unwrap();
+            e.id = id.into();
+            e.document = doc.into();
+            e.date = date.into();
+            e.machine = Some(machine.into());
+            e.material_id = mat.0.into();
+            e.material = mat.1.into();
+            (e.speed, e.force, e.passes) = s;
+            e.steps = vec![cutlog::LoggedStep {
+                name: "Cut through".into(),
+                tool: flatcraft_core::document::Tool::Blade,
+                material_id: e.material_id.clone(),
+                material: e.material.clone(),
+                speed: s.0,
+                force: s.1,
+                passes: s.2,
+                state: flatcraft_engine::jobs::StepState::Done,
+                blade: None,
+                blade_depth: Some(3),
+                cut_intent: Some(flatcraft_materials::facts::CutIntent::Through),
+                ladder: None,
+                step_id: Some(1),
+                material_type: e.material_id.clone(),
+            }];
+            e
+        };
+    let rate = |e: &mut CutEntry, r: CutResult, note: &str| {
+        e.rating = Some(EntryRating {
+            steps: vec![(0, r)],
+            note: note.into(),
+        });
+    };
+    let felt = ("felt", "Felt");
+    let vinyl = ("adhesive-vinyl-permanent", "Adhesive vinyl");
+    let card = ("cardstock", "Cardstock");
+    let mut coasters = make(
+        "j1",
+        "Felt coasters",
+        "2026-11-28T15:30:00Z",
+        "Cameo 2",
+        felt,
+        (3, 18, 2),
+    );
+    rate(
+        &mut coasters,
+        CutResult::Worked,
+        "Two passes, a fresh blade.",
+    );
+    coasters.recipe = Some("Felt coasters, the good ones".into());
+    // One note: with a second one the detail area cannot show it and
+    // "Show the file" at once.
+    coasters.notes = vec![JournalNote {
+        note: "n1".into(),
+        at: "2026-12-12T18:45:00Z".into(),
+        by: NoteBy::You,
+        text: "Tape the felt down at the corners, or it creeps.".into(),
+    }];
+    let mut shirt = make(
+        "j2",
+        "Band shirt",
+        "2026-12-16T19:20:00Z",
+        "Cameo 2",
+        vinyl,
+        (4, 14, 1),
+    );
+    rate(&mut shirt, CutResult::Worked, "");
+    let mut tags = make(
+        "j3",
+        "Gift tags",
+        "2026-12-14T11:05:00Z",
+        "Cameo 2",
+        card,
+        (5, 20, 1),
+    );
+    rate(&mut tags, CutResult::TooShallow, "Backing barely marked.");
+    let mut rocket = make(
+        "j4",
+        "Rocket sticker",
+        "2026-12-02T16:00:00Z",
+        "Cameo 2",
+        vinyl,
+        (5, 12, 1),
+    );
+    rate(&mut rocket, CutResult::TooDeep, "");
+    let box_net = make(
+        "j5",
+        "Gift box net",
+        "2026-10-21T13:40:00Z",
+        "File Output",
+        card,
+        (5, 22, 1),
+    );
+    let mut stencil = make(
+        "j6",
+        "Stencil BOOK",
+        "2026-09-09T17:15:00Z",
+        "Cameo 2",
+        card,
+        (4, 24, 1),
+    );
+    rate(&mut stencil, CutResult::Worked, "Bridges held.");
+    let mut owl = make(
+        "j7",
+        "Owl",
+        "2026-08-18T10:20:00Z",
+        "File Output",
+        vinyl,
+        (5, 12, 1),
+    );
+    owl.notes = vec![JournalNote {
+        note: "n3".into(),
+        at: "2026-08-18T10:40:00Z".into(),
+        by: NoteBy::Agent,
+        text: "Sent to File Output for the other cutter.".into(),
+    }];
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    // The recipe's file is a made-up path; the Journal's file check says
+    // it is there, so Show, Open and Make it again are live and no temp
+    // folder shows.
+    coasters.path = Some("/Users/maker/Projects/Felt coasters.flatcraft".into());
+    let mut h = harness(&dir, s);
+    app_mut(&mut h).ui.workspace = Workspace::Home;
+    let now: std::time::SystemTime = {
+        let ts: jiff::Timestamp = "2026-12-18T12:00:00Z".parse().unwrap();
+        std::time::UNIX_EPOCH + Duration::from_secs(u64::try_from(ts.as_second()).unwrap())
+    };
+    app_mut(&mut h).wall_clock = Arc::new(move || now);
+    let log = CutLog {
+        entries: vec![coasters, shirt, tags, rocket, box_net, stencil, owl],
+        ..CutLog::default()
+    };
+    let w = std::mem::take(&mut app_mut(&mut h).ui.journal);
+    app_mut(&mut h).ui.journal = w
+        .with_reader(Arc::new(move |_| log.clone()))
+        .with_file_check(Arc::new(|_| true));
+    app_mut(&mut h).ui.journal.show();
+    wait_until(&mut h, |a| a.ui.journal.loading());
+    // The recipe is the first row; its click picks it.
+    let rect = app(&h).ui.journal.rect.expect("the journal is drawn");
+    let detail = app(&h).ui.journal.detail;
+    h.query_all_by_label("Felt coasters, the good ones")
+        .find(|n| {
+            n.accesskit_node().role() == Role::Label
+                && rect.contains(n.rect().center())
+                && !detail.is_some_and(|d| d.contains(n.rect().center()))
+        })
+        .expect("the recipe row")
+        .click();
+    settle(&mut h);
+    // The detail area scrolls just far enough that the note shows whole,
+    // so "Show the file", "Make it again" and the note are in the picture.
+    let detail = app(&h).ui.journal.detail.expect("the detail area");
+    let in_detail = |h: &AppHarness, text: &str| {
+        h.query_all_by_label_contains(text)
+            .map(|n| n.rect())
+            .find(|r| detail.x_range().contains(r.center().x))
+            .unwrap_or_else(|| panic!("{text} in the detail area"))
+    };
+    let last = in_detail(&h, "or it creeps")
+        .bottom()
+        .max(in_detail(&h, "Remove note 1").bottom());
+    let shift = last + 6.0 - detail.bottom();
+    if shift > 0.0 {
+        h.hover_at(in_detail(&h, "Silhouette Cameo 2").center());
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -shift),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+            modifiers: egui::Modifiers::NONE,
+        });
+        settle(&mut h);
+    }
+    for text in [
+        "Show the file",
+        "Make it again",
+        "or it creeps",
+        "Remove note 1",
+    ] {
+        let r = in_detail(&h, text);
+        assert!(
+            r.top() >= detail.top() && r.bottom() <= detail.bottom(),
+            "{text} shows whole in the detail area: {r:?} in {detail:?}"
+        );
+    }
+    // The pointer leaves the window, so no card covers the detail.
+    h.event(egui::Event::PointerGone);
+    put(&mut h, out, theme);
 }
 
 /// A planet with a ring and two sparkles, for the live outline: drawn
@@ -2386,6 +2605,7 @@ fn readme_shots() {
     materials_list(Theme::Light, "materials-list");
     materials_graph(Theme::Light, "materials-graph");
     rating(Theme::Light, "rating");
+    journal(Theme::Light, Out::Readme("journal"));
 }
 
 /// The website's slots, light and dark; see `docs/images/README.md`. The
@@ -2405,6 +2625,7 @@ fn site_shots() {
         text_card(theme, Out::Site("text"));
         steps_card(theme, Out::Site("steps"));
         line_styles_card(theme);
+        journal(theme, Out::Site("journal"));
     }
 }
 

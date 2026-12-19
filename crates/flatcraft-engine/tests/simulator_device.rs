@@ -292,7 +292,8 @@ fn usb_texts_have_no_plan_name() {
         usb::NOT_CONNECTED,
         usb::SEVERAL,
         send::FALLBACK_MAT,
-        check::HAS_IT_STOPPED,
+        check::END_NOT_SEEN,
+        check::EJECT_FIRST,
         flatcraft_engine::gate::PREFS_UNREADABLE,
     ] {
         assert!(!text.contains("milestone"), "{text}");
@@ -595,4 +596,26 @@ fn a_new_result_line_makes_the_last_simulation_stale() {
     .unwrap();
     s.reload_materials();
     assert!(s.last_sim().is_none(), "the material data changed");
+}
+
+#[test]
+fn the_simulator_plays_an_hpgl_printer_class_cutter() {
+    // A USB preset gets a simulator entry; the HPGL printer-class presets
+    // too. It plans with the HPGL emitter (40 units per mm, host offset)
+    // and writes and sends nothing.
+    for id in ["vevor-eh-720ts", "jinka-xl-pro-721", "uscutter-mh-mk2"] {
+        let d = dirs();
+        let mut s = session_with(&d, false);
+        with_square(&mut s);
+        let sim = format!("simulator:{id}");
+        run(&mut s, "job.set_plotter", json!({ "id": sim }));
+        let r = run(&mut s, "job.send", json!({}));
+        assert_eq!(r["simulated"], json!(true), "{id}: {r}");
+        assert_eq!(r["imitates"], json!(id), "{id}");
+        assert_eq!(r["simulation"]["mode"], json!("host"), "{id}: {r}");
+        assert!(r["toolpaths"].as_u64().unwrap() > 0, "{id}: {r}");
+        assert!(r["cut_mm"].as_f64().unwrap() > 0.0, "{id}: {r}");
+        assert!(files(d.out.path()).is_empty(), "{id}");
+        assert!(s.jobs.byte_log().is_empty(), "{id}");
+    }
 }

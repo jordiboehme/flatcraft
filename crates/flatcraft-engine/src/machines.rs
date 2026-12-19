@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use flatcraft_core::document::Tool;
-use flatcraft_device::{PlotterProfile, PresetInfo, Protocol, TransportSpec};
+use flatcraft_device::{PlotterProfile, PresetInfo, ProfileStore, Protocol, TransportSpec};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -144,6 +144,33 @@ pub struct Machine {
     /// it needs to be switched off and on before the next job.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_reset: bool,
+    /// Set after a job whose end FlatCraft did not see as done: the mat
+    /// may still be in the plotter, so it is unloaded before the next job.
+    /// `None` means no such mark, and then not written. A set
+    /// `needs_reset` wins over it ([`Machine::mark`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eject: Option<EjectReason>,
+}
+
+/// Why a machine carries an Eject mark: how the last job ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EjectReason {
+    /// The plotter took the whole job, but FlatCraft never saw it finish.
+    EndNotSeen,
+    /// The person cancelled the job on the plotter's own panel.
+    CancelledAtPlotter,
+    /// The job was stopped before the head went home.
+    StoppedBeforeHome,
+}
+
+/// The mark a machine carries before its next job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkKind {
+    /// Switch the plotter off and on (`needs_reset`).
+    PowerCycle,
+    /// Unload the mat, for this reason.
+    Eject(EjectReason),
 }
 
 /// True if a machine of `profile` saves files (File Output, an export).
@@ -166,11 +193,28 @@ impl Machine {
     pub fn saving(&self) -> SaveTo {
         self.save_to.clone().unwrap_or(SaveTo::Remember(None))
     }
+
+    /// The mark the machine carries: a power cycle wins, because it also
+    /// homes the head; else the Eject mark, if any.
+    pub fn mark(&self) -> Option<MarkKind> {
+        if self.needs_reset {
+            Some(MarkKind::PowerCycle)
+        } else {
+            self.eject.map(MarkKind::Eject)
+        }
+    }
+
+    /// True if the machine carries any mark, the "end not seen" Eject
+    /// mark included.
+    pub fn has_mark(&self) -> bool {
+        self.mark().is_some()
+    }
 }
 
 /// Metres this machine has cut since its new-blade mark: the sum of
 /// `size.cut_mm / 1000` of its sends that are not test runs and are not older
-/// than the mark. `None` without a mark, and for a mark that is not a time
+/// than the mark. A job removed from the journal counts too
+/// ([`crate::cutlog::CutLog::removed_entries`]): the knife cut it. `None` without a mark, and for a mark that is not a time
 /// (a hand edit): the blade's age is then not known. Times are compared as
 /// times, never as text.
 pub fn blade_cut_m(log: &crate::cutlog::CutLog, machine: &Machine) -> Option<f64> {
@@ -179,6 +223,7 @@ pub fn blade_cut_m(log: &crate::cutlog::CutLog, machine: &Machine) -> Option<f64
     Some(
         log.entries
             .iter()
+            .chain(&log.removed_entries)
             .filter(|e| {
                 e.machine_id.as_ref() == Some(&machine.id)
                     && !e.is_test()
@@ -219,6 +264,104 @@ pub fn kind(profile: &PlotterProfile) -> MachineKind {
         // The simulator is no machine; it counts as a file kind (no knife).
         (TransportSpec::File { .. } | TransportSpec::Simulator, _) => MachineKind::File,
     }
+}
+
+/// The family of a USB plotter model: the id of the nearest system preset
+/// in the inheritance chain of `id` (`id` itself when it is one), when that
+/// preset is a USB plotter and `id` resolves to the same protocol and the
+/// same transport as it (a copy that still talks to that model). `None` for
+/// an unknown id, a simulator, a preset that does not resolve, a file,
+/// export or test preset, and a copy re-aimed at another dialect or USB id.
+pub fn family_root(profiles: &ProfileStore, id: &str) -> Option<String> {
+    let listed = profiles.plotters();
+    // A loop in the chain never resolves: the walk stops after every
+    // preset was seen once.
+    let steps = listed.len() + 1;
+    let infos: Vec<PresetInfo> = listed
+        .into_iter()
+        .chain(profiles.developer_plotters())
+        .collect();
+    let mut at = id;
+    let mut root = None;
+    for _ in 0..steps {
+        let info = infos.iter().find(|i| i.id == at)?;
+        if info.simulator {
+            return None;
+        }
+        if info.system {
+            root = Some(info.id.clone());
+            break;
+        }
+        at = info.inherits.as_deref()?;
+    }
+    let root = root?;
+    let base = profiles.plotter(&root).ok()?;
+    if kind(&base) != MachineKind::Usb {
+        return None;
+    }
+    let own = profiles.plotter(id).ok()?;
+    (own.protocol == base.protocol && own.transport == base.transport).then_some(root)
+}
+
+/// The presets of the USB plotter model `root`: the system preset `root`
+/// first, then every user preset in its family ([`family_root`]), in the
+/// order of [`ProfileStore::plotters`]. Empty when `root` is not a USB
+/// system preset.
+pub fn usb_family(profiles: &ProfileStore, root: &str) -> Vec<PresetInfo> {
+    if family_root(profiles, root).as_deref() != Some(root) {
+        return Vec::new();
+    }
+    let list = profiles.plotters();
+    let Some(head) = list.iter().find(|i| i.id == root).cloned() else {
+        return Vec::new();
+    };
+    let mut out = vec![head];
+    out.extend(list.into_iter().filter(|i| {
+        !i.system
+            && !i.simulator
+            && !i.developer
+            && family_root(profiles, &i.id).as_deref() == Some(root)
+    }));
+    out
+}
+
+/// True if the presets `a` and `b` drive the same plotter model: the same
+/// preset, or two presets of one USB family ([`family_root`]).
+pub fn same_plotter(profiles: &ProfileStore, a: &str, b: &str) -> bool {
+    a == b
+        || matches!(
+            (family_root(profiles, a), family_root(profiles, b)),
+            (Some(x), Some(y)) if x == y
+        )
+}
+
+/// True if `profile` writes the plotter's own commands to a file (kind
+/// [`MachineKind::File`] with a File transport): not an export, not the
+/// simulator.
+fn writes_plotter_file(profile: &PlotterProfile) -> bool {
+    matches!(profile.transport, TransportSpec::File { .. }) && kind(profile) == MachineKind::File
+}
+
+/// True if `id` is one of the shipped File Output presets (GPGL or an
+/// HPGL form), not a user preset derived from one.
+pub fn shipped_file_output(profiles: &ProfileStore, id: &str) -> bool {
+    flatcraft_device::presets::is_system(id)
+        && profiles.plotter(id).is_ok_and(|p| writes_plotter_file(&p))
+}
+
+/// True if a job of a document on the preset `doc` plans with the
+/// preset `machine` of the machine it goes to: the two drive the same
+/// plotter model ([`same_plotter`]), or the document is on a shipped File
+/// Output preset ([`shipped_file_output`]) and the machine is a File
+/// Output machine. Its Format is what the person sees and sets in Manage
+/// machines, so it decides what is written, both ways. A user preset
+/// derived from File Output keeps its own format.
+pub fn plans_with_machine(profiles: &ProfileStore, machine: &str, doc: &str) -> bool {
+    same_plotter(profiles, machine, doc)
+        || (shipped_file_output(profiles, doc)
+            && profiles
+                .plotter(machine)
+                .is_ok_and(|p| writes_plotter_file(&p)))
 }
 
 /// Why a machine cannot save without asking the person.
@@ -299,6 +442,7 @@ impl Machines {
             new_blade_at: None,
             serial: None,
             needs_reset: false,
+            eject: None,
         });
         m
     }
@@ -440,6 +584,7 @@ impl Machines {
             new_blade_at: None,
             serial,
             needs_reset: false,
+            eject: None,
         });
         id
     }
@@ -482,6 +627,51 @@ impl Machines {
         best
     }
 
+    /// The File Output machine: where a file preset without a machine of
+    /// its own (a user preset derived from File Output) saves. The machine
+    /// on the seed preset ([`SEED_PROFILE`]) that was used last. When no
+    /// machine is on the seed preset, the fallback is the first machine in
+    /// list order whose preset has a File transport and is of kind
+    /// [`MachineKind::File`] (a file of the plotter's commands); when it
+    /// was used last does not count. So the seeded machine is still found
+    /// after its Format changed (the seed has no fixed id; it is the first
+    /// machine of every install). An export or simulator machine never
+    /// takes one.
+    pub fn file_output(&self, profiles: &ProfileStore) -> Option<&Machine> {
+        self.for_profile(SEED_PROFILE).or_else(|| {
+            self.list.iter().find(|m| {
+                profiles.plotter(&m.profile_id).is_ok_and(|p| {
+                    matches!(p.transport, TransportSpec::File { .. })
+                        && kind(&p) == MachineKind::File
+                })
+            })
+        })
+    }
+
+    /// The machine a document on the plotter preset `plotter_id` cuts on:
+    /// a machine on that very preset ([`Machines::for_profile`]), else the
+    /// one used last (the first on a tie) among the machines on another
+    /// preset of the same USB plotter model ([`same_plotter`]), so a
+    /// document on the system preset finds the machine that cuts with a
+    /// copy of it, and the other way round. A file, export, test or
+    /// simulator preset matches only exactly. The family of `plotter_id`
+    /// is resolved once, and each machine's preset once.
+    pub fn for_plotter(&self, profiles: &ProfileStore, plotter_id: &str) -> Option<&Machine> {
+        if let Some(m) = self.for_profile(plotter_id) {
+            return Some(m);
+        }
+        let root = family_root(profiles, plotter_id)?;
+        let mut best: Option<&Machine> = None;
+        for m in &self.list {
+            if best.is_none_or(|b| m.remembered.last_used > b.remembered.last_used)
+                && family_root(profiles, &m.profile_id).as_deref() == Some(root.as_str())
+            {
+                best = Some(m);
+            }
+        }
+        best
+    }
+
     /// Marks the machine `id` as needing a reset (the plotter off and on)
     /// after a failed send, in the file and in this copy. Only the flag
     /// changes.
@@ -489,13 +679,40 @@ impl Machines {
         self.set_needs_reset(config_dir, id, true)
     }
 
-    /// Clears the reset mark of the machine `id`, in the file and in this
-    /// copy. Only the flag changes.
+    /// Clears every mark of the machine `id` (the reset mark and the Eject
+    /// mark), in the file and in this copy. Only the marks change.
     pub fn clear_reset(&mut self, config_dir: &Path, id: &MachineId) -> io::Result<()> {
-        self.set_needs_reset(config_dir, id, false)
+        self.set_marks(config_dir, id, false, None)
     }
 
-    fn set_needs_reset(&mut self, config_dir: &Path, id: &MachineId, on: bool) -> io::Result<()> {
+    /// Sets both marks of the machine `id` at once, in one write of the
+    /// file and in this copy. Only the marks change.
+    pub fn set_marks(
+        &mut self,
+        config_dir: &Path,
+        id: &MachineId,
+        needs_reset: bool,
+        eject: Option<EjectReason>,
+    ) -> io::Result<()> {
+        let set = |m: &mut Machines| {
+            if let Some(m) = m.list.iter_mut().find(|m| &m.id == id) {
+                m.needs_reset = needs_reset;
+                m.eject = eject;
+            }
+        };
+        let (fresh, written) = Self::update(config_dir, self, set);
+        *self = fresh;
+        written
+    }
+
+    /// Sets (`on`) or clears the reset mark of the machine `id`, in the
+    /// file and in this copy. Only that flag changes: an Eject mark stays.
+    pub(crate) fn set_needs_reset(
+        &mut self,
+        config_dir: &Path,
+        id: &MachineId,
+        on: bool,
+    ) -> io::Result<()> {
         let set = |m: &mut Machines| {
             if let Some(m) = m.list.iter_mut().find(|m| &m.id == id) {
                 m.needs_reset = on;
@@ -527,6 +744,26 @@ impl Machines {
     pub fn put_serial(&mut self, id: &MachineId, serial: Option<String>) {
         if let Some(m) = self.list.iter_mut().find(|m| &m.id == id) {
             m.serial = serial.filter(|s| !s.trim().is_empty());
+        }
+    }
+
+    /// The plotter presets the machine `id` may switch to: its USB model's
+    /// family ([`usb_family`]), the system preset first. Empty for a
+    /// machine that is not on USB, an unknown machine, and a machine whose
+    /// preset is gone or no longer talks to its model.
+    pub fn presets_for(&self, profiles: &ProfileStore, id: &MachineId) -> Vec<PresetInfo> {
+        self.get(id)
+            .and_then(|m| family_root(profiles, &m.profile_id))
+            .map(|root| usb_family(profiles, &root))
+            .unwrap_or_default()
+    }
+
+    /// Points the machine `id` at the plotter preset `profile_id`, in this
+    /// copy only, for a caller that writes through [`Machines::update`]
+    /// (`Session::set_machine_preset` checks the machine is idle there).
+    pub fn put_profile(&mut self, id: &MachineId, profile_id: &str) {
+        if let Some(m) = self.list.iter_mut().find(|m| &m.id == id) {
+            m.profile_id = profile_id.to_string();
         }
     }
 

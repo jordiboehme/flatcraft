@@ -396,9 +396,31 @@ fn the_choices_round_trip_in_the_preferences() {
     drop(h);
     let h2 = harness(&dir, s, false);
     assert!(app(&h2).ui.prepare.panels.collapsed(SidePanel::Settings));
+    // The fourth panel keeps its choice too.
+    let mut p4 = Preferences::default();
+    rails::Panels::write(
+        [
+            PanelUser::None,
+            PanelUser::None,
+            PanelUser::None,
+            PanelUser::Open,
+        ],
+        &mut p4,
+    );
+    assert_eq!(p4.panel_machines, PanelUser::Open);
+    assert!(!rails::Panels::from_prefs(&p4).collapsed(SidePanel::Machines));
+    assert_eq!(p4.panel_cut, PanelUser::None);
     // Older files without the keys read as "none".
     let p: Preferences = toml::from_str("theme = \"Dark\"").unwrap();
     assert_eq!(p.panel_objects, PanelUser::None);
+}
+
+#[test]
+fn the_machines_panel_folds_first() {
+    assert!(rails::auto_collapsed(SidePanel::Machines, 1599.0));
+    assert!(!rails::auto_collapsed(SidePanel::Machines, 1600.0));
+    assert!(!rails::auto_collapsed(SidePanel::Objects, 1300.0));
+    assert!(rails::auto_collapsed(SidePanel::Machines, 1300.0));
 }
 
 #[test]
@@ -474,20 +496,25 @@ fn assert_text_inside(h: &AppHarness, panel: &str, text: &TextShape, dot: bool) 
 fn rail_text_is_turned_and_stays_inside_the_rail() {
     let (_d, _s, h, _) = four(900.0);
     let shapes = rotated(&h);
-    assert_eq!(shapes.len(), 2, "one text per rail");
+    assert_eq!(shapes.len(), 3, "one text per rail");
     let left = shapes
         .iter()
         .find(|t| t.angle < 0.0)
         .expect("left rail reads bottom to top");
     let right = shapes
         .iter()
-        .find(|t| t.angle > 0.0)
+        .find(|t| t.angle > 0.0 && t.galley.text() != "Machines")
         .expect("right rail reads top to bottom");
+    let machines = shapes
+        .iter()
+        .find(|t| t.angle > 0.0 && t.galley.text() == "Machines")
+        .expect("the Machines rail reads top to bottom");
     assert!(left.galley.text().starts_with("4 objects"));
     assert!(right.galley.text().starts_with("square: Object outlines"));
     assert!(!left.galley.text().ends_with("..."), "it fits whole");
     assert_text_inside(&h, "Objects", left, false);
     assert_text_inside(&h, "Cut and Job", right, true);
+    assert_text_inside(&h, "Machines", machines, false);
 }
 
 #[test]
@@ -503,8 +530,11 @@ fn a_long_summary_ends_in_dots_and_never_runs_past_the_rail() {
     to_prepare(&mut h);
     h.run_plan();
     let shapes = rotated(&h);
-    assert_eq!(shapes.len(), 2);
-    let right = shapes.iter().find(|t| t.angle > 0.0).unwrap();
+    assert_eq!(shapes.len(), 3, "Objects, Machines, Cut and Job");
+    let right = shapes
+        .iter()
+        .find(|t| t.angle > 0.0 && t.galley.text() != "Machines")
+        .unwrap();
     let text = right.galley.text();
     assert!(text.ends_with("..."), "{text}");
     let b = assert_text_inside(&h, "Cut and Job", right, true);
@@ -706,6 +736,33 @@ fn the_main_action_is_visible_at_the_smallest_window() {
     h.run_plan();
     let import = h.get_by_label("Import").rect();
     assert!(screen.contains_rect(import), "{import:?}");
+}
+
+/// The Machines panel opened by hand in the smallest window takes room
+/// from the canvas, yet the compact Send stays whole on the canvas,
+/// inside the window and under nothing.
+#[test]
+fn send_stays_reachable_at_the_smallest_window_with_machines_open() {
+    use egui::accesskit::Role;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness_sized(&dir, s, flatcraft::ui::MIN_WINDOW, 8, |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    assert!(rail_open(&h, "Machines"), "folded at the smallest size");
+    app_mut(&mut h).set_machines_open(true);
+    h.run_plan();
+    assert!(collapse_button(&h, "Machines"), "opened by hand");
+    let screen = h.ctx.content_rect();
+    let canvas = app(&h).ui.cut.canvas_rect;
+    let panel = app(&h).ui.machines.rect.expect("the panel shows");
+    let send = h.get_by_role_and_label(Role::Button, "Send to File Output");
+    let r = send.rect();
+    assert!(canvas.contains_rect(r), "{r:?} in {canvas:?}");
+    assert!(screen.contains_rect(r), "{r:?} in {screen:?}");
+    assert!(!panel.intersects(r), "{panel:?} covers {r:?}");
+    assert!(!send.accesskit_node().is_disabled(), "Send can be pressed");
 }
 
 /// In a narrow window the Cut panel is a rail, so the compact Send's

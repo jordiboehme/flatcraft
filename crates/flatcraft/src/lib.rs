@@ -3,6 +3,7 @@
 
 pub mod awake;
 pub mod cli;
+pub mod machine_list;
 pub mod os_quit;
 pub mod recovery_hook;
 pub mod startup_error;

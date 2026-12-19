@@ -50,6 +50,110 @@ pub struct SimulatorSendNote {
 /// to look at ([`Session::simulator_sends_since`]).
 pub const SIMULATOR_SENDS_KEPT: usize = 32;
 
+/// The most characters a journal note takes.
+pub const MAX_NOTE_CHARS: usize = 1000;
+/// The number of [`MAX_NOTES_PER_JOB`] as a literal, so that
+/// [`TOO_MANY_NOTES`] is built from it and the two cannot drift.
+macro_rules! max_notes_per_job {
+    () => {
+        100
+    };
+}
+
+/// The most notes one job takes.
+pub const MAX_NOTES_PER_JOB: usize = max_notes_per_job!();
+/// The most characters a recipe name takes.
+pub const MAX_RECIPE_NAME_CHARS: usize = 80;
+/// Why a job takes no more notes: it has [`MAX_NOTES_PER_JOB`].
+pub const TOO_MANY_NOTES: &str = concat!(
+    "This job has ",
+    max_notes_per_job!(),
+    " notes already. That is the most one job takes."
+);
+/// Why a note cannot be removed: it is not there (any more).
+pub const NOTE_GONE: &str = "That note is not there any more.";
+
+const NOT_IN_JOURNAL: &str = "That job is not in the journal.";
+pub(crate) const REMOVED_FROM_JOURNAL: &str = "That job was removed from the journal.";
+
+/// What a note goes to: a journal entry the caller already has (the
+/// Journal window passes the entry it loaded, so the window never reads
+/// the archives), or the minted id of a job of this session that has
+/// started and not ended yet.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoteTarget<'a> {
+    Entry(&'a crate::cutlog::CutEntry),
+    Job {
+        job: crate::jobs::JobId,
+        entry_id: String,
+    },
+}
+
+/// [`NoteTarget`], owned, as [`Session::note_target`] and
+/// [`Session::note_entry`] give it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OwnedNoteTarget {
+    Entry(Box<crate::cutlog::CutEntry>),
+    Job {
+        job: crate::jobs::JobId,
+        entry_id: String,
+    },
+}
+
+impl OwnedNoteTarget {
+    pub fn as_target(&self) -> NoteTarget<'_> {
+        match self {
+            OwnedNoteTarget::Entry(e) => NoteTarget::Entry(e),
+            OwnedNoteTarget::Job { job, entry_id } => NoteTarget::Job {
+                job: *job,
+                entry_id: entry_id.clone(),
+            },
+        }
+    }
+}
+
+/// A job that has started and not ended: it runs, is paused, or waits
+/// between its steps or to go on after a pause. A job at its first start
+/// check, a folder or after a failure before it has not.
+fn started(state: &crate::jobs::JobState) -> bool {
+    use crate::jobs::{CheckReason, JobState};
+    match state {
+        JobState::Running { .. } | JobState::Paused { .. } => true,
+        JobState::Waiting(c) => matches!(c.reason, CheckReason::NextStep | CheckReason::Resume),
+        _ => false,
+    }
+}
+
+/// The note `text` as kept: trimmed, 1 to [`MAX_NOTE_CHARS`] characters.
+pub fn note_text(text: &str) -> Result<&str, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Write a few words first.".into());
+    }
+    if text.chars().count() > MAX_NOTE_CHARS {
+        return Err("A note can be at most 1000 characters.".into());
+    }
+    Ok(text)
+}
+
+/// The recipe name `name` as kept: line breaks become spaces, then it is
+/// trimmed.
+fn recipe_name(name: &str) -> Result<String, String> {
+    let name = name.replace("\r\n", " ").replace(['\n', '\r'], " ");
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give the recipe a name.".into());
+    }
+    if name.chars().count() > MAX_RECIPE_NAME_CHARS {
+        return Err("A recipe name can be at most 80 characters.".into());
+    }
+    Ok(name.to_string())
+}
+
+fn cut_log_write_error(e: std::io::Error) -> String {
+    format!("The cut log could not be written: {e}")
+}
+
 /// Errors of a registry command. The texts are read by people and agents.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CommandError {
@@ -99,6 +203,13 @@ pub struct DocState {
     pub undo: UndoStack<Document>,
     pub path: Option<PathBuf>,
     pub dirty: bool,
+    /// The revision the last successful save started from, before it moved
+    /// the links of imported files and touched the document. `None` when
+    /// the document changed while that save was written. A save that moves
+    /// links raises the revision, so this tells a job clicked just before
+    /// the save that the file holds what it cut
+    /// ([`crate::save_offer::job_offer`]).
+    pub saved_from: Option<u64>,
     /// The job last built by `job.preview` or `job.send`.
     last_job: Option<Arc<JobResult>>,
     /// The job last sent from this document, kept apart from previews.
@@ -218,6 +329,7 @@ impl Clone for DocState {
             undo: self.undo.clone(),
             path: self.path.clone(),
             dirty: self.dirty,
+            saved_from: self.saved_from,
             last_job: self.last_job.clone(),
             last_sent: self.last_sent.clone(),
             last_sim: self.last_sim.clone(),
@@ -245,6 +357,7 @@ impl DocState {
             undo: UndoStack::default(),
             path: None,
             dirty: false,
+            saved_from: None,
             last_job: None,
             last_sent: None,
             last_sim: None,
@@ -469,6 +582,7 @@ impl DocState {
             undo: UndoStack::default(),
             path: self.path.clone(),
             dirty: self.dirty,
+            saved_from: self.saved_from,
             last_job: self.last_job.clone(),
             last_sent: self.last_sent.clone(),
             last_sim: self.last_sim.clone(),
@@ -715,6 +829,7 @@ struct DocSnapshot {
     undo: UndoStack<Document>,
     path: Option<PathBuf>,
     dirty: bool,
+    saved_from: Option<u64>,
     /// Only for a document the command removed: the rest of its state.
     revision: u64,
     last_job: Option<Arc<JobResult>>,
@@ -745,9 +860,17 @@ pub struct Session {
     /// holding the runner's state, and never during a listing or an open
     /// ([`crate::devices::DeviceWatch::finder`]).
     pub devices: Arc<Mutex<crate::devices::DeviceWatch>>,
+    /// The sleep the USB transports hand their waits to
+    /// ([`Session::set_usb_sleep`]), shared with the job runner's
+    /// transports.
+    usb_sleep: UsbSleep,
     pub has_ui: bool,
     /// Directory of the preferences and user presets. Agents may not write here.
     pub config_dir: PathBuf,
+    /// The person's home folder, which a debug report writes as `~`. Only
+    /// `main` sets it ([`crate::prefs::home_dir`]); `None` in tests that
+    /// do not set one, and library code never looks it up.
+    pub home_dir: Option<PathBuf>,
     /// When an agent last ran a command, by [`Session::clock`] (see
     /// [`Session::mark_agent_activity`]).
     pub last_agent_activity: Option<Instant>,
@@ -801,6 +924,11 @@ pub struct Session {
     /// session lock, with the file the save replaces.
     #[doc(hidden)]
     pub save_write_hook: Option<SaveWriteHook>,
+    /// How `journal.list` reads the whole journal, off the session lock:
+    /// [`crate::cutlog::read_all`]. Tests only change it, to see that the
+    /// lock is free while it reads.
+    #[doc(hidden)]
+    pub journal_reader: JournalReader,
     /// Tests only: runs in the compute step of every command that runs off
     /// the session lock (`crate::unlocked`), without the lock, with the
     /// command id.
@@ -811,6 +939,15 @@ pub struct Session {
 /// The font handle of a session. Only so the session can be printed.
 #[derive(Clone)]
 struct Fonts(FontLibrary);
+
+/// The sleep of the USB transports ([`Session::set_usb_sleep`]).
+struct UsbSleep(Arc<Mutex<crate::jobs::usb::Sleep>>);
+
+impl std::fmt::Debug for UsbSleep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UsbSleep")
+    }
+}
 
 impl std::fmt::Debug for Fonts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -842,6 +979,22 @@ pub struct UnlockedHook(pub Arc<dyn Fn(&str) + Send + Sync>);
 impl std::fmt::Debug for UnlockedHook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("UnlockedHook")
+    }
+}
+
+/// How the whole journal is read (see [`Session::journal_reader`]).
+#[derive(Clone)]
+pub struct JournalReader(pub Arc<dyn Fn(&std::path::Path) -> crate::cutlog::CutLog + Send + Sync>);
+
+impl Default for JournalReader {
+    fn default() -> Self {
+        Self(Arc::new(crate::cutlog::read_all))
+    }
+}
+
+impl std::fmt::Debug for JournalReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JournalReader")
     }
 }
 
@@ -899,6 +1052,7 @@ impl Session {
         finder: Arc<dyn flatcraft_device::link::Finder>,
     ) -> Self {
         let devices = Arc::new(Mutex::new(crate::devices::DeviceWatch::shared(finder)));
+        let usb_sleep = Arc::new(Mutex::new(crate::jobs::usb::real_sleep()));
         let arranged_profiles = profiles.revision();
         let profiles_dir = profiles.user_dir().to_path_buf();
         let materials = crate::materials::MaterialsState::load(&config_dir);
@@ -913,12 +1067,15 @@ impl Session {
                     Arc::clone(&devices),
                     config_dir.clone(),
                     profiles_dir,
+                    Arc::clone(&usb_sleep),
                 )),
                 config_dir.clone(),
             ),
             devices,
+            usb_sleep: UsbSleep(usb_sleep),
             has_ui,
             config_dir,
+            home_dir: None,
             last_agent_activity: None,
             agent_disconnected: false,
             clock: AgentClock::default(),
@@ -937,6 +1094,7 @@ impl Session {
             font_scan: None,
             last_text: None,
             save_write_hook: None,
+            journal_reader: JournalReader::default(),
             unlocked_hook: None,
         };
         s.docs.push(s.new_doc_state());
@@ -957,8 +1115,10 @@ impl Session {
             machines: self.machines.clone(),
             jobs: Arc::clone(&self.jobs),
             devices: Arc::clone(&self.devices),
+            usb_sleep: UsbSleep(Arc::clone(&self.usb_sleep.0)),
             has_ui: self.has_ui,
             config_dir: self.config_dir.clone(),
+            home_dir: self.home_dir.clone(),
             last_agent_activity: None,
             agent_disconnected: false,
             clock: self.clock.clone(),
@@ -977,6 +1137,7 @@ impl Session {
             font_scan: self.font_scan.clone(),
             last_text: self.last_text.clone(),
             save_write_hook: None,
+            journal_reader: self.journal_reader.clone(),
             unlocked_hook: None,
         }
     }
@@ -1048,6 +1209,17 @@ impl Session {
         self.take_device_listing(listing);
     }
 
+    /// Tests: the USB transports hand every wait (the watch after `H`) to
+    /// `f` from now on, also those of a job that runs now. By default they
+    /// sleep for real.
+    pub fn set_usb_sleep(&self, f: crate::jobs::usb::Sleep) {
+        *self
+            .usb_sleep
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = f;
+    }
+
     /// Takes a listing of the connected plotters made before (the window
     /// lists on a worker thread, without the session lock) and follows the
     /// reset marks: the plotter of every machine marked "needs a reset" is
@@ -1099,11 +1271,11 @@ impl Session {
             }
         }
         // The window and machines.list read the marks from here: take the
-        // ones the runner saved.
+        // ones the runner saved, the Eject marks too.
         let differs = saved.list.iter().any(|m| {
             self.machines
                 .get(&m.id)
-                .is_some_and(|mine| mine.needs_reset != m.needs_reset)
+                .is_some_and(|mine| mine.needs_reset != m.needs_reset || mine.eject != m.eject)
         });
         if differs {
             self.machines = saved;
@@ -1418,6 +1590,246 @@ impl Session {
     pub(crate) fn note_result_lines(&mut self) {
         self.cut_log_rev += 1;
         self.materials.revision += 1;
+    }
+
+    /// Removes the cut log entries `ids` from the journal: one line each,
+    /// in one write. Their results leave what the log gives with them, and
+    /// a restore ([`Session::restore_cut_entries`]) brings both back. Only
+    /// the person does this, in the window: no registry command reaches
+    /// it.
+    pub fn remove_cut_entries(&mut self, ids: &[String]) -> std::io::Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let written = crate::cutlog::append_entries_removed(&self.config_dir, ids);
+        // Also after a failed write: a part of it may be on disk.
+        self.note_result_lines();
+        written
+    }
+
+    /// Puts the removed cut log entries `ids` back, with their results.
+    /// Only the person does this, in the window: no registry command
+    /// reaches it.
+    pub fn restore_cut_entries(&mut self, ids: &[String]) -> std::io::Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let written = crate::cutlog::append_entries_restored(&self.config_dir, ids);
+        self.note_result_lines();
+        written
+    }
+
+    /// The log's copy of `entry` when the log has it, else `entry` (an
+    /// archived one the caller loaded with [`crate::cutlog::read_all`]).
+    /// Refused when the entry is removed from the journal. The journal is
+    /// never read here: this runs under the session lock.
+    fn journal_copy<'a>(
+        log: &'a crate::cutlog::CutLog,
+        entry: &'a crate::cutlog::CutEntry,
+    ) -> Result<&'a crate::cutlog::CutEntry, String> {
+        if log.removed.contains(&entry.id) {
+            return Err(REMOVED_FROM_JOURNAL.into());
+        }
+        Ok(log.get(&entry.id).unwrap_or(entry))
+    }
+
+    /// Keeps the entry as a recipe named `name`, or renames it. Line
+    /// breaks in the name become spaces. The window only: no registry
+    /// command reaches it.
+    pub fn pin_recipe(
+        &mut self,
+        entry: &crate::cutlog::CutEntry,
+        name: &str,
+    ) -> Result<(), String> {
+        let log = self.cut_log();
+        let current = Self::journal_copy(&log, entry)?;
+        let name = recipe_name(name)?;
+        // Already pinned under that name: no line. Only the log's copy
+        // tells: an archived copy may be older than a recipe line the log
+        // holds for it.
+        if log.get(&entry.id).is_some() && current.recipe.as_deref() == Some(name.as_str()) {
+            return Ok(());
+        }
+        let written = crate::cutlog::append_recipe(&self.config_dir, &entry.id, &name);
+        // Also after a failed write: a part of it may be on disk.
+        self.note_result_lines();
+        written.map_err(cut_log_write_error)
+    }
+
+    /// Takes the pin off. The window only: no registry command reaches
+    /// it.
+    pub fn unpin_recipe(&mut self, entry: &crate::cutlog::CutEntry) -> Result<(), String> {
+        let log = self.cut_log();
+        let current = Self::journal_copy(&log, entry)?;
+        // No pin to take off: no line. Only the log's copy tells, as in
+        // `pin_recipe`.
+        if log.get(&entry.id).is_some() && current.recipe.is_none() {
+            return Ok(());
+        }
+        let written = crate::cutlog::append_recipe_removed(&self.config_dir, &entry.id);
+        self.note_result_lines();
+        written.map_err(cut_log_write_error)
+    }
+
+    /// Adds the note `text` (trimmed) by `by` to `target` and gives it
+    /// back. `by` is the caller's: the window passes [`NoteBy::You`],
+    /// `journal.note` the one of its [`Origin`]. A `Job` target whose job
+    /// ended since it was looked up goes to its entry when the job logged
+    /// one.
+    ///
+    /// [`NoteBy::You`]: crate::cutlog::NoteBy::You
+    pub fn add_journal_note(
+        &mut self,
+        target: NoteTarget<'_>,
+        text: &str,
+        by: crate::cutlog::NoteBy,
+    ) -> Result<crate::cutlog::JournalNote, String> {
+        let text = note_text(text)?;
+        let (id, count) = match target {
+            NoteTarget::Entry(entry) => {
+                let log = self.cut_log();
+                let e = Self::journal_copy(&log, entry)?;
+                // An archived entry: the caller's copy may be older than
+                // the notes the log holds for it. Its archive-only notes
+                // plus the log's notes now, so two writers holding the
+                // same copy cannot pass the limit together.
+                let count = if log.get(&e.id).is_some() {
+                    e.notes.len()
+                } else {
+                    let loose = log.loose_notes.get(&e.id).map_or(&[][..], Vec::as_slice);
+                    let archived = e
+                        .notes
+                        .iter()
+                        .filter(|n| !loose.iter().any(|l| l.note == n.note))
+                        .count();
+                    archived + loose.len()
+                };
+                (e.id.clone(), count)
+            }
+            NoteTarget::Job { job, entry_id } => {
+                // The job first, the log after it: the runner writes the
+                // job's entry before it marks the job ended, so a job seen
+                // ended here has its entry in the log read below. Read the
+                // other way round, a job that ends in between would be
+                // refused.
+                let live = self
+                    .jobs
+                    .get(job)
+                    .is_some_and(|v| v.entry_id == entry_id && started(&v.state));
+                let log = self.cut_log();
+                if log.removed.contains(&entry_id) {
+                    return Err(REMOVED_FROM_JOURNAL.into());
+                }
+                let count = match log.get(&entry_id) {
+                    Some(e) => e.notes.len(),
+                    None => {
+                        if !live {
+                            return Err(NOT_IN_JOURNAL.into());
+                        }
+                        log.loose_notes.get(&entry_id).map_or(0, Vec::len)
+                    }
+                };
+                (entry_id, count)
+            }
+        };
+        if count >= MAX_NOTES_PER_JOB {
+            return Err(TOO_MANY_NOTES.into());
+        }
+        let note = crate::cutlog::JournalNote {
+            note: crate::cutlog::new_id(),
+            at: crate::cutlog::now(),
+            by,
+            text: text.to_string(),
+        };
+        let written = crate::cutlog::append_note(&self.config_dir, &id, &note);
+        self.note_result_lines();
+        written.map_err(cut_log_write_error)?;
+        Ok(note)
+    }
+
+    /// True when the note `note` of `entry` is not there any more: the
+    /// job is still in the journal, and its current copy (the log's, else
+    /// `entry`) has no such note. A second quick Remove of the window asks
+    /// this first, under the same lock, and then says nothing.
+    pub fn note_gone(&self, entry: &crate::cutlog::CutEntry, note: &str) -> bool {
+        let log = self.cut_log();
+        Self::journal_copy(&log, entry).is_ok_and(|e| !e.notes.iter().any(|n| n.note == note))
+    }
+
+    /// Removes the note `note` of `entry`, an agent's too. The window
+    /// only: no registry command reaches it.
+    pub fn remove_journal_note(
+        &mut self,
+        entry: &crate::cutlog::CutEntry,
+        note: &str,
+    ) -> Result<(), String> {
+        let log = self.cut_log();
+        let e = Self::journal_copy(&log, entry)?;
+        if !e.notes.iter().any(|n| n.note == note) {
+            return Err(NOTE_GONE.into());
+        }
+        let written = crate::cutlog::append_note_removed(&self.config_dir, &entry.id, note);
+        self.note_result_lines();
+        written.map_err(cut_log_write_error)
+    }
+
+    /// Where a note without an entry id goes: the newest job of this
+    /// session that is Running, Paused, or Waiting with
+    /// `CheckReason::NextStep | Resume` (target `Job`), or that ended with
+    /// a cut log entry (target that entry). Preparing, Queued, first-start
+    /// checks and Cancelled jobs are skipped, and so is an ended job whose
+    /// entry is not in [`Session::cut_log`] (removed). With no such job (a
+    /// fresh start of the app), the entry of `cut_log()` with the latest
+    /// `date`. `None` only when the log has no entry either.
+    pub fn note_target(&self) -> Option<OwnedNoteTarget> {
+        // The jobs first, the log after them: the runner writes a job's
+        // entry before it marks the job ended, so every job seen ended
+        // here has its entry in the log read below. Read the other way
+        // round, a job that ends in between would be skipped and the note
+        // would go to an older job.
+        let jobs = self.jobs.jobs();
+        let log = self.cut_log();
+        for v in jobs.into_iter().rev() {
+            if started(&v.state) {
+                return Some(OwnedNoteTarget::Job {
+                    job: v.id,
+                    entry_id: v.entry_id,
+                });
+            }
+            if let Some(e) = v.cut_log_entry.as_deref().and_then(|id| log.get(id)) {
+                return Some(OwnedNoteTarget::Entry(Box::new(e.clone())));
+            }
+        }
+        log.entries
+            .iter()
+            .max_by_key(|e| e.date.parse::<jiff::Timestamp>().ok())
+            .map(|e| OwnedNoteTarget::Entry(Box::new(e.clone())))
+    }
+
+    /// `journal.note`'s lookup of an `entry_id` without any archive read
+    /// (it runs under the session lock): `cut_log()`, then the started (as
+    /// in [`Session::note_target`]) jobs of this session by `entry_id`.
+    /// `Ok(None)` when neither has it: the caller then looks in the
+    /// archives off the lock. Refused for an id in `cut_log().removed`.
+    pub fn note_entry(&self, entry_id: &str) -> Result<Option<OwnedNoteTarget>, String> {
+        // The jobs first, the log after them, as in `note_target`: a job
+        // that ends in between is then found in the log.
+        let jobs = self.jobs.jobs();
+        let log = self.cut_log();
+        if log.removed.contains(entry_id) {
+            return Err(REMOVED_FROM_JOURNAL.into());
+        }
+        if let Some(e) = log.get(entry_id) {
+            return Ok(Some(OwnedNoteTarget::Entry(Box::new(e.clone()))));
+        }
+        Ok(jobs
+            .into_iter()
+            .rev()
+            .find(|v| v.entry_id == entry_id && started(&v.state))
+            .map(|v| OwnedNoteTarget::Job {
+                job: v.id,
+                entry_id: v.entry_id,
+            }))
     }
 
     /// The newest send to the simulator this session finished: a window
@@ -1960,6 +2372,7 @@ impl Session {
                     undo: d.undo.clone(),
                     path: d.path.clone(),
                     dirty: d.dirty,
+                    saved_from: d.saved_from,
                     revision: d.revision,
                     last_job: d.last_job.clone(),
                     last_sent: d.last_sent.clone(),
@@ -1988,6 +2401,7 @@ impl Session {
                     st.undo = d.undo;
                     st.path = d.path;
                     st.dirty = d.dirty;
+                    st.saved_from = d.saved_from;
                     st
                 }
                 None => DocState {
@@ -1997,6 +2411,7 @@ impl Session {
                     undo: d.undo,
                     path: d.path,
                     dirty: d.dirty,
+                    saved_from: d.saved_from,
                     last_job: d.last_job,
                     last_sent: d.last_sent,
                     last_sim: None,
@@ -2015,13 +2430,17 @@ impl Session {
     }
 }
 
+/// The way to report a bug, at the end of every internal error a person
+/// reads. The text lives in [`report_issue!`], so a `concat!` can build a
+/// constant with it.
+pub const REPORT: &str = crate::report_issue!();
+
 /// What the command `id` returns when it panicked. The session state is
 /// put back, but a file a command wrote may stay, so those commands do not
 /// claim that nothing changed.
 pub(crate) fn internal_error(id: &str) -> CommandError {
-    const REPORT: &str = "Please report it at https://github.com/jordiboehme/flatcraft/issues.";
     let written = match id {
-        "project.save" | "tools.test_patterns" | "document.export" => {
+        "project.save" | "tools.test_patterns" | "document.export" | "debug.report" => {
             Some("the file may have been written")
         }
         "job.send" => Some("the job may have been written or sent"),
@@ -2280,6 +2699,11 @@ mod tests {
                 "job.simulate",
                 "job.compare_strategies",
                 "job.history",
+                // Reads the journal files, never writes them.
+                "journal.list",
+                // Only appends a note line to the cut log, like job.send
+                // appends its cut line.
+                "journal.note",
                 "job.troubleshoot",
                 // The jobs live in the runner, outside the session.
                 "machines.list",
@@ -2294,6 +2718,9 @@ mod tests {
                 "fonts.list",
                 "document.preview",
                 "document.export",
+                // A zip and a snapshot: never a document or a setting.
+                "debug.report",
+                "debug.report_inline",
             ]
         );
     }

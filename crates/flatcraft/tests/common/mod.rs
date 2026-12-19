@@ -6,6 +6,7 @@
 )]
 
 pub mod held;
+pub mod last_good;
 pub mod materials;
 pub mod prepare;
 
@@ -61,6 +62,8 @@ pub fn session_on(
     .into_iter()
     .collect();
     let prefs = Preferences {
+        // Window tests send unsaved designs; `tests/save_offer.rs` switches the offer on.
+        offer_save: false,
         snap: SnapPrefs {
             on: false,
             ..SnapPrefs::default()
@@ -332,18 +335,33 @@ pub fn undo_len(s: &SharedSession) -> usize {
 
 /// Every shape painted last frame, with nested lists flattened.
 pub fn painted(h: &AppHarness) -> Vec<egui::Shape> {
-    fn walk(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
-        match shape {
-            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
-            other => out.push(other.clone()),
-        }
-    }
     let mut out = Vec::new();
     // output: what the last frame painted is the state to read
     for c in &h.output().shapes {
-        walk(&c.shape, &mut out);
+        flatten(&c.shape, &mut out);
     }
     out
+}
+
+/// [`painted`], only the shapes clipped to `area` (a window's own
+/// shapes, not what lies behind it).
+pub fn painted_in(h: &AppHarness, area: egui::Rect) -> Vec<egui::Shape> {
+    let mut out = Vec::new();
+    // output: what the last frame painted is the state to read
+    for c in &h.output().shapes {
+        if area.contains_rect(c.clip_rect) {
+            flatten(&c.shape, &mut out);
+        }
+    }
+    out
+}
+
+/// Pushes `shape` onto `out`, the shapes of a `Shape::Vec` one by one.
+fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+    match shape {
+        egui::Shape::Vec(v) => v.iter().for_each(|s| flatten(s, out)),
+        other => out.push(other.clone()),
+    }
 }
 
 /// Every text painted last frame.
@@ -367,6 +385,19 @@ pub fn app_mut(h: &mut AppHarness) -> &mut FlatCraftApp {
 
 /// A 50 mm square at 20,20 on a 200 mm page.
 pub const SQUARE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="20" y="20" width="50" height="50"/></svg>"#;
+
+/// Sets the Format of the seeded File Output machine to the File preset
+/// `preset`, as Manage machines stores it. Its Format decides what a
+/// document on a shipped File Output preset writes.
+pub fn file_output_format(s: &SharedSession, preset: &str) {
+    let mut g = s.lock().unwrap();
+    let dir = g.config_dir.clone();
+    let (fresh, written) = flatcraft_engine::machines::Machines::update(&dir, &g.machines, |m| {
+        m.list[0].profile_id = preset.into();
+    });
+    written.unwrap();
+    g.machines = fresh;
+}
 
 /// Imports [`SQUARE_SVG`] as "square" and returns its id.
 pub fn import_square(s: &SharedSession) -> u64 {

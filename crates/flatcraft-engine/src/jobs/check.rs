@@ -13,15 +13,44 @@ use super::state::{
 /// said only along with another hand action: alone it asks nothing.
 pub const LEAVE_MAT: &str = "Leave the mat in the machine.";
 
-/// The first hand action after a step on a plotter that did not say it was
-/// done (no ready answer after the job's end, or a send-only link): the
-/// knife may still move.
-pub const HAS_IT_STOPPED: &str = "Has the machine stopped? The plotter did not say it was done, so wait until it is still before you go on.";
+/// The first hand action after a job or a step whose end the plotter did
+/// not confirm (no ready answer after the job's end, or a send-only link),
+/// in this process or saved as the Eject mark "end not seen": the knife may
+/// still move, or the job was cancelled on the plotter unseen.
+pub const END_NOT_SEEN: &str = "FlatCraft did not see the end of the last job on this plotter. Is it done? If you cancelled it on the plotter, press Eject and load the mat again first.";
+
+/// A USB send to a machine with an Eject mark of a cancel on the plotter
+/// or a stop before the job's end: the plotter may still hold the mat, and
+/// the head stopped where the job ended. The start check asks it first and
+/// clears the mark once the person confirms, so a send fails with it only
+/// when it skipped the check.
+pub const EJECT_FIRST: &str = "Press Eject on the plotter, then load the mat again. Or switch it off and on. The head stopped where the job ended, not at home.";
+
+/// The text both ready lines share, as a literal for `concat!`.
+macro_rules! ready_head_left {
+    () => {
+        "Is the plotter ready, head on the left? FlatCraft may not be able to ask the plotter here, so check it yourself: the mat or the material is loaded and the head is parked on the left."
+    };
+}
 
 /// The first hand action of the start check of a USB job when the link
 /// may turn out to be send-only (Windows, spec answer 2): FlatCraft may not
 /// be able to ask the plotter, so the person looks.
-pub const READY_HEAD_LEFT: &str = "Is the plotter ready, head on the left? FlatCraft may not be able to ask the plotter here, so check it yourself: the mat or the material is loaded and the head is parked on the left.";
+pub const READY_HEAD_LEFT: &str = concat!(
+    ready_head_left!(),
+    " If you cancelled a job on the plotter, press Eject first."
+);
+
+/// [`READY_HEAD_LEFT`] without its Eject sentence, for a check whose first
+/// line already asks about Eject ([`EJECT_FIRST`], [`END_NOT_SEEN`]).
+pub const READY_HEAD_LEFT_PLAIN: &str = ready_head_left!();
+
+/// The first hand action of every step on a send-only cutter (an HPGL
+/// cutter over USB, `driving-hpgl.md`): it never answers, so FlatCraft
+/// cannot see a job end or ask whether the cutter is ready. It is the only
+/// such line there: never [`READY_HEAD_LEFT`], [`END_NOT_SEEN`] or
+/// [`EJECT_FIRST`].
+pub const READY_AT_ORIGIN: &str = "Is the plotter ready, the media loaded and the knife at the origin? This cutter never answers FlatCraft, so check it yourself: the last job is done and the knife waits where this job starts.";
 
 /// The line of the check between the steps of a USB job: the job holds
 /// its connection across the steps, and a plotter switched off and on
@@ -362,6 +391,7 @@ pub fn build(
             flatcraft_device::TransportSpec::Usb { .. }
         ) && !job.profile.tested,
         test_machine: job.profile.transport == flatcraft_device::TransportSpec::Test,
+        send_only: job.profile.is_send_only(),
         step_index: i,
         step_count: job.steps.len(),
         step_name: step.step.name.clone(),

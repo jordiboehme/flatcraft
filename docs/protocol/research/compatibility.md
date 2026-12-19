@@ -1,7 +1,7 @@
 # Cutter compatibility list
 
-Research summary, 2026-12-14. One row per machine (or per series that shares one entry), taken from
-the six research notes in this folder and FlatCraft's machine presets
+Research summary, 2026-12-14, updated 2026-12-18 for the printer-class HP-GL cutters (`jinka.md`). One
+row per machine (or per series that shares one entry), taken from the research notes in this folder and FlatCraft's machine presets
 (`crates/flatcraft-device/presets/*.toml`). Apart from the Cameo 2, nothing here is confirmed on
 hardware by FlatCraft yet; `docs/protocol/gpgl.md` (Cameo 2) is the baseline FlatCraft emits today. Sources and confidence marks are in the linked notes; this list only
 summarises them.
@@ -16,7 +16,7 @@ is not counted as driven by FlatCraft.
 - **direct (File Output)**: FlatCraft writes the plotter's own commands (Silhouette Cameo 2: a
   `.gpgl` file, and USB since 0.2.0).
 - **direct (USB)**: FlatCraft has a USB preset for this machine and sends the job over the cable
-  (since 0.2.0). The maker's app still works as well.
+  (Silhouette since 0.2.0, the printer-class HP-GL cutters since 0.3.0). The maker's app still works as well.
 - **file export (Silhouette Studio, Design Space, CanvasWorkspace)**: FlatCraft has a built-in
   machine preset that writes a file the maker's app opens and cuts: "Silhouette Studio Basic
   (DXF)" and "Silhouette Studio Designer (SVG)" for Silhouette and Craft ROBO CC machines,
@@ -33,7 +33,7 @@ is not counted as driven by FlatCraft.
   this machine yet. The machine list marks it "Untested" and asks for a test cut first and a
   report on GitHub.
 - **planned**: documented well enough; only a profile or a small dialect step away (for HP-GL
-  machines: once the HP-GL emitter exists).
+  machines on a serial or CDC link: once that link exists, planned for 0.4.0).
 - **possible**: the protocol is known or likely, but a capture, a USB ID or a tester is needed
   first.
 - **out**: not doable (needs Cricut keys, no protocol), or not a cutter. "-" for software.
@@ -54,20 +54,20 @@ Rules used to merge the notes:
 
 ## Counts
 
-Per row of the table below (a row can cover several sizes or a series); 181 rows.
+Per row of the table below (a row can cover several sizes or a series); 184 rows.
 
 | Today | Rows |
 |---|---|
-| direct | 13 |
+| direct | 19 |
 | file export | 43 |
-| no | 125 |
+| no | 122 |
 
 | Direct drive | Rows |
 |---|---|
 | supported | 1 |
-| untested | 12 |
-| planned | 24 |
-| possible | 92 |
+| untested | 18 |
+| planned | 22 |
+| possible | 91 |
 | out | 51 |
 | - | 1 |
 
@@ -81,6 +81,10 @@ Ready to paste. Plain English, no em-dashes.
 - Untested so far: Silhouette Cameo 1, 3, 4, 4 Plus and 4 Pro, Cameo 5, 5 Alpha and 5 Alpha
   Plus, Cameo Pro MK-II, Portrait 1, 3 and 4. Please make a test cut first and tell us how it
   went.
+- Untested so far, since 0.3.0: the vinyl cutters that take HP-GL over USB as a printer: Jinka XL
+  Pro (PRO 721 and 1351), Skycut C16, C24 and D24, Monoprice MakerCraft, Vevor EH-720TS and
+  SK-720T, USCutter MH MK2. FlatCraft sends the job over USB. Speed and force stay on the cutter's
+  panel. Please make a test cut first and tell us how it went.
 
 **Works today through the maker's app**
 
@@ -99,10 +103,10 @@ Ready to paste. Plain English, no em-dashes.
 - Silhouette Portrait 2.
 - Roland CAMM-1 cutters: PNC-900, PNC-950, PNC-1200, PNC-1850, CM-300, CM-400, CM-500, CX-24 to
   CX-500, GX-24, GX-300 to GX-640 and GS-24.
-- USCutter MH (MK1 and MK2) and LaserPoint, Refine MH and RH360, Redsail RS-C series, Creation
-  PCut CT series.
-- Vevor vinyl cutters (375 to 1350 mm) and EH-720TS, Skycut C16, C24 and D24, Monoprice
-  MakerCraft.
+- USCutter MH MK1 and LaserPoint, Refine MH and RH360, Redsail RS-C series, Creation PCut CT
+  series.
+- Jinka JK, XL, PE/XE/HE and NXL, PixMax 720, Vevor KH-870 and the other Vevor vinyl cutters
+  (375 to 1350 mm).
 - KNK Zing and Zing Air, Black Cat Cougar and Lynx, BossKut Gazelle.
 - Any other cutter that speaks plain HP-GL, through a generic profile.
 
@@ -115,8 +119,8 @@ Ready to paste. Plain English, no em-dashes.
 - Summa SummaSign, SummaCut, S One, S Class 1, 2 and 3; Mimaki CG series; GCC Expert, Expert II,
   Bobcat, Jaguar, Puma, Sable and Bengal; Ioline SmarTrac, Studio 8 and Classic; Houston
   Instrument DMP; Gerber enVision.
-- USCutter MH400, SC2 and Titan; Vevor KW-780A; Teneth; Secabo; Liyu; Jinka, GoldCut, OmniSign,
-  PremierSign, PixMax, Robocutters, Silver Bullet, UK Cutter, Foison, SeikiTech, HELO, ANAgraph,
+- USCutter MH400, SC2 and Titan; Vevor KW-780A; Teneth; Secabo; Liyu; GoldCut, OmniSign,
+  PremierSign, PixMax (other models), Robocutters, Silver Bullet, UK Cutter, Foison, SeikiTech, HELO, ANAgraph,
   Rheinstern and Sekonic.
 - KNK Klic-N-Kut original, Zing Orbit, Maxx, Maxx Air, Groove and Force; Siser Juliet and Romeo;
   LOKLiK iCraft and Crafter; Xyron Wishblade.
@@ -221,7 +225,8 @@ Sorted by manufacturer, then model. "[I]" marks an inference copied from the not
 | Ioline | SmarTrac I, SmarTrac S | 1990s | HP-GL, DM/PL, [hpgl.md 1.7](hpgl.md#17-ioline-houston-instrument-gerber) | RS-232 9600 8N1 CTS, parallel | no | possible | Serial and language documented; no host force or offset. |
 | Ioline | Studio 8 | 2000s | HP-GL, DM/PL, [hpgl.md 1.7](hpgl.md#17-ioline-houston-instrument-gerber) | RS-232, parallel | no | possible | As SmarTrac. |
 | Janome | Artistic Edge 12, Artistic Edge 15 | about 2015 | unknown, [other-craft-cutters.md 1](other-craft-cutters.md#1-models) | USB; Edge 15 also wireless; file (SVG) | file export (other app) | possible | Artistic SimpleCut or SCAL import SVG. |
-| Jinka | Jinka cutters | 2000s on | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB serial (CH340/CH341, FTDI), RS-232 | no | possible | Rebrand of the Chinese OEM class; one source. |
+| Jinka | JK, XL, PE/XE/HE, NXL; PixMax 720 (a rebadged JK721) | 2000s-2022 | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB serial CH340/CH341 `1a86:7523` (9600 8N1, RTS/CTS), RS-232 | no | planned | Serial link, so 0.4.0. A CR after each command stops crashes on long jobs. |
+| Jinka | XL Pro / PRO 721, 1351 | about 2023 on | HP-GL, [hpgl.md 1.10](hpgl.md#110-readiness-for-an-untested-preset-2026-12-18) | USB printer class `0483:5750` in the panel's "Printer" USB mode | direct (USB) | untested | USB preset in 0.3.0, not tested on this machine yet. A tester's job from another app cut a 250 mm line; speed and force stay on the panel. |
 | KNK (Klic-N-Kut) | Force 2, XL | - | unknown, [other-craft-cutters.md 1](other-craft-cutters.md#1-models) | file (SVG) | file export (other app) | possible | SCAL or Easy Cut Studio drive them; protocol unknown. |
 | KNK (Klic-N-Kut) | Force, Force Ultimate | about 2016 | network job upload, [other-craft-cutters.md 1](other-craft-cutters.md#1-models) | Wi-Fi or Ethernet only (built-in Raspberry Pi) | no | possible | Network job upload partly known; SCAL does it; needs a capture. |
 | KNK (Klic-N-Kut) | Klic-N-Kut original | about 2006 | KNK HP-GL variant [I], [hpgl.md 1.9](hpgl.md#19-craft-cutters) | RS-232 (USB-serial adapter) | no | possible | Probably the Zing dialect; a tester with a serial cable settles it. |
@@ -237,10 +242,10 @@ Sorted by manufacturer, then model. "[I]" marks an inference copied from the not
 | Mimaki | CG-75ML | 2010s | MGL-IIc (HP-GL), [hpgl.md 1.4](hpgl.md#14-mimaki) | RS-232, USB | no | possible | Not read; same family [I]. |
 | Mimaki | CG-AR (CG-60AR, CG-130AR) | 2020s | MGL-IIc (HP-GL), [hpgl.md 1.4](hpgl.md#14-mimaki) | RS-232, USB, Ethernet | no | possible | Same; LAN details unknown. |
 | Mimaki | CG-FX, CG-FXII (CG-75FX, CG-130FX, CG-160FX) | 2000s | MGL-IIc (HP-GL), [hpgl.md 1.4](hpgl.md#14-mimaki) | RS-232, USB (VID `0a50`) | no | possible | Same as SR. |
-| Monoprice | MakerCraft (a rebadged Skycut) | 2010s on | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB printer class `0483:5750` | no | planned | As Skycut. |
+| Monoprice | MakerCraft (a rebadged Skycut) | 2010s on | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB printer class `0483:5750` | direct (USB) | untested | USB preset in 0.3.0 (shared with Skycut), not tested on this machine yet. |
 | OmniSign | OmniSign cutters | 2000s on | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB serial, RS-232 | no | possible | Rebrand of the OEM class; one source. |
 | Pazzles | Inspiration, Inspiration Pro, Inspiration Vue | 2008-2016 | unknown, [other-craft-cutters.md 1](other-craft-cutters.md#1-models) | USB 2 (FTDI `0403:6001` through D2XX, reported); file (SVG) | file export (other app) | possible | InVue or SCAL take the SVG; protocol unknown. |
-| PixMax | PixMax cutters | 2000s on | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB serial, RS-232 | no | possible | Rebrand of the OEM class; one source. |
+| PixMax | PixMax cutters (the 720: see Jinka JK) | 2000s on | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB serial, RS-232 | no | possible | Rebrand of the OEM class; one source. |
 | PremierSign | PremierSign cutters | 2000s on | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB serial, RS-232 | no | possible | Rebrand of the OEM class; one source. |
 | QuicKutz | Silhouette ("Original Silhouette"), about 8 in | 2009 | Silhouette GPGL, Craft ROBO class [I], [silhouette-gpgl.md 1.1](silhouette-gpgl.md#11-table) | USB (PID unknown); file (DXF or SVG for Silhouette Studio) | file export (Silhouette Studio) | possible | Probably a rebadged Craft ROBO. |
 | Redsail | RS360C, RS450C, RS500C, RS720C, RS800C, RS1120C, RS1360C, RS1600C, RS2000C (and RS-C Plus) | 2000s on | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB serial CH340 `1a86:7523`, RS-232 | no | planned | CH340 confirmed by two sources. |
@@ -293,7 +298,7 @@ Sorted by manufacturer, then model. "[I]" marks an inference copied from the not
 | Siser | Romeo, 24 in | about 2019 on | unknown, [other-craft-cutters.md 1](other-craft-cutters.md#1-models) | USB, Wi-Fi, USB stick (no VID found) | no | possible | As Juliet. |
 | Sizzix | Big Shot, Make Street | - | none (manual), [other-craft-cutters.md 1](other-craft-cutters.md#1-models) | - | no | out | Manual die cutter, or no information. |
 | Sizzix | eclips (EC-C1200), eclips2 (EC-C1400) | about 2010 and 2014 | proprietary, [other-craft-cutters.md 1](other-craft-cutters.md#1-models) | USB 2.0 (vendor-specific); eclips2 also Bluetooth; file (SVG) | file export (other app) | possible | eCAL imports SVG [I]; no direct drive. |
-| Skycut | C16, C24, D24 (controller SKY32 Vi) | 2010s on | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB printer class `0483:5750` | no | planned | Two real-device reports; no homing switches. |
+| Skycut | C16, C24, D24 (controller SKY32 Vi) | 2010s on | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB printer class `0483:5750` | direct (USB) | untested | USB preset in 0.3.0, not tested on this machine yet. Two real-device reports; no homing switches. |
 | Summa | S Class 2 D and T series | 2010s | HP-GL, DM/PL, [hpgl.md 1.3](hpgl.md#13-summa) | RS-232, USB, Ethernet | no | possible | TCP port unknown. |
 | Summa | S Class 3 D and T series | 2020s | HP-GL, DM/PL, [hpgl.md 1.3](hpgl.md#13-summa) | USB, Ethernet | no | possible | TCP port unknown. |
 | Summa | S Class D60-D160, T75-T160 | 2000s | HP-GL, DM/PL, [hpgl.md 1.3](hpgl.md#13-summa) | RS-232, USB | no | possible | Same family; T models need no offset. |
@@ -306,13 +311,15 @@ Sorted by manufacturer, then model. "[I]" marks an inference copied from the not
 | Teneth | TH740, TH1350 and similar roll cutters | 2010s on | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB serial [I], RS-232 | no | possible | HP-GL from one SignMaster mention and shop listings. |
 | UK Cutter | MH, EH, SC, CTO lines | 2000s on | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB serial, RS-232 | no | possible | Rebrand of the OEM class; one source. |
 | USCutter | LaserPoint, LaserPoint II (24, 34, 53 in) | 2000s on | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB serial, RS-232 | no | planned | Real-device report: end with an absolute `PU`. |
-| USCutter | MH-365, MH-721, MH-871 MK2 | 2015 on | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB printer class `7447:5419`, RS-232 | no | planned | Printer class seen by several users; LF after each command. |
+| USCutter | MH-365, MH-721, MH-871 MK2 | 2015 on | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB printer class `7447:5419`, RS-232 | direct (USB) | untested | USB preset in 0.3.0, not tested on this machine yet. Printer class seen by several users; LF after each command. |
 | USCutter | MH-365, MH-721, MH-871, MH-1351 (MK1) | 2000s-2015 | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB serial (vendor driver; FTDI or PL2303 `067b:2303`), RS-232 | no | planned | HP-GL core known from several sources. |
 | USCutter | MH400 | 2010s | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB, RS-232 | no | possible | Dialect and units not stated in its manual. |
 | USCutter | SC, SC2 (SC2-24, SC2-34, SC2-53) | 2010s on | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB serial or printer class [I], RS-232 | no | possible | Board not identified. |
 | USCutter | Titan 1, 2, 3 | 2010s on | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB, RS-232, Ethernet (Titan 3) [I] | no | possible | No manual or report found. |
-| Vevor | EH-720TS | 2020s | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB printer class `0483:5750` (never replies), RS-232 | no | planned | Detailed real-device notes. |
+| Vevor | EH-720TS | 2020s | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB printer class `0483:5750` (never replies), RS-232 | direct (USB) | untested | USB preset in 0.3.0, not tested on this machine yet. Detailed real-device notes. |
+| Vevor | KH-870 (D-type board, USB product "CH554_CDC") | 2020s | DM/PL native, HP-GL, [hpgl.md 1.10](hpgl.md#110-readiness-for-an-untested-preset-2026-12-18) | USB `0483:5750` with a printer-class interface that needs CDC requests first | no | planned | CDC set-up and DM/PL, so 0.4.0. |
 | Vevor | KW-780A | 2020s | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB (macOS shows "CH554_CDC"), RS-232 38400 | no | possible | One report, USB side unclear. |
+| Vevor | SK-720T | 2020s | HP-GL, [hpgl.md 1.10](hpgl.md#110-readiness-for-an-untested-preset-2026-12-18) | USB printer class `0483:5750`, no CDC set-up | direct (USB) | untested | USB preset in 0.3.0, not tested on this machine yet. One open-source tool cuts with it: 16 byte writes with 10 ms pauses, CR LF after each command. |
 | Vevor | SMART1, SMART3 (Inkcut "Smart 1" preset) | about 2024 | unknown, [other-craft-cutters.md 1](other-craft-cutters.md#1-models) | U-disk, USB, BLE 4.2; Inkcut preset says parallel; file (SVG) | file export (other app) | possible | Vendor app or Easy Cut Studio import the SVG; protocol unknown. |
 | Vevor | Vinyl cutters 375, 720, 870, 1350 mm (KH/EH style, 14/28/34/53 in) | 2016 on | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB printer class `0483:5750` (reported), some FTDI; RS-232 | no | planned | Several real-device reports. |
 | Vision | VE-810 (XD) engraver | - | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | RS-232 | no | out | Engraver, not a cutter. |
@@ -346,6 +353,7 @@ and the notes now say. Conflicts inside one note stay in that note's own contrad
 | 15 | Silver Bullet | `hpgl.md` rebrand row | `other-craft-cutters.md` own row | Agree (possible); one `hpgl.md` row. |
 | 16 | Graphtec CE/FC in HP-GL mode | `hpgl.md` 1.5 rows (possible) | `graphtec-gpgl.md` rows (possible) | Graphtec note owns the rows; HP-GL mode is a note in Connection or Reason, as `hpgl.md` 1.5 already says. |
 | 17 | Cameo 2 USB timing | `silhouette-gpgl.md`: "USB is M3" | Brief: USB comes in 0.2.0 | Uses 0.2.0. The note was not changed. |
+| 17a | Jinka | This list and `hpgl.md` before the Jinka pass: one "Jinka cutters" rebrand row, USB serial, possible | `hpgl.md` 1.8 and 1.10 after the Jinka pass (`jinka.md`, 2026-12-18): JK, XL, PE/XE/HE and NXL on USB serial (planned, 0.4.0); XL Pro / PRO 721 and 1351 on USB printer class `0483:5750` (untested, 0.3.0) | `hpgl.md` wins: two rows here as there. The PixMax 720 (a rebadged JK721) joins the JK row; the PixMax row keeps the other models. |
 
 ### IDs, dialect and units
 

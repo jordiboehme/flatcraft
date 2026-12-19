@@ -90,10 +90,17 @@ pub fn runs_unlocked(id: &str) -> bool {
 /// [`runs_unlocked`], `job.send` (planned and queued off the lock) and the
 /// job controls `jobs.start`, `jobs.pause`, `jobs.stop` and
 /// `jobs.cancel`, which call the job runner, whose listeners may take the
-/// session lock. A caller that does not hold the lock sends these through
-/// [`execute`].
+/// session lock, and the debug reports (`debug.report` and
+/// `debug.report_inline`), built off the lock, `journal.list`, which
+/// reads the whole journal off the lock, and `journal.note`, which reads
+/// the archives off it. A caller that does not hold the
+/// lock sends these through [`execute`].
 pub fn may_run_unlocked(id: &str) -> bool {
-    runs_unlocked(id) || id == "job.send" || crate::commands::jobs::controls(id)
+    runs_unlocked(id)
+        || id == "job.send"
+        || crate::commands::jobs::controls(id)
+        || crate::commands::debug::is_report(id)
+        || crate::commands::journal::reads_off_the_lock(id)
 }
 
 /// The error of a command whose document changed on both tries.
@@ -241,14 +248,71 @@ fn execute_on(
         return send(session, doc, params, origin, None);
     }
     if crate::commands::jobs::controls(id) {
-        let (runner, config_dir) = {
+        let (runner, config_dir, adopted) = {
             let mut s = lock(session);
             begin(&mut s, origin);
-            (std::sync::Arc::clone(&s.jobs), s.config_dir.clone())
+            let adopted = crate::commands::jobs::adopted_for(&s, id, &params);
+            (
+                std::sync::Arc::clone(&s.jobs),
+                s.config_dir.clone(),
+                adopted,
+            )
         };
         // Read from the file, off the lock.
         let allow = crate::commands::jobs::agent_cuts_now(&config_dir, origin, id);
-        return crate::commands::jobs::control(&runner, id, params, origin, allow);
+        return crate::commands::jobs::control(&runner, id, params, origin, allow, adopted);
+    }
+    if id == "journal.note" {
+        // The target and, for a job of this session or one in the cut
+        // log, the note under the lock at once. Only for an archived job
+        // the lock is let go while the archives are read, then taken again
+        // to write.
+        let (begun, hook) = {
+            let mut s = lock(session);
+            begin(&mut s, origin);
+            (
+                crate::commands::journal::note_begin(&mut s, params, origin)?,
+                s.unlocked_hook.clone(),
+            )
+        };
+        let pending = match begun {
+            crate::commands::journal::NoteStep::Noted(v) => return Ok(v),
+            crate::commands::journal::NoteStep::Pending(pending) => pending,
+        };
+        let entry = compute(id, hook, || pending.find())?;
+        let mut s = lock(session);
+        return crate::commands::journal::note_archived(&mut s, &entry, &pending, origin);
+    }
+    if crate::commands::journal::reads_off_the_lock(id) {
+        // The snapshot under the lock; the journal read off it.
+        let (input, hook) = {
+            let mut s = lock(session);
+            begin(&mut s, origin);
+            (
+                crate::commands::journal::list_input(&s),
+                s.unlocked_hook.clone(),
+            )
+        };
+        return compute(id, hook, || crate::commands::journal::list(&input, params));
+    }
+    if crate::commands::debug::is_report(id) {
+        // The schema's ranges, in the words `Session::execute` uses.
+        if let Some(schema) = crate::commands::meta::schema_of(id)
+            && let Some(why) = crate::commands::meta::out_of_range(&schema, &params)
+        {
+            return Err(CommandError::InvalidParams(why));
+        }
+        // The snapshot and the checked target under the lock; the
+        // redaction, the USB listing, the zip and the write off it.
+        let (prepared, hook) = {
+            let mut s = lock(session);
+            begin(&mut s, origin);
+            (
+                crate::commands::debug::prepare(&s, id, params, origin)?,
+                s.unlocked_hook.clone(),
+            )
+        };
+        return compute(id, hook, || prepared.finish());
     }
     let Some(what) = stale_policy(id) else {
         return locked(session, doc, id, params, origin);
@@ -543,10 +607,71 @@ pub fn queue_window_send_only(
     Ok(click.queue_preparing())
 }
 
+/// The window's Send to a machine that saves its file at once (File
+/// Output), with the design saved first to `target`: the click
+/// ([`window_click`], every rule of [`queue_window_send`]), the check of
+/// the target and the snapshot of the save share one hold of the session
+/// lock, so the file holds exactly what the job cuts. The job is queued
+/// as Preparing only once the file is written, named after it and logged
+/// with it ([`crate::jobs::send::Click::saved_as`]). A refused or failed
+/// save queues nothing. Only the window calls it: it is no registry
+/// command and runs as the person. `only` makes it a one-off send of
+/// those objects. Returns the job's id and the saved file.
+pub fn queue_window_send_saving(
+    session: &Mutex<Session>,
+    doc_id: u64,
+    plotter_id: &str,
+    machine_id: Option<&str>,
+    only: Option<BTreeSet<ObjectId>>,
+    target: &crate::save_offer::SaveTarget,
+) -> Result<(crate::jobs::JobId, std::path::PathBuf), CommandError> {
+    use crate::commands::project::{SaveParams, begin_save, save_with};
+    use crate::save_offer::{NO_FILE_YET, SaveTarget, new_file};
+    let mut only = Some(only);
+    let mut clicked = None;
+    save_with(session, &mut |s| {
+        let click = window_click(
+            s,
+            doc_id,
+            plotter_id,
+            machine_id,
+            only.take().expect("runs once"),
+        )?;
+        let index = s.doc_index(doc_id).map_err(|_| closed("job.send"))?;
+        let (path, reserved) = match target {
+            SaveTarget::Over => (
+                s.docs[index]
+                    .path
+                    .clone()
+                    .ok_or_else(|| CommandError::Refused(NO_FILE_YET.into()))?,
+                None,
+            ),
+            SaveTarget::NewFile { folder, name } => {
+                let reserved = new_file(folder, name)?;
+                (reserved.path().to_path_buf(), Some(reserved))
+            }
+        };
+        let params = SaveParams {
+            path: Some(path.clone()),
+            doc_id: Some(doc_id),
+        };
+        let mut begun = begin_save(s, params, Origin::User)?;
+        begun.reserved = reserved;
+        clicked = Some((click, path));
+        Ok(begun)
+    })?;
+    let (mut click, path) = clicked.expect("begun");
+    click.saved_as(&path);
+    Ok((click.queue_preparing(), path))
+}
+
 /// The click of the window's Send under the held lock: the document must
 /// still be active and on `plotter_id`. `machine_id` is the machine the
 /// person picked in the Cut bar; it counts only while it is a machine of
-/// that plotter preset (else the document's machine is used). `only` makes
+/// that plotter model, on that preset or another one of the model, or a
+/// File Output machine for a document on a shipped File Output preset
+/// ([`crate::machines::plans_with_machine`]); else the document's machine
+/// is used. `only` makes
 /// it a one-off send of those objects.
 fn window_click(
     s: &mut Session,
@@ -568,7 +693,9 @@ fn window_click(
     let machine_id = machine_id.filter(|m| {
         s.machines
             .get(&crate::machines::MachineId((*m).to_string()))
-            .is_some_and(|m| m.profile_id == plotter_id)
+            .is_some_and(|m| {
+                crate::machines::plans_with_machine(&s.profiles, &m.profile_id, plotter_id)
+            })
     });
     let click = crate::jobs::send::click(s, doc_id, machine_id, None, only, origin)?;
     if click.simulates() {

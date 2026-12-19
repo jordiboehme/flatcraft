@@ -56,5 +56,6 @@
   "waited_ms": 1950,
   "result": "failed",
   "bytes_out": 60,
-  "needs_reset": true
+  "needs_reset": true,
+  "mark": "power_cycle"
 }

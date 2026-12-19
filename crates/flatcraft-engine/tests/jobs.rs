@@ -21,7 +21,7 @@ use flatcraft_engine::jobs::{
     Change, ChangeKind, CheckReason, FrozenJob, JobId, JobRunner, JobState, Payload, StepState,
     TransportFactory, freeze, snapshot_of,
 };
-use flatcraft_engine::machines::{Machine, Machines};
+use flatcraft_engine::machines::{EjectReason, Machine, MachineId, Machines};
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use serde_json::json;
@@ -49,6 +49,11 @@ struct ScriptState {
     /// Machines whose next send ends without the plotter saying it is done
     /// (`end_confirmed` false).
     unconfirmed: std::collections::HashSet<String>,
+    /// Machines whose next send ends with another writer saving an Eject
+    /// mark for them.
+    mark_after: std::collections::HashSet<String>,
+    /// The Eject marks as saved now, by machine id.
+    eject: HashMap<MachineId, EjectReason>,
 }
 
 #[derive(Clone, Default)]
@@ -83,6 +88,13 @@ impl Fake {
         st.unconfirmed.insert(machine.into());
     }
 
+    /// At the end of the next send of `machine` another writer saves an
+    /// Eject mark for it.
+    fn mark_after_next(&self, machine: &str) {
+        let mut st = self.0.state.lock().unwrap();
+        st.mark_after.insert(machine.into());
+    }
+
     fn fail_next(&self, machine: &str, why: &str) {
         let mut st = self.0.state.lock().unwrap();
         st.fail.insert(machine.into(), why.into());
@@ -95,6 +107,7 @@ const UNITS: usize = 2;
 struct FakeTransport {
     script: Arc<Script>,
     machine: String,
+    id: MachineId,
     folder: Option<PathBuf>,
 }
 
@@ -138,6 +151,13 @@ impl Transport for FakeTransport {
             }
             ctl.progress(k as f64 / UNITS as f64);
         }
+        {
+            let mut st = self.script.state.lock().unwrap();
+            if st.mark_after.remove(&self.machine) {
+                st.eject
+                    .insert(self.id.clone(), EjectReason::StoppedBeforeHome);
+            }
+        }
         Ok(SendReport {
             files: self
                 .folder
@@ -161,8 +181,13 @@ impl TransportFactory for Fake {
         Ok(Box::new(FakeTransport {
             script: Arc::clone(&self.0),
             machine: machine.name.clone(),
+            id: machine.id.clone(),
             folder: folder.map(|f| f.shown),
         }))
+    }
+
+    fn eject_mark(&self, machine: &MachineId) -> Option<EjectReason> {
+        self.0.state.lock().unwrap().eject.get(machine).copied()
     }
 }
 
@@ -606,6 +631,52 @@ fn stop_drops_the_remaining_steps() {
     assert_eq!(b.wait_waiting(next).reason, CheckReason::Start);
 }
 
+/// The markers of the session log, oldest first.
+fn markers(r: &JobRunner) -> Vec<flatcraft_engine::jobs::log::JobMarker> {
+    use flatcraft_engine::jobs::log::LogRow;
+    r.with_log(|l| {
+        l.rows()
+            .filter_map(|(_, row)| match row {
+                LogRow::Marker(m) => Some(m.clone()),
+                LogRow::Bytes { .. } => None,
+            })
+            .collect()
+    })
+}
+
+#[test]
+fn a_stopped_job_ends_its_markers_stopped() {
+    use flatcraft_engine::jobs::log::{MarkerEdge, MarkerEnd};
+    let b = bench();
+    b.fake.gate("Bench");
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_state(id, "running", |s| matches!(s, JobState::Running { .. }));
+    b.s.jobs.stop(id);
+    b.fake.release("Bench", 1);
+    b.wait_state(id, "stopped", |s| *s == JobState::Stopped);
+    let m = markers(&b.s.jobs);
+    assert_eq!(
+        m.iter().map(|m| (m.job, m.edge)).collect::<Vec<_>>(),
+        [
+            (id, MarkerEdge::Start),
+            (id, MarkerEdge::End(MarkerEnd::Stopped))
+        ]
+    );
+    assert_eq!(m[0].machine, "Bench");
+    assert_eq!(m[0].machine_id, b.machine("Bench").id);
+}
+
+#[test]
+fn a_job_without_bytes_writes_no_marker() {
+    let b = bench_with(|_| {}, false);
+    let id = b.submit("Cricut", "tags");
+    b.wait_done(id);
+    assert!(markers(&b.s.jobs).is_empty());
+    assert!(b.s.jobs.with_log(|l| l.is_empty()));
+}
+
 #[test]
 fn stop_between_steps_ends_the_job() {
     let mut b = bench();
@@ -774,7 +845,7 @@ fn the_job_sends_the_revision_seen_at_the_click() {
     );
     b.wait_done(id);
     let bytes = |j: &FrozenJob| match &j.steps[0].payload {
-        Payload::Gpgl(c) => c.bytes.clone(),
+        Payload::Commands(c) => c.bytes.clone(),
         other => panic!("not GPGL: {other:?}"),
     };
     let sent = b.fake.sent();
@@ -1333,8 +1404,8 @@ fn machine_changes_list_only_what_differs() {
 }
 
 #[test]
-fn a_step_after_an_unconfirmed_end_waits_and_asks_if_it_stopped() {
-    use flatcraft_engine::jobs::check::HAS_IT_STOPPED;
+fn a_step_after_an_unconfirmed_end_waits_and_asks_end_not_seen() {
+    use flatcraft_engine::jobs::check::END_NOT_SEEN;
     let mut b = bench();
     let mut two = b.blade_step(2, "Second pass");
     two.pause_before = false;
@@ -1342,25 +1413,25 @@ fn a_step_after_an_unconfirmed_end_waits_and_asks_if_it_stopped() {
     b.fake.unconfirm_next("Bench");
     let id = b.submit("Bench", "twice");
     let first = b.wait_waiting(id);
-    assert!(!first.hand_actions.iter().any(|a| a == HAS_IT_STOPPED));
+    assert!(!first.hand_actions.iter().any(|a| a == END_NOT_SEEN));
     b.s.jobs.start(id, Origin::User, false).unwrap();
     // Step 2 would start by itself, but the plotter never said step 1 was
     // done: it waits, and asks that first.
     let check = b.wait_check(id, 1);
-    assert_eq!(check.hand_actions, [HAS_IT_STOPPED]);
+    assert_eq!(check.hand_actions, [END_NOT_SEEN]);
     b.s.jobs.start(id, Origin::User, false).unwrap();
     b.wait_done(id);
     // Answered: the next job on the machine does not ask again.
     let id = b.submit("Bench", "again");
     let check = b.wait_waiting(id);
-    assert!(!check.hand_actions.iter().any(|a| a == HAS_IT_STOPPED));
+    assert!(!check.hand_actions.iter().any(|a| a == END_NOT_SEEN));
     // A cancel at the question keeps it for the next check.
     b.s.jobs.cancel(id);
     b.fake.unconfirm_next("Bench");
     let id = b.submit("Bench", "third");
     b.wait_waiting(id);
     b.s.jobs.start(id, Origin::User, false).unwrap();
-    assert_eq!(b.wait_check(id, 1).hand_actions, [HAS_IT_STOPPED]);
+    assert_eq!(b.wait_check(id, 1).hand_actions, [END_NOT_SEEN]);
     b.s.jobs.stop(id);
     b.wait_state(id, "stopped", |s| *s == JobState::Stopped);
     for name in ["fourth", "fifth"] {
@@ -1368,7 +1439,7 @@ fn a_step_after_an_unconfirmed_end_waits_and_asks_if_it_stopped() {
         let check = b.wait_waiting(id);
         assert_eq!(
             check.hand_actions.first().map(String::as_str),
-            Some(HAS_IT_STOPPED),
+            Some(END_NOT_SEEN),
             "{name}"
         );
         b.s.jobs.cancel(id);
@@ -1417,6 +1488,63 @@ fn a_step_without_pause_starts_by_itself() {
     let check = b.wait_check(id, 1);
     assert_eq!(check.reason, CheckReason::NextStep);
     b.s.jobs.cancel(id);
+}
+
+#[test]
+fn a_send_only_step_waits_even_when_the_end_counts_as_confirmed() {
+    let mut b = bench_with(
+        |m| {
+            m.add(&preset("jinka-xl-pro-721", "Jinka"), false);
+        },
+        true,
+    );
+    b.s.execute(
+        "job.set_plotter",
+        json!({ "id": "jinka-xl-pro-721" }),
+        Origin::User,
+    )
+    .unwrap();
+    let mut two = b.blade_step(2, "Second pass");
+    two.pause_before = false;
+    b.push_step(two);
+    let jinka = b.machine("Jinka");
+    // The scripted send says the plotter finished each step, so the
+    // machine is never on the list of ends not seen, as after the person
+    // said the plotter is done.
+    let id = b.submit("Jinka", "twice");
+    let first = b.wait_waiting(id);
+    assert!(first.send_only, "{first:?}");
+    b.s.jobs.end_confirmed_by_person(&jinka.id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    // Step 2 asks nothing by hand and has no pause, but a send-only
+    // cutter never says when a step ended: it waits.
+    let check = b.wait_check(id, 1);
+    assert!(check.send_only, "{check:?}");
+    assert_eq!(b.fake.sent().len(), 1);
+    b.s.jobs.end_confirmed_by_person(&jinka.id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_done(id);
+    assert_eq!(b.fake.sent().len(), 2);
+}
+
+#[test]
+fn an_eject_mark_saved_during_a_job_makes_the_next_step_wait() {
+    let mut b = bench();
+    let mut two = b.blade_step(2, "Second pass");
+    two.pause_before = false;
+    b.push_step(two);
+    // Step 2 would start by itself; another writer saves an Eject mark
+    // for the machine while step 1 runs.
+    b.fake.mark_after_next("Bench");
+    let id = b.submit("Bench", "twice");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    let check = b.wait_check(id, 1);
+    assert_eq!(check.reason, CheckReason::NextStep);
+    assert_eq!(b.fake.sent().len(), 1, "step 2 waits for the person");
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_done(id);
+    assert_eq!(b.fake.sent().len(), 2);
 }
 
 #[test]
@@ -1555,4 +1683,289 @@ fn an_agent_cannot_resume_a_paused_job_without_the_preference() {
     b.s.jobs.stop(id);
     b.fake.release("File Output", UNITS);
     b.wait_state(id, "stopped", |s| *s == JobState::Stopped);
+}
+
+#[test]
+fn the_entry_id_is_minted_at_submit_and_used_by_the_log() {
+    let b = bench();
+    let id = b.submit("File Output", "tags");
+    let at_submit = b.s.jobs.get(id).unwrap();
+    assert!(!at_submit.entry_id.is_empty());
+    b.wait_done(id);
+    let view = b.s.jobs.get(id).unwrap();
+    assert_eq!(view.entry_id, at_submit.entry_id, "the id does not change");
+    assert_eq!(view.cut_log_entry.as_deref(), Some(view.entry_id.as_str()));
+    let log = b.log();
+    assert_eq!(log.entries.len(), 1);
+    assert_eq!(log.entries[0].id, view.entry_id);
+}
+
+#[test]
+fn every_job_gets_its_own_entry_id() {
+    let b = bench();
+    let a = b.submit("File Output", "tags");
+    let c = b.submit("File Output", "tags");
+    let preparing = b.s.jobs.submit_preparing(
+        "later".into(),
+        b.machine("File Output").id,
+        Origin::User,
+        Box::new(|| Err(CommandError::Failed("no".into()))),
+    );
+    let ids: Vec<String> = [a, c, preparing]
+        .iter()
+        .map(|&j| b.s.jobs.get(j).unwrap().entry_id)
+        .collect();
+    assert!(ids.iter().all(|i| !i.is_empty()));
+    assert_ne!(ids[0], ids[1]);
+    assert_ne!(ids[0], ids[2]);
+    assert_ne!(ids[1], ids[2]);
+}
+
+#[test]
+fn a_waiting_job_has_no_cut_log_entry_yet() {
+    let b = bench();
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    let view = b.s.jobs.get(id).unwrap();
+    assert!(!view.entry_id.is_empty());
+    assert_eq!(view.cut_log_entry, None, "nothing is logged before the end");
+    assert!(b.log().entries.is_empty());
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_done(id);
+    let view = b.s.jobs.get(id).unwrap();
+    assert_eq!(view.cut_log_entry.as_deref(), Some(view.entry_id.as_str()));
+}
+
+#[test]
+fn a_job_whose_prepare_failed_writes_no_entry() {
+    let b = bench();
+    let id = b.s.jobs.submit_preparing(
+        "later".into(),
+        b.machine("File Output").id,
+        Origin::User,
+        Box::new(|| Err(CommandError::Failed("no".into()))),
+    );
+    let view = b.s.jobs.wait_finished(id).unwrap();
+    assert!(
+        matches!(view.state, JobState::Failed(_)),
+        "{:?}",
+        view.state
+    );
+    assert_eq!(view.cut_log_entry, None);
+    assert!(
+        b.log().entries.is_empty(),
+        "a job that never ran is not logged"
+    );
+}
+
+// ------------------------------------------------------------ notes
+
+use flatcraft_engine::cutlog::NoteBy;
+use flatcraft_engine::session::{MAX_NOTES_PER_JOB, NoteTarget, OwnedNoteTarget};
+
+/// The target as (job, entry id) for a job, or the entry's id.
+fn target_of(t: Option<OwnedNoteTarget>) -> Result<(JobId, String), String> {
+    match t {
+        Some(OwnedNoteTarget::Job { job, entry_id }) => Ok((job, entry_id)),
+        Some(OwnedNoteTarget::Entry(e)) => Err(e.id),
+        None => Err("none".into()),
+    }
+}
+
+#[test]
+fn the_note_target_is_the_newest_started_or_ended_job() {
+    let mut b = bench();
+    assert!(b.s.note_target().is_none(), "no job and an empty log");
+    let first = b.submit("File Output", "first");
+    b.wait_done(first);
+    let first_entry = b.s.jobs.get(first).unwrap().cut_log_entry.unwrap();
+    assert_eq!(target_of(b.s.note_target()), Err(first_entry.clone()));
+
+    // A job at its first start check has not started.
+    b.add_step("Draw", Tool::Blade);
+    let second = b.submit("Bench", "second");
+    b.wait_waiting(second);
+    assert_eq!(target_of(b.s.note_target()), Err(first_entry.clone()));
+
+    // Between its steps it has.
+    b.s.jobs.start(second, Origin::User, false).unwrap();
+    b.wait_check(second, 1);
+    let entry_id = b.s.jobs.get(second).unwrap().entry_id;
+    assert_eq!(target_of(b.s.note_target()), Ok((second, entry_id.clone())));
+
+    // A newer job that is queued, then cancelled, is skipped.
+    let third = b.submit("Bench", "third");
+    assert_eq!(b.state(third), JobState::Queued);
+    assert_eq!(target_of(b.s.note_target()), Ok((second, entry_id.clone())));
+    b.s.jobs.cancel(third);
+    b.wait_state(third, "cancelled", |s| *s == JobState::Cancelled);
+    assert_eq!(target_of(b.s.note_target()), Ok((second, entry_id.clone())));
+    let third_id = b.s.jobs.get(third).unwrap().entry_id;
+    assert_eq!(
+        b.s.add_journal_note(
+            NoteTarget::Job {
+                job: third,
+                entry_id: third_id.clone()
+            },
+            "hi",
+            NoteBy::You
+        )
+        .err()
+        .as_deref(),
+        Some("That job is not in the journal.")
+    );
+    assert!(matches!(b.s.note_entry(&third_id), Ok(None)));
+
+    // A note on the running job is loose until the job logs, then its entry has it.
+    let target = b.s.note_target().unwrap();
+    let n =
+        b.s.add_journal_note(target.as_target(), "Mat slipped a bit", NoteBy::Agent)
+            .unwrap();
+    assert_eq!(
+        b.s.cut_log().loose_notes.get(&entry_id),
+        Some(&vec![n.clone()])
+    );
+    b.s.jobs.start(second, Origin::User, false).unwrap();
+    b.wait_done(second);
+    assert_eq!(target_of(b.s.note_target()), Err(entry_id.clone()));
+    let log = b.s.cut_log();
+    assert_eq!(log.get(&entry_id).unwrap().notes, vec![n]);
+    assert!(log.loose_notes.is_empty());
+    // A Job target looked up before the job ended still takes a note: it
+    // goes to the job's entry.
+    b.s.add_journal_note(target.as_target(), "Looked up earlier", NoteBy::You)
+        .unwrap();
+    assert_eq!(b.s.cut_log().get(&entry_id).unwrap().notes.len(), 2);
+}
+
+#[test]
+fn note_entry_finds_a_started_job_by_its_entry_id() {
+    let mut b = bench();
+    b.add_step("Draw", Tool::Blade);
+    let id = b.submit("Bench", "two");
+    b.wait_waiting(id);
+    let entry_id = b.s.jobs.get(id).unwrap().entry_id;
+    assert!(
+        matches!(b.s.note_entry(&entry_id), Ok(None)),
+        "not started yet"
+    );
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_check(id, 1);
+    match b.s.note_entry(&entry_id) {
+        Ok(Some(OwnedNoteTarget::Job { job, entry_id: e })) => {
+            assert_eq!((job, e.as_str()), (id, entry_id.as_str()))
+        }
+        other => panic!("{other:?}"),
+    }
+    // A running job takes 100 notes too, counted from the loose notes.
+    for i in 0..MAX_NOTES_PER_JOB {
+        let t = b.s.note_entry(&entry_id).unwrap().unwrap();
+        b.s.add_journal_note(t.as_target(), &format!("note {i}"), NoteBy::Agent)
+            .unwrap();
+    }
+    let t = b.s.note_entry(&entry_id).unwrap().unwrap();
+    assert_eq!(
+        b.s.add_journal_note(t.as_target(), "one more", NoteBy::Agent)
+            .err()
+            .as_deref(),
+        Some("This job has 100 notes already. That is the most one job takes.")
+    );
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_done(id);
+    match b.s.note_entry(&entry_id) {
+        Ok(Some(OwnedNoteTarget::Entry(e))) => assert_eq!(e.notes.len(), 100),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_paused_job_and_one_waiting_to_resume_count_as_started() {
+    let b = bench();
+    b.fake.gate("Bench");
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_state(id, "running", |s| matches!(s, JobState::Running { .. }));
+    let entry_id = b.s.jobs.get(id).unwrap().entry_id;
+    assert_eq!(target_of(b.s.note_target()), Ok((id, entry_id.clone())));
+    b.s.jobs.pause(id);
+    assert!(matches!(b.state(id), JobState::Paused { .. }));
+    assert_eq!(target_of(b.s.note_target()), Ok((id, entry_id.clone())));
+    assert!(matches!(
+        b.s.note_entry(&entry_id),
+        Ok(Some(OwnedNoteTarget::Job { .. }))
+    ));
+    b.fake.release("Bench", 1);
+    b.s.jobs.resume(id);
+    let check = b.wait_waiting(id);
+    assert_eq!(check.reason, CheckReason::Resume);
+    assert_eq!(target_of(b.s.note_target()), Ok((id, entry_id.clone())));
+    assert!(matches!(
+        b.s.note_entry(&entry_id),
+        Ok(Some(OwnedNoteTarget::Job { .. }))
+    ));
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.fake.release("Bench", 1);
+    b.wait_done(id);
+}
+
+#[test]
+fn with_jobs_but_none_to_note_the_newest_logged_job_takes_it() {
+    let mut b = bench();
+    // A job that ran, whose entry was then removed from the journal.
+    let ran = b.submit("File Output", "ran");
+    b.wait_done(ran);
+    let ran_entry = b.s.jobs.get(ran).unwrap().cut_log_entry.unwrap();
+    let mut other = b.log().get(&ran_entry).unwrap().clone();
+    other.id = "other".into();
+    other.date = "2026-01-01T10:00:00Z".into();
+    cutlog::append(b.config.path(), &other).unwrap();
+    b.s.remove_cut_entries(std::slice::from_ref(&ran_entry))
+        .unwrap();
+    // A job at its first start check, and one cancelled in the queue.
+    let waiting = b.submit("Bench", "waiting");
+    b.wait_waiting(waiting);
+    let cancelled = b.submit("Bench", "cancelled");
+    b.s.jobs.cancel(cancelled);
+    b.wait_state(cancelled, "cancelled", |s| *s == JobState::Cancelled);
+    assert_eq!(target_of(b.s.note_target()), Err("other".to_string()));
+    b.s.jobs.cancel(waiting);
+}
+
+#[test]
+fn a_note_on_a_running_job_shows_once_it_ends() {
+    let mut b = bench();
+    b.add_step("Draw", Tool::Blade);
+    let id = b.submit("Bench", "two");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_check(id, 1);
+    let view = b.s.jobs.get(id).unwrap();
+    let v =
+        b.s.execute(
+            "journal.note",
+            json!({ "text": "The mat slipped" }),
+            Origin::Agent,
+        )
+        .unwrap();
+    assert_eq!(v["entry_id"], view.entry_id.as_str());
+    assert_eq!(v["job_id"], json!(id));
+    // Not known before the job logs its entry.
+    assert_eq!(v["document"], serde_json::Value::Null);
+    assert_eq!(v["by"], "agent");
+    // With its entry id too.
+    b.s.execute(
+        "journal.note",
+        json!({ "entry_id": view.entry_id, "text": "Second" }),
+        Origin::Agent,
+    )
+    .unwrap();
+    assert!(b.s.cut_log().get(&view.entry_id).is_none());
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_done(id);
+    let log = b.s.cut_log();
+    let notes = &log.get(&view.entry_id).unwrap().notes;
+    assert_eq!(notes[0].text, "The mat slipped");
+    assert_eq!(notes[1].text, "Second");
+    assert_eq!(notes[0].by, NoteBy::Agent);
 }

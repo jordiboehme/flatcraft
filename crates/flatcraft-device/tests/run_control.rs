@@ -124,7 +124,7 @@ fn a_long_single_path_stops_after_the_first_slice() {
         bytes: b"M0,0\x03D0,100\x03H\x03".to_vec(),
         listing: vec![],
         collapsed: vec![],
-        dialect: GpglDialect::Cameo12,
+        language: JobLanguage::Gpgl(GpglDialect::Cameo12),
     })
     .unwrap();
     let e = TestTransport::new(60.0, Box::new(clock.clone()))
@@ -141,7 +141,7 @@ fn raw(bytes: &[u8]) -> CheckedJob {
         bytes: bytes.to_vec(),
         listing: vec![],
         collapsed: vec![],
-        dialect: GpglDialect::Cameo12,
+        language: JobLanguage::Gpgl(GpglDialect::Cameo12),
     })
     .unwrap()
 }

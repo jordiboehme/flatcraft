@@ -29,12 +29,12 @@
 //! `TJ3`. `FY1` (an AutoBlade reset there) and the Cameo12 forms are not on it.
 //!
 //! [`check_safe`] also requires the raw bytes to end with exactly `H` + ETX. A
-//! [`CheckedJob`] is a job that passed it; transports take only that.
+//! [`CheckedJob`](crate::job::CheckedJob) is a job that passed the safety check of its
+//! language (this one for GPGL); transports take only that.
 //! [`check_safe_fragment`] uses the same allowlist without that rule.
 
 use super::command::{ACCELERATIONS, FC_RANGE, MAT_CODES, force_range, speed_range};
 use super::decode::{render_raw, tb_code};
-use super::emit::EmittedJob;
 use crate::profile::GpglDialect;
 
 const ESC: u8 = 0x1b;
@@ -52,6 +52,14 @@ pub enum SafetyError {
     Unrecognised { offset: usize, bytes: String },
     #[error("the job does not end with the home command H")]
     NotTerminated,
+    /// The HPGL check (`hpgl::check_safe`) found a token of hpgl.md section 4.
+    #[error(
+        "forbidden HPGL command '{command}': FlatCraft never writes force, blade offset, relative moves or device control into an HPGL file"
+    )]
+    ForbiddenHpgl { command: String },
+    /// The HPGL check found a clean prefix of a job without its end.
+    #[error("the HPGL job does not end with PU0,0; and its padding")]
+    HpglNotTerminated,
 }
 
 /// One allowlisted token, borrowed from the input.
@@ -237,41 +245,6 @@ pub fn check_safe_for(bytes: &[u8], dialect: GpglDialect) -> Result<(), SafetyEr
     Ok(())
 }
 
-/// A job that passed [`check_safe`]. [`CheckedJob::check`] is the only way
-/// to build one, and [`crate::transport::Transport::send_job`] takes only
-/// this type, so no transport can skip the safety check.
-///
-/// ```compile_fail
-/// use flatcraft_device::gpgl::{CheckedJob, EmittedJob};
-/// use flatcraft_device::GpglDialect;
-/// let job = EmittedJob { bytes: b"FB1\x03H\x03".to_vec(), listing: vec![], collapsed: vec![], dialect: GpglDialect::Cameo12 };
-/// let _ = CheckedJob(job);
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CheckedJob(EmittedJob);
-
-impl CheckedJob {
-    /// Runs [`check_safe_for`] on the job's bytes with the job's dialect.
-    pub fn check(job: EmittedJob) -> Result<Self, SafetyError> {
-        check_safe_for(&job.bytes, job.dialect)?;
-        Ok(Self(job))
-    }
-
-    /// The dialect the job was checked for.
-    pub fn dialect(&self) -> GpglDialect {
-        self.0.dialect
-    }
-}
-
-/// Read access only: the bytes cannot change after the check.
-impl std::ops::Deref for CheckedJob {
-    type Target = EmittedJob;
-
-    fn deref(&self) -> &EmittedJob {
-        &self.0
-    }
-}
-
 /// Like [`check_safe`] but without the `H` rule, for short sequences such as a status query.
 /// It uses the Cameo12 list.
 pub fn check_safe_fragment(bytes: &[u8]) -> Result<(), SafetyError> {
@@ -281,6 +254,7 @@ pub fn check_safe_fragment(bytes: &[u8]) -> Result<(), SafetyError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::ci_config;
     use proptest::prelude::*;
 
     fn encode(tokens: &[Token<'_>]) -> Vec<u8> {
@@ -666,22 +640,6 @@ mod tests {
         }
         prop_assert_eq!(tokens.last(), Some(&Token::Command(&b"H"[..])));
         Ok(())
-    }
-
-    /// The seed of every property run in CI, as `CI_SEED` in
-    /// flatcraft-path's `tests/support/shapes.rs`: CI draws the same cases on
-    /// every run and every OS, so a red run is real and repeats. A failure
-    /// still writes its `cc` line to the `proptest-regressions` file, which
-    /// replays first.
-    const CI_SEED: u64 = 0x5eed_f1a7_c4af_7016;
-
-    /// The proptest settings of a CI property run of `cases` cases.
-    fn ci_config(cases: u32) -> proptest::test_runner::Config {
-        proptest::test_runner::Config {
-            cases,
-            rng_seed: proptest::test_runner::RngSeed::Fixed(CI_SEED),
-            ..proptest::test_runner::Config::default()
-        }
     }
 
     proptest! {

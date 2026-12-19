@@ -10,12 +10,16 @@ use flatcraft_core::document::{CutStrategy, Tool, WeedLines};
 use flatcraft_core::numexpr::{Field, Kind};
 use serde_json::{Value, json};
 
+use flatcraft_device::PlotterProfile;
 use flatcraft_engine::materials::{CutValues, set_by_hand, step_depth};
-use flatcraft_materials::ValueSource;
 use flatcraft_materials::setting::{Setting as YourSetting, SettingState};
 use flatcraft_materials::suggest::{Suggestion, lower_standard_higher};
+use flatcraft_materials::{MaterialProfile, ValueSource};
 
 use super::super::calc::{self, Number};
+use super::super::cut_bar::{
+    CutValue, dimmed_text, hpgl_card, hpgl_reason, hpgl_shown, written_with,
+};
 use super::super::icons::Icon;
 use super::super::prepare::{Eleven, Override, PrepareState, Snapshot};
 use super::super::rails::Dot;
@@ -493,13 +497,20 @@ fn values(
     let summary = match (&snap.material, &snap.material_default) {
         (Some(m), Some(base)) => {
             let step = snap.step();
-            let changed = step.speed.is_some_and(|v| v != m.speed)
-                || step.force.is_some_and(|v| v != m.force)
+            // On an HPGL machine speed and force read what the file holds.
+            let held = |v: CutValue| {
+                let p = written_with(snap)?;
+                hpgl_reason(p, v).map(|_| hpgl_shown(p, v))
+            };
+            let speed = held(CutValue::Speed);
+            let force = held(CutValue::Force);
+            let changed = (speed.is_none() && step.speed.is_some_and(|v| v != m.speed))
+                || (force.is_none() && step.force.is_some_and(|v| v != m.force))
                 || step.passes.is_some_and(|v| v != base.passes);
             let mut s = format!(
                 "Speed {} · Force {} · {}",
-                step.speed.unwrap_or(m.speed),
-                step.force.unwrap_or(m.force),
+                speed.unwrap_or_else(|| step.speed.unwrap_or(m.speed).to_string()),
+                force.unwrap_or_else(|| step.force.unwrap_or(m.force).to_string()),
                 passes_word(step.passes.unwrap_or(m.passes))
             );
             if changed {
@@ -566,7 +577,24 @@ fn values(
                     [plotter.passes_range[0].max(1), plotter.passes_range[1]],
                 ),
             ];
+            // Speed and force say what the file holds: the preset it is
+            // written with, which a File Output machine's Format decides.
+            let written = written_with(snap).unwrap_or(plotter);
             for (which, label, set, base, range) in rows {
+                // An HPGL machine: speed and force stay, dimmed, show what
+                // the file holds and say that the cutter's panel sets them.
+                let hpgl = match which {
+                    Override::Speed => Some(CutValue::Speed),
+                    Override::Force => Some(CutValue::Force),
+                    Override::Passes => None,
+                }
+                .and_then(|v| Some((hpgl_reason(written, v)?, hpgl_shown(written, v))));
+                if let Some((why, shown)) = hpgl {
+                    blocks::row_dimmed(ui, label, hpgl_card(written), Some(&why), None, |ui| {
+                        dimmed_text(ui, label, &shown)
+                    });
+                    continue;
+                }
                 // Unset, the field shows what the step cuts with: for
                 // passes that is its own pool's value.
                 let value = match (set, which) {
@@ -1262,24 +1290,54 @@ fn preset_notes(
     true
 }
 
+/// How to change Steady feed of a built-in material.
+pub const STEADY_COPY_TO_CHANGE: &str = "Make your own copy of this material to change it.";
+
+/// How to change Steady feed of your own material.
+pub const STEADY_EDIT_TO_CHANGE: &str = "Change it with Edit in the Materials window.";
+
+/// The Steady feed row of the job settings, read-only: (value, card).
+/// "On" only when the material has it and the plotter the job cuts with
+/// may be asked for it ([`flatcraft_engine::materials::steady_feed_why`];
+/// no plotter gives no reason), as the job's `cut_settings` decide. The
+/// card says where it comes from and how to change it (`built_in`: make
+/// a copy), and why the plotter leaves it off.
+pub fn steady_feed_row(
+    m: &MaterialProfile,
+    built_in: bool,
+    plotter: Option<&PlotterProfile>,
+) -> (String, String) {
+    let why = plotter.and_then(flatcraft_engine::materials::steady_feed_why);
+    let on = m.track_enhancing && why.is_none();
+    let mut card = format!(
+        "{} It comes from the material {}. {}",
+        Setting::TrackEnhancing.card(),
+        m.name,
+        if built_in {
+            STEADY_COPY_TO_CHANGE
+        } else {
+            STEADY_EDIT_TO_CHANGE
+        }
+    );
+    if let Some(why) = why.filter(|_| m.track_enhancing) {
+        card.push(' ');
+        card.push_str(why);
+    }
+    (if on { "On" } else { "Off" }.to_string(), card)
+}
+
+/// `m` is a built-in material: not one of the person's own in the picker.
+fn built_in(snap: &Snapshot, m: &MaterialProfile) -> bool {
+    snap.material_cards
+        .iter()
+        .find(|c| c.id == m.id)
+        .is_none_or(|c| c.system)
+}
+
 /// Advanced: the blade depth, the overcut and track enhancing of the
 /// material. They show here; they come from the material database.
 fn advanced(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
-    let summary = match &snap.material {
-        Some(m) => {
-            let mut parts = Vec::new();
-            if let Some(d) = m.blade_depth {
-                parts.push(format!("blade {d}"));
-            }
-            parts.push(format!("overcut {} mm", m.overcut_mm));
-            parts.push(format!(
-                "track {}",
-                if m.track_enhancing { "on" } else { "off" }
-            ));
-            parts.join(" · ")
-        }
-        None => "no material".into(),
-    };
+    let summary = advanced_summary(snap);
     blocks::section(
         ui,
         ADVANCED,
@@ -1290,6 +1348,24 @@ fn advanced(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>)
         |ui| advanced_rows(ui, snap, t, actions),
         None,
     );
+}
+
+/// The one-line summary of the Advanced section: blade depth, overcut
+/// and Steady feed as the job does it ([`steady_feed_row`]).
+pub fn advanced_summary(snap: &Snapshot) -> String {
+    match &snap.material {
+        Some(m) => {
+            let mut parts = Vec::new();
+            if let Some(d) = m.blade_depth {
+                parts.push(format!("blade {d}"));
+            }
+            parts.push(format!("overcut {} mm", m.overcut_mm));
+            let (track, _) = steady_feed_row(m, built_in(snap, m), snap.cut_plotter.as_ref());
+            parts.push(format!("track {}", track.to_lowercase()));
+            parts.join(" · ")
+        }
+        None => "no material".into(),
+    }
 }
 
 /// The rows of the Advanced section: the material's blade depth,
@@ -1326,11 +1402,12 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
         &format!("{} {from}", Setting::Overcut.card()),
         &format!("{} mm", m.overcut_mm),
     );
+    let (steady, steady_card) = steady_feed_row(m, built_in(snap, m), snap.cut_plotter.as_ref());
     blocks::value_row(
         ui,
         super::super::profiles_window::STEADY_FEED,
-        &format!("{} {from}", Setting::TrackEnhancing.card()),
-        if m.track_enhancing { "On" } else { "Off" },
+        &steady_card,
+        &steady,
     );
     blocks::value_row(
         ui,

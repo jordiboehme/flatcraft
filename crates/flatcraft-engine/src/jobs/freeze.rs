@@ -12,8 +12,9 @@ use flatcraft_device::{PlotterProfile, Protocol, TransportError, TransportSpec};
 use flatcraft_path::Toolpath;
 use flatcraft_sim::{TimeModel, estimate_seconds};
 
-use super::state::{FrozenJob, FrozenStep, Payload, Setup, SimPlay, ToolLine};
+use super::state::{DocAtClick, FrozenJob, FrozenStep, Payload, Setup, SimPlay, ToolLine};
 use crate::commands::{effective_media, profile_error};
+use crate::cutgeom::Knife;
 use crate::export::{ExportLayer, collect, layer_colour, layer_name, write_layers};
 use crate::job::{self, JobInput, JobResult};
 use crate::machines::{Machine, SaveTo};
@@ -33,6 +34,20 @@ pub fn snapshot_of(s: &Session, doc_id: u64) -> Result<Session, CommandError> {
     Ok(s.scratch_of(index))
 }
 
+/// Whether `step` of `doc` holds something to cut: an object that is no
+/// bridge and is cut (not hidden, skipped or greyed; `left` from
+/// [`crate::offset::links::left_out`]). A job of several steps runs only
+/// such steps.
+pub(crate) fn holds_a_cut(
+    doc: &Document,
+    left: &crate::offset::links::LeftOut,
+    step: &Step,
+) -> bool {
+    doc.objects
+        .iter()
+        .any(|o| o.step == step.id && o.bridge.is_none() && crate::offset::links::is_cut(o, left))
+}
+
 /// The open document `doc_id` of `s` frozen as a job for `machine`: one
 /// [`FrozenStep`] per step of its job settings that holds an object that
 /// is cut, in cut order, each planned and checked on its own from the objects of
@@ -43,8 +58,11 @@ pub fn snapshot_of(s: &Session, doc_id: u64) -> Result<Session, CommandError> {
 /// in `s` (one step, same input); otherwise the job is planned here, so
 /// call it on a snapshot ([`snapshot_of`]) off the session lock.
 ///
-/// With `only`, a one-off send of those objects (Cut selected only): the
-/// document is narrowed by [`job::restrict`], `planned` is ignored and the
+/// With `only`, a one-off send of those objects (Cut selected only) and
+/// the knife it was checked with at the click ([`super::send::click`]):
+/// the document is narrowed by [`job::restrict`] with that knife, which
+/// the mirror flip uses too (a whole job uses the knife of the preset the
+/// machine cuts with), `planned` is ignored and the
 /// input gets no seed of the document's cut geometry, so covering in
 /// Visible outline and group welding are worked out for the selection
 /// alone. Only the steps that hold a selected object that is cut run,
@@ -61,13 +79,20 @@ pub fn freeze(
     doc_id: u64,
     machine: &Machine,
     planned: Option<Planned>,
-    only: Option<&BTreeSet<ObjectId>>,
+    only: Option<(&BTreeSet<ObjectId>, Knife)>,
 ) -> Result<FrozenJob, CommandError> {
     let st = &s.docs[s.doc_index(doc_id)?];
     let profile = s
         .profiles
         .plotter(&machine.profile_id)
         .map_err(profile_error)?;
+    // The knife of the preset the machine cuts with; a one-off send's is
+    // the one it was narrowed with at the click.
+    let knife = only.map_or_else(
+        || crate::commands::knife_of_plotter(&profile),
+        |(_, knife)| knife,
+    );
+    let only = only.map(|(ids, _)| ids);
     let mut doc = st.document.clone();
     doc.job.plotter_id = profile.id.clone();
     let (media, _) = effective_media(&profile, &doc.job)?;
@@ -82,20 +107,11 @@ pub fn freeze(
     let flip = if export {
         None
     } else {
-        crate::mirror::cut_flip(
-            &doc,
-            &facts,
-            crate::commands::knife_for(&s.profiles, &profile.id),
-        )
+        crate::mirror::cut_flip(&doc, &facts, knife)
     };
 
     let tests_alone = match only {
-        Some(ids) => job::restrict(
-            &mut doc,
-            ids,
-            crate::commands::knife_for(&s.profiles, &profile.id),
-            st.cached_cut_geometry(),
-        )?,
+        Some(ids) => job::restrict(&mut doc, ids, knife, st.cached_cut_geometry())?,
         None => Vec::new(),
     };
     // The document's cut geometry and the Cut panel's plan are of the
@@ -116,16 +132,11 @@ pub fn freeze(
     let mut left_out = Vec::new();
     let run: Vec<Step> = if several {
         let left = crate::offset::links::left_out(&doc);
-        let holds = |step: &Step| {
-            doc.objects.iter().any(|o| {
-                o.step == step.id && o.bridge.is_none() && crate::offset::links::is_cut(o, &left)
-            })
-        };
         let run: Vec<Step> = doc
             .job
             .steps
             .iter()
-            .filter(|st| holds(st))
+            .filter(|st| holds_a_cut(&doc, &left, st))
             .cloned()
             .collect();
         if run.is_empty() {
@@ -139,7 +150,7 @@ pub fn freeze(
                     .job
                     .steps
                     .iter()
-                    .filter(|st| !holds(st))
+                    .filter(|st| !holds_a_cut(&doc, &left, st))
                     .map(|st| st.name.clone())
                     .collect();
             }
@@ -258,7 +269,8 @@ pub fn freeze(
                 // first step carries it (filled in below).
                 (Payload::Export(Vec::new()), summary, 0.0)
             }
-            Protocol::Gpgl { .. } => {
+            // Both plotter languages: `job::emit_plan` picks the emitter.
+            Protocol::Gpgl { .. } | Protocol::Hpgl { .. } => {
                 let planned = planned.take();
                 let result: Arc<JobResult> = if profile.transport == TransportSpec::Simulator {
                     // Simulated now, off the session lock, so the window
@@ -305,7 +317,7 @@ pub fn freeze(
                     if profile.transport == TransportSpec::Simulator {
                         Payload::Simulate(Arc::clone(&result))
                     } else {
-                        Payload::Gpgl(CheckedJob::check(result.job.clone()).map_err(|e| {
+                        Payload::Commands(CheckedJob::check(result.job.clone()).map_err(|e| {
                             CommandError::Failed(TransportError::Unsafe(e).to_string())
                         })?)
                     };
@@ -389,6 +401,7 @@ pub fn freeze(
             crate::mirror::mirrored_twice(&doc, &facts).len()
         },
         blade_cut_m: crate::machines::blade_cut_m(&s.cut_log(), machine),
+        at_click: Some(at_click(st)),
     })
 }
 
@@ -655,7 +668,7 @@ pub fn freeze_built(
     let payload = if profile.transport == TransportSpec::Simulator {
         Payload::Simulate(Arc::clone(&result))
     } else {
-        Payload::Gpgl(
+        Payload::Commands(
             CheckedJob::check(result.job.clone())
                 .map_err(|e| CommandError::Failed(TransportError::Unsafe(e).to_string()))?,
         )
@@ -720,7 +733,17 @@ pub fn freeze_built(
         left_out: Vec::new(),
         mirrored_twice: 0,
         blade_cut_m: crate::machines::blade_cut_m(&s.cut_log(), machine),
+        at_click: Some(at_click(st)),
     })
+}
+
+/// The document `st` (a twin taken at the click) as it was at the click.
+fn at_click(st: &crate::session::DocState) -> DocAtClick {
+    DocAtClick {
+        doc_id: st.id(),
+        revision: st.revision(),
+        dirty: st.dirty,
+    }
 }
 
 /// The estimated time of `result` in seconds, as the Simulator says it.

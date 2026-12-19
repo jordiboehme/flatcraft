@@ -27,6 +27,46 @@ use flatcraft_engine::machines::MachineId;
 pub const UNTESTED: &str = "Untested";
 /// The card of [`UNTESTED`].
 pub const UNTESTED_CARD: &str = "Nobody has cut with this model in FlatCraft yet. It speaks the same language as the models we know, so it should work. Try a test cut first, and tell us how it went.";
+/// The card of [`UNTESTED`] for an HPGL cutter on USB, which never
+/// answers back.
+pub const UNTESTED_HPGL_CARD: &str = "Nobody has cut with this model in FlatCraft yet. FlatCraft talks to it from the maker's own sample files and other people's notes, so it should work, but it never answers back. Start small: cut a 100 mm line and measure it. Then tell us on GitHub how long it was and whether the design came out turned or mirrored. Speed and force come from the cutter's panel.";
+
+/// The card of [`UNTESTED`] for a model: [`UNTESTED_HPGL_CARD`] for a
+/// send-only cutter (HPGL over USB), else [`UNTESTED_CARD`].
+pub fn untested_card(send_only: bool) -> &'static str {
+    if send_only {
+        UNTESTED_HPGL_CARD
+    } else {
+        UNTESTED_CARD
+    }
+}
+
+/// The name of a cutter found on a USB id that several models share: its
+/// id, then the maker and product strings it gave, when it gave any.
+pub fn usb_printer_label(f: &Found) -> String {
+    let mut label = format!("USB cutter {:04x}:{:04x}", f.vid, f.pid);
+    let strings: Vec<&str> = [&f.strings.manufacturer, &f.strings.product]
+        .into_iter()
+        .filter_map(|s| s.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !strings.is_empty() {
+        label = format!("{label} ({})", strings.join(" "));
+    }
+    label
+}
+
+/// The caption over the models of a shared USB id in Add machine.
+pub const PICK_MODEL: &str = "Which cutter is this?";
+/// The card of [`PICK_MODEL`].
+pub const PICK_MODEL_CARD: &str = "Several cutter brands use this USB id, so FlatCraft cannot tell them apart. Pick the model printed on your cutter. A Jinka XL Pro shows up here only when its panel's USB mode is Printer (SETUP menu). Speed and force stay on the cutter's panel.";
+/// What [`PICK_MODEL_CARD`] adds for a board that calls itself
+/// "CH554_CDC".
+pub const CH554_LATER: &str = "This board (CH554_CDC) needs a USB setup that FlatCraft learns in a later version. Pick a model only if you want to try.";
+/// What the card of the Skycut model adds in Add machine.
+pub const SKYCUT_WIDER: &str =
+    "A Skycut C24 or D24 cuts wider than this preset: make your own copy and widen the roll.";
 /// Why a Silhouette plotter of a model FlatCraft does not know cannot be
 /// added.
 pub const UNKNOWN_WHY: &str =
@@ -89,8 +129,7 @@ pub const SEVERAL_CARD: &str = "More than one plotter of this model is plugged i
 pub const NO_PLOTTER_FOUND: &str = "No plotter found";
 /// The card of [`NO_PLOTTER_FOUND`], under what to do
 /// ([`not_connected_here`]).
-pub const NO_PLOTTER_DESC: &str =
-    "The plotters that are plugged in and switched on show up here, so you can add one.";
+pub const NO_PLOTTER_DESC: &str = "The plotters that are plugged in and switched on show up here, so you can add one. A Jinka XL Pro shows up only when its panel's USB mode is set to Printer.";
 
 /// What to do when FlatCraft sees no plotter on USB. On Linux it adds the
 /// udev rule that lets a signed-in person use the plotter.
@@ -100,7 +139,8 @@ pub fn not_connected_card(linux: bool) -> String {
     );
     if linux {
         text.push_str(&format!(
-            " On Linux, a plotter that is plugged in can still be out of reach until a udev rule lets you use it. Put these lines into /etc/udev/rules.d/70-silhouette.rules:\n{}\nThen run \"sudo udevadm control --reload-rules\". Then plug the plotter in again.",
+            " On Linux, a plotter that is plugged in can still be out of reach until a udev rule lets you use it. Put these lines into {}:\n{}\nThen run \"sudo udevadm control --reload-rules\". Then plug the plotter in again.",
+            flatcraft_device::link::UDEV_RULES_FILE,
             flatcraft_device::link::udev_rule()
         ));
     }
@@ -114,13 +154,16 @@ pub fn not_connected_here() -> String {
 
 /// The card of a plotter that is connected.
 pub const CONNECTED_CARD: &str = "The plotter is plugged in and switched on, and FlatCraft sees it on USB. A job sent now goes down the cable.";
+/// The card of a plotter that is connected and carries a mark (a switch
+/// off and on, or Eject): the next job waits for it.
+pub const CONNECTED_MARKED_CARD: &str = "The plotter is plugged in and switched on, and FlatCraft sees it on USB. Before the next job goes down the cable, do what the line below asks.";
 
 /// The button that clears the reset mark of a plotter. Only the person's
 /// click clears a mark: FlatCraft cannot tell a switch off and on from a
 /// re-plug of the cable.
 pub const RESET_BUTTON: &str = "I turned it off and on again";
 /// The card of [`RESET_BUTTON`], with a nod to the help desk classic.
-pub const RESET_HINT: &str = "Have you tried turning it off and on again? The oldest trick of every IT help desk is the right one here. A stopped or broken job can leave part of itself in the plotter. Switching the plotter off empties it, so the next job starts clean. Click this once you have switched the plotter off and on. Pulling the cable out and in is not enough: the plotter keeps its own power. FlatCraft cannot tell the two apart, so it asks you.";
+pub const RESET_HINT: &str = "Have you tried turning it off and on again? The oldest trick of every IT help desk is the right one here. A write that broke off can leave half a command in the plotter. Switching the plotter off empties it, so the next job starts clean. Click this once you have switched the plotter off and on. Pulling the cable out and in is not enough: the plotter keeps its own power. FlatCraft cannot tell the two apart, so it asks you.";
 /// A click on [`RESET_BUTTON`] from a frame drawn before a job of the
 /// machine started: the job holds the plotter, nothing is reset.
 pub const RESET_BUSY: &str =
@@ -140,7 +183,28 @@ pub const BACK_AGAIN: &str =
     "FlatCraft saw the plotter go away and come back. If you switched it off and on, say so below.";
 
 /// The line the Stop question adds for a plotter over USB.
-pub const STOP_PLOTTER: &str = "The plotter may still cut for a moment.";
+pub const STOP_PLOTTER: &str = "The plotter cuts on until its buffer is empty, maybe the whole job. Only its touchscreen or its power switch stops the knife.";
+
+/// The line of a machine with an Eject mark: a job was cancelled or
+/// stopped before its end, so the head is not at home.
+pub const EJECT_TEXT: &str =
+    "Press Eject on the plotter, then load the mat again. Or switch it off and on.";
+/// The button that clears the Eject mark of a plotter. Only the person's
+/// click clears it.
+pub const EJECT_BUTTON: &str = "I pressed Eject";
+/// The card of [`EJECT_BUTTON`].
+pub const EJECT_HINT: &str = "The last job was cancelled or stopped before its end, so the head stopped where the job ended, not at home. Eject on the plotter sends the head home and lets the mat out. Load the mat again, then click this. Switching the plotter off and on works too. Back to the start, like Marty McFly in 1985.";
+/// The line of a machine with the Eject mark "end not seen".
+pub const END_NOT_SEEN_TEXT: &str =
+    "FlatCraft did not see the end of the last job here. Is it done?";
+/// The button that clears the Eject mark "end not seen".
+pub const END_SEEN_BUTTON: &str = "It is done";
+/// The card of [`END_SEEN_BUTTON`].
+pub const END_SEEN_HINT: &str = "Click this once the plotter has stopped and you did not cancel the job on it. FlatCraft could not ask the plotter whether it finished, so it asks you. If you cancelled the job on the plotter, press Eject on the plotter first and load the mat again.";
+/// A click on [`EJECT_BUTTON`] or [`END_SEEN_BUTTON`] that could not be
+/// stored.
+pub const EJECT_NOT_STORED: &str =
+    "FlatCraft could not store that, so it still asks before the next job";
 
 /// Every text of this module and of the USB parts of the window, for the
 /// tests of the wording.
@@ -148,6 +212,32 @@ pub fn texts() -> Vec<String> {
     vec![
         UNTESTED.into(),
         UNTESTED_CARD.into(),
+        UNTESTED_HPGL_CARD.into(),
+        usb_printer_label(&Found {
+            strings: flatcraft_device::link::UsbStrings {
+                manufacturer: Some("XILI".into()),
+                product: Some("STM32 USB DEVICE".into()),
+            },
+            vid: 0x0483,
+            pid: 0x5750,
+            serial: None,
+            port: String::new(),
+        }),
+        PICK_MODEL.into(),
+        PICK_MODEL_CARD.into(),
+        CH554_LATER.into(),
+        SKYCUT_WIDER.into(),
+        NO_PLOTTER_DESC.into(),
+        super::cut_bar::HPGL_USB_CARD.into(),
+        super::cut_bar::USB_NO_FORCE.into(),
+        super::cut_bar::USB_NO_SPEED.into(),
+        super::cut_bar::USB_NO_SPEED_YET.into(),
+        super::cut_bar::usb_speed_sent(20),
+        super::inspector::pattern::LADDER_HPGL_USB_LINE.into(),
+        super::profiles_window::HPGL_FILE_ONLY.into(),
+        super::profiles_window::SPEED_UNKNOWN.into(),
+        flatcraft_device::store::HPGL_USB_IDS_ONLY.into(),
+        super::profiles_window::HPGL_USB_IDS_FIXED.into(),
         UNKNOWN_WHY.into(),
         unknown_model(0x0b4d, 0x1234),
         unknown_report(0x0b4d, 0x1234),
@@ -173,6 +263,38 @@ pub fn texts() -> Vec<String> {
         SENDING_ELSEWHERE_CARD.into(),
         BACK_AGAIN.into(),
         STOP_PLOTTER.into(),
+        CONNECTED_MARKED_CARD.into(),
+        EJECT_TEXT.into(),
+        EJECT_BUTTON.into(),
+        EJECT_HINT.into(),
+        END_NOT_SEEN_TEXT.into(),
+        END_SEEN_BUTTON.into(),
+        END_SEEN_HINT.into(),
+        EJECT_NOT_STORED.into(),
+        super::machines_panel::SENT_ALL.into(),
+        super::machines_panel::sent_line(0.45),
+        super::machines_panel::SOON.into(),
+        super::machines_panel::cut_left(30.0),
+        super::machines_panel::cut_left(200.0),
+        super::machines_panel::cut_left(7.0 * 3600.0),
+        super::machines_panel::cut_left(28_200.0),
+        super::machines_panel::PAUSED_ON_PLOTTER.into(),
+        super::machines_panel::WATCH_CARD.into(),
+        super::machines_panel::STOP_USB_HINT.into(),
+        super::jobs_window::CANCELLED_AT_PLOTTER.into(),
+        super::jobs_window::cancelled_card(0),
+        super::jobs_window::cancelled_card(1),
+        super::jobs_window::cancelled_card(3),
+        super::QUIT_WATCH_LINE.into(),
+        super::QUIT_WATCH_HINT.into(),
+        super::quit_watch_jobs_line(2),
+        super::QUIT_STOPPING_WATCH.into(),
+        super::machines_panel::SENT_STEP_ALL.into(),
+        super::machines_panel::sent_of_step(0, 2, 1.0),
+        flatcraft_engine::cutlog::CANCELLED_NOT_RATED.into(),
+        flatcraft_engine::jobs::check::END_NOT_SEEN.into(),
+        flatcraft_engine::jobs::check::EJECT_FIRST.into(),
+        flatcraft_engine::jobs::check::READY_HEAD_LEFT_PLAIN.into(),
         super::machines_panel::PAUSE_HINT.into(),
         super::machines_panel::connected(None),
         super::machines_panel::connected(Some("2 days ago")),
@@ -185,6 +307,7 @@ pub fn texts() -> Vec<String> {
         flatcraft_engine::jobs::usb::NEEDS_RESET.into(),
         flatcraft_engine::jobs::usb::SENDING_ELSEWHERE.into(),
         flatcraft_engine::jobs::check::READY_HEAD_LEFT.into(),
+        flatcraft_engine::jobs::check::READY_AT_ORIGIN.into(),
         flatcraft_engine::jobs::check::STAY_ON.into(),
         flatcraft_engine::jobs::usb::NOT_CONNECTED.into(),
         flatcraft_engine::jobs::usb::SEVERAL.into(),
@@ -226,14 +349,15 @@ pub struct DevicePoll {
     pub(crate) soon: bool,
     /// Manage machines was open at the last frame.
     manage_open: bool,
-    /// The machines with a reset mark whose job is being sent now
-    /// (`JobRunner::sending_on`): the mark is the job's own, so no view
-    /// says they need a reset (`machines_panel::shows_reset`).
+    /// The machines with a mark (reset or Eject) whose job is being sent
+    /// now (`JobRunner::sending_on`): the mark is the job's own, so no
+    /// view shows it (`machines_panel::shown_mark`).
     pub sending: HashSet<MachineId>,
-    /// The machines with a reset mark whose job another FlatCraft process
-    /// (a second window, or the server an agent runs) is sending now: it
-    /// holds their sending lock (`flatcraft_engine::locks`). The mark is
-    /// that job's own, so no view offers a reset for them.
+    /// The machines with a mark (reset or Eject) whose job another
+    /// FlatCraft process (a second window, or the server an agent runs)
+    /// is sending now: it holds their sending lock
+    /// (`flatcraft_engine::locks`). The mark is that job's own, so no view
+    /// offers to clear it.
     pub elsewhere: HashSet<MachineId>,
     /// When [`DevicePoll::elsewhere`] was asked last, by the window's
     /// clock, and for which marked machines: it is asked again after
@@ -285,7 +409,7 @@ impl super::FlatCraftApp {
                 .machines
                 .list
                 .iter()
-                .filter(|m| m.needs_reset)
+                .filter(|m| m.has_mark())
                 .map(|m| m.id.clone())
                 .collect();
             (std::sync::Arc::clone(&s.jobs), marked, s.config_dir.clone())
@@ -373,8 +497,24 @@ impl super::FlatCraftApp {
         super::lock(&self.session).take_device_listing(listing);
     }
 
-    /// "I turned it off and on again": clears the reset mark of machine `id`, in
-    /// the file and in the session, and stops watching its plotter. The
+    /// "I pressed Eject" or "It is done": clears the Eject mark of machine
+    /// `id`, in the file and in the session. The power-cycle mark stays,
+    /// and so does the watch for a switch off and on. The person's click
+    /// only, never an agent's (an agent confirms Eject through the start
+    /// check, when allowed). A mark that could not be cleared in the file
+    /// stays shown.
+    ///
+    /// Nothing changes while a job of the machine is being sent, here or
+    /// by another FlatCraft process: the mark is then the job's own (its
+    /// watch saves "end not seen" before it watches). The guards are
+    /// those of [`Self::clear_reset_mark`], asked inside the write.
+    pub fn clear_eject_mark(&mut self, id: &MachineId) {
+        self.clear_mark(id, false);
+    }
+
+    /// "I turned it off and on again": clears the reset mark of machine `id`
+    /// and its Eject mark (a power cycle also homes the head), in the file
+    /// and in the session, and stops watching its plotter. The
     /// person's click only, never an agent's. A mark that could not be
     /// cleared in the file stays shown.
     ///
@@ -389,7 +529,14 @@ impl super::FlatCraftApp {
     /// leaves it. (Lock order: session, the machines write, the runner.
     /// The runner never holds its own lock while it writes the machines.)
     pub fn clear_reset_mark(&mut self, id: &MachineId) {
-        let (busy, failed) = {
+        self.clear_mark(id, true);
+    }
+
+    /// Clears the Eject mark of machine `id`, and with `reset` its reset
+    /// mark too (and stops watching its plotter), unless a job of the
+    /// machine is being sent ([`Self::clear_reset_mark`]).
+    fn clear_mark(&mut self, id: &MachineId, reset: bool) {
+        let (busy, failed, runner) = {
             let mut s = super::lock(&self.session);
             let dir = s.config_dir.clone();
             let runner = std::sync::Arc::clone(&s.jobs);
@@ -404,23 +551,28 @@ impl super::FlatCraftApp {
                     } else if flatcraft_engine::locks::sending_elsewhere(&dir, id) {
                         busy = Some(RESET_ELSEWHERE);
                     } else if let Some(m) = all.list.iter_mut().find(|m| &m.id == id) {
-                        m.needs_reset = false;
+                        // A power cycle also sends the head home: the
+                        // Eject mark goes too (`Machines::clear_reset`).
+                        if reset {
+                            m.needs_reset = false;
+                        }
+                        m.eject = None;
                     }
                 });
             match written {
                 Ok(()) => {
                     s.machines = fresh;
-                    if busy.is_none() {
+                    if busy.is_none() && reset {
                         flatcraft_engine::devices::lock(&s.devices).unwatch(id);
                     }
-                    (busy, None)
+                    (busy, None, runner)
                 }
                 Err(e) => {
                     // As saved: a clear that was not written is not done.
                     if let Ok(now) = flatcraft_engine::machines::Machines::read(&dir) {
                         s.machines = now;
                     }
-                    (busy, Some(e.to_string()))
+                    (busy, Some(e.to_string()), runner)
                 }
             }
         };
@@ -428,28 +580,41 @@ impl super::FlatCraftApp {
             self.toast(super::Toast::info(why));
             return;
         }
+        // The person's word also counts for an end this process did not
+        // see: the next start check does not ask it again.
+        if failed.is_none() {
+            runner.end_confirmed_by_person(id);
+        }
         if let Some(e) = failed {
-            self.toast(super::Toast::error(format!(
-                "FlatCraft could not store that the plotter was switched off and on, so it still waits for a reset: {e}"
-            )));
+            let text = if reset {
+                format!(
+                    "FlatCraft could not store that the plotter was switched off and on, so it still waits for a reset: {e}"
+                )
+            } else {
+                format!("{EJECT_NOT_STORED}: {e}")
+            };
+            self.toast(super::Toast::error(text));
         }
     }
 }
 
-/// The system preset of the USB device `vid:pid`
-/// (`flatcraft_device::presets::preset_for`), remembered: the presets are
-/// built in, and the lists that ask are drawn every frame.
-pub(crate) fn preset_of(vid: u16, pid: u16) -> Option<&'static str> {
+/// The system presets of the USB device `vid:pid`
+/// (`flatcraft_device::presets::presets_for`), remembered: the presets
+/// are built in, and the lists that ask are drawn every frame. Two or
+/// more for a USB id that several models share: the person picks one.
+pub(crate) fn presets_of(vid: u16, pid: u16) -> &'static [&'static str] {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock, PoisonError};
-    type Memo = Mutex<HashMap<(u16, u16), Option<&'static str>>>;
+    type Memo = Mutex<HashMap<(u16, u16), &'static [&'static str]>>;
     static MEMO: OnceLock<Memo> = OnceLock::new();
-    *MEMO
-        .get_or_init(Memo::default)
+    // One small list per USB id ever seen, kept for the whole run.
+    MEMO.get_or_init(Memo::default)
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .entry((vid, pid))
-        .or_insert_with(|| flatcraft_device::presets::preset_for(vid, pid))
+        .or_insert_with(|| {
+            Box::leak(flatcraft_device::presets::presets_for(vid, pid).into_boxed_slice())
+        })
 }
 
 #[cfg(test)]
@@ -471,6 +636,7 @@ mod tests {
 
     fn cameo() -> Found {
         Found {
+            strings: Default::default(),
             vid: 0x0b4d,
             pid: 0x112b,
             serial: Some("SLOW".into()),
@@ -490,6 +656,69 @@ mod tests {
                 "a listing test opens nothing".into(),
             ))
         }
+    }
+
+    #[test]
+    fn presets_of_lists_every_model_of_a_shared_id() {
+        use super::presets_of;
+        assert_eq!(
+            presets_of(0x0483, 0x5750),
+            [
+                "jinka-xl-pro-721",
+                "jinka-xl-pro-1351",
+                "skycut-makercraft",
+                "vevor-eh-720ts",
+                "vevor-sk-720t"
+            ]
+        );
+        assert_eq!(presets_of(0x7447, 0x5419), ["uscutter-mh-mk2"]);
+        assert_eq!(presets_of(0x0b4d, 0x112b), ["silhouette-cameo-2"]);
+        assert!(presets_of(0x0b4d, 0x11ff).is_empty());
+        // Remembered: the same list each time.
+        assert!(std::ptr::eq(
+            presets_of(0x0483, 0x5750),
+            presets_of(0x0483, 0x5750)
+        ));
+    }
+
+    #[test]
+    fn usb_printer_label_names_the_strings_it_has() {
+        use super::usb_printer_label;
+        let with = |manufacturer: Option<&str>, product: Option<&str>| Found {
+            strings: flatcraft_device::link::UsbStrings {
+                manufacturer: manufacturer.map(str::to_string),
+                product: product.map(str::to_string),
+            },
+            vid: 0x0483,
+            pid: 0x5750,
+            serial: None,
+            port: "p".into(),
+        };
+        assert_eq!(
+            usb_printer_label(&with(Some("XILI"), Some("STM32 USB DEVICE"))),
+            "USB cutter 0483:5750 (XILI STM32 USB DEVICE)"
+        );
+        assert_eq!(
+            usb_printer_label(&with(None, Some("CH554_CDC"))),
+            "USB cutter 0483:5750 (CH554_CDC)"
+        );
+        assert_eq!(
+            usb_printer_label(&with(Some("GigaDevice"), None)),
+            "USB cutter 0483:5750 (GigaDevice)"
+        );
+        assert_eq!(usb_printer_label(&with(None, None)), "USB cutter 0483:5750");
+        assert_eq!(
+            usb_printer_label(&with(Some(" "), Some(""))),
+            "USB cutter 0483:5750"
+        );
+    }
+
+    #[test]
+    fn untested_card_follows_send_only() {
+        use super::{UNTESTED_CARD, UNTESTED_HPGL_CARD, untested_card};
+        assert_eq!(untested_card(false), UNTESTED_CARD);
+        assert_eq!(untested_card(true), UNTESTED_HPGL_CARD);
+        assert!(UNTESTED_HPGL_CARD.contains("100 mm"));
     }
 
     #[test]

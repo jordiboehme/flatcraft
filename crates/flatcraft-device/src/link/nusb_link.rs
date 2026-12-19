@@ -10,7 +10,7 @@
 //! the same while the plotter stays in the same socket, also across a replug.
 //! A device without a port chain gets its address instead (`20-addr5`).
 //!
-//! The pure parts (the vendor filter, the interface pick, the error mapping
+//! The pure parts (the device filter, the interface pick, the error mapping
 //! and the texts) are plain functions with unit tests. The rest needs a
 //! plotter: the ignored test `a_connected_cameo_answers_status` and the
 //! example `usb_status`.
@@ -23,8 +23,8 @@ use nusb::transfer::{Buffer, Bulk, In, Out, TransferError};
 use nusb::{Endpoint, ErrorKind, MaybeFuture};
 
 use super::{
-    Finder, Found, Link, LinkError, LinkInfo, SILHOUETTE_VENDORS, plain_detail, same_plotter,
-    take_from,
+    Finder, Found, HPGL_PRINTER_IDS, Link, LinkError, LinkInfo, SILHOUETTE_VENDORS,
+    UDEV_RULES_FILE, plain_detail, same_plotter, take_from,
 };
 
 /// USB interface class 7: printer (gpgl.md section 1).
@@ -65,13 +65,19 @@ pub struct Pick {
     pub in_address: Option<u8>,
 }
 
-/// The devices of a Silhouette vendor, every product id. Whether a product
-/// id is a known model is decided later, from the presets.
-pub fn silhouettes(devices: impl IntoIterator<Item = Found>) -> Vec<Found> {
-    devices
-        .into_iter()
-        .filter(|f| SILHOUETTE_VENDORS.contains(&f.vid))
-        .collect()
+/// Whether FlatCraft lists the device `f`: every product id of a Silhouette
+/// vendor, and the printer-class HPGL cutters (hpgl.md section 10). Whether
+/// a Silhouette product id is a known model is decided later, from the
+/// presets.
+pub fn wanted(f: &Found, has_printer_interface: bool) -> bool {
+    SILHOUETTE_VENDORS.contains(&f.vid)
+        || (HPGL_PRINTER_IDS.contains(&(f.vid, f.pid)) && has_printer_interface)
+}
+
+/// Whether the device lists a printer-class interface (class 7). A stock
+/// ST id like `0483:5750` is a cutter only with one (hpgl.md section 10).
+fn has_printer_interface(d: &nusb::DeviceInfo) -> bool {
+    d.interfaces().any(|i| i.class() == PRINTER_CLASS)
 }
 
 /// The port name of a device: `bus-1.2.3` from its port chain, or
@@ -193,11 +199,11 @@ pub use super::udev_rule;
 pub fn denied_detail(linux: bool) -> String {
     if linux {
         format!(
-            "Linux lets only some users use a USB plotter. Put these lines into /etc/udev/rules.d/70-silhouette.rules:\n{}\nThen run \"sudo udevadm control --reload-rules\", unplug the plotter and plug it in again.",
+            "Linux lets only some users use a USB plotter. Put these lines into {UDEV_RULES_FILE}:\n{}\nThen run \"sudo udevadm control --reload-rules\", unplug the plotter and plug it in again.",
             udev_rule()
         )
     } else {
-        "Another driver on this computer holds the plotter. Quit Silhouette Studio and any printer helper for the plotter, then try again.".into()
+        "Another driver on this computer holds the plotter. Quit the plotter's own app (like Silhouette Studio) and any printer helper for it, then try again.".into()
     }
 }
 
@@ -225,7 +231,8 @@ fn nusb_error(e: &nusb::Error) -> LinkError {
     )
 }
 
-/// Finds Silhouette plotters on USB and opens them, with `nusb`.
+/// Finds Silhouette plotters and the printer-class HPGL cutters on USB and
+/// opens them, with `nusb`.
 pub struct NusbFinder;
 
 fn found_of(d: &nusb::DeviceInfo) -> Found {
@@ -234,11 +241,17 @@ fn found_of(d: &nusb::DeviceInfo) -> Found {
         pid: d.product_id(),
         serial: super::clean_serial(d.serial_number()),
         port: port_name(d.bus_id(), d.port_chain(), d.device_address()),
+        // The cached strings of the listing: no device IO, so an open
+        // plotter or a running job is never disturbed.
+        strings: super::UsbStrings {
+            manufacturer: super::clean_string(d.manufacturer_string()),
+            product: super::clean_string(d.product_string()),
+        },
     }
 }
 
 impl Finder for NusbFinder {
-    /// The connected Silhouette plotters. A system that does not let
+    /// The connected Silhouette plotters and HPGL cutters. A system that does not let
     /// FlatCraft list devices gives an empty list; the open says why.
     fn find(&self) -> Vec<Found> {
         self.try_find().unwrap_or_default()
@@ -246,7 +259,12 @@ impl Finder for NusbFinder {
 
     fn try_find(&self) -> Result<Vec<Found>, LinkError> {
         let devices = nusb::list_devices().wait().map_err(|e| nusb_error(&e))?;
-        Ok(silhouettes(devices.map(|d| found_of(&d))))
+        Ok(devices
+            .filter_map(|d| {
+                let f = found_of(&d);
+                wanted(&f, has_printer_interface(&d)).then_some(f)
+            })
+            .collect())
     }
 
     fn open(&self, found: &Found) -> Result<Box<dyn Link>, LinkError> {
@@ -255,14 +273,14 @@ impl Finder for NusbFinder {
             .map_err(|e| nusb_error(&e))?
             .find(|d| {
                 let f = found_of(d);
-                SILHOUETTE_VENDORS.contains(&f.vid) && same_plotter(found, &f)
+                wanted(&f, has_printer_interface(d)) && same_plotter(found, &f)
             })
             .ok_or(LinkError::Gone)?;
         Ok(Box::new(NusbLink::open(&info)?))
     }
 }
 
-/// An open Silhouette plotter on USB.
+/// An open plotter on USB.
 pub struct NusbLink {
     out: Endpoint<Bulk, Out>,
     input: Option<Endpoint<Bulk, In>>,
@@ -378,6 +396,7 @@ mod tests {
 
     fn found(vid: u16, pid: u16) -> Found {
         Found {
+            strings: Default::default(),
             vid,
             pid,
             serial: None,
@@ -394,24 +413,40 @@ mod tests {
     }
 
     #[test]
-    fn finds_only_silhouette_vendors() {
-        let all = vec![
+    fn wanted_keeps_only_printer_class_hpgl_ids() {
+        // Every product id of a Silhouette vendor, with or without a
+        // printer interface.
+        for f in [
             found(0x0b4d, 0x1121),
-            found(0x05ac, 0x1121),
             found(0x3844, 0x0001),
             found(0x0b4d, 0x7777),
-            found(0x1234, 0x5678),
-        ];
-        let kept = silhouettes(all);
-        assert_eq!(
-            kept,
-            vec![
-                found(0x0b4d, 0x1121),
-                found(0x3844, 0x0001),
-                found(0x0b4d, 0x7777),
-            ],
-            "every product id of a Silhouette vendor, nothing else"
+        ] {
+            assert!(wanted(&f, true), "{f:?}");
+            assert!(wanted(&f, false), "{f:?}");
+        }
+        // The HPGL cutters only with a printer interface.
+        assert!(wanted(&found(0x0483, 0x5750), true));
+        assert!(wanted(&found(0x7447, 0x5419), true));
+        assert!(
+            !wanted(&found(0x0483, 0x5750), false),
+            "a stock ST id without a printer interface is no cutter"
         );
+        assert!(!wanted(&found(0x7447, 0x5419), false));
+        // Other ids of the same vendors and other vendors never.
+        for (vid, pid) in [
+            (0x0483, 0x5740),
+            (0x0483, 0x1234),
+            (0x7447, 0x0001),
+            (0x05ac, 0x1121),
+            (0x1234, 0x5678),
+        ] {
+            for printer in [true, false] {
+                assert!(
+                    !wanted(&found(vid, pid), printer),
+                    "{vid:04x}:{pid:04x} {printer}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -547,6 +582,10 @@ mod tests {
             );
             assert!(text.contains(&line), "{text}");
         }
+        assert!(
+            text.contains("/etc/udev/rules.d/70-flatcraft.rules"),
+            "{text}"
+        );
         assert!(!e.to_string().contains('\u{2014}'), "no em-dash");
         // On a Mac there is no udev.
         let e = open_error(ErrorKind::PermissionDenied, "", false);
@@ -554,6 +593,10 @@ mod tests {
             panic!("{e:?}");
         };
         assert!(!text.contains("udev"), "{text}");
+        assert!(
+            text.contains("Quit the plotter's own app (like Silhouette Studio) and any printer helper for it, then try again."),
+            "{text}"
+        );
     }
 
     #[test]
@@ -564,7 +607,7 @@ mod tests {
         );
         assert_eq!(
             open_error(ErrorKind::Busy, "exclusive access", false).to_string(),
-            "Another program is using the plotter. Close Silhouette Studio or the other FlatCraft window and try again. (another driver on this Mac may hold it: exclusive access)"
+            "Another program is using the plotter. Close the plotter's own app (like Silhouette Studio) or the other FlatCraft window and try again. (another driver on this Mac may hold it: exclusive access)"
         );
         assert_eq!(
             open_error(ErrorKind::Disconnected, "gone", true),
@@ -618,7 +661,14 @@ mod tests {
             "could not open interface for exclusive access, error 0xe00002c5"
         );
         let text = open_error(ErrorKind::Busy, &detail, false).to_string();
-        assert_eq!(text.matches('(').count(), 1, "{text}");
+        // The text names an example in brackets; the detail adds one pair
+        // more and none inside it.
+        let own = LinkError::Busy(String::new()).to_string();
+        assert_eq!(
+            text.matches('(').count(),
+            own.matches('(').count() + 1,
+            "{text}"
+        );
         assert!(
             text.ends_with("exclusive access, error 0xe00002c5)"),
             "{text}"
@@ -679,7 +729,12 @@ mod tests {
         let finder = NusbFinder;
         let found = finder.find();
         println!("found: {found:?}");
-        let first = found.first().expect("a Silhouette plotter on USB");
+        // Only a Silhouette is asked: an HPGL cutter never gets a byte
+        // outside a job.
+        let first = found
+            .iter()
+            .find(|f| SILHOUETTE_VENDORS.contains(&f.vid))
+            .expect("a Silhouette plotter on USB");
         let mut link = finder.open(first).expect("the plotter opens");
         println!("info: {:?}", link.info());
         assert!(link.info().max_write >= 256);

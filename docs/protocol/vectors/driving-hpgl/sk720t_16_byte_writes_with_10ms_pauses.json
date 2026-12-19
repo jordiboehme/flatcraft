@@ -1,0 +1,26 @@
+{
+  "description": "The CR LF golden (127 bytes) with the SK-720T pacing: 16-byte writes and a 10 ms wait after every write but the last. Eight writes, seven waits.",
+  "max_write": 4096,
+  "pacing": {
+    "max_write": 16,
+    "pause_ms": 10
+  },
+  "job": "IN;\r\nPU;\r\nPA700,1300;\r\nPD;\r\nPA1900,1300;\r\nPA1900,1900;\r\nPA701,1900;\r\nPA700,1300;\r\nPU;\r\nPA2300,700;\r\nPD;\r\nPA3500,700;\r\nPU0,0;\r\n ",
+  "plotter": [],
+  "writes": [
+    "IN;\r\nPU;\r\nPA700,",
+    "1300;\r\nPD;\r\nPA19",
+    "00,1300;\r\nPA1900",
+    ",1900;\r\nPA701,19",
+    "00;\r\nPA700,1300;",
+    "\r\nPU;\r\nPA2300,70",
+    "0;\r\nPD;\r\nPA3500,",
+    "700;\r\nPU0,0;\r\n "
+  ],
+  "waited_ms": 70,
+  "result": "done",
+  "bytes_out": 127,
+  "needs_reset": false,
+  "end_confirmed": false,
+  "mark": "none"
+}

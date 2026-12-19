@@ -14,20 +14,31 @@ pub mod usbprint;
 /// models) and Silhouette America (newer models).
 pub const SILHOUETTE_VENDORS: [u16; 2] = [0x0b4d, 0x3844];
 
-/// The udev rule that lets a signed-in person use a Silhouette plotter on
-/// Linux, one line per vendor. Here and not in the Linux link, so the
+/// The `(vid, pid)` of the printer-class HPGL cutters FlatCraft sends to
+/// (hpgl.md section 10): `0483:5750` (Jinka XL Pro, Skycut/MakerCraft,
+/// Vevor EH-720TS and SK-720T) and `7447:5419` (USCutter MH MK2).
+pub const HPGL_PRINTER_IDS: [(u16, u16); 2] = [(0x0483, 0x5750), (0x7447, 0x5419)];
+
+/// The udev rule that lets a signed-in person use a plotter on Linux: one
+/// line per Silhouette vendor, and one line per HPGL cutter id with its
+/// product id. `0483` is ST's vendor id, used by many other devices, so it
+/// is never allowed vendor-wide. Here and not in the Linux link, so the
 /// window can show it on every system it is built for.
 pub fn udev_rule() -> String {
-    SILHOUETTE_VENDORS
-        .iter()
-        .map(|vid| {
-            format!(
-                r#"SUBSYSTEM=="usb", ATTRS{{idVendor}}=="{vid:04x}", MODE="0660", TAG+="uaccess""#
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    let vendors = SILHOUETTE_VENDORS.iter().map(|vid| {
+        format!(r#"SUBSYSTEM=="usb", ATTRS{{idVendor}}=="{vid:04x}", MODE="0660", TAG+="uaccess""#)
+    });
+    let cutters = HPGL_PRINTER_IDS.iter().map(|(vid, pid)| {
+        format!(
+            r#"SUBSYSTEM=="usb", ATTRS{{idVendor}}=="{vid:04x}", ATTRS{{idProduct}}=="{pid:04x}", MODE="0660", TAG+="uaccess""#
+        )
+    });
+    vendors.chain(cutters).collect::<Vec<_>>().join("\n")
 }
+
+/// Where the udev rule goes. An older `70-silhouette.rules` keeps working
+/// next to it: the same lines twice do no harm.
+pub const UDEV_RULES_FILE: &str = "/etc/udev/rules.d/70-flatcraft.rules";
 
 /// How long one write may take (driving.md section 11, gpgl.md section 1).
 /// The status question gets the same time: while the plotter's buffer is
@@ -86,7 +97,7 @@ impl fmt::Display for LinkError {
             LinkError::Busy(d) => {
                 write!(
                     f,
-                    "Another program is using the plotter. Close Silhouette Studio or the other FlatCraft window and try again."
+                    "Another program is using the plotter. Close the plotter's own app (like Silhouette Studio) or the other FlatCraft window and try again."
                 )?;
                 if d.is_empty() {
                     Ok(())
@@ -135,14 +146,38 @@ pub fn clean_serial(serial: Option<&str>) -> Option<String> {
     serial.filter(|s| !s.trim().is_empty()).map(str::to_string)
 }
 
+/// The USB manufacturer and product strings of a plotter, as the system
+/// lists them. Either is `None` when the system gives none (Windows never
+/// lists the manufacturer). They name the model for a person and are never
+/// used to tell two plotters apart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct UsbStrings {
+    pub manufacturer: Option<String>,
+    pub product: Option<String>,
+}
+
+/// A string as FlatCraft keeps it: each control character becomes a space
+/// (the strings go into a menu label), then it is trimmed, and a blank one
+/// is no string.
+pub fn clean_string(s: Option<&str>) -> Option<String> {
+    let s: String = s?
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let s = s.trim();
+    (!s.is_empty()).then(|| s.to_owned())
+}
+
 /// A plotter found on the bus, not yet opened.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Found {
     pub vid: u16,
     pub pid: u16,
     pub serial: Option<String>,
     /// A system-specific name that identifies the port.
     pub port: String,
+    /// The USB strings; never part of the identity (see [`same_plotter`]).
+    pub strings: UsbStrings,
 }
 
 /// Moves bytes to and from one plotter.
@@ -163,11 +198,12 @@ pub trait Finder: Send + Sync {
     }
     fn open(&self, found: &Found) -> Result<Box<dyn Link>, LinkError>;
 
-    /// Whether `open` may write bytes to the plotter before it hands the
-    /// link over (the Windows probe of R22). A failed open of such a finder
-    /// may have left part of a status question in the plotter; one of a
-    /// finder that writes nothing on open sent nothing.
-    fn open_writes(&self) -> bool {
+    /// Whether `open` of `found` may write bytes to the plotter before it
+    /// hands the link over (the Windows probe of R22, for a Silhouette
+    /// only). A failed open of such a plotter may have left part of a
+    /// status question in it; an open that writes nothing sent nothing.
+    fn open_writes(&self, found: &Found) -> bool {
+        let _ = found;
         false
     }
 
@@ -290,10 +326,38 @@ mod tests {
 
     fn found_at(pid: u16, serial: Option<&str>, port: &str) -> Found {
         Found {
+            strings: Default::default(),
             vid: 0x0b4d,
             pid,
             serial: serial.map(str::to_string),
             port: port.into(),
+        }
+    }
+
+    #[test]
+    fn udev_rule_covers_the_hpgl_cutters_by_product() {
+        let rule = udev_rule();
+        let lines: Vec<&str> = rule.lines().collect();
+        assert_eq!(lines.len(), 4, "{rule}");
+        for vid in ["0b4d", "3844"] {
+            let line = format!(
+                r#"SUBSYSTEM=="usb", ATTRS{{idVendor}}=="{vid}", MODE="0660", TAG+="uaccess""#
+            );
+            assert!(lines.contains(&line.as_str()), "{rule}");
+        }
+        assert!(lines.contains(
+            &r#"SUBSYSTEM=="usb", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5750", MODE="0660", TAG+="uaccess""#
+        ), "{rule}");
+        assert!(lines.contains(
+            &r#"SUBSYSTEM=="usb", ATTRS{idVendor}=="7447", ATTRS{idProduct}=="5419", MODE="0660", TAG+="uaccess""#
+        ), "{rule}");
+        let st: Vec<&&str> = lines.iter().filter(|l| l.contains("\"0483\"")).collect();
+        assert_eq!(st.len(), 1, "{rule}");
+        assert!(st[0].contains(r#"idProduct}=="5750""#), "{rule}");
+        for line in &lines {
+            if line.contains("0483") || line.contains("7447") {
+                assert!(line.contains("idProduct"), "never vendor-wide: {line}");
+            }
         }
     }
 

@@ -109,7 +109,13 @@ fn sent_bytes_show_in_the_debug_byte_log() {
     h.run_plan();
     let rows = &app(&h).ui.debug.log_rows;
     assert!(!rows.is_empty());
-    assert_eq!(rows.last().unwrap().meaning, "home");
+    // The last bytes are the home command; the job's end line follows them.
+    let last_bytes = rows
+        .iter()
+        .rev()
+        .find(|r| r.kind == flatcraft::ui::debug::RowKind::Bytes)
+        .unwrap();
+    assert_eq!(last_bytes.meaning, "home");
     assert!(h.query_by_label("home").is_some());
     // The listing of the current job.
     h.get_by_role_and_label(Role::Tab, "Listing").click();
@@ -190,9 +196,14 @@ fn group_rects(h: &AppHarness) -> Vec<egui::Rect> {
 
 /// Drags the Cut panel's left edge by `dx` points (negative: wider).
 fn resize_cut_panel(h: &mut AppHarness, dx: f32) {
-    let canvas = app(h).ui.cut.canvas_rect;
+    // The Cut panel's left edge: right of the Machines panel or its rail.
+    let m = &app(h).ui.machines;
+    let edge = m
+        .rect
+        .or(m.rail)
+        .map_or(app(h).ui.cut.canvas_rect.right(), |r| r.right());
     let send = h.get_by_label("Send to File Output").rect();
-    let from = egui::pos2(canvas.right() + 1.0, send.center().y - 200.0);
+    let from = egui::pos2(edge + 1.0, send.center().y - 200.0);
     let to = from + egui::vec2(dx, 0.0);
     h.hover_at(from);
     h.run_plan();
@@ -2413,4 +2424,1189 @@ fn the_folder_picker_waits_for_an_open_dialog() {
         requests.lock().unwrap().len() == 1
     });
     step_until(&mut h, "the file", |_| gpgl_in(&picked));
+}
+
+// ---------------------------------------------------------------- left out (#63)
+
+/// A small ellipse.
+const ELLIPSE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><ellipse cx="10" cy="10" rx="4" ry="3"/></svg>"#;
+
+/// One square, then `n` hidden ellipses named "Ellipse 1" (the first
+/// and its copies). Returns the ids of the ellipses.
+fn hidden_ellipses(s: &SharedSession, n: usize) -> Vec<u64> {
+    import_square(s);
+    let first = run(
+        s,
+        "object.import_svg",
+        json!({ "svg": ELLIPSE_SVG, "name": "Ellipse 1" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let mut ids = vec![first];
+    if n > 1 {
+        let copies = run(
+            s,
+            "object.copies",
+            json!({ "id": first, "count": n - 1, "gap_mm": 1.0, "layout": { "grid": { "columns": 20 } } }),
+        );
+        ids.extend(
+            copies["ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap()),
+        );
+    }
+    run(
+        s,
+        "object.set_visible",
+        json!({ "ids": ids, "visible": false }),
+    );
+    ids
+}
+
+/// The rects painted around the text `text`.
+fn frames_around(h: &AppHarness, text: &str) -> Vec<egui::epaint::RectShape> {
+    let shapes = common::painted(h);
+    let at = shapes
+        .iter()
+        .find_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("'{text}' is not painted"));
+    shapes
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r) if r.rect.contains_rect(at) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn four_hundred_hidden_copies_make_one_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    hidden_ellipses(&s, 400);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    common::wait_for_workers(&mut h);
+    let texts = painted_texts(&h);
+    let note = "400 objects are hidden and will not be cut.";
+    assert_eq!(texts.iter().filter(|t| *t == note).count(), 1, "{texts:?}");
+    assert!(
+        !texts.iter().any(|t| t.contains("'Ellipse 1' is hidden")),
+        "{texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "Ellipse 1 (400)"), "{texts:?}");
+    assert!(h.query_by_label("Hidden objects").is_some());
+    // A note, not a warning: its frame is not amber.
+    let warn = app(&h).tokens.warn;
+    let frames = frames_around(&h, note);
+    assert!(!frames.is_empty());
+    for f in frames {
+        assert_ne!(f.stroke.color, warn.gamma_multiply(0.6));
+        assert_ne!(f.fill, warn.gamma_multiply(0.10));
+    }
+}
+
+#[test]
+fn an_earlier_warning_keeps_its_own_card_beside_the_hidden_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    hidden_ellipses(&s, 3);
+    s.lock().unwrap().doc_mut().document.job.media_id = "gone".into();
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    common::wait_for_workers(&mut h);
+    let texts = painted_texts(&h);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("The mat 'gone' is not available")),
+        "{texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "3 objects are hidden and will not be cut."),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.contains("'Ellipse 1' is hidden")),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn show_them_shows_the_hidden_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let ids = hidden_ellipses(&s, 3);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    common::wait_for_workers(&mut h);
+    let before = common::undo_len(&s);
+    h.get_by_role_and_label(Role::Button, "Show them").click();
+    h.run_plan();
+    assert_eq!(common::undo_len(&s), before + 1);
+    let lock = s.lock().unwrap();
+    for id in ids {
+        let o = lock
+            .doc()
+            .document
+            .objects
+            .iter()
+            .find(|o| o.id.0 == id)
+            .unwrap();
+        assert!(o.visible, "{id} is still hidden");
+    }
+}
+
+#[test]
+fn select_them_selects_and_goes_to_prepare() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let ids = hidden_ellipses(&s, 3);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    common::wait_for_workers(&mut h);
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::left_out::SELECT_THEM)
+        .click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    let mut selection: Vec<u64> = s
+        .lock()
+        .unwrap()
+        .doc()
+        .selection
+        .iter()
+        .map(|id| id.0)
+        .collect();
+    selection.sort();
+    let mut want = ids;
+    want.sort();
+    assert_eq!(selection, want);
+}
+
+#[test]
+fn a_skipped_object_gets_its_own_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let star = run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": ELLIPSE_SVG, "name": "Star" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(&s, "object.set_cut", json!({ "ids": [star], "cut": false }));
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    common::wait_for_workers(&mut h);
+    assert!(
+        h.query_by_label("'Star' is set to skip and will not be cut.")
+            .is_some()
+    );
+    assert!(
+        h.query_by_label("'Star' is skipped and will not be cut.")
+            .is_none()
+    );
+    assert!(h.query_by_label("Skipped objects").is_some());
+    h.get_by_role_and_label(Role::Button, "Cut it").click();
+    h.run_plan();
+    let lock = s.lock().unwrap();
+    let o = lock
+        .doc()
+        .document
+        .objects
+        .iter()
+        .find(|o| o.id.0 == star)
+        .unwrap();
+    assert!(o.cut_enabled);
+}
+
+#[test]
+fn outside_objects_group_into_one_red_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let ids: Vec<u64> = (0..3).map(|_| import_square(&s)).collect();
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": ids, "dx_mm": 1000.0, "dy_mm": 0.0 }),
+    );
+    let mut h = harness(&dir, s, false);
+    to_cut(&mut h);
+    common::wait_for_workers(&mut h);
+    let texts = painted_texts(&h);
+    let text = "3 objects are outside or sticking out of the cutting area.";
+    assert_eq!(texts.iter().filter(|t| *t == text).count(), 1, "{texts:?}");
+    assert!(
+        h.query_by_label("'square' is outside the cutting area.")
+            .is_none()
+    );
+    assert!(texts.iter().any(|t| t == "square (3)"), "{texts:?}");
+    let danger = app(&h).tokens.danger;
+    assert!(
+        frames_around(&h, text)
+            .iter()
+            .any(|f| f.stroke.color == danger.gamma_multiply(0.6))
+    );
+    assert!(h.query_all_by_label("Move onto the mat").next().is_none());
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::left_out::SHOW_EACH)
+        .click();
+    h.run_plan();
+    assert_eq!(h.query_all_by_label("Move onto the mat").count(), 3);
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::left_out::HIDE_EACH)
+        .click();
+    h.run_plan();
+    assert!(h.query_all_by_label("Move onto the mat").next().is_none());
+}
+
+#[test]
+fn one_object_outside_keeps_its_own_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import_square(&s);
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [id], "dx_mm": 1000.0, "dy_mm": 0.0 }),
+    );
+    let mut h = harness(&dir, s, false);
+    to_cut(&mut h);
+    common::wait_for_workers(&mut h);
+    assert!(
+        h.query_by_label("'square' is outside the cutting area.")
+            .is_some()
+    );
+    assert!(
+        h.query_by_label(flatcraft::ui::left_out::SHOW_EACH)
+            .is_none()
+    );
+}
+
+#[test]
+fn mcp_issues_stay_per_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    hidden_ellipses(&s, 3);
+    let r = run(&s, "job.preview", json!({}));
+    let warnings: Vec<&str> = r["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .filter(|w| w.contains("is hidden"))
+        .collect();
+    assert_eq!(
+        warnings,
+        vec!["'Ellipse 1' is hidden and will not be cut."; 3],
+        "{r}"
+    );
+}
+
+// ------------------------------------------------- what differs from the last good cut
+
+use flatcraft::ui::recall;
+
+use common::last_good::{CARD, card_says, good_cut};
+
+/// Cardstock at speed 3, force `force`, one pass on the one step.
+fn card_at(s: &SharedSession, force: u8) {
+    run(s, "job.set_material", json!({ "id": CARD }));
+    run(
+        s,
+        "steps.apply",
+        json!({ "steps": [{ "id": 1, "speed": 3, "force": force, "passes": 1 }] }),
+    );
+}
+
+/// A square on File Output (a Cameo 2 file) at force 18, after a good cut
+/// at force 14 on that preset; the window on Cut.
+fn recall_on_cut() -> (tempfile::TempDir, SharedSession, AppHarness) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    card_at(&s, 18);
+    good_cut(
+        dir.path(),
+        "good",
+        "file-output-gpgl-cameo2",
+        14,
+        1,
+        json!({}),
+    );
+    let mut h = harness(&dir, s.clone(), false);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    to_cut(&mut h);
+    (dir, s, h)
+}
+
+fn use_button_disabled(h: &AppHarness) -> bool {
+    h.get_by_role_and_label(Role::Button, recall::USE)
+        .accesskit_node()
+        .is_disabled()
+}
+
+fn step_force(s: &SharedSession) -> Option<u8> {
+    s.lock().unwrap().doc().document.job.steps[0].force
+}
+
+#[test]
+fn the_cut_panel_names_what_differs_for_the_picked_machine() {
+    let (_dir, _s, mut h) = recall_on_cut();
+    h.get_by_label(recall::HEADING);
+    h.get_by_label("Force 18 (last good: 14)");
+    assert!(card_says(&mut h, recall::HEADING, recall::HEADING_CARD));
+    assert!(card_says(
+        &mut h,
+        "Force 18 (last good: 14)",
+        "Last good cut: \"Fox\" on"
+    ));
+    assert!(!use_button_disabled(&h), "Use those works");
+    assert!(card_says(&mut h, recall::USE, recall::USE_CARD));
+    // In the panel's body, above the folded Details; the Send button
+    // stays where it is.
+    let heading = h.get_by_label(recall::HEADING).rect();
+    let details = h.get_by_role_and_label(Role::Button, "Details").rect();
+    assert!(heading.bottom() <= details.top());
+    // Tab reaches it.
+    let mut reached = false;
+    for _ in 0..80 {
+        h.key_press(egui::Key::Tab);
+        h.run_plan();
+        if h.get_by_role_and_label(Role::Button, recall::USE)
+            .accesskit_node()
+            .is_focused()
+        {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab never reaches Use those");
+}
+
+#[test]
+fn the_send_button_does_not_move_for_the_card() {
+    let send = |with: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        import_square(&s);
+        run(
+            &s,
+            "job.set_plotter",
+            json!({ "id": "file-output-gpgl-cameo2" }),
+        );
+        card_at(&s, 18);
+        if with {
+            good_cut(
+                dir.path(),
+                "good",
+                "file-output-gpgl-cameo2",
+                14,
+                1,
+                json!({}),
+            );
+        }
+        let mut h = harness(&dir, s.clone(), false);
+        to_cut(&mut h);
+        assert_eq!(h.query_by_label(recall::HEADING).is_some(), with);
+        h.get_by_role_and_label(Role::Button, "Send to File Output")
+            .rect()
+    };
+    assert_eq!(send(true), send(false));
+}
+
+#[test]
+fn another_machine_of_another_plotter_shows_no_line() {
+    // A copy of the Cameo 2 preset with a machine of its own: a send to it
+    // plans with the copy, and the good cut was on the Cameo 2 preset.
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("copy.toml"),
+        "id = \"copy\"\nname = \"Copy\"\ninherits = \"silhouette-cameo-2\"\n",
+    )
+    .unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let machine = |s: &SharedSession, id: &str, name: &str, system: bool| {
+        let mut g = s.lock().unwrap();
+        let info = PresetInfo {
+            id: id.into(),
+            name: name.into(),
+            system,
+            inherits: (!system).then(|| "silhouette-cameo-2".into()),
+            simulator: false,
+            developer: false,
+            import_hint: None,
+        };
+        let config = g.config_dir.clone();
+        let mut new = None;
+        let (fresh, written) = Machines::update(&config, &g.machines, |m| {
+            new = Some(m.add(&info, false));
+        });
+        written.unwrap();
+        g.machines = fresh;
+        new.unwrap()
+    };
+    let cameo = machine(&s, "silhouette-cameo-2", "Cameo", true);
+    let copy = machine(&s, "copy", "Copy", false);
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    card_at(&s, 18);
+    good_cut(dir.path(), "good", "silhouette-cameo-2", 14, 1, json!({}));
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    let doc = s.lock().unwrap().doc().id();
+    app_mut(&mut h).ui.cut.machine_pick.insert(doc, cameo);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to Cameo");
+    h.get_by_label("Force 18 (last good: 14)");
+    app_mut(&mut h).ui.cut.machine_pick.insert(doc, copy);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to Copy");
+    assert!(h.query_by_label(recall::HEADING).is_none());
+}
+
+#[test]
+fn use_those_in_the_cut_panel_is_one_undo_step() {
+    let (_dir, s, mut h) = recall_on_cut();
+    let undo = common::undo_len(&s);
+    h.get_by_role_and_label(Role::Button, recall::USE).click();
+    h.run_plan();
+    assert_eq!(step_force(&s), Some(14));
+    assert_eq!(common::undo_len(&s), undo + 1, "one undo step");
+    assert!(
+        s.lock().unwrap().jobs.clone().jobs().is_empty(),
+        "nothing is sent"
+    );
+    assert!(
+        h.query_by_label(recall::HEADING).is_none(),
+        "nothing differs"
+    );
+    run(&s, "edit.undo", json!({}));
+    assert_eq!(step_force(&s), Some(18));
+}
+
+/// A transport that finishes every step at once.
+struct Instantly;
+
+struct InstantTransport;
+
+impl flatcraft_device::Transport for InstantTransport {
+    fn send_job(
+        &mut self,
+        job: &flatcraft_device::gpgl::CheckedJob,
+        _name: &str,
+        _log: &mut flatcraft_device::bytelog::ByteLog,
+        ctl: &mut dyn flatcraft_device::RunControl,
+    ) -> Result<flatcraft_device::SendReport, flatcraft_device::TransportError> {
+        ctl.progress(1.0);
+        Ok(flatcraft_device::SendReport {
+            files: Vec::new(),
+            bytes_sent: job.bytes.len(),
+            end_confirmed: true,
+        })
+    }
+}
+
+impl flatcraft_engine::jobs::TransportFactory for Instantly {
+    fn open(
+        &self,
+        _machine: &flatcraft_engine::machines::Machine,
+        _profile: &flatcraft_device::PlotterProfile,
+        _folder: Option<flatcraft_engine::jobs::runner::OutputFolder>,
+        _estimate_s: f64,
+    ) -> Result<Box<dyn flatcraft_device::Transport + Send>, flatcraft_device::TransportError> {
+        Ok(Box::new(InstantTransport))
+    }
+}
+
+#[test]
+fn use_those_is_dimmed_while_a_job_of_the_document_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    add_machine(&s, "test-machine", "Workbench test", None);
+    {
+        let mut g = s.lock().unwrap();
+        g.prefs.developer = true;
+        g.use_transports(Box::new(Instantly));
+    }
+    run(&s, "job.set_plotter", json!({ "id": "test-machine" }));
+    card_at(&s, 18);
+    {
+        let mut g = s.lock().unwrap();
+        let job = &mut g.doc_mut().document.job;
+        let material = job.primary().material_id.clone();
+        job.steps.push(flatcraft_core::document::Step::new(
+            flatcraft_core::document::StepId(2),
+            "Second",
+            material,
+        ));
+        common::square_in_step(&mut g, 2);
+    }
+    good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
+    // The window's clock, moved by hand past the quiet moment of a check
+    // that opened by itself.
+    let clock = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+    let c = clock.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| {
+        a.with_clock(move || *c.lock().unwrap())
+    });
+    let past_quiet = |h: &mut AppHarness| {
+        *clock.lock().unwrap() += flatcraft::ui::start_check::QUIET + Duration::from_millis(1);
+        h.run_plan();
+    };
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    to_cut(&mut h);
+    h.get_by_label(recall::HEADING);
+    assert!(!use_button_disabled(&h), "nothing runs yet");
+    h.get_by_role_and_label(Role::Button, "Send to Workbench test")
+        .click();
+    step_until(&mut h, "the start check", |h| {
+        h.query_by_label("Start cutting").is_some()
+    });
+    past_quiet(&mut h);
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
+    step_until(&mut h, "the next step's check", |h| {
+        h.query_by_label("Step 2 of 2 - Second").is_some()
+    });
+    past_quiet(&mut h);
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::start_check::NOT_NOW)
+        .click();
+    step_until(&mut h, "the check closes", |h| {
+        app(h).ui.start_check.open.is_none()
+    });
+    h.run_plan();
+    h.get_by_label(recall::HEADING);
+    assert!(use_button_disabled(&h));
+    assert!(card_says(&mut h, recall::USE, recall::RUNNING_WHY));
+}
+
+#[test]
+fn an_export_machine_shows_no_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let out = dir.path().join("svg");
+    std::fs::create_dir_all(&out).unwrap();
+    export_machine(&s, &out);
+    card_at(&s, 18);
+    good_cut(
+        dir.path(),
+        "good",
+        "cricut-design-space-svg",
+        14,
+        1,
+        json!({}),
+    );
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    h.get_by_role_and_label(Role::Button, "Send to Cricut");
+    assert!(h.query_by_label(recall::HEADING).is_none());
+}
+
+#[test]
+fn use_those_in_the_cut_panel_is_dimmed_when_the_blade_differs() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    card_at(&s, 18);
+    good_cut(
+        dir.path(),
+        "good",
+        "file-output-gpgl-cameo2",
+        14,
+        1,
+        json!({ "blade": "another-blade" }),
+    );
+    let mut h = harness(&dir, s.clone(), false);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    to_cut(&mut h);
+    h.get_by_label(recall::HEADING);
+    assert!(use_button_disabled(&h));
+    assert!(card_says(&mut h, recall::USE, recall::BLADE_DIFFERS_WHY));
+    h.get_by_role_and_label(Role::Button, recall::USE).click();
+    h.run_plan();
+    assert_eq!(step_force(&s), Some(18), "a dimmed button does nothing");
+}
+
+#[test]
+fn an_hpgl_machine_shows_no_force_line() {
+    // Ruling X2: an HPGL file holds no force. The good cut logged as HPGL,
+    // and as GPGL on the same preset: neither names force.
+    for logged in [json!({ "language": "hpgl" }), json!({})] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        import_square(&s);
+        run(&s, "job.set_plotter", json!({ "id": "file-output-hpgl" }));
+        card_at(&s, 18);
+        good_cut(
+            dir.path(),
+            "good",
+            "file-output-hpgl",
+            14,
+            1,
+            logged.clone(),
+        );
+        let mut h = harness(&dir, s.clone(), false);
+        to_cut(&mut h);
+        h.get_by_role_and_label(Role::Button, "Send to File Output");
+        assert!(
+            h.query_by_label(recall::HEADING).is_none(),
+            "logged {logged}"
+        );
+        assert!(h.query_by_label_contains("Force 18").is_none());
+    }
+}
+
+/// The line is worked out again when what it reads changes: a new good
+/// cut in the log, an edit of the step.
+#[test]
+fn the_line_follows_the_cut_log_and_the_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    card_at(&s, 18);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    assert!(
+        h.query_by_label(recall::HEADING).is_none(),
+        "no good cut yet"
+    );
+    good_cut(
+        dir.path(),
+        "good",
+        "file-output-gpgl-cameo2",
+        14,
+        1,
+        json!({}),
+    );
+    h.run_plan();
+    h.get_by_label("Force 18 (last good: 14)");
+    card_at(&s, 20);
+    h.run_plan();
+    h.get_by_label("Force 20 (last good: 14)");
+}
+
+#[test]
+fn the_recall_texts_of_the_review_are_as_written() {
+    assert_eq!(
+        recall::WAITING_CHECK_WHY,
+        "A job of this design waits at its start check. Open it and press Use those there, so that job cuts with these values."
+    );
+    assert_eq!(
+        recall::USE_CARD_HPGL,
+        "Puts the passes and the blade depth of the last good cut back on the design, as one step you can undo. Force and speed stay with the cutter."
+    );
+    for text in [recall::WAITING_CHECK_WHY, recall::USE_CARD_HPGL] {
+        assert!(!text.contains('\u{2014}'), "{text}");
+    }
+}
+
+/// The Cut panel's "Use those" on an HPGL cutter promises no force and no
+/// speed: only passes and depth go back.
+#[test]
+fn use_those_on_an_hpgl_cutter_says_force_and_speed_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    // The File Output machine's Format decides what is written.
+    common::file_output_format(&s, "file-output-hpgl");
+    run(&s, "job.set_plotter", json!({ "id": "file-output-hpgl" }));
+    card_at(&s, 18);
+    run(
+        &s,
+        "steps.apply",
+        json!({ "steps": [{ "id": 1, "passes": 2 }] }),
+    );
+    good_cut(
+        dir.path(),
+        "good",
+        "file-output-hpgl",
+        14,
+        1,
+        json!({ "language": "hpgl" }),
+    );
+    let mut h = harness(&dir, s.clone(), false);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    to_cut(&mut h);
+    h.get_by_label("Passes 2 (last good: 1)");
+    assert!(!use_button_disabled(&h));
+    assert!(card_says(&mut h, recall::USE, recall::USE_CARD_HPGL));
+    assert!(!card_says(&mut h, recall::USE, recall::USE_CARD));
+}
+
+/// A step whose material is gone cuts with the default material: the
+/// panel's line follows a new default material.
+#[test]
+fn the_line_follows_the_default_material() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    {
+        let mut g = s.lock().unwrap();
+        g.prefs.default_material = "adhesive-vinyl-permanent".into();
+        let step = &mut g.doc_mut().document.job.steps[0];
+        step.material_id = "gone".into();
+        step.material_type = String::new();
+        step.material_name = String::new();
+        step.speed = None;
+        step.force = None;
+        step.passes = None;
+    }
+    good_cut(
+        dir.path(),
+        "good",
+        "file-output-gpgl-cameo2",
+        5,
+        1,
+        json!({ "material_id": "gone" }),
+    );
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    // The panel's line, as worked out for the frame.
+    let line = |h: &AppHarness| {
+        app(h)
+            .ui
+            .cut
+            .recall_cache
+            .as_ref()
+            .and_then(|(_, r)| r.first())
+            .map(|r| flatcraft_engine::recall::line(r, false))
+    };
+    // The vinyl cuts at speed 5, force 8 on this machine.
+    let vinyl = line(&h);
+    assert_eq!(
+        vinyl.as_deref(),
+        Some("Force 8 (last good: 5), speed 5 (last good: 3)")
+    );
+    // The light cardstock cuts at speed 3 (the good cut's), and another
+    // force.
+    s.lock().unwrap().prefs.default_material = "cardstock-light".into();
+    h.run_plan();
+    let card = line(&h);
+    assert!(
+        card.as_deref()
+            .is_some_and(|l| l.starts_with("Force ") && !l.contains("speed")),
+        "the line follows the default material: {card:?}"
+    );
+}
+
+/// Waits for the start check of the held window, then answers Not now:
+/// the check closes and the job keeps waiting.
+fn not_now(w: &mut common::held::Held) {
+    step_until(&mut w.h, "the start check", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    *w.clock.lock().unwrap() += flatcraft::ui::start_check::QUIET + Duration::from_millis(1);
+    w.h.run_plan();
+    w.h.get_by_role_and_label(Role::Button, flatcraft::ui::start_check::NOT_NOW)
+        .click();
+    step_until(&mut w.h, "the check closes", |h| {
+        app(h).ui.start_check.open.is_none()
+    });
+}
+
+/// The panel's "Use those" while a job of the document waits at its
+/// first start check (after Not now) or after a failure: dimmed, and a
+/// click from an older frame changes nothing.
+#[test]
+fn use_those_is_dimmed_while_a_job_of_the_document_waits_at_its_check() {
+    for failed in [false, true] {
+        let mut w = common::held::held_window();
+        run(
+            &w.s,
+            "steps.apply",
+            json!({ "steps": [{ "id": 1, "speed": 3, "force": 18, "passes": 1 }] }),
+        );
+        good_cut(w.dir.path(), "good", "test-machine", 14, 1, json!({}));
+        w.h.ctx
+            .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+        to_cut(&mut w.h);
+        w.h.get_by_label(recall::HEADING);
+        assert!(!use_button_disabled(&w.h), "nothing waits yet");
+        if failed {
+            // A job that failed on this machine: the next one waits at
+            // the check after a failure.
+            let first = w.running_job();
+            w.hold.jam();
+            let s = w.s.clone();
+            step_until(&mut w.h, "the first job fails", |_| {
+                matches!(
+                    common::held::job(&s, first).state,
+                    flatcraft_engine::jobs::state::JobState::Failed(_)
+                )
+            });
+        }
+        let id = common::held::send(&w.s, &w.machine);
+        let s = w.s.clone();
+        step_until(&mut w.h, "the job waits at its check", |_| {
+            matches!(&common::held::job(&s, id).state,
+                flatcraft_engine::jobs::state::JobState::Waiting(c)
+                    if matches!(c.reason, flatcraft_engine::jobs::state::CheckReason::Start)
+                        != failed)
+        });
+        not_now(&mut w);
+        w.h.run_plan();
+        w.h.get_by_label(recall::HEADING);
+        assert!(use_button_disabled(&w.h), "failed {failed}");
+        assert!(
+            card_says(&mut w.h, recall::USE, recall::WAITING_CHECK_WHY),
+            "failed {failed}"
+        );
+        // A click drawn before the job waited.
+        let doc_id = w.s.lock().unwrap().doc().id();
+        let ctx = w.h.ctx.clone();
+        app_mut(&mut w.h).apply(
+            &ctx,
+            vec![flatcraft::ui::Action::UseLastGood {
+                job: None,
+                doc_id,
+                params: json!({ "steps": [{ "id": 1, "speed": 3, "force": 14, "passes": 1 }] }),
+            }],
+        );
+        assert_eq!(
+            step_force(&w.s),
+            Some(18),
+            "failed {failed}: the values stay"
+        );
+        assert!(
+            app(&w.h)
+                .ui
+                .toasts
+                .iter()
+                .any(|t| t.text == recall::WAITING_CHECK_WHY),
+            "failed {failed}: {:?}",
+            app(&w.h).ui.toasts
+        );
+        common::held::runner(&w.s).stop(id);
+    }
+}
+
+/// While a job of the document runs, is paused or waits to resume, the
+/// panel's "Use those" is dimmed with why, and a click from an older
+/// frame changes nothing.
+#[test]
+fn use_those_is_dimmed_while_a_job_runs_pauses_or_waits_to_resume() {
+    use flatcraft_engine::jobs::state::{CheckReason, JobState};
+    let mut w = common::held::held_window();
+    run(
+        &w.s,
+        "steps.apply",
+        json!({ "steps": [{ "id": 1, "speed": 3, "force": 18, "passes": 1 }] }),
+    );
+    good_cut(w.dir.path(), "good", "test-machine", 14, 1, json!({}));
+    w.h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    to_cut(&mut w.h);
+    let id = w.running_job();
+    let runner = common::held::runner(&w.s);
+    let s = w.s.clone();
+    let stale_click = |w: &mut common::held::Held, what: &str| {
+        let doc_id = w.s.lock().unwrap().doc().id();
+        let ctx = w.h.ctx.clone();
+        app_mut(&mut w.h).apply(
+            &ctx,
+            vec![flatcraft::ui::Action::UseLastGood {
+                job: None,
+                doc_id,
+                params: json!({ "steps": [{ "id": 1, "speed": 3, "force": 14, "passes": 1 }] }),
+            }],
+        );
+        assert_eq!(step_force(&w.s), Some(18), "{what}: the values stay");
+        assert!(
+            app(&w.h)
+                .ui
+                .toasts
+                .iter()
+                .any(|t| t.text == recall::RUNNING_WHY),
+            "{what}: {:?}",
+            app(&w.h).ui.toasts
+        );
+        app_mut(&mut w.h).ui.toasts.clear();
+    };
+    for what in ["running", "paused", "waiting to resume"] {
+        match what {
+            "paused" => {
+                runner.pause(id);
+                step_until(&mut w.h, "paused", |_| {
+                    matches!(common::held::job(&s, id).state, JobState::Paused { .. })
+                });
+            }
+            "waiting to resume" => {
+                runner.resume(id);
+                step_until(&mut w.h, "waits to resume", |_| {
+                    matches!(&common::held::job(&s, id).state,
+                        JobState::Waiting(c) if c.reason == CheckReason::Resume)
+                });
+                not_now(&mut w);
+            }
+            _ => {}
+        }
+        w.h.run_plan();
+        w.h.get_by_label(recall::HEADING);
+        assert!(use_button_disabled(&w.h), "{what}");
+        assert!(
+            card_says(&mut w.h, recall::USE, recall::RUNNING_WHY),
+            "{what}"
+        );
+        stale_click(&mut w, what);
+    }
+    runner.stop(id);
+}
+
+/// Presses the panel's "Use those" as a frame drawn before would, and
+/// checks that the values stay and an error toast says `why`.
+fn stale_use_click(w: &mut common::held::Held, why: &str, what: &str) {
+    let doc_id = w.s.lock().unwrap().doc().id();
+    let ctx = w.h.ctx.clone();
+    app_mut(&mut w.h).apply(
+        &ctx,
+        vec![flatcraft::ui::Action::UseLastGood {
+            job: None,
+            doc_id,
+            params: json!({ "steps": [{ "id": 1, "speed": 3, "force": 14, "passes": 1 }] }),
+        }],
+    );
+    assert_eq!(step_force(&w.s), Some(18), "{what}: the values stay");
+    assert!(
+        app(&w.h).ui.toasts.iter().any(|t| t.text == why),
+        "{what}: {:?}",
+        app(&w.h).ui.toasts
+    );
+}
+
+/// A job of the document waits at its start check, but the check's own
+/// Use those cannot act on it (an agent sent it, or it cuts only part of
+/// the design): the panel names the check's own reason, not "press Use
+/// those there".
+#[test]
+fn the_panel_names_why_an_agents_or_a_one_off_waiting_job_holds() {
+    use flatcraft_engine::jobs::state::{CheckReason, JobState};
+    for (who, why) in [
+        ("agent", recall::AGENT_JOB_WHY),
+        ("one-off", recall::ONE_OFF_WHY),
+    ] {
+        let mut w = common::held::held_window();
+        run(
+            &w.s,
+            "steps.apply",
+            json!({ "steps": [{ "id": 1, "speed": 3, "force": 18, "passes": 1 }] }),
+        );
+        good_cut(w.dir.path(), "good", "test-machine", 14, 1, json!({}));
+        w.h.ctx
+            .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+        to_cut(&mut w.h);
+        let doc_id = w.s.lock().unwrap().doc().id();
+        if who == "agent" {
+            let s2 = w.s.clone();
+            let m = w.machine.0.clone();
+            std::thread::spawn(move || {
+                flatcraft_engine::unlocked::execute(
+                    &s2,
+                    "job.send",
+                    json!({ "machine_id": m }),
+                    Origin::Agent,
+                )
+            })
+            .join()
+            .unwrap()
+            .unwrap();
+        } else {
+            let square = w.s.lock().unwrap().doc().document.objects[0].id.0;
+            let ctx = w.h.ctx.clone();
+            app_mut(&mut w.h).apply(
+                &ctx,
+                vec![flatcraft::ui::Action::SendSelected {
+                    doc_id,
+                    plotter_id: "test-machine".into(),
+                    ids: vec![square],
+                }],
+            );
+        }
+        let s = w.s.clone();
+        step_until(&mut w.h, "the job waits at its check", |_| {
+            common::held::runner(&s)
+                .jobs()
+                .iter()
+                .any(|j| matches!(&j.state, JobState::Waiting(c) if c.reason == CheckReason::Start))
+        });
+        not_now(&mut w);
+        w.h.run_plan();
+        w.h.get_by_label(recall::HEADING);
+        assert!(use_button_disabled(&w.h), "{who}");
+        assert!(card_says(&mut w.h, recall::USE, why), "{who}");
+        assert!(
+            !card_says(&mut w.h, recall::USE, recall::WAITING_CHECK_WHY),
+            "{who}"
+        );
+        stale_use_click(&mut w, why, who);
+        for j in common::held::runner(&w.s).jobs() {
+            common::held::runner(&w.s).stop(j.id);
+        }
+    }
+}
+
+/// The person's job of the document waits in the machine's line behind
+/// another document's job: its values were frozen at the click, so the
+/// panel's "Use those" is dimmed as for a job at its check.
+#[test]
+fn use_those_is_dimmed_while_a_job_of_the_document_is_queued() {
+    use flatcraft_engine::jobs::state::JobState;
+    let mut w = common::held::held_window();
+    good_cut(w.dir.path(), "good", "test-machine", 14, 1, json!({}));
+    w.h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    // The saved square's job runs; a second document goes in line.
+    let first = w.running_job();
+    run(&w.s, "document.new", json!({}));
+    import_square(&w.s);
+    run(&w.s, "job.set_plotter", json!({ "id": "test-machine" }));
+    run(&w.s, "job.set_material", json!({ "id": "cardstock-light" }));
+    run(
+        &w.s,
+        "steps.apply",
+        json!({ "steps": [{ "id": 1, "speed": 3, "force": 18, "passes": 1 }] }),
+    );
+    let id = common::held::send(&w.s, &w.machine);
+    let s = w.s.clone();
+    step_until(&mut w.h, "the job is in line", |_| {
+        matches!(common::held::job(&s, id).state, JobState::Queued)
+    });
+    to_cut(&mut w.h);
+    w.h.get_by_label(recall::HEADING);
+    assert!(use_button_disabled(&w.h));
+    assert!(card_says(&mut w.h, recall::USE, recall::WAITING_LINE_WHY));
+    assert!(!card_says(&mut w.h, recall::USE, recall::WAITING_CHECK_WHY));
+    stale_use_click(&mut w, recall::WAITING_LINE_WHY, "queued");
+    common::held::runner(&w.s).stop(id);
+    common::held::runner(&w.s).stop(first);
+}
+
+/// The person's job of the document waits for a folder: its values were
+/// frozen at the click, so the panel's "Use those" is dimmed, and its card
+/// says to stop the job and send again (`WAITING_FOLDER_WHY`), not to press
+/// Use those in a start check.
+#[test]
+fn use_those_is_dimmed_while_a_job_of_the_document_waits_for_a_folder() {
+    use flatcraft_engine::jobs::state::{CheckReason, JobState};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let spare = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    run(&s, "job.set_material", json!({ "id": CARD }));
+    run(
+        &s,
+        "steps.apply",
+        json!({ "steps": [{ "id": 1, "speed": 3, "force": 18, "passes": 1 }] }),
+    );
+    let plotter = s.lock().unwrap().doc().document.job.plotter_id.clone();
+    good_cut(dir.path(), "good", &plotter, 14, 1, json!({}));
+    // The picked folder is gone by the time the runner takes it: the job
+    // keeps waiting for a folder (a cancelled pick would cancel it).
+    let picker = FakePicker::answering([dir.path().join("vanished")]);
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    to_cut(&mut h);
+    let id = common::held::send(&s, &spare);
+    let s2 = s.clone();
+    step_until(&mut h, "the job waits for a folder", |_| {
+        matches!(&common::held::job(&s2, id).state,
+            JobState::Waiting(c) if c.reason == CheckReason::Folder)
+    });
+    h.run_plan();
+    h.get_by_label(recall::HEADING);
+    assert!(use_button_disabled(&h));
+    assert!(card_says(&mut h, recall::USE, recall::WAITING_FOLDER_WHY));
+    assert!(!card_says(&mut h, recall::USE, recall::WAITING_CHECK_WHY));
+    common::held::runner(&s).stop(id);
+}
+
+#[test]
+fn the_waiting_texts_are_as_written() {
+    assert_eq!(
+        recall::WAITING_LINE_WHY,
+        "A job of this design waits in line. Its start check opens when its turn comes: press Use those there, so that job cuts with these values."
+    );
+    assert_eq!(
+        recall::WAITING_FOLDER_WHY,
+        "A job of this design waits for a folder, with the values it had when you pressed Send. Stop it, then press Use those here and send again."
+    );
+}
+
+/// Scrolled to its end, the Cut panel's last row stands clear of the Send
+/// block: the body ends with `SPACE_8` of room, on top of the gap.
+#[test]
+fn the_cut_panel_scrolls_its_last_row_clear_of_send() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let notes: Vec<String> = (1..=40)
+        .map(|i| format!("Line {i} of the notes."))
+        .collect();
+    run(
+        &s,
+        "document.set_notes",
+        json!({ "notes": notes.join("\n") }),
+    );
+    let mut h = common::harness_sized(&dir, s, [1400.0, 600.0], 8, |a| a);
+    to_cut(&mut h);
+    details(&mut h);
+    let header = h.get_by_role_and_label(Role::Button, "Details").rect();
+    h.hover_at(header.center() + egui::vec2(0.0, 120.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -20000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Trackpad,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_plan();
+    // The top of the Send block: the save area when it shows, else Send.
+    let block = [flatcraft::ui::save_offer::TICK_FILE, "Send to File Output"]
+        .iter()
+        .filter_map(|l| h.query_by_label(l).map(|n| n.rect().top()))
+        .fold(f32::INFINITY, f32::min);
+    let last = h
+        .get_by_role_and_label(Role::Button, flatcraft::ui::troubleshoot::LABEL)
+        .rect();
+    assert!(
+        block - last.bottom() >= 2.0 * flatcraft::ui::metrics::SPACE_8 - 0.5,
+        "the last row {last:?} and the Send block at {block}"
+    );
 }

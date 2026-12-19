@@ -6,12 +6,16 @@
 //! top right with a thin ring that shrinks over the toast's lifetime.
 //!
 //! Info and success toasts stay 5 s, warnings 8 s, errors until closed
-//! (no ring). Hovering a toast pauses its clock. A toast with a file
+//! (no ring). Hovering a toast pauses its clock, and so does sitting
+//! behind Materials or Manage machines, where it cannot be clicked. A
+//! toast with a file
 //! (a saved project, a written job) shows that file in Finder or Explorer
 //! when clicked. A toast that asks the person to do something (an
-//! agent's job waits for a folder) has a button for it and stays until
-//! it is answered or closed, at the bottom of the stack, below newer
-//! toasts. A notice that must not be missed (shape changes a reload
+//! agent's job waits for a folder, the one-tap rating on the end note of
+//! a USB job) has a button for it and stays until it is answered or
+//! closed, at the bottom of the stack, below newer toasts. The thanks
+//! note after a one-tap rating keeps its Change... and fades like a
+//! success toast. A notice that must not be missed (shape changes a reload
 //! reset) stays until closed, also once its Undo is gone. With reduced
 //! motion the ring is not drawn;
 //! the lifetime stays the same.
@@ -64,6 +68,11 @@ pub const UNDO_PASTE_CARD: &str = "Takes the pasted objects away again.";
 pub const UNDO_PLAIN_CARD: &str =
     "Takes back what you just did, so the copies follow their originals again.";
 
+/// The hover card of [`UNDO`] on the notice of jobs removed from the
+/// journal.
+pub const RESTORE_CARD: &str =
+    "Puts the removed jobs back into the journal and the jobs list, with their ratings.";
+
 /// What the button of a toast does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToastAction {
@@ -80,6 +89,26 @@ pub enum ToastAction {
         revision: u64,
         card: &'static str,
     },
+    /// Puts the cut log entries `ids` back into the journal, removed a
+    /// moment ago in the Journal. Only while the Journal is open: closing
+    /// it drops the toast.
+    RestoreEntries { ids: Vec<String> },
+    /// Rate the cut `entry`: `step: Some(i)` draws Too shallow, Worked,
+    /// Too deep and More... for its one blade step; `None` draws Rate...
+    /// (several blade steps or a force ladder).
+    Rate { entry: String, step: Option<u32> },
+    /// The thanks note's "Change...": opens How did it go? for `entry`
+    /// with the answer in it. The one action that keeps the toast's
+    /// success lifetime (it fades as before).
+    ChangeRating { entry: String },
+}
+
+/// What a one-tap rating button picked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RatePick {
+    Result(flatcraft_materials::record::CutResult),
+    /// More...: the question, for what the buttons do not say.
+    More,
 }
 
 impl ToastAction {
@@ -88,7 +117,9 @@ impl ToastAction {
         match self {
             Self::PickFolder(_) => PICK_FOLDER,
             Self::StartCheck(_) => super::start_check::OPEN_AGAIN,
-            Self::Undo { .. } => UNDO,
+            Self::Undo { .. } | Self::RestoreEntries { .. } => UNDO,
+            Self::Rate { .. } => super::outcome::RATE_TAP,
+            Self::ChangeRating { .. } => super::outcome::CHANGE_TAP,
         }
     }
 
@@ -98,6 +129,9 @@ impl ToastAction {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
             Self::StartCheck(_) => super::start_check::OPEN_AGAIN_CARD,
             Self::Undo { card, .. } => card,
+            Self::RestoreEntries { .. } => RESTORE_CARD,
+            Self::Rate { .. } => super::outcome::RATE_TAP_CARD,
+            Self::ChangeRating { .. } => super::outcome::CHANGE_TAP_CARD,
         }
     }
 }
@@ -145,6 +179,9 @@ pub struct Toast {
     pub paused: Duration,
     /// The pointer rests on it since then.
     pub hovered_since: Option<Instant>,
+    /// It sits behind Materials or Manage machines since then, where it
+    /// cannot be clicked: its clock stands.
+    pub behind_since: Option<Instant>,
 }
 
 impl Toast {
@@ -177,6 +214,7 @@ impl Toast {
             sticky: false,
             paused: Duration::ZERO,
             hovered_since: None,
+            behind_since: None,
         }
     }
 
@@ -205,9 +243,14 @@ impl Toast {
     }
 
     /// How long it stays; `None` for an error, a sticky toast or a toast
-    /// with a button, which stay until closed (or answered).
+    /// with a button, which stay until closed (or answered). Change... on
+    /// a thanks note is the one button that keeps the lifetime.
     pub fn lifetime(&self) -> Option<Duration> {
-        if self.action.is_some() || self.sticky {
+        let asks = self
+            .action
+            .as_ref()
+            .is_some_and(|a| !matches!(a, ToastAction::ChangeRating { .. }));
+        if asks || self.sticky {
             return None;
         }
         match self.kind {
@@ -218,14 +261,23 @@ impl Toast {
     }
 
     /// How long it has been shown at `now`, without the time the pointer
-    /// rested on it.
+    /// rested on it or it sat behind a dialog.
     pub fn age(&self, now: Instant) -> Duration {
-        let resting = self
-            .hovered_since
-            .map_or(Duration::ZERO, |h| now.saturating_duration_since(h));
+        let since =
+            |at: Option<Instant>| at.map_or(Duration::ZERO, |h| now.saturating_duration_since(h));
+        let resting = since(self.hovered_since) + since(self.behind_since);
         self.created
             .map_or(Duration::ZERO, |c| now.saturating_duration_since(c))
             .saturating_sub(self.paused + resting)
+    }
+
+    /// Its clock starts again at `now`, with no time from before: the
+    /// pointer's earlier rest does not count either.
+    pub fn restart(&mut self, now: Instant) {
+        self.created = Some(now);
+        self.paused = Duration::ZERO;
+        self.hovered_since = None;
+        self.behind_since = self.behind_since.map(|_| now);
     }
 
     /// Time left at `now`; `None` for a toast that stays.
@@ -249,9 +301,23 @@ impl Toast {
         }
     }
 
-    /// Its clock runs now: it has a lifetime and the pointer is elsewhere.
+    /// It sits behind Materials or Manage machines from `now` (`true`),
+    /// or not any more: its clock stands meanwhile, as while hovered.
+    pub fn set_behind(&mut self, behind: bool, now: Instant) {
+        match (behind, self.behind_since) {
+            (true, None) => self.behind_since = Some(now),
+            (false, Some(since)) => {
+                self.paused += now.saturating_duration_since(since);
+                self.behind_since = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Its clock runs now: it has a lifetime, the pointer is elsewhere and
+    /// no dialog hides it.
     pub fn running(&self) -> bool {
-        self.lifetime().is_some() && self.hovered_since.is_none()
+        self.lifetime().is_some() && self.hovered_since.is_none() && self.behind_since.is_none()
     }
 }
 
@@ -273,15 +339,26 @@ pub enum Event {
     Reveal(PathBuf),
     /// Close the toast with this id.
     Close(u64),
-    /// The button of the toast with this id was clicked.
+    /// The button of the toast with this id was clicked. Rate... of a
+    /// rating note comes as `Action(id, ToastAction::Rate { step: None, .. })`.
     Action(u64, ToastAction),
+    /// A one-tap button of the rating note `toast` about step `step` of
+    /// the cut `entry`.
+    Rate {
+        toast: u64,
+        entry: String,
+        step: u32,
+        pick: RatePick,
+    },
+    /// Change... of the thanks note `toast`.
+    ChangeRating { toast: u64, entry: String },
 }
 
 /// Where the notices go: the canvas, and what already sits on it that
 /// they must leave free: the import report card (`report`, top right),
 /// the status pills (`pills`, bottom left), the keep pick bar (`bar`,
-/// bottom right) and the banner of the object inside (`banner`, top
-/// centre).
+/// bottom right), the banner of the object inside (`banner`, top
+/// centre) and the open Debug window (`debug`, anywhere).
 #[derive(Debug, Clone, Copy)]
 pub struct Place {
     pub canvas: egui::Rect,
@@ -290,6 +367,9 @@ pub struct Place {
     pub bar: Option<egui::Rect>,
     /// The banner of the object inside, top centre.
     pub banner: Option<egui::Rect>,
+    /// The open Debug window. It starts at the bottom left, over the
+    /// stack's corner; the stack goes above it while there is room.
+    pub debug: Option<egui::Rect>,
 }
 
 /// The smallest height the stack needs for one notice. With less room
@@ -315,6 +395,32 @@ pub const FOLD_LABEL: &str = "Hide notices";
 /// The card of [`FOLD_LABEL`].
 pub const FOLD_HINT: &str = "Folds the notices back into one line, so the canvas is free again.";
 
+/// The layer the notice stack is drawn on.
+pub fn layer() -> egui::LayerId {
+    egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("flatcraft-toasts"),
+    )
+}
+
+/// Puts the notice stack above a dialog drawn this frame (the Journal), so
+/// its buttons, like Undo, can be clicked while the dialog stays open.
+/// egui raises an area only when it shows up or is pressed: a stack that
+/// was already up when the dialog opened would stay below it.
+pub fn bring_to_front(ctx: &egui::Context) {
+    ctx.move_to_top(layer());
+}
+
+fn behind_id() -> egui::Id {
+    egui::Id::unique("flatcraft-toasts-behind")
+}
+
+/// Whether a dialog the window knows of stands over the notices this frame
+/// (the Journal on top does not count: its notices stay usable).
+pub fn set_behind_dialog(ctx: &egui::Context, behind: bool) {
+    ctx.data_mut(|d| d.insert_temp(behind_id(), behind));
+}
+
 fn rect_id() -> egui::Id {
     egui::Id::unique("flatcraft-toasts-rect")
 }
@@ -335,9 +441,11 @@ pub fn stack_rect(ctx: &egui::Context) -> Option<egui::Rect> {
 /// corner. Designs mostly sit at the top left of the mat, so the bottom
 /// left covers the least. Over a canvas the stack never reaches past it,
 /// onto the keep pick bar, the import report card or the banner of the
-/// object inside: a taller stack
+/// object inside, and it stands above the open Debug window when a card
+/// fits there: a taller stack
 /// scrolls, with the newest notice in view. `reduce_motion` leaves out
-/// the rings. Returns what was clicked.
+/// the rings. In the corner, `right_free` points at the window's right
+/// edge stay free (the Machines rail on Home). Returns what was clicked.
 pub fn show(
     ctx: &egui::Context,
     toasts: &mut [Toast],
@@ -345,6 +453,7 @@ pub fn show(
     now: Instant,
     reduce_motion: bool,
     place: Option<Place>,
+    right_free: f32,
 ) -> Vec<Event> {
     let mut events = Vec::new();
     if toasts.is_empty() {
@@ -361,7 +470,7 @@ pub fn show(
     // Less room than one card needs between what sits on the canvas.
     let mut cramped = false;
     let opened: bool = ctx.data(|d| d.get_temp(open_id())).unwrap_or(false);
-    let area = egui::Area::new(egui::Id::unique("flatcraft-toasts"));
+    let area = egui::Area::new(layer().id);
     let (area, max_height) = match place.filter(|p| p.canvas.is_positive()) {
         Some(p) => {
             let r = p.canvas;
@@ -386,6 +495,17 @@ pub fn show(
                 .filter(across)
                 .map(|o| o.bottom() + metrics::SPACE_8)
                 .fold(r.top() + super::canvas::RULER + gap, f32::max);
+            // Above the Debug window, so its Job list and table stay free,
+            // when a card fits there.
+            if let Some(d) = p.debug.filter(across)
+                && d.bottom() > top
+                && d.top() < bottom
+            {
+                let above = d.top() - metrics::SPACE_8;
+                if above - top >= MIN_STACK_HEIGHT {
+                    bottom = above;
+                }
+            }
             let room = bottom - top;
             cramped = room < MIN_STACK_HEIGHT;
             folded = cramped && !opened;
@@ -412,12 +532,26 @@ pub fn show(
             }
         }
         None => (
-            area.anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-gap, -gap)),
+            area.anchor(
+                egui::Align2::RIGHT_BOTTOM,
+                egui::vec2(-gap - right_free, -gap),
+            ),
             f32::INFINITY,
         ),
     };
     let screen = ctx.content_rect().height();
+    // Under a dialog (one the window opened, or a modal layer above the
+    // stack) the notices take no keys: egui presses a focused button on
+    // Enter or Space without asking whether a dialog is above it. Disabled,
+    // they give up the keyboard; the dialog's backdrop dims them anyway.
+    let behind = ctx
+        .data(|d| d.get_temp::<bool>(behind_id()))
+        .unwrap_or(false)
+        || !ctx.memory(|m| m.is_above_modal_layer(layer()));
     let area = area.order(egui::Order::Foreground).show(ctx, |ui| {
+        if behind {
+            ui.disable();
+        }
         // An area lays out in the size it had last frame: without room
         // to grow, a stack that got a toast would keep its old height and
         // scroll for good. The scroll area below caps the height.
@@ -536,15 +670,56 @@ fn card(
                     let job = detail_job(detail, t.text_dim, ui.available_width());
                     ui.add(egui::Label::new(job));
                 }
-                if let Some(action) = &toast.action {
-                    let b = ui.button(action.label());
-                    super::groups::card(&b, action.label(), action.card(), None, false);
-                    if b.clicked() {
-                        clicked = Some(Event::Action(toast.id, action.clone()));
+                // A rating note asks while it has its buttons; the thanks
+                // and a note that lost them ask no more.
+                if matches!(toast.action, Some(ToastAction::Rate { .. })) {
+                    let job = detail_job(super::outcome::TITLE, t.text_dim, ui.available_width());
+                    ui.add(egui::Label::new(job));
+                }
+                match &toast.action {
+                    // The one-tap row goes under the text, below.
+                    Some(ToastAction::Rate { step: Some(_), .. }) => {}
+                    Some(ToastAction::ChangeRating { entry }) => {
+                        let label = super::outcome::CHANGE_TAP;
+                        let b = ui.button(label);
+                        super::groups::card(
+                            &b,
+                            label,
+                            super::outcome::CHANGE_TAP_CARD,
+                            None,
+                            false,
+                        );
+                        if b.clicked() {
+                            clicked = Some(Event::ChangeRating {
+                                toast: toast.id,
+                                entry: entry.clone(),
+                            });
+                        }
                     }
+                    Some(action) => {
+                        let b = ui.button(action.label());
+                        super::groups::card(&b, action.label(), action.card(), None, false);
+                        if b.clicked() {
+                            clicked = Some(Event::Action(toast.id, action.clone()));
+                        }
+                    }
+                    None => {}
                 }
             });
         });
+        // The one-tap rating under the text, in the text column like every
+        // other toast button but to the card's right edge: its four
+        // buttons fit one row.
+        if let Some(ToastAction::Rate {
+            entry,
+            step: Some(step),
+        }) = &toast.action
+        {
+            ui.horizontal_top(|ui| {
+                ui.allocate_exact_size(egui::vec2(metrics::DOT_SLOT, 0.0), egui::Sense::hover());
+                ui.vertical(|ui| clicked = one_tap(ui, toast.id, entry, *step));
+            });
+        }
     });
     let rect = inner.response.rect;
     let id = egui::Id::unique(("flatcraft-toast", toast.id));
@@ -613,6 +788,47 @@ fn card(
     }
     let hovered = body.hovered() || x.hovered() || ui.rect_contains_pointer(rect);
     (event, hovered)
+}
+
+/// The one-tap rating of one blade step: Too shallow, Worked, Too deep
+/// and More..., in one row that wraps. Each takes Tab and has its card.
+fn one_tap(ui: &mut egui::Ui, toast: u64, entry: &str, step: u32) -> Option<Event> {
+    use super::outcome as o;
+    use flatcraft_materials::record::CutResult;
+    let buttons = [
+        (
+            o::TOO_SHALLOW,
+            o::TOO_SHALLOW_CARD,
+            RatePick::Result(CutResult::TooShallow),
+        ),
+        (
+            o::WORKED,
+            o::WORKED_CARD,
+            RatePick::Result(CutResult::Worked),
+        ),
+        (
+            o::TOO_DEEP,
+            o::TOO_DEEP_CARD,
+            RatePick::Result(CutResult::TooDeep),
+        ),
+        (o::MORE_TAP, o::MORE_TAP_CARD, RatePick::More),
+    ];
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        for (label, card, pick) in buttons {
+            let b = ui.button(label);
+            super::groups::card(&b, label, card, None, false);
+            if b.clicked() {
+                picked = Some(Event::Rate {
+                    toast,
+                    entry: entry.to_string(),
+                    step,
+                    pick,
+                });
+            }
+        }
+    });
+    picked
 }
 
 /// The part of a ring that is left: from the top, clockwise.

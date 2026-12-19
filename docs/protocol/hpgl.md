@@ -1,0 +1,497 @@
+# HPGL spec (files and USB printer class, generic HPGL cutters)
+
+This is FlatCraft's own description of the HPGL that FlatCraft writes to a file for other cutting
+plotters, and since 0.3.0 also sends over USB printer class. It is the only source the HPGL emitter and
+the HPGL safety check may be written from
+(clean-room rule). It is written in our own words from protocol facts. No code from other projects was
+read or copied to write it.
+
+Status: provisional. Nothing here was cut on a real HPGL plotter by FlatCraft yet. One job of another
+sender cut on a real Jinka (`I53-SM`, section 5), and the Jinka form follows it.
+
+### Where the facts come from
+
+This document was written only from the research notes `docs/protocol/research/hpgl.md` (source key
+H). H collects facts from vendor manuals, issue threads and other projects' source (Inkscape's
+`plotter.py`, Inkcut and others). Reading other projects' source for facts is allowed for research
+(Jordi's ruling of 2026-12-14, `AGENTS.md`), so that is no reason to doubt a fact. H gives each fact its
+own sources; this document cites H with its section and, where it helps, H's own source key, for
+example `H 2.1 (IC#425)`. Since 0.3.0 it also uses the Jinka notes `docs/protocol/research/jinka.md`
+(merged into H on 2026-12-18) and the tester's answer in issue #53, both through H's key table.
+
+## 0. How to read this document
+
+### Confidence marks
+
+The device marks are the ones H uses:
+
+- `[M]`: several independent sources agree.
+- `[1]`: one source only. Provisional until a test cut or a capture confirms it.
+- `[I]`: an inference from the sources. Not stated by any of them.
+- FlatCraft choice (provisional): not a device fact. FlatCraft decides this. It may change after test
+  cuts.
+- FlatCraft rule: not a device fact. A hard rule FlatCraft sets for itself. Test cuts do not change it.
+
+As in `gpgl.md` section 0, a row with both a mark and "FlatCraft choice (provisional)" means: the
+command itself is known (mark), the value or the way FlatCraft uses it is our choice.
+
+### Source keys
+
+- H: FlatCraft research notes `docs/protocol/research/hpgl.md` (2026-12-14). Cited as `H <section>`,
+  with H's own key in brackets where one source carries the fact (for example `H 3 (IC#448)`). H's key
+  table lists every source with its URL.
+- H jinka: FlatCraft research notes `docs/protocol/research/jinka.md` (2026-12-18). Cited as
+  `H jinka <section>`, with its key in brackets (for example `H jinka 3 (JI-T2)`).
+- H's keys cited alone (for example `[1] I53-SM`, `[1] TRF`, `[1] MCM`): the key of that name in H's key
+  table, which gives the URL. `I53-SM` is the tester's answer in issue #53 (2026-12-18), a SignMaster
+  Cut job that cut a 250 mm line on a Jinka.
+- spec: the FlatCraft 0.3.0 design, Parts 5 and 6 (`docs/superpowers/specs/2026-12-18-flatcraft-0-3-0-design.md`).
+
+### Notation
+
+- Bytes are written as ASCII. `LF` is the byte `0x0a`, `CR` is `0x0d`, `ESC` is `0x1b`, the space is
+  `0x20`.
+- `\n` in a byte string is one LF byte, `\r` one CR byte. `<x>` and `<y>` are unsigned decimal integers.
+- "Unit" means the HPGL plotter unit.
+
+## 1. Scope
+
+| Fact | Conf. | Source |
+|---|---|---|
+| FlatCraft writes HPGL to a file, with the extension `.plt`. | FlatCraft rule | spec |
+| Since 0.3.0 FlatCraft also sends HPGL over USB printer class to the ids `0483:5750` and `7447:5419` (section 10). | FlatCraft rule | spec |
+| FlatCraft reads nothing back from an HPGL cutter: no status, no replies. It sends nothing over serial or CDC in 0.3.0. | FlatCraft rule | spec |
+| FlatCraft writes no DM/PL, no Roland `IW` or `!FS`, and no KNK `ZG;` / `@` wrapper. Each of these belongs to one brand (H 2.1, H 4); the job is plain HPGL. The one `@` FlatCraft writes is the Vevor padding of the padded form (section 5). | FlatCraft rule | H 2.1, H 4 |
+
+## 2. Units and axes
+
+| Fact | Value | Conf. | Source |
+|---|---|---|---|
+| Unit size | 40 units per mm (0.025 mm, 1016 per inch). | [M] | H 3 (HP2, SUM-SS, MIM-FX, IC#448, VEV-EH) |
+| Odd plotters | Some plotters measure about 1021 or 1000 units per inch. FlatCraft calibrates them with the preset's `scale_x` and `scale_y`, never with another unit. | [M] | H 8, row "Units per inch" |
+| Transform | For every point: add the grid origin (x and y in mm); mirror inside the media rect when the preset says so (`mirror_x`: x becomes media width minus x; `mirror_y`: y becomes media height minus y); multiply by the preset scale (`scale_x`, `scale_y`) and by 40; round half away from zero (Rust `f64::round`). | FlatCraft rule | - |
+| Absolute rounding | Each absolute point is rounded on its own. Rounded deltas are never added up, so errors do not build up. | FlatCraft rule | - |
+| Axes | HPGL X = app x (across the carriage). HPGL Y = app y (the feed direction). H leaves the axis and its sign open per brand (GCC and Vevor name X the feed axis; Roland +Y points away from the operator), so this is our pick until test cuts say more (section 9). | FlatCraft choice (provisional) | H 3, H 8 rows "Axis direction" and "Roland +Y vs FlatCraft y" |
+| Point order | A point is written `X,Y`, x first. Note: GPGL writes `y,x` (`gpgl.md` section 2). HPGL does not. This stays the default (`swap_xy` off). | [M]; the default is a FlatCraft choice (provisional) | H 2.1, H 4 |
+| Axis swap | With `swap_xy` a point is written `Y,X` (app y first), for cutters whose X axis is the media feed. The swap is the last step: each app axis is transformed, rounded and checked against its own limit first, then the two numbers change places. Vevor: X is the feed. Jinka: the vendor's contour job puts the page's long side (the feed) first. | Vevor [1]; Jinka [I]; where the swap happens: FlatCraft rule | Vevor H 3 (VEV-EH); Jinka H jinka 3 (JI-T2) |
+| Direction and origin corner | Unknown per brand (a tester question, section 9), except one fact on Jinka: the head moves left from the origin, and the origin is at the front right. Which FlatCraft axis the tester's 250 mm line ran on is not known, so the mapping of X and Y to the Jinka 721 and 1351 axes stays a tester question. | Jinka [1] | I53-SM |
+| Number form | Unsigned decimal integers: digits only, no sign, no decimal point, no leading zeros (zero is `0`). | FlatCraft choice (provisional) | - |
+| Never negative | A coordinate is never negative and never past the media size in units (`0..=round(width_mm * 40)` for X, `0..=round(height_mm * 40)` for Y, both ends included). With `swap_xy` the limit of the first number is the media height in units, and that of the second the media width. Chinese boards must never get negative numbers. | [M] | H 3 row "Negative coordinates" (IC `hpgl.py:36-38`, VEV-EH) |
+| Out of range | FlatCraft refuses a job with a point outside that range before any byte is built. It never clamps. The range is checked on the written X and Y, after the transform (scale included). | FlatCraft rule | - |
+
+Example: with the grid origin at x = 7.5 mm, y = 12.5 mm, the app point x = 10 mm, y = 20 mm is
+`(10 + 7.5) * 40 = 700`, `(20 + 12.5) * 40 = 1300`, written `700,1300`.
+
+## 3. Command table
+
+FlatCraft writes only these commands. Every command ends with `;`.
+
+| Command | Meaning | Conf. | Source |
+|---|---|---|---|
+| `IN;` | Initialize. | [M] | H 4 |
+| `SP1;` | Select tool 1 (the knife). | [M] | H 4 (SUM-SS, MIM-FX) |
+| `SP0;` | Put the tool away. | [1] | H 4 (INK `plotter.py:110,142`) |
+| `VS<v>;` | Speed, a whole number in the cutter's own unit (cm/s or mm/s, by brand). | [1] for each brand | H 4 |
+| `PU;` | Tool up, no move. | [M] | H 4 |
+| `PD;` | Tool down, no move. | [M] | H 4 |
+| `PA<x>,<y>[,<x>,<y>...];` | Move to the absolute points in order. With the tool down this cuts. | [M] | H 4 |
+| `PU0,0;` | Lift and go back to 0,0. This is the job end. | [1] | H 6 (LaserPoint quirk; H says its source could not be found again), spec |
+| `PU<x>,<y>;` | Lift and move to the point. Jinka page form only. | [M] for the command; [1] on Jinka | H 4; I53-SM, H jinka 3 (JI-T3) |
+| `PD<x>,<y>;` | Lower the tool and cut to the point. Jinka page form only. | [M] for the command; [1] on Jinka | H 4; I53-SM, H jinka 3 (JI-T3) |
+| `PG;` | End the page: the Jinka runs the job. Jinka page form only, always followed by one CR LF. | [1] | I53-SM |
+
+How FlatCraft uses them:
+
+- The move to the first point of a path is two commands: `PU;` then `PA<x>,<y>;`. FlatCraft never writes
+  the combined form `PU<x>,<y>;` outside the Jinka page form. Reason: a Creation PCut CT630 lifted on
+  `PU x,y` but did not move. [1] H 2.1, H 6 (IC#425). FlatCraft choice (provisional).
+- The Jinka page form uses the combined forms `PU<x>,<y>;` and `PD<x>,<y>;` with one point each,
+  because the vendor's own job and the job that cut on a real Jinka use them. [1] I53-SM, H jinka 3
+  (JI-T3). The CT630 quirk is another board. FlatCraft choice (provisional).
+- In the five PA forms, the job end `PU0,0;` is the one place where the combined form is used. The tool is already up there, so
+  a cutter that does not move on it still ends safely, with the knife up. FlatCraft choice (provisional).
+  Other senders end with `PU0,0;` too: the Inkscape plain and KNK forms and a captured Roland job. H 5.
+
+## 4. Never written
+
+The emitter has no way to build these. The safety check (section 8) refuses each one as `forbidden`.
+
+| Token | Why | Conf. | Source |
+|---|---|---|---|
+| `FS` (force) | Its unit differs per brand: Graphtec levels, GCC and Vevor grams, Roland `!FS`, HP none. | [M] | H 6, H 8 row "`FS` unit" |
+| `FC`, `ZO`, `TO` (blade offset commands of Graphtec, Mimaki and GCC) | FlatCraft compensates the blade offset on the host. Never both. | [M] | H 8 row "Knife offset command" |
+| `PR` (relative moves) | Accepted but ignored by some boards. FlatCraft uses absolute moves only. | [1] | H 3 (IC#448) |
+| Any `ESC` byte (`0x1b`, device control `ESC.`) | `ESC.` commands mean different things per brand (`ESC.R` resets the handshake on HP and reads a register on GCC). | [1] for each meaning | H 8 row "`ESC.R`" |
+| `@` | DM/PL deselect and the KNK job end. Not HPGL. The one exception is the padding of the padded form (section 5), `@ @` and 101 spaces, at the very end of the job. | [M] | H 4; the padding: H 2.1 (VEV-EH) |
+
+FlatCraft rule: none of these is ever written, in any form, except `@` as the padding of the padded form.
+
+Two more tokens are never written outside their place. The safety check refuses them as `unrecognised`
+(section 8), not as `forbidden`, because they are not dangerous, only out of place:
+
+| Token | Rule | Conf. | Source |
+|---|---|---|---|
+| `PG;` | Only in the Jinka page form, as its last command. Anywhere else `unrecognised`. | FlatCraft rule | I53-SM |
+| `!PG;` | Never written. `unrecognised` in every form, the Jinka page form included (the vendor tool's job end, a tester question, section 9). | FlatCraft rule | H jinka 3 (JI-T3), H 8 |
+
+## 5. Job sequence and the six forms
+
+### Grammar of the PA forms
+
+Five forms share one grammar (Plain, PenSelect and the three one command per line forms). A job is, in
+this order:
+
+```text
+job      = "IN;" [ "SP1;" ] [ "VS" v ";" ] { path } "PU0,0;" [ "SP0;" ] padding
+path     = "PU;" "PA" point ";" "PD;" draw { draw }
+draw     = "PA" point { "," point } ";"
+point    = x "," y
+```
+
+- `SP1;` and `SP0;` are written in the pen select form only, and there both are always written.
+- `VS<v>;` comes right after `IN;` (after `SP1;` in the pen select form), only when the preset sets a
+  speed.
+- The `PA` right after a path's `PU;` holds exactly one point: the path's first point.
+- After `PD;` come one or more `PA` commands with the rest of the path's points, in order.
+- In the one command per line forms, every `;` is followed by the form's line end: one LF
+  (`LinePerCommand`, `LinePerCommandPadded`) or CR LF (`LinePerCommandCrLf`).
+- `padding` is the last thing in the job: one space, or in the padded form `@ @` followed by 101 spaces.
+  Nothing comes after it.
+
+### Grammar of the Jinka page form
+
+```text
+job      = "IN;" { path } "PU" point ";" "PG;" CR LF
+path     = "PU" point ";" "PD" point ";" { "PD" point ";" }
+point    = x "," y
+```
+
+- Each path is `PU<x>,<y>;` with its first point, then one `PD<x>,<y>;` for each further point, one
+  point per command.
+- The emitter always writes the last `PU` as `PU0,0;`, so the job ends `PU0,0;PG;` and one CR LF. The
+  safety check accepts any point in that last `PU` (section 8), because the job that cut on a real
+  Jinka ends `PU94,0;PG;` [1] I53-SM.
+- No `PA;`, no `SP`, no `VS`, no line breaks between commands, no padding. The CR LF after `PG;` is the
+  last two bytes.
+
+### The six forms
+
+| Form | Variant | What differs | Conf. | Source |
+|---|---|---|---|---|
+| Plain | `HpglVariant::Plain` | No `SP`. At most 16 points per `PA`. No line ends. Padding one space. | 16 points: FlatCraft choice (provisional), the same chunk size as GPGL `D` (`gpgl.md` section 9) | - |
+| With pen select | `HpglVariant::PenSelect` | `SP1;` right after `IN;`, and `SP0;` right after `PU0,0;`. At most 16 points per `PA`. No line ends. Padding one space. | [M] for `SP1`, [1] for `SP0` | H 4, H 5 (Inkscape and KNK forms) |
+| One command per line | `HpglVariant::LinePerCommand` | An LF (`0x0a`, not CR LF) after every `;`, and exactly one point per `PA`. No `SP`. Padding one space. | LF: [1]; one point per `PA`: FlatCraft choice (provisional) | H 2.1, H 6 (IC#367) |
+| One command per line, CR LF | `HpglVariant::LinePerCommandCrLf` | As `LinePerCommand`, with CR LF (`\r\n`) after every `;`. Padding one space. | [1] | H 1.8 (TRF) |
+| One command per line, padded | `HpglVariant::LinePerCommandPadded` | As `LinePerCommand` (LF), but the padding is `@ @` followed by 101 spaces instead of one space. | [1]; the LF form is H 5, "Chinese MH class, safe form" | H 2.1 (VEV-EH), H 5 |
+| Jinka page | `HpglVariant::JinkaPage` | Its own grammar (above): `IN;`, then `PU`/`PD` with one point each, the end `PU0,0;PG;` and one CR LF. | [1] | I53-SM; H jinka 3 (JI-T2); controller ruling 2026-12-18 |
+
+Why the line form: a USCutter MH MK2 over usblp corrupted commands about every 68 to 72 bytes unless
+each command ended with an LF. [1] H 2.1, H 6 (IC#367). One point per `PA` keeps each line short.
+FlatCraft choice (provisional).
+
+Why the CR LF form: one open-source tool that cuts on a Vevor SK-720T ends every command with CR LF.
+[1] H 1.8, H 5 (TRF). FlatCraft does not copy that tool's prelude and trailer (H 5): the form is
+FlatCraft's line form with CR LF.
+
+Why the padded form: the Vevor EH-720TS notes end a job with `@ @` and 101 spaces, to flush the input
+buffer [I]. [1] H 2.1 (VEV-EH).
+
+Why the Jinka page form follows the tester's job: a job that cut on a real Jinka (`I53-SM`, SignMaster
+Cut, #53) beats the vendor tool's sample job, which ends `PU0,0;!PG;` after `IN;PA;` (H jinka 3,
+JI-T3). Controller ruling, 2026-12-18. The `!PG;` form stays a contradiction (H 8) and a tester question
+(section 9). Cost if wrong: a Jinka that takes only `!PG;` ignores the page end; the tester can confirm.
+
+### Speed
+
+| Fact | Conf. | Source |
+|---|---|---|
+| `VS<v>;` is written only when the preset sets `speed`. It is off by default. | FlatCraft rule | spec |
+| `VS` is allowed in every form except the Jinka page form. There it is `unrecognised` (section 8), and a preset of that form with a speed is an error: the vendor files carry no speed, and the Jinka 1351 takes speed only from its panel. | FlatCraft rule | H jinka 3 (JI-T2, JI-T3), I53-SM |
+| `1 <= v <= 1000`. A value outside that range is an error and nothing is written. | FlatCraft rule | - |
+| The value is written as is, in the cutter's own unit. FlatCraft does not convert it. | FlatCraft rule | - |
+| The range covers every brand in H 4: Roland 1-85 cm/s, Vevor EH-720TS 20-400 mm/s. Summa gives 50-1000 mm/s on the panel, but the unit of its `VS` argument is only inferred (cm/s), so the upper bound 1000 is a FlatCraft bound, not a Summa fact. | [1] for Roland and Vevor; [I] for the Summa `VS` unit | H 4 (ROL-1850, VEV-EH, SUM-SS) |
+
+### Padding
+
+In the five PA forms, exactly one space (`0x20`) is the last byte of the job, after the last command (after
+its line end in the line forms). The padded form ends with `@ @` and 101 spaces instead (104 bytes). The
+Jinka page form has no padding: it ends with `PG;` and one CR LF. Padding at the end is used by several
+senders, to flush the cutter's input buffer: [M] for the padding, [I] for the reason, H 2.1 (VEV-EH, INK,
+IC#118). One space as Inkscape writes it: [1] H 2.1 (INK `plotter.py:110`). FlatCraft choice
+(provisional). The Vevor padding: [1] H 2.1 (VEV-EH). No padding on Jinka: [1] I53-SM.
+
+## 6. FlatCraft rules for the emitter
+
+These are written here in full, adapted from `gpgl.md` section 9, because the HPGL emitter is written only
+from this document. All are FlatCraft rules.
+
+- A path with fewer than 2 points is skipped and reported as left out (`collapsed`), never silently.
+- Within a path, a point that rounds to the same `X,Y` as the point before it (the first point included)
+  is left out: it would only write a zero-length move. A path with fewer than 2 points left after this is
+  skipped and reported the same way.
+- A job with no path left is an error, never an empty file.
+- The emitter knows what the points are:
+  - Tip paths (the blade tip's own path) need a profile with compensation "none".
+  - Host-compensated axis paths need a host profile with the same offset (within 1e-9 mm).
+  - A host calibration pattern needs a host profile.
+  - Firmware compensation is an error, because HPGL has no blade offset command (section 4).
+  - Any other pair is an error, so the offset is never compensated twice.
+- The preset's `units_per_mm` must be 40, and its `scale_x` and `scale_y` must be within the profile
+  scale range (`SCALE_RANGE`).
+- The speed rule of section 5 and the coordinate range of section 2 hold.
+- Every check runs before the first byte is built. A failed check writes nothing.
+- The listing (the human-readable view of the job) has one line per command, without its `;` and line
+  end. Setup lines (`IN`, `SP1`, `VS`) and end lines (`PU0,0`, `SP0`, `PG`) carry a description. Path
+  lines carry the path's note. The padding (one space, or the Vevor padding) and the CR LF after `PG;`
+  have no line.
+- The Jinka page form refuses a speed (section 5) before any byte is built.
+- With `swap_xy` the emitter swaps each point after it was rounded and checked against the media
+  limit of its own app axis (section 2).
+
+## 7. Exact bytes
+
+This section is the reference for the golden test `hpgl_jobs_match_the_vectors` (Task 5) and for
+`docs/protocol/vectors/hpgl/jobs.json`. If code and this section disagree, this section wins: the
+implementer stops and reports.
+
+### Test input
+
+FlatCraft choice (provisional), chosen for the golden test:
+
+- Medium: 400 x 600 mm (width x height). Grid origin x = 7.5 mm, y = 12.5 mm. Grid 392.5 x 587.5 mm (to
+  the far edges). No mirror, scale 1, 40 units per mm.
+- Coordinate limits: the medium size, X `0..=16000`, Y `0..=24000`. With `swap_xy` the first written
+  number is checked against `0..=24000` (height) and the second against `0..=16000` (width).
+- Paths in app mm (x, y):
+  - A (index 0): (10,20), (40,20), (40,35.01), (10.02,35), (10,20)
+  - B (index 1): (50,5), (80,5)
+  - C (index 2): (60,30), (60.004,30)
+
+### Points in units
+
+`X = round((x + 7.5) * 40)`, `Y = round((y + 12.5) * 40)`:
+
+| Path | Point (x, y mm) | Exact | Written `X,Y` |
+|---|---|---|---|
+| A | (10, 20) | 700, 1300 | `700,1300` |
+| A | (40, 20) | 1900, 1300 | `1900,1300` |
+| A | (40, 35.01) | 1900, 1900.4 | `1900,1900` (1900.4 rounds down) |
+| A | (10.02, 35) | 700.8, 1900 | `701,1900` (700.8 rounds up) |
+| A | (10, 20) | 700, 1300 | `700,1300` |
+| B | (50, 5) | 2300, 700 | `2300,700` |
+| B | (80, 5) | 3500, 700 | `3500,700` |
+| C | (60, 30) | 2700, 1700 | `2700,1700` |
+| C | (60.004, 30) | 2700.16, 1700 | `2700,1700`: the same as the point before, left out |
+
+Path C has one point left, so it is skipped and reported: `collapsed = [2]` (zero-based path index).
+
+### Plain, one command per row
+
+| # | Bytes | Meaning | Conf. | Source |
+|---|---|---|---|---|
+| 1 | `IN;` | Initialize | [M] | H 4 |
+| 2 | `PU;` | Tool up (path A) | [M] | H 4 |
+| 3 | `PA700,1300;` | Move to the first point of A | [M] | H 4 |
+| 4 | `PD;` | Tool down | [M] | H 4 |
+| 5 | `PA1900,1300,1900,1900,701,1900,700,1300;` | Cut the other 4 points of A | [M]; 16 points per `PA` at most: FlatCraft choice (provisional) | H 4 |
+| 6 | `PU;` | Tool up (path B) | [M] | H 4 |
+| 7 | `PA2300,700;` | Move to the first point of B | [M] | H 4 |
+| 8 | `PD;` | Tool down | [M] | H 4 |
+| 9 | `PA3500,700;` | Cut the other point of B | [M] | H 4 |
+| 10 | `PU0,0;` | Job end: lift and go to 0,0 | [1] | H 6 |
+| 11 | ` ` (one space) | Padding | [1] | H 2.1 (INK) |
+
+The complete Plain job:
+
+```text
+IN;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; 
+```
+
+### With pen select
+
+```text
+IN;SP1;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0;SP0; 
+```
+
+### One command per line
+
+`\n` is one LF byte. The last byte is the space after the last LF.
+
+```text
+IN;\nPU;\nPA700,1300;\nPD;\nPA1900,1300;\nPA1900,1900;\nPA701,1900;\nPA700,1300;\nPU;\nPA2300,700;\nPD;\nPA3500,700;\nPU0,0;\n 
+```
+
+### Plain with speed 20
+
+As Plain, with `VS20;` right after `IN;`:
+
+```text
+IN;VS20;PU;PA700,1300;PD;PA1900,1300,1900,1900,701,1900,700,1300;PU;PA2300,700;PD;PA3500,700;PU0,0; 
+```
+
+Each byte string above ends with one space (the padding).
+
+### One command per line, CR LF
+
+The line golden with `\r\n` in place of every `\n`, then the single space:
+
+```text
+IN;\r\nPU;\r\nPA700,1300;\r\nPD;\r\nPA1900,1300;\r\nPA1900,1900;\r\nPA701,1900;\r\nPA700,1300;\r\nPU;\r\nPA2300,700;\r\nPD;\r\nPA3500,700;\r\nPU0,0;\r\n 
+```
+
+127 bytes.
+
+### One command per line, padded
+
+The line golden with its last space replaced by `@ @` and 101 spaces (`<101 spaces>` stands for 101
+bytes `0x20`):
+
+```text
+IN;\nPU;\nPA700,1300;\nPD;\nPA1900,1300;\nPA1900,1900;\nPA701,1900;\nPA700,1300;\nPU;\nPA2300,700;\nPD;\nPA3500,700;\nPU0,0;\n@ @<101 spaces>
+```
+
+217 bytes.
+
+### Jinka page
+
+One command per row:
+
+| # | Bytes | Meaning | Conf. | Source |
+|---|---|---|---|---|
+| 1 | `IN;` | Initialize | [M] | H 4 |
+| 2 | `PU700,1300;` | Lift and move to the first point of A | [1] | I53-SM |
+| 3 | `PD1900,1300;` | Cut to the second point of A | [1] | I53-SM |
+| 4 | `PD1900,1900;` | Cut to the third point | [1] | I53-SM |
+| 5 | `PD701,1900;` | Cut to the fourth point | [1] | I53-SM |
+| 6 | `PD700,1300;` | Cut back to the start | [1] | I53-SM |
+| 7 | `PU2300,700;` | Lift and move to the first point of B | [1] | I53-SM |
+| 8 | `PD3500,700;` | Cut the other point of B | [1] | I53-SM |
+| 9 | `PU0,0;` | Lift and go to 0,0 | [1] | H 6, I53-SM (`PU94,0;` there) |
+| 10 | `PG;` then CR LF | End the page | [1] | I53-SM |
+
+The complete job, 93 bytes:
+
+```text
+IN;PU700,1300;PD1900,1300;PD1900,1900;PD701,1900;PD700,1300;PU2300,700;PD3500,700;PU0,0;PG;\r\n
+```
+
+### Jinka page with `swap_xy`
+
+The same, with every pair swapped (app y first), 93 bytes:
+
+```text
+IN;PU1300,700;PD1300,1900;PD1900,1900;PD1900,701;PD1300,700;PU700,2300;PD700,3500;PU0,0;PG;\r\n
+```
+
+Each first number is a y in units (at most 24000, the height), each second number an x (at most 16000,
+the width). `PU0,0;` is the same either way.
+
+## 8. Allowlist (the safety check)
+
+The safety check takes the job bytes and the form (`HpglVariant`). It gives one of four results: `ok`,
+`forbidden`, `unrecognised` or `not_terminated`. FlatCraft rule. The vectors are
+`docs/protocol/vectors/hpgl/safety.json`.
+
+Words used below:
+
+- The **line end** of a form: one LF in `LinePerCommand` and `LinePerCommandPadded`, CR LF in
+  `LinePerCommandCrLf`, nothing in `Plain`, `PenSelect` and `JinkaPage`.
+- The **trailer** of a form: what comes after the last command. One space in `Plain`, `PenSelect`,
+  `LinePerCommand` and `LinePerCommandCrLf`; `@ @` and 101 spaces in `LinePerCommandPadded`; CR LF
+  (after `PG;`) in `JinkaPage`.
+- The **padding place** of the padded form: right after the line end of its last command (the end
+  command `PU0,0;` and its LF).
+
+The check decides in this order. The first step that applies gives the result.
+
+1. **`forbidden`** when the job holds a token of section 4 anywhere, whatever else is wrong with it:
+   - any `ESC` byte (`0x1b`), anywhere;
+   - any `@` byte, anywhere, with one exception: in `LinePerCommandPadded`, the two `@` of `@ @` at the
+     padding place are not counted here (step 2 or 3 judges them). In every other form, and anywhere
+     else in the padded form, `@` is `forbidden`. So the padded golden checked as `LinePerCommand` is
+     `forbidden`.
+   - the letters `FS`, `FC`, `ZO`, `TO` or `PR` at the start of the job, or right after a `;` or an LF.
+     The check looks for them only there: such a token right after a CR or a space comes out as
+     `unrecognised` instead (still refused).
+2. **`ok`** when the whole job parses as the grammar of section 5 for its form, with the limits below.
+3. **`not_terminated`** when the job is a clean prefix of a valid job of its form, and nothing more:
+   every byte so far fits the grammar and the limits, and the job ends either right after a complete
+   command (its `;`, and its line end in the line forms), or inside the trailer after the last command
+   (any part of the trailer, the empty part included), or is empty. This covers:
+   - an empty job (no byte at all), in every form;
+   - a job whose commands stop before the end (`PU0,0;`, in the pen select form `SP0;`, in the Jinka
+     page form `PG;`);
+   - a job with all end commands but without its trailer, or with only a part of it: no padding space;
+     the padded form with `@ @` and fewer than 101 spaces; the Jinka page form without its CR LF, or
+     with the CR alone.
+4. **`unrecognised`**: everything else. For example a lowercase command, a second `IN;`, `IN;` not
+   first, `SP` in a form that has none, a missing `SP` in the pen select form, a line end where none
+   belongs or missing where one belongs, a lone LF or a lone CR in the CR LF form, a second padding
+   space, more than 101 spaces after `@ @`, bytes after the trailer, `PG;` outside the Jinka page form,
+   `!PG;` in any form, `PA` or `VS` in the Jinka page form, or `PU;` and `PD;` without a point there. A
+   job that ends in the middle of a command, or between a `;` and its line end, is `unrecognised` too.
+
+Limits that a valid job (and a clean prefix) must keep:
+
+- Numbers are unsigned decimal integers: 1 to 7 digits (`0`-`9`) only, no sign, no point, no space. The
+  check does not refuse leading zeros; the emitter never writes them.
+- The check knows no medium and no `swap_xy`, so it does not check the coordinate range of section 2.
+  The emitter does.
+- The PA forms: the `PA` after a path's `PU;` holds exactly 1 point. Every other `PA` holds 1 to 16
+  points (exactly 1 in the three line forms). A `PA` with an odd count of numbers is `unrecognised`.
+- The Jinka page form: every `PU` and `PD` holds exactly one point. A path is one `PU<x>,<y>;` and one
+  or more `PD<x>,<y>;`. The last command before `PG;` is a `PU<x>,<y>;` with any point (the emitter
+  writes `PU0,0;`, the tester's job has `PU94,0;`), and `PG;` is followed by CR LF and nothing else.
+- `VS` is 1 to 1000, only right after `IN;` (after `SP1;` in the pen select form; after `IN;` and its
+  line end in the line forms), at most once. Never in the Jinka page form.
+- `SP1;` and `SP0;` appear in the pen select form only, and there both must appear, each at its one
+  place.
+- The line end follows every `;` in the line forms and appears nowhere else. No LF and no CR appear in
+  `Plain` and `PenSelect`. In `JinkaPage` the only CR LF is the trailer.
+- The trailer is the last thing in the job.
+- Zero paths are allowed by the check: `IN;PU0,0; ` is `ok` in the plain form, and `IN;PU0,0;PG;` with
+  CR LF is `ok` in the Jinka page form. The emitter never writes such a job (section 6).
+
+Grammar of each new form for the check, in short (the full grammar is section 5):
+
+| Form | Grammar |
+|---|---|
+| `LinePerCommandCrLf` | `LinePerCommand` with CR LF as the line end; trailer one space. |
+| `LinePerCommandPadded` | `LinePerCommand` (LF); trailer `@ @` and 101 spaces at the padding place. |
+| `JinkaPage` | `"IN;" { "PU" p ";" "PD" p ";" { "PD" p ";" } } "PU" p ";" "PG;" CR LF`, no line ends, no `SP`, no `VS`, no `PA`. |
+
+## 9. Quirks and open questions
+
+| # | Quirk or question | What FlatCraft does now | What a tester does | Conf. | Source |
+|---|---|---|---|---|---|
+| 1 | Scale: 1016 per inch (40 per mm) against about 1021 (HP 7475A, Inkcut) or 1000 (HP 7470A, HELO). | 40 per mm; the preset's scale calibrates odd plotters. | Cut a 250 mm line at 40 per mm on each brand and measure it. | [M] for 40 per mm, [1] each for the others | H 3, H 8 row "Units per inch", H 9 question 1 |
+| 2 | Axis direction and sign per brand. GCC and Vevor: X is the feed. Roland: +Y points away from the operator. Others: not stated. | HPGL X = app x, HPGL Y = app y (section 2). FlatCraft choice (provisional). | Send `IN;PU0,0;PD400,0;PU;` and note which axis moved and where 0,0 is. | [1] / unresolved | H 3, H 8 rows "Axis direction" and "Roland +Y vs FlatCraft y", H 9 question 2 |
+| 3 | Creation PCut CT630: `PU x,y` lifts but does not move. | The first move of a path is `PU;` then `PA<x>,<y>;` (section 3). | H 9 has no question for it. FlatCraft's own: on a CT630, send `PU;PA800,0;` and `PU800,800;` and see which one moves. | [1] | H 2.1, H 6 (IC#425) |
+| 4 | USCutter LaserPoint: a bare `PU;` at the end left the display at "Waiting" until a power cycle; end with `PU0,0;`. H says the source of this report could not be found again, so treat it as unconfirmed. | Every job ends with `PU0,0;`. | H 9 has no question for it. FlatCraft's own: on a LaserPoint, end one job with `PU0,0;` and one with `PU;`, and watch the display. | [1], source unlocated | H 6 |
+| 5 | USCutter MH MK2 over usblp: commands corrupted every 68 to 72 bytes unless each command ends with LF. | The one command per line form (section 5). | Send a long job with and without LF after each command over the printer-class port. | [1] | H 2.1, H 6 (IC#367), H 9 question 4 |
+| 6 | `VS` unit and range per brand (cm/s or mm/s). | `VS` off by default; when on, written as is, 1 to 1000. | Send `VS100;` and other values and watch the panel and the cut. | [1] each | H 4, H 9 question 5 |
+| 7 | Jinka job end: the tester's job ends `PG;` and cut; the vendor tool's jobs end `!PG;`. | The Jinka page form ends `PU0,0;PG;` and one CR LF (section 5). `!PG;` is `unrecognised`. | Send the golden with `PG;`, with `!PG;` and with no page end, and see which ones run. | [1] each | I53-SM, H jinka 3 (JI-T3), H 8, H 9 question 18 |
+| 8 | Jinka axes: the head moves left from the origin, the origin is at the front right. Which FlatCraft axis the tester's 250 mm line ran on is not known. | `swap_xy` off by default; a preset may turn it on (section 2). | Send `IN;PU0,0;PD400,0;PU0,0;PG;` plus CR LF and note whether the head or the vinyl moved, and which way. | [1] | I53-SM, H 9 question 16 |
+| 9 | Jinka speed and force: the 1351 (2019) takes them only from its panel, the 720 (2025) from the software. | No `VS` in the Jinka page form; panel values rule. | Find out which commands SignMaster sends for speed on the 720 (print to file). | [1] | I53-SM, H 9 questions 17 and 21 |
+| 10 | Vevor SK-720T: one tool sends a prelude `PU;PU0,0;PU;IN;PA;PU;` and a trailer. | FlatCraft sends neither: the CR LF form starts with `IN;` (section 5). | Send the CR LF golden without the prelude and see whether it cuts. | [1] | H 5 (TRF), H 9 question 22 |
+| 11 | Write size and pauses on `0483:5750` boards. | 64 bytes with no pause by default, 16 bytes with 10 ms on the SK-720T (section 10). | Send a long job and watch for lost data or stalls. | [1] each | H 8 row "Write size on 0483:5750 boards", H 9 question 19 |
+
+## 10. Sending over USB (printer class)
+
+Since 0.3.0 FlatCraft sends the checked HPGL job to a cutter over USB printer class. The driver contract
+(how the job is cut into writes, stop and failure) is `driving-hpgl.md`. This section holds the device
+facts and rules it rests on.
+
+| Rule | Conf. | Source |
+|---|---|---|
+| The ids: `0483:5750` (Jinka XL Pro, Skycut/MakerCraft, Vevor EH-720TS and SK-720T) and `7447:5419` (USCutter MH MK2). `0483:5750` is a stock ST PID (usb.ids calls it "LED badge"), so FlatCraft takes it only with a printer-class interface (class 07). | [M] | H 2.4 (USBIDS) for `0483:5750`; H 2.4 for `7447:5419` |
+| Several presets share `0483:5750`. A found device offers every preset of its id, and the person picks. FlatCraft never picks a model on its own. | FlatCraft rule | spec |
+| Raw bulk OUT on the printer interface, with no class requests, no CDC requests and no reads. A board that needs CDC requests (Vevor KH-870, "CH554_CDC") is not driven in 0.3.0. | [1] for raw writes; send-only: FlatCraft rule | H 1.8 (TRF, I53), H 6 (MCM) |
+| Never a byte before the job starts: no probe, no status question. | FlatCraft rule | spec |
+| Write size and pause per preset (`pacing { max_write, pause_ms }`): SK-720T 16 bytes and 10 ms. | [1] | H 1.8, H 5 (TRF) |
+| Every other preset: 64 bytes and 0 ms. One full-speed USB packet, the size MCM found safe on a Vevor board; USB NAKs give back pressure. | FlatCraft choice (provisional); 64 bytes [1] | H 6, H 8 (MCM) |
+| Speed (`VS`): sent only when the preset gives a `vs_range` from the research (EH-720TS: 20 to 400 mm/s), and off by default. A speed outside the preset's `vs_range` is refused when the preset is checked (`validate_values`), and the emitter refuses it as an error before any byte is built. FlatCraft never clamps it silently. | [1] for the range; the rest FlatCraft rule | H 4, H 1.8 (VEV-EH) |
+| Never `FS`. | FlatCraft rule | section 4 |
+| The axis swap per preset (`swap_xy`, section 2). | FlatCraft choice (provisional) | section 2 |
+| Speed and force come from the cutter's panel, unless the preset sends a speed (`VS`); force always comes from the panel. | FlatCraft rule | H 1.8 (column "Panel"), I53-SM |
+| FlatCraft never knows when the cut ends: the job is done when its last byte went out (`driving-hpgl.md` section 4). | FlatCraft rule | spec |

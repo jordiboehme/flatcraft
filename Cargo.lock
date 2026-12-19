@@ -1503,7 +1503,7 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
 name = "flatcraft"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1535,11 +1535,12 @@ dependencies = [
  "toml",
  "usvg",
  "windows-sys 0.101.0",
+ "zip",
 ]
 
 [[package]]
 name = "flatcraft-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "kurbo",
  "proptest",
@@ -1555,7 +1556,7 @@ dependencies = [
 
 [[package]]
 name = "flatcraft-device"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flatcraft-core",
  "kurbo",
@@ -1571,7 +1572,7 @@ dependencies = [
 
 [[package]]
 name = "flatcraft-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "directories",
@@ -1585,6 +1586,7 @@ dependencies = [
  "flate2",
  "i_overlay",
  "image",
+ "jiff",
  "kurbo",
  "pdf-writer",
  "proptest",
@@ -1597,11 +1599,12 @@ dependencies = [
  "tiny-skia",
  "toml",
  "usvg",
+ "zip",
 ]
 
 [[package]]
 name = "flatcraft-import"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "flatcraft-core",
@@ -1622,7 +1625,7 @@ dependencies = [
 
 [[package]]
 name = "flatcraft-materials"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flatcraft-core",
  "jiff",
@@ -1635,7 +1638,7 @@ dependencies = [
 
 [[package]]
 name = "flatcraft-mcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1652,7 +1655,7 @@ dependencies = [
 
 [[package]]
 name = "flatcraft-path"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flatcraft-core",
  "kurbo",
@@ -1662,7 +1665,7 @@ dependencies = [
 
 [[package]]
 name = "flatcraft-sim"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flatcraft-core",
  "flatcraft-device",
@@ -5925,7 +5928,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",

@@ -32,6 +32,10 @@ rebrands, and the craft cutters (KNK, Pazzles, Craftwell, Sizzix) as far as they
   transports). The Summa/Mimaki/Graphtec pass did not read it. Facts with source key `IC` are
   ordinary facts under that ruling: their confidence mark says how sure they are, like any other
   source.
+- The Jinka pass (2026-12-18, `jinka.md`) read two Vevor tools (TRF, AGPL-3.0; MCM, GPL-3.0, mostly
+  its prose) and one replacement firmware (AKK, no licence) for facts only, under the same ruling. No
+  code was copied or translated. The SK-720T prelude of TRF is a fact about one tool, not a form for
+  FlatCraft (section 5).
 - Issue threads and forum posts are real-device reports. They beat a copied table, but they are
   one person and one machine.
 - Search-engine snippets of pages that refused to load are marked "(snippet)" and are never more
@@ -105,6 +109,26 @@ rebrands, and the craft cutters (KNK, Pazzles, Craftwell, Sizzix) as far as they
 | LHS | London Hackspace PNC-950 page, https://wiki.london.hackspace.org.uk/view/Equipment/VinylCutterOld |
 | HAD-SV | Hackaday comment on the STIKA SV-8, 2017-08-01, https://hackaday.com/2017/08/01/a-case-for-the-desktop-vinyl-cutter/ |
 | OEMD | oemdrivers listing `usb-vid_0b75-pid_0302`, https://oemdrivers.com/devid/usb-vid_0b75-pid_0302 |
+| JINKA | FlatCraft research notes on Jinka and other `0483:5750` cutters, `jinka.md` (2026-12-18). The keys below up to `AKK` come from there, with the same URLs, except `I53-SM` (the tester's answer, added at the merge) and `LHS-JK` (renamed, see its row). `jinka.md` keeps the full notes and the tester questions. |
+| I53 | FlatCraft issue #53, USBTreeView screenshots of a Jinka PRO 1351 and a PRO 721, https://github.com/jordiboehme/flatcraft/issues/53 |
+| I53-SM | The tester's answer in #53 (2026-12-18): a SignMaster Cut job that cut a 250 mm line on a Jinka, the panel values and the head direction, with the job as a file (`250mm.zip`), https://github.com/jordiboehme/flatcraft/issues/53#issuecomment-7838308912 . The file is kept byte for byte as `vectors/hpgl/jinka-signmaster-250mm.plt`. |
+| JI-XLP | "buku manual Jinka XL Pro ver.A230909.pdf" (Indonesian), folder "XL PRO 721 / 1351 (Only Cut)" of the Jinka Indonesia download page https://www.jinka-indonesia.com/content/link-download , Drive file 1M1CqjB7MTwjfllN4Nc9kPHN5hpw2nGqL |
+| JI-XL | "buku manual Jinka XL ver.C220325.pdf" (XL 2022 contour), same download page, Drive file 16bZr0N0WbUKaz2j-SIvKqJPEss4DwFXY |
+| JI-XLP2 | "buku manual Jinka XL Pro 2 ver.A220328.pdf", same download page, Drive file 1BdAkxmgw4Mh9k_P-2u-O1AbUnyE1tmNG |
+| JI-T2 | `test2.plt` + `test2.pdf`, vendor sample job with registration marks in the "XL Pro V 453/493/723/1353" and "PE PRO" folders (identical bytes), Drive files 1ly-iuyBhktqQqmi21zeiNUtZYRbmRGmr and 1ti2Fz9QKhG0hdaFE9HRMPw59oClOyw71 |
+| JI-T3 | `test3.plt`, vendor sample job in the "XL PRO 721 / 1351" folder, Drive file 1nlzZUEHWkrvsg1xdinRq9pu_CyDeuTqP |
+| JI-VCP | "USB Driver" folder of the XL Pro V line: STMicroelectronics Virtual COM Port driver V1.3.1 (`VCP_V1.3.1_Setup.exe`, `stmcdc.inf`, readme dated 2010-07-23), Drive folder 13EmfiVgPHaSqwcH7YVJyv31GQoa0OhMS |
+| ABY | Kuan-Yi Li, "割字機驅動筆記" (2021-03-27), a Jinan Kexing 800-PRO cutter, https://blog.abysm.org/2021/03/vinyl-cutter-driver/ |
+| MCM | mcmartnor/vevor-cutter-macos, `docs/PROTOCOL.md`, `README.md`, `docs/TROUBLESHOOTING.md`, `plotter_usb_bridge.py` (GPL-3.0, read for facts only), https://github.com/mcmartnor/vevor-cutter-macos ; also Inkcut PR #427/#428 |
+| TRF | trifactoria/vevor-cutter-linux, `README.md`, `vevor-cut/src/vevor-cut.c` (AGPL-3.0, read for facts only), https://github.com/trifactoria/vevor-cutter-linux |
+| PYU | pyusb issue 547 (Vevor "vevor53" on a Raspberry Pi), https://github.com/pyusb/pyusb/issues/547 |
+| TDW | TraceDraw issue 4626 (a "Jinka Pro" with "Cut Tool" software does not answer), https://github.com/tracedraw/tracedraw/issues/4626 |
+| PC | PlotCalc device profiles (Corel plug-in), https://plotcalc.com/en/cutters_list.php?vendor=JinKa ; profile XMLs `https://plotcalc.com/files/Devices/id<N>.xml` for JK-721 (1355815295), JK-721XE (1363872511), JK-1351HE (1521634175), JK-721PE (1938531710), JK-1351PE (983434240), GC-1351 CAM (1966713086), PE-1661PRO (286479617) |
+| OBI | Monster PixMax PME720 vinyl cutter instructions (OBI), https://bilder.obi.de/7d7abc58-2169-48a7-8cdf-45d7ce4122bb/10324%20-%20Vinyl%20Cutter%20Instructions%20-%20ALL%20LANGUAGES.pdf |
+| LHS-M | "VinylCutter User Manual - Jinka 721" (scanned English operation manual, 24 pages, OCR by us), https://wiki.london.hackspace.org.uk/w/images/4/42/VinylCutter_User_Manual_-_Jinka_721.pdf (same document on Scribd 421717157 and ManualsLib "Jinka 721") |
+| LHS-JK | London Hackspace wiki, "Equipment/OldVinylCutter" (Jinka JK721, 72 cm), https://wiki.london.hackspace.org.uk/view/Equipment/OldVinylCutter . `jinka.md` calls it `LHS`; here `LHS` is the PNC-950 page above. |
+| KX | Hefei Kaxing (Jinka maker) listings on Alibaba / made-in-china: "Plotting instruction: DMPL / HPGL automatic identification", e.g. https://www.alibaba.com/product-detail/Factory-Hot-Sale-vinyl-sticker-card_60637844150.html (search snippets) |
+| AKK | AsepKurniawanKoto/Arduino-HPGL-plotter (no licence stated, read for facts only), folder `Jinka/` (replacement firmware for a Jinka-class cutter fed by ArtCut / Corel GoldCut driver), https://github.com/AsepKurniawanKoto/Arduino-HPGL-plotter |
 
 ### Notation
 
@@ -116,12 +140,16 @@ rebrands, and the craft cutters (KNK, Pazzles, Craftwell, Sizzix) as far as they
 
 Status values, exactly as in the merged FlatCraft list:
 
-- `supported`: FlatCraft drives it today. None in this scope.
+- `untested`: FlatCraft drives it since 0.3.0 over USB printer class (see the presets), nobody has
+  cut with it yet.
 - `planned`: protocol known and documented well enough, only a profile away once an HP-GL emitter
   exists.
 - `possible`: protocol likely, but a capture or a tester is needed.
 - `file export`: no direct drive; FlatCraft hands a file to the vendor's app.
 - `out`: not doable or not a cutter.
+
+Since 0.3.0 FlatCraft also writes HPGL files (`.plt`) for any cutter, in the forms of `../hpgl.md`
+section 5.
 
 Interfaces: USB-P = USB printer class (07), USB-S = USB serial bridge (chip and VID:PID where
 known), USB-V = vendor-specific USB (needs a vendor driver), RS = RS-232 DB9/DB25, PAR =
@@ -227,7 +255,7 @@ USB side from a serial bridge to USB printer class on USCutter MH.
 | Manufacturer | Model | Years | Interfaces | Dialect | Units | Width | Speed cmd | Force cmd | Offset cmd | Tools | Status | Reason | Conf. / Source |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | USCutter | MH-365, MH-721, MH-871, MH-1351 (MK1) | 2000s-2015 | USB-S (vendor two-stage driver; FTDI in the cable on one MH-721 [I]), RS (DB9; PL2303 067b:2303 adapter reported) | HP-GL, DM/PL | 40 | 36 / 72 / 87 / 135 cm class (14 / 28 / 34 / 53 in) | `VS` [I]; panel "16 in/s" | `FS` [I]; panel "100 g" | Host-side only | 1 | planned | HP-GL core known from several sources | [M] MH, ML256, IFT, IC manifest.enaml:110-122 |
-| USCutter | MH-365, MH-721, MH-871 MK2 | 2015- | USB-P 7447:5419 ("USCutter Series"), RS | HP-GL, DM/PL | 40 | as above | as above | as above | Host-side | 1 | planned | Printer-class device seen by several users; needs a newline after each command over usblp | [M] IC#168, IC#367, USC-LX |
+| USCutter | MH-365, MH-721, MH-871 MK2 | 2015- | USB-P 7447:5419 ("USCutter Series"), RS | HP-GL, DM/PL | 40 | as above | as above | as above | Host-side | 1 | untested (0.3.0) | Printer-class device seen by several users; needs a newline after each command over usblp | [M] IC#168, IC#367, USC-LX |
 | USCutter | MH400 (MH 400) | 2010s | USB, RS | HP-GL [I] | 40 [I] | about 40 cm | - | - | Host-side ("set in software") | 1 | possible | Same family [I], but dialect and units not stated in its manual | [1] MH400 |
 | USCutter | SC, SC2 (SC2-24, SC2-34, SC2-53) | 2010s- | USB-S or USB-P [I], RS | HP-GL | 40 [I] | 24 / 34 / 53 in | panel "speed 300" (mm/s [I]) | panel "force 90" (g [I]) | unclear: manual says "change the offset setting" | 1 | possible | Board not identified | [1] SC2 |
 | USCutter | Titan (Titan 1/2/3: 28 / 53 / 68 in) | 2010s- | USB, RS, ETH (Titan 3 [I]) | HP-GL [I] | 40 [I] | 28-68 in | `VS` [I] | `FS` [I] | - | 1 | possible | No manual or report found | [I] |
@@ -235,16 +263,20 @@ USB side from a serial bridge to USB printer class on USCutter MH.
 | Refine | MH-365, MH-721, MH-871, MH-1351 (also EH and CTO lines) | 2000s- | USB-S (CH341), RS | HP-GL, DM/PL | 40 | as USCutter MH | `VS` | `FS` | Host-side | 1 | planned | OEM of the USCutter MH | [1] SCUT; IC manifest.enaml:110-122 |
 | Refine | RH360 | - | USB-S, RS | DM/PL only (HP-GL did not move it) | 40 (`ECN`) | 36 cm | `V` | - | Host-side | 1 | planned | DM/PL profile; one real-device report with an ArtCut capture | [1] IC#118 |
 | Vevor | 375 mm, 720 mm, 870 mm, 1350 mm (KH/EH style "Vinyl Cutter 14/28/34/53 in") | 2016- | USB-P 0483:5750 (reported), RS; some boards FTDI | HP-GL, DM/PL ("DMPL/HPGL") | 40 (manual "0.0245 mm/step" is the mechanical step) | 375 / 720 / 870 / 1350 mm | `VS` mm/s | `FS` g | Host-side | 1 (+ crease head on some) | planned | Several real-device reports | [M] VEV, VEV-EH |
-| Vevor | EH-720TS | 2020s | USB-P 0483:5750 (never replies), RS | HP-GL | 40 | 720 mm | `VS` mm/s 20-400 | `FS` g up to 500, only if `VS` also sent | Host-side | 2 (`SP1` blade, `SP2` crease head with X/Y offset) | planned | Detailed real-device notes | [1] VEV-EH |
+| Vevor | EH-720TS | 2020s | USB-P 0483:5750 (never replies), RS | HP-GL | 40 | 720 mm | `VS` mm/s 20-400 | `FS` g up to 500, only if `VS` also sent | Host-side | 2 (`SP1` blade, `SP2` crease head with X/Y offset) | untested (0.3.0) | Detailed real-device notes | [1] VEV-EH |
+| Vevor | SK-720T | 2020s | USB-P 0483:5750, raw bulk OUT with no CDC init | HP-GL | 40 [I] (a calibration wizard exists, no result published) | 720 mm class | - | - | Host-side | 1 | untested (0.3.0) | One open-source tool cuts with it: 16 B writes with 10 ms pauses, CR LF after each command | [1] TRF |
+| Vevor | KH-870 (D-type board, product "CH554_CDC") | 2020s | USB 0483:5750 with a printer-class interface (07/01/02) that needs CDC requests (9600 8N1, DTR and RTS) before it runs a job | DM/PL native (`;:H A L0 ECN U`, `U`/`D`, end `@`); HP-GL at 40/mm cut but wedged mid-job | 40 (DM/PL `ECN`, 0.025 mm) | 78 cm (KH-720: 63 cm) | `V` ignored | - | Host-side | 1 | planned | CDC init and DM/PL, so not in 0.3.0; 0.4.0 | [1] MCM |
 | Vevor | KW-780A | 2020s | USB-P (macOS shows "CH554_CDC"), RS (38400 with null modem) | HP-GL [I] | 40 [I] | 780 mm | - | - | Host-side | 1 | possible | One report, USB side unclear | [1] VEV-KW |
 | Redsail | RS360C, RS450C, RS500C, RS720C, RS800C, RS1120C, RS1360C, RS1600C, RS2000C (and RS-C "Plus" contour) | 2000s- | USB-S CH340 1a86:7523, RS | HP-GL, DM/PL | 40 (vendor "1000 DPI" is mechanical) | 36-200 cm | `VS` [I] | `FS` [I] | Host-side | 1 | planned | Same OEM class; CH340 confirmed by two sources | [M] IFT, SCUT, CPM; RS1360C in IC manifest.enaml:241-246 |
 | Liyu | SC-631E, SC-631 (SC series), TC/PCut style | 2000s- | USB-S (CH341 or FTDI), RS | HP-GL [I] | 40 [I] | 63 cm class | - | - | Host-side | 1 | possible | Only SignCut and an Inkcut table name it | [1] SCUT |
 | Creation (PCut) | CT-630, CT-900, CT-1200 (CT, CB, CS, CTO lines) | 2000s- | USB-S FTDI (0403:6001 [I]), RS | HP-GL and DM/PL (DM/PL more reliable on one CT630) | 40 | 63 / 90 / 120 cm class | `VS` / DM/PL `V` | - | Host-side (0.010-0.013 in typical) | 1 | planned | Two real-device sources; quirks known | [M] CP, IC#425, SCUT; IC manifest.enaml:179-184 |
 | Teneth | TH740, TH1350 and similar roll vinyl cutters | 2010s- | USB-S [I], RS | HP-GL [1] (SignMaster, via `other-craft-cutters.md`) | 40 [I] | 74-135 cm | - | - | Host-side | 1 | possible | Only shop listings and one SignMaster mention | [I]; [1] SignMaster |
-| Skycut / Monoprice | Skycut C16, C24, D24 (controller "SKY32 Vi"); Monoprice MakerCraft (rebadged Skycut) | 2010s- | USB-P 0483:5750 (07/01/02) | HP-GL, absolute moves only; `PR` accepted but ignored | 40 | 30 cm class (about 20 cm usable) | - | - | Host-side | 1 | planned | Two real-device reports; no homing switches | [M] IC#448, VEV-EH (same PID) |
+| Skycut / Monoprice | Skycut C16, C24, D24 (controller "SKY32 Vi"); Monoprice MakerCraft (rebadged Skycut) | 2010s- | USB-P 0483:5750 (07/01/02) | HP-GL, absolute moves only; `PR` accepted but ignored | 40 | 30 cm class (about 20 cm usable) | - | - | Host-side | 1 | untested (0.3.0) | Two real-device reports; no homing switches | [M] IC#448, VEV-EH (same PID) |
 | Secabo | C30, C60, C60 V, C120, CIII series, S60, S120, T60, T120 (S/T/C lines) | 2000s- | USB-S (internal USB-to-RS232), RS (C60 V: 38400/57600/115200) | HP-GL | 40 [I] | 30-120 cm class | - | - | Host-side | 1 | possible | Snippets only; Inkcut names C60ii | [1] (snippet); IC manifest.enaml:227-232 |
 | Black Cat | Cougar, Lynx (and older Black Cat cutters) | about 2009 [I] | USB-S, RS [I] | HP-GL | 40 [I] | - | `VS` [I] | `FS` [I] | Host-side | 1 | planned | HP-GL named by two cutter lists; moved here from `other-craft-cutters.md` | [M] MTC, Ideas R Us Cutter Controller; SCUT |
-| Jinka, GoldCut, OmniSign, PremierSign, PixMax, Robocutters, Silver Bullet, UK Cutter (MH/EH/SC/CTO), Foison (C48, 19200 baud), SeikiTech (SK-870T), HELO (HSP-720 "Rabbit", 1000 dpi) | various widths | 2000s- | USB-S (CH340/CH341, newer FTDI), RS | HP-GL, many also DM/PL | 40 (HELO: 1000 per inch reported) | 36-135 cm class | `VS` [I] | `FS` [I] | Host-side | 1 | possible | Rebrands of the same OEM class; one source each | [1] SCUT, IC#449, LP548 (HELO), (snippet) Foison |
+| Jinka (also PixMax 720, a rebadged JK721) | JK, XL (2022), JK-721PE/XE/HE, NXL; PixMax 720 | 2000s-2022 | USB-S CH340/CH341 1a86:7523 (9600 8N1, RTS/CTS), RS, PAR on old JK | HP-GL or DM/PL ("automatic identification" on later boards) | 40 (old PE boards maybe 1000 per inch, section 8) | 610-630 / 1230-1260 mm | Panel | Panel | Host-side (0.38 mm for a 45 degree blade) | 1 | planned | Serial, so 0.4.0. A CR after each command stops the crashes on long one-line jobs | [M] LHS-M, LHS-JK, OBI, JI-XL |
+| Jinka | XL Pro / PRO 721, 1351 | about 2023- | USB-P 0483:5750 in the panel's "Printer" USB mode (0483:5740 CDC in "Virtual COM" mode [I]), USB stick | HP-GL. A tester's working job from SignMaster Cut (#53, 2026-12-18): `IN;PU81,97;PD81,177;PU81,97;PD95,10097;PU94,0;PG;` then one CR LF, 51 bytes, a 250 mm line that cut 250 mm ([1] I53-SM). The vendor tool's job `IN;PA;PU0,0;...PU0,0;!PG;` (JI-T3) is the other known form | 40 | cut width 580 / 1210 mm (media 720 / 1350) | Panel | Panel | Host-side (0.23 mm for a 60 degree blade) | 1 | untested (0.3.0) | Printer class with a known job form | [1] JI-XLP, I53, JI-T3, JI-T2 |
+| GoldCut, OmniSign, PremierSign, PixMax (other than the 720), Robocutters, Silver Bullet, UK Cutter (MH/EH/SC/CTO), Foison (C48, 19200 baud), SeikiTech (SK-870T), HELO (HSP-720 "Rabbit", 1000 dpi) | various widths | 2000s- | USB-S (CH340/CH341, newer FTDI), RS | HP-GL, many also DM/PL | 40 (HELO: 1000 per inch reported) | 36-135 cm class | `VS` [I] | `FS` [I] | Host-side | 1 | possible | Rebrands of the same OEM class; one source each | [1] SCUT, IC#449, LP548 (HELO), (snippet) Foison |
 | ANAgraph, Rheinstern, Sekonic | AE-70e; LB-720A; SPL-450 | - | RS, USB-P | HP-GL, DM/PL | 40 [I] | various | - | - | - | - | possible | Only Inkcut names them | [1] IC manifest.enaml:98-104, 247-269 |
 | Vision | VE-810 (XD) engraver | - | RS | HP-GL | 40 [I] | 10 x 8 in | - | - | - | - | out | Engraver, not a cutter | [1] IC manifest.enaml:255-261 |
 
@@ -272,6 +304,42 @@ Not in this table on purpose (one home per model):
   manifest.enaml:270-277): the current SMART1 has U-disk, USB and BLE and its own app, so it lives
   in `other-craft-cutters.md` as file export.
 - Cricut: proprietary and encrypted, not HP-GL, see `cricut.md`.
+
+### 1.10 Readiness for an untested preset (2026-12-18)
+
+From `jinka.md` section 5 (JINKA). "Enough" means enough for an untested preset: transport, framing,
+units, a job end and a safe default for speed and force. It still needs a tester. "Release" says
+where FlatCraft takes it: 0.3.0 drives USB printer class only (`../hpgl.md` section 10); serial and
+CDC boards wait for 0.4.0. Bold in "Known" is what the Jinka pass added.
+
+| Brand / model | Known | Missing | Verdict | Release |
+|---|---|---|---|---|
+| Jinka XL Pro / PRO 721, 1351 | **0483:5750 printer class (0483:5740 CDC in Virtual COM mode [I]); HPGL; 40/mm; a tester's SignMaster job that cut (it ends `PU94,0;PG;` plus CR LF, I53-SM); vendor job `IN;PA;PU0,0;...PU0,0;!PG;`; 580 / 1210 mm cut width; host-side offset (0.23 mm for a 60 degree blade); panel origin at the front right** | Mapping of X and Y to the machine axes; whether `VS` works (the 720 takes speed from software, the 1351 does not); whether long one-line writes are safe; max write size | Enough (printer class raw, HPGL, 40/mm, panel speed and force, end `PU0,0;PG;` plus CR LF) | 0.3.0 |
+| Jinka XL Pro 2 / XL Pro V / PE PRO (contour) | **Same USB switch; HPGL plus `TB25,h,w;CT1;` for registration marks; 40/mm** | Same as PRO; contour (`TB`/`CT`) semantics | Enough for plain cuts (same preset as PRO [I]); contour out of scope | 0.3.0, through the XL Pro preset [I] |
+| Jinka JK, XL (2022), JK-721PE/XE/HE, NXL | **CH340/CH341 1a86:7523; 9600 8N1 RTS/CTS; HPGL or DMPL (auto on later boards); CR after each command against crashes; host-side offset 0.38 mm (45 degree blade); JK cut widths 275/630/780/1010/1260 mm** | Whether PE boards are 1000/in (PlotCalc 0.9843) or 40/mm; axis direction; `VS`/`FS` | Enough for an untested serial preset (HPGL, 40/mm, a line break after each command) | 0.4.0 (serial) |
+| PixMax 720 (Monster, OBI) | **Rebadged Jinka JK721: CH341, SignCut "JINKA, GOLDCUT / JK721"** | As Jinka JK | Enough (alias of the Jinka JK721 preset) | 0.4.0 (serial) |
+| Vevor KH-870 (D-type, "CH554_CDC") | **0483:5750 with CDC init 9600 8N1 + DTR/RTS; DMPL 0.025 mm, `;:H A L0 ECN U`, `U`/`D`, end `@`; first coordinate = feed; `V` ignored; 64 B writes, NAK back pressure, keep-alive; cut width 78 cm (KH-720: 63 cm)** | Force command | Enough (USB raw with CDC init, DMPL) | 0.4.0 (CDC) |
+| Vevor KH-870A / KI-...A (A-type) | **Plain HPGL at 38400 (serial)** | USB identity, everything else | Not enough | - |
+| Vevor SK-720T | **0483:5750 HPGL without CDC init; 16 B writes + 10 ms pauses; CR LF after each command; a prelude and trailer in one tool (section 5)** | Units confirmed (calibration wizard exists, no result published), axis direction, `VS`/`FS`, whether the prelude is needed | Enough (printer class raw, HPGL 40/mm, small paced writes) | 0.3.0 |
+| Vevor "vevor53" (unknown model) | **Descriptors; repeat-send issue on Raspberry Pi** | Model, language | Not enough | - |
+| Skycut C16/C24/D24, Monoprice MakerCraft | Sections 1.8, 3, 6 (IC#448): 0483:5750 printer class, HPGL 40/mm, absolute moves only, no homing | Speed/force commands; whether CDC init is needed (not reported) | Enough | 0.3.0 |
+| Vevor EH-720TS | Sections 1.8, 5, 6 (VEV-EH): 0483:5750, HPGL 40/mm, `VS` mm/s 20-400 + `FS` g up to 500, `@ @` + 101 spaces padding, never replies | Axis direction confirmed only as "X is feed" | Enough | 0.3.0 |
+| Vevor KW-780A | Section 1.8 (VEV-KW): USB shows "CH554_CDC", DB9 at 38400 null modem | Language and units only inferred; USB behaviour unclear | Not enough | - |
+| USCutter MH MK1 (USB serial) | Sections 1.8, 2.3, 6 (MH, ML256): HPGL/DMPL 40/mm, 9600 hardware flow, small paced chunks | `VS`/`FS` units [I] only | Enough | 0.4.0 (serial) |
+| USCutter MH MK2 (printer class) | Sections 1.8, 2.4, 6 (IC#367, IC#168): 7447:5419 class 07, HPGL 40/mm, LF after each command | `VS`/`FS` units | Enough | 0.3.0 |
+| USCutter LaserPoint / LaserPoint II | Sections 1.8, 6: USB serial, HPGL; end with `PU0,0;` (quirk source unlocated) | Baud and flow, USB chip, a located quirk source | Not enough (only an Inkcut table row and an unconfirmed quirk) | - |
+| Refine MH-365/721/871/1351 | Section 1.8 (SCUT, IC manifest): CH341 serial, HPGL/DMPL 40/mm, OEM of USCutter MH | Baud (assume MH 9600 [I]), real-device report | Enough (as an MH-class alias) | 0.4.0 (serial) |
+| Refine RH360 | Sections 1.8, 5, 6 (IC#118): DM/PL only, `ECN` 0.025 mm, ArtCut capture | Baud, flow | Enough (DM/PL preset) | 0.4.0 (serial) |
+| Redsail RS360C-RS2000C | Sections 1.8, 2.3, 2.4 (IFT, CPM, SCUT): CH340 1a86:7523, 9600 8N1 RTS/CTS or XON/XOFF, HPGL 40/mm | Real cut report with scale; `VS`/`FS` | Enough | 0.4.0 (serial) |
+| Creation PCut CT-630/900/1200 | Sections 1.8, 2.2, 2.3, 6 (CP, IC#425): FTDI serial 9600 8N1 RTS/CTS, DTR+RTS on open, split `PU;` + `PA x,y;`, sends under 4000 B, DM/PL more reliable | FTDI PID [I] | Enough | 0.4.0 (serial) |
+| Jinan Kexing 800-PRO | **5740 CDC / 5750 printer modes; HPGL + DMPL; RS-232; SD card** | Units, framing, job end, quirks | Not enough | - |
+| GoldCut, SAGA, Seron, HELITIN, Arthur, Art Creation, Cutter Pros, Secabo, US Cutter on 0483:5750 | **Listed by SignCut with that USB id** | Everything per model; firmware may be CH554 (CDC init) or a true printer | Not enough (a generic "0483:5750 HPGL" preset could cover them) | - |
+
+Count: 14 of the 20 rows are "Enough" for an untested preset. 6 of them are in 0.3.0 (printer class:
+Jinka PRO, the Jinka contour lines for plain cuts through the same preset, Vevor SK-720T,
+Skycut/MakerCraft, Vevor EH-720TS, USCutter MH MK2). 8 wait for 0.4.0 (serial or CDC: Jinka JK/XL,
+PixMax 720, Vevor KH-870, USCutter MH MK1, Refine MH, Refine RH360, Redsail, Creation PCut). 6 rows
+are "Not enough".
 
 ## 2. Transport per family
 
@@ -344,6 +412,8 @@ Rule for a driver [I]: the baud on the panel must match the host. Offer 9600 fir
 |---|---|---|---|---|
 | USCutter MH MK2 | 07 printer, CUPS URI `usb://USCutter/Series` | 7447:5419 (7447 not in usb.ids) | [M] | IC#168, IC#367, USC-LX |
 | Vevor EH-720TS and others; Skycut / Monoprice MakerCraft | 07/01/02 printer | 0483:5750 | [M] | VEV-EH, IC#448 |
+| Jinka XL Pro (printer mode) | 07 printer | 0483:5750, STM32 "XILI / STM32 USB DEVICE" or GD32 "GigaDevice / GD32-USB_Printer" | [1] | I53 |
+| Vevor KH-870 | product "CH554_CDC", interface 07/01/02, needs CDC requests | 0483:5750 | [1] | MCM |
 | Note on 0483:5750 | This is a stock STMicroelectronics PID that usb.ids lists as "LED badge -- mini LED display". It does not by itself identify a cutter. Also check class 07 and the product string. | [M] | USBIDS |
 | Redsail RS500C and CH340 boards | vendor serial | 1a86:7523 (CH340), 1a86:5523 (CH341 serial mode) | [M] | IFT, SCUT, USBIDS |
 | WinChipHead "PL2303" labelled adapter | vendor serial | 4348:5523 | [1] | USBIDS |
@@ -555,6 +625,35 @@ Roland mode 1 (PNC-900 class) [1] ROL-900 p.18, ROL-C2 [I] for the exact string:
 H\r\nM0,0\r\nD800,0,800,800,0,800,0,0\r\nM0,0\r\n
 ```
 
+Jinka XL PRO 721 / 1351, the vendor's sample job `test3.plt` [1] JI-T3: 2828 bytes on one line, no
+CR or LF. It starts `IN;PA;PU0,0;PU129,1913;PD129,1913;PD18,1895;` and ends `PD129,18;PU0,0;!PG;`.
+Commands used: `IN`, `PA`, `PU x,y` and `PD x,y` with one point each, and `!PG`. No `SP`, `VS` or
+`FS`. The contour job `test2.plt` [1] JI-T2 starts `TB25,2887,4310;CT1;IN;PA;PU0,0;` and ends the
+same way. Our 20 mm square in this style [I] (JINKA section 3):
+
+```
+IN;PA;PU0,0;PU0,0;PD0,0;PD800,0;PD800,800;PD0,800;PD0,0;PU0,0;!PG;
+```
+
+Jinka, a tester's job from SignMaster Cut that cut a 250 mm line on a real Jinka [1] I53-SM. 51 bytes,
+kept byte for byte as `vectors/hpgl/jinka-signmaster-250mm.plt`. One CR LF at the end only:
+
+```
+IN;PU81,97;PD81,177;PU81,97;PD95,10097;PU94,0;PG;\r\n
+```
+
+It uses `PU x,y` and `PD x,y` with one point each, no `PA`, no `SP`, no `VS`, and ends `PG;` without
+`!`. The first stroke is 80 units (2 mm), then the head goes back up and cuts the line: 97 to 10097
+is 10000 units, 250 mm at 40 per mm. The x drift (81 to 95) is likely SignMaster's blade offset
+handling [I].
+
+Vevor SK-720T framing as one open-source tool sends it [1] TRF (`vevor-cut.c`, README): raw bulk OUT
+to endpoint 0x02 with no CDC requests (detach the kernel driver, claim interface 0, clear halt),
+writes of 16 bytes with a 10 ms pause after each, clear halt at the end. Every command ends with
+CR LF. The tool sends a prelude `PU;PU0,0;PU;IN;PA;PU;` and a trailer `PU;PA;PU0,0;PU;PU0,0;PU;`.
+FlatCraft does not copy that prelude into any of its forms: it comes from one AGPL tool and puts
+`PU;` before `IN;`. Whether a job without it cuts is a tester question (section 9).
+
 ## 6. Quirks per brand
 
 - **HP-GL in general:** `FS` and the knife offset are not portable. Send them only from a brand
@@ -572,6 +671,24 @@ H\r\nM0,0\r\nD800,0,800,800,0,800,0,0\r\nM0,0\r\n
 - **Refine RH360:** DM/PL only. [1] IC#118
 - **Vevor EH-720TS:** `FS` works only with `VS` in the same setup; `SP2` is a second head with a
   physical offset; never replies; init seen as `IN;PU0,0;PD1,1;PU0,0;`. [1] VEV-EH
+- **Jinka XL Pro / PRO (printer class):**
+  - Job end: the tester's working job ends `PU94,0;PG;` and one CR LF [1] I53-SM; the vendor tool's
+    sample jobs end `PU0,0;!PG;` [1] JI-T3, JI-T2. Which ones the firmware takes is open (section 8).
+  - The panel's SETUP has an "X, Y scale" setting ("you are not advised to change this setting"): a
+    changed scale on a used machine changes every cut. [1] JI-XLP2
+  - The panel switches the USB mode between "Virtual COM" and "Printer". FlatCraft 0.3.0 needs
+    "Printer" (`0483:5750`). [1] JI-XLP
+  - Speed, force and pen position: the 1351 (2019) takes them only from its panel; the 720 (2025)
+    takes them from the software. [1] I53-SM
+  - The tester's answer in #53 [1] I53-SM: the scale is right (a 250 mm line cuts 250 mm at 40 per
+    mm); the head moves left from the origin; the origin is at the front right; panel values Jinka
+    720 speed 128 mm/s force 47, Jinka 1351 speed 97 mm/s force 105; no HPGL/DMPL switch on the
+    panel. The 720 also does semi-automatic contour cutting.
+- **Vevor KH-870 (CH554_CDC board):** its printer-class interface is a costume. Printer class
+  requests stall or return junk; the board runs a job only after the CDC requests `SET_LINE_CODING`
+  (9600 8N1) and `SET_CONTROL_LINE_STATE` (DTR and RTS). Without them the data is ACKed and not run.
+  It drops off after idle unless DTR/RTS is set again every 15 s. Writes of at most 64 bytes; a full
+  buffer NAKs and never resend a partly accepted write. [1] MCM
 - **Skycut / MakerCraft:** `PR` ignored; no homing switches, keep about 100 mm free at the right.
   [1] IC#448
 - **CH340 boards on Windows:** assert DTR and RTS. [1] IC#449
@@ -670,6 +787,10 @@ Pace by the estimated cut time (as Inkcut does) because there is no buffer query
 | Roland +Y vs FlatCraft y | Roland +Y points away from the operator (feed direction, ROTATE 0). | FlatCraft y points "down" in the feed direction. | Unresolved sign. A pen test (`PU0,0;PD0,400;`) settles it. |
 | STIKA language and swap | Inkcut: HP-GL with `swap_xy`. Hackaday comment: SV-8 takes HP-GL on `/dev/lp0`. | STIKA manual: language not stated. | Unresolved. A capture of the STIKA driver output settles it. |
 | GX-24 host `VS`/`!FS` | GX-640, CM, PNC-1850 have a menu (default ignore). | GX-24 guide has no such menu. | Unresolved. A test on a GX-24 settles it. |
+| Units on Jinka | Vendor contour job: 40 per mm (JI-T2). LHS-JK: Inkscape at 1002 dpi worked on a JK721. The tester's 250 mm line cut 250 mm at 40 per mm (I53-SM). | PlotCalc scales JK-721PE and JK-1351PE by 0.9843 (= 1000 per inch) (PC); spec tables say 0.0254 mm/step (LHS-M). | 40 per mm for the XL Pro line, now backed by a real cut [1] I53-SM. Older PE boards may be 1000 per inch, or PlotCalc corrects a mechanical error; the panel "X, Y scale" may explain both. A 250 mm test line settles it per machine. |
+| Jinka job end `PG` | The tester's SignMaster job ends `PG;` and cut (I53-SM). AKK firmware and HP-GL use `PG;`. | The vendor's sample jobs end `!PG;` (JI-T3, JI-T2). | FlatCraft follows the job that cut on a real Jinka: `PU0,0;PG;` plus one CR LF (controller ruling 2026-12-18). Whether the firmware also takes `!PG;`, and whether it needs a page end at all, stays a tester question (section 9). The older advice in `jinka.md` ("send exactly `!PG;`") is replaced by this ruling. |
+| Write size on 0483:5750 boards | MCM: up to 64 B per bulk write (KH-870). TRF: 16 B with 10 ms pauses (SK-720T). | LHS-JK: one long line crashes a CH340 JK721; a CR after each command fixes it. The Jinka vendor PLTs and the tester's job have no line breaks between commands. | Per preset. FlatCraft 0.3.0 writes 64 B with no pause by default and 16 B with 10 ms for the SK-720T (`../driving-hpgl.md`). The Jinka form has no line breaks, as in the job that cut. A tester settles the rest (section 9). |
+| CDC init per board | MCM: a KH-870 (CH554_CDC) does not run a job without `SET_LINE_CODING` and DTR/RTS. | TRF: an SK-720T cuts with raw bulk writes and no CDC requests. Windows drives the Jinka PRO with plain `usbprint.sys` (I53), which sends no CDC requests. | Different boards. CDC init is per model. FlatCraft 0.3.0 sends none; CDC boards wait for 0.4.0. |
 | Clean-room status of Inkcut facts | The research brief allowed reading Inkcut source for facts. | The old `AGENTS.md` said "Never open ... Inkcut ... source". | Resolved: Jordi ruled on 2026-12-14 that research may read other projects' source for facts (`AGENTS.md` line 17). `IC` facts keep their source key and confidence mark. |
 
 ## 9. Open questions for testers
@@ -697,6 +818,28 @@ For each, what a tester needs to do:
 12. **Roland.** `lsusb -v` of a GX-24, GS-24, GS2-24 and STIKA (PIDs, class). Send `VS10;!FS80;`
     to a GX-24 and GS-24 and watch whether speed and force change. Capture the STIKA driver's
     output (print to file) for its command set and axis swap. Find the GS2-24 Ethernet port.
+13. **Jinka PRO, USB mode.** In SETUP, which mode is set (Virtual COM or Printer)? Switch to Virtual
+    COM and run `lsusb` / System Information: is it 0483:5740 and does a serial port appear?
+14. **Jinka PRO, raw printer write.** In Printer mode, send a FlatCraft Jinka page job and the
+    vendor-style job `IN;PA;PU0,0;PD0,0;PD800,0;PD800,800;PD0,800;PD0,0;PU0,0;!PG;` raw (Linux
+    `cat job.plt > /dev/usb/lp0`, macOS libusb bulk OUT, Windows copy to the printer port). Does it cut without any
+    CDC request? Does the panel show anything?
+15. **Jinka PRO, scale.** Cut a 250 mm line along each axis and read the panel's "X, Y scale".
+    Partly answered: one line cut 250 mm at 40 per mm (I53-SM); which axis it ran on is not known.
+16. **Jinka PRO, axes and origin.** `IN;PU0,0;PD400,0;PU0,0;PG;` plus CR LF: does the head move
+    across (carriage) or the vinyl move (feed)? Partly answered: the head moves left from the
+    origin, the origin is at the front right (I53-SM). Which FlatCraft axis maps to X and Y is open.
+17. **Jinka PRO, speed and force.** Send `VS100;` (and, only in a test, `FS80;`) before the cut.
+    Does the panel or the cut change, or are panel values always used? Are `VS` units mm/s or cm/s?
+    Partly answered: the 1351 (2019) takes them only from its panel, the 720 (2025) from the
+    software (I53-SM); the commands SignMaster sends for that are not known.
+18. **Jinka PRO, job end.** Does a job run with `!PG;` instead of `PG;`, and with no `PG` at all?
+19. **Jinka PRO, size and line breaks.** Send a large one-line job (100 KB) and the same with LF
+    after each command. Any crash, lost data or stall? Is there a maximum write size?
+20. **Jinka PRO, replies.** Does a bulk IN read or `OI;` / `OS;` give anything back?
+21. **Jinka PRO, capture.** Print to file (or capture with USBPcap) from KX-Cut / CutTool / Anycut:
+    the real init, speed and force commands and end bytes.
+22. **SK-720T.** Does a job without the `PU;PU0,0;PU;` prelude cut?
 
 ## 10. Recommended implementation order [I]
 

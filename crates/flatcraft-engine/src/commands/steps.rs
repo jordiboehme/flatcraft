@@ -381,6 +381,82 @@ command!(
     description: "Changes the settings of one step (id, see steps.list), in one undo step. Use it to give a step its own material, tool, force or blade setting, to tell the person what to do before it (note), or to rename or recolour it. Fields you leave out stay as they are. name: one line. colour: 0 to 8. tool: blade or pen; a blade step without speed and force overrides that becomes a pen starts at force 10 and speed 5, with no passes override and no blade setting; a pen draws each line once, whatever the passes. material_id: a material (see materials.list); a different material clears the step's speed, force and passes overrides first, as job.set_material does. speed, force and passes are checked against the plotter's ranges as job.set_overrides checks them (Cameo 2: speed 1-10, force 1-33, passes 1-20); null removes an override, so the material's value applies again. blade_setting: the blade cap setting for this step, 1 to 10, null for the material's blade depth; out of range is refused with \"Blade setting <n> is out of range. Use 1 to 10.\" note: what the person does before this step, in plain words (at most 2000 characters, empty for none). pause_before: true makes the job wait for the person before this step (the first step always waits); false lets the step start by itself right after the step before. A step that needs a hand action (its note, a tool swap, a blade cap or material change, or the mat coming out; see hand_actions in steps.list) always has its pause: false is refused with \"This step needs you to <what> first, so FlatCraft has to pause.\" (<what> by the first hand action: do what the step's note says, swap the tool, turn the blade cap, change the material or reload the mat; hand_action_reason in steps.list), and any later change (of this step or the one before it) that adds a hand action turns the pause back on. mat_stays_loaded: true keeps the mat in the machine after this step. strategy: quality, fast or outlines_last (see job.set_strategy). weed: {box, margin_mm, per_object, lines, spacing_mm} as job.set_weeding takes them. An id that names no step is refused with \"Step <id> does not exist.\" Returns the step as steps.list lists it.",
 );
 
+// ---------------------------------------------------------------- steps.apply
+
+/// The most items one `steps.apply` takes.
+const MAX_APPLY_ITEMS: usize = 100;
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyItem {
+    /// The step to change (see steps.list).
+    pub id: u32,
+    /// The material id (see materials.list). A different material clears the step's speed, force and passes overrides first.
+    pub material_id: Option<String>,
+    /// Speed override; must be inside the plotter's speed_range.
+    pub speed: Option<u32>,
+    /// Force (blade pressure) override; must be inside the plotter's force_range.
+    pub force: Option<u32>,
+    /// Number of passes; must be inside the plotter's passes_range.
+    pub passes: Option<u32>,
+    /// The setting of the blade cap for this step, 1 to 10.
+    pub blade_setting: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyParams {
+    /// The changes, 1 to 100 items, each applied like steps.set.
+    pub steps: Vec<ApplyItem>,
+}
+
+fn run_apply(s: &mut Session, p: ApplyParams, origin: Origin) -> Result<Value, CommandError> {
+    if p.steps.is_empty() || p.steps.len() > MAX_APPLY_ITEMS {
+        return Err(CommandError::InvalidParams(format!(
+            "steps must have 1 to {MAX_APPLY_ITEMS} items"
+        )));
+    }
+    // The session puts the document back when any item is refused, and
+    // records the whole call as one undo step.
+    let mut ids = Vec::with_capacity(p.steps.len());
+    for item in p.steps {
+        ids.push(StepId(item.id));
+        run_set(
+            s,
+            SetParams {
+                id: item.id,
+                name: None,
+                colour: None,
+                tool: None,
+                material_id: item.material_id,
+                speed: item.speed.map(Some),
+                force: item.force.map(Some),
+                passes: item.passes.map(Some),
+                blade_setting: item.blade_setting.map(Some),
+                note: None,
+                pause_before: None,
+                mat_stays_loaded: None,
+                strategy: None,
+                weed: None,
+            },
+            origin,
+        )?;
+    }
+    let doc = &s.doc().document;
+    let rows: Vec<Value> = ids.into_iter().map(|id| step_json(s, doc, id)).collect();
+    Ok(json!({ "steps": rows }))
+}
+
+command!(
+    StepsApply,
+    id: "steps.apply",
+    title: "Change steps",
+    mutates: true,
+    params: ApplyParams,
+    run: run_apply,
+    description: "Changes several steps at once, in one undo step: steps takes 1 to 100 items, and each item is applied like steps.set with only id, material_id, speed, force, passes and blade_setting. Items are applied in order, so an id given twice gets both, the later one last. A refusal of any item refuses the whole call and changes nothing. Returns {steps: [step as steps.list lists it]}.",
+);
+
 // ---------------------------------------------------------------- steps.move
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

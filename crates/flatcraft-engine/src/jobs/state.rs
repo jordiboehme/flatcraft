@@ -98,6 +98,10 @@ pub struct Check {
     pub untested: bool,
     /// The developer's test machine: it moves nothing and is always ready.
     pub test_machine: bool,
+    /// A cutter over USB that never answers (an HPGL cutter): FlatCraft
+    /// cannot see when a step ends, so every step asks whether it is ready
+    /// ([`super::check::READY_AT_ORIGIN`]).
+    pub send_only: bool,
     /// 0-based.
     pub step_index: usize,
     pub step_count: usize,
@@ -178,6 +182,19 @@ impl Change {
     }
 }
 
+/// What a running step does now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobPhase {
+    /// Bytes of the step still go out.
+    Sending,
+    /// The plotter has the whole step and cuts it; FlatCraft watches for
+    /// its end.
+    Cutting,
+    /// Someone paused the plotter on its touchscreen during the watch.
+    PausedOnPlotter,
+}
+
 /// Where a job is.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "state", content = "detail", rename_all = "snake_case")]
@@ -193,8 +210,14 @@ pub enum JobState {
     Waiting(Check),
     Running {
         step: usize,
+        /// The share of the step sent, exact from the bytes.
         progress: f64,
+        /// About how many seconds the step has left. On a USB plotter the
+        /// step's estimate less the time since it started, in every phase;
+        /// 0 means it should be done soon. Elsewhere the estimate times
+        /// the share not sent yet.
         left_s: f64,
+        phase: JobPhase,
     },
     Paused {
         step: usize,
@@ -203,6 +226,9 @@ pub enum JobState {
     Done,
     Failed(String),
     Stopped,
+    /// Cancelled on the plotter's touchscreen after the whole step went
+    /// out: the later steps were not sent.
+    CancelledAtPlotter,
     /// Removed before it ran.
     Cancelled,
 }
@@ -235,9 +261,9 @@ pub enum StepState {
 /// What a step sends.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Payload {
-    /// Plotter commands for a GPGL machine (File Output, the test machine,
-    /// a plotter).
-    Gpgl(CheckedJob),
+    /// Plotter commands, GPGL or HPGL (File Output, the test machine, a
+    /// plotter); the job's language says which.
+    Commands(CheckedJob),
     /// The bytes of an export file. An export machine writes one file with
     /// a layer per step: the first step carries it, later steps carry
     /// nothing.
@@ -324,6 +350,16 @@ pub struct Setup {
     pub strategy: Option<CutStrategy>,
 }
 
+/// The document a job was frozen from, as it was at the click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DocAtClick {
+    pub doc_id: u64,
+    /// `DocState::revision` at the click.
+    pub revision: u64,
+    /// It had unsaved changes at the click.
+    pub dirty: bool,
+}
+
 /// A job, frozen at the click: everything it sends and shows. A document
 /// changed later never leaks into it.
 #[derive(Debug, Clone, PartialEq)]
@@ -368,6 +404,10 @@ pub struct FrozenJob {
     /// Metres the machine had cut since its new-blade mark, at the click
     /// (`None` without a mark).
     pub blade_cut_m: Option<f64>,
+    /// The document the job was frozen from, as it was at the click.
+    /// `None` for jobs not frozen from an open document (tests that build
+    /// one by hand).
+    pub at_click: Option<DocAtClick>,
 }
 
 /// A job as the window and agents see it.
@@ -393,6 +433,9 @@ pub struct JobView {
     /// PNG; empty while the job is prepared.
     #[serde(skip)]
     pub thumbnail: Arc<Vec<u8>>,
+    /// The id the job's cut log entry gets, minted at submit; `cut_log_entry` is set only once
+    /// the entry is written.
+    pub entry_id: String,
     /// The id of the job's cut log entry, once a job that ran ended.
     pub cut_log_entry: Option<String>,
     /// Why the cut log entry of a job that ran could not be written.
@@ -400,6 +443,10 @@ pub struct JobView {
     /// Why the job cannot be paused (a job on a USB plotter), or `None`.
     #[serde(skip)]
     pub pause_refused: Option<&'static str>,
+    /// The job goes to a plotter over USB: the window shows its sending
+    /// and the plotter's cutting apart ([`JobPhase`]).
+    #[serde(skip)]
+    pub usb: bool,
     /// When the job ended, RFC 3339 UTC.
     pub ended_at: Option<String>,
 }

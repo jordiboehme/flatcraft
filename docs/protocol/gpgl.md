@@ -53,6 +53,7 @@ way FlatCraft uses it is our choice.
 - B: bench check on Jordi's Cameo 2 (serial `805061H`), 2026-12-17, macOS 27.2.1, direct cable,
   `docs/capture.md` Part 10.1 items 1 and 2 (Crystalline
   `projects/flatcraft/flatcraft-cameo-2-usb-bench-check-2026-12`).
+- J: Jordi's statement about his Cameo 2 (2026-12-18). Not seen in a capture or a bench check.
 
 ### Notation
 
@@ -122,7 +123,7 @@ values and allowlist, and wins over the Cameo3+ column below where they differ.
 | Blade offset | `FC<p>` | `FC<p>,<q>,<tool>` | Firmware blade offset compensation. `FC0` = no compensation (pen, or host does it). `FC18` is the common knife value. | unknown. FlatCraft limits FC to 0-100 until captures say more. | [M] | R, K |
 | Lift | `FE0,0` | `FE<l>,<tool>`; FlatCraft sends `FE0,1` (section 10) | Lift setting between paths and at corners | FlatCraft sends `FE0,0` only | [M] | R, K |
 | Corner sharpening | `FF<s>,<e>,<tool>` | same | Sharpen corners, start and end values | FlatCraft sends `FF0,0,0` only | [M] | R, K |
-| Track enhancing | `FY0` = on, `FY1` = off | `FY0` = on only; `FY1` is never sent there (section 10) | Feed roller track enhancing. Said to need force 19 or more. Meaning disputed. | 0 or 1 | [1] | R |
+| Track enhancing | `FY0` = on, `FY1` = off | `FY0` = on only; `FY1` is never sent there (section 10; FlatCraft asks for it only on Cameo12) | Feed roller track enhancing. Said to need force 19 or more. Meaning disputed. | 0 or 1 | [1] | R |
 | Orientation | `FN0` | same | Portrait orientation | FlatCraft sends `FN0` only | [M] | R |
 | Orientation (TB50) | `TB50,0` / `TB50,1` | same | Portrait / landscape | 0 or 1 | [M] | R |
 | Work area upper-left | `\<y>,<x>` | same | Sets the upper-left corner of the work area | units | [M] | R |
@@ -179,7 +180,9 @@ Used by the USB transport (M3). File Output has no device and does no check.
 | 1 | Send `ESC 0x05` (`\x1b\x05`). Read until `ETX`. | FlatCraft rule; command [M] | R, U |
 | `0` exactly | Ready. Start the job. | FlatCraft rule; meaning [M] | R, U |
 | `2` | No media. Send nothing. Tell the user to load media. | FlatCraft rule; meaning [M] | R, U |
-| `1`, `3`, `4` or anything else | Not ready. Send nothing. Tell the user the device is not ready and to check that the head is parked on the left. | FlatCraft rule; meanings [M] / [1] | R |
+| `1` | Not ready. Send nothing. Tell the user "The plotter is still busy with a job." This text holds for Cameo12 in driving contract version 2 (`driving.md` section 4). Version 1, and Cameo3+ and Cameo4+, keep the head-parked-left text of the last row. | FlatCraft rule; meaning [M] | R, B |
+| `3` | Not ready. Send nothing. Tell the user "The plotter is paused. Go on or cancel on its touchscreen first." This text holds for Cameo12 in driving contract version 2 (`driving.md` section 4). Version 1, and Cameo3+ and Cameo4+, keep the head-parked-left text of the last row. | FlatCraft rule; meaning [M] | R, B |
+| `4` or anything else | Not ready. Send nothing. Tell the user the device is not ready and to check that the head is parked on the left. | FlatCraft rule; meanings [M] / [1] | R |
 
 There is no command to check the head position. The not-ready message covers it (section 7). [1] R
 
@@ -238,6 +241,7 @@ Rules for FlatCraft (FlatCraft rule, not provisional):
 | Head parked left | A Cameo 2 does not start a job unless the head is parked on the left. There is no command to check it. When the pre-send check (section 4) says not ready, the message tells the user to check that the head is parked left. | [1] | R |
 | Head not at home | Not true on the Cameo 2 (firmware 1.60): after a cancel in the middle of a cut, or after a job that ended without `H`, it answers `0` and starts the next job from wherever the head stands, as if that were its origin. Once that cut the job off-place, once it did not cut and moved fully right before it homed. Eject on the plotter brings the head home. | [C] | B |
 | Cancel on the touchscreen | The Cameo 2 answers `3` for a few seconds, then `0`. Cancelled while the head travels: no `4`, and the plotter homes by itself. Cancelled while the knife cuts: a single `4` between the `3` answers and `0`, and the head stays where it stopped. The `4` answers one status question only; the next one gets `0`. The touchscreen then says the job is done and offers Eject. Seen in three runs. | [C] | B |
+| Pause on the touchscreen | The Cameo 2 has pause and resume on its touchscreen. While paused it answers `3`; after resume it answers `1` again. So a `1` after a `3` means the job goes on, and the plotter is not cancelled. That reading of "`1` after `3` means resumed" is FlatCraft's (FlatCraft choice (provisional)), not seen on the bench. The watch after `H` in `driving.md` section 7 uses it. | [1] | J |
 | Job without `H` | When the host stops sending in the middle of a job (no `H`), the Cameo 2 cuts all it has in its buffer, then stops where the data ends. The head stays there, and the touchscreen says the job is done and offers Eject. | [C] | B |
 | What a host stop reaches | Since the Cameo 2 takes in up to 63 KB or more quickly (see section 1), a host that stops sending stops only the sending. The knife goes on until the buffer is empty: about 15 s at speed 10 and more than 10 s at speed 1 in our tests, and the whole job when it fit. Only the touchscreen cancel or power off stops the knife. | [C] | B |
 | Never USB-reset | Do not reset the USB device by default. It broke usbip setups (#10). | [M] | R, #10 |
@@ -436,7 +440,7 @@ reason.
 | 18 | - | `TJ3` | sent | [1] | S 6.8 (IS-G:1199-1205) |
 | 19 | - | `FC<p>,1,1` | sent | [1] | S 6.8 (IS-G:1206-1210) |
 | 20 | `TF<d>,1` with an AutoBlade | same | not sent: FlatCraft sets no AutoBlade depth yet | [1] | S 6.7, 6.8 (IS-G:1270-1284) |
-| 21 | `FY0` only when track enhancing is on, else no `FY` | same | sent as S says | [M] that `FY1` is never sent there | S 4, 6.7, 9 |
+| 21 | `FY0` only when track enhancing is on, else no `FY` | same | sent as S says; but FlatCraft does not ask for it on Cameo3+ or Cameo4+ (0.3.0, see the section 10 note) | [M] that `FY1` is never sent there | S 4, 6.7, 9 |
 | 22 | - | - | `L0`, sent (FlatCraft choice (provisional), as in section 9; S shows `L0` only in the end block) | [M] for the command | S 4 |
 | 23 | `M` / `D` | same, plain `D` (no `BE`) | sent, exactly as section 9 | [1] | S 6.5, 6.8 |
 | 24 | end `L0`, `\0,0`, `M0,0`, `J0`, `FN0`, `TB50,0` | same | not sent: FlatCraft ends every completely sent job with `H` (FlatCraft rule, section 7). S section 9 keeps `H` too. | [1] | S 6.7, 9 |
@@ -450,6 +454,9 @@ Notes:
   `p` is the firmware blade offset (`FC18` by default), or 0 for host compensation, "none" and a pen, as in
   section 9. With `p` = 0 the job sends `FC0,1,1` twice. [1] S 4, 9
 - `FY1` is never sent on Cameo3+ or Cameo4+: one sender uses it as an AutoBlade reset there. [1] S 4, 9
+- FlatCraft choice (0.3.0): a job asks for track enhancing (`FY0`) only on a Cameo12 plotter. On Cameo3+ and
+  Cameo4+ nothing turns it off again (`FY1` is never sent there), so FlatCraft leaves it off there, whatever
+  the material says. Source: -
 - `TJ0` and `TJ3` are on Cameo4+ only. Their meaning is acceleration (S section 4, [1]). FlatCraft sends
   them with these fixed values.
 - Mid-job `TF`, `TC`, `ESC 0x15` and `BE` are never sent. `ESC 0x05` is never part of a job (section 4).
@@ -533,7 +540,7 @@ Points in device units (`y,x`): `200,200`, `200,600`, `600,600`, `600,200`, `200
 |---|---|---|---|
 | `holders = 1` | no `J1` row | [1] | S 6.8 |
 | `holders` other than 1 or 2 | error, nothing is emitted (FlatCraft rule) | FlatCraft rule | - |
-| Track enhancing on | `FY0\x03` right before `L0` | [M] | S 4, 6.7 |
+| Track enhancing on | `FY0\x03` right before `L0`. FlatCraft asks for it only on Cameo12 (0.3.0, see the section 10 note), so a Cameo3+ or Cameo4+ job from FlatCraft never has it. | [M] | S 4, 6.7 |
 | Host compensation, none or a pen | `FC0,1,1` in place of `FC18,1,1` | [1] | S 4 |
 | Roll | `TG0` | [M] | S 4 |
 | A mat that is not 12x12, 12x24, 15x15 or 24x24 inches | error, nothing is emitted (FlatCraft rule) | FlatCraft rule | - |

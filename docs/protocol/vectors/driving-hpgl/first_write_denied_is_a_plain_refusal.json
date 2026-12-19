@@ -1,0 +1,21 @@
+{
+  "description": "The first write fails with denied: no byte left, bytes_out takes it back, so the job is refused without a reset.",
+  "max_write": 4096,
+  "pacing": {
+    "max_write": 64,
+    "pause_ms": 0
+  },
+  "job": "IN;PU700,1300;PD1900,1300;PD1900,1900;PD701,1900;PD700,1300;PU2300,700;PD3500,700;PU0,0;PG;\r\n",
+  "plotter": [
+    {
+      "fail_write_after": 0,
+      "kind": "denied"
+    }
+  ],
+  "writes": [],
+  "waited_ms": 0,
+  "result": "failed",
+  "bytes_out": 0,
+  "needs_reset": false,
+  "mark": "none"
+}

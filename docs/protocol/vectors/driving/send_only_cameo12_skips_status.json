@@ -13,5 +13,6 @@
   "result": "done",
   "bytes_out": 115,
   "needs_reset": false,
-  "end_confirmed": false
+  "end_confirmed": false,
+  "mark": "none"
 }

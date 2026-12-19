@@ -1,7 +1,8 @@
 //! Collapsible side panels. Every side panel (the Prepare Objects panel,
-//! the Prepare Cut and Job panel and the Cut workspace's stage panel) has
-//! a chevron in its header that collapses it into a [`RAIL_W`] wide rail.
-//! The rail is one button: a click anywhere on it opens the panel again.
+//! the Prepare Cut and Job panel, the Cut workspace's stage panel and the
+//! Machines panel) has a chevron in its header that collapses it into a
+//! [`RAIL_W`] wide rail. The rail is one button: a click anywhere on it
+//! opens the panel again.
 //! It shows the arrow, a state dot (right rails), and a one-line summary
 //! turned on its side, starting right under the arrow. The left rail reads
 //! bottom to top, the right rails top to bottom. A summary that is too long
@@ -23,6 +24,7 @@ use super::cut::CutState;
 use super::fonts;
 use super::groups;
 use super::icons::{self, Icon};
+use super::machines_panel::Counts;
 use super::prepare::Snapshot;
 use super::settings::set_name;
 use super::theme::Tokens;
@@ -35,6 +37,9 @@ pub const RIGHT_BELOW: f32 = 1100.0;
 /// The Objects panel collapses on its own below this window width: before
 /// the right panel, which holds the job and the main action.
 pub const LEFT_BELOW: f32 = 1240.0;
+/// The Machines panel collapses on its own below this window width: first
+/// of all, before the Objects panel and the right panel.
+pub const MACHINES_BELOW: f32 = 1600.0;
 
 /// Which side panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +50,8 @@ pub enum SidePanel {
     Settings,
     /// Cut, right: the Cut panel (hints, details and Send).
     Cut,
+    /// What each machine is doing, left of the right panel.
+    Machines,
 }
 
 impl SidePanel {
@@ -53,6 +60,7 @@ impl SidePanel {
             SidePanel::Objects => 0,
             SidePanel::Settings => 1,
             SidePanel::Cut => 2,
+            SidePanel::Machines => 3,
         }
     }
 
@@ -62,6 +70,7 @@ impl SidePanel {
             SidePanel::Objects => "Objects",
             SidePanel::Settings => "Cut and Job",
             SidePanel::Cut => "Cut",
+            SidePanel::Machines => "Machines",
         }
     }
 
@@ -72,6 +81,9 @@ impl SidePanel {
                 "what is cut and how: cut mode, plotter, mat, material, speed and force"
             }
             SidePanel::Cut => "the hints for this cut, its details and the Send button",
+            SidePanel::Machines => {
+                "what each machine is doing, its jobs and the way to manage your machines"
+            }
         }
     }
 }
@@ -80,17 +92,18 @@ impl SidePanel {
 /// own.
 pub fn auto_collapsed(kind: SidePanel, window_w: f32) -> bool {
     match kind {
+        SidePanel::Machines => window_w < MACHINES_BELOW,
         SidePanel::Objects => window_w < LEFT_BELOW,
         SidePanel::Settings | SidePanel::Cut => window_w < RIGHT_BELOW,
     }
 }
 
-/// The collapse state of the three panels: what the person chose, and the
+/// The collapse state of the four panels: what the person chose, and the
 /// window the panels follow when they chose nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Panels {
-    users: [PanelUser; 3],
-    saved: [PanelUser; 3],
+    users: [PanelUser; 4],
+    saved: [PanelUser; 4],
     /// The window width of this frame, in points.
     pub window_w: f32,
     /// A tool card is open (Prepare). It sits on top of the inspector, so
@@ -102,8 +115,8 @@ pub struct Panels {
 impl Default for Panels {
     fn default() -> Self {
         Self {
-            users: [PanelUser::None; 3],
-            saved: [PanelUser::None; 3],
+            users: [PanelUser::None; 4],
+            saved: [PanelUser::None; 4],
             window_w: 1400.0,
             card_open: false,
         }
@@ -113,7 +126,12 @@ impl Default for Panels {
 impl Panels {
     /// The choices stored in the preferences.
     pub fn from_prefs(p: &Preferences) -> Self {
-        let users = [p.panel_objects, p.panel_settings, p.panel_cut];
+        let users = [
+            p.panel_objects,
+            p.panel_settings,
+            p.panel_cut,
+            p.panel_machines,
+        ];
         Self {
             users,
             saved: users,
@@ -161,7 +179,7 @@ impl Panels {
 
     /// The choices when they changed since they were last stored; the
     /// caller stores them in the preferences.
-    pub fn take_changed(&mut self) -> Option<[PanelUser; 3]> {
+    pub fn take_changed(&mut self) -> Option<[PanelUser; 4]> {
         (self.users != self.saved).then(|| {
             self.saved = self.users;
             self.users
@@ -172,13 +190,23 @@ impl Panels {
     /// keeping the window width. They count as stored, so nothing is
     /// written back.
     pub fn adopt(&mut self, p: &Preferences) {
-        self.users = [p.panel_objects, p.panel_settings, p.panel_cut];
+        self.users = [
+            p.panel_objects,
+            p.panel_settings,
+            p.panel_cut,
+            p.panel_machines,
+        ];
         self.saved = self.users;
     }
 
     /// Stores the choices in a preferences value.
-    pub fn write(users: [PanelUser; 3], p: &mut Preferences) {
-        [p.panel_objects, p.panel_settings, p.panel_cut] = users;
+    pub fn write(users: [PanelUser; 4], p: &mut Preferences) {
+        [
+            p.panel_objects,
+            p.panel_settings,
+            p.panel_cut,
+            p.panel_machines,
+        ] = users;
     }
 }
 
@@ -196,6 +224,10 @@ pub enum Dot {
     /// The job is ready, but the quiet quality check found spots worth a
     /// look (see `simulate::SimState::quality`).
     Quality,
+    /// A job is cutting (the Machines rail).
+    Cutting,
+    /// A job waits for the person (the Machines rail).
+    WaitsForYou,
 }
 
 impl Dot {
@@ -207,16 +239,20 @@ impl Dot {
             Dot::Nothing => "Nothing to cut",
             Dot::Notes => "Has notes",
             Dot::Quality => "The simulation found spots worth a look",
+            Dot::Cutting => "A job is cutting",
+            Dot::WaitsForYou => "A job waits for you",
         }
     }
 
-    fn colour(self, t: &Tokens) -> Color32 {
+    pub fn colour(self, t: &Tokens) -> Color32 {
         match self {
             Dot::Ready => t.ok,
             Dot::Warning => t.warn,
             Dot::Nothing => t.text_dim,
             Dot::Notes => t.accent_prepare,
             Dot::Quality => t.warn,
+            Dot::Cutting => t.accent_cut,
+            Dot::WaitsForYou => t.warn,
         }
     }
 }
@@ -395,6 +431,24 @@ pub fn cut_summary(send: &str, dot: Dot) -> Summary {
     Summary {
         parts: vec![send.to_string()],
         dot: Some(dot),
+        filter: None,
+    }
+}
+
+/// The Machines rail: the indicator's words ("Machines", "1 cutting",
+/// "1 cutting · 1 waiting for you"), and an amber dot while a job waits
+/// for the person, else the cut colour while a job cuts.
+pub fn machines_summary(counts: Counts) -> Summary {
+    let dot = if counts.waiting > 0 {
+        Some(Dot::WaitsForYou)
+    } else if counts.cutting > 0 {
+        Some(Dot::Cutting)
+    } else {
+        None
+    };
+    Summary {
+        parts: vec![super::machines_panel::indicator_label(&counts)],
+        dot,
         filter: None,
     }
 }
@@ -601,10 +655,22 @@ fn paint_rail(
 /// Draws a collapsed panel as a rail in its own panel. Returns true when
 /// the person clicked it (open the panel).
 pub fn show_rail(ui: &mut Ui, kind: SidePanel, side: Side, t: &Tokens, summary: &Summary) -> bool {
+    show_rail_at(ui, kind, side, t, summary).0
+}
+
+/// [`show_rail`], and where the rail was drawn.
+pub fn show_rail_at(
+    ui: &mut Ui,
+    kind: SidePanel,
+    side: Side,
+    t: &Tokens,
+    summary: &Summary,
+) -> (bool, Rect) {
     let id = match kind {
         SidePanel::Objects => "flatcraft-objects-rail",
         SidePanel::Settings => "flatcraft-settings-rail",
         SidePanel::Cut => "flatcraft-cut-panel-rail",
+        SidePanel::Machines => "flatcraft-machines-rail",
     };
     let panel = match side {
         Side::Left => egui::Panel::left(id),
@@ -612,7 +678,7 @@ pub fn show_rail(ui: &mut Ui, kind: SidePanel, side: Side, t: &Tokens, summary: 
     };
     let name = format!("Open the {} panel. {}", kind.title(), summary.full());
     let mut clicked = false;
-    panel
+    let shown = panel
         .exact_size(RAIL_W)
         .resizable(false)
         .frame(egui::Frame::new())
@@ -640,7 +706,7 @@ pub fn show_rail(ui: &mut Ui, kind: SidePanel, side: Side, t: &Tokens, summary: 
             );
             clicked = resp.clicked();
         });
-    clicked
+    (clicked, shown.response.rect)
 }
 
 /// The content of a resizable side panel, held to the panel's width.
@@ -661,10 +727,10 @@ pub fn panel_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
             .max_rect(rect)
             .layout(*ui.layout()),
     );
-    // The clip reaches a little past the content on the sides, so the
-    // focus ring and the hover stroke of a control at the edge are not
-    // cut; never past the panel's own clip.
-    let clip = rect.expand2(vec2(super::metrics::SPACE_2, 0.0));
+    // The clip reaches a little past the content on every side, so the
+    // focus ring and the hover stroke of a control at the edge (a footer
+    // button at the foot) are not cut; never past the panel's own clip.
+    let clip = rect.expand(super::metrics::SPACE_2);
     child.set_clip_rect(ui.clip_rect().intersect(clip));
     let r = add(&mut child);
     let used = Rect::from_min_size(rect.min, vec2(w, child.min_rect().height()));

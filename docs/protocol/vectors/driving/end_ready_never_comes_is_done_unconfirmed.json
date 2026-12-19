@@ -1,5 +1,6 @@
 {
   "description": "Cameo12, no answer after H: done after the wait runs out (40 questions), but the end is not confirmed.",
+  "replaced_in": 2,
   "dialect": "Cameo12",
   "can_read": true,
   "max_write": 4096,

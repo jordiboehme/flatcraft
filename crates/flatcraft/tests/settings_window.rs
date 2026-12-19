@@ -12,7 +12,7 @@ use flatcraft::ui::rails::SidePanel;
 use flatcraft::ui::settings_window::{self, CLOSE_NAME, Page, ROWS, SEARCH_NAME};
 use flatcraft::ui::theme::Tokens;
 use flatcraft_core::document::CutStrategy;
-use flatcraft_engine::prefs::{PanelUser, Preferences, Theme};
+use flatcraft_engine::prefs::{JobsListLimit, PanelUser, Preferences, Theme};
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::json;
@@ -48,7 +48,7 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 27] = [
+const REACHABLE: [(&str, &[&str]); 32] = [
     ("hidden_tips", &["Show hidden tips again"]),
     (
         "snap_distance_px",
@@ -72,6 +72,7 @@ const REACHABLE: [(&str, &[&str]); 27] = [
     ),
     ("panel_settings", &["Cut and Job panel: Auto"]),
     ("panel_cut", &["Cut panel: Auto"]),
+    ("panel_machines", &["Machines panel: Auto"]),
     ("ribbon_pins", &["Reset pins"]),
     ("default_plotter", &["Default device"]),
     ("default_material", &["Default material"]),
@@ -93,6 +94,15 @@ const REACHABLE: [(&str, &[&str]); 27] = [
         &[flatcraft::ui::materials_window::text::SETTINGS_OPEN],
     ),
     ("keyboard_start", &[settings_window::KEYBOARD_START]),
+    (
+        "jobs_list",
+        &[
+            "Jobs list shows: Last jobs",
+            "Jobs list shows: Last days",
+            "Jobs list count",
+        ],
+    ),
+    ("offer_save", &[settings_window::OFFER_SAVE]),
     ("allow_agent_cuts", &["Allow agents to start cuts"]),
     (
         "mcp",
@@ -108,6 +118,10 @@ const REACHABLE: [(&str, &[&str]); 27] = [
         &["Silhouette Cameo 2", "Knife compensation"],
     ),
     ("plotter.blade_offset", &["Blade offset (mm)"]),
+    // The HPGL rows show on an HPGL preset: its entry in the preset list
+    // leads there.
+    ("plotter.hpgl_form", &["File Output (HPGL)"]),
+    ("plotter.hpgl_speed", &["File Output (HPGL)"]),
     ("plotter.units", &["Units per mm", "Save as user preset..."]),
     (
         "mat.origin",
@@ -466,8 +480,12 @@ fn the_window_fits_at_900_by_600() {
             );
         }
         // Nothing of the page runs past the window's right edge: pages
-        // scroll down, never sideways.
-        for shape in common::painted(&h) {
+        // scroll down, never sideways. Only what the window paints: the
+        // Machines rail behind it, at the window's right edge, is not the
+        // page.
+        let shapes = common::painted_in(&h, window.expand(1.0));
+        assert!(shapes.len() > 20, "the page paints: {}", shapes.len());
+        for shape in shapes {
             let r = shape.visual_bounding_rect();
             let inside = r.is_finite()
                 && r.min.x >= window.left()
@@ -971,4 +989,72 @@ fn restoring_the_cutting_page_resets_only_the_snap_distance() {
     assert_eq!(d.distance_px, 8.0);
     assert_eq!(d.on, kept.on);
     assert_eq!(d.targets, kept.targets);
+}
+
+/// The HPGL rows of a plotter preset are in the Settings search.
+#[test]
+fn search_finds_the_hpgl_rows() {
+    for (query, id) in [
+        ("HPGL form", "plotter.hpgl_form"),
+        ("Send speed (VS)", "plotter.hpgl_speed"),
+    ] {
+        let hits = settings_window::search(query);
+        assert_eq!(hits.first().map(|r| r.id), Some(id), "{query}");
+        assert_eq!(hits[0].page, Page::Plotters);
+    }
+}
+
+#[test]
+fn the_jobs_list_choice_is_stored_on_ok() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Cutting");
+    click(&mut h, "Jobs list shows: Last days");
+    h.get_by_label("Jobs list count").click();
+    h.run_plan();
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    h.run_plan();
+    h.get_by_label("Jobs list count").type_text("14");
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    click(&mut h, "OK");
+    assert_eq!(stored(&dir).jobs_list, JobsListLimit::Days(14));
+    assert_eq!(s.lock().unwrap().prefs.jobs_list, JobsListLimit::Days(14));
+}
+
+#[test]
+fn the_save_offer_row_follows_the_jobs_list_row() {
+    let at = |id: &str| ROWS.iter().position(|r| r.id == id).unwrap();
+    assert_eq!(at("offer_save"), at("jobs_list") + 1);
+}
+
+/// The count beside "Jobs list shows" names its unit, dimmed: "jobs" or
+/// "days", as the choice says.
+#[test]
+fn the_jobs_list_count_names_its_unit() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Cutting");
+    let field = h.get_by_label("Jobs list count").rect();
+    let unit = |h: &AppHarness, word: &str| {
+        h.query_all_by_label(word)
+            .map(|n| n.rect())
+            .find(|r| r.left() >= field.right() && (r.center().y - field.center().y).abs() < 2.0)
+    };
+    assert!(unit(&h, "jobs").is_some(), "jobs after the count");
+    assert!(unit(&h, "days").is_none());
+    let dim = app(&h).tokens.text_dim;
+    assert!(
+        common::painted(&h).into_iter().any(|s| matches!(
+            s,
+            egui::Shape::Text(t) if t.galley.text() == "jobs"
+                && t.galley.job.sections.iter().all(|x| x.format.color == dim)
+        )),
+        "dimmed"
+    );
+    click(&mut h, "Jobs list shows: Last days");
+    assert!(unit(&h, "days").is_some(), "days after the count");
+    assert!(unit(&h, "jobs").is_none());
 }

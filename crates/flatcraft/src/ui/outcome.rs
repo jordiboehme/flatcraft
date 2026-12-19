@@ -9,15 +9,16 @@
 //!
 //! The question opens from the Job card's "Rate the cut of ..." button,
 //! for the newest cut with the material that nobody rated yet, and from a
-//! row's "Rate..." in the jobs list ([`can_rate`]). Right after a send it
-//! opens only for a cut on a plotter, never after File Output, which cut
+//! row's "Rate..." in the jobs list ([`can_rate`]). It never opens by
+//! itself: the end note of a USB job the window sent carries a one-tap
+//! rating instead ([`toast_rating`]), never after File Output, which cut
 //! nothing yet ([`cutlog::asks_after`]). Rating stays the person's: no
 //! command rates a cut.
 
 use crate::ui::metrics;
 use egui::{RichText, Ui};
 use flatcraft_core::document::Tool;
-use flatcraft_engine::cutlog::{self, CutEntry};
+use flatcraft_engine::cutlog::{self, CutEntry, CutLanguage};
 use flatcraft_engine::materials::{Backing, StepAnswer, Through, classify, material_machine_of};
 use flatcraft_engine::session::Session;
 use flatcraft_materials::facts::CutIntent;
@@ -30,6 +31,7 @@ use super::icons::{self, Icon};
 use super::inspector::job::passes_word;
 use super::settings::set_name;
 use super::theme::Tokens;
+use super::toasts::ToastAction;
 
 /// The dialog's title.
 pub const TITLE: &str = "How did it go?";
@@ -51,6 +53,38 @@ pub const MORE: &str = "More";
 pub const DEPTH_USED: &str = "Blade depth you used";
 pub const NEW_BLADE: &str = "I just put in a new blade";
 pub const NOTE: &str = "Note";
+/// The one-tap buttons on the end note of a USB job ([`toast_rating`]).
+pub const TOO_SHALLOW: &str = "Too shallow";
+pub const TOO_SHALLOW_CARD: &str = "The blade did not get all the way through. FlatCraft keeps it as too shallow and suggests more force next time.";
+pub const WORKED: &str = "Worked";
+pub const WORKED_CARD: &str = "Cut through, backing fine. FlatCraft keeps it, and these values become your setting for this material on this machine.";
+/// The card of Worked for an HPGL job, here and as the card of "This
+/// counts as: Worked" in the question (ruling X2): an HPGL cut is kept,
+/// but it is no setting.
+pub const WORKED_HPGL: &str = "Cut through, backing fine. FlatCraft keeps this cut in the journal. It does not become your setting: an HPGL cutter takes its force from its own panel, so FlatCraft cannot know it.";
+pub const TOO_DEEP: &str = "Too deep";
+pub const TOO_DEEP_CARD: &str = "It cut into the backing or the mat. FlatCraft keeps it as too deep and suggests less force next time.";
+pub const MORE_TAP: &str = "More...";
+pub const MORE_TAP_CARD: &str = "Opens How did it go? for this cut: for Other, a note, the blade depth you used or a new blade.";
+/// The end note's one button for a cut with several blade steps or a
+/// force ladder.
+pub const RATE_TAP: &str = "Rate...";
+pub const RATE_TAP_CARD: &str = "Opens How did it go? for this cut. It has several blade steps or a force ladder, so each one gets its own answer.";
+/// The thanks note's button.
+pub const CHANGE_TAP: &str = "Change...";
+pub const CHANGE_TAP_CARD: &str = "Opens How did it go? with your answer in it, so you can change it or add a note. Clicked the wrong one? No worries, it happens to the best of us.";
+/// The end note's text once a one-tap rating is kept.
+pub const THANKS: &str = "Thanks! FlatCraft will remember.";
+/// [`THANKS`] when the cut worked and is the setting now.
+pub const THANKS_SETTING: &str = "Thanks! This is your setting now.";
+
+/// Why a rating note's More..., Rate... or Change... opens nothing: the
+/// cut left the journal (removed in the Journal meanwhile).
+pub const NOT_IN_JOURNAL: &str =
+    "This cut is not in the journal any more, so there is nothing to rate.";
+/// Why they open nothing for a cut with no blade step to ask about.
+pub const NOTHING_TO_RATE: &str = "This cut has nothing to rate: no blade step cut a design.";
+
 /// The card of "This counts as" (spec Part 9).
 pub const COUNTS_AS_HINT: &str = "Too shallow: the blade needs more. Worked: right in the window. Too deep: the blade went into the backing or the mat. Other: not about force, so it stays in your log but does not move anything.";
 /// The line under a block that went through only in places with a cut
@@ -66,6 +100,9 @@ pub const SKIP: &str = "Skip";
 /// The footer's buttons.
 pub const SAVE: &str = "Save";
 pub const CANCEL: &str = "Cancel";
+/// Before the reason of answers that could not be kept, in the question
+/// and on the end note.
+pub const NOT_SAVED: &str = "The answers were not saved: ";
 /// The toast after Save.
 pub const SAVED: &str = "Saved. FlatCraft will remember.";
 /// The toast after Save when a step worked: its values are the setting.
@@ -76,9 +113,9 @@ pub const ANSWER_FIRST: &str = "Answer the questions of every step first: did it
 pub const RATE_A_SQUARE: &str =
     "Rate at least one square of the ladder first, or Cancel and rate it later.";
 /// The card of the Job card's button that opens the question.
-pub const ASK_HINT: &str = "Answer two quick questions about this cut: did it go through, and is the backing or the mat cut? On a job FlatCraft wrote for your plotter, a cut that worked becomes your setting, and every answer teaches FlatCraft. An export for another app only goes into your log: that app set the values, so it changes no setting. It stays on this computer. Agents you connect to FlatCraft can read it, but only you rate.";
+pub const ASK_HINT: &str = "Answer two quick questions about this cut: did it go through, and is the backing or the mat cut? On a job FlatCraft wrote for your plotter, a cut that worked becomes your setting, and every answer teaches FlatCraft. An export for another app only goes into your log: that app set the values, so it changes no setting. A job for an HPGL cutter changes no setting either: that cutter takes its force from its own panel. Your answer stays on this computer. Agents you connect to FlatCraft can read it, but only you rate.";
 /// The card of Save.
-pub const SAVE_HINT: &str = "Keeps your answers in the cut log on this computer. On a job FlatCraft wrote for your plotter, a step that worked becomes your setting for this material on this machine, and the others teach FlatCraft where the material cuts. An export for another app changes no setting.";
+pub const SAVE_HINT: &str = "Keeps your answers in the cut log on this computer. On a job FlatCraft wrote for your plotter, a step that worked becomes your setting for this material on this machine, and the others teach FlatCraft where the material cuts. An export for another app changes no setting. A job for an HPGL cutter changes no setting either: that cutter takes its force from its own panel.";
 /// The card of Cancel.
 pub const CANCEL_HINT: &str = "Closes the question without saving anything. You can rate this cut later: on the Cut screen, under Cut values in Prepare or in All jobs.";
 
@@ -172,6 +209,13 @@ pub struct RatingDialog {
     /// The cut names a machine of the person's: the new-blade tick can
     /// mark it.
     pub has_machine: bool,
+    /// The entry as the Journal loaded it (also one only in an archive):
+    /// Save rates it from this copy, never from a read of the journal.
+    /// `None` everywhere else: the cut log has the entry.
+    pub loaded: Option<Box<CutEntry>>,
+    /// The cut is an HPGL job: a worked block is kept but is no setting,
+    /// and the card of "This counts as: Worked" says so (ruling X2).
+    pub hpgl: bool,
 }
 
 /// What a block counts as, live: `None` until it is answered. The tick
@@ -230,6 +274,14 @@ fn through_of(answer: &str) -> Option<Through> {
 }
 
 impl RatingDialog {
+    /// The question saves from `e`, the Journal's loaded copy of its
+    /// entry ([`RatingDialog::loaded`]).
+    #[must_use]
+    pub fn with_loaded(mut self, e: &CutEntry) -> Self {
+        self.loaded = Some(Box::new(e.clone()));
+        self
+    }
+
     /// The question about `entry`, with its earlier answers when it has
     /// some. `None` when the cut cannot be rated ([`CutEntry::rateable`])
     /// or has nothing to ask about.
@@ -356,6 +408,8 @@ impl RatingDialog {
                 .unwrap_or_default(),
             new_blade: false,
             has_machine: entry.machine_id.is_some(),
+            loaded: None,
+            hpgl: entry.language == CutLanguage::Hpgl,
         })
     }
 
@@ -408,6 +462,7 @@ impl RatingDialog {
             ladders,
             note: self.note.clone(),
             new_blade: self.new_blade,
+            loaded: self.loaded.clone(),
         }
     }
 }
@@ -522,14 +577,86 @@ pub fn last_time_text(e: &CutEntry) -> String {
     )
 }
 
-/// Opens the question after a send when the cut was on a plotter and can
-/// be rated: a calibration cut, a pen drawing and an unfinished job are
-/// never asked about.
+/// The question about a cut right after its send, when the cut was on a
+/// plotter and can be rated: a calibration cut, a pen drawing and an
+/// unfinished job are never asked about. It no longer opens by itself:
+/// [`toast_rating`] offers the rating on the end note where this gives a
+/// question.
+///
+/// A job FlatCraft did not see end (its machine carries an Eject mark in
+/// `machines.toml`, "end not seen" after a send-only link) is not asked
+/// about either: the plotter may still cut. A job on a send-only cutter is
+/// not asked about either: FlatCraft never sees it end (controller ruling
+/// X2, 2026-12-18). Both stay rateable later in the jobs list
+/// ([`can_rate`]). A job cancelled on the plotter is never rated
+/// (`CutEntry::rateable`).
 pub fn after_send(entry: &CutEntry, s: &Session) -> Option<RatingDialog> {
     if !cutlog::asks_after(&entry.target) {
         return None;
     }
+    // The profile the job was sent with. One that cannot be read now asks,
+    // as a machines file that cannot be read does below.
+    if s.profiles
+        .plotter(&entry.plotter_id)
+        .is_ok_and(|p| p.is_send_only())
+    {
+        return None;
+    }
+    // A machines file that cannot be read counts as no mark, so the
+    // question is asked: the person can always cancel it, while a
+    // question never asked is easy to miss.
+    let marked = entry.machine_id.as_ref().is_some_and(|id| {
+        flatcraft_engine::machines::Machines::read(&s.config_dir)
+            .ok()
+            .and_then(|all| all.get(id).map(|m| m.eject.is_some()))
+            .unwrap_or(false)
+    });
+    if marked {
+        return None;
+    }
     RatingDialog::about(entry, s)
+}
+
+/// The end note's rating of a USB job the window sent, only where "How did
+/// it go?" opened by itself before ([`after_send`]: a USB job, rateable,
+/// no Eject mark, not a send-only machine). File Output, export machines,
+/// the test machine and send-only HPGL cutters get none (ruling X2); as a
+/// second guard an HPGL entry gets none either. A cut with one blade
+/// step and no force ladder gets the one-tap buttons for that step, any
+/// other "Rate...".
+pub fn toast_rating(entry: &CutEntry, s: &Session) -> Option<ToastAction> {
+    if entry.language == CutLanguage::Hpgl {
+        return None;
+    }
+    let d = after_send(entry, s)?;
+    let step = match (d.blocks.as_slice(), d.ladders.is_empty()) {
+        ([one], true) => Some(one.step),
+        _ => None,
+    };
+    Some(ToastAction::Rate {
+        entry: entry.id.clone(),
+        step,
+    })
+}
+
+/// The answer a one-tap result stands for. Worked: through Yes, backing
+/// No. Too shallow: through No. Too deep: through Yes, backing Yes. Other
+/// (no button gives it): through Yes, backing No and "Something else went
+/// wrong". The blade depth is the logged one.
+pub fn one_tap_answer(step: u32, result: CutResult) -> StepAnswer {
+    let (through, backing, something_else) = match result {
+        CutResult::Worked => (Through::Yes, Some(Backing::No), false),
+        CutResult::TooShallow => (Through::No, None, false),
+        CutResult::TooDeep => (Through::Yes, Some(Backing::Yes), false),
+        CutResult::Other => (Through::Yes, Some(Backing::No), true),
+    };
+    StepAnswer {
+        step,
+        through,
+        backing,
+        something_else,
+        blade_depth: None,
+    }
 }
 
 /// Whether "Rate..." is offered for `entry` (in the jobs list and on the
@@ -560,6 +687,7 @@ fn block(
     t: &Tokens,
     b: &mut BlockState,
     several: bool,
+    hpgl: bool,
     save_why: Option<&str>,
 ) -> bool {
     if several {
@@ -601,7 +729,13 @@ fn block(
     card(&r, SOMETHING_ELSE, SOMETHING_ELSE_HINT, None, false);
     let counts = counts_as(b);
     let r = text(ui, &counts_as_text(counts), t.text);
-    card(&r, "This counts as", COUNTS_AS_HINT, None, false);
+    // An HPGL cut that worked is kept, but it is no setting (ruling X2).
+    let hint = if hpgl && counts == Some(CutResult::Worked) {
+        WORKED_HPGL
+    } else {
+        COUNTS_AS_HINT
+    };
+    card(&r, "This counts as", hint, None, false);
     let uneven =
         !b.something_else && b.through == Some(Through::Places) && b.backing == Some(Backing::Yes);
     if !uneven {
@@ -745,9 +879,10 @@ pub fn show(
             .max_height(metrics::RATING_MAX_H)
             .show(ui, |ui| {
                 let several = d.blocks.len() > 1;
+                let hpgl = d.hpgl;
                 for b in &mut d.blocks {
                     ui.add_space(metrics::SPACE_8);
-                    troubleshoot |= block(ui, t, b, several, save_why);
+                    troubleshoot |= block(ui, t, b, several, hpgl, save_why);
                 }
                 for g in &mut d.ladders {
                     ui.add_space(metrics::SPACE_8);

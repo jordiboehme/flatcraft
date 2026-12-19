@@ -2,6 +2,10 @@ name: Plotter support
 description: A cutting plotter FlatCraft should support.
 labels: [plotter]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Read [Help us support your plotter](https://github.com/jordiboehme/flatcraft/blob/main/docs/plotter-support.md) first. It lists the facts that help most and how to get them.
   - type: input
     id: model
     attributes:
@@ -13,9 +17,9 @@ body:
     id: usb
     attributes:
       label: USB vendor and product ID
-      description: On a Mac run `system_profiler SPUSBHostDataType`, on Linux `lsusb`.
+      description: "On a Mac run `system_profiler SPUSBHostDataType`. On Linux run `lsusb`. On Windows open Device Manager, then the plotter, Properties, Details, \"Hardware Ids\" (it looks like `USB\\VID_0B4D&PID_112B`). The guide has the details."
   - type: textarea
     id: details
     attributes:
       label: What you know
-      description: The protocol it speaks, links to public documentation, or a USB capture of a simple cut. Please don't paste code from other drivers.
+      description: "The protocol it speaks, links to public documentation, or a USB capture of a simple cut. Please don't paste code from other drivers. If FlatCraft already sees your plotter, attach a debug report: open the Debug panel and press \"Save debug report...\". In Prepare it is Debug in the Panels group of the ribbon. In Cut it is the bug button at the right end of the Cut bar."

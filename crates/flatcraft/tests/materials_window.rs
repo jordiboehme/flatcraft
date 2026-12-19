@@ -3186,6 +3186,7 @@ fn every_control_in_the_window_has_a_card() {
     choose(&mut h, text::FORM_TYPE, "Adhesive vinyl (permanent)");
     let w = walk_all(&mut h, text::NEW_TITLE, "New material", 12);
     assert!(w.has(Role::CheckBox, text::FORM_NEW_KIND));
+    assert!(w.has(Role::CheckBox, text::FORM_STEADY));
     press(&mut h, text::FORM_CANCEL);
 
     // Edit, the delete question and Link to on the own product.
@@ -3262,4 +3263,160 @@ fn every_control_in_the_window_has_a_card() {
     h.run_plan();
     let w = walk_all(&mut h, manage::TITLE, "Manage machines with two blades", 10);
     assert!(w.has(Role::ComboBox, manage::BLADE));
+}
+
+// ------------------------------------------------- Steady feed (0.3.0)
+
+/// Whether the tick box `name` of the window is ticked.
+fn ticked(h: &AppHarness, name: &str) -> bool {
+    in_window(h, Role::CheckBox, name)
+        .accesskit_node()
+        .toggled()
+        == Some(egui::accesskit::Toggled::True)
+}
+
+fn tick_disabled(h: &AppHarness, name: &str) -> bool {
+    in_window(h, Role::CheckBox, name)
+        .accesskit_node()
+        .is_disabled()
+}
+
+/// New material with `name`, of the type named `type_name`.
+fn new_form(h: &mut AppHarness, name: &str, type_name: &str) {
+    press(h, text::NEW_MATERIAL);
+    in_window(h, Role::TextInput, text::FORM_NAME).click();
+    h.run_plan();
+    in_window(h, Role::TextInput, text::FORM_NAME).type_text(name);
+    h.run_plan();
+    choose(h, text::FORM_TYPE, type_name);
+}
+
+fn own_steady(s: &SharedSession, id: &str) -> Option<bool> {
+    s.lock().unwrap().materials.data.own.products[id]
+        .facts
+        .track_enhancing
+}
+
+#[test]
+fn new_material_has_a_steady_feed_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    quick_cards(&mut h);
+    new_form(&mut h, "Long vinyl", "Adhesive vinyl (permanent)");
+    // File Output is a Cameo 2: the switch applies, and it starts off.
+    assert!(!tick_disabled(&h, text::FORM_STEADY));
+    assert!(!ticked(&h, text::FORM_STEADY));
+    assert_eq!(
+        text::FORM_STEADY,
+        flatcraft::ui::profiles_window::STEADY_FEED
+    );
+    assert!(card_says(
+        &mut h,
+        Role::CheckBox,
+        text::FORM_STEADY,
+        text::FORM_STEADY_HINT
+    ));
+    assert!(card_says(
+        &mut h,
+        Role::CheckBox,
+        text::FORM_STEADY,
+        "feed rollers"
+    ));
+    in_window(&h, Role::CheckBox, text::FORM_STEADY).click();
+    h.run_plan();
+    assert!(ticked(&h, text::FORM_STEADY));
+    press(&mut h, text::FORM_SAVE);
+    let id = {
+        let g = s.lock().unwrap();
+        let (id, p) = g.materials.data.own.products.iter().next().unwrap();
+        assert_eq!(p.product, "Long vinyl");
+        id.clone()
+    };
+    assert_eq!(own_steady(&s, &id), Some(true));
+    h.run_plan();
+    // Edit shows it ticked; the keyboard unticks it (focus and Space).
+    press(&mut h, text::EDIT);
+    assert!(titled(&h, text::EDIT_TITLE));
+    assert!(ticked(&h, text::FORM_STEADY));
+    in_window(&h, Role::CheckBox, text::FORM_STEADY).focus();
+    h.run_plan();
+    h.key_press(egui::Key::Space);
+    h.run_plan();
+    assert!(!ticked(&h, text::FORM_STEADY));
+    press(&mut h, text::FORM_SAVE);
+    assert_eq!(own_steady(&s, &id), Some(false));
+    h.run_plan();
+    // An untouched switch writes nothing.
+    new_form(&mut h, "Plain vinyl", "Adhesive vinyl (permanent)");
+    press(&mut h, text::FORM_SAVE);
+    let g = s.lock().unwrap();
+    let plain = g
+        .materials
+        .data
+        .own
+        .products
+        .values()
+        .find(|p| p.product == "Plain vinyl")
+        .unwrap();
+    assert_eq!(
+        plain.facts,
+        flatcraft_materials::model::FactsOverride::default()
+    );
+}
+
+#[test]
+fn the_steady_feed_switch_says_why_it_is_dimmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let cameo4 = add_named_machine(&s, "silhouette-cameo-4", "Cameo 4");
+    let cricut = export_machine(&s, "cricut-design-space-svg");
+    let own = s
+        .lock()
+        .unwrap()
+        .new_material(engine_materials::NewMaterial {
+            name: "My vinyl".into(),
+            type_id: "adhesive-vinyl-permanent".into(),
+            facts: flatcraft_materials::model::FactsOverride {
+                track_enhancing: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    quick_cards(&mut h);
+    let gone = add_named_machine(&s, "a-preset-that-is-gone", "Old plotter");
+    for (machine, why) in [
+        (cameo4, engine_materials::STEADY_NOT_CAMEO12),
+        (cricut, engine_materials::STEADY_NO_CAPABILITY),
+    ] {
+        st_mut(&mut h).machine = Some(machine);
+        h.run_plan();
+        new_form(&mut h, "Dimmed vinyl", "Adhesive vinyl (permanent)");
+        assert!(tick_disabled(&h, text::FORM_STEADY), "{why}");
+        assert!(card_says(&mut h, Role::CheckBox, text::FORM_STEADY, why));
+        press(&mut h, text::FORM_CANCEL);
+        // A dimmed switch still shows the material's own value.
+        pick(&mut h, &own);
+        press(&mut h, text::EDIT);
+        assert!(tick_disabled(&h, text::FORM_STEADY));
+        assert!(ticked(&h, text::FORM_STEADY));
+        press(&mut h, text::FORM_CANCEL);
+    }
+    // A machine whose preset is gone cannot be asked for it either.
+    st_mut(&mut h).machine = Some(gone);
+    h.run_plan();
+    // ...and it is no export machine: the units switch stays live.
+    assert!(!disabled_button(&h, text::GRAMS));
+    new_form(&mut h, "Dimmed vinyl", "Adhesive vinyl (permanent)");
+    assert!(tick_disabled(&h, text::FORM_STEADY));
+    assert!(card_says(
+        &mut h,
+        Role::CheckBox,
+        text::FORM_STEADY,
+        engine_materials::STEADY_NO_CAPABILITY
+    ));
 }

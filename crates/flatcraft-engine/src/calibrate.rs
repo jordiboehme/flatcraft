@@ -410,6 +410,7 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
             settings,
             warnings,
             choice_warnings: 0,
+            left_out: Vec::new(),
             issues: Vec::new(),
             covered_warnings: Vec::new(),
             sent: None,

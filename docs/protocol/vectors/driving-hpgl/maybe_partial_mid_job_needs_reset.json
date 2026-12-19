@@ -1,0 +1,24 @@
+{
+  "description": "The padded golden (217 bytes) in 64-byte writes, the second write fails after 100 bytes in total with maybe_partial: nothing more is sent, and the machine needs a power cycle.",
+  "max_write": 4096,
+  "pacing": {
+    "max_write": 64,
+    "pause_ms": 0
+  },
+  "job": "IN;\nPU;\nPA700,1300;\nPD;\nPA1900,1300;\nPA1900,1900;\nPA701,1900;\nPA700,1300;\nPU;\nPA2300,700;\nPD;\nPA3500,700;\nPU0,0;\n@ @                                                                                                     ",
+  "plotter": [
+    {
+      "fail_write_after": 100,
+      "kind": "maybe_partial"
+    }
+  ],
+  "writes": [
+    "IN;\nPU;\nPA700,1300;\nPD;\nPA1900,1300;\nPA1900,1900;\nPA701,1900;\nPA",
+    "700,1300;\nPU;\nPA2300,700;\nPD;\nPA3500"
+  ],
+  "waited_ms": 0,
+  "result": "failed",
+  "bytes_out": 128,
+  "needs_reset": true,
+  "mark": "power_cycle"
+}

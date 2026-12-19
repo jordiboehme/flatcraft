@@ -827,7 +827,7 @@ fn cameo3_dialect_has_its_own_bytes() {
         &settings(),
     )
     .unwrap();
-    assert_eq!(job.dialect, GpglDialect::Cameo3Plus);
+    assert_eq!(job.language, JobLanguage::Gpgl(GpglDialect::Cameo3Plus));
     assert!(job.bytes.starts_with(b"\x1b\x04TG1\x03"));
     assert_eq!(
         GpglCommand::Home.to_bytes(GpglDialect::Cameo3Plus),

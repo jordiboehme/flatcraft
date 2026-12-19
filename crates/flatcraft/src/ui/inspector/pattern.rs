@@ -69,6 +69,23 @@ const LABELS: [&str; 7] = [
     "Forces",
 ];
 
+/// The force ladder's card line on an HPGL machine: each run is its own
+/// file, and the force is set on the cutter.
+pub const LADDER_HPGL_LINE: &str = "This machine writes one HPGL file per square, named with its force. Set that force on your cutter before you cut each file.";
+/// The force ladder's card line on an HPGL cutter over USB: each run is
+/// its own job, and the force is set on the cutter's panel.
+pub const LADDER_HPGL_USB_LINE: &str = "This cutter gets one job per square, named with its force. Set that force on the cutter's panel before you start each one.";
+
+/// The force ladder's card line on the HPGL machine `p`: a file
+/// ([`LADDER_HPGL_LINE`]) or a cutter over USB ([`LADDER_HPGL_USB_LINE`]).
+pub fn ladder_hpgl_line(p: &PlotterProfile) -> &'static str {
+    if p.is_send_only() {
+        LADDER_HPGL_USB_LINE
+    } else {
+        LADDER_HPGL_LINE
+    }
+}
+
 /// The hover card of the switch of `t`: what it shows and when to use it.
 pub fn test_card(t: PatternTest) -> &'static str {
     match t {
@@ -149,13 +166,19 @@ pub fn summary(tests: usize, width: f64, height: f64) -> String {
 
 /// The hover card of the switch of `t` for the plotter `plotter`: on an
 /// export machine the force ladder's card also says that the force is set
-/// per layer in the other app.
+/// per layer in the other app, on an HPGL machine that each square is its
+/// own file (or job, over USB) whose force is set on the cutter.
 pub fn switch_card(t: PatternTest, plotter: Option<&PlotterProfile>) -> Cow<'static, str> {
-    let export = plotter.is_some_and(|p| matches!(p.protocol, Protocol::Export { .. }));
-    if t == PatternTest::ForceLadder && export {
-        Cow::Owned(format!("{} {LADDER_EXPORT_LINE}", test_card(t)))
-    } else {
-        Cow::Borrowed(test_card(t))
+    let line = match plotter {
+        Some(p) if matches!(p.protocol, Protocol::Export { .. }) => Some(LADDER_EXPORT_LINE),
+        Some(p) if matches!(p.protocol, Protocol::Hpgl { .. }) => Some(ladder_hpgl_line(p)),
+        _ => None,
+    };
+    match line {
+        Some(line) if t == PatternTest::ForceLadder => {
+            Cow::Owned(format!("{} {line}", test_card(t)))
+        }
+        _ => Cow::Borrowed(test_card(t)),
     }
 }
 
@@ -353,4 +376,40 @@ fn ladder_rows(
     let forces: Vec<String> = ladder.forces().iter().map(u8::to_string).collect();
     blocks::data_row(ui, "Forces", FORCES_CARD, &forces.join(", "), why);
     (changed && out != *ladder).then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ladder_card_on_an_hpgl_cutter_over_usb_names_one_job_per_square() {
+        let dir = tempfile::tempdir().unwrap();
+        let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
+        let jinka = profiles.plotter("jinka-xl-pro-721").unwrap();
+        let card = switch_card(PatternTest::ForceLadder, Some(&jinka));
+        assert!(card.ends_with(LADDER_HPGL_USB_LINE), "{card}");
+        assert!(!card.contains("file"), "{card}");
+        assert!(!LADDER_HPGL_USB_LINE.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn the_ladder_card_on_an_hpgl_machine_names_one_file_per_square() {
+        let dir = tempfile::tempdir().unwrap();
+        let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
+        let hpgl = profiles.plotter("file-output-hpgl").unwrap();
+        let knife = profiles.plotter("silhouette-cameo-2").unwrap();
+        let card = switch_card(PatternTest::ForceLadder, Some(&hpgl));
+        assert!(card.ends_with(LADDER_HPGL_LINE), "{card}");
+        assert!(!card.contains(LADDER_EXPORT_LINE), "{card}");
+        assert_eq!(
+            switch_card(PatternTest::ForceLadder, Some(&knife)),
+            test_card(PatternTest::ForceLadder)
+        );
+        assert_eq!(
+            switch_card(PatternTest::Peel, Some(&hpgl)),
+            test_card(PatternTest::Peel)
+        );
+        assert!(!LADDER_HPGL_LINE.contains('\u{2014}'));
+    }
 }

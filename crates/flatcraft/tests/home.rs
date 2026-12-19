@@ -1002,3 +1002,770 @@ fn a_focus_while_a_copy_opens_does_not_bring_its_row_back() {
             .any(|t| t.text == recovered_gone("Rocket tags"))
     );
 }
+
+// ---------------------------------------------------------------- make it again (Part 10 Task 10)
+
+use egui_kittest::kittest::NodeT as _;
+use flatcraft::ui::journal_window as jn;
+use flatcraft::ui::recipes;
+use flatcraft_engine::cutlog::{self, CutEntry, CutLog};
+
+/// A done cut of adhesive vinyl at speed 5, force 14 and one pass, as
+/// 0.1.0 wrote it (one step, no step list).
+const CUT: &str = r#"{"kind":"cut","id":"c-0001","date":"2026-12-10T10:00:00Z","document":"Fox","plotter_id":"file-output-gpgl-cameo2","plotter":"File Output (GPGL, Cameo 2)","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","mat_id":"cameo-12x12","mat":"Cameo 12 x 12 in","speed":5,"force":14,"passes":1,"strategy":"quality","keep_mode":"pieces","size":{"bytes":1200,"toolpaths":3,"cut_mm":400.0,"travel_mm":120.0},"target":{"kind":"file","files":["/tmp/out/Fox.gpgl"]},"machine_id":"m-0123456789abcdef","machine":"File Output","end":{"state":"done"}}"#;
+
+/// The job `id` of `document`, sent at `date` from the file `path`.
+fn cut(id: &str, document: &str, date: &str, path: Option<&Path>) -> CutEntry {
+    let mut e: CutEntry = serde_json::from_str(CUT).unwrap();
+    e.id = id.into();
+    e.document = document.into();
+    e.date = date.into();
+    e.path = path.map(Path::to_path_buf);
+    e
+}
+
+/// Appends `line` to the file `file`.
+fn append_line(file: &Path, line: &serde_json::Value) {
+    use std::io::Write as _;
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .unwrap();
+    writeln!(f, "{line}").unwrap();
+}
+
+/// Logs `e` and keeps it as the recipe `name`.
+fn pinned(dir: &tempfile::TempDir, e: &CutEntry, name: &str) {
+    cutlog::append(dir.path(), e).unwrap();
+    append_line(
+        &cutlog::path(dir.path()),
+        &json!({ "kind": "recipe", "id": e.id, "name": name }),
+    );
+}
+
+/// Saves a one-step project of adhesive vinyl at speed 5 and force 18 at
+/// `path`, outside the window, and closes it.
+fn fox_project(s: &flatcraft_mcp::SharedSession, path: &Path) {
+    let mut st = s.lock().unwrap();
+    let mut run = |cmd: &str, params: serde_json::Value| {
+        st.execute(cmd, params, Origin::User).unwrap();
+    };
+    run(
+        "object.import_svg",
+        json!({ "svg": SQUARE_SVG, "name": "square" }),
+    );
+    run(
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
+    run(
+        "steps.apply",
+        json!({ "steps": [{ "id": 1, "speed": 5, "force": 18, "passes": 1 }] }),
+    );
+    run("project.save", json!({ "path": path }));
+    drop(run);
+    let id = st.doc().id();
+    st.execute("document.new", json!({}), Origin::User).unwrap();
+    st.execute("document.close", json!({ "doc_id": id }), Origin::User)
+        .unwrap();
+}
+
+/// A window on Home that waited for its recipes.
+fn home_window(dir: &tempfile::TempDir, s: &flatcraft_mcp::SharedSession) -> common::AppHarness {
+    let mut h = harness_with(dir, s.clone(), |a| a.with_wall_clock(fixed_clock));
+    wait_until(&mut h, |a| a.ui.recipes.loading());
+    h.run_plan();
+    h
+}
+
+fn step_force(s: &flatcraft_mcp::SharedSession) -> Option<u8> {
+    s.lock().unwrap().doc().document.job.steps[0].force
+}
+
+fn heading_shown(h: &common::AppHarness) -> bool {
+    h.query_all_by_label(&recipes::HEADING.to_uppercase())
+        .next()
+        .is_some()
+}
+
+fn make_again_buttons(h: &common::AppHarness) -> Vec<egui::Rect> {
+    let mut v: Vec<egui::Rect> = h
+        .query_all_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+        .map(|n| n.rect())
+        .collect();
+    v.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    v
+}
+
+/// Hovers the node labelled `label` and returns whether a card that holds
+/// `card` shows.
+fn card_shows(h: &mut common::AppHarness, role: Role, label: &str, card: &str) -> bool {
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    h.get_by_role_and_label(role, label).hover();
+    h.run_plan();
+    h.run_plan();
+    let shows = h.query_all_by_label_contains(card).next().is_some();
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    shows
+}
+
+#[test]
+fn the_make_it_again_texts_are_as_written() {
+    assert_eq!(recipes::HEADING, "Make it again");
+    assert_eq!(
+        recipes::HEADING_CARD,
+        "Your recipes: jobs you kept in the journal to cut again. One click opens the file and puts the job's settings back."
+    );
+    assert_eq!(recipes::MAKE_AGAIN, "Make it again");
+    assert_eq!(
+        recipes::MAKE_AGAIN_CARD,
+        "Opens the file of this job and puts its material and passes back on it, and speed and force where FlatCraft sent them, as one change you can undo. Check the mat, then send."
+    );
+    assert_eq!(
+        recipes::made_again("Fox"),
+        "Ready to make Fox again. Check the mat, then send."
+    );
+    assert_eq!(recipes::all_recipes(7), "All recipes (7)");
+    assert_eq!(
+        recipes::ALL_RECIPES_CARD,
+        "Opens the journal with only your recipes."
+    );
+    assert_eq!(recipes::SHOWN_RECIPES, 4);
+    for text in [
+        recipes::HEADING,
+        recipes::HEADING_CARD,
+        recipes::MAKE_AGAIN_CARD,
+        recipes::ALL_RECIPES_CARD,
+        &recipes::made_again("Fox"),
+    ] {
+        assert!(!text.contains('\u{2014}'), "{text}");
+    }
+}
+
+#[test]
+fn home_has_no_recipe_section_without_recipes() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let h = home_window(&dir, &s);
+    assert!(!heading_shown(&h));
+    // Jobs that are no recipes do not bring it either.
+    let dir = tempfile::tempdir().unwrap();
+    cutlog::append(dir.path(), &cut("c-1", "Fox", "2026-12-10T10:00:00Z", None)).unwrap();
+    let s = session(&dir);
+    let h = home_window(&dir, &s);
+    assert!(!heading_shown(&h));
+    assert!(make_again_buttons(&h).is_empty());
+}
+
+#[test]
+fn home_lists_recipes_newest_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let fox = dir.path().join("Fox.flatcraft");
+    let owl = dir.path().join("Owl.flatcraft");
+    fox_project(&s, &fox);
+    fox_project(&s, &owl);
+    pinned(
+        &dir,
+        &cut("f", "Fox", "2026-12-10T10:00:00Z", Some(&fox)),
+        "Fox stickers",
+    );
+    pinned(
+        &dir,
+        &cut("o", "Owl", "2026-12-12T10:00:00Z", Some(&owl)),
+        "Owl cards",
+    );
+    let mut h = home_window(&dir, &s);
+    assert!(heading_shown(&h));
+    assert!(card_shows(
+        &mut h,
+        Role::Label,
+        &recipes::HEADING.to_uppercase(),
+        recipes::HEADING_CARD
+    ));
+    let owl_at = h.get_by_label("Owl cards").rect();
+    let fox_at = h.get_by_label("Fox stickers").rect();
+    assert!(owl_at.top() < fox_at.top(), "newest first");
+    assert_eq!(make_again_buttons(&h).len(), 2);
+    let tz = jiff::tz::TimeZone::system();
+    let t = texts(&h);
+    let line = recipes::row_line_in(&cut("o", "Owl", "2026-12-12T10:00:00Z", None), &tz);
+    assert!(line.starts_with("Owl - "), "{line}");
+    assert!(t.contains(&line), "{t:?}");
+    // Between New and Recent.
+    let heading = h.get_by_label(&recipes::HEADING.to_uppercase()).rect();
+    let new = h.get_by_role_and_label(Role::Button, "New project").rect();
+    let recent = h.get_by_label("RECENT").rect();
+    assert!(new.bottom() <= heading.top() && heading.bottom() <= recent.top());
+}
+
+#[test]
+fn home_lists_an_archived_recipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = cut("old", "Old fox", "2026-03-10T10:00:00Z", None);
+    let archive = cutlog::archive_path(dir.path(), 2026);
+    let mut line = serde_json::to_value(&e).unwrap();
+    line["kind"] = "cut".into();
+    append_line(&archive, &line);
+    append_line(
+        &archive,
+        &json!({ "kind": "recipe", "id": "old", "name": "Spring fox" }),
+    );
+    // The log holds another job, no recipe.
+    cutlog::append(dir.path(), &cut("c-1", "Owl", "2026-12-10T10:00:00Z", None)).unwrap();
+    let s = session(&dir);
+    let h = home_window(&dir, &s);
+    assert!(heading_shown(&h));
+    h.get_by_label("Spring fox");
+    assert!(h.query_by_label("Owl").is_none());
+}
+
+#[test]
+fn make_it_again_opens_the_file_and_applies_the_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Fox.flatcraft");
+    fox_project(&s, &path);
+    pinned(
+        &dir,
+        &cut("f", "Fox", "2026-12-10T10:00:00Z", Some(&path)),
+        "Fox",
+    );
+    let mut h = home_window(&dir, &s);
+    assert!(card_shows(
+        &mut h,
+        Role::Button,
+        recipes::MAKE_AGAIN,
+        recipes::MAKE_AGAIN_CARD
+    ));
+    h.get_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+        .click();
+    wait_for_long(&mut h);
+    wait_for_source_check(&mut h);
+    assert_eq!(
+        s.lock().unwrap().doc().path.as_deref(),
+        Some(path.as_path()),
+        "the project is the active tab"
+    );
+    assert_ne!(app(&h).ui.workspace, Workspace::Home);
+    assert_eq!(step_force(&s), Some(14));
+    let toast = app(&h).ui.toasts.last().cloned().expect("a toast");
+    assert_eq!(
+        toast.text,
+        "Ready to make Fox again. Check the mat, then send."
+    );
+    assert_eq!(toast.kind, flatcraft::ui::toasts::ToastKind::Info);
+    s.lock()
+        .unwrap()
+        .execute("edit.undo", json!({}), Origin::User)
+        .unwrap();
+    assert_eq!(step_force(&s), Some(18), "one undo step");
+}
+
+#[test]
+fn make_it_again_on_an_open_file_applies_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Fox.flatcraft");
+    fox_project(&s, &path);
+    pinned(
+        &dir,
+        &cut("f", "Fox", "2026-12-10T10:00:00Z", Some(&path)),
+        "Fox",
+    );
+    let mut h = home_window(&dir, &s);
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::Open(path.clone())]);
+    wait_for_long(&mut h);
+    let opened = s.lock().unwrap().doc().id();
+    // Another document is active, and Home shows.
+    s.lock()
+        .unwrap()
+        .execute("document.new", json!({}), Origin::User)
+        .unwrap();
+    app_mut(&mut h).ui.workspace = Workspace::Home;
+    h.run_plan();
+    let docs = s.lock().unwrap().docs.len();
+    h.get_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+        .click();
+    wait_for_long(&mut h);
+    wait_for_source_check(&mut h);
+    assert_eq!(s.lock().unwrap().docs.len(), docs, "no second copy");
+    assert_eq!(s.lock().unwrap().doc().id(), opened, "its tab is active");
+    assert_ne!(app(&h).ui.workspace, Workspace::Home);
+    assert_eq!(step_force(&s), Some(14));
+    assert_eq!(
+        app(&h).ui.toasts.last().unwrap().text,
+        recipes::made_again("Fox")
+    );
+    s.lock()
+        .unwrap()
+        .execute("edit.undo", json!({}), Origin::User)
+        .unwrap();
+    assert_eq!(step_force(&s), Some(18), "one undo step");
+}
+
+#[test]
+fn make_it_again_names_unsaved_changes() {
+    for unsaved in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let path = dir.path().join("Fox.flatcraft");
+        fox_project(&s, &path);
+        let mut e = cut("f", "Fox", "2026-12-10T10:00:00Z", Some(&path));
+        e.unsaved_changes = unsaved;
+        pinned(&dir, &e, "Fox");
+        let mut h = home_window(&dir, &s);
+        h.get_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+            .click();
+        wait_for_long(&mut h);
+        let toast = app(&h).ui.toasts.last().cloned().unwrap();
+        assert_eq!(toast.text, recipes::made_again("Fox"));
+        let detail = toast.detail.unwrap_or_default();
+        assert_eq!(
+            detail.contains("Sent with unsaved changes: the file may differ."),
+            unsaved,
+            "{detail}"
+        );
+        assert_eq!(detail.contains(jn::UNSAVED_CHANGES), unsaved, "{detail}");
+    }
+}
+
+#[test]
+fn a_gone_file_offers_only_the_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let gone = dir.path().join("Gone.flatcraft");
+    pinned(
+        &dir,
+        &cut("g", "Gone", "2026-12-10T10:00:00Z", Some(&gone)),
+        "Gone fox",
+    );
+    let mut h = home_window(&dir, &s);
+    assert!(heading_shown(&h));
+    h.get_by_label("Gone fox");
+    assert!(texts(&h).contains(&jn::GONE.to_string()), "{:?}", texts(&h));
+    assert!(make_again_buttons(&h).is_empty());
+    let use_ = h.get_by_role_and_label(Role::Button, jn::USE);
+    assert!(use_.accesskit_node().is_disabled());
+    assert!(card_shows(&mut h, Role::Button, jn::USE, jn::NO_DOC));
+}
+
+#[test]
+fn the_home_never_reads_the_journal_on_the_ui_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let threads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let t2 = threads.clone();
+    let mut e = cut("f", "Fox", "2026-12-10T10:00:00Z", None);
+    e.recipe = Some("Fox stickers".into());
+    let reader = Arc::new(move |_: &Path| {
+        t2.lock().unwrap().push(std::thread::current().id());
+        CutLog {
+            entries: vec![e.clone()],
+            ..CutLog::default()
+        }
+    });
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_wall_clock(fixed_clock));
+    let r = std::mem::take(&mut app_mut(&mut h).ui.recipes);
+    app_mut(&mut h).ui.recipes = r.with_reader(reader);
+    // A new cut log: read again, with the reader of the test.
+    cutlog::append(dir.path(), &cut("c-1", "Owl", "2026-12-11T10:00:00Z", None)).unwrap();
+    wait_until(&mut h, |a| a.ui.recipes.loading());
+    h.run_plan();
+    h.get_by_label("Fox stickers");
+    let seen = threads.lock().unwrap().clone();
+    assert!(!seen.is_empty());
+    assert!(
+        seen.iter().all(|t| *t != std::thread::current().id()),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn more_recipes_than_shown_link_to_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    for i in 0..6 {
+        pinned(
+            &dir,
+            &cut(
+                &format!("c-{i}"),
+                "Fox",
+                &format!("2026-12-1{i}T10:00:00Z"),
+                None,
+            ),
+            &format!("Fox {i}"),
+        );
+    }
+    let mut h = home_window(&dir, &s);
+    assert_eq!(app(&h).ui.recipes.list().len(), 6);
+    // The newest four.
+    for i in 2..6 {
+        h.get_by_label(&format!("Fox {i}"));
+    }
+    assert!(h.query_by_label("Fox 1").is_none());
+    let all = recipes::all_recipes(6);
+    assert!(card_shows(
+        &mut h,
+        Role::Button,
+        &all,
+        recipes::ALL_RECIPES_CARD
+    ));
+    h.get_by_role_and_label(Role::Button, &all).click();
+    h.run_plan();
+    assert!(app(&h).ui.journal.open);
+    wait_until(&mut h, |a| a.ui.journal.loading());
+    h.run_plan();
+    assert_eq!(app(&h).ui.journal.rows().len(), 6);
+    let toggle = h
+        .query_all_by_role_and_label(Role::Button, jn::RECIPES)
+        .next()
+        .expect("the Recipes toggle");
+    assert_eq!(
+        toggle.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+}
+
+#[test]
+fn the_recipe_controls_have_cards_and_take_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Fox.flatcraft");
+    fox_project(&s, &path);
+    for i in 0..5 {
+        pinned(
+            &dir,
+            &cut(
+                &format!("c-{i}"),
+                "Fox",
+                &format!("2026-12-1{i}T10:00:00Z"),
+                Some(&path),
+            ),
+            &format!("Fox {i}"),
+        );
+    }
+    let mut h = home_window(&dir, &s);
+    // The row's card names the job.
+    assert!(card_shows(
+        &mut h,
+        Role::Label,
+        "Fox 4",
+        &jn::recipe_of("Fox")
+    ));
+    let all = recipes::all_recipes(5);
+    let buttons = make_again_buttons(&h);
+    assert_eq!(buttons.len(), 4);
+    let key = |r: egui::Rect| (r.top().round() as i32, r.left().round() as i32);
+    let mut reached = std::collections::BTreeSet::new();
+    let mut link = false;
+    for _ in 0..40 {
+        h.key_press(egui::Key::Tab);
+        h.run_plan();
+        reached.extend(
+            h.query_all_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+                .filter(|n| n.accesskit_node().is_focused())
+                .map(|n| key(n.rect())),
+        );
+        link |= h
+            .get_by_role_and_label(Role::Button, &all)
+            .accesskit_node()
+            .is_focused();
+    }
+    let all_four: std::collections::BTreeSet<_> = buttons.into_iter().map(key).collect();
+    assert_eq!(reached, all_four, "Tab reaches each Make it again");
+    assert!(link, "Tab reaches the link");
+}
+
+/// A recipe of two steps on a file of one: the file opens and stays open,
+/// and a warning says why nothing was put on it.
+#[test]
+fn make_it_again_says_why_the_settings_do_not_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Fox.flatcraft");
+    fox_project(&s, &path);
+    let mut e = cut("f", "Fox", "2026-12-10T10:00:00Z", Some(&path));
+    let step = cutlog::LoggedStep {
+        name: "Step 1".into(),
+        tool: flatcraft_core::document::Tool::Blade,
+        material_id: e.material_id.clone(),
+        material: e.material.clone(),
+        speed: 5,
+        force: 14,
+        passes: 1,
+        state: flatcraft_engine::jobs::StepState::Done,
+        blade: None,
+        blade_depth: None,
+        cut_intent: None,
+        ladder: None,
+        step_id: Some(1),
+        material_type: e.material_id.clone(),
+    };
+    e.steps = vec![step.clone(), step];
+    pinned(&dir, &e, "Fox");
+    let mut h = home_window(&dir, &s);
+    h.get_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+        .click();
+    wait_for_long(&mut h);
+    assert_eq!(
+        s.lock().unwrap().doc().path.as_deref(),
+        Some(path.as_path()),
+        "the file stays open"
+    );
+    assert_eq!(step_force(&s), Some(18), "nothing put on it");
+    let toast = app(&h).ui.toasts.last().cloned().unwrap();
+    assert_eq!(toast.kind, flatcraft::ui::toasts::ToastKind::Warning);
+    assert!(
+        toast
+            .text
+            .starts_with("This job had 2 steps and the open document has 1"),
+        "{}",
+        toast.text
+    );
+}
+
+/// A file that does not open: the usual open error, nothing else.
+#[test]
+fn make_it_again_of_a_file_that_does_not_open_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Broken.flatcraft");
+    std::fs::write(&path, b"not a project").unwrap();
+    pinned(
+        &dir,
+        &cut("b", "Broken", "2026-12-10T10:00:00Z", Some(&path)),
+        "Broken",
+    );
+    let mut h = home_window(&dir, &s);
+    h.get_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+        .click();
+    wait_for_long(&mut h);
+    let toasts: Vec<_> = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .map(|t| (t.kind, t.text.clone()))
+        .collect();
+    assert_eq!(toasts.len(), 1, "{toasts:?}");
+    assert_eq!(toasts[0].0, flatcraft::ui::toasts::ToastKind::Error);
+    assert_eq!(app(&h).ui.workspace, Workspace::Home);
+}
+
+/// Something left out and unsaved changes: the unsaved line comes on its
+/// own line after "Left out: ..." (review 2026-12-18).
+#[test]
+fn make_it_again_names_unsaved_changes_after_what_was_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Fox.flatcraft");
+    fox_project(&s, &path);
+    let mut e = cut("f", "Fox", "2026-12-10T10:00:00Z", Some(&path));
+    // Above the Cameo's force range: left out, the rest still goes on.
+    e.force = 40;
+    e.speed = 3;
+    e.unsaved_changes = true;
+    pinned(&dir, &e, "Fox");
+    let mut h = home_window(&dir, &s);
+    h.get_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+        .click();
+    wait_for_long(&mut h);
+    let toast = app(&h).ui.toasts.last().cloned().unwrap();
+    assert_eq!(toast.text, recipes::made_again("Fox"));
+    let detail = toast.detail.unwrap();
+    let lines: Vec<&str> = detail.lines().collect();
+    assert_eq!(lines.len(), 2, "{detail}");
+    assert!(lines[0].starts_with("Left out: force 40"), "{detail}");
+    assert_eq!(lines[1], jn::UNSAVED_CHANGES);
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.steps[0].speed,
+        Some(3),
+        "the speed went on"
+    );
+}
+
+/// From a tab already open in Cut, Make it again lands in Prepare, as an
+/// open does.
+#[test]
+fn make_it_again_on_an_open_file_lands_in_prepare() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Fox.flatcraft");
+    fox_project(&s, &path);
+    let e = cut("f", "Fox", "2026-12-10T10:00:00Z", Some(&path));
+    pinned(&dir, &e, "Fox");
+    let mut h = home_window(&dir, &s);
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::Open(path.clone())]);
+    wait_for_long(&mut h);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    let mut stored = e.clone();
+    stored.recipe = Some("Fox".into());
+    app_mut(&mut h).apply(
+        &ctx,
+        vec![flatcraft::ui::Action::MakeAgain(Box::new(stored))],
+    );
+    wait_for_long(&mut h);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(step_force(&s), Some(14));
+}
+
+/// The reply of the open names no document, or another one than the
+/// active tab: nothing goes on whatever tab is active, a warning says so.
+#[test]
+fn make_it_again_applies_only_to_the_document_that_opened() {
+    for index in [99_u64, 0] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let path = dir.path().join("Fox.flatcraft");
+        fox_project(&s, &path);
+        pinned(
+            &dir,
+            &cut("f", "Fox", "2026-12-10T10:00:00Z", Some(&path)),
+            "Fox",
+        );
+        // Two documents, the second active, each with force 18 on step 1.
+        {
+            let mut st = s.lock().unwrap();
+            for doc in 0..2 {
+                if doc == 1 {
+                    st.execute("document.new", json!({}), Origin::User).unwrap();
+                }
+                for (cmd, params) in [
+                    (
+                        "object.import_svg",
+                        json!({ "svg": SQUARE_SVG, "name": "square" }),
+                    ),
+                    (
+                        "job.set_material",
+                        json!({ "id": "adhesive-vinyl-permanent" }),
+                    ),
+                    (
+                        "steps.apply",
+                        json!({ "steps": [{ "id": 1, "speed": 5, "force": 18, "passes": 1 }] }),
+                    ),
+                ] {
+                    st.execute(cmd, params, Origin::User).unwrap();
+                }
+            }
+            assert_eq!((st.docs.len(), st.active), (2, 1), "{index}");
+        }
+        let mut h = home_window(&dir, &s);
+        // The open runs, but its reply names `index`, not the active tab.
+        let p = path.clone();
+        app_mut(&mut h).long.set_runner(move |_, _| {
+            Ok(json!({ "index": index, "objects": 1, "warnings": [], "path": p }))
+        });
+        h.get_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+            .click();
+        wait_for_long(&mut h);
+        let forces: Vec<Option<u8>> = s
+            .lock()
+            .unwrap()
+            .docs
+            .iter()
+            .map(|d| d.document.job.steps[0].force)
+            .collect();
+        assert_eq!(forces, [Some(18), Some(18)], "index {index}");
+        let toast = app(&h).ui.toasts.last().cloned().unwrap();
+        assert_eq!(toast.kind, flatcraft::ui::toasts::ToastKind::Warning);
+        assert_eq!(
+            toast.text,
+            flatcraft_engine::unlocked::NOT_ACTIVE,
+            "index {index}"
+        );
+    }
+}
+
+/// An HPGL cutter takes force and speed from its own panel: Make it again
+/// of an HPGL recipe leaves the document's force and speed as they are and
+/// puts the rest on.
+#[test]
+fn make_it_again_of_an_hpgl_recipe_keeps_force_and_speed() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Fox.flatcraft");
+    fox_project(&s, &path);
+    let mut e = cut("f", "Fox", "2026-12-10T10:00:00Z", Some(&path));
+    e.language = cutlog::CutLanguage::Hpgl;
+    e.hpgl_speed = Some(20);
+    e.speed = 3;
+    e.force = 30;
+    e.passes = 2;
+    pinned(&dir, &e, "Fox");
+    let mut h = home_window(&dir, &s);
+    h.get_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+        .click();
+    wait_for_long(&mut h);
+    wait_for_source_check(&mut h);
+    assert_eq!(
+        s.lock().unwrap().doc().path.as_deref(),
+        Some(path.as_path())
+    );
+    let step = s.lock().unwrap().doc().document.job.steps[0].clone();
+    assert_eq!(step.force, Some(18), "the document's force");
+    assert_eq!(step.speed, Some(5), "the document's speed");
+    assert_eq!(step.passes, Some(2), "the passes went on");
+    let toast = app(&h).ui.toasts.last().cloned().unwrap();
+    assert_eq!(toast.text, recipes::made_again("Fox"));
+    let detail = toast.detail.unwrap_or_default();
+    assert!(detail.contains("set on the cutter's panel"), "{detail}");
+}
+
+/// A recipe that was never saved says so in Home's own words: Home has
+/// no button that shows a file.
+#[test]
+fn a_never_saved_recipe_says_there_is_no_file() {
+    use flatcraft::ui::recipes;
+    assert_eq!(
+        recipes::NEVER_SAVED,
+        "This cut was never saved, so FlatCraft has no file of it."
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    pinned(
+        &dir,
+        &cut("n", "Nameless", "2026-12-10T10:00:00Z", None),
+        "Nameless fox",
+    );
+    let mut h = home_window(&dir, &s);
+    h.get_by_label("Nameless fox");
+    let line = texts(&h)
+        .into_iter()
+        .find(|t| t.starts_with("This cut was never saved"));
+    assert!(line.is_some(), "{:?}", texts(&h));
+    assert!(!texts(&h).iter().any(|t| t.contains("no file to show")));
+    assert!(card_shows(
+        &mut h,
+        Role::Label,
+        "Nameless fox",
+        recipes::NEVER_SAVED
+    ));
+}
+
+/// Make it again on a recipe that was never saved says so in the same
+/// words as its row.
+#[test]
+fn make_it_again_without_a_file_says_it_was_never_saved() {
+    use flatcraft::ui::{Action, recipes};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let e = cut("n", "Nameless", "2026-12-10T10:00:00Z", None);
+    let mut h = home_window(&dir, &s);
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![Action::MakeAgain(Box::new(e))]);
+    h.run_plan();
+    let texts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
+    assert!(
+        texts.contains(&recipes::NEVER_SAVED.to_string()),
+        "{texts:?}"
+    );
+}

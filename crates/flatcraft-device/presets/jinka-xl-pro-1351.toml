@@ -1,0 +1,35 @@
+# Provisional: from the research (docs/protocol/research/hpgl.md), not cut on hardware.
+# The Jinka form takes no speed: speed and force come from the cutter's panel.
+# Points are written with the feed first, as in the vendor's job (swap_xy, hpgl.md section 2).
+# The blade offset of 0.23 mm is for a 60 degree blade.
+# The cut width of the XL Pro 1351 is 1210 mm (media 1350 mm).
+id = "jinka-xl-pro-1351"
+name = "Jinka XL Pro 1351"
+vendor = "Jinka"
+model = "XL Pro 1351"
+protocol = { Hpgl = { variant = "JinkaPage", swap_xy = true } }
+transport = { Usb = { vid = 0x0483, pid = 0x5750 } }
+tested = false
+units_per_mm = 40.0
+scale_x = 1.0
+scale_y = 1.0
+knife_compensation = { Host = { offset_mm = 0.23, pivot_threshold_deg = 0.0 } }
+# Closed shapes are cut counter-clockwise, as seen on the canvas.
+ring_direction = "ccw"
+blade_offset_mm = 0.23
+speed_range = [1, 10]
+force_range = [1, 33]
+passes_range = [1, 20]
+flatten_tolerance_mm = 0.01
+media = [
+  { id = "roll", name = "Roll", kind = "Roll", width_mm = 1210.0, height_mm = 5000.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 1210.0, height_mm = 5000.0 } },
+]
+
+[axis]
+mirror_x = false
+mirror_y = false
+
+[capabilities]
+track_enhancing = false
+registration_marks = false
+auto_blade = false

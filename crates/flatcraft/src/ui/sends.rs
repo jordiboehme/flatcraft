@@ -82,6 +82,9 @@ pub struct Pending {
     /// The document's material at the click: its test cut card folds
     /// when the send went through.
     pub material: Option<String>,
+    /// The window sent it with Cut selected only (a one-off send of part
+    /// of the design).
+    pub only: bool,
 }
 
 /// The sends that wait for their reply, and the runner the window
@@ -106,6 +109,9 @@ pub struct Sends {
     /// at once ("queued"), and the toast, the last sent job and the
     /// outcome question follow when the job is done.
     later: Vec<Pending>,
+    /// The window's one-off sends ([`Pending::only`]) while their job is
+    /// active: their start check knows them after the reply came.
+    one_offs: HashSet<JobId>,
 }
 
 /// What a look at the runner found (see [`Sends::scan`]).
@@ -131,7 +137,16 @@ impl std::fmt::Debug for Sends {
 impl Sends {
     /// Waits for the reply of `pending`.
     pub fn watch(&mut self, pending: Pending) {
+        if pending.only {
+            self.one_offs.insert(pending.id);
+        }
         self.pending.push(pending);
+    }
+
+    /// True for a job the window sent with Cut selected only, while it is
+    /// active.
+    pub fn one_off(&self, id: JobId) -> bool {
+        self.one_offs.contains(&id)
     }
 
     /// True while a send waits for its reply.
@@ -230,11 +245,14 @@ impl Sends {
         self.pending.extend(back);
     }
 
-    /// Job `id` was cancelled: its send waits for nothing any more.
+    /// Stops watching job `id` (cancelled on purpose): no reply and no
+    /// toast come for it.
     pub fn forget(&mut self, id: JobId) {
         self.pending.retain(|p| p.id != id);
         self.parked.retain(|p| p.id != id);
+        self.later.retain(|p| p.id != id);
         self.picked.remove(&id);
+        self.one_offs.remove(&id);
     }
 
     /// Asks for a folder for job `id` next (a toast's "Pick a folder").
@@ -258,6 +276,9 @@ impl Sends {
             return None;
         }
         self.scanned = Some(revision);
+        // A one-off whose job ended is no one-off any more.
+        self.one_offs
+            .retain(|id| runner.get(*id).is_some_and(|v| v.state.is_active()));
         let waits: Vec<JobView> = runner
             .jobs()
             .into_iter()

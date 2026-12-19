@@ -221,7 +221,7 @@ section { padding: 88px 0; }
 }
 .menu-toggle { display: none; }
 
-@media (max-width: 1020px) {
+@media (max-width: 1080px) {
   .menu-toggle { display: inline-grid; }
   .nav {
     display: none; position: absolute; left: 0; right: 0; top: 100%;
@@ -271,6 +271,7 @@ section { padding: 88px 0; }
 /* ---------- Spotlights ---------- */
 .spot { display: grid; grid-template-columns: 1fr 1.5fr; gap: 56px; align-items: center; }
 .spot + .spot { margin-top: 96px; }
+#remembers .spot { margin-bottom: 48px; }
 .spot.flip { grid-template-columns: 1.5fr 1fr; }
 .spot.flip .spot-text { order: 2; }
 .spot .shot { margin: 0; }
@@ -350,6 +351,19 @@ section { padding: 88px 0; }
 .substeps .step-num { margin: 3px 0 0; min-width: 2em; }
 .substeps h3 { margin-bottom: 2px; font-size: 1.05rem; }
 .substeps p { margin: 0; color: var(--text-dim); }
+
+/* ---------- Supported machines (generated from the presets) ---------- */
+.machine-list-wrap { margin-top: 56px; }
+.machine-list-wrap + .spot { margin-top: 96px; }
+.machine-list { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; }
+.machine-list h3 { font-size: 1.35rem; margin-bottom: 14px; }
+.machine-list p { margin: 0; padding: 10px 0; border-top: 1px dashed var(--line); color: var(--text-dim); }
+.machine-list p strong { color: var(--text); margin-right: 6px; }
+.machine-list .machine-list-note { margin-top: 6px; padding-bottom: 0; font-size: 0.95rem; }
+@media (max-width: 860px) { .machine-list-wrap { margin-top: 40px; } .machine-list-wrap + .spot { margin-top: 64px; } }
+@media (max-width: 600px) { .machine-list { padding: 18px; } }
+/* On the narrowest phones a long name may break, so it never runs out of the card. */
+@media (max-width: 359px) { .machine-list .nw { white-space: normal; } }
 
 /* ---------- Agents extras ---------- */
 .btn-ghost { border-color: #6B7581; color: var(--mat-text); }

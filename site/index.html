@@ -78,6 +78,7 @@
         <a href="#shape-editing">Shapes</a>
         <a href="#snapping">Snapping</a>
         <a href="#bridges">Bridges</a>
+        <a href="#remembers">Remembers</a>
         <a href="#agents">Agents</a>
         <a href="#simulator">Simulator</a>
         <a href="#uplink">Uplink</a>
@@ -438,6 +439,73 @@
       </div>
     </section>
 
+    <!-- 10b. FlatCraft remembers -->
+    <section id="remembers" aria-labelledby="remembers-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">The journal and friends</p>
+          <h2 id="remembers-title">FlatCraft remembers, so you don't have to.</h2>
+          <p class="lead">You are deep in the zone, you want the cut now, and nobody writes anything down. Fine. FlatCraft does the writing, and it brings the answer back when you need it.</p>
+        </div>
+        <div class="spot">
+          <div class="spot-text">
+            <h3>The journal.</h3>
+            <p>Every job you send lands in the journal. Months later, find how a cut was made: search it, or filter by date, material and machine. Open a job to see its file and the settings of every step, then press "Use these settings" to cut it the same way again.</p>
+            <p>Removed something by mistake? Undo and Put back bring it home.</p>
+          </div>
+          <figure class="shot">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/journal-dark.png">
+              <img src="assets/shots/journal-light.png" width="1440" height="900" loading="lazy" alt="The Journal window over FlatCraft: a table of jobs over several months with material, machine, how it ended and rating. The recipe Felt coasters, the good ones, sits at the top and is picked. Its details show the settings of the step, its rating, a note and a Make it again button">
+            </picture>
+          </figure>
+        </div>
+        <div class="cards cards-3">
+          <article class="card">
+            <div class="card-body">
+              <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#star"/></svg>Make it again.</h3>
+              <p>Keep a job as a recipe. It sits at the top of the journal and on Home. One click opens the file and puts the settings back. Felt coasters, round two.</p>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-body">
+              <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#lightbulb"/></svg>Your last good cut.</h3>
+              <p>Before the knife moves, the start check says what differs from your last good cut of this material on this plotter. One click on "Use those" puts the old values back.</p>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-body">
+              <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#sparkles"/></svg>One tap, rated.</h3>
+              <p>When a cut on your plotter is done, a one-step cut gets Too shallow, Worked and Too deep on its note, plus More... One tap and FlatCraft knows. A cutter that only takes a file gets no buttons.</p>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-body">
+              <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#pen-tool"/></svg>Notes on a job.</h3>
+              <p>The roll, the room, what to change next time. Type it in the journal, or tell your AI agent and let it write the note.</p>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-body">
+              <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#check"/></svg>Save first, if you like.</h3>
+              <p>Send a design that is not saved and FlatCraft offers to save it first, so the journal always points to a file that matches the cut. Or send it anyway.</p>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-body">
+              <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#hand"/></svg>"Waiting:" in the title.</h3>
+              <p>A job that waits for you puts "Waiting:" in the window title. After ten minutes in the background, the Dock icon bounces once, or the taskbar button flashes once. Then it leaves you alone.</p>
+            </div>
+          </article>
+        </div>
+        <p class="spot-note">Built with ADHD and other neurodivergent makers in mind: in hyperfocus nobody takes notes, so FlatCraft takes them for you.</p>
+        <blockquote class="quote-inline">
+          <p>"The Only Difference Between Screwing Around and Science Is Writing It Down"</p>
+          <footer>- <cite>Adam Savage</cite></footer>
+        </blockquote>
+      </div>
+    </section>
+
     <!-- 11. Agents -->
     <section id="agents" class="agents" aria-labelledby="agents-title">
       <div class="wrap agents-grid">
@@ -504,19 +572,37 @@
         <div class="spot-text">
           <p class="eyebrow">Machines and jobs</p>
           <h2 id="machines-title">Send it.<br>Keep <span class="nw">working.</span></h2>
-          <p>Your plotter on USB, File Output and every export target is a machine with its own queue, like printers. Send a job and go on with the next design. The Machines panel shows what each machine is doing and whether your plotter is connected, from anywhere in the app.</p>
+          <p>Your plotter on USB, File Output and every export target is a machine with its own queue, like printers. Send a job and go on with the next design. The Machines panel docks beside the Cut panel and shows what each machine is doing and whether your plotter is connected. It folds to a slim rail when you need the room.</p>
           <ol class="substeps">
             <li><span class="step-num">01</span><div><h3>Your plotter, even if FlatCraft can't drive it.</h3><p>Export machines write files for Cricut Design Space, Silhouette Studio Basic and ScanNCut.</p></div></li>
             <li><span class="step-num">02</span><div><h3>A queue that waits for you.</h3><p>A job that needs a folder waits until you pick one, or until you cancel it. Quitting with jobs asks first.</p></div></li>
-            <li><span class="step-num">03</span><div><h3>Every job in one list.</h3><p>The jobs list keeps every job, with its file and how the cut went.</p></div></li>
+            <li><span class="step-num">03</span><div><h3>Every job in one list.</h3><p>The jobs list shows the latest ones. The journal keeps every job you ever sent, with its file and how the cut went.</p></div></li>
           </ol>
         </div>
         <figure class="shot">
           <picture>
             <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/machines-dark.png">
-            <img src="assets/shots/machines-light.png" width="1440" height="900" loading="lazy" alt="The Machines panel next to the Cut screen: a Cameo 2 on USB, connected and never used, File Output, which asks where to save each file, and a Cricut export machine, all ready for a job">
+            <img src="assets/shots/machines-light.png" width="1440" height="900" loading="lazy" alt="The Machines panel docked between the canvas and the Cut panel: a Cameo 2 on USB, connected and never used, File Output, which asks where to save each file, and a Cricut export machine, all ready for a job">
           </picture>
         </figure>
+      </div>
+
+      <!-- The supported machines, generated from the presets: cargo run -p flatcraft --example machine_list -->
+      <div class="wrap machine-list-wrap">
+        <div class="machine-list" id="supported-machines">
+          <h3>Supported machines</h3>
+<!-- machines:start -->
+<p><strong>Brother</strong> <span class="nw">CanvasWorkspace (File export)</span></p>
+<p><strong>Cricut</strong> <span class="nw">Design Space (File export)</span></p>
+<p><strong>Jinka</strong> <span class="nw">XL Pro 1351 (<a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">Untested</a>)</span>, <span class="nw">XL Pro 721 (<a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">Untested</a>)</span></p>
+<p><strong>Silhouette</strong> <span class="nw">Cameo (<a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">Untested</a>)</span>, <span class="nw">Cameo 2</span>, <span class="nw">Cameo 3 (<a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">Untested</a>)</span>, <span class="nw">Cameo 4 (<a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">Untested</a>)</span>, <span class="nw">Cameo 4 Plus (<a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">Untested</a>)</span>, <span class="nw">Cameo 4 Pro (<a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">Untested</a>)</span>, <span class="nw">Cameo 5 (<a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">Untested</a>)</span>, <span class="nw">Cameo 5 Alpha (<a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">Untested</a>)</span>, <span class="nw">Cameo 5 Alpha Plus (<a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">Untested</a>)</span>, <span class="nw">Cameo Pro MK-II (<a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">Untested</a>)</span>, <span class="nw">Portrait (<a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">Untested</a>)</span>, <span class="nw">Portrait 3 (<a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">Untested</a>)</span>, <span class="nw">Portrait 4 (<a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">Untested</a>)</span>, <span class="nw">Studio Basic (File export)</span>, <span class="nw">Studio Designer Edition (File export)</span></p>
+<p><strong>Skycut</strong> <span class="nw">C16</span>, <span class="nw">C24</span>, <span class="nw">D24</span>, <span class="nw">MakerCraft (<a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">Untested</a>)</span></p>
+<p><strong>USCutter</strong> <span class="nw">MH-365</span>, <span class="nw">MH-721</span>, <span class="nw">MH-871 MK2 (<a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">Untested</a>)</span></p>
+<p><strong>Vevor</strong> <span class="nw">EH-720TS (<a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">Untested</a>)</span>, <span class="nw">SK-720T (<a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">Untested</a>)</span></p>
+<p><strong>File output</strong> HPGL, HPGL with pen select, HPGL, one command per line (works with any cutter that reads HPGL files)</p>
+<p class="machine-list-note">A name without a note is tested: someone cut with it. Untested means FlatCraft speaks its language, but nobody has cut with it yet. Start with a test cut and <a href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">tell us how it went</a>.</p>
+<!-- machines:end -->
+        </div>
       </div>
 
       <!-- Maker Uplink, the Wi-Fi box. Its own site has the installer and the details. -->
@@ -753,7 +839,7 @@
         <div class="help">
           <a class="tile" href="https://github.com/jordiboehme/flatcraft/issues/new?template=bug_report.yml">
             <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#bug"/></svg>Report a bug</h3>
-            <p>If a cut looks wrong, attach the listing from File Output.</p>
+            <p>Attach a debug report: open the Debug panel (Debug in the Panels group in Prepare, the bug button at the right of the Cut bar) and press "Save debug report...".</p>
           </a>
           <a class="tile" href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">
             <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#scissors"/></svg>Ask for your plotter</h3>
@@ -843,7 +929,7 @@
             </ol>
             <p class="note">FlatCraft needs libxkbcommon and OpenGL (Mesa), and the desktop's file chooser portal for Open and Save. Most desktops have them. On a minimal Debian or Ubuntu:</p>
             <pre><code>sudo apt install libxkbcommon-x11-0 libgl1 libegl1 xdg-desktop-portal-gtk</code></pre>
-            <p class="note">To cut over USB, Linux needs a udev rule that lets you use the plotter. FlatCraft shows the rule in the Machines panel while the plotter is not found: put it into <code>/etc/udev/rules.d/70-silhouette.rules</code>, run <code>sudo udevadm control --reload-rules</code>, then plug the plotter in again.</p>
+            <p class="note">To cut over USB, Linux needs a udev rule that lets you use the plotter. FlatCraft shows the rule in the Machines panel while the plotter is not found: put it into <code>/etc/udev/rules.d/70-flatcraft.rules</code>, run <code>sudo udevadm control --reload-rules</code>, then plug the plotter in again. An old <code>70-silhouette.rules</code> can stay: it keeps working next to the new one.</p>
           </article>
         </div>
 
@@ -851,14 +937,14 @@
           <h3>Works with</h3>
           <p>A project goes to any of your machines:</p>
           <ul>
-            <li><strong>Silhouette plotters over USB:</strong> FlatCraft drives them itself. The Cameo 2 is tested; the other models should work and say "Untested" until someone has cut with them.</li>
+            <li><strong>Cutters over USB:</strong> FlatCraft drives Silhouette plotters itself, and HPGL cutters from Jinka, Skycut, USCutter and Vevor. The Cameo 2 is tested; the rest say "Untested" until someone has cut with them.</li>
             <li><strong>Simulator:</strong> grades the cut before any material is lost.</li>
             <li><strong>File Output:</strong> the exact bytes for your plotter, plus a readable listing.</li>
             <li><strong>Cricut Design Space:</strong> an SVG, ready to upload.</li>
             <li><strong>Silhouette Studio Basic Edition:</strong> a DXF that the free edition opens.</li>
             <li><strong>Brother ScanNCut:</strong> a cut file for the machine.</li>
           </ul>
-          <p class="note">Silhouette, Cameo, Cricut, Silhouette Studio and ScanNCut are trademarks of their owners. FlatCraft is not affiliated with them and names them only to say what it works with.</p>
+          <p class="note">Silhouette, Cameo, Portrait, Silhouette Studio, Cricut, Design Space, Brother, ScanNCut, CanvasWorkspace, Jinka, Skycut, MakerCraft, USCutter and Vevor are trademarks of their owners. FlatCraft is not affiliated with them and names them only to say what it works with.</p>
         </div>
 
         <details class="dl-sums">
@@ -920,7 +1006,7 @@ cargo build --release
       </div>
       <div class="footer-small">
         <p>FlatCraft is free software under the <a href="https://www.mozilla.org/en-US/MPL/2.0/">MPL-2.0</a>. It comes as is, without warranty. It drives a machine with a blade: start with paper and keep a hand near the stop button.</p>
-        <p>FlatCraft is independent. It is not affiliated with, sponsored by or endorsed by Silhouette America, Graphtec, Cricut or Brother. Silhouette, Cameo, Cricut and ScanNCut are trademarks of their owners, named only to describe compatibility.</p>
+        <p>FlatCraft is independent. It is not affiliated with, sponsored by or endorsed by Silhouette America, Graphtec, Cricut, Brother, Jinka, Skycut, Monoprice, USCutter or Vevor. Silhouette, Cameo, Portrait, Silhouette Studio, Cricut, Design Space, Brother, ScanNCut, CanvasWorkspace, Jinka, Skycut, MakerCraft, USCutter and Vevor are trademarks of their owners, named only to describe compatibility.</p>
         <p>This site sets no cookies and loads nothing from other servers. Your theme choice stays in your browser. Set in <a href="assets/fonts/OFL.txt">IBM Plex</a> (OFL-1.1), icons by <a href="assets/icons/LICENSE">Lucide</a> (ISC).</p>
         <p class="made-with">Made with <span class="heart" role="img" aria-label="love">&#10084;&#65039;</span> for fellow makers by <a href="https://github.com/jordiboehme">Jordi B&ouml;hme</a>. <em>Keep cutting.</em></p>
       </div>

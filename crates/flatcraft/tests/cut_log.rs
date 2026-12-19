@@ -188,6 +188,7 @@ fn the_rate_offer_waits_for_the_job_to_end() {
         step: 0,
         progress: 0.5,
         left_s: 10.0,
+        phase: flatcraft_engine::jobs::JobPhase::Sending,
     };
     for state in [JobState::Preparing, JobState::Queued, running] {
         assert!(
@@ -545,4 +546,72 @@ fn the_question_owns_the_delete_key() {
     h.key_press(Key::Delete);
     settle(&mut h);
     assert_eq!(s.lock().unwrap().doc().document.objects.len(), 1);
+}
+
+/// B4: the end note of a File Output job stays as it was. It offers no
+/// rating, it fades after its lifetime, and a click on it shows the file.
+/// The jobs list still offers "Rate...".
+#[test]
+fn file_output_end_note_stays_as_it_was() {
+    use flatcraft::ui::jobs_window as jw;
+    use flatcraft::ui::toasts::{LIFETIME, ToastAction};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_material",
+            json!({ "id": "adhesive-vinyl-permanent" }),
+            Origin::User,
+        )
+        .unwrap();
+    let now = Arc::new(Mutex::new(Instant::now()));
+    let clock = now.clone();
+    let revealed = FakeRevealer::default();
+    let r = revealed.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| {
+        a.with_clock(move || *clock.lock().unwrap())
+            .with_revealer(r)
+    });
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "Send to File Output")
+        .click();
+    settle(&mut h);
+    settle(&mut h);
+    let e = cutlog::read(dir.path()).entries[0].clone();
+    assert!(outcome::toast_rating(&e, &s.lock().unwrap()).is_none());
+    let note = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .find(|t| t.text.starts_with("Sent!"))
+        .expect("the end note")
+        .clone();
+    assert!(note.action.is_none(), "{:?}", note.action);
+    assert!(
+        !app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| matches!(t.action, Some(ToastAction::Rate { .. })))
+    );
+    assert!(h.query_by_label(outcome::WORKED).is_none());
+    assert!(app(&h).ui.outcome.is_none() && app(&h).ui.outcome_next.is_empty());
+    // A click on it shows the file.
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::files::reveal_label())
+        .click();
+    settle(&mut h);
+    assert_eq!(revealed.0.lock().unwrap().len(), 1);
+    // It fades after its lifetime.
+    h.hover_at(egui::pos2(1.0, 1.0));
+    settle(&mut h);
+    *now.lock().unwrap() += LIFETIME + std::time::Duration::from_millis(100);
+    settle(&mut h);
+    assert!(!app(&h).ui.toasts.iter().any(|t| t.id == note.id));
+    // The jobs list still offers Rate...
+    app_mut(&mut h).ui.jobs.show();
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, jw::RATE);
 }

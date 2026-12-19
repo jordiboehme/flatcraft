@@ -1,0 +1,20 @@
+{
+  "description": "Stop before the first step: nothing is sent, and the machine needs no reset.",
+  "max_write": 4096,
+  "pacing": {
+    "max_write": 64,
+    "pause_ms": 0
+  },
+  "job": "IN;PU700,1300;PD1900,1300;PD1900,1900;PD701,1900;PD700,1300;PU2300,700;PD3500,700;PU0,0;PG;\r\n",
+  "plotter": [
+    {
+      "stop_after_bytes": 0
+    }
+  ],
+  "writes": [],
+  "waited_ms": 0,
+  "result": "stopped",
+  "bytes_out": 0,
+  "needs_reset": false,
+  "mark": "none"
+}

@@ -571,10 +571,7 @@ fn out_of_area_pill_counts_objects() {
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
     to_prepare(&mut h);
-    assert!(
-        h.query_by_label_contains("outside the cutting area")
-            .is_none()
-    );
+    assert!(h.query_by_label_contains("of the cutting area").is_none());
     s.lock()
         .unwrap()
         .execute(
@@ -584,7 +581,11 @@ fn out_of_area_pill_counts_objects() {
         )
         .unwrap();
     h.run_plan();
-    h.get_by_label("1 object is outside the cutting area");
+    h.get_by_label("1 object is outside or sticking out of the cutting area.");
+    assert_eq!(
+        flatcraft::ui::left_out::outside_text(1),
+        "1 object is outside or sticking out of the cutting area."
+    );
 }
 
 #[test]

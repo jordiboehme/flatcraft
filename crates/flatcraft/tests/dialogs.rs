@@ -593,3 +593,38 @@ fn the_rename_buttons_have_cards_and_a_dimmed_rename_says_why() {
     hover_button(&mut h, "Cancel");
     assert!(shows(&h, RENAME_CANCEL_HINT));
 }
+
+#[test]
+fn enter_in_a_name_field_still_confirms_other_dialogs() {
+    // The profiles "Save as" name window still confirms with the Enter
+    // that ends typing. It is an `egui::Modal` of its own, not a `Dialog`,
+    // so it does not pin the `Dialog` rule (only a `safe_default` dialog,
+    // the start check, ignores that Enter): `rename_uses_the_dialog` and
+    // `rename_takes_a_name_typed_in_the_same_frame_as_enter` do.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness_steps(&dir, s.clone(), 8, |a| a);
+    h.get_by_role_and_label(Role::Button, "Settings").click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Tab, "Plotters").click();
+    h.run_plan();
+    h.get_by_label("Silhouette Cameo 2").scroll_to_me();
+    h.run_plan();
+    h.get_by_label("Silhouette Cameo 2").click();
+    h.run_plan();
+    h.get_by_label("Save as user preset...").click();
+    h.run_plan();
+    h.get_by_label("Preset name").click();
+    h.run_plan();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_plan();
+    h.get_by_label("Preset name").type_text("My Cameo");
+    h.run_plan();
+    h.key_press(Key::Enter);
+    h.run_plan();
+    let store = s.lock().unwrap().profiles.clone();
+    assert!(
+        store.plotters().iter().any(|p| p.name == "My Cameo"),
+        "Enter in the name field saved the preset"
+    );
+}

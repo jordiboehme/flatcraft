@@ -1,4 +1,4 @@
-//! Job building: document -> cut plan -> GPGL bytes, and sending.
+//! Job building: document -> cut plan -> GPGL or HPGL bytes, and sending.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use flatcraft_core::transform::Transform;
 use flatcraft_device::gpgl::{
     CheckedJob, CutSettings, EmitError, EmitPath, EmittedJob, GeometryKind, emit_job,
 };
-use flatcraft_device::{KnifeCompensation, PlotterProfile, SendReport, TransportError};
+use flatcraft_device::{KnifeCompensation, PlotterProfile, Protocol, SendReport, TransportError};
 use flatcraft_materials::MaterialProfile;
 use flatcraft_materials::facts::CornerModeSpec;
 use flatcraft_path::{
@@ -41,6 +41,26 @@ pub const DEFAULT_NAME: &str = "flatcraft-job";
 /// Longest job name, in characters.
 pub const MAX_NAME_LEN: usize = 100;
 
+/// Why an object is left out of a job by the person's own choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LeftOutKind {
+    /// The object is hidden.
+    Hidden,
+    /// The object is set to skip (cut turned off).
+    Skipped,
+}
+
+/// One object a job leaves out by the person's own choice, for the Cut
+/// panel's notes. Its text is in [`JobResult::warnings`] too.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LeftOut {
+    pub kind: LeftOutKind,
+    pub id: ObjectId,
+    pub name: String,
+    /// The index of its text in [`JobResult::warnings`].
+    pub warning: usize,
+}
+
 /// Result of the last job build.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobResult {
@@ -53,6 +73,9 @@ pub struct JobResult {
     /// path outside the area, a mat that is not there, paths that are not
     /// cut). The window's state dot counts only those.
     pub choice_warnings: usize,
+    /// The hidden and skipped objects the job leaves out, in document
+    /// order, each with the index of its warning.
+    pub left_out: Vec<LeftOut>,
     /// Problems of a job that does cut (filled shapes the cut mode cuts
     /// nothing of), with their fixes. See `report`.
     pub issues: Vec<Issue>,
@@ -348,12 +371,13 @@ pub const NO_PLOTTER_COMMANDS: &str = "This machine writes a file for other cutt
 
 /// Problems the person can fix (settings, placement, media, a plan made
 /// for another knife compensation) are refusals; broken profiles and
-/// internal errors are failures.
-fn emit_error(e: EmitError) -> CommandError {
-    if matches!(e, EmitError::NotGpgl) {
+/// internal errors are failures. `language` names the plotter language
+/// ("GPGL", "HPGL") in the text.
+fn emit_error(e: EmitError, language: &str) -> CommandError {
+    if matches!(e, EmitError::NotGpgl | EmitError::NotHpgl) {
         return CommandError::Refused(NO_PLOTTER_COMMANDS.into());
     }
-    let text = format!("cannot build the GPGL job: {e}");
+    let text = format!("cannot build the {language} job: {e}");
     match e {
         EmitError::OutOfRange { .. }
         | EmitError::CoordinateOutOfRange { .. }
@@ -372,6 +396,7 @@ fn emit_error(e: EmitError) -> CommandError {
         }
         EmitError::DialectNotSupported
         | EmitError::NotGpgl
+        | EmitError::NotHpgl
         | EmitError::EmptyDraw
         | EmitError::InvalidProfile { .. } => CommandError::Failed(text),
     }
@@ -434,7 +459,7 @@ pub(crate) fn toolpath_notes(
 /// For each toolpath of `result`'s plan, whether it is really cut (see
 /// [`JobResult::cut_toolpaths`]).
 pub(crate) fn cut_mask(result: &JobResult) -> Vec<bool> {
-    left_out(&result.plan, &result.job.collapsed)
+    dropped_paths(&result.plan, &result.job.collapsed)
         .into_iter()
         .map(|out| !out)
         .collect()
@@ -470,13 +495,14 @@ fn emit_paths(plan: &CutPlan, objects: &[JobObject], cut: &CutGeometry) -> Vec<E
         .collect()
 }
 
-/// Emits a plan for `plotter`: the one way from a [`CutPlan`] to GPGL
-/// bytes. The geometry kind is what the plan says it applied, never a
-/// claim of the caller, and every toolpath must carry axis runs exactly
-/// when that compensation is host compensation: a plan that does not is
-/// refused before anything is emitted. The emitter then refuses geometry
-/// that does not fit the plotter's knife compensation. `objects` and the
-/// pieces of `cut` name the toolpaths in the listing.
+/// Emits a plan for `plotter`: the one way from a [`CutPlan`] to GPGL or
+/// HPGL bytes, by the plotter's protocol. The geometry kind is what the
+/// plan says it applied, never a claim of the caller, and every toolpath
+/// must carry axis runs exactly when that compensation is host
+/// compensation: a plan that does not is refused before anything is
+/// emitted. The emitter then refuses geometry that does not fit the
+/// plotter's knife compensation. `objects` and the pieces of `cut` name
+/// the toolpaths in the listing.
 pub fn emit_plan(
     plan: &CutPlan,
     objects: &[JobObject],
@@ -495,20 +521,26 @@ pub fn emit_plan(
     if plan.toolpaths.iter().any(|t| t.axis.is_some() != host) {
         return Err(CommandError::Failed(PLAN_MISMATCH.into()));
     }
-    emit_job(
-        &emit_paths(plan, objects, cut),
-        geometry_kind(plan.compensation),
-        plotter,
-        media_id,
-        settings,
-    )
-    .map_err(emit_error)
+    let paths = emit_paths(plan, objects, cut);
+    let geometry = geometry_kind(plan.compensation);
+    match plotter.protocol {
+        // HPGL has no speed, force or passes commands: `settings` is not used.
+        Protocol::Hpgl { .. } => {
+            flatcraft_device::hpgl::emit_job(&paths, geometry, plotter, media_id)
+                .map_err(|e| emit_error(e, "HPGL"))
+        }
+        // An export machine reaches the GPGL emitter, which refuses it.
+        Protocol::Gpgl { .. } | Protocol::Export { .. } => {
+            emit_job(&paths, geometry, plotter, media_id, settings)
+                .map_err(|e| emit_error(e, "GPGL"))
+        }
+    }
 }
 
 /// For each toolpath of `plan`, whether the emitter left out every one of
 /// its runs because each rounds to one device point (`collapsed`, the
 /// indexes of the emitted runs, in order).
-fn left_out(plan: &CutPlan, collapsed: &[usize]) -> Vec<bool> {
+fn dropped_paths(plan: &CutPlan, collapsed: &[usize]) -> Vec<bool> {
     let mut first = 0;
     plan.toolpaths
         .iter()
@@ -525,7 +557,7 @@ fn left_out(plan: &CutPlan, collapsed: &[usize]) -> Vec<bool> {
 pub(crate) fn paths_not_cut(plan: &CutPlan, collapsed: &[usize]) -> usize {
     plan.toolpaths
         .iter()
-        .zip(left_out(plan, collapsed))
+        .zip(dropped_paths(plan, collapsed))
         .filter(|(t, out)| *out && t.pass == 1 && t.kind != ToolpathKind::Alignment)
         .count()
 }
@@ -1507,7 +1539,7 @@ impl JobResult {
         self.plan
             .toolpaths
             .iter()
-            .zip(left_out(&self.plan, &self.job.collapsed))
+            .zip(dropped_paths(&self.plan, &self.job.collapsed))
             .filter(|(_, out)| !out)
             .map(|(t, _)| t)
     }
@@ -1623,7 +1655,8 @@ pub(crate) fn pipeline_settings(
 }
 
 /// Speed, force and track enhancing of `input`'s job: the job overrides,
-/// else the material's values.
+/// else the material's values. Track enhancing only where the plotter
+/// may be asked for it ([`crate::materials::steady_feed_why`]).
 pub(crate) fn cut_settings(input: &JobInput) -> CutSettings {
     let JobInput {
         job,
@@ -1634,7 +1667,8 @@ pub(crate) fn cut_settings(input: &JobInput) -> CutSettings {
     CutSettings {
         speed: job.primary().speed.unwrap_or(material.speed),
         force: job.primary().force.unwrap_or(material.force),
-        track_enhancing: material.track_enhancing && plotter.capabilities.track_enhancing,
+        track_enhancing: material.track_enhancing
+            && crate::materials::steady_feed_why(plotter).is_none(),
     }
 }
 
@@ -1707,6 +1741,7 @@ pub(crate) fn build_planned_with(
 
     let mut warnings: Vec<String> = mat_warning.into_iter().collect();
     let mut choice_warnings = 0;
+    let mut left_out = Vec::new();
     let mut facts = BuildFacts {
         objects: objects
             .iter()
@@ -1726,6 +1761,12 @@ pub(crate) fn build_planned_with(
         if !o.visible {
             facts.hidden.push(o.id);
             choice_warnings += 1;
+            left_out.push(LeftOut {
+                kind: LeftOutKind::Hidden,
+                id: o.id,
+                name: o.name.clone(),
+                warning: warnings.len(),
+            });
             warnings.push(format!(
                 "'{}' is hidden and will not be cut.",
                 one_line(&o.name)
@@ -1766,6 +1807,12 @@ pub(crate) fn build_planned_with(
         if !o.cut_enabled {
             facts.skipped.push(o.id);
             choice_warnings += 1;
+            left_out.push(LeftOut {
+                kind: LeftOutKind::Skipped,
+                id: o.id,
+                name: o.name.clone(),
+                warning: warnings.len(),
+            });
             warnings.push(format!(
                 "'{}' is skipped and will not be cut.",
                 one_line(&o.name)
@@ -1965,6 +2012,7 @@ pub(crate) fn build_planned_with(
         settings,
         warnings,
         choice_warnings,
+        left_out,
         issues,
         covered_warnings,
         sent: None,
@@ -2093,17 +2141,14 @@ fn agent_may_write(target: &Path, given: &Path, config_dir: &Path) -> bool {
 /// before it writes, along the path it returns.
 pub(crate) fn agent_folder(dir: &Path, config_dir: &Path) -> Result<PathBuf, String> {
     let target = resolve_strict(dir, usize::MAX).map_err(|_| {
+        // No config dir path: it would show the account name.
         format!(
-            "agents may not write into the FlatCraft config directory ({}), and the output folder {} cannot be resolved",
-            config_dir.display(),
+            "agents may not write into the FlatCraft config directory, and the output folder {} cannot be resolved",
             dir.display()
         )
     })?;
     if !agent_may_write(&target, dir, config_dir) {
-        return Err(format!(
-            "agents may not write into the FlatCraft config directory ({})",
-            config_dir.display()
-        ));
+        return Err("agents may not write into the FlatCraft config directory".into());
     }
     Ok(target)
 }
@@ -2524,7 +2569,7 @@ mod tests {
             },
         ];
         for e in refused {
-            assert!(matches!(emit_error(e), CommandError::Refused(_)));
+            assert!(matches!(emit_error(e, "GPGL"), CommandError::Refused(_)));
         }
         let failed = [
             EmitError::DialectNotSupported,
@@ -2532,8 +2577,26 @@ mod tests {
             EmitError::InvalidProfile { reason: "r".into() },
         ];
         for e in failed {
-            assert!(matches!(emit_error(e), CommandError::Failed(_)));
+            assert!(matches!(emit_error(e, "GPGL"), CommandError::Failed(_)));
         }
+    }
+
+    #[test]
+    fn emit_errors_name_the_language() {
+        for e in [EmitError::NotGpgl, EmitError::NotHpgl] {
+            assert_eq!(
+                emit_error(e, "HPGL"),
+                CommandError::Refused(NO_PLOTTER_COMMANDS.into())
+            );
+        }
+        let CommandError::Refused(text) = emit_error(EmitError::EmptyJob, "HPGL") else {
+            panic!("not a refusal")
+        };
+        assert!(text.starts_with("cannot build the HPGL job: "), "{text}");
+        let CommandError::Refused(text) = emit_error(EmitError::EmptyJob, "GPGL") else {
+            panic!("not a refusal")
+        };
+        assert!(text.starts_with("cannot build the GPGL job: "), "{text}");
     }
 
     #[test]
@@ -2553,18 +2616,24 @@ mod tests {
     /// A mismatch the person can fix says how, in plain words.
     #[test]
     fn compensation_mismatches_say_the_fix() {
-        let series = emit_error(EmitError::CompensationMismatch {
-            profile: "firmware",
-            geometry: GeometryKind::HostCalibration.describe(),
-        });
+        let series = emit_error(
+            EmitError::CompensationMismatch {
+                profile: "firmware",
+                geometry: GeometryKind::HostCalibration.describe(),
+            },
+            "GPGL",
+        );
         let CommandError::Refused(text) = series else {
             panic!("{series}")
         };
         assert!(text.contains("needs Host knife compensation"), "{text}");
-        let stale = emit_error(EmitError::CompensationMismatch {
-            profile: "host",
-            geometry: GeometryKind::Tip.describe(),
-        });
+        let stale = emit_error(
+            EmitError::CompensationMismatch {
+                profile: "host",
+                geometry: GeometryKind::Tip.describe(),
+            },
+            "GPGL",
+        );
         let CommandError::Refused(text) = stale else {
             panic!("{stale}")
         };
@@ -2599,7 +2668,7 @@ mod tests {
             bytes: b"FB1\x03H\x03".to_vec(),
             listing: vec![],
             collapsed: vec![],
-            dialect: flatcraft_device::GpglDialect::Cameo12,
+            language: flatcraft_device::JobLanguage::Gpgl(flatcraft_device::GpglDialect::Cameo12),
         };
         let e = checked(bad).unwrap_err();
         assert!(matches!(e, CommandError::Failed(_)), "{e}");
@@ -2608,14 +2677,14 @@ mod tests {
             bytes: b"\x1b\x04".to_vec(),
             listing: vec![],
             collapsed: vec![],
-            dialect: flatcraft_device::GpglDialect::Cameo12,
+            language: flatcraft_device::JobLanguage::Gpgl(flatcraft_device::GpglDialect::Cameo12),
         };
         assert!(checked(unterminated).is_err());
         let good = EmittedJob {
             bytes: b"\x1b\x04H\x03".to_vec(),
             listing: vec![],
             collapsed: vec![],
-            dialect: flatcraft_device::GpglDialect::Cameo12,
+            language: flatcraft_device::JobLanguage::Gpgl(flatcraft_device::GpglDialect::Cameo12),
         };
         checked(good).unwrap();
     }
