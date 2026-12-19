@@ -197,6 +197,7 @@ pub const RECIPES_CARD: &str = "Shows only your recipes: the jobs you kept to ma
 /// The detail's Recipe section: its title, the name field and the
 /// buttons with their cards.
 pub const RECIPE: &str = "Recipe";
+pub const RECIPE_CARD: &str = "A recipe is a job you keep to make again. Give it a name: it sits at the top of the journal and on Home under Make it again.";
 pub const RECIPE_NAME: &str = "Recipe name";
 pub const RECIPE_NAME_CARD: &str =
     "The name the recipe shows in the journal and on Home. It starts as the document's name.";
@@ -1322,13 +1323,13 @@ fn in_view_on_focus(r: &egui::Response) {
 }
 
 /// A section's title in the detail area.
-fn section(ui: &mut Ui, t: &Tokens, title: &str) {
+fn section(ui: &mut Ui, t: &Tokens, title: &str) -> egui::Response {
     ui.add_space(metrics::SPACE_12);
     ui.label(
         RichText::new(title)
             .font(metrics::section_title())
             .color(t.text),
-    );
+    )
 }
 
 /// A cell of the step table.
@@ -1583,7 +1584,7 @@ fn recipe_ui(ui: &mut Ui, e: &CutEntry, removed: bool, edits: &mut Edits, out: &
 
 /// The Notes section of `e`: one line per note, oldest first, each with
 /// its Remove; then the new note's field and Add a note. All dimmed for a
-/// removed job.
+/// removed job; Add a note also at the most notes a job takes.
 fn notes_ui(
     ui: &mut Ui,
     t: &Tokens,
@@ -1629,7 +1630,9 @@ fn notes_ui(
     );
     ui.add_space(metrics::SPACE_4);
     let empty = edits.note.trim().is_empty().then_some(NO_WORDS_WHY);
-    if button(ui, ADD_NOTE, ADD_NOTE_CARD, gone.or(empty)) {
+    let full = (e.notes.len() >= flatcraft_engine::session::MAX_NOTES_PER_JOB)
+        .then_some(flatcraft_engine::session::TOO_MANY_NOTES);
+    if button(ui, ADD_NOTE, ADD_NOTE_CARD, gone.or(full).or(empty)) {
         out.push(Do::AddNote {
             id: e.id.clone(),
             text: edits.note.clone(),
@@ -1752,7 +1755,8 @@ fn detail_ui(
             }
             section(ui, t, RATING);
             rating_ui(ui, t, e, removed, out);
-            section(ui, t, RECIPE);
+            let r = section(ui, t, RECIPE);
+            card(&r, RECIPE, RECIPE_CARD, None, false);
             recipe_ui(ui, e, removed, edits, out);
             notes_ui(ui, t, e, removed, tz, edits, out);
             ui.add_space(metrics::SPACE_16);
@@ -2040,7 +2044,13 @@ impl FlatCraftApp {
         if w.edits.id.as_deref() != Some(id.as_str()) {
             w.edits = Edits {
                 id: Some(id.clone()),
-                recipe: e.recipe.clone().unwrap_or_else(|| e.document.clone()),
+                // A document name may be longer than a recipe name.
+                recipe: e.recipe.clone().unwrap_or_else(|| {
+                    e.document
+                        .chars()
+                        .take(flatcraft_engine::session::MAX_RECIPE_NAME_CHARS)
+                        .collect()
+                }),
                 note: String::new(),
             };
         }
@@ -2198,7 +2208,8 @@ impl FlatCraftApp {
     }
 
     /// Remove the note `note` of the entry `id` as the journal loaded it.
-    /// Only the person does this.
+    /// Only the person does this. A note already gone (a second quick
+    /// click on a copy read before the first went through) says nothing.
     fn unnote_loaded(&mut self, id: &str, note: &str) {
         if self.ui.journal.is_removed(id) {
             return;
@@ -2207,8 +2218,11 @@ impl FlatCraftApp {
             return;
         };
         let done = lock(&self.session).remove_journal_note(&e, note);
-        if let Err(why) = done {
-            self.toast(Toast::error(why));
+        match done {
+            Err(why) if why != flatcraft_engine::session::NOTE_GONE => {
+                self.toast(Toast::error(why));
+            }
+            _ => {}
         }
     }
 

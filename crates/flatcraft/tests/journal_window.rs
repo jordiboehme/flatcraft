@@ -1104,11 +1104,6 @@ fn a_partly_read_journal_says_so() {
     let (_s, mut h, _log) =
         journal_of(&dir, jobs(), vec!["cut-log.jsonl line 3 is damaged".into()]);
     assert!(in_journal(&h, jn::PARTLY_READ));
-    eprintln!(
-        "DEBUG {:?} {:?}",
-        h.get_by_label(jn::PARTLY_READ).rect(),
-        app(&h).ui.journal.rect
-    );
     assert!(card_shows(&mut h, jn::PARTLY_READ, jn::PARTLY_READ_LEAD));
     assert!(
         h.query_all_by_label_contains("cut-log.jsonl line 3 is damaged")
@@ -3155,23 +3150,29 @@ fn the_recipes_toggle_shows_only_recipes() {
     assert_eq!(&rows(&h)[..2], ["fox", "owl"], "recipes first");
     press(&mut h, jn::RECIPES);
     assert_eq!(rows(&h), ["fox", "owl"]);
-    assert!(
+    assert_eq!(
         node(&h, Role::Button, jn::RECIPES)
             .accesskit_node()
-            .is_selected()
-            .unwrap_or(false)
-            || node(&h, Role::Button, jn::RECIPES)
-                .accesskit_node()
-                .toggled()
-                .is_some(),
+            .toggled(),
+        Some(egui::accesskit::Toggled::True),
         "the toggle shows it is on"
     );
-    // The search still narrows them.
+    // The search still narrows them, also by a word only the recipe
+    // name holds.
     retype(&mut h, jn::SEARCH_NAME, "owl");
     assert_eq!(rows(&h), ["owl"]);
+    retype(&mut h, jn::SEARCH_NAME, "stickers");
+    assert_eq!(rows(&h), ["fox"]);
     retype(&mut h, jn::SEARCH_NAME, "");
     press(&mut h, jn::RECIPES);
     assert_eq!(rows(&h).len(), 5);
+    assert_eq!(
+        node(&h, Role::Button, jn::RECIPES)
+            .accesskit_node()
+            .toggled(),
+        Some(egui::accesskit::Toggled::False),
+        "the toggle shows it is off"
+    );
     // Right after the search field.
     let search = node(&h, Role::TextInput, jn::SEARCH_NAME).rect();
     let toggle = node(&h, Role::Button, jn::RECIPES).rect();
@@ -3414,8 +3415,18 @@ fn every_new_control_has_a_card_and_takes_tab() {
         h.hover_at(egui::pos2(1.0, 1.0));
         h.run_plan();
     }
-    // The Notes heading and each note line have the Notes card.
+    // The Notes heading and each note line have the Notes card, the
+    // Recipe title its own.
     assert!(card_shows(&mut h, jn::NOTES, jn::NOTES_CARD));
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    let line = detail_lines(&h, "(you): one");
+    assert_eq!(line.len(), 1, "{line:?}");
+    assert!(card_shows(&mut h, &line[0], jn::NOTES_CARD));
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    reveal(&mut h, Role::Label, jn::RECIPE);
+    assert!(card_shows(&mut h, jn::RECIPE, jn::RECIPE_CARD));
     h.hover_at(egui::pos2(1.0, 1.0));
     node(&h, Role::TextInput, jn::SEARCH_NAME).click();
     h.run_plan();
@@ -3446,4 +3457,188 @@ fn every_new_control_has_a_card_and_takes_tab() {
     }
     assert!(kept, "Tab reaches Keep");
     assert!(detail_card(&mut h, jn::KEEP, jn::KEEP_CARD));
+}
+
+// ---------------------------------------------------------------- Task 9 review (Task 10 boy scout)
+
+#[test]
+fn the_recipe_title_card_is_as_written() {
+    assert_eq!(
+        jn::RECIPE_CARD,
+        "A recipe is a job you keep to make again. Give it a name: it sits at the top of the journal and on Home under Make it again."
+    );
+    assert!(!jn::RECIPE_CARD.contains('\u{2014}'));
+}
+
+#[test]
+fn add_a_note_is_dimmed_at_100_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fox = filed("f", "Fox", None);
+    fox.notes = (0..flatcraft_engine::session::MAX_NOTES_PER_JOB)
+        .map(|i| cutlog::JournalNote {
+            note: format!("n-{i}"),
+            at: "2026-12-18T13:05:00Z".into(),
+            by: cutlog::NoteBy::You,
+            text: format!("note {i}"),
+        })
+        .collect();
+    let (_s, mut h, _log) = journal_of(&dir, vec![fox], vec![]);
+    pick_only(&mut h, "Fox");
+    retype(&mut h, jn::NEW_NOTE, "one more");
+    assert!(dimmed(&mut h, jn::ADD_NOTE));
+    assert!(detail_card(
+        &mut h,
+        jn::ADD_NOTE,
+        flatcraft_engine::session::TOO_MANY_NOTES
+    ));
+}
+
+#[test]
+fn the_name_field_starts_no_longer_than_a_recipe_name_may_be() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = "Fox ".repeat(40);
+    let (_s, mut h, _log) = journal_of(&dir, vec![filed("f", &long, None)], vec![]);
+    pick_only(&mut h, &long);
+    let field = detail_field(&mut h, jn::RECIPE_NAME);
+    assert_eq!(
+        field.chars().count(),
+        flatcraft_engine::session::MAX_RECIPE_NAME_CHARS
+    );
+    assert!(long.starts_with(&field));
+    assert!(!dimmed(&mut h, jn::KEEP));
+}
+
+/// Two quick clicks on Remove of a note, the second on the copy read
+/// before the first went through: no error for a note already gone.
+#[test]
+fn a_second_quick_remove_of_a_note_says_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = fox_and_owl(&dir);
+    pick_only(&mut h, "Fox");
+    retype(&mut h, jn::NEW_NOTE, "twice");
+    detail_button(&mut h, jn::ADD_NOTE).click();
+    h.run_plan();
+    until_loaded(&mut h, "f", "noted", |e| e.notes.len() == 1);
+    // From now on the window reads the journal as it is now: its copy
+    // keeps the note after the first Remove.
+    let frozen = cutlog::read_all(dir.path());
+    with_reader(&mut h, Arc::new(move |_| frozen.clone()));
+    for _ in 0..2 {
+        detail_button(&mut h, &jn::remove_note_name(1)).click();
+        h.run_plan();
+    }
+    assert!(
+        s.lock()
+            .unwrap()
+            .cut_log()
+            .get("f")
+            .unwrap()
+            .notes
+            .is_empty()
+    );
+    let errors: Vec<_> = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .filter(|t| t.kind == flatcraft::ui::toasts::ToastKind::Error)
+        .map(|t| t.text.clone())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+/// Writes the recipe line of `id` named `name` (or its removal) into the
+/// archive of `year`, after what it holds.
+fn archive_recipe(dir: &tempfile::TempDir, year: i32, id: &str, name: Option<&str>) {
+    use std::io::Write as _;
+    let line = match name {
+        Some(name) => serde_json::json!({ "kind": "recipe", "id": id, "name": name }),
+        None => serde_json::json!({ "kind": "recipe_removed", "id": id }),
+    };
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(cutlog::archive_path(dir.path(), year))
+        .unwrap();
+    writeln!(f, "{line}").unwrap();
+}
+
+/// Review Focus 3: a recipe whose job compaction moved into an archive
+/// shows in the Journal; a rename in the log wins over the archived pin,
+/// and so does an unpin.
+#[test]
+fn an_archived_recipe_renamed_or_unpinned_in_the_log_follows_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = archived_job(&dir);
+    archive_recipe(&dir, 2025, &e.id, Some("Old fox"));
+    let (s, mut h) = window(&dir);
+    open(&mut h);
+    assert_eq!(rows(&h), ["old"]);
+    assert_eq!(
+        app(&h).ui.journal.loaded("old").unwrap().recipe.as_deref(),
+        Some("Old fox")
+    );
+    assert!(in_journal(&h, "Old fox"));
+    pick_only(&mut h, "Old fox");
+    retype(&mut h, jn::RECIPE_NAME, "New fox");
+    detail_button(&mut h, jn::RENAME).click();
+    h.run_plan();
+    until_loaded(&mut h, "old", "renamed", |e| {
+        e.recipe.as_deref() == Some("New fox")
+    });
+    assert!(in_journal(&h, "New fox"));
+    assert!(!in_journal(&h, "Old fox"));
+    detail_button(&mut h, jn::UNPIN).click();
+    h.run_plan();
+    until_loaded(&mut h, "old", "unpinned", |e| e.recipe.is_none());
+    assert!(!in_journal(&h, &jn::recipe_of("Archived fox")));
+    assert_eq!(
+        cutlog::read_all(dir.path()).get("old").unwrap().recipe,
+        None
+    );
+    drop(s);
+}
+
+/// Review Focus 2: an agent's note on a job that has not ended shows in
+/// the Journal once the job ends and logs its entry.
+#[test]
+fn a_note_on_a_running_job_shows_in_the_journal_once_it_ends() {
+    let mut w = common::held::held_window();
+    let id = w.running_job();
+    let v =
+        w.s.lock()
+            .unwrap()
+            .execute(
+                "journal.note",
+                serde_json::json!({ "text": "The mat slipped" }),
+                flatcraft_engine::session::Origin::Agent,
+            )
+            .unwrap();
+    let entry = v["entry_id"].as_str().unwrap().to_string();
+    open(&mut w.h);
+    assert!(
+        app(&w.h).ui.journal.loaded(&entry).is_none(),
+        "not ended yet"
+    );
+    w.hold.release();
+    let s = w.s.clone();
+    step_until(&mut w.h, "the job ends", |_| {
+        matches!(
+            common::held::job(&s, id).state,
+            flatcraft_engine::jobs::state::JobState::Done
+        )
+    });
+    until_loaded(&mut w.h, &entry, "the entry is read with its note", |e| {
+        e.notes.len() == 1
+    });
+    let doc = app(&w.h)
+        .ui
+        .journal
+        .loaded(&entry)
+        .unwrap()
+        .document
+        .clone();
+    pick_only(&mut w.h, &doc);
+    reveal(&mut w.h, Role::Button, &jn::remove_note_name(1));
+    let lines = detail_lines(&w.h, "The mat slipped");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].ends_with("(agent): The mat slipped"), "{lines:?}");
 }

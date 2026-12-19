@@ -56,6 +56,10 @@ pub const MAX_NOTE_CHARS: usize = 1000;
 pub const MAX_NOTES_PER_JOB: usize = 100;
 /// The most characters a recipe name takes.
 pub const MAX_RECIPE_NAME_CHARS: usize = 80;
+/// Why a job takes no more notes: it has [`MAX_NOTES_PER_JOB`].
+pub const TOO_MANY_NOTES: &str = "This job has 100 notes already. That is the most one job takes.";
+/// Why a note cannot be removed: it is not there (any more).
+pub const NOTE_GONE: &str = "That note is not there any more.";
 
 const NOT_IN_JOURNAL: &str = "That job is not in the journal.";
 pub(crate) const REMOVED_FROM_JOURNAL: &str = "That job was removed from the journal.";
@@ -1717,7 +1721,7 @@ impl Session {
             }
         };
         if count >= MAX_NOTES_PER_JOB {
-            return Err("This job has 100 notes already. That is the most one job takes.".into());
+            return Err(TOO_MANY_NOTES.into());
         }
         let note = crate::cutlog::JournalNote {
             note: crate::cutlog::new_id(),
@@ -1741,7 +1745,7 @@ impl Session {
         let log = self.cut_log();
         let e = Self::journal_copy(&log, entry)?;
         if !e.notes.iter().any(|n| n.note == note) {
-            return Err("That note is not there any more.".into());
+            return Err(NOTE_GONE.into());
         }
         let written = crate::cutlog::append_note_removed(&self.config_dir, &entry.id, note);
         self.note_result_lines();
