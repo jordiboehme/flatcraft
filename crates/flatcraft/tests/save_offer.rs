@@ -1307,18 +1307,28 @@ fn a_check_opened_again_waits_for_its_save_from_the_start() {
 // ------------------------------------------- the start check over other layers
 
 /// A write hook that holds the first write until the returned sender is
-/// used, then removes `folder`: the write fails (an unplugged drive).
-fn hold_then_fail(s: &SharedSession, folder: &Path) -> std::sync::mpsc::Sender<()> {
+/// used (or dropped, or 10 s pass), then puts a folder where the file
+/// goes: the write fails, as on a drive that went wrong. The receiver hears
+/// once the write is held. Removing the whole folder would do on Linux and
+/// macOS only: on Windows the save holds its folder, which cannot be
+/// removed meanwhile; a file never replaces a folder on any of them.
+fn hold_then_fail(
+    s: &SharedSession,
+) -> (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) {
     let (go, go_rx) = channel::<()>();
-    let once = Mutex::new(Some(go_rx));
-    let gone = folder.to_path_buf();
-    s.lock().unwrap().save_write_hook = Some(SaveWriteHook(Arc::new(move |_: &Path| {
-        if let Some(go_rx) = once.lock().unwrap().take() {
+    let (held, held_rx) = channel::<()>();
+    let once = Mutex::new(Some((go_rx, held)));
+    s.lock().unwrap().save_write_hook = Some(SaveWriteHook(Arc::new(move |target: &Path| {
+        if let Some((go_rx, held)) = once.lock().unwrap().take() {
+            let _ = held.send(());
             let _ = go_rx.recv_timeout(Duration::from_secs(10));
-            let _ = std::fs::remove_dir_all(&gone);
+            // The new file's reserved name, taken by a folder.
+            let _ = std::fs::remove_file(target);
+            std::fs::create_dir(target).unwrap();
+            std::fs::write(target.join("in the way"), "x").unwrap();
         }
     })));
-    go
+    (go, held_rx)
 }
 
 /// The layer on top at the middle of the first widget named `label`.
@@ -1455,18 +1465,15 @@ fn a_failed_save_without_its_check_names_no_way_out() {
     offer_on(&s, Some(&projects));
     let id = send(&s);
     let mut h = window(&dir, &s, |a| a);
-    let go = hold_then_fail(&s, &projects);
+    let (go, held) = hold_then_fail(&s);
     start(&mut h);
-    for _ in 0..3 {
-        h.step();
-    }
+    step_until(&mut h, "the write is held", |_| held.try_recv().is_ok());
     s.lock().unwrap().jobs.clone().stop(id);
-    for _ in 0..5 {
-        h.step();
-    }
-    let gone = !check_open(&h);
+    // While the write is held. A failed wait drops `go`, which lets it go.
+    step_until(&mut h, "the check of a stopped job goes", |h| {
+        !check_open(h)
+    });
     go.send(()).unwrap();
-    assert!(gone, "the check of a stopped job goes");
     step_until(&mut h, "the save ends", |h| !app(h).saver.busy());
     h.run_plan();
     let toast = app(&h)
@@ -2056,7 +2063,7 @@ fn a_failed_write_at_a_send_says_why_plainly() {
     import_square(&s);
     offer_on(&s, Some(&projects));
     let mut h = file_window(&dir, &s, [1400.0, 900.0]);
-    let go = hold_then_fail(&s, &projects);
+    let (go, _held) = hold_then_fail(&s);
     click_send(&mut h);
     let _ = go.send(());
     step_until(&mut h, "the save ends", |h| !app(h).saver.busy());
