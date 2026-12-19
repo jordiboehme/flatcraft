@@ -391,7 +391,7 @@ fn applied_panels_and_each_object_take_effect_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, &s);
-    open(&mut h, "Layout");
+    open(&mut h, "Panels");
     click(&mut h, "Objects panel: Collapsed");
     h.get_by_role_and_label(Role::Tab, "Cutting").click();
     h.run_plan();
@@ -411,7 +411,7 @@ fn applied_panels_and_each_object_take_effect_at_once() {
         .unwrap()
         .update_prefs(|p| p.ribbon_pins.clear())
         .unwrap();
-    open(&mut h, "Layout");
+    open(&mut h, "Panels");
     click(&mut h, "Reset pins");
     click(&mut h, "OK");
     assert_eq!(
@@ -519,7 +519,7 @@ fn opening_settings_never_changes_a_stored_value() {
     let file = dir.path().join("preferences.toml");
     let before = std::fs::read(&file).unwrap();
     let mut h = harness(&dir, &s);
-    for page in ["Cutting", "General", "Layout"] {
+    for page in ["Cutting", "General", "Panels"] {
         open(&mut h, page);
         let st = &app(&h).ui.settings;
         assert!(!st.dirty(), "{page}");
@@ -634,7 +634,7 @@ fn the_panel_choices_are_explained_once() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, &s);
-    open(&mut h, "Layout");
+    open(&mut h, "Panels");
     assert_eq!(
         h.query_all_by_label(settings_window::PANELS_HELP).count(),
         1
@@ -1057,4 +1057,19 @@ fn the_jobs_list_count_names_its_unit() {
     click(&mut h, "Jobs list shows: Last days");
     assert!(unit(&h, "days").is_some(), "days after the count");
     assert!(unit(&h, "jobs").is_none());
+}
+
+#[test]
+fn the_side_panel_choices_are_on_the_panels_page() {
+    use flatcraft::ui::settings_window::Page;
+    assert_eq!(Page::Panels.name(), "Panels");
+    assert!(Page::ALL.iter().all(|p| p.name() != "Layout"));
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Panels");
+    assert!(h.query_all_by_label_contains("Objects panel").count() > 0);
+    assert!(h.query_all_by_label_contains("Cut panel").count() > 0);
+    let card = settings_window::row("panel_objects").card.text();
+    assert!(card.contains("left of Layout"), "{card}");
 }

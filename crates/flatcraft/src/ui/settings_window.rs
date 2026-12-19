@@ -72,7 +72,7 @@ pub enum Page {
     #[default]
     General,
     Appearance,
-    Layout,
+    Panels,
     Cutting,
     Agents,
     Shortcuts,
@@ -84,7 +84,7 @@ impl Page {
     pub const ALL: [Page; 8] = [
         Page::General,
         Page::Appearance,
-        Page::Layout,
+        Page::Panels,
         Page::Cutting,
         Page::Agents,
         Page::Shortcuts,
@@ -96,7 +96,7 @@ impl Page {
         match self {
             Page::General => "General",
             Page::Appearance => "Appearance",
-            Page::Layout => "Layout",
+            Page::Panels => "Panels",
             Page::Cutting => "Cutting",
             Page::Agents => "Agents",
             Page::Shortcuts => "Shortcuts",
@@ -109,7 +109,7 @@ impl Page {
     pub fn group(self) -> &'static str {
         match self {
             Page::General => "GENERAL",
-            Page::Appearance | Page::Layout => "LOOK",
+            Page::Appearance | Page::Panels => "LOOK",
             Page::Cutting | Page::Agents => "WORK",
             Page::Shortcuts => "INPUT",
             Page::Plotters | Page::Mats => "PROFILES",
@@ -120,7 +120,7 @@ impl Page {
         match self {
             Page::General => Icon::Settings,
             Page::Appearance => Icon::Palette,
-            Page::Layout => Icon::Panels,
+            Page::Panels => Icon::Panels,
             Page::Cutting => Icon::Cut,
             Page::Agents => Icon::Bot,
             Page::Shortcuts => Icon::Keyboard,
@@ -138,7 +138,7 @@ impl Page {
             Page::Appearance => {
                 "How FlatCraft looks. You see a change at once, and Cancel takes it back."
             }
-            Page::Layout => "Which side panels stay open and which actions sit on the ribbon.",
+            Page::Panels => "Which side panels stay open and which actions sit on the ribbon.",
             Page::Cutting => {
                 "What new documents start with, how arranging treats a selection, how dragging snaps, and how a cut starts."
             }
@@ -305,37 +305,37 @@ pub const ROWS: [Row; 32] = [
     ),
     pref(
         "panel_objects",
-        Page::Layout,
+        Page::Panels,
         "Side panels",
         "Objects panel",
         Card::Text(
-            "The list of objects on the left of Prepare. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The list of objects on the left of Layout. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
         "left sidebar rail fold",
     ),
     pref(
         "panel_settings",
-        Page::Layout,
+        Page::Panels,
         "Side panels",
         "Cut and Job panel",
         Card::Text(
-            "The cut options and the job on the right of Prepare. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The cut options and the job on the right of Layout. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
         "right sidebar rail fold",
     ),
     pref(
         "panel_cut",
-        Page::Layout,
+        Page::Panels,
         "Side panels",
         "Cut panel",
         Card::Text(
-            "The panel on the right of the Cut workspace, with the hints, the details of the cut and the Send button. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The panel on the right of Prepare, with the hints, the details of the cut and the Send button. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
-        "cut workspace sidebar rail fold",
+        "prepare workspace sidebar rail fold",
     ),
     pref(
         "panel_machines",
-        Page::Layout,
+        Page::Panels,
         "Side panels",
         "Machines panel",
         Card::Text(
@@ -345,7 +345,7 @@ pub const ROWS: [Row; 32] = [
     ),
     pref(
         "ribbon_pins",
-        Page::Layout,
+        Page::Panels,
         "Ribbon",
         "Pinned actions",
         Card::Text(
@@ -1257,7 +1257,7 @@ fn page_ui(
             match page {
                 Page::General => general(ui, &mut cx, draft),
                 Page::Appearance => appearance(ui, &mut cx, draft),
-                Page::Layout => layout(ui, &mut cx, draft),
+                Page::Panels => panels(ui, &mut cx, draft),
                 Page::Cutting => cutting(ui, &mut cx, draft, view, actions),
                 Page::Agents => agents(ui, &mut cx, draft),
                 _ => shortcuts(ui, &mut cx),
@@ -1633,7 +1633,7 @@ const PANEL_CHOICES: [(PanelUser, &str, &str); 3] = [
     ),
 ];
 
-fn layout(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
+fn panels(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
     section(ui, cx, "Side panels", |ui, cx| {
         let t = *cx.t;
         for (id, v) in [
@@ -2131,8 +2131,8 @@ mod tests {
         let mut d = Preferences::default();
         d.ribbon_pins.reverse();
         assert!(!differs("ribbon_pins", &d, &Preferences::default()));
-        // Reset on the Layout page stays dimmed.
-        assert!(!page_differs(Page::Layout, &d));
+        // Reset on the Panels page stays dimmed.
+        assert!(!page_differs(Page::Panels, &d));
         d.ribbon_pins.pop();
         assert!(differs("ribbon_pins", &d, &Preferences::default()));
     }
