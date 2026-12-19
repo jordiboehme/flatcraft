@@ -1,0 +1,483 @@
+//! The job builders of the Cameo 2 corner-speed bench tool
+//! (`examples/cameo_bench.rs`, research file
+//! `docs/protocol/research/corner-speed-cutters.md` section 6.1).
+
+mod bench;
+
+use bench::{
+    Area, BIG_PASSES, BIG_QUARTERS, BIG_R, BIG_TOL, Cmd, Header, JOBS, Options, Tool,
+    big_circle_points, build, emit,
+};
+use flatcraft_device::gpgl::check_safe;
+
+const HEAD_TAIL: &str = "FY1\x03FN0\x03TB50,0\x03\\0,0\x03Z6096,6096\x03L0\x03FE0,0\x03FF0,0,0\x03";
+
+fn default() -> Options {
+    Options::default()
+}
+
+/// Every `M` and `D` point of a job in device units `(y, x)`, and the
+/// number of points of each `D`.
+fn motion(bytes: &[u8]) -> (Vec<(i64, i64)>, Vec<usize>) {
+    let mut points = Vec::new();
+    let mut per_d = Vec::new();
+    for cmd in bytes.split(|b| *b == 0x03) {
+        let Some(first) = cmd.first() else { continue };
+        if *first != b'M' && *first != b'D' {
+            continue;
+        }
+        let text = std::str::from_utf8(&cmd[1..]).unwrap();
+        let nums: Vec<i64> = text.split(',').map(|n| n.parse().unwrap()).collect();
+        assert_eq!(nums.len() % 2, 0, "odd coordinate count in {text}");
+        if *first == b'D' {
+            per_d.push(nums.len() / 2);
+        }
+        for p in nums.chunks(2) {
+            points.push((p[0], p[1]));
+        }
+    }
+    (points, per_d)
+}
+
+fn commands(bytes: &[u8]) -> Vec<String> {
+    bytes
+        .strip_prefix(b"\x1b\x04")
+        .unwrap()
+        .split(|b| *b == 0x03)
+        .filter(|c| !c.is_empty())
+        .map(|c| String::from_utf8(c.to_vec()).unwrap())
+        .collect()
+}
+
+#[test]
+fn t1_matches_section_6_1() {
+    let job = build("t1", &default()).unwrap();
+    let want = format!(
+        "\x1b\x04!1\x03FX10\x03FC0\x03{HEAD_TAIL}M400,400\x03D400,4400\x03!10\x03M600,400\x03D600,4400\x03H\x03"
+    );
+    assert_eq!(String::from_utf8(job.bytes).unwrap(), want);
+}
+
+#[test]
+fn t3_matches_section_6_1() {
+    let job = build("t3", &default()).unwrap();
+    let want = format!(
+        "\x1b\x04!10\x03FX10\x03FC0\x03{HEAD_TAIL}M800,400\x03D800,2400\x03!1\x03D800,4400\x03H\x03"
+    );
+    assert_eq!(String::from_utf8(job.bytes).unwrap(), want);
+}
+
+#[test]
+fn the_blade_sends_fc18_and_its_own_force() {
+    let job = build(
+        "t1",
+        &Options {
+            tool: Some(Tool::Blade),
+            force: None,
+        },
+    )
+    .unwrap();
+    let c = commands(&job.bytes);
+    assert_eq!(&c[..3], ["!1", "FX10", "FC18"]);
+    let job = build(
+        "t1",
+        &Options {
+            tool: Some(Tool::Pen),
+            force: Some(7),
+        },
+    )
+    .unwrap();
+    let c = commands(&job.bytes);
+    assert_eq!(&c[..3], ["!1", "FX7", "FC0"]);
+}
+
+#[test]
+fn every_job_builds_passes_the_safety_check_and_stays_on_the_mat() {
+    assert!(JOBS.len() >= 25, "only {} jobs", JOBS.len());
+    for spec in JOBS {
+        let job = build(spec.name, &default()).unwrap_or_else(|e| panic!("{}: {e}", spec.name));
+        check_safe(&job.bytes).unwrap_or_else(|e| panic!("{}: {e}", spec.name));
+        assert!(job.bytes.starts_with(b"\x1b\x04"), "{}", spec.name);
+        assert!(job.bytes.ends_with(b"H\x03"), "{}", spec.name);
+        let c = commands(&job.bytes);
+        assert_eq!(c.iter().filter(|c| *c == "H").count(), 1, "{}", spec.name);
+        for forbidden in ["FB", "TB72", "FG"] {
+            assert!(!c.iter().any(|c| c.starts_with(forbidden)), "{}", spec.name);
+        }
+        let (points, per_d) = motion(&job.bytes);
+        assert!(points.len() >= 2, "{}", spec.name);
+        let area = job.area;
+        for (y, x) in &points {
+            for v in [*y, *x] {
+                assert!(
+                    (200..=5800).contains(&v),
+                    "{}: {v} off 10..290 mm",
+                    spec.name
+                );
+            }
+            // Inside the job's own area as written in the checklist.
+            let (xm, ym) = (*x as f64 / 20.0, *y as f64 / 20.0);
+            assert!(
+                xm >= area.x0 && xm <= area.x1 && ym >= area.y0 && ym <= area.y1,
+                "{}: point ({xm}, {ym}) outside its area {area:?}",
+                spec.name
+            );
+        }
+        // Never a zero-length move: no two points in a row are the same.
+        for w in points.windows(2) {
+            assert_ne!(w[0], w[1], "{}: repeated point", spec.name);
+        }
+        let one_per_d = matches!(spec.name, "t4" | "t4-ctrl-a");
+        for n in per_d {
+            assert!((1..=16).contains(&n), "{}: a D with {n} points", spec.name);
+            if one_per_d {
+                assert_eq!(n, 1, "{}", spec.name);
+            }
+        }
+        // The blade jobs take the blade, the others the pen.
+        let fc = if matches!(spec.default_tool, Tool::Blade) {
+            "FC18"
+        } else {
+            "FC0"
+        };
+        assert_eq!(c[2], fc, "{}", spec.name);
+    }
+}
+
+#[test]
+fn job_names_are_unique_and_t2_and_t7_have_no_job() {
+    let mut names: Vec<_> = JOBS.iter().map(|s| s.name).collect();
+    names.sort_unstable();
+    let n = names.len();
+    names.dedup();
+    assert_eq!(names.len(), n);
+    for name in ["t2", "t7"] {
+        assert!(build(name, &default()).is_err());
+    }
+}
+
+#[test]
+fn no_two_jobs_of_one_sheet_cut_on_top_of_each_other() {
+    let areas: Vec<(&str, u8, Area)> = JOBS
+        .iter()
+        .map(|s| (s.name, s.sheet, build(s.name, &default()).unwrap().area))
+        .collect();
+    for (i, (a, sa, ra)) in areas.iter().enumerate() {
+        for (b, sb, rb) in &areas[i + 1..] {
+            let apart =
+                sa != sb || ra.x1 < rb.x0 || rb.x1 < ra.x0 || ra.y1 < rb.y0 || rb.y1 < ra.y0;
+            assert!(apart, "{a} {ra:?} overlaps {b} {rb:?}");
+        }
+    }
+    assert!(
+        JOBS.iter()
+            .all(|s| s.sheet == 1 || s.name.starts_with("circle-"))
+    );
+}
+
+#[test]
+fn the_controls_differ_from_t1_only_as_section_6_1_says() {
+    let speeds = |name: &str| -> Vec<String> {
+        commands(&build(name, &default()).unwrap().bytes)
+            .into_iter()
+            .filter(|c| c.starts_with('!'))
+            .collect()
+    };
+    assert_eq!(speeds("t1"), ["!1", "!10"]);
+    assert_eq!(speeds("t1-ctrl-a-slow"), ["!1"]);
+    assert_eq!(speeds("t1-ctrl-a-fast"), ["!10"]);
+    assert_eq!(speeds("t1-ctrl-b"), ["!10", "!1"]);
+    assert_eq!(speeds("t3-ctrl"), ["!10"]);
+    let (_, per_d) = motion(&build("t3-ctrl", &default()).unwrap().bytes);
+    assert_eq!(per_d, [1, 1], "T3 control keeps the line split in two D");
+}
+
+#[test]
+fn t4_and_its_controls() {
+    let t4 = commands(&build("t4", &default()).unwrap().bytes);
+    let body: Vec<_> = t4.iter().skip_while(|c| !c.starts_with('M')).collect();
+    assert_eq!(body.len(), 1 + 200 + 1);
+    for pair in body[1..201].chunks(2) {
+        assert_eq!(pair[0], "!10");
+        assert!(pair[1].starts_with('D'));
+    }
+    let (_, d) = motion(&build("t4-ctrl-a", &default()).unwrap().bytes);
+    assert_eq!(d, vec![1; 100]);
+    let (p, d) = motion(&build("t4-ctrl-b", &default()).unwrap().bytes);
+    assert_eq!((p.len(), d), (2, vec![1]));
+    let (p, d) = motion(&build("t4-ctrl-c", &default()).unwrap().bytes);
+    assert_eq!(p.len(), 101);
+    assert_eq!(d, [16, 16, 16, 16, 16, 16, 4]);
+    // All four are the same 200 mm line.
+    for name in ["t4", "t4-ctrl-a", "t4-ctrl-b", "t4-ctrl-c"] {
+        let (p, _) = motion(&build(name, &default()).unwrap().bytes);
+        let (first, last) = (p[0], *p.last().unwrap());
+        assert_eq!(first.0, last.0, "{name}");
+        assert_eq!(last.1 - first.1, 4000, "{name}");
+    }
+}
+
+#[test]
+fn t5_speed_changes_sit_around_the_corner_segments() {
+    let speeds_only = |name: &str| -> Vec<String> {
+        commands(&build(name, &default()).unwrap().bytes)
+            .into_iter()
+            .filter(|c| c.starts_with('!'))
+            .collect()
+    };
+    // Three squares, four corners each.
+    assert_eq!(speeds_only("t5-a"), ["!10"]);
+    assert_eq!(speeds_only("t5-ref"), ["!2"]);
+    let b = speeds_only("t5-b");
+    assert_eq!(b.len(), 1 + 3 * 4 * 2);
+    let c = speeds_only("t5-c");
+    assert_eq!(c.len(), 1 + 3 * 4 * 2);
+    // In (c) each `!2` stands before a D of 1 mm that ends at a corner.
+    let cmds = commands(&build("t5-c", &default()).unwrap().bytes);
+    let mut seen = 0;
+    for (i, cmd) in cmds.iter().enumerate() {
+        if cmd == "!2" {
+            seen += 1;
+            let before = cmds[..i]
+                .iter()
+                .rev()
+                .find(|c| c.starts_with('D') || c.starts_with('M'));
+            let after = &cmds[i + 1];
+            assert!(after.starts_with('D'));
+            assert_eq!(cmds[i + 2], "!10");
+            let end = |c: &str| -> (i64, i64) {
+                let n: Vec<i64> = c[1..].split(',').map(|v| v.parse().unwrap()).collect();
+                (n[n.len() - 2], n[n.len() - 1])
+            };
+            let (a, b) = (end(before.unwrap()), end(after));
+            let len = (a.0 - b.0).abs() + (a.1 - b.1).abs();
+            assert_eq!(len, 20, "a 1 mm corner segment");
+        }
+    }
+    assert_eq!(seen, 12);
+    // T5 is the blade on vinyl: the tool is fixed.
+    assert!(
+        build(
+            "t5-a",
+            &Options {
+                tool: Some(Tool::Pen),
+                force: None
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        build(
+            "t5-a",
+            &Options {
+                tool: None,
+                force: Some(12)
+            }
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn t6_circles_are_closed_start_right_and_keep_the_tolerance() {
+    for (name, r, h) in [
+        ("t6-r2-s10", 2.0, 0.01),
+        ("t6-r2-s3", 2.0, 0.01),
+        ("t6-r5-s10", 5.0, 0.01),
+        ("t6-r5-s3", 5.0, 0.01),
+        ("t6-r20-s10", 20.0, 0.01),
+        ("t6-r20-s3", 20.0, 0.01),
+        ("t6-r2-s10-tol05", 2.0, 0.05),
+        ("t6-r2-s3-tol05", 2.0, 0.05),
+    ] {
+        let job = build(name, &default()).unwrap();
+        let mm = &job.points_mm;
+        let (first, last) = (mm[0], *mm.last().unwrap());
+        assert_eq!(first, last, "{name}: not closed");
+        let cx = mm.iter().map(|p| p.0).sum::<f64>() / mm.len() as f64;
+        let cy = mm.iter().map(|p| p.1).sum::<f64>() / mm.len() as f64;
+        let max_x = mm.iter().map(|p| p.0).fold(f64::MIN, f64::max);
+        assert!(
+            (first.0 - max_x).abs() < 1e-9,
+            "{name}: does not start at the rightmost point"
+        );
+        assert!((first.1 - cy).abs() < 0.2, "{name}");
+        // Sagitta of every chord within the tolerance.
+        for w in mm.windows(2) {
+            let half = ((w[0].0 - w[1].0).hypot(w[0].1 - w[1].1)) / 2.0;
+            let sag = r - (r * r - half * half).sqrt();
+            assert!(sag <= h + 1e-9, "{name}: sagitta {sag}");
+        }
+        let n = mm.len() - 1;
+        let want = (std::f64::consts::TAU / (2.0 * (1.0 - h / r).acos())).ceil() as usize;
+        assert_eq!(n, want, "{name}");
+        assert!((cx - first.0 + r).abs() < 0.2, "{name}");
+        let speed = if name.contains("-s10") { "!10" } else { "!3" };
+        assert_eq!(commands(&job.bytes)[0], speed, "{name}");
+    }
+    let pre = commands(&build("t6-prefill", &default()).unwrap().bytes);
+    let speeds: Vec<_> = pre.iter().filter(|c| c.starts_with('!')).collect();
+    assert_eq!(speeds, ["!1", "!10"]);
+    let (p, _) = motion(&build("t6-prefill", &default()).unwrap().bytes);
+    assert_eq!(
+        (p[0], p[1]),
+        ((2800, 400), (2800, 5400)),
+        "the 250 mm line at !1"
+    );
+}
+
+#[test]
+fn t8_changes_the_force_between_paths() {
+    let forces = |name: &str| -> Vec<String> {
+        commands(&build(name, &default()).unwrap().bytes)
+            .into_iter()
+            .filter(|c| c.starts_with("FX") || c.starts_with("FC"))
+            .collect()
+    };
+    assert_eq!(forces("t8"), ["FX5", "FC18", "FX20"]);
+    assert_eq!(forces("t8-ctrl"), ["FX20", "FC18", "FX5"]);
+    assert!(
+        build(
+            "t8",
+            &Options {
+                tool: None,
+                force: Some(9)
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        build(
+            "t8",
+            &Options {
+                tool: Some(Tool::Pen),
+                force: None
+            }
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn out_of_range_is_an_error_never_a_clamp() {
+    for force in [0, 34] {
+        assert!(
+            build(
+                "t1",
+                &Options {
+                    tool: None,
+                    force: Some(force)
+                }
+            )
+            .is_err(),
+            "{force}"
+        );
+    }
+    for ok in [1, 33] {
+        assert!(
+            build(
+                "t1",
+                &Options {
+                    tool: None,
+                    force: Some(ok)
+                }
+            )
+            .is_ok(),
+            "{ok}"
+        );
+    }
+    let header = |speed, force, fc| Header { speed, force, fc };
+    let line = [Cmd::Move((20.0, 20.0)), Cmd::Draw(vec![(30.0, 20.0)])];
+    assert!(emit(header(5, 10, 0), &line).is_ok());
+    assert!(emit(header(0, 10, 0), &line).is_err());
+    assert!(emit(header(11, 10, 0), &line).is_err());
+    assert!(emit(header(5, 0, 0), &line).is_err());
+    assert!(emit(header(5, 10, 101), &line).is_err());
+    let mut mid = line.to_vec();
+    mid.insert(1, Cmd::Speed(11));
+    assert!(emit(header(5, 10, 0), &mid).is_err());
+    let mut mid = line.to_vec();
+    mid.insert(1, Cmd::Force(34));
+    assert!(emit(header(5, 10, 0), &mid).is_err());
+    for off in [(9.9, 20.0), (20.0, 290.1), (300.0, 20.0)] {
+        let cmds = [Cmd::Move((20.0, 20.0)), Cmd::Draw(vec![off])];
+        assert!(emit(header(5, 10, 0), &cmds).is_err(), "{off:?}");
+    }
+    // A D over 16 points is refused.
+    let many: Vec<_> = (1..=17).map(|i| (20.0 + f64::from(i), 20.0)).collect();
+    assert!(
+        emit(
+            header(5, 10, 0),
+            &[Cmd::Move((20.0, 20.0)), Cmd::Draw(many)]
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn unknown_job_is_an_error() {
+    assert!(build("t99", &default()).is_err());
+}
+
+#[test]
+fn the_big_circles_come_first_and_change_speed_where_jordi_asked() {
+    assert_eq!(JOBS[0].name, "circle-passes");
+    assert_eq!(JOBS[1].name, "circle-quarters");
+    let pts = big_circle_points((80.0, 150.0));
+    let n = pts.len() - 1;
+    assert_eq!(n % 4, 0);
+    assert_eq!(pts[0], pts[n]);
+    for w in pts.windows(2) {
+        let half = (w[0].0 - w[1].0).hypot(w[0].1 - w[1].1) / 2.0;
+        assert!(BIG_R - (BIG_R * BIG_R - half * half).sqrt() <= BIG_TOL + 1e-9);
+    }
+    for (name, passes) in [
+        ("circle-passes", &BIG_PASSES[..]),
+        ("circle-quarters", &BIG_QUARTERS[..]),
+    ] {
+        let job = build(name, &default()).unwrap();
+        check_safe(&job.bytes).unwrap();
+        let cmds = commands(&job.bytes);
+        assert_eq!(cmds[2], "FC0", "{name}: pen");
+        let want: Vec<String> = passes
+            .iter()
+            .flat_map(|p| p.iter())
+            .map(|s| format!("!{s}"))
+            .collect();
+        let got: Vec<String> = cmds
+            .iter()
+            .filter(|c| c.starts_with('!'))
+            .cloned()
+            .collect();
+        assert_eq!(got, want, "{name}");
+        // One M only: the passes join without a lift.
+        assert_eq!(
+            cmds.iter().filter(|c| c.starts_with('M')).count(),
+            1,
+            "{name}"
+        );
+        // Each speed change sits right after a D that ends at the start
+        // (passes) or at a quarter point (quarters).
+        let (points, _) = motion(&job.bytes);
+        assert_eq!(points.len(), 1 + passes.len() * n, "{name}");
+        let body: Vec<&String> = cmds.iter().skip_while(|c| !c.starts_with('M')).collect();
+        let mut drawn = 0usize;
+        for c in &body[1..] {
+            if c.starts_with('D') {
+                drawn += c.split(',').count() / 2;
+            } else if c.starts_with('!') {
+                let parts = passes[0].len();
+                assert_eq!(drawn % (n / parts), 0, "{name}: a ! off a change point");
+            }
+        }
+        assert!(job.model_s < job.model_first_only_s || name == "circle-quarters");
+    }
+    let p = build("circle-passes", &default()).unwrap();
+    let lap = std::f64::consts::TAU * BIG_R;
+    let every: f64 = [1.0, 10.0, 3.0, 8.0, 5.0, 10.0, 1.0, 10.0]
+        .iter()
+        .map(|s| lap / (10.0 * s))
+        .sum();
+    assert!((p.model_s - every).abs() < 0.5, "{} vs {every}", p.model_s);
+    assert!((p.model_first_only_s - 8.0 * lap / 10.0).abs() < 0.5);
+}
