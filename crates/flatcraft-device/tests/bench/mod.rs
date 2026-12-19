@@ -430,8 +430,8 @@ impl BenchJob {
     /// What to load before the job.
     pub fn load(&self) -> String {
         let material = match (self.spec.name, self.tool) {
-            (n, Tool::Blade) if n.starts_with("t5") => "vinyl or cardstock",
-            (_, Tool::Blade) => "paper",
+            (n, Tool::Blade) if n.starts_with("t8") => "paper",
+            (_, Tool::Blade) => "vinyl or cardstock",
             (_, Tool::Pen) => "paper",
         };
         format!(
