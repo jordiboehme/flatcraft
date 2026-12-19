@@ -49,6 +49,7 @@ pub mod metrics;
 pub mod objects;
 pub mod offset_preview;
 pub mod outcome;
+pub mod panel;
 pub mod picks;
 pub mod prepare;
 pub mod profiles_window;

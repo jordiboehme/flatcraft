@@ -545,6 +545,11 @@ pub fn row(id: &str) -> &'static Row {
         .unwrap_or_else(|| panic!("no settings row {id}"))
 }
 
+/// Whether the window has a row for this setting.
+pub fn has_pref(id: &str) -> bool {
+    ROWS.iter().any(|r| r.id == id)
+}
+
 /// The rows that match every word of `query` in their label, section,
 /// page, card or search words, best first: label hits before card hits.
 pub fn search(query: &str) -> Vec<&'static Row> {

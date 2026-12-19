@@ -27,9 +27,9 @@ use serde_json::json;
 use super::arrange::{self, ArrangePanel};
 use super::canvas::{self, CanvasView};
 use super::cutview;
-use super::rails::{self, Side, SidePanel};
+use super::rails::SidePanel;
 use super::theme::Tokens;
-use super::{Action, FlatCraftApp, lock, objects, settings};
+use super::{Action, FlatCraftApp, lock, settings};
 
 /// Linked files are checked at most this often.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(2);
@@ -3398,71 +3398,22 @@ pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
         pick.refresh(snap);
     }
     app.ui.prepare.panels.card_open = app.ui.prepare.panel.is_some();
-    if app.ui.prepare.panels.collapsed(SidePanel::Objects) {
-        let filter = objects::filter_text(&app.ui.prepare, snap);
-        let summary = rails::objects_summary_filtered(snap, filter);
-        if rails::show_rail(ui, SidePanel::Objects, Side::Left, &t, &summary) {
-            app.ui
-                .prepare
-                .panels
-                .set_collapsed(SidePanel::Objects, false);
-        }
-    } else {
-        egui::Panel::left("flatcraft-objects")
-            .resizable(true)
-            .default_size(super::metrics::LEFT_PANEL_W)
-            .frame(
-                egui::Frame::new()
-                    .fill(t.panel)
-                    .inner_margin(super::metrics::panel_margin()),
-            )
-            .show(ui, |ui| {
-                rails::panel_body(ui, |ui| {
-                    objects::show(ui, &mut app.ui.prepare, snap, &t, actions);
-                });
-            });
-    }
+    let mut cx = super::panel::FrameCx {
+        app: &mut *app,
+        snap: Some(snap),
+        modal: false,
+        actions: &mut *actions,
+    };
+    super::panel::show(ui, &mut cx, SidePanel::Objects);
 
     // The tool card sits in the inspector; until it is drawn this frame,
     // there is none.
-    app.ui.prepare.panel_rect = None;
+    cx.app.ui.prepare.panel_rect = None;
 
-    if app.ui.prepare.panels.collapsed(SidePanel::Settings) {
-        let summary = rails::settings_summary(snap, rails::job_dot(snap, Some(&app.ui.cut)));
-        if rails::show_rail(ui, SidePanel::Settings, Side::Right, &t, &summary) {
-            app.ui
-                .prepare
-                .panels
-                .set_collapsed(SidePanel::Settings, false);
-        }
-    } else {
-        egui::Panel::right("flatcraft-settings")
-            .resizable(true)
-            .default_size(super::metrics::RIGHT_PANEL_W)
-            // No right margin: the inspector keeps the panel's padding
-            // itself, and its scroll bar sits in it.
-            .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin {
-                right: 0,
-                ..super::metrics::panel_margin()
-            }))
-            .show(ui, |ui| {
-                let dot = rails::job_dot(snap, Some(&app.ui.cut));
-                rails::panel_body(ui, |ui| {
-                    super::inspector::show(
-                        ui,
-                        &mut app.ui.prepare,
-                        snap,
-                        dot,
-                        &t,
-                        &mut app.ui.show_debug,
-                        actions,
-                    );
-                });
-            });
-    }
+    super::panel::show(ui, &mut cx, SidePanel::Settings);
 
     // Left of the Cut and Job panel or its rail.
-    super::machines_panel::dock(ui, app);
+    super::panel::show(ui, &mut cx, SidePanel::Machines);
 
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(t.bg))

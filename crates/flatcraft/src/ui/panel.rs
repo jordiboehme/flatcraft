@@ -1,0 +1,234 @@
+//! The four side panels from one table: the Objects panel and the Cut and
+//! Job panel of Layout, the Cut panel of Prepare and the Machines panel.
+//! Each [`Panel`] says where it sits, its egui ids, its width, below which
+//! window width it folds on its own, and how it draws its rail and its
+//! content. [`show`] draws one of them, as a panel or as its rail.
+
+use egui::{Rect, Ui};
+
+use super::metrics;
+use super::prepare::Snapshot;
+use super::rails::{self, Side, SidePanel, Summary};
+use super::{Action, FlatCraftApp};
+
+/// What a frame's parts draw with: the app, the open document's snapshot
+/// (none on Home), whether a modal window is open, and the actions to
+/// apply after the frame.
+pub struct FrameCx<'a> {
+    pub app: &'a mut FlatCraftApp,
+    pub snap: Option<&'a Snapshot>,
+    pub modal: bool,
+    pub actions: &'a mut Vec<Action>,
+}
+
+/// Where a panel was drawn this frame: its rail or the open panel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shown {
+    pub rail: Option<Rect>,
+    pub panel: Option<Rect>,
+}
+
+/// One side panel.
+pub struct Panel {
+    pub id: SidePanel,
+    pub side: Side,
+    /// The name of the panel in the words of the tooltips.
+    pub title: &'static str,
+    /// What the panel holds, for the hover cards of its rail and its
+    /// collapse button.
+    pub what: &'static str,
+    /// The `Preferences` field that keeps the person's choice.
+    pub pref_key: &'static str,
+    /// The egui id of the open panel (egui keeps its width by it).
+    pub egui_id: &'static str,
+    /// The egui id of the rail.
+    pub rail_id: &'static str,
+    pub default_width: f32,
+    /// The panel folds on its own below this window width.
+    pub auto_below: f32,
+    pub margin: fn() -> egui::Margin,
+    /// The rail's text and dot.
+    pub summary: fn(&FrameCx<'_>) -> Summary,
+    pub content: fn(&mut Ui, &mut FrameCx<'_>),
+    /// Called after the panel or its rail is drawn.
+    pub shown: fn(&mut FlatCraftApp, Shown),
+}
+
+/// The four side panels, in the order of [`SidePanel`].
+pub static PANELS: [Panel; 4] = [
+    Panel {
+        id: SidePanel::Objects,
+        side: Side::Left,
+        title: "Objects",
+        what: "the list of everything on the mat and the project's notes",
+        pref_key: "panel_objects",
+        egui_id: "flatcraft-objects",
+        rail_id: "flatcraft-objects-rail",
+        default_width: metrics::LEFT_PANEL_W,
+        auto_below: rails::LEFT_BELOW,
+        margin: metrics::panel_margin,
+        summary: objects_summary,
+        content: objects_content,
+        shown: no_shown,
+    },
+    Panel {
+        id: SidePanel::Settings,
+        side: Side::Right,
+        title: "Cut and Job",
+        what: "what is cut and how: cut mode, plotter, mat, material, speed and force",
+        pref_key: "panel_settings",
+        egui_id: "flatcraft-settings",
+        rail_id: "flatcraft-settings-rail",
+        default_width: metrics::RIGHT_PANEL_W,
+        auto_below: rails::RIGHT_BELOW,
+        margin: settings_margin,
+        summary: settings_summary,
+        content: settings_content,
+        shown: no_shown,
+    },
+    Panel {
+        id: SidePanel::Cut,
+        side: Side::Right,
+        title: "Cut",
+        what: "the hints for this cut, its details and the Send button",
+        pref_key: "panel_cut",
+        egui_id: "flatcraft-cut-panel",
+        rail_id: "flatcraft-cut-panel-rail",
+        default_width: metrics::RIGHT_PANEL_W,
+        auto_below: rails::RIGHT_BELOW,
+        margin: metrics::panel_margin,
+        summary: cut_summary,
+        content: cut_content,
+        shown: no_shown,
+    },
+    Panel {
+        id: SidePanel::Machines,
+        side: Side::Right,
+        title: "Machines",
+        what: "what each machine is doing, its jobs and the way to manage your machines",
+        pref_key: "panel_machines",
+        egui_id: "flatcraft-machines-panel",
+        rail_id: "flatcraft-machines-rail",
+        default_width: metrics::MACHINES_PANEL_W,
+        auto_below: rails::MACHINES_BELOW,
+        margin: metrics::panel_margin,
+        summary: machines_summary,
+        content: machines_content,
+        shown: super::machines_panel::shown,
+    },
+];
+
+/// The table row of the panel `id`.
+pub fn panel(id: SidePanel) -> &'static Panel {
+    PANELS
+        .iter()
+        .find(|p| p.id == id)
+        .expect("every side panel has a row")
+}
+
+/// Draws the panel `id` docked on its side of `ui`'s remaining room, or
+/// its rail while it is collapsed. A click on the rail opens it.
+pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>, id: SidePanel) {
+    let p = panel(id);
+    let t = cx.app.tokens;
+    let shown = if cx.app.ui.prepare.panels.collapsed(id) {
+        let summary = (p.summary)(cx);
+        let (clicked, rail) = rails::show_rail_at(ui, id, p.side, &t, &summary);
+        if clicked {
+            cx.app.ui.prepare.panels.set_collapsed(id, false);
+        }
+        Shown {
+            rail: Some(rail),
+            panel: None,
+        }
+    } else {
+        let frame = match p.side {
+            Side::Left => egui::Panel::left(p.egui_id),
+            Side::Right => egui::Panel::right(p.egui_id),
+        };
+        let shown = frame
+            .resizable(true)
+            .default_size(p.default_width)
+            .frame(egui::Frame::new().fill(t.panel).inner_margin((p.margin)()))
+            .show(ui, |ui| {
+                rails::panel_body(ui, |ui| (p.content)(ui, cx));
+            });
+        Shown {
+            rail: None,
+            panel: Some(shown.response.rect),
+        }
+    };
+    (p.shown)(cx.app, shown);
+}
+
+fn no_shown(_: &mut FlatCraftApp, _: Shown) {}
+
+/// No right margin: the inspector keeps the panel's padding itself, and
+/// its scroll bar sits in it.
+fn settings_margin() -> egui::Margin {
+    egui::Margin {
+        right: 0,
+        ..metrics::panel_margin()
+    }
+}
+
+/// A rail with nothing to say, for a panel drawn without a document.
+fn empty() -> Summary {
+    Summary {
+        parts: Vec::new(),
+        dot: None,
+        filter: None,
+    }
+}
+
+fn objects_summary(cx: &FrameCx<'_>) -> Summary {
+    let Some(snap) = cx.snap else { return empty() };
+    let filter = super::objects::filter_text(&cx.app.ui.prepare, snap);
+    rails::objects_summary_filtered(snap, filter)
+}
+
+fn settings_summary(cx: &FrameCx<'_>) -> Summary {
+    let Some(snap) = cx.snap else { return empty() };
+    rails::settings_summary(snap, rails::job_dot(snap, Some(&cx.app.ui.cut)))
+}
+
+fn cut_summary(cx: &FrameCx<'_>) -> Summary {
+    let Some(snap) = cx.snap else { return empty() };
+    let dot = rails::job_dot(snap, Some(&cx.app.ui.cut));
+    rails::cut_summary(&super::cut::send_label(snap), dot)
+}
+
+fn machines_summary(cx: &FrameCx<'_>) -> Summary {
+    rails::machines_summary(cx.app.indicator_counts())
+}
+
+fn objects_content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
+    let Some(snap) = cx.snap else { return };
+    let t = cx.app.tokens;
+    super::objects::show(ui, &mut cx.app.ui.prepare, snap, &t, cx.actions);
+}
+
+fn settings_content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
+    let Some(snap) = cx.snap else { return };
+    let t = cx.app.tokens;
+    let app = &mut *cx.app;
+    let dot = rails::job_dot(snap, Some(&app.ui.cut));
+    super::inspector::show(
+        ui,
+        &mut app.ui.prepare,
+        snap,
+        dot,
+        &t,
+        &mut app.ui.show_debug,
+        cx.actions,
+    );
+}
+
+fn cut_content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
+    let Some(snap) = cx.snap else { return };
+    super::cut::cut_panel(ui, cx.app, snap, cx.actions);
+}
+
+fn machines_content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
+    super::machines_panel::content(ui, cx.app);
+}

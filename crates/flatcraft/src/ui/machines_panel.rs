@@ -1163,91 +1163,71 @@ fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, ou
 
 /// Draws the panel (or its rail) docked on the right of `ui`'s remaining
 /// room and keeps what was asked in `MachinesPanel::asked` for
-/// [`FlatCraftApp::machines_panel`] to do after the frame's drawing. Cut
-/// and Prepare call it right after their right panel (or its rail), so
-/// it sits left of it; Home calls it first, so it sits at the window's
-/// right edge. Never call it while holding the session lock.
+/// [`FlatCraftApp::machines_panel`] to do after the frame's drawing. Home
+/// calls it first, so it sits at the window's right edge; Cut and Prepare
+/// draw it through [`super::panel::show`] right after their right panel.
+/// Never call it while holding the session lock.
 pub(crate) fn dock(ui: &mut Ui, app: &mut FlatCraftApp) {
+    let mut actions = Vec::new();
+    let mut cx = super::panel::FrameCx {
+        app,
+        snap: None,
+        modal: false,
+        actions: &mut actions,
+    };
+    super::panel::show(ui, &mut cx, super::rails::SidePanel::Machines);
+}
+
+/// The content of the open panel: its header with the fold button, the
+/// machine cards in a scroll area and the footer row. Never call it while
+/// holding the session lock.
+pub(crate) fn content(ui: &mut Ui, app: &mut FlatCraftApp) {
     let t = app.tokens;
-    if !app.machines_open() {
-        app.ui.machines.rect = None;
-        // The next opening looks at the files again.
-        app.ui.machines.exists.clear();
-        let summary = super::rails::machines_summary(app.indicator_counts());
-        let (clicked, rail) = super::rails::show_rail_at(
-            ui,
-            super::rails::SidePanel::Machines,
-            super::rails::Side::Right,
-            &t,
-            &summary,
-        );
-        app.ui.machines.rail = Some(rail);
-        if clicked {
-            app.set_machines_open(true);
-        }
-        return;
-    }
-    app.ui.machines.rail = None;
     // "All jobs (n)" counts the rows as they are now, also in the frame
     // the panel opened.
     app.pump_jobs_list();
     let jobs = app.ui.machines.jobs.clone();
     let cards = cards(app, &jobs);
     let count = app.ui.jobs.count();
-    let mut fold = false;
     let mut out = Vec::new();
     let panel = &mut app.ui.machines;
-    let shown = egui::Panel::right("flatcraft-machines-panel")
-        .resizable(true)
-        .default_size(metrics::MACHINES_PANEL_W)
-        .frame(
-            egui::Frame::new()
-                .fill(t.panel)
-                .inner_margin(metrics::panel_margin()),
-        )
+    let fold = super::rails::header(
+        ui,
+        super::rails::SidePanel::Machines,
+        super::rails::Side::Right,
+        TITLE,
+    );
+    ui.add_space(metrics::SPACE_8);
+    // The footer row in its own rect at the foot of the panel's room, so
+    // it never reaches past the bottom padding; the cards scroll above it.
+    let room = ui.max_rect();
+    let foot = egui::Rect::from_x_y_ranges(
+        room.x_range(),
+        (room.bottom() - metrics::ROW)..=room.bottom(),
+    );
+    let body = (foot.top() - metrics::SPACE_8 - ui.cursor().top()).max(0.0);
+    egui::ScrollArea::vertical()
+        .max_height(body)
+        .auto_shrink([false, true])
         .show(ui, |ui| {
-            super::rails::panel_body(ui, |ui| {
-                fold = super::rails::header(
-                    ui,
-                    super::rails::SidePanel::Machines,
-                    super::rails::Side::Right,
-                    TITLE,
-                );
-                ui.add_space(metrics::SPACE_8);
-                // The footer row in its own rect at the foot of the panel's
-                // room, so it never reaches past the bottom padding; the
-                // cards scroll above it.
-                let room = ui.max_rect();
-                let foot = egui::Rect::from_x_y_ranges(
-                    room.x_range(),
-                    (room.bottom() - metrics::ROW)..=room.bottom(),
-                );
-                let body = (foot.top() - metrics::SPACE_8 - ui.cursor().top()).max(0.0);
-                egui::ScrollArea::vertical()
-                    .max_height(body)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
-                        for c in &cards {
-                            ui.push_id(&c.id.0, |ui| machine_card(ui, &t, panel, c, &mut out));
-                        }
-                    });
-                let mut footer = ui.new_child(
-                    egui::UiBuilder::new()
-                        .id_salt("flatcraft-machines-footer")
-                        .max_rect(foot)
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                );
-                if button(&mut footer, &all_jobs(count), ALL_JOBS_HINT, None) {
-                    out.push(Do::AllJobs);
-                }
-                if button(&mut footer, MANAGE, MANAGE_HINT, None) {
-                    out.push(Do::Manage);
-                }
-                ui.advance_cursor_after_rect(foot);
-            });
+            ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
+            for c in &cards {
+                ui.push_id(&c.id.0, |ui| machine_card(ui, &t, panel, c, &mut out));
+            }
         });
-    panel.rect = Some(shown.response.rect);
+    let mut footer = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("flatcraft-machines-footer")
+            .max_rect(foot)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    if button(&mut footer, &all_jobs(count), ALL_JOBS_HINT, None) {
+        out.push(Do::AllJobs);
+    }
+    if button(&mut footer, MANAGE, MANAGE_HINT, None) {
+        out.push(Do::Manage);
+    }
+    ui.advance_cursor_after_rect(foot);
     panel.asked.extend(out);
     // Forget the thumbnails of jobs no longer shown.
     let shown_ids: HashSet<JobId> = cards
@@ -1257,6 +1237,18 @@ pub(crate) fn dock(ui: &mut Ui, app: &mut FlatCraftApp) {
     panel.thumbs.retain(|id, _| shown_ids.contains(id));
     if fold {
         app.set_machines_open(false);
+    }
+}
+
+/// After the panel or its rail is drawn: where it is, for the toasts and
+/// the app bar. While it is a rail the next opening looks at the files
+/// again.
+pub(crate) fn shown(app: &mut FlatCraftApp, shown: super::panel::Shown) {
+    let panel = &mut app.ui.machines;
+    panel.rect = shown.panel;
+    panel.rail = shown.rail;
+    if shown.panel.is_none() {
+        panel.exists.clear();
     }
 }
 

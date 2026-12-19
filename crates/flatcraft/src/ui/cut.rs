@@ -1122,30 +1122,16 @@ pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
     take_pending_selected(app, snap, actions);
     let t = app.tokens;
     super::theme::cut_selection(ui.visuals_mut());
-    if app.ui.prepare.panels.collapsed(SidePanel::Cut) {
-        let dot = rails::job_dot(snap, Some(&app.ui.cut));
-        let summary = rails::cut_summary(&send_label(snap), dot);
-        if rails::show_rail(ui, SidePanel::Cut, Side::Right, &t, &summary) {
-            app.ui.prepare.panels.set_collapsed(SidePanel::Cut, false);
-        }
-    } else {
-        egui::Panel::right("flatcraft-cut-panel")
-            .resizable(true)
-            .default_size(metrics::RIGHT_PANEL_W)
-            .frame(
-                egui::Frame::new()
-                    .fill(t.panel)
-                    .inner_margin(super::metrics::panel_margin()),
-            )
-            .show(ui, |ui| {
-                rails::panel_body(ui, |ui| {
-                    cut_panel(ui, app, snap, actions);
-                });
-            });
-    }
+    let mut cx = super::panel::FrameCx {
+        app: &mut *app,
+        snap: Some(snap),
+        modal: false,
+        actions: &mut *actions,
+    };
+    super::panel::show(ui, &mut cx, SidePanel::Cut);
     // Left of the Cut panel or its rail, the whole height under the
     // ribbon.
-    super::machines_panel::dock(ui, app);
+    super::panel::show(ui, &mut cx, SidePanel::Machines);
     // Always there, so the canvas never jumps when a plan lands.
     playback_bar(ui, &mut app.ui.cut, snap, &t);
     egui::CentralPanel::default()
@@ -1791,7 +1777,12 @@ pub const SIMULATION_CARD: &str = "Plays the cut with a model of the real knife.
 /// folded Details in a scroll area, and the Send button with its reason
 /// at the bottom. The Send block is laid out first, from the bottom, so
 /// nothing that comes and goes above it moves it.
-fn cut_panel(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
+pub(crate) fn cut_panel(
+    ui: &mut Ui,
+    app: &mut FlatCraftApp,
+    snap: &Snapshot,
+    actions: &mut Vec<Action>,
+) {
     blocks::panel_spacing(ui);
     let st = &app.ui.cut;
     let planning = st.planning() && st.plan.is_none();

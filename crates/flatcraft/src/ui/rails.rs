@@ -66,36 +66,18 @@ impl SidePanel {
 
     /// The name of the panel in the words of the tooltips.
     pub fn title(self) -> &'static str {
-        match self {
-            SidePanel::Objects => "Objects",
-            SidePanel::Settings => "Cut and Job",
-            SidePanel::Cut => "Cut",
-            SidePanel::Machines => "Machines",
-        }
+        super::panel::panel(self).title
     }
 
     fn what(self) -> &'static str {
-        match self {
-            SidePanel::Objects => "the list of everything on the mat and the project's notes",
-            SidePanel::Settings => {
-                "what is cut and how: cut mode, plotter, mat, material, speed and force"
-            }
-            SidePanel::Cut => "the hints for this cut, its details and the Send button",
-            SidePanel::Machines => {
-                "what each machine is doing, its jobs and the way to manage your machines"
-            }
-        }
+        super::panel::panel(self).what
     }
 }
 
 /// Whether the window is too narrow for the panel, so it collapses on its
 /// own.
 pub fn auto_collapsed(kind: SidePanel, window_w: f32) -> bool {
-    match kind {
-        SidePanel::Machines => window_w < MACHINES_BELOW,
-        SidePanel::Objects => window_w < LEFT_BELOW,
-        SidePanel::Settings | SidePanel::Cut => window_w < RIGHT_BELOW,
-    }
+    window_w < super::panel::panel(kind).auto_below
 }
 
 /// The collapse state of the four panels: what the person chose, and the
@@ -666,12 +648,7 @@ pub fn show_rail_at(
     t: &Tokens,
     summary: &Summary,
 ) -> (bool, Rect) {
-    let id = match kind {
-        SidePanel::Objects => "flatcraft-objects-rail",
-        SidePanel::Settings => "flatcraft-settings-rail",
-        SidePanel::Cut => "flatcraft-cut-panel-rail",
-        SidePanel::Machines => "flatcraft-machines-rail",
-    };
+    let id = super::panel::panel(kind).rail_id;
     let panel = match side {
         Side::Left => egui::Panel::left(id),
         Side::Right => egui::Panel::right(id),

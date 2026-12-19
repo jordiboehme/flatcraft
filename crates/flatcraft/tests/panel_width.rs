@@ -344,5 +344,6 @@ fn every_resizable_side_panel_holds_its_content_to_its_width() {
             );
         }
     }
-    assert_eq!(found, 4, "Objects, Cut and Job, Cut, Machines");
+    // `panel::show` draws all four (Objects, Cut and Job, Cut, Machines).
+    assert_eq!(found, 1, "one resizable side panel: panel::show");
 }
