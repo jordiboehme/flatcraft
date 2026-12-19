@@ -1766,7 +1766,11 @@ fn a_failed_apply_keeps_the_waiting_job() {
         }],
     );
     h.run_plan();
-    assert_eq!(error_toasts(&h).len(), 1, "{:?}", app(&h).ui.toasts);
+    let errors = error_toasts(&h);
+    assert_eq!(errors.len(), 1, "{:?}", app(&h).ui.toasts);
+    // The refusal of steps.apply, not the guard of a stale click.
+    assert_ne!(errors[0], recall::CHANGED_WHY);
+    assert!(errors[0].contains("99"), "{errors:?}");
     assert!(waiting(&s), "the old job still waits");
     assert_eq!(open_job(&h), old, "its check stays open");
     assert_eq!(jobs(&s).len(), count, "no new job");
@@ -2055,4 +2059,42 @@ fn use_those_ignores_a_click_in_the_first_moment() {
     assert_eq!(open_job(&h), old, "the same check");
     assert!(waiting(&s));
     assert_eq!(step_force(&s), 18, "nothing put back");
+}
+
+#[test]
+fn a_refused_send_keeps_the_waiting_job() {
+    // Iron-on vinyl is cut from the back: the send waits for the mirror
+    // answer, so it is refused after the values went on.
+    let (_dir, s, mut h, _clock) = recall_check();
+    let old = open_job(&h);
+    let doc_id = s.lock().unwrap().doc().id();
+    let count = jobs(&s).len();
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(
+        &ctx,
+        vec![flatcraft::ui::Action::UseLastGood {
+            job: Some(old),
+            doc_id,
+            params: json!({ "steps": [{ "id": 1, "material_id": "heat-transfer-vinyl" }] }),
+        }],
+    );
+    h.run_plan();
+    let errors = error_toasts(&h);
+    assert_eq!(
+        errors,
+        [flatcraft_engine::mirror::CHOOSE_FIRST.to_string()],
+        "{:?}",
+        app(&h).ui.toasts
+    );
+    assert!(waiting(&s), "the old job still waits");
+    assert_eq!(open_job(&h), old, "its check stays open");
+    assert_eq!(jobs(&s).len(), count, "no new job");
+    let material = |s: &SharedSession| {
+        s.lock().unwrap().doc().document.job.steps[0]
+            .material_id
+            .clone()
+    };
+    assert_eq!(material(&s), "heat-transfer-vinyl", "the values stay");
+    run(&s, "edit.undo", json!({}));
+    assert_eq!(material(&s), CARD, "one Undo away");
 }
