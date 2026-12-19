@@ -204,6 +204,12 @@ const fn vinyl_2(mut s: Spec) -> Spec {
     s
 }
 
+/// The job goes on vinyl piece 3.
+const fn vinyl_3(mut s: Spec) -> Spec {
+    s.sheet = Sheet::Vinyl(3);
+    s
+}
+
 /// The job goes on A4 paper sheet 2.
 const fn paper_2(mut s: Spec) -> Spec {
     s.sheet = Sheet::Paper(2);
@@ -404,6 +410,14 @@ pub const JOBS: &[Spec] = &[
         "Corners of host compensation at speed 2.",
         T9_WATCH,
     )))),
+    vinyl_3(with_fc0(fixed_tool(spec(
+        "t10-offsets",
+        "T10 offsets",
+        "six 15 mm tiles with host compensation, blade offset 0.15 to 0.40 mm, all at !10",
+        B,
+        "One tile with the sharpest corners and no hook: that offset fits the blade.",
+        "Corners: too small an offset rounds them, too large one makes small loops or hooks.",
+    )))),
     spec(
         "t6-r2-s10",
         "T6",
@@ -527,6 +541,8 @@ pub struct BenchJob {
     pub model_s: f64,
     /// The same if only the header speed counts and every later `!` is ignored.
     pub model_first_only_s: f64,
+    /// Extra lines for `print` and `send`, such as the tile map of `t10-offsets`.
+    pub notes: Vec<String>,
     /// The FC value of the header.
     pub fc: u8,
 }
@@ -763,18 +779,19 @@ pub const T9_ROWS: [f64; 3] = [15.0, 45.0, 75.0];
 /// FlatCraft's default blade offset (`AGENTS.md`).
 pub const HOST_OFFSET_MM: f64 = 0.25;
 
-/// Two 20 mm squares through FlatCraft's own knife stage
-/// (`flatcraft_path::plan` with host compensation): blade offset 0.25 mm,
-/// pivot threshold 0 (an arc at every corner), overcut 0.5 mm, rounded to
-/// the Cameo 2 units by the knife stage itself. With `slow_arcs` each
-/// corner arc gets `!2` right before it and `!10` right after it.
-///
-/// The squares are planned once in the first row and moved down by whole
-/// millimetres to the row `y0`, so all three T9 jobs cut the same path in
-/// the same order (the planner's order depends on where the head starts).
-fn host_squares(y0: f64, slow_arcs: bool) -> Option<Vec<Cmd>> {
-    let dy = y0 - T9_ROWS[0];
-    let y0 = T9_ROWS[0];
+/// Squares `(x, y, side)` through FlatCraft's own knife stage
+/// (`flatcraft_path::plan` with host compensation): blade offset
+/// `offset_mm`, pivot threshold 0 (an arc at every corner), overcut 0.5 mm,
+/// rounded to the Cameo 2 units by the knife stage itself. The result is
+/// moved by `shift` mm (whole mm, so the rounding stays the same). With
+/// `slow_arcs` each corner arc gets `!2` right before it and `!10` right
+/// after it.
+fn host_squares(
+    squares: &[(f64, f64, f64)],
+    offset_mm: f64,
+    shift: Mm,
+    slow_arcs: bool,
+) -> Option<Vec<Cmd>> {
     use flatcraft_core::device_grid::DeviceGrid;
     use flatcraft_core::document::ObjectId;
     use flatcraft_path::{
@@ -782,15 +799,15 @@ fn host_squares(y0: f64, slow_arcs: bool) -> Option<Vec<Cmd>> {
     };
     use kurbo::{BezPath, Point, Rect, Size};
 
-    let placed: Vec<PlacedPath> = T9_X
+    let placed: Vec<PlacedPath> = squares
         .iter()
         .enumerate()
-        .map(|(i, x)| {
+        .map(|(i, &(x, y, side))| {
             let mut p = BezPath::new();
-            p.move_to((*x, y0));
-            p.line_to((x + 20.0, y0));
-            p.line_to((x + 20.0, y0 + 20.0));
-            p.line_to((*x, y0 + 20.0));
+            p.move_to((x, y));
+            p.line_to((x + side, y));
+            p.line_to((x + side, y + side));
+            p.line_to((x, y + side));
             p.close_path();
             PlacedPath {
                 path: p,
@@ -807,7 +824,7 @@ fn host_squares(y0: f64, slow_arcs: bool) -> Option<Vec<Cmd>> {
         PipelineSettings::with_defaults(Rect::new(MIN_MM, MIN_MM, MAX_MM, MAX_MM), Point::ZERO);
     s.compensation = Compensation::Host(HostSettings {
         device_grid: Some(grid),
-        ..HostSettings::new(HOST_OFFSET_MM, 0.0)
+        ..HostSettings::new(offset_mm, 0.0)
     });
     s.corner_mode = CornerMode::Arc;
     s.overcut_mm = 0.5;
@@ -819,7 +836,11 @@ fn host_squares(y0: f64, slow_arcs: bool) -> Option<Vec<Cmd>> {
     };
     for t in &plan.toolpaths {
         for run in t.runs() {
-            let pts: Vec<Mm> = run.points.iter().map(|p| (p.x, p.y + dy)).collect();
+            let pts: Vec<Mm> = run
+                .points
+                .iter()
+                .map(|p| (p.x + shift.0, p.y + shift.1))
+                .collect();
             out.push(Cmd::Move(*pts.first()?));
             let mut pending: Vec<Mm> = Vec::new();
             let mut i = 1;
@@ -848,6 +869,76 @@ fn host_squares(y0: f64, slow_arcs: bool) -> Option<Vec<Cmd>> {
         }
     }
     Some(out)
+}
+
+/// The two T9 squares, planned once in the first row and moved down by
+/// whole millimetres to the row `y0`, so all three T9 jobs cut the same
+/// path in the same order (the planner's order depends on where the head
+/// starts).
+fn t9_squares(y0: f64, slow_arcs: bool) -> Option<Vec<Cmd>> {
+    let squares: Vec<_> = T9_X.iter().map(|x| (*x, T9_ROWS[0], 20.0)).collect();
+    host_squares(&squares, HOST_OFFSET_MM, (0.0, y0 - T9_ROWS[0]), slow_arcs)
+}
+
+/// Vinyl piece 3: the offset calibration of `t10-offsets`.
+pub const T10_OFFSETS: [f64; 6] = [0.15, 0.20, 0.25, 0.30, 0.35, 0.40];
+pub const T10_SIDE: f64 = 15.0;
+const T10_X: [f64; 3] = [15.0, 37.0, 59.0];
+const T10_Y: [f64; 2] = [15.0, 37.0];
+
+/// One tile of `t10-offsets`: its place in the map and on the vinyl.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tile {
+    pub row: usize,
+    pub col: usize,
+    pub offset_mm: f64,
+    /// The top-left corner of the tile (mm on the mat).
+    pub x: f64,
+    pub y: f64,
+}
+
+/// The tiles in offset order: 2 rows of 3, left to right, top to bottom.
+pub fn t10_tiles() -> Vec<Tile> {
+    T10_OFFSETS
+        .iter()
+        .enumerate()
+        .map(|(i, &offset_mm)| Tile {
+            row: i / 3 + 1,
+            col: i % 3 + 1,
+            offset_mm,
+            x: T10_X[i % 3],
+            y: T10_Y[i / 3],
+        })
+        .collect()
+}
+
+/// Each tile planned on its own with its own offset, in map order. Every
+/// tile is planned in the place of the first one and moved by whole mm to
+/// its own place, so all six start at the same corner and run the same way
+/// (the planner's start point depends on where the head starts).
+fn t10_body() -> Option<Vec<Cmd>> {
+    let mut out = Vec::new();
+    let first = (T10_X[0], T10_Y[0], T10_SIDE);
+    for t in t10_tiles() {
+        let shift = (t.x - first.0, t.y - first.1);
+        out.extend(host_squares(&[first], t.offset_mm, shift, false)?);
+    }
+    Some(out)
+}
+
+/// The lines `print` shows for a job: the tile map of `t10-offsets`.
+fn notes(name: &str) -> Vec<String> {
+    if name != "t10-offsets" {
+        return vec![];
+    }
+    let mut out = vec!["Tile map (no numbers are cut, so keep this map):".to_string()];
+    out.extend(t10_tiles().iter().map(|t| {
+        format!(
+            "  row {}, column {} (top-left corner x {}, y {} mm): offset {:.2} mm",
+            t.row, t.col, t.x, t.y, t.offset_mm
+        )
+    }));
+    out
 }
 
 /// The grid of `t6-dense`: 10 columns and 5 rows of circles r 2 mm, 8 mm apart.
@@ -1031,7 +1122,7 @@ fn plan(name: &str) -> Option<Plan> {
     };
     let half = (LINE_X0 + LINE_X1) / 2.0;
     let t9 = |speed: u8, y0: f64, slow_arcs: bool| {
-        host_squares(y0, slow_arcs).map(|body| Plan {
+        t9_squares(y0, slow_arcs).map(|body| Plan {
             speed,
             force: None,
             body,
@@ -1146,6 +1237,18 @@ fn plan(name: &str) -> Option<Plan> {
         "t9-host-a" => t9(10, T9_ROWS[0], false)?,
         "t9-host-b" => t9(10, T9_ROWS[1], true)?,
         "t9-host-ref" => t9(2, T9_ROWS[2], false)?,
+        // Vinyl piece 3: the blade offset calibration.
+        "t10-offsets" => Plan {
+            speed: 10,
+            force: None,
+            body: t10_body()?,
+            area: area(
+                T10_X[0] - 2.0,
+                T10_X[2] + T10_SIDE + 2.0,
+                T10_Y[0] - 2.0,
+                T10_Y[1] + T10_SIDE + 2.0,
+            ),
+        },
         "t8" => t8(5, 20, T8_Y[0]),
         "t8-ctrl" => t8(20, 5, T8_Y[1]),
         _ => return None,
@@ -1234,6 +1337,7 @@ pub fn build(name: &str, opts: &Options) -> Result<BenchJob, String> {
         model_s: model_seconds(plan.speed, &plan.body, true),
         model_first_only_s: model_seconds(plan.speed, &plan.body, false),
         fc: header.fc,
+        notes: notes(name),
     })
 }
 

@@ -159,6 +159,9 @@ fn describe(job: &BenchJob) {
         bench::INTAKE_BPS
     );
     println!("Watch:     {}", s.watch);
+    for note in &job.notes {
+        println!("{note}");
+    }
 }
 
 fn print_job(job: &BenchJob) {

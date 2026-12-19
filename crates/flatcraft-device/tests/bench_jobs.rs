@@ -6,7 +6,7 @@ mod bench;
 
 use bench::{
     Area, BIG_PASSES, BIG_QUARTERS, BIG_R, BIG_TOL, Cmd, HOST_OFFSET_MM, Header, JOBS, Options,
-    Sheet, T9_ROWS, T9_X, Tool, big_circle_points, build, emit,
+    Sheet, T9_ROWS, T9_X, T10_OFFSETS, T10_SIDE, Tool, big_circle_points, build, emit, t10_tiles,
 };
 use flatcraft_device::gpgl::check_safe;
 
@@ -617,7 +617,9 @@ fn every_job_lies_on_its_paper_or_vinyl() {
                 spec.name
             );
         }
-        let vinyl = ["t5", "t8", "t9"].iter().any(|p| spec.name.starts_with(p));
+        let vinyl = ["t5", "t8", "t9", "t10"]
+            .iter()
+            .any(|p| spec.name.starts_with(p));
         assert_eq!(
             matches!(spec.sheet, Sheet::Vinyl(_)),
             vinyl,
@@ -718,4 +720,44 @@ fn t9_host_squares_come_from_flatcraft_s_own_knife_stage() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn t10_offset_tiles_each_have_their_own_offset() {
+    let job = build("t10-offsets", &default()).unwrap();
+    let c = commands(&job.bytes);
+    assert_eq!(c[2], "FC0");
+    assert_eq!(job.spec.sheet, Sheet::Vinyl(3));
+    assert_eq!(
+        c.iter().filter(|c| c.starts_with('!')).collect::<Vec<_>>(),
+        ["!10"]
+    );
+    assert_eq!(c.iter().filter(|c| c.starts_with('M')).count(), 6);
+    assert_eq!(T10_OFFSETS, [0.15, 0.20, 0.25, 0.30, 0.35, 0.40]);
+    // The map: 2 rows of 3, left to right, top to bottom, in offset order,
+    // at least 5 mm apart.
+    let tiles = t10_tiles();
+    assert_eq!(tiles.len(), 6);
+    for (i, t) in tiles.iter().enumerate() {
+        assert_eq!((t.row, t.col), (i / 3 + 1, i % 3 + 1));
+        assert_eq!(t.offset_mm, T10_OFFSETS[i]);
+    }
+    for w in tiles.windows(2) {
+        if w[0].row == w[1].row {
+            assert!(w[1].x - (w[0].x + T10_SIDE) >= 5.0);
+        }
+    }
+    assert!(tiles[3].y - (tiles[0].y + T10_SIDE) >= 5.0);
+    // Each tile ends its overcut 0.5 mm past its start corner along the
+    // first edge, with the axis its own offset beyond it.
+    let (p, _) = motion(&job.bytes);
+    let units = |mm: f64| (mm * 20.0).round() as i64;
+    for t in &tiles {
+        let end = (units(t.y + 0.5 + t.offset_mm), units(t.x));
+        assert!(p.contains(&end), "tile {t:?}: no overcut end {end:?}");
+    }
+    // The map is in the print notes.
+    assert_eq!(job.notes.len(), 7);
+    assert!(job.notes[1].contains("row 1, column 1") && job.notes[1].contains("0.15 mm"));
+    assert!(job.notes[6].contains("row 2, column 3") && job.notes[6].contains("0.40 mm"));
 }
