@@ -681,7 +681,7 @@ fn a_rating_note_never_sits_over_a_dialog() {
 }
 
 /// The rating note asks its question, and its four buttons sit in one row
-/// under the text at the note's full inner width: More... never wraps
+/// under the text, in its column like every toast button: More... never wraps
 /// alone.
 #[test]
 fn the_rating_note_asks_and_keeps_its_buttons_in_one_row() {

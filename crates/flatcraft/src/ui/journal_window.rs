@@ -148,7 +148,7 @@ pub const PUT_BACK_CARD: &str =
     "Brings the picked jobs back into the journal and the jobs list, with their ratings.";
 /// Why the detail area's actions are dimmed for a removed job (Task 11).
 pub const REMOVED_WHY: &str = "This job is removed. Put it back first.";
-/// What the table says when the Removed toggle is on and no job is
+/// What the table says when the Show removed toggle is on and no job is
 /// removed.
 pub const NO_REMOVED: &str =
     "Nothing removed. A job you remove waits here, so you can put it back.";
@@ -428,7 +428,7 @@ struct Filters {
     rating: Option<RatingKind>,
     kind: Option<Kind>,
     sort: Sort,
-    /// The Removed toggle: list the removed jobs in place of the others.
+    /// The Show removed toggle: list the removed jobs in place of the others.
     removed: bool,
     /// The Recipes toggle: list only the recipes.
     recipes: bool,
@@ -478,7 +478,7 @@ impl Filters {
 
 // ---------------------------------------------------------------- state
 
-/// The entries the table lists from: the removed ones while the Removed
+/// The entries the table lists from: the removed ones while the Show removed
 /// toggle is on, else the others.
 fn listed(log: &CutLog, removed: bool) -> &[CutEntry] {
     if removed {
@@ -803,7 +803,7 @@ impl JournalWindow {
             && self.built.as_ref().is_some_and(|b| b.2.removed != removed);
         let new_read = toggled || !self.built.as_ref().is_some_and(same);
         if new_read {
-            // Only the Removed toggle changed: the picked machine and
+            // Only the Show removed toggle changed: the picked machine and
             // material stay, also when no job of the other list has them.
             self.values(listed(&log, removed), developer, toggled);
         }
@@ -1694,8 +1694,9 @@ fn notes_ui(
         ui.horizontal_top(|ui| {
             // The note wraps in what is left beside its trash button,
             // which stands at the right.
-            let text_w = (ui.available_width() - metrics::CONTROL - ui.spacing().item_spacing.x)
-                .max(metrics::LABEL_MIN);
+            let text_w =
+                (ui.available_width() - metrics::ICON_BUTTON - ui.spacing().item_spacing.x)
+                    .max(metrics::LABEL_MIN);
             ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(text_w);
                 let line = note_line_in(n, tz);
@@ -1707,7 +1708,7 @@ fn notes_ui(
                     super::small_icon_button(
                         ui,
                         super::icons::Icon::Delete,
-                        super::IconLook::Flat,
+                        super::IconLook::Boxed,
                         REMOVE_NOTE,
                         REMOVE_NOTE_CARD,
                         gone,

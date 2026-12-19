@@ -656,7 +656,7 @@ fn card(
                     ui.add(egui::Label::new(job));
                 }
                 match &toast.action {
-                    // The one-tap row goes under the text, at full width.
+                    // The one-tap row goes under the text, below.
                     Some(ToastAction::Rate { step: Some(_), .. }) => {}
                     Some(ToastAction::ChangeRating { entry }) => {
                         let label = super::outcome::CHANGE_TAP;

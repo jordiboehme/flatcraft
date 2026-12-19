@@ -4996,8 +4996,9 @@ pub fn icon_toggle(
     icon_button_sized(ui, icon, ICON_SIZE, look, name, card, None, Some(on))
 }
 
-/// [`icon_button`] with a [`metrics::ICON_SMALL`] icon, for an action
-/// that sits beside a line of text (a note's trash button).
+/// [`icon_button`] with a [`metrics::ICON_SMALL`] icon in a square of
+/// [`metrics::ICON_BUTTON`], for an action that sits beside a line of
+/// text (a note's trash button).
 pub fn small_icon_button(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -5035,7 +5036,17 @@ fn icon_button_sized(
     if let Some(on) = on {
         button = button.selected(on);
     }
-    let r = ui.add_enabled(why.is_none(), button);
+    let r = if size == ICON_SIZE {
+        ui.add_enabled(why.is_none(), button)
+    } else {
+        // A small icon in a square of the compact icon button.
+        ui.scope(|ui| {
+            ui.spacing_mut().button_padding =
+                egui::Vec2::splat((metrics::ICON_BUTTON - size) / 2.0);
+            ui.add_enabled(why.is_none(), button)
+        })
+        .inner
+    };
     if let Some(on) = on {
         r.widget_info(|| {
             egui::WidgetInfo::selected(egui::accesskit::Role::Button, why.is_none(), on, name)

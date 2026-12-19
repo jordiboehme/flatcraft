@@ -3996,6 +3996,7 @@ fn a_picked_row_keeps_its_text_readable() {
         let (s, mut h, _log) = journal_of(&dir, list, vec![]);
         s.lock().unwrap().update_prefs(|p| p.theme = theme).unwrap();
         h.run_plan();
+        assert_eq!(app(&h).tokens.is_dark(), theme == Theme::Dark, "{theme:?}");
         for (i, doc) in ["Red fox cards", "Owl", "Bee", "Fox", "Stoat"]
             .iter()
             .enumerate()
@@ -4167,6 +4168,33 @@ fn the_sort_mark_is_a_chevron() {
     );
 }
 
+/// The widest list date fits its cell whole: no "..." on any month.
+#[test]
+fn the_widest_list_date_fits_its_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = Vec::new();
+    for (i, m) in ["05", "03", "11", "09"].iter().enumerate() {
+        list.push(entry(
+            &format!("e{i}"),
+            "Fox",
+            &format!("2026-{m}-28T22:48:00Z"),
+        ));
+    }
+    let (_s, h, _log) = journal_of(&dir, list, vec![]);
+    let tz = jiff::tz::TimeZone::system();
+    for m in ["05", "03", "11", "09"] {
+        let text = jn::list_when(&format!("2026-{m}-28T22:48:00Z"), &tz);
+        let n = h.get_by_label(&text);
+        // A cut short label paints fewer characters than its text.
+        let painted = common::painted_texts(&h);
+        assert!(
+            painted.contains(&text),
+            "{text} is cut short: {:?}",
+            n.rect()
+        );
+    }
+}
+
 /// The list says when like the detail does, without the weekday.
 #[test]
 fn the_list_dates_read_like_the_detail() {
@@ -4218,6 +4246,7 @@ fn a_note_is_removed_with_a_trash_button() {
     pick_only(&mut h, "Fox");
     let name = jn::remove_note_name(1);
     let b = detail_button(&mut h, &name).rect();
+    assert_eq!(b.size(), egui::Vec2::splat(metrics::ICON_BUTTON), "{b:?}");
     let detail = app(&h).ui.journal.detail.unwrap();
     let line = detail_lines(&h, "the vinyl lifted");
     assert_eq!(line.len(), 1);
