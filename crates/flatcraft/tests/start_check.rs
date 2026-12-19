@@ -2508,15 +2508,27 @@ fn a_hidden_window_asks_from_its_logic_pass() {
         .collect(),
         ..Default::default()
     };
+    // Every repaint asked for, with its delay.
+    let delays = Arc::new(Mutex::new(Vec::new()));
+    let d2 = delays.clone();
+    h.ctx
+        .set_repaint_observer(move |info| d2.lock().unwrap().push(info.delay));
     let ctx = h.ctx.clone();
+    // What eframe does for a hidden window: `App::logic` only.
     let logic = |h: &mut AppHarness| -> Vec<ViewportCommand> {
-        let out = ctx.run_logic(&raw, |c| app_mut(h).pump_attention(c));
+        let out = ctx.run_logic(&raw, |c| {
+            eframe::App::logic(app_mut(h), c, &mut eframe::Frame::_new_kittest());
+        });
         out.viewport_commands
             .get(&egui::ViewportId::ROOT)
             .cloned()
             .unwrap_or_default()
     };
     assert_eq!(asks(&logic(&mut h)), 0, "the wait starts away");
+    assert!(
+        delays.lock().unwrap().contains(&attention::ATTENTION_AFTER),
+        "a pass at the 10-minute mark: {delays:?}"
+    );
     *clock.lock().unwrap() += attention::ATTENTION_AFTER;
     assert_eq!(asks(&logic(&mut h)), 1, "the 10 minutes are up");
     *clock.lock().unwrap() += Duration::from_secs(600);
