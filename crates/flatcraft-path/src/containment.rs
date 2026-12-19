@@ -283,8 +283,10 @@ pub fn adopt_regions(
     tree: &mut ContainmentTree,
     paths: &[Toolpath],
     regions: &Regions,
-    monotonic_feed: bool,
+    banded: Option<crate::feed::FeedDirection>,
 ) -> usize {
+    let monotonic_feed = banded.is_some();
+    let feed = banded.unwrap_or_default();
     let n_paths = paths.len();
     let mut freed_early = 0;
     for (object, rings) in regions {
@@ -340,7 +342,7 @@ pub fn adopt_regions(
             // last, then the longest last): each comes before the next, and
             // the paths inside come before the first one they may (see
             // below), so before every cut that closes the outline.
-            let band = |j: usize| crate::feed::band_of(&paths[j]);
+            let band = |j: usize| crate::feed::band_in(&paths[j], feed);
             let mut closing: Vec<usize> = (0..paths.len())
                 .filter(|&j| on_outline(j) || closes(j))
                 .collect();
@@ -375,9 +377,7 @@ pub fn adopt_regions(
             // With a monotonic feed a cut in a later band than the end is
             // made after everything inside anyway; chaining it would pull
             // it into an earlier band.
-            let later = |j: usize| {
-                monotonic_feed && end.is_some_and(|t| band(j) > crate::feed::band_of(&paths[t]))
-            };
+            let later = |j: usize| monotonic_feed && end.is_some_and(|t| band(j) > band(t));
             let (chain, rest): (Vec<usize>, Vec<usize>) = closing
                 .iter()
                 .partition(|&&j| holds(tree.parent[j], end) && !later(j));
@@ -1251,7 +1251,7 @@ mod tests {
         let mut tree = build(&design);
         assert_eq!(tree.parent[1], None, "no ring holds the counter");
         let regions = Regions::from([(ObjectId(1), vec![region, counter])]);
-        assert_eq!(adopt_regions(&mut tree, &design, &regions, false), 0);
+        assert_eq!(adopt_regions(&mut tree, &design, &regions, None), 0);
         // The front ring closes the outline too: the counter comes before
         // it, and it before the open path.
         assert_eq!(tree.parent[1], Some(2), "the counter comes first");
@@ -1287,11 +1287,19 @@ mod tests {
             sqo(2, 20.0, 200.0, 40.0, 220.0),
         ];
         let mut tree = build(&design);
-        assert_eq!(adopt_regions(&mut tree, &design, &regions, false), 0);
+        assert_eq!(adopt_regions(&mut tree, &design, &regions, None), 0);
         assert_eq!(tree.parent[1], Some(0), "on a mat: before the open path");
         assert_eq!(tree.parent[2], None, "a touching corner closes nothing");
         let mut tree = build(&design);
-        assert_eq!(adopt_regions(&mut tree, &design, &regions, true), 1);
+        assert_eq!(
+            adopt_regions(
+                &mut tree,
+                &design,
+                &regions,
+                Some(crate::feed::FeedDirection::Down)
+            ),
+            1
+        );
         assert_eq!(tree.parent[1], None, "never pulled into band 0");
     }
 

@@ -11,6 +11,10 @@
 //! earlier band: every child still comes before its parent. The minimum y
 //! would not give that.
 //!
+//! On a roll whose feed axis is mirrored the feed runs the other way
+//! ([`FeedDirection::Up`]): the bands count from the origin below the
+//! design, and "largest y" reads "farthest from the origin".
+//!
 //! The bound is for the ordered paths: the head goes back at most a band
 //! plus the tallest path. Overcut can add up to the overcut length (0.5 mm
 //! by default) on top, and passes repeat a path in place, so they add no
@@ -26,27 +30,83 @@ use crate::plan::Toolpath;
 /// The height of one feed band, in millimetres.
 pub const BAND_MM: f64 = 50.0;
 
-/// The feed band of `t`: floor of its largest y over [`BAND_MM`]. Paths
-/// above y = 0 (and any not finite) are in band 0.
-pub fn band_of(t: &Toolpath) -> usize {
-    let max_y = t
-        .points
-        .iter()
-        .map(|p| p.y)
-        .filter(|y| y.is_finite())
-        .fold(f64::NEG_INFINITY, f64::max);
-    if max_y.is_finite() && max_y > 0.0 {
-        (max_y / BAND_MM).floor() as usize
+/// Which way the feed runs over the design, for the bands.
+///
+/// `Down` (the usual case): the plotter starts at the top of the design
+/// and the feed moves on toward larger y, so the bands count from y = 0
+/// down. `Up`: the feed origin lies at `origin_y`, below the design (a
+/// roll whose feed axis is mirrored, hpgl.md section 2), and the feed
+/// moves on toward smaller y, so the bands count from `origin_y` up and
+/// the part of the design nearest the origin is cut first.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum FeedDirection {
+    #[default]
+    Down,
+    Up {
+        origin_y: f64,
+    },
+}
+
+impl FeedDirection {
+    /// How far along the feed `y` lies: its distance from where the
+    /// bands start.
+    pub fn depth(self, y: f64) -> f64 {
+        match self {
+            FeedDirection::Down => y,
+            FeedDirection::Up { origin_y } => origin_y - y,
+        }
+    }
+
+    /// The y that lies `depth` along the feed: the inverse of
+    /// [`FeedDirection::depth`].
+    pub fn y_at(self, depth: f64) -> f64 {
+        match self {
+            FeedDirection::Down => depth,
+            FeedDirection::Up { origin_y } => origin_y - depth,
+        }
+    }
+}
+
+/// The band of a feed `depth` ([`FeedDirection::depth`]): before the
+/// start of the bands (and not finite) is band 0.
+pub fn band_at(depth: f64) -> usize {
+    if depth.is_finite() && depth > 0.0 {
+        (depth / BAND_MM).floor() as usize
     } else {
         0
     }
 }
 
-/// The band of every path. A path never lies in a later band than a ring
-/// around it: a child that pokes a hair out of its parent's band (a
-/// tolerance, an overcut) moves to the parent's band instead of after it.
+/// The feed band of `t` with the feed down ([`band_in`]): floor of its
+/// largest y over [`BAND_MM`]. Paths above y = 0 (and any not finite) are
+/// in band 0.
+pub fn band_of(t: &Toolpath) -> usize {
+    band_in(t, FeedDirection::Down)
+}
+
+/// The feed band of `t` with the feed running `feed`: by its point
+/// farthest along the feed.
+pub fn band_in(t: &Toolpath, feed: FeedDirection) -> usize {
+    let far = t
+        .points
+        .iter()
+        .map(|p| feed.depth(p.y))
+        .filter(|d| d.is_finite())
+        .fold(f64::NEG_INFINITY, f64::max);
+    band_at(far)
+}
+
+/// The band of every path with the feed down ([`bands_in`]).
 pub fn bands(paths: &[Toolpath], tree: &ContainmentTree) -> Vec<usize> {
-    let mut band: Vec<usize> = paths.iter().map(band_of).collect();
+    bands_in(paths, tree, FeedDirection::Down)
+}
+
+/// The band of every path with the feed running `feed`. A path never
+/// lies in a later band than a ring around it: a child that pokes a hair
+/// out of its parent's band (a tolerance, an overcut) moves to the
+/// parent's band instead of after it.
+pub fn bands_in(paths: &[Toolpath], tree: &ContainmentTree, feed: FeedDirection) -> Vec<usize> {
+    let mut band: Vec<usize> = paths.iter().map(|t| band_in(t, feed)).collect();
     let own = band.clone();
     for u in 0..band.len() {
         let mut at = tree.parent.get(u).copied().flatten();
@@ -180,6 +240,71 @@ mod tests {
         assert_eq!(band_of(&ring(1, 0.0, 10.0, 5.0, 50.0)), 1);
         assert_eq!(band_of(&ring(1, 0.0, 10.0, 5.0, 120.0)), 2);
         assert_eq!(band_of(&ring(1, 0.0, -30.0, 5.0, -10.0)), 0);
+    }
+
+    #[test]
+    fn band_up_the_feed_uses_the_distance_from_the_origin() {
+        let up = FeedDirection::Up { origin_y: 400.0 };
+        // Its far end from the origin: 400 - 10 = 390.
+        assert_eq!(band_in(&ring(1, 0.0, 10.0, 5.0, 49.0), up), 7);
+        assert_eq!(band_in(&ring(1, 0.0, 351.0, 5.0, 390.0), up), 0);
+        assert_eq!(band_in(&ring(1, 0.0, 350.0, 5.0, 390.0), up), 1);
+        assert_eq!(band_in(&ring(1, 0.0, 410.0, 5.0, 420.0), up), 0);
+        let down = FeedDirection::Down;
+        for t in [
+            ring(1, 0.0, 10.0, 5.0, 120.0),
+            ring(2, 0.0, -30.0, 5.0, -10.0),
+        ] {
+            assert_eq!(band_in(&t, down), band_of(&t));
+        }
+    }
+
+    /// The largest drop of the head back toward an origin at `origin_y`
+    /// below the design: the mirror image of [`backtrack`].
+    fn backtrack_up(out: &[Toolpath], start: Point, origin_y: f64) -> f64 {
+        let flip = |p: Point| Point::new(p.x, origin_y - p.y);
+        let mirrored: Vec<Toolpath> = out
+            .iter()
+            .map(|t| {
+                let mut t = t.clone();
+                t.points = t.points.iter().map(|p| flip(*p)).collect();
+                t
+            })
+            .collect();
+        backtrack(&mirrored, flip(start))
+    }
+
+    #[test]
+    fn with_the_feed_up_the_bottom_is_cut_first_and_the_head_goes_one_way() {
+        let origin_y = 410.0;
+        for seed in [1, 7, 42] {
+            let paths = layout(seed);
+            let bound = BAND_MM + tallest(&paths);
+            let s = PipelineSettings {
+                feed: FeedDirection::Up { origin_y },
+                home: Point::new(300.0, origin_y),
+                ..settings(CutStrategy::Quality, true)
+            };
+            let out = run(paths.clone(), &s);
+            assert_eq!(out.len(), paths.len());
+            let up = backtrack_up(&out, s.home, origin_y);
+            assert!(up <= bound, "seed {seed}: {up} > {bound}");
+            // The first cut lies in the band nearest the origin.
+            let first = band_in(&out[0], s.feed);
+            assert!(
+                out.iter().all(|t| band_in(t, s.feed) >= first),
+                "seed {seed}"
+            );
+            // A feed down the sheet would go back far more.
+            let down = run(
+                paths,
+                &PipelineSettings {
+                    home: s.home,
+                    ..settings(CutStrategy::Quality, true)
+                },
+            );
+            assert!(backtrack_up(&down, s.home, origin_y) > bound, "seed {seed}");
+        }
     }
 
     /// Measures the head, not the band rule: over the whole head path

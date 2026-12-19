@@ -608,7 +608,7 @@ pub fn order_with_work(
         let (ordered, _) = order_group(paths, tree, start, s, &mut work);
         return (ordered, work);
     }
-    let band = crate::feed::bands(&paths, tree);
+    let band = crate::feed::bands_in(&paths, tree, s.feed);
     let mut distinct = band.clone();
     distinct.sort_unstable();
     distinct.dedup();

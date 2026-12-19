@@ -402,7 +402,9 @@ pub(crate) fn compute_with(
     };
     let job = job::build_planned_with(&input, units, tweak).map_err(|f| f.error)?;
     let plotter = &input.plotter;
-    let (media, _) = crate::commands::effective_media(plotter, &input.job)?;
+    // The medium the job was planned and emitted on: on a mirroring roll
+    // the job's roll, so the simulator rounds as the plotter does.
+    let media = &job.media;
     let plan_index: Vec<usize> = job::cut_mask(&job)
         .into_iter()
         .enumerate()

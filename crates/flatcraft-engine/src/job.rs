@@ -99,6 +99,11 @@ pub struct JobResult {
     /// How the job is cut mirrored (the input's
     /// [`JobInput::cut_mirror`]), `None` for the right way round.
     pub cut_mirror: Option<flatcraft_core::document::Mirror>,
+    /// The medium the job was planned and emitted on
+    /// ([`crate::roll::cut_media`]): on a roll of a plotter that mirrors,
+    /// the job's own roll; else the preset's medium. The simulator rounds
+    /// on its device grid.
+    pub media: flatcraft_device::Media,
 }
 
 /// The failure when a job planned only for the float simulation is sent.
@@ -352,6 +357,21 @@ fn compensation(
             )
         }),
         KnifeCompensation::Firmware { .. } | KnifeCompensation::None => Compensation::Tip,
+    }
+}
+
+/// Which way the feed bands of a job on `media` run: up from the device
+/// home on a roll whose feed axis is mirrored, else down from the top.
+fn feed_direction(
+    plotter: &PlotterProfile,
+    media: &flatcraft_device::Media,
+) -> flatcraft_path::feed::FeedDirection {
+    if media.is_roll() && plotter.axis.mirror_y {
+        flatcraft_path::feed::FeedDirection::Up {
+            origin_y: plotter.home_mm(media).y,
+        }
+    } else {
+        flatcraft_path::feed::FeedDirection::Down
     }
 }
 
@@ -792,6 +812,12 @@ pub struct JobInput {
     /// ([`report::cut_nowhere_issues`]), read from the whole document
     /// even for the input of one step, as every step counts.
     pub cut_nowhere: Vec<report::NowhereIssue>,
+    /// On a roll of a plotter that mirrors: the end of the whole
+    /// document's design ([`crate::roll::mirror_end`]), so the input of
+    /// one step, or of a one-off send, mirrors across the same roll as
+    /// the whole job. `None` elsewhere: the input's own objects give the
+    /// roll's length.
+    pub roll_end_mm: Option<f64>,
 }
 
 /// The cut geometry of a [`JobInput`]: a cached build to start from (the
@@ -1371,7 +1397,8 @@ impl JobInput {
             .into_iter()
             .filter(|n| n.family.iter().any(|m| in_step.contains(m)))
             .collect();
-        Self::with_nowhere(&one, plotter, material, nowhere)
+        let roll_end_mm = crate::roll::mirror_end(doc, &plotter);
+        Self::with_nowhere(&one, plotter, material, nowhere).with_roll_end(roll_end_mm)
     }
 
     /// True if the input's step is a pen step: it draws every visible
@@ -1429,6 +1456,7 @@ impl JobInput {
         } else {
             crate::auto_group::taken_frames(&doc.tree(), |l| doc.get(l).is_some_and(|o| o.visible))
         };
+        let roll_end_mm = crate::roll::mirror_end(doc, &plotter);
         Self {
             objects: Self::objects_of(doc),
             job: doc.job.clone(),
@@ -1444,6 +1472,7 @@ impl JobInput {
             mirror,
             cut_mirror: None,
             cut_nowhere,
+            roll_end_mm,
         }
     }
 
@@ -1509,6 +1538,14 @@ impl JobInput {
 
     /// The input with the cut geometry `seed` to start from (a window
     /// passes the document's cached one, see `DocState::cached_cut_geometry`).
+    /// The input with `end` as the end of the whole design on the roll
+    /// ([`JobInput::roll_end_mm`]): a one-off send keeps the end of the
+    /// whole document it was narrowed from.
+    pub fn with_roll_end(mut self, end: Option<f64>) -> Self {
+        self.roll_end_mm = end;
+        self
+    }
+
     pub fn with_seed(mut self, seed: Option<Arc<CutGeometry>>) -> Self {
         let share = self.cut.share;
         self.cut = CutSeed::new(seed);
@@ -1633,6 +1670,10 @@ pub(crate) fn pipeline_settings(
         alignment_stroke: None,
         // Without a mat the feed motor moves the sheet: cut it in bands.
         monotonic_feed: media.is_roll(),
+        // A roll whose feed axis is mirrored has its origin below the
+        // design: cut from the origin outward, so the vinyl only moves one
+        // way (hpgl.md section 2, "Cut order on a mirrored feed").
+        feed: feed_direction(plotter, media),
         // Half a plotter step: anything shorter moves no motor at all.
         min_cut_mm: 0.5 / plotter.units_per_mm,
         weed: job.primary().weed,
@@ -1713,6 +1754,47 @@ pub(crate) fn plan_area(
     Ok(crate::roll::used_area(limit, bottom.map(|b| b + reach)))
 }
 
+/// The medium `input` is cut on, whose plan area is `area`
+/// ([`crate::roll::cut_media`]): on a roll of a plotter that mirrors, the
+/// job's roll, as long as the whole document's design
+/// ([`JobInput::roll_end_mm`]) and never shorter than `area`; else
+/// `media` as it is.
+pub(crate) fn cut_media(
+    input: &JobInput,
+    media: &flatcraft_device::Media,
+    area: kurbo::Rect,
+) -> flatcraft_device::Media {
+    let limit = input
+        .plotter
+        .cutting_area_for(&media.id, input.job.roll_width_mm);
+    let used = match (input.roll_end_mm, limit) {
+        (Some(end), Some(limit)) => {
+            let whole = crate::roll::used_area(limit, Some(end));
+            kurbo::Rect {
+                y1: whole.y1.max(area.y1),
+                ..whole
+            }
+        }
+        _ => area,
+    };
+    crate::roll::cut_media(&input.plotter, media, used)
+}
+
+/// `plotter` with its medium of the same id as `media` replaced by
+/// `media`, for the emitter, which looks the medium up by its id: a job
+/// on a mirroring roll is emitted on the job's roll
+/// ([`crate::roll::cut_media`]).
+pub(crate) fn on_media(
+    plotter: &PlotterProfile,
+    media: &flatcraft_device::Media,
+) -> PlotterProfile {
+    let mut p = plotter.clone();
+    for m in p.media.iter_mut().filter(|m| m.id == media.id) {
+        *m = media.clone();
+    }
+    p
+}
+
 pub(crate) fn build_planned(input: &JobInput, units: PlanUnits) -> Result<JobResult, BuildFailure> {
     build_planned_with(input, units, |_| {})
 }
@@ -1734,8 +1816,8 @@ pub(crate) fn build_planned_with(
     } = input;
     let cut = input.cut_geometry();
     let (media, mat_warning) = crate::commands::effective_media(plotter, job)?;
-    let media_id = media.id.clone();
     let area = plan_area(input, media)?;
+    let media = &cut_media(input, media, area);
     let names: std::collections::BTreeMap<ObjectId, &str> =
         objects.iter().map(|o| (o.id, o.name.as_str())).collect();
 
@@ -1973,7 +2055,8 @@ pub(crate) fn build_planned_with(
     } else {
         plotter
     };
-    let mut emitted = emit_plan(&cut_plan, objects, &cut, emit_for, &media_id, &settings)?;
+    let emit_for = &on_media(emit_for, media);
+    let mut emitted = emit_plan(&cut_plan, objects, &cut, emit_for, &media.id, &settings)?;
     let simulation_only = units == PlanUnits::Float;
     if simulation_only {
         // Emitted only to learn which paths collapse, so the float run
@@ -2021,6 +2104,7 @@ pub(crate) fn build_planned_with(
         strategy: job.primary().strategy,
         simulation_only,
         cut_mirror: input.cut_mirror,
+        media: media.clone(),
     })
 }
 

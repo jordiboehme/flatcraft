@@ -112,6 +112,7 @@ rebrands, and the craft cutters (KNK, Pazzles, Craftwell, Sizzix) as far as they
 | JINKA | FlatCraft research notes on Jinka and other `0483:5750` cutters, `jinka.md` (2026-12-18). The keys below up to `AKK` come from there, with the same URLs, except `I53-SM` (the tester's answer, added at the merge) and `LHS-JK` (renamed, see its row). `jinka.md` keeps the full notes and the tester questions. |
 | I53 | FlatCraft issue #53, USBTreeView screenshots of a Jinka PRO 1351 and a PRO 721, https://github.com/jordiboehme/flatcraft/issues/53 |
 | I53-SM | The tester's answer in #53 (2026-12-18): a SignMaster Cut job that cut a 250 mm line on a Jinka, the panel values and the head direction, with the job as a file (`250mm.zip`), https://github.com/jordiboehme/flatcraft/issues/53#issuecomment-7838308912 . The file is kept byte for byte as `vectors/hpgl/jinka-signmaster-250mm.plt`. |
+| I53-T2 | The tester's second answer in #53 (2026-12-19): FlatCraft 0.3.0 on a Jinka XL Pro 1351, a roll 200 mm wide on the Job card, the objects on the right of the canvas. The blade went to the far left edge of the roll first, and the cut came out turned 180 degrees against the canvas (every shape at W - x, H - y, sizes exact). With a drawing: the origin at the front right, the head moves left, the vinyl feeds from the back to the front, the first cut at the origin at the front. https://github.com/jordiboehme/flatcraft/issues/53#issuecomment-7870638441 |
 | JI-XLP | "buku manual Jinka XL Pro ver.A230909.pdf" (Indonesian), folder "XL PRO 721 / 1351 (Only Cut)" of the Jinka Indonesia download page https://www.jinka-indonesia.com/content/link-download , Drive file 1M1CqjB7MTwjfllN4Nc9kPHN5hpw2nGqL |
 | JI-XL | "buku manual Jinka XL ver.C220325.pdf" (XL 2022 contour), same download page, Drive file 16bZr0N0WbUKaz2j-SIvKqJPEss4DwFXY |
 | JI-XLP2 | "buku manual Jinka XL Pro 2 ver.A220328.pdf", same download page, Drive file 1BdAkxmgw4Mh9k_P-2u-O1AbUnyE1tmNG |
@@ -684,6 +685,10 @@ FlatCraft does not copy that prelude into any of its forms: it comes from one AG
     mm); the head moves left from the origin; the origin is at the front right; panel values Jinka
     720 speed 128 mm/s force 47, Jinka 1351 speed 97 mm/s force 105; no HPGL/DMPL switch on the
     panel. The 720 also does semi-automatic contour cutting.
+  - A FlatCraft 0.3.0 job on the 1351 with a 200 mm roll, written feed first (`swap_xy`) with no
+    mirror, came out turned 180 degrees: every shape at (W - x, H - y), sizes exact, and the knife went
+    to the far left edge of the roll first. The vinyl feeds from the back to the front; the first cut
+    is at the origin at the front. [1] I53-T2
 - **Vevor KH-870 (CH554_CDC board):** its printer-class interface is a costume. Printer class
   requests stall or return junk; the board runs a job only after the CDC requests `SET_LINE_CODING`
   (9600 8N1) and `SET_CONTROL_LINE_STATE` (DTR and RTS). Without them the data is ACKed and not run.

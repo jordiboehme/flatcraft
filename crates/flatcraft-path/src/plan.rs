@@ -54,6 +54,10 @@ pub struct PipelineSettings {
     /// Order the cuts in feed bands ([`crate::feed`]): the head never goes
     /// back more than a band, for media without a mat.
     pub monotonic_feed: bool,
+    /// Which way the feed bands run ([`crate::feed::FeedDirection`]);
+    /// only read with `monotonic_feed`. Down from the top of the design
+    /// unless the feed axis is mirrored.
+    pub feed: crate::feed::FeedDirection,
     /// The blade heading at the start of the order. The order sets it per
     /// feed band; leave it at [`ASSUMED_START_HEADING`].
     pub start_heading: Vec2,
@@ -135,6 +139,7 @@ impl PipelineSettings {
             home,
             direction: RingDirection::Ccw,
             monotonic_feed: false,
+            feed: crate::feed::FeedDirection::Down,
             start_heading: ASSUMED_START_HEADING,
             strategy: StrategySettings::default(),
             min_cut_mm: DEFAULT_MIN_CUT_MM,
@@ -637,7 +642,12 @@ pub fn plan_with_regions(
     let mode_of = |o: ObjectId| s.keep_mode(o);
     let mut tree = containment::build(&toolpaths);
     // A clipped visible outline: its seen outline stands in for its ring.
-    let freed_early = containment::adopt_regions(&mut tree, &toolpaths, regions, s.monotonic_feed);
+    let freed_early = containment::adopt_regions(
+        &mut tree,
+        &toolpaths,
+        regions,
+        s.monotonic_feed.then_some(s.feed),
+    );
     for (i, t) in toolpaths.iter_mut().enumerate() {
         t.keep = containment::keep_side(&tree, i, t.closed, mode_of(t.source.object));
     }
