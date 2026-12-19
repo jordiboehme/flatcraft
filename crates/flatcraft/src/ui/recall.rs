@@ -39,6 +39,9 @@ pub const BLADE_DIFFERS_WHY: &str = "The blade differs from your last good cut, 
 /// Why [`USE`] is dimmed: the document of the job is closed.
 pub const DOC_CLOSED_WHY: &str =
     "The document of this job is closed. Open it to change its values.";
+/// Why [`USE`] is dimmed: only the preset's `VS` differs (an HPGL cutter),
+/// and nothing of the step can go back.
+pub const USE_PRESET_WHY: &str = "Nothing here can go back on the design. The difference is the speed in the machine's preset: change Speed (VS) in Settings, under Profiles, Plotters.";
 /// Why [`USE`] is dimmed: the design changed after Send.
 pub const CHANGED_WHY: &str = "The design changed after Send, so this job no longer matches it. Change the values in the Cut panel and send again.";
 
@@ -69,30 +72,22 @@ pub fn card_in(r: &StepRecall, tz: &jiff::tz::TimeZone) -> String {
     text
 }
 
-/// The card of `recalls` (not empty) with its "Use those" button: shown
-/// when `has_params` (something can be put back), dimmed with `why`.
-/// True when the button was clicked.
-pub fn show(
-    ui: &mut Ui,
-    t: &Tokens,
-    recalls: &[StepRecall],
-    has_params: bool,
-    why: Option<&str>,
-) -> bool {
+/// The card of `recalls` (not empty) with its "Use those" button,
+/// dimmed with `why`. True when the button was clicked.
+pub fn show(ui: &mut Ui, t: &Tokens, recalls: &[StepRecall], why: Option<&str>) -> bool {
     let several = recalls.len() > 1;
     let button = [HintButton {
         label: USE,
         card: USE_CHECK_CARD,
         why,
     }];
-    let actions: &[HintButton<'_>] = if has_params { &button } else { &[] };
     let clicked = tone_card_with(
         ui,
         t,
         None,
         Some((HEADING, HEADING_CARD)),
         Tone::Info,
-        actions,
+        &button,
         |ui| {
             for r in recalls {
                 let text = line(r, several);

@@ -2098,3 +2098,58 @@ fn a_refused_send_keeps_the_waiting_job() {
     run(&s, "edit.undo", json!({}));
     assert_eq!(material(&s), CARD, "one Undo away");
 }
+
+#[test]
+fn use_those_is_dimmed_when_only_the_presets_vs_differs() {
+    // An HPGL cutter whose preset sends VS 100; the good cut sent VS 50.
+    // Nothing of the step can go back: the button stays, dimmed.
+    assert_eq!(
+        recall::USE_PRESET_WHY,
+        "Nothing here can go back on the design. The difference is the speed in the machine's preset: change Speed (VS) in Settings, under Profiles, Plotters."
+    );
+    assert!(!recall::USE_PRESET_WHY.contains('\u{2014}'));
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("vv.toml"),
+        "id = \"vv\"\nname = \"Vevor VS\"\ninherits = \"vevor-eh-720ts\"\nprotocol = { Hpgl = { variant = \"LinePerCommandPadded\", swap_xy = true, vs_range = [20, 400], speed = 100 } }\n",
+    )
+    .unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    {
+        let mut g = s.lock().unwrap();
+        let info = PresetInfo {
+            id: "vv".into(),
+            name: "Vevor".into(),
+            system: false,
+            inherits: Some("vevor-eh-720ts".into()),
+            simulator: false,
+            developer: false,
+            import_hint: None,
+        };
+        let dir = g.config_dir.clone();
+        let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
+            m.add(&info, false);
+        });
+        written.unwrap();
+        g.machines = fresh;
+    }
+    run(&s, "job.set_plotter", json!({ "id": "vv" }));
+    run(&s, "job.set_material", json!({ "id": CARD }));
+    set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
+    good_cut(
+        dir.path(),
+        "good",
+        "vv",
+        14,
+        1,
+        json!({ "language": "hpgl", "hpgl_speed": 50 }),
+    );
+    let (mut h, _clock) = sent(&dir, &s, "Send to Vevor");
+    h.get_by_label(recall::HEADING);
+    h.get_by_label("Speed 100 (last good: 50)");
+    assert!(use_disabled(&h), "there, and dimmed");
+    assert!(card_says(&mut h, recall::USE, recall::USE_PRESET_WHY));
+}

@@ -556,8 +556,7 @@ pub fn show(
         // What differs from the last good cut: only a hint.
         if !recalls.is_empty() {
             ui.add_space(metrics::SPACE_8);
-            let has_params = use_params(recalls).is_some() || blade_differs(recalls);
-            use_clicked = super::recall::show(ui, t, recalls, has_params, use_why);
+            use_clicked = super::recall::show(ui, t, recalls, use_why);
         }
         if !c.machine_changes.is_empty() {
             ui.add_space(metrics::SPACE_8);
@@ -834,8 +833,9 @@ impl super::FlatCraftApp {
     /// Why "Use those" of the open check `open` is dimmed now (the first
     /// that applies): an agent's job, a one-off, a job between steps or
     /// another job of the document running, the document closed, changed
-    /// after Send or being saved, a blade that differs. Never call it while
-    /// holding the session lock.
+    /// after Send or being saved, a blade that differs, nothing to put back
+    /// (only an HPGL preset's VS differs). Never call it while holding the
+    /// session lock.
     fn use_why(&self, open: &StartCheck) -> Option<&'static str> {
         use super::recall as r;
         if open.recall.is_empty() {
@@ -888,7 +888,13 @@ impl super::FlatCraftApp {
         if open.saving() || open.job_saving {
             return Some(r::SAVING_WHY);
         }
-        blade_differs(&open.recall).then_some(r::BLADE_DIFFERS_WHY)
+        if blade_differs(&open.recall) {
+            return Some(r::BLADE_DIFFERS_WHY);
+        }
+        // Only the preset's VS differs (HPGL): no value of a step goes back.
+        use_params(&open.recall)
+            .is_none()
+            .then_some(r::USE_PRESET_WHY)
     }
 
     /// "Use those" (see [`super::Action::UseLastGood`]), in this order, so
