@@ -2398,6 +2398,37 @@ mod tests {
     }
 
     #[test]
+    fn compaction_leaves_every_thumbnail_in_place() {
+        // Journal spec: thumbnails are never deleted, not on archiving.
+        let dir = tempfile::tempdir().unwrap();
+        let pics = dir.path().join(THUMBNAIL_DIR);
+        std::fs::create_dir_all(&pics).unwrap();
+        let old: Vec<String> = (0..1000)
+            .map(|i| {
+                let id = format!("t{i}");
+                let mut e = entry(&id, "adhesive-vinyl-permanent", 10_000);
+                e.date = Y2025.into();
+                let name = format!("{id}.png");
+                std::fs::write(pics.join(&name), b"png").unwrap();
+                e.thumbnail = Some(name);
+                serde_json::to_string(&Line::Cut(Box::new(e))).unwrap()
+            })
+            .collect();
+        write_raw(dir.path(), &old);
+        append(dir.path(), &now_line()).unwrap();
+        let moved = archived(dir.path(), 2025);
+        assert!(!moved.is_empty(), "the log was compacted");
+        for line in &moved {
+            let Ok(Line::Cut(e)) = serde_json::from_str::<Line>(line) else {
+                continue;
+            };
+            let pic = thumbnail_path(dir.path(), &e).expect("the archived line keeps its picture");
+            assert!(pic.exists(), "{} was deleted", pic.display());
+        }
+        assert_eq!(std::fs::read_dir(&pics).unwrap().count(), old.len());
+    }
+
+    #[test]
     fn removal_lines_stay_in_the_log_and_only_the_last_per_id() {
         let dir = tempfile::tempdir().unwrap();
         let mut old = vec![cut_at("a", "felt", 10, Y2025)];
