@@ -308,7 +308,7 @@ pub fn section(ui: &mut Ui, app: &mut FlatCraftApp, t: &Tokens, actions: &mut Ve
     if shown.len() > SHOWN_RECIPES {
         ui.add_space(metrics::SPACE_8);
         let label = all_recipes(shown.len());
-        let r = ui.add(egui::Button::new(RichText::new(&label).color(t.prepare_ink)).frame(false));
+        let r = ui.add(egui::Button::new(RichText::new(&label).color(t.layout_ink)).frame(false));
         groups::card(&r, &label, ALL_RECIPES_CARD, None, false);
         if r.clicked() {
             app.open_recipes();

@@ -232,7 +232,7 @@ impl Dot {
             Dot::Ready => t.ok,
             Dot::Warning => t.warn,
             Dot::Nothing => t.text_dim,
-            Dot::Notes => t.accent_prepare,
+            Dot::Notes => t.accent_layout,
             Dot::Quality => t.warn,
             Dot::Cutting => t.accent_cut,
             Dot::WaitsForYou => t.warn,
@@ -596,7 +596,7 @@ fn paint_rail(
         p.rect_stroke(
             rect.shrink(1.0),
             0.0,
-            Stroke::new(2.0, t.accent_prepare),
+            Stroke::new(2.0, t.accent_layout),
             egui::StrokeKind::Inside,
         );
     }

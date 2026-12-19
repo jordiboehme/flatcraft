@@ -1902,7 +1902,7 @@ pub fn show(
         );
     }
     if let Some(rings) = &offset_rings {
-        draw_outline_ghosts(&painter, &view, rings, t.accent_prepare);
+        draw_outline_ghosts(&painter, &view, rings, t.accent_layout);
     }
     // A frame resize: the members where the new frame puts them.
     draw_ghosts(

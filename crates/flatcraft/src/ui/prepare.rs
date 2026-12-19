@@ -3642,7 +3642,7 @@ fn pills(
                     "source files changed",
                 );
                 let ids = src.changed.clone();
-                pill(ui, t.accent_prepare, &mut |ui| {
+                pill(ui, t.accent_layout, &mut |ui| {
                     ui.label(text.as_str());
                     if ui
                         .button("Reload changed files")
@@ -3694,7 +3694,7 @@ fn pills(
                 };
                 let items = src.also_found.clone();
                 let mut dismiss = false;
-                pill(ui, t.accent_prepare, &mut |ui| {
+                pill(ui, t.accent_layout, &mut |ui| {
                     ui.label(text.as_str());
                     if ui.button("Reconnect them too").clicked() {
                         actions.push(Action::ReconnectAll {

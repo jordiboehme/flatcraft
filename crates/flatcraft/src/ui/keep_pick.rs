@@ -443,7 +443,7 @@ impl KeepPick {
             |ui| {
                 egui::Frame::new()
                     .fill(t.surface)
-                    .stroke(egui::Stroke::new(1.0, t.accent_prepare))
+                    .stroke(egui::Stroke::new(1.0, t.accent_layout))
                     .corner_radius(t.radius)
                     .inner_margin(metrics::CARD_PAD)
                     .show(ui, |ui| {
@@ -574,5 +574,5 @@ pub const BAR_WIDTH: f32 = 420.0;
 
 /// The colour of the highlighted region.
 pub fn highlight(t: &Tokens) -> Color32 {
-    t.accent_prepare.gamma_multiply(0.2)
+    t.accent_layout.gamma_multiply(0.2)
 }

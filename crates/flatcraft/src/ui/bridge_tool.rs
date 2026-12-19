@@ -363,7 +363,7 @@ pub(super) fn draw_band(
             .map(|p| view.mm_to_screen(place * Point::new(p[0], p[1])))
             .collect()
     };
-    let fill = t.accent_prepare.gamma_multiply(USED_ALPHA);
+    let fill = t.accent_layout.gamma_multiply(USED_ALPHA);
     for area in used {
         let rings: Vec<Vec<Pos2>> = area.iter().map(ring).collect();
         painter.add(egui::Shape::mesh(fill_mesh(&rings, fill)));
@@ -570,7 +570,7 @@ pub fn draw_auto_preview(
         let rings: Vec<Vec<Pos2>> = band.iter().map(ring).collect();
         painter.add(egui::Shape::mesh(fill_mesh(&rings, colour)));
     };
-    let faint = t.accent_prepare.gamma_multiply(REPLACED_ALPHA);
+    let faint = t.accent_layout.gamma_multiply(REPLACED_ALPHA);
     for id in &plan.replaced {
         if let Some(o) = snap.object(id.0)
             && let Some(b) = &o.bridge
@@ -580,7 +580,7 @@ pub fn draw_auto_preview(
         }
     }
     for b in &plan.bridges {
-        fill(&span::band(&b.points_mm, width_mm), t.accent_prepare);
+        fill(&span::band(&b.points_mm, width_mm), t.accent_layout);
     }
     let stroke = Stroke::new(super::metrics::HAIRLINE * 2.0, t.warn);
     for u in &plan.unreached {

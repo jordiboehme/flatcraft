@@ -1389,7 +1389,7 @@ fn draw(
     }
     let (a, b) = typing.range();
     if a < b && typing.preedit.is_none() {
-        let fill = t.accent_prepare.gamma_multiply(SELECTION_ALPHA);
+        let fill = t.accent_layout.gamma_multiply(SELECTION_ALPHA);
         for r in lay.selection_boxes(a..b) {
             painter.add(egui::Shape::convex_polygon(quad(r), fill, Stroke::NONE));
         }

@@ -49,15 +49,15 @@ pub struct Tokens {
     pub text: Color32,
     pub text_dim: Color32,
     /// Teal, the colour of the Prepare workspace. Fills, bars and icons;
-    /// text in teal is `prepare_ink`.
-    pub accent_prepare: Color32,
+    /// text in teal is `layout_ink`.
+    pub accent_layout: Color32,
     /// Neon magenta, the colour of the Cut workspace and of the main
     /// button. Fills, bars and icons, used with restraint; text in magenta
     /// is `cut_ink`, text on a magenta fill is `on_cut`. Never a status
     /// colour.
     pub accent_cut: Color32,
     /// Teal for text and thin lines: links, badges. 4.5:1 on the panels.
-    pub prepare_ink: Color32,
+    pub layout_ink: Color32,
     /// Magenta for text and thin lines. 4.5:1 on the panels.
     pub cut_ink: Color32,
     /// Text on a magenta fill (the Send button): a deep magenta, never
@@ -147,9 +147,9 @@ impl Tokens {
             field_border: Color32::from_rgb(0x6B, 0x75, 0x81),
             text: Color32::from_rgb(0xE5, 0xE8, 0xEC),
             text_dim: Color32::from_rgb(0xA0, 0xA5, 0xAC),
-            accent_prepare: Color32::from_rgb(0x2B, 0xB3, 0xA3),
+            accent_layout: Color32::from_rgb(0x2B, 0xB3, 0xA3),
             accent_cut: Color32::from_rgb(0xFF, 0x3D, 0x8B),
-            prepare_ink: Color32::from_rgb(0x2B, 0xB3, 0xA3),
+            layout_ink: Color32::from_rgb(0x2B, 0xB3, 0xA3),
             cut_ink: Color32::from_rgb(0xFF, 0x8D, 0xBB),
             on_cut: Color32::from_rgb(0x2B, 0x06, 0x16),
             danger: Color32::from_rgb(0xE5, 0x48, 0x4D),
@@ -186,9 +186,9 @@ impl Tokens {
             field_border: Color32::from_rgb(0x79, 0x80, 0x8A),
             text: Color32::from_rgb(0x17, 0x1B, 0x20),
             text_dim: Color32::from_rgb(0x56, 0x5B, 0x63),
-            accent_prepare: Color32::from_rgb(0x2B, 0xB3, 0xA3),
+            accent_layout: Color32::from_rgb(0x2B, 0xB3, 0xA3),
             accent_cut: Color32::from_rgb(0xFF, 0x3D, 0x8B),
-            prepare_ink: Color32::from_rgb(0x0A, 0x74, 0x68),
+            layout_ink: Color32::from_rgb(0x0A, 0x74, 0x68),
             cut_ink: Color32::from_rgb(0xB0, 0x14, 0x5A),
             on_cut: Color32::from_rgb(0x2B, 0x06, 0x16),
             danger: Color32::from_rgb(0xC8, 0x2E, 0x34),
@@ -246,9 +246,9 @@ impl Tokens {
     /// text in the light one, 4.5:1 either way.
     pub fn prepare_button(&self) -> (Color32, Color32) {
         if self.is_dark() {
-            (self.accent_prepare, self.bg)
+            (self.accent_layout, self.bg)
         } else {
-            (self.prepare_ink, Color32::WHITE)
+            (self.layout_ink, Color32::WHITE)
         }
     }
 
@@ -291,13 +291,13 @@ fn install(ctx: &egui::Context, t: &Tokens) -> egui::Theme {
     visuals.extreme_bg_color = t.bg;
     visuals.faint_bg_color = t.surface;
     visuals.override_text_color = Some(t.text);
-    visuals.hyperlink_color = t.prepare_ink;
+    visuals.hyperlink_color = t.layout_ink;
     visuals.error_fg_color = t.danger;
     visuals.warn_fg_color = t.warn_text;
-    visuals.selection.bg_fill = t.accent_prepare.gamma_multiply(0.45);
+    visuals.selection.bg_fill = t.accent_layout.gamma_multiply(0.45);
     // The ink, not the fill: the stroke is the text of a selected item
     // and the outline of a focused field.
-    visuals.selection.stroke = Stroke::new(1.0, t.prepare_ink);
+    visuals.selection.stroke = Stroke::new(1.0, t.layout_ink);
     visuals.window_corner_radius = radius;
     visuals.menu_corner_radius = radius;
     for w in [
@@ -494,7 +494,7 @@ mod tests {
                 };
                 h * 60.0
             };
-            let apart = (hue(t.weed_path) - hue(t.accent_prepare)).abs();
+            let apart = (hue(t.weed_path) - hue(t.accent_layout)).abs();
             assert!(apart >= 30.0, "only {apart} degrees from the Prepare teal");
         }
     }
@@ -538,7 +538,7 @@ mod tests {
     fn token_values() {
         let d = Tokens::dark();
         assert_eq!(d.bg, Color32::from_rgb(0x0A, 0x0F, 0x14));
-        assert_eq!(d.accent_prepare, brand::PREPARE);
+        assert_eq!(d.accent_layout, brand::PREPARE);
         assert_eq!(d.accent_cut, brand::CUT);
         assert_eq!(Tokens::light().accent_cut, brand::CUT);
         assert_eq!(d.radius, 6);
@@ -559,9 +559,9 @@ mod tests {
             field_border,
             text,
             text_dim,
-            accent_prepare,
+            accent_layout,
             accent_cut,
-            prepare_ink,
+            layout_ink,
             cut_ink,
             on_cut,
             danger,
@@ -594,9 +594,9 @@ mod tests {
             ("field_border", field_border),
             ("text", text),
             ("text_dim", text_dim),
-            ("accent_prepare", accent_prepare),
+            ("accent_layout", accent_layout),
             ("accent_cut", accent_cut),
-            ("prepare_ink", prepare_ink),
+            ("layout_ink", layout_ink),
             ("cut_ink", cut_ink),
             ("on_cut", on_cut),
             ("danger", danger),
@@ -731,7 +731,7 @@ mod tests {
             ("--on-cut", l.on_cut),
             ("--cut-ink", l.cut_ink),
             ("--cut-ink", d.cut_ink),
-            ("--accent", l.prepare_ink),
+            ("--accent", l.layout_ink),
             ("--accent", brand::MAT_LINE),
             ("--accent-fill", brand::PREPARE),
             ("--mat-line", brand::MAT_LINE),
@@ -797,7 +797,7 @@ mod tests {
     #[test]
     fn accent_text_reaches_four_and_a_half_on_light() {
         for t in [Tokens::light(), Tokens::dark()] {
-            for ink in [t.prepare_ink, t.cut_ink] {
+            for ink in [t.layout_ink, t.cut_ink] {
                 for bg in [t.bg, t.panel, t.surface] {
                     let c = contrast(ink, bg);
                     assert!(c >= 4.5, "{ink:?} on {bg:?}: {c:.2}");
@@ -817,7 +817,7 @@ mod tests {
         let ctx = egui::Context::default();
         for t in [Tokens::light(), Tokens::dark()] {
             let theme = install(&ctx, &t);
-            assert_eq!(ctx.style_of(theme).visuals.hyperlink_color, t.prepare_ink);
+            assert_eq!(ctx.style_of(theme).visuals.hyperlink_color, t.layout_ink);
         }
     }
 
@@ -838,7 +838,7 @@ mod tests {
                 t.quality_warn,
                 t.quality_bad,
             ];
-            for cut in [t.accent_cut, t.cut_ink, t.icon_cut, t.accent_prepare] {
+            for cut in [t.accent_cut, t.cut_ink, t.icon_cut, t.accent_layout] {
                 assert!(!status.contains(&cut), "{cut:?} is a status colour");
             }
             assert_ne!(t.quality_warn, t.accent_cut);

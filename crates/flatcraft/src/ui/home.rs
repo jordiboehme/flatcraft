@@ -226,7 +226,7 @@ pub fn card_frame(ui: &Ui, t: &Tokens, rect: Rect, resp: &egui::Response) {
     let hot = resp.hovered() || resp.has_focus();
     let r = t.ribbon_radius;
     let fill = if hot { t.surface } else { t.panel };
-    let stroke = if hot { t.accent_prepare } else { t.border };
+    let stroke = if hot { t.accent_layout } else { t.border };
     ui.painter().rect(
         rect,
         r,
@@ -251,7 +251,7 @@ fn new_card(ui: &mut Ui, t: &Tokens, card: &NewCard, size: Vec2) -> egui::Respon
         Vec2::splat(TILE),
     );
     ui.painter()
-        .rect_filled(tile, t.ribbon_radius, t.accent_prepare.gamma_multiply(0.12));
+        .rect_filled(tile, t.ribbon_radius, t.accent_layout.gamma_multiply(0.12));
     let tex = icons::texture(ui.ctx(), card.icon, ICON);
     ui.painter().image(
         tex.id(),
@@ -739,7 +739,7 @@ fn recent(
             )
         };
         let resp =
-            ui.add(egui::Button::new(RichText::new(&label).color(t.prepare_ink)).frame(false));
+            ui.add(egui::Button::new(RichText::new(&label).color(t.layout_ink)).frame(false));
         groups::card(&resp, &label, &hint, None, false);
         if resp.clicked() {
             app.ui.home.show_all = !app.ui.home.show_all;
@@ -864,8 +864,7 @@ fn recent_row(
     } else {
         let right = rect.right() - 14.0;
         if let Some(doc) = row.open {
-            let badge =
-                painter.layout_no_wrap("Open now".into(), metrics::caption(), t.prepare_ink);
+            let badge = painter.layout_no_wrap("Open now".into(), metrics::caption(), t.layout_ink);
             let pad = Vec2::new(7.0, 2.0);
             let b = Rect::from_min_size(
                 egui::pos2(
@@ -874,8 +873,8 @@ fn recent_row(
                 ),
                 badge.size() + 2.0 * pad,
             );
-            painter.rect_filled(b, t.ribbon_radius, t.accent_prepare.gamma_multiply(0.18));
-            painter.galley(b.min + pad, badge, t.prepare_ink);
+            painter.rect_filled(b, t.ribbon_radius, t.accent_layout.gamma_multiply(0.18));
+            painter.galley(b.min + pad, badge, t.layout_ink);
             if resp.clicked() {
                 let w = row.workspace.unwrap_or(super::Workspace::Layout);
                 actions.push(Action::ShowOpen(doc, w));

@@ -651,7 +651,7 @@ impl Form<'_> {
         extra: CardExtra<'_>,
         add: impl FnOnce(&mut Ui) -> Response,
     ) {
-        let dot = self.is_modified(key).then_some(self.t.accent_prepare);
+        let dot = self.is_modified(key).then_some(self.t.accent_layout);
         let at = paint_text(ui, label, ui.visuals().text_color(), dot);
         let r = add(ui);
         set_name(ui, &r, &self.name(label, key));
@@ -725,7 +725,7 @@ impl Form<'_> {
         reason: Option<&str>,
         v: &mut bool,
     ) {
-        let dot = self.is_modified(key).then_some(self.t.accent_prepare);
+        let dot = self.is_modified(key).then_some(self.t.accent_layout);
         let at = paint_text(ui, "", ui.visuals().text_color(), dot);
         let r = ui
             .add_enabled_ui(reason.is_none(), |ui| ui.checkbox(v, label))

@@ -1236,7 +1236,7 @@ fn bridges_row(
     });
     if ui.is_rect_visible(rect) {
         let fill = if selected {
-            t.accent_prepare.gamma_multiply(0.22)
+            t.accent_layout.gamma_multiply(0.22)
         } else if row.contains_pointer() {
             t.surface
         } else {
@@ -1538,7 +1538,7 @@ fn top_level_drop(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Ac
         ui.painter().rect_stroke(
             rect,
             t.radius,
-            egui::Stroke::new(1.5, t.accent_prepare),
+            egui::Stroke::new(1.5, t.accent_layout),
             egui::StrokeKind::Inside,
         );
     }
@@ -1664,7 +1664,7 @@ fn drag_and_drop(
 /// Marks where a held row would land on `rect`: a frame for into, a line
 /// on the top or bottom edge for above or below.
 fn paint_drop(ui: &Ui, rect: egui::Rect, at: Option<DropAt>, t: &Tokens) {
-    let stroke = egui::Stroke::new(1.5, t.accent_prepare);
+    let stroke = egui::Stroke::new(1.5, t.accent_layout);
     let p = ui.painter();
     match at {
         Some(DropAt::Into) => {
@@ -1724,7 +1724,7 @@ fn group_row(
     let hover = drag_and_drop(&row, snap, id, parent, true, actions);
     if ui.is_rect_visible(rect) {
         let fill = if selected {
-            t.accent_prepare.gamma_multiply(0.22)
+            t.accent_layout.gamma_multiply(0.22)
         } else if over {
             t.surface
         } else {
@@ -1956,7 +1956,7 @@ fn cover_for_toggles(ui: &Ui, rect: Rect, selected: bool, over: bool, t: &Tokens
     let p = ui.painter();
     p.rect_filled(cover, corners, t.panel);
     let fill = if selected {
-        t.accent_prepare.gamma_multiply(0.22)
+        t.accent_layout.gamma_multiply(0.22)
     } else if over {
         t.surface
     } else {
@@ -2012,7 +2012,7 @@ fn object_row(
     let hover = drag_and_drop(&row, snap, o.id, o.parent, false, actions);
     if ui.is_rect_visible(rect) {
         let fill = if selected {
-            t.accent_prepare.gamma_multiply(0.22)
+            t.accent_layout.gamma_multiply(0.22)
         } else if over {
             t.surface
         } else {
@@ -2067,7 +2067,7 @@ fn object_row(
                     Icon::Reload,
                     "Source file changed",
                     SOURCE_CHANGED_CARD,
-                    t.accent_prepare,
+                    t.accent_layout,
                 );
             } else if src.missing.contains(&o.id) {
                 badge(ui, Icon::BrokenLink, "Source file not found", t.danger);
@@ -2209,7 +2209,7 @@ fn toggle(
             ui.painter().rect_stroke(
                 rect,
                 t.radius,
-                egui::Stroke::new(1.5, t.accent_prepare),
+                egui::Stroke::new(1.5, t.accent_layout),
                 egui::StrokeKind::Inside,
             );
         }

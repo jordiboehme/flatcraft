@@ -872,7 +872,7 @@ fn test_cut_folded(
             egui::Button::new(
                 RichText::new(button.label)
                     .font(metrics::secondary())
-                    .color(t.prepare_ink),
+                    .color(t.layout_ink),
             )
             .frame(false),
         );

@@ -147,7 +147,7 @@ pub enum ToastKind {
 impl ToastKind {
     fn color(self, t: &Tokens) -> Color32 {
         match self {
-            ToastKind::Info => t.accent_prepare,
+            ToastKind::Info => t.accent_layout,
             ToastKind::Success => t.ok,
             ToastKind::Warning => t.warn,
             ToastKind::Error => t.danger,

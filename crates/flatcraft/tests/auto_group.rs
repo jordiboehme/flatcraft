@@ -1107,7 +1107,7 @@ fn dropping_an_object_on_a_frame_joins_the_group() {
     let to = at(&v, 170.0, 45.0);
     hold_drag(&mut h, from, to);
     // Over the frame: it is drawn solid, in the accent colour.
-    let accent = app(&h).tokens.accent_prepare;
+    let accent = app(&h).tokens.accent_layout;
     let screen = v.rect_to_screen(frame);
     let solid = common::painted(&h).into_iter().any(|sh| match sh {
         egui::Shape::Rect(r) => {

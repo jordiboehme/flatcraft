@@ -913,7 +913,7 @@ fn the_materials_guide_names_no_milestone() {
 // ---------------------------------------------------------------- colour
 
 /// Accent colours are fills; text in an accent uses its ink
-/// (`prepare_ink`, `cut_ink`). The guard fails on an accent token passed
+/// (`layout_ink`, `cut_ink`). The guard fails on an accent token passed
 /// as a text colour: `.color(t.accent_..)` or a galley, a layout or a
 /// painted text in `t.accent_..`.
 #[test]
@@ -928,7 +928,7 @@ fn accent_fills_are_never_text() {
             let text_call = [".color(", "layout_no_wrap(", ".galley(", ".text("]
                 .iter()
                 .any(|c| line.contains(c));
-            if text_call && (line.contains("t.accent_cut") || line.contains("t.accent_prepare")) {
+            if text_call && (line.contains("t.accent_cut") || line.contains("t.accent_layout")) {
                 bad.push(format!("{}:{}: {}", f.display(), n + 1, line.trim()));
             }
         }

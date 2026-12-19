@@ -623,7 +623,7 @@ fn search_scrolls_to_the_calibration_note() {
     assert!(window.contains_rect(note), "{note:?} not in {window:?}");
     let t = app(&h).tokens;
     let outlined = common::painted(&h).iter().any(|shape| match shape {
-        egui::Shape::Rect(r) => r.stroke.color == t.accent_prepare && r.rect.contains_rect(note),
+        egui::Shape::Rect(r) => r.stroke.color == t.accent_layout && r.rect.contains_rect(note),
         _ => false,
     });
     assert!(outlined, "the calibration note is not highlighted");

@@ -869,7 +869,7 @@ fn the_preview_appears_after_the_worker_answers() {
     h.get_by_role_and_label(Role::Button, "Offset").click();
     h.run_plan();
     wait_for_workers(&mut h);
-    let accent = app(&h).tokens.accent_prepare;
+    let accent = app(&h).tokens.accent_layout;
     let ghosts = painted(&h)
         .iter()
         .filter(|sh| matches!(sh, egui::Shape::Path(p) if p.closed && p.stroke.color == egui::epaint::ColorMode::Solid(accent)))
@@ -924,7 +924,7 @@ fn steps(h: &mut AppHarness) {
 }
 
 fn accent_rings(h: &AppHarness) -> usize {
-    let accent = egui::epaint::ColorMode::Solid(app(h).tokens.accent_prepare);
+    let accent = egui::epaint::ColorMode::Solid(app(h).tokens.accent_layout);
     painted(h)
         .iter()
         .filter(|sh| matches!(sh, egui::Shape::Path(p) if p.closed && p.stroke.color == accent))

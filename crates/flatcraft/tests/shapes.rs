@@ -1014,7 +1014,7 @@ fn hover_outlines_what_a_click_picks() {
     let (s, donkey, _) = donkey_and_square(&dir);
     let mut h = rig(&dir, &s, donkey);
     go_inside(&mut h, &s, donkey);
-    let accent = app(&h).tokens.accent_prepare;
+    let accent = app(&h).tokens.accent_layout;
     let eye = screen_box(&h, &s, donkey, 5.0, 5.0, 25.0, 25.0);
     let hovered = |h: &AppHarness| {
         lines_within(h, eye.expand(2.0))

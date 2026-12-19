@@ -113,7 +113,7 @@ pub fn job_line(
         let p = ui.painter();
         let hovered = resp.hovered() && s.selection;
         let border = if s.open {
-            t.accent_prepare
+            t.accent_layout
         } else if hovered || fold.hovered() {
             t.text_dim
         } else {

@@ -1412,8 +1412,8 @@ fn active_states_in_cut_use_the_cut_accent() {
         })
         .collect();
     assert!(strokes.contains(&t.cut_ink), "{strokes:?}");
-    assert!(!strokes.contains(&t.prepare_ink));
-    assert!(!strokes.contains(&t.accent_prepare));
+    assert!(!strokes.contains(&t.layout_ink));
+    assert!(!strokes.contains(&t.accent_layout));
 }
 
 /// Material leads its group: its label is larger than the other labels

@@ -65,7 +65,7 @@ impl Kind {
 
     fn color(self, t: &Tokens) -> Color32 {
         match self {
-            Kind::Info => t.accent_prepare,
+            Kind::Info => t.accent_layout,
             Kind::Warning => t.warn,
             Kind::Error | Kind::MachineError => t.danger,
         }

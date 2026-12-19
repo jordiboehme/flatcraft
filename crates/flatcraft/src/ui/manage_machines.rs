@@ -1011,7 +1011,7 @@ fn list_row(ui: &mut Ui, t: &Tokens, r: &Row, on: bool) -> bool {
     );
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &r.name));
     let fill = if on {
-        t.accent_prepare.gamma_multiply(0.25)
+        t.accent_layout.gamma_multiply(0.25)
     } else if resp.hovered() {
         t.surface
     } else {

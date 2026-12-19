@@ -8,15 +8,15 @@ single source of the colour values. `crates/flatcraft/src/ui/theme.rs` takes the
 
 ## Rules
 
-- **Magenta is the cut.** Neon magenta marks the Cut workspace, the one main button (Send), the
+- **Magenta is the cut.** Neon magenta marks the Prepare workspace, the one main button (Send), the
   cut lines on the mat and "Craft" in the wordmark. Use it with restraint, never as a large
   background.
-- **Teal is Prepare.** Teal marks the Prepare workspace, selection and links.
+- **Teal is Layout.** Teal marks the Layout workspace, selection and links.
 - **Fills are not text.** The bright accents are for fills, bars, icons and lines. Text and thin
-  lines in an accent use its ink shade: `prepare_ink` and `cut_ink`, 4.5:1 on the panels. Text on a
+  lines in an accent use its ink shade: `layout_ink` and `cut_ink`, 4.5:1 on the panels. Text on a
   magenta fill is `on_cut`, a deep magenta, never white.
 - **Status colours stay their own.** Green (ok, good), amber (warning), red (danger, bad) and the
-  orange change dot never reuse the cut magenta or the Prepare teal.
+  orange change dot never reuse the cut magenta or the Layout teal.
 - **Control edges reach 3:1.** A field, a button or a combo box has a `field_border` edge at 3:1
   against the panel, so it shows where it starts. `border` is for decorative lines only.
 
@@ -32,7 +32,7 @@ The same in both themes and everywhere (`theme::brand`).
 | `paper` | #F3ECDD | Paper on the mat. |
 | `paper-bright` | #FBF8F1 | Bright paper. |
 | `cut` | #FF3D8B | Neon magenta: the cut, the main button, "Craft". |
-| `prepare` | #2BB3A3 | Teal: Prepare. |
+| `prepare` | #2BB3A3 | Teal: Layout. |
 | `cut-on-mat` | #FF7AB0 | Magenta text and lines on a dark mat (`colour::CUT_BRIGHT`). |
 | `cut-on-paper` | #B0145A | Magenta lines on a light mat (`colour::CUT_DEEP`). |
 
@@ -52,9 +52,9 @@ carry no green and no cream, so the teal and the magenta stand out. A value with
 | `field_border` | #6B7581 | #79808A | Control edges, 3:1 on the panel. |
 | `text` | #E5E8EC | #171B20 | Body text. |
 | `text_dim` | #A0A5AC | #565B63 | Secondary text, 4.5:1 on the panels. |
-| `accent_prepare` | #2BB3A3 | #2BB3A3 | Prepare teal: fills, bars, icons. |
+| `accent_layout` | #2BB3A3 | #2BB3A3 | Layout teal: fills, bars, icons. |
 | `accent_cut` | #FF3D8B | #FF3D8B | Cut magenta: fills, bars, icons, the Send button. |
-| `prepare_ink` | #2BB3A3 | #0A7468 | Teal text and thin lines: links, badges. |
+| `layout_ink` | #2BB3A3 | #0A7468 | Teal text and thin lines: links, badges. |
 | `cut_ink` | #FF8DBB | #B0145A | Magenta text and thin lines. |
 | `on_cut` | #2B0616 | #2B0616 | Text on a magenta fill. |
 | `danger` | #E5484D | #C82E34 | Errors. |
@@ -97,7 +97,7 @@ at `other_step_alpha` (0.45) unless "All steps" is on.
 The website (`site/assets/css/site.css`) uses the app's slate neutrals for its pages: in light the
 page is `bg` (#F0F4F8) with `surface` (#E9EDF2) for the alternate sections, in dark the page is
 `bg` (#0A0F14) and the cards are `panel` (#13181E). Text, secondary text and hairlines are the
-app's `text`, `text_dim` and `border`. Its links are `prepare_ink` in light (#0A7468) and `mat-line`
+app's `text`, `text_dim` and `border`. Its links are `layout_ink` in light (#0A7468) and `mat-line`
 in dark, its magenta text is `cut_ink` (#B0145A light, #FF8DBB dark), text on a magenta fill is
 `on_cut` (#2B0616), and its control border is the app's `field_border` (#79808A light, #6B7581
 dark). The dark panels for code, the terminal and the quote are a deeper slate (#13181E in light,

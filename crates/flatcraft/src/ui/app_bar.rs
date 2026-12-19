@@ -339,7 +339,7 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                     }
                     if let Some(status) = agent {
                         let color = if status == super::AGENT_CONNECTED {
-                            t.prepare_ink
+                            t.layout_ink
                         } else {
                             t.text_dim
                         };

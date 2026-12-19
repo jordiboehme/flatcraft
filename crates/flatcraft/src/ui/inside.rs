@@ -698,7 +698,7 @@ pub fn clear_pick(st: &mut PrepareState) {
 
 /// How the rings a click would pick are outlined.
 pub fn hover_stroke(t: &Tokens) -> egui::Stroke {
-    egui::Stroke::new(super::canvas::SELECTION_STROKE, t.accent_prepare)
+    egui::Stroke::new(super::canvas::SELECTION_STROKE, t.accent_layout)
 }
 
 /// How much of its colour a faint line keeps: other objects, hidden
@@ -851,7 +851,7 @@ pub fn banner(
     let mut done = false;
     let frame = egui::Frame::new()
         .fill(t.surface)
-        .stroke(egui::Stroke::new(1.0, t.accent_prepare))
+        .stroke(egui::Stroke::new(1.0, t.accent_layout))
         .corner_radius(t.radius)
         .inner_margin(metrics::CARD_PAD);
     let shown = egui::Area::new(egui::Id::unique("flatcraft-inside-banner"))

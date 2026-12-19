@@ -1076,7 +1076,7 @@ fn sidebar(ui: &mut Ui, rect: Rect, st: &mut SettingsState, t: &Tokens) {
                     egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, on, page.name())
                 });
                 let fill = if on {
-                    t.accent_prepare.gamma_multiply(0.2)
+                    t.accent_layout.gamma_multiply(0.2)
                 } else if resp.hovered() {
                     t.surface
                 } else {
@@ -1087,7 +1087,7 @@ fn sidebar(ui: &mut Ui, rect: Rect, st: &mut SettingsState, t: &Tokens) {
                     ui.painter().rect_filled(
                         Rect::from_min_size(r.min, vec2(2.0, r.height())),
                         0.0,
-                        t.accent_prepare,
+                        t.accent_layout,
                     );
                 }
                 let color = if on { t.text } else { t.text_dim };
@@ -1327,8 +1327,8 @@ pub(crate) fn paint_highlight(ui: &Ui, rect: Rect, t: &Tokens) {
     ui.painter().rect(
         r,
         t.ribbon_radius,
-        t.accent_prepare.gamma_multiply(0.12),
-        egui::Stroke::new(1.5, t.accent_prepare),
+        t.accent_layout.gamma_multiply(0.12),
+        egui::Stroke::new(1.5, t.accent_layout),
         egui::StrokeKind::Outside,
     );
 }
@@ -1390,12 +1390,12 @@ fn row_ui(
         let rr = rect.expand(4.0);
         ui.painter().set(
             bg,
-            egui::Shape::rect_filled(rr, t.ribbon_radius, t.accent_prepare.gamma_multiply(0.12)),
+            egui::Shape::rect_filled(rr, t.ribbon_radius, t.accent_layout.gamma_multiply(0.12)),
         );
         ui.painter().rect_stroke(
             rr,
             t.ribbon_radius,
-            egui::Stroke::new(1.5, t.accent_prepare),
+            egui::Stroke::new(1.5, t.accent_layout),
             egui::StrokeKind::Outside,
         );
     }
@@ -1468,7 +1468,7 @@ fn segmented<T: Copy + PartialEq>(
         let name = format!("{}: {label}", row.label);
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &name));
         let fill = if on {
-            t.accent_prepare.gamma_multiply(0.25)
+            t.accent_layout.gamma_multiply(0.25)
         } else if resp.hovered() {
             t.surface
         } else {
