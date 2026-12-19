@@ -2488,3 +2488,41 @@ fn a_folder_wait_counts_too() {
     let stopped = [stopped, commands_of(&mut h, 3)].concat();
     assert_eq!(titles(&stopped), ["FlatCraft"], "{stopped:?}");
 }
+
+/// A minimised or hidden window runs no frame, only eframe's
+/// `App::logic` (through `Context::run_logic`), with the window's focus in
+/// `ViewportInfo::focused` and no events: the request still comes, once.
+#[test]
+fn a_hidden_window_asks_from_its_logic_pass() {
+    let (_d, s, mut h, clock) = fresh_check();
+    let raw = egui::RawInput {
+        focused: false,
+        viewports: std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                focused: Some(false),
+                minimized: Some(true),
+                ..Default::default()
+            },
+        ))
+        .collect(),
+        ..Default::default()
+    };
+    let ctx = h.ctx.clone();
+    let logic = |h: &mut AppHarness| -> Vec<ViewportCommand> {
+        let out = ctx.run_logic(&raw, |c| app_mut(h).pump_attention(c));
+        out.viewport_commands
+            .get(&egui::ViewportId::ROOT)
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert_eq!(asks(&logic(&mut h)), 0, "the wait starts away");
+    *clock.lock().unwrap() += attention::ATTENTION_AFTER;
+    assert_eq!(asks(&logic(&mut h)), 1, "the 10 minutes are up");
+    *clock.lock().unwrap() += Duration::from_secs(600);
+    assert_eq!(asks(&logic(&mut h)), 0, "never again");
+    let runner = s.lock().unwrap().jobs.clone();
+    for j in runner.jobs() {
+        runner.stop(j.id);
+    }
+}

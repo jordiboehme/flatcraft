@@ -123,7 +123,7 @@ impl super::FlatCraftApp {
     /// hidden: the repaint it asks for brings that pass at the 10-minute
     /// mark without any input. Only with a window (`has_ui`). Never call
     /// it while holding the session lock.
-    pub(crate) fn pump_attention(&mut self, ctx: &egui::Context) {
+    pub fn pump_attention(&mut self, ctx: &egui::Context) {
         let (runner, has_ui) = {
             let s = super::lock(&self.session);
             (std::sync::Arc::clone(&s.jobs), s.has_ui)
