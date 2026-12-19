@@ -61,6 +61,7 @@ top left of the mat, at 0,0.
   below it.
 - **Vinyl piece 1** (about 12 x 16 cm): T5, `t5-c-fc0`, `t5-c-one` and T8. All its jobs lie inside
   x 10 to 110 and y 10 to 150 mm, and no two of them overlap.
+- **Vinyl piece 2** (a fresh piece, same place and size): the T9 host compensation jobs.
 - `tests/bench_jobs.rs` checks both: every job lies on its paper or vinyl, and no two jobs of one
   sheet overlap.
 - The results of 2026-12-19 were cut with the first layout (200 mm lines, T5 low on the mat). The
@@ -99,6 +100,9 @@ top left of the mat, at 0,0.
 | `t5-c-one` | vinyl 1 | y 11 to 33, x 87 to 109 |
 | `t8` | vinyl 1 | y 129 to 137, x 14 to 76 (lines at y 130 and 136) |
 | `t8-ctrl` | vinyl 1 | y 141 to 149, x 14 to 76 (lines at y 142 and 148) |
+| `t9-host-a` | vinyl 2 | y 13 to 37, x 13 to 67 (squares at x 15 and 45, top at y 15) |
+| `t9-host-b` | vinyl 2 | y 43 to 67, x 13 to 67 (top at y 45) |
+| `t9-host-ref` | vinyl 2 | y 73 to 97, x 13 to 67 (top at y 75) |
 
 ## How the jobs are built
 
@@ -124,6 +128,7 @@ top left of the mat, at 0,0.
 4. The single T6 circles work without T1. T7 is left out (see below).
 5. Follow-up after the run of 2026-12-19: `t5-c-one` and `t5-c-fc0` on vinyl 1, then `t6-dense`
    and `t6-dense-s3` on A4 paper 1.
+6. Then T9 on vinyl 2: `t9-host-a`, `t9-host-b` and `t9-host-ref`.
 
 ## Circle passes and circle quarters (A4 paper 2, pen)
 
@@ -334,7 +339,7 @@ cargo run -p flatcraft-device --example cameo_bench -- send t5-c-fc0 --force 8
 
 | Job | Total time (tool) | Trips to the left edge | Corner look | Notes |
 |---|---|---|---|---|
-| `t5-c-one` | - | a few (exact count not known yet) | - | 2026-12-19, new layout. FC18, force 8, vinyl. One `!2` / `!10` pair, yet the head went to the left edge a few times. |
+| `t5-c-one` | - | more than two (Jordi's estimate, not counted on video) | - | 2026-12-19, new layout. FC18, force 8, vinyl. One `!2` / `!10` pair, yet the head went to the left edge more than twice. `t5-a` (FC18, no `!`) made no trip. Next time: count the trips on a phone video and note after which command each one comes. |
 | `t5-c-fc0` | - | none | rounded, not quite straight | 2026-12-19, new layout. FC0, force 8, vinyl. The head stayed on the squares. Rounded corners are expected with no blade compensation at all. A small mark at the start and end point in the middle of the top edge (these jobs have no overcut). |
 
 ### Intake starvation (A4 paper 1, blade at depth 1)
@@ -361,6 +366,36 @@ cargo run -p flatcraft-device --example cameo_bench -- send t6-dense-s3
 |---|---|---|---|---|
 | `t6-dense` | 46.9 s | none: smooth, no bursts or pauses | - | 2026-12-19, new layout. Blade at depth 1, force 3, paper. Far longer than the arrival time (about 25 s) and the model cut (6.3 s). |
 | `t6-dense-s3` | 55.8 s | none, maybe a tiny bit smoother | - | 2026-12-19, new layout. Model cut 20.9 s, arrival about 26 s. |
+
+## T9: host compensation and speed at the arcs (vinyl 2, blade)
+
+The trips to the left edge need `!` together with `FC18`. With FlatCraft's own host compensation
+the job sends `FC0` and FlatCraft cuts the corners itself, so a `!` there should cause no trip.
+
+- The squares come from FlatCraft's own knife stage (`flatcraft_path::plan`, the code the app
+  uses): blade offset 0.25 mm, pivot threshold 0 (an arc of radius 0.25 mm round every corner),
+  overcut 0.5 mm, rounded to the Cameo 2 units by the knife stage. The tool sends `FC0` whatever
+  `--tool` says.
+- Two 20 mm squares per job, at x 15 and x 45. The pair is planned once and moved down by whole mm
+  to each row, so all three jobs cut the same path in the same order.
+- `t9-host-a`: all at `!10`.
+- `t9-host-b`: `!2` right before each corner arc and `!10` right after it. Each square has 4 arcs
+  (3 corners and the start corner before the overcut), so 8 `!` per square.
+- `t9-host-ref`: the same squares at plain `!2`.
+- Watch: compare the corners of b with a and ref under a loupe. Note any trip to the left edge.
+- Use the force of your vinyl, for example `--force 8`.
+
+```sh
+cargo run -p flatcraft-device --example cameo_bench -- send t9-host-a --force 8
+cargo run -p flatcraft-device --example cameo_bench -- send t9-host-b --force 8
+cargo run -p flatcraft-device --example cameo_bench -- send t9-host-ref --force 8
+```
+
+| Job | Total time (tool) | Corner look | Trips to the left edge | Notes |
+|---|---|---|---|---|
+| `t9-host-a` | | | | |
+| `t9-host-b` | | | | |
+| `t9-host-ref` | | | | |
 
 ## T7: intake per write (left out)
 
