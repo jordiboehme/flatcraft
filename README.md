@@ -137,7 +137,7 @@ Built with ADHD and other neurodivergent makers in mind: in hyperfocus nobody ta
 
 ## Status
 
-Ready for real work. 0.2.0 is the current release, and FlatCraft keeps growing with every one.
+Ready for real work. 0.3.0 is the current release, and FlatCraft keeps growing with every one.
 
 FlatCraft prepares every job and cuts it: import, arrange, pick a machine and a material, check the cut and play it on a knife simulator first. The simulator grades the job. A plotter that steers the knife itself (the Cameo 2 with `FC18`) gets no grade of its own, so FlatCraft shows the grade with its own correction next to it. The job goes over USB to a Silhouette plotter or a printer-class HPGL cutter (the Cameo 2 is tested, the others are marked "Untested"), to File Output, byte for byte what the plotter would get, or out as a file for your cutter's own app: Cricut Design Space, Silhouette Studio or ScanNCut.
 
