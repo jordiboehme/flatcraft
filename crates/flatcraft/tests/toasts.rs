@@ -638,26 +638,44 @@ fn a_restarted_toast_counts_from_then() {
     assert!(t.expired(t0 + Duration::from_secs(60) + LIFETIME));
 }
 
-/// A rating note that shows up while a dialog is open (the Stop question)
-/// never sits over it: the dialog stays on top and keeps its clicks.
+/// A rating note that shows up while a dialog is open (About here; the
+/// Stop question and the rest the same) never sits over it: the dialog stays on top and keeps its clicks.
 #[test]
 fn a_rating_note_never_sits_over_a_dialog() {
     let mut r = rig(false);
-    app_mut(&mut r.h).ui.machines.stop = Some(flatcraft::ui::machines_panel::StopAsk {
-        job: flatcraft_engine::jobs::JobId(1),
-        name: "Square".into(),
-        plotter: true,
-    });
+    // A cut nobody rated yet, for the note to ask about.
+    let entry = {
+        let s = app(&r.h).session.clone();
+        import_square(&s);
+        let mut g = s.lock().unwrap();
+        g.execute(
+            "job.send",
+            serde_json::json!({}),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+        g.cut_log().entries.last().unwrap().id.clone()
+    };
+    app_mut(&mut r.h).ui.about.open = true;
     r.h.run_plan();
-    r.show(Toast::success("Sent.").with_action(rate_action()));
+    r.show(
+        Toast::success("Sent.").with_action(flatcraft::ui::toasts::ToastAction::Rate {
+            entry,
+            step: Some(0),
+        }),
+    );
     r.h.run_plan();
+    assert!(
+        app(&r.h).ui.toasts[0].action.is_some(),
+        "the note still asks"
+    );
     let layer = flatcraft::ui::toasts::layer();
     assert!(
         !r.h.ctx.memory(|m| m.is_above_modal_layer(layer)),
-        "the note sits over the Stop question"
+        "the note sits over the dialog"
     );
-    // Once the question is gone, the note takes clicks again.
-    app_mut(&mut r.h).ui.machines.stop = None;
+    // Once the dialog is gone, the note takes clicks again.
+    app_mut(&mut r.h).ui.about.open = false;
     r.h.run_plan();
     assert!(r.h.ctx.memory(|m| m.allows_interaction(layer)));
 }

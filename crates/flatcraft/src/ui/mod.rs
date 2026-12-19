@@ -4553,6 +4553,32 @@ impl FlatCraftApp {
         }
     }
 
+    /// A rating note whose cut was rated another way ("Rate this cut", the
+    /// jobs list, the Journal) or left the journal asks no more: it loses
+    /// its buttons and fades from `now` like a plain note.
+    fn drop_stale_ratings(&mut self, now: std::time::Instant) {
+        if !self
+            .ui
+            .toasts
+            .iter()
+            .any(|t| matches!(t.action, Some(toasts::ToastAction::Rate { .. })))
+        {
+            return;
+        }
+        let log = lock(&self.session).cut_log();
+        for t in &mut self.ui.toasts {
+            let Some(toasts::ToastAction::Rate { entry, .. }) = &t.action else {
+                continue;
+            };
+            let open =
+                !log.removed.contains(entry) && log.get(entry).is_some_and(|e| e.rating.is_none());
+            if !open {
+                t.action = None;
+                t.restart(now);
+            }
+        }
+    }
+
     /// More..., Rate... and Change... of a rating note: "How did it go?"
     /// about `entry` (with its answers so far) opens once no other dialog
     /// is open, and the note loses its button and fades from now.
@@ -5453,6 +5479,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             .toasts
             .retain(|t| !matches!(t.action, Some(toasts::ToastAction::RestoreEntries { .. })));
     }
+    app.drop_stale_ratings(now);
     let next = toasts::prune(&mut app.ui.toasts, now);
     let reduce = !app.ui.toasts.is_empty() && (app.reduce_motion)();
     let t = app.tokens;
@@ -5503,6 +5530,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             .map_or(0.0, |r| (ctx.content_rect().right() - r.left()).max(0.0)),
         _ => 0.0,
     };
+    // Behind a dialog the notices take no keys: Enter on a button that
+    // had the keyboard before the dialog opened presses nothing.
+    toasts::set_behind_dialog(&ctx, dialog_open(app) && !journal_on_top(&app.ui));
     let events = toasts::show(&ctx, &mut app.ui.toasts, &t, now, reduce, place, right_free);
     // Only while no dialog stands over the Journal: a start check, the Stop
     // question or "How did it go?" stays above the notices.

@@ -390,6 +390,16 @@ pub fn bring_to_front(ctx: &egui::Context) {
     ctx.move_to_top(layer());
 }
 
+fn behind_id() -> egui::Id {
+    egui::Id::unique("flatcraft-toasts-behind")
+}
+
+/// Whether a dialog the window knows of stands over the notices this frame
+/// (the Journal on top does not count: its notices stay usable).
+pub fn set_behind_dialog(ctx: &egui::Context, behind: bool) {
+    ctx.data_mut(|d| d.insert_temp(behind_id(), behind));
+}
+
 fn rect_id() -> egui::Id {
     egui::Id::unique("flatcraft-toasts-rect")
 }
@@ -509,7 +519,18 @@ pub fn show(
         ),
     };
     let screen = ctx.content_rect().height();
+    // Under a dialog (one the window opened, or a modal layer above the
+    // stack) the notices take no keys: egui presses a focused button on
+    // Enter or Space without asking whether a dialog is above it. Disabled,
+    // they give up the keyboard; the dialog's backdrop dims them anyway.
+    let behind = ctx
+        .data(|d| d.get_temp::<bool>(behind_id()))
+        .unwrap_or(false)
+        || !ctx.memory(|m| m.is_above_modal_layer(layer()));
     let area = area.order(egui::Order::Foreground).show(ctx, |ui| {
+        if behind {
+            ui.disable();
+        }
         // An area lays out in the size it had last frame: without room
         // to grow, a stack that got a toast would keep its old height and
         // scroll for good. The scroll area below caps the height.

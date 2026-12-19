@@ -3136,3 +3136,107 @@ fn two_cutters_of_the_shared_id_are_told_apart_by_serial() {
     let free = h.get_by_label("USB cutter 0483:5750 (GigaDevice GD32-USB_Printer) (GD3299)");
     assert!(!free.accesskit_node().is_disabled());
 }
+
+/// A cut rated another way ("Rate this cut" on the Cut screen, Rate... in
+/// the jobs list or the Journal) is not asked about again: the note loses
+/// its buttons and fades.
+#[test]
+fn a_cut_rated_elsewhere_takes_the_buttons_off_the_note() {
+    let (_dir, s, mut h, clock, _machine) = usb_job_done();
+    let entry = newest_entry(&s);
+    assert!(rating_offered(&h).is_some());
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    h.run_plan();
+    h.query_all_by_role_and_label(Role::Button, flatcraft::ui::cut::RATE_THIS_CUT)
+        .next()
+        .expect("Rate this cut")
+        .click();
+    h.run_plan();
+    h.run_plan();
+    for label in [outcome::THROUGH_YES, outcome::BACKING_NO] {
+        h.get_by_role_and_label(Role::RadioButton, label).click();
+        h.run_plan();
+    }
+    h.root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() == Role::Dialog)
+        .find(|d| d.query_by_label(outcome::TITLE).is_some())
+        .expect("How did it go? is open")
+        .get_by_role_and_label(Role::Button, outcome::SAVE)
+        .click();
+    h.run_plan();
+    h.run_plan();
+    assert!(newest_entry(&s).rating.is_some(), "rated in the question");
+    h.run_plan();
+    assert!(rating_offered(&h).is_none(), "the note asks no more");
+    assert!(h.query_by_label(outcome::WORKED).is_none());
+    // It fades like a plain note.
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    *clock.lock().unwrap() += flatcraft::ui::toasts::LIFETIME + Duration::from_millis(100);
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        !app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text.starts_with("Sent") || t.text == flatcraft::ui::PUNCH_IT),
+        "the end note faded"
+    );
+    assert_eq!(
+        newest_entry(&s).rating.map(|r| r.steps),
+        entry.rating.map(|r| r.steps).or(Some(vec![(
+            0,
+            flatcraft_materials::record::CutResult::Worked
+        )]))
+    );
+}
+
+/// A cut removed in the Journal is not asked about any more.
+#[test]
+fn a_cut_removed_from_the_journal_takes_the_buttons_off_the_note() {
+    let (_dir, s, mut h, _clock, _machine) = usb_job_done();
+    let entry = newest_entry(&s);
+    s.lock()
+        .unwrap()
+        .remove_cut_entries(std::slice::from_ref(&entry.id))
+        .unwrap();
+    h.run_plan();
+    h.run_plan();
+    assert!(rating_offered(&h).is_none());
+    assert!(h.query_by_label(outcome::WORKED).is_none());
+}
+
+/// A rating button that had the keyboard before a dialog opened over the
+/// notices cannot be pressed with Enter behind it.
+#[test]
+fn enter_never_rates_behind_a_dialog() {
+    let (_dir, s, mut h, _clock, _machine) = usb_job_done();
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    let mut reached = false;
+    for _ in 0..80 {
+        h.key_press(egui::Key::Tab);
+        h.run_plan();
+        if h.get_by_role_and_label(Role::Button, outcome::WORKED)
+            .accesskit_node()
+            .is_focused()
+        {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab never reaches Worked");
+    // A dialog opens over the notices (About; a start check or the Stop
+    // question the same).
+    app_mut(&mut h).ui.about.open = true;
+    // Enter comes in the very frame the dialog opens over the notices.
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        newest_entry(&s).rating.is_none(),
+        "Enter rated behind the dialog"
+    );
+}
