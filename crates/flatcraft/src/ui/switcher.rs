@@ -5,12 +5,16 @@ use egui::accesskit::Role;
 use egui::{Align2, Color32, CornerRadius, Key, Modifiers, Rect, Sense, Ui, Vec2, WidgetInfo};
 
 use super::icons::{self, Icon};
-use super::prepare::RibbonTab;
 use super::theme::Tokens;
-use super::{Action, FlatCraftApp, Workspace, cut_bar, groups, metrics};
+use super::{Action, FlatCraftApp, Workspace, frame, groups, metrics};
 
-/// The workspaces the popup offers.
-pub const CHOICES: [Workspace; 2] = [Workspace::Prepare, Workspace::Cut];
+/// The workspaces the popup offers, in the order of the table.
+pub fn choices() -> impl Iterator<Item = Workspace> {
+    frame::WORKSPACES
+        .iter()
+        .filter(|r| r.in_switcher)
+        .map(|r| r.workspace)
+}
 
 // The tile's layout values live in `metrics`.
 pub use super::metrics::TILE_HEIGHT;
@@ -26,35 +30,22 @@ pub const KEYS: &str =
 
 /// The one sentence of what a workspace is for.
 pub fn purpose(w: Workspace) -> &'static str {
-    match w {
-        Workspace::Home => "Open a project or start a new one.",
-        Workspace::Prepare => "Import, place and size your designs.",
-        Workspace::Cut => "Choose plotter and material, see the cut and send it.",
-    }
+    frame::row(w).purpose
 }
 
 /// What a workspace holds: its ribbon tabs or the Cut bar's groups,
 /// joined with dots.
 pub fn holds(w: Workspace) -> String {
-    let names: Vec<&str> = match w {
-        Workspace::Home => vec![],
-        Workspace::Prepare => RibbonTab::ALL.iter().map(|t| t.name()).collect(),
-        Workspace::Cut => cut_bar::GROUPS.iter().map(|g| g.title()).collect(),
-    };
-    names.join(" \u{b7} ")
+    frame::row(w).toolbar.group_names().join(" \u{b7} ")
 }
 
 /// The note under the list.
 pub const FOOTER: &str = "Both workspaces work on the same document. Only the tools change.";
 
-/// The ribbon row: the switcher, then the workspace's tools.
-pub fn ribbon(
-    ui: &mut Ui,
-    app: &mut FlatCraftApp,
-    snap: Option<&super::prepare::Snapshot>,
-    actions: &mut Vec<Action>,
-) {
-    let t = app.tokens;
+/// The ribbon row: the switcher, then the workspace's tools
+/// ([`frame::toolbar`]).
+pub fn ribbon(ui: &mut Ui, cx: &mut frame::FrameCx<'_>) {
+    let t = cx.app.tokens;
     egui::Panel::top("flatcraft-ribbon")
         .frame(egui::Frame::new().fill(t.rail).inner_margin(egui::Margin {
             left: metrics::SPACE_8 as i8,
@@ -65,30 +56,8 @@ pub fn ribbon(
         .show_separator_line(false)
         .show(ui, |ui| {
             ui.horizontal_top(|ui| {
-                switcher(ui, app, actions);
-                match (snap, app.ui.workspace) {
-                    (Some(snap), Workspace::Prepare) => {
-                        super::ribbon::show(
-                            ui,
-                            &mut app.ui.prepare,
-                            snap,
-                            &mut app.ui.show_debug,
-                            actions,
-                        );
-                    }
-                    (Some(snap), Workspace::Cut) => {
-                        let mut cx = cut_bar::BarCx {
-                            cut: &mut app.ui.cut,
-                            prepare: &mut app.ui.prepare,
-                            snap,
-                            show_debug: &mut app.ui.show_debug,
-                            actions,
-                        };
-                        cut_bar::show(ui, &mut cx);
-                    }
-                    (_, Workspace::Home) => home_band(ui, &t),
-                    _ => {}
-                }
+                switcher(ui, cx.app, cx.actions);
+                frame::toolbar(ui, cx);
             });
         });
 }
@@ -102,7 +71,7 @@ pub const HOME_BAND_CARD: &str = "Home is where projects start: a new one, a rec
 
 /// Home's band, beside the workspace tile where Prepare has its ribbon
 /// and Cut its bar: a panel as tall as the tile with the quickest ways in.
-fn home_band(ui: &mut Ui, t: &Tokens) {
+pub(crate) fn home_band(ui: &mut Ui, t: &Tokens) {
     let mut full = ui.available_rect_before_wrap();
     full.set_height(metrics::TILE_HEIGHT);
     let r = ui.allocate_rect(full, egui::Sense::hover());
@@ -159,6 +128,7 @@ fn switcher(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
         );
         // The first frame only opens: the Enter that opened the list must
         // not also pick from it.
+        let choices: Vec<Workspace> = choices().collect();
         let fresh = ui.data(|d| d.get_temp::<usize>(cursor_id)).is_none();
         let mut cursor = ui
             .data(|d| d.get_temp::<usize>(cursor_id))
@@ -166,7 +136,7 @@ fn switcher(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                 // Start on the row under the pointer, else on the current one.
                 let top = ui.cursor().min;
                 let pointer = ui.input(|i| i.pointer.hover_pos());
-                (0..CHOICES.len())
+                (0..choices.len())
                     .find(|i| {
                         let y = top.y + *i as f32 * (ROW_HEIGHT + ui.spacing().item_spacing.y);
                         let r = Rect::from_min_size(
@@ -175,7 +145,7 @@ fn switcher(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                         );
                         pointer.is_some_and(|p| r.contains(p))
                     })
-                    .or_else(|| CHOICES.iter().position(|w| *w == current))
+                    .or_else(|| choices.iter().position(|w| *w == current))
                     .unwrap_or(0)
             });
         let mut picked = None;
@@ -188,16 +158,16 @@ fn switcher(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                 )
             });
             if down {
-                cursor = (cursor + 1).min(CHOICES.len() - 1);
+                cursor = (cursor + 1).min(choices.len() - 1);
             }
             if up {
                 cursor = cursor.saturating_sub(1);
             }
             if enter {
-                picked = Some(CHOICES[cursor]);
+                picked = Some(choices[cursor]);
             }
         }
-        for (i, w) in CHOICES.into_iter().enumerate() {
+        for (i, w) in choices.into_iter().enumerate() {
             let r = row(ui, &t, w, w == current, i == cursor);
             r.widget_info(|| WidgetInfo::selected(Role::Button, true, w == current, w.name()));
             if r.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {

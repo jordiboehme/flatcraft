@@ -5,9 +5,9 @@
 //! " · <m> waiting for you" (in `warn_text`). A click opens or folds the
 //! panel, and it looks pressed while the panel is open.
 //!
-//! The panel is docked ([`dock`]): left of the right panel (or its rail)
-//! in Cut and Prepare, at the window's right edge on Home, under the
-//! ribbon, [`metrics::MACHINES_PANEL_W`] wide when it opens; the canvas
+//! The panel is docked (`machines_dock` in [`super::frame::WorkspaceRow`]):
+//! left of the right panel (or its rail) in Cut and Prepare, at the
+//! window's right edge on Home, under the ribbon, [`metrics::MACHINES_PANEL_W`] wide when it opens; the canvas
 //! makes room, so nothing covers Send. It is in the rails system
 //! ([`super::rails`]): its chevron folds it to a rail with a state dot and
 //! the indicator's words, it folds first below
@@ -1161,23 +1161,6 @@ fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, ou
         });
 }
 
-/// Draws the panel (or its rail) docked on the right of `ui`'s remaining
-/// room and keeps what was asked in `MachinesPanel::asked` for
-/// [`FlatCraftApp::machines_panel`] to do after the frame's drawing. Home
-/// calls it first, so it sits at the window's right edge; Cut and Prepare
-/// draw it through [`super::panel::show`] right after their right panel.
-/// Never call it while holding the session lock.
-pub(crate) fn dock(ui: &mut Ui, app: &mut FlatCraftApp) {
-    let mut actions = Vec::new();
-    let mut cx = super::panel::FrameCx {
-        app,
-        snap: None,
-        modal: false,
-        actions: &mut actions,
-    };
-    super::panel::show(ui, &mut cx, super::rails::SidePanel::Machines);
-}
-
 /// The content of the open panel: its header with the fold button, the
 /// machine cards in a scroll area and the footer row. Never call it while
 /// holding the session lock.
@@ -1337,7 +1320,7 @@ impl FlatCraftApp {
     }
 
     /// Does what the person asked for in the docked panel this frame
-    /// ([`dock`] drew it), with the session lock released.
+    /// ([`super::frame::show`] drew it), with the session lock released.
     pub(crate) fn machines_panel(&mut self, ctx: &egui::Context) {
         let asked = std::mem::take(&mut self.ui.machines.asked);
         if asked.is_empty() {

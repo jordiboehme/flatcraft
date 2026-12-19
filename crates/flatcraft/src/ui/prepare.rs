@@ -27,7 +27,6 @@ use serde_json::json;
 use super::arrange::{self, ArrangePanel};
 use super::canvas::{self, CanvasView};
 use super::cutview;
-use super::rails::SidePanel;
 use super::theme::Tokens;
 use super::{Action, FlatCraftApp, lock, settings};
 
@@ -3374,9 +3373,9 @@ impl FlatCraftApp {
 
 // ---------------------------------------------------------------- layout
 
-/// Draws the panels and the canvas of Prepare.
-pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
-    let t = app.tokens;
+/// The state of Prepare that is set again before its panels draw (see
+/// [`super::frame::MainView::before_panels`]).
+pub fn before_panels(app: &mut FlatCraftApp, snap: &Snapshot) {
     arrange::keep_or_close(&mut app.ui.prepare, snap);
     super::inspector::follow_selection(&mut app.ui.prepare, snap);
     // The object inspector says again this frame whether its fields show.
@@ -3398,23 +3397,20 @@ pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
         pick.refresh(snap);
     }
     app.ui.prepare.panels.card_open = app.ui.prepare.panel.is_some();
-    let mut cx = super::panel::FrameCx {
-        app: &mut *app,
-        snap: Some(snap),
-        modal: false,
-        actions: &mut *actions,
-    };
-    super::panel::show(ui, &mut cx, SidePanel::Objects);
-
     // The tool card sits in the inspector; until it is drawn this frame,
     // there is none.
-    cx.app.ui.prepare.panel_rect = None;
+    app.ui.prepare.panel_rect = None;
+}
 
-    super::panel::show(ui, &mut cx, SidePanel::Settings);
-
-    // Left of the Cut and Job panel or its rail.
-    super::panel::show(ui, &mut cx, SidePanel::Machines);
-
+/// Prepare's canvas in the central panel, after its side panels, and its
+/// Rename, Reload and Remove step windows.
+pub fn canvas_view(
+    ui: &mut Ui,
+    app: &mut FlatCraftApp,
+    snap: &Snapshot,
+    actions: &mut Vec<Action>,
+) {
+    let t = app.tokens;
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(t.bg))
         .show(ui, |ui| {

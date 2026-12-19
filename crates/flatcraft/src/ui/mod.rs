@@ -24,6 +24,7 @@ pub mod dialog;
 pub mod export_dialog;
 pub mod files;
 pub mod fonts;
+pub mod frame;
 pub mod groups;
 pub mod help;
 pub mod home;
@@ -192,36 +193,20 @@ pub enum Workspace {
 
 impl Workspace {
     pub fn name(self) -> &'static str {
-        match self {
-            Workspace::Home => "Home",
-            Workspace::Prepare => "Prepare",
-            Workspace::Cut => "Cut",
-        }
+        frame::row(self).name
     }
 
     pub fn icon(self) -> Icon {
-        match self {
-            Workspace::Home => Icon::Home,
-            Workspace::Prepare => Icon::Prepare,
-            Workspace::Cut => Icon::Cut,
-        }
+        frame::row(self).icon
     }
 
     pub fn accent(self, t: &Tokens) -> egui::Color32 {
-        match self {
-            Workspace::Home => t.text,
-            Workspace::Prepare => t.accent_prepare,
-            Workspace::Cut => t.accent_cut,
-        }
+        (frame::row(self).accent)(t)
     }
 
     /// The workspace's colour for text and thin lines: its ink.
     pub fn ink(self, t: &Tokens) -> egui::Color32 {
-        match self {
-            Workspace::Home => t.text,
-            Workspace::Prepare => t.prepare_ink,
-            Workspace::Cut => t.cut_ink,
-        }
+        (frame::row(self).ink)(t)
     }
 }
 
@@ -5397,7 +5382,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if eleven_gone {
         app.ui.prepare.speed_eleven = None;
     }
-    if app.ui.show_debug && workspace != Workspace::Home {
+    if app.ui.show_debug && frame::row(workspace).debug {
         app.ui.debug.refresh_log(&app.session);
         app.ui.debug.refresh_report(&app.session);
         app.ui.debug.refresh_last_sent(&app.session);
@@ -5430,7 +5415,15 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         arrange::keep_or_close(&mut app.ui.prepare, snap);
         app.ui.prepare.panels.card_open = app.ui.prepare.panel.is_some();
     }
-    switcher::ribbon(ui, app, snap.as_ref(), &mut actions);
+    switcher::ribbon(
+        ui,
+        &mut frame::FrameCx {
+            app: &mut *app,
+            snap: snap.as_ref(),
+            modal,
+            actions: &mut actions,
+        },
+    );
     if workspace != Workspace::Prepare {
         // The Trace dialog and the keep picker live in Prepare, and so
         // does the Objects filter field: it has no keys elsewhere.
@@ -5468,46 +5461,23 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             clipboard::Route::Nothing => {}
         }
     }
-    match (&snap, workspace) {
-        (Some(snap), Workspace::Cut) => {
-            // A dialog owns Escape, also the "How did it go?" one.
-            if !modal {
-                app.ui.cut.keys(&ctx);
-            }
-            cut::show(ui, app, snap, &mut actions);
-            app.ui.cut.note_keys(&ctx);
-        }
-        (Some(snap), _) => {
-            // A dialog owns Escape, and Delete must not remove what is
-            // behind it (for the Trace dialog, the image it traces).
-            if !modal {
-                let now = (app.clock)();
-                prepare_keys(&ctx, snap, &mut app.ui.prepare, now, &mut actions);
-            }
-            prepare::show(ui, app, snap, &mut actions);
-            let p = &mut app.ui.prepare;
-            p.text_focus_elsewhere = text_focus_outside(&ctx, p.panel_rect);
-            p.popup_was_open = egui::Popup::is_any_open(&ctx);
-            let t = app.tokens;
-            if let Some(why) = import_dialog::show(&ctx, &mut app.ui.trace, snap, &t, &mut actions)
-            {
-                app.toast(Toast::info(why));
-            }
-        }
-        (None, _) => {
-            // At the window's right edge, beside the recent files.
-            machines_panel::dock(ui, app);
-            egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(app.tokens.bg))
-                .show(ui, |ui| home::show(ui, app, &mut actions));
-        }
-    }
+    // Nothing above changed the workspace: the snapshot was taken for it.
+    debug_assert_eq!(app.ui.workspace, workspace);
+    frame::show(
+        ui,
+        &mut frame::FrameCx {
+            app: &mut *app,
+            snap: snap.as_ref(),
+            modal,
+            actions: &mut actions,
+        },
+    );
     app.machines_panel(&ctx);
     app.ui.debug.window_rect = None;
-    if app.ui.show_debug && workspace != Workspace::Home {
+    if app.ui.show_debug && frame::row(workspace).debug {
         debug::show(&ctx, app, &mut actions);
     }
-    if !app.ui.show_debug || workspace == Workspace::Home {
+    if !app.ui.show_debug || !frame::row(workspace).debug {
         // A closed window drops its Undo clear, not the clear.
         app.ui.debug.undo = None;
     }
@@ -5596,52 +5566,20 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     let next = toasts::prune(&mut app.ui.toasts, now);
     let reduce = !app.ui.toasts.is_empty() && (app.reduce_motion)();
     let t = app.tokens;
-    // Over the canvas, so no notice covers Send or a cut's rating.
-    let place = match app.ui.workspace {
-        Workspace::Prepare => Some(toasts::Place {
-            canvas: app.ui.prepare.canvas_rect,
-            report: app.ui.prepare.report_rect,
-            pills: app.ui.prepare.pills_rect,
-            bar: app.ui.prepare.keep_pick.as_ref().and_then(|k| k.bar_rect()),
-            banner: app.ui.prepare.banner_rect,
-            debug: None,
-        }),
-        Workspace::Cut => Some(toasts::Place {
-            canvas: app.ui.cut.canvas_rect,
-            report: None,
-            pills: None,
-            // The compact Send of a narrow window, bottom right.
-            bar: app.ui.cut.compact_send_rect,
-            banner: None,
-            debug: None,
-        }),
-        // Home has no canvas: the bottom-right corner, left of the
-        // Machines rail, unless the docked Machines panel covers it (its
-        // footer holds Manage machines...); then the room left of the
-        // panel.
-        Workspace::Home => app.ui.machines.rect.map(|panel| toasts::Place {
-            canvas: egui::Rect::from_min_max(
-                egui::pos2(ctx.content_rect().left(), panel.top()),
-                egui::pos2(panel.left(), panel.bottom()),
-            ),
-            report: None,
-            pills: None,
-            bar: None,
-            banner: None,
-            debug: None,
-        }),
-    };
+    let main = frame::row(app.ui.workspace).main;
+    let place = main.toast_place(app, &ctx);
     let place = place.map(|mut p| {
         p.debug = app.ui.debug.window_rect;
         p
     });
-    let right_free = match app.ui.workspace {
-        Workspace::Home => app
-            .ui
+    // Home has no canvas: the notices keep left of the Machines rail.
+    let right_free = if main == frame::MainView::Home {
+        app.ui
             .machines
             .rail
-            .map_or(0.0, |r| (ctx.content_rect().right() - r.left()).max(0.0)),
-        _ => 0.0,
+            .map_or(0.0, |r| (ctx.content_rect().right() - r.left()).max(0.0))
+    } else {
+        0.0
     };
     // Behind a dialog the notices take no keys: Enter on a button that
     // had the keyboard before the dialog opened presses nothing.

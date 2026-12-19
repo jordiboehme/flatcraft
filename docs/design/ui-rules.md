@@ -87,6 +87,7 @@ Drawing inside a hand-painted row or card (an icon's offset, a badge's padding, 
 
 Each rule names where it is enforced.
 
+- **Frame.** Every workspace is one row of `frame::WORKSPACES`; `frame::show` draws its panels (`panel::PANELS`), the Machines dock and its main view, in that order. A new workspace or panel is a new row, never a new match in `shell`. Enforced by `tests/frame.rs` `the_workspace_table_has_todays_three_rows`.
 - **Grid and spacing.** Panel sizes are multiples of 4 pt and spacing comes from the scale. Enforced by `metrics::tests::panel_values_sit_on_the_grid`.
 - **Row height.** A panel row is 28 pt: a 24 pt control with 2 pt above and below, so two controls are 4 pt apart and nothing else is added between rows. Enforced by `blocks::row`, `blocks::panel_spacing` and `tests/design_rules.rs` `inspector_rows_share_one_height`.
 - **Both panels alike.** Objects rows and inspector rows share the row height and the 12 pt padding. Enforced by `panels_share_row_height_and_padding`.

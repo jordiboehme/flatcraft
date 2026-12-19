@@ -55,7 +55,8 @@ pub enum SidePanel {
 }
 
 impl SidePanel {
-    fn index(self) -> usize {
+    /// Its place in [`super::panel::PANELS`] and in the collapse flags.
+    pub fn index(self) -> usize {
         match self {
             SidePanel::Objects => 0,
             SidePanel::Settings => 1,
@@ -634,13 +635,8 @@ fn paint_rail(
     resp
 }
 
-/// Draws a collapsed panel as a rail in its own panel. Returns true when
-/// the person clicked it (open the panel).
-pub fn show_rail(ui: &mut Ui, kind: SidePanel, side: Side, t: &Tokens, summary: &Summary) -> bool {
-    show_rail_at(ui, kind, side, t, summary).0
-}
-
-/// [`show_rail`], and where the rail was drawn.
+/// Draws a collapsed panel as a rail in its own panel. Returns whether
+/// the person clicked it (open the panel) and where the rail was drawn.
 pub fn show_rail_at(
     ui: &mut Ui,
     kind: SidePanel,

@@ -1,4 +1,7 @@
-//! The frame's tables: the side panels drawn from one `Panel` table.
+//! The frame's tables: the side panels drawn from one `Panel` table and
+//! the workspaces drawn from one `WorkspaceRow` table.
+
+mod common;
 
 #[test]
 fn the_panel_table_keeps_todays_ids_sizes_and_widths() {
@@ -68,5 +71,79 @@ fn every_panel_pref_key_is_a_setting_row() {
             "{}",
             p.pref_key
         );
+    }
+}
+
+#[test]
+fn every_panel_row_sits_at_its_index() {
+    for (i, p) in flatcraft::ui::panel::PANELS.iter().enumerate() {
+        assert_eq!(p.id.index(), i, "{:?}", p.id);
+    }
+}
+
+#[test]
+fn the_workspace_table_has_todays_three_rows() {
+    use flatcraft::ui::{
+        Workspace,
+        frame::{self, MainView, Toolbar},
+        rails::SidePanel,
+    };
+    let order: Vec<_> = frame::WORKSPACES.iter().map(|r| r.workspace).collect();
+    assert_eq!(order, [Workspace::Home, Workspace::Prepare, Workspace::Cut]);
+    for r in &frame::WORKSPACES {
+        assert_eq!(frame::row(r.workspace).workspace, r.workspace);
+    }
+    let p = frame::row(Workspace::Prepare);
+    assert!(matches!(
+        (p.toolbar, p.main),
+        (Toolbar::Ribbon, MainView::Arrange)
+    ));
+    assert_eq!(
+        (p.left, p.right),
+        (&[SidePanel::Objects][..], &[SidePanel::Settings][..])
+    );
+    let c = frame::row(Workspace::Cut);
+    assert!(matches!(
+        (c.toolbar, c.main),
+        (Toolbar::CutBar, MainView::Send)
+    ));
+    assert_eq!((c.left, c.right), (&[][..], &[SidePanel::Cut][..]));
+    let h = frame::row(Workspace::Home);
+    assert!(h.machines_dock && !h.debug && !h.in_switcher);
+    assert!(p.debug && c.debug && p.machines_dock && c.machines_dock);
+}
+
+#[test]
+fn names_icons_and_purposes_are_unchanged() {
+    use flatcraft::ui::{Workspace, switcher};
+    assert_eq!(
+        [
+            Workspace::Home.name(),
+            Workspace::Prepare.name(),
+            Workspace::Cut.name()
+        ],
+        ["Home", "Prepare", "Cut"]
+    );
+    assert_eq!(
+        switcher::purpose(Workspace::Prepare),
+        "Import, place and size your designs."
+    );
+    assert_eq!(
+        switcher::purpose(Workspace::Cut),
+        "Choose plotter and material, see the cut and send it."
+    );
+    assert_eq!(switcher::holds(Workspace::Prepare), "Layout \u{b7} View");
+    assert_eq!(
+        switcher::choices().collect::<Vec<_>>(),
+        [Workspace::Prepare, Workspace::Cut]
+    );
+}
+
+#[test]
+fn no_workspace_shows_a_marker_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = common::harness(&dir, common::session(&dir), false);
+    for r in &flatcraft::ui::frame::WORKSPACES {
+        assert_eq!((r.marker)(common::app(&h)), 0, "{:?}", r.workspace);
     }
 }

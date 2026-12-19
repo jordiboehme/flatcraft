@@ -16,7 +16,11 @@ use super::{Action, FlatCraftApp};
 /// apply after the frame.
 pub struct FrameCx<'a> {
     pub app: &'a mut FlatCraftApp,
+    /// The open document's snapshot. Only Home draws without one, and the
+    /// only panel it draws is Machines; every other panel and main view
+    /// expects one (a debug build asserts it).
     pub snap: Option<&'a Snapshot>,
+    /// A modal window is open: it owns the keys.
     pub modal: bool,
     pub actions: &'a mut Vec<Action>,
 }
@@ -118,12 +122,10 @@ pub static PANELS: [Panel; 4] = [
     },
 ];
 
-/// The table row of the panel `id`.
+/// The table row of the panel `id`: [`PANELS`] is in the order of
+/// [`SidePanel::index`].
 pub fn panel(id: SidePanel) -> &'static Panel {
-    PANELS
-        .iter()
-        .find(|p| p.id == id)
-        .expect("every side panel has a row")
+    &PANELS[id.index()]
 }
 
 /// Draws the panel `id` docked on its side of `ui`'s remaining room, or
@@ -172,7 +174,8 @@ fn settings_margin() -> egui::Margin {
     }
 }
 
-/// A rail with nothing to say, for a panel drawn without a document.
+/// A rail with nothing to say: a document's panel drawn without one (a
+/// release build's fallback).
 fn empty() -> Summary {
     Summary {
         parts: Vec::new(),
@@ -182,18 +185,27 @@ fn empty() -> Summary {
 }
 
 fn objects_summary(cx: &FrameCx<'_>) -> Summary {
-    let Some(snap) = cx.snap else { return empty() };
+    let Some(snap) = cx.snap else {
+        debug_assert!(false, "this rail draws only with a snapshot");
+        return empty();
+    };
     let filter = super::objects::filter_text(&cx.app.ui.prepare, snap);
     rails::objects_summary_filtered(snap, filter)
 }
 
 fn settings_summary(cx: &FrameCx<'_>) -> Summary {
-    let Some(snap) = cx.snap else { return empty() };
+    let Some(snap) = cx.snap else {
+        debug_assert!(false, "this rail draws only with a snapshot");
+        return empty();
+    };
     rails::settings_summary(snap, rails::job_dot(snap, Some(&cx.app.ui.cut)))
 }
 
 fn cut_summary(cx: &FrameCx<'_>) -> Summary {
-    let Some(snap) = cx.snap else { return empty() };
+    let Some(snap) = cx.snap else {
+        debug_assert!(false, "this rail draws only with a snapshot");
+        return empty();
+    };
     let dot = rails::job_dot(snap, Some(&cx.app.ui.cut));
     rails::cut_summary(&super::cut::send_label(snap), dot)
 }
@@ -203,13 +215,19 @@ fn machines_summary(cx: &FrameCx<'_>) -> Summary {
 }
 
 fn objects_content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
-    let Some(snap) = cx.snap else { return };
+    let Some(snap) = cx.snap else {
+        debug_assert!(false, "this panel draws only with a snapshot");
+        return;
+    };
     let t = cx.app.tokens;
     super::objects::show(ui, &mut cx.app.ui.prepare, snap, &t, cx.actions);
 }
 
 fn settings_content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
-    let Some(snap) = cx.snap else { return };
+    let Some(snap) = cx.snap else {
+        debug_assert!(false, "this panel draws only with a snapshot");
+        return;
+    };
     let t = cx.app.tokens;
     let app = &mut *cx.app;
     let dot = rails::job_dot(snap, Some(&app.ui.cut));
@@ -225,7 +243,10 @@ fn settings_content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
 }
 
 fn cut_content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
-    let Some(snap) = cx.snap else { return };
+    let Some(snap) = cx.snap else {
+        debug_assert!(false, "this panel draws only with a snapshot");
+        return;
+    };
     super::cut::cut_panel(ui, cx.app, snap, cx.actions);
 }
 

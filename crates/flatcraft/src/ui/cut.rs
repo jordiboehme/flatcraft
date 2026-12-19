@@ -1115,23 +1115,23 @@ pub fn send_label(snap: &Snapshot) -> String {
 
 // ---------------------------------------------------------------- layout
 
-/// Draws the Cut workspace: the Cut panel on the right, the Machines
-/// panel left of it, the playback bar under the canvas, and the canvas
-/// with the planned cut.
-pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
+/// Before the Cut workspace's panels draw: Cut the test's pending send
+/// and the Cut look of selections (see
+/// [`super::frame::MainView::before_panels`]).
+pub fn before_panels(
+    ui: &mut Ui,
+    app: &mut FlatCraftApp,
+    snap: &Snapshot,
+    actions: &mut Vec<Action>,
+) {
     take_pending_selected(app, snap, actions);
-    let t = app.tokens;
     super::theme::cut_selection(ui.visuals_mut());
-    let mut cx = super::panel::FrameCx {
-        app: &mut *app,
-        snap: Some(snap),
-        modal: false,
-        actions: &mut *actions,
-    };
-    super::panel::show(ui, &mut cx, SidePanel::Cut);
-    // Left of the Cut panel or its rail, the whole height under the
-    // ribbon.
-    super::panel::show(ui, &mut cx, SidePanel::Machines);
+}
+
+/// The Cut workspace's main view, after its side panels: the playback bar
+/// under the canvas, and the canvas with the planned cut.
+pub fn main_view(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let t = app.tokens;
     // Always there, so the canvas never jumps when a plan lands.
     playback_bar(ui, &mut app.ui.cut, snap, &t);
     egui::CentralPanel::default()
