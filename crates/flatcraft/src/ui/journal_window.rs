@@ -77,10 +77,10 @@ pub const COL_MACHINE: &str = "Machine";
 pub const COL_MATERIAL: &str = "Material";
 pub const COL_END: &str = "How it ended";
 pub const COL_RATING: &str = "Rating";
-/// The card of each column head.
 /// The accessible names of the sort mark: the sorted column's chevron.
 pub const SORTED_DOWN: &str = "Sorted descending";
 pub const SORTED_UP: &str = "Sorted ascending";
+/// The card of each column head.
 pub const SORT_CARD: &str = "Sorts the jobs by this column. Click again to turn the order around. Newest first is where it starts.";
 /// What the table says when jobs are there but none passes the search
 /// and the filters.
