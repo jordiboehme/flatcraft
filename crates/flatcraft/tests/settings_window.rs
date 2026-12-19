@@ -4,7 +4,7 @@
 mod common;
 use common::RunPlan;
 
-use common::{AppHarness, app, app_mut, harness_sized, harness_steps, session, to_prepare};
+use common::{AppHarness, app, app_mut, harness_sized, harness_steps, session, to_layout};
 use egui::accesskit::{Role, Toggled};
 use egui::{Modifiers, Rect};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -437,7 +437,7 @@ fn the_default_strategy_starts_new_documents_and_the_panel_shows_it() {
         s.lock().unwrap().doc().document.job.primary().strategy,
         CutStrategy::OutlinesLast
     );
-    to_prepare(&mut h);
+    to_layout(&mut h);
     // The job line shows the strategy of the document.
     h.get_by_label_contains("· Outlines last");
 }
@@ -694,7 +694,7 @@ fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
         .material_id
         .clone();
     let mut h = harness(&dir, &s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     // Nothing hidden: the button is dimmed and says why.
     open(&mut h, "General");
     assert!(disabled(&h, settings_window::SHOW_TIPS));
@@ -706,7 +706,7 @@ fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
     h.run_plan();
     click(&mut h, "OK");
     // The X of the test cut tip, with its card, in the Cut panel.
-    common::app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    common::app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     h.run_plan();
     h.get_by_label(TEST_CUT_TITLE);
     // A target big enough to hit, even with a small icon.
@@ -765,7 +765,7 @@ fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
     // And after a restart.
     drop(h);
     let mut h = harness(&dir, &s);
-    common::app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    common::app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     h.run_plan();
     assert!(h.query_by_label(TEST_CUT_TITLE).is_none());
     // An id of a tip that no longer exists counts for nothing.
@@ -841,7 +841,7 @@ fn the_mat_colour_switches_with_the_theme_in_one_frame() {
         .update_prefs(|p| p.theme = Theme::Dark)
         .unwrap();
     let mut h = harness(&dir, &s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     // Whether a rect of colour `c` covers the middle of the mat (the window's
     // own background is wider than the mat and does not count).
     let has_mat = |h: &mut AppHarness, c: [u8; 3]| {

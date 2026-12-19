@@ -1,3 +1,5 @@
+//! Draws the Layout workspace (`Workspace::Layout`, shown as "Prepare" for now).
+//!
 //! The Prepare workspace: the Objects panel on the left, the Settings panel
 //! on the right, the canvas in the middle and its pills.
 //!
@@ -2560,7 +2562,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let trace = &mut app.ui.trace;
     // Only Prepare asks for the canvas's cut geometry; Cut's plan builds
     // it anyway and fills the same cache.
-    let ask_cut = app.ui.workspace == super::Workspace::Prepare;
+    let ask_cut = app.ui.workspace == super::Workspace::Layout;
     // The frame, Text and shape tools belong to Prepare: another
     // workspace ends them.
     if !ask_cut {
@@ -2578,7 +2580,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let cut_pending: Option<Result<Arc<CutGeometry>, JobInput>>;
     let want_scan = super::inspector::font_picker::wants_scan(ctx);
     // The time of each step shows in Cut only.
-    let in_cut = app.ui.workspace == super::Workspace::Cut;
+    let in_cut = app.ui.workspace == super::Workspace::Prepare;
     let estimates_key = app.ui.cut.estimates.key();
     let estimates_known = |key| estimates_key == Some(key);
     let mut snap = {

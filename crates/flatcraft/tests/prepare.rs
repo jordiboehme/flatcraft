@@ -7,7 +7,7 @@ use common::RunPlan;
 
 use common::{
     AppHarness, FakePicker, app, app_mut, harness, harness_with, import_square, painted,
-    select_none, session, show_job, to_prepare, undo_len, wait_for_source_check, wait_for_workers,
+    select_none, session, show_job, to_layout, undo_len, wait_for_source_check, wait_for_workers,
     worker_delay,
 };
 use egui::accesskit::Role;
@@ -42,7 +42,7 @@ fn scale_field_sets_width() {
     let s = session(&dir);
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     type_into(&mut h, "Width (mm)", "100");
@@ -57,7 +57,7 @@ fn eye_toggle_hides_object() {
     let s = session(&dir);
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Button, "Hide square").click();
     h.run_plan();
     assert!(
@@ -78,7 +78,7 @@ fn scissors_toggle_skips_and_restores_cutting() {
     let s = session(&dir);
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let cut = || {
         s.lock()
             .unwrap()
@@ -115,7 +115,7 @@ fn settings_override_marks_modified() {
     import_square(&s);
     select_none(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     assert!(h.query_by_label("Speed (modified)").is_none());
     type_into(&mut h, "Speed", "3");
     assert_eq!(
@@ -144,7 +144,7 @@ fn search_runs_arrange_once() {
     let s = session(&dir);
     import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let before = undo_len(&s);
     h.get_by_label("Search commands").click();
     h.run_plan();
@@ -170,7 +170,7 @@ fn drag_move_is_one_undo_step() {
         .transform
         .center_mm;
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let view = known_view(&mut h, start);
     let before = undo_len(&s);
     let from = view.mm_to_screen(start);
@@ -198,7 +198,7 @@ fn corner_drag_scales_about_the_opposite_corner() {
     let s = session(&dir);
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let b = bounds(&s, id);
     let (x0, y0, x1, y1) = (
         b["x0"].as_f64().unwrap(),
@@ -226,7 +226,7 @@ fn mat_colour_fills_canvas() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let st = state(&s);
     let mat = &st["mat"];
     let ox = mat["grid"]["origin_x_mm"].as_f64().unwrap();
@@ -251,7 +251,7 @@ fn mat_margin_is_a_darker_shade_and_the_area_is_the_mat_colour() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     // The harness runs the dark theme (kittest's system theme), so the
     // preset mat, which has no colour of its own, takes the dark default.
     let default_mat = flatcraft_device::DEFAULT_MAT_COLOR_DARK;
@@ -302,7 +302,7 @@ fn uncalibrated_mat_warns_only_in_the_band() {
     let id = import_square(&s);
     move_to(&s, id, 20.0, 20.0);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     assert!(h.query_by_label("This mat is not calibrated yet").is_none());
     assert!(h.query_by_label(INSET_BAND_WARNING).is_none());
     let ctx = h.ctx.clone();
@@ -332,7 +332,7 @@ fn changed_source_shows_reload_pill_and_reload_runs() {
     write_square(&file, 30.0);
     let id = import_file(&s, &file);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     assert!(h.query_by_label("1 source file changed").is_none());
     write_square(&file, 45.5);
     focus_window(&mut h);
@@ -369,7 +369,7 @@ fn missing_source_shows_reconnect_and_relink_works() {
     let picker = FakePicker::answering([new.join("a.svg")]);
     let p = picker.clone();
     let mut h = harness_with(&dir, s.clone(), move |app| app.with_file_picker(p));
-    to_prepare(&mut h);
+    to_layout(&mut h);
     focus_window(&mut h);
     h.get_by_label("3 source files not found");
     assert_eq!(h.query_all_by_label("Source file not found").count(), 3);
@@ -421,7 +421,7 @@ fn unlink_forgets_the_missing_file() {
     let id = import_file(&s, &file);
     std::fs::remove_file(&file).unwrap();
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     focus_window(&mut h);
     h.get_by_label("1 source file not found");
     // In the inspector's Source section, which is folded at first.
@@ -449,7 +449,7 @@ fn auto_reload_reloads_only_changed() {
     let c = import_file(&s, &changed);
     let g = import_file(&s, &gone);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     write_square(&changed, 33.0);
     std::fs::remove_file(&gone).unwrap();
     focus_window(&mut h);
@@ -468,7 +468,7 @@ fn source_checks_are_debounced() {
     write_square(&file, 30.0);
     import_file(&s, &file);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     focus_window(&mut h);
     assert!(h.query_by_label("1 source file changed").is_none());
     // A second focus within 2 s does not check again.
@@ -488,7 +488,7 @@ fn objects_panel_click_selects_cmd_click_toggles_and_shift_click_takes_a_range()
     let ids: Vec<u64> = (0..4).map(|_| import_square(&s)).collect();
     let (a, b, c, d) = (ids[0], ids[1], ids[2], ids[3]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let sel = |s: &SharedSession| -> Vec<u64> {
         s.lock()
             .unwrap()
@@ -541,7 +541,7 @@ fn objects_panel_ranges_and_toggles_take_whole_groups() {
         .unwrap();
     select(&s, &[]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     // Rows: a, the group, d.
     h.get_all_by_role_and_label(Role::Button, "square")
         .next()
@@ -570,7 +570,7 @@ fn out_of_area_pill_counts_objects() {
     let s = session(&dir);
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     assert!(h.query_by_label_contains("of the cutting area").is_none());
     s.lock()
         .unwrap()
@@ -594,7 +594,7 @@ fn prepare_is_accessible() {
     let s = session(&dir);
     import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.check_accessibility();
 }
 
@@ -604,7 +604,7 @@ fn commands_skip_a_document_that_is_no_longer_active() {
     let s = session(&dir);
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let chosen = s.lock().unwrap().doc().id();
     // An agent opens a document between the drag and its command.
     s.lock()
@@ -634,7 +634,7 @@ fn typed_speed_is_one_command() {
     import_square(&s);
     select_none(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let before = undo_len(&s);
     h.get_by_label("Speed").click();
     h.run_plan();
@@ -659,7 +659,7 @@ fn clicking_a_search_hit_runs_it() {
     let s = session(&dir);
     import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_label("Search commands").click();
     h.run_plan();
     h.get_by_label("Search commands").type_text("dupl");
@@ -689,7 +689,7 @@ fn trace_button_opens_the_dialog_and_apply_retraces() {
     px.save_png(&png).unwrap();
     import_file(&s, &png);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let before = undo_len(&s);
     // Trace opens the dialog; Apply is one retrace.
     h.get_by_role_and_label(Role::Button, "Trace").click();
@@ -715,7 +715,7 @@ fn drag_is_cancelled_when_the_document_changes() {
     let id = import_square(&s);
     let start = object_centre(&s, id);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let view = known_view(&mut h, start);
     let before_undo = undo_len(&s);
     let from = view.mm_to_screen(start);
@@ -763,7 +763,7 @@ fn switching_back_restores_link_status() {
     import_file(&s, &file);
     std::fs::remove_file(&file).unwrap();
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     focus_window(&mut h);
     h.get_by_label("1 source file not found");
     h.get_by_role_and_label(Role::Button, "New document")
@@ -786,7 +786,7 @@ fn agent_switching_in_a_loop_does_not_check_each_time() {
     import_file(&s, &file);
     std::fs::remove_file(&file).unwrap();
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     focus_window(&mut h);
     h.get_by_label("1 source file not found");
     let a = s.lock().unwrap().doc().id();
@@ -825,7 +825,7 @@ fn shapes_survive_a_document_switch() {
     let s = session(&dir);
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let doc = s.lock().unwrap().doc().id();
     let shape = app(&h).ui.prepare.cache.shape(doc, id).unwrap();
     s.lock()
@@ -878,7 +878,7 @@ fn huge_shapes_are_built_off_the_ui_thread() {
         let _ = gate.lock().unwrap().recv();
         flatcraft::ui::prepare::build_shape(input)
     });
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let doc = s.lock().unwrap().doc().id();
     // The frame finished although the shape is still being built.
     assert_eq!(app(&h).ui.prepare.cache.building(), 1);
@@ -897,7 +897,7 @@ fn a_missing_mat_still_shows_a_cutting_area() {
     import_square(&s);
     s.lock().unwrap().doc_mut().document.job.media_id = "gone".into();
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_label_contains("The mat 'gone' is not available");
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &egui::Context::default());
     assert_eq!(snap.mat.as_ref().map(|m| m.id.as_str()), Some("mat-12x12"));
@@ -922,7 +922,7 @@ fn corner_drag_scales_a_multi_selection_as_a_group() {
             .unwrap();
     }
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let f = |v: &Value, k: &str| v[k].as_f64().unwrap();
     let (ba, bb) = (bounds(&s, a), bounds(&s, b));
     let (x0, y0) = (f(&ba, "x0"), f(&ba, "y0"));
@@ -951,7 +951,7 @@ fn settings_rows_have_one_accessible_node_each() {
     let s = session(&dir);
     import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     // The object inspector, with the square selected.
     for label in ["Cut mode", "Keep", "Strokes", "Overcut"] {
         assert_eq!(h.query_all_by_label(label).count(), 1, "{label}");
@@ -983,7 +983,7 @@ fn source_checks_hash_on_a_worker_thread() {
             flatcraft_engine::commands::sources::check_unlocked(session)
         })
     });
-    to_prepare(&mut h);
+    to_layout(&mut h);
     write_square(&file, 45.5);
     focus_window(&mut h);
     h.get_by_label("1 source file changed");
@@ -1042,7 +1042,7 @@ fn the_shape_worker_builds_only_the_newest_shape() {
         count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         flatcraft::ui::prepare::build_shape(input)
     });
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let doc = s.lock().unwrap().doc().id();
     // Two more scales while the first build waits inside the builder.
     started
@@ -1096,7 +1096,7 @@ fn a_dead_shape_worker_falls_back_to_building_inline() {
         .prepare
         .cache
         .set_builder(|_| panic!("the worker dies"));
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let doc = s.lock().unwrap().doc().id();
     let start = std::time::Instant::now();
     loop {
@@ -1129,7 +1129,7 @@ fn the_mat_combo_shows_the_fallback_mat() {
     select_none(&s);
     s.lock().unwrap().doc_mut().document.job.media_id = "gone".into();
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_label("Mat").click();
     h.run_plan();
     let item = h.get_by_label("Mat 12x12 (fallback)");
@@ -1151,7 +1151,7 @@ fn pills_stay_clear_of_the_cutting_area_corner() {
     let id = import_square(&s);
     move_to(&s, id, 1.0, 1.0);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let a = &state(&s)["cutting_area_mm"];
     let (x0, y0) = (a["x0"].as_f64().unwrap(), a["y0"].as_f64().unwrap());
     let corner =
@@ -1186,7 +1186,7 @@ fn trackpad_scroll_pans_and_wheel_zooms() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let view = known_view(&mut h, kurbo::Point::new(100.0, 100.0));
     let at = app(&h).ui.prepare.canvas_rect.center() + Vec2::new(30.0, 40.0);
     h.hover_at(at);
@@ -1219,7 +1219,7 @@ fn pinch_and_cmd_scroll_zoom_around_the_pointer() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let view = known_view(&mut h, kurbo::Point::new(100.0, 100.0));
     let at = app(&h).ui.prepare.canvas_rect.center() + Vec2::new(-20.0, 10.0);
     h.hover_at(at);
@@ -1265,7 +1265,7 @@ fn search_reload_uses_the_selection() {
     write_square(&fa, 30.0);
     write_square(&fb, 30.0);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_label("Search commands").click();
     h.run_plan();
     h.get_by_label("Search commands").type_text("Reload");
@@ -1284,7 +1284,7 @@ fn keep_aspect_is_fixed_when_a_selected_object_is_turned() {
     let a = import_square(&s);
     let b = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     app_mut(&mut h).ui.prepare.fields.keep_aspect = false;
@@ -1315,7 +1315,7 @@ fn hidden_objects_are_not_drawn() {
     let s = session(&dir);
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let r = screen_bounds(&h, &s, id);
     assert_eq!(object_paths(&h, r).len(), 1);
     s.lock()
@@ -1362,7 +1362,7 @@ fn rulers_start_at_the_grid_origin() {
     let dir = tempfile::tempdir().unwrap();
     let s = dark_mat_session(&dir);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let view = app(&h).ui.prepare.view;
     let rect = app(&h).ui.prepare.canvas_rect;
     let zero = view.mm_to_screen(kurbo::Point::ORIGIN);
@@ -1394,7 +1394,7 @@ fn objects_contrast_with_a_dark_mat() {
     let s = dark_mat_session(&dir);
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let r = screen_bounds(&h, &s, id);
     let paths = object_paths(&h, r);
     assert_eq!(paths.len(), 1);
@@ -1416,7 +1416,7 @@ fn no_source_check_during_a_drag() {
     std::fs::remove_file(&file).unwrap();
     let start = object_centre(&s, id);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let view = known_view(&mut h, start);
     let from = view.mm_to_screen(start);
     h.hover_at(from);

@@ -90,7 +90,7 @@ fn scene(s: &SharedSession) -> [u64; 3] {
 
 fn ready(dir: &tempfile::TempDir, s: SharedSession) -> AppHarness {
     let mut h = harness(dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     h
 }

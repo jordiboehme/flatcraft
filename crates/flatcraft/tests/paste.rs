@@ -7,7 +7,7 @@ use common::RunPlan;
 use common::held::run;
 use common::prepare::{press, select, state};
 use common::{
-    AppHarness, FakeClipboard, app, app_mut, harness_with, import_square, session, to_prepare,
+    AppHarness, FakeClipboard, app, app_mut, harness_with, import_square, session, to_layout,
     wait_for_clipboard, wait_for_long,
 };
 use egui::{Key, Modifiers};
@@ -39,7 +39,7 @@ fn rig(
         let app = app.with_system_clipboard(fake);
         if agent { app.with_agent() } else { app }
     });
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     h
 }
@@ -242,7 +242,7 @@ fn the_harness_never_builds_a_native_clipboard() {
     let sq = import_square(&s);
     select(&s, &[sq]);
     let mut h = common::harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     press(&mut h, Modifiers::COMMAND, Key::C);
     press(&mut h, Modifiers::COMMAND, Key::V);
     wait_for_clipboard(&mut h);

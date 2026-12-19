@@ -1,3 +1,5 @@
+//! Draws the bar of the Prepare workspace (`Workspace::Prepare`, shown as "Cut" for now).
+//!
 //! The Cut bar: the Cut workspace's row of settings, drawn like the
 //! Prepare ribbon (groups with footers, folding Full -> Icons -> Tile) in
 //! the place the ribbon takes in Prepare.

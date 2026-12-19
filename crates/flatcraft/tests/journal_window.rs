@@ -2499,7 +2499,7 @@ fn a_job_from_0_1_0_cannot_be_rated_but_can_be_used() {
     let mut e = filed("o", "Old fox", None);
     e.end = None;
     let (_s, mut h, _log) = journal_of(&dir, vec![e], vec![]);
-    common::to_prepare(&mut h);
+    common::to_layout(&mut h);
     pick_only(&mut h, "Old fox");
     assert!(in_detail(&h, jw::DONE), "it shows Done");
     assert!(!in_detail(&h, jw::NO_END));
@@ -2520,7 +2520,7 @@ fn a_removed_job_cannot_be_rated_or_used() {
     }));
     shared_reader(&mut h, &log_);
     open(&mut h);
-    common::to_prepare(&mut h);
+    common::to_layout(&mut h);
     press(&mut h, jn::REMOVED);
     pick_only(&mut h, "Gone fox");
     for name in [jw::RATE, jn::USE] {
@@ -2655,7 +2655,7 @@ fn use_window(dir: &tempfile::TempDir, s: &SharedSession, entries: Vec<CutEntry>
         a.with_clock(move || start)
     });
     h.run_plan();
-    common::to_prepare(&mut h);
+    common::to_layout(&mut h);
     let log_ = Arc::new(Mutex::new(CutLog {
         entries,
         ..CutLog::default()
@@ -3595,7 +3595,7 @@ fn an_archived_recipe_renamed_or_unpinned_in_the_log_follows_the_log() {
     archive_recipe(&dir, 2025, &e.id, Some("Old fox"));
     let (s, mut h) = window(&dir);
     // Not on Home: its own "Make it again" rows would sit behind.
-    common::to_prepare(&mut h);
+    common::to_layout(&mut h);
     open(&mut h);
     assert_eq!(rows(&h), ["old"]);
     assert_eq!(
@@ -3766,7 +3766,7 @@ fn make_it_again_from_the_journal_over_home() {
         s.lock().unwrap().doc().document.job.steps[0].force,
         Some(14)
     );
-    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Layout);
     assert_eq!(
         app(&h).ui.toasts.last().unwrap().text,
         recipes::made_again("Fox stickers")
@@ -3826,7 +3826,7 @@ fn make_it_again_from_the_journal() {
     });
     h.run_plan();
     // Not on Home: its own "Make it again" rows would sit behind.
-    common::to_prepare(&mut h);
+    common::to_layout(&mut h);
     open(&mut h);
     pick_only(&mut h, "Owl");
     assert!(detail_button_missing(&h, recipes::MAKE_AGAIN));
@@ -3884,7 +3884,7 @@ fn the_file_check_decides_whether_make_it_again_is_live() {
     log(&dir, &e);
     log(&dir, &filed("o", "Owl", None));
     s.lock().unwrap().pin_recipe(&e, "Fox stickers").unwrap();
-    common::to_prepare(&mut h);
+    common::to_layout(&mut h);
     open(&mut h);
     pick_only(&mut h, "Fox stickers");
     // The default asks the disk: nothing there, so it is dimmed.
@@ -4310,7 +4310,7 @@ fn use_and_make_again_wait_for_a_job_of_the_document() {
         entries: vec![e.clone()],
         ..CutLog::default()
     }));
-    common::to_prepare(&mut w.h);
+    common::to_layout(&mut w.h);
     shared_reader(&mut w.h, &log_);
     open(&mut w.h);
     pick_only(&mut w.h, "Line again");

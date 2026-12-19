@@ -6,7 +6,7 @@ mod common;
 use common::RunPlan;
 
 use common::{
-    AppHarness, app, app_mut, harness, import_square, painted, session, to_prepare, undo_len,
+    AppHarness, app, app_mut, harness, import_square, painted, session, to_layout, undo_len,
     wait_for_workers, wait_until,
 };
 use egui::accesskit::Role;
@@ -68,7 +68,7 @@ fn the_keep_combo_sets_the_selection_in_one_step() {
     let b = import_square(&s);
     run(&s, "object.select", json!({ "ids": [a] }));
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     assert_eq!(h.query_all_by_label("Keep").count(), 1);
     let before = undo_len(&s);
     h.get_by_role_and_label(Role::ComboBox, "Keep").click();
@@ -91,7 +91,7 @@ fn a_mixed_selection_shows_mixed() {
     run(&s, "object.set_keep", json!({ "ids": [b], "keep": "both" }));
     run(&s, "object.select", json!({ "ids": [a, b] }));
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     assert!(drawn(&h, "Mixed"));
     run(&s, "object.select", json!({ "ids": [b] }));
     h.run_plan();
@@ -117,7 +117,7 @@ fn prepare_shows_kept_and_waste_only_when_switched_on() {
     let s = session(&dir);
     import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     assert!(!app(&h).ui.prepare.show_kept_waste, "off by default");
     assert!(!overlay_drawn(&h));
@@ -156,7 +156,7 @@ fn cut_shows_kept_and_waste_until_its_switch_hides_it() {
     import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
     assert!(!app(&h).ui.prepare.show_kept_waste);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     wait_for_mask(&mut h);
     assert!(overlay_drawn(&h));
@@ -184,7 +184,7 @@ fn the_toggle_is_dimmed_with_a_reason_when_nothing_can_be_planned() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let ctx = h.ctx.clone();
     let tool = flatcraft::ui::tools::by_id("view.kept").unwrap();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
@@ -212,7 +212,7 @@ fn a_paper_stencil_shows_its_hint_once_per_object() {
         .unwrap();
     run(&s, "object.select", json!({ "ids": [o] }));
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let pick = |h: &mut AppHarness, mode: &str| {
         h.get_by_role_and_label(Role::ComboBox, "Keep").click();
         h.run_plan();
@@ -263,7 +263,7 @@ fn the_stencil_card_asks_the_worker_for_its_fix_after_a_change() {
         .unwrap();
     run(&s, "object.select", json!({ "ids": [o] }));
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::ComboBox, "Keep").click();
     h.run_plan();
     h.get_by_label("Stencil").click();
@@ -305,7 +305,7 @@ fn switching_to_paper_shows_the_stencil_hint_once_per_object_and_material() {
         json!({ "ids": [o], "keep": "stencil" }),
     );
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let ctx = h.ctx.clone();
     let doc = s.lock().unwrap().doc().id();
     let material = |h: &mut AppHarness, id: &str| {
@@ -349,7 +349,7 @@ fn a_stencil_check_of_an_older_state_is_asked_again() {
         .as_u64()
         .unwrap();
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let open = Arc::new(AtomicBool::new(false));
     let gate = open.clone();
     app_mut(&mut h)

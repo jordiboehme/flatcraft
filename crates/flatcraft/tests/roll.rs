@@ -30,7 +30,7 @@ fn window(dir: &tempfile::TempDir, media: &str) -> (SharedSession, AppHarness) {
     );
     run(&s, "object.select", json!({ "ids": [] }));
     let mut h = harness_sized(dir, s.clone(), [1400.0, 900.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     (s, h)
 }

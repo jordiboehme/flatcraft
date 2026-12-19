@@ -334,7 +334,7 @@ fn the_panel_docks_and_the_canvas_makes_room() {
     let s = session(&dir);
     import_square(&s);
     let mut h = harness_with(&dir, s.clone(), |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     // Below 1600 pt the panel starts folded to its rail.
     let rail = "Open the Machines panel";
@@ -415,7 +415,7 @@ fn the_panel_docks_and_the_canvas_makes_room() {
     h.key_press(egui::Key::Escape);
     h.run_plan();
     assert!(panel_shown(&h), "Escape does not fold it");
-    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
     // The choice is kept: a restart shows it open.
     step_until(&mut h, "the choice is stored", |_| {
         s.lock().unwrap().prefs.panel_machines == PanelUser::Open
@@ -426,7 +426,7 @@ fn the_panel_docks_and_the_canvas_makes_room() {
     assert_eq!(stored.panel_machines, PanelUser::Open);
     drop(h);
     let mut h = harness_with(&dir, s.clone(), |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     assert!(panel_shown(&h), "open again after a restart");
 }
@@ -437,7 +437,7 @@ fn the_panel_docks_in_prepare_and_home() {
     let s = session(&dir);
     import_square(&s);
     let mut h = harness_with(&dir, s.clone(), |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     app_mut(&mut h).set_machines_open(true);
     h.run_plan();
@@ -665,7 +665,7 @@ fn a_done_file_job_offers_show_in_finder() {
     let revealed = FakeRevealer::default();
     let r = revealed.clone();
     let mut h = harness_with(&dir, s.clone(), move |a| a.with_revealer(r));
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to File Output")
         .click();
@@ -850,7 +850,7 @@ fn a_queued_job_that_finishes_later_says_sent() {
     let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(p));
     // An agent's job waits for a folder on Spare.
     let agents = send(&s, &spare, Origin::Agent);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     let doc = s.lock().unwrap().doc().id();
     app_mut(&mut h)
@@ -957,7 +957,7 @@ fn error_toasts(h: &AppHarness) -> usize {
 
 /// The person's Send of the document to the test machine, from Cut.
 fn send_from_window(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
         .click();
@@ -1061,7 +1061,7 @@ fn enter_does_not_stop_the_job() {
 #[test]
 fn a_knife_job_at_its_start_check_says_nothing_until_done() {
     let (_d, s, mut h, clock, machine, go) = held_window();
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     let rev = s.lock().unwrap().doc().last_sent_rev();
     // The window's Send, as `FlatCraftApp::send` makes it, with the job
@@ -1287,7 +1287,7 @@ fn escape_leaves_the_docked_panel_open() {
     let s = session(&dir);
     import_square(&s);
     let mut h = harness_with(&dir, s.clone(), |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     open_panel(&mut h);
     // A field in the ribbon has the keyboard: Escape only leaves it.
@@ -1509,7 +1509,7 @@ fn the_footer_buttons_stay_inside_the_window() {
         add_machine(&s, "file-output-gpgl-cameo2", &format!("Spare {i}"), None);
     }
     let mut h = common::harness_sized(&dir, s.clone(), [1440.0, 900.0], 8, |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     app_mut(&mut h).set_machines_open(true);
     h.run_plan();
@@ -1548,7 +1548,7 @@ fn the_indicator_looks_pressed_while_the_panel_is_open() {
     let s = session(&dir);
     import_square(&s);
     let mut h = common::harness_sized(&dir, s.clone(), [1440.0, 900.0], 8, |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     let rect = |h: &AppHarness| h.get_by_role_and_label(Role::Button, &indicator(h)).rect();
     assert!(!framed(&h, rect(&h)), "no frame while folded");

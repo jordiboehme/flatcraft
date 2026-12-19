@@ -182,12 +182,12 @@ macro_rules! t {
 t!(home_1000, "home_1000", 1000.0, Workspace::Home);
 t!(home_1400, "home_1400", 1400.0, Workspace::Home);
 t!(home_1700, "home_1700", 1700.0, Workspace::Home);
-t!(arrange_1000, "arrange_1000", 1000.0, Workspace::Prepare);
-t!(arrange_1400, "arrange_1400", 1400.0, Workspace::Prepare);
-t!(arrange_1700, "arrange_1700", 1700.0, Workspace::Prepare);
-t!(send_1000, "send_1000", 1000.0, Workspace::Cut);
-t!(send_1400, "send_1400", 1400.0, Workspace::Cut);
-t!(send_1700, "send_1700", 1700.0, Workspace::Cut);
+t!(arrange_1000, "arrange_1000", 1000.0, Workspace::Layout);
+t!(arrange_1400, "arrange_1400", 1400.0, Workspace::Layout);
+t!(arrange_1700, "arrange_1700", 1700.0, Workspace::Layout);
+t!(send_1000, "send_1000", 1000.0, Workspace::Prepare);
+t!(send_1400, "send_1400", 1400.0, Workspace::Prepare);
+t!(send_1700, "send_1700", 1700.0, Workspace::Prepare);
 
 #[test]
 #[cfg_attr(not(target_os = "macos"), ignore = "goldens are blessed on macOS")]
@@ -195,7 +195,7 @@ fn arrange_objects_folded_1400() {
     scenario(
         "arrange_objects_folded_1400",
         1400.0,
-        Workspace::Prepare,
+        Workspace::Layout,
         |h| {
             app_mut(h)
                 .ui
@@ -209,7 +209,7 @@ fn arrange_objects_folded_1400() {
 #[test]
 #[cfg_attr(not(target_os = "macos"), ignore = "goldens are blessed on macOS")]
 fn send_debug_1400() {
-    scenario("send_debug_1400", 1400.0, Workspace::Cut, |h| {
+    scenario("send_debug_1400", 1400.0, Workspace::Prepare, |h| {
         app_mut(h).ui.show_debug = true
     });
 }

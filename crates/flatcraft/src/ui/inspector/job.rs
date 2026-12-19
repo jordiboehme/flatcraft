@@ -288,7 +288,7 @@ pub fn go_to_cut(ui: &mut Ui, w: f32, t: &Tokens, actions: &mut Vec<Action>) {
     set_name(ui, &b, GO_TO_CUT);
     groups::card(&b, GO_TO_CUT, GO_TO_CUT_CARD, None, false);
     if b.clicked() {
-        actions.push(Action::SetWorkspace(super::super::Workspace::Cut));
+        actions.push(Action::SetWorkspace(super::super::Workspace::Prepare));
     }
 }
 

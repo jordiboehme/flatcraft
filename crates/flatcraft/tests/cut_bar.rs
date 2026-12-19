@@ -24,7 +24,7 @@ fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
 }
 
 fn to_cut(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
 }
 
@@ -495,7 +495,7 @@ fn details_is_open_by_default() {
     let painted = texts_of(&common::painted(&h));
     assert!(painted.contains(&summary), "{summary} in {painted:?}");
     // The fold lasts: leaving Cut and coming back keeps it folded.
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     to_cut(&mut h);
     let details = h.get_by_role_and_label(Role::Button, "Details");
@@ -1062,9 +1062,9 @@ fn the_simulation_view_closes_on_leaving_cut_or_the_document() {
             .is_disabled()
     );
     // Prepare and back: closed.
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     assert!(!app(&h).ui.cut.sim_view, "leaving Cut closes it");
     // Another document: closed.
@@ -1092,7 +1092,7 @@ fn show_switches_wait_for_the_first_plan() {
         flatcraft_engine::job::build_classified(input)
     });
     no_tooltip_delay(&mut h);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     for _ in 0..3 {
         h.step();
     }

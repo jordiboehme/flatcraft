@@ -118,7 +118,7 @@ fn type_into(h: &mut AppHarness, label: &str, text: &str) {
 
 fn window(dir: &tempfile::TempDir, s: SharedSession, w: f32) -> AppHarness {
     let mut h = harness_sized(dir, s, [w, 900.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     h
 }
@@ -874,7 +874,7 @@ fn the_card_buttons_stay_in_sight_in_a_short_window() {
     let [a, b, _] = three(&s);
     select(&s, &[a, b]);
     let mut h = harness_sized(&dir, s.clone(), [900.0, 500.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     open(&mut h, PanelKind::CircularPattern);
     let ok = h.get_by_role_and_label(Role::Button, "OK").rect();

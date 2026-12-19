@@ -95,7 +95,7 @@ fn use_plotter(h: &mut AppHarness, s: &SharedSession, id: &str) {
         .execute("job.set_plotter", json!({ "id": id }), Origin::User)
         .unwrap();
     app_mut(h).ui.show_settings = false;
-    app_mut(h).ui.workspace = Workspace::Prepare;
+    app_mut(h).ui.workspace = Workspace::Layout;
     h.run_plan();
 }
 

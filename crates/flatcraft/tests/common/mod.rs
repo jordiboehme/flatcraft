@@ -323,8 +323,8 @@ pub fn show_job(h: &mut AppHarness) {
 }
 
 /// Shows Prepare and waits for the source check it starts.
-pub fn to_prepare(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = ui::Workspace::Prepare;
+pub fn to_layout(h: &mut AppHarness) {
+    app_mut(h).ui.workspace = ui::Workspace::Layout;
     wait_for_source_check(h);
 }
 

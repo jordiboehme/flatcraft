@@ -5,7 +5,7 @@
 mod common;
 use common::RunPlan;
 
-use common::{AppHarness, app, harness, import_square, session, to_prepare, undo_len};
+use common::{AppHarness, app, harness, import_square, session, to_layout, undo_len};
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers};
 use egui_kittest::kittest::Queryable as _;
@@ -50,7 +50,7 @@ fn square(dir: &tempfile::TempDir) -> (SharedSession, u64, AppHarness) {
     let s = session(dir);
     let id = import_square(&s);
     let mut h = harness(dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     (s, id, h)
@@ -196,7 +196,7 @@ fn a_selection_change_drops_a_bad_text_and_a_good_one_stays_with_its_objects() {
     };
     select(a);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     // A text it cannot read, kept by Enter; then another selection.
@@ -294,7 +294,7 @@ fn a_whole_number_field_rounds_and_says_what_it_cannot_read() {
     import_square(&s);
     common::select_none(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let passes = |s: &SharedSession| s.lock().unwrap().doc().document.job.primary().passes;
     h.get_by_label("Passes").click();
     h.run_plan();

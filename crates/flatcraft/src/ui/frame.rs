@@ -234,7 +234,7 @@ pub static WORKSPACES: [WorkspaceRow; 3] = [
         marker: no_marker,
     },
     WorkspaceRow {
-        workspace: Workspace::Prepare,
+        workspace: Workspace::Layout,
         name: "Prepare",
         icon: Icon::Prepare,
         accent: |t| t.accent_prepare,
@@ -250,7 +250,7 @@ pub static WORKSPACES: [WorkspaceRow; 3] = [
         marker: no_marker,
     },
     WorkspaceRow {
-        workspace: Workspace::Cut,
+        workspace: Workspace::Prepare,
         name: "Cut",
         icon: Icon::Cut,
         accent: |t| t.accent_cut,
@@ -275,8 +275,8 @@ fn no_marker(_: &FlatCraftApp) -> usize {
 pub fn row(w: Workspace) -> &'static WorkspaceRow {
     match w {
         Workspace::Home => &WORKSPACES[0],
-        Workspace::Prepare => &WORKSPACES[1],
-        Workspace::Cut => &WORKSPACES[2],
+        Workspace::Layout => &WORKSPACES[1],
+        Workspace::Prepare => &WORKSPACES[2],
     }
 }
 

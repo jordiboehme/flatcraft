@@ -89,11 +89,14 @@ fn the_workspace_table_has_todays_three_rows() {
         rails::SidePanel,
     };
     let order: Vec<_> = frame::WORKSPACES.iter().map(|r| r.workspace).collect();
-    assert_eq!(order, [Workspace::Home, Workspace::Prepare, Workspace::Cut]);
+    assert_eq!(
+        order,
+        [Workspace::Home, Workspace::Layout, Workspace::Prepare]
+    );
     for r in &frame::WORKSPACES {
         assert_eq!(frame::row(r.workspace).workspace, r.workspace);
     }
-    let p = frame::row(Workspace::Prepare);
+    let p = frame::row(Workspace::Layout);
     assert!(matches!(
         (p.toolbar, p.main),
         (Toolbar::Ribbon, MainView::Arrange)
@@ -102,7 +105,7 @@ fn the_workspace_table_has_todays_three_rows() {
         (p.left, p.right),
         (&[SidePanel::Objects][..], &[SidePanel::Settings][..])
     );
-    let c = frame::row(Workspace::Cut);
+    let c = frame::row(Workspace::Prepare);
     assert!(matches!(
         (c.toolbar, c.main),
         (Toolbar::CutBar, MainView::Send)
@@ -119,23 +122,23 @@ fn names_icons_and_purposes_are_unchanged() {
     assert_eq!(
         [
             Workspace::Home.name(),
-            Workspace::Prepare.name(),
-            Workspace::Cut.name()
+            Workspace::Layout.name(),
+            Workspace::Prepare.name()
         ],
         ["Home", "Prepare", "Cut"]
     );
     assert_eq!(
-        switcher::purpose(Workspace::Prepare),
+        switcher::purpose(Workspace::Layout),
         "Import, place and size your designs."
     );
     assert_eq!(
-        switcher::purpose(Workspace::Cut),
+        switcher::purpose(Workspace::Prepare),
         "Choose plotter and material, see the cut and send it."
     );
-    assert_eq!(switcher::holds(Workspace::Prepare), "Layout \u{b7} View");
+    assert_eq!(switcher::holds(Workspace::Layout), "Layout \u{b7} View");
     assert_eq!(
         switcher::choices().collect::<Vec<_>>(),
-        [Workspace::Prepare, Workspace::Cut]
+        [Workspace::Layout, Workspace::Prepare]
     );
 }
 

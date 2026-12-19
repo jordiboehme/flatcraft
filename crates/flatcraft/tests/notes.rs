@@ -46,7 +46,7 @@ fn open_notes(h: &mut AppHarness) {
 /// Prepare with the Notes open.
 fn in_prepare(dir: &tempfile::TempDir, s: SharedSession) -> AppHarness {
     let mut h = harness_with(dir, s, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     open_notes(&mut h);
     h
@@ -254,7 +254,7 @@ fn the_cut_workspace_shows_the_notes_in_details_above_the_send_button() {
         json!({ "notes": "Tape the corners down." }),
     );
     let mut h = harness_with(&dir, s.clone(), |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     // In the Cut panel's Details, which starts open.
     let notes = h.get_by_label("Tape the corners down.").rect();
@@ -309,7 +309,7 @@ fn the_notes_stay_reachable_in_a_short_window_with_many_objects() {
     let ids: Vec<u64> = (0..12).map(|_| import_square(&s)).collect();
     run(&s, "object.select", json!({ "ids": [ids[0]] }));
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 700.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     open_notes(&mut h);
     h.get_by_label("Project notes").scroll_to_me();

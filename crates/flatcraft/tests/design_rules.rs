@@ -38,7 +38,7 @@ fn window(
     let a = import_square(&s);
     setup(&s, a);
     let mut h = harness_sized(dir, s, [1400.0, 1200.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     h
 }
@@ -298,7 +298,7 @@ fn workspace_tile_aligns_with_group_footers() {
             .execute("object.select", json!({ "ids": [] }), Origin::User)
             .unwrap();
         let mut h = harness_sized(&dir, s, [w, 900.0], 8, |a| a);
-        to_prepare(&mut h);
+        to_layout(&mut h);
         settle(&mut h);
         let tile = glyph_top(&h, "Workspace").expect("the tile's foot");
         let footer = glyph_top(&h, "Files").expect("a group footer");
@@ -311,7 +311,7 @@ fn workspace_tile_aligns_with_group_footers() {
         assert_eq!(tile.2, footer.2, "same colour at {w}");
         // Cut: the same line, on the Cut bar's group footers (Machine
         // never folds to a tile).
-        app_mut(&mut h).ui.workspace = Workspace::Cut;
+        app_mut(&mut h).ui.workspace = Workspace::Prepare;
         settle(&mut h);
         let tile = glyph_top(&h, "Workspace").expect("the tile's foot");
         // The group's footer, below the Machine field's own label.

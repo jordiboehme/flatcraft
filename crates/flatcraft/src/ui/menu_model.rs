@@ -202,7 +202,7 @@ impl Cmd {
             return tools::by_id(t).map(|t| Cmd::Tool(t.id));
         }
         if let Some(w) = rest.strip_prefix("workspace.") {
-            return [Workspace::Home, Workspace::Prepare, Workspace::Cut]
+            return [Workspace::Home, Workspace::Layout, Workspace::Prepare]
                 .into_iter()
                 .find(|x| x.name() == w)
                 .map(Cmd::Workspace);
@@ -416,7 +416,7 @@ impl MenuInput<'_> {
 
     /// Object and View items work in Prepare, where the canvas is.
     fn prepare_open(&self) -> bool {
-        self.workspace == Workspace::Prepare && self.snap.is_some()
+        self.workspace == Workspace::Layout && self.snap.is_some()
     }
 }
 
@@ -766,13 +766,13 @@ fn file_menu(inp: &MenuInput) -> Sub {
                     Cmd::SendToFile,
                     send_title,
                     // A value still being typed would not count yet.
-                    inp.workspace == Workspace::Cut && inp.send_ready && !inp.text_focused,
+                    inp.workspace == Workspace::Prepare && inp.send_ready && !inp.text_focused,
                     Accel::of(help::SEND_JOB),
                 ),
                 item(
                     Cmd::SendSelected,
                     "Cut Selected Only",
-                    inp.workspace == Workspace::Cut && inp.selected_ready && !inp.text_focused,
+                    inp.workspace == Workspace::Prepare && inp.selected_ready && !inp.text_focused,
                     None,
                 ),
             ],
@@ -1079,8 +1079,8 @@ fn view_menu(inp: &MenuInput) -> Sub {
     let workspace = |w: Workspace| {
         let key = match w {
             Workspace::Home => help::SHOW_HOME,
-            Workspace::Prepare => help::SHOW_PREPARE,
-            Workspace::Cut => help::SHOW_CUT,
+            Workspace::Layout => help::SHOW_PREPARE,
+            Workspace::Prepare => help::SHOW_CUT,
         };
         Entry::Item(Leaf {
             checked: Some(inp.workspace == w),
@@ -1095,8 +1095,8 @@ fn view_menu(inp: &MenuInput) -> Sub {
             "View",
             vec![
                 workspace(Workspace::Home),
+                workspace(Workspace::Layout),
                 workspace(Workspace::Prepare),
-                workspace(Workspace::Cut),
                 Entry::Item(leaf(
                     Cmd::Simulation,
                     SIMULATION,

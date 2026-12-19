@@ -65,7 +65,7 @@ fn open_simulation(h: &mut AppHarness) {
 }
 
 fn to_simulate(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     open_simulation(h);
     h.run_plan();
@@ -299,7 +299,7 @@ fn simulation_runs_off_the_ui_thread() {
     // The gate first: in Cut a host job is simulated at once (the quiet
     // quality check), so the run would be done before the view opens.
     let (release, entered) = gate_with_entry(&s);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     open_simulation(&mut h);
     // Step until the worker holds the simulation at the gate. The event
     // ends the wait, not a time: a loaded machine only takes more frames.
@@ -331,7 +331,7 @@ fn a_change_while_simulating_never_shows_the_old_run() {
     let mut h = harness(&dir, s.clone(), false);
     // The gate first: in Cut a host job is simulated at once.
     let (release, entered) = gate_with_entry(&s);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     open_simulation(&mut h);
     h.step();
     entered.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -671,7 +671,7 @@ fn a_comparison_that_ends_on_home_frees_the_worker() {
     let (_s, _id, mut h) = compare_ending_on_home(&dir);
     // Home closed the simulation view; opened again, the comparison of
     // the unchanged document shows.
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     assert!(!app(&h).ui.cut.sim_view, "leaving Cut closed it");
     open_simulation(&mut h);
@@ -690,7 +690,7 @@ fn a_comparison_kept_on_home_is_dropped_when_the_document_changed() {
         "object.move",
         json!({ "ids": [id], "dx_mm": 5.0, "dy_mm": 0.0 }),
     );
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     open_simulation(&mut h);
     h.run_plan();
@@ -753,7 +753,7 @@ fn first_run_keeps_the_headers(dir: &tempfile::TempDir, s: &SharedSession) {
     // No run before: the gate holds the first one, so the view shows the
     // placeholder panel ("..." in every section) until it lands.
     let (release, entered) = gate_with_entry(s);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     open_simulation(&mut h);
     let mut frames = 0;
     while entered.try_recv().is_err() {
@@ -842,7 +842,7 @@ fn sending_to_the_simulator_opens_the_simulation_view() {
         let s = simulator_session(&dir, knife);
         common::import_square(&s);
         let mut h = harness(&dir, s.clone(), false);
-        app_mut(&mut h).ui.workspace = Workspace::Cut;
+        app_mut(&mut h).ui.workspace = Workspace::Prepare;
         h.run_plan();
         assert!(!app(&h).ui.cut.sim_view);
         h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
@@ -865,7 +865,7 @@ fn sending_to_the_simulator_opens_the_simulation_view() {
         h.get_by_label(flatcraft::ui::cut::BACK_TO_JOB).click();
         h.run_plan();
         assert!(!app(&h).ui.cut.sim_view);
-        app_mut(&mut h).ui.workspace = Workspace::Prepare;
+        app_mut(&mut h).ui.workspace = Workspace::Layout;
         // Send rests a second after a send; this one comes later on
         // purpose.
         app_mut(&mut h).ui.cut.sent_at = None;
@@ -880,7 +880,7 @@ fn sending_to_the_simulator_opens_the_simulation_view() {
             }],
         );
         wait_for_send(&mut h);
-        assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+        assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
         assert!(app(&h).ui.cut.sim_view, "{knife}: from the menu");
     }
 }
@@ -893,7 +893,7 @@ fn a_simulator_send_asks_nothing_and_logs_nothing() {
     let s = simulator_session(&dir, HOST);
     common::import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
     // Played to the end: the toast says it was only the holodeck.
@@ -947,7 +947,7 @@ fn a_simulator_send_plays_the_cut_and_toasts_at_the_end() {
     let s = simulator_session(&dir, HOST);
     common::import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
     until_the_send_plays(&mut h);
@@ -1036,7 +1036,7 @@ fn a_simulator_send_of_two_steps_plays_each_step_with_the_pause_card_between() {
     run(&s, "object.set_step", json!({ "ids": [b], "step": 2 }));
     run(&s, "object.select", json!({ "ids": [] }));
     let mut h = harness(&dir, s.clone(), false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     slow_motion(&mut h);
     h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
@@ -1121,7 +1121,7 @@ fn stop_drops_the_simulator_sends_toast() {
     let s = simulator_session(&dir, HOST);
     common::import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
     until_the_send_plays(&mut h);
@@ -1150,7 +1150,7 @@ fn leaving_the_view_drops_the_simulator_sends_toast() {
     let s = simulator_session(&dir, HOST);
     common::import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
     until_the_send_plays(&mut h);
@@ -1274,7 +1274,7 @@ fn background_check_warns_for_host_jobs() {
     let s = plotter_session(&dir, "bad", BAD_HOST);
     common::import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     // The check ran quietly: no simulation view.
     assert!(!app(&h).ui.cut.sim_view);
@@ -1309,7 +1309,7 @@ fn background_check_warns_for_host_jobs() {
     );
     // Prepare, nothing changed: the job line has the dot.
     common::select_none(&s);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     assert_eq!(job_line_dot(&h), app(&h).tokens.warn);
     let ctx = h.ctx.clone();
@@ -1327,7 +1327,7 @@ fn background_check_stays_quiet_when_good() {
     let s = plotter_session(&dir, "host", HOST);
     common::import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     // The check ran and found nothing to say.
     let ctx = h.ctx.clone();
@@ -1344,7 +1344,7 @@ fn background_check_stays_quiet_when_good() {
         Dot::Ready
     );
     common::select_none(&s);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     assert_eq!(job_line_dot(&h), app(&h).tokens.ok);
 }
@@ -1363,7 +1363,7 @@ fn firmware_jobs_run_no_background_check() {
         count.fetch_add(1, Ordering::SeqCst);
         flatcraft_engine::simulate::compute(input)
     });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     for _ in 0..4 {
         h.step();
@@ -1411,7 +1411,7 @@ fn no_layout_jump_when_the_check_lands() {
     let mut h = harness(&dir, s.clone(), false);
     // The check waits at the gate.
     let (release, entered) = gate_with_entry(&s);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     let mut frames = 0;
     while entered.try_recv().is_err() {
         h.step();
@@ -1576,7 +1576,7 @@ fn a_change_forgets_a_running_compare() {
         flatcraft_engine::simulate::compute(input)
     });
     // Steps, not run_plan: the gated compare keeps the window busy.
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.step();
     open_simulation(&mut h);
     for _ in 0..2000 {
@@ -1634,7 +1634,7 @@ fn two_step_send(
     run(&s, "object.set_step", json!({ "ids": [b], "step": 2 }));
     run(&s, "object.select", json!({ "ids": [] }));
     let mut h = harness(dir, s.clone(), false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     slow_motion(&mut h);
     h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
@@ -1703,14 +1703,14 @@ fn a_later_step_does_not_pull_the_person_back_into_simulate() {
     let (s, mut h, id) = two_step_send(&dir);
     let runner = s.lock().unwrap().jobs.clone();
     to_the_pause_card(&mut h);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     runner.start(id, Origin::User, false).unwrap();
     for _ in 0..20 {
         h.step();
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 }
 
 /// A step that could not be simulated at the click still runs; the window
@@ -1752,7 +1752,7 @@ fn simulate_beside_play_opens_the_simulation() {
     let s = session(&dir);
     common::import_square(&s);
     let mut h = harness(&dir, s, false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     common::wait_for_workers(&mut h);
     let play = h.get_by_label("Play").rect();
@@ -1775,7 +1775,7 @@ fn simulate_is_dimmed_on_an_empty_document() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s, false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     common::wait_for_workers(&mut h);
     let b = h.get_by_role_and_label(Role::Button, timeline::SIMULATE);

@@ -47,7 +47,7 @@ fn home_test_patterns_makes_a_quick_check_at_once() {
             "the notes stay as they are"
         );
     }
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     assert!(app(&h).ui.toasts.is_empty(), "{:?}", app(&h).ui.toasts);
 
     // Again from Home: another new project, still without a question.
@@ -103,7 +103,7 @@ fn only_create_adds_a_pattern_from_the_ribbon_and_the_file_menu() {
     let s = session(&dir);
     import_square(&s);
     let mut h = harness_with(&dir, s, |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
@@ -151,7 +151,7 @@ fn cut_with(
     let s = session(dir);
     build(&mut s.lock().unwrap());
     let mut h = harness_sized(dir, s, [1600.0, 1400.0], 8, |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h
 }
@@ -189,7 +189,7 @@ fn the_reading_guide_shows_for_a_test_sheet_only() {
     let s = session(&dir2);
     import_square(&s);
     let mut h = harness_sized(&dir2, s, [1600.0, 1400.0], 8, |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     assert!(h.query_by_label(GUIDE_TITLE).is_none());
 }
@@ -315,7 +315,7 @@ fn the_snapshot_knows_a_pattern_and_its_page() {
         .unwrap();
     let id = r["id"].as_u64().unwrap();
     let mut h = harness_with(&dir, s.clone(), |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
@@ -394,7 +394,7 @@ fn the_arrange_preview_never_turns_a_pattern() {
         .as_u64()
         .unwrap();
     let mut h = harness_with(&dir, s.clone(), |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     common::wait_for_workers(&mut h);
     let ctx = h.ctx.clone();
@@ -444,7 +444,7 @@ fn pattern_window(
         .unwrap();
     setup(&s, id);
     let mut h = harness_sized(dir, s.clone(), [1600.0, 1400.0], 8, |a| a);
-    common::to_prepare(&mut h);
+    common::to_layout(&mut h);
     common::wait_for_workers(&mut h);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
@@ -1084,7 +1084,7 @@ fn everything_at_the_default_width_holds_both_rulers() {
         .as_u64()
         .unwrap();
     let mut h = harness_with(&dir, s.clone(), |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);

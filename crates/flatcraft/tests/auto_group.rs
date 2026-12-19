@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use common::prepare::{drag, known_view, open_panel, press, select};
 use common::{
-    AppHarness, app, app_mut, click_at, harness, import_square, session, to_prepare, undo_len,
+    AppHarness, app, app_mut, click_at, harness, import_square, session, to_layout, undo_len,
 };
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, Pos2};
@@ -76,7 +76,7 @@ fn auto_groups(s: &SharedSession) -> Vec<(u64, Rect)> {
 /// Prepare on the Layout tab, 1 mm = 2 pt, 120,60 mm at the canvas centre.
 fn rig(dir: &tempfile::TempDir, s: SharedSession) -> (AppHarness, CanvasView) {
     let mut h = harness(dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     let v = known_view(&mut h, kurbo::Point::new(120.0, 60.0));
@@ -801,7 +801,7 @@ fn the_frame_tool_ends_on_another_selection_or_workspace() {
     h.run_plan();
     open_panel(&mut h, "Auto-arrange group");
     assert!(app(&h).ui.prepare.frame_tool.is_some());
-    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     h.run_plan();
     assert!(app(&h).ui.prepare.frame_tool.is_none());
 }

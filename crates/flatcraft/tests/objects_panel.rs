@@ -85,7 +85,7 @@ fn prepare_at(width: f32) -> (tempfile::TempDir, SharedSession, AppHarness, Scen
     let s = session(&dir);
     let sc = scene(&s);
     let mut h = harness_sized(&dir, s.clone(), [width, 900.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     (dir, s, h, sc)
 }
@@ -259,7 +259,7 @@ fn notes_fold_shows_first_words() {
     scene(&s);
     exec(&s, "document.set_notes", json!({ "notes": NOTES }));
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 900.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     // Folded at first, the header shows the first words on its one line.
     assert!(h.query_by_label("Project notes").is_none(), "folded");
@@ -518,14 +518,14 @@ fn a_filter_field_that_is_not_drawn_never_takes_an_escape() {
         if step == "rail" {
             h.get_by_label("Collapse the Objects panel").click();
         } else {
-            app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+            app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
         }
         h.run_plan();
         app_mut(&mut h).ui.prepare.objects_filter_keys = true;
         h.run_plan();
         assert!(!app(&h).ui.prepare.objects_filter_keys, "{step}");
     }
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     // Escape now clears the selection, as always, and keeps the filter.
     h.key_press(Key::Escape);
@@ -561,7 +561,7 @@ fn filtered_survives_a_long_rail_summary_cut_short() {
         json!({ "ids": [sc.square], "cut": false }),
     );
     let mut h = harness_sized(&dir, s.clone(), [900.0, 300.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     set_filter(&mut h, &s, "circ");
     let left = painted(&h)

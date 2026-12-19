@@ -7,8 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{
-    AppHarness, app, app_mut, harness, harness_with, import_square, select_none, session,
-    to_prepare,
+    AppHarness, app, app_mut, harness, harness_with, import_square, select_none, session, to_layout,
 };
 use egui::accesskit::Role;
 use egui::{Event, Modifiers};
@@ -408,7 +407,7 @@ fn speed_above_the_maximum_goes_to_eleven() {
     import_square(&s);
     select_none(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let eleven = flatcraft::ui::settings::ELEVEN;
     // At the maximum: no joke.
     type_speed(&mut h, "Speed", "10");
@@ -470,7 +469,7 @@ fn keys_do_not_reach_prepare_while_about_is_open() {
         )
         .unwrap();
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_about(&mut h);
     let before = common::undo_len(&s);
     h.key_press(egui::Key::Delete);
@@ -496,7 +495,7 @@ fn eleven_shown(dir: &tempfile::TempDir) -> (AppHarness, flatcraft_mcp::SharedSe
     import_square(&s);
     select_none(&s);
     let mut h = harness(dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     type_speed(&mut h, "Speed", "4");
     type_speed(&mut h, "Speed (modified)", "11");
     assert_eq!(speed(&s), Some(10));
@@ -608,7 +607,7 @@ fn selected_square(dir: &tempfile::TempDir) -> (AppHarness, flatcraft_mcp::Share
         )
         .unwrap();
     let mut h = harness(dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     (h, s)
 }
 
@@ -677,7 +676,7 @@ fn eleven_shows_when_the_material_speed_is_already_the_maximum() {
         .unwrap();
     }
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     type_speed(&mut h, "Speed", "11");
     // Clamped to the material's own speed: no override, no command.
     assert_eq!(speed(&s), None);

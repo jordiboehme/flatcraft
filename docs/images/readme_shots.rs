@@ -271,7 +271,7 @@ fn prepare(theme: Theme, out: Out) {
         .unwrap();
     common::materials::pin_days(&s);
     let mut h = harness(&dir, s);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     put(&mut h, out, theme);
 }
 
@@ -281,7 +281,7 @@ fn cut(theme: Theme, out: Out) {
     let s = shot_session(&dir, theme);
     rocket_tags(&dir, &s, None);
     let mut h = harness(&dir, s);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     put(&mut h, out, theme);
 }
 
@@ -294,7 +294,7 @@ fn simulation(theme: Theme, name: &str) {
     let s = shot_session(&dir, theme);
     rocket_tags(&dir, &s, None);
     let mut h = harness(&dir, s);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     settle(&mut h);
     let ctx = h.ctx.clone();
     app_mut(&mut h).apply(&ctx, vec![Action::ShowSimulation]);
@@ -363,7 +363,7 @@ fn machines(theme: Theme, out: Out) {
     let mut h = harness(&dir, s.clone());
     // The window polls the fake bus, so the Cameo 2 shows connected.
     app_mut(&mut h).devices.mode = flatcraft::ui::devices::Polling::Inline;
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     settle(&mut h);
     app_mut(&mut h).set_machines_open(true);
     put(&mut h, out, theme);
@@ -389,7 +389,7 @@ fn sample(theme: Theme, id: &str, out: Out) {
     let s = shot_session(&dir, theme);
     saved_sample(&dir, &s, id);
     let mut h = harness(&dir, s);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     put(&mut h, out, theme);
 }
 
@@ -406,7 +406,7 @@ fn weeding(theme: Theme, out: Out) {
     let path = dir.path().join("Iron-on shirt motif.flatcraft");
     run(&s, "project.save", json!({ "path": path }));
     let mut h = harness(&dir, s);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     put(&mut h, out, theme);
 }
 
@@ -429,7 +429,7 @@ fn trace(theme: Theme, out: Out) {
     };
     run(&s, "object.select", json!({ "ids": [id] }));
     let mut h = harness(&dir, s);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     settle(&mut h);
     let ctx = h.ctx.clone();
     app_mut(&mut h).apply(&ctx, vec![Action::TraceDialog { doc_id, id }]);
@@ -469,7 +469,7 @@ fn materials_window(theme: Theme, select: &str) -> (tempfile::TempDir, AppHarnes
     let path = dir.path().join("Rocket tags.flatcraft");
     run(&s, "project.save", json!({ "path": path }));
     let mut h = harness(&dir, s);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     settle(&mut h);
     let ctx = h.ctx.clone();
     app_mut(&mut h).apply(
@@ -581,7 +581,7 @@ fn rating(theme: Theme, name: &str) {
     let d = RatingDialog::about(&entry, &s.lock().unwrap()).expect("the cut can be rated");
     let forces: Vec<u8> = d.ladders[0].squares.iter().map(|q| q.0).collect();
     let mut h = harness(&dir, s);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     settle(&mut h);
     app_mut(&mut h).ui.outcome = Some(d);
     settle(&mut h);
@@ -977,7 +977,7 @@ fn live_offset(theme: Theme) {
     let path = dir.path().join("Planet sticker.flatcraft");
     run(&s, "project.save", json!({ "path": path }));
     let mut h = film_harness(&dir, s.clone());
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     settle(&mut h);
     let mut film = Film::new("live-offset", theme, film_crop());
     let at = film.middle(app(&h).ui.prepare.canvas_rect);
@@ -1111,7 +1111,7 @@ fn shape_edit(theme: Theme) {
     let mut h = film_harness(&dir, s.clone());
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = f32::INFINITY);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     settle(&mut h);
     let mut film = Film::new("shape-edit", theme, film_crop());
     let at = film.middle(app(&h).ui.prepare.canvas_rect);
@@ -1195,7 +1195,7 @@ fn snap(theme: Theme) {
     let path = dir.path().join("Gift tag row.flatcraft");
     run(&s, "project.save", json!({ "path": path }));
     let mut h = film_harness(&dir, s.clone());
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     settle(&mut h);
     let [a, b, start] = [first, second, third].map(|id| bounds_of(&s, id));
     let mut film = Film::new("snap", theme, film_crop());
@@ -1244,7 +1244,7 @@ fn pattern_film(dir: &tempfile::TempDir, s: &SharedSession, params: Value) -> (A
     let mut h = film_harness(dir, s.clone());
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = f32::INFINITY);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     settle(&mut h);
     (h, id)
 }
@@ -1585,7 +1585,7 @@ fn auto_groups(theme: Theme) {
     let mut h = film_harness(&dir, s.clone());
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = f32::INFINITY);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     // The Objects panel folds to its rail, so the frame tool's prompt at
     // the canvas's top left lies wholly outside the crop, not cut in half.
     app_mut(&mut h)
@@ -1779,7 +1779,7 @@ fn auto_copy(theme: Theme) {
     let mut h = film_harness(&dir, s.clone());
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = f32::INFINITY);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     settle(&mut h);
     // The frame tool's prompt at the canvas's top left is longer than
     // the part of the canvas the crop shows.
@@ -1951,7 +1951,7 @@ fn bridges(theme: Theme) {
     let mut h = film_harness(&dir, s.clone());
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = f32::INFINITY);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     settle(&mut h);
     // The Bridge tool's hint at the canvas's top left shows whole.
     let crop = canvas_at_crop(&mut h);
@@ -2277,7 +2277,7 @@ fn knife_sim(theme: Theme) {
     });
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = f32::INFINITY);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     settle(&mut h);
     let ctx = h.ctx.clone();
     app_mut(&mut h).apply(&ctx, vec![Action::ShowSimulation]);
@@ -2370,7 +2370,7 @@ fn text_card(theme: Theme, out: Out) {
     let path = dir.path().join("Hello.flatcraft");
     run(&s, "project.save", json!({ "path": path }));
     let mut h = harness(&dir, s);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     settle(&mut h);
     let canvas = app(&h).ui.prepare.canvas_rect;
     let px = (canvas.width() / (both.width() as f32 * 1.6))
@@ -2446,7 +2446,7 @@ fn steps_card(theme: Theme, out: Out) {
     let path = dir.path().join("Space stickers.flatcraft");
     run(&s, "project.save", json!({ "path": path }));
     let mut h = harness(&dir, s);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     settle(&mut h);
     // Zoomed in on the two stickers, so their borders and the dimmed
     // kiss cut lines read.
@@ -2556,7 +2556,7 @@ fn line_styles_card(theme: Theme) {
     let path = dir.path().join("Gift box.flatcraft");
     run(&s, "project.save", json!({ "path": path }));
     let mut h = harness(&dir, s);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     settle(&mut h);
     // Inside the object, with the fold lines of two top flaps picked.
     let ctx = h.ctx.clone();

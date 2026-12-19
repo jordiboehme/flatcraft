@@ -14,7 +14,7 @@ use common::prepare::selection;
 use common::prepare::{linked_copies, select, width};
 use common::{
     AppHarness, app, app_mut, harness, import_square, painted, painted_texts, session, snapping_on,
-    to_prepare,
+    to_layout,
 };
 use egui::accesskit::Role;
 use egui::{Modifiers, Pos2, Vec2};
@@ -56,7 +56,7 @@ fn near(a: f64, b: f64) -> bool {
 /// centre.
 fn rig(dir: &tempfile::TempDir, s: SharedSession, mm: kurbo::Point) -> (AppHarness, CanvasView) {
     let mut h = harness(dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     let rect = app(&h).ui.prepare.canvas_rect;
@@ -447,7 +447,7 @@ fn pattern_and_square(
         json!({ "ids": [square], "dx_mm": 0.0, "dy_mm": 200.0 }),
     );
     let mut h = harness(dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     common::wait_for_workers(&mut h);
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
@@ -532,7 +532,7 @@ fn a_resize_builds_its_own_targets_without_the_linked_copies() {
     let other = square_moved(&s, 0.0, 100.0);
     let ids = linked_copies(&s, import_square(&s), 2);
     let mut h = harness(&dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     common::wait_for_workers(&mut h);
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);

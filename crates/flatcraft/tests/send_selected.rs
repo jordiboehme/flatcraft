@@ -52,7 +52,7 @@ fn select(s: &SharedSession, ids: &[u64]) {
 }
 
 fn to_cut(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
 }
 
@@ -387,7 +387,7 @@ fn the_file_menu_item_sends_the_selection_only_in_cut() {
     let mut h = harness(&dir, s.clone(), false);
     let out = dir.path().join("output");
     // A late click outside Cut does nothing.
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     let ctx = h.ctx.clone();
     app_mut(&mut h).apply(&ctx, vec![Action::Menu(Cmd::SendSelected)]);

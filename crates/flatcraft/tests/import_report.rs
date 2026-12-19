@@ -5,7 +5,7 @@ mod common;
 use common::RunPlan;
 
 use common::{
-    AppHarness, app, app_mut, harness, import_square, session, to_prepare, wait_for_workers,
+    AppHarness, app, app_mut, harness, import_square, session, to_layout, wait_for_workers,
 };
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -47,7 +47,7 @@ const TINY_TEXT: &str = "'frame': 1 shape is smaller than 1.5 mm, the smallest s
 fn start(dir: &tempfile::TempDir) -> (SharedSession, AppHarness) {
     let s = session(dir);
     let mut h = harness(dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     (s, h)
 }
 
@@ -201,7 +201,7 @@ fn a_problem_that_the_file_has_stays_until_dismissed() {
 // ---------------------------------------------------------------- Cut
 
 fn to_cut(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
 }
 
@@ -398,7 +398,7 @@ fn hidden_lines_are_counted_and_one_click_scrolls_to_them() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = common::harness_sized(&dir, s, [1400.0, 450.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let many = page(&format!(
         r#"<rect x="10" y="90" width="50" height="0.1"/><path d="M60 10 H90 V40 H60 V10.4" fill="none" stroke="black" stroke-width="0.2"/><circle cx="70" cy="70" r="0.4"/><path d="M10 80 L50 80"/>{CLIPPED}"#
     ));

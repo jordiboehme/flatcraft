@@ -26,7 +26,7 @@ fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
 }
 
 fn to_cut(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
 }
 
@@ -1186,7 +1186,7 @@ fn the_test_cut_card_folds_after_the_first_send() {
         "copy-paper"
     ));
     common::select_none(&s);
-    common::to_prepare(&mut h);
+    common::to_layout(&mut h);
     common::show_job(&mut h);
     assert!(h.query_by_label(TEST_CUT_TITLE).is_none());
     assert!(h.query_by_label(&test_cut_line("Copy paper")).is_none());
@@ -1253,7 +1253,7 @@ fn the_send_key_sends_like_the_button() {
     let doc = s.lock().unwrap().doc().id();
     let ctx = h.ctx.clone();
     // Not in Cut: a notice, nothing written.
-    common::to_prepare(&mut h);
+    common::to_layout(&mut h);
     app_mut(&mut h).apply(&ctx, vec![Action::SendKey(doc)]);
     h.run_plan();
     let last = app(&h).ui.toasts.last().unwrap().text.clone();
@@ -2577,7 +2577,7 @@ fn select_them_selects_and_goes_to_prepare() {
     h.get_by_role_and_label(Role::Button, flatcraft::ui::left_out::SELECT_THEM)
         .click();
     h.run_plan();
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     let mut selection: Vec<u64> = s
         .lock()
         .unwrap()

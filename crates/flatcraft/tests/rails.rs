@@ -30,7 +30,7 @@ fn four(width: f32) -> (tempfile::TempDir, SharedSession, AppHarness, Vec<u64>) 
     let ids: Vec<u64> = (0..4).map(|_| import_square(&s)).collect();
     run(&s, "object.select", json!({ "ids": [ids[0]] }));
     let mut h = harness_sized(&dir, s.clone(), [width, 900.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     (dir, s, h, ids)
 }
@@ -73,7 +73,7 @@ fn each_panel_collapses_and_opens() {
         assert!(collapse_button(&h, panel), "{panel} is open again");
     }
     // The Cut workspace's Cut panel.
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     assert!(collapse_button(&h, "Cut"));
     h.get_by_label("Collapse the Cut panel").click();
@@ -121,7 +121,7 @@ fn one_object_is_not_plural() {
     let s = session(&dir);
     import_square(&s);
     let mut h = harness(&dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     assert_eq!(rails::objects_summary(&snap(&mut h)).parts[0], "1 object");
 }
 
@@ -166,7 +166,7 @@ fn both_dots(h: &mut AppHarness) -> (Dot, Dot) {
     let sn = snap(h);
     let prepare = rails::job_dot(&sn, None);
     let ws = app(h).ui.workspace;
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     let cut = rails::job_dot(&sn, Some(&app(h).ui.cut));
     app_mut(h).ui.workspace = ws;
@@ -236,7 +236,7 @@ fn the_job_tells_choices_from_problems_and_nothing_to_cut() {
         json!({ "ids": [ids[0]], "visible": false }),
     );
     h.run_plan();
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     let job = app(&h).ui.cut.job().unwrap();
     assert_eq!(job.warnings.len(), 1);
@@ -280,7 +280,7 @@ fn small_windows_collapse_the_panels_on_their_own() {
 #[test]
 fn the_cut_panel_follows_the_right_threshold() {
     let (_d, _s, mut h, _) = four(1000.0);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     assert!(rail_open(&h, "Cut"));
     resize(&mut h, 1400.0);
@@ -527,7 +527,7 @@ fn a_long_summary_ends_in_dots_and_never_runs_past_the_rail() {
     run(&s, "object.select", json!({ "ids": [] }));
     // A short window: the summaries do not fit and are cut.
     let mut h = harness_sized(&dir, s, [900.0, 260.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     let shapes = rotated(&h);
     assert_eq!(shapes.len(), 3, "Objects, Machines, Cut and Job");
@@ -617,20 +617,20 @@ fn a_collapsed_prepare_rail_shows_the_dot_of_the_cut_plan() {
         json!({ "svg": THIN_SVG, "name": "thin" }),
     );
     let mut h = harness_sized(&dir, s, [1000.0, 900.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     assert!(rail_open(&h, "Cut and Job"));
     let t = app(&h).tokens;
     // The job builder warns that a filled path is too thin to cut.
     let prepare = dot_colour(&h).expect("a dot on the collapsed rail");
     assert_eq!(prepare, t.warn);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     let sn = snap(&mut h);
     assert_eq!(rails::job_dot(&sn, Some(&app(&h).ui.cut)), Dot::Warning);
     // With the panel open Prepare does not build the job, the snapshot
     // rule is used.
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     resize(&mut h, 1400.0);
     assert!(collapse_button(&h, "Cut and Job"));
 }
@@ -690,7 +690,7 @@ fn the_main_action_is_visible_at_the_smallest_window() {
     import_square(&s);
     let mut h = harness_sized(&dir, s, flatcraft::ui::MIN_WINDOW, 8, |a| a);
     let screen = h.ctx.content_rect();
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     assert!(rail_open(&h, "Cut"), "the panel folds at the smallest size");
     let canvas = app(&h).ui.cut.canvas_rect;
@@ -732,7 +732,7 @@ fn the_main_action_is_visible_at_the_smallest_window() {
     assert!(h.query_by_label(flatcraft::ui::cut::COMPACT_SEND).is_none());
     // Prepare: Import stays in the ribbon at the smallest size.
     h.set_size(egui::Vec2::from(flatcraft::ui::MIN_WINDOW));
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     let import = h.get_by_label("Import").rect();
     assert!(screen.contains_rect(import), "{import:?}");
@@ -748,7 +748,7 @@ fn send_stays_reachable_at_the_smallest_window_with_machines_open() {
     let s = session(&dir);
     import_square(&s);
     let mut h = harness_sized(&dir, s, flatcraft::ui::MIN_WINDOW, 8, |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     assert!(rail_open(&h, "Machines"), "folded at the smallest size");
     app_mut(&mut h).set_machines_open(true);
@@ -776,7 +776,7 @@ fn the_compact_send_points_at_the_cut_panel_and_does_not_jump() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness_sized(&dir, s.clone(), flatcraft::ui::MIN_WINDOW, 8, |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     // Nothing to cut yet.
     h.get_by_label(cut::COMPACT_NOTHING_TO_SEND);
@@ -807,7 +807,7 @@ fn notices_never_cover_the_compact_send() {
     let s = session(&dir);
     import_square(&s);
     let mut h = harness_sized(&dir, s, flatcraft::ui::MIN_WINDOW, 8, |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     for w in [900.0, 760.0, 640.0, 520.0] {
         h.set_size(egui::vec2(w, 600.0));

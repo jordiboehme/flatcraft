@@ -676,8 +676,8 @@ fn recent(
                     open: open.iter().find(|(p, _)| *p == abs).map(|(_, id)| *id),
                     opened: detail.map_or(0, |d| d.opened_unix_s),
                     workspace: detail.and_then(|d| match d.workspace.as_str() {
-                        "Prepare" => Some(super::Workspace::Prepare),
-                        "Cut" => Some(super::Workspace::Cut),
+                        "Prepare" => Some(super::Workspace::Layout),
+                        "Cut" => Some(super::Workspace::Prepare),
                         _ => None,
                     }),
                     path: path.clone(),
@@ -881,7 +881,7 @@ fn recent_row(
             painter.rect_filled(b, t.ribbon_radius, t.accent_prepare.gamma_multiply(0.18));
             painter.galley(b.min + pad, badge, t.prepare_ink);
             if resp.clicked() {
-                let w = row.workspace.unwrap_or(super::Workspace::Prepare);
+                let w = row.workspace.unwrap_or(super::Workspace::Layout);
                 actions.push(Action::ShowOpen(doc, w));
             }
         } else {

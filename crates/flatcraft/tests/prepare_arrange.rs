@@ -5,7 +5,7 @@ mod common;
 use common::RunPlan;
 
 use common::{
-    AppHarness, app, app_mut, harness, import_square, painted, painted_texts, session, to_prepare,
+    AppHarness, app, app_mut, harness, import_square, painted, painted_texts, session, to_layout,
     undo_len, wait_for_workers,
 };
 use egui::accesskit::Role;
@@ -28,7 +28,7 @@ fn distribute_buttons_need_three_objects_and_are_one_step() {
     let b = square_at(&s, 60.0);
     let c = square_at(&s, 200.0);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     select(&s, &[a, b]);
@@ -96,7 +96,7 @@ fn the_order_actions_are_in_the_arrange_list_dimmed_with_reasons() {
             .unwrap();
     }
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     select(&s, &[a]);
@@ -145,7 +145,7 @@ fn the_order_keys_move_the_selection() {
     let c = square_at(&s, 120.0);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let cmd = egui::Modifiers::COMMAND;
     let cmd_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
     h.key_press_modifiers(cmd, egui::Key::CloseBracket);
@@ -192,7 +192,7 @@ fn copies_opens_the_rectangular_pattern_panel_and_ok_is_one_step() {
     let a = import_square(&s);
     let b = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     select(&s, &[a, b]);
     h.run_plan();
     assert!(disabled(&h, "Copies"), "one object at a time");
@@ -239,7 +239,7 @@ fn panels_remember_the_last_values_that_ran() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Button, "Copies").click();
     h.run_plan();
     {
@@ -281,7 +281,7 @@ fn cancel_close_and_escape_change_nothing() {
     let a = import_square(&s);
     let b = square_at(&s, 60.0);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     for (label, ids) in [
         ("Move / Copy...", vec![a, b]),
         ("Rotate...", vec![a, b]),
@@ -332,7 +332,7 @@ fn escape_in_a_panel_field_closes_the_panel_at_once() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_panel(&mut h, "Move / Copy...");
     h.get_by_label("X offset").click();
     h.run_plan();
@@ -354,7 +354,7 @@ fn search_reaches_arrange_commands_that_are_not_on_the_tab() {
     let b = square_at(&s, 60.0);
     let c = square_at(&s, 200.0);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let search = |h: &mut AppHarness, query: &str, hit: &str| {
         h.get_by_label("Search commands").click();
         h.run_plan();
@@ -436,7 +436,7 @@ fn keys_typed_into_a_panel_field_leave_the_document_alone() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_panel(&mut h, "Move / Copy...");
     h.get_by_label("X offset").click();
     h.run_plan();
@@ -465,7 +465,7 @@ fn move_copy_moves_or_copies_in_one_step() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     // Pinned by default.
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
@@ -520,7 +520,7 @@ fn rotate_panel_turns_in_one_step() {
     let b = square_at(&s, 60.0);
     select(&s, &[a, b]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let cb = object_centre(&s, b);
     open_panel(&mut h, "Rotate...");
     values(&mut h).set("object.rotate", "degrees", 180.0);
@@ -559,7 +559,7 @@ fn circular_panel_previews_exactly_what_ok_makes() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let rev = revision(&s);
     open_panel(&mut h, "Circular pattern...");
     {
@@ -645,7 +645,7 @@ fn rectangular_panel_previews_exactly_what_ok_makes() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Button, "Copies").click();
     h.run_plan();
     {
@@ -676,7 +676,7 @@ fn pins_round_trip_through_the_preferences() {
     select(&s, &[a]);
     // Wide enough that the two new pins show on the ribbon unfolded.
     let mut h = common::harness_sized(&dir, s.clone(), [1600.0, 900.0], 4, |app| app);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     // The default pins: two big buttons, four directions.
@@ -758,7 +758,7 @@ fn search_finds_copies_and_distribute() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     for (query, hit) in [
         ("distrib", "Distribute horizontally (search)"),
         ("copies", "Copies... (search)"),
@@ -799,7 +799,7 @@ fn rectangular_pattern_makes_linked_copies() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Button, "Copies").click();
     h.run_plan();
     {
@@ -843,7 +843,7 @@ fn objects_panel_marks_linked_copies_and_unlinks_one() {
     let all = linked_copies(&s, a, 2);
     select(&s, &[all[1]]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     // Three marks for four rows: the lone square has none.
     assert_eq!(h.get_all_by_label("Linked copy").count(), 3);
     assert_eq!(link_group(&s, lone), None);
@@ -872,7 +872,7 @@ fn settings_say_how_many_linked_copies_an_edit_changes() {
     let all = linked_copies(&s, a, 2);
     select(&s, &[all[2]]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     // The heading's second line and the Cut card say it; no line is kept
     // free for it.
     assert!(painted_texts(&h).contains(&"1 of 3 linked copies".to_string()));
@@ -908,7 +908,7 @@ fn canvas_marks_a_selection_with_linked_copies() {
     linked_copies(&s, a, 1);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_label("Linked copies selected");
     select(&s, &[lone]);
     h.run_plan();
@@ -924,7 +924,7 @@ fn arrange_tab_says_scaling_reaches_linked_copies() {
     linked_copies(&s, a, 2);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     h.get_by_label("Scales all 3 linked copies");
@@ -942,7 +942,7 @@ fn changed_file_of_linked_copies_counts_once() {
     let id = import_file(&s, &file);
     let all = linked_copies(&s, id, 2);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     write_square(&file, 45.5);
     focus_window(&mut h);
     h.get_by_label("1 source file changed");
@@ -963,7 +963,7 @@ fn cut_mode_on_a_linked_copy_changes_every_member_in_one_step() {
     let all = linked_copies(&s, a, 2);
     select(&s, &[all[1]]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let before = undo_len(&s);
     h.get_by_role_and_label(Role::ComboBox, "Cut mode").click();
     h.run_plan();
@@ -998,7 +998,7 @@ fn the_cut_mode_combo_lists_the_cross_object_modes_with_hints() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let before = undo_len(&s);
     h.get_by_role_and_label(Role::ComboBox, "Cut mode").click();
     h.run_plan();

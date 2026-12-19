@@ -187,8 +187,8 @@ enum SaveFirst {
 pub enum Workspace {
     #[default]
     Home,
+    Layout,
     Prepare,
-    Cut,
 }
 
 impl Workspace {
@@ -1227,7 +1227,7 @@ impl FlatCraftApp {
             // Like the Send menu's item: only in Cut, and only while its
             // gate lets it run (a late click does nothing).
             Cmd::SendSelected => {
-                if self.ui.workspace != Workspace::Cut || text {
+                if self.ui.workspace != Workspace::Prepare || text {
                     return;
                 }
                 let snap = prepare::snapshot(self, ctx);
@@ -1248,7 +1248,7 @@ impl FlatCraftApp {
             // Paste as...: that kind only, where Paste puts it (a late
             // click on a row that cannot run does nothing).
             Cmd::PasteAs(kind) => {
-                if self.ui.workspace != Workspace::Prepare {
+                if self.ui.workspace != Workspace::Layout {
                     return;
                 }
                 let snap = prepare::snapshot(self, ctx);
@@ -1260,7 +1260,7 @@ impl FlatCraftApp {
             // Else the objects in Prepare, as their clipboard rows (a late
             // click on a row that cannot run does nothing).
             Cmd::Cut | Cmd::Copy | Cmd::Paste | Cmd::PasteInPlace => {
-                if self.ui.workspace != Workspace::Prepare {
+                if self.ui.workspace != Workspace::Layout {
                     return;
                 }
                 let key = match cmd {
@@ -1299,7 +1299,7 @@ impl FlatCraftApp {
                 // The menu is dimmed outside Prepare; a late click does
                 // nothing. A text field keeps the keys of Duplicate, Import
                 // and Delete.
-                if self.ui.workspace != Workspace::Prepare {
+                if self.ui.workspace != Workspace::Layout {
                     return;
                 }
                 if text
@@ -1419,7 +1419,7 @@ impl FlatCraftApp {
     /// pressed; otherwise a notice with the reason the button on screen
     /// gives (the compact Send's while the Cut panel is folded).
     fn send_key(&mut self, ctx: &egui::Context, doc_id: u64) {
-        if self.ui.workspace != Workspace::Cut {
+        if self.ui.workspace != Workspace::Prepare {
             self.toast(Toast::info(cut::SEND_KEY_ONLY_IN_CUT));
             return;
         }
@@ -1552,7 +1552,7 @@ impl FlatCraftApp {
             };
             // The first step opens Simulate; a person who left it since
             // is not pulled back for a later step.
-            let watching = self.ui.workspace == Workspace::Cut && self.ui.cut.sim_view;
+            let watching = self.ui.workspace == Workspace::Prepare && self.ui.cut.sim_view;
             if i > 0 && !watching {
                 continue;
             }
@@ -1924,7 +1924,7 @@ impl FlatCraftApp {
             Ok(None) => SaveFirst::No,
             Err((why, open)) => {
                 if open {
-                    self.ui.workspace = Workspace::Cut;
+                    self.ui.workspace = Workspace::Prepare;
                     self.ui
                         .prepare
                         .panels
@@ -2026,7 +2026,7 @@ impl FlatCraftApp {
                 id
             }
         };
-        self.ui.workspace = Workspace::Cut;
+        self.ui.workspace = Workspace::Prepare;
         self.ui.cut.pending_selected = Some((doc_id, vec![id]));
     }
 
@@ -2060,7 +2060,7 @@ impl FlatCraftApp {
     pub(crate) fn ladder_from_home(&mut self, test: &MatTest) -> bool {
         let made = test_project::open_from_home(&mut lock(&self.session), test);
         match made {
-            Ok(_) => self.ui.workspace = Workspace::Prepare,
+            Ok(_) => self.ui.workspace = Workspace::Layout,
             Err(ref e) => self.toast(Toast::error(person_text(e))),
         }
         made.is_ok()
@@ -2098,7 +2098,7 @@ impl FlatCraftApp {
             cut.machine_pick.insert(made.doc_id, machine);
         }
         cut.pending_selected = None;
-        self.ui.workspace = Workspace::Cut;
+        self.ui.workspace = Workspace::Prepare;
         self.toast(Toast::info(materials::in_new_project(test, &made.material)));
         true
     }
@@ -2472,7 +2472,7 @@ impl FlatCraftApp {
                 Some(d) if d != active => self.landed_elsewhere(command, d, &v),
                 _ => {
                     self.after_command(command, &v);
-                    self.ui.workspace = Workspace::Prepare;
+                    self.ui.workspace = Workspace::Layout;
                 }
             },
             long::Then::Export(path) => self.exported(&path, &v),
@@ -2495,7 +2495,7 @@ impl FlatCraftApp {
                         self.toast(Toast::warning(w.to_string()));
                     }
                 }
-                self.ui.workspace = Workspace::Prepare;
+                self.ui.workspace = Workspace::Layout;
             }
             long::Then::Recovered => self.recovered(&job.work, &v),
         }
@@ -3331,7 +3331,7 @@ impl FlatCraftApp {
                     .run_on(doc_id, "object.select", json!({ "ids": ids }))
                     .is_some()
                 {
-                    self.ui.workspace = Workspace::Prepare;
+                    self.ui.workspace = Workspace::Layout;
                     self.ui.prepare.center_on = Some(ids);
                 }
             }
@@ -3340,7 +3340,7 @@ impl FlatCraftApp {
                     .run_on(doc_id, "object.select", json!({ "ids": ids }))
                     .is_some()
                 {
-                    self.ui.workspace = Workspace::Prepare;
+                    self.ui.workspace = Workspace::Layout;
                     self.ui.prepare.open_card = Some((doc_id, arrange::PanelKind::AutoBridges));
                 }
             }
@@ -3819,7 +3819,7 @@ impl FlatCraftApp {
             }
             Action::Troubleshoot => {
                 if self.ui.workspace == Workspace::Home {
-                    self.ui.workspace = Workspace::Cut;
+                    self.ui.workspace = Workspace::Prepare;
                 }
                 self.ui.troubleshoot.open();
             }
@@ -3864,7 +3864,7 @@ impl FlatCraftApp {
         };
         match result {
             Ok(id) => {
-                self.ui.workspace = Workspace::Prepare;
+                self.ui.workspace = Workspace::Layout;
                 Some(id)
             }
             Err(e) => {
@@ -4416,7 +4416,7 @@ impl FlatCraftApp {
 
     /// Shows the simulation view of the Cut workspace.
     fn show_simulation(&mut self) {
-        self.ui.workspace = Workspace::Cut;
+        self.ui.workspace = Workspace::Prepare;
         self.ui.cut.sim_view = true;
     }
 
@@ -4670,7 +4670,7 @@ impl FlatCraftApp {
                 self.toast(Toast::warning(w.to_string()));
             }
         }
-        self.ui.workspace = Workspace::Prepare;
+        self.ui.workspace = Workspace::Layout;
         self.ui.prepare.sources.check_pending = true;
     }
 
@@ -4703,7 +4703,7 @@ impl FlatCraftApp {
         }
         self.toast(Toast::info(home::recovered_toast(&name)));
         home::refresh_recovered(self);
-        self.ui.workspace = Workspace::Prepare;
+        self.ui.workspace = Workspace::Layout;
         self.ui.prepare.sources.check_pending = true;
     }
 
@@ -4802,8 +4802,8 @@ impl FlatCraftApp {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         let workspace = match self.ui.workspace {
-            Workspace::Cut => Workspace::Cut,
-            _ => Workspace::Prepare,
+            Workspace::Prepare => Workspace::Prepare,
+            _ => Workspace::Layout,
         };
         let result = lock(&self.session).update_prefs(|p| {
             let recent = &mut p.recent_projects;
@@ -5223,31 +5223,31 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // builds only when the input changed.
     // Not while an object is dragged or nudged: the dot keeps its last
     // state and the job is built once when the drag or the burst ends.
-    let rail_dot = workspace == Workspace::Prepare
+    let rail_dot = workspace == Workspace::Layout
         && app.ui.prepare.panels.collapsed(rails::SidePanel::Settings)
         && app.ui.prepare.drag.is_none()
         && app.ui.prepare.nudge.is_none();
     // The import report checks again when the document changed, after a
     // drag or a nudge burst ended.
-    let report_check = workspace == Workspace::Prepare
+    let report_check = workspace == Workspace::Layout
         && app.ui.prepare.report.is_some()
         && app.ui.prepare.drag.is_none()
         && app.ui.prepare.nudge.is_none();
     // The kept and waste overlay in Prepare reads the plan; not while a
     // drag or a nudge burst changes the document every frame.
-    let kept_overlay = workspace == Workspace::Prepare
+    let kept_overlay = workspace == Workspace::Layout
         && (app.ui.prepare.show_kept_waste || app.ui.prepare.keep_pick.is_some())
         && app.ui.prepare.drag.is_none()
         && app.ui.prepare.nudge.is_none();
     // The Auto bridges card's preview plans from the job input.
-    let auto_bridges = workspace == Workspace::Prepare
+    let auto_bridges = workspace == Workspace::Layout
         && app
             .ui
             .prepare
             .panel
             .as_ref()
             .is_some_and(|p| p.kind == arrange::PanelKind::AutoBridges);
-    let wants_job = workspace == Workspace::Cut
+    let wants_job = workspace == Workspace::Prepare
         || kept_overlay
         || auto_bridges
         || app.ui.show_debug
@@ -5292,9 +5292,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     }
     // The simulation view belongs to Cut and to the document it opened
     // for: leaving Cut or switching documents closes it.
-    app.ui
-        .cut
-        .keep_sim_view(workspace == Workspace::Cut, snap.as_ref().map(|s| s.doc_id));
+    app.ui.cut.keep_sim_view(
+        workspace == Workspace::Prepare,
+        snap.as_ref().map(|s| s.doc_id),
+    );
     // A send's playback reached its end in the last frame: now it is done,
     // also when the person left the view right after (the end was watched;
     // leaving before the end drops it, see `keep_sim_view`).
@@ -5311,9 +5312,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         }
         // The simulation view simulates on its own worker (see `simulate`),
         // and so does the quiet quality check of a host job in Cut.
-        let view = workspace == Workspace::Cut && app.ui.cut.sim_view;
+        let view = workspace == Workspace::Prepare && app.ui.cut.sim_view;
         let host = simulate::mode_of(snap) == Some(flatcraft_engine::simulate::SimMode::Host);
-        let active = view || (workspace == Workspace::Cut && host);
+        let active = view || (workspace == Workspace::Prepare && host);
         app.ui
             .cut
             .sim
@@ -5325,7 +5326,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         // view hides them (the last check shows meanwhile). A finished
         // check is taken above, on every frame.
         let p = &app.ui.prepare;
-        if workspace == Workspace::Prepare
+        if workspace == Workspace::Layout
             && !p.panels.collapsed(rails::SidePanel::Settings)
             && inspector::shows_objects(p, snap)
             && p.drag.is_none()
@@ -5336,7 +5337,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         }
         // While the Bridge tool is on, the waste its preview reads is
         // worked out on a worker, once per revision.
-        if workspace == Workspace::Prepare
+        if workspace == Workspace::Layout
             && app.ui.prepare.bridge_tool.is_some()
             && !app
                 .ui
@@ -5394,7 +5395,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         // frame (the app bar's actions too), also when its group left the
         // screen.
         let p = &mut app.ui.prepare;
-        let prepare = workspace == Workspace::Prepare;
+        let prepare = workspace == Workspace::Layout;
         let (tab, inspector) = (p.tab, p.inspector_fields);
         let on_screen = |place| match place {
             prepare::FieldPlace::Ribbon => prepare && tab == prepare::RibbonTab::Layout,
@@ -5403,7 +5404,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         ribbon::finish_pending(&ctx, p, snap, on_screen, &mut actions);
     }
     app_bar::show(ui, app, &mut actions);
-    if let (Some(snap), Workspace::Prepare) = (&snap, workspace) {
+    if let (Some(snap), Workspace::Layout) = (&snap, workspace) {
         // Before the ribbon draws: its Settings panel toggle needs to know
         // whether a tool card holds the panel open. A card asked for in
         // the last frame opens now, on the selection made for it.
@@ -5424,7 +5425,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             actions: &mut actions,
         },
     );
-    if workspace != Workspace::Prepare {
+    if workspace != Workspace::Layout {
         // The Trace dialog and the keep picker live in Prepare, and so
         // does the Objects filter field: it has no keys elsewhere.
         // Typing on the canvas ends too.
@@ -5440,7 +5441,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if let Some(key) = clipboard::take_key(&ctx) {
         let prepare = snap
             .as_ref()
-            .filter(|_| workspace == Workspace::Prepare)
+            .filter(|_| workspace == Workspace::Layout)
             .map(|s| (s, &app.ui.prepare));
         // Typing on the canvas counts as a text field: its words take
         // the clipboard keys.

@@ -45,7 +45,7 @@ fn sent_once_with_clock() -> (
     let mut h = harness_with(&dir, s.clone(), move |a| {
         a.with_clock(move || *clock.lock().unwrap())
     });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     settle(&mut h);
     h.get_by_role_and_label(Role::Button, "Send to File Output")
         .click();
@@ -534,7 +534,7 @@ fn the_question_owns_the_delete_key() {
     use egui::Key;
     let (dir, s, mut h) = sent_once();
     let id = s.lock().unwrap().doc().document.objects[0].id;
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     s.lock()
         .unwrap()
         .execute("object.select", json!({ "ids": [id] }), Origin::User)
@@ -574,7 +574,7 @@ fn file_output_end_note_stays_as_it_was() {
         a.with_clock(move || *clock.lock().unwrap())
             .with_revealer(r)
     });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     settle(&mut h);
     h.get_by_role_and_label(Role::Button, "Send to File Output")
         .click();

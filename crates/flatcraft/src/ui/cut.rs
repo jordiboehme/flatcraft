@@ -1,3 +1,5 @@
+//! Draws the Prepare workspace (`Workspace::Prepare`, shown as "Cut" for now).
+//!
 //! The Cut workspace on one screen: the Cut bar on top
 //! ([`super::cut_bar`]), the mat canvas with the planned cut and the
 //! playback bar under it, and the Cut panel on the right with the hints,

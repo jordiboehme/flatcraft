@@ -51,7 +51,7 @@ fn iron_on_ell(material: &str) -> (tempfile::TempDir, SharedSession, AppHarness,
 }
 
 fn to_cut(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
 }
 
@@ -159,7 +159,7 @@ fn canvas_stays_right_way_round() {
     let x = flip.axes[&flatcraft_core::document::ObjectId(id)];
     assert!((x - 55.0).abs() < 0.5, "{x}");
     // Back in Prepare, the objects are as they are.
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     let snap = snapshot(&mut h);
     assert!(snap.cut_flip.is_none());

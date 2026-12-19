@@ -26,7 +26,7 @@ fn text_session(dir: &tempfile::TempDir) -> SharedSession {
 /// Prepare on the Layout tab, 1 mm = 2 pt, 120,60 mm at the canvas centre.
 fn rig(dir: &tempfile::TempDir, s: SharedSession) -> (AppHarness, CanvasView) {
     let mut h = harness(dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     let v = known_view(&mut h, kurbo::Point::new(120.0, 60.0));
@@ -190,7 +190,7 @@ fn the_layout_tab_still_fits() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness_sized(&dir, s, [1500.0, 900.0], 8, |app| app);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     assert_eq!(
         flatcraft::ui::collapse::level(&h.ctx, flatcraft::ui::ribbon::bar_id()),
@@ -1424,7 +1424,7 @@ fn leaving_prepare_ends_typing_and_keeps_the_words() {
     let s = text_session(&dir);
     let (mut h, v) = rig(&dir, s.clone());
     typing_hi(&mut h, v);
-    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     h.run_plan();
     assert!(typing(&h).is_none());
     assert!(!h.ctx.egui_wants_keyboard_input());

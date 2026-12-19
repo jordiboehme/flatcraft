@@ -21,7 +21,7 @@ fn new_project_card_starts_an_empty_project_in_prepare() {
     let st = s.lock().unwrap();
     assert_eq!(st.docs.len(), 1, "the empty start document is used");
     assert!(st.doc().document.objects.is_empty());
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn import_card_asks_first_and_imports_into_a_new_project() {
         assert!(st.docs[0].document.objects.is_empty());
     }
     assert_eq!(requests.lock().unwrap()[0].title, "Import");
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 
     // Cancelled: no new project, Home stays.
     h.get_by_role_and_label(Role::Button, "Home").click();
@@ -80,7 +80,7 @@ fn open_card_opens_the_file_dialog() {
         s.lock().unwrap().doc().path.as_deref(),
         Some(path.as_path())
     );
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn a_recent_row_opens_its_project_and_says_when_and_where() {
         s.lock().unwrap().doc().path.as_deref(),
         Some(path.as_path())
     );
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     // Opening made it the newest, opened now.
     let st = s.lock().unwrap();
     let d = st.prefs.recent_detail(&path).unwrap();
@@ -195,7 +195,7 @@ fn a_recent_project_open_in_a_tab_switches_to_it() {
     common::wait_for_long(&mut h);
     let opened = s.lock().unwrap().doc().id();
     // Go to Cut, then a new document, then Home.
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     wait_for_source_check(&mut h);
     s.lock()
         .unwrap()
@@ -211,7 +211,7 @@ fn a_recent_project_open_in_a_tab_switches_to_it() {
     assert_eq!(s.lock().unwrap().doc().id(), opened);
     assert_eq!(s.lock().unwrap().docs.len(), docs, "no second copy opened");
     // It was last in Cut, so it comes back in Cut.
-    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
     let st = s.lock().unwrap();
     assert_eq!(st.prefs.recent_detail(&path).unwrap().workspace, "Cut");
 }
@@ -518,7 +518,7 @@ fn home_looks_at_recent_files_once_per_visit() {
         "no file looked at per frame"
     );
     // A new visit looks again.
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     wait_for_source_check(&mut h);
     app_mut(&mut h).ui.workspace = Workspace::Home;
     h.run_plan();
@@ -587,7 +587,7 @@ fn a_hints_check_that_ends_on_home_frees_the_worker() {
     h.get_by_role_and_label(Role::Button, "Import design...")
         .click();
     wait_for_long(&mut h);
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     assert!(app(&h).ui.prepare.object_hints.busy(), "the check runs");
     // Home while it runs; it ends there.
     h.get_by_role_and_label(Role::Button, "Home").click();
@@ -757,7 +757,7 @@ fn open_recovered_opens_a_dirty_tab_and_the_row_goes() {
         assert_eq!(st.doc().path.as_deref(), Some(path.as_path()));
         assert_eq!(st.doc().document.objects.len(), 2);
     }
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     let dirty_tab = flatcraft::ui::app_bar::tab_label("Rocket tags", true);
     assert!(shows(&h, &dirty_tab), "the tab shows the dirty dot");
     assert!(
@@ -1605,7 +1605,7 @@ fn make_it_again_on_an_open_file_lands_in_prepare() {
     let ctx = h.ctx.clone();
     app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::Open(path.clone())]);
     wait_for_long(&mut h);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     let mut stored = e.clone();
     stored.recipe = Some("Fox".into());
@@ -1614,7 +1614,7 @@ fn make_it_again_on_an_open_file_lands_in_prepare() {
         vec![flatcraft::ui::Action::MakeAgain(Box::new(stored))],
     );
     wait_for_long(&mut h);
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     assert_eq!(step_force(&s), Some(14));
 }
 

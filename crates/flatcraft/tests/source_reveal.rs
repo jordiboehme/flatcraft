@@ -7,7 +7,7 @@ use common::RunPlan;
 use std::path::Path;
 
 use common::{
-    AppHarness, FakeRevealer, app, app_mut, harness_with, import_square, session, to_prepare,
+    AppHarness, FakeRevealer, app, app_mut, harness_with, import_square, session, to_layout,
     wait_for_workers,
 };
 use flatcraft::ui::context_menu::{self, Item, SOURCE_MISSING, SOURCE_MIXED};
@@ -47,7 +47,7 @@ fn rig() -> Rig {
     let revealed = FakeRevealer::default();
     let r = revealed.clone();
     let mut h = harness_with(&dir, s.clone(), move |a| a.with_revealer(r));
-    to_prepare(&mut h);
+    to_layout(&mut h);
     Rig {
         dir,
         s,
@@ -90,7 +90,7 @@ fn model(r: &mut Rig) -> MenuModel {
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut r.h), &ctx);
     let a = app(&r.h);
     MenuModel::build(&MenuInput {
-        workspace: Workspace::Prepare,
+        workspace: Workspace::Layout,
         snap: Some(&snap),
         prepare: &a.ui.prepare,
         show_debug: false,
@@ -252,7 +252,7 @@ fn a_project_folder_that_moved_as_a_whole_still_finds_its_file() {
     let revealed = FakeRevealer::default();
     let r = revealed.clone();
     let mut h = harness_with(&dir, s.clone(), move |a| a.with_revealer(r));
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let mut r = Rig {
         dir,
         s,
@@ -370,7 +370,7 @@ fn a_reveal_that_fails_shows_why() {
             ..Default::default()
         };
         let mut h = harness_with(&dir, s.clone(), move |a| a.with_revealer(fail));
-        to_prepare(&mut h);
+        to_layout(&mut h);
         let mut r = Rig {
             dir,
             s,

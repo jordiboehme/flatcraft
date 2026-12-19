@@ -151,7 +151,7 @@ const CENTRE: Point = Point::new(60.0, 40.0);
 /// Prepare on the Layout tab, 1 mm = 2 pt, `CENTRE` at the canvas centre.
 fn rig(dir: &tempfile::TempDir, s: SharedSession) -> (AppHarness, CanvasView) {
     let mut h = harness(dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     let v = known_view(&mut h, CENTRE);

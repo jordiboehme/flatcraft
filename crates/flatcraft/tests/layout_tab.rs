@@ -34,7 +34,7 @@ fn the_ribbon_has_a_layout_tab_and_a_view_tab() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness_sized(&dir, s, [1400.0, 900.0], 8, |app| app);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     assert!(h.query_by_role_and_label(Role::Tab, "Layout").is_some());
     assert!(h.query_by_role_and_label(Role::Tab, "View").is_some());
     assert!(h.query_by_role_and_label(Role::Tab, "Home").is_none());
@@ -237,7 +237,7 @@ fn at_1400_pt_only_arrange_is_icon_only() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness_sized(&dir, s, [1400.0, 900.0], 8, |app| app);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     for g in tools::groups_of(RibbonTab::Layout) {
         let want = if g.id == GroupId::Arrange {
@@ -251,7 +251,7 @@ fn at_1400_pt_only_arrange_is_icon_only() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness_sized(&dir, s, [1500.0, 900.0], 8, |app| app);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     assert_eq!(collapse::level(&h.ctx, ribbon::bar_id()), Some(Level::Full));
 }
@@ -267,7 +267,7 @@ fn arrange_is_a_tile_and_import_stays_at_small_widths() {
         let a = import_square(&s);
         select(&s, &[a]);
         let mut h = harness_sized(&dir, s, [width, height], 8, |app| app);
-        to_prepare(&mut h);
+        to_layout(&mut h);
         h.run_plan();
         let mode = |g: GroupId| layout_mode(&h, g);
         assert_eq!(
@@ -328,7 +328,7 @@ fn reload_is_in_the_files_group() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness_sized(&dir, s, [1400.0, 900.0], 8, |app| app);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     // Nothing linked: dimmed, with the reason, as before.
     let b = h.get_by_role_and_label(Role::Button, "Reload");
@@ -353,7 +353,7 @@ fn there_is_no_linked_files_group() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness_sized(&dir, s, [1400.0, 900.0], 8, |app| app);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     assert!(
         h.query_by_role_and_label(Role::Button, "Linked files")
@@ -375,7 +375,7 @@ fn reload_is_reachable_at_every_fold_level() {
         select(&s, &[a]);
         let height = if width <= 900.0 { 600.0 } else { 900.0 };
         let mut h = harness_sized(&dir, s, [width, height], 8, |app| app);
-        to_prepare(&mut h);
+        to_layout(&mut h);
         h.run_plan();
         let mode = layout_mode(&h, GroupId::Files);
         if h.query_by_role_and_label(Role::Button, "Reload").is_some() {
@@ -403,7 +403,7 @@ fn snap_is_reachable_at_every_fold_level() {
         select(&s, &[a]);
         let height = if width <= 900.0 { 600.0 } else { 900.0 };
         let mut h = harness_sized(&dir, s, [width, height], 8, |app| app);
-        to_prepare(&mut h);
+        to_layout(&mut h);
         h.run_plan();
         let mode = layout_mode(&h, GroupId::Arrange);
         if h.query_by_role_and_label(Role::CheckBox, "Snap").is_some() {
@@ -434,7 +434,7 @@ const SHAPE_KEYS: [(BasicKind, &str); 6] = [
 fn shapes_rig(dir: &tempfile::TempDir) -> AppHarness {
     let s = session(dir);
     let mut h = harness_sized(dir, s, [1500.0, 900.0], 8, |app| app);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     h
 }

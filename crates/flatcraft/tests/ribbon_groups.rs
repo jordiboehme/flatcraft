@@ -44,7 +44,7 @@ fn document_bytes(s: &SharedSession) -> String {
 /// A harness in Prepare whose cards show without a delay.
 fn rig(dir: &tempfile::TempDir, s: SharedSession) -> AppHarness {
     let mut h = harness(dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     h
@@ -117,7 +117,7 @@ fn pinning_two_actions_in_a_row_keeps_the_list_open() {
     select(&s, &[a]);
     // Wide enough that Arrange keeps its buttons with two more pins.
     let mut h = harness_sized(&dir, s, [1700.0, 900.0], 4, |app| app);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     show_tab(&mut h, "Layout");
@@ -578,7 +578,7 @@ fn a_dimmed_switch_that_is_on_does_not_look_active() {
         .unwrap();
     select(&s, &ids);
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 900.0], 8, |app| app);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     show_tab(&mut h, "Layout");
     let keep = h.get_by_role_and_label(Role::CheckBox, "Keep aspect");
     assert!(keep.accesskit_node().is_disabled());
@@ -1437,14 +1437,14 @@ fn ribbon_labels_and_footers_are_at_least_text_small() {
     common::import_square(&s);
     let mut h = common::harness(&dir, s, false);
     for w in [
+        flatcraft::ui::Workspace::Layout,
         flatcraft::ui::Workspace::Prepare,
-        flatcraft::ui::Workspace::Cut,
     ] {
         common::app_mut(&mut h).ui.workspace = w;
         h.run_plan();
         let a = common::app(&h);
         let top = match w {
-            flatcraft::ui::Workspace::Cut => a.ui.cut.canvas_rect.top(),
+            flatcraft::ui::Workspace::Prepare => a.ui.cut.canvas_rect.top(),
             _ => a.ui.prepare.canvas_rect.top(),
         };
         for shape in common::painted(&h) {

@@ -74,7 +74,7 @@ fn window_sized(
     run(&s, "object.select", json!({ "ids": [] }));
     setup(&s);
     let mut h = harness_sized(dir, s.clone(), [w, 900.0], 8, app);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     (s, h)
 }
@@ -281,7 +281,7 @@ fn sections_remember_open_state() {
     // A new window opens them as they were left.
     drop(h);
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 900.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     assert!(has(&h, "Weed box"));
     assert!(!has(&h, "Speed"));
     // The headers say whether they are open.
@@ -1224,7 +1224,7 @@ fn compare_link_opens_the_strategy_comparison() {
     let (_s, mut h) = window(&dir, 1400.0, |_| {});
     h.get_by_label(job::COMPARE).click();
     h.run_plan();
-    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Cut);
+    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Prepare);
     assert!(app(&h).ui.cut.sim_view, "the simulation view opens");
 }
 
@@ -1454,7 +1454,7 @@ fn sections_keep_their_place_whatever_is_selected() {
     );
     run(&s, "object.select", json!({ "ids": [plain] }));
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 1600.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     let headers = |h: &AppHarness| -> Vec<egui::Rect> {
         object::SECTIONS
@@ -2280,7 +2280,7 @@ fn go_to_cut_is_pinned_at_the_foot_of_prepare() {
     h.get_by_role_and_label(Role::Button, job::GO_TO_CUT)
         .click();
     h.run_plan();
-    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Cut);
+    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Prepare);
 }
 
 #[test]
@@ -2601,7 +2601,7 @@ fn the_inspector_scrolls_its_last_row_clear_of_go_to_cut() {
         .clone();
     run(&s, "object.select", json!({ "ids": [id] }));
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 600.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     let go = h.get_by_role_and_label(Role::Button, job::GO_TO_CUT).rect();
     h.hover_at(go.center() - egui::vec2(0.0, 150.0));

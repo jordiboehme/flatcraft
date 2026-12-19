@@ -5,7 +5,7 @@
 mod common;
 use common::RunPlan;
 
-use common::{AppHarness, app, app_mut, harness, import_square, session, to_prepare};
+use common::{AppHarness, app, app_mut, harness, import_square, session, to_layout};
 use egui::{Key, Modifiers, ViewportCommand};
 use egui_kittest::kittest::Queryable as _;
 use flatcraft::ui::clipboard::{self, ClipKey, Landed, Route, route};
@@ -28,7 +28,7 @@ fn rig() -> (tempfile::TempDir, SharedSession, AppHarness, u64) {
     let id = import_square(&s);
     select(&s, &[id]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     (dir, s, h, id)
 }
@@ -801,7 +801,7 @@ fn copy_in_one_tab_pastes_in_another() {
 fn the_clipboard_keys_outside_prepare_say_to_switch() {
     let (_d, s, mut h, id) = rig();
     copy(&s, &[id]);
-    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     h.run_plan();
     press(&mut h, Modifiers::COMMAND, Key::V);
     assert_eq!(ids(&s), vec![id]);

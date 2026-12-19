@@ -123,7 +123,7 @@ fn an_import_lands_once_while_the_person_moves_another_object_every_frame() {
         .unwrap()["id"]
         .as_u64()
         .unwrap();
-    common::app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
+    common::app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Layout;
     common::settle(&mut h);
     let g = gate(&s);
     let ctx = h.ctx.clone();
@@ -218,7 +218,7 @@ fn the_cut_plan_builds_on_a_worker_and_a_stale_plan_is_never_shown() {
     let s = common::session(&dir);
     let id = common::import_square(&s);
     let mut h = common::harness(&dir, s.clone(), false);
-    common::app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    common::app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     common::settle(&mut h);
     let gate = plan_gate(common::app_mut(&mut h));
     let built = common::app(&h).ui.cut.plans_built();
@@ -291,7 +291,7 @@ fn the_window_draws_while_its_own_import_runs() {
     write_square(&png);
     let picker = common::FakePicker::answering([png]);
     let mut h = common::harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
-    common::app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
+    common::app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Layout;
     common::settle(&mut h);
     let g = gate(&s);
     let doc_id = s.lock().unwrap().doc().id();
@@ -369,7 +369,7 @@ fn import_harness(dir: &tempfile::TempDir, s: &SharedSession, n: usize) -> commo
     write_square(&png);
     let picker = common::FakePicker::answering(std::iter::repeat_n(png, n));
     let mut h = common::harness_with(dir, s.clone(), move |a| a.with_file_picker(picker));
-    common::app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
+    common::app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Layout;
     common::settle(&mut h);
     h
 }
@@ -885,7 +885,7 @@ fn an_agents_simulator_send_plays_in_the_active_tab() {
     assert_eq!(r["simulated"], json!(true), "{r}");
     until_it_plays(&mut h);
     let app = common::app(&h);
-    assert_eq!(app.ui.workspace, flatcraft::ui::Workspace::Cut);
+    assert_eq!(app.ui.workspace, flatcraft::ui::Workspace::Prepare);
     assert!(app.ui.cut.sim_view);
     assert_eq!(app.ui.cut.sim.clock.playing.map(|p| p.1), Some(0.0));
     assert_eq!(simulated_toasts(&h), 0);

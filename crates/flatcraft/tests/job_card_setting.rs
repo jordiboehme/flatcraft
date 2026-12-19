@@ -34,12 +34,12 @@ fn tall(dir: &tempfile::TempDir, s: &SharedSession) -> AppHarness {
 /// Prepare's Job panel (nothing selected).
 fn job_panel(h: &mut AppHarness, s: &SharedSession) {
     select_none(s);
-    to_prepare(h);
+    to_layout(h);
     h.run_plan();
 }
 
 fn to_cut(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
 }
 

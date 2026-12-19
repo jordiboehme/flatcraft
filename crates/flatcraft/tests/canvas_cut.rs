@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use common::RunPlan;
 use common::{
-    AppHarness, app, app_mut, click_at, harness, harness_with, import_square, session, to_prepare,
+    AppHarness, app, app_mut, click_at, harness, harness_with, import_square, session, to_layout,
     wait_for_workers,
 };
 use flatcraft::ui::Workspace;
@@ -66,7 +66,7 @@ fn cached_pieces(s: &SharedSession) -> usize {
 
 fn ready(dir: &tempfile::TempDir, s: SharedSession) -> AppHarness {
     let mut h = harness(dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     h
 }
@@ -291,7 +291,7 @@ fn no_frame_waits_on_the_cut_geometry_of_400_merged_objects() {
         a
     });
     let ui_thread = std::thread::current().id();
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     // Frames go on while the geometry is built: none of them waits for it.
     let mut longest = Duration::ZERO;
     for _ in 0..10 {
@@ -374,7 +374,7 @@ fn a_weld_whose_member_moved_alone_shows_its_shapes_until_built_again() {
         });
         a
     });
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     assert_eq!(app(&h).ui.prepare.canvas_drawn.pieces, 1);
     gate.set(false);
@@ -486,7 +486,7 @@ fn no_frame_builds_the_cut_geometry_of_400_visible_outlines() {
     };
     // The canvas and the Job card's test cut.
     stale(&s);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     frames(&mut h, "Prepare");
     assert!(s.lock().unwrap().current_cut_geometry().is_none());
     assert!(app(&h).ui.prepare.cut_view.busy());
@@ -508,7 +508,7 @@ fn no_frame_builds_the_cut_geometry_of_400_visible_outlines() {
         "job.set_material",
         json!({ "id": "heat-transfer-vinyl" }),
     );
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     frames(&mut h, "Cut with iron-on");
     // The troubleshooter's checklist.
     stale(&s);
@@ -535,7 +535,7 @@ fn a_newer_change_stops_the_running_build() {
         });
         a
     });
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     for _ in 0..3 {
         h.step();
     }
@@ -648,7 +648,7 @@ fn the_canvas_and_the_plan_build_one_cold_cut_geometry() {
     overlapping(&s, "merged_outline");
     let mut h = harness(&dir, s.clone(), false);
     app_mut(&mut h).ui.prepare.show_kept_waste = true;
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     assert!(
         app(&h).ui.prepare.cut_view.shown().is_some(),

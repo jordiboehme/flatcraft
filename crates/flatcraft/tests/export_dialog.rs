@@ -7,7 +7,7 @@ use common::RunPlan;
 use std::path::PathBuf;
 
 use common::{
-    AppHarness, FakePicker, app, app_mut, harness, harness_with, import_square, session, to_prepare,
+    AppHarness, FakePicker, app, app_mut, harness, harness_with, import_square, session, to_layout,
 };
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -50,7 +50,7 @@ fn rig(
     let picker = FakePicker::answering(answers);
     let p = picker.clone();
     let mut h = harness_with(&dir, s.clone(), move |app| app.with_file_picker(p));
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     (dir, s, h, picker, ids)
 }
@@ -273,7 +273,7 @@ fn export_enabled(m: &MenuModel) -> bool {
 #[test]
 fn the_menu_bar_has_file_export() {
     let (_d, s, mut h, _p, ids) = rig(1, vec![]);
-    let m = model(&mut h, Workspace::Prepare);
+    let m = model(&mut h, Workspace::Layout);
     let leaf = m
         .leaves()
         .into_iter()
@@ -287,7 +287,7 @@ fn the_menu_bar_has_file_export() {
         Cmd::Export.action(doc, &[]),
         Some(Action::ExportDialog { doc_id: doc })
     );
-    assert!(export_enabled(&model(&mut h, Workspace::Cut)));
+    assert!(export_enabled(&model(&mut h, Workspace::Prepare)));
     assert!(!export_enabled(&model(&mut h, Workspace::Home)));
     // Only hidden objects: nothing to export.
     exec(
@@ -296,7 +296,7 @@ fn the_menu_bar_has_file_export() {
         json!({ "ids": [ids[0]], "visible": false }),
     );
     h.run_plan();
-    assert!(!export_enabled(&model(&mut h, Workspace::Prepare)));
+    assert!(!export_enabled(&model(&mut h, Workspace::Layout)));
     // A skipped object can still be exported with the box.
     exec(
         &s,
@@ -309,7 +309,7 @@ fn the_menu_bar_has_file_export() {
         json!({ "ids": [ids[0]], "cut": false }),
     );
     h.run_plan();
-    assert!(export_enabled(&model(&mut h, Workspace::Prepare)));
+    assert!(export_enabled(&model(&mut h, Workspace::Layout)));
 }
 
 #[test]
@@ -328,7 +328,7 @@ fn the_app_bar_export_is_dimmed_without_objects_and_on_home() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     h.get_by_label("File").click();
     h.run_plan();

@@ -117,7 +117,7 @@ fn the_window_opens_from_each_entry_point() {
 
     // The material picker's last entry, on the Cut bar: the window opens
     // on the job's material.
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_label("Material").click();
     h.run_plan();
@@ -141,7 +141,7 @@ fn the_window_opens_from_each_entry_point() {
 
     // The Job card's button on the material row.
     select_none(&s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     st_mut(&mut h).selected = None;
     in_window(&h, Role::Button, text::OPEN_IN).click();
@@ -176,7 +176,7 @@ fn the_window_opens_from_each_entry_point() {
     h.run_plan();
 
     // The troubleshooter's force item, over the troubleshooter.
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     in_window(&h, Role::Button, troubleshoot::LABEL).click();
     h.run_plan();
@@ -491,7 +491,7 @@ fn opening_on_a_material_clears_what_hides_it() {
     let s = session(&dir);
     let mut h = tall(&dir, &s);
     select_none(&s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     open(&mut h);
     search(&mut h, "651");
@@ -699,7 +699,7 @@ fn enter_on_a_row_uses_it_in_this_job() {
     let s = session(&dir);
     let mut h = tall(&dir, &s);
     select_none(&s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     open(&mut h);
     search(&mut h, "vellum");
@@ -992,7 +992,7 @@ fn lower_standard_higher_set_the_active_step() {
     set_material(&s, "copy-paper");
     let mut h = tall(&dir, &s);
     select_none(&s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     open(&mut h);
     pick(&mut h, "copy-paper");
@@ -1084,7 +1084,7 @@ fn the_windows_job_buttons_are_dimmed_on_a_pen_step() {
     assert_eq!(pen.tool, flatcraft_core::document::Tool::Pen);
     let mut h = tall(&dir, &s);
     select_none(&s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     open(&mut h);
     pick(&mut h, "copy-paper");
@@ -1183,7 +1183,7 @@ fn cut_a_force_ladder_without_a_document_makes_one() {
     assert_eq!(g.docs[i].document.objects.len(), 1);
     drop(g);
     assert!(!is_open(&h), "the window steps aside for the ladder");
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 }
 
 #[test]
@@ -1193,7 +1193,7 @@ fn cut_a_force_ladder_adds_a_step_at_the_end() {
     import_square(&s);
     let mut h = tall(&dir, &s);
     select_none(&s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     let (docs, steps) = {
         let g = s.lock().unwrap();
@@ -1232,7 +1232,7 @@ fn narrow_it_down_is_dimmed_until_a_rated_wide_ladder() {
     let s = session(&dir);
     set_material(&s, "copy-paper");
     let mut h = tall(&dir, &s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     open(&mut h);
     pick(&mut h, "copy-paper");
@@ -1378,7 +1378,7 @@ fn a_worked_ladder_square_can_become_my_setting() {
         SettingState::None
     ));
     let mut h = tall(&dir, &s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     open(&mut h);
     pick(&mut h, "copy-paper");
@@ -1552,7 +1552,7 @@ fn every_detail_action_has_its_card() {
     save_setting(&s, "copy-paper", 10);
     let mut h = tall(&dir, &s);
     select_none(&s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     open(&mut h);
     pick(&mut h, "copy-paper");
@@ -1779,7 +1779,7 @@ fn cut_a_force_ladder_is_dimmed_for_a_machine_of_another_plotter() {
     let usb = add_named_machine(&s, "silhouette-cameo-2", "Desk Cameo");
     let mut h = tall(&dir, &s);
     select_none(&s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     open(&mut h);
     pick(&mut h, "copy-paper");
@@ -1802,7 +1802,7 @@ fn use_this_says_in_use_without_a_setting() {
     set_material(&s, "copy-paper");
     let mut h = tall(&dir, &s);
     select_none(&s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     open(&mut h);
     pick(&mut h, "copy-paper");
@@ -1869,7 +1869,7 @@ fn a_ladder_square_of_another_blade_cannot_become_my_setting() {
     set_material(&s, "copy-paper");
     rated_wide_ladder(&s);
     let mut h = tall(&dir, &s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     open(&mut h);
     pick(&mut h, "copy-paper");
@@ -2835,7 +2835,7 @@ fn save_as_my_setting_is_dimmed_for_a_material_with_no_data() {
         )
         .unwrap();
     let mut h = tall(&dir, &s);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     open(&mut h);
     pick(&mut h, "own-mystery-foil");
@@ -3118,7 +3118,7 @@ fn every_control_in_the_window_has_a_card() {
     let own = own_vinyl(&s, "ORACAL 641", "ORAFOL");
     let mut h = tall(&dir, &s);
     select_none(&s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     open(&mut h);
     quick_cards(&mut h);

@@ -129,7 +129,7 @@ fn command_d_is_dont_save_and_not_duplicate() {
         .execute("object.select", json!({ "ids": [id] }), Origin::User)
         .unwrap();
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let before = s.lock().unwrap().doc().document.objects.len();
     assert_eq!(before, 2);
     ask_close(&mut h, &s);
@@ -225,7 +225,7 @@ fn rename_uses_the_dialog() {
     let s = session(&dir);
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     app_mut(&mut h).ui.prepare.rename = Some(flatcraft::ui::prepare::RenameDialog {
         doc_id: s.lock().unwrap().doc().id(),
         id,
@@ -258,7 +258,7 @@ fn a_dialog_dims_the_menu_bar_but_quit() {
         .execute("object.select", json!({ "ids": [id] }), Origin::User)
         .unwrap();
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let model = |h: &mut AppHarness| {
         let ctx = h.ctx.clone();
         let snap = flatcraft::ui::prepare::snapshot_with(app_mut(h), &ctx, false);
@@ -391,7 +391,7 @@ fn rename_takes_a_name_typed_in_the_same_frame_as_enter() {
     let s = session(&dir);
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     app_mut(&mut h).ui.prepare.rename = Some(flatcraft::ui::prepare::RenameDialog {
         doc_id: s.lock().unwrap().doc().id(),
         id,
@@ -580,7 +580,7 @@ fn the_rename_buttons_have_cards_and_a_dimmed_rename_says_why() {
     let s = session(&dir);
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     app_mut(&mut h).ui.prepare.rename = Some(RenameDialog {
         doc_id: s.lock().unwrap().doc().id(),
         id,

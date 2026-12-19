@@ -107,7 +107,7 @@ fn fresh_check() -> (tempfile::TempDir, SharedSession, AppHarness, Clock) {
     let mut h = harness_with(&dir, s.clone(), move |a| {
         a.with_clock(move || *c.lock().unwrap())
     });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
         .click();
@@ -933,7 +933,7 @@ fn a_check_is_rebuilt_quietly_for_the_next_step() {
     let mut h = harness_with(&dir, s.clone(), move |a| {
         a.with_clock(move || *c.lock().unwrap())
     });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
         .click();
@@ -1001,7 +1001,7 @@ fn no_check_opens_for_a_folder_wait() {
         id.unwrap()
     };
     let mut h = harness(&dir, s.clone(), false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     let s2 = s.clone();
     let r = std::thread::spawn(move || {
@@ -1367,7 +1367,7 @@ fn a_step_with_its_own_passes_is_set_by_hand_in_the_check() {
     };
     run(&s, "steps.set", json!({ "id": id, "passes": 2 }));
     let mut h = harness_with(&dir, s.clone(), |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
         .click();
@@ -1394,7 +1394,7 @@ fn a_ladder_run_reads_force_ladder_not_set_by_hand() {
     run(&s, "job.set_material", json!({ "id": "copy-paper" }));
     run(&s, "materials.force_ladder", json!({ "id": "copy-paper" }));
     let mut h = harness_with(&dir, s.clone(), |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
         .click();
@@ -1501,7 +1501,7 @@ fn sent(dir: &tempfile::TempDir, s: &SharedSession, send: &str) -> (AppHarness, 
     });
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, send).click();
     h.run_plan();
@@ -1516,7 +1516,7 @@ fn sent(dir: &tempfile::TempDir, s: &SharedSession, send: &str) -> (AppHarness, 
 /// Back to Prepare with the check open: the Cut panel names the same
 /// difference behind the check, and the tests read the check's.
 fn off_cut(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Prepare;
+    app_mut(h).ui.workspace = Workspace::Layout;
     h.run_plan();
 }
 
@@ -1888,7 +1888,7 @@ fn use_those_is_dimmed_for_cut_selected_only() {
     });
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     let doc_id = s.lock().unwrap().doc().id();
     let ctx = h.ctx.clone();
@@ -2009,7 +2009,7 @@ fn use_those_ignores_a_click_in_the_first_moment() {
     let mut h = harness_with(&dir, s.clone(), move |a| {
         a.with_clock(move || *c.lock().unwrap())
     });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
         .click();
@@ -2263,7 +2263,7 @@ fn the_cut_panels_use_those_is_out_of_reach_behind_the_check() {
     let mut h = harness_with(&dir, s.clone(), move |a| {
         a.with_clock(move || *c.lock().unwrap())
     });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     // Only the panel shows it before Send.
     let panel = h.get_by_role_and_label(Role::Button, recall::USE).rect();
@@ -2353,7 +2353,7 @@ fn the_window_title_says_waiting() {
     let mut h = harness_with(&dir, s.clone(), move |a| {
         a.with_clock(move || *c.lock().unwrap())
     });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     let before = commands_of(&mut h, 3);
     assert!(titles(&before).is_empty(), "nothing waits: {before:?}");
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
@@ -2462,7 +2462,7 @@ fn a_folder_wait_counts_too() {
         id.unwrap()
     };
     let mut h = harness(&dir, s.clone(), false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     let s2 = s.clone();
     let r = std::thread::spawn(move || {
@@ -2574,7 +2574,7 @@ fn crowded_check(size: [f32; 2]) -> (tempfile::TempDir, SharedSession, AppHarnes
     let mut h = common::harness_sized(&dir, s.clone(), size, 8, move |a| {
         a.with_clock(move || *c.lock().unwrap())
     });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
         .click();

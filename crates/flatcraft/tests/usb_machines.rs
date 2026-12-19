@@ -1650,7 +1650,7 @@ fn send_in_window_to(
     machine: &MachineId,
     send: &str,
 ) {
-    app_mut(h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    app_mut(h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     h.run_plan();
     let doc = s.lock().unwrap().doc().id();
     app_mut(h).ui.cut.machine_pick.insert(doc, machine.clone());
@@ -3145,7 +3145,7 @@ fn a_cut_rated_elsewhere_takes_the_buttons_off_the_note() {
     let (_dir, s, mut h, clock, _machine) = usb_job_done();
     let entry = newest_entry(&s);
     assert!(rating_offered(&h).is_some());
-    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     h.run_plan();
     h.query_all_by_role_and_label(Role::Button, flatcraft::ui::cut::RATE_THIS_CUT)
         .next()

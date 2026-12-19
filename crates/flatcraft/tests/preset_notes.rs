@@ -5,7 +5,7 @@
 mod common;
 use common::RunPlan;
 
-use common::{AppHarness, harness_sized, session, to_prepare};
+use common::{AppHarness, harness_sized, session, to_layout};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft_engine::session::Origin;
@@ -162,7 +162,7 @@ fn the_job_card_shows_the_notes_of_the_picked_presets() {
         .panel_sections
         .insert("job.tips".into(), true);
     let mut h = harness(&dir, &s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     h.get_by_label("Weed within a day.");
     h.get_by_label("Check the output folder.");

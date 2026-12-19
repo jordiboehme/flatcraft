@@ -54,7 +54,7 @@ fn window(
     let id = setup(&s);
     run(&s, "object.select", json!({ "ids": [id] }));
     let mut h = harness_sized(dir, s.clone(), [1400.0, 900.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     (s, h, id)
 }
@@ -635,7 +635,7 @@ fn the_line_tool_draws_a_fold_line() {
     let s = session(&dir);
     s.lock().unwrap().prefs.panel_settings = PanelUser::Open;
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 900.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     let v = known_view(&mut h, kurbo::Point::new(60.0, 40.0));

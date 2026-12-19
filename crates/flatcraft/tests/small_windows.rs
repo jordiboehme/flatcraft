@@ -23,7 +23,7 @@ const WIDTHS: [f32; 4] = [900.0, 1100.0, 1400.0, 1920.0];
 fn sized(dir: &tempfile::TempDir, s: SharedSession, width: f32) -> AppHarness {
     let height = if width <= 900.0 { 600.0 } else { 900.0 };
     let mut h = harness_sized(dir, s, [width, height], 8, |app| app);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h
 }
 
@@ -605,7 +605,7 @@ fn the_cut_bar_fits_at_every_width() {
         let s = session(&dir);
         import_square(&s);
         let mut h = sized(&dir, s, width);
-        app_mut(&mut h).ui.workspace = ui::Workspace::Cut;
+        app_mut(&mut h).ui.workspace = ui::Workspace::Prepare;
         h.run_plan();
         let w = window(&h);
         let debug = h.get_by_label("Debug panel").rect();
@@ -653,7 +653,7 @@ fn the_cut_bar_folds_to_tiles_and_every_group_still_opens() {
         let s = session(&dir);
         import_square(&s);
         let mut h = harness_sized(&dir, s.clone(), [width, 600.0], 8, |app| app);
-        app_mut(&mut h).ui.workspace = ui::Workspace::Cut;
+        app_mut(&mut h).ui.workspace = ui::Workspace::Prepare;
         h.run_plan();
         let level = collapse::level(&h.ctx, cut_bar::bar_id());
         assert!(
@@ -720,7 +720,7 @@ fn the_agent_pill_leaves_room_for_the_active_tab() {
     let s = session(&dir);
     new_documents(&s, 11);
     let mut h = harness_sized(&dir, s.clone(), [900.0, 600.0], 8, |app| app.with_agent());
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let pill = h.get_by_label("Agent idle").rect();
     let settings = h.get_by_label("Settings").rect();
     assert!(window(&h).contains_rect(pill), "pill off-screen");
@@ -787,7 +787,7 @@ fn the_active_tab_stays_visible_with_12_documents() {
                 .unwrap()
                 .execute("document.switch", json!({ "doc_id": id }), Origin::User)
                 .unwrap();
-            app_mut(&mut h).ui.workspace = ui::Workspace::Prepare;
+            app_mut(&mut h).ui.workspace = ui::Workspace::Layout;
             h.run_plan();
             let active = s.lock().unwrap().doc().id();
             assert_eq!(active, id, "switched");

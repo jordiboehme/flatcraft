@@ -3,7 +3,7 @@
 mod common;
 use common::RunPlan;
 
-use common::{AppHarness, app, app_mut, harness, import_square, session, to_prepare};
+use common::{AppHarness, app, app_mut, harness, import_square, session, to_layout};
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable as _;
@@ -245,7 +245,7 @@ fn every_prepare_key_does_what_the_shortcuts_page_says() {
         let picker = common::FakePicker::default();
         let p = picker.clone();
         let mut h = common::harness_with(&dir, sess.clone(), move |app| app.with_file_picker(p));
-        to_prepare(&mut h);
+        to_layout(&mut h);
         let undo_before = common::undo_len(&sess);
         let who = format!("{} {}", s.keys(), s.what);
         // A double-click on an object goes inside it.
@@ -455,7 +455,7 @@ fn space_drag_pans_the_canvas() {
     let s = session(&dir);
     import_square(&s);
     let mut h = harness(&dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let before = app(&h).ui.prepare.view;
     let from = app(&h).ui.prepare.canvas_rect.center();
     h.hover_at(from);

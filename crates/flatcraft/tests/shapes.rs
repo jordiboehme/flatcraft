@@ -66,7 +66,7 @@ fn shape(n: usize) -> ShapeRef {
 /// the canvas centre.
 fn rig(dir: &tempfile::TempDir, s: &SharedSession, donkey: u64) -> AppHarness {
     let mut h = harness(dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     known_view(&mut h, on_mat(s, donkey, 40.0, 25.0));
@@ -251,10 +251,10 @@ fn another_selection_document_or_import_leaves() {
     // Another workspace.
     go_in(&mut h);
     assert_eq!(inside_id(&h), Some(donkey));
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     assert_eq!(inside_id(&h), None);
-    to_prepare(&mut h);
+    to_layout(&mut h);
 
     // Import, also when the file dialog is cancelled.
     go_in(&mut h);
@@ -2371,7 +2371,7 @@ fn edit_shapes_on_a_design_still_being_read_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let go = Arc::new(AtomicBool::new(false));
     let g = go.clone();
     app_mut(&mut h).ui.prepare.cache.set_builder(move |input| {
@@ -2612,7 +2612,7 @@ fn the_shapes_row_waits_while_a_big_design_is_read() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_inspector(&mut h);
     let go = Arc::new(AtomicBool::new(false));
     let g = go.clone();
@@ -2920,7 +2920,7 @@ fn automatic_reload_passes_by_edited_objects() {
     };
     let before = geometry(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     std::fs::write(&file, donkey_line_lower()).unwrap();
     write_square(&square_file, 33.0);
     focus_window(&mut h);

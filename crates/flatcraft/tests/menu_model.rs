@@ -8,7 +8,7 @@ use common::RunPlan;
 use std::path::PathBuf;
 
 use common::{
-    AppHarness, app, app_mut, harness, import_square, session, settle, to_prepare, undo_len,
+    AppHarness, app, app_mut, harness, import_square, session, settle, to_layout, undo_len,
 };
 use flatcraft::ui::help::{self, SHORTCUTS};
 use flatcraft::ui::menu_model::{Cmd, Entry, Leaf, MenuInput, MenuModel, Sub};
@@ -32,7 +32,7 @@ fn with_selection(n: usize) -> (tempfile::TempDir, SharedSession, AppHarness, Ve
     let ids: Vec<u64> = (0..3).map(|_| import_square(&s)).collect();
     select(&s, &ids[..n]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     (dir, s, h, ids)
 }
@@ -406,11 +406,11 @@ fn view_items_show_their_state_as_check_marks() {
     assert_eq!(tool(&m, "panel.settings").checked, Some(false));
     assert_eq!(tool(&m, "zoom.fit").checked, None);
     assert_eq!(
-        leaf(&m, &Cmd::Workspace(Workspace::Prepare)).checked,
+        leaf(&m, &Cmd::Workspace(Workspace::Layout)).checked,
         Some(true)
     );
     assert_eq!(
-        leaf(&m, &Cmd::Workspace(Workspace::Cut)).checked,
+        leaf(&m, &Cmd::Workspace(Workspace::Prepare)).checked,
         Some(false)
     );
     app_mut(&mut h).ui.prepare.show_grid = false;
@@ -439,12 +439,12 @@ fn home_has_no_document_items() {
 #[test]
 fn the_cut_workspace_dims_the_prepare_items_and_enables_send() {
     let (_d, _s, mut h, _) = with_selection(2);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
     let a = app(&h);
     let input = |send_ready| MenuInput {
-        workspace: Workspace::Cut,
+        workspace: Workspace::Prepare,
         snap: Some(&snap),
         prepare: &a.ui.prepare,
         show_debug: false,
@@ -461,7 +461,7 @@ fn the_cut_workspace_dims_the_prepare_items_and_enables_send() {
     assert!(!tool(&m, "zoom.fit").enabled);
     assert!(leaf(&m, &Cmd::SendToFile).enabled);
     assert_eq!(
-        leaf(&m, &Cmd::Workspace(Workspace::Cut)).checked,
+        leaf(&m, &Cmd::Workspace(Workspace::Prepare)).checked,
         Some(true)
     );
     let m = MenuModel::build(&input(false));
@@ -602,20 +602,20 @@ fn the_edit_menu_cuts_copies_and_pastes_objects_in_prepare() {
         recent: &[],
         modal: false,
     };
-    let m = MenuModel::build(&input(Workspace::Prepare, true));
+    let m = MenuModel::build(&input(Workspace::Layout, true));
     assert_eq!(enabled(&m), [true, true, true, false]);
     // The Cut workspace has no objects to cut.
-    let m = MenuModel::build(&input(Workspace::Cut, false));
+    let m = MenuModel::build(&input(Workspace::Prepare, false));
     assert_eq!(enabled(&m), [false, false, false, false]);
     // A dialog: only a text field's items.
     let m = MenuModel::build(&MenuInput {
         modal: true,
-        ..input(Workspace::Prepare, false)
+        ..input(Workspace::Layout, false)
     });
     assert_eq!(enabled(&m), [false, false, false, false]);
     let m = MenuModel::build(&MenuInput {
         modal: true,
-        ..input(Workspace::Prepare, true)
+        ..input(Workspace::Layout, true)
     });
     assert_eq!(enabled(&m), [true, true, true, false]);
 }
@@ -854,7 +854,7 @@ fn menu_actions_run_the_same_things_as_the_ribbon() {
 #[test]
 fn menu_items_do_nothing_outside_prepare() {
     let (_d, s, mut h, _) = with_selection(1);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     let ctx = h.ctx.clone();
     app_mut(&mut h).apply(&ctx, vec![Action::Menu(Cmd::Tool("duplicate"))]);
     h.run_plan();
@@ -992,7 +992,7 @@ fn a_text_field_keeps_the_keys_of_duplicate_import_and_delete() {
     let a = app(&h);
     let build = |text_focused| {
         MenuModel::build(&MenuInput {
-            workspace: Workspace::Prepare,
+            workspace: Workspace::Layout,
             snap: Some(&snap),
             prepare: &a.ui.prepare,
             show_debug: false,
@@ -1136,7 +1136,7 @@ fn fixture() -> Fixture {
     let mut h = common::harness_with(&dir, s.clone(), |app| {
         app.with_file_picker(p).with_revealer(r)
     });
-    to_prepare(&mut h);
+    to_layout(&mut h);
     app_mut(&mut h).ui.prepare.sources.doc_id = s.lock().unwrap().doc().id();
     app_mut(&mut h).ui.prepare.sources.missing.push(linked);
     h.run_plan();
@@ -1222,7 +1222,7 @@ fn every_enabled_menu_item_does_something_when_clicked() {
         .leaves()
         .into_iter()
         // The workspace we are in is checked: choosing it again changes nothing.
-        .filter(|l| l.enabled && l.cmd != Cmd::Workspace(Workspace::Prepare))
+        .filter(|l| l.enabled && l.cmd != Cmd::Workspace(Workspace::Layout))
         .map(|l| l.cmd.clone())
         .collect();
     assert!(todo.len() > 40, "{}", todo.len());
@@ -1288,7 +1288,7 @@ fn the_send_item_follows_the_send_buttons_gate() {
     let s = session(&dir);
     import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     let model = |h: &mut AppHarness| {
         let ctx = h.ctx.clone();
@@ -1352,7 +1352,7 @@ fn file_menu_has_cut_selected_only() {
         recent: &[],
         modal: false,
     };
-    let m = MenuModel::build(&input(Workspace::Cut, true, false));
+    let m = MenuModel::build(&input(Workspace::Prepare, true, false));
     let leaves = m.leaves();
     let at = leaves
         .iter()
@@ -1364,10 +1364,10 @@ fn file_menu_has_cut_selected_only() {
     assert!(leaves[at + 1].accel.is_none(), "no key for it yet");
     assert_eq!(Cmd::parse(&Cmd::SendSelected.id()), Some(Cmd::SendSelected));
     for (w, ready, text) in [
-        (Workspace::Prepare, true, false),
+        (Workspace::Layout, true, false),
         (Workspace::Home, true, false),
-        (Workspace::Cut, false, false),
-        (Workspace::Cut, true, true),
+        (Workspace::Prepare, false, false),
+        (Workspace::Prepare, true, true),
     ] {
         let m = MenuModel::build(&input(w, ready, text));
         assert!(
@@ -1423,7 +1423,7 @@ fn the_edit_menu_has_paste_as_under_paste() {
     );
     let f = fake.clone();
     let mut h = common::harness_with(&dir, s.clone(), move |app| app.with_system_clipboard(f));
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     common::prepare::focus_window(&mut h);
     let m = model_of(&mut h, &[]);
@@ -1547,7 +1547,7 @@ fn the_simulation_item_is_dimmed_on_an_empty_document() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     let m = model_of(&mut h, &[]);
     assert!(!leaf(&m, &Cmd::Simulation).enabled);

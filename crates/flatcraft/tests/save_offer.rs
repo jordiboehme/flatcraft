@@ -556,7 +556,7 @@ fn window(
     let mut h = harness_with(dir, s.clone(), move |a| {
         setup(a.with_clock(move || *c.lock().unwrap()))
     });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     step_until(&mut h, "the start check", |h| {
         app(h).ui.start_check.open.is_some()
@@ -1505,7 +1505,7 @@ const SEND_FILE: &str = "Send to File Output";
 /// A window on Cut, `size` points large, sending to File Output.
 fn file_window(dir: &tempfile::TempDir, s: &SharedSession, size: [f32; 2]) -> AppHarness {
     let mut h = common::harness_sized(dir, s.clone(), size, 8, |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h
 }
@@ -1891,7 +1891,7 @@ fn cut_the_test_waits_until_the_area_was_seen() {
     let doc_id = s.lock().unwrap().doc().id();
     app_mut(&mut h).cut_the_test(doc_id);
     h.run_plan();
-    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
     assert!(jobs(&s).is_empty(), "nothing is sent unseen");
     assert!(flatcraft_files(dir.path()).is_empty(), "nothing is saved");
     assert!(toasted(&h, flatcraft::ui::cut::CHECK_SAVE_FIRST_TEST));
@@ -2286,7 +2286,7 @@ fn use_those_while_the_save_area_shows() {
 /// Back to Prepare with the check open: the Cut panel names the same
 /// difference behind the check, and the tests read the check's.
 fn off_cut(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Prepare;
+    app_mut(h).ui.workspace = Workspace::Layout;
     h.run_plan();
 }
 

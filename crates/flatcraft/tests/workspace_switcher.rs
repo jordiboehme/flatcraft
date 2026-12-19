@@ -3,7 +3,7 @@
 mod common;
 use common::RunPlan;
 
-use common::{AppHarness, app, app_mut, harness, import_square, painted, session, to_prepare};
+use common::{AppHarness, app, app_mut, harness, import_square, painted, session, to_layout};
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use flatcraft::ui::{Workspace, switcher};
@@ -30,7 +30,7 @@ fn open_list(h: &mut AppHarness) {
 fn the_closed_tile_is_narrow_and_as_tall_as_the_ribbon() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
-    for w in [Workspace::Home, Workspace::Prepare, Workspace::Cut] {
+    for w in [Workspace::Home, Workspace::Layout, Workspace::Prepare] {
         app_mut(&mut h).ui.workspace = w;
         h.run_plan();
         let r = h.get_by_role_and_label(Role::Button, "Workspace").rect();
@@ -39,7 +39,7 @@ fn the_closed_tile_is_narrow_and_as_tall_as_the_ribbon() {
         assert!((r.height() - switcher::TILE_HEIGHT).abs() < 0.5);
     }
     // Prepare: the tile is as tall as the tab row plus the ribbon panel.
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     let layout = app(&h).ui.prepare.ribbon_layout.unwrap();
     let tile = h.get_by_role_and_label(Role::Button, "Workspace").rect();
@@ -55,7 +55,7 @@ fn the_closed_tile_is_narrow_and_as_tall_as_the_ribbon() {
 fn the_list_has_a_heading_rows_a_badge_and_a_footer() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_list(&mut h);
     h.get_by_label("WORKSPACE");
     h.get_by_label(switcher::FOOTER);
@@ -82,7 +82,7 @@ fn the_list_has_a_heading_rows_a_badge_and_a_footer() {
 fn the_current_badge_follows_the_workspace() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     open_list(&mut h);
     let cut_row = h.get_by_role_and_label(Role::Button, "Cut").rect();
@@ -100,14 +100,14 @@ fn the_current_badge_follows_the_workspace() {
 fn arrows_move_enter_picks_and_escape_closes() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_list(&mut h);
     h.key_press(egui::Key::ArrowDown);
     h.run_plan();
     h.key_press(egui::Key::Enter);
     h.run_plan();
     h.run_plan();
-    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
     assert!(h.query_by_label("WORKSPACE").is_none());
 
     open_list(&mut h);
@@ -116,7 +116,7 @@ fn arrows_move_enter_picks_and_escape_closes() {
     h.key_press(egui::Key::Enter);
     h.run_plan();
     h.run_plan();
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 
     open_list(&mut h);
     h.key_press(egui::Key::ArrowDown);
@@ -125,15 +125,15 @@ fn arrows_move_enter_picks_and_escape_closes() {
     h.run_plan();
     h.run_plan();
     assert!(h.query_by_label("WORKSPACE").is_none());
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 }
 
 #[test]
 fn texts_come_from_the_cut_bar_groups() {
     for g in flatcraft::ui::cut_bar::GROUPS {
-        assert!(switcher::holds(Workspace::Cut).contains(g.title()));
+        assert!(switcher::holds(Workspace::Prepare).contains(g.title()));
     }
-    for w in [Workspace::Home, Workspace::Prepare, Workspace::Cut] {
+    for w in [Workspace::Home, Workspace::Layout, Workspace::Prepare] {
         assert!(!switcher::purpose(w).contains('\u{2014}'));
         assert!(!switcher::holds(w).contains('\u{2014}'));
     }
@@ -162,7 +162,7 @@ fn object_rows_show_normal_skipped_and_hidden_and_toggle_independently() {
         .unwrap();
     }
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     // One of each state, each with its own names.
     assert_eq!(
         h.query_all_by_role_and_label(Role::Button, "Skip cutting square")
@@ -224,7 +224,7 @@ fn a_row_click_selects_and_a_double_click_renames() {
     let s = session(&dir);
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Button, "square").click();
     h.run_plan();
     assert!(
@@ -261,7 +261,7 @@ fn a_row_click_selects_and_a_double_click_renames() {
 fn in_cut_the_stage_panel_is_flush_with_the_tile() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.run_plan();
     let tile = h.get_by_role_and_label(Role::Button, "Workspace").rect();

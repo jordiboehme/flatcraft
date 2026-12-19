@@ -18,7 +18,7 @@ use serde_json::json;
 fn canvas(h: &AppHarness) -> Rect {
     let a = app(h);
     match a.ui.workspace {
-        Workspace::Cut => a.ui.cut.canvas_rect,
+        Workspace::Prepare => a.ui.cut.canvas_rect,
         _ => a.ui.prepare.canvas_rect,
     }
 }
@@ -126,7 +126,7 @@ fn window_sized(ppp: f32, knife: Option<&str>, width: f32) -> (tempfile::TempDir
 fn the_cut_panel_keeps_its_width_while_the_pointer_moves() {
     for ppp in [1.0, 2.0] {
         let (_d, mut h) = window(ppp);
-        app_mut(&mut h).ui.workspace = Workspace::Cut;
+        app_mut(&mut h).ui.workspace = Workspace::Prepare;
         wait_for_workers(&mut h);
         // The job (with Details open), then the simulation; then both
         // again with the Machines panel docked beside the Cut panel.
@@ -164,7 +164,7 @@ fn the_panels_share_a_900_pt_window_without_growing() {
     prepare_panels_at(1.0, 900.0);
     // The Cut panel.
     let (_d, mut h) = window_sized(1.0, None, 900.0);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     wait_for_workers(&mut h);
     for (sim, name) in [(false, "the job"), (true, "the simulation")] {
         app_mut(&mut h).ui.cut.sim_view = sim;
@@ -179,7 +179,7 @@ fn prepare_panels(ppp: f32) {
 
 fn prepare_panels_at(ppp: f32, width: f32) {
     let (_d, mut h) = window_sized(ppp, None, width);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     sweep(&mut h, "Prepare");
     // With a tool card open.
@@ -246,7 +246,7 @@ fn bar_control(h: &AppHarness, name: &str) -> Rect {
 fn the_playback_bar_takes_clicks_after_the_pointer_moved() {
     let host = "{ Host = { offset_mm = 0.3, pivot_threshold_deg = 0.0 } }";
     let (_d, mut h) = window_with(1.0, Some(host));
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     wait_for_workers(&mut h);
     // A while on the job, where the panel once grew.
     wander(&mut h);

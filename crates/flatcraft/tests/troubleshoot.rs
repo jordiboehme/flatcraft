@@ -19,7 +19,7 @@ use flatcraft_engine::troubleshoot::{Checklist, Symptom, checklist};
 use serde_json::json;
 
 fn open_from_send(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     // Details, in the Cut panel (open by default).
     h.get_by_role_and_label(Role::Button, LABEL).click();
@@ -170,7 +170,7 @@ fn the_troubleshooter_cuts_the_test() {
     // The Cut panel's own test cut card has a button of the same name:
     // put that tip away first. Its X folds it to one line, the line's X
     // hides it.
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     for _ in 0..2 {
         h.get_by_role_and_label(Role::Button, "Hide this tip")
@@ -189,7 +189,7 @@ fn the_troubleshooter_cuts_the_test() {
     assert_eq!(undo_len(&s), before + 1);
     // The helper closed, so the person sees the send in Cut.
     assert!(!app(&h).ui.troubleshoot.open);
-    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
     let doc = s.lock().unwrap().doc().document.clone();
     let pattern = doc
         .objects
@@ -301,7 +301,7 @@ fn the_troubleshooter_tests_in_a_new_project_without_room() {
         )
         .unwrap();
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     for _ in 0..2 {
         h.get_by_role_and_label(Role::Button, "Hide this tip")
@@ -318,7 +318,7 @@ fn the_troubleshooter_tests_in_a_new_project_without_room() {
         h.run_plan();
     }
     assert!(!app(&h).ui.troubleshoot.open);
-    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
     assert!(!app(&h).sends.busy());
     let g = s.lock().unwrap();
     assert_eq!(g.docs.len(), 2);
@@ -409,7 +409,7 @@ fn the_help_menu_opens_it_from_home() {
     h.run_plan();
     h.get_by_label(HelpItem::Troubleshoot.label()).click();
     h.run_plan();
-    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
     assert!(app(&h).ui.troubleshoot.open);
     h.get_by_label(troubleshoot::ASK);
     assert_eq!(HelpItem::Troubleshoot.label(), LABEL);
@@ -435,7 +435,7 @@ fn show_me_points_at_the_objects_that_are_not_mirrored() {
     h.get_by_role_and_label(Role::Button, "Show me").click();
     h.run_plan();
     assert!(!app(&h).ui.troubleshoot.open, "it leaves for Prepare");
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     let sel: Vec<u64> = s
         .lock()
         .unwrap()

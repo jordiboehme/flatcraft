@@ -474,7 +474,7 @@ impl FlatCraftApp {
                     }
                 }
                 // Where an open lands, also from Cut.
-                self.ui.workspace = super::Workspace::Prepare;
+                self.ui.workspace = super::Workspace::Layout;
                 self.make_again_here(&e);
             }
             None => self.run_long(super::long::LongJob {

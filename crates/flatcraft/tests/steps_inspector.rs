@@ -62,13 +62,13 @@ fn two_steps(s: &SharedSession) -> (u64, u64) {
 
 fn prepare(dir: &tempfile::TempDir, s: &SharedSession) -> AppHarness {
     let mut h = harness_sized(dir, s.clone(), [1400.0, 1100.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     h
 }
 
 fn to_cut(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     wait_until(h, |a| a.ui.cut.planning() || a.ui.cut.estimating());
 }
@@ -483,7 +483,7 @@ fn one_step_cut_panel_looks_as_before() {
     let s = session(&dir);
     import_square(&s);
     let mut h = prepare(&dir, &s);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     wait_until(&mut h, |a| a.ui.cut.planning());
     assert!(
@@ -755,7 +755,7 @@ fn an_empty_step_waits_for_the_others_before_it_says_nothing() {
         }
         flatcraft_engine::job::build_classified(input)
     });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     for _ in 0..3 {
         h.step();
     }

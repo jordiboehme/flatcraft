@@ -27,7 +27,7 @@ fn switcher_changes_workspace() {
     h.get_by_role_and_label(Role::Button, "Prepare");
     h.get_by_role_and_label(Role::Button, "Cut").click();
     h.run_plan();
-    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
 }
 
 #[test]
@@ -202,7 +202,7 @@ fn home_new_reuses_the_empty_start_document() {
     h.get_by_role_and_label(Role::Button, "New project").click();
     h.run_plan();
     assert_eq!(s.lock().unwrap().docs.len(), 1);
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 
     // A document with content stays; New opens a second one.
     h.get_by_role_and_label(Role::Button, "Home").click();
@@ -261,7 +261,7 @@ fn open_adds_to_recent_projects() {
     let ctx = h.ctx.clone();
     app_mut(&mut h).apply(&ctx, vec![Action::Open(path.clone())]);
     common::wait_for_long(&mut h);
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     assert_eq!(Preferences::load(dir.path()).recent_projects, [path]);
 }
 
@@ -539,7 +539,7 @@ fn cmd_n_and_home_new_reuse_the_empty_start_document() {
     cmd_n(&mut h);
     h.run_plan();
     assert_eq!(s.lock().unwrap().docs.len(), 1);
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     s.lock().unwrap().doc_mut().dirty = true;
     cmd_n(&mut h);
     wait_for_source_check(&mut h);

@@ -17,7 +17,7 @@ use flatcraft_device::bytelog::{Dir, LogEntry};
 use flatcraft_engine::jobs::log::LogRow;
 
 fn to_cut(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
 }
 
@@ -215,7 +215,7 @@ fn marker_rows_look_different() {
 #[test]
 fn rows_show_while_the_job_still_runs() {
     let mut w = held_window();
-    app_mut(&mut w.h).ui.workspace = Workspace::Cut;
+    app_mut(&mut w.h).ui.workspace = Workspace::Prepare;
     w.h.run_plan();
     open_debug(&mut w.h);
     let id = w.running_job();

@@ -19,14 +19,14 @@ fn tall(dir: &tempfile::TempDir, s: &flatcraft_mcp::SharedSession) -> AppHarness
 /// The Cut workspace: the material picker on the Cut bar, the test cut
 /// and mirror cards in the Cut panel.
 fn to_cut(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
 }
 
 /// Prepare's Job panel (nothing selected).
 fn job_panel(h: &mut AppHarness, s: &flatcraft_mcp::SharedSession) {
     select_none(s);
-    to_prepare(h);
+    to_layout(h);
     h.run_plan();
 }
 
@@ -302,14 +302,14 @@ fn cut_the_test_adds_the_peel_test_and_sends_only_it() {
     let mut h = tall(&dir, &s);
     job_panel(&mut h, &s);
     // The test cut card is in the Cut panel.
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     wait_for_workers(&mut h);
     let before = object(&s, square);
     let b = h.get_by_role_and_label(Role::Button, materials::TEST_CUT_BUTTON);
     assert!(!b.accesskit_node().is_disabled());
     b.click();
     h.run_plan();
-    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
     let pattern = peel_pattern(&s).expect("a peel test was added");
     assert_eq!(patterns(&s), [pattern]);
     let out = dir.path().join("output");
@@ -351,14 +351,14 @@ fn cut_the_test_reuses_a_peel_test_that_is_not_cut_yet() {
         .unwrap();
     select_none(&s);
     let mut h = tall(&dir, &s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let doc = s.lock().unwrap().doc().id();
     let undo = s.lock().unwrap().doc().undo.undo_len();
     app_mut(&mut h).cut_the_test(doc);
     h.run_plan();
     assert_eq!(patterns(&s), [peel], "no second one");
     assert_eq!(s.lock().unwrap().doc().undo.undo_len(), undo);
-    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
     let selected: Vec<u64> = s
         .lock()
         .unwrap()
@@ -405,7 +405,7 @@ fn cut_the_test_on_a_simulator_leaves_the_peel_test_and_says_why() {
         )
         .unwrap();
     let mut h = tall(&dir, &s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let doc = s.lock().unwrap().doc().id();
     app_mut(&mut h).cut_the_test(doc);
     h.run_plan();

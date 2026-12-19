@@ -1846,7 +1846,7 @@ fn a_sample_opens_as_an_untitled_copy() {
         assert!(st.doc().path.is_none(), "untitled");
         assert_eq!(st.doc().document.objects.len(), 6);
     }
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     h.get_by_role_and_label(Role::Button, "Untitled 1");
     // Save asks where: the bundled file is never the target.
     let doc = s.lock().unwrap().doc().id();
