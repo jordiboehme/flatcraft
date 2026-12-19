@@ -143,6 +143,24 @@ fn strip_date(s: &str) -> Option<&str> {
         .then_some(head)
 }
 
+/// The file the person saved the design of their job `id` to meanwhile,
+/// exactly as clicked ([`JobOffer::Adopt`]): a start that does not go
+/// through the window's start check (an agent's `jobs.start`) notes it on
+/// the job as the window's Start does. `None` for an agent's job, a job
+/// noted already and any other offer. Takes the runner's lock after the
+/// session's.
+pub fn adopted(s: &Session, id: JobId) -> Option<PathBuf> {
+    let job = s.jobs.frozen(id)?;
+    let live = job
+        .at_click
+        .and_then(|at| s.doc_index(at.doc_id).ok())
+        .map(|i| &s.docs[i]);
+    match job_offer(&job, s.jobs.saved_path(id).as_deref(), live) {
+        JobOffer::Adopt(path) => Some(path),
+        _ => None,
+    }
+}
+
 /// What the start check offers for job `job`, given the path already noted on it
 /// (`JobRunner::saved_path`) and the live document (`None`: closed).
 pub fn job_offer(job: &FrozenJob, noted: Option<&Path>, live: Option<&DocState>) -> JobOffer {

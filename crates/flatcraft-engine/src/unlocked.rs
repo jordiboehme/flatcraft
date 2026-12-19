@@ -248,14 +248,19 @@ fn execute_on(
         return send(session, doc, params, origin, None);
     }
     if crate::commands::jobs::controls(id) {
-        let (runner, config_dir) = {
+        let (runner, config_dir, adopted) = {
             let mut s = lock(session);
             begin(&mut s, origin);
-            (std::sync::Arc::clone(&s.jobs), s.config_dir.clone())
+            let adopted = crate::commands::jobs::adopted_for(&s, id, &params);
+            (
+                std::sync::Arc::clone(&s.jobs),
+                s.config_dir.clone(),
+                adopted,
+            )
         };
         // Read from the file, off the lock.
         let allow = crate::commands::jobs::agent_cuts_now(&config_dir, origin, id);
-        return crate::commands::jobs::control(&runner, id, params, origin, allow);
+        return crate::commands::jobs::control(&runner, id, params, origin, allow, adopted);
     }
     if id == "journal.note" {
         // The target and, for a job of this session or one in the cut

@@ -56,14 +56,18 @@ pub fn agent_cuts_now(config_dir: &std::path::Path, origin: Origin, command: &st
 
 /// Runs the control `command` (see [`controls`]) on the job in `params`
 /// and returns the job as `jobs.get` does. `allow_agent_cuts` is the
-/// preference as it is now ([`agent_cuts_now`]). Call it without the
-/// session lock.
+/// preference as it is now ([`agent_cuts_now`]). `adopted` is the file
+/// the person saved the job's design to meanwhile, exactly as clicked
+/// ([`adopted_for`]): a start notes it on the job first, as the window's
+/// Start does, so its entry names the file and has no unsaved changes.
+/// Call it without the session lock.
 pub fn control(
     runner: &JobRunner,
     command: &str,
     params: Value,
     origin: Origin,
     allow_agent_cuts: bool,
+    adopted: Option<std::path::PathBuf>,
 ) -> Result<Value, CommandError> {
     let p: JobParams = super::parse(params)?;
     let id = JobId(p.id);
@@ -91,6 +95,12 @@ pub fn control(
                     runner.start(id, origin, allow_agent_cuts)?;
                 }
             } else {
+                // The person's save, noted on the person's job (an agent's
+                // job never adopts a file): the agent only starts it. A
+                // job past its first check keeps its file.
+                if let Some(path) = adopted {
+                    let _ = runner.note_saved(id, path, Origin::User);
+                }
                 runner.start(id, origin, allow_agent_cuts)?;
             }
         }
@@ -183,18 +193,32 @@ command!(
     description: "The job queue and the job history. Returns {queue: [job] (the jobs of this session that are preparing, queued, waiting, running or paused, oldest first, each as jobs.get returns it; a running job has its phase: sending (bytes still go out), cutting (the plotter has the whole job and cuts it, left_s is an estimate and 0 means it should be done soon) or paused_on_plotter (someone paused it on the touchscreen)), history: [row] (newest first, at most 100: {kind: cut_log, entry} for a job that ran (also one that ended cancelled_at_plotter), entry as in job.history with job_id when it ran in this session, or {kind: ended, job: {job_id, name, machine_id, machine, state (cancelled or failed), reason (failed), date}} for a job of this session that ended before anything was sent), diagnostics: [text] (cut log lines that could not be read)}.",
 );
 
+/// For [`control`]: the file the person saved the design of the job in
+/// `params` to meanwhile, for a `jobs.start` ([`crate::save_offer::adopted`]);
+/// `None` for the other controls. Call it under the session lock.
+pub fn adopted_for(s: &Session, command: &str, params: &Value) -> Option<std::path::PathBuf> {
+    if command != "jobs.start" {
+        return None;
+    }
+    let id = params.get("id").and_then(Value::as_u64)?;
+    crate::save_offer::adopted(s, JobId(id))
+}
+
 fn run_control(
     s: &mut Session,
     command: &str,
     p: JobParams,
     origin: Origin,
 ) -> Result<Value, CommandError> {
+    let params = json!({ "id": p.id });
+    let adopted = adopted_for(s, command, &params);
     control(
         &s.jobs,
         command,
-        json!({ "id": p.id }),
+        params,
         origin,
         agent_cuts_now(&s.config_dir, origin, command),
+        adopted,
     )
 }
 

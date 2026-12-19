@@ -963,3 +963,35 @@ fn a_failed_file_send_write_queues_nothing() {
     assert_eq!(b.live_path(), None);
     assert!(b.live_dirty());
 }
+
+/// the person saved the design of their job meanwhile, exactly as
+/// clicked; an agent starts the job (jobs.start, off the lock or under
+/// it): the entry names that file and has no unsaved changes, as after
+/// the window's Start.
+#[test]
+fn an_agents_start_of_a_job_saved_meanwhile_logs_its_file() {
+    for off_lock in [true, false] {
+        let u = usb();
+        let card = u.out.path().join("Card.flatcraft");
+        u.s.lock()
+            .unwrap()
+            .execute("project.save", json!({ "path": card }), Origin::User)
+            .unwrap();
+        if off_lock {
+            u.agent_start().unwrap();
+        } else {
+            u.s.lock()
+                .unwrap()
+                .execute("jobs.start", json!({ "id": u.id.0 }), Origin::Agent)
+                .unwrap();
+        }
+        assert_eq!(
+            u.runner().wait_finished(u.id).unwrap().state,
+            JobState::Done
+        );
+        let log = cutlog::read(u.config.path());
+        let e = log.entries.last().unwrap();
+        assert_eq!(e.path.as_ref(), Some(&card), "off the lock {off_lock}");
+        assert!(!e.unsaved_changes, "off the lock {off_lock}");
+    }
+}
