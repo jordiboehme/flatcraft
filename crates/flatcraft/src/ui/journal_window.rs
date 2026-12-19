@@ -566,6 +566,17 @@ struct Edits {
 /// What [`JournalWindow::use_why`] was worked out for.
 type UseKey = (String, u64, u64);
 
+/// What putting a job's settings on the open document came to
+/// ([`FlatCraftApp::apply_entry`]).
+pub(crate) enum Applied {
+    /// Done, as one undo step; `detail` names what was left out.
+    Done { detail: Option<String> },
+    /// Nothing changed: why (the steps do not match, or nothing fits).
+    Refused(String),
+    /// `steps.apply` failed; a toast said why already.
+    Failed,
+}
+
 impl Default for JournalWindow {
     fn default() -> Self {
         JournalWindow {
@@ -615,6 +626,11 @@ impl JournalWindow {
     pub fn show(&mut self) {
         self.open = true;
         self.read_for = None;
+    }
+
+    /// Lists only the recipes (Home's "All recipes").
+    pub(crate) fn only_recipes(&mut self) {
+        self.filters.recipes = true;
     }
 
     /// Reads the journal with `reader` in place of [`cutlog::read_all`]
@@ -930,6 +946,8 @@ enum Do {
     Reveal(PathBuf),
     /// Open this project file as a document.
     OpenFile(PathBuf),
+    /// "Make it again" of the loaded recipe with this id.
+    MakeAgain(String),
     /// "How did it go?" for the loaded entry with this id.
     Rate(String),
     /// Put the settings of the loaded entry with this id on the open
@@ -1544,8 +1562,17 @@ fn detail_field(
 }
 
 /// The Recipe section of `e`: the name field, then Keep as a recipe, or
-/// Rename and Stop keeping it. All dimmed for a removed job.
-fn recipe_ui(ui: &mut Ui, e: &CutEntry, removed: bool, edits: &mut Edits, out: &mut Vec<Do>) {
+/// Make it again, Rename and Stop keeping it. All dimmed for a removed
+/// job; Make it again also when the file is gone or there was none
+/// (`file_why`).
+fn recipe_ui(
+    ui: &mut Ui,
+    e: &CutEntry,
+    removed: bool,
+    file_why: Option<&str>,
+    edits: &mut Edits,
+    out: &mut Vec<Do>,
+) {
     let gone = removed.then_some(REMOVED_WHY);
     detail_field(
         ui,
@@ -1568,6 +1595,14 @@ fn recipe_ui(ui: &mut Ui, e: &CutEntry, removed: bool, edits: &mut Edits, out: &
             }
         }
         Some(current) => {
+            if button(
+                ui,
+                super::recipes::MAKE_AGAIN,
+                super::recipes::MAKE_AGAIN_CARD,
+                gone.or(file_why),
+            ) {
+                out.push(Do::MakeAgain(e.id.clone()));
+            }
             let same = (typed == *current).then_some(SAME_NAME_WHY);
             if button(ui, RENAME, RENAME_CARD, gone.or(no_name).or(same)) {
                 out.push(Do::Pin {
@@ -1696,6 +1731,7 @@ fn detail_ui(
                 Some(_) if !there => Some(GONE),
                 Some(_) => None,
             };
+            let file_why = why;
             ui.add_space(metrics::SPACE_4);
             ui.horizontal_wrapped(|ui| {
                 if button(ui, SHOW_FILE, SHOW_FILE_CARD, why)
@@ -1757,7 +1793,7 @@ fn detail_ui(
             rating_ui(ui, t, e, removed, out);
             let r = section(ui, t, RECIPE);
             card(&r, RECIPE, RECIPE_CARD, None, false);
-            recipe_ui(ui, e, removed, edits, out);
+            recipe_ui(ui, e, removed, file_why, edits, out);
             notes_ui(ui, t, e, removed, tz, edits, out);
             ui.add_space(metrics::SPACE_16);
             let why = if removed {
@@ -2108,9 +2144,27 @@ impl FlatCraftApp {
         let Some(e) = self.ui.journal.loaded(id).cloned() else {
             return;
         };
+        match self.apply_entry(&e) {
+            Applied::Done { detail } => {
+                let mut toast = Toast::info(used(&e.document));
+                if let Some(detail) = detail {
+                    toast = toast.with_detail(detail);
+                }
+                self.toast(toast);
+            }
+            Applied::Refused(why) => self.toast(Toast::info(why)),
+            Applied::Failed => {}
+        }
+    }
+
+    /// Puts the settings of the job `e` on the active document: its plan
+    /// ([`journal::use_plan`]) as one `steps.apply` (one undo step). Used
+    /// by Use these settings and Make it again, which say it in their own
+    /// words.
+    pub(crate) fn apply_entry(&mut self, e: &CutEntry) -> Applied {
         let (plan, doc_id, new_material) = {
             let s = lock(&self.session);
-            let plan = journal::use_plan(&s, &e);
+            let plan = journal::use_plan(&s, e);
             let job = &s.doc().document.job;
             // A step whose material changes starts from that material's
             // values (`steps.apply`).
@@ -2134,28 +2188,21 @@ impl FlatCraftApp {
         };
         let plan = match plan {
             Ok(p) if p.applied > 0 => p,
-            Ok(p) => {
-                self.toast(Toast::info(nothing_to_use(&p.left_out)));
-                return;
-            }
-            Err(why) => {
-                self.toast(Toast::info(why));
-                return;
-            }
+            Ok(p) => return Applied::Refused(nothing_to_use(&p.left_out)),
+            Err(why) => return Applied::Refused(why),
         };
         if self.run_on(doc_id, "steps.apply", plan.params).is_none() {
-            return;
+            return Applied::Failed;
         }
-        let mut toast = Toast::info(used(&e.document));
-        if !plan.left_out.is_empty() {
+        let detail = (!plan.left_out.is_empty()).then(|| {
             let mut detail = format!("Left out: {}.", plan.left_out.join(", "));
             if new_material {
                 detail.push(' ');
                 detail.push_str(NEW_MATERIAL_VALUES);
             }
-            toast = toast.with_detail(detail);
-        }
-        self.toast(toast);
+            detail
+        });
+        Applied::Done { detail }
     }
 
     /// Keep as a recipe and Rename (`name`), Stop keeping it (`None`) for
@@ -2282,6 +2329,13 @@ impl FlatCraftApp {
                 Do::PutBack(ids) => self.put_entries_back(ids),
                 Do::Reveal(file) => self.apply(ctx, vec![super::Action::Reveal(file)]),
                 Do::OpenFile(file) => self.apply(ctx, vec![super::Action::Open(file)]),
+                Do::MakeAgain(id) => {
+                    if let Some(e) = self.ui.journal.loaded(&id).cloned()
+                        && !self.ui.journal.is_removed(&id)
+                    {
+                        self.apply(ctx, vec![super::Action::MakeAgain(Box::new(e))]);
+                    }
+                }
                 Do::Rate(id) => self.rate_loaded(&id),
                 Do::Use(id) => self.use_settings(&id),
                 Do::Pin { id, name } => self.pin_loaded(&id, Some(&name)),

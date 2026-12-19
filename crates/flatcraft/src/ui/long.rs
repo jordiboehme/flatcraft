@@ -100,6 +100,12 @@ pub enum Then {
         path: PathBuf,
         replaces: Option<PathBuf>,
     },
+    /// What [`Then::Open`] does, then the settings of the recipe `entry`
+    /// on the document that opened ("Make it again").
+    MakeAgain {
+        path: PathBuf,
+        entry: Box<flatcraft_engine::cutlog::CutEntry>,
+    },
     /// The warnings and Prepare.
     Sample,
     /// The warnings, Prepare, the "Recovered" toast and a fresh Recovered

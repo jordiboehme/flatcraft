@@ -53,6 +53,7 @@ pub mod prepare;
 pub mod profiles_window;
 pub mod rails;
 pub mod recall;
+pub mod recipes;
 pub mod report;
 pub mod ribbon;
 pub mod rng;
@@ -262,6 +263,8 @@ pub struct UiState {
     pub jobs_question_since: Option<Instant>,
     pub about: about::AboutState,
     pub home: home::HomeState,
+    /// Home's "Make it again": the recipes, read on a thread of their own.
+    pub recipes: recipes::Recipes,
     /// The names of recovered copies that opened without a path (their
     /// original changed, is gone or is open in another tab), by doc id:
     /// the tab reads "<name> (recovered)".
@@ -581,6 +584,10 @@ pub enum Action {
         doc_id: u64,
         params: Value,
     },
+    /// "Make it again" of a recipe (Home, the Journal): its file's tab
+    /// becomes active, or the file opens, and the job's settings go on it
+    /// as one undo step ([`FlatCraftApp::make_again`]).
+    MakeAgain(Box<flatcraft_engine::cutlog::CutEntry>),
     /// Put it back: the tests of this document that were cut on their own
     /// go back into the next full send (`job.put_back`).
     PutBack {
@@ -2484,6 +2491,9 @@ impl FlatCraftApp {
                     }
                 }
             }
+            long::Then::MakeAgain { path, entry } => {
+                self.made_again_opened(&path, &entry, &v);
+            }
             long::Then::Sample => {
                 for w in v["warnings"].as_array().into_iter().flatten() {
                     if let Some(w) = w.as_str() {
@@ -3623,6 +3633,7 @@ impl FlatCraftApp {
                 doc_id,
                 params,
             } => self.use_last_good(ctx, job, doc_id, params),
+            Action::MakeAgain(entry) => self.make_again(*entry),
             Action::PutBack { doc_id } => {
                 self.run_on(doc_id, "job.put_back", json!({}));
             }

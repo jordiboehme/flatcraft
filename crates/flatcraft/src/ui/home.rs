@@ -166,6 +166,8 @@ fn page(ui: &mut Ui, app: &mut FlatCraftApp, t: &Tokens, width: f32, actions: &m
     );
     ui.add_space(metrics::SPACE_24);
 
+    super::recipes::section(ui, app, t, actions);
+
     let mut missing = Vec::new();
     if !app.ui.home.recovered.is_empty() {
         let resp = heading(ui, t, RECOVERED);
@@ -184,7 +186,7 @@ fn page(ui: &mut Ui, app: &mut FlatCraftApp, t: &Tokens, width: f32, actions: &m
 }
 
 /// A section heading: small, dim capitals.
-fn heading(ui: &mut Ui, t: &Tokens, text: &str) -> egui::Response {
+pub(super) fn heading(ui: &mut Ui, t: &Tokens, text: &str) -> egui::Response {
     let resp = ui.label(
         RichText::new(text.to_uppercase())
             .font(metrics::caption())
@@ -276,7 +278,7 @@ pub const SHOWN_RECENT: usize = 8;
 /// The height of a recent row.
 pub const ROW_HEIGHT: f32 = 60.0;
 /// The side of the picture box in a recent row.
-const THUMB_BOX: f32 = 44.0;
+pub(super) const THUMB_BOX: f32 = 44.0;
 
 /// Draws the picture of a project file (a PNG), on a worker thread.
 pub type Thumbnailer = std::sync::Arc<
@@ -946,7 +948,7 @@ fn recent_row(
 
 /// The picture of a row on its tile, fitted in its box; a plain icon
 /// while there is none (a broken link icon when the file is `gone`).
-fn picture(
+pub(super) fn picture(
     ui: &Ui,
     painter: &egui::Painter,
     t: &Tokens,
@@ -1207,7 +1209,12 @@ pub fn discard_dialog(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut
 }
 
 /// One line of text cut with "…" at `width`.
-fn trunc(text: &str, font: egui::FontId, colour: Color32, width: f32) -> egui::text::LayoutJob {
+pub(super) fn trunc(
+    text: &str,
+    font: egui::FontId,
+    colour: Color32,
+    width: f32,
+) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, colour);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width);
     job

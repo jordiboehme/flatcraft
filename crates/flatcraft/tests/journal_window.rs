@@ -3570,6 +3570,8 @@ fn an_archived_recipe_renamed_or_unpinned_in_the_log_follows_the_log() {
     let e = archived_job(&dir);
     archive_recipe(&dir, 2025, &e.id, Some("Old fox"));
     let (s, mut h) = window(&dir);
+    // Not on Home: its own "Make it again" rows would sit behind.
+    common::to_prepare(&mut h);
     open(&mut h);
     assert_eq!(rows(&h), ["old"]);
     assert_eq!(
@@ -3641,4 +3643,93 @@ fn a_note_on_a_running_job_shows_in_the_journal_once_it_ends() {
     let lines = detail_lines(&w.h, "The mat slipped");
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].ends_with("(agent): The mat slipped"), "{lines:?}");
+}
+
+// ---------------------------------------------------------------- make it again (Task 10)
+
+#[test]
+fn make_it_again_from_the_journal() {
+    use flatcraft::ui::recipes;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Fox.flatcraft");
+    {
+        let mut st = s.lock().unwrap();
+        let mut run = |cmd: &str, params: serde_json::Value| {
+            st.execute(cmd, params, flatcraft_engine::session::Origin::User)
+                .unwrap();
+        };
+        run(
+            "object.import_svg",
+            serde_json::json!({ "svg": common::SQUARE_SVG, "name": "square" }),
+        );
+        run(
+            "job.set_material",
+            serde_json::json!({ "id": "adhesive-vinyl-permanent" }),
+        );
+        run(
+            "steps.apply",
+            serde_json::json!({ "steps": [{ "id": 1, "speed": 5, "force": 18, "passes": 1 }] }),
+        );
+        run("project.save", serde_json::json!({ "path": path }));
+        drop(run);
+        let id = st.doc().id();
+        st.execute(
+            "document.new",
+            serde_json::json!({}),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+        st.execute(
+            "document.close",
+            serde_json::json!({ "doc_id": id }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+    }
+    let mut e = entry("f", "Fox", "2026-12-10T10:00:00Z");
+    e.force = 14;
+    e.path = Some(path.clone());
+    log(&dir, &e);
+    s.lock().unwrap().pin_recipe(&e, "Fox stickers").unwrap();
+    // A job that is no recipe has no Make it again.
+    log(&dir, &filed("o", "Owl", None));
+    let start = Instant::now();
+    let mut h = common::harness_sized(&dir, s.clone(), [1400.0, 900.0], 4, move |a| {
+        a.with_clock(move || start)
+    });
+    h.run_plan();
+    // Not on Home: its own "Make it again" rows would sit behind.
+    common::to_prepare(&mut h);
+    open(&mut h);
+    pick_only(&mut h, "Owl");
+    assert!(detail_button_missing(&h, recipes::MAKE_AGAIN));
+    pick_only(&mut h, "Fox stickers");
+    assert!(!dimmed(&mut h, recipes::MAKE_AGAIN));
+    assert!(detail_card(
+        &mut h,
+        recipes::MAKE_AGAIN,
+        recipes::MAKE_AGAIN_CARD
+    ));
+    detail_button(&mut h, recipes::MAKE_AGAIN).click();
+    h.run_plan();
+    common::wait_for_long(&mut h);
+    assert_eq!(
+        s.lock().unwrap().doc().path.as_deref(),
+        Some(path.as_path())
+    );
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.steps[0].force,
+        Some(14)
+    );
+    assert_eq!(
+        app(&h).ui.toasts.last().unwrap().text,
+        recipes::made_again("Fox stickers")
+    );
+    // The file gone: dimmed with why.
+    std::fs::remove_file(&path).unwrap();
+    pick_only(&mut h, "Owl");
+    pick_only(&mut h, "Fox stickers");
+    assert!(dimmed(&mut h, recipes::MAKE_AGAIN));
+    assert!(detail_card(&mut h, recipes::MAKE_AGAIN, jn::GONE));
 }
