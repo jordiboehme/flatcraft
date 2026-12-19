@@ -413,7 +413,7 @@ impl FlatCraftApp {
     }
 
     /// "Make it again" of the recipe `e`: its file's tab becomes the
-    /// active one and the settings go on it at once; a file that is not
+    /// active one, in Prepare as after an open, and the settings go on it at once; a file that is not
     /// open opens first (off the session lock), and the settings follow
     /// ([`super::long::Then::MakeAgain`], [`Self::made_again_opened`]).
     pub(crate) fn make_again(&mut self, e: CutEntry) {
@@ -444,9 +444,8 @@ impl FlatCraftApp {
                         return;
                     }
                 }
-                if self.ui.workspace == super::Workspace::Home {
-                    self.ui.workspace = super::Workspace::Prepare;
-                }
+                // Where an open lands, also from Cut.
+                self.ui.workspace = super::Workspace::Prepare;
                 self.make_again_here(&e);
             }
             None => self.run_long(super::long::LongJob {
@@ -464,19 +463,20 @@ impl FlatCraftApp {
     /// on the document that opened, while it is the active one.
     pub(crate) fn made_again_opened(&mut self, path: &Path, e: &CutEntry, v: &serde_json::Value) {
         self.opened(path, v);
-        let opened = {
+        let (opened, active) = {
             let s = lock(&self.session);
-            v["doc_id"].as_u64().or_else(|| {
+            let opened = v["doc_id"].as_u64().or_else(|| {
                 v["index"]
                     .as_u64()
                     .and_then(|i| s.docs.get(usize::try_from(i).ok()?))
                     .map(|d| d.id())
-            })
+            });
+            (opened, s.doc().id())
         };
-        let active = lock(&self.session).doc().id();
-        if opened.is_some_and(|d| d != active) {
-            // Another tab became active meanwhile (an agent): the settings
-            // do not go on a document the person did not pick.
+        if opened != Some(active) {
+            // The reply names no document, or another tab became active
+            // meanwhile (an agent): the settings never go on a document
+            // the person did not pick.
             self.toast(Toast::warning(flatcraft_engine::unlocked::NOT_ACTIVE));
             return;
         }

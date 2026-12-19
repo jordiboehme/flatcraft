@@ -3508,8 +3508,9 @@ fn use_those_is_dimmed_while_a_job_of_the_document_is_queued() {
     to_cut(&mut w.h);
     w.h.get_by_label(recall::HEADING);
     assert!(use_button_disabled(&w.h));
-    assert!(card_says(&mut w.h, recall::USE, recall::WAITING_CHECK_WHY));
-    stale_use_click(&mut w, recall::WAITING_CHECK_WHY, "queued");
+    assert!(card_says(&mut w.h, recall::USE, recall::WAITING_LINE_WHY));
+    assert!(!card_says(&mut w.h, recall::USE, recall::WAITING_CHECK_WHY));
+    stale_use_click(&mut w, recall::WAITING_LINE_WHY, "queued");
     common::held::runner(&w.s).stop(id);
     common::held::runner(&w.s).stop(first);
 }
@@ -3548,6 +3549,19 @@ fn use_those_is_dimmed_while_a_job_of_the_document_waits_for_a_folder() {
     h.run_plan();
     h.get_by_label(recall::HEADING);
     assert!(use_button_disabled(&h));
-    assert!(card_says(&mut h, recall::USE, recall::WAITING_CHECK_WHY));
+    assert!(card_says(&mut h, recall::USE, recall::WAITING_FOLDER_WHY));
+    assert!(!card_says(&mut h, recall::USE, recall::WAITING_CHECK_WHY));
     common::held::runner(&s).stop(id);
+}
+
+#[test]
+fn the_waiting_texts_are_as_written() {
+    assert_eq!(
+        recall::WAITING_LINE_WHY,
+        "A job of this design waits in line. Its start check opens when its turn comes: press Use those there, so that job cuts with these values."
+    );
+    assert_eq!(
+        recall::WAITING_FOLDER_WHY,
+        "A job of this design waits for a folder, with the values it had when you pressed Send. Stop it, then press Use those here and send again."
+    );
 }

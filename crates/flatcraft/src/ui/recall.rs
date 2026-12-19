@@ -37,10 +37,15 @@ pub const ONE_OFF_WHY: &str = "This job cuts only part of the design. Change the
 pub const RUNNING_WHY: &str =
     "A job of this document is running. Change the values once it is done.";
 /// Why the Cut panel's [`USE`] is dimmed: the person's own job of the
-/// document waits in line, for a folder, at its first start check or
-/// after a failure. Its check puts the values on that job; the panel would
-/// only change the design.
+/// document waits at its first start check or after a failure. Its check
+/// puts the values on that job; the panel would only change the design.
 pub const WAITING_CHECK_WHY: &str = "A job of this design waits at its start check. Open it and press Use those there, so that job cuts with these values.";
+/// Why the Cut panel's [`USE`] is dimmed: the person's own job of the
+/// document waits in the machine's line; its start check comes later.
+pub const WAITING_LINE_WHY: &str = "A job of this design waits in line. Its start check opens when its turn comes: press Use those there, so that job cuts with these values.";
+/// Why the Cut panel's [`USE`] is dimmed: the person's own job of the
+/// document waits for a folder; that wait has no start check.
+pub const WAITING_FOLDER_WHY: &str = "A job of this design waits for a folder, with the values it had when you pressed Send. Stop it, then press Use those here and send again.";
 /// Why [`USE`] is dimmed: an agent's job.
 pub const AGENT_JOB_WHY: &str = "An agent sent this job. Change the values in the Cut panel and send again, or ask the agent to.";
 /// Why [`USE`] is dimmed: the design of the job is being saved.

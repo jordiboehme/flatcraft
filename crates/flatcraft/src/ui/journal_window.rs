@@ -197,7 +197,7 @@ pub const RECIPES_CARD: &str = "Shows only your recipes: the jobs you kept to ma
 /// The detail's Recipe section: its title, the name field and the
 /// buttons with their cards.
 pub const RECIPE: &str = "Recipe";
-pub const RECIPE_CARD: &str = "A recipe is a job you keep to make again. Give it a name: it sits at the top of the journal and on Home under Make it again.";
+pub const RECIPE_CARD: &str = "A recipe is a job you keep to make again. It sits at the top of the journal and on Home under Make it again. Give it a name you will know.";
 pub const RECIPE_NAME: &str = "Recipe name";
 pub const RECIPE_NAME_CARD: &str =
     "The name the recipe shows in the journal and on Home. It starts as the document's name.";

@@ -1590,3 +1590,97 @@ fn make_it_again_names_unsaved_changes_after_what_was_left_out() {
         "the speed went on"
     );
 }
+
+/// From a tab already open in Cut, Make it again lands in Prepare, as an
+/// open does.
+#[test]
+fn make_it_again_on_an_open_file_lands_in_prepare() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Fox.flatcraft");
+    fox_project(&s, &path);
+    let e = cut("f", "Fox", "2026-12-10T10:00:00Z", Some(&path));
+    pinned(&dir, &e, "Fox");
+    let mut h = home_window(&dir, &s);
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::Open(path.clone())]);
+    wait_for_long(&mut h);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    let mut stored = e.clone();
+    stored.recipe = Some("Fox".into());
+    app_mut(&mut h).apply(
+        &ctx,
+        vec![flatcraft::ui::Action::MakeAgain(Box::new(stored))],
+    );
+    wait_for_long(&mut h);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(step_force(&s), Some(14));
+}
+
+/// The reply of the open names no document, or another one than the
+/// active tab: nothing goes on whatever tab is active, a warning says so.
+#[test]
+fn make_it_again_applies_only_to_the_document_that_opened() {
+    for index in [99_u64, 0] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let path = dir.path().join("Fox.flatcraft");
+        fox_project(&s, &path);
+        pinned(
+            &dir,
+            &cut("f", "Fox", "2026-12-10T10:00:00Z", Some(&path)),
+            "Fox",
+        );
+        // Two documents, the second active, each with force 18 on step 1.
+        {
+            let mut st = s.lock().unwrap();
+            for doc in 0..2 {
+                if doc == 1 {
+                    st.execute("document.new", json!({}), Origin::User).unwrap();
+                }
+                for (cmd, params) in [
+                    (
+                        "object.import_svg",
+                        json!({ "svg": SQUARE_SVG, "name": "square" }),
+                    ),
+                    (
+                        "job.set_material",
+                        json!({ "id": "adhesive-vinyl-permanent" }),
+                    ),
+                    (
+                        "steps.apply",
+                        json!({ "steps": [{ "id": 1, "speed": 5, "force": 18, "passes": 1 }] }),
+                    ),
+                ] {
+                    st.execute(cmd, params, Origin::User).unwrap();
+                }
+            }
+            assert_eq!((st.docs.len(), st.active), (2, 1), "{index}");
+        }
+        let mut h = home_window(&dir, &s);
+        // The open runs, but its reply names `index`, not the active tab.
+        let p = path.clone();
+        app_mut(&mut h).long.set_runner(move |_, _| {
+            Ok(json!({ "index": index, "objects": 1, "warnings": [], "path": p }))
+        });
+        h.get_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+            .click();
+        wait_for_long(&mut h);
+        let forces: Vec<Option<u8>> = s
+            .lock()
+            .unwrap()
+            .docs
+            .iter()
+            .map(|d| d.document.job.steps[0].force)
+            .collect();
+        assert_eq!(forces, [Some(18), Some(18)], "index {index}");
+        let toast = app(&h).ui.toasts.last().cloned().unwrap();
+        assert_eq!(toast.kind, flatcraft::ui::toasts::ToastKind::Warning);
+        assert_eq!(
+            toast.text,
+            flatcraft_engine::unlocked::NOT_ACTIVE,
+            "index {index}"
+        );
+    }
+}

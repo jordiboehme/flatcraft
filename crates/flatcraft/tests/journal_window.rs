@@ -3465,7 +3465,7 @@ fn every_new_control_has_a_card_and_takes_tab() {
 fn the_recipe_title_card_is_as_written() {
     assert_eq!(
         jn::RECIPE_CARD,
-        "A recipe is a job you keep to make again. Give it a name: it sits at the top of the journal and on Home under Make it again."
+        "A recipe is a job you keep to make again. It sits at the top of the journal and on Home under Make it again. Give it a name you will know."
     );
     assert!(!jn::RECIPE_CARD.contains('\u{2014}'));
 }

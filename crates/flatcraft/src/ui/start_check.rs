@@ -1478,8 +1478,10 @@ impl super::FlatCraftApp {
     /// check of its first step (a start or after a failure). For such a
     /// job the reason is the one its own check gives: an agent's job
     /// ([`super::recall::AGENT_JOB_WHY`]), a one-off
-    /// ([`super::recall::ONE_OFF_WHY`]), else the person's own job, whose
-    /// check can take the values ([`super::recall::WAITING_CHECK_WHY`]).
+    /// ([`super::recall::ONE_OFF_WHY`]), else the person's own job: at its
+    /// check ([`super::recall::WAITING_CHECK_WHY`]), in line
+    /// ([`super::recall::WAITING_LINE_WHY`]) or waiting for a folder
+    /// ([`super::recall::WAITING_FOLDER_WHY`]).
     /// With several such jobs, the person's own one wins: that is the one
     /// the person can act on.
     fn doc_job_holds(&self, runner: &JobRunner, doc_id: u64) -> Option<&'static str> {
@@ -1489,18 +1491,20 @@ impl super::FlatCraftApp {
         }
         let mut why = None;
         for j in runner.jobs() {
-            let held = match &j.state {
-                JobState::Queued => true,
-                JobState::Waiting(c) => matches!(
-                    c.reason,
-                    CheckReason::Start | CheckReason::AfterFailure(_) | CheckReason::Folder
-                ),
-                _ => false,
+            // The person's own job's reason: where it waits.
+            let own = match &j.state {
+                JobState::Queued => r::WAITING_LINE_WHY,
+                JobState::Waiting(c) => match c.reason {
+                    CheckReason::Start | CheckReason::AfterFailure(_) => r::WAITING_CHECK_WHY,
+                    CheckReason::Folder => r::WAITING_FOLDER_WHY,
+                    CheckReason::NextStep | CheckReason::Resume => continue,
+                },
+                _ => continue,
             };
             let Some(frozen) = runner.frozen(j.id) else {
                 continue;
             };
-            if !held || frozen.at_click.is_none_or(|a| a.doc_id != doc_id) {
+            if frozen.at_click.is_none_or(|a| a.doc_id != doc_id) {
                 continue;
             }
             if frozen.origin == Origin::Agent {
@@ -1508,7 +1512,7 @@ impl super::FlatCraftApp {
             } else if !frozen.tests_alone.is_empty() || self.sends.one_off(j.id) {
                 why = why.or(Some(r::ONE_OFF_WHY));
             } else {
-                return Some(r::WAITING_CHECK_WHY);
+                return Some(own);
             }
         }
         why
