@@ -144,6 +144,10 @@ lifts or stops between two `D` commands is part of what these jobs show.
 - Look: the head speed per quarter, any stop or ink dot at the quarter points (right, bottom, left,
   top of the circle).
 
+`circle-passes` is the first real test of `!` in a job. If the head stays at speed 1 all the way
+round (about 5 minutes), `!` does not work in a job. Then T3, T4, T5, T6 pre-fill and T8 can be
+skipped.
+
 | Job | Total time (tool) | Pass or quarter times (video) | Stop or dot at a change | Pitch change heard | Notes |
 |---|---|---|---|---|---|
 | `circle-passes` | | | | | |
@@ -160,8 +164,15 @@ lifts or stops between two `D` commands is part of what these jobs show.
 - `t1-ctrl-a-fast`: one line at `!10`. Expected about 2 s.
 - `t1-ctrl-b`: T1 turned round, `!10` line first, then `!1` line. It rules out "first `!` wins"
   and "last `!` wins".
-- Commands: `cargo run -p flatcraft-device --example cameo_bench -- send t1` (and the same with
-  each control name).
+
+Commands, one run each:
+
+```sh
+cargo run -p flatcraft-device --example cameo_bench -- send t1
+cargo run -p flatcraft-device --example cameo_bench -- send t1-ctrl-a-slow
+cargo run -p flatcraft-device --example cameo_bench -- send t1-ctrl-a-fast
+cargo run -p flatcraft-device --example cameo_bench -- send t1-ctrl-b
+```
 
 | Job | Total time (tool) | Line 1 time (video) | Line 2 time (video) | Stop or dot | Notes |
 |---|---|---|---|---|---|
@@ -177,6 +188,16 @@ lifts or stops between two `D` commands is part of what these jobs show.
 - `t3-ctrl`: the same split line at y 130, all at `!10`.
 - Watch: time of each half. A stop, dot or lift click at x = 120.
 
+Commands, one run each:
+
+```sh
+cargo run -p flatcraft-device --example cameo_bench -- send t3
+cargo run -p flatcraft-device --example cameo_bench -- send t3-ctrl
+```
+
+Repeat with the blade on vinyl or cardstock (section 6.1), for example:
+`cargo run -p flatcraft-device --example cameo_bench -- send t3 --tool blade --force 12`. The same works for T1, T4 and T6.
+
 | Job | Total time (tool) | Half 1 (video) | Half 2 (video) | Stop, dot or click at x 120 | Notes |
 |---|---|---|---|---|---|
 | `t3` | | | | | |
@@ -191,6 +212,15 @@ lifts or stops between two `D` commands is part of what these jobs show.
 - `t4-ctrl-c`: the same 100 collinear points, 16 per `D` (y 80).
 - Watch: total time of each, dots every 2 mm. All four are about 2 s if nothing costs time. The
   tool's total has 2 s steps, so take the times from the video.
+
+Commands, one run each:
+
+```sh
+cargo run -p flatcraft-device --example cameo_bench -- send t4
+cargo run -p flatcraft-device --example cameo_bench -- send t4-ctrl-a
+cargo run -p flatcraft-device --example cameo_bench -- send t4-ctrl-b
+cargo run -p flatcraft-device --example cameo_bench -- send t4-ctrl-c
+```
 
 | Job | Total time (tool) | Line time (video) | Dots every 2 mm | Notes |
 |---|---|---|---|---|
@@ -212,6 +242,17 @@ four corners of each square are real corners.
 - `t5-ref`: the same squares at plain `!2`.
 - Watch: the corner shape with a loupe. Sharp, rounded, torn, a swivel mark in the wrong place.
 
+Commands, one run each:
+
+```sh
+cargo run -p flatcraft-device --example cameo_bench -- send t5-a
+cargo run -p flatcraft-device --example cameo_bench -- send t5-b
+cargo run -p flatcraft-device --example cameo_bench -- send t5-c
+cargo run -p flatcraft-device --example cameo_bench -- send t5-ref
+```
+
+Add `--force <n>` for the material. `--tool` is fixed to the blade.
+
 | Job | Total time (tool) | Corner look | Swivel marks | Notes |
 |---|---|---|---|---|
 | `t5-a` | | | | |
@@ -229,6 +270,20 @@ Each circle is its own job. Speed 10 and speed 3 for r 2, 5 and 20 mm at 0.01 mm
   r 20 mm.
 - `t6-prefill` needs T1: a 250 mm line at `!1` from (20, 140) to (270, 140) (about 25 s, so about
   16 KB arrive), then `!10` and the r 2 mm circle at 0.01 mm. Compare its circle with `t6-r2-s10`.
+
+Commands, one run each:
+
+```sh
+cargo run -p flatcraft-device --example cameo_bench -- send t6-r2-s10
+cargo run -p flatcraft-device --example cameo_bench -- send t6-r2-s3
+cargo run -p flatcraft-device --example cameo_bench -- send t6-r5-s10
+cargo run -p flatcraft-device --example cameo_bench -- send t6-r5-s3
+cargo run -p flatcraft-device --example cameo_bench -- send t6-r20-s10
+cargo run -p flatcraft-device --example cameo_bench -- send t6-r20-s3
+cargo run -p flatcraft-device --example cameo_bench -- send t6-r2-s10-tol05
+cargo run -p flatcraft-device --example cameo_bench -- send t6-r2-s3-tol05
+cargo run -p flatcraft-device --example cameo_bench -- send t6-prefill
+```
 
 | Job | Total time (tool) | Circle time (video) | Stutter | Notes |
 |---|---|---|---|---|
@@ -258,6 +313,13 @@ Blade, `FC18`, paper, speed 5.
 - `t8`: `FX5` line from (20, 150) to (120, 150), then `FX20` line at y 160.
 - `t8-ctrl`: the order turned round, `FX20` line at y 170, then `FX5` line at y 180.
 - Watch: the cut depth of each line, scored or cut through. This extends `gpgl.md` open question 22.
+
+Commands, one run each:
+
+```sh
+cargo run -p flatcraft-device --example cameo_bench -- send t8
+cargo run -p flatcraft-device --example cameo_bench -- send t8-ctrl
+```
 
 | Job | Total time (tool) | Line 1 depth | Line 2 depth | Notes |
 |---|---|---|---|---|
