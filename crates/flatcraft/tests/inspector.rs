@@ -2252,15 +2252,15 @@ fn prepare_lists_your_machines_like_the_cut_bar() {
     assert_eq!(app(&h).ui.cut.machine_pick.get(&doc_id), Some(&seeded));
 }
 
-/// Prepare's way on to Cut: "Go to Cut" is pinned at the foot of the
-/// right panel, with nothing selected and with a selection, and a click
-/// opens Cut.
+/// Layout's way on to Prepare: "Go to Prepare" is pinned at the foot of
+/// the right panel, with nothing selected and with a selection, and a
+/// click opens Prepare.
 #[test]
-fn go_to_cut_is_pinned_at_the_foot_of_prepare() {
+fn go_to_prepare_is_pinned_at_the_foot_of_layout() {
     let dir = tempfile::tempdir().unwrap();
     let (s, mut h) = window(&dir, 1400.0, |_| {});
     let window = h.ctx.content_rect();
-    let b = h.get_by_role_and_label(Role::Button, job::GO_TO_CUT);
+    let b = h.get_by_role_and_label(Role::Button, job::GO_TO_PREPARE);
     let r = b.rect();
     assert!(window.contains_rect(r), "{r:?} in {window:?}");
     assert!(
@@ -2268,16 +2268,24 @@ fn go_to_cut_is_pinned_at_the_foot_of_prepare() {
         "at the foot: {r:?}"
     );
     assert!(r.left() > window.width() * 0.5, "in the right panel: {r:?}");
-    let text = job::GO_TO_CUT_CARD;
+    assert_eq!(job::GO_TO_PREPARE, "Go to Prepare");
+    assert!(h.query_by_label("Go to Cut").is_none());
+    let text = job::GO_TO_PREPARE_CARD;
+    assert_eq!(
+        text,
+        "Check the cut and send it: Prepare shows the cut order, the machine and the Send button. Cmd+3 (Ctrl+3 on Windows and Linux) does the same."
+    );
     assert!(!text.contains('\u{2014}'), "{text}");
     assert!(text.contains("Cmd+3"), "{text}");
     // With a selection it stays in the same place.
     let id = selection_all(&s)[0];
     run(&s, "object.select", json!({ "ids": [id] }));
     h.run_plan();
-    let again = h.get_by_role_and_label(Role::Button, job::GO_TO_CUT).rect();
+    let again = h
+        .get_by_role_and_label(Role::Button, job::GO_TO_PREPARE)
+        .rect();
     assert_eq!(again, r);
-    h.get_by_role_and_label(Role::Button, job::GO_TO_CUT)
+    h.get_by_role_and_label(Role::Button, job::GO_TO_PREPARE)
         .click();
     h.run_plan();
     assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Prepare);
@@ -2585,7 +2593,7 @@ fn the_advanced_summary_says_track_off_on_a_cameo_4() {
 /// Scrolled to its end, the inspector's last row stands clear of Go to
 /// Cut: the body ends with `SPACE_8` of room, on top of the gap.
 #[test]
-fn the_inspector_scrolls_its_last_row_clear_of_go_to_cut() {
+fn the_inspector_scrolls_its_last_row_clear_of_go_to_prepare() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     s.lock().unwrap().prefs.panel_settings = PanelUser::Open;
@@ -2603,7 +2611,9 @@ fn the_inspector_scrolls_its_last_row_clear_of_go_to_cut() {
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 600.0], 8, |a| a);
     to_layout(&mut h);
     wait_for_workers(&mut h);
-    let go = h.get_by_role_and_label(Role::Button, job::GO_TO_CUT).rect();
+    let go = h
+        .get_by_role_and_label(Role::Button, job::GO_TO_PREPARE)
+        .rect();
     h.hover_at(go.center() - egui::vec2(0.0, 150.0));
     h.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
@@ -2632,7 +2642,7 @@ fn the_inspector_scrolls_its_last_row_clear_of_go_to_cut() {
         .fold(f32::NEG_INFINITY, f32::max);
     assert!(
         go.top() - last >= 2.0 * flatcraft::ui::metrics::SPACE_8 - 0.5,
-        "the last row ends at {last}, Go to Cut starts at {}",
+        "the last row ends at {last}, Go to Prepare starts at {}",
         go.top()
     );
 }

@@ -24,8 +24,8 @@ fn switcher_changes_workspace() {
     h.run_plan();
     // The open popup and its cards have accessible names too.
     h.check_accessibility();
-    h.get_by_role_and_label(Role::Button, "Prepare");
-    h.get_by_role_and_label(Role::Button, "Cut").click();
+    h.get_by_role_and_label(Role::Button, "Layout");
+    h.get_by_role_and_label(Role::Button, "Prepare").click();
     h.run_plan();
     assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
 }

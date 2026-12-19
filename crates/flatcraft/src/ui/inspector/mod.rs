@@ -141,10 +141,10 @@ pub fn show(
         ui.add_space(metrics::SPACE_8);
     }
     let objects = shows_objects(st, snap);
-    // Go to Cut is pinned at the foot, like Send in the Cut panel: laid
+    // Go to Prepare is pinned at the foot, like Send in the Cut panel: laid
     // out first, from the bottom, so the sections scroll above it.
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-        job::go_to_cut(ui, w, t, actions);
+        job::go_to_prepare(ui, w, t, actions);
         ui.add_space(metrics::SPACE_8);
         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
             scroll(ui, st, snap, t, show_debug, actions, objects, pad);
@@ -197,7 +197,7 @@ fn scroll(
                 }
                 job::panel(ui, st, snap, t, actions);
             }
-            // Room under the last row, so it scrolls clear of Go to Cut.
+            // Room under the last row, so it scrolls clear of Go to Prepare.
             ui.add_space(metrics::SPACE_8);
         });
 }

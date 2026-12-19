@@ -1079,8 +1079,8 @@ fn view_menu(inp: &MenuInput) -> Sub {
     let workspace = |w: Workspace| {
         let key = match w {
             Workspace::Home => help::SHOW_HOME,
-            Workspace::Layout => help::SHOW_PREPARE,
-            Workspace::Prepare => help::SHOW_CUT,
+            Workspace::Layout => help::SHOW_LAYOUT,
+            Workspace::Prepare => help::SHOW_PREPARE,
         };
         Entry::Item(Leaf {
             checked: Some(inp.workspace == w),

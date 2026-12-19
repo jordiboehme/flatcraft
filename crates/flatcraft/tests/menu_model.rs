@@ -233,8 +233,8 @@ fn the_menus_and_their_items_come_in_order() {
         titles(&menu(&m, "view").entries),
         [
             "Home",
+            "Layout",
             "Prepare",
-            "Cut",
             "Simulation",
             "-",
             "Zoom to fit",
@@ -1315,22 +1315,74 @@ fn the_send_item_follows_the_send_buttons_gate() {
 /// menu, Cmd+Enter on File's Send item, all from the Shortcuts table.
 #[test]
 fn workspaces_and_send_have_keys() {
-    use flatcraft::ui::help::{SEND_JOB, SHORTCUTS, SHOW_CUT, SHOW_HOME, SHOW_PREPARE};
-    let key = |what: &str| {
-        SHORTCUTS
-            .iter()
-            .find(|s| s.what == what)
-            .and_then(|s| s.key())
-            .unwrap_or_else(|| panic!("no row {what}"))
-    };
+    use flatcraft::ui::help::{SEND_JOB, SHOW_HOME, SHOW_LAYOUT, SHOW_PREPARE};
     assert_eq!(key(SHOW_HOME), egui::Key::Num1);
-    assert_eq!(key(SHOW_PREPARE), egui::Key::Num2);
-    assert_eq!(key(SHOW_CUT), egui::Key::Num3);
+    assert_eq!(key(SHOW_LAYOUT), egui::Key::Num2);
+    assert_eq!(key(SHOW_PREPARE), egui::Key::Num3);
     assert_eq!(key(SEND_JOB), egui::Key::Enter);
-    for what in [SHOW_HOME, SHOW_PREPARE, SHOW_CUT, SEND_JOB] {
+    for what in [SHOW_HOME, SHOW_LAYOUT, SHOW_PREPARE, SEND_JOB] {
         let row = SHORTCUTS.iter().find(|s| s.what == what).unwrap();
         assert!(row.modifiers.command && !row.modifiers.shift, "{what}");
     }
+}
+
+/// The key of the Shortcuts row `what`.
+fn key(what: &str) -> egui::Key {
+    SHORTCUTS
+        .iter()
+        .find(|s| s.what == what)
+        .and_then(|s| s.key())
+        .unwrap_or_else(|| panic!("no row {what}"))
+}
+
+/// The menu ids and the View menu name the workspaces Home, Layout and
+/// Prepare, with Cmd+1, Cmd+2 and Cmd+3.
+#[test]
+fn menu_ids_follow_the_new_names() {
+    use flatcraft::ui::help::{SHOW_HOME, SHOW_LAYOUT, SHOW_PREPARE};
+    assert_eq!(
+        Cmd::Workspace(Workspace::Home).id(),
+        "flatcraft.workspace.Home"
+    );
+    assert_eq!(
+        Cmd::Workspace(Workspace::Layout).id(),
+        "flatcraft.workspace.Layout"
+    );
+    assert_eq!(
+        Cmd::Workspace(Workspace::Prepare).id(),
+        "flatcraft.workspace.Prepare"
+    );
+    assert_eq!(
+        Cmd::parse("flatcraft.workspace.Prepare"),
+        Some(Cmd::Workspace(Workspace::Prepare))
+    );
+    assert_eq!(
+        Cmd::parse("flatcraft.workspace.Layout"),
+        Some(Cmd::Workspace(Workspace::Layout))
+    );
+    assert_eq!(Cmd::parse("flatcraft.workspace.Cut"), None);
+    assert_eq!(key(SHOW_LAYOUT), egui::Key::Num2);
+    assert_eq!(key(SHOW_PREPARE), egui::Key::Num3);
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(&dir, session(&dir), false);
+    let m = home_model(&h);
+    let view = m.subs().into_iter().find(|s| s.id == "view").unwrap();
+    let leaves: Vec<&Leaf> = view
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Item(l) => Some(l),
+            _ => None,
+        })
+        .take(3)
+        .collect();
+    let titles: Vec<&str> = leaves.iter().map(|l| l.title.as_str()).collect();
+    assert_eq!(titles, ["Home", "Layout", "Prepare"]);
+    let keys: Vec<_> = leaves.iter().map(|l| l.accel.map(|a| a.key)).collect();
+    assert_eq!(
+        keys,
+        [SHOW_HOME, SHOW_LAYOUT, SHOW_PREPARE].map(|w| Some(key(w)))
+    );
 }
 
 /// File > Cut Selected Only sits right after the Send item and follows

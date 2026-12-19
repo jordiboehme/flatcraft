@@ -63,7 +63,7 @@ Button	Hide square	195 201 217 223
 Splitter	Resize panel	229 136 235 892
 Button	Job: File Output · Copy paper · Mat 12x12 · Quality	1109 144 1354 172
 Button	Collapse the Cut and Job panel	1354 144 1380 172
-Button	Go to Cut	1109 860 1380 884
+Button	Go to Prepare	1109 860 1380 884
 Label	square	1109 180 1380 208
 Button	Cut	1109 208 1380 236
 ComboBox	Cut mode	1185 238 1352 262

@@ -194,7 +194,7 @@ fn a_project_last_in_cut_shows_and_comes_back_in_prepare() {
     app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::Open(path.clone())]);
     common::wait_for_long(&mut h);
     let opened = s.lock().unwrap().doc().id();
-    // Go to Cut, then a new document, then Home.
+    // Go to Prepare, then a new document, then Home.
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     wait_for_source_check(&mut h);
     s.lock()

@@ -117,7 +117,7 @@ fn the_workspace_table_has_todays_three_rows() {
 }
 
 #[test]
-fn names_icons_and_purposes_are_unchanged() {
+fn the_workspaces_are_called_home_layout_and_prepare() {
     use flatcraft::ui::{Workspace, switcher};
     assert_eq!(
         [
@@ -125,7 +125,7 @@ fn names_icons_and_purposes_are_unchanged() {
             Workspace::Layout.name(),
             Workspace::Prepare.name()
         ],
-        ["Home", "Prepare", "Cut"]
+        ["Home", "Layout", "Prepare"]
     );
     assert_eq!(
         switcher::purpose(Workspace::Layout),
@@ -135,10 +135,58 @@ fn names_icons_and_purposes_are_unchanged() {
         switcher::purpose(Workspace::Prepare),
         "Choose plotter and material, see the cut and send it."
     );
+    // The ribbon tab inside Layout keeps its name (Jordi 2026-12-19).
     assert_eq!(switcher::holds(Workspace::Layout), "Layout \u{b7} View");
     assert_eq!(
         switcher::choices().collect::<Vec<_>>(),
         [Workspace::Layout, Workspace::Prepare]
+    );
+    assert_eq!(
+        switcher::KEYS,
+        "Keys: Cmd+1 Home, Cmd+2 Layout, Cmd+3 Prepare (Ctrl instead of Cmd on Windows and Linux)."
+    );
+    assert_eq!(
+        switcher::HOME_BAND_LINE,
+        "Drop an SVG, a PDF, an image or a project anywhere on the window to get going. Cmd+2 goes to Layout, Cmd+3 to Prepare (Ctrl on Windows and Linux)."
+    );
+}
+
+/// Cmd+1, Cmd+2 and Cmd+3 open Home, Layout and Prepare. On macOS the
+/// menu bar owns these keys, so there the test runs each row's action,
+/// as the menu item does.
+#[test]
+fn the_number_keys_open_home_layout_and_prepare() {
+    use egui::{Key, Modifiers};
+    use flatcraft::ui::{Workspace as W, help};
+    let dir = tempfile::tempdir().unwrap();
+    let s = common::session(&dir);
+    common::import_square(&s);
+    let mut h = common::harness(&dir, s, false);
+    for (key, what, want) in [
+        (Key::Num2, "Show Layout", W::Layout),
+        (Key::Num3, "Show Prepare", W::Prepare),
+        (Key::Num1, "Show Home", W::Home),
+    ] {
+        let row = help::SHORTCUTS
+            .iter()
+            .find(|r| r.key() == Some(key) && r.modifiers == Modifiers::COMMAND)
+            .unwrap_or_else(|| panic!("no row for {key:?}"));
+        assert_eq!(row.what, what, "{key:?}");
+        if cfg!(target_os = "macos") {
+            let ctx = h.ctx.clone();
+            let action = (row.run.expect("a global key"))(0);
+            common::app_mut(&mut h).apply(&ctx, vec![action]);
+        } else {
+            h.key_press_modifiers(Modifiers::COMMAND, key);
+        }
+        common::RunPlan::run_plan(&mut h);
+        assert_eq!(common::app(&h).ui.workspace, want, "{key:?}");
+    }
+    let rows: Vec<&str> = help::SHORTCUTS.iter().map(|r| r.what).collect();
+    assert!(!rows.contains(&"Show Cut"));
+    assert_eq!(
+        help::SEND_JOB,
+        "Send the job (in Prepare, when Send can be pressed)"
     );
 }
 

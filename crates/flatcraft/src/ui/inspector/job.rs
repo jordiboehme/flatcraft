@@ -273,20 +273,20 @@ pub fn combo<T: Clone + PartialEq>(
     (r, picked)
 }
 
-/// Prepare's way on to Cut, pinned at the foot of the right panel, and
+/// Layout's way on to Prepare, pinned at the foot of the right panel, and
 /// its card.
-pub const GO_TO_CUT: &str = "Go to Cut";
-pub const GO_TO_CUT_CARD: &str = "Check the cut and send it: the Cut screen shows the cut order, the machine and the Send button. Cmd+3 (Ctrl+3 on Windows and Linux) does the same.";
+pub const GO_TO_PREPARE: &str = "Go to Prepare";
+pub const GO_TO_PREPARE_CARD: &str = "Check the cut and send it: Prepare shows the cut order, the machine and the Send button. Cmd+3 (Ctrl+3 on Windows and Linux) does the same.";
 
-/// The Go to Cut button, `w` wide, in the cut colour like Send.
-pub fn go_to_cut(ui: &mut Ui, w: f32, t: &Tokens, actions: &mut Vec<Action>) {
-    let text = RichText::new(GO_TO_CUT).color(t.on_cut);
+/// The Go to Prepare button, `w` wide, in the cut colour like Send.
+pub fn go_to_prepare(ui: &mut Ui, w: f32, t: &Tokens, actions: &mut Vec<Action>) {
+    let text = RichText::new(GO_TO_PREPARE).color(t.on_cut);
     let b = ui.add_sized(
         [w, metrics::CONTROL],
         egui::Button::new(text).fill(t.accent_cut),
     );
-    set_name(ui, &b, GO_TO_CUT);
-    groups::card(&b, GO_TO_CUT, GO_TO_CUT_CARD, None, false);
+    set_name(ui, &b, GO_TO_PREPARE);
+    groups::card(&b, GO_TO_PREPARE, GO_TO_PREPARE_CARD, None, false);
     if b.clicked() {
         actions.push(Action::SetWorkspace(super::super::Workspace::Prepare));
     }

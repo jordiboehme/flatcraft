@@ -1171,12 +1171,12 @@ fn the_rules_name_tests_that_exist() {
         "cut_preview_draws_each_step_in_its_colour",
         "pause_is_dimmed_with_a_note",
         "pen_dims_blade_only_settings",
-        // The release review: rating, Go to Cut, Machine, Simulate.
+        // The release review: rating, Go to Prepare, Machine, Simulate.
         "a_file_output_cut_can_be_rated_but_is_not_asked_about",
         "rate_opens_the_outcome_dialog_for_that_job",
         "the_cut_screen_offers_rating_after_a_job_ended",
         "the_rate_offer_waits_for_the_job_to_end",
-        "go_to_cut_is_pinned_at_the_foot_of_prepare",
+        "go_to_prepare_is_pinned_at_the_foot_of_layout",
         "prepare_lists_your_machines_like_the_cut_bar",
         "simulate_beside_play_opens_the_simulation",
         "the_view_menu_opens_the_simulation",

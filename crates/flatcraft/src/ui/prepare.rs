@@ -1,4 +1,4 @@
-//! Draws the Layout workspace (`Workspace::Layout`, shown as "Prepare" for now).
+//! Draws the Layout workspace (`Workspace::Layout`).
 //!
 //! The Prepare workspace: the Objects panel on the left, the Settings panel
 //! on the right, the canvas in the middle and its pills.

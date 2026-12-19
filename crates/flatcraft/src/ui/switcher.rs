@@ -26,14 +26,14 @@ const ROW_HEIGHT: f32 = 76.0;
 
 /// The workspace keys, in the switcher's card.
 pub const KEYS: &str =
-    "Keys: Cmd+1 Home, Cmd+2 Prepare, Cmd+3 Cut (Ctrl instead of Cmd on Windows and Linux).";
+    "Keys: Cmd+1 Home, Cmd+2 Layout, Cmd+3 Prepare (Ctrl instead of Cmd on Windows and Linux).";
 
 /// The one sentence of what a workspace is for.
 pub fn purpose(w: Workspace) -> &'static str {
     frame::row(w).purpose
 }
 
-/// What a workspace holds: its ribbon tabs or the Cut bar's groups,
+/// What a workspace holds: its ribbon tabs or the Prepare bar's groups,
 /// joined with dots.
 pub fn holds(w: Workspace) -> String {
     frame::row(w).toolbar.group_names().join(" \u{b7} ")
@@ -65,12 +65,12 @@ pub fn ribbon(ui: &mut Ui, cx: &mut frame::FrameCx<'_>) {
 /// The first line of Home's band.
 pub const HOME_BAND_TITLE: &str = "Ready when you are";
 /// Its second line: the quickest ways in.
-pub const HOME_BAND_LINE: &str = "Drop an SVG, a PDF, an image or a project anywhere on the window to get going. Cmd+2 goes to Prepare, Cmd+3 to Cut (Ctrl on Windows and Linux).";
+pub const HOME_BAND_LINE: &str = "Drop an SVG, a PDF, an image or a project anywhere on the window to get going. Cmd+2 goes to Layout, Cmd+3 to Prepare (Ctrl on Windows and Linux).";
 /// Its card.
 pub const HOME_BAND_CARD: &str = "Home is where projects start: a new one, a recent one or a sample, below. A design dropped on the window is imported into the open document, a dropped project opens. The keys switch workspaces from anywhere.";
 
-/// Home's band, beside the workspace tile where Prepare has its ribbon
-/// and Cut its bar: a panel as tall as the tile with the quickest ways in.
+/// Home's band, beside the workspace tile where Layout has its ribbon
+/// and Prepare its bar: a panel as tall as the tile with the quickest ways in.
 pub(crate) fn home_band(ui: &mut Ui, t: &Tokens) {
     let mut full = ui.available_rect_before_wrap();
     full.set_height(metrics::TILE_HEIGHT);
@@ -108,7 +108,9 @@ fn switcher(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
     let current = app.ui.workspace;
     let resp = tile(ui, &t, current);
     let hint = match current {
-        Workspace::Home => format!("You are on Home. Pick Prepare or Cut to start working. {KEYS}"),
+        Workspace::Home => {
+            format!("You are on Home. Pick Layout or Prepare to start working. {KEYS}")
+        }
         w => format!(
             "You are in {}. Click to switch to the other workspace. Both work on the same document. {KEYS}",
             w.name()
@@ -203,7 +205,7 @@ fn switcher(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
 ///
 /// The foot is drawn in the footers' Small style now, but the width is
 /// still measured with the 10.5 pt "Workspace" it had before: a narrower
-/// tile would move every group of the ribbon and the Cut bar to the left.
+/// tile would move every group of the ribbon and the Prepare bar to the left.
 /// Change it only together with the ribbon's look.
 pub fn tile_width(ui: &Ui, w: Workspace) -> f32 {
     let name = ui.fonts_mut(|f| {
@@ -225,9 +227,9 @@ pub fn tile_width(ui: &Ui, w: Workspace) -> f32 {
 
 /// The top of the tile's bottom line ("Workspace" and its chevron) in a
 /// tile whose top is `top`: on the baseline of the group footers beside
-/// it ("Files", "Edit" in Prepare, "Machine", "Material" in Cut). The Cut
-/// bar has no tab row but taller groups, so its footers sit on the same
-/// line ([`metrics::CUT_ROW`]).
+/// it ("Files", "Edit" in Layout, "Machine", "Material" in Prepare). The
+/// Prepare bar has no tab row but taller groups, so its footers sit on the
+/// same line ([`metrics::CUT_ROW`]).
 pub fn bottom_line_top(ui: &Ui, top: f32) -> f32 {
     let footer = top
         + metrics::TAB_ROW

@@ -235,7 +235,7 @@ pub static WORKSPACES: [WorkspaceRow; 3] = [
     },
     WorkspaceRow {
         workspace: Workspace::Layout,
-        name: "Prepare",
+        name: "Layout",
         icon: Icon::Prepare,
         accent: |t| t.accent_prepare,
         ink: |t| t.prepare_ink,
@@ -251,7 +251,7 @@ pub static WORKSPACES: [WorkspaceRow; 3] = [
     },
     WorkspaceRow {
         workspace: Workspace::Prepare,
-        name: "Cut",
+        name: "Prepare",
         icon: Icon::Cut,
         accent: |t| t.accent_cut,
         ink: |t| t.cut_ink,

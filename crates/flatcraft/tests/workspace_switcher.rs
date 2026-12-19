@@ -38,17 +38,23 @@ fn the_closed_tile_is_narrow_and_as_tall_as_the_ribbon() {
         assert!(r.width() > 60.0, "{w:?} tile is {} pt wide", r.width());
         assert!((r.height() - switcher::TILE_HEIGHT).abs() < 0.5);
     }
-    // Prepare: the tile is as tall as the tab row plus the ribbon panel.
+    // Layout: the tile is as tall as the tab row plus the ribbon panel.
     app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     let layout = app(&h).ui.prepare.ribbon_layout.unwrap();
     let tile = h.get_by_role_and_label(Role::Button, "Workspace").rect();
     assert!((tile.top() - layout.tab_row.top()).abs() < 0.5);
     assert!((tile.bottom() - layout.panel.bottom()).abs() < 0.5);
-    // The closed tile says the name and "Workspace".
-    let t = texts(&h);
-    assert!(t.iter().any(|s| s == "Prepare"), "{t:?}");
-    assert!(t.iter().any(|s| s == "Workspace"), "{t:?}");
+    // The closed tile says the name and "Workspace", inside the tile (the
+    // ribbon's own tab is also called "Layout").
+    let in_tile = |want: &str| {
+        painted(&h).iter().any(|s| match s {
+            egui::Shape::Text(t) => t.galley.text() == want && tile.contains(t.pos),
+            _ => false,
+        })
+    };
+    assert!(in_tile("Layout"), "no Layout in the tile");
+    assert!(in_tile("Workspace"), "no Workspace in the tile");
 }
 
 #[test]
@@ -59,8 +65,8 @@ fn the_list_has_a_heading_rows_a_badge_and_a_footer() {
     open_list(&mut h);
     h.get_by_label("WORKSPACE");
     h.get_by_label(switcher::FOOTER);
+    h.get_by_role_and_label(Role::Button, "Layout");
     h.get_by_role_and_label(Role::Button, "Prepare");
-    h.get_by_role_and_label(Role::Button, "Cut");
     let t = texts(&h);
     for want in [
         "Current",
@@ -85,7 +91,7 @@ fn the_current_badge_follows_the_workspace() {
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     open_list(&mut h);
-    let cut_row = h.get_by_role_and_label(Role::Button, "Cut").rect();
+    let prepare_row = h.get_by_role_and_label(Role::Button, "Prepare").rect();
     let badge = painted(&h)
         .iter()
         .find_map(|s| match s {
@@ -93,7 +99,10 @@ fn the_current_badge_follows_the_workspace() {
             _ => None,
         })
         .expect("a Current badge");
-    assert!(cut_row.contains(badge), "{badge:?} not in {cut_row:?}");
+    assert!(
+        prepare_row.contains(badge),
+        "{badge:?} not in {prepare_row:?}"
+    );
 }
 
 #[test]

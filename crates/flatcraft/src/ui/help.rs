@@ -491,9 +491,9 @@ impl Shortcut {
 /// The rows of the workspace keys and the Send key, by what they do (the
 /// menu finds its accelerators by these words).
 pub const SHOW_HOME: &str = "Show Home";
+pub const SHOW_LAYOUT: &str = "Show Layout";
 pub const SHOW_PREPARE: &str = "Show Prepare";
-pub const SHOW_CUT: &str = "Show Cut";
-pub const SEND_JOB: &str = "Send the job (in Cut, when Send can be pressed)";
+pub const SEND_JOB: &str = "Send the job (in Prepare, when Send can be pressed)";
 
 /// The Paste row: Cmd+V takes FlatCraft's objects and what other apps copied.
 const PASTE_ROW: &str = "Paste objects, or SVG, PDF, pictures and text from other apps";
@@ -632,14 +632,14 @@ pub const SHORTCUTS: [Shortcut; 77] = [
     global(
         CMD,
         Key::Num2,
-        SHOW_PREPARE,
+        SHOW_LAYOUT,
         |_| Action::SetWorkspace(Workspace::Layout),
         true,
     ),
     global(
         CMD,
         Key::Num3,
-        SHOW_CUT,
+        SHOW_PREPARE,
         |_| Action::SetWorkspace(Workspace::Prepare),
         true,
     ),
