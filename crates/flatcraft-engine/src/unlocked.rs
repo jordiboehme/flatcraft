@@ -663,9 +663,10 @@ pub fn queue_window_send_saving(
 /// The click of the window's Send under the held lock: the document must
 /// still be active and on `plotter_id`. `machine_id` is the machine the
 /// person picked in the Cut bar; it counts only while it is a machine of
-/// that plotter model, on that preset or another one of the model
-/// ([`crate::machines::same_plotter`]); else the document's machine is
-/// used. `only` makes
+/// that plotter model, on that preset or another one of the model, or a
+/// File Output machine for a document on a shipped File Output preset
+/// ([`crate::machines::plans_with_machine`]); else the document's machine
+/// is used. `only` makes
 /// it a one-off send of those objects.
 fn window_click(
     s: &mut Session,
@@ -687,7 +688,9 @@ fn window_click(
     let machine_id = machine_id.filter(|m| {
         s.machines
             .get(&crate::machines::MachineId((*m).to_string()))
-            .is_some_and(|m| crate::machines::same_plotter(&s.profiles, &m.profile_id, plotter_id))
+            .is_some_and(|m| {
+                crate::machines::plans_with_machine(&s.profiles, &m.profile_id, plotter_id)
+            })
     });
     let click = crate::jobs::send::click(s, doc_id, machine_id, None, only, origin)?;
     if click.simulates() {

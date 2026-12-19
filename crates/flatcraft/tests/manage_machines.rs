@@ -1104,6 +1104,121 @@ fn the_format_of_file_output_switches_to_hpgl_and_keeps_the_folder() {
     );
 }
 
+/// Picks `format` in the Format row of the File Output machine, in
+/// Manage machines.
+fn switch_format(dir: &tempfile::TempDir, s: &SharedSession, format: &str) {
+    let mut h = window(dir, s);
+    open_from_panel(&mut h);
+    pick(&mut h, "File Output");
+    h.get_by_role_and_label(Role::ComboBox, manage::FORMAT)
+        .click();
+    h.run_plan();
+    h.get_by_label(format).click();
+    h.run_plan();
+}
+
+/// Waits until the job `id` is done.
+fn wait_done(s: &SharedSession, id: JobId) {
+    let start = Instant::now();
+    while self::job(s, id).state != JobState::Done {
+        assert!(start.elapsed() < Duration::from_secs(10), "the send ends");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The `.plt` files in `out`.
+fn plt_files(out: &std::path::Path) -> Vec<PathBuf> {
+    std::fs::read_dir(out)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "plt"))
+        .collect()
+}
+
+/// Ruling: a Format switch moves every open document on the
+/// old preset, not only the active one, and new documents start on the
+/// new one (the window stores it as the default plotter).
+#[test]
+fn a_format_switch_moves_every_open_document_and_new_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "document.new", json!({}));
+    import_square(&s);
+    assert_eq!(s.lock().unwrap().active, 1);
+    switch_format(&dir, &s, "File Output (HPGL, one command per line)");
+    let config = {
+        let g = s.lock().unwrap();
+        for d in &g.docs {
+            assert_eq!(d.document.job.plotter_id, "file-output-hpgl-lines");
+        }
+        assert_eq!(g.prefs.default_plotter, "file-output-hpgl-lines");
+        g.config_dir.clone()
+    };
+    assert_eq!(
+        flatcraft_engine::prefs::Preferences::load(&config).default_plotter,
+        "file-output-hpgl-lines",
+        "the default is stored"
+    );
+    run(&s, "document.new", json!({}));
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.plotter_id,
+        "file-output-hpgl-lines",
+        "a new document starts on the new format"
+    );
+}
+
+/// Ruling: a document still on the old File Output preset
+/// (an older project) writes the machine's format through the window's
+/// Send, also with the machine picked in the Cut bar, and the Cut bar
+/// shows that machine and the preset it writes with.
+#[test]
+fn an_old_preset_document_sends_the_machines_format_from_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = file_machine(&s);
+    {
+        let mut g = s.lock().unwrap();
+        let dir = g.config_dir.clone();
+        let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
+            m.list[0].profile_id = "file-output-hpgl".into();
+        });
+        written.unwrap();
+        g.machines = fresh;
+    }
+    let (doc_id, choice) = {
+        let g = s.lock().unwrap();
+        let gpgl = g.profiles.plotter("file-output-gpgl-cameo2").unwrap();
+        assert_eq!(g.doc().document.job.plotter_id, gpgl.id);
+        let choice = flatcraft::ui::cut_bar::MachineChoice::of(
+            &g,
+            Some(&id),
+            "file-output-gpgl-cameo2",
+            Some(&gpgl),
+        );
+        (g.doc().id(), choice)
+    };
+    assert_eq!(choice.machine.map(|m| m.id), Some(id.clone()));
+    assert_eq!(
+        choice.cut_plotter.map(|p| p.id).as_deref(),
+        Some("file-output-hpgl"),
+        "the Cut bar shows the preset the file is written with"
+    );
+    let job = flatcraft_engine::unlocked::queue_window_send(
+        &s,
+        doc_id,
+        "file-output-gpgl-cameo2",
+        Some(id.0.as_str()),
+        None,
+    )
+    .unwrap();
+    wait_done(&s, job);
+    let plt = plt_files(&dir.path().join("output"));
+    assert_eq!(plt.len(), 1, "one .plt in the folder: {plt:?}");
+    assert!(std::fs::read(&plt[0]).unwrap().starts_with(b"IN;"));
+}
+
 /// Only a File Output machine has a Format row: an export machine has
 /// none.
 #[test]

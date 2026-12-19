@@ -1702,23 +1702,21 @@ impl FlatCraftApp {
 
     /// The Format choice of the File Output machine `id`: it writes with
     /// the File preset `preset_id` from now on; its folder, name and id
-    /// stay. The active document on the old preset takes the new one, as a
-    /// pick in the Cut bar does, so the Cut panel plans for the new format
-    /// at once. Other open documents keep theirs.
+    /// stay. Every open document on the old preset, when that is a shipped
+    /// File Output preset, takes the new one (the active one as a pick in
+    /// the Cut bar does), so the Cut panel plans for the new format at
+    /// once, and new documents start on it: the window stores it as the
+    /// default plotter while that was the old preset. No agent command
+    /// changes the preferences; only this window does.
     fn pick_format(&mut self, id: &MachineId, preset_id: &str) {
-        // The machine's preset, the active document and that document's
-        // preset, read together so they belong to one moment.
-        let (old, doc, current) = {
+        // The machine's preset and the active document, read together so
+        // they belong to one moment.
+        let (old, active) = {
             let s = lock(&self.session);
             let Some(m) = s.machines.get(id) else {
                 return;
             };
-            let d = s.doc();
-            (
-                m.profile_id.clone(),
-                d.id(),
-                d.document.job.plotter_id.clone(),
-            )
+            (m.profile_id.clone(), s.doc().id())
         };
         if old == preset_id {
             return;
@@ -1726,16 +1724,48 @@ impl FlatCraftApp {
         let new = preset_id.to_string();
         self.change_machine(id, |m| m.profile_id = new);
         // The material machine of the new preset may differ (an HPGL file
-        // has none), as for a USB machine's preset. The document may have
-        // closed since the read: then there is nothing to move.
-        let open = {
+        // has none), as for a USB machine's preset.
+        let mut failed = None;
+        let (move_active, stored) = {
             let mut s = lock(&self.session);
             s.materials.revision += 1;
-            s.doc_index(doc).is_ok()
+            if !machines::shipped_file_output(&s.profiles, &old) {
+                return;
+            }
+            let others: Vec<u64> = s
+                .docs
+                .iter()
+                .filter(|d| d.id() != active && d.document.job.plotter_id == old)
+                .map(flatcraft_engine::session::DocState::id)
+                .collect();
+            for doc in others {
+                if let Err(e) = s.execute_in(
+                    doc,
+                    "job.set_plotter",
+                    serde_json::json!({ "id": preset_id }),
+                    Origin::User,
+                ) {
+                    failed.get_or_insert(e.to_string());
+                }
+            }
+            let move_active = s
+                .doc_index(active)
+                .is_ok_and(|i| s.docs[i].document.job.plotter_id == old);
+            let stored = (s.prefs.default_plotter == old)
+                .then(|| s.update_prefs(|p| p.default_plotter = preset_id.to_string()));
+            (move_active, stored)
         };
-        if open && current == old {
+        if let Some(e) = failed {
+            self.toast(Toast::error(e));
+        }
+        if let Some(Err(e)) = stored {
+            self.toast(Toast::error(format!(
+                "New designs start on the new format for now, but FlatCraft could not store it: {e}"
+            )));
+        }
+        if move_active {
             self.run_on(
-                doc,
+                active,
                 "job.set_plotter",
                 serde_json::json!({ "id": preset_id }),
             );

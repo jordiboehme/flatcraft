@@ -1702,8 +1702,9 @@ pub struct MachineChoice {
     /// the developer switch is on.
     pub machines: Vec<Machine>,
     /// The machine a send goes to: the one picked in the bar while it is a
-    /// machine of the document's plotter model (its preset or a copy,
-    /// [`machines::same_plotter`]), else the document's machine
+    /// machine of the document's plotter model (its preset or a copy), or
+    /// a File Output machine for a document on a shipped File Output
+    /// preset ([`machines::plans_with_machine`]), else the document's machine
     /// ([`machines::Machines::for_plotter`]; for a file preset without a
     /// machine of its own, File Output). `None` for a simulator or a preset
     /// without a machine.
@@ -1730,7 +1731,9 @@ pub struct MachineChoice {
     /// The preset a send plans with on [`MachineChoice::machine`]
     /// ([`flatcraft_engine::jobs::send::plan_profile_id`]): the machine's
     /// own preset while it is one of the document's plotter model (a copy
-    /// with its own capabilities perhaps), else the document's preset.
+    /// with its own capabilities perhaps) or the File Output machine's
+    /// Format for a document on a shipped File Output preset, else the
+    /// document's preset.
     /// What the job settings say the job does.
     pub cut_plotter: Option<PlotterProfile>,
 }
@@ -1762,7 +1765,7 @@ impl MachineChoice {
             None
         } else {
             pick.and_then(|id| machines.iter().find(|m| &m.id == id))
-                .filter(|m| machines::same_plotter(&s.profiles, &m.profile_id, plotter_id))
+                .filter(|m| machines::plans_with_machine(&s.profiles, &m.profile_id, plotter_id))
                 .cloned()
                 .or_else(|| {
                     s.machines

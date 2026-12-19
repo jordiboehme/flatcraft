@@ -387,3 +387,94 @@ fn an_hpgl_file_send_logs_its_language_and_the_speed_it_sent() {
     let text = std::fs::read_to_string(d.config.path().join(cutlog::FILE)).unwrap();
     assert!(text.contains(r#""hpgl_speed":20"#), "{text}");
 }
+
+/// A session whose seeded File Output machine (folder `d.out`) is on
+/// `preset`, while the active document stays on the default preset (the
+/// GPGL File Output, as every new document and every older project).
+fn machine_on(d: &Dirs, preset: &str) -> Session {
+    let profiles = ProfileStore::load(d.config.path()).unwrap();
+    let mut machines = Machines::seeded(Some(d.out.path().to_path_buf()));
+    machines.list[0].profile_id = preset.into();
+    machines.save(d.config.path()).unwrap();
+    Session::new(
+        profiles,
+        Preferences::default(),
+        false,
+        d.config.path().to_path_buf(),
+    )
+}
+
+/// The one job file a File Output send wrote (not its listing or byte log).
+fn job_file(sent: &Value) -> PathBuf {
+    let jobs: Vec<PathBuf> = files(sent)
+        .into_iter()
+        .filter(|f| f.extension().is_some_and(|e| e != "txt" && e != "jsonl"))
+        .collect();
+    assert_eq!(jobs.len(), 1, "one job file: {jobs:?}");
+    jobs[0].clone()
+}
+
+/// Ruling: the File Output machine's Format decides what a
+/// document on a shipped File Output preset writes. A new document is on
+/// the GPGL preset; with the machine's Format on HPGL it writes a `.plt`.
+#[test]
+fn a_new_document_writes_the_format_of_the_file_output_machine() {
+    let d = dirs();
+    let mut s = machine_on(&d, "file-output-hpgl");
+    assert_eq!(s.doc().document.job.plotter_id, "file-output-gpgl-cameo2");
+    import(&mut s, SQUARE, "square");
+    let sent = run(&mut s, "job.send", json!({ "name": "sq" }));
+    assert_eq!(sent["state"], "done", "{sent}");
+    let job = job_file(&sent);
+    assert_eq!(job.extension().unwrap(), "plt", "{job:?}");
+    let bytes = std::fs::read(&job).unwrap();
+    assert!(
+        bytes.starts_with(b"IN;"),
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+}
+
+/// An older project saved on the GPGL File Output, opened after the
+/// machine's Format turned HPGL, writes HPGL.
+#[test]
+fn an_older_gpgl_project_writes_hpgl_after_the_format_switch() {
+    let d = dirs();
+    let saved = tempfile::tempdir().unwrap();
+    let project = saved.path().join("old.flatcraft");
+    {
+        let mut s = machine_on(&d, "file-output-gpgl-cameo2");
+        import(&mut s, SQUARE, "square");
+        run(&mut s, "project.save", json!({ "path": project }));
+    }
+    let mut s = machine_on(&d, "file-output-hpgl");
+    run(&mut s, "project.open", json!({ "path": project }));
+    assert_eq!(s.doc().document.job.plotter_id, "file-output-gpgl-cameo2");
+    let sent = run(&mut s, "job.send", json!({}));
+    let job = job_file(&sent);
+    assert_eq!(job.extension().unwrap(), "plt", "{job:?}");
+    assert!(std::fs::read(&job).unwrap().starts_with(b"IN;"));
+}
+
+/// The other way round: a document on an HPGL File Output preset whose
+/// File Output machine writes GPGL writes GPGL, as the Format says.
+#[test]
+fn an_hpgl_document_writes_gpgl_when_the_format_is_gpgl() {
+    let d = dirs();
+    let mut s = machine_on(&d, "file-output-gpgl-cameo2");
+    run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "file-output-hpgl" }),
+    );
+    import(&mut s, SQUARE, "square");
+    let sent = run(&mut s, "job.send", json!({}));
+    let job = job_file(&sent);
+    assert_ne!(job.extension().unwrap(), "plt", "{job:?}");
+    let bytes = std::fs::read(&job).unwrap();
+    assert!(
+        bytes.ends_with(b"H\x03"),
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+}

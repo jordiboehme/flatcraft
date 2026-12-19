@@ -386,6 +386,19 @@ pub fn app_mut(h: &mut AppHarness) -> &mut FlatCraftApp {
 /// A 50 mm square at 20,20 on a 200 mm page.
 pub const SQUARE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="20" y="20" width="50" height="50"/></svg>"#;
 
+/// Sets the Format of the seeded File Output machine to the File preset
+/// `preset`, as Manage machines stores it. Its Format decides what a
+/// document on a shipped File Output preset writes.
+pub fn file_output_format(s: &SharedSession, preset: &str) {
+    let mut g = s.lock().unwrap();
+    let dir = g.config_dir.clone();
+    let (fresh, written) = flatcraft_engine::machines::Machines::update(&dir, &g.machines, |m| {
+        m.list[0].profile_id = preset.into();
+    });
+    written.unwrap();
+    g.machines = fresh;
+}
+
 /// Imports [`SQUARE_SVG`] as "square" and returns its id.
 pub fn import_square(s: &SharedSession) -> u64 {
     let r = s

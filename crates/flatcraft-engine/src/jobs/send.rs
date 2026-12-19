@@ -67,9 +67,10 @@ fn no_machine(profile: &PlotterProfile) -> CommandError {
 ///   another preset of the same plotter model, with the machine's own
 ///   profile (the document's preset stays as it is). A Simulator preset
 ///   is no machine: the job runs on a machine of its own that is never
-///   saved. A file preset without a machine of its own (a preset
-///   derived from File Output) runs on the File Output machine, with its
-///   folder, but keeps its own profile.
+///   saved. A file preset without a machine of its own runs on the File
+///   Output machine, with its folder: a shipped File Output preset with
+///   the machine's preset (its Format decides), a preset derived from
+///   File Output with its own profile.
 ///   Any other preset without a machine has none (`None`).
 fn pick(
     s: &Session,
@@ -103,6 +104,13 @@ fn pick(
     {
         let mut m = m.clone();
         m.profile_id = plan_profile_id(&s.profiles, Some(&m), &profile.id).to_string();
+        // A document on a shipped File Output preset writes the machine's
+        // Format: the click checks with the preset the job plans with.
+        let profile = if m.profile_id == profile.id {
+            profile
+        } else {
+            s.profiles.plotter(&m.profile_id).map_err(profile_error)?
+        };
         return Ok((Some(m), profile));
     }
     Ok((None, profile))
@@ -110,10 +118,12 @@ fn pick(
 
 /// The preset a job of a document on the preset `plotter_id` plans
 /// with on `machine`, the document's machine or one picked for it: the
-/// machine's own preset while it is one of that plotter model
-/// ([`machines::same_plotter`]), else the document's preset (the File
-/// Output machine that saves for a derived file preset, a simulator, no
-/// machine). [`pick`] plans with it, and the window shows what a job
+/// machine's own preset while it is one of that plotter model, or while
+/// the document is on a shipped File Output preset and the machine is a
+/// File Output machine, whose Format decides
+/// ([`machines::plans_with_machine`]); else the document's preset (the
+/// File Output machine that saves for a derived file preset, a
+/// simulator, no machine). [`pick`] plans with it, and the window shows what a job
 /// will do with it, so the two cannot drift.
 pub fn plan_profile_id<'a>(
     profiles: &flatcraft_device::store::ProfileStore,
@@ -121,7 +131,7 @@ pub fn plan_profile_id<'a>(
     plotter_id: &'a str,
 ) -> &'a str {
     machine
-        .filter(|m| machines::same_plotter(profiles, &m.profile_id, plotter_id))
+        .filter(|m| machines::plans_with_machine(profiles, &m.profile_id, plotter_id))
         .map_or(plotter_id, |m| m.profile_id.as_str())
 }
 

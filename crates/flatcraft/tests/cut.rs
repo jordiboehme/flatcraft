@@ -3138,6 +3138,8 @@ fn use_those_on_an_hpgl_cutter_says_force_and_speed_stay() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
+    // The File Output machine's Format decides what is written.
+    common::file_output_format(&s, "file-output-hpgl");
     run(&s, "job.set_plotter", json!({ "id": "file-output-hpgl" }));
     card_at(&s, 18);
     run(

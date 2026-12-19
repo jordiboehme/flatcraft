@@ -853,6 +853,8 @@ fn worked_on_an_hpgl_entry_names_no_force() {
     assert!(!outcome::WORKED_HPGL.contains('\u{2014}'));
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
+    // The File Output machine's Format decides what is written.
+    file_output_format(&s, "file-output-hpgl");
     run(&s, "job.set_plotter", json!({ "id": "file-output-hpgl" }));
     import_square(&s);
     run(&s, "job.set_material", json!({ "id": VINYL }));

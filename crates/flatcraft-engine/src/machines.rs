@@ -335,6 +335,35 @@ pub fn same_plotter(profiles: &ProfileStore, a: &str, b: &str) -> bool {
         )
 }
 
+/// True if `profile` writes the plotter's own commands to a file (kind
+/// [`MachineKind::File`] with a File transport): not an export, not the
+/// simulator.
+fn writes_plotter_file(profile: &PlotterProfile) -> bool {
+    matches!(profile.transport, TransportSpec::File { .. }) && kind(profile) == MachineKind::File
+}
+
+/// True if `id` is one of the shipped File Output presets (GPGL or an
+/// HPGL form), not a user preset derived from one.
+pub fn shipped_file_output(profiles: &ProfileStore, id: &str) -> bool {
+    flatcraft_device::presets::is_system(id)
+        && profiles.plotter(id).is_ok_and(|p| writes_plotter_file(&p))
+}
+
+/// True if a job of a document on the preset `doc` plans with the
+/// preset `machine` of the machine it goes to: the two drive the same
+/// plotter model ([`same_plotter`]), or the document is on a shipped File
+/// Output preset ([`shipped_file_output`]) and the machine is a File
+/// Output machine. Its Format is what the person sees and sets in Manage
+/// machines, so it decides what is written, both ways. A user preset
+/// derived from File Output keeps its own format.
+pub fn plans_with_machine(profiles: &ProfileStore, machine: &str, doc: &str) -> bool {
+    same_plotter(profiles, machine, doc)
+        || (shipped_file_output(profiles, doc)
+            && profiles
+                .plotter(machine)
+                .is_ok_and(|p| writes_plotter_file(&p)))
+}
+
 /// Why a machine cannot save without asking the person.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NeedsAsk {
