@@ -31,7 +31,7 @@ use super::context_menu::{self, Item as Obj};
 use super::help::{self, HelpItem, SHORTCUTS};
 use super::prepare::{PrepareState, Snapshot};
 use super::tools::{self, Act, AlignTo, GroupId, Section, Tool};
-use super::{Action, MENU_RECENT, Workspace, cut, project_name};
+use super::{Action, MENU_RECENT, Workspace, cut, frame, project_name};
 
 /// The title of File > Export... (menu bar and app bar).
 pub const EXPORT_TITLE: &str = "Export...";
@@ -202,10 +202,10 @@ impl Cmd {
             return tools::by_id(t).map(|t| Cmd::Tool(t.id));
         }
         if let Some(w) = rest.strip_prefix("workspace.") {
-            return [Workspace::Home, Workspace::Layout, Workspace::Prepare]
-                .into_iter()
-                .find(|x| x.name() == w)
-                .map(Cmd::Workspace);
+            return frame::WORKSPACES
+                .iter()
+                .find(|r| r.name == w)
+                .map(|r| Cmd::Workspace(r.workspace));
         }
         if let Some(k) = rest.strip_prefix("paste-as-") {
             return KINDS
