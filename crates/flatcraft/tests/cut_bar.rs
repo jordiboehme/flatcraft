@@ -1634,6 +1634,8 @@ fn export_machines_dim_the_material_values_with_a_reason() {
 fn hpgl_dims_speed_and_force_but_not_passes() {
     let (_d, s, mut h) = cut_with_square();
     no_tooltip_delay(&mut h);
+    // The File Output machine's Format decides what is written.
+    common::file_output_format(&s, "file-output-hpgl");
     run(&s, "job.set_plotter", json!({ "id": "file-output-hpgl" }));
     h.run_plan();
     let node = |h: &AppHarness, name: &str| {
@@ -1654,6 +1656,41 @@ fn hpgl_dims_speed_and_force_but_not_passes() {
     wait(&mut h, "the HPGL card", |h| {
         h.query_by_label_contains(cut_bar::HPGL_CARD).is_some()
     });
+}
+
+/// The File Output machine's Format decides what is written, so Speed
+/// and Force follow it: a document on the GPGL preset sent through an
+/// HPGL File Output shows them dimmed as for HPGL, and a document on an
+/// HPGL preset sent through a GPGL File Output does not.
+#[test]
+fn speed_and_force_follow_the_file_output_format() {
+    let (_d, s, mut h) = cut_with_square();
+    no_tooltip_delay(&mut h);
+    let node = |h: &AppHarness, name: &str| {
+        let n = h.get_by_label(name);
+        let a = n.accesskit_node();
+        (a.is_disabled(), a.value())
+    };
+    common::file_output_format(&s, "file-output-hpgl");
+    h.run_plan();
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.plotter_id,
+        "file-output-gpgl-cameo2"
+    );
+    assert_eq!(node(&h, "Speed"), (true, Some("-".into())));
+    assert_eq!(node(&h, "Force"), (true, Some("-".into())));
+    let why = "An HPGL file has no force in it. Set the force on your cutter.";
+    let at = h.get_by_label("Force").rect().center();
+    h.hover_at(at);
+    wait(&mut h, "the force reason", |h| {
+        h.query_by_label_contains(why).is_some()
+    });
+    h.hover_at(egui::pos2(1.0, 1.0));
+    common::file_output_format(&s, "file-output-gpgl-cameo2");
+    run(&s, "job.set_plotter", json!({ "id": "file-output-hpgl" }));
+    h.run_plan();
+    assert!(!node(&h, "Speed").0);
+    assert!(!node(&h, "Force").0);
 }
 
 #[test]

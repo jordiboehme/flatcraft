@@ -17,7 +17,9 @@ use flatcraft_materials::suggest::{Suggestion, lower_standard_higher};
 use flatcraft_materials::{MaterialProfile, ValueSource};
 
 use super::super::calc::{self, Number};
-use super::super::cut_bar::{CutValue, dimmed_text, hpgl_card, hpgl_reason, hpgl_shown};
+use super::super::cut_bar::{
+    CutValue, dimmed_text, hpgl_card, hpgl_reason, hpgl_shown, written_with,
+};
 use super::super::icons::Icon;
 use super::super::prepare::{Eleven, Override, PrepareState, Snapshot};
 use super::super::rails::Dot;
@@ -497,7 +499,7 @@ fn values(
             let step = snap.step();
             // On an HPGL machine speed and force read what the file holds.
             let held = |v: CutValue| {
-                let p = snap.plotter.as_ref()?;
+                let p = written_with(snap)?;
                 hpgl_reason(p, v).map(|_| hpgl_shown(p, v))
             };
             let speed = held(CutValue::Speed);
@@ -575,6 +577,9 @@ fn values(
                     [plotter.passes_range[0].max(1), plotter.passes_range[1]],
                 ),
             ];
+            // Speed and force say what the file holds: the preset it is
+            // written with, which a File Output machine's Format decides.
+            let written = written_with(snap).unwrap_or(plotter);
             for (which, label, set, base, range) in rows {
                 // An HPGL machine: speed and force stay, dimmed, show what
                 // the file holds and say that the cutter's panel sets them.
@@ -583,9 +588,9 @@ fn values(
                     Override::Force => Some(CutValue::Force),
                     Override::Passes => None,
                 }
-                .and_then(|v| Some((hpgl_reason(plotter, v)?, hpgl_shown(plotter, v))));
+                .and_then(|v| Some((hpgl_reason(written, v)?, hpgl_shown(written, v))));
                 if let Some((why, shown)) = hpgl {
-                    blocks::row_dimmed(ui, label, hpgl_card(plotter), Some(&why), None, |ui| {
+                    blocks::row_dimmed(ui, label, hpgl_card(written), Some(&why), None, |ui| {
                         dimmed_text(ui, label, &shown)
                     });
                     continue;

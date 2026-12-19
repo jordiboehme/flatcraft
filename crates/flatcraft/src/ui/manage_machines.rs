@@ -1702,11 +1702,12 @@ impl FlatCraftApp {
 
     /// The Format choice of the File Output machine `id`: it writes with
     /// the File preset `preset_id` from now on; its folder, name and id
-    /// stay. Every open document on the old preset, when that is a shipped
-    /// File Output preset, takes the new one (the active one as a pick in
-    /// the Cut bar does), so the Cut panel plans for the new format at
-    /// once, and new documents start on it: the window stores it as the
-    /// default plotter while that was the old preset. No agent command
+    /// stay. The active document on the old preset takes the new one, as a
+    /// pick in the Cut bar does, so the Cut panel plans for the new format
+    /// at once. When the old preset is a shipped File Output preset, every
+    /// other open document on it follows too, and new documents start on
+    /// the new one: the window stores it as the default plotter while that
+    /// was the old preset. No agent command
     /// changes the preferences; only this window does.
     fn pick_format(&mut self, id: &MachineId, preset_id: &str) {
         // The machine's preset and the active document, read together so
@@ -1729,13 +1730,14 @@ impl FlatCraftApp {
         let (move_active, stored) = {
             let mut s = lock(&self.session);
             s.materials.revision += 1;
-            if !machines::shipped_file_output(&s.profiles, &old) {
-                return;
-            }
+            // From a user preset only the active document follows, as a
+            // pick in the Cut bar does: other tabs keep the person's own
+            // preset, which keeps its own format.
+            let shipped = machines::shipped_file_output(&s.profiles, &old);
             let others: Vec<u64> = s
                 .docs
                 .iter()
-                .filter(|d| d.id() != active && d.document.job.plotter_id == old)
+                .filter(|d| shipped && d.id() != active && d.document.job.plotter_id == old)
                 .map(flatcraft_engine::session::DocState::id)
                 .collect();
             for doc in others {
@@ -1751,7 +1753,7 @@ impl FlatCraftApp {
             let move_active = s
                 .doc_index(active)
                 .is_ok_and(|i| s.docs[i].document.job.plotter_id == old);
-            let stored = (s.prefs.default_plotter == old)
+            let stored = (shipped && s.prefs.default_plotter == old)
                 .then(|| s.update_prefs(|p| p.default_plotter = preset_id.to_string()));
             (move_active, stored)
         };

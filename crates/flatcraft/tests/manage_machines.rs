@@ -1168,6 +1168,31 @@ fn a_format_switch_moves_every_open_document_and_new_ones() {
     );
 }
 
+/// A File Output machine on a user preset derived from File Output
+/// switches its Format: the active document on that preset follows, as
+/// before; other tabs and the default plotter keep the user preset.
+#[test]
+fn a_format_switch_from_a_user_preset_moves_only_the_active_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("mine.toml"),
+        "id = \"mine\"\nname = \"Mine\"\ninherits = \"file-output-gpgl-cameo2\"\n",
+    )
+    .unwrap();
+    let s = session(&dir);
+    common::file_output_format(&s, "mine");
+    run(&s, "job.set_plotter", json!({ "id": "mine" }));
+    run(&s, "document.new", json!({}));
+    run(&s, "job.set_plotter", json!({ "id": "mine" }));
+    switch_format(&dir, &s, "File Output (HPGL, one command per line)");
+    let g = s.lock().unwrap();
+    assert_eq!(g.docs[1].document.job.plotter_id, "file-output-hpgl-lines");
+    assert_eq!(g.docs[0].document.job.plotter_id, "mine");
+    assert_eq!(g.prefs.default_plotter, "file-output-gpgl-cameo2");
+}
+
 /// Ruling: a document still on the old File Output preset
 /// (an older project) writes the machine's format through the window's
 /// Send, also with the machine picked in the Cut bar, and the Cut bar

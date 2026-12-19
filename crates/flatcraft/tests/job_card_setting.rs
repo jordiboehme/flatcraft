@@ -447,6 +447,8 @@ fn hpgl_job_card_dims_speed_and_force_with_reasons() {
     for name in ["Speed", "Force", "Passes"] {
         assert!(!field(&h, name).0, "{name}");
     }
+    // The File Output machine's Format decides what is written.
+    file_output_format(&s, "file-output-hpgl");
     run(&s, "job.set_plotter", json!({ "id": "file-output-hpgl" }));
     h.run_plan();
     assert_eq!(field(&h, "Speed"), (true, Some("-".into())));
@@ -470,6 +472,7 @@ fn hpgl_job_card_dims_speed_and_force_with_reasons() {
         "Speed",
         flatcraft::ui::cut_bar::HPGL_CARD
     ));
+    file_output_format(&s, "file-output-gpgl-cameo2");
     run(
         &s,
         "job.set_plotter",
@@ -490,6 +493,8 @@ fn hpgl_cut_values_summary_shows_what_the_file_holds() {
     let s = session(&dir);
     let mut h = tall(&dir, &s);
     job_panel(&mut h, &s);
+    // The File Output machine's Format decides what is written.
+    file_output_format(&s, "file-output-hpgl");
     run(&s, "job.set_plotter", json!({ "id": "file-output-hpgl" }));
     run(&s, "job.set_overrides", json!({ "speed": 3, "force": 12 }));
     h.run_plan();

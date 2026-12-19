@@ -905,7 +905,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     // An HPGL machine: speed and force are what the file holds, and the
     // cutter's panel sets the rest. Passes change the file and stay.
     let hpgl = |i: usize| {
-        let p = snap.plotter.as_ref()?;
+        let p = written_with(snap)?;
         let value = [CutValue::Speed, CutValue::Force].get(i).copied()?;
         Some((hpgl_reason(p, value)?, hpgl_shown(p, value), hpgl_card(p)))
     };
@@ -2032,6 +2032,14 @@ pub fn hpgl_reason(plotter: &PlotterProfile, value: CutValue) -> Option<String> 
             format!("This file sends speed VS{v} from its preset. Change it in Profiles.")
         }
     })
+}
+
+/// The preset the job is written with: the machine's
+/// ([`MachineChoice::cut_plotter`]; a File Output machine's Format decides
+/// for a document on a shipped File Output preset), else the document's.
+/// Speed and Force follow it, so they say what the file holds.
+pub(crate) fn written_with(snap: &Snapshot) -> Option<&PlotterProfile> {
+    snap.cut_plotter.as_ref().or(snap.plotter.as_ref())
 }
 
 /// What a dimmed `value` shows on an HPGL machine: what the file holds.
