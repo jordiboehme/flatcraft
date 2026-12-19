@@ -601,8 +601,9 @@ fn rating(theme: Theme, name: &str) {
 /// notes, and one recipe, "Felt coasters, the good ones", picked so the
 /// detail area shows its settings per step, its notes and "Make it
 /// again". The journal reads these entries through a reader (no cut log
-/// file); the wall clock stands on 18 Dec 2026, so the
-/// relative times read the same on every run. Rendered with the other
+/// file) and its file check says every file is there; the wall clock
+/// stands on 18 Dec 2026, so the dates read the same on every run (the
+/// Journal shows them in the local time zone). Rendered with the other
 /// shots in the release's screenshot task, never by hand.
 fn journal(theme: Theme, out: Out) {
     use flatcraft_engine::cutlog::{self, CutEntry, CutLog, EntryRating, JournalNote, NoteBy};
@@ -728,14 +729,10 @@ fn journal(theme: Theme, out: Out) {
     }];
     let dir = tempfile::tempdir().unwrap();
     let s = shot_session(&dir, theme);
-    // The recipe's file is a small real project in a Projects folder, so
-    // Show, Open and Make it again are live.
-    rocket_tags(&dir, &s, None);
-    let projects = dir.path().join("Projects");
-    std::fs::create_dir_all(&projects).unwrap();
-    let file = projects.join("Felt coasters.flatcraft");
-    run(&s, "project.save", json!({ "path": file }));
-    coasters.path = Some(file);
+    // The recipe's file is a made-up path; the Journal's file check says
+    // it is there, so Show, Open and Make it again are live and no temp
+    // folder shows.
+    coasters.path = Some("/Users/maker/Projects/Felt coasters.flatcraft".into());
     let mut h = harness(&dir, s);
     app_mut(&mut h).ui.workspace = Workspace::Home;
     let now: std::time::SystemTime = {
@@ -748,7 +745,9 @@ fn journal(theme: Theme, out: Out) {
         ..CutLog::default()
     };
     let w = std::mem::take(&mut app_mut(&mut h).ui.journal);
-    app_mut(&mut h).ui.journal = w.with_reader(Arc::new(move |_| log.clone()));
+    app_mut(&mut h).ui.journal = w
+        .with_reader(Arc::new(move |_| log.clone()))
+        .with_file_check(Arc::new(|_| true));
     app_mut(&mut h).ui.journal.show();
     wait_until(&mut h, |a| a.ui.journal.loading());
     // The recipe is the first row; its click picks it.

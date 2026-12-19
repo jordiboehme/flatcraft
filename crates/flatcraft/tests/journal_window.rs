@@ -3848,3 +3848,30 @@ fn make_it_again_from_the_journal() {
     assert!(dimmed(&mut h, recipes::MAKE_AGAIN));
     assert!(detail_card(&mut h, recipes::MAKE_AGAIN, jn::GONE));
 }
+
+#[test]
+fn the_file_check_decides_whether_make_it_again_is_live() {
+    use flatcraft::ui::recipes;
+    let dir = tempfile::tempdir().unwrap();
+    let nowhere = std::path::PathBuf::from("/Users/maker/Projects/Fox stickers.flatcraft");
+    assert!(!nowhere.exists());
+    let (s, mut h) = window(&dir);
+    let e = filed("f", "Fox", Some(&nowhere));
+    log(&dir, &e);
+    log(&dir, &filed("o", "Owl", None));
+    s.lock().unwrap().pin_recipe(&e, "Fox stickers").unwrap();
+    common::to_prepare(&mut h);
+    open(&mut h);
+    pick_only(&mut h, "Fox stickers");
+    // The default asks the disk: nothing there, so it is dimmed.
+    assert!(dimmed(&mut h, recipes::MAKE_AGAIN));
+    assert!(detail_card(&mut h, recipes::MAKE_AGAIN, jn::GONE));
+    // A file check that says yes makes it live, whatever the disk says.
+    let w = std::mem::take(&mut app_mut(&mut h).ui.journal);
+    app_mut(&mut h).ui.journal = w.with_file_check(Arc::new(|_| true));
+    open(&mut h);
+    // The file is looked at again when a job is picked.
+    pick_only(&mut h, "Owl");
+    pick_only(&mut h, "Fox stickers");
+    assert!(!dimmed(&mut h, recipes::MAKE_AGAIN));
+}

@@ -483,6 +483,9 @@ fn listed(log: &CutLog, removed: bool) -> &[CutEntry] {
 
 /// What reads the journal: [`cutlog::read_all`], or a test's stand-in.
 pub type Reader = Arc<dyn Fn(&Path) -> CutLog + Send + Sync>;
+/// Whether a job's file is there (tests and the screenshots put their own
+/// in place of `Path::exists`).
+pub type FileCheck = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 
 /// The Journal's state in the window.
 pub struct JournalWindow {
@@ -493,6 +496,8 @@ pub struct JournalWindow {
     /// that Escape was theirs.
     keys_taken: bool,
     reader: Reader,
+    /// Whether a job's file exists.
+    file_check: FileCheck,
     /// The session's cut log the last read was started for: when the
     /// session holds another one, the journal changed and is read again.
     read_for: Option<Arc<CutLog>>,
@@ -584,6 +589,7 @@ impl Default for JournalWindow {
             rect: None,
             keys_taken: false,
             reader: Arc::new(cutlog::read_all),
+            file_check: Arc::new(|p| p.exists()),
             read_for: None,
             pending: None,
             log: None,
@@ -641,10 +647,21 @@ impl JournalWindow {
         self
     }
 
+    /// Asks `f` whether a job's file is there, in place of `Path::exists`
+    /// (tests and the screenshots).
+    #[doc(hidden)]
+    pub fn with_file_check(mut self, f: FileCheck) -> Self {
+        self.file_check = f;
+        self
+    }
+
     /// Closes the window and drops what was read.
     pub(crate) fn close(&mut self) {
         let reader = Arc::clone(&self.reader);
-        *self = JournalWindow::default().with_reader(reader);
+        let file_check = Arc::clone(&self.file_check);
+        *self = JournalWindow::default()
+            .with_reader(reader)
+            .with_file_check(file_check);
     }
 
     /// The ids of the listed entries, in order.
@@ -2091,7 +2108,7 @@ impl FlatCraftApp {
             };
         }
         if w.there.as_ref().is_none_or(|(at, _)| *at != id) {
-            let there = e.path.as_ref().is_some_and(|p| p.exists());
+            let there = e.path.as_ref().is_some_and(|p| (w.file_check)(p));
             w.there = Some((id.clone(), there));
         }
         if home || w.is_removed(&id) {
