@@ -2445,18 +2445,16 @@ fn rating_an_archived_job_shows_the_rating_and_drops_rate() {
         .expect("Save in the question")
         .click();
     h.run_plan();
-    step_until(&mut h, "the journal is read again", |h| {
-        !app(h).ui.journal.loading()
-    });
-    h.run_plan();
-    assert!(
-        app(&h)
+    // The window keeps the last read until the new one is in, so it never
+    // shows as loading meanwhile: wait for the rating itself.
+    step_until(&mut h, "re-read with the rating", |h| {
+        app(h)
             .ui
             .journal
             .loaded("old")
-            .is_some_and(|e| e.rating.is_some()),
-        "re-read with the rating"
-    );
+            .is_some_and(|e| e.rating.is_some())
+    });
+    h.run_plan();
     assert!(
         h.query_all_by_label(jw::RATE).next().is_none(),
         "Rate... is gone for the rated entry"
