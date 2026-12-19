@@ -274,6 +274,11 @@ pub fn resolved_mat_colour(
     media.color_or(prefs.mat_default(dark))
 }
 
+/// What a new write stores in [`RecentDetail::workspace`] for Layout.
+pub const RECENT_LAYOUT: &str = "layout";
+/// What a new write stores in [`RecentDetail::workspace`] for Prepare.
+pub const RECENT_PREPARE: &str = "prepare-job";
+
 /// The Home page's details of one recent project (see
 /// [`Preferences::recent_details`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -283,8 +288,9 @@ pub struct RecentDetail {
     /// When the window last opened or saved it, in seconds since 1970
     /// (UTC). 0 when unknown.
     pub opened_unix_s: u64,
-    /// The workspace it was last in: "Prepare" or "Cut". Empty when
-    /// unknown.
+    /// The workspace it was last in: `RECENT_LAYOUT` or `RECENT_PREPARE`.
+    /// Files from 0.1.0 to 0.3.x hold "Prepare" (now Layout) or "Cut" (now
+    /// Prepare); `Workspace::from_saved` reads both. Empty when unknown.
     pub workspace: String,
 }
 

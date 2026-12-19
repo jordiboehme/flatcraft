@@ -200,6 +200,29 @@ impl Workspace {
         frame::row(self).icon
     }
 
+    /// The text a recent project's last workspace is stored as. Home is
+    /// never stored.
+    pub fn saved_key(self) -> Option<&'static str> {
+        use flatcraft_engine::prefs::{RECENT_LAYOUT, RECENT_PREPARE};
+        match self {
+            Workspace::Home => None,
+            Workspace::Layout => Some(RECENT_LAYOUT),
+            Workspace::Prepare => Some(RECENT_PREPARE),
+        }
+    }
+
+    /// Reads a stored workspace. Files from 0.1.0 to 0.3.x hold "Prepare"
+    /// (now Layout) or "Cut" (now Prepare); new files hold the keys of
+    /// [`Workspace::saved_key`].
+    pub fn from_saved(text: &str) -> Option<Workspace> {
+        use flatcraft_engine::prefs::{RECENT_LAYOUT, RECENT_PREPARE};
+        match text {
+            "Prepare" | RECENT_LAYOUT => Some(Workspace::Layout),
+            "Cut" | RECENT_PREPARE => Some(Workspace::Prepare),
+            _ => None,
+        }
+    }
+
     pub fn accent(self, t: &Tokens) -> egui::Color32 {
         (frame::row(self).accent)(t)
     }
@@ -4748,7 +4771,9 @@ impl FlatCraftApp {
             return;
         }
         self.ui.home.last_seen = seen;
-        let name = workspace.name();
+        let Some(name) = workspace.saved_key() else {
+            return;
+        };
         let stale = {
             let s = lock(&self.session);
             s.prefs.recent_projects.contains(&path)
@@ -4804,7 +4829,9 @@ impl FlatCraftApp {
         let workspace = match self.ui.workspace {
             Workspace::Prepare => Workspace::Prepare,
             _ => Workspace::Layout,
-        };
+        }
+        .saved_key()
+        .expect("Layout and Prepare have a key");
         let result = lock(&self.session).update_prefs(|p| {
             let recent = &mut p.recent_projects;
             recent.retain(|p| p != &path);
@@ -4822,7 +4849,7 @@ impl FlatCraftApp {
                 }
             };
             detail.opened_unix_s = now;
-            detail.workspace = workspace.name().to_string();
+            detail.workspace = workspace.to_string();
             p.prune_recent_details();
             if saved {
                 p.last_save_folder = path.parent().map(Path::to_path_buf);

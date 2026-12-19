@@ -675,11 +675,7 @@ fn recent(
                     version: None,
                     open: open.iter().find(|(p, _)| *p == abs).map(|(_, id)| *id),
                     opened: detail.map_or(0, |d| d.opened_unix_s),
-                    workspace: detail.and_then(|d| match d.workspace.as_str() {
-                        "Prepare" => Some(super::Workspace::Layout),
-                        "Cut" => Some(super::Workspace::Prepare),
-                        _ => None,
-                    }),
+                    workspace: detail.and_then(|d| super::Workspace::from_saved(&d.workspace)),
                     path: path.clone(),
                     description: String::new(),
                 }

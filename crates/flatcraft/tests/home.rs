@@ -167,7 +167,7 @@ fn a_recent_row_opens_its_project_and_says_when_and_where() {
     wait_for_pictures(&mut h);
     let t = texts(&h);
     assert!(t.contains(&"2 hours ago".to_string()), "{t:?}");
-    assert!(t.contains(&"Cut".to_string()), "{t:?}");
+    assert!(t.contains(&Workspace::Prepare.name().to_string()), "{t:?}");
     h.get_by_role_and_label(Role::Button, "Open coasters")
         .click();
     wait_for_source_check(&mut h);
@@ -183,7 +183,7 @@ fn a_recent_row_opens_its_project_and_says_when_and_where() {
 }
 
 #[test]
-fn a_recent_project_open_in_a_tab_switches_to_it() {
+fn a_project_last_in_cut_shows_and_comes_back_in_prepare() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let path = dir.path().join("coasters.flatcraft");
@@ -210,10 +210,66 @@ fn a_recent_project_open_in_a_tab_switches_to_it() {
     wait_for_source_check(&mut h);
     assert_eq!(s.lock().unwrap().doc().id(), opened);
     assert_eq!(s.lock().unwrap().docs.len(), docs, "no second copy opened");
-    // It was last in Cut, so it comes back in Cut.
+    // It was last in Prepare, so it comes back in Prepare.
     assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
     let st = s.lock().unwrap();
-    assert_eq!(st.prefs.recent_detail(&path).unwrap().workspace, "Cut");
+    assert_eq!(
+        st.prefs.recent_detail(&path).unwrap().workspace,
+        "prepare-job"
+    );
+}
+
+#[test]
+fn a_recent_detail_from_0_3_0_says_where_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let coasters = dir.path().join("coasters.flatcraft");
+    let plaques = dir.path().join("plaques.flatcraft");
+    saved_project(&s, &coasters);
+    saved_project(&s, &plaques);
+    {
+        let mut st = s.lock().unwrap();
+        st.prefs.recent_projects = vec![coasters.clone(), plaques.clone()];
+        st.prefs.recent_details = vec![
+            flatcraft_engine::prefs::RecentDetail {
+                path: coasters.clone(),
+                opened_unix_s: NOW - 60,
+                workspace: "Cut".into(),
+            },
+            flatcraft_engine::prefs::RecentDetail {
+                path: plaques.clone(),
+                opened_unix_s: NOW - 120,
+                workspace: "Prepare".into(),
+            },
+        ];
+    }
+    let mut h = harness_with(&dir, s.clone(), |a| a.with_wall_clock(fixed_clock));
+    wait_for_pictures(&mut h);
+    let t = texts(&h);
+    assert!(t.contains(&Workspace::Prepare.name().to_string()), "{t:?}");
+    assert!(t.contains(&Workspace::Layout.name().to_string()), "{t:?}");
+    // The "Prepare" project open in a tab, then Home: it comes back in Layout.
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::Open(plaques.clone())]);
+    common::wait_for_long(&mut h);
+    app_mut(&mut h).ui.workspace = Workspace::Home;
+    wait_for_pictures(&mut h);
+    // Opening stored the new key; put the 0.3.0 text back.
+    {
+        let mut st = s.lock().unwrap();
+        let d = st
+            .prefs
+            .recent_details
+            .iter_mut()
+            .find(|d| d.path == plaques)
+            .unwrap();
+        d.workspace = "Prepare".into();
+    }
+    wait_for_pictures(&mut h);
+    h.get_by_role_and_label(Role::Button, "Go to plaques")
+        .click();
+    wait_for_source_check(&mut h);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 }
 
 #[test]

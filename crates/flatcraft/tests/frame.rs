@@ -150,3 +150,19 @@ fn no_workspace_shows_a_marker_yet() {
         assert_eq!((r.marker)(common::app(&h)), 0, "{:?}", r.workspace);
     }
 }
+
+#[test]
+fn old_recent_values_map_to_the_new_workspaces() {
+    use flatcraft::ui::Workspace as W;
+    assert_eq!(W::from_saved("Prepare"), Some(W::Layout));
+    assert_eq!(W::from_saved("Cut"), Some(W::Prepare));
+    assert_eq!(W::from_saved("layout"), Some(W::Layout));
+    assert_eq!(W::from_saved("prepare-job"), Some(W::Prepare));
+    assert_eq!(W::from_saved(""), None);
+    assert_eq!(W::from_saved("Home"), None);
+    assert_eq!(W::from_saved("Layout"), None);
+    for w in [W::Layout, W::Prepare] {
+        assert_eq!(W::from_saved(w.saved_key().unwrap()), Some(w));
+    }
+    assert_eq!(W::Home.saved_key(), None);
+}
