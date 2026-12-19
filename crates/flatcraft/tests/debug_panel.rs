@@ -1072,3 +1072,38 @@ fn undo_clear_shows_only_where_it_brings_something_back() {
     let clear = h.get_by_role_and_label(Role::Button, debug::CLEAR);
     assert!(!clear.accesskit_node().is_disabled());
 }
+
+#[test]
+fn layout_has_no_debug_toggle() {
+    use flatcraft::ui::prepare::RibbonTab;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = common::harness_sized(&dir, s, [1700.0, 1000.0], 8, |a| a);
+    common::to_layout(&mut h);
+    for tab in RibbonTab::ALL {
+        h.get_by_role_and_label(Role::Tab, tab.name()).click();
+        h.run_plan();
+        assert!(h.query_by_label("Debug panel").is_none(), "{tab:?}");
+    }
+    assert!(flatcraft::ui::tools::by_id("panel.debug").is_none());
+}
+
+#[test]
+fn debug_hides_in_layout_and_comes_back_in_prepare() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness_with(&dir, s, |a| a);
+    to_cut(&mut h);
+    h.get_by_label("Debug panel").click();
+    h.run_plan();
+    assert!(app(&h).ui.debug.window_rect.is_some());
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
+    h.run_plan();
+    assert!(app(&h).ui.debug.window_rect.is_none());
+    assert!(app(&h).ui.show_debug, "the choice stays");
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    assert!(app(&h).ui.debug.window_rect.is_some());
+}

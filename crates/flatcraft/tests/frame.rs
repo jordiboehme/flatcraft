@@ -113,7 +113,7 @@ fn the_workspace_table_has_todays_three_rows() {
     assert_eq!((c.left, c.right), (&[][..], &[SidePanel::Cut][..]));
     let h = frame::row(Workspace::Home);
     assert!(h.machines_dock && !h.debug && !h.in_switcher);
-    assert!(p.debug && c.debug && p.machines_dock && c.machines_dock);
+    assert!(!p.debug && c.debug && p.machines_dock && c.machines_dock);
 }
 
 #[test]

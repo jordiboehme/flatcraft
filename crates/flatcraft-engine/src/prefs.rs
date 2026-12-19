@@ -318,7 +318,7 @@ impl Preferences {
 /// Every id `ribbon_pins` can hold, in the order of the ribbon's table
 /// (`flatcraft::ui::tools::TOOLS`). An Align id carries what it lines up
 /// with: `align.left.selection` and `align.left.area` are two pins.
-pub const RIBBON_PIN_IDS: [&str; 69] = [
+pub const RIBBON_PIN_IDS: [&str; 68] = [
     "import",
     "trace",
     "reload",
@@ -387,7 +387,6 @@ pub const RIBBON_PIN_IDS: [&str; 69] = [
     "view.kept",
     "panel.objects",
     "panel.settings",
-    "panel.debug",
 ];
 
 /// The pins of a new install, in table order: the buttons the ribbon
@@ -396,7 +395,7 @@ pub const RIBBON_PIN_IDS: [&str; 69] = [
 /// for the Arrange group. The Files group shows Import, Trace and Reload;
 /// Export waits in its list. The Create group shows Text, the Shapes
 /// split button, Test pattern and Bridge; the six shapes wait in its list.
-const DEFAULT_PINS: [&str; 27] = [
+const DEFAULT_PINS: [&str; 26] = [
     "import",
     "trace",
     "reload",
@@ -423,7 +422,6 @@ const DEFAULT_PINS: [&str; 27] = [
     "view.kept",
     "panel.objects",
     "panel.settings",
-    "panel.debug",
 ];
 
 /// The pins of a new install: the buttons the ribbon showed before pins
@@ -433,17 +431,29 @@ pub fn default_ribbon_pins() -> Vec<String> {
     DEFAULT_PINS.map(String::from).to_vec()
 }
 
-/// Ribbon pins as stored: unknown ids and repeats are dropped, the order
-/// is kept. A list of only unknown ids gets [`default_ribbon_pins`]; an
-/// empty list stays empty.
+/// Pins of earlier versions whose button left the ribbon: dropped
+/// quietly, but known, so a list of only these stays empty. The Debug
+/// toggle left in 0.4.0; it lives at the right end of the Prepare bar.
+const RETIRED_PINS: [&str; 1] = ["panel.debug"];
+
+/// Ribbon pins as stored: unknown and retired ids and repeats are
+/// dropped, the order is kept. A list of only unknown ids gets
+/// [`default_ribbon_pins`]; an empty list, or one of only retired ids,
+/// stays empty.
 pub fn clean_ribbon_pins(pins: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut known = false;
     for p in pins {
-        if RIBBON_PIN_IDS.contains(&p.as_str()) && !out.contains(p) {
-            out.push(p.clone());
+        if RETIRED_PINS.contains(&p.as_str()) {
+            known = true;
+        } else if RIBBON_PIN_IDS.contains(&p.as_str()) {
+            known = true;
+            if !out.contains(p) {
+                out.push(p.clone());
+            }
         }
     }
-    if out.is_empty() && !pins.is_empty() {
+    if !known && !pins.is_empty() {
         return default_ribbon_pins();
     }
     out

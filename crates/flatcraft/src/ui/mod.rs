@@ -5277,7 +5277,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     let wants_job = workspace == Workspace::Prepare
         || kept_overlay
         || auto_bridges
-        || app.ui.show_debug
+        || (app.ui.show_debug && frame::row(workspace).debug)
         || app.ui.troubleshoot.open
         || rail_dot
         || report_check;

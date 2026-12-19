@@ -127,7 +127,7 @@ pub const GROUPS: [GroupDef; 9] = [
         tab: RibbonTab::View,
         title: "Panels",
         icon: Icon::Panels,
-        description: "Show or hide the side panels to make room for the mat.",
+        description: "Show or hide the side panels to make room for the mat. The Debug panel lives in Prepare now, at the right end of its bar.",
         fold: fold(1, Some(2)),
     },
 ];
@@ -297,7 +297,6 @@ pub enum Act {
     KeptWaste,
     ObjectsPanel,
     SettingsPanel,
-    DebugPanel,
 }
 
 /// How a pinned action looks on the ribbon.
@@ -442,7 +441,7 @@ use Style::{Big, Small};
 
 /// Every action, in the order of the ribbon and of the lists. The ids are
 /// `flatcraft_engine::prefs::RIBBON_PIN_IDS`, in the same order.
-pub const TOOLS: [Tool; 69] = [
+pub const TOOLS: [Tool; 68] = [
     tool(
         "import",
         Act::Import,
@@ -1097,18 +1096,6 @@ pub const TOOLS: [Tool; 69] = [
         ),
         "Settings",
     ),
-    labelled(
-        tool(
-            "panel.debug",
-            Act::DebugPanel,
-            "Debug panel",
-            Icon::Debug,
-            G::Panels,
-            Big,
-            "For the curious: what the app planned and what goes to the plotter. You do not need it to cut.",
-        ),
-        "Debug",
-    ),
 ];
 
 /// How an icon is coloured (Jordi's "Paper (crisp)" style): which of its
@@ -1506,8 +1493,7 @@ impl Tool {
             | Act::Grid
             | Act::Rulers
             | Act::ObjectsPanel
-            | Act::SettingsPanel
-            | Act::DebugPanel => None,
+            | Act::SettingsPanel => None,
             Act::KeptWaste => kept_waste_blocked(snap),
             Act::Trace => ribbon::single_raster(snap)
                 .is_none()
@@ -1634,14 +1620,13 @@ impl Tool {
     }
 
     /// On or off, for the actions that switch something.
-    pub fn selected(&self, st: &PrepareState, show_debug: bool) -> Option<bool> {
+    pub fn selected(&self, st: &PrepareState, _show_debug: bool) -> Option<bool> {
         Some(match self.act {
             Act::Grid => st.show_grid,
             Act::Rulers => st.show_rulers,
             Act::KeptWaste => st.show_kept_waste,
             Act::ObjectsPanel => !st.panels.collapsed(SidePanel::Objects),
             Act::SettingsPanel => !st.panels.collapsed(SidePanel::Settings),
-            Act::DebugPanel => show_debug,
             _ => return None,
         })
     }
@@ -1653,7 +1638,7 @@ impl Tool {
         &self,
         snap: &Snapshot,
         st: &mut PrepareState,
-        show_debug: &mut bool,
+        _show_debug: &mut bool,
         actions: &mut Vec<Action>,
     ) {
         if self.blocked(snap).is_some() {
@@ -1803,7 +1788,6 @@ impl Tool {
                 }
                 st.panels.set_collapsed(SidePanel::Settings, shown);
             }
-            Act::DebugPanel => *show_debug = !*show_debug,
         }
     }
 }

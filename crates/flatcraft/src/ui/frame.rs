@@ -245,7 +245,7 @@ pub static WORKSPACES: [WorkspaceRow; 3] = [
         left: &[SidePanel::Objects],
         right: &[SidePanel::Settings],
         machines_dock: true,
-        debug: true,
+        debug: false,
         in_switcher: true,
         marker: no_marker,
     },

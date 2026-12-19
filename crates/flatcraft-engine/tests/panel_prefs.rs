@@ -93,3 +93,17 @@ fn machines_choice_round_trips() {
         PanelUser::Open
     );
 }
+
+#[test]
+fn a_0_3_0_pin_list_with_the_debug_toggle_loads_without_it() {
+    let p = load(
+        "theme = \"Dark\"\nribbon_pins = [\"zoom.fit\", \"panel.debug\", \"panel.objects\"]\n",
+    );
+    assert_eq!(p.ribbon_pins, ["zoom.fit", "panel.objects"]);
+    let p = load("theme = \"Dark\"\nribbon_pins = [\"panel.debug\"]\n");
+    assert!(
+        p.ribbon_pins.is_empty(),
+        "a retired pin is no unknown pin: no fall back to the defaults"
+    );
+    assert!(!flatcraft_engine::prefs::default_ribbon_pins().contains(&"panel.debug".to_string()));
+}
