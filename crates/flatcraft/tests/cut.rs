@@ -2715,50 +2715,7 @@ fn mcp_issues_stay_per_object() {
 
 use flatcraft::ui::recall;
 
-const CARD: &str = "cardstock-light";
-
-/// Appends a cut of cardstock on `plotter` at speed 3, force `force` and
-/// one pass, rated Worked, to the cut log in `dir`; `extra` adds or
-/// replaces fields of the cut line.
-fn good_cut(dir: &std::path::Path, plotter: &str, force: u8, extra: Value) {
-    use std::io::Write as _;
-    let date = "2026-12-03T10:00:00Z";
-    let mut cut = json!({
-        "kind": "cut", "id": "good", "date": date, "document": "Fox",
-        "plotter_id": plotter, "plotter": "Plotter",
-        "material_id": CARD, "material": "Cardstock",
-        "mat_id": "cameo-12x12", "mat": "Mat",
-        "speed": 3, "force": force, "passes": 1,
-        "strategy": "quality",
-        "size": { "bytes": 1, "toolpaths": 1, "cut_mm": 1.0, "travel_mm": 1.0 },
-        "target": { "kind": "usb" },
-        "end": { "state": "done" },
-    });
-    for (k, v) in extra.as_object().into_iter().flatten() {
-        cut[k] = v.clone();
-    }
-    let result = json!({
-        "kind": "result",
-        "record": {
-            "schema": 1, "app": "0.3.0", "type": CARD,
-            "machine": "silhouette-cameo-2", "blade": "silhouette-ratchet",
-            "cut_intent": "through", "date": "2026-12", "origin": "send",
-            "cut": [{ "speed": 3, "force": force, "passes": 1, "result": "worked" }],
-        },
-        "local": {
-            "id": "r-good", "machine_id": "m-1", "material": CARD,
-            "at": date, "entry": "good", "step": 0,
-        },
-    });
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(flatcraft_engine::cutlog::path(dir))
-        .unwrap();
-    writeln!(f, "{cut}\n{result}").unwrap();
-    let log = flatcraft_engine::cutlog::read(dir);
-    assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
-}
+use common::last_good::{CARD, card_says, good_cut};
 
 /// Cardstock at speed 3, force `force`, one pass on the one step.
 fn card_at(s: &SharedSession, force: u8) {
@@ -2782,7 +2739,14 @@ fn recall_on_cut() -> (tempfile::TempDir, SharedSession, AppHarness) {
         json!({ "id": "file-output-gpgl-cameo2" }),
     );
     card_at(&s, 18);
-    good_cut(dir.path(), "file-output-gpgl-cameo2", 14, json!({}));
+    good_cut(
+        dir.path(),
+        "good",
+        "file-output-gpgl-cameo2",
+        14,
+        1,
+        json!({}),
+    );
     let mut h = harness(&dir, s.clone(), false);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
@@ -2796,20 +2760,6 @@ fn use_button_disabled(h: &AppHarness) -> bool {
         .is_disabled()
 }
 
-/// True when hovering the first `label` shows a card with `text`.
-fn hover_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
-    h.hover_at(egui::pos2(1.0, 1.0));
-    h.run_plan();
-    let before = h.query_all_by_label_contains(text).count();
-    h.query_all_by_label(label)
-        .next()
-        .unwrap_or_else(|| panic!("no {label}"))
-        .hover();
-    h.run_plan();
-    h.run_plan();
-    h.query_all_by_label_contains(text).count() > before
-}
-
 fn step_force(s: &SharedSession) -> Option<u8> {
     s.lock().unwrap().doc().document.job.steps[0].force
 }
@@ -2819,14 +2769,14 @@ fn the_cut_panel_names_what_differs_for_the_picked_machine() {
     let (_dir, _s, mut h) = recall_on_cut();
     h.get_by_label(recall::HEADING);
     h.get_by_label("Force 18 (last good: 14)");
-    assert!(hover_says(&mut h, recall::HEADING, recall::HEADING_CARD));
-    assert!(hover_says(
+    assert!(card_says(&mut h, recall::HEADING, recall::HEADING_CARD));
+    assert!(card_says(
         &mut h,
         "Force 18 (last good: 14)",
         "Last good cut: \"Fox\" on"
     ));
     assert!(!use_button_disabled(&h), "Use those works");
-    assert!(hover_says(&mut h, recall::USE, recall::USE_CARD));
+    assert!(card_says(&mut h, recall::USE, recall::USE_CARD));
     // In the panel's body, above the folded Details; the Send button
     // stays where it is.
     let heading = h.get_by_label(recall::HEADING).rect();
@@ -2861,7 +2811,14 @@ fn the_send_button_does_not_move_for_the_card() {
         );
         card_at(&s, 18);
         if with {
-            good_cut(dir.path(), "file-output-gpgl-cameo2", 14, json!({}));
+            good_cut(
+                dir.path(),
+                "good",
+                "file-output-gpgl-cameo2",
+                14,
+                1,
+                json!({}),
+            );
         }
         let mut h = harness(&dir, s.clone(), false);
         to_cut(&mut h);
@@ -2910,7 +2867,7 @@ fn another_machine_of_another_plotter_shows_no_line() {
     let copy = machine(&s, "copy", "Copy", false);
     run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
     card_at(&s, 18);
-    good_cut(dir.path(), "silhouette-cameo-2", 14, json!({}));
+    good_cut(dir.path(), "good", "silhouette-cameo-2", 14, 1, json!({}));
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
     let doc = s.lock().unwrap().doc().id();
@@ -3002,7 +2959,7 @@ fn use_those_is_dimmed_while_a_job_of_the_document_runs() {
         ));
         common::square_in_step(&mut g, 2);
     }
-    good_cut(dir.path(), "test-machine", 14, json!({}));
+    good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
     // The window's clock, moved by hand past the quiet moment of a check
     // that opened by itself.
     let clock = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
@@ -3039,7 +2996,7 @@ fn use_those_is_dimmed_while_a_job_of_the_document_runs() {
     h.run_plan();
     h.get_by_label(recall::HEADING);
     assert!(use_button_disabled(&h));
-    assert!(hover_says(&mut h, recall::USE, recall::RUNNING_WHY));
+    assert!(card_says(&mut h, recall::USE, recall::RUNNING_WHY));
 }
 
 #[test]
@@ -3051,7 +3008,14 @@ fn an_export_machine_shows_no_line() {
     std::fs::create_dir_all(&out).unwrap();
     export_machine(&s, &out);
     card_at(&s, 18);
-    good_cut(dir.path(), "cricut-design-space-svg", 14, json!({}));
+    good_cut(
+        dir.path(),
+        "good",
+        "cricut-design-space-svg",
+        14,
+        1,
+        json!({}),
+    );
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
     h.get_by_role_and_label(Role::Button, "Send to Cricut");
@@ -3071,8 +3035,10 @@ fn use_those_in_the_cut_panel_is_dimmed_when_the_blade_differs() {
     card_at(&s, 18);
     good_cut(
         dir.path(),
+        "good",
         "file-output-gpgl-cameo2",
         14,
+        1,
         json!({ "blade": "another-blade" }),
     );
     let mut h = harness(&dir, s.clone(), false);
@@ -3081,7 +3047,7 @@ fn use_those_in_the_cut_panel_is_dimmed_when_the_blade_differs() {
     to_cut(&mut h);
     h.get_by_label(recall::HEADING);
     assert!(use_button_disabled(&h));
-    assert!(hover_says(&mut h, recall::USE, recall::BLADE_DIFFERS_WHY));
+    assert!(card_says(&mut h, recall::USE, recall::BLADE_DIFFERS_WHY));
     h.get_by_role_and_label(Role::Button, recall::USE).click();
     h.run_plan();
     assert_eq!(step_force(&s), Some(18), "a dimmed button does nothing");
@@ -3097,7 +3063,14 @@ fn an_hpgl_machine_shows_no_force_line() {
         import_square(&s);
         run(&s, "job.set_plotter", json!({ "id": "file-output-hpgl" }));
         card_at(&s, 18);
-        good_cut(dir.path(), "file-output-hpgl", 14, logged.clone());
+        good_cut(
+            dir.path(),
+            "good",
+            "file-output-hpgl",
+            14,
+            1,
+            logged.clone(),
+        );
         let mut h = harness(&dir, s.clone(), false);
         to_cut(&mut h);
         h.get_by_role_and_label(Role::Button, "Send to File Output");
@@ -3128,7 +3101,14 @@ fn the_line_follows_the_cut_log_and_the_step() {
         h.query_by_label(recall::HEADING).is_none(),
         "no good cut yet"
     );
-    good_cut(dir.path(), "file-output-gpgl-cameo2", 14, json!({}));
+    good_cut(
+        dir.path(),
+        "good",
+        "file-output-gpgl-cameo2",
+        14,
+        1,
+        json!({}),
+    );
     h.run_plan();
     h.get_by_label("Force 18 (last good: 14)");
     card_at(&s, 20);

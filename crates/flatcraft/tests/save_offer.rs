@@ -2150,7 +2150,7 @@ fn use_those_with_the_save_offer_open() {
         json!({ "path": dir.path().join("Card.flatcraft") }),
     );
     offer_on(&s, Some(dir.path()));
-    good_cut_at_14(dir.path());
+    common::last_good::good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
     let old = send(&s);
     let mut h = window(&dir, &s, |a| a);
     off_cut(&mut h);
@@ -2178,42 +2178,6 @@ fn use_those_with_the_save_offer_open() {
     assert_eq!(state(&s, old), JobState::Cancelled);
 }
 
-/// A good cut of cardstock on the test machine at force 14, in the cut
-/// log of `dir`.
-fn good_cut_at_14(dir: &Path) {
-    use std::io::Write as _;
-    // A good cut of cardstock on the test machine at force 14.
-    let date = "2026-12-03T10:00:00Z";
-    let cut = json!({
-        "kind": "cut", "id": "good", "date": date, "document": "Fox",
-        "plotter_id": "test-machine", "plotter": "Plotter",
-        "material_id": "cardstock-light", "material": "Cardstock",
-        "mat_id": "cameo-12x12", "mat": "Mat",
-        "speed": 3, "force": 14, "passes": 1, "strategy": "quality",
-        "size": { "bytes": 1, "toolpaths": 1, "cut_mm": 1.0, "travel_mm": 1.0 },
-        "target": { "kind": "usb" }, "end": { "state": "done" },
-    });
-    let result = json!({
-        "kind": "result",
-        "record": {
-            "schema": 1, "app": "0.3.0", "type": "cardstock-light",
-            "machine": "silhouette-cameo-2", "blade": "silhouette-ratchet",
-            "cut_intent": "through", "date": "2026-12", "origin": "send",
-            "cut": [{ "speed": 3, "force": 14, "passes": 1, "result": "worked" }],
-        },
-        "local": {
-            "id": "r-good", "machine_id": "m-1", "material": "cardstock-light",
-            "at": date, "entry": "good", "step": 0,
-        },
-    });
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(cutlog::path(dir))
-        .unwrap();
-    writeln!(f, "{cut}\n{result}").unwrap();
-}
-
 /// "Use those" while the save area shows (a design with no file, and one
 /// with unsaved changes): the new check shows the area again, the new job
 /// has the good values and the old one is cancelled.
@@ -2238,7 +2202,7 @@ fn use_those_while_the_save_area_shows() {
         }
         run(&s, "steps.apply", values(18));
         offer_on(&s, Some(dir.path()));
-        good_cut_at_14(dir.path());
+        common::last_good::good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
         let area = if saved { CHANGES } else { TICK_KNIFE };
         let old = send(&s);
         let mut h = window(&dir, &s, |a| a);
