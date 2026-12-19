@@ -524,8 +524,9 @@ fn not_now_keeps_the_job_waiting() {
     }
     assert!(h.query_by_label(&title).is_none());
     // A toast offers it again.
-    let job = jobs(&s)[0].name.clone();
-    let text = start_check::waits(&job, "Workbench test");
+    // The design has no file: the message names its tab.
+    let job = "Untitled 1";
+    let text = start_check::waits(job, "Workbench test");
     assert!(!text.contains('\u{2014}'));
     assert!(app(&h).ui.toasts.iter().any(|t| t.text == text));
     h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
@@ -644,8 +645,9 @@ fn escape_is_not_now() {
     assert!(h.query_by_label(&title).is_none());
     assert!(waiting(&s));
     assert!(!flatcraft::ui::modal_open(app(&h)));
-    let job = jobs(&s)[0].name.clone();
-    let text = start_check::waits(&job, "Workbench test");
+    // The design has no file: the message names its tab.
+    let job = "Untitled 1";
+    let text = start_check::waits(job, "Workbench test");
     assert!(app(&h).ui.toasts.iter().any(|t| t.text == text));
 }
 
@@ -1120,8 +1122,9 @@ fn with_the_preference_enter_alone_is_still_not_now() {
     h.run_plan();
     assert!(h.query_by_label(&title).is_none());
     assert!(waiting(&s));
-    let job = jobs(&s)[0].name.clone();
-    let text = start_check::waits(&job, "Workbench test");
+    // The design has no file: the message names its tab.
+    let job = "Untitled 1";
+    let text = start_check::waits(job, "Workbench test");
     assert!(app(&h).ui.toasts.iter().any(|t| t.text == text));
     // Escape alone too.
     reopen(&mut h, &title);
@@ -2666,5 +2669,34 @@ fn a_hairline_parts_the_save_area_from_the_check() {
         y - above.bottom() >= metrics::SPACE_12 - 0.5,
         "{y} {above:?}"
     );
-    assert!(below.top() - y >= metrics::SPACE_12 - 0.5, "{y} {below:?}");
+    // The room below is measured to the recall card's frame, not to the
+    // heading inside its padding.
+    let surface = app(&h).tokens.surface;
+    let card = common::painted(&h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r)
+                if r.fill == surface && r.rect.contains_rect(below) && r.rect.top() > y =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .expect("the recall card's frame");
+    assert!(card.top() - y >= metrics::SPACE_12 - 0.5, "{y} {card:?}");
+}
+
+/// "Not now" names the job in its message the way the title does: the
+/// tab's name of a design without a file.
+#[test]
+fn not_now_names_the_tab_of_a_design_without_a_file() {
+    let (_d, s, mut h) = waiting_check();
+    assert_eq!(jobs(&s)[0].name, "flatcraft-job");
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .click();
+    h.run_plan();
+    let text = start_check::waits("Untitled 1", "Workbench test");
+    let toasts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
+    assert!(toasts.contains(&text), "{toasts:?}");
 }

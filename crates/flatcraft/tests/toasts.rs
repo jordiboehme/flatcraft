@@ -722,4 +722,12 @@ fn the_rating_note_asks_and_keeps_its_buttons_in_one_row() {
     );
     let question = r.h.get_by_label(outcome::TITLE).rect();
     assert!(tops[0] > question.bottom() - 0.5, "{question:?} {tops:?}");
+    // The row starts in the text column, like every other toast button.
+    let first =
+        r.h.get_by_role_and_label(Role::Button, outcome::TOO_SHALLOW)
+            .rect();
+    assert!(
+        (first.left() - question.left()).abs() < 0.5,
+        "{first:?} under {question:?}"
+    );
 }

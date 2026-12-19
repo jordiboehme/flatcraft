@@ -1290,8 +1290,11 @@ impl super::FlatCraftApp {
                     .toasts
                     .retain(|t| t.action != Some(ToastAction::StartCheck(open.job)));
                 self.toast(
-                    Toast::info(waits(&open.check.job, &open.check.machine))
-                        .with_action(ToastAction::StartCheck(open.job)),
+                    Toast::info(waits(
+                        open.name.as_deref().unwrap_or(&open.check.job),
+                        &open.check.machine,
+                    ))
+                    .with_action(ToastAction::StartCheck(open.job)),
                 );
             }
         }

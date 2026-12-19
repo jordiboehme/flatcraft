@@ -686,14 +686,18 @@ fn card(
                 }
             });
         });
-        // The one-tap rating under the text, as wide as the card's inside:
-        // its four buttons fit one row.
+        // The one-tap rating under the text, in the text column like every
+        // other toast button but to the card's right edge: its four
+        // buttons fit one row.
         if let Some(ToastAction::Rate {
             entry,
             step: Some(step),
         }) = &toast.action
         {
-            clicked = one_tap(ui, toast.id, entry, *step);
+            ui.horizontal_top(|ui| {
+                ui.allocate_exact_size(egui::vec2(metrics::DOT_SLOT, 0.0), egui::Sense::hover());
+                ui.vertical(|ui| clicked = one_tap(ui, toast.id, entry, *step));
+            });
         }
     });
     let rect = inner.response.rect;
