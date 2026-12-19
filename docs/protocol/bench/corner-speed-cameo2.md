@@ -339,7 +339,7 @@ cargo run -p flatcraft-device --example cameo_bench -- send t5-c-fc0 --force 8
 
 | Job | Total time (tool) | Trips to the left edge | Corner look | Notes |
 |---|---|---|---|---|
-| `t5-c-one` | - | more than two (Jordi's estimate, not counted on video) | - | 2026-12-19, new layout. FC18, force 8, vinyl. One `!2` / `!10` pair, yet the head went to the left edge more than twice. `t5-a` (FC18, no `!`) made no trip. Next time: count the trips on a phone video and note after which command each one comes. |
+| `t5-c-one` | - | two or more (from memory, not counted on video) | - | 2026-12-19, new layout. FC18, force 8, vinyl. One `!2` / `!10` pair, yet the head went to the left edge, two or more times. `t5-a` (FC18, no `!`) made no trip. Next time: count the trips on a phone video and note after which command each one comes. |
 | `t5-c-fc0` | - | none | rounded, not quite straight | 2026-12-19, new layout. FC0, force 8, vinyl. The head stayed on the squares. Rounded corners are expected with no blade compensation at all. A small mark at the start and end point in the middle of the top edge (these jobs have no overcut). |
 
 ### Intake starvation (A4 paper 1, blade at depth 1)
