@@ -142,8 +142,8 @@ fn describe(job: &BenchJob) {
     println!("What:      {}", s.summary);
     println!("Load:      {}", job.load());
     println!(
-        "Area:      sheet {}, {} (from the mat's top-left corner)",
-        s.sheet,
+        "Area:      {}, {} (mm from the top-left corner of the mat)",
+        s.sheet.describe(),
         job.area.describe()
     );
     println!("Expected:  {}", s.expect);

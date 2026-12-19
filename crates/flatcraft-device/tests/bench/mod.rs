@@ -117,6 +117,32 @@ impl Area {
     }
 }
 
+/// What a job is cut on, both at the top left of the mat (0,0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sheet {
+    /// An A4 sheet of paper, portrait: jobs inside x 10 to 200, y 10 to 287 mm.
+    Paper(u8),
+    /// A piece of vinyl of about 12 x 16 cm: jobs inside x 10 to 110, y 10 to 150 mm.
+    Vinyl(u8),
+}
+
+impl Sheet {
+    pub fn describe(self) -> String {
+        match self {
+            Sheet::Paper(n) => format!("A4 paper sheet {n}"),
+            Sheet::Vinyl(n) => format!("vinyl piece {n}"),
+        }
+    }
+
+    /// What to put on the mat.
+    pub fn material(self) -> &'static str {
+        match self {
+            Sheet::Paper(_) => "an A4 sheet of paper (portrait) at the top left of the mat",
+            Sheet::Vinyl(_) => "a piece of vinyl (about 12 x 16 cm) at the top left of the mat",
+        }
+    }
+}
+
 /// One bench job as `list` shows it.
 #[derive(Debug, Clone, Copy)]
 pub struct Spec {
@@ -133,9 +159,8 @@ pub struct Spec {
     pub expect: &'static str,
     /// What to watch (section 6.1).
     pub watch: &'static str,
-    /// The sheet the job goes on: sheet 1 holds T1 to T8, sheet 2 the two
-    /// large circles. No two jobs of one sheet share any of its area.
-    pub sheet: u8,
+    /// What the job is cut on. No two jobs of one sheet share any of its area.
+    pub sheet: Sheet,
     /// The test fixes the FC value whatever the tool is.
     pub fc_fixed: Option<u8>,
 }
@@ -157,13 +182,14 @@ const fn spec(
         force_fixed: false,
         expect,
         watch,
-        sheet: 1,
+        sheet: Sheet::Paper(1),
         fc_fixed: None,
     }
 }
 
-const fn sheet_3(mut s: Spec) -> Spec {
-    s.sheet = 3;
+/// The job goes on vinyl piece 1.
+const fn vinyl(mut s: Spec) -> Spec {
+    s.sheet = Sheet::Vinyl(1);
     s
 }
 
@@ -172,8 +198,9 @@ const fn with_fc0(mut s: Spec) -> Spec {
     s
 }
 
-const fn sheet_2(mut s: Spec) -> Spec {
-    s.sheet = 2;
+/// The job goes on A4 paper sheet 2.
+const fn paper_2(mut s: Spec) -> Spec {
+    s.sheet = Sheet::Paper(2);
     s
 }
 
@@ -190,8 +217,8 @@ const fn fixed_force(mut s: Spec) -> Spec {
 const P: Tool = Tool::Pen;
 const B: Tool = Tool::Blade;
 
-const T1_EXPECT: &str = "With a speed change in the job: line 1 about 20 s, line 2 about 2 s. Without: both lines at the first speed.";
-const T1_WATCH: &str = "Time of each 200 mm line. For T2 watch line 1: about 2 s means the new speed came one command early.";
+const T1_EXPECT: &str = "With a speed change in the job: line 1 about 18 s, line 2 about 1.8 s. Without: both lines at the first speed.";
+const T1_WATCH: &str = "Time of each 180 mm line. For T2 watch line 1: about 1.8 s means the new speed came one command early.";
 const T4_WATCH: &str = "Total time. Dots every 2 mm.";
 const T5_WATCH: &str =
     "Corner shape with a loupe: sharp, rounded, torn, swivel mark in the wrong place.";
@@ -202,7 +229,7 @@ const T8_WATCH: &str = "Cut depth of each line: scored or cut through.";
 
 /// Every job, in the order of the checklist.
 pub const JOBS: &[Spec] = &[
-    sheet_2(spec(
+    paper_2(spec(
         "circle-passes",
         "Circle passes",
         "circle r 60 mm, 8 passes at speeds 1, 10, 3, 8, 5, 10, 1, 10, a ! before each",
@@ -210,7 +237,7 @@ pub const JOBS: &[Spec] = &[
         "Each pass at its own speed: the motor pitch and the head speed change at the start point.",
         CIRCLE_WATCH,
     )),
-    sheet_2(spec(
+    paper_2(spec(
         "circle-quarters",
         "Circle quarters",
         "circle r 60 mm, 2 passes, ! at each quarter point inside the run: 10, 2, 10, 2",
@@ -229,17 +256,17 @@ pub const JOBS: &[Spec] = &[
     spec(
         "t1-ctrl-a-slow",
         "T1 control A",
-        "one 200 mm line at !1",
+        "one 180 mm line at !1",
         P,
-        "About 20 s.",
+        "About 18 s.",
         "Time of the line.",
     ),
     spec(
         "t1-ctrl-a-fast",
         "T1 control A",
-        "one 200 mm line at !10",
+        "one 180 mm line at !10",
         P,
-        "About 2 s.",
+        "About 1.8 s.",
         "Time of the line.",
     ),
     spec(
@@ -247,7 +274,7 @@ pub const JOBS: &[Spec] = &[
         "T1 control B",
         "T1 turned round: !10 line first, then !1 line",
         P,
-        "With a speed change in the job: line 1 about 2 s, line 2 about 20 s.",
+        "With a speed change in the job: line 1 about 1.8 s, line 2 about 18 s.",
         "Time of each line. Rules out \"first ! wins\" and \"last ! wins\".",
     ),
     spec(
@@ -255,82 +282,82 @@ pub const JOBS: &[Spec] = &[
         "T3",
         "!10 half line, !1 inside the D run, second half",
         P,
-        "First half about 1 s, second half about 10 s.",
-        "Time of each half. Stop, dot or lift click at x = 120.",
+        "First half about 0.9 s, second half about 9 s.",
+        "Time of each half. Stop, dot or lift click at x = 105.",
     ),
     spec(
         "t3-ctrl",
         "T3 control",
         "the same split line, all at !10",
         P,
-        "About 2 s for both halves.",
-        "Time of each half. Stop or dot at x = 120.",
+        "About 1.8 s for both halves.",
+        "Time of each half. Stop or dot at x = 105.",
     ),
     spec(
         "t4",
         "T4",
-        "200 mm line as 100 D of 2 mm, !10 before every D",
+        "180 mm line as 90 D of 2 mm, !10 before every D",
         P,
-        "About 2 s if a ! costs nothing.",
+        "About 1.8 s if a ! costs nothing.",
         T4_WATCH,
     ),
     spec(
         "t4-ctrl-a",
         "T4 control A",
-        "the same 100 D without any !",
+        "the same 90 D without any !",
         P,
-        "About 2 s if a command costs nothing.",
+        "About 1.8 s if a command costs nothing.",
         T4_WATCH,
     ),
     spec(
         "t4-ctrl-b",
         "T4 control B",
-        "the 200 mm line as one M and one D",
+        "the 180 mm line as one M and one D",
         P,
-        "About 2 s.",
+        "About 1.8 s.",
         T4_WATCH,
     ),
     spec(
         "t4-ctrl-c",
         "T4 control C",
-        "the same 100 points, 16 per D",
+        "the same 90 points, 16 per D",
         P,
-        "About 2 s if a collinear vertex costs nothing.",
+        "About 1.8 s if a collinear vertex costs nothing.",
         T4_WATCH,
     ),
-    fixed_tool(spec(
+    vinyl(fixed_tool(spec(
         "t5-a",
         "T5 (a)",
         "three 20 mm squares at !10, no ! inside",
         B,
         "Clean corners (the reference for FC at speed 10).",
         T5_WATCH,
-    )),
-    fixed_tool(spec(
+    ))),
+    vinyl(fixed_tool(spec(
         "t5-b",
         "T5 (b)",
         "squares at !10, !2 before each D that ends at a corner, !10 after it",
         B,
         "Corners like t5-ref if FC survives a ! at the corner.",
         T5_WATCH,
-    )),
-    fixed_tool(spec(
+    ))),
+    vinyl(fixed_tool(spec(
         "t5-c",
         "T5 (c)",
         "squares at !10, an extra point 1 mm before each corner, !2 before the 1 mm D",
         B,
         "Corners like t5-ref if FC survives a ! at the corner.",
         T5_WATCH,
-    )),
-    fixed_tool(spec(
+    ))),
+    vinyl(fixed_tool(spec(
         "t5-ref",
         "T5 reference",
         "the same squares at plain !2",
         B,
         "Clean corners at speed 2.",
         T5_WATCH,
-    )),
-    sheet_3(with_fc0(fixed_tool(spec(
+    ))),
+    vinyl(with_fc0(fixed_tool(spec(
         "t5-c-fc0",
         "T5 (c) with FC0",
         "t5-c exactly, but FC0: does the trip to the left edge come from FC18?",
@@ -338,7 +365,7 @@ pub const JOBS: &[Spec] = &[
         "No trip to the left edge if FC18 causes it. Corners rounder (no firmware offset).",
         "Trips of the head to the left edge of the mat, and when they come.",
     )))),
-    sheet_3(fixed_tool(spec(
+    vinyl(fixed_tool(spec(
         "t5-c-one",
         "T5 (c) once",
         "one square at !10, FC18, a single !2 / !10 pair at its first corner",
@@ -413,43 +440,43 @@ pub const JOBS: &[Spec] = &[
     spec(
         "t6-prefill",
         "T6 pre-fill",
-        "250 mm line at !1 (about 25 s), then !10 and the r 2 mm circle",
+        "170 mm line at !1 (about 17 s), then !10 and the r 2 mm circle",
         P,
-        "Line about 25 s. The circle without stutter if the filled buffer helps.",
+        "Line about 17 s (about 11 KB arrive meanwhile). The circle without stutter if the filled buffer helps.",
         "Stutter on the circle, compared with t6-r2-s10.",
     ),
-    sheet_3(spec(
+    spec(
         "t6-dense",
         "T6 intake",
-        "50 circles r 2 mm at 0.01 mm, speed 10, about 17 KB",
+        "50 circles r 2 mm at 0.01 mm, speed 10, about 16 KB",
         B,
         "The intake (bytes / 640 per s) takes longer than the cut: stutter if the intake starves the knife.",
         "Stutter or pauses between circles (sound, video), most of all late in the job.",
-    )),
-    sheet_3(spec(
+    ),
+    spec(
         "t6-dense-s3",
         "T6 intake",
         "the same 50 circles at speed 3",
         B,
         "Cut and intake take about as long: less or no stutter.",
         "Stutter or pauses between circles (sound, video). Compare with t6-dense.",
-    )),
-    fixed_force(fixed_tool(spec(
+    ),
+    vinyl(fixed_force(fixed_tool(spec(
         "t8",
         "T8",
-        "blade, FX5 line, then FX20 line",
+        "blade, FX5 line, then FX20 line (60 mm each)",
         B,
         "If FX works in a job: line 1 scored, line 2 deeper.",
         T8_WATCH,
-    ))),
-    fixed_force(fixed_tool(spec(
+    )))),
+    vinyl(fixed_force(fixed_tool(spec(
         "t8-ctrl",
         "T8 control",
-        "blade, FX20 line, then FX5 line",
+        "blade, FX20 line, then FX5 line (60 mm each)",
         B,
         "If FX works in a job: line 1 deeper, line 2 scored.",
         T8_WATCH,
-    ))),
+    )))),
 ];
 
 /// A job ready to check and send.
@@ -484,13 +511,9 @@ impl BenchJob {
 
     /// What to load before the job.
     pub fn load(&self) -> String {
-        let material = match (self.spec.name, self.tool) {
-            (n, Tool::Blade) if n.starts_with("t8") || n.starts_with("t6-dense") => "paper",
-            (_, Tool::Blade) => "vinyl or cardstock",
-            (_, Tool::Pen) => "paper",
-        };
+        let material = self.spec.sheet.material();
         format!(
-            "{} (FC{}, force {}), {} on the 12 x 12 inch mat",
+            "{} (FC{}, force {}), {}",
             self.tool.name(),
             self.fc,
             self.force,
@@ -681,7 +704,7 @@ fn t5_square(x0: f64, y0: f64, mode: SquareMode) -> Vec<Cmd> {
     out
 }
 
-const T5_X: [f64; 3] = [20.0, 50.0, 80.0];
+const T5_X: [f64; 3] = [12.0, 37.0, 62.0];
 
 /// One 20 mm square at !10 with a single `!2` / `!10` pair: around the 1 mm
 /// `D` that ends at its first corner. The rest of the square is one `D`.
@@ -729,9 +752,11 @@ fn t5(y0: f64, mode: SquareMode) -> Vec<Cmd> {
     T5_X.iter().flat_map(|x| t5_square(*x, y0, mode)).collect()
 }
 
-/// A 200 mm line from x 20 to x 220 as 100 points 2 mm apart after its start.
+/// A 180 mm line from x 15 to x 195 as 90 points 2 mm apart after its start.
 fn steps_2mm(y: f64) -> Vec<Mm> {
-    (0..=100).map(|i| (20.0 + 2.0 * f64::from(i), y)).collect()
+    (0..=90)
+        .map(|i| (LINE_X0 + 2.0 * f64::from(i), y))
+        .collect()
 }
 
 /// One D per point after the start, with `speed` before each when given.
@@ -754,7 +779,7 @@ fn area(x0: f64, x1: f64, y0: f64, y1: f64) -> Area {
 fn lines_area(ys: &[f64]) -> Area {
     let lo = ys.iter().copied().fold(f64::MAX, f64::min);
     let hi = ys.iter().copied().fold(f64::MIN, f64::max);
-    area(18.0, 222.0, lo - 2.0, hi + 2.0)
+    area(LINE_X0 - 2.0, LINE_X1 + 2.0, lo - 2.0, hi + 2.0)
 }
 
 fn circle_area(c: Mm, r: f64) -> Area {
@@ -779,27 +804,38 @@ fn t6_circle(c: Mm, r: f64, tol: f64, speed: u8) -> Plan {
     }
 }
 
-/// Centres of the T6 circles, each in its own spot.
-const R20_A: Mm = (260.0, 35.0);
-const R20_B: Mm = (260.0, 85.0);
-const R5_A: Mm = (240.0, 120.0);
-const R5_B: Mm = (270.0, 120.0);
-const R2: [Mm; 4] = [
-    (150.0, 160.0),
-    (170.0, 160.0),
-    (190.0, 160.0),
-    (210.0, 160.0),
-];
+/// The lines of A4 paper 1: 180 mm from x 15 to x 195 (section 6.1 has
+/// 200 mm from x 20, which does not fit on A4).
+const LINE_X0: f64 = 15.0;
+const LINE_X1: f64 = 195.0;
+/// Centres of the T6 circles on A4 paper 1, each in its own spot.
+const R20_A: Mm = (40.0, 175.0);
+const R20_B: Mm = (100.0, 175.0);
+const R5_A: Mm = (145.0, 175.0);
+const R5_B: Mm = (175.0, 175.0);
+const R2: [Mm; 4] = [(30.0, 210.0), (50.0, 210.0), (70.0, 210.0), (90.0, 210.0)];
+/// The first circle centre of each `t6-dense` grid.
+const DENSE_A: Mm = (22.0, 228.0);
+const DENSE_B: Mm = (112.0, 228.0);
 const PREFILL_Y: f64 = 140.0;
-const PREFILL_CIRCLE: Mm = (280.0, PREFILL_Y);
+/// The pre-fill line ends here (170 mm), the circle sits after it.
+const PREFILL_X1: f64 = 185.0;
+const PREFILL_CIRCLE: Mm = (191.0, PREFILL_Y);
+/// Vinyl piece 1: the top edge of each row of three squares, the single
+/// square of `t5-c-one` and the T8 lines.
+const T5_ROWS: [f64; 5] = [12.0, 35.0, 58.0, 81.0, 104.0];
+const T5_ONE: Mm = (88.0, 12.0);
+const T8_X0: f64 = 15.0;
+const T8_X1: f64 = 75.0;
+const T8_Y: [f64; 2] = [130.0, 142.0];
 
 /// The large circle of sheet 2: radius 60 mm, flattened at 0.01 mm by the
 /// chord rule with the point count rounded up to a multiple of 4, so each
 /// quarter point is a vertex. It starts at the rightmost point and ends there.
 pub const BIG_R: f64 = 60.0;
 pub const BIG_TOL: f64 = 0.01;
-const CIRCLE_PASSES: Mm = (80.0, 150.0);
-const CIRCLE_QUARTERS: Mm = (220.0, 150.0);
+const CIRCLE_PASSES: Mm = (105.0, 80.0);
+const CIRCLE_QUARTERS: Mm = (105.0, 210.0);
 /// The speed of each pass of `circle-passes`.
 pub const BIG_PASSES: [&[u8]; 8] = [&[1], &[10], &[3], &[8], &[5], &[10], &[1], &[10]];
 /// The speed of each quarter of each pass of `circle-quarters`.
@@ -856,37 +892,39 @@ fn plan(name: &str) -> Option<Plan> {
         speed,
         force: None,
         body: t5(y0, mode),
-        area: area(18.0, 102.0, y0 - 2.0, y0 + 22.0),
+        area: area(T5_X[0] - 1.0, T5_X[2] + 21.0, y0 - 1.0, y0 + 21.0),
     };
     let t8 = |first: u8, second: u8, y: f64| Plan {
         speed: T8_SPEED,
         force: Some(first),
         body: [
-            line(y, 20.0, 120.0),
+            line(y, T8_X0, T8_X1),
             vec![Cmd::Force(second)],
-            line(y + 10.0, 20.0, 120.0),
+            line(y + 6.0, T8_X0, T8_X1),
         ]
         .concat(),
-        area: area(18.0, 122.0, y - 2.0, y + 12.0),
+        area: area(T8_X0 - 1.0, T8_X1 + 1.0, y - 1.0, y + 7.0),
     };
+    let half = (LINE_X0 + LINE_X1) / 2.0;
     Some(match name {
+        // A4 paper 2: the two large circles, one above the other.
         "circle-passes" => big_circle(CIRCLE_PASSES, &BIG_PASSES),
         "circle-quarters" => big_circle(CIRCLE_QUARTERS, &BIG_QUARTERS),
-        // Section 6.1 coordinates exactly.
+        // A4 paper 1: section 6.1 with 180 mm lines from x 15 to 195.
         "t1" => lines(
             1,
             vec![
-                line(20.0, 20.0, 220.0),
+                line(20.0, LINE_X0, LINE_X1),
                 vec![Cmd::Speed(10)],
-                line(30.0, 20.0, 220.0),
+                line(30.0, LINE_X0, LINE_X1),
             ],
             &[20.0, 30.0],
         ),
         "t3" => lines(
             10,
             vec![
-                vec![Cmd::Move((20.0, 40.0)), Cmd::Draw(vec![(120.0, 40.0)])],
-                vec![Cmd::Speed(1), Cmd::Draw(vec![(220.0, 40.0)])],
+                vec![Cmd::Move((LINE_X0, 40.0)), Cmd::Draw(vec![(half, 40.0)])],
+                vec![Cmd::Speed(1), Cmd::Draw(vec![(LINE_X1, 40.0)])],
             ],
             &[40.0],
         ),
@@ -895,27 +933,26 @@ fn plan(name: &str) -> Option<Plan> {
             vec![one_point_per_d(&steps_2mm(50.0), Some(10))],
             &[50.0],
         ),
-        // The controls and variants each in their own band.
         "t4-ctrl-a" => lines(10, vec![one_point_per_d(&steps_2mm(60.0), None)], &[60.0]),
-        "t4-ctrl-b" => lines(10, vec![line(70.0, 20.0, 220.0)], &[70.0]),
+        "t4-ctrl-b" => lines(10, vec![line(70.0, LINE_X0, LINE_X1)], &[70.0]),
         "t4-ctrl-c" => lines(10, vec![path(&steps_2mm(80.0))], &[80.0]),
-        "t1-ctrl-a-slow" => lines(1, vec![line(90.0, 20.0, 220.0)], &[90.0]),
-        "t1-ctrl-a-fast" => lines(10, vec![line(100.0, 20.0, 220.0)], &[100.0]),
+        "t1-ctrl-a-slow" => lines(1, vec![line(90.0, LINE_X0, LINE_X1)], &[90.0]),
+        "t1-ctrl-a-fast" => lines(10, vec![line(100.0, LINE_X0, LINE_X1)], &[100.0]),
         "t1-ctrl-b" => lines(
             10,
             vec![
-                line(110.0, 20.0, 220.0),
+                line(110.0, LINE_X0, LINE_X1),
                 vec![Cmd::Speed(1)],
-                line(120.0, 20.0, 220.0),
+                line(120.0, LINE_X0, LINE_X1),
             ],
             &[110.0, 120.0],
         ),
         "t3-ctrl" => lines(
             10,
             vec![vec![
-                Cmd::Move((20.0, 130.0)),
-                Cmd::Draw(vec![(120.0, 130.0)]),
-                Cmd::Draw(vec![(220.0, 130.0)]),
+                Cmd::Move((LINE_X0, 130.0)),
+                Cmd::Draw(vec![(half, 130.0)]),
+                Cmd::Draw(vec![(LINE_X1, 130.0)]),
             ]],
             &[130.0],
         ),
@@ -923,38 +960,17 @@ fn plan(name: &str) -> Option<Plan> {
             speed: 1,
             force: None,
             body: [
-                line(PREFILL_Y, 20.0, 270.0),
+                line(PREFILL_Y, LINE_X0, PREFILL_X1),
                 vec![Cmd::Speed(10)],
                 path(&circle(PREFILL_CIRCLE, 2.0, 0.01)),
             ]
             .concat(),
-            area: area(18.0, 283.0, PREFILL_Y - 3.0, PREFILL_Y + 3.0),
-        },
-        "t8" => t8(5, 20, 150.0),
-        "t8-ctrl" => t8(20, 5, 170.0),
-        "t5-a" => squares(10, 190.0, SquareMode::Plain),
-        "t5-b" => squares(10, 215.0, SquareMode::AtCorner),
-        "t5-c" => squares(10, 240.0, SquareMode::Early),
-        "t5-ref" => squares(2, 265.0, SquareMode::Plain),
-        // Sheet 3.
-        "t5-c-fc0" => squares(10, 20.0, SquareMode::Early),
-        "t5-c-one" => Plan {
-            speed: 10,
-            force: None,
-            body: t5_one(20.0, 60.0),
-            area: area(18.0, 42.0, 58.0, 82.0),
-        },
-        "t6-dense" => Plan {
-            speed: 10,
-            force: None,
-            body: dense(22.0, 102.0),
-            area: dense_area(22.0, 102.0),
-        },
-        "t6-dense-s3" => Plan {
-            speed: 3,
-            force: None,
-            body: dense(22.0, 152.0),
-            area: dense_area(22.0, 152.0),
+            area: area(
+                LINE_X0 - 2.0,
+                LINE_X1 + 2.0,
+                PREFILL_Y - 3.0,
+                PREFILL_Y + 3.0,
+            ),
         },
         "t6-r20-s10" => t6_circle(R20_A, 20.0, 0.01, 10),
         "t6-r20-s3" => t6_circle(R20_B, 20.0, 0.01, 3),
@@ -964,6 +980,38 @@ fn plan(name: &str) -> Option<Plan> {
         "t6-r2-s3" => t6_circle(R2[1], 2.0, 0.01, 3),
         "t6-r2-s10-tol05" => t6_circle(R2[2], 2.0, 0.05, 10),
         "t6-r2-s3-tol05" => t6_circle(R2[3], 2.0, 0.05, 3),
+        "t6-dense" => Plan {
+            speed: 10,
+            force: None,
+            body: dense(DENSE_A.0, DENSE_A.1),
+            area: dense_area(DENSE_A.0, DENSE_A.1),
+        },
+        "t6-dense-s3" => Plan {
+            speed: 3,
+            force: None,
+            body: dense(DENSE_B.0, DENSE_B.1),
+            area: dense_area(DENSE_B.0, DENSE_B.1),
+        },
+        // Vinyl piece 1: five rows of three squares, one square on the
+        // right, then the T8 lines.
+        "t5-a" => squares(10, T5_ROWS[0], SquareMode::Plain),
+        "t5-b" => squares(10, T5_ROWS[1], SquareMode::AtCorner),
+        "t5-c" => squares(10, T5_ROWS[2], SquareMode::Early),
+        "t5-ref" => squares(2, T5_ROWS[3], SquareMode::Plain),
+        "t5-c-fc0" => squares(10, T5_ROWS[4], SquareMode::Early),
+        "t5-c-one" => Plan {
+            speed: 10,
+            force: None,
+            body: t5_one(T5_ONE.0, T5_ONE.1),
+            area: area(
+                T5_ONE.0 - 1.0,
+                T5_ONE.0 + 21.0,
+                T5_ONE.1 - 1.0,
+                T5_ONE.1 + 21.0,
+            ),
+        },
+        "t8" => t8(5, 20, T8_Y[0]),
+        "t8-ctrl" => t8(20, 5, T8_Y[1]),
         _ => return None,
     })
 }
@@ -1057,7 +1105,14 @@ pub fn build(name: &str, opts: &Options) -> Result<BenchJob, String> {
 pub fn list_text() -> String {
     let mut out = String::new();
     for s in JOBS {
-        let _ = writeln!(out, "{:<16} {:<13} {}", s.name, s.test, s.summary);
+        let _ = writeln!(
+            out,
+            "{:<16} {:<16} {:<18} {}",
+            s.name,
+            s.sheet.describe(),
+            s.test,
+            s.summary
+        );
     }
     out
 }

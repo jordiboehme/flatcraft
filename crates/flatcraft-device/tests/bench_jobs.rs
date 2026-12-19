@@ -5,7 +5,7 @@
 mod bench;
 
 use bench::{
-    Area, BIG_PASSES, BIG_QUARTERS, BIG_R, BIG_TOL, Cmd, Header, JOBS, Options, Tool,
+    Area, BIG_PASSES, BIG_QUARTERS, BIG_R, BIG_TOL, Cmd, Header, JOBS, Options, Sheet, Tool,
     big_circle_points, build, emit,
 };
 use flatcraft_device::gpgl::check_safe;
@@ -53,7 +53,7 @@ fn commands(bytes: &[u8]) -> Vec<String> {
 fn t1_matches_section_6_1() {
     let job = build("t1", &default()).unwrap();
     let want = format!(
-        "\x1b\x04!1\x03FX10\x03FC0\x03{HEAD_TAIL}M400,400\x03D400,4400\x03!10\x03M600,400\x03D600,4400\x03H\x03"
+        "\x1b\x04!1\x03FX10\x03FC0\x03{HEAD_TAIL}M400,300\x03D400,3900\x03!10\x03M600,300\x03D600,3900\x03H\x03"
     );
     assert_eq!(String::from_utf8(job.bytes).unwrap(), want);
 }
@@ -62,7 +62,7 @@ fn t1_matches_section_6_1() {
 fn t3_matches_section_6_1() {
     let job = build("t3", &default()).unwrap();
     let want = format!(
-        "\x1b\x04!10\x03FX10\x03FC0\x03{HEAD_TAIL}M800,400\x03D800,2400\x03!1\x03D800,4400\x03H\x03"
+        "\x1b\x04!10\x03FX10\x03FC0\x03{HEAD_TAIL}M800,300\x03D800,2100\x03!1\x03D800,3900\x03H\x03"
     );
     assert_eq!(String::from_utf8(job.bytes).unwrap(), want);
 }
@@ -159,7 +159,7 @@ fn job_names_are_unique_and_t2_and_t7_have_no_job() {
 
 #[test]
 fn no_two_jobs_of_one_sheet_cut_on_top_of_each_other() {
-    let areas: Vec<(&str, u8, Area)> = JOBS
+    let areas: Vec<(&str, Sheet, Area)> = JOBS
         .iter()
         .map(|s| (s.name, s.sheet, build(s.name, &default()).unwrap().area))
         .collect();
@@ -170,12 +170,6 @@ fn no_two_jobs_of_one_sheet_cut_on_top_of_each_other() {
             assert!(apart, "{a} {ra:?} overlaps {b} {rb:?}");
         }
     }
-    assert!(JOBS.iter().all(|s| match s.sheet {
-        1 => true,
-        2 => s.name.starts_with("circle-"),
-        3 => ["t5-c-fc0", "t5-c-one", "t6-dense", "t6-dense-s3"].contains(&s.name),
-        _ => false,
-    }));
 }
 
 #[test]
@@ -199,24 +193,24 @@ fn the_controls_differ_from_t1_only_as_section_6_1_says() {
 fn t4_and_its_controls() {
     let t4 = commands(&build("t4", &default()).unwrap().bytes);
     let body: Vec<_> = t4.iter().skip_while(|c| !c.starts_with('M')).collect();
-    assert_eq!(body.len(), 1 + 200 + 1);
-    for pair in body[1..201].chunks(2) {
+    assert_eq!(body.len(), 1 + 180 + 1);
+    for pair in body[1..181].chunks(2) {
         assert_eq!(pair[0], "!10");
         assert!(pair[1].starts_with('D'));
     }
     let (_, d) = motion(&build("t4-ctrl-a", &default()).unwrap().bytes);
-    assert_eq!(d, vec![1; 100]);
+    assert_eq!(d, vec![1; 90]);
     let (p, d) = motion(&build("t4-ctrl-b", &default()).unwrap().bytes);
     assert_eq!((p.len(), d), (2, vec![1]));
     let (p, d) = motion(&build("t4-ctrl-c", &default()).unwrap().bytes);
-    assert_eq!(p.len(), 101);
-    assert_eq!(d, [16, 16, 16, 16, 16, 16, 4]);
+    assert_eq!(p.len(), 91);
+    assert_eq!(d, [16, 16, 16, 16, 16, 10]);
     // All four are the same 200 mm line.
     for name in ["t4", "t4-ctrl-a", "t4-ctrl-b", "t4-ctrl-c"] {
         let (p, _) = motion(&build(name, &default()).unwrap().bytes);
         let (first, last) = (p[0], *p.last().unwrap());
         assert_eq!(first.0, last.0, "{name}");
-        assert_eq!(last.1 - first.1, 4000, "{name}");
+        assert_eq!(last.1 - first.1, 3600, "{name}");
     }
 }
 
@@ -324,7 +318,7 @@ fn t6_circles_are_closed_start_right_and_keep_the_tolerance() {
     let (p, _) = motion(&build("t6-prefill", &default()).unwrap().bytes);
     assert_eq!(
         (p[0], p[1]),
-        ((2800, 400), (2800, 5400)),
+        ((2800, 300), (2800, 3700)),
         "the 250 mm line at !1"
     );
 }
@@ -596,5 +590,39 @@ fn t6_dense_is_far_larger_than_what_arrives_before_the_cut() {
         if name == "t6-dense" {
             assert!(job.intake_s() > job.model_s, "{name}");
         }
+    }
+}
+
+/// Paper is an A4 sheet at the top left of the mat, vinyl a piece of about
+/// 12 x 16 cm there. Every point of a job lies on what it is cut on.
+#[test]
+fn every_job_lies_on_its_paper_or_vinyl() {
+    for spec in JOBS {
+        let job = build(spec.name, &default()).unwrap();
+        let (x1, y1) = match spec.sheet {
+            Sheet::Paper(_) => (200.0, 287.0),
+            Sheet::Vinyl(_) => (110.0, 150.0),
+        };
+        let a = job.area;
+        assert!(
+            a.x0 >= 10.0 && a.y0 >= 10.0 && a.x1 <= x1 && a.y1 <= y1,
+            "{}: area {a:?} is off its {:?}",
+            spec.name,
+            spec.sheet
+        );
+        for (x, y) in &job.points_mm {
+            assert!(
+                (10.0..=x1).contains(x) && (10.0..=y1).contains(y),
+                "{}: ({x}, {y})",
+                spec.name
+            );
+        }
+        let vinyl = spec.name.starts_with("t5") || spec.name.starts_with("t8");
+        assert_eq!(
+            matches!(spec.sheet, Sheet::Vinyl(_)),
+            vinyl,
+            "{}",
+            spec.name
+        );
     }
 }
