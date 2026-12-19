@@ -791,9 +791,10 @@ impl super::FlatCraftApp {
     pub(crate) fn with_recall(&self, mut check: StartCheck) -> StartCheck {
         use flatcraft_device::Protocol;
         use flatcraft_engine::cutlog::CutLanguage;
-        let s = super::lock(&self.session);
-        // Lock order: the session, then the runner.
-        let Some(job) = s.jobs.frozen(check.job) else {
+        // The runner first, with the session lock released; the session
+        // after, for the cut log and the blade names.
+        let runner = Arc::clone(&super::lock(&self.session).jobs);
+        let Some(job) = runner.frozen(check.job) else {
             return check;
         };
         let (language, hpgl_speed) = match job.profile.protocol {
@@ -819,6 +820,7 @@ impl super::FlatCraftApp {
         if now.is_empty() {
             return check;
         }
+        let s = super::lock(&self.session);
         let log = s.cut_log();
         let name = |id: &str| {
             s.materials
@@ -849,13 +851,16 @@ impl super::FlatCraftApp {
         if !job.tests_alone.is_empty() || self.sends.one_off(open.job) {
             return Some(r::ONE_OFF_WHY);
         }
-        let Some(at) = job.at_click else {
-            return Some(r::DOC_CLOSED_WHY);
-        };
         let between = matches!(
             open.check.reason,
             CheckReason::NextStep | CheckReason::Resume
         );
+        if between {
+            return Some(r::RUNNING_WHY);
+        }
+        let Some(at) = job.at_click else {
+            return Some(r::DOC_CLOSED_WHY);
+        };
         let busy = || {
             runner.jobs().into_iter().any(|j| {
                 let running = match &j.state {
@@ -873,7 +878,7 @@ impl super::FlatCraftApp {
                         .is_some_and(|a| a.doc_id == at.doc_id)
             })
         };
-        if between || busy() {
+        if busy() {
             return Some(r::RUNNING_WHY);
         }
         let revision = {
@@ -906,8 +911,14 @@ impl super::FlatCraftApp {
     ///    whatever Send's rest; refused, an error toast says why and the
     ///    old job keeps waiting at its check (the values stay, one Undo
     ///    away).
-    /// 3. Only once the new job is queued, the old check closes and the
-    ///    old job is forgotten and cancelled, with no toast.
+    /// 3. Only once the new job is queued for planning, the old check
+    ///    closes and the old job is forgotten and cancelled, with no toast.
+    ///    A planning failure of the new job then leaves no waiting job; the
+    ///    values stay on the design, so Send works again.
+    ///
+    /// With `job`, nothing happens unless it is the person's job and waits
+    /// at the check of its first step (a start, or after a failure): an
+    /// agent's job and a job between steps keep their values.
     ///
     /// Never call it while holding the session lock.
     pub(crate) fn use_last_good(
@@ -921,10 +932,15 @@ impl super::FlatCraftApp {
         // The click came from a frame drawn before: the job must still
         // wait for the design as it was sent.
         if let Some(job) = job {
-            let waits = runner
-                .get(job)
-                .is_some_and(|v| matches!(v.state, JobState::Waiting(_)));
-            let at = runner.frozen(job).and_then(|f| f.at_click);
+            let waits = runner.get(job).is_some_and(|v| {
+                matches!(&v.state, JobState::Waiting(c)
+                    if matches!(c.reason, CheckReason::Start | CheckReason::AfterFailure(_)))
+            });
+            let frozen = runner.frozen(job);
+            if frozen.as_ref().is_none_or(|f| f.origin != Origin::User) {
+                return;
+            }
+            let at = frozen.and_then(|f| f.at_click);
             let current = {
                 let s = super::lock(&self.session);
                 s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())

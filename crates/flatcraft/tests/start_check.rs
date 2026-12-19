@@ -2153,3 +2153,130 @@ fn use_those_is_dimmed_when_only_the_presets_vs_differs() {
     assert!(use_disabled(&h), "there, and dimmed");
     assert!(card_says(&mut h, recall::USE, recall::USE_PRESET_WHY));
 }
+
+/// Pushes "Use those" for `job` with force 14, as a stale frame or a
+/// direct action would.
+fn push_use(h: &mut AppHarness, s: &SharedSession, job: JobId) {
+    let doc_id = s.lock().unwrap().doc().id();
+    let ctx = h.ctx.clone();
+    app_mut(h).apply(
+        &ctx,
+        vec![flatcraft::ui::Action::UseLastGood {
+            job: Some(job),
+            doc_id,
+            params: json!({ "steps": [{ "id": 1, "force": 14 }] }),
+        }],
+    );
+    h.run_plan();
+}
+
+#[test]
+fn use_those_does_nothing_for_an_agents_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
+    let s2 = s.clone();
+    let r = std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(&s2, "job.send", json!({}), Origin::Agent)
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    let id = JobId(r["job_id"].as_u64().unwrap());
+    s.lock().unwrap().jobs.clone().wait_settled(id);
+    let mut h = harness(&dir, s.clone(), false);
+    let count = jobs(&s).len();
+    push_use(&mut h, &s, id);
+    assert_eq!(step_force(&s), 18, "the values stay");
+    assert_eq!(jobs(&s).len(), count, "no new job");
+    assert!(waiting(&s), "the agent's job still waits");
+    assert!(app(&h).ui.toasts.is_empty(), "{:?}", app(&h).ui.toasts);
+}
+
+#[test]
+fn use_those_does_nothing_for_a_job_between_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    {
+        let mut g = s.lock().unwrap();
+        g.use_transports(Box::new(Instantly));
+        let job = &mut g.doc_mut().document.job;
+        let material = job.primary().material_id.clone();
+        job.steps.push(flatcraft_core::document::Step::new(
+            flatcraft_core::document::StepId(2),
+            "Second",
+            material,
+        ));
+        common::square_in_step(&mut g, 2);
+    }
+    set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
+    let (mut h, _clock) = sent(&dir, &s, "Send to Workbench test");
+    let job = open_job(&h);
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
+    step_until(&mut h, "the next step's check", |h| {
+        h.query_by_label("Step 2 of 2 - Second").is_some()
+    });
+    let count = jobs(&s).len();
+    let toasts = app(&h).ui.toasts.len();
+    push_use(&mut h, &s, job);
+    assert_eq!(step_force(&s), 18, "the values stay");
+    assert_eq!(jobs(&s).len(), count, "no new job");
+    assert!(
+        matches!(&s.lock().unwrap().jobs.clone().get(job).unwrap().state,
+            JobState::Waiting(c) if c.reason == CheckReason::NextStep),
+        "the job still waits between steps"
+    );
+    assert_eq!(app(&h).ui.toasts.len(), toasts, "{:?}", app(&h).ui.toasts);
+}
+
+/// "Do this now", the card of the last good cut, then what FlatCraft
+/// changes on its own, all in one check.
+#[test]
+fn the_recall_card_sits_between_the_hand_actions_and_the_machine_changes() {
+    use flatcraft_engine::recall::StepNow;
+    let dir = tempfile::tempdir().unwrap();
+    good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
+    let log = flatcraft_engine::cutlog::read(dir.path());
+    let now = StepNow {
+        step_id: 1,
+        name: "Cut".into(),
+        material_id: CARD.into(),
+        speed: 3,
+        force: 18,
+        passes: 1,
+        blade: None,
+        blade_depth: None,
+        cut_intent: None,
+        language: flatcraft_engine::cutlog::CutLanguage::Gpgl,
+        hpgl_speed: None,
+    };
+    let recalls =
+        flatcraft_engine::recall::recall(&log, "test-machine", &[now], &|b: &str| b.to_string());
+    assert_eq!(recalls.len(), 1);
+    let mut c = check(CheckReason::Start, ToolLine::Blade { setting: None });
+    c.hand_actions = vec!["Peel off the pen lines.".into()];
+    c.machine_changes = vec![Change {
+        what: ChangeKind::Force,
+        from: "10".into(),
+        to: "18".into(),
+    }];
+    let mut st = StartCheck::new(JobId(7), c, None);
+    st.recall = recalls;
+    let h = dialog_of(st);
+    let todo = h.get_by_label(start_check::DO_THIS_NOW).rect();
+    let hand = h.get_by_label_contains("Peel off the pen lines.").rect();
+    let heading = h.get_by_label(recall::HEADING).rect();
+    let line = h.get_by_label("Force 18 (last good: 14)").rect();
+    let changes = h.get_by_label(start_check::MACHINE_CHANGES_HEADING).rect();
+    let footer = h.get_by_label(start_check::FOOTER).rect();
+    assert!(todo.bottom() <= hand.top());
+    assert!(hand.bottom() <= heading.top());
+    assert!(heading.bottom() <= line.top());
+    assert!(line.bottom() <= changes.top());
+    assert!(changes.bottom() <= footer.top());
+}

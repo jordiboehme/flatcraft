@@ -886,4 +886,15 @@ fn the_rating_cards_say_an_hpgl_job_changes_no_setting() {
         );
         assert!(!card.contains('\u{2014}'), "{card}");
     }
+    // The export rule, then the HPGL rule; what stays on this computer is
+    // the answer, never the cutter's panel.
+    let ask = outcome::ASK_HINT;
+    let export = ask.find("An export for another app").unwrap();
+    let hpgl = ask.find("A job for an HPGL cutter").unwrap();
+    assert!(export < hpgl, "{ask}");
+    assert!(
+        ask.contains("its own panel. Your answer stays on this computer."),
+        "{ask}"
+    );
+    assert!(!ask.contains(". It stays"), "{ask}");
 }

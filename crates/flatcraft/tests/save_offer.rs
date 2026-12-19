@@ -2134,7 +2134,6 @@ fn a_send_refused_at_the_save_is_no_failed_save() {
 #[test]
 fn use_those_with_the_save_offer_open() {
     use flatcraft::ui::recall;
-    use std::io::Write as _;
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
@@ -2151,6 +2150,37 @@ fn use_those_with_the_save_offer_open() {
         json!({ "path": dir.path().join("Card.flatcraft") }),
     );
     offer_on(&s, Some(dir.path()));
+    good_cut_at_14(dir.path());
+    let old = send(&s);
+    let mut h = window(&dir, &s, |a| a);
+    assert!(!shows(&h, CHANGES), "a clean design: no save area");
+    assert!(!shows(&h, TICK_KNIFE));
+    h.get_by_label("Force 18 (last good: 14)");
+    h.get_by_role_and_label(Role::Button, recall::USE).click();
+    h.run_plan();
+    step_until(&mut h, "the new check", |h| {
+        app(h)
+            .ui
+            .start_check
+            .open
+            .as_ref()
+            .is_some_and(|o| o.job != old)
+    });
+    h.run_plan();
+    assert!(
+        shows(&h, CHANGES),
+        "the new check offers to save the change"
+    );
+    let new = app(&h).ui.start_check.open.as_ref().unwrap().job;
+    let runner = s.lock().unwrap().jobs.clone();
+    assert_eq!(runner.frozen(new).unwrap().steps[0].force, 14);
+    assert_eq!(state(&s, old), JobState::Cancelled);
+}
+
+/// A good cut of cardstock on the test machine at force 14, in the cut
+/// log of `dir`.
+fn good_cut_at_14(dir: &Path) {
+    use std::io::Write as _;
     // A good cut of cardstock on the test machine at force 14.
     let date = "2026-12-03T10:00:00Z";
     let cut = json!({
@@ -2178,32 +2208,57 @@ fn use_those_with_the_save_offer_open() {
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(cutlog::path(dir.path()))
+        .open(cutlog::path(dir))
         .unwrap();
     writeln!(f, "{cut}\n{result}").unwrap();
-    drop(f);
-    let old = send(&s);
-    let mut h = window(&dir, &s, |a| a);
-    assert!(!shows(&h, CHANGES), "a clean design: no save area");
-    assert!(!shows(&h, TICK_KNIFE));
-    h.get_by_label("Force 18 (last good: 14)");
-    h.get_by_role_and_label(Role::Button, recall::USE).click();
-    h.run_plan();
-    step_until(&mut h, "the new check", |h| {
-        app(h)
-            .ui
-            .start_check
-            .open
-            .as_ref()
-            .is_some_and(|o| o.job != old)
-    });
-    h.run_plan();
-    assert!(
-        shows(&h, CHANGES),
-        "the new check offers to save the change"
-    );
-    let new = app(&h).ui.start_check.open.as_ref().unwrap().job;
-    let runner = s.lock().unwrap().jobs.clone();
-    assert_eq!(runner.frozen(new).unwrap().steps[0].force, 14);
-    assert_eq!(state(&s, old), JobState::Cancelled);
+}
+
+/// "Use those" while the save area shows (a design with no file, and one
+/// with unsaved changes): the new check shows the area again, the new job
+/// has the good values and the old one is cancelled.
+#[test]
+fn use_those_while_the_save_area_shows() {
+    use flatcraft::ui::recall;
+    for saved in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        import_square(&s);
+        test_machine(&s);
+        run(&s, "job.set_material", json!({ "id": "cardstock-light" }));
+        let values =
+            |force: u8| json!({ "steps": [{ "id": 1, "speed": 3, "force": force, "passes": 1 }] });
+        if saved {
+            run(&s, "steps.apply", values(17));
+            run(
+                &s,
+                "project.save",
+                json!({ "path": dir.path().join("Card.flatcraft") }),
+            );
+        }
+        run(&s, "steps.apply", values(18));
+        offer_on(&s, Some(dir.path()));
+        good_cut_at_14(dir.path());
+        let area = if saved { CHANGES } else { TICK_KNIFE };
+        let old = send(&s);
+        let mut h = window(&dir, &s, |a| a);
+        assert!(shows(&h, area), "saved {saved}: the area shows");
+        h.get_by_label("Force 18 (last good: 14)");
+        h.get_by_role_and_label(Role::Button, recall::USE).click();
+        h.run_plan();
+        step_until(&mut h, "the new check", |h| {
+            app(h)
+                .ui
+                .start_check
+                .open
+                .as_ref()
+                .is_some_and(|o| o.job != old)
+        });
+        h.run_plan();
+        assert!(shows(&h, area), "saved {saved}: the new check shows it too");
+        let new = app(&h).ui.start_check.open.as_ref().unwrap().job;
+        let runner = s.lock().unwrap().jobs.clone();
+        assert_eq!(runner.frozen(new).unwrap().steps[0].force, 14);
+        assert_eq!(state(&s, old), JobState::Cancelled);
+        assert!(is_waiting(&s, new));
+    }
 }
