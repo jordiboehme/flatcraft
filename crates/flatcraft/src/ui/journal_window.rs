@@ -3,13 +3,20 @@
 //! the left (thumbnail, When, Document, Machine, Material, How it ended,
 //! Rating) and the detail area on the right.
 //!
-//! Above the table a tool row searches and filters the jobs, and a click
-//! on a column head sorts by it. The filters stay while the window is
+//! Above the table a tool row searches and filters the jobs (the Recipes
+//! toggle lists only the recipes, which always sit at the top), and a
+//! click on a column head sorts by it. The filters stay while the window is
 //! open, also over a new read, and reset when it closes.
+//!
+//! The detail area keeps a job as a recipe (pin, rename, unpin) and holds
+//! its notes: the person adds and removes them here, an agent only adds
+//! (`journal.note`), and each note says who wrote it. Each of these goes
+//! to the session with the entry as the window loaded it, so a job only in
+//! an archive needs no read here.
 //!
 //! The journal is read on a thread of its own, never on the UI thread:
 //! when the window opens and whenever the session's cut log changes (a
-//! send, a rating, a Remove) while it is open. The table says
+//! send, a rating, a Remove, a pin or a note) while it is open. The table says
 //! [`LOADING`] until the first read is in, or [`FAILED_READ`] when the
 //! read failed; a read that ends after a newer one started is dropped.
 //! Row pictures are decoded small, a few a frame, and only those of rows
@@ -184,6 +191,69 @@ pub const OLD_NOT_RATED: &str = "FlatCraft 0.1.0 did not write down how this job
 pub const NEW_MATERIAL_VALUES: &str =
     "Steps with a new material start from that material's own values.";
 
+/// The toggle that lists only the recipes, and its card.
+pub const RECIPES: &str = "Recipes";
+pub const RECIPES_CARD: &str = "Shows only your recipes: the jobs you kept to make again. Recipes always sit at the top of the list.";
+/// The detail's Recipe section: its title, the name field and the
+/// buttons with their cards.
+pub const RECIPE: &str = "Recipe";
+pub const RECIPE_NAME: &str = "Recipe name";
+pub const RECIPE_NAME_CARD: &str =
+    "The name the recipe shows in the journal and on Home. It starts as the document's name.";
+pub const KEEP: &str = "Keep as a recipe";
+pub const KEEP_CARD: &str = "Pins this job as a recipe, so it sits at the top of the journal and on Home under Make it again. One click there opens the file and puts these settings back.";
+pub const RENAME: &str = "Rename";
+pub const RENAME_CARD: &str = "Gives the recipe the name in the field.";
+/// Why Rename is dimmed: the field holds the recipe's name already.
+pub const SAME_NAME_WHY: &str = "Type a new name first.";
+pub const UNPIN: &str = "Stop keeping it";
+pub const UNPIN_CARD: &str =
+    "Takes the pin off. The job stays in the journal, only the recipe goes.";
+/// Why Keep and Rename are dimmed: the field is empty.
+pub const NO_NAME_WHY: &str = "Type a name first.";
+/// The detail's Notes section: its title (and the card of each note),
+/// the Remove of a note, the new note's field and Add.
+pub const NOTES: &str = "Notes";
+pub const NOTES_CARD: &str =
+    "Your notes on this job, and the ones an agent added when you told it something. Newest last.";
+pub const REMOVE_NOTE: &str = "Remove";
+pub const REMOVE_NOTE_CARD: &str =
+    "Deletes this note. You can remove an agent's notes too; agents can never remove one.";
+pub const NEW_NOTE: &str = "New note";
+pub const NEW_NOTE_CARD: &str =
+    "A few words to keep with this job: the roll, the room, what to change next time.";
+pub const ADD_NOTE: &str = "Add a note";
+pub const ADD_NOTE_CARD: &str =
+    "Keeps your words with this job in the journal. Agents can add notes too, when you tell them.";
+/// Why Add a note is dimmed: the field is empty.
+pub const NO_WORDS_WHY: &str = "Write a few words first.";
+
+/// The caption under a recipe's name in its row: "Recipe of Fox".
+pub fn recipe_of(document: &str) -> String {
+    format!("Recipe of {document}")
+}
+
+/// The accessible name of the Remove of the note `i` (1-based): "Remove
+/// note 2".
+pub fn remove_note_name(i: usize) -> String {
+    format!("Remove note {i}")
+}
+
+/// The line of a note: "Fri 18 Dec 2026, 13:05 (you): the vinyl lifted",
+/// in the local time zone.
+pub fn note_line(n: &cutlog::JournalNote) -> String {
+    note_line_in(n, &jiff::tz::TimeZone::system())
+}
+
+/// [`note_line`] in the time zone `tz`.
+pub fn note_line_in(n: &cutlog::JournalNote, tz: &jiff::tz::TimeZone) -> String {
+    let by = match n.by {
+        cutlog::NoteBy::You => "you",
+        cutlog::NoteBy::Agent => "agent",
+    };
+    format!("{} ({by}): {}", sent_text(&n.at, tz), n.text)
+}
+
 /// The detail area's lines and sections.
 pub const SENT: &str = "Sent";
 pub const PLOTTER: &str = "Plotter";
@@ -352,6 +422,8 @@ struct Filters {
     sort: Sort,
     /// The Removed toggle: list the removed jobs in place of the others.
     removed: bool,
+    /// The Recipes toggle: list only the recipes.
+    recipes: bool,
 }
 
 /// The day a day field holds: `Ok(None)` when it is empty, `Err` when
@@ -391,8 +463,7 @@ impl Filters {
             rating: self.rating,
             kind: self.kind,
             developer,
-            // The window's Recipes toggle comes with the window's task.
-            recipes_only: false,
+            recipes_only: self.recipes,
         }
     }
 }
@@ -477,6 +548,18 @@ pub struct JournalWindow {
     /// Why Use these settings is dimmed (`None`: it is not), worked out
     /// for (entry id, document id, document revision).
     use_why: Option<(UseKey, Option<String>)>,
+    /// The detail's text fields.
+    edits: Edits,
+}
+
+/// The detail's text fields, for the picked entry they were filled for:
+/// the recipe name starts as the recipe's name (else the document's), the
+/// new note empty. A new pick fills them again; a new read does not.
+#[derive(Debug, Clone, Default)]
+struct Edits {
+    id: Option<String>,
+    recipe: String,
+    note: String,
 }
 
 /// What [`JournalWindow::use_why`] was worked out for.
@@ -511,6 +594,7 @@ impl Default for JournalWindow {
             detail: None,
             there: None,
             use_why: None,
+            edits: Edits::default(),
         }
     }
 }
@@ -850,6 +934,23 @@ enum Do {
     /// Put the settings of the loaded entry with this id on the open
     /// document.
     Use(String),
+    /// Keep the loaded entry `id` as a recipe named `name`, or rename it.
+    Pin {
+        id: String,
+        name: String,
+    },
+    /// Take the pin off the loaded entry with this id.
+    Unpin(String),
+    /// Add the note `text` to the loaded entry `id`.
+    AddNote {
+        id: String,
+        text: String,
+    },
+    /// Remove the note `note` of the loaded entry `id`.
+    RemoveNote {
+        id: String,
+        note: String,
+    },
 }
 
 /// A cell of `w` points in a row; its content starts [`GAP`] in.
@@ -979,8 +1080,8 @@ fn pick<T>(words: &[&str], values: Vec<T>) -> Vec<(T, String)> {
         .collect()
 }
 
-/// The tool row: search, When (and its days), Machine, Material, How it
-/// ended, Rating and Kind, the Removed toggle and Remove (or Put back),
+/// The tool row: search, the Recipes toggle, When (and its days),
+/// Machine, Material, How it ended, Rating and Kind, the Removed toggle and Remove (or Put back),
 /// then a line when some of the journal was skipped. It wraps in a small
 /// window. `picked` says whether a listed row is picked; returns whether
 /// Remove or Put back was clicked.
@@ -1002,6 +1103,11 @@ fn tool_row(
         );
         super::settings::set_name(ui, &r, SEARCH_NAME);
         card(&r, SEARCH_NAME, SEARCH_CARD, None, false);
+        let r = ui.add(egui::Button::selectable(f.recipes, RECIPES));
+        card(&r, RECIPES, RECIPES_CARD, None, false);
+        if r.clicked() {
+            f.recipes = !f.recipes;
+        }
         let when = pick(
             &WHEN_CHOICES,
             vec![
@@ -1106,7 +1212,9 @@ fn tool_row(
         card(&r, name, hint, (!picked).then_some(NOTHING_PICKED), false);
         act = r.clicked();
         if !skipped.is_empty() {
-            let r = ui.label(RichText::new(PARTLY_READ).color(t.text_dim));
+            // One piece: in a wrapped row it starts a line of its own
+            // rather than break across two.
+            let r = ui.add(egui::Label::new(RichText::new(PARTLY_READ).color(t.text_dim)).extend());
             let what = format!("{PARTLY_READ_LEAD}\n{}", skipped.join("\n"));
             card(&r, PARTLY_READ, &what, None, false);
         }
@@ -1133,8 +1241,11 @@ fn row_ui(
         cell(ui, WHEN_W, |ui| {
             text(ui, RichText::new(when_text(&e.date, tz)).color(t.text_dim));
         });
-        cell(ui, cols.doc, |ui| {
-            text(ui, RichText::new(&e.document).color(t.text).strong());
+        cell(ui, cols.doc, |ui| match &e.recipe {
+            Some(name) => recipe_cell(ui, t, name, &e.document),
+            None => {
+                text(ui, RichText::new(&e.document).color(t.text).strong());
+            }
         });
         if let Some(w) = cols.machine {
             cell(ui, w, |ui| {
@@ -1172,6 +1283,25 @@ fn row_ui(
             }
         });
     }
+}
+
+/// The Document cell of a recipe: its name, and under it "Recipe of
+/// {document}", the two lines centred in the row.
+fn recipe_cell(ui: &mut Ui, t: &Tokens, name: &str, document: &str) {
+    let lines =
+        metrics::line_height(ui, &metrics::body()) + metrics::line_height(ui, &metrics::caption());
+    let room = ((ui.available_height() - lines) / 2.0).max(0.0);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.add_space(room);
+        text(ui, RichText::new(name).color(t.text).strong());
+        text(
+            ui,
+            RichText::new(recipe_of(document))
+                .font(metrics::caption())
+                .color(t.text_dim),
+        );
+    });
 }
 
 /// A text button with its card, dimmed with `why`; returns whether it was
@@ -1381,9 +1511,128 @@ fn rating_ui(ui: &mut Ui, t: &Tokens, e: &CutEntry, removed: bool, out: &mut Vec
     }
 }
 
+/// A one-line text field named `name` with its card, dimmed with `why`,
+/// as wide as the detail area; at most `limit` characters.
+fn detail_field(
+    ui: &mut Ui,
+    value: &mut String,
+    name: &str,
+    hint: &str,
+    limit: usize,
+    why: Option<&str>,
+) {
+    let r = ui.add_enabled(
+        why.is_none(),
+        egui::TextEdit::singleline(value)
+            .hint_text(name)
+            .char_limit(limit)
+            .desired_width(ui.available_width()),
+    );
+    super::settings::set_name(ui, &r, name);
+    card(&r, name, hint, why, false);
+}
+
+/// The Recipe section of `e`: the name field, then Keep as a recipe, or
+/// Rename and Stop keeping it. All dimmed for a removed job.
+fn recipe_ui(ui: &mut Ui, e: &CutEntry, removed: bool, edits: &mut Edits, out: &mut Vec<Do>) {
+    let gone = removed.then_some(REMOVED_WHY);
+    detail_field(
+        ui,
+        &mut edits.recipe,
+        RECIPE_NAME,
+        RECIPE_NAME_CARD,
+        flatcraft_engine::session::MAX_RECIPE_NAME_CHARS,
+        gone,
+    );
+    let typed = edits.recipe.trim().to_string();
+    let no_name = typed.is_empty().then_some(NO_NAME_WHY);
+    ui.add_space(metrics::SPACE_4);
+    ui.horizontal_wrapped(|ui| match &e.recipe {
+        None => {
+            if button(ui, KEEP, KEEP_CARD, gone.or(no_name)) {
+                out.push(Do::Pin {
+                    id: e.id.clone(),
+                    name: typed.clone(),
+                });
+            }
+        }
+        Some(current) => {
+            let same = (typed == *current).then_some(SAME_NAME_WHY);
+            if button(ui, RENAME, RENAME_CARD, gone.or(no_name).or(same)) {
+                out.push(Do::Pin {
+                    id: e.id.clone(),
+                    name: typed.clone(),
+                });
+            }
+            if button(ui, UNPIN, UNPIN_CARD, gone) {
+                out.push(Do::Unpin(e.id.clone()));
+            }
+        }
+    });
+}
+
+/// The Notes section of `e`: one line per note, oldest first, each with
+/// its Remove; then the new note's field and Add a note. All dimmed for a
+/// removed job.
+fn notes_ui(
+    ui: &mut Ui,
+    t: &Tokens,
+    e: &CutEntry,
+    removed: bool,
+    tz: &jiff::tz::TimeZone,
+    edits: &mut Edits,
+    out: &mut Vec<Do>,
+) {
+    let gone = removed.then_some(REMOVED_WHY);
+    ui.add_space(metrics::SPACE_12);
+    let r = ui.label(
+        RichText::new(NOTES)
+            .font(metrics::section_title())
+            .color(t.text),
+    );
+    card(&r, NOTES, NOTES_CARD, None, false);
+    for (i, n) in e.notes.iter().enumerate() {
+        ui.horizontal_wrapped(|ui| {
+            let line = note_line_in(n, tz);
+            let r = ui.add(egui::Label::new(RichText::new(&line).color(t.text)).wrap());
+            card(&r, NOTES, NOTES_CARD, None, false);
+            let b = ui.add_enabled(gone.is_none(), egui::Button::new(REMOVE_NOTE).small());
+            super::settings::set_name(ui, &b, &remove_note_name(i + 1));
+            card(&b, REMOVE_NOTE, REMOVE_NOTE_CARD, gone, false);
+            if b.clicked() {
+                out.push(Do::RemoveNote {
+                    id: e.id.clone(),
+                    note: n.note.clone(),
+                });
+            }
+        });
+    }
+    ui.add_space(metrics::SPACE_4);
+    detail_field(
+        ui,
+        &mut edits.note,
+        NEW_NOTE,
+        NEW_NOTE_CARD,
+        flatcraft_engine::session::MAX_NOTE_CHARS,
+        gone,
+    );
+    ui.add_space(metrics::SPACE_4);
+    let empty = edits.note.trim().is_empty().then_some(NO_WORDS_WHY);
+    if button(ui, ADD_NOTE, ADD_NOTE_CARD, gone.or(empty)) {
+        out.push(Do::AddNote {
+            id: e.id.clone(),
+            text: edits.note.clone(),
+        });
+    }
+}
+
 /// The detail area: with one job picked, its file, how it was made, how
-/// it ended, its rating, and Use these settings. `home`: no document is
+/// it ended, its rating, its recipe and notes, and Use these settings. `home`: no document is
 /// open.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the detail's parts; the text fields are lent apart from the window's state"
+)]
 fn detail_ui(
     ui: &mut Ui,
     t: &Tokens,
@@ -1391,6 +1640,7 @@ fn detail_ui(
     home: bool,
     tz: &jiff::tz::TimeZone,
     names: &Names,
+    edits: &mut Edits,
     out: &mut Vec<Do>,
 ) {
     let dim = |ui: &mut Ui, s: &str| {
@@ -1491,6 +1741,9 @@ fn detail_ui(
             }
             section(ui, t, RATING);
             rating_ui(ui, t, e, removed, out);
+            section(ui, t, RECIPE);
+            recipe_ui(ui, e, removed, edits, out);
+            notes_ui(ui, t, e, removed, tz, edits, out);
             ui.add_space(metrics::SPACE_16);
             let why = if removed {
                 Some(REMOVED_WHY)
@@ -1681,7 +1934,9 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
                     .layout(Layout::top_down(Align::Min)),
                 |ui| {
                     ui.set_clip_rect(detail.intersect(ui.clip_rect()));
-                    detail_ui(ui, &t, st, home, tz, &names, &mut out);
+                    let mut edits = std::mem::take(&mut st.edits);
+                    detail_ui(ui, &t, st, home, tz, &names, &mut edits, &mut out);
+                    st.edits = edits;
                 },
             );
         });
@@ -1756,8 +2011,8 @@ impl FlatCraftApp {
     }
 
     /// What the detail area of the one picked job needs beyond the entry:
-    /// whether its file is there (looked at once per pick) and why Use
-    /// these settings is dimmed (worked out again when the pick or the
+    /// its text fields (filled once per pick), whether its file is there
+    /// (looked at once per pick) and why Use these settings is dimmed (worked out again when the pick or the
     /// open document changed).
     fn look_at_pick(&mut self) {
         let home = self.ui.workspace == super::Workspace::Home;
@@ -1765,11 +2020,19 @@ impl FlatCraftApp {
         let Some(id) = w.one_picked() else {
             w.there = None;
             w.use_why = None;
+            w.edits = Edits::default();
             return;
         };
         let Some(e) = w.loaded(&id).cloned() else {
             return;
         };
+        if w.edits.id.as_deref() != Some(id.as_str()) {
+            w.edits = Edits {
+                id: Some(id.clone()),
+                recipe: e.recipe.clone().unwrap_or_else(|| e.document.clone()),
+                note: String::new(),
+            };
+        }
         if w.there.as_ref().is_none_or(|(at, _)| *at != id) {
             let there = e.path.as_ref().is_some_and(|p| p.exists());
             w.there = Some((id.clone(), there));
@@ -1874,6 +2137,70 @@ impl FlatCraftApp {
         self.toast(toast);
     }
 
+    /// Keep as a recipe and Rename (`name`), Stop keeping it (`None`) for
+    /// the entry `id` as the journal loaded it, so a job only in an archive
+    /// works too without a read here. A refusal is an error toast; the
+    /// journal is read again when the cut log changed.
+    fn pin_loaded(&mut self, id: &str, name: Option<&str>) {
+        if self.ui.journal.is_removed(id) {
+            return;
+        }
+        let Some(e) = self.ui.journal.loaded(id).cloned() else {
+            return;
+        };
+        let done = {
+            let mut s = lock(&self.session);
+            match name {
+                Some(name) => s.pin_recipe(&e, name),
+                None => s.unpin_recipe(&e),
+            }
+        };
+        if let Err(why) = done {
+            self.toast(Toast::error(why));
+        }
+    }
+
+    /// Add a note: the person's words on the entry `id` as the journal
+    /// loaded it. Written, the field empties; refused, an error toast says
+    /// why and the words stay.
+    fn note_loaded(&mut self, id: &str, text: &str) {
+        if self.ui.journal.is_removed(id) {
+            return;
+        }
+        let Some(e) = self.ui.journal.loaded(id).cloned() else {
+            return;
+        };
+        let done = lock(&self.session).add_journal_note(
+            flatcraft_engine::session::NoteTarget::Entry(&e),
+            text,
+            cutlog::NoteBy::You,
+        );
+        match done {
+            Ok(_) => {
+                let edits = &mut self.ui.journal.edits;
+                if edits.id.as_deref() == Some(id) {
+                    edits.note.clear();
+                }
+            }
+            Err(why) => self.toast(Toast::error(why)),
+        }
+    }
+
+    /// Remove the note `note` of the entry `id` as the journal loaded it.
+    /// Only the person does this.
+    fn unnote_loaded(&mut self, id: &str, note: &str) {
+        if self.ui.journal.is_removed(id) {
+            return;
+        }
+        let Some(e) = self.ui.journal.loaded(id).cloned() else {
+            return;
+        };
+        let done = lock(&self.session).remove_journal_note(&e, note);
+        if let Err(why) = done {
+            self.toast(Toast::error(why));
+        }
+    }
+
     /// Reads the journal again when the session's cut log changed, takes
     /// a read that came in and lists its entries, while the window is
     /// open. Never call it while holding the session lock.
@@ -1932,6 +2259,10 @@ impl FlatCraftApp {
                 Do::OpenFile(file) => self.apply(ctx, vec![super::Action::Open(file)]),
                 Do::Rate(id) => self.rate_loaded(&id),
                 Do::Use(id) => self.use_settings(&id),
+                Do::Pin { id, name } => self.pin_loaded(&id, Some(&name)),
+                Do::Unpin(id) => self.pin_loaded(&id, None),
+                Do::AddNote { id, text } => self.note_loaded(&id, &text),
+                Do::RemoveNote { id, note } => self.unnote_loaded(&id, &note),
             }
             ctx.request_repaint();
         }

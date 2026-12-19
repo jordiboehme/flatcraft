@@ -782,6 +782,7 @@ fn field_card(h: &mut AppHarness, name: &str, card: &str) -> bool {
 
 /// Replaces what the text field `name` holds with `with`.
 fn retype(h: &mut AppHarness, name: &str, with: &str) {
+    reveal(h, Role::TextInput, name);
     node(h, Role::TextInput, name).click();
     h.run_plan();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -1103,6 +1104,11 @@ fn a_partly_read_journal_says_so() {
     let (_s, mut h, _log) =
         journal_of(&dir, jobs(), vec!["cut-log.jsonl line 3 is damaged".into()]);
     assert!(in_journal(&h, jn::PARTLY_READ));
+    eprintln!(
+        "DEBUG {:?} {:?}",
+        h.get_by_label(jn::PARTLY_READ).rect(),
+        app(&h).ui.journal.rect
+    );
     assert!(card_shows(&mut h, jn::PARTLY_READ, jn::PARTLY_READ_LEAD));
     assert!(
         h.query_all_by_label_contains("cut-log.jsonl line 3 is damaged")
@@ -1880,8 +1886,32 @@ fn in_detail(h: &AppHarness, label: &str) -> bool {
     !detail_nodes(h, label).is_empty()
 }
 
-/// The button `name` in the detail area.
-fn detail_button<'a>(h: &'a AppHarness, name: &'a str) -> egui_kittest::Node<'a> {
+/// Scrolls the detail area until the node `name` of `role` shows in it,
+/// when it sits below what shows.
+fn reveal(h: &mut AppHarness, role: Role, name: &str) {
+    let Some(rect) = app(h).ui.journal.detail else {
+        return;
+    };
+    if h.query_all_by_role_and_label(role, name)
+        .any(|n| rect.contains(n.rect().center()))
+    {
+        return;
+    }
+    let Some(n) = h
+        .query_all_by_role_and_label(role, name)
+        .find(|n| rect.x_range().contains(n.rect().center().x))
+    else {
+        return;
+    };
+    n.scroll_to_me();
+    h.run_plan();
+    h.run_plan();
+}
+
+/// The button `name` in the detail area, scrolled into view.
+fn detail_button<'a>(h: &'a mut AppHarness, name: &'a str) -> egui_kittest::Node<'a> {
+    reveal(h, Role::Button, name);
+    let h = &*h;
     let rect = app(h).ui.journal.detail.expect("the detail is drawn");
     h.query_all_by_role_and_label(Role::Button, name)
         .find(|n| rect.contains(n.rect().center()))
@@ -1907,7 +1937,7 @@ fn pick_only(h: &mut AppHarness, doc: &str) {
 }
 
 /// Whether the button `name` of the detail is dimmed.
-fn dimmed(h: &AppHarness, name: &str) -> bool {
+fn dimmed(h: &mut AppHarness, name: &str) -> bool {
     detail_button(h, name).accesskit_node().is_disabled()
 }
 
@@ -2174,9 +2204,9 @@ fn show_the_file_reveals_it() {
     let (_s, mut h) = window_with(&dir, move |a| a.with_revealer(r));
     open(&mut h);
     pick_only(&mut h, "Fox");
-    assert!(!dimmed(&h, jn::SHOW_FILE));
-    assert!(!dimmed(&h, jn::OPEN_FILE));
-    detail_button(&h, jn::SHOW_FILE).click();
+    assert!(!dimmed(&mut h, jn::SHOW_FILE));
+    assert!(!dimmed(&mut h, jn::OPEN_FILE));
+    detail_button(&mut h, jn::SHOW_FILE).click();
     h.run_plan();
     assert_eq!(*revealed.0.lock().unwrap(), vec![path]);
 }
@@ -2188,7 +2218,7 @@ fn show_and_open_are_dimmed_for_a_missing_file() {
     let (_s, mut h, _log) = journal_of(&dir, vec![filed("g", "Gone", Some(&path))], vec![]);
     pick_only(&mut h, "Gone");
     for name in [jn::SHOW_FILE, jn::OPEN_FILE] {
-        assert!(dimmed(&h, name), "{name}");
+        assert!(dimmed(&mut h, name), "{name}");
         assert!(detail_card(&mut h, name, jn::GONE), "{name}");
     }
 }
@@ -2199,7 +2229,7 @@ fn a_job_without_a_file_says_why() {
     let (_s, mut h, _log) = journal_of(&dir, vec![filed("n", "Untitled", None)], vec![]);
     pick_only(&mut h, "Untitled");
     for name in [jn::SHOW_FILE, jn::OPEN_FILE] {
-        assert!(dimmed(&h, name), "{name}");
+        assert!(dimmed(&mut h, name), "{name}");
         assert!(detail_card(&mut h, name, jn::NO_FILE), "{name}");
     }
 }
@@ -2238,7 +2268,7 @@ fn open_the_file_opens_it_as_a_document() {
     h.run_plan();
     open(&mut h);
     pick_only(&mut h, "Saved");
-    detail_button(&h, jn::OPEN_FILE).click();
+    detail_button(&mut h, jn::OPEN_FILE).click();
     h.run_plan();
     common::wait_for_source_check(&mut h);
     assert_eq!(
@@ -2306,9 +2336,9 @@ fn rate_opens_how_did_it_go_for_that_job() {
     open(&mut h);
     for (id, doc) in [("new", "Logged fox"), ("old", "Archived fox")] {
         pick_only(&mut h, doc);
-        assert!(!dimmed(&h, jw::RATE), "{doc}");
+        assert!(!dimmed(&mut h, jw::RATE), "{doc}");
         assert!(detail_card(&mut h, jw::RATE, jw::RATE_HINT));
-        detail_button(&h, jw::RATE).click();
+        detail_button(&mut h, jw::RATE).click();
         h.run_plan();
         let d = app(&h).ui.outcome.as_ref().expect("How did it go? opens");
         assert_eq!(d.entry, id);
@@ -2333,7 +2363,7 @@ fn rating_an_archived_job_saves_from_the_loaded_entry() {
     let (_s, mut h) = window(&dir);
     open(&mut h);
     pick_only(&mut h, "Archived fox");
-    detail_button(&h, jw::RATE).click();
+    detail_button(&mut h, jw::RATE).click();
     h.run_plan();
     assert_eq!(
         app(&h)
@@ -2380,8 +2410,8 @@ fn rating_an_archived_job_shows_the_rating_and_drops_rate() {
     let (_s, mut h) = window(&dir);
     open(&mut h);
     pick_only(&mut h, "Archived fox");
-    assert!(!dimmed(&h, jw::RATE));
-    detail_button(&h, jw::RATE).click();
+    assert!(!dimmed(&mut h, jw::RATE));
+    detail_button(&mut h, jw::RATE).click();
     h.run_plan();
     for label in [outcome::THROUGH_YES, outcome::BACKING_NO] {
         h.get_by_role_and_label(Role::RadioButton, label).click();
@@ -2423,7 +2453,7 @@ fn a_notice_does_not_cover_rate_over_the_journal() {
     app_mut(&mut h).toast(flatcraft::ui::toasts::Toast::error(NOTICE));
     open(&mut h);
     pick_only(&mut h, "Fox");
-    detail_button(&h, jw::RATE).click();
+    detail_button(&mut h, jw::RATE).click();
     for _ in 0..4 {
         h.step();
     }
@@ -2456,10 +2486,10 @@ fn a_job_from_0_1_0_cannot_be_rated_but_can_be_used() {
     pick_only(&mut h, "Old fox");
     assert!(in_detail(&h, jw::DONE), "it shows Done");
     assert!(!in_detail(&h, jw::NO_END));
-    assert!(dimmed(&h, jw::RATE), "Rate... stays, dimmed");
+    assert!(dimmed(&mut h, jw::RATE), "Rate... stays, dimmed");
     assert!(detail_card(&mut h, jw::RATE, jn::OLD_NOT_RATED));
     assert!(!detail_card(&mut h, jw::RATE, cutlog::NOT_DONE_NOT_RATED));
-    assert!(!dimmed(&h, jn::USE), "Use these settings still works");
+    assert!(!dimmed(&mut h, jn::USE), "Use these settings still works");
 }
 
 #[test]
@@ -2477,7 +2507,7 @@ fn a_removed_job_cannot_be_rated_or_used() {
     press(&mut h, jn::REMOVED);
     pick_only(&mut h, "Gone fox");
     for name in [jw::RATE, jn::USE] {
-        assert!(dimmed(&h, name), "{name}");
+        assert!(dimmed(&mut h, name), "{name}");
         assert!(detail_card(&mut h, name, jn::REMOVED_WHY), "{name}");
     }
 }
@@ -2643,10 +2673,10 @@ fn use_these_settings_is_one_undo_step() {
     );
     let mut h = use_window(&dir, &s, vec![e]);
     pick_only(&mut h, "Two steps");
-    assert!(!dimmed(&h, jn::USE));
+    assert!(!dimmed(&mut h, jn::USE));
     assert!(detail_card(&mut h, jn::USE, jn::USE_CARD));
     let undo = common::undo_len(&s);
-    detail_button(&h, jn::USE).click();
+    detail_button(&mut h, jn::USE).click();
     h.run_plan();
     assert_eq!(common::undo_len(&s), undo + 1, "one undo step");
     let one = step_row(&s, 1);
@@ -2682,7 +2712,7 @@ fn use_these_settings_names_what_it_left_out() {
     let e = two_step_job(two, ("glitter-vinyl-gone", "Glitter vinyl"));
     let mut h = use_window(&dir, &s, vec![e]);
     pick_only(&mut h, "Two steps");
-    detail_button(&h, jn::USE).click();
+    detail_button(&mut h, jn::USE).click();
     h.run_plan();
     let toast = app(&h).ui.toasts.last().unwrap();
     assert_eq!(toast.text, "Used the settings of Two steps.");
@@ -2713,7 +2743,7 @@ fn a_new_material_with_a_value_left_out_says_where_values_come_from() {
     e.steps[1].force = 99;
     let mut h = use_window(&dir, &s, vec![e]);
     pick_only(&mut h, "Two steps");
-    detail_button(&h, jn::USE).click();
+    detail_button(&mut h, jn::USE).click();
     h.run_plan();
     let toast = app(&h).ui.toasts.last().unwrap();
     let detail = toast.detail.clone().unwrap();
@@ -2743,7 +2773,7 @@ fn a_new_material_with_a_value_left_out_says_where_values_come_from() {
     e.steps[1].force = 99;
     let mut h = use_window(&dir, &s, vec![e]);
     pick_only(&mut h, "Two steps");
-    detail_button(&h, jn::USE).click();
+    detail_button(&mut h, jn::USE).click();
     h.run_plan();
     let detail = app(&h).ui.toasts.last().unwrap().detail.clone().unwrap();
     assert!(!detail.contains(jn::NEW_MATERIAL_VALUES), "{detail}");
@@ -2755,7 +2785,7 @@ fn use_these_settings_is_dimmed_without_a_document() {
     let (_s, mut h, _log) = journal_of(&dir, vec![filed("f", "Fox", None)], vec![]);
     assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Home);
     pick_only(&mut h, "Fox");
-    assert!(dimmed(&h, jn::USE));
+    assert!(dimmed(&mut h, jn::USE));
     assert!(detail_card(&mut h, jn::USE, jn::NO_DOC));
 }
 
@@ -2767,7 +2797,7 @@ fn use_these_settings_is_dimmed_when_the_steps_differ() {
     let e = two_step_job(2, (PAPER, "Copy paper"));
     let mut h = use_window(&dir, &s, vec![e]);
     pick_only(&mut h, "Two steps");
-    assert!(dimmed(&h, jn::USE));
+    assert!(dimmed(&mut h, jn::USE));
     assert!(detail_card(
         &mut h,
         jn::USE,
@@ -2789,7 +2819,7 @@ fn use_these_settings_is_dimmed_when_the_steps_differ() {
         serde_json::json!({ "ids": [sq], "step": two }),
     );
     h.run_plan();
-    assert!(!dimmed(&h, jn::USE));
+    assert!(!dimmed(&mut h, jn::USE));
 }
 
 #[test]
@@ -2806,12 +2836,13 @@ fn the_detail_buttons_take_tab() {
     h.run_plan();
     let names = [jn::SHOW_FILE, jn::OPEN_FILE, jw::RATE, jn::USE];
     let mut seen = std::collections::HashSet::new();
-    for _ in 0..40 {
+    for _ in 0..60 {
         let rect = app(&h).ui.journal.detail.unwrap();
         for n in names {
-            if h.query_all_by_role_and_label(Role::Button, n)
-                .any(|x| rect.contains(x.rect().center()) && x.accesskit_node().is_focused())
-            {
+            // The detail scrolls: a button may sit below what shows.
+            if h.query_all_by_role_and_label(Role::Button, n).any(|x| {
+                rect.x_range().contains(x.rect().center().x) && x.accesskit_node().is_focused()
+            }) {
                 seen.insert(n);
             }
         }
@@ -2869,4 +2900,550 @@ fn a_new_blade_on_an_archived_ladder_marks_its_machine() {
         .get(&machine)
         .and_then(|m| m.new_blade_at.clone());
     assert!(marked.is_some(), "the archived job's machine got its mark");
+}
+
+// ---------------------------------------------------------------- recipes and notes (Part 10 Task 9)
+
+#[test]
+fn the_recipe_and_note_texts_are_as_written() {
+    use flatcraft_engine::cutlog::{JournalNote, NoteBy};
+    let texts = [
+        (jn::RECIPES, "Recipes"),
+        (
+            jn::RECIPES_CARD,
+            "Shows only your recipes: the jobs you kept to make again. Recipes always sit at the top of the list.",
+        ),
+        (jn::RECIPE, "Recipe"),
+        (jn::RECIPE_NAME, "Recipe name"),
+        (
+            jn::RECIPE_NAME_CARD,
+            "The name the recipe shows in the journal and on Home. It starts as the document's name.",
+        ),
+        (jn::KEEP, "Keep as a recipe"),
+        (
+            jn::KEEP_CARD,
+            "Pins this job as a recipe, so it sits at the top of the journal and on Home under Make it again. One click there opens the file and puts these settings back.",
+        ),
+        (jn::RENAME, "Rename"),
+        (jn::RENAME_CARD, "Gives the recipe the name in the field."),
+        (jn::SAME_NAME_WHY, "Type a new name first."),
+        (jn::UNPIN, "Stop keeping it"),
+        (
+            jn::UNPIN_CARD,
+            "Takes the pin off. The job stays in the journal, only the recipe goes.",
+        ),
+        (jn::NO_NAME_WHY, "Type a name first."),
+        (jn::NOTES, "Notes"),
+        (
+            jn::NOTES_CARD,
+            "Your notes on this job, and the ones an agent added when you told it something. Newest last.",
+        ),
+        (jn::REMOVE_NOTE, "Remove"),
+        (
+            jn::REMOVE_NOTE_CARD,
+            "Deletes this note. You can remove an agent's notes too; agents can never remove one.",
+        ),
+        (jn::NEW_NOTE, "New note"),
+        (
+            jn::NEW_NOTE_CARD,
+            "A few words to keep with this job: the roll, the room, what to change next time.",
+        ),
+        (jn::ADD_NOTE, "Add a note"),
+        (
+            jn::ADD_NOTE_CARD,
+            "Keeps your words with this job in the journal. Agents can add notes too, when you tell them.",
+        ),
+        (jn::NO_WORDS_WHY, "Write a few words first."),
+    ];
+    for (text, want) in texts {
+        assert_eq!(text, want);
+        assert!(!text.contains('\u{2014}'), "{text}");
+    }
+    assert_eq!(jn::recipe_of("Fox"), "Recipe of Fox");
+    assert_eq!(jn::remove_note_name(2), "Remove note 2");
+    let utc = jiff::tz::TimeZone::UTC;
+    let note = |by| JournalNote {
+        note: "n-1".into(),
+        at: "2026-12-18T13:05:00Z".into(),
+        by,
+        text: "the vinyl lifted".into(),
+    };
+    assert_eq!(
+        jn::note_line_in(&note(NoteBy::You), &utc),
+        "Fri 18 Dec 2026, 13:05 (you): the vinyl lifted"
+    );
+    assert_eq!(
+        jn::note_line_in(&note(NoteBy::Agent), &utc),
+        "Fri 18 Dec 2026, 13:05 (agent): the vinyl lifted"
+    );
+    assert_eq!(
+        jn::note_line(&note(NoteBy::You)),
+        jn::note_line_in(&note(NoteBy::You), &jiff::tz::TimeZone::system())
+    );
+}
+
+/// Two jobs in the real cut log: Fox (older) and Owl (newer). The
+/// journal is open on them.
+fn fox_and_owl(dir: &tempfile::TempDir) -> (SharedSession, AppHarness) {
+    log(dir, &filed("f", "Fox", None));
+    let mut owl = filed("o", "Owl", None);
+    owl.date = "2026-12-12T10:00:00Z".into();
+    log(dir, &owl);
+    let (s, mut h) = window(dir);
+    open(&mut h);
+    assert_eq!(rows(&h), ["o", "f"]);
+    (s, h)
+}
+
+/// The detail field `name`'s text.
+fn detail_field(h: &mut AppHarness, name: &str) -> String {
+    reveal(h, Role::TextInput, name);
+    node(h, Role::TextInput, name)
+        .accesskit_node()
+        .value()
+        .unwrap_or_default()
+}
+
+/// Steps frames until the journal's loaded copy of `id` passes `done`.
+fn until_loaded(h: &mut AppHarness, id: &str, what: &str, done: impl Fn(&CutEntry) -> bool) {
+    let id = id.to_string();
+    step_until(h, what, |h| {
+        app(h).ui.journal.loaded(&id).is_some_and(&done)
+    });
+    h.run_plan();
+}
+
+#[test]
+fn keep_as_a_recipe_pins_the_job_with_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = fox_and_owl(&dir);
+    pick_only(&mut h, "Fox");
+    assert_eq!(detail_field(&mut h, jn::RECIPE_NAME), "Fox");
+    assert!(!dimmed(&mut h, jn::KEEP));
+    assert!(detail_button_missing(&h, jn::RENAME));
+    assert!(detail_button_missing(&h, jn::UNPIN));
+    detail_button(&mut h, jn::KEEP).click();
+    h.run_plan();
+    until_loaded(&mut h, "f", "the pin is read again", |e| {
+        e.recipe.as_deref() == Some("Fox")
+    });
+    assert_eq!(
+        cutlog::read_all(dir.path())
+            .get("f")
+            .and_then(|e| e.recipe.clone()),
+        Some("Fox".into())
+    );
+    assert_eq!(rows(&h), ["f", "o"], "the recipe sits at the top");
+    assert!(in_journal(&h, &jn::recipe_of("Fox")), "the row says so");
+    // Now it can be renamed or unpinned, not kept again.
+    assert!(detail_button_missing(&h, jn::KEEP));
+    detail_button(&mut h, jn::RENAME);
+    detail_button(&mut h, jn::UNPIN);
+}
+
+#[test]
+fn a_recipe_row_shows_its_name_over_the_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fox = filed("f", "Fox", None);
+    fox.recipe = Some("Fox stickers".into());
+    let mut jobs = jobs();
+    jobs.push(fox);
+    let (_s, h, _log) = journal_of(&dir, jobs, vec![]);
+    assert_eq!(rows(&h)[0], "f");
+    let name = node(&h, Role::Label, "Fox stickers").rect();
+    let caption = node(&h, Role::Label, &jn::recipe_of("Fox")).rect();
+    assert!(name.bottom() <= caption.top() + 0.5, "{name:?} {caption:?}");
+    // Both lines sit inside the row, and the rows stay one height apart.
+    let row = h.query_all_by_role(Role::Row).next().expect("a row").rect();
+    assert!(row.contains_rect(name.union(caption)), "{row:?}");
+    let tops: Vec<f32> = h
+        .query_all_by_role(Role::Row)
+        .map(|n| n.rect().top())
+        .collect();
+    for w in tops.windows(2) {
+        assert!((w[1] - w[0] - jw::ROW_H).abs() < 0.01, "{tops:?}");
+    }
+}
+
+/// Whether the detail has no button `name`, also out of view.
+fn detail_button_missing(h: &AppHarness, name: &str) -> bool {
+    let rect = app(h).ui.journal.detail.expect("the detail is drawn");
+    !h.query_all_by_role_and_label(Role::Button, name)
+        .any(|n| rect.x_range().contains(n.rect().center().x))
+}
+
+#[test]
+fn rename_and_stop_keeping_a_recipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = fox_and_owl(&dir);
+    pick_only(&mut h, "Fox");
+    detail_button(&mut h, jn::KEEP).click();
+    h.run_plan();
+    until_loaded(&mut h, "f", "pinned", |e| e.recipe.is_some());
+    // The same name: nothing to rename.
+    assert!(dimmed(&mut h, jn::RENAME));
+    assert!(detail_card(&mut h, jn::RENAME, jn::SAME_NAME_WHY));
+    retype(&mut h, jn::RECIPE_NAME, "Fox again");
+    assert!(!dimmed(&mut h, jn::RENAME));
+    detail_button(&mut h, jn::RENAME).click();
+    h.run_plan();
+    until_loaded(&mut h, "f", "renamed", |e| {
+        e.recipe.as_deref() == Some("Fox again")
+    });
+    assert!(in_journal(&h, "Fox again"), "the row shows the new name");
+    assert_eq!(detail_field(&mut h, jn::RECIPE_NAME), "Fox again");
+    detail_button(&mut h, jn::UNPIN).click();
+    h.run_plan();
+    until_loaded(&mut h, "f", "unpinned", |e| e.recipe.is_none());
+    assert_eq!(
+        cutlog::read_all(dir.path())
+            .get("f")
+            .and_then(|e| e.recipe.clone()),
+        None
+    );
+    assert_eq!(rows(&h), ["o", "f"], "back in its place");
+    detail_button(&mut h, jn::KEEP);
+    assert!(app(&h).ui.toasts.iter().all(|t| !t.text.contains("not")));
+}
+
+#[test]
+fn keep_is_dimmed_without_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = fox_and_owl(&dir);
+    pick_only(&mut h, "Fox");
+    for empty in ["", "   "] {
+        retype(&mut h, jn::RECIPE_NAME, empty);
+        assert!(dimmed(&mut h, jn::KEEP), "{empty:?}");
+        assert!(detail_card(&mut h, jn::KEEP, jn::NO_NAME_WHY), "{empty:?}");
+        detail_button(&mut h, jn::KEEP).click();
+        h.run_plan();
+    }
+    assert!(app(&h).ui.journal.loaded("f").unwrap().recipe.is_none());
+    // Pinned, an empty field dims Rename the same way.
+    retype(&mut h, jn::RECIPE_NAME, "Fox");
+    detail_button(&mut h, jn::KEEP).click();
+    h.run_plan();
+    until_loaded(&mut h, "f", "pinned", |e| e.recipe.is_some());
+    retype(&mut h, jn::RECIPE_NAME, "");
+    assert!(dimmed(&mut h, jn::RENAME));
+    assert!(detail_card(&mut h, jn::RENAME, jn::NO_NAME_WHY));
+    assert!(!dimmed(&mut h, jn::UNPIN), "unpinning needs no name");
+}
+
+#[test]
+fn the_name_field_starts_from_the_pick() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = fox_and_owl(&dir);
+    pick_only(&mut h, "Fox");
+    retype(&mut h, jn::RECIPE_NAME, "Half typed");
+    retype(&mut h, jn::NEW_NOTE, "half a note");
+    pick_only(&mut h, "Owl");
+    assert_eq!(detail_field(&mut h, jn::RECIPE_NAME), "Owl");
+    assert_eq!(detail_field(&mut h, jn::NEW_NOTE), "");
+    pick_only(&mut h, "Fox");
+    assert_eq!(detail_field(&mut h, jn::RECIPE_NAME), "Fox");
+}
+
+#[test]
+fn the_recipes_toggle_shows_only_recipes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut jobs = jobs();
+    jobs[2].recipe = Some("Owl cards".into());
+    jobs[0].recipe = Some("Fox stickers".into());
+    let (_s, mut h, _log) = journal_of(&dir, jobs, vec![]);
+    assert_eq!(rows(&h).len(), 5);
+    assert_eq!(&rows(&h)[..2], ["fox", "owl"], "recipes first");
+    press(&mut h, jn::RECIPES);
+    assert_eq!(rows(&h), ["fox", "owl"]);
+    assert!(
+        node(&h, Role::Button, jn::RECIPES)
+            .accesskit_node()
+            .is_selected()
+            .unwrap_or(false)
+            || node(&h, Role::Button, jn::RECIPES)
+                .accesskit_node()
+                .toggled()
+                .is_some(),
+        "the toggle shows it is on"
+    );
+    // The search still narrows them.
+    retype(&mut h, jn::SEARCH_NAME, "owl");
+    assert_eq!(rows(&h), ["owl"]);
+    retype(&mut h, jn::SEARCH_NAME, "");
+    press(&mut h, jn::RECIPES);
+    assert_eq!(rows(&h).len(), 5);
+    // Right after the search field.
+    let search = node(&h, Role::TextInput, jn::SEARCH_NAME).rect();
+    let toggle = node(&h, Role::Button, jn::RECIPES).rect();
+    let when = node(&h, Role::ComboBox, jn::FILTER_WHEN).rect();
+    assert!(search.right() <= toggle.left() && toggle.right() <= when.left());
+}
+
+/// The detail's labels that contain `text`.
+fn detail_lines(h: &AppHarness, text: &str) -> Vec<String> {
+    let Some(rect) = app(h).ui.journal.detail else {
+        return Vec::new();
+    };
+    h.query_all_by_label_contains(text)
+        .filter(|n| n.accesskit_node().role() == Role::Label && rect.contains(n.rect().center()))
+        // A label keeps its text in its value.
+        .filter_map(|n| n.accesskit_node().value())
+        .collect()
+}
+
+#[test]
+fn add_a_note_and_remove_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = fox_and_owl(&dir);
+    pick_only(&mut h, "Fox");
+    retype(&mut h, jn::NEW_NOTE, "the vinyl lifted");
+    detail_button(&mut h, jn::ADD_NOTE).click();
+    h.run_plan();
+    until_loaded(&mut h, "f", "the note is read again", |e| {
+        e.notes.len() == 1
+    });
+    reveal(&mut h, Role::Button, &jn::remove_note_name(1));
+    let lines = detail_lines(&h, "the vinyl lifted");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].ends_with("(you): the vinyl lifted"), "{lines:?}");
+    let at = &app(&h).ui.journal.loaded("f").unwrap().notes[0].at;
+    assert_eq!(
+        lines[0],
+        jn::note_line_in(
+            &app(&h).ui.journal.loaded("f").unwrap().notes[0],
+            &jiff::tz::TimeZone::system()
+        ),
+        "{at}"
+    );
+    assert_eq!(detail_field(&mut h, jn::NEW_NOTE), "", "the field empties");
+    assert_eq!(
+        cutlog::read_all(dir.path()).get("f").unwrap().notes[0].by,
+        cutlog::NoteBy::You
+    );
+    detail_button(&mut h, &jn::remove_note_name(1)).click();
+    h.run_plan();
+    until_loaded(&mut h, "f", "the note is gone", |e| e.notes.is_empty());
+    assert!(detail_lines(&h, "the vinyl lifted").is_empty());
+    assert!(
+        cutlog::read_all(dir.path())
+            .get("f")
+            .unwrap()
+            .notes
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_agents_note_shows_and_the_person_can_remove_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = fox_and_owl(&dir);
+    s.lock()
+        .unwrap()
+        .execute(
+            "journal.note",
+            serde_json::json!({ "entry_id": "f", "text": "the roll was curly" }),
+            flatcraft_engine::session::Origin::Agent,
+        )
+        .unwrap();
+    pick_only(&mut h, "Fox");
+    until_loaded(&mut h, "f", "the agent's note is read", |e| {
+        e.notes.len() == 1
+    });
+    reveal(&mut h, Role::Button, &jn::remove_note_name(1));
+    let lines = detail_lines(&h, "the roll was curly");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].ends_with("(agent): the roll was curly"),
+        "{lines:?}"
+    );
+    assert!(detail_card(
+        &mut h,
+        &jn::remove_note_name(1),
+        jn::REMOVE_NOTE_CARD
+    ));
+    detail_button(&mut h, &jn::remove_note_name(1)).click();
+    h.run_plan();
+    until_loaded(&mut h, "f", "the note is gone", |e| e.notes.is_empty());
+}
+
+#[test]
+fn add_a_note_is_dimmed_while_the_field_is_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = fox_and_owl(&dir);
+    pick_only(&mut h, "Fox");
+    assert!(dimmed(&mut h, jn::ADD_NOTE));
+    assert!(detail_card(&mut h, jn::ADD_NOTE, jn::NO_WORDS_WHY));
+    retype(&mut h, jn::NEW_NOTE, "   ");
+    assert!(dimmed(&mut h, jn::ADD_NOTE));
+    detail_button(&mut h, jn::ADD_NOTE).click();
+    h.run_plan();
+    for _ in 0..5 {
+        h.step();
+    }
+    assert!(app(&h).ui.journal.loaded("f").unwrap().notes.is_empty());
+    retype(&mut h, jn::NEW_NOTE, "ok");
+    assert!(!dimmed(&mut h, jn::ADD_NOTE));
+}
+
+#[test]
+fn an_archived_job_takes_a_recipe_and_a_note() {
+    let dir = tempfile::tempdir().unwrap();
+    archived_job(&dir);
+    let (_s, mut h) = window(&dir);
+    open(&mut h);
+    pick_only(&mut h, "Archived fox");
+    detail_button(&mut h, jn::KEEP).click();
+    h.run_plan();
+    until_loaded(&mut h, "old", "pinned", |e| {
+        e.recipe.as_deref() == Some("Archived fox")
+    });
+    retype(&mut h, jn::NEW_NOTE, "found it again");
+    detail_button(&mut h, jn::ADD_NOTE).click();
+    h.run_plan();
+    until_loaded(&mut h, "old", "noted", |e| e.notes.len() == 1);
+    let read = cutlog::read_all(dir.path());
+    let e = read.get("old").unwrap();
+    assert_eq!(e.recipe.as_deref(), Some("Archived fox"));
+    assert_eq!(e.notes[0].text, "found it again");
+    assert!(
+        app(&h)
+            .ui
+            .toasts
+            .iter()
+            .all(|t| !t.text.contains("not in the journal")),
+        "{:?}",
+        app(&h).ui.toasts
+    );
+}
+
+#[test]
+fn a_removed_job_dims_the_recipe_and_note_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = window(&dir);
+    let mut gone = filed("r", "Gone fox", None);
+    gone.notes = vec![cutlog::JournalNote {
+        note: "n-1".into(),
+        at: "2026-12-18T13:05:00Z".into(),
+        by: cutlog::NoteBy::You,
+        text: "kept for later".into(),
+    }];
+    let log_ = Arc::new(Mutex::new(CutLog {
+        entries: vec![filed("k", "Kept", None)],
+        removed_entries: vec![gone],
+        ..CutLog::default()
+    }));
+    shared_reader(&mut h, &log_);
+    open(&mut h);
+    press(&mut h, jn::REMOVED);
+    pick_only(&mut h, "Gone fox");
+    for name in [jn::KEEP, jn::ADD_NOTE, &jn::remove_note_name(1)] {
+        assert!(dimmed(&mut h, name), "{name}");
+        assert!(detail_card(&mut h, name, jn::REMOVED_WHY), "{name}");
+    }
+    for field in [jn::RECIPE_NAME, jn::NEW_NOTE] {
+        assert!(
+            node(&h, Role::TextInput, field)
+                .accesskit_node()
+                .is_disabled(),
+            "{field}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pin_or_note_that_cannot_be_written_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = fox_and_owl(&dir);
+    pick_only(&mut h, "Fox");
+    read_only(&dir, true);
+    detail_button(&mut h, jn::KEEP).click();
+    h.run_plan();
+    let pin = last_toast(&h);
+    retype(&mut h, jn::NEW_NOTE, "lost words");
+    detail_button(&mut h, jn::ADD_NOTE).click();
+    h.run_plan();
+    let note = last_toast(&h);
+    read_only(&dir, false);
+    for text in [&pin, &note] {
+        assert!(text.contains("could not be written"), "{text}");
+    }
+    assert_eq!(
+        detail_field(&mut h, jn::NEW_NOTE),
+        "lost words",
+        "the words stay for another try"
+    );
+    let read = cutlog::read_all(dir.path());
+    assert!(read.get("f").unwrap().recipe.is_none());
+    assert!(read.get("f").unwrap().notes.is_empty());
+}
+
+#[test]
+fn every_new_control_has_a_card_and_takes_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = fox_and_owl(&dir);
+    pick_only(&mut h, "Fox");
+    detail_button(&mut h, jn::KEEP).click();
+    h.run_plan();
+    until_loaded(&mut h, "f", "pinned", |e| e.recipe.is_some());
+    retype(&mut h, jn::NEW_NOTE, "one");
+    detail_button(&mut h, jn::ADD_NOTE).click();
+    h.run_plan();
+    until_loaded(&mut h, "f", "noted", |e| e.notes.len() == 1);
+    retype(&mut h, jn::RECIPE_NAME, "Fox again");
+    retype(&mut h, jn::NEW_NOTE, "two");
+    let remove = jn::remove_note_name(1);
+    let controls: [(Role, &str, &str); 7] = [
+        (Role::Button, jn::RECIPES, jn::RECIPES_CARD),
+        (Role::TextInput, jn::RECIPE_NAME, jn::RECIPE_NAME_CARD),
+        (Role::Button, jn::RENAME, jn::RENAME_CARD),
+        (Role::Button, jn::UNPIN, jn::UNPIN_CARD),
+        (Role::Button, &remove, jn::REMOVE_NOTE_CARD),
+        (Role::TextInput, jn::NEW_NOTE, jn::NEW_NOTE_CARD),
+        (Role::Button, jn::ADD_NOTE, jn::ADD_NOTE_CARD),
+    ];
+    for (role, name, card) in controls {
+        reveal(&mut h, role, name);
+        node(&h, role, name).hover();
+        h.run_plan();
+        h.run_plan();
+        assert!(
+            h.query_all_by_label_contains(card).next().is_some(),
+            "{name}: its card"
+        );
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.run_plan();
+    }
+    // The Notes heading and each note line have the Notes card.
+    assert!(card_shows(&mut h, jn::NOTES, jn::NOTES_CARD));
+    h.hover_at(egui::pos2(1.0, 1.0));
+    node(&h, Role::TextInput, jn::SEARCH_NAME).click();
+    h.run_plan();
+    let mut reached = std::collections::HashSet::new();
+    for _ in 0..60 {
+        for (role, name, _) in controls {
+            if node(&h, role, name).accesskit_node().is_focused() {
+                reached.insert(name.to_string());
+            }
+        }
+        h.key_press(egui::Key::Tab);
+        h.run_plan();
+    }
+    for (_, name, _) in controls {
+        assert!(reached.contains(name), "Tab never reaches {name}");
+    }
+    // Keep, on a job that is no recipe, takes Tab too.
+    pick_only(&mut h, "Owl");
+    node(&h, Role::TextInput, jn::RECIPE_NAME).click();
+    h.run_plan();
+    let mut kept = false;
+    for _ in 0..4 {
+        h.key_press(egui::Key::Tab);
+        h.run_plan();
+        kept |= detail_button(&mut h, jn::KEEP)
+            .accesskit_node()
+            .is_focused();
+    }
+    assert!(kept, "Tab reaches Keep");
+    assert!(detail_card(&mut h, jn::KEEP, jn::KEEP_CARD));
 }
