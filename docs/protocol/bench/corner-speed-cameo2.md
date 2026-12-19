@@ -51,50 +51,54 @@ prints the total time from the first write to the final `0`. Write that number i
 
 ## Layout on the mat
 
-All jobs use the 12 x 12 inch mat. All positions are mm from the physical top-left corner of the
-mat (device `0,0`), not from the printed grid. x runs across the carriage, y down the mat. Every
-point lies between 10 and 290 mm.
+All positions are mm from the physical top-left corner of the 12 x 12 inch mat (device `0,0`), not
+from the printed grid. x runs across the carriage, y down the mat. Paper and vinyl both go at the
+top left of the mat, at 0,0.
 
-- Sheet 1 holds T1 to T8. No two jobs of sheet 1 share any area, so you can run them all on one
-  sheet of paper. T5 needs vinyl or cardstock: run it on its own sheet in the same place.
-- Sheet 2 holds the two large circles.
-- Sheet 3 holds the follow-up jobs of 2026-12-19: `t5-c-fc0` and `t5-c-one` on vinyl, `t6-dense`
-  and `t6-dense-s3` on paper.
-- `tests/bench_jobs.rs` checks that no two jobs of one sheet overlap.
+- **A4 paper sheet 1** (portrait, 210 x 297 mm): T1, T3, T4, T6 and `t6-dense`. All its jobs lie
+  inside x 10 to 200 and y 10 to 287 mm, and no two of them overlap. So one A4 sheet holds them all.
+- **A4 paper sheet 2**: the two large circles, `circle-passes` at the top and `circle-quarters`
+  below it.
+- **Vinyl piece 1** (about 12 x 16 cm): T5, `t5-c-fc0`, `t5-c-one` and T8. All its jobs lie inside
+  x 10 to 110 and y 10 to 150 mm, and no two of them overlap.
+- `tests/bench_jobs.rs` checks both: every job lies on its paper or vinyl, and no two jobs of one
+  sheet overlap.
+- The results of 2026-12-19 were cut with the first layout (200 mm lines, T5 low on the mat). The
+  jobs now have the layout below.
 
-| Job | Sheet | Area (y, x in mm) |
+| Job | Load | Area on it (y, x in mm) |
 |---|---|---|
-| `circle-passes` | 2 | y 89 to 211, x 19 to 141 |
-| `circle-quarters` | 2 | y 89 to 211, x 159 to 281 |
-| `t1` | 1 | y 18 to 32, x 18 to 222 (lines at y 20 and 30) |
-| `t3` | 1 | y 38 to 42, x 18 to 222 (line at y 40) |
-| `t4` | 1 | y 48 to 52, x 18 to 222 (line at y 50) |
-| `t4-ctrl-a` | 1 | y 58 to 62, x 18 to 222 |
-| `t4-ctrl-b` | 1 | y 68 to 72, x 18 to 222 |
-| `t4-ctrl-c` | 1 | y 78 to 82, x 18 to 222 |
-| `t1-ctrl-a-slow` | 1 | y 88 to 92, x 18 to 222 |
-| `t1-ctrl-a-fast` | 1 | y 98 to 102, x 18 to 222 |
-| `t1-ctrl-b` | 1 | y 108 to 122, x 18 to 222 (lines at y 110 and 120) |
-| `t3-ctrl` | 1 | y 128 to 132, x 18 to 222 |
-| `t6-prefill` | 1 | y 137 to 143, x 18 to 283 |
-| `t8` | 1 | y 148 to 162, x 18 to 122 |
-| `t8-ctrl` | 1 | y 168 to 182, x 18 to 122 |
-| `t6-r2-s10` | 1 | y 157 to 163, x 147 to 153 |
-| `t6-r2-s3` | 1 | y 157 to 163, x 167 to 173 |
-| `t6-r2-s10-tol05` | 1 | y 157 to 163, x 187 to 193 |
-| `t6-r2-s3-tol05` | 1 | y 157 to 163, x 207 to 213 |
-| `t6-r5-s10` | 1 | y 114 to 126, x 234 to 246 |
-| `t6-r5-s3` | 1 | y 114 to 126, x 264 to 276 |
-| `t6-r20-s10` | 1 | y 14 to 56, x 239 to 281 |
-| `t6-r20-s3` | 1 | y 64 to 106, x 239 to 281 |
-| `t5-a` | 1 (vinyl) | y 188 to 212, x 18 to 102 |
-| `t5-b` | 1 (vinyl) | y 213 to 237, x 18 to 102 |
-| `t5-c` | 1 (vinyl) | y 238 to 262, x 18 to 102 |
-| `t5-ref` | 1 (vinyl) | y 263 to 287, x 18 to 102 |
-| `t5-c-fc0` | 3 (vinyl) | y 18 to 42, x 18 to 102 |
-| `t5-c-one` | 3 (vinyl) | y 58 to 82, x 18 to 42 |
-| `t6-dense` | 3 (paper) | y 99 to 137, x 19 to 97 |
-| `t6-dense-s3` | 3 (paper) | y 149 to 187, x 19 to 97 |
+| `circle-passes` | A4 paper 2 | y 19 to 141, x 44 to 166 (centre 105, 80) |
+| `circle-quarters` | A4 paper 2 | y 149 to 271, x 44 to 166 (centre 105, 210) |
+| `t1` | A4 paper 1 | y 18 to 32, x 13 to 197 (lines at y 20 and 30) |
+| `t3` | A4 paper 1 | y 38 to 42, x 13 to 197 (line at y 40) |
+| `t4` | A4 paper 1 | y 48 to 52, x 13 to 197 (line at y 50) |
+| `t4-ctrl-a` | A4 paper 1 | y 58 to 62, x 13 to 197 |
+| `t4-ctrl-b` | A4 paper 1 | y 68 to 72, x 13 to 197 |
+| `t4-ctrl-c` | A4 paper 1 | y 78 to 82, x 13 to 197 |
+| `t1-ctrl-a-slow` | A4 paper 1 | y 88 to 92, x 13 to 197 |
+| `t1-ctrl-a-fast` | A4 paper 1 | y 98 to 102, x 13 to 197 |
+| `t1-ctrl-b` | A4 paper 1 | y 108 to 122, x 13 to 197 (lines at y 110 and 120) |
+| `t3-ctrl` | A4 paper 1 | y 128 to 132, x 13 to 197 |
+| `t6-prefill` | A4 paper 1 | y 137 to 143, x 13 to 197 |
+| `t6-r20-s10` | A4 paper 1 | y 154 to 196, x 19 to 61 |
+| `t6-r20-s3` | A4 paper 1 | y 154 to 196, x 79 to 121 |
+| `t6-r5-s10` | A4 paper 1 | y 169 to 181, x 139 to 151 |
+| `t6-r5-s3` | A4 paper 1 | y 169 to 181, x 169 to 181 |
+| `t6-r2-s10` | A4 paper 1 | y 207 to 213, x 27 to 33 |
+| `t6-r2-s3` | A4 paper 1 | y 207 to 213, x 47 to 53 |
+| `t6-r2-s10-tol05` | A4 paper 1 | y 207 to 213, x 67 to 73 |
+| `t6-r2-s3-tol05` | A4 paper 1 | y 207 to 213, x 87 to 93 |
+| `t6-dense` | A4 paper 1 | y 225 to 263, x 19 to 97 |
+| `t6-dense-s3` | A4 paper 1 | y 225 to 263, x 109 to 187 |
+| `t5-a` | vinyl 1 | y 11 to 33, x 11 to 83 |
+| `t5-b` | vinyl 1 | y 34 to 56, x 11 to 83 |
+| `t5-c` | vinyl 1 | y 57 to 79, x 11 to 83 |
+| `t5-ref` | vinyl 1 | y 80 to 102, x 11 to 83 |
+| `t5-c-fc0` | vinyl 1 | y 103 to 125, x 11 to 83 |
+| `t5-c-one` | vinyl 1 | y 11 to 33, x 87 to 109 |
+| `t8` | vinyl 1 | y 129 to 137, x 14 to 76 (lines at y 130 and 136) |
+| `t8-ctrl` | vinyl 1 | y 141 to 149, x 14 to 76 (lines at y 142 and 148) |
 
 ## How the jobs are built
 
@@ -118,10 +122,10 @@ point lies between 10 and 290 mm.
 2. T1 and its controls.
 3. T3, T4, T5, T6 pre-fill and T8 only when T1 shows that `!` works in a job.
 4. The single T6 circles work without T1. T7 is left out (see below).
-5. Sheet 3 (follow-up after the run of 2026-12-19): `t5-c-one` and `t5-c-fc0`, then `t6-dense`
-   and `t6-dense-s3`.
+5. Follow-up after the run of 2026-12-19: `t5-c-one` and `t5-c-fc0` on vinyl 1, then `t6-dense`
+   and `t6-dense-s3` on A4 paper 1.
 
-## Circle passes and circle quarters (sheet 2, pen on paper)
+## Circle passes and circle quarters (A4 paper 2, pen)
 
 Pen, `FC0`, paper. The circle has a radius of 60 mm and is flattened at 0.01 mm. Its point count
 is rounded up to a multiple of 4, so each quarter point is a vertex (176 points).
@@ -161,15 +165,18 @@ skipped.
 | `circle-passes` | 121 s | - | none | yes, at every pass | 2026-12-19, blade at depth 1, force 3, plain paper. Model: 111.5 s if every change works, 301.6 s if not. |
 | `circle-quarters` | - | - | none | yes, at every quarter | 2026-12-19, blade at depth 1, force 3. The speed changed inside the pen-down run. |
 
-## T1 and T2: speed between paths (sheet 1, pen on paper)
+## T1 and T2: speed between paths (A4 paper 1, pen)
 
-- `t1`: `!1` line from (20, 20) to (220, 20), then `!10` line from (20, 30) to (220, 30).
-  Expected with a speed change: line 1 about 20 s, line 2 about 2 s. Without it: both lines at
-  speed 1 (about 40 s).
-- T2 is the same job. Watch line 1 only: if it takes about 2 s, the `!10` came one command early
+Section 6.1 uses 200 mm lines from x 20. They do not fit on A4, so all lines here are 180 mm,
+from x 15 to x 195.
+
+- `t1`: `!1` line from (15, 20) to (195, 20), then `!10` line from (15, 30) to (195, 30).
+  Expected with a speed change: line 1 about 18 s, line 2 about 1.8 s. Without it: both lines at
+  speed 1 (about 36 s).
+- T2 is the same job. Watch line 1 only: if it takes about 1.8 s, the `!10` came one command early
   (the look-ahead of `gpgl.md` section 7).
-- `t1-ctrl-a-slow`: one line at `!1`. Expected about 20 s.
-- `t1-ctrl-a-fast`: one line at `!10`. Expected about 2 s.
+- `t1-ctrl-a-slow`: one line at `!1`. Expected about 18 s.
+- `t1-ctrl-a-fast`: one line at `!10`. Expected about 1.8 s.
 - `t1-ctrl-b`: T1 turned round, `!10` line first, then `!1` line. It rules out "first `!` wins"
   and "last `!` wins".
 
@@ -189,12 +196,12 @@ cargo run -p flatcraft-device --example cameo_bench -- send t1-ctrl-b
 | `t1-ctrl-a-fast` | | | - | | |
 | `t1-ctrl-b` | | | | | |
 
-## T3: `!` inside a D run (sheet 1, pen on paper)
+## T3: `!` inside a D run (A4 paper 1, pen)
 
-- `t3`: `!10`, `M` (20, 40), `D` (120, 40), `!1`, `D` (220, 40). Expected: first half about 1 s,
-  second half about 10 s.
+- `t3`: `!10`, `M` (15, 40), `D` (105, 40), `!1`, `D` (195, 40). Expected: first half about 0.9 s,
+  second half about 9 s.
 - `t3-ctrl`: the same split line at y 130, all at `!10`.
-- Watch: time of each half. A stop, dot or lift click at x = 120.
+- Watch: time of each half. A stop, dot or lift click at x = 105.
 
 Commands, one run each:
 
@@ -206,19 +213,19 @@ cargo run -p flatcraft-device --example cameo_bench -- send t3-ctrl
 Repeat with the blade on vinyl or cardstock (section 6.1), for example:
 `cargo run -p flatcraft-device --example cameo_bench -- send t3 --tool blade --force 12`. The same works for T1, T4 and T6.
 
-| Job | Total time (tool) | Half 1 (video) | Half 2 (video) | Stop, dot or click at x 120 | Notes |
+| Job | Total time (tool) | Half 1 (video) | Half 2 (video) | Stop, dot or click at x 105 | Notes |
 |---|---|---|---|---|---|
 | `t3` | - | - | - | no stop heard at the `!1` | 2026-12-19, blade at depth 1, force 3, paper, FC0. Smooth. |
 | `t3-ctrl` | | | | | |
 
-## T4: cost of a speed command (sheet 1, pen on paper)
+## T4: cost of a speed command (A4 paper 1, pen)
 
-- `t4`: a 200 mm line at y 50 as 100 `D` of 2 mm, with `!10` before every `D`.
-- `t4-ctrl-a`: the same 100 `D` without any `!` (y 60).
+- `t4`: a 180 mm line at y 50 as 90 `D` of 2 mm, with `!10` before every `D`.
+- `t4-ctrl-a`: the same 90 `D` without any `!` (y 60).
 - `t4-ctrl-b`: the line as one `M` and one `D` (y 70). Section 6.1 says "one D with 2 points".
   The tool reads that as the line's 2 points: the start in `M`, the end in `D`.
-- `t4-ctrl-c`: the same 100 collinear points, 16 per `D` (y 80).
-- Watch: total time of each, dots every 2 mm. All four are about 2 s if nothing costs time. The
+- `t4-ctrl-c`: the same 90 collinear points, 16 per `D` (y 80).
+- Watch: total time of each, dots every 2 mm. All four are about 1.8 s if nothing costs time. The
   tool's total has 2 s steps, so take the times from the video.
 
 Commands, one run each:
@@ -237,9 +244,9 @@ cargo run -p flatcraft-device --example cameo_bench -- send t4-ctrl-c
 | `t4-ctrl-b` | - | - | - | 2026-12-19, blade at depth 1, force 3, paper, FC0. Smooth. |
 | `t4-ctrl-c` | - | - | - | 2026-12-19, blade at depth 1, force 3, paper, FC0. Smooth: collinear vertices do not stop the head. |
 
-## T5: corner with FC (vinyl or cardstock, blade)
+## T5: corner with FC (vinyl 1, blade)
 
-Blade, `FC18`. Three 20 mm squares per job, cut clockwise from the middle of the top edge, so all
+Blade, `FC18`. Three 20 mm squares per job, side by side from x 12, cut clockwise from the middle of the top edge, so all
 four corners of each square are real corners.
 
 - `t5-a`: speed 10, no `!` inside.
@@ -265,10 +272,10 @@ Add `--force <n>` for the material. `--tool` is fixed to the blade.
 |---|---|---|---|---|
 | `t5-a` | - | fine | - | 2026-12-19, FC18, force 8, vinyl. |
 | `t5-b` | | | | Not run. |
-| `t5-c` | - | correct | - | 2026-12-19, FC18, force 8, vinyl. After each edge the head went to the left edge of the mat and came back to the same spot. The corners still cut correctly. So the trip costs time and wear, not accuracy. Check with `t5-c-fc0` and `t5-c-one` (sheet 3). |
+| `t5-c` | - | correct | - | 2026-12-19, FC18, force 8, vinyl. After each edge the head went to the left edge of the mat and came back to the same spot. The corners still cut correctly. So the trip costs time and wear, not accuracy. Check with `t5-c-fc0` and `t5-c-one`. |
 | `t5-ref` | - | fine | - | 2026-12-19, FC18, force 8, vinyl. |
 
-## T6: intake and curves (sheet 1, pen on paper)
+## T6: intake and curves (A4 paper 1, pen)
 
 Each circle is its own job. Speed 10 and speed 3 for r 2, 5 and 20 mm at 0.01 mm. Also r 2 mm at
 0.05 mm. The single circles work without T1.
@@ -276,8 +283,9 @@ Each circle is its own job. Speed 10 and speed 3 for r 2, 5 and 20 mm at 0.01 mm
 - Watch: time per circle and stutter (sound, video). Compare with the table in section 5.2: at
   0.01 mm the intake keeps up only to about speed 2 for r 2 mm, speed 4 for r 5 mm and speed 8 for
   r 20 mm.
-- `t6-prefill` needs T1: a 250 mm line at `!1` from (20, 140) to (270, 140) (about 25 s, so about
-  16 KB arrive), then `!10` and the r 2 mm circle at 0.01 mm. Compare its circle with `t6-r2-s10`.
+- `t6-prefill` needs T1: a 170 mm line at `!1` from (15, 140) to (185, 140) (about 17 s, so about
+  11 KB arrive; section 6.1 has 250 mm, which does not fit on A4), then `!10` and the r 2 mm circle
+  at 0.01 mm, centre (191, 140). Compare its circle with `t6-r2-s10`.
 
 Commands, one run each:
 
@@ -305,9 +313,9 @@ cargo run -p flatcraft-device --example cameo_bench -- send t6-prefill
 | `t6-r2-s3-tol05` | | | | |
 | `t6-prefill` | | | | |
 
-## Sheet 3: follow-up of 2026-12-19
+## Follow-up of 2026-12-19
 
-### Trips to the left edge (vinyl, blade)
+### Trips to the left edge (vinyl 1, blade)
 
 In `t5-c` the head went to the left edge of the mat after each edge and came back to the same spot.
 The corners still cut correctly. These two jobs find the cause.
@@ -329,7 +337,7 @@ cargo run -p flatcraft-device --example cameo_bench -- send t5-c-fc0 --force 8
 | `t5-c-one` | | | | |
 | `t5-c-fc0` | | | | |
 
-### Intake starvation (paper, blade)
+### Intake starvation (A4 paper 1, blade at depth 1)
 
 The single T6 circles are a few hundred bytes. They are in the buffer before the cut starts, so
 they cannot show intake starvation. These jobs are about 16 KB: 50 circles of r 2 mm at 0.01 mm in
@@ -338,8 +346,9 @@ a grid of 10 x 5, 8 mm apart.
 - `t6-dense`: speed 10. The intake takes about 25 s (16056 bytes at 640 bytes per second), the
   model cut about 6.3 s. If the intake starves the knife, you hear stutter or pauses between
   circles, most of all late in the job.
-- `t6-dense-s3`: the same at speed 3. The model cut takes about 21 s, close to the intake time, so
-  less or no stutter.
+- `t6-dense-s3`: the same at speed 3, next to it. It has 16715 bytes (x needs 4 digits there), so
+  the intake takes about 26 s. The model cut takes about 21 s, close to the intake time, so less or
+  no stutter.
 - `print` shows the byte count, the intake time and the model cut time of each job. The model does
   not count the moves between circles.
 
@@ -362,12 +371,12 @@ of at most `CAMEO12_MAX` = 256 bytes (`GpglDriver::new` in
 the link allows. The brief says not to change the library's pacing, so T7 has no job.
 `--write-size` is refused with this reason.
 
-## T8: force between paths (sheet 1, blade on paper)
+## T8: force between paths (vinyl 1, blade)
 
-Blade, `FC18`, paper, speed 5.
+Blade, `FC18`, vinyl, speed 5. The lines are 60 mm long (section 6.1 has 100 mm) so they fit on the vinyl piece.
 
-- `t8`: `FX5` line from (20, 150) to (120, 150), then `FX20` line at y 160.
-- `t8-ctrl`: the order turned round, `FX20` line at y 170, then `FX5` line at y 180.
+- `t8`: `FX5` line from (15, 130) to (75, 130), then `FX20` line at y 136.
+- `t8-ctrl`: the order turned round, `FX20` line at y 142, then `FX5` line at y 148.
 - Watch: the cut depth of each line, scored or cut through. This extends `gpgl.md` open question 22.
 
 Commands, one run each:
