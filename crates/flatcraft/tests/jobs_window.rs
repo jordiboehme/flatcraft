@@ -1721,3 +1721,71 @@ fn clear_does_not_fill_the_list_from_older_jobs() {
     assert_eq!(app(&h).ui.jobs.count(), 0, "no history rows");
     assert!(!shown(&h, "Old job 0"));
 }
+
+// ------------------------------------------------- polish (0.3.0)
+
+/// A finished row says when in plain words; its card has the date.
+#[test]
+fn the_when_cell_has_the_date_in_its_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let date = "2026-11-28T16:30:00Z";
+    log(
+        &dir,
+        &entry(
+            "h1",
+            "Old birthday card",
+            Target::File { files: vec![] },
+            JobEnd::Done,
+            date,
+        ),
+    );
+    let (_s, mut h) = plain_window(&dir, |a| a);
+    open_from_panel(&mut h);
+    let rect = window_rect(&h);
+    let when = h
+        .query_all_by_label_contains(" ago")
+        .find(|n| n.accesskit_node().role() == Role::Label && rect.contains(n.rect().center()))
+        .expect("a relative time")
+        .rect();
+    h.hover_at(when.center());
+    h.run_plan();
+    h.run_plan();
+    let full = flatcraft::ui::journal_window::sent_text(date, &jiff::tz::TimeZone::system());
+    assert!(
+        h.query_all_by_label_contains(&full).next().is_some(),
+        "the card shows {full}"
+    );
+}
+
+/// A row without a picture shows the file icon in its square, small and
+/// dimmed, as Home's recipe rows do.
+#[test]
+fn a_row_without_a_picture_shows_the_file_icon() {
+    use flatcraft::ui::icons::{self, Icon};
+    use flatcraft::ui::metrics;
+    let dir = tempfile::tempdir().unwrap();
+    log(
+        &dir,
+        &entry(
+            "h1",
+            "Old birthday card",
+            Target::File { files: vec![] },
+            JobEnd::Done,
+            "2026-11-28T16:30:00Z",
+        ),
+    );
+    let (_s, mut h) = plain_window(&dir, |a| a);
+    open_from_panel(&mut h);
+    let t = app(&h).tokens;
+    let tex = icons::texture_colored(&h.ctx, Icon::SvgFile, metrics::ICON_SMALL, t.text_dim).id();
+    let square = in_window(&h, Some(Role::Image), jw::PICTURE_NAME)[0].rect();
+    let found = common::painted(&h).into_iter().any(|s| match s {
+        // An image is a rect filled with its texture.
+        egui::Shape::Rect(r) if r.brush.as_ref().is_some_and(|b| b.fill_texture_id == tex) => {
+            (r.rect.center() - square.center()).length() < 0.5
+                && (r.rect.width() - metrics::ICON_SMALL).abs() < 0.5
+        }
+        _ => false,
+    });
+    assert!(found, "no file icon in {square:?}");
+}

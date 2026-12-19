@@ -4980,7 +4980,7 @@ pub fn icon_button(
     card: &str,
     why: Option<&str>,
 ) -> egui::Response {
-    icon_button_on(ui, icon, look, name, card, why, None)
+    icon_button_sized(ui, icon, ICON_SIZE, look, name, card, why, None)
 }
 
 /// [`icon_button`] for an icon that opens a panel: it looks pressed
@@ -4993,24 +4993,40 @@ pub fn icon_toggle(
     card: &str,
     on: bool,
 ) -> egui::Response {
-    icon_button_on(ui, icon, look, name, card, None, Some(on))
+    icon_button_sized(ui, icon, ICON_SIZE, look, name, card, None, Some(on))
 }
 
-/// The one builder of [`icon_button`] and [`icon_toggle`]: `on` is the
-/// pressed state of a toggle, `None` for a plain button.
-fn icon_button_on(
+/// [`icon_button`] with a [`metrics::ICON_SMALL`] icon, for an action
+/// that sits beside a line of text (a note's trash button).
+pub fn small_icon_button(
     ui: &mut egui::Ui,
     icon: Icon,
     look: IconLook,
     name: &str,
     card: &str,
     why: Option<&str>,
+) -> egui::Response {
+    icon_button_sized(ui, icon, metrics::ICON_SMALL, look, name, card, why, None)
+}
+
+/// The one builder of [`icon_button`], [`icon_toggle`] and
+/// [`small_icon_button`]: an icon of `size`; `on` is the pressed state of
+/// a toggle, `None` for a plain button.
+#[allow(clippy::too_many_arguments)]
+fn icon_button_sized(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    size: f32,
+    look: IconLook,
+    name: &str,
+    card: &str,
+    why: Option<&str>,
     on: Option<bool>,
 ) -> egui::Response {
-    let tex = icons::texture(ui.ctx(), icon, ICON_SIZE);
+    let tex = icons::texture(ui.ctx(), icon, size);
     let image = egui::Image::from_texture(egui::load::SizedTexture::new(
         tex.id(),
-        egui::Vec2::splat(ICON_SIZE),
+        egui::Vec2::splat(size),
     ))
     .alt_text(name);
     // A flat toggle shows its pressed frame while it is on.
@@ -5027,10 +5043,13 @@ fn icon_button_on(
     }
     groups::card(&r, name, card, why, false);
     // Remembered, so a layout that must know the width before it draws
-    // the button (the app bar's tabs) uses the real one.
-    let width = r.rect.width();
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(icon_button_id(look), width));
+    // the button (the app bar's tabs) uses the real one; a small button
+    // never stands in for those.
+    if size == ICON_SIZE {
+        let width = r.rect.width();
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(icon_button_id(look), width));
+    }
     r
 }
 

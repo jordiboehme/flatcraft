@@ -955,21 +955,28 @@ fn a_date_range_filters_and_a_bad_date_filters_nothing() {
     assert_eq!(rows(&h).len(), 5);
 }
 
-/// The arrow next to the head `head`, if it shows one.
+/// The sort mark next to the head `head`, if it shows one: "^" for
+/// the chevron up (ascending), "v" for the chevron down.
 fn arrow(h: &AppHarness, head: &str) -> Option<String> {
+    sort_mark(h, head).map(|(a, _)| a.to_string())
+}
+
+/// The sort mark next to the head `head` and its rect.
+fn sort_mark(h: &AppHarness, head: &str) -> Option<(&'static str, egui::Rect)> {
     let at = node(h, Role::Button, head).rect();
-    ["^", "v"]
+    [(jn::SORTED_UP, "^"), (jn::SORTED_DOWN, "v")]
         .into_iter()
-        .find(|a| {
-            h.query_all_by_label(a).any(|n| {
-                let r = n.rect();
-                r.left() >= at.right() - 1.0
-                    && r.left() <= at.right() + metrics::SPACE_16
-                    && r.center().y > at.top()
-                    && r.center().y < at.bottom()
-            })
+        .find_map(|(name, a)| {
+            h.query_all_by_label(name)
+                .map(|n| n.rect())
+                .find(|r| {
+                    r.left() >= at.right() - 1.0
+                        && r.left() <= at.right() + metrics::SPACE_16
+                        && r.center().y > at.top()
+                        && r.center().y < at.bottom()
+                })
+                .map(|r| (a, r))
         })
-        .map(str::to_string)
 }
 
 use flatcraft::ui::metrics;
@@ -1304,7 +1311,7 @@ fn the_remove_texts_are_as_written() {
     );
     assert_eq!(jn::removed(1), "Removed 1 job from the journal.");
     assert_eq!(jn::removed(3), "Removed 3 jobs from the journal.");
-    assert_eq!(jn::REMOVED, "Removed");
+    assert_eq!(jn::REMOVED, "Show removed");
     assert_eq!(
         jn::REMOVED_CARD,
         "Shows the jobs you removed from the journal, so you can put one back. Their ratings do not count for your settings while they are removed."
@@ -1475,7 +1482,9 @@ fn undo_in_the_notice_brings_the_jobs_back_while_the_journal_is_open() {
     let at = h
         .query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
         .map(|n| n.rect().center())
-        .filter(|c| !journal.contains(*c))
+        // The lowest: the notice at the foot of the screen, over the
+        // journal's corner now that the journal is screen high.
+        .filter(|c| c.y > journal.center().y)
         .max_by(|a, b| a.y.total_cmp(&b.y))
         .expect("the notice's Undo");
     common::click_at(&mut h, at);
@@ -1780,7 +1789,9 @@ fn an_undo_that_cannot_write_says_so_and_changes_nothing() {
     let at = h
         .query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
         .map(|n| n.rect().center())
-        .filter(|c| !journal.contains(*c))
+        // The lowest: the notice at the foot of the screen, over the
+        // journal's corner now that the journal is screen high.
+        .filter(|c| c.y > journal.center().y)
         .max_by(|a, b| a.y.total_cmp(&b.y))
         .expect("the notice's Undo");
     common::click_at(&mut h, at);
@@ -2087,12 +2098,15 @@ fn an_hpgl_entry_shows_what_it_sent() {
     file.hpgl_speed = Some(20);
     file.steps[0].speed = 7;
     file.steps[0].force = 13;
+    // A blade depth, so the only "-" cells are what was not sent.
+    file.steps[0].blade_depth = Some(3);
     let mut usb = filed("jinka", "Jinka job", None);
     usb.target = Target::Usb;
     usb.language = cutlog::CutLanguage::Hpgl;
     usb.hpgl_speed = None;
     usb.steps[0].speed = 7;
     usb.steps[0].force = 13;
+    usb.steps[0].blade_depth = Some(3);
     let (_s, mut h, _log) = journal_of(&dir, vec![file, usb], vec![]);
     pick_only(&mut h, "Sent VS");
     assert!(in_detail(&h, "20"), "the VS that was sent");
@@ -2934,10 +2948,7 @@ fn the_recipe_and_note_texts_are_as_written() {
             "Your notes on this job, and the ones an agent added when you told it something. Newest last.",
         ),
         (jn::REMOVE_NOTE, "Remove"),
-        (
-            jn::REMOVE_NOTE_CARD,
-            "Deletes this note. You can remove an agent's notes too; agents can never remove one.",
-        ),
+        (jn::REMOVE_NOTE_CARD, "Removes this note."),
         (jn::NEW_NOTE, "New note"),
         (
             jn::NEW_NOTE_CARD,
@@ -3874,4 +3885,362 @@ fn the_file_check_decides_whether_make_it_again_is_live() {
     pick_only(&mut h, "Owl");
     pick_only(&mut h, "Fox stickers");
     assert!(!dimmed(&mut h, recipes::MAKE_AGAIN));
+}
+
+// ------------------------------------------------- polish (0.3.0)
+
+/// The painted meshes that show the texture `tex`, with their rects and
+/// whether the picture stands upside down (the top edge takes the
+/// texture's bottom).
+fn meshes_of(h: &AppHarness, tex: egui::TextureId) -> Vec<(egui::Rect, bool)> {
+    common::painted(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            // An image is a rect filled with its texture.
+            egui::Shape::Rect(r) if r.brush.as_ref().is_some_and(|b| b.fill_texture_id == tex) => {
+                let uv = r.brush.as_ref().unwrap().uv;
+                Some((r.rect, uv.min.y > uv.max.y))
+            }
+            egui::Shape::Mesh(m) if m.texture_id == tex && !m.vertices.is_empty() => {
+                let rect = m.calc_bounds();
+                let top = m
+                    .vertices
+                    .iter()
+                    .min_by(|a, b| a.pos.y.total_cmp(&b.pos.y))
+                    .unwrap();
+                Some((rect, top.uv.y > 0.5))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The heads stand over their cells: a long material name in one row
+/// pushes nothing in the next.
+#[test]
+fn the_heads_line_up_with_the_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut long = entry("l", "Long", "2026-12-05T10:00:00Z");
+    long.material = "Glitter heat transfer vinyl, extra".into();
+    long.machine = Some("The cameo by the window in the attic".into());
+    let short = entry("s", "Short", "2026-12-06T10:00:00Z");
+    let (_s, h, _log) = journal_of(&dir, vec![long, short], vec![]);
+    let detail = app(&h).ui.journal.detail.unwrap();
+    let lefts = |label: &str| -> Vec<f32> {
+        h.query_all_by_label(label)
+            .filter(|n| n.accesskit_node().role() == Role::Label)
+            .map(|n| n.rect())
+            .filter(|r| r.right() < detail.left())
+            .map(|r| r.left())
+            .collect()
+    };
+    let done = lefts("Done");
+    assert_eq!(done.len(), 2, "{done:?}");
+    let end = node(&h, Role::Button, jn::COL_END).rect().left();
+    for x in &done {
+        assert!((x - end).abs() < 0.5, "Done at {done:?}, head at {end}");
+    }
+    let material = node(&h, Role::Button, jn::COL_MATERIAL).rect().left();
+    let cells = [
+        lefts("Glitter heat transfer vinyl, extra"),
+        lefts("Adhesive vinyl"),
+    ]
+    .concat();
+    assert_eq!(cells.len(), 2, "{cells:?}");
+    for x in &cells {
+        assert!((x - material).abs() < 0.5, "{cells:?} under {material}");
+    }
+}
+
+/// WCAG contrast of `a` on `b`.
+fn contrast(a: egui::Color32, b: egui::Color32) -> f64 {
+    fn lum(c: egui::Color32) -> f64 {
+        let ch = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+    }
+    let (x, y) = (lum(a) + 0.05, lum(b) + 0.05);
+    x.max(y) / x.min(y)
+}
+
+/// `fill` (premultiplied, maybe see-through) over the opaque `under`.
+fn over(fill: egui::Color32, under: egui::Color32) -> egui::Color32 {
+    let k = 1.0 - f32::from(fill.a()) / 255.0;
+    let mix = |f: u8, u: u8| (f32::from(f) + f32::from(u) * k).round().min(255.0) as u8;
+    egui::Color32::from_rgb(
+        mix(fill.r(), under.r()),
+        mix(fill.g(), under.g()),
+        mix(fill.b(), under.b()),
+    )
+}
+
+/// On the selection fill every text of a picked row reads at 4.5:1 or
+/// more, in light and dark: the date, Machine and Material, a failure's
+/// word, a recipe's second line and "Not rated".
+#[test]
+fn a_picked_row_keeps_its_text_readable() {
+    use flatcraft_engine::prefs::Theme;
+    for theme in [Theme::Light, Theme::Dark] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut list = jobs();
+        list[1].recipe = Some("Red fox cards".into());
+        let mut stopped = entry("st", "Stoat", "2026-12-07T10:00:00Z");
+        stopped.end = Some(cutlog::JobEnd::Stopped);
+        list.push(stopped);
+        let (s, mut h, _log) = journal_of(&dir, list, vec![]);
+        s.lock().unwrap().update_prefs(|p| p.theme = theme).unwrap();
+        h.run_plan();
+        for (i, doc) in ["Red fox cards", "Owl", "Bee", "Fox", "Stoat"]
+            .iter()
+            .enumerate()
+        {
+            let mods = if i == 0 {
+                egui::Modifiers::NONE
+            } else {
+                egui::Modifiers::COMMAND
+            };
+            pick_row(&mut h, doc, mods);
+        }
+        h.run_plan();
+        assert_eq!(picked(&h).len(), 5, "{theme:?}");
+        let t = app(&h).tokens;
+        let fill = over(h.ctx.global_style().visuals.selection.bg_fill, t.panel);
+        let rows: Vec<egui::Rect> = h
+            .query_all_by_role(Role::Row)
+            .filter(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+            .map(|n| n.rect())
+            .collect();
+        assert_eq!(rows.len(), 5, "{theme:?}");
+        let mut seen = 0;
+        // The journal's own shapes, not Home's behind it.
+        let window = app(&h).ui.journal.rect.unwrap();
+        for shape in common::painted_in(&h, window) {
+            let egui::Shape::Text(text) = shape else {
+                continue;
+            };
+            let at = text.galley.rect.translate(text.pos.to_vec2());
+            if !rows.iter().any(|r| r.contains(at.center())) {
+                continue;
+            }
+            for section in &text.galley.job.sections {
+                let ink = text.override_text_color.unwrap_or(
+                    if section.format.color == egui::Color32::PLACEHOLDER {
+                        text.fallback_color
+                    } else {
+                        section.format.color
+                    },
+                );
+                let words =
+                    &text.galley.job.text[section.byte_range.start.0..section.byte_range.end.0];
+                let c = contrast(ink, fill);
+                assert!(
+                    c >= 4.5,
+                    "{theme:?}: {words:?} in {ink:?} on {fill:?}: {c:.2}"
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen >= 25, "{theme:?}: {seen} texts");
+    }
+}
+
+/// A step without a blade depth shows "-" in the Blade line, like the
+/// other cells without a value.
+#[test]
+fn an_empty_blade_cell_shows_a_dash() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(
+        &dir,
+        vec![bladed(entry("f", "Fox", "2026-12-05T10:00:00Z"))],
+        vec![],
+    );
+    pick_only(&mut h, "Fox");
+    let detail = app(&h).ui.journal.detail.unwrap();
+    // The head of the Blade line stands left of the Tool cell "Blade".
+    let head = h
+        .query_all_by_label("Blade")
+        .map(|n| n.rect())
+        .filter(|r| detail.contains(r.center()))
+        .min_by(|a, b| a.left().total_cmp(&b.left()))
+        .expect("the Blade line");
+    let dash = h
+        .query_all_by_label("-")
+        .map(|n| n.rect())
+        .find(|r| detail.contains(r.center()) && (r.center().y - head.center().y).abs() < 1.0);
+    assert!(dash.is_some(), "no \"-\" beside {head:?}");
+}
+
+/// A row without a picture shows the file icon in its square, dimmed
+/// and small, as Home's recipe rows do.
+#[test]
+fn a_row_without_a_picture_shows_the_file_icon() {
+    use flatcraft::ui::icons::{self, Icon};
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, h, _log) = journal_of(
+        &dir,
+        vec![entry("f", "Fox", "2026-12-05T10:00:00Z")],
+        vec![],
+    );
+    let t = app(&h).tokens;
+    let tex = icons::texture_colored(&h.ctx, Icon::SvgFile, metrics::ICON_SMALL, t.text_dim).id();
+    let square = node(&h, Role::Image, jw::PICTURE_NAME).rect();
+    let icons = meshes_of(&h, tex);
+    assert!(
+        icons.iter().any(|(r, _)| {
+            (r.center() - square.center()).length() < 0.5
+                && (r.width() - metrics::ICON_SMALL).abs() < 0.5
+        }),
+        "{icons:?} in {square:?}"
+    );
+}
+
+/// Recipes and Show removed are framed buttons also while they are off,
+/// like the jobs list's filters, and say when they are on.
+#[test]
+fn the_toggles_are_framed_while_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    for name in [jn::RECIPES, jn::REMOVED] {
+        let n = node(&h, Role::Button, name);
+        assert_eq!(
+            n.accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::False),
+            "{name}"
+        );
+        let at = n.rect();
+        let framed = common::painted(&h).into_iter().any(|s| match s {
+            egui::Shape::Rect(r) => {
+                (r.rect.center() - at.center()).length() < 1.0
+                    && (r.rect.width() - at.width()).abs() < 2.0
+                    && (r.fill.a() > 0 || (r.stroke.width > 0.0 && r.stroke.color.a() > 0))
+            }
+            _ => false,
+        });
+        assert!(framed, "{name} has no frame while off");
+    }
+    press(&mut h, jn::REMOVED);
+    assert_eq!(
+        node(&h, Role::Button, jn::REMOVED)
+            .accesskit_node()
+            .toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+}
+
+/// The sorted column shows a chevron, small and dimmed: down for newest
+/// (or Z) first, the same chevron upside down for the other way.
+#[test]
+fn the_sort_mark_is_a_chevron() {
+    use flatcraft::ui::icons::{self, Icon};
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    let t = app(&h).tokens;
+    let tex =
+        icons::texture_colored(&h.ctx, Icon::ChevronDown, metrics::ICON_SMALL, t.text_dim).id();
+    let (a, at) = sort_mark(&h, jn::COL_WHEN).expect("a mark");
+    assert_eq!(a, "v");
+    let found = meshes_of(&h, tex);
+    assert!(
+        found
+            .iter()
+            .any(|(r, flipped)| (r.center() - at.center()).length() < 0.5 && !flipped),
+        "{found:?} at {at:?}"
+    );
+    node(&h, Role::Button, jn::COL_WHEN).click();
+    h.run_plan();
+    let (a, at) = sort_mark(&h, jn::COL_WHEN).expect("a mark");
+    assert_eq!(a, "^");
+    let found = meshes_of(&h, tex);
+    assert!(
+        found
+            .iter()
+            .any(|(r, flipped)| (r.center() - at.center()).length() < 0.5 && *flipped),
+        "{found:?} at {at:?}"
+    );
+}
+
+/// The list says when like the detail does, without the weekday.
+#[test]
+fn the_list_dates_read_like_the_detail() {
+    let utc = jiff::tz::TimeZone::UTC;
+    assert_eq!(
+        jn::list_when("2026-11-28T16:30:00Z", &utc),
+        "28 Nov 2026, 16:30"
+    );
+    assert_eq!(jn::list_when("not a time", &utc), "not a time");
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, h, _log) = journal_of(
+        &dir,
+        vec![entry("f", "Fox", "2026-11-28T16:30:00Z")],
+        vec![],
+    );
+    let text = jn::list_when("2026-11-28T16:30:00Z", &jiff::tz::TimeZone::system());
+    assert!(shown(&h, &text), "{text}");
+}
+
+/// The window is as high as the screen allows, with the window margin
+/// above and below.
+#[test]
+fn the_window_height_follows_the_screen() {
+    let pad = 2.0 * metrics::WINDOW_PAD;
+    assert_eq!(jn::window_size(egui::vec2(1400.0, 900.0)).y, 900.0 - pad);
+    assert_eq!(jn::window_size(egui::vec2(1920.0, 1200.0)).y, 1200.0 - pad);
+    let min = flatcraft::ui::MIN_WINDOW;
+    assert_eq!(
+        jn::window_size(egui::vec2(min[0], min[1])),
+        egui::vec2(min[0] - pad, min[1] - pad)
+    );
+    assert_eq!(jn::window_size(egui::vec2(1920.0, 1200.0)).x, 1180.0);
+}
+
+/// A note's Remove is a small trash button at the note's right.
+#[test]
+fn a_note_is_removed_with_a_trash_button() {
+    use flatcraft::ui::icons::{self, Icon};
+    assert_eq!(jn::REMOVE_NOTE_CARD, "Removes this note.");
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = filed("f", "Fox", None);
+    e.notes.push(cutlog::JournalNote {
+        at: "2026-12-05T11:00:00Z".into(),
+        by: cutlog::NoteBy::You,
+        text: "the vinyl lifted".into(),
+        note: "n1".into(),
+    });
+    let (_s, mut h, _log) = journal_of(&dir, vec![e], vec![]);
+    pick_only(&mut h, "Fox");
+    let name = jn::remove_note_name(1);
+    let b = detail_button(&mut h, &name).rect();
+    let detail = app(&h).ui.journal.detail.unwrap();
+    let line = detail_lines(&h, "the vinyl lifted");
+    assert_eq!(line.len(), 1);
+    let text = h
+        .query_all_by_label_contains("the vinyl lifted")
+        .find(|n| n.accesskit_node().role() == Role::Label && detail.contains(n.rect().center()))
+        .unwrap()
+        .rect();
+    assert!(b.left() >= text.right(), "{b:?} right of {text:?}");
+    assert!(
+        detail.right() - b.right() < metrics::PANEL_PAD_X + metrics::SPACE_16,
+        "{b:?} at the right of {detail:?}"
+    );
+    let tex = icons::texture(&h.ctx, Icon::Delete, metrics::ICON_SMALL).id();
+    let found = meshes_of(&h, tex);
+    assert!(
+        found.iter().any(|(r, _)| b.contains(r.center())),
+        "{found:?} in {b:?}"
+    );
+    let words = common::painted(&h).into_iter().any(|s| match s {
+        egui::Shape::Text(t) => b.contains(t.galley.rect.translate(t.pos.to_vec2()).center()),
+        _ => false,
+    });
+    assert!(!words, "no word on it");
+    assert!(detail_card(&mut h, &name, jn::REMOVE_NOTE_CARD));
 }

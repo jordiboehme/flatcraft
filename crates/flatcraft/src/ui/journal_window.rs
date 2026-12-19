@@ -41,7 +41,7 @@ use super::icons::Icon;
 use super::jobs_window;
 use super::metrics;
 use super::outcome;
-use super::picks::{Picks, pickable_row};
+use super::picks::{Picks, pickable_row_with};
 use super::theme::Tokens;
 use super::toasts::{Toast, ToastAction};
 use super::{FlatCraftApp, IconLook, icon_button, lock};
@@ -140,7 +140,7 @@ pub const REMOVE_CARD: &str = "Takes the picked jobs out of the journal and the 
 /// Why Remove and Put back are dimmed.
 pub const NOTHING_PICKED: &str = "Pick one or more jobs first: click a row, Shift-click for a range, Cmd-click or Ctrl-click to add one.";
 /// The toggle that lists the removed jobs, and its card.
-pub const REMOVED: &str = "Removed";
+pub const REMOVED: &str = "Show removed";
 pub const REMOVED_CARD: &str = "Shows the jobs you removed from the journal, so you can put one back. Their ratings do not count for your settings while they are removed.";
 /// The button that brings the picked removed jobs back, and its card.
 pub const PUT_BACK: &str = "Put back";
@@ -218,8 +218,10 @@ pub const NOTES: &str = "Notes";
 pub const NOTES_CARD: &str =
     "Your notes on this job, and the ones an agent added when you told it something. Newest last.";
 pub const REMOVE_NOTE: &str = "Remove";
-pub const REMOVE_NOTE_CARD: &str =
-    "Deletes this note. You can remove an agent's notes too; agents can never remove one.";
+/// The accessible names of the sort mark: the sorted column's chevron.
+pub const SORTED_DOWN: &str = "Sorted descending";
+pub const SORTED_UP: &str = "Sorted ascending";
+pub const REMOVE_NOTE_CARD: &str = "Removes this note.";
 pub const NEW_NOTE: &str = "New note";
 pub const NEW_NOTE_CARD: &str =
     "A few words to keep with this job: the roll, the room, what to change next time.";
@@ -299,14 +301,15 @@ pub fn nothing_to_use(left_out: &[String]) -> String {
 /// The local date and time a job was sent, like "Fri 18 Dec 2026,
 /// 13:05"; a text that is not a time shows as it is.
 pub fn sent_text(date: &str, tz: &jiff::tz::TimeZone) -> String {
-    date.parse::<jiff::Timestamp>().map_or_else(
-        |_| date.to_string(),
-        |ts| {
-            tz.to_datetime(ts)
-                .strftime("%a %-d %b %Y, %H:%M")
-                .to_string()
-        },
-    )
+    date.parse::<jiff::Timestamp>()
+        .map_or_else(|_| date.to_string(), |ts| sent_at(ts, tz))
+}
+
+/// [`sent_text`] of the time `ts`.
+pub fn sent_at(ts: jiff::Timestamp, tz: &jiff::tz::TimeZone) -> String {
+    tz.to_datetime(ts)
+        .strftime("%a %-d %b %Y, %H:%M")
+        .to_string()
 }
 
 pub fn removed(n: usize) -> String {
@@ -328,14 +331,14 @@ pub fn put_back(n: usize) -> String {
 
 // ---------------------------------------------------------------- sizes
 
-/// The window's size on a large screen (a fixed size, see
-/// docs/design/ui-rules.md).
-const SIZE: Vec2 = vec2(1180.0, 720.0);
+/// The window's width on a large screen (a fixed width, see
+/// docs/design/ui-rules.md); its height follows the screen.
+const WIDTH: f32 = 1180.0;
 /// The detail area on the right.
 const DETAIL_W: f32 = 320.0;
 /// The columns (fixed sizes, see docs/design/ui-rules.md). Each holds the
 /// room before its text ([`GAP`]), so together with the thumbnail they
-/// fill the table of a window at [`SIZE`].
+/// fill the table of a window [`WIDTH`] wide.
 const WHEN_W: f32 = 128.0;
 const DOC_W: f32 = 176.0;
 const MACHINE_W: f32 = 128.0;
@@ -362,9 +365,13 @@ const RATING_FILTER_W: f32 = 104.0;
 const KIND_FILTER_W: f32 = 176.0;
 const DATE_W: f32 = 96.0;
 
-/// The window's size on a screen of `screen`.
+/// The window's size on a screen of `screen`: [`WIDTH`] wide where it
+/// fits, and as high as the screen with [`PAD`] above and below, so the
+/// detail shows the notes and the file buttons together. On a screen of
+/// at least 720 plus the pads that is 720 or more; a smaller screen (down
+/// to `MIN_WINDOW`) gets what fits.
 pub fn window_size(screen: Vec2) -> Vec2 {
-    SIZE.min(screen - vec2(2.0 * MARGIN, 2.0 * MARGIN))
+    vec2(WIDTH.min(screen.x - 2.0 * MARGIN), screen.y - 2.0 * PAD)
 }
 
 /// The widths of the columns that change with the window: Document takes
@@ -914,12 +921,13 @@ impl JournalWindow {
 
 // ---------------------------------------------------------------- texts of a row
 
-/// The local date and time of a cut log time, like "2026-12-18 14:05";
-/// a text that is not a time shows as it is.
-fn when_text(date: &str, tz: &jiff::tz::TimeZone) -> String {
+/// The local date and time of a cut log time in the list, like "18 Dec
+/// 2026, 14:05" ([`sent_text`] without the weekday); a text that is not
+/// a time shows as it is.
+pub fn list_when(date: &str, tz: &jiff::tz::TimeZone) -> String {
     date.parse::<jiff::Timestamp>().map_or_else(
         |_| date.to_string(),
-        |ts| tz.to_datetime(ts).strftime("%Y-%m-%d %H:%M").to_string(),
+        |ts| tz.to_datetime(ts).strftime("%-d %b %Y, %H:%M").to_string(),
     )
 }
 
@@ -934,7 +942,8 @@ fn end_word(kind: EndKind) -> &'static str {
 }
 
 /// How `e` ended for its cell and the detail: the word, its ink and its
-/// card (a failure's reason, what a cancel on the plotter left).
+/// card (a failure's reason, what a cancel on the plotter left). The ink
+/// is for the panel; on the selection fill the cell draws in `text`.
 fn end_of(e: &CutEntry, t: &Tokens) -> (&'static str, egui::Color32, Option<String>) {
     let kind = journal::end_kind(e);
     let word = end_word(kind);
@@ -989,22 +998,16 @@ enum Do {
     },
 }
 
-/// A cell of `w` points in a row; its content starts [`GAP`] in.
+/// A cell of `w` points in a row, drawn like the jobs list's cells: it
+/// keeps its whole width whatever its content, so the heads and the
+/// cells of every row line up. Its content starts [`GAP`] in.
 fn cell<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let (rect, _) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::hover());
-    let inner = Rect::from_min_max(
-        pos2((rect.left() + GAP).min(rect.right()), rect.top()),
-        rect.max,
-    );
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(inner)
-            .layout(Layout::left_to_right(Align::Center)),
-        |ui| {
-            ui.set_clip_rect(inner.intersect(ui.clip_rect()));
-            add(ui)
-        },
-    )
+    ui.allocate_ui_with_layout(vec2(w, ROW_H), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_width(w);
+        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+        ui.add_space(GAP);
+        add(ui)
+    })
     .inner
 }
 
@@ -1015,7 +1018,8 @@ fn text(ui: &mut Ui, text: RichText) -> egui::Response {
 }
 
 /// The column heads: a click sorts by the column, a second click turns
-/// the order around. The sorted column shows "^" (ascending) or "v".
+/// the order around. The sorted column shows a chevron, down (newest or
+/// Z first) or the same chevron upside down (ascending).
 fn heads(ui: &mut Ui, t: &Tokens, cols: Cols, sort: &mut Sort) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -1027,7 +1031,7 @@ fn heads(ui: &mut Ui, t: &Tokens, cols: Cols, sort: &mut Sort) {
                 card(&r, head, SORT_CARD, None, false);
                 if sort.by == by {
                     ui.add_space(metrics::SPACE_4);
-                    ui.label(caption(if sort.descending { "v" } else { "^" }));
+                    sort_mark(ui, t, sort.descending);
                 }
                 if r.clicked() {
                     *sort = if sort.by == by {
@@ -1056,6 +1060,31 @@ fn heads(ui: &mut Ui, t: &Tokens, cols: Cols, sort: &mut Sort) {
         add(ui, COL_END, SortBy::End, END_W);
         add(ui, COL_RATING, SortBy::Rating, RATING_W);
     });
+}
+
+/// The chevron of the sorted column: Lucide's chevron-down, small and
+/// dimmed, drawn upside down for ascending.
+fn sort_mark(ui: &mut Ui, t: &Tokens, descending: bool) {
+    let tex = super::icons::texture_colored(
+        ui.ctx(),
+        super::icons::Icon::ChevronDown,
+        metrics::ICON_SMALL,
+        t.text_dim,
+    );
+    let uv = if descending {
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
+    } else {
+        Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0))
+    };
+    let name = if descending { SORTED_DOWN } else { SORTED_UP };
+    let r = ui.add(
+        egui::Image::from_texture(egui::load::SizedTexture::new(
+            tex.id(),
+            Vec2::splat(metrics::ICON_SMALL),
+        ))
+        .uv(uv),
+    );
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, name));
 }
 
 /// A filter combo named `name`: picks one of `choices` into `value`.
@@ -1117,7 +1146,7 @@ fn pick<T>(words: &[&str], values: Vec<T>) -> Vec<(T, String)> {
 }
 
 /// The tool row: search, the Recipes toggle, When (and its days),
-/// Machine, Material, How it ended, Rating and Kind, the Removed toggle and Remove (or Put back),
+/// Machine, Material, How it ended, Rating and Kind, the Show removed toggle and Remove (or Put back),
 /// then a line when some of the journal was skipped. It wraps in a small
 /// window. `picked` says whether a listed row is picked; returns whether
 /// Remove or Put back was clicked.
@@ -1139,7 +1168,8 @@ fn tool_row(
         );
         super::settings::set_name(ui, &r, SEARCH_NAME);
         card(&r, SEARCH_NAME, SEARCH_CARD, None, false);
-        let r = ui.add(egui::Button::selectable(f.recipes, RECIPES));
+        // Framed also while off, like the jobs list's filters.
+        let r = ui.add(egui::Button::new(RECIPES).selected(f.recipes));
         card(&r, RECIPES, RECIPES_CARD, None, false);
         if r.clicked() {
             f.recipes = !f.recipes;
@@ -1234,7 +1264,7 @@ fn tool_row(
             &mut f.kind,
             &kinds,
         );
-        let r = ui.add(egui::Button::selectable(f.removed, REMOVED));
+        let r = ui.add(egui::Button::new(REMOVED).selected(f.removed));
         card(&r, REMOVED, REMOVED_CARD, None, false);
         if r.clicked() {
             f.removed = !f.removed;
@@ -1258,6 +1288,8 @@ fn tool_row(
     act
 }
 
+/// One row of the list. A `picked` row stands on the selection fill:
+/// its dimmed and amber texts draw in `text` there, so they keep 4.5:1.
 fn row_ui(
     ui: &mut Ui,
     t: &Tokens,
@@ -1265,7 +1297,9 @@ fn row_ui(
     e: &CutEntry,
     cols: Cols,
     tz: &jiff::tz::TimeZone,
+    picked: bool,
 ) {
+    let dim = if picked { t.text } else { t.text_dim };
     // Drawn into the row's own left-to-right space (`pickable_row`).
     {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -1275,29 +1309,27 @@ fn row_ui(
             |ui| jobs_window::picture(ui, t, tex),
         );
         cell(ui, WHEN_W, |ui| {
-            text(ui, RichText::new(when_text(&e.date, tz)).color(t.text_dim));
+            text(ui, RichText::new(list_when(&e.date, tz)).color(dim));
         });
         cell(ui, cols.doc, |ui| match &e.recipe {
-            Some(name) => recipe_cell(ui, t, name, &e.document),
+            Some(name) => recipe_cell(ui, t, name, &e.document, dim),
             None => {
                 text(ui, RichText::new(&e.document).color(t.text).strong());
             }
         });
         if let Some(w) = cols.machine {
             cell(ui, w, |ui| {
-                text(
-                    ui,
-                    RichText::new(journal::machine_name(e)).color(t.text_dim),
-                );
+                text(ui, RichText::new(journal::machine_name(e)).color(dim));
             });
         }
         if let Some(w) = cols.material {
             cell(ui, w, |ui| {
-                text(ui, RichText::new(&e.material).color(t.text_dim));
+                text(ui, RichText::new(&e.material).color(dim));
             });
         }
         cell(ui, END_W, |ui| {
             let (word, ink, what) = end_of(e, t);
+            let ink = if picked { t.text } else { ink };
             let r = text(ui, RichText::new(word).color(ink));
             if let Some(what) = what {
                 card(&r, word, &what, None, false);
@@ -1309,7 +1341,7 @@ fn row_ui(
                 card(&r, word, &outcome::rating_card(e), None, false);
             }
             None => {
-                let r = text(ui, RichText::new(jobs_window::NOT_RATED).color(t.text_dim));
+                let r = text(ui, RichText::new(jobs_window::NOT_RATED).color(dim));
                 // An entry without its end (0.1.0) shows Done: its card
                 // says why 0.1.0 jobs are not rated, not that it did not
                 // finish.
@@ -1322,8 +1354,8 @@ fn row_ui(
 }
 
 /// The Document cell of a recipe: its name, and under it "Recipe of
-/// {document}", the two lines centred in the row.
-fn recipe_cell(ui: &mut Ui, t: &Tokens, name: &str, document: &str) {
+/// {document}", the two lines centred in the row; the second in `dim`.
+fn recipe_cell(ui: &mut Ui, t: &Tokens, name: &str, document: &str, dim: egui::Color32) {
     let lines =
         metrics::line_height(ui, &metrics::body()) + metrics::line_height(ui, &metrics::caption());
     let room = ((ui.available_height() - lines) / 2.0).max(0.0);
@@ -1335,7 +1367,7 @@ fn recipe_cell(ui: &mut Ui, t: &Tokens, name: &str, document: &str) {
             ui,
             RichText::new(recipe_of(document))
                 .font(metrics::caption())
-                .color(t.text_dim),
+                .color(dim),
         );
     });
 }
@@ -1453,7 +1485,11 @@ fn step_cells(e: &CutEntry, st: &cutlog::LoggedStep, names: &Names) -> [Cell; 7]
         } else {
             Cell::Unknown(st.material_id.clone())
         },
-        Cell::Text(st.blade_depth.map(|d| d.to_string()).unwrap_or_default()),
+        // No blade depth: "-" like the other cells without a value.
+        Cell::Text(
+            st.blade_depth
+                .map_or_else(|| "-".to_string(), |d| d.to_string()),
+        ),
         speed,
         force,
         Cell::Text(st.passes.to_string()),
@@ -1655,14 +1691,31 @@ fn notes_ui(
     );
     card(&r, NOTES, NOTES_CARD, None, false);
     for (i, n) in e.notes.iter().enumerate() {
-        ui.horizontal_wrapped(|ui| {
-            let line = note_line_in(n, tz);
-            let r = ui.add(egui::Label::new(RichText::new(&line).color(t.text)).wrap());
-            card(&r, NOTES, NOTES_CARD, None, false);
-            let b = ui.add_enabled(gone.is_none(), egui::Button::new(REMOVE_NOTE).small());
+        ui.horizontal_top(|ui| {
+            // The note wraps in what is left beside its trash button,
+            // which stands at the right.
+            let text_w = (ui.available_width() - metrics::CONTROL - ui.spacing().item_spacing.x)
+                .max(metrics::LABEL_MIN);
+            ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(text_w);
+                let line = note_line_in(n, tz);
+                let r = ui.add(egui::Label::new(RichText::new(&line).color(t.text)).wrap());
+                card(&r, NOTES, NOTES_CARD, None, false);
+            });
+            let b = ui
+                .with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    super::small_icon_button(
+                        ui,
+                        super::icons::Icon::Delete,
+                        super::IconLook::Flat,
+                        REMOVE_NOTE,
+                        REMOVE_NOTE_CARD,
+                        gone,
+                    )
+                })
+                .inner;
             in_view_on_focus(&b);
             super::settings::set_name(ui, &b, &remove_note_name(i + 1));
-            card(&b, REMOVE_NOTE, REMOVE_NOTE_CARD, gone, false);
             if b.clicked() {
                 out.push(Do::RemoveNote {
                     id: e.id.clone(),
@@ -1972,14 +2025,14 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
                                 anchor: &mut st.anchor,
                             };
                             ui.push_id(&e.id, |ui| {
-                                pickable_row(
+                                pickable_row_with(
                                     ui,
                                     ROW_H,
                                     e.id.clone(),
                                     &mut picks,
                                     &order,
                                     None,
-                                    |ui| row_ui(ui, &t, tex, e, cols, tz),
+                                    |ui, on| row_ui(ui, &t, tex, e, cols, tz, on),
                                 );
                             });
                         }

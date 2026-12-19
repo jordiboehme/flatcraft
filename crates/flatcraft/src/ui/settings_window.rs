@@ -1849,6 +1849,8 @@ fn cutting(
                     &spec,
                 );
                 set_name(ui, &field, "Jobs list count");
+                // The count's unit follows the choice.
+                ui.label(RichText::new(if days { "days" } else { "jobs" }).color(t.text_dim));
                 d.jobs_list = if days {
                     JobsListLimit::Days(count)
                 } else {

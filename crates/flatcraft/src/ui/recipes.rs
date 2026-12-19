@@ -316,6 +316,9 @@ pub fn section(ui: &mut Ui, app: &mut FlatCraftApp, t: &Tokens, actions: &mut Ve
     ui.add_space(metrics::SPACE_24);
 }
 
+/// The line of a recipe that was never saved.
+pub const NEVER_SAVED: &str = "This cut was never saved, so FlatCraft has no file of it.";
+
 /// One recipe row: the picture, the recipe name, "{document} - {day}"
 /// under it, and Make it again. A recipe whose file is gone (or that had
 /// none) says so in place of the second line and offers only Use these
@@ -372,7 +375,7 @@ fn recipe_row(
     let (line, ink) = match (&e.path, there) {
         (_, true) => (row_line(e), t.text_dim),
         (Some(_), false) => (jn::GONE.to_string(), t.warn_text),
-        (None, false) => (jn::NO_FILE.to_string(), t.warn_text),
+        (None, false) => (NEVER_SAVED.to_string(), t.warn_text),
     };
     let line_g = painter.layout_job(home::trunc(&line, metrics::secondary(), ink, room));
     let gap = metrics::SPACE_2;
@@ -398,7 +401,7 @@ fn recipe_row(
     match (&e.path, there) {
         (Some(p), true) => card = format!("{card}\n{}", p.display()),
         (Some(p), false) => card = format!("{card}\n{} {}", jn::GONE, p.display()),
-        (None, _) => card = format!("{card}\n{}", jn::NO_FILE),
+        (None, _) => card = format!("{card}\n{NEVER_SAVED}"),
     }
     groups::card(&resp, name, &card, None, false);
 }

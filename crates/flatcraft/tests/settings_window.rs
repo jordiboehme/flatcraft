@@ -1028,3 +1028,33 @@ fn the_save_offer_row_follows_the_jobs_list_row() {
     let at = |id: &str| ROWS.iter().position(|r| r.id == id).unwrap();
     assert_eq!(at("offer_save"), at("jobs_list") + 1);
 }
+
+/// The count beside "Jobs list shows" names its unit, dimmed: "jobs" or
+/// "days", as the choice says.
+#[test]
+fn the_jobs_list_count_names_its_unit() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Cutting");
+    let field = h.get_by_label("Jobs list count").rect();
+    let unit = |h: &AppHarness, word: &str| {
+        h.query_all_by_label(word)
+            .map(|n| n.rect())
+            .find(|r| r.left() >= field.right() && (r.center().y - field.center().y).abs() < 2.0)
+    };
+    assert!(unit(&h, "jobs").is_some(), "jobs after the count");
+    assert!(unit(&h, "days").is_none());
+    let dim = app(&h).tokens.text_dim;
+    assert!(
+        common::painted(&h).into_iter().any(|s| matches!(
+            s,
+            egui::Shape::Text(t) if t.galley.text() == "jobs"
+                && t.galley.job.sections.iter().all(|x| x.format.color == dim)
+        )),
+        "dimmed"
+    );
+    click(&mut h, "Jobs list shows: Last days");
+    assert!(unit(&h, "days").is_some(), "days after the count");
+    assert!(unit(&h, "jobs").is_none());
+}

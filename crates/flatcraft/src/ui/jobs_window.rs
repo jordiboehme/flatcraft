@@ -124,7 +124,7 @@ pub const OPEN_JOURNAL_CARD: &str = "Opens the journal: every job you ever sent,
 pub const NOTHING_TO_CLEAR: &str = "No finished jobs from this session to clear yet.";
 const NO_JOBS: &str = "No jobs yet. Send one from Cut, and it shows up here.";
 const NONE_HERE: &str = "No jobs here. Pick All to see every job.";
-const PICTURE_NAME: &str = "Job picture";
+pub const PICTURE_NAME: &str = "Job picture";
 
 // ---------------------------------------------------------------- sizes
 
@@ -780,7 +780,8 @@ fn text(ui: &mut Ui, text: RichText) -> egui::Response {
     ui.add(egui::Label::new(text).truncate())
 }
 
-/// A row's picture, or an empty square when there is none.
+/// A row's picture; without one, the square with the file icon in it
+/// (small and dimmed, like Home's recipe rows).
 pub(crate) fn picture(ui: &mut Ui, t: &Tokens, tex: Option<egui::TextureHandle>) {
     let size = Vec2::splat(THUMB);
     let r = match tex {
@@ -792,6 +793,20 @@ pub(crate) fn picture(ui: &mut Ui, t: &Tokens, tex: Option<egui::TextureHandle>)
         None => {
             let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
             ui.painter().rect_filled(rect, t.radius, t.surface);
+            let icon = super::icons::texture_colored(
+                ui.ctx(),
+                super::icons::Icon::SvgFile,
+                metrics::ICON_SMALL,
+                t.text_dim,
+            );
+            egui::Image::from_texture(egui::load::SizedTexture::new(
+                icon.id(),
+                Vec2::splat(metrics::ICON_SMALL),
+            ))
+            .paint_at(
+                ui,
+                egui::Rect::from_center_size(rect.center(), Vec2::splat(metrics::ICON_SMALL)),
+            );
             r
         }
     };
@@ -861,7 +876,15 @@ fn row_ui(
                 (None, Ok(then)) => super::home::ago_title(now, then),
                 (None, Err(_)) => String::new(),
             };
-            text(ui, RichText::new(when).color(t.text_dim));
+            let r = text(ui, RichText::new(&when).color(t.text_dim));
+            // A finished job's card has the full date.
+            if row.live.is_none()
+                && !when.is_empty()
+                && let Ok(ts) = jiff::Timestamp::from_second(row.at)
+            {
+                let full = super::journal_window::sent_at(ts, &jiff::tz::TimeZone::system());
+                card(&r, &when, &full, None, false);
+            }
         });
         cell(ui, RATING_W, |ui| {
             if let Some((word, what)) = &row.rating {

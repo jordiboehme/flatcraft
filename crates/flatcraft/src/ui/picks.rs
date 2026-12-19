@@ -55,6 +55,20 @@ pub fn pickable_row<K: Ord + Clone>(
     band: Option<egui::Color32>,
     contents: impl FnOnce(&mut Ui),
 ) {
+    pickable_row_with(ui, height, key, picks, order, band, |ui, _| contents(ui));
+}
+
+/// [`pickable_row`] whose `contents` learn whether the row is picked
+/// (after this frame's click), to draw on the selection fill.
+pub fn pickable_row_with<K: Ord + Clone>(
+    ui: &mut Ui,
+    height: f32,
+    key: K,
+    picks: &mut Picks<'_, K>,
+    order: &dyn Fn() -> Vec<K>,
+    band: Option<egui::Color32>,
+    contents: impl FnOnce(&mut Ui, bool),
+) {
     let (rect, r) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         // Pointer only: a row draws no focus mark, so Tab skips it.
@@ -77,6 +91,6 @@ pub fn pickable_row<K: Ord + Clone>(
         egui::UiBuilder::new()
             .max_rect(rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        contents,
+        |ui| contents(ui, on),
     );
 }

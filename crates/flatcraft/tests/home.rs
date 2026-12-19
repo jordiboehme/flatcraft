@@ -1719,3 +1719,34 @@ fn make_it_again_of_an_hpgl_recipe_keeps_force_and_speed() {
     let detail = toast.detail.unwrap_or_default();
     assert!(detail.contains("set on the cutter's panel"), "{detail}");
 }
+
+/// A recipe that was never saved says so in Home's own words: Home has
+/// no button that shows a file.
+#[test]
+fn a_never_saved_recipe_says_there_is_no_file() {
+    use flatcraft::ui::recipes;
+    assert_eq!(
+        recipes::NEVER_SAVED,
+        "This cut was never saved, so FlatCraft has no file of it."
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    pinned(
+        &dir,
+        &cut("n", "Nameless", "2026-12-10T10:00:00Z", None),
+        "Nameless fox",
+    );
+    let mut h = home_window(&dir, &s);
+    h.get_by_label("Nameless fox");
+    let line = texts(&h)
+        .into_iter()
+        .find(|t| t.starts_with("This cut was never saved"));
+    assert!(line.is_some(), "{:?}", texts(&h));
+    assert!(!texts(&h).iter().any(|t| t.contains("no file to show")));
+    assert!(card_shows(
+        &mut h,
+        Role::Label,
+        "Nameless fox",
+        recipes::NEVER_SAVED
+    ));
+}
