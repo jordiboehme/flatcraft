@@ -99,9 +99,6 @@ struct Rated {
     speed: u8,
     force: u8,
     passes: u32,
-    /// An HPGL job (ruling X2): it never sent its force, and its speed
-    /// only as the preset's VS, so neither is the setting.
-    hpgl: bool,
 }
 
 /// Raw values a machine cuts with.
@@ -705,9 +702,9 @@ impl Session {
     /// that worked, its speed, force and passes overrides that still hold
     /// the rated values are cleared in the entry's document when it is
     /// open (found by its file), all in one undo step: the values are the
-    /// setting now. Of an HPGL entry only the passes override is cleared:
-    /// it never sent its force, and its speed only as the preset's VS
-    /// (ruling X2). `new_blade` marks a new blade in the entry's machine.
+    /// setting now. An HPGL entry clears no override and is no setting: it
+    /// never sent its force, and its speed only as the preset's VS (ruling
+    /// X2). `new_blade` marks a new blade in the entry's machine.
     ///
     /// Refused: an entry that is not in the log, a calibration cut, a test
     /// machine job, a job that did not finish, no answers, a step that is
@@ -786,8 +783,13 @@ impl Session {
                 backing: backing_answer(b.through, b.backing).to_string(),
             });
             // An export (machine "") was cut with the other app's values:
-            // it is kept, but it is no setting and clears no override.
-            if result == CutResult::Worked && !line.record.machine.is_empty() {
+            // it is kept, but it is no setting and clears no override. An
+            // HPGL job never sent its force, and its speed only as the
+            // preset's VS (ruling X2): no setting and no override either.
+            if result == CutResult::Worked
+                && !line.record.machine.is_empty()
+                && e.language != cutlog::CutLanguage::Hpgl
+            {
                 worked.push(Rated {
                     step_id: step.step_id,
                     material: step.material_id.clone(),
@@ -795,7 +797,6 @@ impl Session {
                     speed: step.speed,
                     force: step.force,
                     passes: step.passes,
-                    hpgl: e.language == cutlog::CutLanguage::Hpgl,
                 });
             }
             lines.push(line);
@@ -818,7 +819,7 @@ impl Session {
 
     /// Clears, in the open document saved at `path`, the speed, force and
     /// passes overrides of the rated steps that still hold the rated
-    /// values, as one undo step; of an HPGL job only the passes. Overrides changed since stay, and so do
+    /// values, as one undo step. Overrides changed since stay, and so do
     /// those of a step that cuts another material now, or of a machine
     /// with another blade in it now (`blade`): the rated values are no
     /// setting there.
@@ -855,13 +856,11 @@ impl Session {
             if data.canonical(&step.material_id) != data.canonical(&r.material) {
                 continue;
             }
-            // An HPGL job's force and speed were not what it cut with
-            // (ruling X2): they stay set by hand.
-            if !r.hpgl && step.speed == Some(r.speed) {
+            if step.speed == Some(r.speed) {
                 step.speed = None;
                 changed = true;
             }
-            if !r.hpgl && step.force == Some(r.force) {
+            if step.force == Some(r.force) {
                 step.force = None;
                 changed = true;
             }

@@ -1543,7 +1543,7 @@ fn an_hpgl_worked_cut_sets_neither_force_nor_speed() {
                 false,
             )
             .unwrap();
-        assert!(saved.worked, "vs {vs:?}");
+        assert!(!saved.worked, "an hpgl cut is no setting (vs {vs:?})");
         // The record keeps what was logged.
         let r = records(&s);
         assert_eq!(r.len(), 1);
@@ -1552,11 +1552,11 @@ fn an_hpgl_worked_cut_sets_neither_force_nor_speed() {
             (4, 12)
         );
         assert_eq!(r[0].record.cut[0].passes, 2);
-        // Force and speed set by hand stay; the passes override goes.
+        // It is no setting, so it clears no override.
         let st = s.doc().document.job.primary().clone();
         assert_eq!(
             (st.speed, st.force, st.passes),
-            (Some(4), Some(12), None),
+            (Some(4), Some(12), Some(2)),
             "vs {vs:?}"
         );
         // No setting from it.

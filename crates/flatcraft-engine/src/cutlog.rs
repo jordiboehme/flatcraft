@@ -1194,12 +1194,14 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
         })
         .collect();
     // The cuts, oldest first: id, bytes, rated, and whether it is one of
-    // the newest of its material.
+    // the newest of its material or a rated HPGL cut. A rated HPGL cut
+    // stays with its result line, which never leaves the log: "Your
+    // setting" tells an HPGL record by its entry in the log (ruling X2).
     struct Cut<'a> {
         id: &'a str,
         bytes: u64,
         rated: bool,
-        newest: bool,
+        keep: bool,
     }
     let line_bytes = |i: usize| lines[i].0.len() as u64 + 1;
     // The recipe and note lines of each cut of the log, in file order: they
@@ -1237,7 +1239,7 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
                 id: e.id.as_str(),
                 bytes: line_bytes(i) + with,
                 rated: rated.contains(e.id.as_str()),
-                newest: false,
+                keep: e.language == CutLanguage::Hpgl && rated.contains(e.id.as_str()),
             });
         }
     }
@@ -1270,14 +1272,14 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
         }
         let seen = per_material.entry(material).or_default();
         *seen += 1;
-        cut.newest = *seen <= KEEP_PER_MATERIAL;
+        cut.keep |= *seen <= KEEP_PER_MATERIAL;
     }
     // The result lines that stay count too: they never go.
     let mut total: u64 = cuts.iter().map(|c| c.bytes).sum::<u64>()
         + live.iter().map(|&j| line_bytes(j)).sum::<u64>();
     let mut drop = std::collections::HashSet::new();
     for rated in [false, true] {
-        for c in cuts.iter().filter(|c| c.rated == rated && !c.newest) {
+        for c in cuts.iter().filter(|c| c.rated == rated && !c.keep) {
             if total <= COMPACT_TO_BYTES {
                 break;
             }
@@ -1965,6 +1967,42 @@ mod tests {
         );
         assert!(log.get("u0").is_none());
         assert!(log.get("u4499").is_some() && log.get("now").is_some());
+    }
+
+    /// A rated HPGL cut stays in the log: its result line does, and "Your
+    /// setting" tells an HPGL record by its entry in the log (ruling X2).
+    #[test]
+    fn compaction_keeps_rated_hpgl_cuts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut text = String::new();
+        let mut push = |line: &Line| {
+            text.push_str(&serde_json::to_string(line).unwrap());
+            text.push('\n');
+        };
+        // 1500 rated cuts of about 7 KB, the oldest ten of them HPGL.
+        for i in 0..1500 {
+            let mut e = entry(&format!("r{i}"), "felt", 7_000);
+            if i < 10 {
+                e.language = CutLanguage::Hpgl;
+            }
+            push(&Line::Cut(Box::new(e)));
+            push(
+                &serde_json::from_str(&result_json(
+                    &format!("res{i}"),
+                    Some((&format!("r{i}"), 0)),
+                    1,
+                ))
+                .unwrap(),
+            );
+        }
+        std::fs::write(path(dir.path()), text).unwrap();
+        append(dir.path(), &entry("now", "felt", 10)).unwrap();
+        let log = read(dir.path());
+        assert!(log.get("r10").is_none(), "the log was compacted");
+        assert!(
+            (0..10).all(|i| log.get(&format!("r{i}")).is_some()),
+            "a rated HPGL cut went"
+        );
     }
 
     /// Removed entries are not among the newest cuts a compaction keeps

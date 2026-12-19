@@ -45,7 +45,10 @@ pub fn material_machine_of(profiles: &ProfileStore, plotter_id: &str) -> Option<
 /// (ruling X2). The setting is the 1-10 speed and force, which an HPGL job
 /// never sends (force not at all, speed only as the preset's VS), so such
 /// a record neither makes nor ends it; its passes alone make no setting.
-/// It still counts everywhere else (the fit, the results list).
+/// It still counts everywhere else (the fit, the results list). The reader
+/// sees only the log: an HPGL entry rated through `record_rating_loaded`
+/// after it was archived still counts. A compaction keeps rated HPGL cuts
+/// in the log, so no other one does.
 pub(crate) fn setting_records(
     log: &crate::cutlog::CutLog,
 ) -> std::borrow::Cow<'_, [flatcraft_materials::record::OwnRecord]> {
