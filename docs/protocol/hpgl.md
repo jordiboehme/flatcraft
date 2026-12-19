@@ -73,6 +73,7 @@ command itself is known (mark), the value or the way FlatCraft uses it is our ch
 | Odd plotters | Some plotters measure about 1021 or 1000 units per inch. FlatCraft calibrates them with the preset's `scale_x` and `scale_y`, never with another unit. | [M] | H 8, row "Units per inch" |
 | Transform | For every point: add the grid origin (x and y in mm); mirror inside the media rect when the preset says so (`mirror_x`: x becomes media width minus x; `mirror_y`: y becomes media height minus y); multiply by the preset scale (`scale_x`, `scale_y`) and by 40; round half away from zero (Rust `f64::round`). | FlatCraft rule | - |
 | Mirror rect on a roll | On a roll the media rect of the mirror is the job's own roll, not the preset's medium: as wide as the roll width of the job (the Job card) and as long as the part of the roll the design uses (its lowest point, the weed box reach included, plus the feed out, at least the shortest roll length), each with the roll's inset added back on the far side. The same rect sets the coordinate limits and the device home (device 0,0, where travel starts). A mat keeps its own rect. Only a mirrored axis changes anything: without a mirror the rect is not used, and the job keeps the preset's medium. | FlatCraft rule | I53-T2 |
+| Cut order on a mirrored feed | On a roll whose feed axis is mirrored (`mirror_y`), FlatCraft cuts from the origin outward: the feed bands are counted from the origin's end of the roll, so the part of the design nearest the origin (its bottom) is cut first and the vinyl only moves one way, out to the front. On a mat, and on a roll without `mirror_y`, the order stays as it was (bands from the top of the design). | FlatCraft rule | I53-T2 |
 | Absolute rounding | Each absolute point is rounded on its own. Rounded deltas are never added up, so errors do not build up. | FlatCraft rule | - |
 | Axes | HPGL X = app x (across the carriage). HPGL Y = app y (the feed direction). H leaves the axis and its sign open per brand (GCC and Vevor name X the feed axis; Roland +Y points away from the operator), so this is our pick until test cuts say more (section 9). | FlatCraft choice (provisional) | H 3, H 8 rows "Axis direction" and "Roland +Y vs FlatCraft y" |
 | Point order | A point is written `X,Y`, x first. Note: GPGL writes `y,x` (`gpgl.md` section 2). HPGL does not. This stays the default (`swap_xy` off). | [M]; the default is a FlatCraft choice (provisional) | H 2.1, H 4 |
@@ -399,27 +400,28 @@ FlatCraft choice (provisional), chosen for the golden test `jinka_roll_job_match
   roll width is 200 mm. The design's lowest point is y = 80 mm, so the used length is 80 + 10 (feed
   out) = 90 mm. The mirror rect is the job's roll with the inset added back: 200 x 95 mm. Limits: the
   first written number (feed) `0..=3800`, the second (carriage) `0..=8000`.
-- Paths in app mm (x, y):
-  - A (index 0), a triangle that points right: (170,20), (189.99,30), (170,40), (170,20)
-  - B (index 1), a line: (20,70), (20,80)
+- Paths in app mm (x, y), in the order a Jinka roll job cuts them: nearest the origin first (section
+  2, "Cut order on a mirrored feed"), each line from its end nearest the head:
+  - B (index 0), a line near the bottom of the design: (20,80), (20,70)
+  - A (index 1), a triangle that points right, at the top: (170,20), (189.99,30), (170,40), (170,20)
 
 `feed = round((95 - y) * 40)`, `carriage = round((200 - x) * 40)`, written `feed,carriage`:
 
 | Path | Point (x, y mm) | Exact feed, carriage | Written |
 |---|---|---|---|
+| B | (20, 80) | 600, 7200 | `600,7200` |
+| B | (20, 70) | 1000, 7200 | `1000,7200` |
 | A | (170, 20) | 3000, 1200 | `3000,1200` |
 | A | (189.99, 30) | 2600, 400.4 | `2600,400` (400.4 rounds down) |
 | A | (170, 40) | 2200, 1200 | `2200,1200` |
 | A | (170, 20) | 3000, 1200 | `3000,1200` |
-| B | (20, 70) | 1000, 7200 | `1000,7200` |
-| B | (20, 80) | 600, 7200 | `600,7200` |
 
 Nothing collapses. The tip of the triangle has the smallest carriage number (nearest the origin at the
 right), and the lowest point of the design the smallest feed number (nearest the origin at the front).
 The complete job, 84 bytes:
 
 ```text
-IN;PU3000,1200;PD2600,400;PD2200,1200;PD3000,1200;PU1000,7200;PD600,7200;PU0,0;PG;\r\n
+IN;PU600,7200;PD1000,7200;PU3000,1200;PD2600,400;PD2200,1200;PD3000,1200;PU0,0;PG;\r\n
 ```
 
 `PU0,0;` goes back to the origin at the front right: in app mm that is (200, 95), the far corner of the
