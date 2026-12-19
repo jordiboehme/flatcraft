@@ -738,7 +738,10 @@ fn hpgl_presets_match_the_table() {
         );
         assert_eq!(p.flatten_tolerance_mm, 0.01, "{id}");
         assert_eq!(p.material_machine, None, "{id}");
-        assert!(!p.axis.mirror_x && !p.axis.mirror_y, "{id}");
+        // The Jinka origin is at the front right and its vinyl feeds to the
+        // front: both axes mirror (hpgl.md section 2, issue #53).
+        let jinka = id.starts_with("jinka-");
+        assert_eq!((p.axis.mirror_x, p.axis.mirror_y), (jinka, jinka), "{id}");
         assert_eq!(p.holders, 1, "{id}");
         let got: Vec<(&str, f64)> = p
             .media

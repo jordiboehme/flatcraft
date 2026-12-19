@@ -296,22 +296,19 @@ fn shown_media(
     doc: &flatcraft_core::document::Document,
     media: &flatcraft_device::Media,
 ) -> flatcraft_device::Media {
-    let mut m = media.clone();
-    if !m.is_roll() {
-        return m;
+    if !media.is_roll() {
+        return media.clone();
     }
-    let Some(limit) = plotter.cutting_area_for(&m.id, doc.job.roll_width_mm) else {
-        return m;
+    let Some(limit) = plotter.cutting_area_for(&media.id, doc.job.roll_width_mm) else {
+        return media.clone();
     };
     let bottom = crate::roll::document_bottom(doc, crate::commands::knife_of_plotter(plotter));
     let reach = crate::roll::weed_reach(&doc.job);
-    let used = crate::roll::used_area(limit, bottom.map(|b| b + reach));
-    // The roll keeps its inset on every side.
-    m.grid.width_mm = used.x1 + limit.x0;
-    m.grid.height_mm = used.y1 + limit.y0;
-    m.width_mm = m.grid.width_mm + m.grid.origin_x_mm;
-    m.height_mm = m.grid.height_mm + m.grid.origin_y_mm;
-    m
+    // The same roll a mirroring plotter mirrors across (`roll::cut_media`).
+    crate::roll::job_media(
+        media,
+        crate::roll::used_area(limit, bottom.map(|b| b + reach)),
+    )
 }
 
 /// The cutting area as the image shows it: on a roll the used part.

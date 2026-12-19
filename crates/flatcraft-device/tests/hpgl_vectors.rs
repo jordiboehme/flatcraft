@@ -104,10 +104,15 @@ fn vector_plotter(
     };
     p.units_per_mm = 40.0;
     p.knife_compensation = KnifeCompensation::None;
+    let kind = match media.get("kind").and_then(|k| k.as_str()) {
+        None | Some("Mat") => MediaKind::Mat,
+        Some("Roll") => MediaKind::Roll,
+        Some(k) => panic!("unknown media kind {k}"),
+    };
     p.media = vec![Media {
         id: "vector".into(),
         name: "Vector".into(),
-        kind: MediaKind::Mat,
+        kind,
         width_mm: mm(&media["width_mm"]),
         height_mm: mm(&media["height_mm"]),
         grid: Grid {
@@ -144,9 +149,15 @@ fn vector_paths(v: &serde_json::Value) -> Vec<EmitPath> {
 /// The `swap_xy` of a `jobs.json` case. The first cases have no `swap_xy`: it
 /// is off there. A `swap_xy` that is there but not a bool fails the runner.
 fn swap_xy_of(case: &serde_json::Value, label: &str) -> bool {
-    case.get("swap_xy").is_some_and(|s| {
+    flag_of(case, "swap_xy", label)
+}
+
+/// A bool field of a vector case that is off when missing; one that is
+/// there but not a bool fails the runner.
+fn flag_of(case: &serde_json::Value, field: &str, label: &str) -> bool {
+    case.get(field).is_some_and(|s| {
         s.as_bool()
-            .unwrap_or_else(|| panic!("{label}: swap_xy is not a bool: {s}"))
+            .unwrap_or_else(|| panic!("{label}: {field} is not a bool: {s}"))
     })
 }
 
@@ -164,7 +175,27 @@ fn swap_xy_that_is_not_a_bool_fails() {
 
 #[test]
 fn hpgl_jobs_match_the_vectors() {
-    let v = json_file("jobs.json");
+    assert_eq!(run_jobs("jobs.json"), 8);
+}
+
+#[test]
+fn jinka_roll_job_matches_the_vector() {
+    assert_eq!(run_jobs("jinka-roll.json"), 1);
+}
+
+#[test]
+fn mirror_is_off_when_missing() {
+    assert!(!flag_of(&serde_json::json!({}), "mirror_x", "none"));
+    assert!(flag_of(
+        &serde_json::json!({ "mirror_y": true }),
+        "mirror_y",
+        "on"
+    ));
+}
+
+/// Runs every case of the jobs vector file `file`; returns how many ran.
+fn run_jobs(file: &str) -> usize {
+    let v = json_file(file);
     let paths = vector_paths(&v);
     let collapsed: Vec<usize> = v["collapsed"]
         .as_array()
@@ -178,7 +209,9 @@ fn hpgl_jobs_match_the_vectors() {
         let variant = variant(case["variant"].as_str().unwrap());
         let speed = case["speed"].as_u64().map(|s| u16::try_from(s).unwrap());
         let swap_xy = swap_xy_of(case, label);
-        let plotter = vector_plotter(&v["media"], variant, speed, swap_xy);
+        let mut plotter = vector_plotter(&v["media"], variant, speed, swap_xy);
+        plotter.axis.mirror_x = flag_of(case, "mirror_x", label);
+        plotter.axis.mirror_y = flag_of(case, "mirror_y", label);
         let job = hpgl::emit_job(&paths, GeometryKind::Tip, &plotter, "vector")
             .unwrap_or_else(|e| panic!("{label}: {e}"));
         assert_eq!(
@@ -196,7 +229,7 @@ fn hpgl_jobs_match_the_vectors() {
         assert_eq!(hpgl::check_safe(&job.bytes, variant), Ok(()), "{label}");
         ran += 1;
     }
-    assert_eq!(ran, 8);
+    ran
 }
 
 #[test]

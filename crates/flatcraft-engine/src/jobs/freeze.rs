@@ -110,6 +110,10 @@ pub fn freeze(
         crate::mirror::cut_flip(&doc, &facts, knife)
     };
 
+    // On a mirroring roll every step, and a one-off send, mirrors across
+    // the roll of the whole document, so a recut of a part lands where
+    // the whole cut puts it.
+    let roll_end = crate::roll::mirror_end(&doc, &profile);
     let tests_alone = match only {
         Some(ids) => job::restrict(&mut doc, ids, knife, st.cached_cut_geometry())?,
         None => Vec::new(),
@@ -195,6 +199,7 @@ pub fn freeze(
         // no force to cut with.
         crate::materials::refuse_no_data(step, &material)?;
         let plain = JobInput::for_step(doc, step.id, profile.clone(), &material)
+            .with_roll_end(roll_end)
             .with_seed(step_seed.clone())
             .with_mirror(facts.clone());
         // The start check's drawing shows the design as Prepare does.

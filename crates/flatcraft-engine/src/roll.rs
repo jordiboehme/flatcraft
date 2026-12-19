@@ -118,3 +118,69 @@ pub fn extent(s: &mut Session) -> Option<RollExtent> {
         limit,
     })
 }
+
+/// `media` cut to the part of it a job uses: on a roll, as wide as the
+/// job's roll and as long as the used length, from the used area `used`
+/// (app mm, which starts after the roll's inset); the inset is added
+/// back on the far side, and the grid origin around it. A mat comes back
+/// as it is. The preview shows this medium, and on a plotter that
+/// mirrors it is the mirror rect ([`cut_media`]).
+pub fn job_media(media: &flatcraft_device::Media, used: Rect) -> flatcraft_device::Media {
+    let mut m = media.clone();
+    if !m.is_roll() {
+        return m;
+    }
+    // The roll keeps its inset on every side.
+    m.grid.width_mm = used.x1 + used.x0;
+    m.grid.height_mm = used.y1 + used.y0;
+    m.width_mm = m.grid.width_mm + m.grid.origin_x_mm;
+    m.height_mm = m.grid.height_mm + m.grid.origin_y_mm;
+    m
+}
+
+/// Whether `plotter` mirrors a job on `media` across the job's own roll
+/// (hpgl.md section 2, "Mirror rect on a roll"): `media` is a roll and
+/// the plotter mirrors an axis.
+pub fn mirrors_on_roll(
+    plotter: &flatcraft_device::PlotterProfile,
+    media: &flatcraft_device::Media,
+) -> bool {
+    media.is_roll() && (plotter.axis.mirror_x || plotter.axis.mirror_y)
+}
+
+/// The medium the app-to-device transform of `plotter` uses for a job on
+/// `media` whose used area is `used`: on a roll of a plotter that mirrors,
+/// the job's roll ([`job_media`]), so the mirror, the coordinate limits
+/// and the device home (where travel starts) all lie on the roll that is
+/// really in the cutter. Anywhere else `media` as the preset has it, so
+/// a job without a mirror is cut exactly as before. The plan, the
+/// emitter, the simulator and the preview all take it from here.
+pub fn cut_media(
+    plotter: &flatcraft_device::PlotterProfile,
+    media: &flatcraft_device::Media,
+    used: Rect,
+) -> flatcraft_device::Media {
+    if mirrors_on_roll(plotter, media) {
+        job_media(media, used)
+    } else {
+        media.clone()
+    }
+}
+
+/// The end of the whole design of `doc` on the roll, the weed box reach
+/// included, as the preview measures it, when `plotter` mirrors on the
+/// document's roll; `None` otherwise or for an empty design. Every step
+/// of a job, and a one-off send of a part of it, keeps the whole
+/// document's end, so each mirrors across the same roll and lands where
+/// the whole cut puts it.
+pub fn mirror_end(
+    doc: &flatcraft_core::document::Document,
+    plotter: &flatcraft_device::PlotterProfile,
+) -> Option<f64> {
+    let (media, _) = crate::commands::effective_media(plotter, &doc.job).ok()?;
+    if !mirrors_on_roll(plotter, media) {
+        return None;
+    }
+    let bottom = document_bottom(doc, crate::commands::knife_of_plotter(plotter))?;
+    Some(bottom + weed_reach(&doc.job))
+}

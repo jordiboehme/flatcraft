@@ -342,10 +342,7 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
     let area = plotter
         .cutting_area_for(&media.id, job_input.job.roll_width_mm)
         .ok_or_else(|| CommandError::Failed("the mat has no cutting area".into()))?;
-    let base = job::pipeline_settings(job_input, media, area)?;
-    let Compensation::Host(host) = base.compensation else {
-        return Err(CommandError::Failed(job::PLAN_MISMATCH.into()));
-    };
+    let mut base = job::pipeline_settings(job_input, media, area)?;
 
     let n = input.offsets_mm.len();
     let size = Vec2::new(TILE_PITCH_MM * (n - 1) as f64 + TILE_MM, TILE_MM);
@@ -357,6 +354,16 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
         .filter_map(|o| crate::report::object_bounds(job_input, o))
         .collect();
     let origin = row_spot(area, &taken, size, base.monotonic_feed).ok_or_else(|| no_room(size))?;
+    // On a mirroring roll the row is cut on the job's roll, as long as the
+    // design or the row, whichever reaches further (`job::cut_media`).
+    let used = crate::roll::used_area(area, Some(origin.y + size.y));
+    let media = &job::cut_media(job_input, media, used);
+    if crate::roll::mirrors_on_roll(plotter, media) {
+        base = job::pipeline_settings(job_input, media, area)?;
+    }
+    let Compensation::Host(host) = base.compensation else {
+        return Err(CommandError::Failed(job::PLAN_MISMATCH.into()));
+    };
 
     let objects = tile_objects(&input.offsets_mm, origin)?;
     let cut = cutgeom::objects_cut_geometry(
@@ -396,7 +403,8 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
 
     let merged = merge(&tiles, area);
     let settings = job::cut_settings(job_input);
-    let emitted = job::emit_plan(&merged, &objects, &cut, plotter, &media.id, &settings)?;
+    let emit_for = job::on_media(plotter, media);
+    let emitted = job::emit_plan(&merged, &objects, &cut, &emit_for, &media.id, &settings)?;
     let mut warnings: Vec<String> = mat_warning.into_iter().collect();
     warnings.extend(job::plan_warnings(&merged, false));
     let not_cut = job::paths_not_cut(&merged, &emitted.collapsed);
@@ -421,6 +429,7 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
             strategy: job_input.job.primary().strategy,
             simulation_only: false,
             cut_mirror: None,
+            media: media.clone(),
         },
         tiles,
     })
@@ -441,8 +450,7 @@ pub struct TileSim {
 /// really cut are simulated. The tiles run side by side.
 pub fn simulate_tiles(input: &SeriesInput, series: &Series) -> Result<Vec<TileSim>, CommandError> {
     let plotter = &input.input.plotter;
-    let (media, _) = crate::commands::effective_media(plotter, &input.input.job)?;
-    let grid = crate::simulate::device_grid(plotter, media);
+    let grid = crate::simulate::device_grid(plotter, &series.job.media);
     let d = plotter.blade_offset_mm;
     let mask = job::cut_mask(&series.job);
     let mut first = 0;
