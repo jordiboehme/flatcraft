@@ -218,9 +218,9 @@ pub fn is_start_check(c: &Check) -> bool {
 
 /// Which check of a job: the same job waits again at a later step or a
 /// resume, and that check shows again.
-type Key = (JobId, usize, &'static str);
+pub(crate) type Key = (JobId, usize, &'static str);
 
-fn key(id: JobId, c: &Check) -> Key {
+pub(crate) fn key(id: JobId, c: &Check) -> Key {
     let kind = match c.reason {
         CheckReason::Start => "start",
         CheckReason::NextStep => "next",

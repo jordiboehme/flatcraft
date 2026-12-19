@@ -4,6 +4,7 @@
 pub mod about;
 pub mod app_bar;
 pub mod arrange;
+pub mod attention;
 pub mod auto_group;
 pub mod autosave;
 pub mod bridge_preview;
@@ -775,6 +776,12 @@ pub struct FlatCraftApp {
     /// The monotonic clock that the quiet moments of dialogs, toasts, the source-check
     /// debounce and arrow-key bursts go by; tests replace it.
     pub clock: Clock,
+    /// The window title and the attention request of waiting jobs.
+    pub attention: attention::Attention,
+    /// The window has the focus, as the last `WindowFocused` event said
+    /// (true until one says otherwise). eframe's `ViewportInfo::focused`
+    /// wins when it is filled.
+    pub focused: bool,
     /// Runs a check of linked files on a worker thread; tests replace it.
     pub source_check: flatcraft_mcp::server::SourceChecker,
     /// The check of linked files that is running, if any.
@@ -896,6 +903,8 @@ impl FlatCraftApp {
             tracer: std::sync::Arc::new(flatcraft_import::trace::trace),
             revealer: Box::new(files::NativeRevealer::default()),
             clock: std::sync::Arc::new(Instant::now),
+            attention: attention::Attention::default(),
+            focused: true,
             source_check: std::sync::Arc::new(flatcraft_engine::commands::sources::check_unlocked),
             source_check_job: None,
             long: long::LongJobs::new(ctx),
@@ -5160,6 +5169,18 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if focus_event(false) {
         app.sysclip.focus_lost();
     }
+    // The last focus event of the frame says where the focus is now.
+    if let Some(f) = ctx.input(|i| {
+        i.raw.events.iter().rev().find_map(|e| match e {
+            egui::Event::WindowFocused(f) => Some(*f),
+            _ => None,
+        })
+    }) {
+        app.focused = f;
+    }
+    // After the focus events: a waiting job in the title, and its one
+    // attention request.
+    app.pump_attention(&ctx);
     // A copy in another app takes the focus away, so a look when it comes
     // back (and when a right-click menu opens) keeps Paste's dims and
     // Paste as... current without a timer.
@@ -6356,6 +6377,11 @@ impl eframe::App for FlatCraftApp {
         // no listing due and no lock file to ask yet, so no work is done
         // twice.
         self.pump_devices(ctx);
+        // Also while the window is minimised or hidden: a wait asks for
+        // attention at its 10-minute mark (the repaint it asks for brings
+        // this pass). `shell` pumps again in a shown frame; the title goes
+        // out only when it changes and a wait asks only once.
+        self.pump_attention(ctx);
     }
 
     /// A normal exit: every document was saved or thrown away, so this

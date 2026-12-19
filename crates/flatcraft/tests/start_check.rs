@@ -2298,3 +2298,193 @@ fn the_cut_panels_use_those_is_out_of_reach_behind_the_check() {
         "the job keeps waiting"
     );
 }
+
+// ------------------------------- a waiting job you notice (Part 10 Task 11)
+
+use egui::{UserAttentionType, ViewportCommand};
+use flatcraft::ui::attention;
+
+/// Steps frames until `done` holds (fails after 10 s) and returns the
+/// window commands of all those frames.
+fn commands_until(
+    h: &mut AppHarness,
+    what: &str,
+    done: impl Fn(&AppHarness) -> bool,
+) -> Vec<ViewportCommand> {
+    common::capture(h, |h| step_until(h, what, done)).viewport
+}
+
+/// The window commands of `n` frames.
+fn commands_of(h: &mut AppHarness, n: usize) -> Vec<ViewportCommand> {
+    common::capture(h, |h| {
+        for _ in 0..n {
+            h.step();
+        }
+    })
+    .viewport
+}
+
+fn titles(cmds: &[ViewportCommand]) -> Vec<String> {
+    cmds.iter()
+        .filter_map(|c| match c {
+            ViewportCommand::Title(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn asks(cmds: &[ViewportCommand]) -> usize {
+    cmds.iter()
+        .filter(|c| **c == ViewportCommand::RequestUserAttention(UserAttentionType::Informational))
+        .count()
+}
+
+#[test]
+fn the_window_title_says_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let c = clock.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| {
+        a.with_clock(move || *c.lock().unwrap())
+    });
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    let before = commands_of(&mut h, 3);
+    assert!(titles(&before).is_empty(), "nothing waits: {before:?}");
+    h.get_by_role_and_label(Role::Button, "Send to Workbench test")
+        .click();
+    let sent = commands_until(&mut h, "the start check", |h| {
+        h.query_by_label(&title_of(h)).is_some()
+    });
+    assert_eq!(titles(&sent), ["Waiting: FlatCraft"], "{sent:?}");
+    assert_eq!(asks(&sent), 0, "the window has the focus");
+    past_quiet(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
+    let started = commands_until(&mut h, "the job runs", |_| {
+        !waiting(&s)
+            && jobs(&s)
+                .iter()
+                .any(|j| matches!(j.state, JobState::Running { .. } | JobState::Done))
+    });
+    let started = [started, commands_of(&mut h, 3)].concat();
+    assert_eq!(titles(&started), ["FlatCraft"], "{started:?}");
+    let runner = s.lock().unwrap().jobs.clone();
+    for j in runner.jobs() {
+        runner.stop(j.id);
+    }
+}
+
+#[test]
+fn attention_comes_once_without_any_input() {
+    let (_d, s, mut h, clock) = fresh_check();
+    let tick = |secs: u64| *clock.lock().unwrap() += Duration::from_secs(secs);
+    // Every repaint the window asks for, with its delay (the harness
+    // repaints at once anyway, so its output's delay says nothing here).
+    let delays = Arc::new(Mutex::new(Vec::new()));
+    let d2 = delays.clone();
+    h.ctx
+        .set_repaint_observer(move |info| d2.lock().unwrap().push(info.delay));
+    let asked_for = |d: Duration| delays.lock().unwrap().contains(&d);
+    // The window goes to the background: a paint at the 10-minute mark.
+    h.event(egui::Event::WindowFocused(false));
+    let away = commands_of(&mut h, 1);
+    assert_eq!(asks(&away), 0);
+    assert!(asked_for(attention::ATTENTION_AFTER), "{delays:?}");
+    // Halfway: the next paint still comes by the 10-minute mark.
+    delays.lock().unwrap().clear();
+    tick(300);
+    assert_eq!(asks(&commands_of(&mut h, 1)), 0);
+    assert!(asked_for(Duration::from_secs(300)), "{delays:?}");
+    // The 10 minutes are up: one frame asks, once.
+    tick(300);
+    let due = commands_of(&mut h, 1);
+    assert_eq!(asks(&due), 1, "{due:?}");
+    assert!(waiting(&s), "the job still waits");
+    tick(600);
+    assert_eq!(asks(&commands_of(&mut h, 5)), 0, "never again");
+    // Back to the window and away again: the same wait never asks again.
+    h.event(egui::Event::WindowFocused(true));
+    commands_of(&mut h, 1);
+    h.event(egui::Event::WindowFocused(false));
+    commands_of(&mut h, 1);
+    tick(3600);
+    assert_eq!(asks(&commands_of(&mut h, 5)), 0, "the same wait");
+    let runner = s.lock().unwrap().jobs.clone();
+    for j in runner.jobs() {
+        runner.stop(j.id);
+    }
+}
+
+#[test]
+fn a_focused_window_never_asks() {
+    let (_d, s, mut h, clock) = fresh_check();
+    *clock.lock().unwrap() += Duration::from_secs(3600);
+    let cmds = commands_of(&mut h, 5);
+    assert_eq!(asks(&cmds), 0, "{cmds:?}");
+    let runner = s.lock().unwrap().jobs.clone();
+    for j in runner.jobs() {
+        runner.stop(j.id);
+    }
+}
+
+/// A job waiting for a folder waits for the person too: the title says
+/// so (a File Output machine without a folder, sent by an agent so no
+/// picker opens).
+#[test]
+fn a_folder_wait_counts_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let machine = {
+        let mut g = s.lock().unwrap();
+        let info = PresetInfo {
+            id: "file-output-gpgl-cameo2".into(),
+            name: "Spare".into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: false,
+            import_hint: None,
+        };
+        let dir = g.config_dir.clone();
+        let mut id = None;
+        let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
+            id = Some(m.add(&info, info.id != "test-machine"))
+        });
+        written.unwrap();
+        g.machines = fresh;
+        id.unwrap()
+    };
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    let s2 = s.clone();
+    let r = std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(
+            &s2,
+            "job.send",
+            json!({ "machine_id": machine.0 }),
+            Origin::Agent,
+        )
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    assert_eq!(r["state"], json!("waiting"), "{r}");
+    let id = JobId(r["job_id"].as_u64().unwrap());
+    let waiting = commands_until(&mut h, "the folder message", |h| {
+        h.query_by_role_and_label(Role::Button, flatcraft::ui::toasts::PICK_FOLDER)
+            .is_some()
+    });
+    assert_eq!(titles(&waiting), ["Waiting: FlatCraft"], "{waiting:?}");
+    let runner = s.lock().unwrap().jobs.clone();
+    runner.stop(id);
+    let stopped = commands_until(&mut h, "the job stops", |_| {
+        jobs(&s).iter().all(|j| !j.state.is_active())
+    });
+    let stopped = [stopped, commands_of(&mut h, 3)].concat();
+    assert_eq!(titles(&stopped), ["FlatCraft"], "{stopped:?}");
+}
