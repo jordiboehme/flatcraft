@@ -134,11 +134,12 @@ fn every_job_builds_passes_the_safety_check_and_stays_on_the_mat() {
                 assert_eq!(n, 1, "{}", spec.name);
             }
         }
-        // The blade jobs take the blade, the others the pen.
-        let fc = if matches!(spec.default_tool, Tool::Blade) {
-            "FC18"
-        } else {
-            "FC0"
+        // The blade jobs take the blade, the others the pen. A job that
+        // fixes its FC sends that one.
+        let fc = match (spec.fc_fixed, spec.default_tool) {
+            (Some(fc), _) => format!("FC{fc}"),
+            (None, Tool::Blade) => "FC18".into(),
+            (None, Tool::Pen) => "FC0".into(),
         };
         assert_eq!(c[2], fc, "{}", spec.name);
     }
@@ -169,10 +170,12 @@ fn no_two_jobs_of_one_sheet_cut_on_top_of_each_other() {
             assert!(apart, "{a} {ra:?} overlaps {b} {rb:?}");
         }
     }
-    assert!(
-        JOBS.iter()
-            .all(|s| s.sheet == 1 || s.name.starts_with("circle-"))
-    );
+    assert!(JOBS.iter().all(|s| match s.sheet {
+        1 => true,
+        2 => s.name.starts_with("circle-"),
+        3 => ["t5-c-fc0", "t5-c-one", "t6-dense", "t6-dense-s3"].contains(&s.name),
+        _ => false,
+    }));
 }
 
 #[test]
@@ -480,4 +483,118 @@ fn the_big_circles_come_first_and_change_speed_where_jordi_asked() {
         .sum();
     assert!((p.model_s - every).abs() < 0.5, "{} vs {every}", p.model_s);
     assert!((p.model_first_only_s - 8.0 * lap / 10.0).abs() < 0.5);
+}
+
+/// The commands of a job without its `M` and `D` (their places differ
+/// from band to band).
+fn no_motion(name: &str, opts: &Options) -> Vec<String> {
+    commands(&build(name, opts).unwrap().bytes)
+        .into_iter()
+        .map(|c| match c.chars().next() {
+            Some('M') => "M".into(),
+            Some('D') => format!("D{}", c.split(',').count() / 2),
+            _ => c,
+        })
+        .collect()
+}
+
+#[test]
+fn t5_c_fc0_is_t5_c_with_fc0() {
+    let fc18 = no_motion("t5-c", &default());
+    let fc0 = no_motion("t5-c-fc0", &default());
+    assert_eq!(fc18.len(), fc0.len());
+    for (i, (a, b)) in fc18.iter().zip(&fc0).enumerate() {
+        if i == 2 {
+            assert_eq!((a.as_str(), b.as_str()), ("FC18", "FC0"));
+        } else {
+            assert_eq!(a, b, "command {i}");
+        }
+    }
+    // The same squares, only in another place.
+    let shape = |name: &str| {
+        let (p, _) = motion(&build(name, &default()).unwrap().bytes);
+        let (y0, x0) = p[0];
+        p.iter().map(|(y, x)| (y - y0, x - x0)).collect::<Vec<_>>()
+    };
+    assert_eq!(shape("t5-c"), shape("t5-c-fc0"));
+    // FC0 whatever the tool option says; the pen is refused, the force is free.
+    let blade = build(
+        "t5-c-fc0",
+        &Options {
+            tool: Some(Tool::Blade),
+            force: Some(8),
+        },
+    )
+    .unwrap();
+    assert_eq!(commands(&blade.bytes)[1..3], ["FX8", "FC0"]);
+    assert!(
+        build(
+            "t5-c-fc0",
+            &Options {
+                tool: Some(Tool::Pen),
+                force: None
+            }
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn t5_c_one_has_one_speed_pair_at_its_first_corner() {
+    let job = build("t5-c-one", &default()).unwrap();
+    let c = commands(&job.bytes);
+    assert_eq!(c[2], "FC18");
+    let speeds: Vec<_> = c.iter().filter(|c| c.starts_with('!')).collect();
+    assert_eq!(speeds, ["!10", "!2", "!10"]);
+    assert_eq!(
+        c.iter().filter(|c| c.starts_with('M')).count(),
+        1,
+        "one square"
+    );
+    let body: Vec<_> = c.iter().skip_while(|c| !c.starts_with('M')).collect();
+    // M, D to 1 mm before the first corner, !2, D to the corner, !10, D rest, H.
+    assert_eq!(body.len(), 7);
+    assert_eq!((body[2].as_str(), body[4].as_str()), ("!2", "!10"));
+    let pt = |c: &str| -> (i64, i64) {
+        let n: Vec<i64> = c[1..].split(',').map(|v| v.parse().unwrap()).collect();
+        (n[n.len() - 2], n[n.len() - 1])
+    };
+    let (before, corner) = (pt(body[1]), pt(body[3]));
+    assert_eq!(
+        (corner.0 - before.0).abs() + (corner.1 - before.1).abs(),
+        20
+    );
+    // The rest of the square closes it: 3 corners and the start.
+    assert_eq!(body[5].split(',').count() / 2, 4);
+    assert_eq!(pt(body[5]), pt(body[0]));
+}
+
+#[test]
+fn t6_dense_is_far_larger_than_what_arrives_before_the_cut() {
+    for (name, speed) in [("t6-dense", "!10"), ("t6-dense-s3", "!3")] {
+        let job = build(name, &default()).unwrap();
+        let n = job.bytes.len();
+        assert!((15_000..=20_000).contains(&n), "{name}: {n} bytes");
+        let c = commands(&job.bytes);
+        assert_eq!(c[0], speed, "{name}");
+        assert_eq!(c[2], "FC18", "{name}: blade");
+        assert_eq!(c.iter().filter(|c| c.starts_with('!')).count(), 1, "{name}");
+        let circles = c.iter().filter(|c| c.starts_with('M')).count();
+        assert!(circles >= 40, "{name}: {circles} circles");
+        // Every circle is r 2 mm at 0.01 mm and closed.
+        let pts = &job.points_mm;
+        let per = pts.len() / circles;
+        assert_eq!(per * circles, pts.len());
+        for circle in pts.chunks(per) {
+            assert_eq!(circle[0], *circle.last().unwrap());
+            for w in circle.windows(2) {
+                let half = (w[0].0 - w[1].0).hypot(w[0].1 - w[1].1) / 2.0;
+                assert!(2.0 - (4.0 - half * half).sqrt() <= 0.01 + 1e-9);
+            }
+        }
+        // The intake takes longer than the model cut at speed 10.
+        if name == "t6-dense" {
+            assert!(job.intake_s() > job.model_s, "{name}");
+        }
+    }
 }

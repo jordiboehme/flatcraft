@@ -136,6 +136,8 @@ pub struct Spec {
     /// The sheet the job goes on: sheet 1 holds T1 to T8, sheet 2 the two
     /// large circles. No two jobs of one sheet share any of its area.
     pub sheet: u8,
+    /// The test fixes the FC value whatever the tool is.
+    pub fc_fixed: Option<u8>,
 }
 
 const fn spec(
@@ -156,7 +158,18 @@ const fn spec(
         expect,
         watch,
         sheet: 1,
+        fc_fixed: None,
     }
+}
+
+const fn sheet_3(mut s: Spec) -> Spec {
+    s.sheet = 3;
+    s
+}
+
+const fn with_fc0(mut s: Spec) -> Spec {
+    s.fc_fixed = Some(0);
+    s
 }
 
 const fn sheet_2(mut s: Spec) -> Spec {
@@ -317,6 +330,22 @@ pub const JOBS: &[Spec] = &[
         "Clean corners at speed 2.",
         T5_WATCH,
     )),
+    sheet_3(with_fc0(fixed_tool(spec(
+        "t5-c-fc0",
+        "T5 (c) with FC0",
+        "t5-c exactly, but FC0: does the trip to the left edge come from FC18?",
+        B,
+        "No trip to the left edge if FC18 causes it. Corners rounder (no firmware offset).",
+        "Trips of the head to the left edge of the mat, and when they come.",
+    )))),
+    sheet_3(fixed_tool(spec(
+        "t5-c-one",
+        "T5 (c) once",
+        "one square at !10, FC18, a single !2 / !10 pair at its first corner",
+        B,
+        "One trip to the left edge if the ! causes it, none if not.",
+        "Count the trips of the head to the left edge of the mat.",
+    ))),
     spec(
         "t6-r2-s10",
         "T6",
@@ -389,6 +418,22 @@ pub const JOBS: &[Spec] = &[
         "Line about 25 s. The circle without stutter if the filled buffer helps.",
         "Stutter on the circle, compared with t6-r2-s10.",
     ),
+    sheet_3(spec(
+        "t6-dense",
+        "T6 intake",
+        "50 circles r 2 mm at 0.01 mm, speed 10, about 17 KB",
+        B,
+        "The intake (bytes / 640 per s) takes longer than the cut: stutter if the intake starves the knife.",
+        "Stutter or pauses between circles (sound, video), most of all late in the job.",
+    )),
+    sheet_3(spec(
+        "t6-dense-s3",
+        "T6 intake",
+        "the same 50 circles at speed 3",
+        B,
+        "Cut and intake take about as long: less or no stutter.",
+        "Stutter or pauses between circles (sound, video). Compare with t6-dense.",
+    )),
     fixed_force(fixed_tool(spec(
         "t8",
         "T8",
@@ -424,23 +469,30 @@ pub struct BenchJob {
     pub model_s: f64,
     /// The same if only the header speed counts and every later `!` is ignored.
     pub model_first_only_s: f64,
+    /// The FC value of the header.
+    pub fc: u8,
 }
 
+/// The Cameo 2 intake in bytes per second (gpgl.md section 1, bench check B).
+pub const INTAKE_BPS: f64 = 640.0;
+
 impl BenchJob {
+    /// How long the Cameo 2 takes to take in the whole job at its intake rate.
+    pub fn intake_s(&self) -> f64 {
+        self.bytes.len() as f64 / INTAKE_BPS
+    }
+
     /// What to load before the job.
     pub fn load(&self) -> String {
         let material = match (self.spec.name, self.tool) {
-            (n, Tool::Blade) if n.starts_with("t8") => "paper",
+            (n, Tool::Blade) if n.starts_with("t8") || n.starts_with("t6-dense") => "paper",
             (_, Tool::Blade) => "vinyl or cardstock",
             (_, Tool::Pen) => "paper",
         };
         format!(
-            "{} ({}, force {}), {} on the 12 x 12 inch mat",
+            "{} (FC{}, force {}), {} on the 12 x 12 inch mat",
             self.tool.name(),
-            match self.tool {
-                Tool::Pen => "FC0",
-                Tool::Blade => "FC18",
-            },
+            self.fc,
             self.force,
             material
         )
@@ -630,6 +682,48 @@ fn t5_square(x0: f64, y0: f64, mode: SquareMode) -> Vec<Cmd> {
 }
 
 const T5_X: [f64; 3] = [20.0, 50.0, 80.0];
+
+/// One 20 mm square at !10 with a single `!2` / `!10` pair: around the 1 mm
+/// `D` that ends at its first corner. The rest of the square is one `D`.
+fn t5_one(x0: f64, y0: f64) -> Vec<Cmd> {
+    let (start, corners) = square(x0, y0, 20.0);
+    let first = corners[0];
+    let (dx, dy) = (first.0 - start.0, first.1 - start.1);
+    let len = dx.hypot(dy);
+    let before = (first.0 - dx / len, first.1 - dy / len);
+    let mut rest = corners[1..].to_vec();
+    rest.push(start);
+    vec![
+        Cmd::Move(start),
+        Cmd::Draw(vec![before]),
+        Cmd::Speed(2),
+        Cmd::Draw(vec![first]),
+        Cmd::Speed(10),
+        Cmd::Draw(rest),
+    ]
+}
+
+/// The grid of `t6-dense`: 10 columns and 5 rows of circles r 2 mm, 8 mm apart.
+const DENSE_COLS: usize = 10;
+const DENSE_ROWS: usize = 5;
+const DENSE_PITCH: f64 = 8.0;
+
+fn dense(x0: f64, y0: f64) -> Vec<Cmd> {
+    let mut out = Vec::new();
+    for row in 0..DENSE_ROWS {
+        for col in 0..DENSE_COLS {
+            let c = (x0 + DENSE_PITCH * col as f64, y0 + DENSE_PITCH * row as f64);
+            out.extend(path(&circle(c, 2.0, 0.01)));
+        }
+    }
+    out
+}
+
+fn dense_area(x0: f64, y0: f64) -> Area {
+    let w = DENSE_PITCH * (DENSE_COLS - 1) as f64;
+    let h = DENSE_PITCH * (DENSE_ROWS - 1) as f64;
+    area(x0 - 3.0, x0 + w + 3.0, y0 - 3.0, y0 + h + 3.0)
+}
 
 fn t5(y0: f64, mode: SquareMode) -> Vec<Cmd> {
     T5_X.iter().flat_map(|x| t5_square(*x, y0, mode)).collect()
@@ -842,6 +936,26 @@ fn plan(name: &str) -> Option<Plan> {
         "t5-b" => squares(10, 215.0, SquareMode::AtCorner),
         "t5-c" => squares(10, 240.0, SquareMode::Early),
         "t5-ref" => squares(2, 265.0, SquareMode::Plain),
+        // Sheet 3.
+        "t5-c-fc0" => squares(10, 20.0, SquareMode::Early),
+        "t5-c-one" => Plan {
+            speed: 10,
+            force: None,
+            body: t5_one(20.0, 60.0),
+            area: area(18.0, 42.0, 58.0, 82.0),
+        },
+        "t6-dense" => Plan {
+            speed: 10,
+            force: None,
+            body: dense(22.0, 102.0),
+            area: dense_area(22.0, 102.0),
+        },
+        "t6-dense-s3" => Plan {
+            speed: 3,
+            force: None,
+            body: dense(22.0, 152.0),
+            area: dense_area(22.0, 152.0),
+        },
         "t6-r20-s10" => t6_circle(R20_A, 20.0, 0.01, 10),
         "t6-r20-s3" => t6_circle(R20_B, 20.0, 0.01, 3),
         "t6-r5-s10" => t6_circle(R5_A, 5.0, 0.01, 10),
@@ -914,7 +1028,7 @@ pub fn build(name: &str, opts: &Options) -> Result<BenchJob, String> {
     let header = Header {
         speed: plan.speed,
         force,
-        fc: tool.fc(),
+        fc: spec.fc_fixed.unwrap_or(tool.fc()),
     };
     let emitted = emit(header, &plan.body)?;
     let mut points_mm = Vec::new();
@@ -935,6 +1049,7 @@ pub fn build(name: &str, opts: &Options) -> Result<BenchJob, String> {
         points_mm,
         model_s: model_seconds(plan.speed, &plan.body, true),
         model_first_only_s: model_seconds(plan.speed, &plan.body, false),
+        fc: header.fc,
     })
 }
 

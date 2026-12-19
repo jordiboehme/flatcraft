@@ -152,6 +152,12 @@ fn describe(job: &BenchJob) {
         job.model_s, job.model_first_only_s
     );
     println!("           (provisional time model: 10 mm/s per speed step, moves not counted)");
+    println!(
+        "Intake:    {} bytes take about {:.1} s to arrive at {} bytes per second (bench check B)",
+        job.bytes.len(),
+        job.intake_s(),
+        bench::INTAKE_BPS
+    );
     println!("Watch:     {}", s.watch);
 }
 
