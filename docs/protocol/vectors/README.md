@@ -136,7 +136,7 @@ driver must keep these rules all the same. FlatCraft pins them with the unit tes
 
 `hpgl/` pins the HPGL spec (`../hpgl.md`, sections 7 and 8). The vectors are FlatCraft-only: the Maker
 Uplink box does not run HPGL. The runner is `crates/flatcraft-device/tests/hpgl_vectors.rs`. It checks the
-exact number of cases: 39 in `safety.json` and 8 in `jobs.json`.
+exact number of cases: 39 in `safety.json`, 8 in `jobs.json` and 1 in `jinka-roll.json`.
 
 The text encoding is the same as in the safety vectors: each character is one byte, LF (0x0a) is written
 `\n` and CR (0x0d) is written `\r`. Every `ok` job ends with its form's trailer (`hpgl.md` section 8): one space,
@@ -184,6 +184,16 @@ read the file and compare it with that case.
 | `speed` | The preset speed. `null` means no speed, so no `VS`. |
 | `swap_xy` | Whether the preset swaps the axes (`hpgl.md` section 2): `true` writes every point `Y,X`. A missing field means `false`; the four cases of Part 5 leave it out. |
 | `bytes` | The exact file the emitter writes for these paths. Every one passes the safety check of its form. |
+
+### `jinka-roll.json`
+
+The same shape as `jobs.json`, for a Jinka roll job (`hpgl.md` section 7, "Jinka roll, mirrored"): the
+medium is the job's roll (200 x 95 mm), and the case mirrors both axes. Two more fields:
+
+| Field | Meaning |
+|---|---|
+| `media.kind` | `Roll` or `Mat`. A missing field means `Mat`. |
+| `mirror_x`, `mirror_y` | The preset's mirror (`hpgl.md` section 2). A missing field means `false`. |
 
 ## HPGL driving vectors
 

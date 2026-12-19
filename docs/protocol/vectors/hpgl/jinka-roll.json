@@ -1,0 +1,27 @@
+{
+  "media": {
+    "kind": "Roll",
+    "width_mm": 200.0,
+    "height_mm": 95.0,
+    "origin_x_mm": 0.0,
+    "origin_y_mm": 0.0,
+    "grid_width_mm": 200.0,
+    "grid_height_mm": 95.0
+  },
+  "paths": [
+    [[170.0, 20.0], [189.99, 30.0], [170.0, 40.0], [170.0, 20.0]],
+    [[20.0, 70.0], [20.0, 80.0]]
+  ],
+  "collapsed": [],
+  "cases": [
+    {
+      "name": "jinka roll mirrored",
+      "variant": "JinkaPage",
+      "speed": null,
+      "swap_xy": true,
+      "mirror_x": true,
+      "mirror_y": true,
+      "bytes": "IN;PU3000,1200;PD2600,400;PD2200,1200;PD3000,1200;PU1000,7200;PD600,7200;PU0,0;PG;\r\n"
+    }
+  ]
+}

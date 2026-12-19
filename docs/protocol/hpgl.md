@@ -44,7 +44,9 @@ command itself is known (mark), the value or the way FlatCraft uses it is our ch
   `H jinka <section>`, with its key in brackets (for example `H jinka 3 (JI-T2)`).
 - H's keys cited alone (for example `[1] I53-SM`, `[1] TRF`, `[1] MCM`): the key of that name in H's key
   table, which gives the URL. `I53-SM` is the tester's answer in issue #53 (2026-12-18), a SignMaster
-  Cut job that cut a 250 mm line on a Jinka.
+  Cut job that cut a 250 mm line on a Jinka. `I53-T2` is the tester's second answer in issue #53
+  (2026-12-19): a FlatCraft 0.3.0 job on a Jinka XL Pro 1351 with a 200 mm roll that came out turned 180
+  degrees.
 - spec: the FlatCraft 0.3.0 design, Parts 5 and 6 (`docs/superpowers/specs/2026-12-18-flatcraft-0-3-0-design.md`).
 
 ### Notation
@@ -70,11 +72,12 @@ command itself is known (mark), the value or the way FlatCraft uses it is our ch
 | Unit size | 40 units per mm (0.025 mm, 1016 per inch). | [M] | H 3 (HP2, SUM-SS, MIM-FX, IC#448, VEV-EH) |
 | Odd plotters | Some plotters measure about 1021 or 1000 units per inch. FlatCraft calibrates them with the preset's `scale_x` and `scale_y`, never with another unit. | [M] | H 8, row "Units per inch" |
 | Transform | For every point: add the grid origin (x and y in mm); mirror inside the media rect when the preset says so (`mirror_x`: x becomes media width minus x; `mirror_y`: y becomes media height minus y); multiply by the preset scale (`scale_x`, `scale_y`) and by 40; round half away from zero (Rust `f64::round`). | FlatCraft rule | - |
+| Mirror rect on a roll | On a roll the media rect of the mirror is the job's own roll, not the preset's medium: as wide as the roll width of the job (the Job card) and as long as the part of the roll the design uses (its lowest point, the weed box reach included, plus the feed out, at least the shortest roll length), each with the roll's inset added back on the far side. The same rect sets the coordinate limits and the device home (device 0,0, where travel starts). A mat keeps its own rect. Only a mirrored axis changes anything: without a mirror the rect is not used, and the job keeps the preset's medium. | FlatCraft rule | I53-T2 |
 | Absolute rounding | Each absolute point is rounded on its own. Rounded deltas are never added up, so errors do not build up. | FlatCraft rule | - |
 | Axes | HPGL X = app x (across the carriage). HPGL Y = app y (the feed direction). H leaves the axis and its sign open per brand (GCC and Vevor name X the feed axis; Roland +Y points away from the operator), so this is our pick until test cuts say more (section 9). | FlatCraft choice (provisional) | H 3, H 8 rows "Axis direction" and "Roland +Y vs FlatCraft y" |
 | Point order | A point is written `X,Y`, x first. Note: GPGL writes `y,x` (`gpgl.md` section 2). HPGL does not. This stays the default (`swap_xy` off). | [M]; the default is a FlatCraft choice (provisional) | H 2.1, H 4 |
 | Axis swap | With `swap_xy` a point is written `Y,X` (app y first), for cutters whose X axis is the media feed. The swap is the last step: each app axis is transformed, rounded and checked against its own limit first, then the two numbers change places. Vevor: X is the feed. Jinka: the vendor's contour job puts the page's long side (the feed) first. | Vevor [1]; Jinka [I]; where the swap happens: FlatCraft rule | Vevor H 3 (VEV-EH); Jinka H jinka 3 (JI-T2) |
-| Direction and origin corner | Unknown per brand (a tester question, section 9), except one fact on Jinka: the head moves left from the origin, and the origin is at the front right. Which FlatCraft axis the tester's 250 mm line ran on is not known, so the mapping of X and Y to the Jinka 721 and 1351 axes stays a tester question. | Jinka [1] | I53-SM |
+| Direction and origin corner | Unknown per brand (a tester question, section 9), except on Jinka. The head moves left from the origin, and the origin is at the front right (I53-SM). The vinyl feeds from the back to the front: the first cut is at the origin at the front, later cuts come after the vinyl moved forward (I53-T2). A job written with `swap_xy` and no mirror (app y first as the feed, app x second across the carriage) came out turned 180 degrees on a 200 mm roll: every shape landed at (W - x, H - y), the knife went to the far left edge of the roll first, and the sizes were exact (I53-T2). So on the Jinka both axes are mirrored: the feed number (written first) is the roll length minus app y, the carriage number (written second) the roll width minus app x. The design's bottom edge is nearest the origin and its right edge nearest the origin's side. A double flip keeps the winding of every path, so the cut direction of closed shapes stays as it was. | Jinka XL Pro 1351 [1]; the same for the Jinka XL Pro 721 [I] (same board family) | I53-SM, I53-T2 |
 | Number form | Unsigned decimal integers: digits only, no sign, no decimal point, no leading zeros (zero is `0`). | FlatCraft choice (provisional) | - |
 | Never negative | A coordinate is never negative and never past the media size in units (`0..=round(width_mm * 40)` for X, `0..=round(height_mm * 40)` for Y, both ends included). With `swap_xy` the limit of the first number is the media height in units, and that of the second the media width. Chinese boards must never get negative numbers. | [M] | H 3 row "Negative coordinates" (IC `hpgl.py:36-38`, VEV-EH) |
 | Out of range | FlatCraft refuses a job with a point outside that range before any byte is built. It never clamps. The range is checked on the written X and Y, after the transform (scale included). | FlatCraft rule | - |
@@ -386,6 +389,42 @@ IN;PU1300,700;PD1300,1900;PD1900,1900;PD1900,701;PD1300,700;PU700,2300;PD700,350
 Each first number is a y in units (at most 24000, the height), each second number an x (at most 16000,
 the width). `PU0,0;` is the same either way.
 
+### Jinka roll, mirrored
+
+FlatCraft choice (provisional), chosen for the golden test `jinka_roll_job_matches_the_vector` and for
+`docs/protocol/vectors/hpgl/jinka-roll.json`. It is a Jinka roll job as the Jinka presets write it:
+`swap_xy` and both mirrors on, on the job's roll (section 2, "Mirror rect on a roll").
+
+- The preset roll is 1210 mm wide, uncalibrated (a 5 mm inset on every side), grid origin 0,0. The job's
+  roll width is 200 mm. The design's lowest point is y = 80 mm, so the used length is 80 + 10 (feed
+  out) = 90 mm. The mirror rect is the job's roll with the inset added back: 200 x 95 mm. Limits: the
+  first written number (feed) `0..=3800`, the second (carriage) `0..=8000`.
+- Paths in app mm (x, y):
+  - A (index 0), a triangle that points right: (170,20), (189.99,30), (170,40), (170,20)
+  - B (index 1), a line: (20,70), (20,80)
+
+`feed = round((95 - y) * 40)`, `carriage = round((200 - x) * 40)`, written `feed,carriage`:
+
+| Path | Point (x, y mm) | Exact feed, carriage | Written |
+|---|---|---|---|
+| A | (170, 20) | 3000, 1200 | `3000,1200` |
+| A | (189.99, 30) | 2600, 400.4 | `2600,400` (400.4 rounds down) |
+| A | (170, 40) | 2200, 1200 | `2200,1200` |
+| A | (170, 20) | 3000, 1200 | `3000,1200` |
+| B | (20, 70) | 1000, 7200 | `1000,7200` |
+| B | (20, 80) | 600, 7200 | `600,7200` |
+
+Nothing collapses. The tip of the triangle has the smallest carriage number (nearest the origin at the
+right), and the lowest point of the design the smallest feed number (nearest the origin at the front).
+The complete job, 84 bytes:
+
+```text
+IN;PU3000,1200;PD2600,400;PD2200,1200;PD3000,1200;PU1000,7200;PD600,7200;PU0,0;PG;\r\n
+```
+
+`PU0,0;` goes back to the origin at the front right: in app mm that is (200, 95), the far corner of the
+job's roll, where the travel of the plan starts too.
+
 ## 8. Allowlist (the safety check)
 
 The safety check takes the job bytes and the form (`HpglVariant`). It gives one of four results: `ok`,
@@ -471,7 +510,7 @@ Grammar of each new form for the check, in short (the full grammar is section 5)
 | 5 | USCutter MH MK2 over usblp: commands corrupted every 68 to 72 bytes unless each command ends with LF. | The one command per line form (section 5). | Send a long job with and without LF after each command over the printer-class port. | [1] | H 2.1, H 6 (IC#367), H 9 question 4 |
 | 6 | `VS` unit and range per brand (cm/s or mm/s). | `VS` off by default; when on, written as is, 1 to 1000. | Send `VS100;` and other values and watch the panel and the cut. | [1] each | H 4, H 9 question 5 |
 | 7 | Jinka job end: the tester's job ends `PG;` and cut; the vendor tool's jobs end `!PG;`. | The Jinka page form ends `PU0,0;PG;` and one CR LF (section 5). `!PG;` is `unrecognised`. | Send the golden with `PG;`, with `!PG;` and with no page end, and see which ones run. | [1] each | I53-SM, H jinka 3 (JI-T3), H 8, H 9 question 18 |
-| 8 | Jinka axes: the head moves left from the origin, the origin is at the front right. Which FlatCraft axis the tester's 250 mm line ran on is not known. | `swap_xy` off by default; a preset may turn it on (section 2). | Send `IN;PU0,0;PD400,0;PU0,0;PG;` plus CR LF and note whether the head or the vinyl moved, and which way. | [1] | I53-SM, H 9 question 16 |
+| 8 | Jinka axes: the head moves left from the origin, the origin is at the front right, the vinyl feeds from the back to the front. Without a mirror the 1351 cut the design turned 180 degrees. | The Jinka presets write with `swap_xy` and mirror both axes across the job's roll (section 2). | Cut a triangle that points right and a heart below a square on the 721 too, and check that both come out as on the canvas. | 1351 [1], 721 [I] | I53-SM, I53-T2, H 9 question 16 |
 | 9 | Jinka speed and force: the 1351 (2019) takes them only from its panel, the 720 (2025) from the software. | No `VS` in the Jinka page form; panel values rule. | Find out which commands SignMaster sends for speed on the 720 (print to file). | [1] | I53-SM, H 9 questions 17 and 21 |
 | 10 | Vevor SK-720T: one tool sends a prelude `PU;PU0,0;PU;IN;PA;PU;` and a trailer. | FlatCraft sends neither: the CR LF form starts with `IN;` (section 5). | Send the CR LF golden without the prelude and see whether it cuts. | [1] | H 5 (TRF), H 9 question 22 |
 | 11 | Write size and pauses on `0483:5750` boards. | 64 bytes with no pause by default, 16 bytes with 10 ms on the SK-720T (section 10). | Send a long job and watch for lost data or stalls. | [1] each | H 8 row "Write size on 0483:5750 boards", H 9 question 19 |
