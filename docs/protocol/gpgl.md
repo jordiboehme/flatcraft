@@ -53,7 +53,7 @@ way FlatCraft uses it is our choice.
 - B: bench check on Jordi's Cameo 2 (serial `805061H`), 2026-12-17, macOS 27.2.1, direct cable,
   `docs/capture.md` Part 10.1 items 1 and 2 (Crystalline
   `projects/flatcraft/flatcraft-cameo-2-usb-bench-check-2026-12`).
-- B2: corner speed bench on the same Cameo 2, 2026-12-19, jobs `circle-passes`, `circle-quarters` and `t1` of
+- B2: corner speed bench on the same Cameo 2, 2026-12-19, jobs `circle-passes`, `circle-quarters`, `t1`, `t3`, `t4`, `t5` and `t6` of
   `docs/protocol/bench/corner-speed-cameo2.md`, results in `docs/protocol/research/corner-speed-cutters.md` section 3.
 - J: Jordi's statement about his Cameo 2 (2026-12-18). Not seen in a capture or a bench check.
 
@@ -238,7 +238,8 @@ Rules for FlatCraft (FlatCraft rule, not provisional):
 | Quirk | What to do | Conf. | Source |
 |---|---|---|---|
 | One command of look-ahead | The device holds back the last command until the next one arrives (it needs it for the blade offset). The last `D` of a job is not cut until another command follows. Every job that was sent completely ends with `H` (FlatCraft rule). | [M] | R |
-| Speed change in a job | On the Cameo 2 (firmware 1.60) a new `!` takes effect at its place in the stream: between paths and between two `D` commands of one pen-down run. The head does not stop or lift at the change, and the new speed does not come one command early. Not yet known at a corner with `FC18` (the look-ahead above) and for `FX`. | [C] | B2 |
+| Speed change in a job | On the Cameo 2 (firmware 1.60) a new `!` takes effect at its place in the stream: between paths and between two `D` commands of one pen-down run. The head does not stop or lift at the change, and the new speed does not come one command early. Each `!` costs a short hesitation, also when the speed stays the same (100 `!10` in one line stuttered, the same line without them was smooth). So send `!` only when the speed changes. Not yet known for `FX`. | [C] | B2 |
+| `!` inside a run with `FC18` | With firmware compensation on (`FC18`), a `!2` before the 1 mm `D` to a corner and `!10` after it sent the head to the left edge of the mat after each edge. It came back to the same spot and the corners still cut correctly, so the trip costs time and wear but not accuracy. With `FC0` a `!` inside a run caused no trip. Why it happens is open question 23. | [C] | B2 |
 | Never resend | After a timeout or a partial write, part of the data may already be in the device. Sending it again cuts twice. | [M] | R |
 | Failure stop | After a write timeout, a partial write or a user cancel, FlatCraft sends nothing more on that connection: no `H`, no retry, no status poll (`ESC 0x05`). This lasts until the user has reset the machine with its own button and reconnects (a new transport session). Reason: a half-sent command plus any new bytes can merge into a different command. | FlatCraft rule, based on "Never resend" above [M] | R |
 | Head parked left | A Cameo 2 does not start a job unless the head is parked on the left. There is no command to check it. When the pre-send check (section 4) says not ready, the message tells the user to check that the head is parked left. | [1] | R |
@@ -294,6 +295,7 @@ test cut with half units. [1] U
 | 20 | Does the time model hold? | `TimeModel::PROVISIONAL`: 10 mm/s per speed step on the longer axis, 0.15 s per lift | Time real jobs on the test sheet at speed 1, 5 and 10 and compare with `estimate_s` |
 | 21 | Where does the alignment stroke go, and how long is it? | No stroke; the first heading is assumed to be +x | Test cuts with strokes of 2, 3 and 5 mm outside the grid, then the first path's corners measured |
 | 22 | Does the Cameo 2 apply a new `FX` in the middle of a job? | Unknown. If yes, a force ladder is one job with an `FX` before each force group; if no, one job per step | A capture of a Studio job with two shapes on two forces, then a FlatCraft test cut of one job with an `FX` before each group, compared with two separate jobs |
+| 23 | Why does the Cameo 2 go to the left edge of the mat after a `!` inside a run with `FC18`? Is it `FC18` itself (maybe a new blade setup), and does one `!` give exactly one trip? | Nothing: FlatCraft sends one speed per job today | The bench jobs `t5-c-fc0` (the same with `FC0`) and `t5-c-one` (one `!` pair only) of `docs/protocol/bench/corner-speed-cameo2.md` |
 
 ## 9. M1 job sequence, exact bytes
 

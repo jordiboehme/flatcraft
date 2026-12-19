@@ -58,6 +58,8 @@ point lies between 10 and 290 mm.
 - Sheet 1 holds T1 to T8. No two jobs of sheet 1 share any area, so you can run them all on one
   sheet of paper. T5 needs vinyl or cardstock: run it on its own sheet in the same place.
 - Sheet 2 holds the two large circles.
+- Sheet 3 holds the follow-up jobs of 2026-12-19: `t5-c-fc0` and `t5-c-one` on vinyl, `t6-dense`
+  and `t6-dense-s3` on paper.
 - `tests/bench_jobs.rs` checks that no two jobs of one sheet overlap.
 
 | Job | Sheet | Area (y, x in mm) |
@@ -89,6 +91,10 @@ point lies between 10 and 290 mm.
 | `t5-b` | 1 (vinyl) | y 213 to 237, x 18 to 102 |
 | `t5-c` | 1 (vinyl) | y 238 to 262, x 18 to 102 |
 | `t5-ref` | 1 (vinyl) | y 263 to 287, x 18 to 102 |
+| `t5-c-fc0` | 3 (vinyl) | y 18 to 42, x 18 to 102 |
+| `t5-c-one` | 3 (vinyl) | y 58 to 82, x 18 to 42 |
+| `t6-dense` | 3 (paper) | y 99 to 137, x 19 to 97 |
+| `t6-dense-s3` | 3 (paper) | y 149 to 187, x 19 to 97 |
 
 ## How the jobs are built
 
@@ -112,6 +118,8 @@ point lies between 10 and 290 mm.
 2. T1 and its controls.
 3. T3, T4, T5, T6 pre-fill and T8 only when T1 shows that `!` works in a job.
 4. The single T6 circles work without T1. T7 is left out (see below).
+5. Sheet 3 (follow-up after the run of 2026-12-19): `t5-c-one` and `t5-c-fc0`, then `t6-dense`
+   and `t6-dense-s3`.
 
 ## Circle passes and circle quarters (sheet 2, pen on paper)
 
@@ -200,7 +208,7 @@ Repeat with the blade on vinyl or cardstock (section 6.1), for example:
 
 | Job | Total time (tool) | Half 1 (video) | Half 2 (video) | Stop, dot or click at x 120 | Notes |
 |---|---|---|---|---|---|
-| `t3` | | | | | |
+| `t3` | - | - | - | no stop heard at the `!1` | 2026-12-19, blade at depth 1, force 3, paper, FC0. Smooth. |
 | `t3-ctrl` | | | | | |
 
 ## T4: cost of a speed command (sheet 1, pen on paper)
@@ -224,10 +232,10 @@ cargo run -p flatcraft-device --example cameo_bench -- send t4-ctrl-c
 
 | Job | Total time (tool) | Line time (video) | Dots every 2 mm | Notes |
 |---|---|---|---|---|
-| `t4` | | | | |
-| `t4-ctrl-a` | | | | |
-| `t4-ctrl-b` | | | | |
-| `t4-ctrl-c` | | | | |
+| `t4` | - | - | - | 2026-12-19, blade at depth 1, force 3, paper, FC0. Stuttered audibly: each `!` costs a short hesitation, also when the speed does not change. |
+| `t4-ctrl-a` | - | - | - | 2026-12-19, blade at depth 1, force 3, paper, FC0. Smooth. |
+| `t4-ctrl-b` | - | - | - | 2026-12-19, blade at depth 1, force 3, paper, FC0. Smooth. |
+| `t4-ctrl-c` | - | - | - | 2026-12-19, blade at depth 1, force 3, paper, FC0. Smooth: collinear vertices do not stop the head. |
 
 ## T5: corner with FC (vinyl or cardstock, blade)
 
@@ -255,10 +263,10 @@ Add `--force <n>` for the material. `--tool` is fixed to the blade.
 
 | Job | Total time (tool) | Corner look | Swivel marks | Notes |
 |---|---|---|---|---|
-| `t5-a` | | | | |
-| `t5-b` | | | | |
-| `t5-c` | | | | |
-| `t5-ref` | | | | |
+| `t5-a` | - | fine | - | 2026-12-19, FC18, force 8, vinyl. |
+| `t5-b` | | | | Not run. |
+| `t5-c` | - | correct | - | 2026-12-19, FC18, force 8, vinyl. After each edge the head went to the left edge of the mat and came back to the same spot. The corners still cut correctly. So the trip costs time and wear, not accuracy. Check with `t5-c-fc0` and `t5-c-one` (sheet 3). |
+| `t5-ref` | - | fine | - | 2026-12-19, FC18, force 8, vinyl. |
 
 ## T6: intake and curves (sheet 1, pen on paper)
 
@@ -287,15 +295,63 @@ cargo run -p flatcraft-device --example cameo_bench -- send t6-prefill
 
 | Job | Total time (tool) | Circle time (video) | Stutter | Notes |
 |---|---|---|---|---|
-| `t6-r2-s10` | | | | |
+| `t6-r2-s10` | - | - | none | 2026-12-19, blade at depth 1, force 3, paper, FC0. These jobs are a few hundred bytes and are in the buffer before the cut starts. So they do not test intake starvation: see `t6-dense`. |
 | `t6-r2-s3` | | | | |
-| `t6-r5-s10` | | | | |
+| `t6-r5-s10` | - | - | none | 2026-12-19, blade at depth 1, force 3, paper, FC0. |
 | `t6-r5-s3` | | | | |
-| `t6-r20-s10` | | | | |
+| `t6-r20-s10` | - | - | none | 2026-12-19, blade at depth 1, force 3, paper, FC0. |
 | `t6-r20-s3` | | | | |
 | `t6-r2-s10-tol05` | | | | |
 | `t6-r2-s3-tol05` | | | | |
 | `t6-prefill` | | | | |
+
+## Sheet 3: follow-up of 2026-12-19
+
+### Trips to the left edge (vinyl, blade)
+
+In `t5-c` the head went to the left edge of the mat after each edge and came back to the same spot.
+The corners still cut correctly. These two jobs find the cause.
+
+- `t5-c-fc0`: `t5-c` exactly, but with `FC0`. The tool sends `FC0` whatever `--tool` says. If the
+  trips stop, they come from `FC18`. The corners are rounder, because there is no firmware offset.
+- `t5-c-one`: one 20 mm square at `!10` and `FC18`, with a single `!2` / `!10` pair around the 1 mm
+  `D` to its first corner. The rest of the square is one `D`. Count the trips: one trip means the
+  `!` causes it.
+- Use the same force as `t5-c` (Jordi used 8 on vinyl): add `--force 8`.
+
+```sh
+cargo run -p flatcraft-device --example cameo_bench -- send t5-c-one --force 8
+cargo run -p flatcraft-device --example cameo_bench -- send t5-c-fc0 --force 8
+```
+
+| Job | Total time (tool) | Trips to the left edge | Corner look | Notes |
+|---|---|---|---|---|
+| `t5-c-one` | | | | |
+| `t5-c-fc0` | | | | |
+
+### Intake starvation (paper, blade)
+
+The single T6 circles are a few hundred bytes. They are in the buffer before the cut starts, so
+they cannot show intake starvation. These jobs are about 16 KB: 50 circles of r 2 mm at 0.01 mm in
+a grid of 10 x 5, 8 mm apart.
+
+- `t6-dense`: speed 10. The intake takes about 25 s (16056 bytes at 640 bytes per second), the
+  model cut about 6.3 s. If the intake starves the knife, you hear stutter or pauses between
+  circles, most of all late in the job.
+- `t6-dense-s3`: the same at speed 3. The model cut takes about 21 s, close to the intake time, so
+  less or no stutter.
+- `print` shows the byte count, the intake time and the model cut time of each job. The model does
+  not count the moves between circles.
+
+```sh
+cargo run -p flatcraft-device --example cameo_bench -- send t6-dense
+cargo run -p flatcraft-device --example cameo_bench -- send t6-dense-s3
+```
+
+| Job | Total time (tool) | Stutter or pauses | When in the job | Notes |
+|---|---|---|---|---|
+| `t6-dense` | | | | |
+| `t6-dense-s3` | | | | |
 
 ## T7: intake per write (left out)
 
