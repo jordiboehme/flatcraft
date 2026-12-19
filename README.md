@@ -108,7 +108,7 @@ One Rust app. No account, no cloud, no subscription. Where we're going, we don't
   <tr>
     <td width="33%"><a href="docs/images/home.png"><img src="docs/images/home.png" width="280" alt="FlatCraft's Home: New project, Import design, Open and Test patterns, and the bundled samples with their pictures."></a></td>
     <td width="33%"><a href="docs/images/cut-dark.png"><img src="docs/images/cut-dark.png" width="280" alt="The Cut workspace in the Dark theme, with the same job, its cut order and the pink Send button."></a></td>
-    <td width="33%"><a href="docs/images/simulation.png"><img src="docs/images/simulation.png" width="280" alt="The knife simulation in the Cut workspace on File Output: the blade path in green on the mat, the lines Your plotter: Not graded and With FlatCraft's correction with its grade, the numbers of the simulated cut, and the strategies Quality, Fast and Outlines last side by side."></a></td>
+    <td width="33%"><a href="docs/images/simulation.png"><img src="docs/images/simulation.png" width="280" alt="The knife simulation in the Cut workspace on File Output: the blade path in blue on the mat, the lines Your plotter: Not graded and With FlatCraft's correction with its grade, the numbers of the simulated cut, and the strategies Quality, Fast and Outlines last side by side."></a></td>
   </tr>
   <tr>
     <td><sub>Home: start new, open a project or try a sample.</sub></td>

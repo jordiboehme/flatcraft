@@ -72,8 +72,8 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
   the window poll it on the frame thread, so the panel shows a Cameo 2 on USB as connected.
   Every shot sets the Machines panel to folded (a slim rail beside the Cut panel), so the crops keep
   their framing; the Machines shot opens it, and it docks between the canvas and the Cut panel.
-- The Machines shot adds the Cameo 2 on its fake bus and a Cricut export machine
-  (`tests/common/held.rs`); File Output asks where to save, so no temp folder shows.
+- The Machines shot also adds a Cricut export machine (`tests/common/held.rs`); File Output asks
+  where to save, so no temp folder shows.
 
 ## The shots
 
