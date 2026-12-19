@@ -2153,6 +2153,7 @@ fn use_those_with_the_save_offer_open() {
     good_cut_at_14(dir.path());
     let old = send(&s);
     let mut h = window(&dir, &s, |a| a);
+    off_cut(&mut h);
     assert!(!shows(&h, CHANGES), "a clean design: no save area");
     assert!(!shows(&h, TICK_KNIFE));
     h.get_by_label("Force 18 (last good: 14)");
@@ -2241,6 +2242,7 @@ fn use_those_while_the_save_area_shows() {
         let area = if saved { CHANGES } else { TICK_KNIFE };
         let old = send(&s);
         let mut h = window(&dir, &s, |a| a);
+        off_cut(&mut h);
         assert!(shows(&h, area), "saved {saved}: the area shows");
         h.get_by_label("Force 18 (last good: 14)");
         h.get_by_role_and_label(Role::Button, recall::USE).click();
@@ -2261,4 +2263,11 @@ fn use_those_while_the_save_area_shows() {
         assert_eq!(state(&s, old), JobState::Cancelled);
         assert!(is_waiting(&s, new));
     }
+}
+
+/// Back to Prepare with the check open: the Cut panel names the same
+/// difference behind the check, and the tests read the check's.
+fn off_cut(h: &mut AppHarness) {
+    app_mut(h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
 }

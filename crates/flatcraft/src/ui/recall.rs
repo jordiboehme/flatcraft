@@ -1,4 +1,5 @@
-//! What differs from the last good cut, in the start check: the texts,
+//! What differs from the last good cut, in the start check and the Cut
+//! panel: the texts,
 //! the card under the heading [`HEADING`] with one line per step and its
 //! own hover card, and why "Use those" is dimmed. The comparison is
 //! [`flatcraft_engine::recall`]; the window fills it in
@@ -72,13 +73,21 @@ pub fn card_in(r: &StepRecall, tz: &jiff::tz::TimeZone) -> String {
     text
 }
 
-/// The card of `recalls` (not empty) with its "Use those" button,
-/// dimmed with `why`. True when the button was clicked.
-pub fn show(ui: &mut Ui, t: &Tokens, recalls: &[StepRecall], why: Option<&str>) -> bool {
+/// The card of `recalls` (not empty) with its "Use those" button, its
+/// hover card `use_card` ([`USE_CHECK_CARD`] in the start check,
+/// [`USE_CARD`] in the Cut panel), dimmed with `why`. True when the
+/// button was clicked.
+pub fn show(
+    ui: &mut Ui,
+    t: &Tokens,
+    recalls: &[StepRecall],
+    use_card: &str,
+    why: Option<&str>,
+) -> bool {
     let several = recalls.len() > 1;
     let button = [HintButton {
         label: USE,
-        card: USE_CHECK_CARD,
+        card: use_card,
         why,
     }];
     let clicked = tone_card_with(

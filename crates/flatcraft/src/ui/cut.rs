@@ -165,6 +165,20 @@ pub type EstimateKey = (u64, u64, u64, u64);
 /// revision (which materials are cut from the back) and the plotter.
 pub type FlipKey = (u64, u64, u64, u64, String);
 
+/// What the Cut panel's "what differs from the last good cut" was worked
+/// out from: the document, its revision, the profiles' revision, the
+/// materials' revision (which holds the cut log's), the active step, the
+/// preset a send plans with and the machine.
+pub type RecallKey = (
+    u64,
+    u64,
+    u64,
+    u64,
+    u32,
+    Option<String>,
+    Option<flatcraft_engine::machines::Machine>,
+);
+
 /// The input of every step of one document state, in cut order, for the
 /// time of each step ([`Estimates`]).
 #[derive(Debug, Clone)]
@@ -529,6 +543,10 @@ pub struct CutState {
     /// from (document, its revision, the profiles' revision, the
     /// plotter): worked out again only when that changed.
     pub flip_cache: Option<(FlipKey, Option<flatcraft_engine::mirror::CutFlip>)>,
+    /// The Cut panel's recall of the last snapshot and what it was worked
+    /// out from: worked out again only when that changed, never by reading
+    /// the cut log every frame.
+    pub recall_cache: Option<(RecallKey, Vec<flatcraft_engine::recall::StepRecall>)>,
     /// Cut the test's one-off send, left for the next frame of the Cut
     /// workspace: the document and the objects to cut. It fires once, with
     /// Cut selected only's own gate, for its own document only
@@ -719,6 +737,7 @@ impl Default for CutState {
             last_job: HashMap::new(),
             machine_cache: None,
             flip_cache: None,
+            recall_cache: None,
             pending_selected: None,
             estimates: Estimates::default(),
             test_send: None,
@@ -1963,13 +1982,42 @@ pub fn shown_plan(st: &CutState) -> Option<&Plan> {
     }
 }
 
+/// What differs from the last good cut of the active step's material on
+/// the picked machine ([`Snapshot::recall`]), with "Use those": it puts
+/// the good values on the step as one undo step and sends nothing.
+fn recall_card(
+    ui: &mut Ui,
+    app: &FlatCraftApp,
+    snap: &Snapshot,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    if snap.recall.is_empty() {
+        return;
+    }
+    let why = app.recall_use_why(snap.doc_id, &snap.recall);
+    if super::recall::show(ui, t, &snap.recall, super::recall::USE_CARD, why)
+        && why.is_none()
+        && let Some(params) = flatcraft_engine::recall::use_params(&snap.recall)
+    {
+        actions.push(Action::UseLastGood {
+            job: None,
+            doc_id: snap.doc_id,
+            params,
+        });
+    }
+    ui.add_space(metrics::SPACE_8);
+}
+
 /// The Cut panel's body: hint cards only when there is something to say
-/// (how to mirror material cut from the back, what stops the cut, the
-/// plan's hints, the test cut), then the folded Details.
+/// (how to mirror material cut from the back, what differs from the last
+/// good cut, what stops the cut, the plan's hints, the test cut), then
+/// the folded Details.
 fn cut_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
     let t = app.tokens;
-    let st = &app.ui.cut;
     mirror_cards(ui, snap, &t, actions);
+    recall_card(ui, app, snap, &t, actions);
+    let st = &app.ui.cut;
     match shown_plan(st) {
         Some(Err(_)) if st.export_only(snap) => {
             export_card(ui, snap, &t);

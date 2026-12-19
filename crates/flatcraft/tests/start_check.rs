@@ -1549,8 +1549,16 @@ fn sent(dir: &tempfile::TempDir, s: &SharedSession, send: &str) -> (AppHarness, 
     step_until(&mut h, "the start check", |h| {
         app(h).ui.start_check.open.is_some()
     });
+    off_cut(&mut h);
     past_quiet(&mut h, &clock);
     (h, clock)
+}
+
+/// Back to Prepare with the check open: the Cut panel names the same
+/// difference behind the check, and the tests read the check's.
+fn off_cut(h: &mut AppHarness) {
+    app_mut(h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
 }
 
 fn open_job(h: &AppHarness) -> JobId {
@@ -1945,6 +1953,7 @@ fn use_those_is_dimmed_for_cut_selected_only() {
     step_until(&mut h, "the start check", |h| {
         app(h).ui.start_check.open.is_some()
     });
+    off_cut(&mut h);
     past_quiet(&mut h, &clock);
     h.get_by_label(recall::HEADING);
     assert!(use_disabled(&h));
@@ -2053,6 +2062,7 @@ fn use_those_ignores_a_click_in_the_first_moment() {
     step_until(&mut h, "the start check", |h| {
         app(h).ui.start_check.open.is_some()
     });
+    off_cut(&mut h);
     let old = open_job(&h);
     h.get_by_role_and_label(Role::Button, recall::USE).click();
     h.run_plan();

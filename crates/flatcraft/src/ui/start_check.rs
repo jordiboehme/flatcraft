@@ -556,7 +556,8 @@ pub fn show(
         // What differs from the last good cut: only a hint.
         if !recalls.is_empty() {
             ui.add_space(metrics::SPACE_8);
-            use_clicked = super::recall::show(ui, t, recalls, use_why);
+            use_clicked =
+                super::recall::show(ui, t, recalls, super::recall::USE_CHECK_CARD, use_why);
         }
         if !c.machine_changes.is_empty() {
             ui.add_space(metrics::SPACE_8);
@@ -861,24 +862,7 @@ impl super::FlatCraftApp {
         let Some(at) = job.at_click else {
             return Some(r::DOC_CLOSED_WHY);
         };
-        let busy = || {
-            runner.jobs().into_iter().any(|j| {
-                let running = match &j.state {
-                    JobState::Running { .. } | JobState::Paused { .. } => true,
-                    JobState::Waiting(c) => {
-                        matches!(c.reason, CheckReason::NextStep | CheckReason::Resume)
-                    }
-                    _ => false,
-                };
-                j.id != open.job
-                    && running
-                    && runner
-                        .frozen(j.id)
-                        .and_then(|f| f.at_click)
-                        .is_some_and(|a| a.doc_id == at.doc_id)
-            })
-        };
-        if busy() {
+        if doc_job_runs(&runner, at.doc_id, Some(open.job)) {
             return Some(r::RUNNING_WHY);
         }
         let revision = {
@@ -900,6 +884,27 @@ impl super::FlatCraftApp {
         use_params(&open.recall)
             .is_none()
             .then_some(r::USE_PRESET_WHY)
+    }
+
+    /// Why the Cut panel's "Use those" for the document `doc_id` is dimmed
+    /// now (the first that applies): a job of the document runs, pauses or
+    /// waits between steps; a blade differs; nothing to put back (only an
+    /// HPGL preset's VS differs). Never call it while holding the session
+    /// lock.
+    pub(crate) fn recall_use_why(
+        &self,
+        doc_id: u64,
+        recall: &[StepRecall],
+    ) -> Option<&'static str> {
+        use super::recall as r;
+        let runner = Arc::clone(&super::lock(&self.session).jobs);
+        if doc_job_runs(&runner, doc_id, None) {
+            return Some(r::RUNNING_WHY);
+        }
+        if blade_differs(recall) {
+            return Some(r::BLADE_DIFFERS_WHY);
+        }
+        use_params(recall).is_none().then_some(r::USE_PRESET_WHY)
     }
 
     /// "Use those" (see [`super::Action::UseLastGood`]), in this order, so
@@ -1441,4 +1446,25 @@ impl super::FlatCraftApp {
 fn send_refusal(m: &str) -> bool {
     use flatcraft_engine::unlocked::{PLOTTER_CHANGED, SEND_NOT_ACTIVE};
     m == SEND_NOT_ACTIVE || m == PLOTTER_CHANGED
+}
+
+/// True when a job of the document `doc_id` other than `except` runs, is
+/// paused or waits between steps (at its next step or a resume): its
+/// values must not change under it.
+fn doc_job_runs(runner: &JobRunner, doc_id: u64, except: Option<JobId>) -> bool {
+    runner.jobs().into_iter().any(|j| {
+        let running = match &j.state {
+            JobState::Running { .. } | JobState::Paused { .. } => true,
+            JobState::Waiting(c) => {
+                matches!(c.reason, CheckReason::NextStep | CheckReason::Resume)
+            }
+            _ => false,
+        };
+        Some(j.id) != except
+            && running
+            && runner
+                .frozen(j.id)
+                .and_then(|f| f.at_click)
+                .is_some_and(|a| a.doc_id == doc_id)
+    })
 }

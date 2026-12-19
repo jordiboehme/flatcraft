@@ -1806,6 +1806,11 @@ pub struct Snapshot {
     /// The newest cut with the document's material rated good (see
     /// `CutLog::last_good`), for the "It didn't cut right..." helper.
     pub last_good: Option<flatcraft_engine::cutlog::CutEntry>,
+    /// What differs from the last good cut of the active step's material
+    /// on the machine a send goes to (`choice`), in the Cut workspace only
+    /// ([`recall_now`]). Empty elsewhere, on an export machine (that app
+    /// sets the values), the Simulator and a pen step.
+    pub recall: Vec<flatcraft_engine::recall::StepRecall>,
     /// The cut geometry the canvas draws (see [`cutview`]): `None` before
     /// the first build of this document, or without a plotter and a
     /// material.
@@ -2441,6 +2446,61 @@ pub fn snapshot(app: &mut FlatCraftApp, ctx: &egui::Context) -> Snapshot {
     snapshot_with(app, ctx, false)
 }
 
+/// What differs from the last good cut of `step` on the machine a send
+/// goes to (`choice`), as the start check will say it: the step's values
+/// on the preset a send plans with and that machine (its overrides over
+/// the resolved material, as `JobInput::for_step` cuts it), the machine's
+/// blade, the material's cut intent, and the preset's language and `VS`
+/// (ruling X2: an HPGL preset never names force, and speed only as a sent
+/// `VS`). Empty without a machine (the Simulator), on an export preset
+/// (that app sets the values), for a pen step, or when the material does
+/// not resolve.
+fn recall_now(
+    s: &flatcraft_engine::Session,
+    step: &flatcraft_core::document::Step,
+    choice: &super::cut_bar::MachineChoice,
+    log: &flatcraft_engine::cutlog::CutLog,
+) -> Vec<flatcraft_engine::recall::StepRecall> {
+    use flatcraft_device::{Protocol, TransportSpec};
+    use flatcraft_engine::cutlog::CutLanguage;
+    let (Some(machine), Some(profile)) = (&choice.machine, &choice.cut_plotter) else {
+        return Vec::new();
+    };
+    if step.tool == flatcraft_core::document::Tool::Pen
+        || profile.transport == TransportSpec::Simulator
+    {
+        return Vec::new();
+    }
+    let (language, hpgl_speed) = match &profile.protocol {
+        Protocol::Export { .. } => return Vec::new(),
+        Protocol::Hpgl { speed, .. } => (CutLanguage::Hpgl, *speed),
+        _ => (CutLanguage::Gpgl, None),
+    };
+    let Ok(m) = s.resolve_material(step, profile, Some(&machine.id)) else {
+        return Vec::new();
+    };
+    let now = flatcraft_engine::recall::StepNow {
+        step_id: step.id.0,
+        name: step.name.clone(),
+        material_id: step.material_id.clone(),
+        speed: step.speed.unwrap_or(m.speed),
+        force: step.force.unwrap_or(m.force),
+        passes: step.passes.unwrap_or(m.passes),
+        blade: s.blade_for(profile, Some(&machine.id)),
+        blade_depth: flatcraft_engine::materials::step_depth(step, &m),
+        cut_intent: Some(m.cut_intent),
+        language,
+        hpgl_speed,
+    };
+    let name = |id: &str| {
+        s.materials
+            .data
+            .blade(id)
+            .map_or_else(|| id.to_string(), |b| b.name.clone())
+    };
+    flatcraft_engine::recall::recall(log, &profile.id, &[now], &name)
+}
+
 /// [`snapshot`], plus the job input when `want_job` is true. Shapes with
 /// more than [`INLINE_ELEMENTS`] path elements are built on a worker
 /// thread; until one is ready the object shows its last shape (or none),
@@ -2453,6 +2513,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let rate_log;
     let cached = app.ui.cut.machine_cache.take();
     let flip_cached = app.ui.cut.flip_cache.take();
+    let recall_cached = app.ui.cut.recall_cache.take();
     // A choice made under the lock whose jobs are still to be read.
     let mut fresh_choice = None;
     let runner;
@@ -2813,6 +2874,27 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 Arc::new(made)
             }
         };
+        // What differs from the last good cut: worked out again only when
+        // what it reads changed.
+        let recall = if in_cut {
+            let key: super::cut::RecallKey = (
+                doc_id,
+                st.revision(),
+                s.profiles.revision(),
+                s.materials_revision(),
+                active_step.id.0,
+                choice.cut_plotter.as_ref().map(|p| p.id.clone()),
+                choice.machine.clone(),
+            );
+            let recall = match recall_cached {
+                Some((k, r)) if k == key => r,
+                _ => recall_now(&s, active_step, &choice, &cut_log),
+            };
+            app.ui.cut.recall_cache = Some((key, recall.clone()));
+            recall
+        } else {
+            Vec::new()
+        };
         runner = Arc::clone(&s.jobs);
         let clipboard = s.clipboard_info();
         let bridge_chosen = flatcraft_engine::commands::bridge::auto_chosen_in(
@@ -3019,6 +3101,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             // Filled in below, off the lock.
             rate_now: None,
             last_good: cut_log.last_good(&step_material_id).cloned(),
+            recall,
             cut: None,
             nothing_cut: HashMap::new(),
             links,
