@@ -202,3 +202,52 @@ fn an_offset_series_on_the_roll_is_cut_on_the_jobs_roll_too() {
         assert!((0..=limit).contains(&feed) && (0..=8000).contains(&carriage));
     }
 }
+
+/// The paths of a Jinka job: the written points from each `PU` to the
+/// next.
+fn written_paths(bytes: &[u8]) -> Vec<Vec<(i64, i64)>> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut paths: Vec<Vec<(i64, i64)>> = Vec::new();
+    for c in text.split(';') {
+        let (up, p) = match (c.strip_prefix("PU"), c.strip_prefix("PD")) {
+            (Some(p), _) => (true, p),
+            (_, Some(p)) => (false, p),
+            _ => continue,
+        };
+        let Some((a, b)) = p.split_once(',') else {
+            continue;
+        };
+        let point = (a.parse().unwrap(), b.parse().unwrap());
+        if up {
+            paths.push(vec![point]);
+        } else {
+            paths.last_mut().unwrap().push(point);
+        }
+    }
+    assert_eq!(paths.pop(), Some(vec![(0, 0)]), "{text}");
+    paths
+}
+
+#[test]
+fn a_jinka_roll_is_cut_from_the_origin_outward() {
+    let d = dirs();
+    let mut s = jinka_roll(&d);
+    // Three rows, each in its own 50 mm feed band.
+    square_at(&mut s, 170.0, 20.0);
+    square_at(&mut s, 90.0, 100.0);
+    square_at(&mut s, 10.0, 180.0);
+    let paths = written_paths(&job(&mut s).job.bytes);
+    let min_feed = |p: &Vec<(i64, i64)>| p.iter().map(|q| q.0).min().unwrap();
+    let nearest = paths.iter().map(min_feed).min().unwrap();
+    // The first cut is the one nearest the origin (the design's bottom).
+    assert_eq!(min_feed(&paths[0]), nearest, "{paths:?}");
+    // The vinyl only moves one way: along the job the feed number never
+    // goes back by more than a band (50 mm) and the tallest path (20 mm),
+    // overcut included.
+    let feed: Vec<i64> = paths.iter().flatten().map(|p| p.0).collect();
+    let mut furthest = 0;
+    for f in &feed {
+        assert!(*f >= furthest - (50 + 20 + 1) * 40, "{feed:?}");
+        furthest = furthest.max(*f);
+    }
+}

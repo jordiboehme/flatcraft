@@ -37,7 +37,7 @@ use flatcraft_core::geometry::RingDirection;
 use kurbo::{Point, Rect};
 
 use crate::containment::{self, KeepMode, KeptMaterial, Regions};
-use crate::feed::{self, BAND_MM};
+use crate::feed::{self, BAND_MM, FeedDirection};
 use crate::plan::{KeepSide, PathRef, PipelineSettings, Toolpath, ToolpathKind};
 use crate::rings;
 
@@ -448,16 +448,17 @@ fn weed_toolpath(points: Vec<Point>, closed: bool, index: usize) -> Toolpath {
     t
 }
 
-/// The feed band of the given points: by their top (smallest y), so a
-/// piece that ends on a band edge belongs to the band it lies in. Callers
-/// that split a line at band edges pass the piece's middle point instead.
-fn piece_band(points: &[Point]) -> usize {
-    let y = points.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
-    if y.is_finite() && y > 0.0 {
-        (y / BAND_MM).floor() as usize
-    } else {
-        0
-    }
+/// The feed band of the given points with the feed running `feed`: by
+/// their point nearest the start of the feed (the top with the feed
+/// down), so a piece that ends on a band edge belongs to the band it lies
+/// in. Callers that split a line at band edges pass the piece's middle
+/// point instead.
+fn piece_band(points: &[Point], feed: FeedDirection) -> usize {
+    let near = points
+        .iter()
+        .map(|p| feed.depth(p.y))
+        .fold(f64::INFINITY, f64::min);
+    feed::band_at(near)
 }
 
 /// `line` cut at the feed band edges it crosses, each piece with its
@@ -466,13 +467,19 @@ fn piece_band(points: &[Point]) -> usize {
 /// feed's backtrack bound) instead of being a blade drop of its own; the
 /// joined piece keeps its neighbour's band. Every other piece lies in one
 /// band. Pieces shorter than `min_mm` are left out.
-fn split_at_bands(line: [Point; 2], min_mm: f64) -> Vec<([Point; 2], usize)> {
+fn split_at_bands(line: [Point; 2], min_mm: f64, feed: FeedDirection) -> Vec<([Point; 2], usize)> {
     let [a, b] = line;
-    let (top, bottom) = if a.y <= b.y { (a, b) } else { (b, a) };
+    // `top` is the end nearer the start of the feed.
+    let (top, bottom) = if feed.depth(a.y) <= feed.depth(b.y) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let (near, far) = (feed.depth(top.y), feed.depth(bottom.y));
     let mut cuts = vec![top];
-    let mut k = (top.y / BAND_MM).floor() + 1.0;
-    while k * BAND_MM < bottom.y {
-        let t = (k * BAND_MM - top.y) / (bottom.y - top.y);
+    let mut k = (near / BAND_MM).floor() + 1.0;
+    while k * BAND_MM < far {
+        let t = (k * BAND_MM - near) / (far - near);
         cuts.push(top.lerp(bottom, t));
         k += 1.0;
     }
@@ -492,7 +499,7 @@ fn split_at_bands(line: [Point; 2], min_mm: f64) -> Vec<([Point; 2], usize)> {
             // The band the piece lies in, without a joined bit: its middle
             // (a joined bit is shorter than the rest of the piece).
             let mid = p[0].midpoint(p[1]);
-            (p, piece_band(&[mid]))
+            (p, piece_band(&[mid], feed))
         })
         .collect()
 }
@@ -584,20 +591,29 @@ fn greedy(mut pieces: Vec<Piece>, mut head: Point) -> (Vec<Toolpath>, Point) {
 /// inside one band is one closed ring in `direction` (its corners; the
 /// start is picked when it is cut). Each piece comes with its band (by the
 /// piece without its overlap).
-fn box_pieces(r: Rect, overlap: f64, direction: RingDirection) -> Vec<(Vec<Point>, bool, usize)> {
+fn box_pieces(
+    r: Rect,
+    overlap: f64,
+    direction: RingDirection,
+    feed: FeedDirection,
+) -> Vec<(Vec<Point>, bool, usize)> {
+    // The band edges inside the box, top to bottom.
     let edges: Vec<f64> = {
+        let (a, b) = (feed.depth(r.y0), feed.depth(r.y1));
+        let (near, far) = (a.min(b), a.max(b));
         let mut v = Vec::new();
-        let mut k = (r.y0 / BAND_MM).floor() + 1.0;
-        while k * BAND_MM < r.y1 {
-            v.push(k * BAND_MM);
+        let mut k = (near / BAND_MM).floor() + 1.0;
+        while k * BAND_MM < far {
+            v.push(feed.y_at(k * BAND_MM));
             k += 1.0;
         }
+        v.sort_by(f64::total_cmp);
         v
     };
     let (tl, tr) = (Point::new(r.x0, r.y0), Point::new(r.x1, r.y0));
     let (br, bl) = (Point::new(r.x1, r.y1), Point::new(r.x0, r.y1));
     if edges.is_empty() {
-        let band = piece_band(&[tl, bl]);
+        let band = piece_band(&[tl, bl], feed);
         return vec![(box_corners(r, direction), true, band)];
     }
     // The outline clockwise on screen from the first cut on the right
@@ -646,7 +662,7 @@ fn box_pieces(r: Rect, overlap: f64, direction: RingDirection) -> Vec<(Vec<Point
             left -= len;
         }
         // The band of the piece itself, not of its overlap.
-        out.push((pts, false, piece_band(&pieces[k])));
+        out.push((pts, false, piece_band(&pieces[k], feed)));
     }
     out
 }
@@ -670,7 +686,7 @@ pub fn sequence(design: Vec<Toolpath>, weeds: &Weeds, s: &PipelineSettings) -> V
     // equals `band_of`; reading the order's own bands keeps the weeds in
     // step if that rule changes.
     let design_bands = if s.monotonic_feed {
-        feed::bands(&design, &containment::build(&design))
+        feed::bands_in(&design, &containment::build(&design), s.feed)
     } else {
         Vec::new()
     };
@@ -697,12 +713,12 @@ fn sequence_in_bands(
         // (band, 0 for a line or 1 for a box piece, piece)
         let mut pieces: Vec<(usize, u8, Piece)> = Vec::new();
         for (i, l) in weeds.lines.iter().enumerate() {
-            for (p, band) in split_at_bands(*l, s.min_cut_mm) {
+            for (p, band) in split_at_bands(*l, s.min_cut_mm, s.feed) {
                 pieces.push((band, 0, line(i, p)));
             }
         }
         for (i, r) in weeds.boxes.iter().enumerate() {
-            for (points, closed, band) in box_pieces(*r, BOX_OVERLAP_MM, s.direction) {
+            for (points, closed, band) in box_pieces(*r, BOX_OVERLAP_MM, s.direction, s.feed) {
                 pieces.push((
                     band,
                     1,
@@ -738,7 +754,7 @@ fn sequence_in_bands(
             let band = design_bands
                 .get(i)
                 .copied()
-                .unwrap_or_else(|| feed::band_of(&t));
+                .unwrap_or_else(|| feed::band_in(&t, s.feed));
             running = running.max(band);
             // Weed pieces of the bands before this design path's band go
             // first: their band is done.
@@ -817,10 +833,14 @@ mod tests {
     #[test]
     fn band_split_cuts_at_band_edges_and_joins_short_ends() {
         let ys = |a: f64, b: f64| -> Vec<(f64, f64, usize)> {
-            split_at_bands([Point::new(5.0, a), Point::new(5.0, b)], 0.025)
-                .iter()
-                .map(|(p, band)| (p[0].y, p[1].y, *band))
-                .collect()
+            split_at_bands(
+                [Point::new(5.0, a), Point::new(5.0, b)],
+                0.025,
+                FeedDirection::Down,
+            )
+            .iter()
+            .map(|(p, band)| (p[0].y, p[1].y, *band))
+            .collect()
         };
         // End pieces of 1 mm or more are cut on their own, in their band.
         assert_eq!(
@@ -884,7 +904,7 @@ mod tests {
     #[test]
     fn a_box_across_bands_is_band_pieces_that_overlap() {
         let r = Rect::new(10.0, 30.0, 60.0, 130.0);
-        let pieces = box_pieces(r, 0.5, RingDirection::Ccw);
+        let pieces = box_pieces(r, 0.5, RingDirection::Ccw, FeedDirection::Down);
         // Cuts at 50 and 100 on both sides: four pieces, the top one round
         // the top corners, the bottom one round the bottom corners.
         assert_eq!(pieces.len(), 4);
@@ -896,9 +916,40 @@ mod tests {
         let perimeter = 2.0 * (r.width() + r.height());
         assert!((total - perimeter - 4.0 * 0.5).abs() < 1e-9, "{total}");
         // One band: one closed ring.
-        let one = box_pieces(Rect::new(10.0, 5.0, 60.0, 45.0), 0.5, RingDirection::Ccw);
+        let one = box_pieces(
+            Rect::new(10.0, 5.0, 60.0, 45.0),
+            0.5,
+            RingDirection::Ccw,
+            FeedDirection::Down,
+        );
         assert_eq!(one.len(), 1);
         assert!(one[0].1);
+    }
+
+    #[test]
+    fn with_the_feed_up_box_and_line_bands_count_from_the_origin() {
+        let up = FeedDirection::Up { origin_y: 140.0 };
+        // Edges at 140 - 50 = 90 and 140 - 100 = 40.
+        let r = Rect::new(10.0, 30.0, 60.0, 130.0);
+        let pieces = box_pieces(r, 0.5, RingDirection::Ccw, up);
+        assert_eq!(pieces.len(), 4);
+        let band_of_piece = |y: f64| {
+            pieces
+                .iter()
+                .filter(|(p, _, _)| p.iter().any(|q| (q.y - y).abs() < 1e-9))
+                .map(|(_, _, b)| *b)
+                .min()
+                .unwrap()
+        };
+        // The bottom edge is nearest the origin: band 0; the top edge
+        // farthest: band 2.
+        assert_eq!(band_of_piece(130.0), 0);
+        assert_eq!(band_of_piece(30.0), 2);
+        let line = split_at_bands([Point::new(5.0, 30.0), Point::new(5.0, 130.0)], 0.025, up);
+        let bands: Vec<usize> = line.iter().map(|(_, b)| *b).collect();
+        assert_eq!(bands, vec![0, 1, 2]);
+        // Each piece runs away from the origin.
+        assert!(line.iter().all(|(p, _)| p[0].y > p[1].y), "{line:?}");
     }
 
     #[test]

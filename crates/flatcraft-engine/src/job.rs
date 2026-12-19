@@ -360,6 +360,21 @@ fn compensation(
     }
 }
 
+/// Which way the feed bands of a job on `media` run: up from the device
+/// home on a roll whose feed axis is mirrored, else down from the top.
+fn feed_direction(
+    plotter: &PlotterProfile,
+    media: &flatcraft_device::Media,
+) -> flatcraft_path::feed::FeedDirection {
+    if media.is_roll() && plotter.axis.mirror_y {
+        flatcraft_path::feed::FeedDirection::Up {
+            origin_y: plotter.home_mm(media).y,
+        }
+    } else {
+        flatcraft_path::feed::FeedDirection::Down
+    }
+}
+
 /// The corner mode of a material, for the knife stage.
 fn corner_mode(spec: CornerModeSpec) -> CornerMode {
     match spec {
@@ -1655,6 +1670,10 @@ pub(crate) fn pipeline_settings(
         alignment_stroke: None,
         // Without a mat the feed motor moves the sheet: cut it in bands.
         monotonic_feed: media.is_roll(),
+        // A roll whose feed axis is mirrored has its origin below the
+        // design: cut from the origin outward, so the vinyl only moves one
+        // way (hpgl.md section 2, "Cut order on a mirrored feed").
+        feed: feed_direction(plotter, media),
         // Half a plotter step: anything shorter moves no motor at all.
         min_cut_mm: 0.5 / plotter.units_per_mm,
         weed: job.primary().weed,
