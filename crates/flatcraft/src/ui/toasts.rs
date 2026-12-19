@@ -6,7 +6,9 @@
 //! top right with a thin ring that shrinks over the toast's lifetime.
 //!
 //! Info and success toasts stay 5 s, warnings 8 s, errors until closed
-//! (no ring). Hovering a toast pauses its clock. A toast with a file
+//! (no ring). Hovering a toast pauses its clock, and so does sitting
+//! behind Materials or Manage machines, where it cannot be clicked. A
+//! toast with a file
 //! (a saved project, a written job) shows that file in Finder or Explorer
 //! when clicked. A toast that asks the person to do something (an
 //! agent's job waits for a folder, the one-tap rating on the end note of
@@ -177,6 +179,9 @@ pub struct Toast {
     pub paused: Duration,
     /// The pointer rests on it since then.
     pub hovered_since: Option<Instant>,
+    /// It sits behind Materials or Manage machines since then, where it
+    /// cannot be clicked: its clock stands.
+    pub behind_since: Option<Instant>,
 }
 
 impl Toast {
@@ -209,6 +214,7 @@ impl Toast {
             sticky: false,
             paused: Duration::ZERO,
             hovered_since: None,
+            behind_since: None,
         }
     }
 
@@ -255,11 +261,11 @@ impl Toast {
     }
 
     /// How long it has been shown at `now`, without the time the pointer
-    /// rested on it.
+    /// rested on it or it sat behind a dialog.
     pub fn age(&self, now: Instant) -> Duration {
-        let resting = self
-            .hovered_since
-            .map_or(Duration::ZERO, |h| now.saturating_duration_since(h));
+        let since =
+            |at: Option<Instant>| at.map_or(Duration::ZERO, |h| now.saturating_duration_since(h));
+        let resting = since(self.hovered_since) + since(self.behind_since);
         self.created
             .map_or(Duration::ZERO, |c| now.saturating_duration_since(c))
             .saturating_sub(self.paused + resting)
@@ -271,6 +277,7 @@ impl Toast {
         self.created = Some(now);
         self.paused = Duration::ZERO;
         self.hovered_since = None;
+        self.behind_since = self.behind_since.map(|_| now);
     }
 
     /// Time left at `now`; `None` for a toast that stays.
@@ -294,9 +301,23 @@ impl Toast {
         }
     }
 
-    /// Its clock runs now: it has a lifetime and the pointer is elsewhere.
+    /// It sits behind Materials or Manage machines from `now` (`true`),
+    /// or not any more: its clock stands meanwhile, as while hovered.
+    pub fn set_behind(&mut self, behind: bool, now: Instant) {
+        match (behind, self.behind_since) {
+            (true, None) => self.behind_since = Some(now),
+            (false, Some(since)) => {
+                self.paused += now.saturating_duration_since(since);
+                self.behind_since = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Its clock runs now: it has a lifetime, the pointer is elsewhere and
+    /// no dialog hides it.
     pub fn running(&self) -> bool {
-        self.lifetime().is_some() && self.hovered_since.is_none()
+        self.lifetime().is_some() && self.hovered_since.is_none() && self.behind_since.is_none()
     }
 }
 

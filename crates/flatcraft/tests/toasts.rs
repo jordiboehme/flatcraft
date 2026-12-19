@@ -114,6 +114,37 @@ fn hovering_a_toast_pauses_it() {
     assert!(r.titles().is_empty());
 }
 
+/// a notice raised while Materials or Manage machines stands over
+/// the notices cannot be clicked there, so its clock stands until the
+/// dialog closes; then it gets its whole lifetime.
+#[test]
+fn notices_behind_materials_or_manage_machines_wait_for_the_dialog() {
+    for materials in [true, false] {
+        let mut r = rig(false);
+        let ctx = r.h.ctx.clone();
+        let open = if materials {
+            Action::OpenMaterials { select: None }
+        } else {
+            Action::ManageMachines
+        };
+        app_mut(&mut r.h).apply(&ctx, vec![open]);
+        r.h.run_plan();
+        r.show(Toast::info("Saved"));
+        r.later(Duration::from_secs(30));
+        assert_eq!(r.titles(), ["Saved"], "materials {materials}");
+        {
+            let ui = &mut app_mut(&mut r.h).ui;
+            ui.materials.open = false;
+            ui.manage.open = false;
+        }
+        r.h.run_plan();
+        r.later(LIFETIME - Duration::from_millis(100));
+        assert_eq!(r.titles(), ["Saved"], "materials {materials}");
+        r.later(Duration::from_millis(100));
+        assert!(r.titles().is_empty(), "materials {materials}");
+    }
+}
+
 #[test]
 fn a_click_on_a_toast_with_a_file_shows_the_file() {
     let mut r = rig(false);

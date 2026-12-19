@@ -5586,6 +5586,12 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             .retain(|t| !matches!(t.action, Some(toasts::ToastAction::RestoreEntries { .. })));
     }
     app.drop_stale_ratings(now);
+    // Behind Materials or Manage machines a notice cannot be clicked: its
+    // clock stands until the dialog closes, so it does not fade unread.
+    let behind = app.ui.materials.open || app.ui.manage.open;
+    for t in &mut app.ui.toasts {
+        t.set_behind(behind, now);
+    }
     let next = toasts::prune(&mut app.ui.toasts, now);
     let reduce = !app.ui.toasts.is_empty() && (app.reduce_motion)();
     let t = app.tokens;
