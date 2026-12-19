@@ -22,7 +22,7 @@ body:
     id: debug_report
     attributes:
       label: Debug report
-      description: In FlatCraft open the Debug panel and press "Save debug report". Drag the zip into this box. It cleans your home folder and the names of your own presets, machines and materials. Serial numbers are left out unless you tick "Add serial numbers". Look into it before you attach it.
+      description: "In FlatCraft open the Debug panel and press \"Save debug report...\". In Prepare it is Debug in the Panels group of the ribbon. In Cut it is the bug button at the right end of the Cut bar. Drag the zip into this box. It cleans your home folder and the names of your own presets, machines and materials. Serial numbers are left out unless you tick \"Add serial numbers\". Look into it before you attach it."
   - type: input
     id: version
     attributes:
