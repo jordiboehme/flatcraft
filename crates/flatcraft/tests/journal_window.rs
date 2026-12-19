@@ -3711,6 +3711,19 @@ fn make_it_again_from_the_journal() {
         recipes::MAKE_AGAIN,
         recipes::MAKE_AGAIN_CARD
     ));
+    // Tab reaches it from the name field: the first button after it.
+    reveal(&mut h, Role::TextInput, jn::RECIPE_NAME);
+    node(&h, Role::TextInput, jn::RECIPE_NAME).click();
+    h.run_plan();
+    let mut reached = false;
+    for _ in 0..3 {
+        h.key_press(egui::Key::Tab);
+        h.run_plan();
+        reached |= detail_button(&mut h, recipes::MAKE_AGAIN)
+            .accesskit_node()
+            .is_focused();
+    }
+    assert!(reached, "Tab reaches Make it again");
     detail_button(&mut h, recipes::MAKE_AGAIN).click();
     h.run_plan();
     common::wait_for_long(&mut h);

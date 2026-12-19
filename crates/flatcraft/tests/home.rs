@@ -1461,21 +1461,26 @@ fn the_recipe_controls_have_cards_and_take_tab() {
         &jn::recipe_of("Fox")
     ));
     let all = recipes::all_recipes(5);
-    let mut make = 0;
+    let buttons = make_again_buttons(&h);
+    assert_eq!(buttons.len(), 4);
+    let key = |r: egui::Rect| (r.top().round() as i32, r.left().round() as i32);
+    let mut reached = std::collections::BTreeSet::new();
     let mut link = false;
     for _ in 0..40 {
         h.key_press(egui::Key::Tab);
         h.run_plan();
-        make += h
-            .query_all_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
-            .filter(|n| n.accesskit_node().is_focused())
-            .count();
+        reached.extend(
+            h.query_all_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+                .filter(|n| n.accesskit_node().is_focused())
+                .map(|n| key(n.rect())),
+        );
         link |= h
             .get_by_role_and_label(Role::Button, &all)
             .accesskit_node()
             .is_focused();
     }
-    assert!(make >= 4, "Tab reaches each Make it again: {make}");
+    let all_four: std::collections::BTreeSet<_> = buttons.into_iter().map(key).collect();
+    assert_eq!(reached, all_four, "Tab reaches each Make it again");
     assert!(link, "Tab reaches the link");
 }
 
@@ -1552,4 +1557,36 @@ fn make_it_again_of_a_file_that_does_not_open_says_why() {
     assert_eq!(toasts.len(), 1, "{toasts:?}");
     assert_eq!(toasts[0].0, flatcraft::ui::toasts::ToastKind::Error);
     assert_eq!(app(&h).ui.workspace, Workspace::Home);
+}
+
+/// Something left out and unsaved changes: the unsaved line comes on its
+/// own line after "Left out: ..." (review 2026-12-18).
+#[test]
+fn make_it_again_names_unsaved_changes_after_what_was_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Fox.flatcraft");
+    fox_project(&s, &path);
+    let mut e = cut("f", "Fox", "2026-12-10T10:00:00Z", Some(&path));
+    // Above the Cameo's force range: left out, the rest still goes on.
+    e.force = 40;
+    e.speed = 3;
+    e.unsaved_changes = true;
+    pinned(&dir, &e, "Fox");
+    let mut h = home_window(&dir, &s);
+    h.get_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+        .click();
+    wait_for_long(&mut h);
+    let toast = app(&h).ui.toasts.last().cloned().unwrap();
+    assert_eq!(toast.text, recipes::made_again("Fox"));
+    let detail = toast.detail.unwrap();
+    let lines: Vec<&str> = detail.lines().collect();
+    assert_eq!(lines.len(), 2, "{detail}");
+    assert!(lines[0].starts_with("Left out: force 40"), "{detail}");
+    assert_eq!(lines[1], jn::UNSAVED_CHANGES);
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.steps[0].speed,
+        Some(3),
+        "the speed went on"
+    );
 }
