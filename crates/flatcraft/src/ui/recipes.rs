@@ -299,8 +299,9 @@ pub fn section(ui: &mut Ui, app: &mut FlatCraftApp, t: &Tokens, actions: &mut Ve
                 let recipes = &app.ui.recipes;
                 let e = &recipes.list()[i];
                 let (there, thumb) = (recipes.there(i), recipes.thumb(i));
+                let held = if there { app.make_again_held(e) } else { None };
                 ui.push_id(("flatcraft-recipe", &e.id), |ui| {
-                    recipe_row(ui, t, e, there, thumb, actions);
+                    recipe_row(ui, t, e, (there, held), thumb, actions);
                 });
             }
         });
@@ -327,7 +328,7 @@ fn recipe_row(
     ui: &mut Ui,
     t: &Tokens,
     e: &CutEntry,
-    there: bool,
+    (there, held): (bool, Option<&str>),
     thumb: Option<egui::TextureHandle>,
     actions: &mut Vec<Action>,
 ) {
@@ -384,8 +385,13 @@ fn recipe_row(
     painter.galley(egui::pos2(x, top + name_g.size().y + gap), line_g, ink);
 
     if there {
-        let b = ui.place(at, egui::Button::new(MAKE_AGAIN));
-        groups::card(&b, MAKE_AGAIN, MAKE_AGAIN_CARD, None, false);
+        // Dimmed while a job of the file's open document waits or runs.
+        let b = ui
+            .add_enabled_ui(held.is_none(), |ui| {
+                ui.place(at, egui::Button::new(MAKE_AGAIN))
+            })
+            .inner;
+        groups::card(&b, MAKE_AGAIN, MAKE_AGAIN_CARD, held, false);
         if b.clicked() {
             actions.push(Action::MakeAgain(Box::new(e.clone())));
         }
@@ -420,23 +426,42 @@ impl FlatCraftApp {
     /// at once; a file that is not open opens first (off the session
     /// lock), and the settings follow ([`super::long::Then::MakeAgain`],
     /// [`Self::made_again_opened`]).
+    /// The open document of the file `path`, if any, and whether it is
+    /// the active one.
+    fn open_doc_of(&self, path: &std::path::Path) -> Option<(u64, bool)> {
+        let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let s = lock(&self.session);
+        s.docs
+            .iter()
+            .find(|d| {
+                d.path
+                    .as_deref()
+                    .is_some_and(|p| std::path::absolute(p).unwrap_or_else(|_| p.into()) == abs)
+            })
+            .map(|d| (d.id(), d.id() == s.doc().id()))
+    }
+
+    /// Why Make it again of `e` is dimmed now: its file is open and a job
+    /// of that document waits or runs, with the Cut panel's reason
+    /// ([`FlatCraftApp::doc_job_holds_now`]). Never call it while holding
+    /// the session lock.
+    pub(crate) fn make_again_held(&self, e: &CutEntry) -> Option<&'static str> {
+        let (doc_id, _) = self.open_doc_of(e.path.as_deref()?)?;
+        self.doc_job_holds_now(doc_id)
+    }
+
     pub(crate) fn make_again(&mut self, e: CutEntry) {
         let Some(path) = e.path.clone() else {
             self.toast(Toast::warning(NEVER_SAVED));
             return;
         };
-        let abs = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
-        let open = {
-            let s = lock(&self.session);
-            s.docs
-                .iter()
-                .find(|d| {
-                    d.path
-                        .as_deref()
-                        .is_some_and(|p| std::path::absolute(p).unwrap_or_else(|_| p.into()) == abs)
-                })
-                .map(|d| (d.id(), d.id() == s.doc().id()))
-        };
+        let open = self.open_doc_of(&path);
+        // The click may come from a frame drawn before a job of the file's
+        // document waited.
+        if let Some(why) = open.and_then(|(doc_id, _)| self.doc_job_holds_now(doc_id)) {
+            self.toast(Toast::warning(why));
+            return;
+        }
         match open {
             Some((doc_id, active)) => {
                 if !active {

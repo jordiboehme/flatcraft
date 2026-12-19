@@ -1748,9 +1748,22 @@ fn notes_ui(
     }
 }
 
+/// Why the detail's buttons that change a document wait for a job of
+/// it, with the Cut panel's reasons (a job runs, or waits at its check,
+/// in line or for a folder): see `FlatCraftApp::doc_job_holds_now`.
+#[derive(Debug, Clone, Copy, Default)]
+struct Held {
+    /// For Use these settings: a job of the open document.
+    use_why: Option<&'static str>,
+    /// For Make it again: a job of the picked recipe's file, when it is
+    /// open.
+    make_why: Option<&'static str>,
+}
+
 /// The detail area: with one job picked, its file, how it was made, how
 /// it ended, its rating, its recipe and notes, and Use these settings. `home`: no document is
-/// open.
+/// open; `held`: a job of the document holds Use these settings or Make
+/// it again.
 #[expect(
     clippy::too_many_arguments,
     reason = "the detail's parts; the text fields are lent apart from the window's state"
@@ -1759,7 +1772,7 @@ fn detail_ui(
     ui: &mut Ui,
     t: &Tokens,
     st: &JournalWindow,
-    home: bool,
+    (home, held): (bool, Held),
     tz: &jiff::tz::TimeZone,
     names: &Names,
     edits: &mut Edits,
@@ -1866,13 +1879,15 @@ fn detail_ui(
             rating_ui(ui, t, e, removed, out);
             let r = section(ui, t, RECIPE);
             card(&r, RECIPE, RECIPE_CARD, None, false);
-            recipe_ui(ui, e, removed, file_why, edits, out);
+            recipe_ui(ui, e, removed, file_why.or(held.make_why), edits, out);
             notes_ui(ui, t, e, removed, tz, edits, out);
             ui.add_space(metrics::SPACE_16);
             let why = if removed {
                 Some(REMOVED_WHY)
             } else if home {
                 Some(NO_DOC)
+            } else if let Some(why) = held.use_why {
+                Some(why)
             } else {
                 st.use_why
                     .as_ref()
@@ -1894,6 +1909,23 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
     let others = !super::journal_on_top(&app.ui);
     let home = app.ui.workspace == super::Workspace::Home;
     let names = material_names(app);
+    // A job of the open document (Use these settings) or of the picked
+    // recipe's open file (Make it again) waits or runs: the Cut panel's
+    // reasons.
+    let held = Held {
+        use_why: if home {
+            None
+        } else {
+            let doc = lock(&app.session).doc().id();
+            app.doc_job_holds_now(doc)
+        },
+        make_why: app.ui.journal.one_picked().and_then(|id| {
+            app.ui
+                .journal
+                .loaded(&id)
+                .and_then(|e| app.make_again_held(e))
+        }),
+    };
     let st = &mut app.ui.journal;
     let idle = !st.keys_taken && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx);
     let size = window_size(ctx.content_rect().size());
@@ -2059,7 +2091,7 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
                 |ui| {
                     ui.set_clip_rect(detail.intersect(ui.clip_rect()));
                     let mut edits = std::mem::take(&mut st.edits);
-                    detail_ui(ui, &t, st, home, tz, &names, &mut edits, &mut out);
+                    detail_ui(ui, &t, st, (home, held), tz, &names, &mut edits, &mut out);
                     st.edits = edits;
                 },
             );
@@ -2217,6 +2249,13 @@ impl FlatCraftApp {
         let Some(e) = self.ui.journal.loaded(id).cloned() else {
             return;
         };
+        // The click may come from a frame drawn before a job of the open
+        // document waited.
+        let doc = lock(&self.session).doc().id();
+        if let Some(why) = self.doc_job_holds_now(doc) {
+            self.toast(Toast::info(why));
+            return;
+        }
         match self.apply_entry(&e) {
             Applied::Done { detail } => {
                 let mut toast = Toast::info(used(&e.document));

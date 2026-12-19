@@ -4274,3 +4274,74 @@ fn a_note_is_removed_with_a_trash_button() {
     assert!(!words, "no word on it");
     assert!(detail_card(&mut h, &name, jn::REMOVE_NOTE_CARD));
 }
+
+/// while a job of the open document waits in its machine's line, the
+/// Journal's Use these settings and Make it again are dimmed with the Cut
+/// panel's reason, and a Make it again from an older frame changes
+/// nothing.
+#[test]
+fn use_and_make_again_wait_for_a_job_of_the_document() {
+    use flatcraft::ui::{recall, recipes};
+    use flatcraft_engine::jobs::state::JobState;
+    let mut w = common::held::held_window();
+    w.h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    // The saved square's job runs; a second, saved document goes in line.
+    let first = w.running_job();
+    exec(&w.s, "document.new", serde_json::json!({}));
+    common::import_square(&w.s);
+    exec(
+        &w.s,
+        "job.set_plotter",
+        serde_json::json!({ "id": "test-machine" }),
+    );
+    exec(&w.s, "job.set_material", serde_json::json!({ "id": VINYL }));
+    exec(
+        &w.s,
+        "steps.apply",
+        serde_json::json!({ "steps": [{ "id": 1, "speed": 3, "force": 18, "passes": 1 }] }),
+    );
+    let path = w.dir.path().join("Line.flatcraft");
+    exec(&w.s, "project.save", serde_json::json!({ "path": path }));
+    let mut e = bladed(entry("l", "Line", "2026-12-10T10:00:00Z"));
+    e.path = Some(path);
+    e.recipe = Some("Line again".into());
+    let log_ = Arc::new(Mutex::new(CutLog {
+        entries: vec![e.clone()],
+        ..CutLog::default()
+    }));
+    common::to_prepare(&mut w.h);
+    shared_reader(&mut w.h, &log_);
+    open(&mut w.h);
+    pick_only(&mut w.h, "Line again");
+    assert!(!dimmed(&mut w.h, jn::USE), "nothing waits yet");
+    assert!(!dimmed(&mut w.h, recipes::MAKE_AGAIN), "nothing waits yet");
+    let id = common::held::send(&w.s, &w.machine);
+    let s = w.s.clone();
+    step_until(&mut w.h, "the job is in line", |_| {
+        matches!(common::held::job(&s, id).state, JobState::Queued)
+    });
+    w.h.run_plan();
+    assert!(dimmed(&mut w.h, jn::USE));
+    assert!(detail_card(&mut w.h, jn::USE, recall::WAITING_LINE_WHY));
+    assert!(dimmed(&mut w.h, recipes::MAKE_AGAIN));
+    assert!(detail_card(
+        &mut w.h,
+        recipes::MAKE_AGAIN,
+        recall::WAITING_LINE_WHY
+    ));
+    // A click drawn before the job waited.
+    let ctx = w.h.ctx.clone();
+    app_mut(&mut w.h).apply(&ctx, vec![Action::MakeAgain(Box::new(e))]);
+    assert_eq!(
+        w.s.lock().unwrap().doc().document.job.steps[0].force,
+        Some(18),
+        "the values stay"
+    );
+    assert_eq!(
+        app(&w.h).ui.toasts.last().map(|t| t.text.as_str()),
+        Some(recall::WAITING_LINE_WHY)
+    );
+    common::held::runner(&w.s).stop(id);
+    common::held::runner(&w.s).stop(first);
+}

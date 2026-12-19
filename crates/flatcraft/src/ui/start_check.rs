@@ -1542,6 +1542,15 @@ fn send_refusal(m: &str) -> bool {
 }
 
 impl super::FlatCraftApp {
+    /// [`Self::doc_job_holds`] with the session's runner: why the
+    /// Journal's Use these settings and Make it again must not change the
+    /// document `doc_id` now, with the Cut panel's reasons. Never call it
+    /// while holding the session lock.
+    pub(crate) fn doc_job_holds_now(&self, doc_id: u64) -> Option<&'static str> {
+        let runner = Arc::clone(&super::lock(&self.session).jobs);
+        self.doc_job_holds(&runner, doc_id)
+    }
+
     /// Why the Cut panel's "Use those" must not change the document
     /// `doc_id` now: a job of it runs, is paused or waits between steps
     /// ([`super::recall::RUNNING_WHY`]); or a job of it was frozen at its
