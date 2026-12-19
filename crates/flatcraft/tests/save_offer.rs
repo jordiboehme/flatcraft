@@ -341,9 +341,46 @@ fn today_is_the_local_day() {
     assert_eq!(today(at, &behind), date(2026, 12, 17));
 }
 
-/// A test machine picked for the document.
+/// The test machine's own transport on a clock that never sleeps: a job
+/// is done as soon as it is sent, not after its estimated time on the wall
+/// clock (two squares take about 9 s, too close to the 10 s of
+/// [`step_until`] on a slow runner). Every other machine goes through the
+/// real transports, so File Output still writes its file.
+struct NoWait;
+
+/// A clock whose time passes at once.
+struct NoSleep;
+
+impl flatcraft_device::Clock for NoSleep {
+    fn sleep(&mut self, _secs: f64) {}
+}
+
+impl flatcraft_engine::jobs::TransportFactory for NoWait {
+    fn open(
+        &self,
+        machine: &flatcraft_engine::machines::Machine,
+        profile: &flatcraft_device::PlotterProfile,
+        folder: Option<flatcraft_engine::jobs::runner::OutputFolder>,
+        estimate_s: f64,
+    ) -> Result<Box<dyn flatcraft_device::Transport + Send>, flatcraft_device::TransportError> {
+        if profile.transport == flatcraft_device::TransportSpec::Test {
+            return Ok(Box::new(flatcraft_device::TestTransport::new(
+                estimate_s,
+                Box::new(NoSleep),
+            )));
+        }
+        flatcraft_engine::jobs::runner::DeviceTransports.open(machine, profile, folder, estimate_s)
+    }
+}
+
+/// A test machine picked for the document, on [`NoWait`].
 fn test_machine(s: &SharedSession) {
     let mut g = s.lock().unwrap();
+    assert!(
+        g.jobs.jobs().is_empty(),
+        "the runner is swapped before a job"
+    );
+    g.use_transports(Box::new(NoWait));
     g.prefs.developer = true;
     let info = PresetInfo {
         id: "test-machine".into(),
