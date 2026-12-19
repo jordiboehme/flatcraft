@@ -2355,7 +2355,7 @@ impl Setting {
                 "Flips the x axis: x runs from the far edge of the mat instead of the near one, and on a roll from the far edge of the roll width on the Job card. Turn it on only when this plotter counts x the other way round (without it, its cuts come out mirrored left to right). The Cameo 2 leaves it off."
             }
             Setting::MirrorY => {
-                "Flips the y axis: y runs from the far end of the mat instead of the start, and on a roll from the end of the length your design uses on the Job card's roll. Turn it on only when this plotter counts y the other way round (without it, its cuts come out upside down). The Cameo 2 leaves it off."
+                "Flips the y axis: y runs from the far end of the mat instead of the start, and on a roll from the end of the part your design uses of the roll you set on the Job card. Turn it on only when this plotter counts y the other way round (without it, its cuts come out upside down). The Cameo 2 leaves it off."
             }
             Setting::TrackEnhancingSupport => {
                 "Steady feed: says whether this plotter has track enhancing, a mode for the feed rollers (the rubber wheels that move the mat or sheet) that is meant to help long or heavy material run straight. A material can only use it when this is on."
