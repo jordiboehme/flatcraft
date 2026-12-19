@@ -1107,3 +1107,22 @@ fn debug_hides_in_layout_and_comes_back_in_prepare() {
     h.run_plan();
     assert!(app(&h).ui.debug.window_rect.is_some());
 }
+
+#[test]
+fn the_prepare_bar_debug_toggle_has_a_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness_with(&dir, s, |a| a);
+    to_cut(&mut h);
+    h.get_by_role_and_label(Role::Button, "Debug panel").hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        shows(
+            &h,
+            "For the curious: what the app planned and what goes to the plotter."
+        ),
+        "the toggle's card says what it is for"
+    );
+}

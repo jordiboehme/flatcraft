@@ -203,9 +203,12 @@ pub fn footer_name(g: BarGroup) -> String {
     format!("{} list", g.title())
 }
 
+/// The hover card of the Debug panel switch.
+pub const DEBUG_CARD: &str = "For the curious: what the app planned and what goes to the plotter. You do not need it to cut.";
+
 /// Draws the bar: a panel as tall as the workspace tile with the groups,
-/// and the Debug panel switch at the right, icon-only (its name is its
-/// tooltip), a tool for developers that should not take the groups'
+/// and the Debug panel switch at the right, icon-only (its name and
+/// [`DEBUG_CARD`] are its hover card), a tool for developers that should not take the groups'
 /// room. The switch is drawn first, so the groups get the room that is
 /// left.
 pub fn show(ui: &mut Ui, cx: &mut BarCx) {
@@ -229,7 +232,14 @@ pub fn show(ui: &mut Ui, cx: &mut BarCx) {
                 .max_rect(row)
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
             |ui| {
-                super::ribbon::toggle(ui, Mode::Icons, Icon::Debug, "Debug panel", cx.show_debug);
+                super::ribbon::toggle(
+                    ui,
+                    Mode::Icons,
+                    Icon::Debug,
+                    "Debug panel",
+                    DEBUG_CARD,
+                    cx.show_debug,
+                );
             },
         )
         .response

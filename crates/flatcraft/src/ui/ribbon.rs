@@ -27,10 +27,11 @@ use super::settings::set_name;
 use super::theme::Tokens;
 use super::tools::{self, Act, GroupId, Setting, Tool};
 
-/// A toggle with an icon and a text, with its name as its tooltip (the
-/// Cut bar's Debug panel switch).
-pub(crate) fn toggle(ui: &mut Ui, mode: Mode, icon: Icon, text: &str, on: &mut bool) {
-    let r = groups::wide_button(ui, mode, icon, text, true, Some(*on)).on_hover_text(text);
+/// A toggle with an icon and a text, with a hover card of its name and
+/// `card` (the Prepare bar's Debug panel switch).
+pub(crate) fn toggle(ui: &mut Ui, mode: Mode, icon: Icon, text: &str, card: &str, on: &mut bool) {
+    let r = groups::wide_button(ui, mode, icon, text, true, Some(*on));
+    groups::card(&r, text, card, None, false);
     if r.clicked() {
         *on = !*on;
     }
