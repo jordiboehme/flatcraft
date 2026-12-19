@@ -888,7 +888,9 @@ impl super::FlatCraftApp {
 
     /// Why the Cut panel's "Use those" for the document `doc_id` is dimmed
     /// now (the first that applies): a job of the document runs, pauses or
-    /// waits between steps; a blade differs; nothing to put back (only an
+    /// waits between steps; a job of the document waits at its first start
+    /// check or after a failure (its check puts the values on that job); a
+    /// blade differs; nothing to put back (only an
     /// HPGL preset's VS differs). Never call it while holding the session
     /// lock.
     pub(crate) fn recall_use_why(
@@ -898,8 +900,8 @@ impl super::FlatCraftApp {
     ) -> Option<&'static str> {
         use super::recall as r;
         let runner = Arc::clone(&super::lock(&self.session).jobs);
-        if doc_job_runs(&runner, doc_id, None) {
-            return Some(r::RUNNING_WHY);
+        if let Some(why) = doc_job_holds(&runner, doc_id) {
+            return Some(why);
         }
         if blade_differs(recall) {
             return Some(r::BLADE_DIFFERS_WHY);
@@ -923,7 +925,10 @@ impl super::FlatCraftApp {
     ///
     /// With `job`, nothing happens unless it is the person's job and waits
     /// at the check of its first step (a start, or after a failure): an
-    /// agent's job and a job between steps keep their values.
+    /// agent's job and a job between steps keep their values. Without
+    /// `job` (the Cut panel), nothing is applied while a job of the
+    /// document runs or waits at a check: an error toast says why, as the
+    /// panel's dimmed button does.
     ///
     /// Never call it while holding the session lock.
     pub(crate) fn use_last_good(
@@ -957,6 +962,14 @@ impl super::FlatCraftApp {
                 self.toast(Toast::error(super::recall::CHANGED_WHY));
                 return;
             }
+        }
+        // The Cut panel's click came from a frame drawn before: a job of
+        // the document may have started or come to its check since.
+        if job.is_none()
+            && let Some(why) = doc_job_holds(&runner, doc_id)
+        {
+            self.toast(Toast::error(why));
+            return;
         }
         let applied =
             super::lock(&self.session).execute_in(doc_id, "steps.apply", params, Origin::User);
@@ -1446,6 +1459,25 @@ impl super::FlatCraftApp {
 fn send_refusal(m: &str) -> bool {
     use flatcraft_engine::unlocked::{PLOTTER_CHANGED, SEND_NOT_ACTIVE};
     m == SEND_NOT_ACTIVE || m == PLOTTER_CHANGED
+}
+
+/// Why the Cut panel's "Use those" must not change the document `doc_id`
+/// now: a job of it runs, is paused or waits between steps
+/// ([`super::recall::RUNNING_WHY`]), or waits at the check of its first
+/// step, a start or after a failure ([`super::recall::WAITING_CHECK_WHY`]).
+fn doc_job_holds(runner: &JobRunner, doc_id: u64) -> Option<&'static str> {
+    if doc_job_runs(runner, doc_id, None) {
+        return Some(super::recall::RUNNING_WHY);
+    }
+    let waits = runner.jobs().into_iter().any(|j| {
+        matches!(&j.state, JobState::Waiting(c)
+            if matches!(c.reason, CheckReason::Start | CheckReason::AfterFailure(_)))
+            && runner
+                .frozen(j.id)
+                .and_then(|f| f.at_click)
+                .is_some_and(|a| a.doc_id == doc_id)
+    });
+    waits.then_some(super::recall::WAITING_CHECK_WHY)
 }
 
 /// True when a job of the document `doc_id` other than `except` runs, is

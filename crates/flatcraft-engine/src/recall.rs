@@ -108,7 +108,7 @@ pub struct StepRecall {
 impl StepRecall {
     /// The step now or the good cut is HPGL: force and speed are never
     /// put back.
-    fn hpgl(&self) -> bool {
+    pub fn hpgl(&self) -> bool {
         self.language == CutLanguage::Hpgl || self.good.language == CutLanguage::Hpgl
     }
 

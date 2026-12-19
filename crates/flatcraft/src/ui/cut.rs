@@ -168,7 +168,8 @@ pub type FlipKey = (u64, u64, u64, u64, String);
 /// What the Cut panel's "what differs from the last good cut" was worked
 /// out from: the document, its revision, the profiles' revision, the
 /// materials' revision (which holds the cut log's), the active step, the
-/// preset a send plans with and the machine.
+/// preset a send plans with, the machine and the default material (a step
+/// whose material is gone cuts with it).
 pub type RecallKey = (
     u64,
     u64,
@@ -177,6 +178,7 @@ pub type RecallKey = (
     u32,
     Option<String>,
     Option<flatcraft_engine::machines::Machine>,
+    String,
 );
 
 /// The input of every step of one document state, in cut order, for the
@@ -1996,7 +1998,17 @@ fn recall_card(
         return;
     }
     let why = app.recall_use_why(snap.doc_id, &snap.recall);
-    if super::recall::show(ui, t, &snap.recall, super::recall::USE_CARD, why)
+    // An HPGL cutter takes no force or speed from FlatCraft (ruling X2).
+    let card = if snap
+        .recall
+        .iter()
+        .any(flatcraft_engine::recall::StepRecall::hpgl)
+    {
+        super::recall::USE_CARD_HPGL
+    } else {
+        super::recall::USE_CARD
+    };
+    if super::recall::show(ui, t, &snap.recall, card, why)
         && why.is_none()
         && let Some(params) = flatcraft_engine::recall::use_params(&snap.recall)
     {

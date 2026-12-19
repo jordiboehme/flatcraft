@@ -3115,3 +3115,274 @@ fn the_line_follows_the_cut_log_and_the_step() {
     h.run_plan();
     h.get_by_label("Force 20 (last good: 14)");
 }
+
+#[test]
+fn the_recall_texts_of_the_review_are_as_written() {
+    assert_eq!(
+        recall::WAITING_CHECK_WHY,
+        "A job of this design waits at its start check. Open it and press Use those there, so that job cuts with these values."
+    );
+    assert_eq!(
+        recall::USE_CARD_HPGL,
+        "Puts the passes and the blade depth of the last good cut back on the design, as one step you can undo. Force and speed stay with the cutter."
+    );
+    for text in [recall::WAITING_CHECK_WHY, recall::USE_CARD_HPGL] {
+        assert!(!text.contains('\u{2014}'), "{text}");
+    }
+}
+
+/// The Cut panel's "Use those" on an HPGL cutter promises no force and no
+/// speed: only passes and depth go back.
+#[test]
+fn use_those_on_an_hpgl_cutter_says_force_and_speed_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "job.set_plotter", json!({ "id": "file-output-hpgl" }));
+    card_at(&s, 18);
+    run(
+        &s,
+        "steps.apply",
+        json!({ "steps": [{ "id": 1, "passes": 2 }] }),
+    );
+    good_cut(
+        dir.path(),
+        "good",
+        "file-output-hpgl",
+        14,
+        1,
+        json!({ "language": "hpgl" }),
+    );
+    let mut h = harness(&dir, s.clone(), false);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    to_cut(&mut h);
+    h.get_by_label("Passes 2 (last good: 1)");
+    assert!(!use_button_disabled(&h));
+    assert!(card_says(&mut h, recall::USE, recall::USE_CARD_HPGL));
+    assert!(!card_says(&mut h, recall::USE, recall::USE_CARD));
+}
+
+/// A step whose material is gone cuts with the default material: the
+/// panel's line follows a new default material.
+#[test]
+fn the_line_follows_the_default_material() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    {
+        let mut g = s.lock().unwrap();
+        g.prefs.default_material = "adhesive-vinyl-permanent".into();
+        let step = &mut g.doc_mut().document.job.steps[0];
+        step.material_id = "gone".into();
+        step.material_type = String::new();
+        step.material_name = String::new();
+        step.speed = None;
+        step.force = None;
+        step.passes = None;
+    }
+    good_cut(
+        dir.path(),
+        "good",
+        "file-output-gpgl-cameo2",
+        5,
+        1,
+        json!({ "material_id": "gone" }),
+    );
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    // The panel's line, as worked out for the frame.
+    let line = |h: &AppHarness| {
+        app(h)
+            .ui
+            .cut
+            .recall_cache
+            .as_ref()
+            .and_then(|(_, r)| r.first())
+            .map(|r| flatcraft_engine::recall::line(r, false))
+    };
+    // The vinyl cuts at speed 5, force 8 on this machine.
+    let vinyl = line(&h);
+    assert_eq!(
+        vinyl.as_deref(),
+        Some("Force 8 (last good: 5), speed 5 (last good: 3)")
+    );
+    // The light cardstock cuts at speed 3 (the good cut's), and another
+    // force.
+    s.lock().unwrap().prefs.default_material = "cardstock-light".into();
+    h.run_plan();
+    let card = line(&h);
+    assert!(
+        card.as_deref()
+            .is_some_and(|l| l.starts_with("Force ") && !l.contains("speed")),
+        "the line follows the default material: {card:?}"
+    );
+}
+
+/// Waits for the start check of the held window, then answers Not now:
+/// the check closes and the job keeps waiting.
+fn not_now(w: &mut common::held::Held) {
+    step_until(&mut w.h, "the start check", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    *w.clock.lock().unwrap() += flatcraft::ui::start_check::QUIET + Duration::from_millis(1);
+    w.h.run_plan();
+    w.h.get_by_role_and_label(Role::Button, flatcraft::ui::start_check::NOT_NOW)
+        .click();
+    step_until(&mut w.h, "the check closes", |h| {
+        app(h).ui.start_check.open.is_none()
+    });
+}
+
+/// The panel's "Use those" while a job of the document waits at its
+/// first start check (after Not now) or after a failure: dimmed, and a
+/// click from an older frame changes nothing.
+#[test]
+fn use_those_is_dimmed_while_a_job_of_the_document_waits_at_its_check() {
+    for failed in [false, true] {
+        let mut w = common::held::held_window();
+        run(
+            &w.s,
+            "steps.apply",
+            json!({ "steps": [{ "id": 1, "speed": 3, "force": 18, "passes": 1 }] }),
+        );
+        good_cut(w.dir.path(), "good", "test-machine", 14, 1, json!({}));
+        w.h.ctx
+            .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+        to_cut(&mut w.h);
+        w.h.get_by_label(recall::HEADING);
+        assert!(!use_button_disabled(&w.h), "nothing waits yet");
+        if failed {
+            // A job that failed on this machine: the next one waits at
+            // the check after a failure.
+            let first = w.running_job();
+            w.hold.jam();
+            let s = w.s.clone();
+            step_until(&mut w.h, "the first job fails", |_| {
+                matches!(
+                    common::held::job(&s, first).state,
+                    flatcraft_engine::jobs::state::JobState::Failed(_)
+                )
+            });
+        }
+        let id = common::held::send(&w.s, &w.machine);
+        let s = w.s.clone();
+        step_until(&mut w.h, "the job waits at its check", |_| {
+            matches!(&common::held::job(&s, id).state,
+                flatcraft_engine::jobs::state::JobState::Waiting(c)
+                    if matches!(c.reason, flatcraft_engine::jobs::state::CheckReason::Start)
+                        != failed)
+        });
+        not_now(&mut w);
+        w.h.run_plan();
+        w.h.get_by_label(recall::HEADING);
+        assert!(use_button_disabled(&w.h), "failed {failed}");
+        assert!(
+            card_says(&mut w.h, recall::USE, recall::WAITING_CHECK_WHY),
+            "failed {failed}"
+        );
+        // A click drawn before the job waited.
+        let doc_id = w.s.lock().unwrap().doc().id();
+        let ctx = w.h.ctx.clone();
+        app_mut(&mut w.h).apply(
+            &ctx,
+            vec![flatcraft::ui::Action::UseLastGood {
+                job: None,
+                doc_id,
+                params: json!({ "steps": [{ "id": 1, "speed": 3, "force": 14, "passes": 1 }] }),
+            }],
+        );
+        assert_eq!(
+            step_force(&w.s),
+            Some(18),
+            "failed {failed}: the values stay"
+        );
+        assert!(
+            app(&w.h)
+                .ui
+                .toasts
+                .iter()
+                .any(|t| t.text == recall::WAITING_CHECK_WHY),
+            "failed {failed}: {:?}",
+            app(&w.h).ui.toasts
+        );
+        common::held::runner(&w.s).stop(id);
+    }
+}
+
+/// While a job of the document runs, is paused or waits to resume, the
+/// panel's "Use those" is dimmed with why, and a click from an older
+/// frame changes nothing.
+#[test]
+fn use_those_is_dimmed_while_a_job_runs_pauses_or_waits_to_resume() {
+    use flatcraft_engine::jobs::state::{CheckReason, JobState};
+    let mut w = common::held::held_window();
+    run(
+        &w.s,
+        "steps.apply",
+        json!({ "steps": [{ "id": 1, "speed": 3, "force": 18, "passes": 1 }] }),
+    );
+    good_cut(w.dir.path(), "good", "test-machine", 14, 1, json!({}));
+    w.h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    to_cut(&mut w.h);
+    let id = w.running_job();
+    let runner = common::held::runner(&w.s);
+    let s = w.s.clone();
+    let stale_click = |w: &mut common::held::Held, what: &str| {
+        let doc_id = w.s.lock().unwrap().doc().id();
+        let ctx = w.h.ctx.clone();
+        app_mut(&mut w.h).apply(
+            &ctx,
+            vec![flatcraft::ui::Action::UseLastGood {
+                job: None,
+                doc_id,
+                params: json!({ "steps": [{ "id": 1, "speed": 3, "force": 14, "passes": 1 }] }),
+            }],
+        );
+        assert_eq!(step_force(&w.s), Some(18), "{what}: the values stay");
+        assert!(
+            app(&w.h)
+                .ui
+                .toasts
+                .iter()
+                .any(|t| t.text == recall::RUNNING_WHY),
+            "{what}: {:?}",
+            app(&w.h).ui.toasts
+        );
+        app_mut(&mut w.h).ui.toasts.clear();
+    };
+    for what in ["running", "paused", "waiting to resume"] {
+        match what {
+            "paused" => {
+                runner.pause(id);
+                step_until(&mut w.h, "paused", |_| {
+                    matches!(common::held::job(&s, id).state, JobState::Paused { .. })
+                });
+            }
+            "waiting to resume" => {
+                runner.resume(id);
+                step_until(&mut w.h, "waits to resume", |_| {
+                    matches!(&common::held::job(&s, id).state,
+                        JobState::Waiting(c) if c.reason == CheckReason::Resume)
+                });
+                not_now(&mut w);
+            }
+            _ => {}
+        }
+        w.h.run_plan();
+        w.h.get_by_label(recall::HEADING);
+        assert!(use_button_disabled(&w.h), "{what}");
+        assert!(
+            card_says(&mut w.h, recall::USE, recall::RUNNING_WHY),
+            "{what}"
+        );
+        stale_click(&mut w, what);
+    }
+    runner.stop(id);
+}

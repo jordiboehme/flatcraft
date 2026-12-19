@@ -2885,6 +2885,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 active_step.id.0,
                 choice.cut_plotter.as_ref().map(|p| p.id.clone()),
                 choice.machine.clone(),
+                s.prefs.default_material.clone(),
             );
             let recall = match recall_cached {
                 Some((k, r)) if k == key => r,
