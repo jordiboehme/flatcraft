@@ -2290,3 +2290,59 @@ fn the_recall_card_sits_between_the_hand_actions_and_the_machine_changes() {
     assert!(line.bottom() <= changes.top());
     assert!(changes.bottom() <= footer.top());
 }
+
+/// Send from Cut: the check opens over the Cut panel, whose own "Use
+/// those" (which sends nothing) sits behind it. Neither Tab nor a click
+/// reaches that button while the check is open: a click there is the
+/// dialog's "Not now".
+#[test]
+fn the_cut_panels_use_those_is_out_of_reach_behind_the_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
+    good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let c = clock.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| {
+        a.with_clock(move || *c.lock().unwrap())
+    });
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    // Only the panel shows it before Send.
+    let panel = h.get_by_role_and_label(Role::Button, recall::USE).rect();
+    h.get_by_role_and_label(Role::Button, "Send to Workbench test")
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the start check", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    past_quiet(&mut h, &clock);
+    let old = open_job(&h);
+    let count = jobs(&s).len();
+    for _ in 0..60 {
+        h.key_press(Key::Tab);
+        h.run_plan();
+        assert!(
+            !h.query_all_by_role_and_label(Role::Button, recall::USE)
+                .any(|n| n.accesskit_node().is_focused() && n.rect() == panel),
+            "Tab reached the panel's Use those"
+        );
+    }
+    // A click there lands on the dialog's backdrop: that is "Not now"
+    // (dialog.rs), never the panel's button.
+    common::click_at(&mut h, panel.center());
+    h.run_plan();
+    assert_eq!(step_force(&s), 18, "the values stay");
+    assert_eq!(jobs(&s).len(), count, "no new job");
+    assert!(
+        app(&h).ui.start_check.open.is_none(),
+        "the click was Not now"
+    );
+    assert!(
+        matches!(&s.lock().unwrap().jobs.clone().get(old).unwrap().state,
+            JobState::Waiting(c) if c.reason == CheckReason::Start),
+        "the job keeps waiting"
+    );
+}
