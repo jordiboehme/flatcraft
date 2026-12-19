@@ -1740,11 +1740,13 @@ fn read_only(dir: &tempfile::TempDir, on: bool) {
 }
 
 /// The text of the newest toast.
+#[cfg(unix)]
 fn last_toast(h: &AppHarness) -> String {
     app(h).ui.toasts.last().unwrap().text.clone()
 }
 
 /// Whether `text` is `lead` followed by the reason.
+#[cfg(unix)]
 fn says(text: &str, lead: &str) -> bool {
     text.strip_prefix(lead)
         .is_some_and(|why| !why.trim().is_empty())
