@@ -758,3 +758,32 @@ fn a_pdf_object_is_named_pdf_and_reconnects_to_a_pdf() {
     assert_eq!(names, ["PDF"], "{:?}", reqs[0].filters);
     assert_eq!(reqs[0].filters[0].1, vec!["pdf".to_string()]);
 }
+
+/// The Trace dialog is a window beside the document, not a dialog over
+/// it: the notices keep their buttons while it is open.
+#[test]
+fn the_notices_stay_usable_beside_the_trace_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_ring(&dir, &s);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    open_trace(&mut h);
+    use flatcraft::ui::toasts::{PICK_FOLDER, ToastAction};
+    common::app_mut(&mut h).toast(
+        flatcraft::ui::Toast::info("A job waits.")
+            .with_action(ToastAction::PickFolder(flatcraft_engine::jobs::JobId(99))),
+    );
+    h.run_steps(3); // run: fixed frames, the Trace preview worker keeps repainting
+    assert!(app(&h).ui.trace.is_some());
+    let button = |h: &AppHarness| {
+        h.get_by_role_and_label(Role::Button, PICK_FOLDER)
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(!button(&h), "the notice's button works");
+    // The control: behind a dialog the same button takes nothing.
+    common::app_mut(&mut h).ui.about.open = true;
+    h.run_steps(3); // run: fixed frames, the Trace preview worker keeps repainting
+    assert!(button(&h), "behind About");
+}

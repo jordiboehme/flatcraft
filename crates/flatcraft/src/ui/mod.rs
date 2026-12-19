@@ -1623,7 +1623,7 @@ impl FlatCraftApp {
                         worked = r.worked;
                         warnings.extend(r.warning);
                     }
-                    Err(e) => failed.push(format!("The answers were not saved: {e}")),
+                    Err(e) => failed.push(format!("{}{e}", outcome::NOT_SAVED)),
                 }
             }
             for (run, squares) in ladders {
@@ -4549,7 +4549,8 @@ impl FlatCraftApp {
                     self.toast(Toast::warning(w));
                 }
             }
-            Err(e) => self.toast(Toast::error(e)),
+            // As the question says it; the buttons stay for another try.
+            Err(e) => self.toast(Toast::error(format!("{}{e}", outcome::NOT_SAVED))),
         }
     }
 
@@ -4598,6 +4599,10 @@ impl FlatCraftApp {
             }
         };
         match asked {
+            // The person asked for it: over the Journal it opens at once,
+            // as the Journal's own Rate... does. Behind any other dialog
+            // it waits its turn.
+            Ok(d) if journal_on_top(&self.ui) => self.ui.outcome = Some(d),
             Ok(d) => self.ui.outcome_next.push_back(d),
             Err(why) => self.toast(Toast::error(why)),
         }
@@ -5532,7 +5537,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     };
     // Behind a dialog the notices take no keys: Enter on a button that
     // had the keyboard before the dialog opened presses nothing.
-    toasts::set_behind_dialog(&ctx, dialog_open(app) && !journal_on_top(&app.ui));
+    // The Trace window stands beside the document, not over it: the
+    // notices keep their keys and clicks while it is open.
+    toasts::set_behind_dialog(&ctx, notices_behind(&app.ui));
     let events = toasts::show(&ctx, &mut app.ui.toasts, &t, now, reduce, place, right_free);
     // Only while no dialog stands over the Journal: a start check, the Stop
     // question or "How did it go?" stays above the notices.
@@ -5694,9 +5701,20 @@ pub(crate) fn journal_on_top(ui: &UiState) -> bool {
 /// [`modal_open`] without the start check: a new start check waits until
 /// these are closed.
 pub(crate) fn other_modal_open(ui: &UiState) -> bool {
+    ui.trace.is_some() || modal_dialog_open(ui)
+}
+
+/// True when a dialog stands over the notices: they take no keys and no
+/// clicks then. The Journal on top keeps its notices usable, and so does
+/// the Trace window, which stands beside the document, not over it.
+pub(crate) fn notices_behind(ui: &UiState) -> bool {
+    ui.start_check.open.is_some() || modal_dialog_open(ui)
+}
+
+/// [`other_modal_open`] without the Trace window.
+fn modal_dialog_open(ui: &UiState) -> bool {
     ui.about.open
         || ui.show_settings
-        || ui.trace.is_some()
         || ui.prepare.rename.is_some()
         || ui.prepare.reload_ask.is_some()
         || ui.unsaved.is_some()

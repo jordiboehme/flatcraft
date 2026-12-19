@@ -85,15 +85,6 @@ pub const NOT_IN_JOURNAL: &str =
 /// Why they open nothing for a cut with no blade step to ask about.
 pub const NOTHING_TO_RATE: &str = "This cut has nothing to rate: no blade step cut a design.";
 
-/// The card of Worked for a cut in `language`.
-pub fn worked_card(language: CutLanguage) -> &'static str {
-    if language == CutLanguage::Hpgl {
-        WORKED_HPGL
-    } else {
-        WORKED_CARD
-    }
-}
-
 /// The card of "This counts as" (spec Part 9).
 pub const COUNTS_AS_HINT: &str = "Too shallow: the blade needs more. Worked: right in the window. Too deep: the blade went into the backing or the mat. Other: not about force, so it stays in your log but does not move anything.";
 /// The line under a block that went through only in places with a cut
@@ -109,6 +100,9 @@ pub const SKIP: &str = "Skip";
 /// The footer's buttons.
 pub const SAVE: &str = "Save";
 pub const CANCEL: &str = "Cancel";
+/// Before the reason of answers that could not be kept, in the question
+/// and on the end note.
+pub const NOT_SAVED: &str = "The answers were not saved: ";
 /// The toast after Save.
 pub const SAVED: &str = "Saved. FlatCraft will remember.";
 /// The toast after Save when a step worked: its values are the setting.
@@ -119,9 +113,9 @@ pub const ANSWER_FIRST: &str = "Answer the questions of every step first: did it
 pub const RATE_A_SQUARE: &str =
     "Rate at least one square of the ladder first, or Cancel and rate it later.";
 /// The card of the Job card's button that opens the question.
-pub const ASK_HINT: &str = "Answer two quick questions about this cut: did it go through, and is the backing or the mat cut? On a job FlatCraft wrote for your plotter, a cut that worked becomes your setting, and every answer teaches FlatCraft. An export for another app only goes into your log: that app set the values, so it changes no setting. It stays on this computer. Agents you connect to FlatCraft can read it, but only you rate.";
+pub const ASK_HINT: &str = "Answer two quick questions about this cut: did it go through, and is the backing or the mat cut? On a job FlatCraft wrote for your plotter, a cut that worked becomes your setting, and every answer teaches FlatCraft. An export for another app only goes into your log: that app set the values, so it changes no setting. A job for an HPGL cutter changes no setting either: that cutter takes its force from its own panel. It stays on this computer. Agents you connect to FlatCraft can read it, but only you rate.";
 /// The card of Save.
-pub const SAVE_HINT: &str = "Keeps your answers in the cut log on this computer. On a job FlatCraft wrote for your plotter, a step that worked becomes your setting for this material on this machine, and the others teach FlatCraft where the material cuts. An export for another app changes no setting.";
+pub const SAVE_HINT: &str = "Keeps your answers in the cut log on this computer. On a job FlatCraft wrote for your plotter, a step that worked becomes your setting for this material on this machine, and the others teach FlatCraft where the material cuts. An export for another app changes no setting. A job for an HPGL cutter changes no setting either: that cutter takes its force from its own panel.";
 /// The card of Cancel.
 pub const CANCEL_HINT: &str = "Closes the question without saving anything. You can rate this cut later: on the Cut screen, under Cut values in Prepare or in All jobs.";
 

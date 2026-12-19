@@ -3240,3 +3240,90 @@ fn enter_never_rates_behind_a_dialog() {
         "Enter rated behind the dialog"
     );
 }
+
+/// A one-tap rating that cannot be kept (the cut log cannot be written)
+/// says so with the dialog's words, and the buttons stay for another try.
+#[cfg(unix)]
+#[test]
+fn a_failed_one_tap_keeps_the_buttons_and_says_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, s, mut h, _clock, _machine) = usb_job_done();
+    let entry = newest_entry(&s);
+    let log = flatcraft_engine::cutlog::path(dir.path());
+    let mut perms = std::fs::metadata(&log).unwrap().permissions();
+    perms.set_mode(0o444);
+    std::fs::set_permissions(&log, perms.clone()).unwrap();
+    tap(&mut h, outcome::WORKED);
+    perms.set_mode(0o644);
+    std::fs::set_permissions(&log, perms).unwrap();
+    assert!(newest_entry(&s).rating.is_none(), "nothing kept");
+    let errors: Vec<String> = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .filter(|t| t.kind == flatcraft::ui::toasts::ToastKind::Error)
+        .map(|t| t.text.clone())
+        .collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].starts_with("The answers were not saved: "),
+        "{errors:?}"
+    );
+    match rating_offered(&h) {
+        Some(ToastAction::Rate { entry: e, step }) => {
+            assert_eq!(e, entry.id);
+            assert_eq!(step, Some(0));
+        }
+        other => panic!("the buttons went: {other:?}"),
+    }
+    h.get_by_role_and_label(Role::Button, outcome::WORKED);
+}
+
+/// A job that cut only a force ladder: the end note offers "Rate...",
+/// which opens the ladder's grid with no questions.
+#[test]
+fn a_ladder_only_job_shows_only_rate() {
+    let (_dir, bus, s, mut h, clock, machine) = scripted_usb(&DONE_SCRIPT);
+    drop(bus);
+    // The square of `scripted_usb` goes: the ladder alone is cut.
+    let square = s.lock().unwrap().doc().document.objects[0].id.0;
+    run(&s, "object.delete", json!({ "ids": [square] }));
+    run(&s, "job.set_material", json!({ "id": "copy-paper" }));
+    run(&s, "materials.force_ladder", json!({ "id": "copy-paper" }));
+    send_in_window(&mut h, &clock, &s, &machine);
+    step_until(&mut h, "the job ends", |h| {
+        let r = runner(&app(h).session);
+        let last = r.jobs().last().cloned();
+        if let Some(j) = &last
+            && matches!(j.state, JobState::Waiting(_))
+        {
+            let _ = r.start(j.id, Origin::User, false);
+        }
+        last.is_some_and(|j| !j.state.is_active())
+    });
+    app_mut(&mut h).ui.start_check.open = None;
+    assert_eq!(ended(&mut h, &s).state, JobState::Done);
+    assert!(matches!(
+        rating_offered(&h),
+        Some(ToastAction::Rate { step: None, .. })
+    ));
+    assert!(h.query_by_label(outcome::WORKED).is_none());
+    tap(&mut h, outcome::RATE_TAP);
+    let d = app(&h).ui.outcome.as_ref().expect("How did it go? opens");
+    assert!(d.blocks.is_empty(), "no questions");
+    assert_eq!(d.ladders.len(), 1);
+}
+
+/// More... on the end note while the Journal is open: "How did it go?"
+/// opens over the Journal at once.
+#[test]
+fn more_opens_how_did_it_go_over_the_journal() {
+    let (_dir, s, mut h, _clock, _machine) = usb_job_done();
+    let entry = newest_entry(&s);
+    app_mut(&mut h).ui.journal.show();
+    h.run_plan();
+    tap(&mut h, outcome::MORE_TAP);
+    let d = app(&h).ui.outcome.as_ref().expect("How did it go? opens");
+    assert_eq!(d.entry, entry.id);
+    assert!(app(&h).ui.journal.open, "over the Journal");
+}

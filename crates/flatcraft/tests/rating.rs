@@ -872,3 +872,18 @@ fn worked_on_an_hpgl_entry_names_no_force() {
     save(&mut h);
     assert_eq!(toasts(&h), [outcome::SAVED]);
 }
+
+/// Ruling X2: the cards of "Rate this cut" and of Save say that a job for
+/// an HPGL cutter changes no setting, next to the export rule.
+#[test]
+fn the_rating_cards_say_an_hpgl_job_changes_no_setting() {
+    for card in [outcome::ASK_HINT, outcome::SAVE_HINT] {
+        assert!(
+            card.contains(
+                "A job for an HPGL cutter changes no setting either: that cutter takes its force from its own panel."
+            ),
+            "{card}"
+        );
+        assert!(!card.contains('\u{2014}'), "{card}");
+    }
+}
