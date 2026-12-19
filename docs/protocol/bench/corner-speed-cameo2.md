@@ -334,8 +334,8 @@ cargo run -p flatcraft-device --example cameo_bench -- send t5-c-fc0 --force 8
 
 | Job | Total time (tool) | Trips to the left edge | Corner look | Notes |
 |---|---|---|---|---|
-| `t5-c-one` | | | | |
-| `t5-c-fc0` | | | | |
+| `t5-c-one` | - | a few (exact count not known yet) | - | 2026-12-19, new layout. FC18, force 8, vinyl. One `!2` / `!10` pair, yet the head went to the left edge a few times. |
+| `t5-c-fc0` | - | none | rounded, not quite straight | 2026-12-19, new layout. FC0, force 8, vinyl. The head stayed on the squares. Rounded corners are expected with no blade compensation at all. A small mark at the start and end point in the middle of the top edge (these jobs have no overcut). |
 
 ### Intake starvation (A4 paper 1, blade at depth 1)
 
@@ -359,8 +359,8 @@ cargo run -p flatcraft-device --example cameo_bench -- send t6-dense-s3
 
 | Job | Total time (tool) | Stutter or pauses | When in the job | Notes |
 |---|---|---|---|---|
-| `t6-dense` | | | | |
-| `t6-dense-s3` | | | | |
+| `t6-dense` | 46.9 s | none: smooth, no bursts or pauses | - | 2026-12-19, new layout. Blade at depth 1, force 3, paper. Far longer than the arrival time (about 25 s) and the model cut (6.3 s). |
+| `t6-dense-s3` | 55.8 s | none, maybe a tiny bit smoother | - | 2026-12-19, new layout. Model cut 20.9 s, arrival about 26 s. |
 
 ## T7: intake per write (left out)
 
