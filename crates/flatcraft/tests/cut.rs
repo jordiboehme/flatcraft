@@ -3516,8 +3516,9 @@ fn use_those_is_dimmed_while_a_job_of_the_document_is_queued() {
 }
 
 /// The person's job of the document waits for a folder: its values were
-/// frozen at the click, so the panel's "Use those" is dimmed as for a job
-/// at its check.
+/// frozen at the click, so the panel's "Use those" is dimmed, and its card
+/// says to stop the job and send again (`WAITING_FOLDER_WHY`), not to press
+/// Use those in a start check.
 #[test]
 fn use_those_is_dimmed_while_a_job_of_the_document_waits_for_a_folder() {
     use flatcraft_engine::jobs::state::{CheckReason, JobState};

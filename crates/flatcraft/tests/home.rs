@@ -1684,3 +1684,38 @@ fn make_it_again_applies_only_to_the_document_that_opened() {
         );
     }
 }
+
+/// An HPGL cutter takes force and speed from its own panel: Make it again
+/// of an HPGL recipe leaves the document's force and speed as they are and
+/// puts the rest on.
+#[test]
+fn make_it_again_of_an_hpgl_recipe_keeps_force_and_speed() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Fox.flatcraft");
+    fox_project(&s, &path);
+    let mut e = cut("f", "Fox", "2026-12-10T10:00:00Z", Some(&path));
+    e.language = cutlog::CutLanguage::Hpgl;
+    e.hpgl_speed = Some(20);
+    e.speed = 3;
+    e.force = 30;
+    e.passes = 2;
+    pinned(&dir, &e, "Fox");
+    let mut h = home_window(&dir, &s);
+    h.get_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+        .click();
+    wait_for_long(&mut h);
+    wait_for_source_check(&mut h);
+    assert_eq!(
+        s.lock().unwrap().doc().path.as_deref(),
+        Some(path.as_path())
+    );
+    let step = s.lock().unwrap().doc().document.job.steps[0].clone();
+    assert_eq!(step.force, Some(18), "the document's force");
+    assert_eq!(step.speed, Some(5), "the document's speed");
+    assert_eq!(step.passes, Some(2), "the passes went on");
+    let toast = app(&h).ui.toasts.last().cloned().unwrap();
+    assert_eq!(toast.text, recipes::made_again("Fox"));
+    let detail = toast.detail.unwrap_or_default();
+    assert!(detail.contains("set on the cutter's panel"), "{detail}");
+}

@@ -1604,6 +1604,50 @@ fn notes_keep_who_wrote_them_and_their_order() {
     );
 }
 
+/// The window asks whether a note is gone before it removes it: a
+/// second quick Remove says nothing, any other refusal still shows.
+#[test]
+fn a_note_is_gone_only_from_a_job_still_in_the_journal() {
+    let d = dirs();
+    let dir = d.config.path();
+    write_archive(dir, 2025, &[cut_line("old", D2025, VINYL)]);
+    let mut s = over(
+        &d,
+        &[
+            cut_line("a", D2026, VINYL),
+            note_line("a", "n1", "kept"),
+            cut_line("b", D2026, VINYL),
+            note_line("b", "n2", "gone soon"),
+            removed_line("b"),
+        ],
+    );
+    let a = logged(&s, "a");
+    assert!(!s.note_gone(&a, "n1"));
+    assert!(s.note_gone(&a, "nope"));
+    // The log's copy counts, not the stale one the caller holds.
+    s.remove_journal_note(&a, "n1").unwrap();
+    assert!(s.note_gone(&a, "n1"));
+    // A removed job: not "gone", the removal shows as the refusal.
+    let b = entry("b", D2026, VINYL);
+    assert!(!s.note_gone(&b, "n2"));
+    assert!(s.remove_journal_note(&b, "n2").is_err());
+    // An archived copy the caller holds.
+    let old = read_all(dir).get("old").unwrap().clone();
+    let n = s
+        .add_journal_note(NoteTarget::Entry(&old), "Still good", NoteBy::You)
+        .unwrap();
+    let old = read_all(dir).get("old").unwrap().clone();
+    assert!(!s.note_gone(&old, &n.note));
+}
+
+#[test]
+fn too_many_notes_names_the_limit() {
+    assert_eq!(
+        flatcraft_engine::session::TOO_MANY_NOTES,
+        format!("This job has {MAX_NOTES_PER_JOB} notes already. That is the most one job takes.")
+    );
+}
+
 #[test]
 fn a_note_needs_words_and_has_a_limit() {
     let d = dirs();

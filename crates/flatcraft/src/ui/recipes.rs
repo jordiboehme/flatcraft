@@ -413,9 +413,10 @@ impl FlatCraftApp {
     }
 
     /// "Make it again" of the recipe `e`: its file's tab becomes the
-    /// active one, in Prepare as after an open, and the settings go on it at once; a file that is not
-    /// open opens first (off the session lock), and the settings follow
-    /// ([`super::long::Then::MakeAgain`], [`Self::made_again_opened`]).
+    /// active one, in Prepare as after an open, and the settings go on it
+    /// at once; a file that is not open opens first (off the session
+    /// lock), and the settings follow ([`super::long::Then::MakeAgain`],
+    /// [`Self::made_again_opened`]).
     pub(crate) fn make_again(&mut self, e: CutEntry) {
         let Some(path) = e.path.clone() else {
             self.toast(Toast::warning(jn::NO_FILE));

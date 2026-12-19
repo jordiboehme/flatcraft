@@ -2264,12 +2264,15 @@ impl FlatCraftApp {
         let Some(e) = self.ui.journal.loaded(id).cloned() else {
             return;
         };
-        let done = lock(&self.session).remove_journal_note(&e, note);
-        match done {
-            Err(why) if why != flatcraft_engine::session::NOTE_GONE => {
-                self.toast(Toast::error(why));
+        let done = {
+            let mut s = lock(&self.session);
+            if s.note_gone(&e, note) {
+                return;
             }
-            _ => {}
+            s.remove_journal_note(&e, note)
+        };
+        if let Err(why) = done {
+            self.toast(Toast::error(why));
         }
     }
 

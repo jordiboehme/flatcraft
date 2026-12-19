@@ -52,12 +52,24 @@ pub const SIMULATOR_SENDS_KEPT: usize = 32;
 
 /// The most characters a journal note takes.
 pub const MAX_NOTE_CHARS: usize = 1000;
+/// The number of [`MAX_NOTES_PER_JOB`] as a literal, so that
+/// [`TOO_MANY_NOTES`] is built from it and the two cannot drift.
+macro_rules! max_notes_per_job {
+    () => {
+        100
+    };
+}
+
 /// The most notes one job takes.
-pub const MAX_NOTES_PER_JOB: usize = 100;
+pub const MAX_NOTES_PER_JOB: usize = max_notes_per_job!();
 /// The most characters a recipe name takes.
 pub const MAX_RECIPE_NAME_CHARS: usize = 80;
 /// Why a job takes no more notes: it has [`MAX_NOTES_PER_JOB`].
-pub const TOO_MANY_NOTES: &str = "This job has 100 notes already. That is the most one job takes.";
+pub const TOO_MANY_NOTES: &str = concat!(
+    "This job has ",
+    max_notes_per_job!(),
+    " notes already. That is the most one job takes."
+);
 /// Why a note cannot be removed: it is not there (any more).
 pub const NOTE_GONE: &str = "That note is not there any more.";
 
@@ -1733,6 +1745,15 @@ impl Session {
         self.note_result_lines();
         written.map_err(cut_log_write_error)?;
         Ok(note)
+    }
+
+    /// True when the note `note` of `entry` is not there any more: the
+    /// job is still in the journal, and its current copy (the log's, else
+    /// `entry`) has no such note. A second quick Remove of the window asks
+    /// this first, under the same lock, and then says nothing.
+    pub fn note_gone(&self, entry: &crate::cutlog::CutEntry, note: &str) -> bool {
+        let log = self.cut_log();
+        Self::journal_copy(&log, entry).is_ok_and(|e| !e.notes.iter().any(|n| n.note == note))
     }
 
     /// Removes the note `note` of `entry`, an agent's too. The window

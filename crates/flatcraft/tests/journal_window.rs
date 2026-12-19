@@ -3647,6 +3647,108 @@ fn a_note_on_a_running_job_shows_in_the_journal_once_it_ends() {
 
 // ---------------------------------------------------------------- make it again (Task 10)
 
+/// The Journal's dialog node: queries inside it never reach Home's own
+/// rows behind it.
+fn journal_dialog(h: &AppHarness) -> egui_kittest::Node<'_> {
+    h.root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() == Role::Dialog)
+        .find(|d| d.query_by_label(jn::TITLE).is_some())
+        .expect("the journal is open")
+}
+
+/// The Journal's Make it again over Home, where Home's own "Make it
+/// again" rows sit behind it: the Journal's button opens the file and puts
+/// the settings on.
+#[test]
+fn make_it_again_from_the_journal_over_home() {
+    use flatcraft::ui::recipes;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Fox.flatcraft");
+    {
+        let mut st = s.lock().unwrap();
+        let mut run = |cmd: &str, params: serde_json::Value| {
+            st.execute(cmd, params, flatcraft_engine::session::Origin::User)
+                .unwrap();
+        };
+        run(
+            "object.import_svg",
+            serde_json::json!({ "svg": common::SQUARE_SVG, "name": "square" }),
+        );
+        run(
+            "job.set_material",
+            serde_json::json!({ "id": "adhesive-vinyl-permanent" }),
+        );
+        run(
+            "steps.apply",
+            serde_json::json!({ "steps": [{ "id": 1, "speed": 5, "force": 18, "passes": 1 }] }),
+        );
+        run("project.save", serde_json::json!({ "path": path }));
+        drop(run);
+        let id = st.doc().id();
+        st.execute(
+            "document.new",
+            serde_json::json!({}),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+        st.execute(
+            "document.close",
+            serde_json::json!({ "doc_id": id }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+    }
+    let mut e = entry("f", "Fox", "2026-12-10T10:00:00Z");
+    e.force = 14;
+    e.path = Some(path.clone());
+    log(&dir, &e);
+    s.lock().unwrap().pin_recipe(&e, "Fox stickers").unwrap();
+    let start = Instant::now();
+    let mut h = common::harness_sized(&dir, s.clone(), [1400.0, 900.0], 4, move |a| {
+        a.with_clock(move || start)
+    });
+    step_until(&mut h, "Home lists the recipe", |h| {
+        !app(h).ui.recipes.loading() && !app(h).ui.recipes.list().is_empty()
+    });
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Home);
+    let home_buttons = h
+        .query_all_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+        .count();
+    assert_eq!(home_buttons, 1, "Home's own row");
+    open(&mut h);
+    journal_dialog(&h)
+        .query_all_by_label("Fox stickers")
+        .find(|n| n.accesskit_node().role() == Role::Label)
+        .expect("the recipe's row in the journal")
+        .click();
+    h.run_plan();
+    let journal = app(&h).ui.journal.rect.expect("the journal is drawn");
+    let button = journal_dialog(&h)
+        .query_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+        .expect("Make it again in the journal");
+    assert!(!button.accesskit_node().is_disabled());
+    assert!(journal.contains(button.rect().center()));
+    button.click();
+    h.run_plan();
+    common::wait_for_long(&mut h);
+    assert_eq!(
+        s.lock().unwrap().doc().path.as_deref(),
+        Some(path.as_path())
+    );
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.steps[0].force,
+        Some(14)
+    );
+    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Prepare);
+    assert_eq!(
+        app(&h).ui.toasts.last().unwrap().text,
+        recipes::made_again("Fox stickers")
+    );
+}
+
 #[test]
 fn make_it_again_from_the_journal() {
     use flatcraft::ui::recipes;
