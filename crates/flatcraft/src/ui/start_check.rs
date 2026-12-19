@@ -556,8 +556,17 @@ pub fn show(
         // What differs from the last good cut: only a hint.
         if !recalls.is_empty() {
             ui.add_space(metrics::SPACE_8);
-            use_clicked =
-                super::recall::show(ui, t, recalls, super::recall::USE_CHECK_CARD, use_why);
+            // An HPGL cutter takes no force or speed from FlatCraft
+            // (ruling X2).
+            let card = if recalls
+                .iter()
+                .any(flatcraft_engine::recall::StepRecall::hpgl)
+            {
+                super::recall::USE_CHECK_CARD_HPGL
+            } else {
+                super::recall::USE_CHECK_CARD
+            };
+            use_clicked = super::recall::show(ui, t, recalls, card, use_why);
         }
         if !c.machine_changes.is_empty() {
             ui.add_space(metrics::SPACE_8);
@@ -888,9 +897,9 @@ impl super::FlatCraftApp {
 
     /// Why the Cut panel's "Use those" for the document `doc_id` is dimmed
     /// now (the first that applies): a job of the document runs, pauses or
-    /// waits between steps; a job of the document waits at its first start
-    /// check or after a failure (its check puts the values on that job); a
-    /// blade differs; nothing to put back (only an
+    /// waits between steps; a job of the document was frozen at its click
+    /// and has not started (with the reason its own check gives, see
+    /// [`Self::doc_job_holds`]); a blade differs; nothing to put back (only an
     /// HPGL preset's VS differs). Never call it while holding the session
     /// lock.
     pub(crate) fn recall_use_why(
@@ -900,7 +909,7 @@ impl super::FlatCraftApp {
     ) -> Option<&'static str> {
         use super::recall as r;
         let runner = Arc::clone(&super::lock(&self.session).jobs);
-        if let Some(why) = doc_job_holds(&runner, doc_id) {
+        if let Some(why) = self.doc_job_holds(&runner, doc_id) {
             return Some(why);
         }
         if blade_differs(recall) {
@@ -966,7 +975,7 @@ impl super::FlatCraftApp {
         // The Cut panel's click came from a frame drawn before: a job of
         // the document may have started or come to its check since.
         if job.is_none()
-            && let Some(why) = doc_job_holds(&runner, doc_id)
+            && let Some(why) = self.doc_job_holds(&runner, doc_id)
         {
             self.toast(Toast::error(why));
             return;
@@ -1461,23 +1470,49 @@ fn send_refusal(m: &str) -> bool {
     m == SEND_NOT_ACTIVE || m == PLOTTER_CHANGED
 }
 
-/// Why the Cut panel's "Use those" must not change the document `doc_id`
-/// now: a job of it runs, is paused or waits between steps
-/// ([`super::recall::RUNNING_WHY`]), or waits at the check of its first
-/// step, a start or after a failure ([`super::recall::WAITING_CHECK_WHY`]).
-fn doc_job_holds(runner: &JobRunner, doc_id: u64) -> Option<&'static str> {
-    if doc_job_runs(runner, doc_id, None) {
-        return Some(super::recall::RUNNING_WHY);
+impl super::FlatCraftApp {
+    /// Why the Cut panel's "Use those" must not change the document
+    /// `doc_id` now: a job of it runs, is paused or waits between steps
+    /// ([`super::recall::RUNNING_WHY`]); or a job of it was frozen at its
+    /// click and has not started: in line, waiting for a folder, or at the
+    /// check of its first step (a start or after a failure). For such a
+    /// job the reason is the one its own check gives: an agent's job
+    /// ([`super::recall::AGENT_JOB_WHY`]), a one-off
+    /// ([`super::recall::ONE_OFF_WHY`]), else the person's own job, whose
+    /// check can take the values ([`super::recall::WAITING_CHECK_WHY`]).
+    /// With several such jobs, the person's own one wins: that is the one
+    /// the person can act on.
+    fn doc_job_holds(&self, runner: &JobRunner, doc_id: u64) -> Option<&'static str> {
+        use super::recall as r;
+        if doc_job_runs(runner, doc_id, None) {
+            return Some(r::RUNNING_WHY);
+        }
+        let mut why = None;
+        for j in runner.jobs() {
+            let held = match &j.state {
+                JobState::Queued => true,
+                JobState::Waiting(c) => matches!(
+                    c.reason,
+                    CheckReason::Start | CheckReason::AfterFailure(_) | CheckReason::Folder
+                ),
+                _ => false,
+            };
+            let Some(frozen) = runner.frozen(j.id) else {
+                continue;
+            };
+            if !held || frozen.at_click.is_none_or(|a| a.doc_id != doc_id) {
+                continue;
+            }
+            if frozen.origin == Origin::Agent {
+                why = why.or(Some(r::AGENT_JOB_WHY));
+            } else if !frozen.tests_alone.is_empty() || self.sends.one_off(j.id) {
+                why = why.or(Some(r::ONE_OFF_WHY));
+            } else {
+                return Some(r::WAITING_CHECK_WHY);
+            }
+        }
+        why
     }
-    let waits = runner.jobs().into_iter().any(|j| {
-        matches!(&j.state, JobState::Waiting(c)
-            if matches!(c.reason, CheckReason::Start | CheckReason::AfterFailure(_)))
-            && runner
-                .frozen(j.id)
-                .and_then(|f| f.at_click)
-                .is_some_and(|a| a.doc_id == doc_id)
-    });
-    waits.then_some(super::recall::WAITING_CHECK_WHY)
 }
 
 /// True when a job of the document `doc_id` other than `except` runs, is

@@ -1554,6 +1554,10 @@ fn the_recall_texts_are_plain() {
         "Puts the force, speed, passes and blade depth of your last good cut back on the design, as one change you can undo, and sends it again. This check closes and a new one opens with those values; the new job goes to the end of this machine's line. Nothing is cut until you start it."
     );
     assert_eq!(
+        recall::USE_CHECK_CARD_HPGL,
+        "Puts the passes and the blade depth of the last good cut back on the design and sends it again, as one step you can undo. Force and speed stay with the cutter."
+    );
+    assert_eq!(
         recall::ONE_OFF_WHY,
         "This job cuts only part of the design. Change the values in the Cut panel, then send that part again."
     );
@@ -1584,6 +1588,7 @@ fn the_recall_texts_are_plain() {
         recall::USE,
         recall::USE_CARD,
         recall::USE_CHECK_CARD,
+        recall::USE_CHECK_CARD_HPGL,
         recall::ONE_OFF_WHY,
         recall::RUNNING_WHY,
         recall::AGENT_JOB_WHY,
@@ -1966,6 +1971,11 @@ fn an_hpgl_check_names_no_force() {
     let (_dir, s, mut h, _clock) = hpgl_check(2, true);
     h.get_by_label(recall::HEADING);
     h.get_by_label("Passes 2 (last good: 1)");
+    // Its card promises no force or speed.
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    assert!(card_says(&mut h, recall::USE, recall::USE_CHECK_CARD_HPGL));
+    assert!(!card_says(&mut h, recall::USE, recall::USE_CHECK_CARD));
     let old = open_job(&h);
     h.get_by_role_and_label(Role::Button, recall::USE).click();
     h.run_plan();

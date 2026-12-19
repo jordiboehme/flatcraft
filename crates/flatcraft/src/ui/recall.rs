@@ -26,6 +26,9 @@ pub const USE_CARD: &str = "Puts the force, speed, passes and blade depth of you
 pub const USE_CARD_HPGL: &str = "Puts the passes and the blade depth of the last good cut back on the design, as one step you can undo. Force and speed stay with the cutter.";
 /// The hover card of [`USE`] in the start check.
 pub const USE_CHECK_CARD: &str = "Puts the force, speed, passes and blade depth of your last good cut back on the design, as one change you can undo, and sends it again. This check closes and a new one opens with those values; the new job goes to the end of this machine's line. Nothing is cut until you start it.";
+/// The hover card of [`USE`] in the start check of an HPGL cutter (now or
+/// in the last good cut): force and speed never go back (ruling X2).
+pub const USE_CHECK_CARD_HPGL: &str = "Puts the passes and the blade depth of the last good cut back on the design and sends it again, as one step you can undo. Force and speed stay with the cutter.";
 /// Why [`USE`] is dimmed: a one-off send (Cut selected only, Cut the
 /// test).
 pub const ONE_OFF_WHY: &str = "This job cuts only part of the design. Change the values in the Cut panel, then send that part again.";
@@ -33,9 +36,10 @@ pub const ONE_OFF_WHY: &str = "This job cuts only part of the design. Change the
 /// job of the document runs.
 pub const RUNNING_WHY: &str =
     "A job of this document is running. Change the values once it is done.";
-/// Why the Cut panel's [`USE`] is dimmed: a job of the document waits at
-/// its first start check or after a failure. Its check puts the values on
-/// that job; the panel would only change the design.
+/// Why the Cut panel's [`USE`] is dimmed: the person's own job of the
+/// document waits in line, for a folder, at its first start check or
+/// after a failure. Its check puts the values on that job; the panel would
+/// only change the design.
 pub const WAITING_CHECK_WHY: &str = "A job of this design waits at its start check. Open it and press Use those there, so that job cuts with these values.";
 /// Why [`USE`] is dimmed: an agent's job.
 pub const AGENT_JOB_WHY: &str = "An agent sent this job. Change the values in the Cut panel and send again, or ask the agent to.";
@@ -81,7 +85,7 @@ pub fn card_in(r: &StepRecall, tz: &jiff::tz::TimeZone) -> String {
 }
 
 /// The card of `recalls` (not empty) with its "Use those" button, its
-/// hover card `use_card` ([`USE_CHECK_CARD`] in the start check,
+/// hover card `use_card` ([`USE_CHECK_CARD`] or [`USE_CHECK_CARD_HPGL`] in the start check,
 /// [`USE_CARD`] or [`USE_CARD_HPGL`] in the Cut panel), dimmed with `why`. True when the
 /// button was clicked.
 pub fn show(

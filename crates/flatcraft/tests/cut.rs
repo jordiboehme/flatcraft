@@ -3386,3 +3386,168 @@ fn use_those_is_dimmed_while_a_job_runs_pauses_or_waits_to_resume() {
     }
     runner.stop(id);
 }
+
+/// Presses the panel's "Use those" as a frame drawn before would, and
+/// checks that the values stay and an error toast says `why`.
+fn stale_use_click(w: &mut common::held::Held, why: &str, what: &str) {
+    let doc_id = w.s.lock().unwrap().doc().id();
+    let ctx = w.h.ctx.clone();
+    app_mut(&mut w.h).apply(
+        &ctx,
+        vec![flatcraft::ui::Action::UseLastGood {
+            job: None,
+            doc_id,
+            params: json!({ "steps": [{ "id": 1, "speed": 3, "force": 14, "passes": 1 }] }),
+        }],
+    );
+    assert_eq!(step_force(&w.s), Some(18), "{what}: the values stay");
+    assert!(
+        app(&w.h).ui.toasts.iter().any(|t| t.text == why),
+        "{what}: {:?}",
+        app(&w.h).ui.toasts
+    );
+}
+
+/// A job of the document waits at its start check, but the check's own
+/// Use those cannot act on it (an agent sent it, or it cuts only part of
+/// the design): the panel names the check's own reason, not "press Use
+/// those there".
+#[test]
+fn the_panel_names_why_an_agents_or_a_one_off_waiting_job_holds() {
+    use flatcraft_engine::jobs::state::{CheckReason, JobState};
+    for (who, why) in [
+        ("agent", recall::AGENT_JOB_WHY),
+        ("one-off", recall::ONE_OFF_WHY),
+    ] {
+        let mut w = common::held::held_window();
+        run(
+            &w.s,
+            "steps.apply",
+            json!({ "steps": [{ "id": 1, "speed": 3, "force": 18, "passes": 1 }] }),
+        );
+        good_cut(w.dir.path(), "good", "test-machine", 14, 1, json!({}));
+        w.h.ctx
+            .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+        to_cut(&mut w.h);
+        let doc_id = w.s.lock().unwrap().doc().id();
+        if who == "agent" {
+            let s2 = w.s.clone();
+            let m = w.machine.0.clone();
+            std::thread::spawn(move || {
+                flatcraft_engine::unlocked::execute(
+                    &s2,
+                    "job.send",
+                    json!({ "machine_id": m }),
+                    Origin::Agent,
+                )
+            })
+            .join()
+            .unwrap()
+            .unwrap();
+        } else {
+            let square = w.s.lock().unwrap().doc().document.objects[0].id.0;
+            let ctx = w.h.ctx.clone();
+            app_mut(&mut w.h).apply(
+                &ctx,
+                vec![flatcraft::ui::Action::SendSelected {
+                    doc_id,
+                    plotter_id: "test-machine".into(),
+                    ids: vec![square],
+                }],
+            );
+        }
+        let s = w.s.clone();
+        step_until(&mut w.h, "the job waits at its check", |_| {
+            common::held::runner(&s)
+                .jobs()
+                .iter()
+                .any(|j| matches!(&j.state, JobState::Waiting(c) if c.reason == CheckReason::Start))
+        });
+        not_now(&mut w);
+        w.h.run_plan();
+        w.h.get_by_label(recall::HEADING);
+        assert!(use_button_disabled(&w.h), "{who}");
+        assert!(card_says(&mut w.h, recall::USE, why), "{who}");
+        assert!(
+            !card_says(&mut w.h, recall::USE, recall::WAITING_CHECK_WHY),
+            "{who}"
+        );
+        stale_use_click(&mut w, why, who);
+        for j in common::held::runner(&w.s).jobs() {
+            common::held::runner(&w.s).stop(j.id);
+        }
+    }
+}
+
+/// The person's job of the document waits in the machine's line behind
+/// another document's job: its values were frozen at the click, so the
+/// panel's "Use those" is dimmed as for a job at its check.
+#[test]
+fn use_those_is_dimmed_while_a_job_of_the_document_is_queued() {
+    use flatcraft_engine::jobs::state::JobState;
+    let mut w = common::held::held_window();
+    good_cut(w.dir.path(), "good", "test-machine", 14, 1, json!({}));
+    w.h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    // The saved square's job runs; a second document goes in line.
+    let first = w.running_job();
+    run(&w.s, "document.new", json!({}));
+    import_square(&w.s);
+    run(&w.s, "job.set_plotter", json!({ "id": "test-machine" }));
+    run(&w.s, "job.set_material", json!({ "id": "cardstock-light" }));
+    run(
+        &w.s,
+        "steps.apply",
+        json!({ "steps": [{ "id": 1, "speed": 3, "force": 18, "passes": 1 }] }),
+    );
+    let id = common::held::send(&w.s, &w.machine);
+    let s = w.s.clone();
+    step_until(&mut w.h, "the job is in line", |_| {
+        matches!(common::held::job(&s, id).state, JobState::Queued)
+    });
+    to_cut(&mut w.h);
+    w.h.get_by_label(recall::HEADING);
+    assert!(use_button_disabled(&w.h));
+    assert!(card_says(&mut w.h, recall::USE, recall::WAITING_CHECK_WHY));
+    stale_use_click(&mut w, recall::WAITING_CHECK_WHY, "queued");
+    common::held::runner(&w.s).stop(id);
+    common::held::runner(&w.s).stop(first);
+}
+
+/// The person's job of the document waits for a folder: its values were
+/// frozen at the click, so the panel's "Use those" is dimmed as for a job
+/// at its check.
+#[test]
+fn use_those_is_dimmed_while_a_job_of_the_document_waits_for_a_folder() {
+    use flatcraft_engine::jobs::state::{CheckReason, JobState};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let spare = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    run(&s, "job.set_material", json!({ "id": CARD }));
+    run(
+        &s,
+        "steps.apply",
+        json!({ "steps": [{ "id": 1, "speed": 3, "force": 18, "passes": 1 }] }),
+    );
+    let plotter = s.lock().unwrap().doc().document.job.plotter_id.clone();
+    good_cut(dir.path(), "good", &plotter, 14, 1, json!({}));
+    // The picked folder is gone by the time the runner takes it: the job
+    // keeps waiting for a folder (a cancelled pick would cancel it).
+    let picker = FakePicker::answering([dir.path().join("vanished")]);
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    to_cut(&mut h);
+    let id = common::held::send(&s, &spare);
+    let s2 = s.clone();
+    step_until(&mut h, "the job waits for a folder", |_| {
+        matches!(&common::held::job(&s2, id).state,
+            JobState::Waiting(c) if c.reason == CheckReason::Folder)
+    });
+    h.run_plan();
+    h.get_by_label(recall::HEADING);
+    assert!(use_button_disabled(&h));
+    assert!(card_says(&mut h, recall::USE, recall::WAITING_CHECK_WHY));
+    common::held::runner(&s).stop(id);
+}
