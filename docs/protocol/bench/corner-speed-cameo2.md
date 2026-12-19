@@ -62,6 +62,7 @@ top left of the mat, at 0,0.
 - **Vinyl piece 1** (about 12 x 16 cm): T5, `t5-c-fc0`, `t5-c-one` and T8. All its jobs lie inside
   x 10 to 110 and y 10 to 150 mm, and no two of them overlap.
 - **Vinyl piece 2** (a fresh piece, same place and size): the T9 host compensation jobs.
+- **Vinyl piece 3** (a fresh piece at the top left): `t10-offsets`, the blade offset calibration.
 - `tests/bench_jobs.rs` checks both: every job lies on its paper or vinyl, and no two jobs of one
   sheet overlap.
 - The results of 2026-12-19 were cut with the first layout (200 mm lines, T5 low on the mat). The
@@ -103,6 +104,7 @@ top left of the mat, at 0,0.
 | `t9-host-a` | vinyl 2 | y 13 to 37, x 13 to 67 (squares at x 15 and 45, top at y 15) |
 | `t9-host-b` | vinyl 2 | y 43 to 67, x 13 to 67 (top at y 45) |
 | `t9-host-ref` | vinyl 2 | y 73 to 97, x 13 to 67 (top at y 75) |
+| `t10-offsets` | vinyl 3 | y 13 to 54, x 13 to 76 (six 15 mm tiles, map below) |
 
 ## How the jobs are built
 
@@ -129,6 +131,7 @@ top left of the mat, at 0,0.
 5. Follow-up after the run of 2026-12-19: `t5-c-one` and `t5-c-fc0` on vinyl 1, then `t6-dense`
    and `t6-dense-s3` on A4 paper 1.
 6. Then T9 on vinyl 2: `t9-host-a`, `t9-host-b` and `t9-host-ref`.
+7. Then T10 on vinyl 3: `t10-offsets`, to find the blade offset.
 
 ## Circle passes and circle quarters (A4 paper 2, pen)
 
@@ -401,6 +404,40 @@ starts and ends in the middle of an edge (research file section 7, questions 8 a
 | `t9-host-a` | - | most sharp or nearly sharp, some (often lower right) slightly rounded | none | 2026-12-19, FC0, force 8, vinyl. No trip to the left edge. Small tail at the top-left (start) corner: the closing cut runs past the corner by about the overcut, and a short spur sticks out where the cut began. |
 | `t9-host-b` | - | like `t9-host-a`, no visible gain | none | 2026-12-19, FC0, force 8, vinyl. No trip to the left edge. Small tail at the top-left (start) corner: the closing cut runs past the corner by about the overcut, and a short spur sticks out where the cut began. |
 | `t9-host-ref` | - | like `t9-host-a`, no visible gain | none | 2026-12-19, FC0, force 8, vinyl. No trip to the left edge. Small tail at the top-left (start) corner: the closing cut runs past the corner by about the overcut, and a short spur sticks out where the cut began. |
+
+## T10: blade offset calibration (vinyl 3, blade)
+
+FlatCraft has the offset test pattern only as an agent tool (`tools.offset_series`), with no button
+yet. This job does the same on the bench.
+
+- Six tiles, each a 15 mm square planned with FlatCraft's own knife stage exactly like
+  `t9-host-a`: host compensation, `FC0`, pivot threshold 0 (an arc at every corner), overcut
+  0.5 mm, all at `!10`. Each tile has its own blade offset.
+- Each tile is planned in the place of the first one and moved to its own place, so all six start
+  at their top-left corner and run the same way.
+- No numbers are cut. This map tells the tiles apart (`print t10-offsets` shows it too):
+
+| | Column 1 (x 15) | Column 2 (x 37) | Column 3 (x 59) |
+|---|---|---|---|
+| Row 1 (y 15) | 0.15 mm | 0.20 mm | 0.25 mm |
+| Row 2 (y 37) | 0.30 mm | 0.35 mm | 0.40 mm |
+
+- Tiles are 15 mm, 7 mm apart. All lie inside x 13 to 76 and y 13 to 54 mm.
+- Look at the corners with a loupe. Too small an offset rounds the corners. Too large an offset
+  makes small loops or hooks at the corners. Pick the tile whose corners are the sharpest without a
+  hook or overshoot. Leave out the top-left corner of each tile, where the cut starts and ends
+  (T9 showed a tail and a spur there).
+- Look at the tiles, pick the one that came out best and put its offset into the plotter preset in
+  the Profiles window. Use Host knife compensation there.
+- Default force 10. Use the force of your vinyl:
+
+```sh
+cargo run -p flatcraft-device --example cameo_bench -- send t10-offsets --force 8
+```
+
+| Job | Total time (tool) | Best tile (row, column, offset) | Corners of the other tiles | Notes |
+|---|---|---|---|---|
+| `t10-offsets` | | | | |
 
 ## T7: intake per write (left out)
 
