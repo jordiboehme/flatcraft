@@ -181,7 +181,7 @@ fn cut_selected_only_says_why_it_is_dimmed() {
         json!({ "id": "simulator:silhouette-cameo-2" }),
     );
     shows_reason(&mut h, SIMULATOR_WHOLE);
-    assert!(SIMULATOR_WHOLE.contains("Pick a machine in the Cut bar"));
+    assert!(SIMULATOR_WHOLE.contains("Pick a machine in the Prepare bar"));
 }
 
 /// Opens the Send menu if it is not open, and hovers Cut selected only.
@@ -256,7 +256,7 @@ fn the_menu_item_card_names_the_selection() {
     assert_eq!(cut_selected_card(&[]), CUT_SELECTED_NONE_CARD);
     assert_eq!(
         cut_selected_card(&six),
-        "Cuts only what you selected in Prepare, once: 6 objects (Rocket, Tag 1, Tag 2 and 3 more). Skip cutting stays as it is on every object. A test pattern cut this way is left out of your next full Send."
+        "Cuts only what you selected in Layout, once: 6 objects (Rocket, Tag 1, Tag 2 and 3 more). Skip cutting stays as it is on every object. A test pattern cut this way is left out of your next full Send."
     );
 }
 

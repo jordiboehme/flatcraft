@@ -1,6 +1,6 @@
 //! Draws the Layout workspace (`Workspace::Layout`).
 //!
-//! The Prepare workspace: the Objects panel on the left, the Settings panel
+//! The Layout workspace: the Objects panel on the left, the Settings panel
 //! on the right, the canvas in the middle and its pills.
 //!
 //! Each frame starts with a [`Snapshot`] of the active document, taken
@@ -47,7 +47,7 @@ pub enum SelectTool {
     Lasso,
 }
 
-/// The ribbon tabs of Prepare.
+/// The ribbon tabs of Layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum RibbonTab {
     #[default]
@@ -376,7 +376,7 @@ pub enum Override {
     Passes,
 }
 
-/// Everything Prepare remembers between frames.
+/// Everything Layout remembers between frames.
 #[derive(Debug, Clone)]
 pub struct PrepareState {
     pub view: CanvasView,
@@ -410,8 +410,8 @@ pub struct PrepareState {
     /// hint was shown for (`floating_islands`): it shows once per object
     /// and material.
     pub stencil_told: std::collections::BTreeSet<(u64, u64, String)>,
-    /// The kept and waste overlay on the Prepare canvas (View, Show). Off
-    /// until switched on; the Cut workspace has its own switch (`CutShow`).
+    /// The kept and waste overlay on the Layout canvas (View, Show). Off
+    /// until switched on; the Prepare workspace has its own switch (`CutShow`).
     pub show_kept_waste: bool,
     /// The shared sheet is kept (see `cut::sheet_kept_now`), for the
     /// Weeding section. Set each frame.
@@ -1188,7 +1188,7 @@ impl ShapeCache {
 
     /// Takes the shapes the worker finished. A worker that died is
     /// dropped with what it was building, so those shapes are asked for
-    /// again (and built inline, see `submit`). Prepare's snapshot calls
+    /// again (and built inline, see `submit`). Layout's snapshot calls
     /// it, the window on Home.
     pub fn collect(&mut self) {
         let Some(done) = &self.done else { return };
@@ -1421,7 +1421,7 @@ fn shape_counts(o: &Object) -> (Option<ShapeCounts>, Option<RingMap>) {
     (Some(counts), Some(ring_map))
 }
 
-/// One object as Prepare shows it.
+/// One object as Layout shows it.
 #[derive(Debug, Clone)]
 pub struct ObjView {
     pub id: u64,
@@ -1640,7 +1640,7 @@ pub struct StepRow {
     pub hand_action_reason: Option<String>,
 }
 
-/// The active document as Prepare draws it.
+/// The active document as Layout draws it.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     pub doc_id: u64,
@@ -1755,10 +1755,10 @@ pub struct Snapshot {
     /// The image or the trace settings of the Trace dialog's object
     /// changed since the dialog opened (an agent retraced or reloaded it).
     pub trace_source_changed: bool,
-    /// What a job build reads, when the snapshot was asked for it (Cut,
+    /// What a job build reads, when the snapshot was asked for it (Prepare,
     /// Debug panel). An error says why there is no job (a missing profile).
     pub job_input: Option<Result<JobInput, flatcraft_engine::CommandError>>,
-    /// What the Cut workspace plans, when the snapshot was asked for a
+    /// What the Prepare workspace plans, when the snapshot was asked for a
     /// job: the input of the active step alone (`JobInput::for_step`).
     /// With one step it is `job_input` itself.
     pub step_input: Option<Result<JobInput, flatcraft_engine::CommandError>>,
@@ -1769,10 +1769,10 @@ pub struct Snapshot {
     /// What the job knows about mirroring material cut from the back:
     /// the answer, and which steps are cut from the back.
     pub mirror: flatcraft_engine::mirror::MirrorFacts,
-    /// The flip of the cut the Cut workspace plans and draws, `None`
-    /// outside Cut, on an export machine (its file is written the right
+    /// The flip of the cut the Prepare workspace plans and draws, `None`
+    /// outside Prepare, on an export machine (its file is written the right
     /// way round) or when nothing flips. The objects under the toolpaths
-    /// flip with it; the Prepare canvas never does.
+    /// flip with it; the Layout canvas never does.
     pub cut_flip: Option<flatcraft_engine::mirror::CutFlip>,
     /// How many cut objects are mirrored by hand in a cut that mirrors
     /// them again (`flatcraft_engine::mirror::mirrored_twice`).
@@ -1783,7 +1783,7 @@ pub struct Snapshot {
     /// The folder File Output writes into for the document's plotter: the
     /// folder of its machine. `None` when the machine asks where to save.
     pub output_dir: Option<PathBuf>,
-    /// The machines the Cut bar offers and the one a send goes to.
+    /// The machines the Prepare bar offers and the one a send goes to.
     pub choice: Arc<super::cut_bar::MachineChoice>,
     pub config_dir: PathBuf,
     /// The document's project file, if it has one.
@@ -1808,7 +1808,7 @@ pub struct Snapshot {
     /// `CutLog::last_good`), for the "It didn't cut right..." helper.
     pub last_good: Option<flatcraft_engine::cutlog::CutEntry>,
     /// What differs from the last good cut of the active step's material
-    /// on the machine a send goes to (`choice`), in the Cut workspace only
+    /// on the machine a send goes to (`choice`), in the Prepare workspace only
     /// ([`recall_now`]). Empty elsewhere, on an export machine (that app
     /// sets the values), the Simulator and a pen step.
     pub recall: Vec<flatcraft_engine::recall::StepRecall>,
@@ -2400,7 +2400,7 @@ impl Snapshot {
 
 /// The mat's card, with the calibration note while the mat is not
 /// calibrated: the note lives here (the Mat row of the Job panel and the
-/// Mat label and list of the Cut bar), not in a pill that cannot be fixed.
+/// Mat label and list of the Prepare bar), not in a pill that cannot be fixed.
 pub fn mat_card(snap: &Snapshot) -> String {
     let card = super::inspector::job::MAT_CARD;
     let mut card = if snap.uncalibrated_mat() {
@@ -2560,10 +2560,10 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let mut copy_badge: Option<String> = None;
     cache.collect();
     let trace = &mut app.ui.trace;
-    // Only Prepare asks for the canvas's cut geometry; Cut's plan builds
+    // Only Layout asks for the canvas's cut geometry; Prepare's plan builds
     // it anyway and fills the same cache.
     let ask_cut = app.ui.workspace == super::Workspace::Layout;
-    // The frame, Text and shape tools belong to Prepare: another
+    // The frame, Text and shape tools belong to Layout: another
     // workspace ends them.
     if !ask_cut {
         app.ui.prepare.frame_tool = None;
@@ -2579,7 +2579,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let ladder_page: Option<kurbo::Vec2>;
     let cut_pending: Option<Result<Arc<CutGeometry>, JobInput>>;
     let want_scan = super::inspector::font_picker::wants_scan(ctx);
-    // The time of each step shows in Cut only.
+    // The time of each step shows in Prepare only.
     let in_cut = app.ui.workspace == super::Workspace::Prepare;
     let estimates_key = app.ui.cut.estimates.key();
     let estimates_known = |key| estimates_key == Some(key);
@@ -2904,7 +2904,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             &st.selection.iter().map(|i| i.0).collect::<Vec<_>>(),
         );
         // Mirror for iron-on: the answer and the steps cut from the back.
-        // Only the Cut workspace's plan is flipped (and the objects under
+        // Only the Prepare workspace's plan is flipped (and the objects under
         // its toolpaths); the canvas's input stays as the document is.
         let mirror = flatcraft_engine::mirror::MirrorFacts::from_session(&st.document, &s);
         let exports = plotter
@@ -2954,7 +2954,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 .with_mirror(mirror.clone())),
             _ => JobInput::of(&s),
         });
-        // With several steps, or a pen step, the Cut workspace plans the
+        // With several steps, or a pen step, the Prepare workspace plans the
         // active step as a send cuts it (`JobInput::for_step`): only its
         // objects, and a pen's as they are. Those are not the document's
         // objects: it never shares the canvas's build, and its geometry
@@ -3375,7 +3375,7 @@ impl FlatCraftApp {
 
 // ---------------------------------------------------------------- layout
 
-/// The state of Prepare that is set again before its panels draw (see
+/// The state of Layout that is set again before its panels draw (see
 /// [`super::frame::MainView::before_panels`]).
 pub fn before_panels(app: &mut FlatCraftApp, snap: &Snapshot) {
     arrange::keep_or_close(&mut app.ui.prepare, snap);
@@ -3404,7 +3404,7 @@ pub fn before_panels(app: &mut FlatCraftApp, snap: &Snapshot) {
     app.ui.prepare.panel_rect = None;
 }
 
-/// Prepare's canvas in the central panel, after its side panels, and its
+/// Layout's canvas in the central panel, after its side panels, and its
 /// Rename, Reload and Remove step windows.
 pub fn canvas_view(
     ui: &mut Ui,

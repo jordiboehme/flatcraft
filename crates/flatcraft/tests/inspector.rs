@@ -2591,7 +2591,7 @@ fn the_advanced_summary_says_track_off_on_a_cameo_4() {
 }
 
 /// Scrolled to its end, the inspector's last row stands clear of Go to
-/// Cut: the body ends with `SPACE_8` of room, on top of the gap.
+/// Prepare: the body ends with `SPACE_8` of room, on top of the gap.
 #[test]
 fn the_inspector_scrolls_its_last_row_clear_of_go_to_prepare() {
     let dir = tempfile::tempdir().unwrap();

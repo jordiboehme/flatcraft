@@ -920,7 +920,7 @@ fn filter_field(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot) {
     let why = (!enabled).then_some(FILTER_EMPTY_WHY);
     super::groups::card(&resp, "Filter", FILTER_CARD, why, false);
     // Escape in the field clears it: egui drops the focus before the
-    // keys of Prepare run, so they clear it (`prepare_keys`) when the
+    // keys of Layout run, so they clear it (`prepare_keys`) when the
     // field had the keys last frame.
     st.objects_filter_keys = resp.has_focus();
     st.objects_filter = (!text.is_empty()).then_some((snap.doc_id, text));
@@ -959,7 +959,7 @@ pub const NOTES_HINT: &str = "Shows or hides the notes of this project: a one-li
 /// The card of the description field.
 pub const DESCRIPTION_HINT: &str = "One line that says what this project is. The Start page shows it under the name, and so does the tab's card. It is saved in the project file.";
 /// The card of the notes field.
-pub const NOTES_FIELD_HINT: &str = "Things to remember the next time you cut this: the mat, which side goes up, a force that worked. They are saved in the project file and show again in the Cut workspace, right above the send button. Undo takes back what you typed.";
+pub const NOTES_FIELD_HINT: &str = "Things to remember the next time you cut this: the mat, which side goes up, a force that worked. They are saved in the project file and show again in the Prepare workspace, right above the send button. Undo takes back what you typed.";
 
 /// A heading that opens and closes a section: a chevron and the title. Its
 /// accessible name is `title`. Returns true when clicked.

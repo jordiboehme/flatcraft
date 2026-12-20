@@ -1,8 +1,8 @@
 //! The kept and waste overlay: kept material drawn as solid paper, waste
 //! with a light hatch. It reads the plan's own [`KeptMaterial`] (the one
 //! the knife stage judged every waste move against), so the canvas shows
-//! exactly what the planner keeps. Always on in Cut; a View toggle in
-//! Prepare.
+//! exactly what the planner keeps. Always on in Prepare; a View toggle in
+//! Layout.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -22,10 +22,10 @@ pub const MAX_TEXELS: usize = 1600;
 /// cover anyway.
 pub const MIN_TEXEL_MM: f64 = 0.1;
 
-/// What Prepare says while Show kept and waste is on but the job cannot
+/// What Layout says while Show kept and waste is on but the job cannot
 /// be planned.
 pub const NO_PLAN: &str =
-    "Kept and waste show once the job can be planned. The Cut workspace says what to fix.";
+    "Kept and waste show once the job can be planned. The Prepare workspace says what to fix.";
 
 /// The hatch spacing on screen, in points.
 pub const HATCH_PX: f32 = 7.0;

@@ -248,7 +248,7 @@ fn cut_bar_mirror_group_has_three_choices() {
     assert!(
         BarGroup::Mirror
             .card()
-            .contains("Prepare canvas stays the right way round")
+            .contains("Layout canvas stays the right way round")
     );
     // It folds after Cut order and before Material.
     let n = cut_bar::fold_of;

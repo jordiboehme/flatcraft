@@ -1,6 +1,6 @@
 //! Draws the Prepare workspace (`Workspace::Prepare`).
 //!
-//! The Cut workspace on one screen: the Cut bar on top
+//! The Prepare workspace on one screen: the Prepare bar on top
 //! ([`super::cut_bar`]), the mat canvas with the planned cut and the
 //! playback bar under it, and the Cut panel on the right with the hints,
 //! the folded Details and the Send button.
@@ -253,13 +253,13 @@ type EstimateRun = (
 /// (`flatcraft_engine::jobs::freeze::estimate`). One worker plans one
 /// step at a time, the steps the newest document state asks for; a step
 /// whose input did not change keeps its time. The active step is never
-/// planned here: its time comes from the Cut workspace's own plan. A
+/// planned here: its time comes from the Prepare workspace's own plan. A
 /// document of one step has none: its plan is the job.
 #[derive(Default)]
 pub struct Estimates {
     key: Option<EstimateKey>,
     steps: Vec<StepEstimate>,
-    /// The step the Cut workspace plans itself.
+    /// The step the Prepare workspace plans itself.
     active: u32,
     running: Option<EstimateRun>,
     /// How many steps were planned here, for tests.
@@ -296,7 +296,7 @@ impl Estimates {
     }
 
     /// True while the time of a step other than the active one is still
-    /// worked out (the active step's comes with the Cut workspace's plan).
+    /// worked out (the active step's comes with the Prepare workspace's plan).
     pub fn busy(&self) -> bool {
         self.running.is_some()
             || self
@@ -362,7 +362,7 @@ impl Estimates {
             .collect();
     }
 
-    /// Takes the time of the active step from the Cut workspace's plan of
+    /// Takes the time of the active step from the Prepare workspace's plan of
     /// `input`, when that is the step's input now (`nothing` and `issues`
     /// as the plan's [`BuildFailure`] said).
     fn take_active(&mut self, input: &JobInput, plan: &Plan, nothing: bool, issues: bool) {
@@ -450,8 +450,8 @@ impl Estimates {
     }
 }
 
-/// What the Cut canvas shows of the planned cut (the Cut bar's Show
-/// group). Session state, not preferences; the grid is Prepare's
+/// What the Prepare canvas shows of the planned cut (the Prepare bar's Show
+/// group). Session state, not preferences; the grid is Layout's
 /// `show_grid`, shared by both workspaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CutShow {
@@ -476,7 +476,7 @@ impl Default for CutShow {
     }
 }
 
-/// Everything Cut remembers between frames.
+/// Everything Prepare remembers between frames.
 #[derive(Debug, Clone)]
 pub struct CutState {
     /// What the canvas shows of the plan.
@@ -519,7 +519,7 @@ pub struct CutState {
     /// The active plotter's transport.
     pub transport: Option<TransportSpec>,
     pub labels: LabelCache,
-    /// The kept and waste overlay of the plan, for Cut and Prepare.
+    /// The kept and waste overlay of the plan, for Prepare and Layout.
     pub kept: super::kept::KeptCache,
     /// The simulation view: the simulation, its timeline and the
     /// strategy comparison.
@@ -528,7 +528,7 @@ pub struct CutState {
     /// the engine: Send rests for [`SEND_REST`] after it, so a double
     /// click sends once.
     pub sent_at: Option<(u64, std::time::Instant)>,
-    /// The machine the person picked in the Cut bar, per document. It
+    /// The machine the person picked in the Prepare bar, per document. It
     /// counts while it is a machine of the document's plotter preset;
     /// otherwise the document's machine is used
     /// (`flatcraft_engine::machines::Machines::for_profile`).
@@ -551,7 +551,7 @@ pub struct CutState {
     /// out from: worked out again only when that changed, never by reading
     /// the cut log every frame.
     pub recall_cache: Option<(RecallKey, Vec<flatcraft_engine::recall::StepRecall>)>,
-    /// Cut the test's one-off send, left for the next frame of the Cut
+    /// Cut the test's one-off send, left for the next frame of the Prepare
     /// workspace: the document and the objects to cut. It fires once, with
     /// Cut selected only's own gate, for its own document only
     /// (`take_pending_selected`).
@@ -656,7 +656,7 @@ impl CutState {
     /// True when the area of `doc_id` was drawn in this pass or the one
     /// before, and already in a pass before this one: a send that fires
     /// in the very pass the area first shows (Cut the test, on the first
-    /// frame of Cut) never saves with picks nobody saw.
+    /// frame of Prepare) never saves with picks nobody saw.
     pub fn offer_seen(&self, doc_id: u64, pass: u64) -> bool {
         self.offer_drawn
             .get(&doc_id)
@@ -764,7 +764,7 @@ impl CutState {
         self.worker.builder = Arc::new(f);
     }
 
-    /// Keeps the simulation view open only in Cut (`in_cut`) and for the
+    /// Keeps the simulation view open only in Prepare (`in_cut`) and for the
     /// document it was opened for; the first frame it shows takes the
     /// active document `doc` as its own. A closed view drops the toast of
     /// a send's playback.
@@ -786,7 +786,7 @@ impl CutState {
         }
     }
 
-    /// The keys of the Cut workspace, before it is drawn (and never under
+    /// The keys of the Prepare workspace, before it is drawn (and never under
     /// a dialog): Escape leaves the simulation view, unless a text field,
     /// a combo box or a footer list had the keys in the last frame (egui
     /// and the list close themselves on that Escape).
@@ -803,7 +803,7 @@ impl CutState {
         }
     }
 
-    /// Remembers at the end of a Cut frame whether something has the keys
+    /// Remembers at the end of a Prepare frame whether something has the keys
     /// (see [`Self::keys`]).
     pub fn note_keys(&mut self, ctx: &egui::Context) {
         self.keys_taken = ctx.egui_wants_keyboard_input()
@@ -1117,8 +1117,8 @@ pub fn send_label(snap: &Snapshot) -> String {
 
 // ---------------------------------------------------------------- layout
 
-/// Before the Cut workspace's panels draw: Cut the test's pending send
-/// and the Cut look of selections (see
+/// Before the Prepare workspace's panels draw: Cut the test's pending send
+/// and the Prepare look of selections (see
 /// [`super::frame::MainView::before_panels`]).
 pub fn before_panels(
     ui: &mut Ui,
@@ -1130,7 +1130,7 @@ pub fn before_panels(
     super::theme::cut_selection(ui.visuals_mut());
 }
 
-/// The Cut workspace's main view, after its side panels: the playback bar
+/// The Prepare workspace's main view, after its side panels: the playback bar
 /// under the canvas, and the canvas with the planned cut.
 pub fn main_view(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
     let t = app.tokens;
@@ -1163,7 +1163,7 @@ pub fn main_view(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: 
 pub const PEEL_ON_MAT: &str = "The peel test is on the mat.";
 
 /// Fires Cut the test's one-off send ([`CutState::pending_selected`]) on
-/// this frame of the Cut workspace, once: with Cut selected only's gate
+/// this frame of the Prepare workspace, once: with Cut selected only's gate
 /// open, it is sent like that menu item; otherwise the pattern stays on
 /// the mat, selected, and a notice says why. A pending send of another
 /// document is dropped.
@@ -1477,7 +1477,7 @@ const PLAN_ROWS: [&str; 4] = ["Paths", "Weed paths", "Cut length", "Travel lengt
 /// The cards of the plan rows, in the order of [`PLAN_ROWS`].
 const PLAN_ROW_CARDS: [&str; 4] = [
     "How many paths the knife cuts, weed paths included.",
-    "The weed box and weed lines in the cut, counted in Paths too. They are dashed blue on the mat and cut after the design. Change them in the Cut bar's Weeding group.",
+    "The weed box and weed lines in the cut, counted in Paths too. They are dashed blue on the mat and cut after the design. Change them in the Prepare bar's Weeding group.",
     "How far the knife cuts with the blade down.",
     "How far the head moves with the blade up, between cuts.",
 ];
@@ -1553,7 +1553,7 @@ pub fn step_pick_label(name: &str) -> String {
 pub const TOTAL_TIME: &str = "Total time";
 
 /// The card of a row of the step picker.
-pub const STEP_PICK_CARD: &str = "Shows the plan of this step on the mat and in this panel, and makes it the step the Cut bar changes. Each step cuts only its own objects, with its own material and settings. The time is an estimate for this step alone.";
+pub const STEP_PICK_CARD: &str = "Shows the plan of this step on the mat and in this panel, and makes it the step the Prepare bar changes. Each step cuts only its own objects, with its own material and settings. The time is an estimate for this step alone.";
 
 /// The card of the total time row.
 pub const TOTAL_TIME_CARD: &str = "About how long the whole job takes on the plotter: every step, one after the other, without the pauses where you change something. It is an estimate from a rough speed model until the plotter is measured.";
@@ -1883,7 +1883,7 @@ pub const MIRROR_TITLE: &str = "Mirror";
 /// The question card's line on an export machine.
 pub const MIRROR_EXPORT_NOTE: &str = "This machine writes a file for another app, and the file is written the right way round. Your answer is what to set in that app before you cut.";
 /// The card of that title.
-pub const MIRROR_TITLE_CARD: &str = "Material cut from the back, like iron-on vinyl, lies face down on the mat, so its cut must be flipped left to right to read right once ironed on. The Prepare canvas stays the right way round: only the cut is flipped. The Cut bar's Mirror group changes the answer any time.";
+pub const MIRROR_TITLE_CARD: &str = "Material cut from the back, like iron-on vinyl, lies face down on the mat, so its cut must be flipped left to right to read right once ironed on. The Layout canvas stays the right way round: only the cut is flipped. The Prepare bar's Mirror group changes the answer any time.";
 
 /// The mirror question while it is open: the three choices, the usual one
 /// first and marked, each with its card; a pick sets `job.set_mirror` and
@@ -2083,7 +2083,7 @@ pub fn guide_link_card(setting: GuideSetting) -> String {
         )
     } else if setting.in_material() {
         format!(
-            "Opens your material in the Materials window: your setting and what FlatCraft suggests. Try another {name} for this job in the Material group of the Cut bar, in small steps, and cut the test again. Rate the cut that works, and it becomes your setting."
+            "Opens your material in the Materials window: your setting and what FlatCraft suggests. Try another {name} for this job in the Material group of the Prepare bar, in small steps, and cut the test again. Rate the cut that works, and it becomes your setting."
         )
     } else {
         format!(
@@ -2434,12 +2434,11 @@ pub fn sim_status_line(st: &CutState, snap: &Snapshot) -> String {
 pub const SEND_CARD: &str = "Sends this job to the machine named on the button. A plotter cuts it, File Output and the export machines write it as a file, and a Simulator only plays it: nothing is cut then. When the machine is busy, the job waits its turn in the machine's queue.";
 
 /// Why Send is dimmed when something is missing.
-pub const NO_PLOTTER: &str = "Pick a machine first, in the Cut bar.";
-pub const NO_MAT: &str = "Pick a mat first, in the Cut bar under Machine.";
-pub const NO_MATERIAL: &str = "Pick a material first, in the Cut bar under Material.";
+pub const NO_PLOTTER: &str = "Pick a machine first, in the Prepare bar.";
+pub const NO_MAT: &str = "Pick a mat first, in the Prepare bar under Machine.";
+pub const NO_MATERIAL: &str = "Pick a material first, in the Prepare bar under Material.";
 /// Why Send is dimmed for a plotter preset no machine uses.
-pub const NO_MACHINE: &str =
-    "No machine uses this plotter yet. Pick one in the Cut bar under Machine, or add one there.";
+pub const NO_MACHINE: &str = "No machine uses this plotter yet. Pick one in the Prepare bar under Machine, or add one there.";
 /// Why Send is dimmed when the plan failed.
 pub const FIX_FIRST: &str = "Fix the problem above first. The cards say what to do.";
 pub const NOTHING_TO_SEND: &str = "There is nothing to cut yet. The cards above say why.";
@@ -2899,13 +2898,12 @@ pub use flatcraft_engine::job::NOTHING_SELECTED_IS_CUT as NOTHING_SELECTED_CUT;
 pub use flatcraft_engine::job::NOTHING_SELECTED_IS_CUT_OR_FITS as NOTHING_SELECTED_CUT_OR_FITS;
 /// Why Cut selected only is dimmed for a simulator. The engine refuses
 /// it with its own text for agents (`unlocked::SIMULATOR_WHOLE`), which
-/// have no Cut bar to look at.
-pub const SIMULATOR_WHOLE: &str =
-    "The simulator plays the whole job. Pick a machine in the Cut bar to cut just the selection.";
+/// have no Prepare bar to look at.
+pub const SIMULATOR_WHOLE: &str = "The simulator plays the whole job. Pick a machine in the Prepare bar to cut just the selection.";
 
 /// The card of Cut selected only while nothing is selected (its reason,
 /// [`NOTHING_SELECTED`], says what to do).
-pub const CUT_SELECTED_NONE_CARD: &str = "Cuts only what you selected in Prepare, once. Skip cutting stays as it is on every object. A test pattern cut this way is left out of your next full Send.";
+pub const CUT_SELECTED_NONE_CARD: &str = "Cuts only what you selected in Layout, once. Skip cutting stays as it is on every object. A test pattern cut this way is left out of your next full Send.";
 
 /// The card of Cut selected only, naming what it cuts: up to three names,
 /// then how many more ("Rocket, Tag 1, Tag 2 and 3 more").
@@ -2926,7 +2924,7 @@ pub fn cut_selected_card(names: &[String]) -> String {
         _ => format!("{} and {} more", names[..3].join(", "), n - 3),
     };
     format!(
-        "Cuts only what you selected in Prepare, once: {count} ({listed}). Skip cutting stays as it is on every object. A test pattern cut this way is left out of your next full Send."
+        "Cuts only what you selected in Layout, once: {count} ({listed}). Skip cutting stays as it is on every object. A test pattern cut this way is left out of your next full Send."
     )
 }
 
@@ -3216,9 +3214,9 @@ pub const SEND_KEY_NOTE: &str = "Key: Cmd+Enter (Ctrl+Enter on Windows and Linux
 pub const SEND_KEY_FINISH_TYPING: &str =
     "Finish the value you are typing first: press Enter or Tab, then send.";
 
-/// Why the Send key did nothing outside Cut.
+/// Why the Send key did nothing outside Prepare.
 pub const SEND_KEY_ONLY_IN_CUT: &str =
-    "Send works in Cut. Press Cmd+3 (Ctrl+3) to go there and check the job first.";
+    "Send works in Prepare. Press Cmd+3 (Ctrl+3) to go there and check the job first.";
 
 /// The legend rows of the planned cut: name and hover card.
 pub const LEGEND_CUT: (&str, &str) = (
@@ -3227,7 +3225,7 @@ pub const LEGEND_CUT: (&str, &str) = (
 );
 pub const LEGEND_WEED: (&str, &str) = (
     "Weed box and lines",
-    "Dashed blue lines are the weed box and weed lines: extra cuts through the waste only, so it peels off easily after the cut. Change them in the Cut bar's Weeding group.",
+    "Dashed blue lines are the weed box and weed lines: extra cuts through the waste only, so it peels off easily after the cut. Change them in the Prepare bar's Weeding group.",
 );
 pub const LEGEND_TRAVEL: (&str, &str) = (
     "Travel",
@@ -3236,7 +3234,7 @@ pub const LEGEND_TRAVEL: (&str, &str) = (
 
 pub const LEGEND_KEPT: (&str, &str) = (
     "Kept",
-    "Plain paper is what you keep after cutting: the shapes of a sticker, the sheet of a stencil. The blade never starts or overshoots in it. Each object's Keep setting in Prepare decides what is kept.",
+    "Plain paper is what you keep after cutting: the shapes of a sticker, the sheet of a stencil. The blade never starts or overshoots in it. Each object's Keep setting in Layout decides what is kept.",
 );
 pub const LEGEND_WASTE: (&str, &str) = (
     "Waste",
@@ -3244,7 +3242,7 @@ pub const LEGEND_WASTE: (&str, &str) = (
 );
 
 /// Why the weed row of the legend and the weed path count are dimmed.
-pub const WEEDING_OFF: &str = "Weeding is off. Turn it on in the Cut bar's Weeding group.";
+pub const WEEDING_OFF: &str = "Weeding is off. Turn it on in the Prepare bar's Weeding group.";
 
 /// True when the shared sheet is kept (an object set to Stencil or Both
 /// with a closed cut): the plan's own rule when the plan is current for
@@ -3392,7 +3390,7 @@ fn legend_lines(ui: &mut Ui, mat: [u8; 3], contrast: Color32, rows: &[LegendRow]
 }
 
 /// The card of the Notes title in Details.
-pub const SEND_NOTES_HINT: &str = "The notes you keep with this project, right before you cut, so nothing is forgotten. Edit them in Prepare, under Objects.";
+pub const SEND_NOTES_HINT: &str = "The notes you keep with this project, right before you cut, so nothing is forgotten. Edit them in Layout, under Objects.";
 
 /// The project's notes in Details, under a "Notes" title. Nothing shows
 /// when the project has no notes.
@@ -3414,7 +3412,7 @@ fn send_notes(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
 
 // ---------------------------------------------------------------- canvas
 
-/// The mat with the toolpaths on top. Only pan and zoom: Cut edits nothing.
+/// The mat with the toolpaths on top. Only pan and zoom: Prepare edits nothing.
 /// The cuts of the last plan, faded, while the plan of the latest change
 /// is built. No order numbers, starts or travel: they may be gone.
 fn draw_previous(painter: &egui::Painter, view: &CanvasView, job: &JobResult, colour: Color32) {

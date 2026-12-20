@@ -238,7 +238,7 @@ impl DebugTab {
 /// Which listing the Listing tab shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ListingView {
-    /// The job the Cut workspace planned for the document as it is now.
+    /// The job the Prepare workspace planned for the document as it is now.
     #[default]
     Preview,
     /// The job last sent from the active document (`DocState::last_sent`).
@@ -1052,7 +1052,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                         }
                         _ => {
                             ui.label(
-                                RichText::new("No job yet. Open Path in the Cut workspace.")
+                                RichText::new("No job yet. The Cut panel says what is missing.")
                                     .color(t.text_dim),
                             );
                         }

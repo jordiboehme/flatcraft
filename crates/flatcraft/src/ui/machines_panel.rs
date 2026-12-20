@@ -6,7 +6,7 @@
 //! panel, and it looks pressed while the panel is open.
 //!
 //! The panel is docked (`machines_dock` in [`super::frame::WorkspaceRow`]):
-//! left of the right panel (or its rail) in Cut and Prepare, at the
+//! left of the right panel (or its rail) in Prepare and Layout, at the
 //! window's right edge on Home, under the ribbon, [`metrics::MACHINES_PANEL_W`] wide when it opens; the canvas
 //! makes room, so nothing covers Send. It is in the rails system
 //! ([`super::rails`]): its chevron folds it to a rail with a state dot and
@@ -95,7 +95,7 @@ pub(crate) const PREPARING: &str = "Getting ready...";
 pub(crate) const QUEUED: &str = "Next in line";
 /// The heading of a machine's queue.
 pub const QUEUE: &str = "Up next";
-const NO_JOB: &str = "Nothing to do. Send a job from Cut.";
+const NO_JOB: &str = "Nothing to do. Send a job from Prepare.";
 const SHOW_HINT: &str =
     "Opens the folder of the file this machine wrote last, with the file selected.";
 const SHOWS_WHY: &str = super::jobs_window::MISSING;

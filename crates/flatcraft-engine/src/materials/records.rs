@@ -322,7 +322,7 @@ impl Session {
 
     /// Appends `lines` to the cut log in one write: all of them or none.
     /// The next read sees them: "Your setting" and the fit follow, and
-    /// Prepare plans again.
+    /// the job plans again.
     fn append_results(&mut self, lines: &[OwnRecord]) -> Result<(), String> {
         let result = cutlog::append_results(&self.config_dir, lines);
         self.note_result_lines();

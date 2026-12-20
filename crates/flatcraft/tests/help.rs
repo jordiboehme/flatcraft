@@ -402,7 +402,7 @@ fn the_shortcuts_page_lists_esc_back_to_the_job() {
         .find(|s| s.cut == Some(CutKey::BackToJob))
         .unwrap();
     assert_eq!(row.key(), Some(Key::Escape));
-    assert_eq!(row.what, "In Cut: back to the job from the simulation");
+    assert_eq!(row.what, "In Prepare: back to the job from the simulation");
 }
 
 /// The table has a row for each arrow key, and they are the nudge keys.

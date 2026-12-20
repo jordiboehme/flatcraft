@@ -5,7 +5,7 @@
 //! The window takes Cmd+X, Cmd+C, Cmd+V and Shift+Cmd+V itself (egui's own
 //! clipboard shortcuts are off, see `main.rs`), once per frame, and sends
 //! each press to one place ([`route`]): a focused text field gets it back
-//! as egui's own Cut, Copy or Paste, Prepare runs it on the objects, and
+//! as egui's own Cut, Copy or Paste, Layout runs it on the objects, and
 //! otherwise Cut and Copy still copy selected label text while a Paste
 //! says why nothing was pasted.
 
@@ -21,8 +21,8 @@ use super::tools::{self, Act};
 
 /// Why Cut and Copy are dimmed with nothing selected.
 pub const SELECT_OBJECTS: &str = tools::SELECT_FIRST;
-/// Why a Paste key does nothing outside Prepare.
-pub const ONLY_IN_PREPARE: &str = "Switch to Prepare to work with objects.";
+/// Why a Paste key does nothing outside Layout.
+pub const ONLY_IN_PREPARE: &str = "Switch to Layout to work with objects.";
 /// Why Cut, Copy and the Pastes wait inside an object.
 pub const INSIDE: &str = "Cut, copy and paste work on whole objects. Leave the object (Esc) first.";
 /// Why the Paste here row is always dimmed: it needs the point of a
@@ -299,7 +299,7 @@ pub enum Route {
 }
 
 /// Where the clipboard key `key` goes: to a focused text field first
-/// (`text_focused`, also in a dialog); else, in Prepare (`prepare`) with no
+/// (`text_focused`, also in a dialog); else, in Layout (`prepare`) with no
 /// dialog open (`modal`), to the objects when its row can run. Otherwise
 /// Cut and Copy still copy selected label text, and a Paste says why it
 /// did nothing (nothing while a dialog is open).

@@ -1,8 +1,8 @@
 //! Draws the bar of the Prepare workspace (`Workspace::Prepare`).
 //!
-//! The Cut bar: the Cut workspace's row of settings, drawn like the
-//! Prepare ribbon (groups with footers, folding Full -> Icons -> Tile) in
-//! the place the ribbon takes in Prepare.
+//! The Prepare bar: the Prepare workspace's row of settings, drawn like the
+//! Layout ribbon (groups with footers, folding Full -> Icons -> Tile) in
+//! the place the ribbon takes in Layout.
 //!
 //! - Machine: the machine the job goes to (yours, a Simulator, or a kind
 //!   to add) and the mat.
@@ -21,7 +21,7 @@
 //! material..." (Material), the strategy comparison (Cut order), the box
 //! margin, one box per object and the line spacing (Weeding), the Show
 //! switches with their names (Show). Every value writes through the same
-//! registry commands as Prepare's Job panel, one undo step each.
+//! registry commands as Layout's Job panel, one undo step each.
 
 use egui::{Id, Response, RichText, Ui};
 use flatcraft_core::document::{CutStrategy, Mirror, WeedLines, WeedSettings};
@@ -521,7 +521,7 @@ fn machine(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     }
 }
 
-/// What a pick in the machine list does, in the Cut bar and on Prepare's
+/// What a pick in the machine list does, in the Prepare bar and on Layout's
 /// Job card alike: a machine or a simulator becomes where the job goes
 /// ([`Action::PickMachine`]), a kind to add adds a machine of it.
 pub fn pick_action(picked: Picked, snap: &Snapshot) -> Action {
@@ -596,7 +596,7 @@ fn heading(ui: &mut Ui, text: &str, card: &str) {
     groups::card(&h, text, card, None, true);
 }
 
-/// The machine combo of the Cut bar, named "Machine" with its card.
+/// The machine combo of the Prepare bar, named "Machine" with its card.
 /// Returns what was picked.
 fn machine_combo(ui: &mut Ui, snap: &Snapshot, w: f32) -> Option<Picked> {
     let (r, picked) = machine_list(ui, snap, w, "flatcraft-cut-bar-machine");
@@ -613,7 +613,7 @@ fn machine_combo(ui: &mut Ui, snap: &Snapshot, w: f32) -> Option<Picked> {
 
 /// The machine list, `w` wide, with the id `salt`: your machines, then
 /// the simulators, then the kinds to add (the USB kinds dimmed with why).
-/// The Cut bar and Prepare's Job card show the same list. Returns the
+/// The Prepare bar and Layout's Job card show the same list. Returns the
 /// combo and what was picked.
 pub fn machine_list(
     ui: &mut Ui,
@@ -762,7 +762,7 @@ pub fn blade_text(snap: &Snapshot) -> Option<String> {
 
 /// Why the cut order and weeding are dimmed for a pen step: a pen draws
 /// every line once, as it is.
-pub const PEN_NO_ORDER: &str = "This step draws with a pen: it draws every line once, as it is, so there is no cut order or weeding to set. Switch the step's tool to Blade in Prepare to use them.";
+pub const PEN_NO_ORDER: &str = "This step draws with a pen: it draws every line once, as it is, so there is no cut order or weeding to set. Switch the step's tool to Blade in Layout to use them.";
 
 /// [`PEN_NO_ORDER`] while the step being edited is a pen step.
 pub fn pen_why(snap: &Snapshot) -> Option<&'static str> {
@@ -770,10 +770,10 @@ pub fn pen_why(snap: &Snapshot) -> Option<&'static str> {
 }
 
 /// The card of the Blade line while it shows the material's suggestion.
-pub const BLADE_CARD: &str = "How deep to set the blade by hand on this plotter, as the material suggests. Turn the blade's cap to this number before you cut. It comes from the material: your setting, else FlatCraft's suggestion. To use another depth for one step, set the step's blade setting in Prepare; the Materials window shows the material's values with each blade setting.";
+pub const BLADE_CARD: &str = "How deep to set the blade by hand on this plotter, as the material suggests. Turn the blade's cap to this number before you cut. It comes from the material: your setting, else FlatCraft's suggestion. To use another depth for one step, set the step's blade setting in Layout; the Materials window shows the material's values with each blade setting.";
 
 /// The card of the Blade line while it shows the step's own setting.
-pub const BLADE_STEP_CARD: &str = "How deep to set the blade by hand on this plotter for this step. Turn the blade's cap to this number before you cut. This step has its own blade setting; change it in Prepare, in the step's settings, or pick From the material there.";
+pub const BLADE_STEP_CARD: &str = "How deep to set the blade by hand on this plotter for this step. Turn the blade's cap to this number before you cut. This step has its own blade setting; change it in Layout, in the step's settings, or pick From the material there.";
 
 /// The card of the Blade line: whose number it shows.
 pub fn blade_card(snap: &Snapshot) -> &'static str {
@@ -1100,11 +1100,11 @@ pub fn bar_number(
 // ---------------------------------------------------------------- mirror
 
 /// The Mirror group's card.
-pub const MIRROR_CARD: &str = "How the cut is mirrored (flipped left to right) for material cut from the back, like iron-on vinyl, which lies face down on the mat. The Prepare canvas stays the right way round: only the cut is flipped, as you see in the cut preview here. Click for what the job's materials need.";
+pub const MIRROR_CARD: &str = "How the cut is mirrored (flipped left to right) for material cut from the back, like iron-on vinyl, which lies face down on the mat. The Layout canvas stays the right way round: only the cut is flipped, as you see in the cut preview here. Click for what the job's materials need.";
 
 /// The Mirror group's card on an export machine: its file is written the
 /// right way round.
-pub const MIRROR_EXPORT_CARD: &str = "How material cut from the back, like iron-on vinyl, is mirrored (flipped left to right). This machine writes a file for another app, and the file is written the right way round: turn on Mirror in that app before you cut. The Prepare canvas stays the right way round.";
+pub const MIRROR_EXPORT_CARD: &str = "How material cut from the back, like iron-on vinyl, is mirrored (flipped left to right). This machine writes a file for another app, and the file is written the right way round: turn on Mirror in that app before you cut. The Layout canvas stays the right way round.";
 
 /// True when the snapshot's machine writes a file for another app.
 fn exports(snap: &Snapshot) -> bool {
@@ -1136,7 +1136,7 @@ pub const MIRROR_EACH_GROUP: &str = "Each group in place";
 pub const MIRROR_USUAL: &str = "Whole layout (usual)";
 
 /// The card of Off.
-pub const MIRROR_OFF_CARD: &str = "Cuts the design as you see it on the Prepare canvas. Use it for material cut face up, or when you mirrored the design by hand.";
+pub const MIRROR_OFF_CARD: &str = "Cuts the design as you see it on the Layout canvas. Use it for material cut face up, or when you mirrored the design by hand.";
 /// The card of Whole layout.
 pub const MIRROR_LAYOUT_CARD: &str = "Flips the whole cut left to right across its middle, so it reads right once ironed on. Layers of several steps keep their places to each other. The usual choice.";
 /// The card of Each group in place.
@@ -1274,7 +1274,7 @@ pub fn mirror_note(snap: &Snapshot) -> String {
         ([], None) => "No material of this job is cut from the back, so nothing needs mirroring.".to_string(),
         ([], Some(_)) => "No material of this job is cut from the back, but you chose to mirror, so every step is cut mirrored.".to_string(),
         (_, _) if f.asks() => format!("Cut from the back: {}. Choose how to mirror the cut before you send it.", back.join(", ")),
-        (_, None) => format!("Cut from the back: {}. Mirror is off, so these steps are cut as the Prepare canvas shows them.", back.join(", ")),
+        (_, None) => format!("Cut from the back: {}. Mirror is off, so these steps are cut as the Layout canvas shows them.", back.join(", ")),
         (_, Some(how)) => format!("Cut from the back: {}. {how}", back.join(", ")),
     }
 }
@@ -1532,7 +1532,7 @@ const SWITCHES: [Switch; 5] = [
     Switch {
         name: SHOW_NAMES[0],
         icon: Icon::Grid,
-        card: "Shows the grid printed on the mat, to check where things sit. It is the same switch as Grid in Prepare.",
+        card: "Shows the grid printed on the mat, to check where things sit. It is the same switch as Grid in Layout.",
     },
     Switch {
         name: SHOW_NAMES[1],
@@ -1552,7 +1552,7 @@ const SWITCHES: [Switch; 5] = [
     Switch {
         name: SHOW_NAMES[4],
         icon: Icon::Layers,
-        card: "Shows what you keep after cutting as plain paper and the waste, the part you throw away, with a light hatch. Each object's Keep setting in Prepare decides it.",
+        card: "Shows what you keep after cutting as plain paper and the waste, the part you throw away, with a light hatch. Each object's Keep setting in Layout decides it.",
     },
 ];
 

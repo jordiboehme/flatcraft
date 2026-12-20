@@ -1,4 +1,4 @@
-//! The Simulate stage of the Cut workspace: the knife simulation of the
+//! The Simulate stage of the Prepare workspace: the knife simulation of the
 //! job on the mat, played back on the timeline, with its grade, metrics,
 //! worst spots and the comparison of the cut strategies.
 //!
@@ -2260,7 +2260,7 @@ fn compare(ui: &mut Ui, st: &mut SimState, snap: &Snapshot, t: &Tokens, actions:
     }
 }
 
-/// The mode the step the Cut workspace shows simulates in, if there is
+/// The mode the step the Prepare workspace shows simulates in, if there is
 /// a plotter: a pen step is drawn by a pen, else the plotter's mode.
 pub fn mode_of(snap: &Snapshot) -> Option<SimMode> {
     if let Some(Ok(input)) = &snap.step_input {

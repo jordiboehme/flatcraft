@@ -1,4 +1,4 @@
-//! The inspector on the right of Prepare: the job line on top, always
+//! The inspector on the right of Layout: the job line on top, always
 //! visible, and below it what the selection is cut with, or the Job panel.
 //!
 //! - Nothing selected: the Job panel.

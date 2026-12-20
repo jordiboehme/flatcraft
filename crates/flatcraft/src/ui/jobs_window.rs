@@ -122,7 +122,7 @@ pub const OPEN_JOURNAL: &str = "Open the journal";
 pub const OPEN_JOURNAL_CARD: &str = "Opens the journal: every job you ever sent, with its file and settings, so you can find it and make it again. This list shows only the latest ones.";
 /// Why Clear is dimmed.
 pub const NOTHING_TO_CLEAR: &str = "No finished jobs from this session to clear yet.";
-const NO_JOBS: &str = "No jobs yet. Send one from Cut, and it shows up here.";
+const NO_JOBS: &str = "No jobs yet. Send one from Prepare, and it shows up here.";
 const NONE_HERE: &str = "No jobs here. Pick All to see every job.";
 pub const PICTURE_NAME: &str = "Job picture";
 

@@ -695,7 +695,7 @@ fn words_row(
         .inner;
     set_name(ui, &r, WORDS);
     groups::card(&r, WORDS, WORDS_CARD, why, false);
-    // The edit lives in Prepare's state: it ends first in a frame where
+    // The edit lives in Layout's state: it ends first in a frame where
     // the field has no keys, however it went away.
     if r.has_focus() && edit.as_ref().is_none_or(|e| e.field != edit_id) {
         *edit = Some(text_edit::WordsEdit {

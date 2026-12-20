@@ -117,7 +117,7 @@ pub const ASK_HINT: &str = "Answer two quick questions about this cut: did it go
 /// The card of Save.
 pub const SAVE_HINT: &str = "Keeps your answers in the cut log on this computer. On a job FlatCraft wrote for your plotter, a step that worked becomes your setting for this material on this machine, and the others teach FlatCraft where the material cuts. An export for another app changes no setting. A job for an HPGL cutter changes no setting either: that cutter takes its force from its own panel.";
 /// The card of Cancel.
-pub const CANCEL_HINT: &str = "Closes the question without saving anything. You can rate this cut later: on the Cut screen, under Cut values in Prepare or in All jobs.";
+pub const CANCEL_HINT: &str = "Closes the question without saving anything. You can rate this cut later: in Prepare, under Cut values in Layout or in All jobs.";
 
 const THROUGH_YES_HINT: &str = "Every line went through the material: the pieces come out.";
 const THROUGH_PLACES_HINT: &str =
@@ -660,7 +660,7 @@ pub fn one_tap_answer(step: u32, result: CutResult) -> StepAnswer {
 }
 
 /// Whether "Rate..." is offered for `entry` (in the jobs list and on the
-/// Cut screen): a cut that can be rated ([`why_not_rated`]: never the
+/// Prepare screen): a cut that can be rated ([`why_not_rated`]: never the
 /// test machine) and that nobody rated yet. File Output counts too: the
 /// person may cut the file by other means. Only the question right after
 /// a send is for plotters alone ([`after_send`]).

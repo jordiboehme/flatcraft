@@ -112,11 +112,11 @@ pub enum Icon {
     NewFile,
     /// Home's Open card.
     FolderOpen,
-    /// The cutting plotter: the Cut bar's Machine group and the Plotters
+    /// The cutting plotter: the Prepare bar's Machine group and the Plotters
     /// page of Settings. FlatCraft's own icon in the Lucide style
     /// (MPL-2.0, not Lucide).
     Plotter,
-    /// The Cut bar's Order group: Lucide "route" with a dotted middle
+    /// The Prepare bar's Order group: Lucide "route" with a dotted middle
     /// (cut, travel, cut).
     RouteTravel,
     /// "Pick on the mat...", the keep picker.
@@ -127,7 +127,7 @@ pub enum Icon {
     Lasso,
     /// Export: what will be cut, saved as a file for other apps.
     Export,
-    /// The weed box (and the Weeding group of the Cut bar): a box cut
+    /// The weed box (and the Weeding group of the Prepare bar): a box cut
     /// around the design.
     WeedBox,
     /// "Unlink file": forget the linked file.
@@ -153,7 +153,7 @@ pub enum Icon {
     /// "Turn into a normal group": boxes stacked by hand.
     MakePlain,
     /// "Cut" to the clipboard: scissors on a dashed line (plain scissors
-    /// are the Cut workspace).
+    /// are the Prepare workspace).
     CutToClipboard,
     /// "Copy" to the clipboard: an arrow into a clipboard.
     CopyToClipboard,
@@ -171,7 +171,7 @@ pub enum Icon {
     Bridge,
     /// "Auto bridges...": points joined by a path.
     AutoBridges,
-    /// The Cut bar's Mirror group: Off (a ban sign).
+    /// The Prepare bar's Mirror group: Off (a ban sign).
     MirrorOff,
     /// Mirror the whole layout: arrows away from one dashed line.
     MirrorLayout,

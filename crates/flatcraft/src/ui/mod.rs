@@ -451,7 +451,7 @@ pub enum Action {
         id: &'static str,
         pinned: bool,
     },
-    /// Select these objects and move the Prepare view to them (an
+    /// Select these objects and move the Layout view to them (an
     /// issue's "Show me").
     ShowMe {
         doc_id: u64,
@@ -543,7 +543,7 @@ pub enum Action {
     /// The "+" tab: always a new document.
     NewDocument,
     /// Home's New and Cmd+N: reuse the active document if it is pristine,
-    /// else open a new one; then go to Prepare.
+    /// else open a new one; then go to Layout.
     NewProject,
     /// A card of Home's New row: the existing New, Import, Open or Test
     /// patterns action, on a new project where it needs one.
@@ -560,7 +560,7 @@ pub enum Action {
     /// Redo the last undone change of this document.
     Redo(u64),
     SetWorkspace(Workspace),
-    /// Show the Cut workspace's simulation view: the Compare strategies
+    /// Show the Prepare workspace's simulation view: the Compare strategies
     /// link, the quality check's "Show in Simulator" and a send to the
     /// simulator that landed.
     ShowSimulation,
@@ -620,13 +620,13 @@ pub enum Action {
         doc_id: u64,
         test: MatTest,
     },
-    /// The Cut bar's Add: adds a machine of the plotter preset `preset_id`
+    /// The Prepare bar's Add: adds a machine of the plotter preset `preset_id`
     /// (`Machines::add`), saves it and picks it for the document `doc_id`.
     AddMachine {
         doc_id: u64,
         preset_id: String,
     },
-    /// A pick in the Machine list (the Cut bar or Prepare's Job card):
+    /// A pick in the Machine list (the Prepare bar or Layout's Job card):
     /// your machine `machine` (or a simulator, `None`) becomes where the
     /// job of document `doc_id` goes, and the document takes its plotter
     /// preset `plotter_id`.
@@ -636,7 +636,7 @@ pub enum Action {
         plotter_id: String,
     },
     /// The Send key: sends the job of document `doc_id` like the Send
-    /// button, only in Cut and only when the button could be pressed;
+    /// button, only in Prepare and only when the button could be pressed;
     /// otherwise a notice says why.
     SendKey(u64),
     /// Show this file in the file manager.
@@ -645,8 +645,8 @@ pub enum Action {
     CopyPath(PathBuf),
     /// Ask "How did it go?" about this cut of the cut log.
     AskOutcome(String),
-    /// Open the "It didn't cut right..." helper (Cut workspace, Help
-    /// menu). From Home it goes to Cut first.
+    /// Open the "It didn't cut right..." helper (Prepare workspace, Help
+    /// menu). From Home it goes to Prepare first.
     Troubleshoot,
     /// Record the person's answers about a cut in the cut log: the two
     /// questions of each blade step (`blocks`), the rated squares of each
@@ -1247,7 +1247,7 @@ impl FlatCraftApp {
                 };
                 self.apply_one(ctx, a);
             }
-            // Like the Send menu's item: only in Cut, and only while its
+            // Like the Send menu's item: only in Prepare, and only while its
             // gate lets it run (a late click does nothing).
             Cmd::SendSelected => {
                 if self.ui.workspace != Workspace::Prepare || text {
@@ -1280,7 +1280,7 @@ impl FlatCraftApp {
                     self.apply_one(ctx, a);
                 }
             }
-            // Else the objects in Prepare, as their clipboard rows (a late
+            // Else the objects in Layout, as their clipboard rows (a late
             // click on a row that cannot run does nothing).
             Cmd::Cut | Cmd::Copy | Cmd::Paste | Cmd::PasteInPlace => {
                 if self.ui.workspace != Workspace::Layout {
@@ -1319,7 +1319,7 @@ impl FlatCraftApp {
             | Cmd::MoveToNewStep
             | Cmd::ProjectIntoNewStep
             | Cmd::DetachProjection => {
-                // The menu is dimmed outside Prepare; a late click does
+                // The menu is dimmed outside Layout; a late click does
                 // nothing. A text field keeps the keys of Duplicate, Import
                 // and Delete.
                 if self.ui.workspace != Workspace::Layout {
@@ -1438,7 +1438,7 @@ impl FlatCraftApp {
         }
     }
 
-    /// The Send key: in Cut, the same as the Send button when it could be
+    /// The Send key: in Prepare, the same as the Send button when it could be
     /// pressed; otherwise a notice with the reason the button on screen
     /// gives (the compact Send's while the Cut panel is folded).
     fn send_key(&mut self, ctx: &egui::Context, doc_id: u64) {
@@ -1743,7 +1743,7 @@ impl FlatCraftApp {
     /// A send to the simulator plans and simulates off the session lock
     /// on a worker, like the other long commands, and it only ever
     /// simulates (it checks the plotter again when it runs). Every other
-    /// send goes to the machine picked in the Cut bar (else the
+    /// send goes to the machine picked in the Prepare bar (else the
     /// document's machine) and sends the job the Cut panel planned and
     /// shows, without planning again under the lock; when the document
     /// changed since (an agent, or a value committed by the click itself),
@@ -1796,7 +1796,7 @@ impl FlatCraftApp {
     }
 
     /// Queues the send of `doc_id` to `plotter_id` on the machine picked in
-    /// the Cut bar (else the document's machine), with the plan the Cut
+    /// the Prepare bar (else the document's machine), with the plan the Cut
     /// panel shows when it is still the document's. The window never waits
     /// on the runner: the job is queued (planned there first when the plan
     /// shown is not the document's now) and its reply comes in
@@ -1840,7 +1840,7 @@ impl FlatCraftApp {
 
     /// Cut selected only: a one-off send of the objects `ids` of `doc_id`
     /// to the plotter `plotter_id`, like [`Self::send`]: nothing goes out
-    /// while Send rests, it goes to the machine picked in the Cut bar, and
+    /// while Send rests, it goes to the machine picked in the Prepare bar, and
     /// it is always planned on the runner for the selection alone
     /// ([`flatcraft_engine::unlocked::queue_window_send_only`]). A
     /// refusal (a simulator, nothing selected is cut) is a toast.
@@ -1891,8 +1891,8 @@ impl FlatCraftApp {
     /// `plotter_id` now (see [`cut::offer_case`]). Nothing is saved with a
     /// choice the person did not see: when the area was not on screen
     /// (the compact Send, the Send key or the menu with the panel folded,
-    /// outside Cut, Cut the test on the first frame of Cut), the window
-    /// goes to Cut, opens the Cut panel (at a width where Auto folds it,
+    /// outside Prepare, Cut the test on the first frame of Prepare), the window
+    /// goes to Prepare, opens the Cut panel (at a width where Auto folds it,
     /// that stores Open, as a click on the rail does) and says so with
     /// `unseen` (which names the button to press again); nothing is sent.
     /// The area's holds come before its target: a ticked box without a
@@ -1998,8 +1998,8 @@ impl FlatCraftApp {
     /// test cut item): reuses a Peel test pattern of `doc_id` that is
     /// shown, cut and not cut alone (and selects it), or adds one on a
     /// free spot of the mat (`tools.test_patterns {preset: peel_test,
-    /// place: free_spot}`, one undo step, selected). Then it goes to Cut
-    /// and leaves the one-off send of just that pattern to the Cut
+    /// place: free_spot}`, one undo step, selected). Then it goes to Prepare
+    /// and leaves the one-off send of just that pattern to the Prepare
     /// workspace's next frame ([`cut::CutState::pending_selected`]), which
     /// fires it with Cut selected only's gate. Without room the test goes
     /// into a new project ([`Self::test_in_new_project`]). Another refusal
@@ -2078,7 +2078,7 @@ impl FlatCraftApp {
     }
 
     /// The force ladder `test` as a project of its own, from Home
-    /// ([`test_project::open_from_home`]), shown in Prepare. Returns
+    /// ([`test_project::open_from_home`]), shown in Layout. Returns
     /// whether it worked; a refusal is a toast and leaves no project.
     pub(crate) fn ladder_from_home(&mut self, test: &MatTest) -> bool {
         let made = test_project::open_from_home(&mut lock(&self.session), test);
@@ -2096,7 +2096,7 @@ impl FlatCraftApp {
     }
 
     /// Puts `test` into a new project with the machine, mat and material
-    /// of `doc_id` ([`test_project::open`]) and shows it in Cut. Nothing is
+    /// of `doc_id` ([`test_project::open`]) and shows it in Prepare. Nothing is
     /// sent: the sheet of the design may still be on the mat, so the person
     /// loads a spare piece and presses Send. Returns whether it worked; a
     /// refusal is a toast and leaves no project behind.
@@ -2178,7 +2178,7 @@ impl FlatCraftApp {
         self.pump_folder_waits(ctx, &runner);
     }
 
-    /// The Cut bar's Add: a machine of the preset `preset_id`, saved with
+    /// The Prepare bar's Add: a machine of the preset `preset_id`, saved with
     /// the machines another FlatCraft may have stored meanwhile, and
     /// picked for the document `doc_id` (its plotter preset becomes the
     /// machine's, one undo step).
@@ -2410,7 +2410,7 @@ impl FlatCraftApp {
 
     /// Until when this frame may still wait for work it starts: one budget
     /// of [`long::LONG_WAIT`] per frame, shared by the long commands and
-    /// the Cut plan. Outside a frame, a fresh budget.
+    /// the Prepare plan. Outside a frame, a fresh budget.
     pub fn frame_deadline(&self) -> Instant {
         self.frame_deadline
             .unwrap_or_else(|| Instant::now() + long::LONG_WAIT)
@@ -2783,7 +2783,7 @@ impl FlatCraftApp {
             .map(|c| c.with_header("Parts that fall out"));
     }
 
-    /// Updates what Prepare shows after a command ran.
+    /// Updates what Layout shows after a command ran.
     fn after_command(&mut self, command: &str, result: &Value) {
         // A click on the selection (again) tries a check that could not
         // start once more.
@@ -3872,7 +3872,7 @@ impl FlatCraftApp {
     }
 
     /// Reuses the active document if it is pristine, else opens a new one,
-    /// and goes to Prepare. Returns the new project's document id, `None`
+    /// and goes to Layout. Returns the new project's document id, `None`
     /// when it failed (a toast says why).
     fn new_project(&mut self) -> Option<u64> {
         // Checked and acted on under one lock.
@@ -4437,7 +4437,7 @@ impl FlatCraftApp {
         }
     }
 
-    /// Shows the simulation view of the Cut workspace.
+    /// Shows the simulation view of the Prepare workspace.
     fn show_simulation(&mut self) {
         self.ui.workspace = Workspace::Prepare;
         self.ui.cut.sim_view = true;
@@ -4670,7 +4670,7 @@ impl FlatCraftApp {
 
     /// Opens a project file off the session lock (see [`long`]); then
     /// [`Self::opened`] puts it first in the recent list and goes to
-    /// Prepare. A failure is a toast that says why. `replaces` is a
+    /// Layout. A failure is a toast that says why. `replaces` is a
     /// recent entry the file was located for: it leaves the list when the
     /// file opened from another place.
     fn open_project(&mut self, path: &Path, replaces: Option<PathBuf>) {
@@ -4684,7 +4684,7 @@ impl FlatCraftApp {
     }
 
     /// What follows an open project: the recent list, its picture, the
-    /// warnings and Prepare.
+    /// warnings and Layout.
     fn opened(&mut self, path: &Path, v: &Value) {
         self.remember_recent(path, false);
         self.refresh_thumbnail(path);
@@ -4967,7 +4967,7 @@ pub fn display_name(path: &Path) -> String {
 pub const ICON_SIZE: f32 = metrics::ICON_BAR;
 
 /// The smallest window (logical points). The ribbon, the app bar and the
-/// Cut bar are tested at this width: nothing is cut off or out of reach.
+/// Prepare bar are tested at this width: nothing is cut off or out of reach.
 pub const MIN_WINDOW: [f32; 2] = [900.0, 600.0];
 
 /// The two looks of an icon-only button (docs/design/ui-rules.md, Icon
@@ -5246,7 +5246,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
 
     let workspace = app.ui.workspace;
     // A collapsed Cut and Job rail shows the job's state dot from the same
-    // plan the Cut workspace uses, so the two never disagree. `update`
+    // plan the Prepare workspace uses, so the two never disagree. `update`
     // builds only when the input changed.
     // Not while an object is dragged or nudged: the dot keeps its last
     // state and the job is built once when the drag or the burst ends.
@@ -5260,7 +5260,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         && app.ui.prepare.report.is_some()
         && app.ui.prepare.drag.is_none()
         && app.ui.prepare.nudge.is_none();
-    // The kept and waste overlay in Prepare reads the plan; not while a
+    // The kept and waste overlay in Layout reads the plan; not while a
     // drag or a nudge burst changes the document every frame.
     let kept_overlay = workspace == Workspace::Layout
         && (app.ui.prepare.show_kept_waste || app.ui.prepare.keep_pick.is_some())
@@ -5284,7 +5284,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     let snap = (workspace != Workspace::Home).then(|| prepare::snapshot_with(app, &ctx, wants_job));
     // The workers' results are taken on every frame, whatever shows: a
     // check, plan or simulation that runs when the person goes Home ends
-    // there (and Home's pictures behind Prepare or Cut), so no worker
+    // there (and Home's pictures behind Layout or Prepare), so no worker
     // stays busy until its workspace shows again.
     if let Some((doc, rev, input)) = app.ui.prepare.object_hints.poll(&ctx) {
         lock(&app.session).offer_cut_geometry(doc, rev, &input);
@@ -5310,15 +5310,15 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         }
         app.ui.cut.sim.poll(&ctx, &app.session);
         app.ui.prepare.cache.collect();
-        // The canvas's cut geometry (Prepare's snapshot takes it there).
+        // The canvas's cut geometry (Layout's snapshot takes it there).
         if let Some((doc, rev, input)) = app.ui.prepare.cut_view.poll(&ctx) {
             lock(&app.session).offer_cut_geometry(doc, rev, &input);
         }
     } else {
         app.ui.home.collect(&ctx);
     }
-    // The simulation view belongs to Cut and to the document it opened
-    // for: leaving Cut or switching documents closes it.
+    // The simulation view belongs to Prepare and to the document it opened
+    // for: leaving Prepare or switching documents closes it.
     app.ui.cut.keep_sim_view(
         workspace == Workspace::Prepare,
         snap.as_ref().map(|s| s.doc_id),
@@ -5338,7 +5338,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             lock(&app.session).offer_cut_geometry(doc, rev, &input);
         }
         // The simulation view simulates on its own worker (see `simulate`),
-        // and so does the quiet quality check of a host job in Cut.
+        // and so does the quiet quality check of a host job in Prepare.
         let view = workspace == Workspace::Prepare && app.ui.cut.sim_view;
         let host = simulate::mode_of(snap) == Some(flatcraft_engine::simulate::SimMode::Host);
         let active = view || (workspace == Workspace::Prepare && host);
@@ -5453,14 +5453,14 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         },
     );
     if workspace != Workspace::Layout {
-        // The Trace dialog and the keep picker live in Prepare, and so
+        // The Trace dialog and the keep picker live in Layout, and so
         // does the Objects filter field: it has no keys elsewhere.
         // Typing on the canvas ends too.
         text_edit::stop_away(&mut app.ui.prepare, &mut actions);
         app.ui.trace = None;
         app.ui.prepare.keep_pick = None;
         app.ui.prepare.objects_filter_keys = false;
-        // The object inside belongs to Prepare too.
+        // The object inside belongs to Layout too.
         inside::leave(&mut app.ui.prepare);
     }
     // The clipboard keys, also with a dialog open: a text field in it
@@ -6071,7 +6071,7 @@ fn dropped_files(ctx: &egui::Context, t: &Tokens, actions: &mut Vec<Action>) {
     }
 }
 
-/// Prepare's keys, unless a text field (or another widget) has the
+/// Layout's keys, unless a text field (or another widget) has the
 /// keyboard or a menu is open (Escape closes that first): Cmd+A (Ctrl+A)
 /// selects every visible object, Cmd+I imports, Cmd+D duplicates the
 /// selection, the arrow keys nudge it (see [`canvas::nudge_keys`]), Delete

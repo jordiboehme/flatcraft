@@ -544,7 +544,7 @@ pub type Planned = (crate::job::JobInput, std::sync::Arc<crate::job::JobResult>)
 /// The window's Send to a machine that is not a simulator (File Output,
 /// USB, an export, the test machine): `job.send` of the document
 /// `doc_id`, clicked for `plotter_id`, as the person, on the machine
-/// picked in the Cut bar (`machine_id`, see [`window_click`]) or else the
+/// picked in the Prepare bar (`machine_id`, see [`window_click`]) or else the
 /// document's machine. It never waits on the runner: it returns the id
 /// of the queued job, and the window takes the reply later
 /// ([`crate::jobs::send::prepared_reply`]).
@@ -582,7 +582,7 @@ pub fn queue_window_send(
 
 /// The window's Cut selected only: a one-off send of the objects `ids` of
 /// the document `doc_id` (see [`crate::job::restrict`]), clicked for
-/// `plotter_id`, as the person, on the machine picked in the Cut bar
+/// `plotter_id`, as the person, on the machine picked in the Prepare bar
 /// (`machine_id`) or else the document's machine. Every rule of
 /// [`queue_window_send`] holds, and a simulator plotter is refused with
 /// [`SIMULATOR_WHOLE`]. It never reuses the Cut panel's plan: the job is
@@ -667,7 +667,7 @@ pub fn queue_window_send_saving(
 
 /// The click of the window's Send under the held lock: the document must
 /// still be active and on `plotter_id`. `machine_id` is the machine the
-/// person picked in the Cut bar; it counts only while it is a machine of
+/// person picked in the Prepare bar; it counts only while it is a machine of
 /// that plotter model, on that preset or another one of the model, or a
 /// File Output machine for a document on a shipped File Output preset
 /// ([`crate::machines::plans_with_machine`]); else the document's machine

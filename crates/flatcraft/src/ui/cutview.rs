@@ -1,4 +1,4 @@
-//! What the Prepare canvas draws of each object: the document's cut
+//! What the Layout canvas draws of each object: the document's cut
 //! geometry (`Session::current_cut_geometry`), so merged and visible
 //! outlines, outlined strokes and dropped slivers look as they will be
 //! cut.

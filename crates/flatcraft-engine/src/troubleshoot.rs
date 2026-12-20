@@ -265,16 +265,16 @@ pub struct Checklist {
 pub const MIXED_MIRROR_PLAIN: &str = "Some objects are mirrored and some are not. Turn the mirrored ones back with Mirror horizontally.";
 /// Why the mirror fix waits while the flipped design would land on a
 /// test pattern: a test pattern never flips, and it may be cut already.
-pub const PATTERN_IN_THE_WAY: &str = "The flipped design would land on the test pattern, where the material may be cut already. Move the test pattern out of the design's way in Prepare first.";
+pub const PATTERN_IN_THE_WAY: &str = "The flipped design would land on the test pattern, where the material may be cut already. Move the test pattern out of the design's way in Layout first.";
 
 /// Why the mirror fix waits while the flipped design would land on a
 /// test pattern that was cut on its own already: moving the pattern on
 /// screen does not move the spot that was cut.
-pub const CUT_TEST_IN_THE_WAY: &str = "The flipped design would land where the test was cut already. Move the design in Prepare so it misses that spot, or use a fresh sheet.";
+pub const CUT_TEST_IN_THE_WAY: &str = "The flipped design would land where the test was cut already. Move the design in Layout so it misses that spot, or use a fresh sheet.";
 
 /// Why the mirror fix waits while part of the layout is off the mat.
 pub const OFF_MAT_MIRROR: &str =
-    "Part of the design is outside the cutting area. Move it onto the mat in Prepare first.";
+    "Part of the design is outside the cutting area. Move it onto the mat in Layout first.";
 
 /// The lead line of every checklist.
 pub const LEAD: &str = "Work from the top: the first things are the most likely. Change one thing at a time, then cut a test.";
@@ -795,7 +795,7 @@ fn cut_order(input: &JobInput) -> Item {
         Check::CutOrder,
         "Cut order",
         message,
-        "The strategy decides the order of the cuts. The Cut workspace shows the order with numbers on every line.",
+        "The strategy decides the order of the cuts. The Prepare workspace shows the order with numbers on every line.",
     );
     let label = "Cut outlines last";
     if strategy == CutStrategy::OutlinesLast {
@@ -861,12 +861,12 @@ fn mirror(input: &JobInput) -> Item {
         Check::Mirror,
         "Mirror",
         String::new(),
-        "Mirror flips a design left and right. Material cut from the back, like iron-on vinyl, lies face down on the mat, so its cut must be mirrored to read right once it is ironed on. FlatCraft mirrors it when it cuts, and the Prepare canvas stays the right way round: the Cut bar's Mirror group says how.",
+        "Mirror flips a design left and right. Material cut from the back, like iron-on vinyl, lies face down on the mat, so its cut must be mirrored to read right once it is ironed on. FlatCraft mirrors it when it cuts, and the Layout canvas stays the right way round: the Prepare bar's Mirror group says how.",
     );
     let set_mirror = |label: &str, mirror: Mirror, what: &str| Fix {
         label: label.into(),
         description: format!(
-            "Cuts {what} mirrored ({}). Only the cut is flipped: the design in Prepare stays the right way round. Undo takes it back.",
+            "Cuts {what} mirrored ({}). Only the cut is flipped: the design in Layout stays the right way round. Undo takes it back.",
             if mirror == Mirror::EachGroup {
                 "each group in place"
             } else {
@@ -887,7 +887,7 @@ fn mirror(input: &JobInput) -> Item {
     if facts.asks() {
         it.likely = true;
         it.message = format!(
-            "{back_name} {back_is} cut from the back, and FlatCraft does not know yet how to mirror {}. Pick Whole layout in the Cut bar's Mirror group, or Each group in place for designs on separate scraps.",
+            "{back_name} {back_is} cut from the back, and FlatCraft does not know yet how to mirror {}. Pick Whole layout in the Prepare bar's Mirror group, or Each group in place for designs on separate scraps.",
             if back_several { "them" } else { "it" }
         );
         it.object_ids = ids(&|o| facts.back.contains(&o.step));
@@ -942,7 +942,7 @@ fn mirror(input: &JobInput) -> Item {
         let k = plain_back.len();
         it.likely = true;
         it.message = format!(
-            "{back_name} {back_is} cut from the back, but Mirror is Off, so {} {} backwards when you iron {} on. Pick Whole layout in the Cut bar's Mirror group.",
+            "{back_name} {back_is} cut from the back, but Mirror is Off, so {} {} backwards when you iron {} on. Pick Whole layout in the Prepare bar's Mirror group.",
             if k == n && n == 1 {
                 "the object".to_string()
             } else {
@@ -963,9 +963,9 @@ fn mirror(input: &JobInput) -> Item {
         it.message = if !flipped.is_empty() && hot {
             format!("The cut is mirrored ({how}), as material cut from the back needs.")
         } else if !flipped.is_empty() {
-            format!("The cut is mirrored ({how}), as you chose in the Cut bar's Mirror group.")
+            format!("The cut is mirrored ({how}), as you chose in the Prepare bar's Mirror group.")
         } else if hot {
-            "Every object is mirrored by hand and Mirror is Off, so the cut reads right once ironed on. Easier next time: leave the design as it is and pick Whole layout in the Cut bar's Mirror group.".into()
+            "Every object is mirrored by hand and Mirror is Off, so the cut reads right once ironed on. Easier next time: leave the design as it is and pick Whole layout in the Prepare bar's Mirror group.".into()
         } else {
             "Nothing is mirrored. Only material cut from the back, like iron-on vinyl, is cut mirrored.".into()
         };
@@ -1116,7 +1116,7 @@ fn patterns_in_the_way(input: &JobInput, design: &[&JobObject]) -> Vec<u64> {
 fn scale(input: &JobInput) -> Item {
     let p = &input.plotter;
     let mut message = format!(
-        "Check the size of your design in Prepare, on the Layout tab. Some apps save SVG files at 72 or 96 dots per inch, so a design can come in at another size. Then cut the peel test and measure it: each of its two squares is {} wide.",
+        "Check the size of your design in Layout, on the Layout tab. Some apps save SVG files at 72 or 96 dots per inch, so a design can come in at another size. Then cut the peel test and measure it: each of its two squares is {} wide.",
         report::mm(PEEL_SQUARE_MM)
     );
     if (p.scale_x - 1.0).abs() > 1e-9 || (p.scale_y - 1.0).abs() > 1e-9 {
@@ -1214,4 +1214,4 @@ fn test_cut(input: &JobInput) -> Option<Item> {
 
 /// The card of the "Last good cut" item: where it comes from, and where
 /// a cut is rated.
-pub const LAST_GOOD_CARD: &str = "From the cut log on this computer: the newest cut with this material that you rated as good. Rate a cut with Rate this cut on the Cut screen, under Cut values in Prepare or in All jobs.";
+pub const LAST_GOOD_CARD: &str = "From the cut log on this computer: the newest cut with this material that you rated as good. Rate a cut with Rate this cut in Prepare, under Cut values in Layout or in All jobs.";

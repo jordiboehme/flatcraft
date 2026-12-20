@@ -294,7 +294,7 @@ pub fn backing_text(backing: bool) -> &'static str {
 }
 
 /// The sentence on mirroring material cut from the back.
-pub const MIRROR_TEXT: &str = "This material is cut from the back, so the cut is mirrored (flipped left to right) and reads right once it is ironed on. The Cut workspace asks how to mirror it.";
+pub const MIRROR_TEXT: &str = "This material is cut from the back, so the cut is mirrored (flipped left to right) and reads right once it is ironed on. The Prepare workspace asks how to mirror it.";
 
 /// The hint for a material never cut.
 pub const NEVER_CUT_TEXT: &str = "You have not cut it on this computer yet: start with a test cut.";
@@ -761,7 +761,7 @@ pub fn test_cut_due(ctx: &egui::Context, snap: &Snapshot) -> bool {
 }
 
 /// The line the Job card's Material row adds to its card while a test cut
-/// is due: the card itself is in the Cut panel only, so Prepare stays calm.
+/// is due: the card itself is in the Cut panel only, so Layout stays calm.
 pub fn test_cut_note(name: &str) -> String {
     format!(
         "First time on {name}? The Cut panel offers a test cut, so you can check the values before the design."

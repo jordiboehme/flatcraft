@@ -546,12 +546,12 @@ fn empty_ids_send_the_selection() {
 
     run(&mut s, "object.select", json!({ "ids": [] }));
     let nothing = CommandError::Refused(
-        "Select what to cut in Prepare first. Cut selected only sends just that.".into(),
+        "Select what to cut in Layout first. Cut selected only sends just that.".into(),
     );
     assert_eq!(send(&mut s, json!({ "ids": [] })).unwrap_err(), nothing);
     assert_eq!(
         flatcraft_engine::commands::job::NOTHING_SELECTED,
-        "Select what to cut in Prepare first. Cut selected only sends just that."
+        "Select what to cut in Layout first. Cut selected only sends just that."
     );
     // Off the lock, as agents run it.
     let session = Mutex::new(s);

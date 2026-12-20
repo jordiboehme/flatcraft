@@ -25,7 +25,7 @@ pub mod brand {
     pub const PAPER_BRIGHT: Color32 = Color32::from_rgb(0xFB, 0xF8, 0xF1);
     /// Neon magenta: the cut, the main button, "Craft" in the wordmark.
     pub const CUT: Color32 = Color32::from_rgb(0xFF, 0x3D, 0x8B);
-    /// Teal: Prepare.
+    /// Teal: Layout.
     pub const PREPARE: Color32 = Color32::from_rgb(0x2B, 0xB3, 0xA3);
 }
 
@@ -48,10 +48,10 @@ pub struct Tokens {
     pub field_border: Color32,
     pub text: Color32,
     pub text_dim: Color32,
-    /// Teal, the colour of the Prepare workspace. Fills, bars and icons;
+    /// Teal, the colour of the Layout workspace. Fills, bars and icons;
     /// text in teal is `layout_ink`.
     pub accent_layout: Color32,
-    /// Neon magenta, the colour of the Cut workspace and of the main
+    /// Neon magenta, the colour of the Prepare workspace and of the main
     /// button. Fills, bars and icons, used with restraint; text in magenta
     /// is `cut_ink`, text on a magenta fill is `on_cut`. Never a status
     /// colour.
@@ -64,8 +64,8 @@ pub struct Tokens {
     /// white.
     pub on_cut: Color32,
     pub danger: Color32,
-    /// Weed paths (the weed box and weed lines) in the Cut workspace. A
-    /// blue, not the Prepare teal; see `colour::weed_colour` for the mat.
+    /// Weed paths (the weed box and weed lines) in the Prepare workspace. A
+    /// blue, not the Layout teal; see `colour::weed_colour` for the mat.
     pub weed_path: Color32,
     /// Kept material on the canvas (the kept and waste overlay): solid
     /// paper.
@@ -342,8 +342,8 @@ fn install(ctx: &egui::Context, t: &Tokens) -> egui::Theme {
     theme
 }
 
-/// The Cut workspace's active states: a selected toggle, a picked list
-/// entry and a focused field take the cut magenta, not the Prepare teal.
+/// The Prepare workspace's active states: a selected toggle, a picked list
+/// entry and a focused field take the cut magenta, not the Layout teal.
 pub fn cut_selection(visuals: &mut Visuals) {
     let t = Tokens::of(visuals);
     visuals.selection.bg_fill = t.accent_cut.gamma_multiply(0.30);
@@ -449,7 +449,7 @@ mod tests {
 
     /// Weed paths read at 3:1 or better on the paper mat, a dark vinyl
     /// mat and the canvas of their theme, in the colour the canvas picks
-    /// (`weed_colour`), and they are blue: neither the Prepare teal nor
+    /// (`weed_colour`), and they are blue: neither the Layout teal nor
     /// the cut magenta.
     #[test]
     fn weed_paths_read_on_the_mats_and_the_canvas() {
@@ -495,7 +495,7 @@ mod tests {
                 h * 60.0
             };
             let apart = (hue(t.weed_path) - hue(t.accent_layout)).abs();
-            assert!(apart >= 30.0, "only {apart} degrees from the Prepare teal");
+            assert!(apart >= 30.0, "only {apart} degrees from the Layout teal");
         }
     }
 

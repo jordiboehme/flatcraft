@@ -1,5 +1,5 @@
-//! The Cut timeline: a slider over the toolpath index and a Play button.
-//! Only the toolpaths up to the index are drawn. Prepare folds it away.
+//! The Prepare timeline: a slider over the toolpath index and a Play
+//! button. Only the toolpaths up to the index are drawn. Layout has none.
 //!
 //! In Simulate the timeline runs over the simulation instead: a slider
 //! over the head's travel in mm ([`SimClock`]). At 1x it plays the job in
@@ -80,7 +80,7 @@ pub const SIMULATE_CARD: &str = "Opens the knife simulator: it plays the job wit
 /// Why Simulate (and View > Simulation) is dimmed on an empty document.
 pub const NOTHING_TO_SIMULATE: &str = "The document is empty, so there is nothing to simulate. Import a design or open a sample first.";
 
-/// The timeline row at the bottom of the Cut workspace, with Simulate on
+/// The timeline row at the bottom of the Prepare workspace, with Simulate on
 /// its right (dimmed with its reason on an `empty` document). Returns true
 /// when Simulate was clicked.
 pub fn show(ui: &mut Ui, tl: &mut Timeline, empty: bool, t: &Tokens) -> bool {

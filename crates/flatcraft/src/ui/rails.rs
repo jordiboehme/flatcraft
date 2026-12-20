@@ -1,5 +1,5 @@
-//! Collapsible side panels. Every side panel (the Prepare Objects panel,
-//! the Prepare Cut and Job panel, the Cut workspace's stage panel and the
+//! Collapsible side panels. Every side panel (the Layout Objects panel,
+//! the Layout Cut and Job panel, the Prepare workspace's stage panel and the
 //! Machines panel) has a chevron in its header that collapses it into a
 //! [`RAIL_W`] wide rail. The rail is one button: a click anywhere on it
 //! opens the panel again.
@@ -31,7 +31,7 @@ use super::theme::Tokens;
 
 /// The width of a rail, in points.
 pub const RAIL_W: f32 = 28.0;
-/// The right panels collapse on their own below this window width. In Cut
+/// The right panels collapse on their own below this window width. In Prepare
 /// a compact Send stays on the canvas then (`cut::compact_send`).
 pub const RIGHT_BELOW: f32 = 1100.0;
 /// The Objects panel collapses on its own below this window width: before
@@ -44,11 +44,11 @@ pub const MACHINES_BELOW: f32 = 1600.0;
 /// Which side panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidePanel {
-    /// Prepare, left.
+    /// Layout, left.
     Objects,
-    /// Prepare, right: Cut and Job.
+    /// Layout, right: Cut and Job.
     Settings,
-    /// Cut, right: the Cut panel (hints, details and Send).
+    /// Prepare, right: the Cut panel (hints, details and Send).
     Cut,
     /// What each machine is doing, left of the right panel.
     Machines,
@@ -89,7 +89,7 @@ pub struct Panels {
     saved: [PanelUser; 4],
     /// The window width of this frame, in points.
     pub window_w: f32,
-    /// A tool card is open (Prepare). It sits on top of the inspector, so
+    /// A tool card is open (Layout). It sits on top of the inspector, so
     /// the Cut and Job panel shows while it is open, whatever the width
     /// and the person's choice. Never stored: the choice stays as it was.
     pub card_open: bool,
@@ -240,7 +240,7 @@ impl Dot {
     }
 }
 
-/// The one rule for the state dot, used by the Prepare and the Cut rails.
+/// The one rule for the state dot, used by the Layout and the Prepare rails.
 ///
 /// Grey: no visible object is set to be cut ("Nothing to cut"). Amber: a
 /// real problem of the job: no plotter or material, a plotter or mat
@@ -251,8 +251,8 @@ impl Dot {
 /// quality check of the current state found spots worth a look. Green:
 /// otherwise.
 ///
-/// The job is not built for the dot. Prepare reads what its snapshot
-/// already knows; the Cut workspace passes its plan (`cut`), which is the
+/// The job is not built for the dot. Layout reads what its snapshot
+/// already knows; the Prepare workspace passes its plan (`cut`), which is the
 /// job builder's own answer (`JobResult::problem_warnings`,
 /// `BuildFailure::nothing_to_cut`) and also sees problems the snapshot
 /// cannot, such as a filled path too thin to cut.
@@ -408,7 +408,7 @@ pub fn settings_summary(snap: &Snapshot, dot: Dot) -> Summary {
     }
 }
 
-/// The Cut workspace rail: where the job goes ("Send to File Output"),
+/// The Prepare workspace rail: where the job goes ("Send to File Output"),
 /// and the job's state dot.
 pub fn cut_summary(send: &str, dot: Dot) -> Summary {
     Summary {

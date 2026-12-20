@@ -1564,7 +1564,7 @@ pub fn build(session: &Session) -> Result<JobResult, CommandError> {
 impl JobResult {
     /// How many toolpaths are really cut: the plan's toolpaths without the
     /// ones the emitter left out (too small for one plotter step). The
-    /// "Paths" count of `job.preview`, the send reply and the Cut stage.
+    /// "Paths" count of `job.preview`, the send reply and the Prepare stage.
     pub fn toolpaths_cut(&self) -> usize {
         self.cut_toolpaths().count()
     }
@@ -2238,7 +2238,7 @@ pub(crate) fn agent_folder(dir: &Path, config_dir: &Path) -> Result<PathBuf, Str
 }
 
 /// The summary of a built job, for the start check, the cut log and the
-/// Cut workspace.
+/// Prepare workspace.
 pub fn summary(result: &JobResult) -> JobSummary {
     JobSummary {
         toolpaths: result.toolpaths_cut(),

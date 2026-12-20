@@ -2117,17 +2117,17 @@ fn draw_roll(
 /// Where [`draw_objects`] draws.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ObjectLayer<'a> {
-    /// Prepare: the objects as they will be cut, in the cut colour, from
+    /// Layout: the objects as they will be cut, in the cut colour, from
     /// the cut geometry shown (see `cutview::Look`); their own shapes while
     /// there is none.
     Prepare(Option<&'a super::cutview::Shown>),
-    /// Cut: the objects as drawn, under the toolpaths; skipped ones are
+    /// Prepare: the objects as drawn, under the toolpaths; skipped ones are
     /// left out.
     UnderToolpaths,
 }
 
 /// Draws the visible objects, each placed by its centre and an optional
-/// extra affine (a drag preview). `alpha` fades them (the Cut workspace
+/// extra affine (a drag preview). `alpha` fades them (the Prepare workspace
 /// draws toolpaths on top). An object that is skipped (not cut) is drawn
 /// dimmed with a dashed outline in its own colour (contrast rule), or not
 /// at all under the toolpaths. `hidden` is left out (a test pattern being
@@ -2138,7 +2138,7 @@ pub(crate) enum ObjectLayer<'a> {
 /// [`inside::shape_drag_preview`]). Returns what was drawn.
 ///
 /// What is cut is drawn in its step's colour ([`step_rgb`]); the active
-/// step is drawn last, on top. On the Prepare canvas the other steps are
+/// step is drawn last, on top. On the Layout canvas the other steps are
 /// dimmed to `Tokens::other_step_alpha` unless "All steps" is on, and a
 /// hidden step is left out; under the toolpaths every step is drawn, since
 /// a hidden step is still cut.
@@ -2172,7 +2172,7 @@ pub(crate) fn draw_objects(
         ..Default::default()
     };
     let looks = cut.map(|c| c.looks(&snap.objects, |id| extra(id).is_some()));
-    // A bridge cuts nothing of its own: the Prepare canvas draws its band
+    // A bridge cuts nothing of its own: the Layout canvas draws its band
     // (`bridge_tool::draw_bridges`), the cut view the bridged cuts.
     for o in in_step_order(snap)
         .filter(|o| o.visible && (cut_preview || !o.step_hidden))
@@ -2395,7 +2395,7 @@ pub(crate) fn step_rgb(t: &Tokens, colour: u8, mat_rgb: [u8; 3]) -> Color32 {
     }
 }
 
-/// How strong object `o` is drawn on the Prepare canvas: in full in the
+/// How strong object `o` is drawn on the Layout canvas: in full in the
 /// active step, with one step, or with "All steps" on; else at
 /// `Tokens::other_step_alpha`.
 pub(crate) fn step_alpha(snap: &Snapshot, t: &Tokens, o: &ObjView) -> f32 {
@@ -2486,7 +2486,7 @@ pub(crate) fn number_fade(snap: &Snapshot, o: &super::prepare::ObjView) -> f32 {
 /// numbers are never cut: they are only painted, in the dim text colour
 /// (faded with the pattern, [`number_fade`]), about `patterns::NUMBER_MM` high at any zoom (part of the drawing, like
 /// the mat), so nothing picks them and no job or simulation holds them.
-/// `only_cut` leaves out patterns that are not cut (the Cut view draws
+/// `only_cut` leaves out patterns that are not cut (the Prepare view draws
 /// only what is cut). `hidden` is a pattern being sized: its numbers
 /// follow its live page in `draw_pattern_drag`. `extra` moves an object
 /// being dragged, as in [`draw_objects`].
@@ -3536,8 +3536,8 @@ fn scroll(
     }
 }
 
-/// Pan and zoom only, for a canvas that edits nothing (Cut): scrolling as
-/// in Prepare, and any drag pans.
+/// Pan and zoom only, for a canvas that edits nothing (Prepare): scrolling as
+/// in Layout, and any drag pans.
 pub(crate) fn navigate(ui: &Ui, resp: &egui::Response, view: &mut CanvasView) {
     let (wheels, zoom, hover) = ui.input(|i| {
         (

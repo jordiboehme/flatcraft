@@ -1313,7 +1313,7 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
                 them.2
             ),
             hint: format!(
-                "To cut around the stroke instead, set Strokes to Outline in the Cut panel. A band thinner than {} may tear; the report then says so.",
+                "To cut around the stroke instead, set Strokes to Outline in the Cut section in Layout. A band thinner than {} may tear; the report then says so.",
                 mm(limits.min_feature_mm)
             ),
             // No fix: Outline makes a band under the minimum feature

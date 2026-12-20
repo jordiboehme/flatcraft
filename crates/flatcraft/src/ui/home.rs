@@ -28,7 +28,7 @@ pub const SUBTITLE: &str = "Create a project, open a recent one, or try a sample
 /// What a New card starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Start {
-    /// An empty project on the default mat and plotter, in Prepare.
+    /// An empty project on the default mat and plotter, in Layout.
     Empty,
     /// Pick an SVG, a PDF or an image, then import it into a new project.
     Import,
@@ -66,8 +66,8 @@ pub const NEW_CARDS: [NewCard; 4] = [
         start: Start::Empty,
         icon: Icon::NewFile,
         title: "New project",
-        line: || "Your mat and plotter \u{b7} opens in Prepare".into(),
-        hint: "Starts an empty project on your default mat, plotter and material, and opens Prepare.",
+        line: || "Your mat and plotter \u{b7} opens in Layout".into(),
+        hint: "Starts an empty project on your default mat, plotter and material, and opens Layout.",
     },
     NewCard {
         start: Start::Import,
@@ -88,7 +88,7 @@ pub const NEW_CARDS: [NewCard; 4] = [
         icon: Icon::TestPatterns,
         title: "Test patterns",
         line: || "Check force, blade and size".into(),
-        hint: "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Cut panel says how to read each test. Trust, but verify.",
+        hint: "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Cut panel in Prepare says how to read each test. Trust, but verify.",
     },
 ];
 
@@ -1272,7 +1272,7 @@ pub const SAMPLES: [Sample; 7] = [
         id: "stencil",
         title: "Stencil",
         sentence: "The letters CUT fall out of a sheet you paint through.",
-        hint: "Opens a copy of a stencil: the letters C, U and T cut out of the sheet on the mat. Its Keep mode is Stencil: you keep the sheet with the holes, and the letters fall out as waste. So the blade starts its cuts inside the letters and never nicks your stencil. The Cut workspace shows the kept sheet as plain paper and the waste hatched; in Prepare, turn on Show kept and waste in View. The letters have no closed inner parts, so nothing falls out that you need.",
+        hint: "Opens a copy of a stencil: the letters C, U and T cut out of the sheet on the mat. Its Keep mode is Stencil: you keep the sheet with the holes, and the letters fall out as waste. So the blade starts its cuts inside the letters and never nicks your stencil. The Prepare workspace shows the kept sheet as plain paper and the waste hatched; in Layout, turn on Show kept and waste in View. The letters have no closed inner parts, so nothing falls out that you need.",
         bytes: sample_bytes!("stencil"),
     },
     Sample {
@@ -1286,14 +1286,14 @@ pub const SAMPLES: [Sample; 7] = [
         id: "window-star",
         title: "Window star",
         sentence: "Paper cut work with 25 inner shapes, cut from the inside out.",
-        hint: "Opens a copy of an eight-point window star with 25 inner shapes. FlatCraft cuts every inner shape before the outline around it. See the order in the Cut workspace: the numbers on the mat.",
+        hint: "Opens a copy of an eight-point window star with 25 inner shapes. FlatCraft cuts every inner shape before the outline around it. See the order in the Prepare workspace: the numbers on the mat.",
         bytes: sample_bytes!("window-star"),
     },
     Sample {
         id: "maker-quotes",
         title: "Maker quotes",
         sentence: "Maker wisdom to stick on your toolbox, laptop or shirt. For iron-on, FlatCraft mirrors the cut for you.",
-        hint: "Opens a copy of seven vinyl stickers with maker quotes: solid letters inside a frame. Every line and gap is at least 1 mm wide and the background inside each frame comes out in one piece, so it is easy to weed (to peel away the vinyl you don't want). Each name is its own object: use Skip cutting on it to cut only the quote. For a shirt, pick heat transfer vinyl and choose Whole layout under Mirror in Cut. Leave the design on the canvas as it is: only the cut is flipped.",
+        hint: "Opens a copy of seven vinyl stickers with maker quotes: solid letters inside a frame. Every line and gap is at least 1 mm wide and the background inside each frame comes out in one piece, so it is easy to weed (to peel away the vinyl you don't want). Each name is its own object: use Skip cutting on it to cut only the quote. For a shirt, pick heat transfer vinyl and choose Whole layout under Mirror in Prepare. Leave the design on the canvas as it is: only the cut is flipped.",
         bytes: sample_bytes!("maker-quotes"),
     },
 ];

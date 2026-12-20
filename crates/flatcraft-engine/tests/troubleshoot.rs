@@ -1153,7 +1153,7 @@ fn one_mirrored_object_reads_well() {
     let c = list(&mut s, Symptom::WrongPlaceOrSize);
     assert_eq!(
         item(&c, Check::Mirror).message,
-        "Every object is mirrored by hand and Mirror is Off, so the cut reads right once ironed on. Easier next time: leave the design as it is and pick Whole layout in the Cut bar's Mirror group."
+        "Every object is mirrored by hand and Mirror is Off, so the cut reads right once ironed on. Easier next time: leave the design as it is and pick Whole layout in the Prepare bar's Mirror group."
     );
     run(&mut s, "job.set_mirror", json!({ "mirror": "layout" }));
     let c = list(&mut s, Symptom::WrongPlaceOrSize);

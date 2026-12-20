@@ -20,7 +20,7 @@ pub const SELECT_THEM: &str = "Select them";
 /// [`SELECT_THEM`] for one object.
 pub const SELECT_IT: &str = "Select it";
 /// The card of [`SELECT_THEM`] and [`SELECT_IT`].
-pub const SELECT_CARD: &str = "Selects these objects in Prepare and centres the view on them.";
+pub const SELECT_CARD: &str = "Selects these objects in Layout and centres the view on them.";
 
 /// The button that opens one card per object outside the cutting area.
 pub const SHOW_EACH: &str = "Show each";

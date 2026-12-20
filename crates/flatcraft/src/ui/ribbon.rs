@@ -1,4 +1,4 @@
-//! The Prepare ribbon: the Layout and View tabs with their groups
+//! The Layout ribbon: the Layout and View tabs with their groups
 //! (see [`groups`] and the table in [`tools`]), and the "Search commands"
 //! box on the right.
 

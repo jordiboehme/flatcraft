@@ -422,7 +422,7 @@ impl FlatCraftApp {
     }
 
     /// "Make it again" of the recipe `e`: its file's tab becomes the
-    /// active one, in Prepare as after an open, and the settings go on it
+    /// active one, in Layout as after an open, and the settings go on it
     /// at once; a file that is not open opens first (off the session
     /// lock), and the settings follow ([`super::long::Then::MakeAgain`],
     /// [`Self::made_again_opened`]).
@@ -473,7 +473,7 @@ impl FlatCraftApp {
                         return;
                     }
                 }
-                // Where an open lands, also from Cut.
+                // Where an open lands, also from Prepare.
                 self.ui.workspace = super::Workspace::Layout;
                 self.make_again_here(&e);
             }

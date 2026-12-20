@@ -398,7 +398,7 @@ fn tile(ui: &mut Ui, def: &GroupDef) -> Response {
 }
 
 /// A tile with the id `id`, `icon` and `title`, `height` tall and
-/// [`tile_width`] wide: the ribbon's group tiles and the Cut bar's.
+/// [`tile_width`] wide: the ribbon's group tiles and the Prepare bar's.
 pub fn tile_of(ui: &mut Ui, id: Id, icon: Icon, title: &str, height: f32) -> Response {
     const ICON: f32 = metrics::ICON_BIG;
     let width = tile_width(ui, title);
@@ -454,7 +454,7 @@ fn group_button(ui: &mut Ui, def: &GroupDef, width: f32) -> Response {
 
 /// A group's footer button with the id `id`: `title` and a chevron,
 /// `width` wide (at least as wide as its text). The ribbon's group
-/// buttons and the Cut bar's footers.
+/// buttons and the Prepare bar's footers.
 pub fn footer_button(ui: &mut Ui, id: Id, title: &str, width: f32) -> Response {
     let font = egui::TextStyle::Small.resolve(ui.style());
     let galley = ui

@@ -1,5 +1,5 @@
-//! The import report card in Prepare and the "why nothing cuts" card in
-//! Cut. Both show the engine's issues (`flatcraft_engine::report`): the
+//! The import report card in Layout and the "why nothing cuts" card in
+//! Prepare. Both show the engine's issues (`flatcraft_engine::report`): the
 //! message, and a button per fix that runs exactly the fix's registry
 //! command with its arguments, the same that agents get over MCP.
 
@@ -503,7 +503,7 @@ fn issue_rows(
     (clicked, rows)
 }
 
-/// The import report card at the top right of the Prepare canvas. Returns
+/// The import report card at the top right of the Layout canvas. Returns
 /// false when it was dismissed, and the rect it took (notices go below).
 pub fn import_card(
     ui: &mut Ui,
@@ -616,7 +616,7 @@ pub fn import_card(
     (keep, shown.response.rect)
 }
 
-/// The title of the Cut workspace's card for these issues.
+/// The title of the Prepare workspace's card for these issues.
 pub fn nothing_title(nothing_to_cut: bool) -> &'static str {
     if nothing_to_cut {
         "Nothing to cut"
@@ -625,7 +625,7 @@ pub fn nothing_title(nothing_to_cut: bool) -> &'static str {
     }
 }
 
-/// Why the job cannot be cut, in the Cut workspace's stage panel: every
+/// Why the job cannot be cut, in the Prepare workspace's stage panel: every
 /// reason with its fixes.
 pub fn reasons_box(
     ui: &mut Ui,

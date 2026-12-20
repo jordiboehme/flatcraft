@@ -124,7 +124,7 @@ pub fn menu(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
 /// The name of the Settings item: the shortcut row and the macOS menu use it.
 pub const SETTINGS_LABEL: &str = "Settings...";
 
-/// What a Cut key does: [`SHORTCUTS`] names the key, and
+/// What a key of Prepare (`CutKey`) does: [`SHORTCUTS`] names the key, and
 /// `CutState::keys` asks the table for it ([`cut_pressed`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CutKey {
@@ -132,7 +132,7 @@ pub enum CutKey {
     BackToJob,
 }
 
-/// What a Prepare key does. [`SHORTCUTS`] names the key, the handlers in
+/// What a key of Layout (`PrepareKey`) does. [`SHORTCUTS`] names the key, the handlers in
 /// `prepare_keys`, `canvas::nudge_keys` and `canvas::pointer` ask the table
 /// for it, so the Shortcuts page and the handlers cannot drift apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -412,11 +412,11 @@ pub struct Shortcut {
     pub trigger: Trigger,
     pub what: &'static str,
     /// The action it runs, for the document it is pressed in. `None` for
-    /// the Prepare keys, which [`super::prepare_keys`] handles.
+    /// the Layout keys, which [`super::prepare_keys`] handles.
     pub run: Option<fn(u64) -> Action>,
-    /// What a Prepare key does, `None` for the global keys.
+    /// What a Layout key does, `None` for the global keys.
     pub prepare: Option<PrepareKey>,
-    /// What a Cut key does ([`super::cut::CutState::keys`] handles it).
+    /// What a Prepare key does ([`super::cut::CutState::keys`] handles it).
     pub cut: Option<CutKey>,
     /// On macOS the menu bar owns this key, not the key handler.
     pub menu_on_macos: bool,
@@ -548,7 +548,7 @@ const fn prepare(
     }
 }
 
-/// A key of the Cut workspace.
+/// A key of the Prepare workspace.
 const fn cut(key: Key, what: &'static str, action: CutKey) -> Shortcut {
     Shortcut {
         modifiers: Modifiers::NONE,
@@ -1021,12 +1021,12 @@ pub const SHORTCUTS: [Shortcut; 77] = [
     ),
     cut(
         Key::Escape,
-        "In Cut: back to the job from the simulation",
+        "In Prepare: back to the job from the simulation",
         CutKey::BackToJob,
     ),
 ];
 
-/// Takes a press of the Cut key `action` from this frame's input; true
+/// Takes a press of the Prepare key `action` from this frame's input; true
 /// when it was pressed.
 pub fn cut_pressed(ctx: &egui::Context, action: CutKey) -> bool {
     ctx.input_mut(|i| {
@@ -1038,7 +1038,7 @@ pub fn cut_pressed(ctx: &egui::Context, action: CutKey) -> bool {
     })
 }
 
-/// The rows of [`SHORTCUTS`] for a Prepare key.
+/// The rows of [`SHORTCUTS`] for a Layout key.
 pub(crate) fn rows(action: PrepareKey) -> impl Iterator<Item = &'static Shortcut> {
     SHORTCUTS.iter().filter(move |s| s.prepare == Some(action))
 }
@@ -1059,7 +1059,7 @@ pub fn held(now: Modifiers, action: PrepareKey) -> bool {
     })
 }
 
-/// Consumes the keys of a Prepare key from this frame's input. True if one
+/// Consumes the keys of a Layout key from this frame's input. True if one
 /// of them was pressed. The modifiers must match exactly: Cmd+Shift+D is
 /// not Cmd+D.
 pub fn pressed(ctx: &egui::Context, action: PrepareKey) -> bool {
@@ -1103,7 +1103,7 @@ pub fn is_nudge_key(key: Key) -> bool {
     rows(PrepareKey::Nudge).any(|s| s.key() == Some(key))
 }
 
-/// The key hint of a Prepare key for menus ("Cmd+D"), from the table.
+/// The key hint of a Layout key for menus ("Cmd+D"), from the table.
 pub fn hint(action: PrepareKey) -> String {
     // On a Mac the key that deletes is labelled Backspace (the delete key).
     let mac_delete = cfg!(target_os = "macos") && action == PrepareKey::Delete;

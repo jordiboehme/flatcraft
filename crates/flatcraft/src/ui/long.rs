@@ -88,13 +88,13 @@ impl Work {
 pub enum Then {
     /// `after_command` while `doc_id` is still active.
     Command { doc_id: Option<u64> },
-    /// The same, then Prepare (a drop of files).
+    /// The same, then Layout (a drop of files).
     ImportToPrepare,
     /// The "Exported" toast for `path`.
     Export(PathBuf),
     /// The "Debug report saved" toast for `path`.
     DebugReport(PathBuf),
-    /// Recent list, thumbnail, warnings and Prepare; `replaces` is a
+    /// Recent list, thumbnail, warnings and Layout; `replaces` is a
     /// recent entry the file was located for.
     Open {
         path: PathBuf,
@@ -106,9 +106,9 @@ pub enum Then {
         path: PathBuf,
         entry: Box<flatcraft_engine::cutlog::CutEntry>,
     },
-    /// The warnings and Prepare.
+    /// The warnings and Layout.
     Sample,
-    /// The warnings, Prepare, the "Recovered" toast and a fresh Recovered
+    /// The warnings, Layout, the "Recovered" toast and a fresh Recovered
     /// list on Home.
     Recovered,
 }

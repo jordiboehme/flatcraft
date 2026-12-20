@@ -1068,7 +1068,7 @@ pub const TOOLS: [Tool; 68] = [
             Icon::Layers,
             G::Show,
             Big,
-            "Shows what you keep after cutting as plain paper and the waste, the part you throw away, with a light hatch. Each object's Keep setting decides it: a sticker keeps its shape, a stencil keeps the sheet. The Cut workspace shows it too, with its own switch on the Cut bar. It needs a job that can be planned.",
+            "Shows what you keep after cutting as plain paper and the waste, the part you throw away, with a light hatch. Each object's Keep setting decides it: a sticker keeps its shape, a stencil keeps the sheet. The Prepare workspace shows it too, with its own switch on the Prepare bar. It needs a job that can be planned.",
         ),
         "Kept & waste",
     ),
@@ -1211,7 +1211,7 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 82] = [
     (Icon::Bridge, &[], &[4]),
     // The points are the parts, the lines the bridges that join them.
     (Icon::AutoBridges, &[3, 4, 5, 6], &[0, 1, 2]),
-    // The Cut bar's Mirror choices: the bar of the ban sign, the arrows
+    // The Prepare bar's Mirror choices: the bar of the ban sign, the arrows
     // that go apart, and the line the two shapes flip across.
     (Icon::MirrorOff, &[], &[1]),
     (Icon::MirrorLayout, &[], &[4, 5, 6, 7]),
@@ -2363,7 +2363,7 @@ impl Setting {
                 "The material sits on a backing sheet, like vinyl. Small loose parts stay on it until you lift them with transfer tape. Vinyl, sticker paper and masking film sit on a backing sheet; copy paper and cardstock do not, so there the middle of a stencil's O falls out."
             }
             Setting::CutFromBack => {
-                "The material is cut from the back: it lies face down on the mat, like iron-on vinyl with its shiny carrier side down. Its cut must be mirrored (flipped left to right) so the design reads right once it is ironed on. With this on, the Cut workspace asks how to mirror the cut. It mirrors nothing by itself, and the Prepare canvas stays the right way round."
+                "The material is cut from the back: it lies face down on the mat, like iron-on vinyl with its shiny carrier side down. Its cut must be mirrored (flipped left to right) so the design reads right once it is ironed on. With this on, the Prepare workspace asks how to mirror the cut. It mirrors nothing by itself, and the Layout canvas stays the right way round."
             }
             Setting::PresetName => {
                 "The name this preset shows in the lists, so you can find it again. It does not change the cut."

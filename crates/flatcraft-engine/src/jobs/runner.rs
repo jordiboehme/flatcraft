@@ -1100,12 +1100,12 @@ impl JobRunner {
     }
 
     /// A number that changes with every change of a job, so a reader
-    /// (the window's Cut bar) knows when to read the jobs again.
+    /// (the window's Prepare bar) knows when to read the jobs again.
     pub fn revision(&self) -> u64 {
         self.revision.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// What the Cut bar shows of the machine `machine`: how many of its
+    /// What the Prepare bar shows of the machine `machine`: how many of its
     /// jobs are not finished, and the folder its newest done job wrote
     /// into. Reads the jobs in place, without copying them.
     pub fn machine_summary(&self, machine: &MachineId) -> (usize, Option<PathBuf>) {

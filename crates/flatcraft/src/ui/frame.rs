@@ -19,9 +19,9 @@ pub use super::panel::FrameCx;
 pub enum Toolbar {
     /// Home's band with the quickest ways in.
     HomeBand,
-    /// Prepare's ribbon with its tabs.
+    /// Layout's ribbon with its tabs.
     Ribbon,
-    /// The Cut bar.
+    /// The Prepare bar.
     CutBar,
 }
 
@@ -35,7 +35,7 @@ impl Toolbar {
         }
     }
 
-    /// Draws it right of the workspace tile. The ribbon and the Cut bar
+    /// Draws it right of the workspace tile. The ribbon and the Prepare bar
     /// need the document's snapshot and draw nothing without one.
     pub fn show(self, ui: &mut Ui, cx: &mut FrameCx<'_>) {
         match (self, cx.snap) {
@@ -71,9 +71,9 @@ impl Toolbar {
 pub enum MainView {
     /// Home: new, recent and recovered projects and the samples.
     Home,
-    /// Prepare's canvas (`prepare.rs`).
+    /// Layout's canvas (`prepare.rs`).
     Arrange,
-    /// Cut's canvas with the planned cut and its playback bar (`cut.rs`).
+    /// Prepare's canvas with the planned cut and its playback bar (`cut.rs`).
     Send,
 }
 

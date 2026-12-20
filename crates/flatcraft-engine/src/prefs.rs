@@ -156,8 +156,8 @@ pub struct Preferences {
     /// Arrange once uses the card's spacing. Only the window writes it (a
     /// UI memory); no registry command reads or changes it.
     pub tool_cards: std::collections::BTreeMap<String, String>,
-    /// What the person chose for the Prepare Objects panel, the Prepare
-    /// Cut and Job panel and the Cut workspace's Cut panel. Only the
+    /// What the person chose for the Layout Objects panel, the Layout
+    /// Cut and Job panel and the Prepare workspace's Cut panel. Only the
     /// window writes them (UI preferences); no registry command reads or
     /// changes them.
     pub panel_objects: PanelUser,

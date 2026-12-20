@@ -1,8 +1,8 @@
 //! The Job panel: what this cut uses. Machine and material (plotter, mat,
 //! material and the test cut hint), the cut values (speed, force and
 //! passes, with a change dot against the material), the order, and the
-//! folded Weeding, Material tips and Advanced sections. Prepare shows it
-//! when nothing is selected (or the job line asks for it). The Cut bar
+//! folded Weeding, Material tips and Advanced sections. Layout shows it
+//! when nothing is selected (or the job line asks for it). The Prepare bar
 //! shows the most used of its values and its lists the rest.
 
 use egui::{Response, RichText, Ui};
@@ -124,7 +124,7 @@ pub const SETTINGS: [(&str, &str); 16] = [
 /// The job line's summary of `snap`, with the state dot `dot`; `open`
 /// says the Job panel shows over a selection.
 pub fn summary(snap: &Snapshot, dot: Dot, open: bool) -> JobSummary {
-    // The machine by its own name, as the Machine row and the Cut bar
+    // The machine by its own name, as the Machine row and the Prepare bar
     // say. The preset's short name only when it is the start of that name
     // ("File" for "File Output"), so a short line never names the preset
     // instead of your machine ("Mum's Cricut" stays itself).
@@ -234,7 +234,7 @@ pub(crate) fn passes_word(n: u32) -> String {
 
 /// A combo box `width` wide with an entry per choice. `cards[i]` is the
 /// hover card of choice `i` (titled with its name), beside the list as in
-/// the Cut bar. Returns the combo and the picked value when it differs
+/// the Prepare bar. Returns the combo and the picked value when it differs
 /// from `current`. Its text is cut short when it does not fit, so the
 /// panel never grows.
 #[allow(clippy::too_many_arguments)]
@@ -345,7 +345,7 @@ pub fn several(snap: &Snapshot) -> bool {
     snap.steps.len() > 1
 }
 
-/// Machine and material: the machine (the Cut bar's list), mat,
+/// Machine and material: the machine (the Prepare bar's list), mat,
 /// material, the skipped preset note and the test cut hint.
 fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     let machine_name = super::super::cut_bar::machine_name(snap);
@@ -705,7 +705,7 @@ fn order(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui,
         ORDER,
         "Order",
-        "In which order the shapes are cut. The plan in the Cut workspace follows it.",
+        "In which order the shapes are cut. The plan in the Prepare workspace follows it.",
         strategy_name(current),
         false,
         |ui| {
@@ -761,7 +761,7 @@ pub const STRATEGY_HINTS: [&str; 3] = [
 
 /// The Order section's link to the strategy comparison, and its card.
 pub const COMPARE: &str = "Compare strategies";
-pub const COMPARE_CARD: &str = "Opens the simulation in the Cut workspace, where this job is simulated with each cut order side by side: the grade, the worst miss, the travel and the time. Pick one there. Nothing changes until you do.";
+pub const COMPARE_CARD: &str = "Opens the simulation in the Prepare workspace, where this job is simulated with each cut order side by side: the grade, the worst miss, the travel and the time. Pick one there. Nothing changes until you do.";
 
 /// The link to the strategy comparison, with its card.
 pub fn compare_link(ui: &mut Ui, why: Option<&str>, actions: &mut Vec<Action>) {
@@ -926,7 +926,7 @@ fn weeding(ui: &mut Ui, snap: &Snapshot, sheet_kept: bool, t: &Tokens, actions: 
 }
 
 /// The rows of the Weeding section: weed box, its margin and one box
-/// per object, weed lines and their spacing (`job.set_weeding`). The Cut
+/// per object, weed lines and their spacing (`job.set_weeding`). The Prepare
 /// bar shows the box and the lines in its Weeding group and the other
 /// three in that group's list ([`weeding_values`]).
 pub fn weeding_rows(
@@ -1124,7 +1124,7 @@ fn weed_spacing_row(ui: &mut Ui, snap: &Snapshot, pen: Option<&str>, out: &mut W
     out.add(v.map(|v| json!({ "spacing_mm": v })), reset);
 }
 
-/// The weeding values the Cut bar's Weeding list holds: box margin, one
+/// The weeding values the Prepare bar's Weeding list holds: box margin, one
 /// box per object and line spacing, each dimmed with the reason while
 /// the box or the lines are off, with the change dot and the reset arrow
 /// against FlatCraft's defaults, as in the Job panel. Every change is one
@@ -1225,7 +1225,7 @@ fn tips(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
 }
 
 /// The material's tips and the person's notes on the plotter and the
-/// material: the Material tips section, and the Cut bar's Material list.
+/// material: the Material tips section, and the Prepare bar's Material list.
 pub fn tips_body(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
     let mut any = false;
     if let Some(tips) = snap
@@ -1370,7 +1370,7 @@ pub fn advanced_summary(snap: &Snapshot) -> String {
 
 /// The rows of the Advanced section: the material's blade depth,
 /// overcut, track enhancing and corner mode, read-only, then Lower /
-/// Standard / Higher and "Save as my setting". The Cut bar's Material
+/// Standard / Higher and "Save as my setting". The Prepare bar's Material
 /// list shows them too.
 pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     let Some(m) = &snap.material else {
@@ -1649,7 +1649,7 @@ fn card_line(ui: &mut Ui, text: &str, ink: egui::Color32, title: &str, card: &st
     r
 }
 
-/// The material's lines on the Job card and in the Cut bar's Material
+/// The material's lines on the Job card and in the Prepare bar's Material
 /// list, for a cutter FlatCraft drives (an export shows none):
 ///
 /// - "Your setting: ..." while the step cuts with it, or "This job: ...

@@ -1,4 +1,4 @@
-//! Short messages at the bottom left of the canvas in Prepare and Cut
+//! Short messages at the bottom left of the canvas in Layout and Prepare
 //! (the bottom-right corner of the window elsewhere), stacked with the
 //! newest at the bottom. Over the canvas they never cover a control of
 //! the side panels, like Send or the rating of a cut. Each card has a coloured status dot, a title and an
@@ -430,7 +430,7 @@ fn open_id() -> egui::Id {
 }
 
 /// Where the notice stack stood last frame over the canvas, if it shows
-/// there: the Cut canvas moves its zoom hint above it.
+/// there: the Prepare canvas moves its zoom hint above it.
 pub fn stack_rect(ctx: &egui::Context) -> Option<egui::Rect> {
     ctx.data(|d| d.get_temp(rect_id()))
 }

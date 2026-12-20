@@ -1377,3 +1377,45 @@ fn the_rating_cards_tell_exports_apart() {
         assert!(!t.contains('\u{2014}'), "{t}");
     }
 }
+
+// ---------------------------------------------------------------- workspace names
+
+/// Phrases that name the 0.3 workspaces and can no longer be right.
+#[test]
+fn no_text_names_the_old_workspaces() {
+    // Each phrase is wrong in every 0.4.0 context ("Prepare workspace" is
+    // right again, so it is not here).
+    const OLD: [&str; 7] = [
+        "Cut workspace",
+        "Cut bar",
+        "Go to Cut",
+        "Cut screen",
+        "Cmd+3 Cut",
+        "Cmd+2 Prepare",
+        "Prepare and Cut",
+    ];
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    ui_sources(&root.join("crates/flatcraft/src"), &mut files);
+    ui_sources(&root.join("crates/flatcraft-engine/src"), &mut files);
+    files.push(root.join("docs/design/ui-rules.md"));
+    // The scan reaches both crates and the rules.
+    for known in ["flatcraft/src/ui/mod.rs", "flatcraft-engine/src/lib.rs"] {
+        assert!(
+            files.iter().any(|f| f.ends_with(known)),
+            "{known} was not scanned"
+        );
+    }
+    let mut bad = Vec::new();
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            for old in OLD {
+                if line.contains(old) {
+                    bad.push(format!("{}:{}: {old}", f.display(), n + 1));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "texts name the old workspaces: {bad:#?}");
+}

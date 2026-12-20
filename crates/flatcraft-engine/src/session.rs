@@ -1586,7 +1586,7 @@ impl Session {
 
     /// Notes that this session wrote result lines to the cut log: the next
     /// read sees them, and the materials revision goes up, so "Your
-    /// setting", the fit and Prepare's plan follow.
+    /// setting", the fit and the job's plan follow.
     pub(crate) fn note_result_lines(&mut self) {
         self.cut_log_rev += 1;
         self.materials.revision += 1;

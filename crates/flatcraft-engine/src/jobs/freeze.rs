@@ -202,7 +202,7 @@ pub fn freeze(
             .with_roll_end(roll_end)
             .with_seed(step_seed.clone())
             .with_mirror(facts.clone());
-        // The start check's drawing shows the design as Prepare does.
+        // The start check's drawing shows the design as Layout does.
         let drawing = thumbnail.is_none().then(|| plain.clone());
         let input = match &flip {
             Some(f) => plain.flipped(f),

@@ -382,7 +382,7 @@ impl super::FlatCraftApp {
     }
 
     /// Reads `machines.toml` again into the session: the runner may have
-    /// kept a picked folder or a last use there, which the Cut bar, the
+    /// kept a picked folder or a last use there, which the Prepare bar, the
     /// Machines panel and the next send must see. Read under the session
     /// lock, so a change a command makes there meanwhile (an agent's
     /// `machines.set_folder`, which writes the file and the session under

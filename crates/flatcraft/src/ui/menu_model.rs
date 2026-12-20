@@ -1,6 +1,6 @@
 //! The macOS menu bar as data. [`MenuModel::build`] is a pure function of
 //! what the window knows (the workspace, the snapshot of the document, the
-//! Prepare state), so it is tested without NSApp. The glue in `menu`
+//! Layout state), so it is tested without NSApp. The glue in `menu`
 //! (macOS only) turns a model into muda items and updates them when the
 //! next model differs from the last one.
 //!
@@ -93,7 +93,7 @@ pub enum Cmd {
     Undo,
     Redo,
     /// Edit > Cut, Copy and Paste: the text of a focused text field, else
-    /// the objects in Prepare (the clipboard rows of the table).
+    /// the objects in Layout (the clipboard rows of the table).
     Cut,
     Copy,
     Paste,
@@ -128,7 +128,7 @@ pub enum Cmd {
     /// plain objects.
     DetachProjection,
     Workspace(Workspace),
-    /// View > Simulation: the knife simulator of the Cut workspace.
+    /// View > Simulation: the knife simulator of the Prepare workspace.
     Simulation,
     /// Window > Journal: the Journal window.
     Journal,
@@ -386,7 +386,7 @@ pub struct MenuModel {
 /// What the model is built from.
 pub struct MenuInput<'a> {
     pub workspace: Workspace,
-    /// The document as Prepare draws it; `None` on Home.
+    /// The document as Layout draws it; `None` on Home.
     pub snap: Option<&'a Snapshot>,
     pub prepare: &'a PrepareState,
     pub show_debug: bool,
@@ -394,7 +394,7 @@ pub struct MenuInput<'a> {
     pub can_redo: bool,
     /// A text field has the keyboard: the Edit items work on its text.
     pub text_focused: bool,
-    /// The Cut workspace has a job that can be sent.
+    /// The Prepare workspace has a job that can be sent.
     pub send_ready: bool,
     /// Cut selected only can run (`cut::selected_gate`).
     pub selected_ready: bool,
@@ -414,7 +414,7 @@ impl MenuInput<'_> {
             .unwrap_or_default()
     }
 
-    /// Object and View items work in Prepare, where the canvas is.
+    /// Object and View items work in Layout, where the canvas is.
     fn prepare_open(&self) -> bool {
         self.workspace == Workspace::Layout && self.snap.is_some()
     }
@@ -806,7 +806,7 @@ fn edit_menu(inp: &MenuInput) -> Sub {
             !d.points.is_empty() && inp.snap.is_some_and(|s| s.doc_id == d.doc_id)
         });
     // The kinds on the clipboard now; dimmed with fewer than two, inside
-    // an object, outside Prepare and for a text field.
+    // an object, outside Layout and for a text field.
     let paste_as = {
         let snap = inp.snap.filter(|_| inp.prepare_open() && !text);
         let kinds = inp
@@ -848,7 +848,7 @@ fn edit_menu(inp: &MenuInput) -> Sub {
                 ),
                 Entry::Separator,
                 // With a text field focused they work on its text, else on
-                // the objects in Prepare. A dimmed item lets the key through
+                // the objects in Layout. A dimmed item lets the key through
                 // to the window (`clipboard::route`).
                 item(
                     Cmd::Cut,

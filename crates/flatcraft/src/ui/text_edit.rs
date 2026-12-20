@@ -600,7 +600,7 @@ pub fn stop(st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Action>) {
     }
 }
 
-/// [`stop`] without a snapshot: the window leaves Prepare or a dialog
+/// [`stop`] without a snapshot: the window leaves Layout or a dialog
 /// takes the keys.
 pub fn stop_away(st: &mut PrepareState, actions: &mut Vec<Action>) {
     if let Some(t) = st.typing.take() {

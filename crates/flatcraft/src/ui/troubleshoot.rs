@@ -6,7 +6,7 @@
 //! command with its arguments. Speed, force and passes buttons change the
 //! job's overrides, never the material, one undo step each.
 //!
-//! It opens from the Cut workspace (under the send button) and from the
+//! It opens from the Prepare workspace (under the send button) and from the
 //! Help menu, as one of the shared dialogs.
 
 use crate::ui::metrics;
@@ -223,8 +223,8 @@ pub fn show(
 /// One item: number and title, the message (its card has the hint), the
 /// marker when it is the likely cause, then its buttons (the force item
 /// also opens the job's `material` in the Materials window, over the
-/// helper). Returns true when "Show me" (it leaves for Prepare) or Cut
-/// the test (it goes to Cut to send the test) was clicked, so the helper
+/// helper). Returns true when "Show me" (it leaves for Layout) or Cut
+/// the test (it goes to Prepare to send the test) was clicked, so the helper
 /// closes.
 fn item_row(
     ui: &mut Ui,

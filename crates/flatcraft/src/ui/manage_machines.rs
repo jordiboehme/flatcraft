@@ -65,7 +65,7 @@ pub const CLOSE_NAME: &str = "Close Manage machines";
 const CLOSE_HINT: &str = "Closes this window. Your changes are already stored.";
 /// The name field.
 pub const NAME: &str = "Name";
-const NAME_HINT: &str = "What FlatCraft calls this machine, in the Machine list of the Cut bar and in the Machines panel. Press Enter to keep a new name. Two machines cannot share a name.";
+const NAME_HINT: &str = "What FlatCraft calls this machine, in the Machine list of the Prepare bar and in the Machines panel. Press Enter to keep a new name. Two machines cannot share a name.";
 /// "Where to save" and its choices.
 pub const WHERE: &str = "Where to save";
 pub const ALWAYS_ASK: &str = "Always ask";
@@ -102,7 +102,7 @@ pub const FORMAT_CARD: &str = "The plotter language this machine writes into its
 /// [`HPGL_MENU_CARD`] too: the submenu opens on hover, which hides the
 /// card of its button.
 pub const HPGL_FORM_CAPTION: &str = "HPGL form";
-/// Why the Cut bar does not add a plotter over USB: Manage machines adds
+/// Why the Prepare bar does not add a plotter over USB: Manage machines adds
 /// the very plotter that is plugged in.
 pub const USB_WHY: &str = "Plug the plotter in and switch it on, then add it in Manage machines under Plotter over USB. There FlatCraft sees which plotter it is, so its jobs never go to another one.";
 /// Remove and why it is dimmed.
@@ -1408,7 +1408,7 @@ fn add_menu(
 
 /// The "HPGL file" submenu of the HPGL File Output presets, with the
 /// caption "HPGL form" in `caption` ink on top; `items` draws its entries.
-/// Add machine here and the Add part of the Cut bar's Machine list share
+/// Add machine here and the Add part of the Prepare bar's Machine list share
 /// it.
 pub(crate) fn hpgl_menu(ui: &mut Ui, caption: egui::Color32, items: impl FnOnce(&mut Ui)) {
     let r = ui.menu_button(HPGL_MENU, |ui| {
@@ -1703,7 +1703,7 @@ impl FlatCraftApp {
     /// The Format choice of the File Output machine `id`: it writes with
     /// the File preset `preset_id` from now on; its folder, name and id
     /// stay. The active document on the old preset takes the new one, as a
-    /// pick in the Cut bar does, so the Cut panel plans for the new format
+    /// pick in the Prepare bar does, so the Cut panel plans for the new format
     /// at once. When the old preset is a shipped File Output preset, every
     /// other open document on it follows too, and new documents start on
     /// the new one: the window stores it as the default plotter while that
@@ -1731,7 +1731,7 @@ impl FlatCraftApp {
             let mut s = lock(&self.session);
             s.materials.revision += 1;
             // From a user preset only the active document follows, as a
-            // pick in the Cut bar does: other tabs keep the person's own
+            // pick in the Prepare bar does: other tabs keep the person's own
             // preset, which keeps its own format.
             let shipped = machines::shipped_file_output(&s.profiles, &old);
             let others: Vec<u64> = s
@@ -2066,7 +2066,7 @@ impl FlatCraftApp {
         self.remove_machine(id);
     }
 
-    /// Takes machine `id` out of the list, the file and the Cut bar's
+    /// Takes machine `id` out of the list, the file and the Prepare bar's
     /// picks.
     fn remove_machine(&mut self, id: &MachineId) {
         let written = {
