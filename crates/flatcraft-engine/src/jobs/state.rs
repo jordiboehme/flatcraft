@@ -6,7 +6,7 @@ use std::sync::Arc;
 use flatcraft_core::document::{CutStrategy, ObjectId, Step, Tool};
 use flatcraft_device::PlotterProfile;
 use flatcraft_device::gpgl::CheckedJob;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::job::JobResult;
 use crate::machines::MachineId;
@@ -272,6 +272,67 @@ pub enum Payload {
     Simulate(Arc<JobResult>),
 }
 
+/// A box on the mat, in mm, in mat coordinates (the app's, before the
+/// device transform and mirror): `x0`, `y0` the top left corner, `x1`,
+/// `y1` the bottom right. All steps of a job share these coordinates, so
+/// a job's box is the [`Bounds::union`] of its steps' boxes.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Bounds {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
+impl Bounds {
+    /// The box around `pts`; `None` for no points.
+    pub fn of_points<'a>(pts: impl IntoIterator<Item = &'a kurbo::Point>) -> Option<Bounds> {
+        pts.into_iter().fold(None, |b, p| {
+            let one = Bounds {
+                x0: p.x,
+                y0: p.y,
+                x1: p.x,
+                y1: p.y,
+            };
+            Some(b.map_or(one, |b| Bounds::union(b, one)))
+        })
+    }
+
+    /// The box around both `a` and `b`.
+    pub fn union(a: Bounds, b: Bounds) -> Bounds {
+        Bounds {
+            x0: a.x0.min(b.x0),
+            y0: a.y0.min(b.y0),
+            x1: a.x1.max(b.x1),
+            y1: a.y1.max(b.y1),
+        }
+    }
+
+    pub fn width_mm(self) -> f64 {
+        self.x1 - self.x0
+    }
+
+    pub fn height_mm(self) -> f64 {
+        self.y1 - self.y0
+    }
+
+    /// The box of the cut and weed paths of `plan` (not the alignment
+    /// stroke, not travel); `None` when it cuts nothing.
+    pub fn of_plan(plan: &flatcraft_path::CutPlan) -> Option<Bounds> {
+        Bounds::of_points(
+            plan.toolpaths
+                .iter()
+                .filter(|t| {
+                    matches!(
+                        t.kind,
+                        flatcraft_path::ToolpathKind::Cut | flatcraft_path::ToolpathKind::Weed
+                    )
+                })
+                .flat_map(|t| t.points.iter()),
+        )
+    }
+}
+
 /// One step, frozen at the click.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrozenStep {
@@ -320,6 +381,10 @@ pub struct FrozenStep {
     /// for the right way round. On an export machine it says how the
     /// person mirrors it in the other app: the file is not flipped.
     pub mirror: Option<flatcraft_core::document::Mirror>,
+    /// The box of what the step cuts, in mat coordinates: the cut and
+    /// weed paths of a plotter step, the shapes of an export step; `None`
+    /// for a step with nothing to cut.
+    pub bounds: Option<Bounds>,
 }
 
 /// A step's simulation, frozen with the job. Two are equal only when

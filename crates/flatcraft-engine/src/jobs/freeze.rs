@@ -12,7 +12,7 @@ use flatcraft_device::{PlotterProfile, Protocol, TransportError, TransportSpec};
 use flatcraft_path::Toolpath;
 use flatcraft_sim::{TimeModel, estimate_seconds};
 
-use super::state::{DocAtClick, FrozenJob, FrozenStep, Payload, Setup, SimPlay, ToolLine};
+use super::state::{Bounds, DocAtClick, FrozenJob, FrozenStep, Payload, Setup, SimPlay, ToolLine};
 use crate::commands::{effective_media, profile_error};
 use crate::cutgeom::Knife;
 use crate::export::{ExportLayer, collect, layer_colour, layer_name, write_layers};
@@ -232,6 +232,7 @@ pub fn freeze(
         let mut built = None;
         let mut sim = None;
         let mut sim_error = None;
+        let bounds;
         let (payload, summary, estimate_s) = match &profile.protocol {
             Protocol::Export { .. } => {
                 let export = collect(&input, None, false)?;
@@ -242,6 +243,7 @@ pub fn freeze(
                     .flat_map(|o| o.shapes.iter().cloned())
                     .collect();
                 shapes.extend(export.weeds.iter().cloned());
+                bounds = Bounds::of_points(shapes.iter().flat_map(|sh| sh.points.iter()));
                 let cut_mm = shapes
                     .iter()
                     .map(|sh| {
@@ -317,6 +319,7 @@ pub fn freeze(
                 }
                 let summary = job::summary(&result);
                 let estimate_s = estimate(&result);
+                bounds = Bounds::of_plan(&result.plan);
                 built = Some(Arc::clone(&result));
                 let payload =
                     if profile.transport == TransportSpec::Simulator {
@@ -362,6 +365,7 @@ pub fn freeze(
             sim,
             sim_error,
             mirror,
+            bounds,
         });
     }
     if let (Protocol::Export { format, flavour }, Some(first)) =
@@ -717,6 +721,7 @@ pub fn freeze_built(
             payload,
             estimate_s: estimate(&result),
             summary,
+            bounds: Bounds::of_plan(&result.plan),
             result: Some(result),
             hidden,
             ladder: None,

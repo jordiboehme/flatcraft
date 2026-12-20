@@ -354,6 +354,11 @@ pub(crate) fn names_only(e: &crate::cutlog::CutEntry) -> crate::cutlog::CutEntry
     if let crate::cutlog::Target::File { files } = &mut e.target {
         *files = files.iter().map(|f| name(f)).collect();
     }
+    // The box of each step is for the window: agents get the fields they
+    // always got.
+    for st in &mut e.steps {
+        st.bounds = None;
+    }
     e
 }
 

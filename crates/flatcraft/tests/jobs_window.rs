@@ -264,6 +264,7 @@ fn entry(id: &str, document: &str, target: Target, end: JobEnd, date: &str) -> C
             ladder: None,
             step_id: Some(1),
             material_type: "adhesive-vinyl-permanent".into(),
+            bounds: None,
         }],
         thumbnail: None,
         blade: None,

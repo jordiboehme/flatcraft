@@ -2041,6 +2041,7 @@ impl JobRunner {
                     ladder: s.ladder_of,
                     step_id: Some(s.step.id.0),
                     material_type: s.step.material_type.clone(),
+                    bounds: s.bounds,
                 })
                 .collect(),
             thumbnail: None,

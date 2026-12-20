@@ -120,7 +120,7 @@ pub enum JobEnd {
 }
 
 /// One step of a logged job, with the settings it ran with.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoggedStep {
     pub name: String,
     pub tool: flatcraft_core::document::Tool,
@@ -148,6 +148,10 @@ pub struct LoggedStep {
     /// when the material itself is gone by then.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub material_type: String,
+    /// The box of what the step cut, in mat coordinates (mm). Missing on
+    /// lines before 0.4.0, and on a step that cut nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<crate::jobs::Bounds>,
 }
 
 /// What a calibration cut tested. Such a cut is not a cut of a design:

@@ -406,6 +406,7 @@ fn frozen(tool: Tool, ladder: Option<u8>) -> FrozenStep {
         sim: None,
         sim_error: None,
         mirror: None,
+        bounds: None,
     }
 }
 

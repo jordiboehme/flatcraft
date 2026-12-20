@@ -1564,6 +1564,7 @@ fn make_it_again_says_why_the_settings_do_not_fit() {
         ladder: None,
         step_id: Some(1),
         material_type: e.material_id.clone(),
+        bounds: None,
     };
     e.steps = vec![step.clone(), step];
     pinned(&dir, &e, "Fox");
