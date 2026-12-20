@@ -767,3 +767,96 @@ fn an_empty_step_waits_for_the_others_before_it_says_nothing() {
     wait_for_workers(&mut h);
     assert_eq!(send_line(&mut h), "ready", "step 1 has something to cut");
 }
+
+/// The material colour of step `id` as steps.list lists it.
+fn listed_material_colour(s: &SharedSession, id: u32) -> Value {
+    let list = exec(s, "steps.list", json!({}));
+    list["steps"]
+        .as_array()
+        .expect("a list of steps")
+        .iter()
+        .find(|st| st["id"] == json!(id))
+        .expect("the step")["material_colour"]
+        .clone()
+}
+
+#[test]
+fn layout_sets_a_steps_material_colour() {
+    use flatcraft::ui::objects::material_colour_name;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    two_steps(&s);
+    let mut h = prepare(&dir, &s);
+    assert!(has(&h, job::STEP_TITLE), "step 2's section shows");
+    let undo = undo_len(&s);
+    h.get_by_role_and_label(Role::Button, &material_colour_name("Red"))
+        .click();
+    h.run_plan();
+    assert_eq!(listed_material_colour(&s, 2), json!("#D62828"));
+    assert_eq!(listed_material_colour(&s, 1), Value::Null, "only step 2");
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    let red_name = material_colour_name("Red");
+    let red = h.get_by_role_and_label(Role::Button, &red_name);
+    assert!(
+        red.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True),
+        "marked"
+    );
+    // None takes it off again, in one more step.
+    h.get_by_role_and_label(Role::Button, &material_colour_name("None"))
+        .click();
+    h.run_plan();
+    assert_eq!(listed_material_colour(&s, 2), Value::Null);
+    assert_eq!(undo_len(&s), undo + 2);
+    exec(&s, "edit.undo", json!({}));
+    assert_eq!(listed_material_colour(&s, 2), json!("#D62828"));
+    exec(&s, "edit.undo", json!({}));
+    assert_eq!(step(&s, 2).material_colour, None, "Undo clears it");
+}
+
+#[test]
+fn the_material_colour_row_has_cards_for_every_choice() {
+    use flatcraft::ui::objects::{self, material_colour_name};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    two_steps(&s);
+    let mut h = prepare(&dir, &s);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    let mut choices: Vec<(String, &str)> = vec![(
+        material_colour_name("None"),
+        objects::MATERIAL_COLOUR_NONE_CARD,
+    )];
+    for name in flatcraft::ui::theme::MATERIAL_COLOUR_NAMES {
+        choices.push((material_colour_name(name), objects::MATERIAL_COLOUR_CARD));
+    }
+    choices.push((
+        objects::MATERIAL_COLOUR_OTHER.to_string(),
+        objects::MATERIAL_COLOUR_OTHER_CARD,
+    ));
+    for (label, card) in &choices {
+        let at = h.get_by_label(label).rect().center();
+        h.hover_at(at);
+        h.run_plan();
+        assert!(
+            h.query_by_label_contains(card).is_some(),
+            "{label} has its card"
+        );
+        h.hover_at(egui::pos2(700.0, 900.0));
+        h.run_plan();
+    }
+    // The row's label (painted, left of None) has the row card.
+    let none = h.get_by_label(&material_colour_name("None")).rect();
+    h.hover_at(egui::pos2(none.left() - 10.0, none.center().y));
+    h.run_plan();
+    assert!(
+        h.query_by_label_contains(objects::MATERIAL_COLOUR_CARD)
+            .is_some()
+    );
+    for card in [
+        objects::MATERIAL_COLOUR_CARD,
+        objects::MATERIAL_COLOUR_NONE_CARD,
+        objects::MATERIAL_COLOUR_OTHER_CARD,
+    ] {
+        assert!(!card.contains('\u{2014}'), "no em-dash: {card}");
+    }
+}

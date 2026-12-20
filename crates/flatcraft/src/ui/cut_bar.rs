@@ -1692,6 +1692,8 @@ fn material_list(ui: &mut Ui, cx: &mut BarCx, t: &Tokens) {
     };
     job::material_lines(ui, snap, t, cx.actions);
     job::advanced_rows(ui, snap, t, cx.actions);
+    blocks::labels(ui, &[job::MATERIAL_COLOUR]);
+    job::material_colour_row(ui, snap, t, cx.actions);
     job::tips_body(ui, snap, t);
     job::last_time(ui, snap, t, cx.actions);
     ui.add_space(metrics::SPACE_4);

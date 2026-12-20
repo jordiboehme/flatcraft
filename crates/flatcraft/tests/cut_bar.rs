@@ -528,9 +528,11 @@ fn open_list(h: &mut AppHarness, g: BarGroup) {
     h.run_plan();
 }
 
-/// Closes an open list with a click on the canvas.
+/// Closes an open list with a click on the canvas, low on its left
+/// side: a long list (the Material list) reaches below the canvas centre.
 fn close_list(h: &mut AppHarness) {
-    let at = app(h).ui.cut.canvas_rect.center();
+    let c = app(h).ui.cut.canvas_rect;
+    let at = egui::pos2(c.left() + 40.0, c.bottom() - 40.0);
     common::click_at(h, at);
     h.run_plan();
 }
@@ -1892,4 +1894,57 @@ fn hpgl_usb_cards_speak_of_the_panel_not_a_file() {
     wait(&mut h, "the USB card", |h| {
         h.query_by_label_contains(card).is_some()
     });
+}
+
+/// The material colour of step `id` as steps.list lists it.
+fn listed_material_colour(s: &SharedSession, id: u32) -> Value {
+    run(s, "steps.list", json!({}))["steps"]
+        .as_array()
+        .expect("a list of steps")
+        .iter()
+        .find(|st| st["id"] == json!(id))
+        .expect("the step")["material_colour"]
+        .clone()
+}
+
+#[test]
+fn prepare_sets_the_active_steps_material_colour() {
+    use flatcraft::ui::objects::material_colour_name;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let b = import_square(&s);
+    run(&s, "steps.add", json!({}));
+    run(&s, "object.set_step", json!({ "ids": [b], "step": 2 }));
+    run(&s, "steps.show", json!({ "id": 2, "active": true }));
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    open_list(&mut h, BarGroup::Material);
+    let undo = undo_len(&s);
+    h.get_by_role_and_label(Role::Button, &material_colour_name("Red"))
+        .click();
+    h.run_plan();
+    assert_eq!(listed_material_colour(&s, 2), json!("#D62828"));
+    assert_eq!(listed_material_colour(&s, 1), Value::Null, "only step 2");
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    run(&s, "edit.undo", json!({}));
+    assert_eq!(listed_material_colour(&s, 2), Value::Null, "Undo clears it");
+}
+
+#[test]
+fn a_one_step_project_shows_none_by_default() {
+    use flatcraft::ui::objects::material_colour_name;
+    let (_d, s, mut h) = cut_with_square();
+    open_list(&mut h, BarGroup::Material);
+    let selected = |h: &AppHarness, name: &str| {
+        h.get_by_role_and_label(Role::Button, &material_colour_name(name))
+            .accesskit_node()
+            .toggled()
+            == Some(egui::accesskit::Toggled::True)
+    };
+    assert!(selected(&h, "None"), "None is marked");
+    for name in flatcraft::ui::theme::MATERIAL_COLOUR_NAMES {
+        assert!(!selected(&h, name), "{name} is not marked");
+    }
+    assert_eq!(listed_material_colour(&s, 1), Value::Null);
 }

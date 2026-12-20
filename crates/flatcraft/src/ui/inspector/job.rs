@@ -1850,6 +1850,30 @@ pub const MAT_LAST: &str = "This is the last step: the job ends after it, so the
 /// The card of the Colour row.
 pub const COLOUR_CARD: &str = super::super::objects::STEP_COLOUR_CARD;
 
+/// The row label of a step's material colour.
+pub const MATERIAL_COLOUR: &str = super::super::objects::MATERIAL_COLOUR;
+
+/// The Material colour row of the active step: None, the material
+/// colours and "Other colour...". A pick is one `steps.set`, so one undo
+/// step. In the step section and in the Prepare bar's Material list.
+pub fn material_colour_row(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
+    let card = super::super::objects::MATERIAL_COLOUR_CARD;
+    let step = snap.step();
+    blocks::actions_row(ui, MATERIAL_COLOUR, card, |ui| {
+        ui.spacing_mut().item_spacing.x = metrics::SPACE_2;
+        if let Some(c) =
+            super::super::objects::material_colour_swatches(ui, t, step.material_colour)
+        {
+            let hex = c.map(flatcraft_core::colour::to_hex);
+            actions.push(Action::run(
+                snap.doc_id,
+                "steps.set",
+                json!({ "id": step.id.0, "material_colour": hex }),
+            ));
+        }
+    });
+}
+
 /// The name of a tool.
 pub fn tool_name(t: Tool) -> &'static str {
     match t {
@@ -1901,7 +1925,7 @@ fn step_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Acti
         &summary,
         true,
         |ui| {
-            blocks::labels(ui, &[STEP_NAME, "Colour", TOOL]);
+            blocks::labels(ui, &[STEP_NAME, "Colour", MATERIAL_COLOUR, TOOL]);
             let mut renamed = None;
             blocks::row(ui, STEP_NAME, NAME_CARD, None, |ui| {
                 let (r, done) = committed_text(
@@ -1930,6 +1954,7 @@ fn step_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Acti
                     actions.push(set(json!({ "colour": c })));
                 }
             });
+            material_colour_row(ui, snap, t, actions);
             let tools = [Tool::Blade, Tool::Pen].map(|k| (k, tool_name(k).to_string()));
             let mut picked = None;
             blocks::row(ui, TOOL, TOOL_CARD, None, |ui| {

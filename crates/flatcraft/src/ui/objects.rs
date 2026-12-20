@@ -171,6 +171,24 @@ pub const STEP_HEADING_CARD: &str = "A step: these objects are cut together with
 pub const STEP_EYE_CARD: &str = "Hides this step on the mat, so you can work on the others without its lines in the way. It is only a view: a hidden step is still cut.";
 /// The card of the colour swatches of a step.
 pub const STEP_COLOUR_CARD: &str = "The colour of this step's lines on the mat and in the preview. It only helps you tell the steps apart; the plotter never sees it.";
+/// The row label of a step's material colour.
+pub const MATERIAL_COLOUR: &str = "Material colour";
+/// The card of the material colour row and of its named colours.
+pub const MATERIAL_COLOUR_CARD: &str = "The colour of the sheet this step is cut from, like red vinyl for step 1 and gold for step 2. Jobs shows it on the step and in the preview, so you load the right sheet. Handy when a design is cut from several coloured sheets; with one sheet you can leave it at None. It changes nothing in the cut.";
+/// The card of the None choice of the material colour.
+pub const MATERIAL_COLOUR_NONE_CARD: &str = "No colour: Jobs shows no swatch for this step.";
+/// The name of the button that picks any material colour.
+pub const MATERIAL_COLOUR_OTHER: &str = "Other colour...";
+/// The card of [`MATERIAL_COLOUR_OTHER`].
+pub const MATERIAL_COLOUR_OTHER_CARD: &str =
+    "Pick any colour, for a sheet that is not in the list.";
+
+/// The accessible name of the material colour choice `name` ("None" or
+/// one of `theme::MATERIAL_COLOUR_NAMES`).
+pub fn material_colour_name(name: &str) -> String {
+    format!("{MATERIAL_COLOUR} {name}")
+}
+
 /// The card of Rename in the heading menu.
 pub const STEP_RENAME_CARD: &str = "Give the step a name that says what it does, like \"Pen lines\" or \"Kiss cut\". Enter keeps it, Esc keeps the old one.";
 /// The card of Add step after in the heading menu.
@@ -547,6 +565,110 @@ pub fn colour_swatches(
             picked = Some(c);
         }
     }
+    picked
+}
+
+/// The material colours as swatches: "None" first, the colours of
+/// `Tokens::material_colours` named by `theme::MATERIAL_COLOUR_NAMES`,
+/// then [`MATERIAL_COLOUR_OTHER`], which opens a colour picker. `current`
+/// is marked (a colour not in the list marks "Other colour..."). Returns the
+/// pick, `Some(None)` for None. A colour from the picker is returned once,
+/// when the picker closes, so a drag in it is one change.
+pub fn material_colour_swatches(
+    ui: &mut Ui,
+    t: &Tokens,
+    current: Option<[u8; 3]>,
+) -> Option<Option<[u8; 3]>> {
+    let mut picked = None;
+    let b = metrics::ICON_BUTTON;
+    let radius = metrics::ICON_COMPACT / 2.0 - 1.0;
+    let choices = std::iter::once(("None", None)).chain(
+        super::theme::MATERIAL_COLOUR_NAMES
+            .iter()
+            .zip(t.material_colours)
+            .map(|(n, c)| (*n, Some(c))),
+    );
+    for (short, colour) in choices {
+        let name = material_colour_name(short);
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(b, b), egui::Sense::click());
+        let on = colour == current;
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::accesskit::Role::Button, true, on, name.clone())
+        });
+        if ui.is_rect_visible(rect) {
+            let p = ui.painter();
+            if on || resp.hovered() {
+                p.rect_stroke(
+                    rect,
+                    t.radius,
+                    egui::Stroke::new(1.5, t.text),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let c = rect.center();
+            match colour {
+                Some([r, g, bl]) => {
+                    p.circle_filled(c, radius, egui::Color32::from_rgb(r, g, bl));
+                }
+                None => {
+                    // An empty ring with a slash: no colour.
+                    let d = radius * std::f32::consts::FRAC_1_SQRT_2;
+                    p.line_segment(
+                        [c + egui::vec2(-d, d), c + egui::vec2(d, -d)],
+                        egui::Stroke::new(1.0, t.text_dim),
+                    );
+                }
+            }
+            // A ring on every swatch, so White shows on a light panel.
+            p.circle_stroke(c, radius, egui::Stroke::new(1.0, t.field_border));
+        }
+        let card = if colour.is_none() {
+            MATERIAL_COLOUR_NONE_CARD
+        } else {
+            MATERIAL_COLOUR_CARD
+        };
+        super::groups::card(&resp, &name, card, None, false);
+        if resp.clicked() && !on {
+            picked = Some(colour);
+        }
+    }
+    // Any colour: the picker's colour is kept aside while it is open and
+    // handed out once it closes.
+    let other = current.filter(|c| !t.material_colours.contains(c));
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size = egui::vec2(b, b);
+        let popup_id = ui.auto_id_with("popup");
+        let pending_id = popup_id.with("flatcraft-material-colour-pending");
+        let pending: Option<[u8; 3]> = ui.data(|d| d.get_temp(pending_id));
+        let mut rgb = pending.or(current).unwrap_or(t.material_colours[0]);
+        let resp = ui.color_edit_button_srgb(&mut rgb);
+        super::settings::set_name(ui, &resp, MATERIAL_COLOUR_OTHER);
+        ui.ctx().accesskit_node_builder(resp.id, |node| {
+            node.set_toggled(if other.is_some() {
+                egui::accesskit::Toggled::True
+            } else {
+                egui::accesskit::Toggled::False
+            });
+        });
+        super::groups::card(
+            &resp,
+            MATERIAL_COLOUR_OTHER,
+            MATERIAL_COLOUR_OTHER_CARD,
+            None,
+            false,
+        );
+        let pending = if resp.changed() { Some(rgb) } else { pending };
+        if egui::Popup::is_id_open(ui.ctx(), popup_id) {
+            if let Some(p) = pending {
+                ui.data_mut(|d| d.insert_temp(pending_id, p));
+            }
+        } else {
+            ui.data_mut(|d| d.remove::<[u8; 3]>(pending_id));
+            if let Some(p) = pending.filter(|p| Some(*p) != current) {
+                picked = Some(Some(p));
+            }
+        }
+    });
     picked
 }
 
