@@ -1168,6 +1168,130 @@ fn a_roll_is_named_by_its_width() {
         preview::picked_bounds(&f, None).unwrap(),
         lines_box(&f)
     ));
+    assert!((preview::media_rect(&f).unwrap().width() - 304.8).abs() < 1e-6);
+    // A narrower roll on a plotter that does not mirror: its own width.
+    run(&s, "job.set_roll_width", json!({ "width_mm": 200.0 }));
+    let f = frozen_on(&s, &machine);
+    assert_eq!(
+        preview::label(&f, "Workbench test"),
+        "Workbench test · Roll 200 mm wide"
+    );
+    let drawn = preview::media_rect(&f).unwrap();
+    assert!((drawn.width() - 200.0).abs() < 1e-6, "{drawn:?}");
+}
+
+#[test]
+fn a_plotter_job_without_its_mat_says_so_and_an_export_says_it_is_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": RECT_SVG, "name": "rect" }),
+    );
+    let machine = test_machine(&s);
+    let mut f = frozen_on(&s, &machine);
+    assert_eq!(preview::no_plan_reason(&f, None), None);
+    // The machine's profile no longer knows the mat.
+    f.profile.media.clear();
+    assert_eq!(
+        preview::no_plan_reason(&f, None),
+        Some(preview::NO_PLAN_MAT)
+    );
+    assert!(!preview::NO_PLAN_MAT.contains("export"));
+    // An export machine.
+    let export = {
+        let mut g = s.lock().unwrap();
+        let info = flatcraft_device::PresetInfo {
+            id: "cricut-design-space-svg".into(),
+            name: "Cricut".into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: false,
+            import_hint: None,
+        };
+        let dir = g.config_dir.clone();
+        let mut id = None;
+        let (fresh, written) =
+            flatcraft_engine::machines::Machines::update(&dir, &g.machines, |m| {
+                id = Some(m.add(&info, false))
+            });
+        written.unwrap();
+        g.machines = fresh;
+        id.unwrap()
+    };
+    let e = frozen_on(&s, &export);
+    assert_eq!(
+        preview::no_plan_reason(&e, None),
+        Some(preview::NO_PLAN_EXPORT)
+    );
+}
+
+/// A 20 x 10 mm rectangle.
+const SMALL_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="100" y="100" width="20" height="10"/></svg>"#;
+
+#[test]
+fn a_picked_step_shows_its_own_box_also_after_an_empty_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": RECT_SVG, "name": "rect" }),
+    );
+    // Step 2 holds nothing and is left out of the job; step 3 holds the
+    // small rectangle.
+    run(&s, "steps.add", json!({}));
+    let small = run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": SMALL_SVG, "name": "small" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(&s, "steps.add", json!({ "ids": [small] }));
+    let machine = test_machine(&s);
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
+    send(&s, &machine);
+    // Not now in the start check: the job waits in Jobs.
+    step_until(&mut h, "the start check", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    past_quiet(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .click();
+    h.run_plan();
+    to_jobs(&mut h);
+    let f = live_frozen(&h);
+    assert_eq!(f.steps.len(), 2, "the empty step is left out");
+    // Open the job and pick its second step row.
+    h.query_all_by_role_and_label(Role::ListItem, "Untitled 1")
+        .next()
+        .unwrap()
+        .click();
+    h.run_plan();
+    // The job's second run is the document's step 3: "Step 2 Step 3".
+    let name = format!("Step 2 {}", f.steps[1].step.name);
+    h.query_all_by_role(Role::ListItem)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l == name))
+        .unwrap_or_else(|| {
+            let rows: Vec<String> = h
+                .query_all_by_role(Role::ListItem)
+                .filter_map(|n| n.accesskit_node().label())
+                .collect();
+            panic!("no row {name} in {rows:?}")
+        })
+        .click();
+    h.run_plan();
+    assert_eq!(
+        app(&h).ui.jobs.picked.as_ref().and_then(|p| p.step),
+        Some(1)
+    );
+    let texts = common::painted_texts(&h);
+    assert!(texts.iter().any(|t| t == "20 mm"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "10 mm"), "{texts:?}");
+    assert!(!texts.iter().any(|t| t == "40 mm"), "{texts:?}");
 }
 
 #[test]

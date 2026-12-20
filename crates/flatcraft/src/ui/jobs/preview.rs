@@ -40,6 +40,10 @@ pub const NO_PLAN_EXPORT: &str =
 pub const NO_PLAN_YET: &str =
     "FlatCraft is still preparing this job. Its plan shows here as soon as it is ready.";
 
+/// Why a plotter job whose machine no longer knows its mat shows its
+/// picture.
+pub const NO_PLAN_MAT: &str = "The machine no longer has the mat this job was cut on, so FlatCraft cannot draw its plan. Here is the picture of what was sent.";
+
 /// The largest side of the preview picture's texture, in pixels.
 const PICTURE_PX: u32 = 1024;
 
@@ -112,18 +116,39 @@ fn media(frozen: &FrozenJob) -> Option<(MediaDraw, kurbo::Rect)> {
     Some((draw, mat_rect))
 }
 
-/// The roll the job `frozen` cuts: as wide as its roll, as long as all
-/// its steps plus the feed out. The job's roll width is frozen with a
-/// step's plan only on a plotter that mirrors on the roll; elsewhere the
-/// widest roll is used.
-fn roll_extent(frozen: &FrozenJob, m: &flatcraft_device::Media) -> Option<RollExtent> {
-    let width = frozen
+/// The media the preview draws for `frozen`, in mat mm: the mat, or the
+/// part of the roll the job uses with the roll's band around it. `None`
+/// when the profile no longer knows the mat.
+pub fn media_rect(frozen: &FrozenJob) -> Option<kurbo::Rect> {
+    media(frozen).map(|(_, r)| r)
+}
+
+/// Why the preview shows the picture of `frozen` (step `only`, or the
+/// whole job) instead of its plan; `None` when it draws the plan.
+pub fn no_plan_reason(frozen: &FrozenJob, only: Option<usize>) -> Option<&'static str> {
+    let has_plan = frozen
         .steps
         .iter()
-        .filter_map(|s| s.result.as_ref())
-        .map(|r| &r.media)
-        .find(|r| r.is_roll())
-        .map(|r| r.grid.width_mm);
+        .enumerate()
+        .filter(|(i, _)| only.is_none_or(|o| o == *i))
+        .any(|(_, s)| s.result.is_some());
+    let export = frozen
+        .steps
+        .iter()
+        .any(|s| matches!(s.payload, flatcraft_engine::jobs::Payload::Export(_)));
+    if export {
+        Some(NO_PLAN_EXPORT)
+    } else if !has_plan || media(frozen).is_none() {
+        Some(NO_PLAN_MAT)
+    } else {
+        None
+    }
+}
+
+/// The roll the job `frozen` cuts: as wide as the job's roll, as long as
+/// all its steps plus the feed out.
+fn roll_extent(frozen: &FrozenJob, m: &flatcraft_device::Media) -> Option<RollExtent> {
+    let width = frozen.roll_width_mm;
     let limit = frozen.profile.cutting_area_for(&m.id, width)?;
     let bottom = picked_bounds(frozen, None).map(|b| b.y1);
     Some(RollExtent {
@@ -317,28 +342,19 @@ enum Shown {
 /// name of a logged row.
 fn shown_of(row: &JobRow, only: Option<usize>, mat: Option<String>) -> Shown {
     match &row.source {
-        Source::Live(frozen) => {
-            let has_plan = frozen
-                .steps
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| only.is_none_or(|o| o == *i))
-                .any(|(_, s)| s.result.is_some());
-            if has_plan && media(frozen).is_some() {
-                Shown::Plan {
-                    frozen: Arc::clone(frozen),
-                    only,
-                    label: label(frozen, &row.machine),
-                }
-            } else {
-                Shown::Picture {
-                    key: row.key.clone(),
-                    thumb: Thumb::Png(Arc::clone(&frozen.thumbnail)),
-                    why: NO_PLAN_EXPORT,
-                    label: Some(label(frozen, &row.machine)),
-                }
-            }
-        }
+        Source::Live(frozen) => match no_plan_reason(frozen, only) {
+            None => Shown::Plan {
+                frozen: Arc::clone(frozen),
+                only,
+                label: label(frozen, &row.machine),
+            },
+            Some(why) => Shown::Picture {
+                key: row.key.clone(),
+                thumb: Thumb::Png(Arc::clone(&frozen.thumbnail)),
+                why,
+                label: Some(label(frozen, &row.machine)),
+            },
+        },
         Source::Logged => {
             // A job of this run without a frozen job is still prepared.
             let why = match &row.key {

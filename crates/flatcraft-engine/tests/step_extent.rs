@@ -365,3 +365,15 @@ fn a_step_on_a_roll_that_mirrors_y_keeps_its_box_in_mat_coordinates() {
     assert!(same(b, cut_box(step)), "{b:?} vs {:?}", cut_box(step));
     assert!(near(b.x0, 20.0, 0.6) && near(b.y0, 25.0, 0.6), "{b:?}");
 }
+
+#[test]
+fn a_frozen_job_keeps_its_roll_width() {
+    let d = dirs();
+    let mut s = ready(&d);
+    place(&mut s, 20.0, 25.0);
+    let m = machine(&s, "File Output");
+    assert_eq!(frozen(&s, &m).roll_width_mm, None);
+    run(&mut s, "job.set_media", json!({ "id": "no-mat" }));
+    run(&mut s, "job.set_roll_width", json!({ "width_mm": 200.0 }));
+    assert_eq!(frozen(&s, &m).roll_width_mm, Some(200.0));
+}

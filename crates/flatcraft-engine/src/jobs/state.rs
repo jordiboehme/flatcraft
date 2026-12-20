@@ -473,6 +473,10 @@ pub struct FrozenJob {
     /// `None` for jobs not frozen from an open document (tests that build
     /// one by hand).
     pub at_click: Option<DocAtClick>,
+    /// How wide the roll is that the job is cut on, as the document said
+    /// at the click (`JobSettings::roll_width_mm`); `None` is the widest
+    /// roll, and a mat ignores it. The Jobs preview draws the roll so.
+    pub roll_width_mm: Option<f64>,
 }
 
 /// A job as the window and agents see it.
