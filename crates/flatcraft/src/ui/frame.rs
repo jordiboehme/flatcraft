@@ -195,7 +195,7 @@ impl MainView {
                 debug: None,
             }),
             // Jobs' preview takes the place of a canvas.
-            MainView::Jobs => app.ui.jobs.preview_rect.map(|canvas| toasts::Place {
+            MainView::Jobs => app.ui.jobs.preview.rect.map(|canvas| toasts::Place {
                 canvas,
                 report: None,
                 pills: None,

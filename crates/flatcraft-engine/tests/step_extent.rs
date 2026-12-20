@@ -273,3 +273,95 @@ fn a_logged_step_keeps_its_material_colour() {
         "{step}"
     );
 }
+
+/// The box of the cut toolpaths of `step`: where its lines are drawn.
+fn cut_box(step: &flatcraft_engine::jobs::FrozenStep) -> Bounds {
+    let plan = &step.result.as_ref().expect("a plan").plan;
+    Bounds::of_points(
+        plan.toolpaths
+            .iter()
+            .filter(|t| t.kind == flatcraft_path::ToolpathKind::Cut)
+            .flat_map(|t| t.points.iter()),
+    )
+    .expect("something cut")
+}
+
+fn same(a: Bounds, b: Bounds) -> bool {
+    [(a.x0, b.x0), (a.y0, b.y0), (a.x1, b.x1), (a.y1, b.y1)]
+        .iter()
+        .all(|(p, q)| near(*p, *q, 1e-9))
+}
+
+#[test]
+fn a_mirrored_step_knows_where_the_blade_cuts() {
+    let d = dirs();
+    let mut s = ready(&d);
+    place(&mut s, 20.0, 25.0);
+    // A second rectangle in a step of its own: the layout flips across
+    // both, so the first one lands where the second stood.
+    let right = place(&mut s, 100.0, 25.0);
+    run(&mut s, "steps.add", json!({ "ids": [right] }));
+    let plain = frozen(&s, &machine(&s, "File Output")).steps[0]
+        .bounds
+        .unwrap();
+    run(&mut s, "job.set_mirror", json!({ "mirror": "layout" }));
+    let job = frozen(&s, &machine(&s, "File Output"));
+    let step = &job.steps[0];
+    assert!(step.mirror.is_some());
+    let b = step.bounds.unwrap();
+    // The box is where the lines are drawn and the blade cuts: flipped
+    // across the layout, the same size.
+    assert!(same(b, cut_box(step)), "{b:?} vs {:?}", cut_box(step));
+    assert!(
+        near(b.width_mm(), plain.width_mm(), 1e-6) && near(b.height_mm(), plain.height_mm(), 1e-6),
+        "{b:?} vs {plain:?}"
+    );
+    assert!(
+        near(b.y0, plain.y0, 1e-6) && near(b.x0, 100.0, 0.6),
+        "a mirror for iron-on flips across: {b:?} vs {plain:?}"
+    );
+}
+
+/// A Jinka XL Pro 721: a roll, both axes mirrored by the plotter.
+fn jinka(d: &Dirs) -> Machine {
+    let mut m = Machines::load(d.config.path());
+    let id = m.add(
+        &PresetInfo {
+            id: "jinka-xl-pro-721".into(),
+            name: "Jinka".into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: false,
+            import_hint: None,
+        },
+        true,
+    );
+    m.list.iter().find(|x| x.id == id).unwrap().clone()
+}
+
+#[test]
+fn a_step_on_a_roll_that_mirrors_y_keeps_its_box_in_mat_coordinates() {
+    let d = dirs();
+    let mut s = ready(&d);
+    let m = jinka(&d);
+    run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "jinka-xl-pro-721" }),
+    );
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
+    place(&mut s, 20.0, 25.0);
+    let job = frozen(&s, &m);
+    assert!(job.profile.axis.mirror_y && job.profile.axis.mirror_x);
+    let step = &job.steps[0];
+    let b = step.bounds.unwrap();
+    // The plotter's mirror happens on the way to the device: the box
+    // stays where the design stands on the roll, as the lines are drawn.
+    assert!(same(b, cut_box(step)), "{b:?} vs {:?}", cut_box(step));
+    assert!(near(b.x0, 20.0, 0.6) && near(b.y0, 25.0, 0.6), "{b:?}");
+}

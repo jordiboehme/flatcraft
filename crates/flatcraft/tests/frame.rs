@@ -314,7 +314,7 @@ fn jobs_draws_without_a_document_snapshot() {
         "Pick a job or a step on the right to see it here."
     );
     let a = common::app(&h);
-    assert!(a.ui.jobs.preview_rect.is_some(), "the preview has its rect");
+    assert!(a.ui.jobs.preview.rect.is_some(), "the preview has its rect");
     // No Layout or Prepare canvas was drawn.
     assert!(!a.ui.prepare.canvas_rect.is_positive());
     assert!(!a.ui.cut.canvas_rect.is_positive());

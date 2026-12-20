@@ -918,3 +918,359 @@ fn an_unsaved_design_without_its_tab_reads_as_unsaved() {
             .is_none()
     );
 }
+
+// ---------------------------------------------------------------- the preview
+
+use flatcraft::ui::jobs::preview;
+use flatcraft::ui::jobs::tree::Source;
+
+/// The frozen job of the first live row.
+fn live_frozen(h: &AppHarness) -> Arc<FrozenJob> {
+    app(h)
+        .ui
+        .jobs
+        .rows
+        .iter()
+        .find_map(|r| match &r.source {
+            Source::Live(f) => Some(Arc::clone(f)),
+            Source::Logged => None,
+        })
+        .expect("a live row")
+}
+
+/// The meshes painted last frame whose every vertex is `colour`, with
+/// the area they cover in square points.
+fn fills_in(h: &AppHarness, colour: egui::Color32) -> Vec<f32> {
+    common::painted(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Mesh(m)
+                if !m.vertices.is_empty() && m.vertices.iter().all(|v| v.color == colour) =>
+            {
+                Some(mesh_area(&m))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn mesh_area(m: &egui::Mesh) -> f32 {
+    m.indices
+        .chunks(3)
+        .map(|t| {
+            let [a, b, c] = [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos);
+            ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.0
+        })
+        .sum()
+}
+
+#[test]
+fn the_preview_names_the_machine_and_the_mat() {
+    let (_d, _s, h, _clock, _m) = waiting_window();
+    let texts = common::painted_texts(&h);
+    assert!(
+        texts.iter().any(|t| t == "Workbench test · Mat 12x12"),
+        "{texts:?}"
+    );
+    // A screen reader reads it, and the arrows' texts too.
+    h.get_by_label("Workbench test · Mat 12x12");
+    h.get_by_label("40 mm");
+    h.get_by_label("30 mm");
+    assert!(h.query_by_label(preview::EMPTY).is_none());
+}
+
+#[test]
+fn the_preview_shows_width_and_height_of_the_pick() {
+    let (_d, _s, h, _clock, _m) = waiting_window();
+    let texts = common::painted_texts(&h);
+    // The same whole millimetres as the row's "40 x 30 mm".
+    assert!(texts.iter().any(|t| t == "40 mm"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "30 mm"), "{texts:?}");
+}
+
+#[test]
+fn a_logged_job_shows_its_picture_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = tiny_skia::Pixmap::new(64, 48)
+        .unwrap()
+        .encode_png()
+        .unwrap();
+    let mut e = log_entry("e1");
+    e.thumbnail = Some(cutlog::write_thumbnail(dir.path(), "e1", &png).unwrap());
+    cutlog::append(dir.path(), &e).unwrap();
+    let s = session(&dir);
+    let mut h = harness_with(&dir, s, |a| a);
+    to_jobs(&mut h);
+    h.get_by_role_and_label(Role::Image, preview::PICTURE_NAME);
+    let texts = common::painted_texts(&h);
+    assert!(
+        texts.iter().any(|t| t == preview::NO_PLAN_LOGGED),
+        "{texts:?}"
+    );
+    h.get_by_label(preview::NO_PLAN_LOGGED);
+    h.get_by_label("Cameo in the attic · Standard mat");
+    // Its machine and mat as the log has them.
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Cameo in the attic · Standard mat"),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn a_coloured_step_fills_its_shapes() {
+    let red = egui::Color32::from_rgb(0xD6, 0x28, 0x28);
+    // Without a material colour: no fill.
+    let (_d, s, mut h, _clock, machine) = waiting_window();
+    assert!(preview::material_fills(&live_frozen(&h), None).is_empty());
+    assert!(fills_in(&h, red).is_empty());
+    // A step with one: its closed square is filled in it, under its
+    // toolpaths, which keep the step colour.
+    let steps = run(&s, "steps.list", json!({}));
+    let id = steps["steps"][0]["id"].clone();
+    run(
+        &s,
+        "steps.set",
+        json!({ "id": id, "material_colour": "#D62828" }),
+    );
+    send(&s, &machine);
+    h.run_plan();
+    h.query_all_by_role_and_label(Role::ListItem, "Rect")
+        .nth(1)
+        .unwrap()
+        .click();
+    h.run_plan();
+    let frozen = match &app(&h).ui.jobs.rows[1].source {
+        Source::Live(f) => Arc::clone(f),
+        Source::Logged => panic!("live"),
+    };
+    let fills = preview::material_fills(&frozen, None);
+    assert_eq!(fills.len(), 1, "one object, one fill");
+    assert_eq!(fills[0].rgb, [0xD6, 0x28, 0x28]);
+    let px = app(&h).ui.jobs.preview.view.px_per_mm;
+    let areas = fills_in(&h, red);
+    assert_eq!(areas.len(), 1, "{areas:?}");
+    let mm2 = areas[0] / (px * px);
+    assert!((mm2 - 1200.0).abs() < 20.0, "40 x 30 mm filled: {mm2}");
+    // The lines are not in the sheet colour.
+    assert!(!common::painted(&h).iter().any(|sh| match sh {
+        egui::Shape::Path(p) => p.stroke.color == egui::epaint::ColorMode::Solid(red),
+        egui::Shape::LineSegment { stroke, .. } => stroke.color == red,
+        _ => false,
+    }));
+}
+
+#[test]
+fn two_passes_fill_once() {
+    let (_d, s, mut h, _clock, machine) = waiting_window();
+    let steps = run(&s, "steps.list", json!({}));
+    let id = steps["steps"][0]["id"].clone();
+    run(
+        &s,
+        "steps.set",
+        json!({ "id": id, "material_colour": "#D62828", "passes": 2 }),
+    );
+    send(&s, &machine);
+    h.run_plan();
+    let frozen = match &app(&h).ui.jobs.rows[1].source {
+        Source::Live(f) => Arc::clone(f),
+        Source::Logged => panic!("live"),
+    };
+    assert_eq!(frozen.steps[0].passes, 2);
+    let fills = preview::material_fills(&frozen, None);
+    assert_eq!(fills.len(), 1);
+    let area = mesh_area(&fills[0].mesh);
+    assert!(
+        (area - 1200.0).abs() < 20.0,
+        "filled once, not cancelled: {area}"
+    );
+}
+
+#[test]
+fn the_preview_never_reads_the_open_document() {
+    let (_d, s, mut h, _clock, _m) = waiting_window();
+    let id = s.lock().unwrap().doc().document.objects[0].id.0;
+    run(&s, "object.delete", json!({ "ids": [id] }));
+    assert!(s.lock().unwrap().doc().document.objects.is_empty());
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
+    h.run_plan();
+    to_jobs(&mut h);
+    let texts = common::painted_texts(&h);
+    assert!(texts.iter().any(|t| t == "40 mm"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "30 mm"), "{texts:?}");
+}
+
+#[test]
+fn the_view_fits_again_when_the_pick_changes() {
+    let (_d, _s, mut h, _clock, _m) = waiting_window();
+    let fitted = app(&h).ui.jobs.preview.view;
+    app_mut(&mut h).ui.jobs.preview.view.px_per_mm *= 3.0;
+    h.run_plan();
+    assert_ne!(app(&h).ui.jobs.preview.view, fitted, "a zoom stays");
+    // Pick the job instead of its waiting step: fitted again.
+    h.query_all_by_role_and_label(Role::ListItem, "Rect")
+        .next()
+        .unwrap()
+        .click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.preview.view, fitted);
+}
+
+/// The job the person would send now to `machine`, frozen.
+fn frozen_on(s: &SharedSession, machine: &MachineId) -> FrozenJob {
+    let g = s.lock().unwrap();
+    let m = g.machines.get(machine).unwrap().clone();
+    flatcraft_engine::jobs::freeze(&g, g.doc().id(), &m, None, None).unwrap()
+}
+
+/// The box of the cut toolpaths of every step of `f`: where the preview
+/// draws the lines.
+fn lines_box(f: &FrozenJob) -> kurbo::Rect {
+    f.steps
+        .iter()
+        .flat_map(|st| st.result.as_ref().unwrap().plan.toolpaths.iter())
+        .filter(|tp| tp.kind == flatcraft_path::ToolpathKind::Cut)
+        .flat_map(|tp| tp.points.iter())
+        .map(|p| kurbo::Rect::from_points(*p, *p))
+        .reduce(|a, b| a.union(b))
+        .unwrap()
+}
+
+fn same_box(a: kurbo::Rect, b: kurbo::Rect) -> bool {
+    (a.x0 - b.x0).abs() < 1e-9
+        && (a.y0 - b.y0).abs() < 1e-9
+        && (a.x1 - b.x1).abs() < 1e-9
+        && (a.y1 - b.y1).abs() < 1e-9
+}
+
+#[test]
+fn a_roll_is_named_by_its_width() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": RECT_SVG, "name": "rect" }),
+    );
+    let machine = test_machine(&s);
+    assert_eq!(
+        preview::label(&frozen_on(&s, &machine), "Workbench test"),
+        "Workbench test · Mat 12x12"
+    );
+    run(&s, "job.set_media", json!({ "id": "no-mat" }));
+    let f = frozen_on(&s, &machine);
+    assert_eq!(
+        preview::label(&f, "Workbench test"),
+        "Workbench test · Roll 305 mm wide"
+    );
+    assert!(same_box(
+        preview::picked_bounds(&f, None).unwrap(),
+        lines_box(&f)
+    ));
+}
+
+#[test]
+fn the_arrows_measure_where_a_mirrored_job_cuts() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": RECT_SVG, "name": "rect" }),
+    );
+    // A second rectangle in a step of its own: a mirror for iron-on flips
+    // the layout across both.
+    let r = run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": RECT_SVG, "name": "right" }),
+    );
+    let right = r["id"].as_u64().unwrap();
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [right], "x_mm": 100.0, "y_mm": 20.0 }),
+    );
+    run(&s, "steps.add", json!({ "ids": [right] }));
+    let machine = test_machine(&s);
+    run(&s, "job.set_mirror", json!({ "mirror": "layout" }));
+    let f = frozen_on(&s, &machine);
+    assert!(f.steps[0].mirror.is_some());
+    // Step 1's arrows stand over its lines, where the blade cuts it.
+    let one = preview::picked_bounds(&f, Some(0)).unwrap();
+    let lines = f.steps[0]
+        .result
+        .as_ref()
+        .unwrap()
+        .plan
+        .toolpaths
+        .iter()
+        .flat_map(|tp| tp.points.iter())
+        .map(|p| kurbo::Rect::from_points(*p, *p))
+        .reduce(|a, b| a.union(b))
+        .unwrap();
+    assert!(same_box(one, lines), "{one:?} vs {lines:?}");
+    assert!((one.x0 - 100.0).abs() < 0.6, "flipped over: {one:?}");
+    assert!(same_box(
+        preview::picked_bounds(&f, None).unwrap(),
+        lines_box(&f)
+    ));
+}
+
+#[test]
+fn a_roll_that_mirrors_y_shows_its_own_width_and_the_box_where_the_lines_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": RECT_SVG, "name": "rect" }),
+    );
+    let machine = {
+        let mut g = s.lock().unwrap();
+        let info = flatcraft_device::PresetInfo {
+            id: "jinka-xl-pro-721".into(),
+            name: "Jinka".into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: false,
+            import_hint: None,
+        };
+        let dir = g.config_dir.clone();
+        let mut id = None;
+        let (fresh, written) =
+            flatcraft_engine::machines::Machines::update(&dir, &g.machines, |m| {
+                id = Some(m.add(&info, false))
+            });
+        written.unwrap();
+        g.machines = fresh;
+        id.unwrap()
+    };
+    run(&s, "job.set_plotter", json!({ "id": "jinka-xl-pro-721" }));
+    run(&s, "job.set_roll_width", json!({ "width_mm": 400.0 }));
+    let f = frozen_on(&s, &machine);
+    assert!(f.profile.axis.mirror_y);
+    assert_eq!(preview::label(&f, "Jinka"), "Jinka · Roll 400 mm wide");
+    let b = preview::picked_bounds(&f, None).unwrap();
+    assert!(same_box(b, lines_box(&f)), "{b:?} vs {:?}", lines_box(&f));
+    assert!(
+        (b.x0 - 20.0).abs() < 0.6 && (b.y0 - 20.0).abs() < 0.6,
+        "{b:?}"
+    );
+}
+
+#[test]
+fn a_drag_that_starts_on_a_label_pans_the_preview() {
+    let (_d, _s, mut h, _clock, _m) = waiting_window();
+    let before = app(&h).ui.jobs.preview.view;
+    let at = h.get_by_label("40 mm").rect().center();
+    common::prepare::drag(&mut h, at, at + egui::vec2(60.0, 40.0));
+    let after = app(&h).ui.jobs.preview.view;
+    assert_eq!(after.px_per_mm, before.px_per_mm);
+    assert!(
+        (after.offset - before.offset - egui::vec2(60.0, 40.0)).length() < 1.0,
+        "{before:?} -> {after:?}"
+    );
+}

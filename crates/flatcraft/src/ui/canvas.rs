@@ -2056,26 +2056,205 @@ pub(crate) fn draw_mat(
     show_grid: bool,
     t: &Tokens,
 ) -> ([u8; 3], Color32) {
+    let m = MediaDraw {
+        mat_rect: snap
+            .mat
+            .as_ref()
+            .map_or(kurbo::Rect::ZERO, |m| snap.mat_rect(m)),
+        area: snap
+            .mat
+            .as_ref()
+            .map(|m| snap.area.unwrap_or_else(|| snap.mat_rect(m))),
+        grid: snap
+            .mat
+            .as_ref()
+            .map(|m| (m.grid.width_mm, m.grid.height_mm)),
+        roll: snap.roll,
+        mat_rgb: mat_rgb(snap),
+    };
+    draw_media(painter, rect, view, m, show_grid, t)
+}
+
+/// What [`draw_media`] draws: a mat (its rect, the cutting area and the
+/// printed grid) or a roll, in the mat colour. All in mat mm.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MediaDraw {
+    /// The physical mat, the grid's 0,0 the origin.
+    pub mat_rect: kurbo::Rect,
+    /// The cutting area; `None` draws no mat at all (no media known).
+    pub area: Option<kurbo::Rect>,
+    /// The printed grid's width and height.
+    pub grid: Option<(f64, f64)>,
+    /// The roll, when the media is one: drawn instead of the mat.
+    pub roll: Option<flatcraft_engine::roll::RollExtent>,
+    pub mat_rgb: [u8; 3],
+}
+
+/// Fills the canvas and draws the media `m`: a roll, or a mat with its
+/// margin in a darker shade of its colour, its cutting area in the
+/// colour itself and the printed grid. Returns the mat colour and its
+/// contrast colour. The Layout and Prepare canvases draw their snapshot's
+/// mat through [`draw_mat`], the Jobs preview a frozen job's.
+pub(crate) fn draw_media(
+    painter: &egui::Painter,
+    rect: Rect,
+    view: &CanvasView,
+    m: MediaDraw,
+    show_grid: bool,
+    t: &Tokens,
+) -> ([u8; 3], Color32) {
     painter.rect_filled(rect, 0.0, t.bg);
-    let mat_rgb = mat_rgb(snap);
+    let mat_rgb = m.mat_rgb;
     let contrast = rgb(contrast_colour(mat_rgb));
-    if let Some(r) = snap.roll {
+    if let Some(r) = m.roll {
         draw_roll(painter, rect, view, r, mat_rgb, contrast);
         return (mat_rgb, contrast);
     }
-    if let Some(m) = &snap.mat {
+    if let Some(area) = m.area {
         painter.rect_filled(
-            view.rect_to_screen(snap.mat_rect(m)),
+            view.rect_to_screen(m.mat_rect),
             0.0,
             rgb(margin_colour(mat_rgb)),
         );
-        let area = snap.area.unwrap_or_else(|| snap.mat_rect(m));
         painter.rect_filled(view.rect_to_screen(area), 0.0, rgb(mat_rgb));
-        if show_grid {
-            draw_grid(painter, view, m.grid.width_mm, m.grid.height_mm, contrast);
+        if show_grid && let Some((w, h)) = m.grid {
+            draw_grid(painter, view, w, h, contrast);
         }
     }
     (mat_rgb, contrast)
+}
+
+// ---------------------------------------------------------------- fills
+
+/// One object's material colour fill (D24): `mesh` covers its closed
+/// shapes in the object's own mm, in white; `place` maps it onto the mat.
+/// [`draw_material_fills`] colours it `rgb` at `alpha`. The mesh is
+/// shared, so a fill kept from frame to frame costs no new triangles.
+#[derive(Debug, Clone)]
+pub struct MaterialFill {
+    pub rgb: [u8; 3],
+    pub alpha: f32,
+    pub mesh: std::sync::Arc<egui::Mesh>,
+    pub place: kurbo::Affine,
+}
+
+/// Draws `fills` in slice order (step order: a later step lies on top,
+/// like vinyl layers), each vertex mapped by its `place` and the view
+/// and coloured in its `rgb` at its `alpha`. Draw them over the mat and
+/// under every line.
+pub(crate) fn draw_material_fills(
+    painter: &egui::Painter,
+    view: &CanvasView,
+    fills: &[MaterialFill],
+) {
+    for f in fills {
+        if f.mesh.vertices.is_empty() {
+            continue;
+        }
+        let colour = rgb(f.rgb).gamma_multiply(f.alpha);
+        let mut mesh = (*f.mesh).clone();
+        for v in &mut mesh.vertices {
+            let mm = f.place * kurbo::Point::new(f64::from(v.pos.x), f64::from(v.pos.y));
+            v.pos = view.mm_to_screen(mm);
+            v.color = colour;
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+/// One mesh, in white, of several closed paths in mm, each filled by
+/// its own rule: a path is its rings together (a ring inside a ring is a
+/// hole under even-odd).
+pub(crate) fn mm_fill_mesh(
+    paths: &[(flatcraft_core::geometry::FillRule, Vec<Vec<kurbo::Point>>)],
+) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    for (rule, rings) in paths {
+        let rings: Vec<Vec<Pos2>> = rings
+            .iter()
+            .map(|r| r.iter().map(|p| pos2(p.x as f32, p.y as f32)).collect())
+            .collect();
+        mesh.append(fill_mesh(&rings, *rule, Color32::WHITE));
+    }
+    mesh
+}
+
+/// A mesh that fills `rings` by `rule`: the area cut in horizontal slabs
+/// at every corner's height, each slab in trapezoids between the edges
+/// where the inside starts and ends. egui fills only convex polygons,
+/// and a shape can bend around a letter. The slabs are swept top down
+/// with the edges sorted by their top: only the edges that span a slab
+/// are looked at.
+pub(crate) fn fill_mesh(
+    rings: &[Vec<Pos2>],
+    rule: flatcraft_core::geometry::FillRule,
+    colour: Color32,
+) -> egui::Mesh {
+    use flatcraft_core::geometry::FillRule;
+    // Each edge top down, with its direction.
+    let mut edges: Vec<(Pos2, Pos2, i32)> = Vec::new();
+    for r in rings {
+        for (i, a) in r.iter().enumerate() {
+            let b = r[(i + 1) % r.len()];
+            if a.y < b.y {
+                edges.push((*a, b, 1));
+            } else if a.y > b.y {
+                edges.push((b, *a, -1));
+            }
+        }
+    }
+    edges.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+    let mut ys: Vec<f32> = rings.iter().flatten().map(|p| p.y).collect();
+    ys.sort_by(f32::total_cmp);
+    ys.dedup();
+    let inside = |w: i32| match rule {
+        FillRule::NonZero => w != 0,
+        FillRule::EvenOdd => w % 2 != 0,
+    };
+    let x_at = |(a, b, _): &(Pos2, Pos2, i32), y: f32| a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y);
+    let mut mesh = egui::Mesh::default();
+    let mut next = 0;
+    let mut active: Vec<usize> = Vec::new();
+    let mut cross: Vec<(f32, usize)> = Vec::new();
+    for slab in ys.windows(2) {
+        let (y0, y1) = (slab[0], slab[1]);
+        let mid = (y0 + y1) / 2.0;
+        while next < edges.len() && edges[next].0.y <= mid {
+            active.push(next);
+            next += 1;
+        }
+        active.retain(|&i| mid < edges[i].1.y);
+        cross.clear();
+        cross.extend(active.iter().map(|&i| (x_at(&edges[i], mid), i)));
+        cross.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut winding = 0;
+        let mut start: Option<usize> = None;
+        for &(_, i) in &cross {
+            let e = &edges[i];
+            let before = inside(winding);
+            winding += e.2;
+            if !before && inside(winding) {
+                start = Some(i);
+            } else if before
+                && !inside(winding)
+                && let Some(s) = start.take()
+            {
+                let s = &edges[s];
+                let base = mesh.vertices.len() as u32;
+                for p in [
+                    Pos2::new(x_at(s, y0), y0),
+                    Pos2::new(x_at(e, y0), y0),
+                    Pos2::new(x_at(e, y1), y1),
+                    Pos2::new(x_at(s, y1), y1),
+                ] {
+                    mesh.colored_vertex(p, colour);
+                }
+                mesh.add_triangle(base, base + 1, base + 2);
+                mesh.add_triangle(base, base + 2, base + 3);
+            }
+        }
+    }
+    mesh
 }
 
 /// A roll: no printed grid. The part the design uses in the mat colour
@@ -4166,6 +4345,128 @@ fn scale_action(d: &Drag) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flatcraft_core::geometry::FillRule;
+
+    #[test]
+    fn a_square_fills_as_one_slab() {
+        let ring = vec![
+            Pos2::new(0.0, 0.0),
+            Pos2::new(10.0, 0.0),
+            Pos2::new(10.0, 10.0),
+            Pos2::new(0.0, 10.0),
+        ];
+        let m = fill_mesh(&[ring], FillRule::NonZero, Color32::RED);
+        assert_eq!(m.vertices.len(), 4);
+        assert_eq!(m.indices.len(), 6);
+    }
+
+    #[test]
+    fn a_hole_is_left_out() {
+        let outer = vec![
+            Pos2::new(0.0, 0.0),
+            Pos2::new(30.0, 0.0),
+            Pos2::new(30.0, 30.0),
+            Pos2::new(0.0, 30.0),
+        ];
+        // The other way round: a hole.
+        let hole = vec![
+            Pos2::new(10.0, 10.0),
+            Pos2::new(10.0, 20.0),
+            Pos2::new(20.0, 20.0),
+            Pos2::new(20.0, 10.0),
+        ];
+        let m = fill_mesh(&[outer, hole], FillRule::NonZero, Color32::RED);
+        // Above, beside the hole on both sides, below.
+        assert_eq!(m.vertices.len(), 16);
+        let area: f32 = m
+            .indices
+            .chunks(3)
+            .map(|t| {
+                let [a, b, c] = [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos);
+                ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.0
+            })
+            .sum();
+        assert!((area - 800.0).abs() < 1e-3, "{area}");
+    }
+
+    fn tri_area(m: &egui::Mesh) -> f32 {
+        m.indices
+            .chunks(3)
+            .map(|t| {
+                let [a, b, c] = [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos);
+                ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.0
+            })
+            .sum()
+    }
+
+    fn square(x: f32, y: f32, side: f32) -> Vec<Pos2> {
+        vec![
+            Pos2::new(x, y),
+            Pos2::new(x + side, y),
+            Pos2::new(x + side, y + side),
+            Pos2::new(x, y + side),
+        ]
+    }
+
+    #[test]
+    fn even_odd_leaves_a_ring_inside_a_ring_out_whichever_way_it_runs() {
+        // Both the same way round: non-zero fills the hole, even-odd not.
+        let rings = [square(0.0, 0.0, 30.0), square(10.0, 10.0, 10.0)];
+        let even = fill_mesh(&rings, FillRule::EvenOdd, Color32::RED);
+        assert!((tri_area(&even) - 800.0).abs() < 1e-3);
+        let nonzero = fill_mesh(&rings, FillRule::NonZero, Color32::RED);
+        assert!((tri_area(&nonzero) - 900.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_mm_mesh_fills_each_path_by_its_rule() {
+        let pt = |p: &Pos2| kurbo::Point::new(f64::from(p.x), f64::from(p.y));
+        let ring = |r: Vec<Pos2>| r.iter().map(pt).collect::<Vec<_>>();
+        let m = mm_fill_mesh(&[
+            (
+                FillRule::EvenOdd,
+                vec![ring(square(0.0, 0.0, 30.0)), ring(square(10.0, 10.0, 10.0))],
+            ),
+            (FillRule::NonZero, vec![ring(square(50.0, 0.0, 10.0))]),
+        ]);
+        assert!((tri_area(&m) - 900.0).abs() < 1e-3);
+        assert!(m.vertices.iter().all(|v| v.color == Color32::WHITE));
+    }
+
+    #[test]
+    fn a_fill_is_drawn_where_its_place_and_the_view_put_it() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let view = CanvasView {
+                offset: vec2(100.0, 50.0),
+                px_per_mm: 2.0,
+            };
+            let mesh = fill_mesh(&[square(0.0, 0.0, 10.0)], FillRule::NonZero, Color32::WHITE);
+            draw_material_fills(
+                ui.painter(),
+                &view,
+                &[MaterialFill {
+                    rgb: [0xD6, 0x28, 0x28],
+                    alpha: 1.0,
+                    mesh: std::sync::Arc::new(mesh),
+                    place: kurbo::Affine::translate((5.0, 0.0)),
+                }],
+            );
+        });
+        out.textures_delta.clear();
+        let red = Color32::from_rgb(0xD6, 0x28, 0x28);
+        let mesh = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Mesh(m) => Some(m.clone()),
+                _ => None,
+            })
+            .expect("a mesh");
+        assert!(mesh.vertices.iter().all(|v| v.color == red));
+        let r = Rect::from_points(&mesh.vertices.iter().map(|v| v.pos).collect::<Vec<_>>());
+        assert_eq!(r, Rect::from_min_max(pos2(110.0, 50.0), pos2(130.0, 70.0)));
+    }
 
     #[test]
     fn a_wheel_page_zooms_like_its_lines() {

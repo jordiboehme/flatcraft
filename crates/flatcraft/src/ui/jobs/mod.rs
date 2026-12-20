@@ -168,10 +168,19 @@ pub(crate) fn decode_thumbnail(
     png: &[u8],
     name: String,
 ) -> Option<egui::TextureHandle> {
-    let p = shrink(
-        tiny_skia::Pixmap::decode_png(png).ok()?,
-        THUMB_TEXTURE_PX as u32,
-    );
+    decode_picture(ctx, png, name, THUMB_TEXTURE_PX as u32)
+}
+
+/// Decodes a job picture (a PNG) and uploads it as the texture `name`,
+/// shrunk so its larger side is at most `max` pixels. `None` when the
+/// bytes are not a PNG.
+pub(crate) fn decode_picture(
+    ctx: &egui::Context,
+    png: &[u8],
+    name: String,
+    max: u32,
+) -> Option<egui::TextureHandle> {
+    let p = shrink(tiny_skia::Pixmap::decode_png(png).ok()?, max);
     let image = egui::ColorImage::from_rgba_premultiplied(
         [p.width() as usize, p.height() as usize],
         p.data(),
@@ -304,9 +313,9 @@ pub(crate) enum Ask {
 #[derive(Default)]
 pub struct JobsState {
     pub rows: Vec<JobRow>,
-    /// Where the main view of Jobs was drawn in the last frame it showed;
-    /// the notices stand over it.
-    pub preview_rect: Option<egui::Rect>,
+    /// The main view of Jobs: its pan and zoom, where it was drawn (the
+    /// notices stand over it) and what it keeps between frames.
+    pub preview: preview::PreviewState,
     pub picked: Option<Pick>,
     /// The job rows shown open, with their steps.
     pub open: HashSet<RowKey>,
@@ -447,10 +456,11 @@ impl JobsState {
     }
 
     /// The view that showed the rows closed: the undo and the pictures
-    /// go.
+    /// go, the preview's too.
     pub(crate) fn closed(&mut self) {
         self.undo = None;
         self.cache = Cache::default();
+        self.preview.forget();
     }
 }
 

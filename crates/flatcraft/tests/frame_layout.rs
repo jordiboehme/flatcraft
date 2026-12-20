@@ -88,7 +88,7 @@ fn fingerprint(h: &AppHarness, dir: &Path) -> String {
     }
     let _ = writeln!(out, "canvas.prepare\t{}", rect(a.ui.prepare.canvas_rect));
     let _ = writeln!(out, "canvas.cut\t{}", rect(a.ui.cut.canvas_rect));
-    let _ = writeln!(out, "canvas.jobs\t{}", opt(a.ui.jobs.preview_rect));
+    let _ = writeln!(out, "canvas.jobs\t{}", opt(a.ui.jobs.preview.rect));
     let _ = writeln!(out, "machines.rect\t{}", opt(a.ui.machines.rect));
     let _ = writeln!(out, "machines.rail\t{}", opt(a.ui.machines.rail));
     if debug.is_some() {

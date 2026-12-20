@@ -3686,7 +3686,7 @@ fn step_inks(snap: &Snapshot, t: &Tokens, mat_rgb: [u8; 3]) -> HashMap<u64, (Col
 /// (`steps` not empty) each cut move and start dot is in its object's
 /// step colour, and the active step's lines are drawn last, on top.
 #[allow(clippy::too_many_arguments)]
-fn draw_toolpaths(
+pub(crate) fn draw_toolpaths(
     painter: &egui::Painter,
     view: &CanvasView,
     rect: Rect,
