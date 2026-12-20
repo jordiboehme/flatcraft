@@ -201,6 +201,10 @@ fn a_0_1_0_and_0_3_0_cut_log_load_without_extent() {
     assert_eq!(journal[0].bounds, None);
     for e in &log.entries {
         assert!(e.steps.iter().all(|st| st.bounds.is_none()), "{e:?}");
+        assert!(
+            e.steps.iter().all(|st| st.material_colour.is_none()),
+            "{e:?}"
+        );
     }
     // Written again, no step gets a "bounds" key.
     let other = tempfile::tempdir().unwrap();
@@ -209,6 +213,7 @@ fn a_0_1_0_and_0_3_0_cut_log_load_without_extent() {
     }
     let text = std::fs::read_to_string(other.path().join(cutlog::FILE)).unwrap();
     assert!(!text.contains("bounds"), "{text}");
+    assert!(!text.contains("material_colour"), "{text}");
     assert_eq!(cutlog::read(other.path()).entries, log.entries);
 }
 
@@ -232,4 +237,39 @@ fn a_logged_step_keeps_its_bounds() {
     let h = run(&mut s, "job.history", json!({}));
     let step = &h["entries"][0]["steps"][0];
     assert!(step.is_object() && step.get("bounds").is_none(), "{step}");
+}
+
+#[test]
+fn a_logged_step_keeps_its_material_colour() {
+    let d = dirs();
+    let mut s = ready(&d);
+    place(&mut s, 20.0, 25.0);
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "material_colour": "#D62828" }),
+    );
+    let m = machine(&s, "File Output");
+    assert_eq!(
+        frozen(&s, &m).steps[0].step.material_colour,
+        Some([0xD6, 0x28, 0x28])
+    );
+    run(&mut s, "job.send", json!({}));
+    let log = cutlog::read(d.config.path());
+    assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+    assert_eq!(log.entries.len(), 1);
+    assert_eq!(
+        log.entries[0].steps[0].material_colour,
+        Some([0xD6, 0x28, 0x28])
+    );
+    let text = std::fs::read_to_string(d.config.path().join(cutlog::FILE)).unwrap();
+    assert!(text.contains(r##""material_colour":"#D62828""##), "{text}");
+    // Agents get the fields they always got: no material colour in
+    // job.history.
+    let h = run(&mut s, "job.history", json!({}));
+    let step = &h["entries"][0]["steps"][0];
+    assert!(
+        step.is_object() && step.get("material_colour").is_none(),
+        "{step}"
+    );
 }

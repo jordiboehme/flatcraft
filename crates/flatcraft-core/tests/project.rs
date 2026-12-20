@@ -989,3 +989,110 @@ fn roll_width_roundtrips_and_is_not_written_while_unset() {
     project::save(&doc, &path).unwrap();
     assert_eq!(project::load(&path).unwrap().job.roll_width_mm, Some(210.0));
 }
+
+// ---------------------------------------------------------------- material colour
+
+/// A project as 0.1.0 wrote it: one step with only the fields it had.
+const PROJECT_0_1_0: &str = r#"{"format_version":1,"objects":[OBJECT],"job":{"plotter_id":"cameo2","media_id":"a4","steps":[{"id":1,"name":"Step 1","material_id":"cardstock-light","speed":null,"force":null,"passes":null,"strategy":"quality"}]},"next_id":2}"#;
+
+/// A project as 0.3.0 wrote it: two steps with a note, a colour, a blade
+/// setting and the material's type and name, and no material colour.
+const PROJECT_0_3_0: &str = r#"{"format_version":1,"objects":[OBJECT],"job":{"plotter_id":"cameo2","media_id":"a4","steps":[{"id":1,"name":"Step 1","tool":"pen","material_id":"cardstock-light","speed":5,"force":10,"passes":null,"strategy":"quality","material_type":"cardstock","material_name":"Light cardstock"},{"id":2,"name":"Cut","tool":"blade","material_id":"cardstock-light","speed":null,"force":null,"passes":2,"strategy":"fast","note":"Put the blade in","mat_stays_loaded":false,"colour":3,"pause_before":true,"blade_setting":4,"material_type":"cardstock","material_name":"Light cardstock"}]},"step_view":{"active":2},"next_id":2}"#;
+
+#[test]
+fn projects_of_0_1_0_and_0_3_0_load_without_a_material_colour() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.flatcraft");
+    for (shape, steps) in [(PROJECT_0_1_0, 1), (PROJECT_0_3_0, 2)] {
+        write_project(&path, &shape.replace("OBJECT", OLD_OBJECT));
+        let doc = project::load(&path).unwrap();
+        assert_eq!(doc.job.steps.len(), steps);
+        assert!(
+            doc.job.steps.iter().all(|s| s.material_colour.is_none()),
+            "{:?}",
+            doc.job.steps
+        );
+        // Saved again, no step gets the key.
+        project::save(&doc, &path).unwrap();
+        assert!(!project_text(&path).contains("material_colour"));
+    }
+}
+
+#[test]
+fn a_material_colour_round_trips_and_is_left_out_when_unset() {
+    use flatcraft_core::document::{Step, StepId};
+    let mut doc = Document::new(job());
+    doc.job.primary_mut().material_colour = Some([0xD6, 0x28, 0x28]);
+    doc.job
+        .steps
+        .push(Step::new(StepId(2), "Step 2", "cardstock-light"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.flatcraft");
+    project::save(&doc, &path).unwrap();
+    let text = project_text(&path);
+    assert!(text.contains(r##""material_colour": "#D62828""##), "{text}");
+    assert_eq!(text.matches("material_colour").count(), 1, "{text}");
+    let loaded = project::load(&path).unwrap();
+    assert_eq!(
+        loaded.job.steps[0].material_colour,
+        Some([0xD6, 0x28, 0x28])
+    );
+    assert_eq!(loaded.job.steps[1].material_colour, None);
+    assert_eq!(loaded.job, doc.job);
+}
+
+#[test]
+fn a_broken_material_colour_loads_as_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.flatcraft");
+    for broken in [
+        r#""red""#,
+        r##""#12""##,
+        "7",
+        "{}",
+        "null",
+        r##""#GG0000""##,
+    ] {
+        let json = project_with(OLD_OBJECT).replace(
+            r#""passes":null"#,
+            &format!(r#""passes":null,"material_colour":{broken}"#),
+        );
+        write_project(&path, &json);
+        let doc = project::load(&path).unwrap_or_else(|e| panic!("{broken}: {e}"));
+        assert_eq!(doc.job.primary().material_colour, None, "{broken}");
+        assert_eq!(doc.objects.len(), 1);
+    }
+    // Lower case reads too, and is written back in capitals.
+    let json = project_with(OLD_OBJECT).replace(
+        r#""passes":null"#,
+        r##""passes":null,"material_colour":"#a8adb4""##,
+    );
+    write_project(&path, &json);
+    let doc = project::load(&path).unwrap();
+    assert_eq!(doc.job.primary().material_colour, Some([0xA8, 0xAD, 0xB4]));
+}
+
+#[test]
+fn an_older_build_reads_a_material_colour_and_drops_it() {
+    /// The step as 0.3.0 reads it: no material colour, no
+    /// `deny_unknown_fields`.
+    #[derive(serde::Deserialize)]
+    #[allow(
+        dead_code,
+        reason = "the fields are only deserialized, as an older build does"
+    )]
+    struct OldStep {
+        id: u32,
+        name: String,
+        material_id: String,
+        speed: Option<u8>,
+        force: Option<u8>,
+        passes: Option<u32>,
+    }
+    let mut doc = Document::new(job());
+    doc.job.primary_mut().material_colour = Some([0x2A, 0x9D, 0x4B]);
+    let value = project::to_value(&doc).unwrap();
+    assert_eq!(value["job"]["steps"][0]["material_colour"], "#2A9D4B");
+    let old: Vec<OldStep> = serde_json::from_value(value["job"]["steps"].clone()).unwrap();
+    assert_eq!(old.len(), 1);
+}

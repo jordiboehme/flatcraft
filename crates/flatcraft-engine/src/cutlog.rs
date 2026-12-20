@@ -152,6 +152,15 @@ pub struct LoggedStep {
     /// lines before 0.4.0, and on a step that cut nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounds: Option<crate::jobs::Bounds>,
+    /// The colour of the sheet the step was cut from (`"#RRGGBB"`), as
+    /// the step had it. Missing on lines before 0.4.0 and on a step
+    /// without one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "flatcraft_core::colour::hex_opt"
+    )]
+    pub material_colour: Option<[u8; 3]>,
 }
 
 /// What a calibration cut tested. Such a cut is not a cut of a design:

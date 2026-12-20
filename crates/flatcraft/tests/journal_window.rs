@@ -1270,6 +1270,7 @@ fn bladed(mut e: CutEntry) -> CutEntry {
         step_id: Some(1),
         material_type: e.material_id.clone(),
         bounds: None,
+        material_colour: None,
     }];
     e
 }

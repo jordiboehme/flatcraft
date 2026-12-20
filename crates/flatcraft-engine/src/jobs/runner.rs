@@ -2042,6 +2042,7 @@ impl JobRunner {
                     step_id: Some(s.step.id.0),
                     material_type: s.step.material_type.clone(),
                     bounds: s.bounds,
+                    material_colour: s.step.material_colour,
                 })
                 .collect(),
             thumbnail: None,

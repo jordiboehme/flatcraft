@@ -174,8 +174,55 @@ pub fn object_colour(own: Option<[u8; 3]>, mat: [u8; 3]) -> [u8; 3] {
     }
 }
 
+/// A colour from `#RRGGBB` (upper or lower case digits), or `None` for
+/// anything else.
+pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
+    let hex = s.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let v = u32::from_str_radix(hex, 16).ok()?;
+    Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+}
+
+/// A colour as `#RRGGBB`, in capitals.
+pub fn to_hex(c: [u8; 3]) -> String {
+    format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
+}
+
+/// Serde for an optional colour as `"#RRGGBB"`. A value that is not one
+/// (a name, a number, a short code) loads as `None`, so a hand-edit never
+/// stops the rest of the file from loading. Use it with `default`.
+pub mod hex_opt {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(c: &Option<[u8; 3]>, s: S) -> Result<S::Ok, S::Error> {
+        match c {
+            Some(c) => s.serialize_str(&super::to_hex(*c)),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<[u8; 3]>, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        Ok(v.as_str().and_then(super::parse_hex))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hex_reads_only_rrggbb() {
+        assert_eq!(super::parse_hex("#D62828"), Some([0xD6, 0x28, 0x28]));
+        assert_eq!(super::parse_hex("#a8adb4"), Some([0xA8, 0xAD, 0xB4]));
+        for bad in [
+            "", "#", "#12", "D62828", "#D628280", "#GG0000", "red", "#+12345",
+        ] {
+            assert_eq!(super::parse_hex(bad), None, "{bad}");
+        }
+        assert_eq!(super::to_hex([0x1C, 0x1C, 0x1C]), "#1C1C1C");
+    }
+
     use super::*;
 
     #[test]

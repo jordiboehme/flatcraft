@@ -92,6 +92,22 @@ at `other_step_alpha` (0.45) unless "All steps" is on.
 | `7` | #A21CAF | Plum |
 | `8` | #6B3A12 | Brown |
 
+Each step can name the colour of the sheet it is cut from (`Tokens::material_colours`, the same in
+both themes). It only helps the person tell sheets apart and is no step colour. The set is
+provisional and may change once people use it; the names are `MATERIAL_COLOUR_NAMES` in
+`ui/theme.rs`.
+
+| Material colour | Value | Name |
+|---|---|---|
+| `White` | #F5F5F2 | White |
+| `Black` | #1C1C1C | Black |
+| `Red` | #D62828 | Red |
+| `Yellow` | #F4C430 | Yellow |
+| `Green` | #2A9D4B | Green |
+| `Blue` | #2563C9 | Blue |
+| `Gold` | #C9A43A | Gold |
+| `Silver` | #A8ADB4 | Silver |
+
 ## Website
 
 The website (`site/assets/css/site.css`) uses the app's slate neutrals for its pages: in light the

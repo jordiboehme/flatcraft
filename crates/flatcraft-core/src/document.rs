@@ -696,6 +696,16 @@ pub struct Step {
     /// Not written while empty.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub material_name: String,
+    /// The colour of the sheet this step is cut from, so the person can
+    /// tell the sheets apart. Not a step marker colour, and nothing in the
+    /// cut depends on it. `"#RRGGBB"` in the file, not written while unset;
+    /// new in 0.4.0 (older versions read the file and drop it).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::colour::hex_opt"
+    )]
+    pub material_colour: Option<[u8; 3]>,
 }
 
 impl Step {
@@ -718,6 +728,7 @@ impl Step {
             blade_setting: None,
             material_type: String::new(),
             material_name: String::new(),
+            material_colour: None,
         }
     }
 }

@@ -105,6 +105,10 @@ pub struct Tokens {
     /// default mats and on paper, apart from the selection teal and the
     /// warning amber (`tests/design_rules.rs`).
     pub step_colours: [Color32; flatcraft_core::document::STEP_COLOURS],
+    /// The colours the person can pick for the sheet a step is cut from
+    /// (`flatcraft_core::document::Step::material_colour`), named by
+    /// [`MATERIAL_COLOUR_NAMES`]. The same in both themes. Provisional.
+    pub material_colours: [[u8; 3]; 8],
     /// The opacity of the lines of the steps other than the active one,
     /// unless "All steps" shows them all.
     pub other_step_alpha: f32,
@@ -131,6 +135,25 @@ const STEP_COLOURS: [Color32; flatcraft_core::document::STEP_COLOURS] = [
     Color32::from_rgb(0x03, 0x69, 0xA1),
     Color32::from_rgb(0xA2, 0x1C, 0xAF),
     Color32::from_rgb(0x6B, 0x3A, 0x12),
+];
+
+/// The material colours of both themes: the colours sheets of material
+/// usually come in. Provisional: the set may change once people use it.
+const MATERIAL_COLOURS: [[u8; 3]; 8] = [
+    [0xF5, 0xF5, 0xF2],
+    [0x1C, 0x1C, 0x1C],
+    [0xD6, 0x28, 0x28],
+    [0xF4, 0xC4, 0x30],
+    [0x2A, 0x9D, 0x4B],
+    [0x25, 0x63, 0xC9],
+    [0xC9, 0xA4, 0x3A],
+    [0xA8, 0xAD, 0xB4],
+];
+
+/// The names of the material colours, by index of
+/// [`Tokens::material_colours`].
+pub const MATERIAL_COLOUR_NAMES: [&str; 8] = [
+    "White", "Black", "Red", "Yellow", "Green", "Blue", "Gold", "Silver",
 ];
 
 /// How strong the other steps' lines are while one step is active.
@@ -170,6 +193,7 @@ impl Tokens {
             icon_accent: Color32::from_rgb(0x35, 0xC9, 0xB9),
             icon_ink: Color32::from_rgb(0xD2, 0xD8, 0xDF),
             step_colours: STEP_COLOURS,
+            material_colours: MATERIAL_COLOURS,
             other_step_alpha: OTHER_STEP_ALPHA,
             ribbon_radius: 2,
             radius: 6,
@@ -208,6 +232,7 @@ impl Tokens {
             icon_accent: Color32::from_rgb(0x0F, 0x8A, 0x7E),
             icon_ink: Color32::from_rgb(0x35, 0x3E, 0x49),
             step_colours: STEP_COLOURS,
+            material_colours: MATERIAL_COLOURS,
             other_step_alpha: OTHER_STEP_ALPHA,
             ribbon_radius: 2,
             radius: 6,
@@ -581,6 +606,8 @@ mod tests {
             icon_ink,
             // A palette of its own: the step colour table of DESIGN.md.
             step_colours: _,
+            // A palette of its own: the material colour table of DESIGN.md.
+            material_colours: _,
             other_step_alpha: _,
             ribbon_radius: _,
             radius: _,
@@ -716,6 +743,25 @@ mod tests {
             for (i, (name, cells)) in rows.iter().enumerate() {
                 assert_eq!(*name, i.to_string());
                 assert_eq!(hex(&cells[0]), t.step_colours[i], "step colour {i}");
+            }
+        }
+    }
+
+    /// The material colours are the ones DESIGN.md lists, with their
+    /// names, in both themes.
+    #[test]
+    fn material_colours_match_design_md() {
+        let rows = table("Material colour");
+        assert_eq!(rows.len(), super::MATERIAL_COLOUR_NAMES.len());
+        for t in [Tokens::dark(), Tokens::light()] {
+            assert_eq!(t.material_colours.len(), rows.len());
+            for (i, (name, cells)) in rows.iter().enumerate() {
+                assert_eq!(*name, super::MATERIAL_COLOUR_NAMES[i], "name {i}");
+                assert_eq!(
+                    hex(&cells[0]),
+                    super::rgb(t.material_colours[i]),
+                    "material colour {name}"
+                );
             }
         }
     }

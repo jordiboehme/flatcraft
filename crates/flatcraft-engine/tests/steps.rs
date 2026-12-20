@@ -1034,3 +1034,76 @@ fn steps_apply_applies_an_id_given_twice_in_order() {
     assert_eq!(row(&mut s, 1)["speed"], 4);
     assert_eq!(row(&mut s, 1)["force"], 7);
 }
+
+const BAD_MATERIAL_COLOUR: &str = "material_colour must look like #RRGGBB.";
+
+#[test]
+fn steps_set_takes_and_clears_a_material_colour() {
+    let d = dirs();
+    let mut s = session(&d);
+    assert_eq!(row(&mut s, 1)["material_colour"], Value::Null);
+    let undo = s.doc().undo.undo_len();
+    let r = run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "material_colour": "#d62828" }),
+    );
+    assert_eq!(s.doc().undo.undo_len(), undo + 1, "one undo step");
+    assert_eq!(r["material_colour"], "#D62828", "{r}");
+    assert_eq!(row(&mut s, 1)["material_colour"], "#D62828");
+    assert_eq!(
+        s.doc().document.job.primary().material_colour,
+        Some([0xD6, 0x28, 0x28])
+    );
+    // Left out, it stays.
+    run(&mut s, "steps.set", json!({ "id": 1, "name": "Red sheet" }));
+    assert_eq!(row(&mut s, 1)["material_colour"], "#D62828");
+    // null clears it, in one undo step of its own.
+    let undo = s.doc().undo.undo_len();
+    let r = run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "material_colour": null }),
+    );
+    assert_eq!(s.doc().undo.undo_len(), undo + 1, "one undo step");
+    assert_eq!(r["material_colour"], Value::Null, "{r}");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(row(&mut s, 1)["material_colour"], "#D62828");
+    // Anything else is refused and changes nothing.
+    let undo = s.doc().undo.undo_len();
+    for bad in ["#12", "red", "D62828", "#GG0000", "#D628280"] {
+        match s.execute(
+            "steps.set",
+            json!({ "id": 1, "material_colour": bad }),
+            Origin::User,
+        ) {
+            Err(CommandError::InvalidParams(why)) => assert_eq!(why, BAD_MATERIAL_COLOUR, "{bad}"),
+            other => panic!("{bad}: {other:?}"),
+        }
+    }
+    assert_eq!(s.doc().undo.undo_len(), undo);
+    assert_eq!(row(&mut s, 1)["material_colour"], "#D62828");
+}
+
+#[test]
+fn steps_add_takes_a_material_colour() {
+    let d = dirs();
+    let mut s = session(&d);
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "material_colour": "#F4C430" }),
+    );
+    // A new step does not take the colour of the step it follows.
+    let plain = run(&mut s, "steps.add", json!({}));
+    assert_eq!(plain["material_colour"], Value::Null, "{plain}");
+    let blue = run(&mut s, "steps.add", json!({ "material_colour": "#2563C9" }));
+    assert_eq!(blue["material_colour"], "#2563C9", "{blue}");
+    // A bad colour adds no step.
+    let steps = order(&mut s).len();
+    assert!(
+        error(&mut s, "steps.add", json!({ "material_colour": "#12" }))
+            .contains(BAD_MATERIAL_COLOUR)
+    );
+    assert_eq!(order(&mut s).len(), steps);
+}

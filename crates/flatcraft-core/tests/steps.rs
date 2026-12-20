@@ -73,6 +73,17 @@ fn new_step_copies_the_active_steps_settings() {
 }
 
 #[test]
+fn a_step_starts_without_a_material_colour_and_a_new_step_does_not_take_one() {
+    let mut job = JobSettings::single("cameo2", "adhesive-vinyl-permanent", "a4");
+    assert_eq!(job.primary().material_colour, None);
+    assert_eq!(Step::new(StepId(2), "Two", "x").material_colour, None);
+    // The sheet of the next step is often another one: the colour is
+    // picked for each step.
+    job.primary_mut().material_colour = Some([0xF4, 0xC4, 0x30]);
+    assert_eq!(job.new_step(StepId(1)).material_colour, None);
+}
+
+#[test]
 fn next_colour_skips_used_colours() {
     let mut job = JobSettings::single("cameo2", "adhesive-vinyl-permanent", "a4");
     for (id, colour) in [(2, 1), (3, 3)] {

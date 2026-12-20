@@ -187,6 +187,7 @@ pub fn logged_steps(e: &CutEntry) -> Vec<LoggedStep> {
             step_id: None,
             material_type: String::new(),
             bounds: None,
+            material_colour: None,
         }];
     }
     let mut seen: Vec<u32> = Vec::new();
