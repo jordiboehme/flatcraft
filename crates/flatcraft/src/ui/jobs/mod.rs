@@ -561,6 +561,24 @@ impl FlatCraftApp {
         Some(format!("{}{rest}", self.doc_name(doc)))
     }
 
+    /// The name a person sees for job `id` that the runner calls `name`:
+    /// `name` for a job of a file; for a design without a file the tab's
+    /// name while it is open ([`Self::tab_name_of`]), else [`UNSAVED`].
+    /// The Stop question names the job so, as its row does. Never call it
+    /// while holding the session lock.
+    pub(crate) fn shown_job_name(&self, frozen: Option<&FrozenJob>, name: &str) -> String {
+        let Some(rest) = default_rest(name) else {
+            return name.to_string();
+        };
+        match frozen {
+            Some(f) if f.path.is_some() => name.to_string(),
+            Some(f) => self
+                .tab_name_of(f, name)
+                .unwrap_or_else(|| unsaved_name(rest)),
+            None => unsaved_name(rest),
+        }
+    }
+
     /// Names the rows of jobs of a design without a file as a person
     /// knows them: after the tab while it is open ([`Self::tab_name_of`]),
     /// else [`UNSAVED`]. A row of a file named like the engine's own name

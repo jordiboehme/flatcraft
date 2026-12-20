@@ -1423,11 +1423,14 @@ impl FlatCraftApp {
                 .and_then(|m| s.profiles.plotter(&m.profile_id).ok())
                 .is_some_and(|p| machines::kind(&p) == MachineKind::Usb)
         };
+        // The name the job's row shows: a design without a file is named
+        // after its tab.
+        let name = self.shown_job_name(runner.frozen(id).as_deref(), &now.name);
         let ask_stop = |app: &mut Self| {
             if !super::dialog_open(app) {
                 app.ui.machines.stop = Some(StopAsk {
                     job: id,
-                    name: now.name.clone(),
+                    name: name.clone(),
                     plotter,
                 });
             }

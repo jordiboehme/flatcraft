@@ -68,6 +68,9 @@ fn add_machine(s: &SharedSession, profile: &str, name: &str, folder: Option<Path
 
 /// The test machine "Workbench test", with the developer switch on and
 /// the document on its preset (cardstock).
+/// The tab of the unsaved design these tests send.
+const UNSAVED_TAB: &str = "Untitled 1";
+
 fn test_machine(s: &SharedSession) -> MachineId {
     s.lock().unwrap().prefs.developer = true;
     let id = add_machine(s, "test-machine", "Workbench test", None);
@@ -607,10 +610,13 @@ fn stop_asks_first() {
     let (_d, s, mut h, _clock, machine, _go) = held_window();
     let id = running_job(&mut h, &s, &machine);
     open_panel(&mut h);
-    let name = job(&s, id).name.clone();
+    // A design without a file: the question names its tab, not the
+    // runner's name for the job.
+    assert_eq!(job(&s, id).name, flatcraft_engine::job::DEFAULT_NAME);
+    let name = UNSAVED_TAB;
     h.get_by_role_and_label(Role::Button, panel::STOP).click();
     h.run_plan();
-    let title = panel::stop_title(&name);
+    let title = panel::stop_title(name);
     assert_eq!(title, format!("Stop {name}?"));
     h.get_by_label(&title);
     h.get_by_label(panel::STOP_BODY);
@@ -1001,7 +1007,7 @@ fn the_outcome_question_waits_for_the_stop_question() {
     open_panel(&mut h);
     h.get_by_role_and_label(Role::Button, panel::STOP).click();
     h.run_plan();
-    let title = panel::stop_title(&job(&s, id).name);
+    let title = panel::stop_title(UNSAVED_TAB);
     h.get_by_label(&title);
     // A cut ends meanwhile: its question waits for Stop's.
     app_mut(&mut h).ui.outcome_next.push_back(an_outcome());
@@ -1022,7 +1028,7 @@ fn the_outcome_question_waits_for_the_stop_question() {
     // And Stop's question waits while the outcome question is open.
     app_mut(&mut h).ui.machines.stop = Some(panel::StopAsk {
         job: id,
-        name: job(&s, id).name,
+        name: UNSAVED_TAB.into(),
         plotter: false,
     });
     h.run_plan();
@@ -1039,7 +1045,7 @@ fn enter_does_not_stop_the_job() {
     let (_d, s, mut h, _clock, machine, _go) = held_window();
     let id = running_job(&mut h, &s, &machine);
     open_panel(&mut h);
-    let title = panel::stop_title(&job(&s, id).name);
+    let title = panel::stop_title(UNSAVED_TAB);
     for key in [egui::Key::Enter, egui::Key::Escape] {
         h.get_by_role_and_label(Role::Button, panel::STOP).click();
         h.run_plan();
@@ -1365,7 +1371,7 @@ fn cancel_on_a_job_that_ran_a_step_asks_like_stop() {
     );
     h.get_by_role_and_label(Role::Button, panel::STOP).click();
     h.run_plan();
-    h.get_by_label(&panel::stop_title(&job(&s, id).name));
+    h.get_by_label(&panel::stop_title(UNSAVED_TAB));
     assert!(matches!(job(&s, id).state, JobState::Waiting(_)));
     h.get_by_role_and_label(Role::Button, panel::KEEP_GOING)
         .click();
@@ -1389,7 +1395,7 @@ fn turning_developer_off_keeps_a_queued_test_job_in_the_jobs_list() {
     // stopped or cancelled. A design without a file: the rows say its
     // tab's name.
     assert_eq!(
-        h.query_all_by_label("Untitled 1").count(),
+        h.query_all_by_label(UNSAVED_TAB).count(),
         2,
         "the running and the queued job"
     );

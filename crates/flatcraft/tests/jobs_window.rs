@@ -888,9 +888,9 @@ fn stop_in_a_row_asks_over_the_list() {
     open_from_panel(&mut h);
     in_window(&h, Some(Role::Button), panel::STOP)[0].click();
     h.run_plan();
-    // The question still names the job as the runner has it.
-    let name = job(&s, running).name;
-    h.get_by_label(&panel::stop_title(&name));
+    // A design without a file: the question names its tab, as the row.
+    let name = UNSAVED_TAB;
+    h.get_by_label(&panel::stop_title(name));
     // Escape answers the question with Keep going; the list stays.
     h.key_press(egui::Key::Escape);
     h.run_plan();
