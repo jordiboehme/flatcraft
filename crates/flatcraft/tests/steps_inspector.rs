@@ -860,3 +860,52 @@ fn the_material_colour_row_has_cards_for_every_choice() {
         assert!(!card.contains('\u{2014}'), "no em-dash: {card}");
     }
 }
+
+/// A colour kept aside by an open "Other colour..." picker is only ever
+/// set on its own step, and only when that picker closes: a picker that
+/// went away unseen (the active step changed, the row was hidden) never
+/// writes it later. egui's picker cannot be opened in a test (its copy
+/// button has no glyph in our fonts), so the colour is put where the
+/// picker keeps it.
+#[test]
+fn a_kept_picker_colour_never_lands_on_another_step_or_later() {
+    use flatcraft::ui::objects::{material_colour_key, material_colour_pending_id};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    two_steps(&s);
+    let mut h = prepare(&dir, &s);
+    let doc = s.lock().unwrap().doc().id();
+    let colour: [u8; 3] = [0x12, 0x34, 0x56];
+    let keep = |h: &mut AppHarness, step: u32| {
+        let id = material_colour_pending_id(material_colour_key(doc, step));
+        let pass = h.ctx.cumulative_pass_nr();
+        h.ctx.data_mut(|d| d.insert_temp(id, (colour, pass)));
+    };
+    // Control: the picker of step 2 closes in the next frame, so its
+    // colour is set on step 2, once.
+    let undo = undo_len(&s);
+    keep(&mut h, 2);
+    h.run_plan();
+    assert_eq!(listed_material_colour(&s, 2), json!("#123456"));
+    assert_eq!(undo_len(&s), undo + 1);
+    exec(&s, "edit.undo", json!({}));
+    let undo = undo_len(&s);
+    // (a) The active step changes without a click: step 1's row has a
+    // picker of its own, and step 2's kept colour goes stale.
+    keep(&mut h, 2);
+    exec(&s, "steps.show", json!({ "id": 1, "active": true }));
+    h.run_plan();
+    exec(&s, "steps.show", json!({ "id": 2, "active": true }));
+    h.run_plan();
+    // (b) The row is hidden (Prepare, its Material list closed) and
+    // comes back later.
+    keep(&mut h, 2);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    to_layout(&mut h);
+    h.run_plan();
+    for id in [1, 2] {
+        assert_eq!(listed_material_colour(&s, id), Value::Null, "step {id}");
+    }
+    assert_eq!(undo_len(&s), undo, "no undo step");
+}

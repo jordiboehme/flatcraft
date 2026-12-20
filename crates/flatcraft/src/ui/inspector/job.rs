@@ -1861,8 +1861,9 @@ pub fn material_colour_row(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &m
     let step = snap.step();
     blocks::actions_row(ui, MATERIAL_COLOUR, card, |ui| {
         ui.spacing_mut().item_spacing.x = metrics::SPACE_2;
+        let key = super::super::objects::material_colour_key(snap.doc_id, step.id.0);
         if let Some(c) =
-            super::super::objects::material_colour_swatches(ui, t, step.material_colour)
+            super::super::objects::material_colour_swatches_of(ui, t, step.material_colour, key)
         {
             let hex = c.map(flatcraft_core::colour::to_hex);
             actions.push(Action::run(

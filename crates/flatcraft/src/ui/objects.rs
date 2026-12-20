@@ -579,6 +579,32 @@ pub fn material_colour_swatches(
     t: &Tokens,
     current: Option<[u8; 3]>,
 ) -> Option<Option<[u8; 3]>> {
+    let key = ui.scope_id().with("flatcraft-material-colour");
+    material_colour_swatches_of(ui, t, current, key)
+}
+
+/// The key of the material colour row of step `step` in document
+/// `doc_id`: the row's picker and the colour it keeps aside belong to
+/// that step alone.
+pub fn material_colour_key(doc_id: u64, step: u32) -> egui::Id {
+    egui::Id::unique(("flatcraft-material-colour", doc_id, step))
+}
+
+/// Where the row `key` keeps the colour of its open picker, in egui's
+/// temp data: `([u8; 3], u64)`, the colour and the pass
+/// (`Context::cumulative_pass_nr`) it was last seen with its picker open.
+pub fn material_colour_pending_id(key: egui::Id) -> egui::Id {
+    key.with("pending")
+}
+
+/// [`material_colour_swatches`] for the row `key`
+/// ([`material_colour_key`]).
+pub fn material_colour_swatches_of(
+    ui: &mut Ui,
+    t: &Tokens,
+    current: Option<[u8; 3]>,
+    key: egui::Id,
+) -> Option<Option<[u8; 3]>> {
     let mut picked = None;
     let b = metrics::ICON_BUTTON;
     let radius = metrics::ICON_COMPACT / 2.0 - 1.0;
@@ -633,13 +659,18 @@ pub fn material_colour_swatches(
         }
     }
     // Any colour: the picker's colour is kept aside while it is open and
-    // handed out once it closes.
+    // handed out once it closes. Both belong to `key`, so to one step.
     let other = current.filter(|c| !t.material_colours.contains(c));
-    ui.scope(|ui| {
+    ui.push_id(key, |ui| {
         ui.spacing_mut().interact_size = egui::vec2(b, b);
         let popup_id = ui.auto_id_with("popup");
-        let pending_id = popup_id.with("flatcraft-material-colour-pending");
-        let pending: Option<[u8; 3]> = ui.data(|d| d.get_temp(pending_id));
+        let pending_id = material_colour_pending_id(key);
+        let pass = ui.ctx().cumulative_pass_nr();
+        let stored: Option<([u8; 3], u64)> = ui.data(|d| d.get_temp(pending_id));
+        // Only a colour seen with its picker open in the pass before (or
+        // in this one) counts: a picker that went away unseen (the step
+        // changed, the row was hidden) never writes later.
+        let pending = stored.filter(|(_, seen)| seen + 1 >= pass).map(|(c, _)| c);
         let mut rgb = pending.or(current).unwrap_or(t.material_colours[0]);
         let resp = ui.color_edit_button_srgb(&mut rgb);
         super::settings::set_name(ui, &resp, MATERIAL_COLOUR_OTHER);
@@ -660,10 +691,10 @@ pub fn material_colour_swatches(
         let pending = if resp.changed() { Some(rgb) } else { pending };
         if egui::Popup::is_id_open(ui.ctx(), popup_id) {
             if let Some(p) = pending {
-                ui.data_mut(|d| d.insert_temp(pending_id, p));
+                ui.data_mut(|d| d.insert_temp(pending_id, (p, pass)));
             }
         } else {
-            ui.data_mut(|d| d.remove::<[u8; 3]>(pending_id));
+            ui.data_mut(|d| d.remove::<([u8; 3], u64)>(pending_id));
             if let Some(p) = pending.filter(|p| Some(*p) != current) {
                 picked = Some(Some(p));
             }
