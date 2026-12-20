@@ -1380,7 +1380,7 @@ fn turning_developer_off_keeps_a_queued_test_job_in_the_jobs_list() {
     let queued = send(&s, &machine, Origin::User);
     assert_eq!(job(&s, queued).state, JobState::Queued);
     s.lock().unwrap().prefs.developer = false;
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     for _ in 0..3 {
         h.step();
     }

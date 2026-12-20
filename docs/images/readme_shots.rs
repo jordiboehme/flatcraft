@@ -642,6 +642,8 @@ fn journal(theme: Theme, out: Out) {
                 ladder: None,
                 step_id: Some(1),
                 material_type: e.material_id.clone(),
+                bounds: None,
+                material_colour: None,
             }];
             e
         };

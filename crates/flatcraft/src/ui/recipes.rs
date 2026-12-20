@@ -251,7 +251,7 @@ fn read_recipes(ctx: &egui::Context, config_dir: &Path, reader: &Reader) -> Read
                 return None;
             }
             let bytes = std::fs::read(cutlog::thumbnail_path(config_dir, e)?).ok()?;
-            super::jobs_window::decode_thumbnail(ctx, &bytes, format!("flatcraft-recipe-{}", e.id))
+            super::jobs::decode_thumbnail(ctx, &bytes, format!("flatcraft-recipe-{}", e.id))
         })
         .collect();
     Read {

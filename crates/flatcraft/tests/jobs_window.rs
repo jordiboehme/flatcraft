@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use common::{AppHarness, FakeRevealer, app, app_mut, harness_with, import_square, session};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use flatcraft::ui::jobs as jb;
 use flatcraft::ui::jobs_window as jw;
 use flatcraft::ui::machines_panel as panel;
 use flatcraft::ui::outcome;
@@ -319,7 +320,7 @@ fn open_from_panel(h: &mut AppHarness) {
     );
     all.click();
     h.run_plan();
-    assert!(app(h).ui.jobs.open, "the jobs list opens");
+    assert!(app(h).ui.jobs_list.open, "the jobs list opens");
     assert!(app(h).machines_open(), "the panel stays as it is");
     // Folded, so only the list names the jobs.
     app_mut(h).set_machines_open(false);
@@ -328,7 +329,7 @@ fn open_from_panel(h: &mut AppHarness) {
 
 /// The window's rect, as drawn last.
 fn window_rect(h: &AppHarness) -> egui::Rect {
-    app(h).ui.jobs.rect.expect("the jobs list is drawn")
+    app(h).ui.jobs_list.rect.expect("the jobs list is drawn")
 }
 
 /// The nodes labelled `label` inside the jobs window, top to bottom.
@@ -486,7 +487,7 @@ fn filters_narrow_the_rows() {
     for n in all {
         assert!(shown(&h, n), "{n} under All");
     }
-    assert_eq!(app(&h).ui.jobs.filter, jw::Filter::All);
+    assert_eq!(app(&h).ui.jobs_list.filter, jw::Filter::All);
     let only = |h: &AppHarness, want: &[&str]| {
         for n in all {
             assert_eq!(shown(h, n), want.contains(&n), "{n}");
@@ -494,9 +495,9 @@ fn filters_narrow_the_rows() {
     };
     chip(&mut h, jw::RUNNING);
     only(&h, &[name.as_str()]);
-    chip(&mut h, jw::DONE);
+    chip(&mut h, jb::DONE);
     only(&h, &["Done sticker"]);
-    chip(&mut h, jw::FAILED);
+    chip(&mut h, jb::FAILED);
     only(&h, &["Failed sticker", "Stopped sticker"]);
     chip(&mut h, jw::ALL);
     only(&h, &all);
@@ -548,10 +549,10 @@ fn show_in_finder_is_dimmed_for_a_missing_file() {
     buttons[0].hover();
     h.run_plan();
     assert!(
-        h.query_all_by_label_contains(jw::MISSING).next().is_some(),
+        h.query_all_by_label_contains(jb::MISSING).next().is_some(),
         "its card says why"
     );
-    assert_eq!(jw::MISSING, "The file was moved or deleted.");
+    assert_eq!(jb::MISSING, "The file was moved or deleted.");
     in_window(&h, Some(Role::Button), label)[1].click();
     h.run_plan();
     assert_eq!(
@@ -631,9 +632,9 @@ fn rate_opens_the_outcome_dialog_for_that_job() {
         ),
     );
     h.run_plan();
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
-    let rate = in_window(&h, Some(Role::Button), jw::RATE);
+    let rate = in_window(&h, Some(Role::Button), jb::RATE);
     assert_eq!(
         rate.len(),
         3,
@@ -643,8 +644,8 @@ fn rate_opens_the_outcome_dialog_for_that_job() {
     // is First.
     assert!(top_of(&h, "File job") < top_of(&h, "Second cut"));
     assert!(top_of(&h, "Second cut") < top_of(&h, "First cut"));
-    assert!((rate[0].rect().center().y - top_of(&h, "File job")).abs() < jw::ROW_H);
-    assert!((rate[2].rect().center().y - top_of(&h, "First cut")).abs() < jw::ROW_H);
+    assert!((rate[0].rect().center().y - top_of(&h, "File job")).abs() < jb::ROW_H);
+    assert!((rate[2].rect().center().y - top_of(&h, "First cut")).abs() < jb::ROW_H);
     // The rated one shows its result in a word.
     assert!(shown(&h, "Worked"));
     rate[2].click();
@@ -653,14 +654,14 @@ fn rate_opens_the_outcome_dialog_for_that_job() {
     assert_eq!(open.entry, "u1");
     h.get_by_label(outcome::THROUGH_Q);
     // The jobs list stays open below it.
-    assert!(app(&h).ui.jobs.open);
+    assert!(app(&h).ui.jobs_list.open);
     // Escape closes the question, not the list.
     h.key_press(egui::Key::Escape);
     h.run_plan();
     assert!(app(&h).ui.outcome.is_none());
-    assert!(app(&h).ui.jobs.open);
+    assert!(app(&h).ui.jobs_list.open);
     // Saving a rating takes the Rate button away.
-    in_window(&h, Some(Role::Button), jw::RATE)[0].click();
+    in_window(&h, Some(Role::Button), jb::RATE)[0].click();
     h.run_plan();
     assert_eq!(app(&h).ui.outcome.as_ref().unwrap().entry, "u5");
     h.get_by_role_and_label(Role::RadioButton, outcome::THROUGH_NO)
@@ -675,14 +676,14 @@ fn rate_opens_the_outcome_dialog_for_that_job() {
         .click();
     h.run_plan();
     assert!(app(&h).ui.outcome.is_none());
-    assert_eq!(in_window(&h, Some(Role::Button), jw::RATE).len(), 2);
+    assert_eq!(in_window(&h, Some(Role::Button), jb::RATE).len(), 2);
     // A Rate click never opens over another dialog.
     app_mut(&mut h).ui.machines.stop = Some(panel::StopAsk {
         job: JobId(999),
         name: "Elsewhere".into(),
         plotter: false,
     });
-    in_window(&h, Some(Role::Button), jw::RATE)[0].click();
+    in_window(&h, Some(Role::Button), jb::RATE)[0].click();
     h.run_plan();
     assert!(app(&h).ui.outcome.is_none(), "not over another dialog");
     app_mut(&mut h).ui.machines.stop = None;
@@ -704,24 +705,24 @@ fn an_entry_without_its_end_is_not_done() {
     );
     e.end = None;
     log(&dir, &e);
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     assert!(shown(&h, "Unknown end"));
-    assert!(in_window(&h, Some(Role::Button), jw::RATE).is_empty());
-    assert!(in_window(&h, None, jw::NOT_RATED).is_empty());
-    chip(&mut h, jw::DONE);
+    assert!(in_window(&h, Some(Role::Button), jb::RATE).is_empty());
+    assert!(in_window(&h, None, jb::NOT_RATED).is_empty());
+    chip(&mut h, jb::DONE);
     assert!(!shown(&h, "Unknown end"), "not under Done");
-    chip(&mut h, jw::FAILED);
+    chip(&mut h, jb::FAILED);
     assert!(shown(&h, "Unknown end"), "under Failed");
     // Its state card says why.
-    let state = in_window(&h, None, jw::FAILED)
+    let state = in_window(&h, None, jb::FAILED)
         .into_iter()
         .find(|n| n.accesskit_node().role() != Role::Button)
         .expect("the row's state");
     state.hover();
     h.run_plan();
     assert!(
-        h.query_all_by_label_contains(jw::NO_END).next().is_some(),
+        h.query_all_by_label_contains(jb::NO_END).next().is_some(),
         "the card says why"
     );
 }
@@ -741,7 +742,7 @@ fn a_long_list_draws_as_many_rows_as_fit() {
             &entry(&format!("e{i}"), name, Target::Usb, JobEnd::Done, &date),
         );
     }
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     let drawn: Vec<f32> = names
         .iter()
@@ -750,7 +751,7 @@ fn a_long_list_draws_as_many_rows_as_fit() {
     assert!(drawn.len() < names.len(), "the list scrolls");
     // The last drawn row reaches the list's bottom edge, inside the
     // window's padding.
-    let last = drawn.iter().copied().fold(f32::MIN, f32::max) + jw::ROW_H / 2.0;
+    let last = drawn.iter().copied().fold(f32::MIN, f32::max) + jb::ROW_H / 2.0;
     let bottom = window_rect(&h).bottom() - flatcraft::ui::metrics::WINDOW_PAD;
     assert!(
         last >= bottom,
@@ -783,17 +784,17 @@ fn test_jobs_have_no_rate() {
             "2026-11-02T10:00:00Z",
         ),
     );
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     assert!(
         shown(&h, "Pretend cut"),
         "shown with the developer switch on"
     );
-    let rate = in_window(&h, Some(Role::Button), jw::RATE);
+    let rate = in_window(&h, Some(Role::Button), jb::RATE);
     assert_eq!(rate.len(), 1, "only the real cut");
-    assert!((rate[0].rect().center().y - top_of(&h, "Real cut")).abs() < jw::ROW_H);
+    assert!((rate[0].rect().center().y - top_of(&h, "Real cut")).abs() < jb::ROW_H);
     // Its rating cell says why it is not rated.
-    let cell = in_window(&h, None, jw::NOT_RATED);
+    let cell = in_window(&h, None, jb::NOT_RATED);
     assert_eq!(cell.len(), 1);
     cell[0].hover();
     h.run_plan();
@@ -839,19 +840,19 @@ fn a_pen_job_says_why_it_is_not_rated_and_a_ladder_is_rated() {
         count: 3,
     });
     log(&dir, &ladder);
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     assert_eq!(
-        in_window(&h, Some(Role::Button), jw::RATE).len(),
+        in_window(&h, Some(Role::Button), jb::RATE).len(),
         1,
         "the ladder"
     );
     assert_eq!(
-        in_window(&h, None, jw::NOT_RATED).len(),
+        in_window(&h, None, jb::NOT_RATED).len(),
         1,
         "the pen drawing"
     );
-    in_window(&h, None, jw::NOT_RATED)[0].hover();
+    in_window(&h, None, jb::NOT_RATED)[0].hover();
     h.run_plan();
     assert!(
         h.query_all_by_label_contains(cutlog::PEN_NOT_RATED)
@@ -868,11 +869,11 @@ fn a_pen_job_says_why_it_is_not_rated_and_a_ladder_is_rated() {
             "",
         )
         .unwrap();
-    app_mut(&mut h).ui.jobs.open = false;
+    app_mut(&mut h).ui.jobs_list.open = false;
     h.run_plan();
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
-    assert!(in_window(&h, Some(Role::Button), jw::RATE).is_empty());
+    assert!(in_window(&h, Some(Role::Button), jb::RATE).is_empty());
     assert!(shown(&h, "Rated"));
 }
 
@@ -888,7 +889,7 @@ fn stop_in_a_row_asks_over_the_list() {
     h.key_press(egui::Key::Escape);
     h.run_plan();
     assert!(app(&h).ui.machines.stop.is_none());
-    assert!(app(&h).ui.jobs.open, "Escape went to the question");
+    assert!(app(&h).ui.jobs_list.open, "Escape went to the question");
     assert!(job(&s, running).state.is_active());
     // Asked again, a click stops it.
     in_window(&h, Some(Role::Button), panel::STOP)[0].click();
@@ -903,7 +904,7 @@ fn stop_in_a_row_asks_over_the_list() {
     // Escape closes the list once nothing else has the keys.
     h.key_press(egui::Key::Escape);
     h.run_plan();
-    assert!(!app(&h).ui.jobs.open);
+    assert!(!app(&h).ui.jobs_list.open);
 }
 
 #[test]
@@ -954,7 +955,7 @@ fn resume_in_a_row_opens_the_start_check_over_the_list() {
         .as_ref()
         .expect("the start check opens");
     assert_eq!(open.check.reason, CheckReason::Resume);
-    assert!(app(&h).ui.jobs.open, "the list stays below it");
+    assert!(app(&h).ui.jobs_list.open, "the list stays below it");
     // The check is on top: its start button takes the click.
     let start = start_check::start_label(&open.check);
     h.run_plan();
@@ -964,7 +965,7 @@ fn resume_in_a_row_opens_the_start_check_over_the_list() {
         matches!(job(&s, running).state, JobState::Running { .. })
     });
     assert!(app(&h).ui.start_check.open.is_none());
-    assert!(app(&h).ui.jobs.open);
+    assert!(app(&h).ui.jobs_list.open);
     runner(&s).stop(running);
 }
 
@@ -1007,7 +1008,7 @@ fn a_narrow_window_keeps_the_row_buttons_whole() {
         app(&h).ui.start_check.open.as_ref().map(|o| o.job),
         Some(next)
     );
-    assert!(app(&h).ui.jobs.open);
+    assert!(app(&h).ui.jobs_list.open);
     runner(&s).stop(next);
 }
 
@@ -1072,7 +1073,7 @@ fn rate_worked(s: &SharedSession, entry: &str, note: &str) {
 fn a_held_back_question_opens_over_the_jobs_list() {
     let dir = tempfile::tempdir().unwrap();
     let (s, mut h) = plain_window(&dir, |a| a);
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     let q = question(&dir, &s);
     app_mut(&mut h).ui.outcome_next.push_back(q);
@@ -1082,7 +1083,7 @@ fn a_held_back_question_opens_over_the_jobs_list() {
         Some("q1"),
         "the question opens with the list open"
     );
-    assert!(app(&h).ui.jobs.open);
+    assert!(app(&h).ui.jobs_list.open);
     h.get_by_label(outcome::THROUGH_Q);
 }
 
@@ -1090,7 +1091,7 @@ fn a_held_back_question_opens_over_the_jobs_list() {
 fn a_held_back_question_waits_for_manage_or_stop_with_the_list_behind() {
     let dir = tempfile::tempdir().unwrap();
     let (s, mut h) = plain_window(&dir, |a| a);
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     app_mut(&mut h).ui.manage.show();
     h.run_plan();
     let q = question(&dir, &s);
@@ -1116,7 +1117,7 @@ fn a_held_back_question_waits_for_manage_or_stop_with_the_list_behind() {
         app(&h).ui.outcome.is_some(),
         "once the Stop question closed"
     );
-    assert!(app(&h).ui.jobs.open);
+    assert!(app(&h).ui.jobs_list.open);
 }
 
 /// A live job of several steps says on its state's card each step by name
@@ -1130,10 +1131,10 @@ fn the_state_card_lists_the_steps() {
         ("Cut out".to_string(), StepState::Pending),
     ];
     assert_eq!(
-        jw::steps_text(&steps).as_deref(),
+        jb::steps_text(&steps).as_deref(),
         Some("1. Pen lines - done\n2. Kiss cut - running\n3. Cut out - to come")
     );
-    assert_eq!(jw::steps_text(&steps[..1]), None);
+    assert_eq!(jb::steps_text(&steps[..1]), None);
 }
 
 #[test]
@@ -1149,13 +1150,13 @@ fn a_job_cancelled_on_the_plotter_says_so_and_cannot_be_rated() {
     );
     log(&dir, &e);
     assert!(!outcome::can_rate(&e));
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
-    assert!(shown(&h, jw::CANCELLED_AT_PLOTTER));
-    assert_eq!(jw::CANCELLED_AT_PLOTTER, "Cancelled on the plotter");
-    assert!(in_window(&h, Some(Role::Button), jw::RATE).is_empty());
+    assert!(shown(&h, jb::CANCELLED_AT_PLOTTER));
+    assert_eq!(jb::CANCELLED_AT_PLOTTER, "Cancelled on the plotter");
+    assert!(in_window(&h, Some(Role::Button), jb::RATE).is_empty());
     // The rating cell says why.
-    in_window(&h, None, jw::NOT_RATED)[0].hover();
+    in_window(&h, None, jb::NOT_RATED)[0].hover();
     h.run_plan();
     assert!(
         h.query_all_by_label_contains(cutlog::CANCELLED_NOT_RATED)
@@ -1164,10 +1165,10 @@ fn a_job_cancelled_on_the_plotter_says_so_and_cannot_be_rated() {
         "the card says why"
     );
     // It did not finish: Failed lists it, Done does not.
-    chip(&mut h, jw::DONE);
-    assert!(!shown(&h, jw::CANCELLED_AT_PLOTTER));
-    chip(&mut h, jw::FAILED);
-    assert!(shown(&h, jw::CANCELLED_AT_PLOTTER));
+    chip(&mut h, jb::DONE);
+    assert!(!shown(&h, jb::CANCELLED_AT_PLOTTER));
+    chip(&mut h, jb::FAILED);
+    assert!(shown(&h, jb::CANCELLED_AT_PLOTTER));
 }
 
 /// The card of a job cancelled on the plotter after hovering its state,
@@ -1197,9 +1198,9 @@ fn cancelled_card_shown(later: usize) -> String {
 /// Opens the jobs list and hovers the one "Cancelled on the plotter"
 /// state: the card it shows.
 fn cancelled_card_of(h: &mut AppHarness) -> String {
-    app_mut(h).ui.jobs.show();
+    app_mut(h).ui.jobs_list.show();
     h.run_plan();
-    in_window(h, None, jw::CANCELLED_AT_PLOTTER)[0].hover();
+    in_window(h, None, jb::CANCELLED_AT_PLOTTER)[0].hover();
     h.run_plan();
     let cards: Vec<String> = h
         .query_all_by_label_contains("cancelled this job")
@@ -1217,21 +1218,21 @@ fn cancelled_card_of(h: &mut AppHarness) -> String {
 #[test]
 fn the_cancelled_card_names_later_steps_only_when_there_were_some() {
     assert_eq!(
-        jw::cancelled_card(0),
+        jb::cancelled_card(0),
         "Someone cancelled this job on the plotter's touchscreen while it cut. There is no finished cut, so it cannot be rated."
     );
     assert_eq!(
-        jw::cancelled_card(1),
+        jb::cancelled_card(1),
         "Someone cancelled this job on the plotter's touchscreen while it cut. The next step was not sent. There is no finished cut, so it cannot be rated."
     );
-    assert_eq!(jw::not_sent_line(1), "The next step was not sent.");
-    assert_eq!(jw::not_sent_line(2), "The 2 steps after it were not sent.");
+    assert_eq!(jb::not_sent_line(1), "The next step was not sent.");
+    assert_eq!(jb::not_sent_line(2), "The 2 steps after it were not sent.");
     let one = cancelled_card_shown(0);
-    assert!(one.contains(&jw::cancelled_card(0)), "{one}");
+    assert!(one.contains(&jb::cancelled_card(0)), "{one}");
     assert!(!one.contains("not sent"), "{one}");
     let two = cancelled_card_shown(1);
-    assert!(two.contains(&jw::cancelled_card(1)), "{two}");
-    assert!(two.contains(&jw::not_sent_line(1)), "{two}");
+    assert!(two.contains(&jb::cancelled_card(1)), "{two}");
+    assert!(two.contains(&jb::not_sent_line(1)), "{two}");
 }
 
 /// Cancels every step of the test machine as if on the plotter's
@@ -1306,8 +1307,8 @@ fn a_live_job_cancelled_on_the_plotter_names_the_step_not_sent() {
         ]
     );
     let card = cancelled_card_of(&mut h);
-    assert!(card.contains(&jw::cancelled_card(1)), "{card}");
-    assert!(card.contains(&jw::not_sent_line(1)), "{card}");
+    assert!(card.contains(&jb::cancelled_card(1)), "{card}");
+    assert!(card.contains(&jb::not_sent_line(1)), "{card}");
 }
 
 // ---------------------------------------------------------------- Clear
@@ -1374,15 +1375,15 @@ fn clear_hides_finished_jobs_of_this_session_only() {
     let log_bytes = std::fs::read(cutlog::path(dir.path())).unwrap();
     let jobs = runner(&s).jobs().len();
     // The card says what Clear does.
-    clear_button(&h, jw::CLEAR).unwrap().hover();
+    clear_button(&h, jb::CLEAR).unwrap().hover();
     h.run_plan();
     h.run_plan();
     assert!(
-        h.query_all_by_label_contains(jw::CLEAR_CARD)
+        h.query_all_by_label_contains(jb::CLEAR_CARD)
             .next()
             .is_some()
     );
-    click_clear(&mut h, jw::CLEAR);
+    click_clear(&mut h, jb::CLEAR);
     assert_eq!(
         in_window(&h, None, &name).len(),
         2,
@@ -1391,20 +1392,20 @@ fn clear_hides_finished_jobs_of_this_session_only() {
     assert_eq!(job(&s, queued).state, JobState::Queued);
     assert!(shown(&h, "Old birthday card"), "older rows stay");
     assert_eq!(app(&h).ui.jobs.count(), count - 1);
-    assert!(clear_button(&h, jw::CLEAR).is_none());
-    assert!(clear_button(&h, jw::UNDO_CLEAR).is_some());
+    assert!(clear_button(&h, jb::CLEAR).is_none());
+    assert!(clear_button(&h, jb::UNDO_CLEAR).is_some());
     // Nothing is deleted.
     assert_eq!(s.lock().unwrap().prefs, prefs);
     assert_eq!(std::fs::read(cutlog::path(dir.path())).unwrap(), log_bytes);
     assert_eq!(runner(&s).jobs().len(), jobs);
     // Undo clear brings the row back.
-    click_clear(&mut h, jw::UNDO_CLEAR);
+    click_clear(&mut h, jb::UNDO_CLEAR);
     assert_eq!(in_window(&h, None, &name).len(), 3);
     assert_eq!(app(&h).ui.jobs.count(), count);
-    assert!(clear_button(&h, jw::CLEAR).is_some());
+    assert!(clear_button(&h, jb::CLEAR).is_some());
     runner(&s).cancel(queued);
     runner(&s).stop(running);
-    for text in [jw::CLEAR_CARD, jw::UNDO_CLEAR_CARD, jw::NOTHING_TO_CLEAR] {
+    for text in [jb::CLEAR_CARD, jb::UNDO_CLEAR_CARD, jw::NOTHING_TO_CLEAR] {
         assert!(!text.contains('\u{2014}'));
     }
 }
@@ -1468,28 +1469,28 @@ fn undo_clear_brings_a_cancelled_job_back_without_rate() {
     h.run_plan();
     // A held back "How did it go?" is not part of this test.
     app_mut(&mut h).ui.outcome = None;
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     let check = |h: &AppHarness| {
-        assert!(shown(h, jw::CANCELLED_AT_PLOTTER));
+        assert!(shown(h, jb::CANCELLED_AT_PLOTTER));
         assert_eq!(
-            in_window(h, Some(Role::Button), jw::RATE).len(),
+            in_window(h, Some(Role::Button), jb::RATE).len(),
             1,
             "only the done cut offers Rate"
         );
-        let rate = in_window(h, Some(Role::Button), jw::RATE)[0].rect();
-        let cancelled = top_of(h, jw::CANCELLED_AT_PLOTTER);
+        let rate = in_window(h, Some(Role::Button), jb::RATE)[0].rect();
+        let cancelled = top_of(h, jb::CANCELLED_AT_PLOTTER);
         assert!(
-            (rate.center().y - cancelled).abs() > jw::ROW_H / 2.0,
+            (rate.center().y - cancelled).abs() > jb::ROW_H / 2.0,
             "Rate is not on the cancelled row"
         );
     };
     check(&h);
-    click_clear(&mut h, jw::CLEAR);
-    assert!(!shown(&h, jw::CANCELLED_AT_PLOTTER));
-    assert!(in_window(&h, Some(Role::Button), jw::RATE).is_empty());
+    click_clear(&mut h, jb::CLEAR);
+    assert!(!shown(&h, jb::CANCELLED_AT_PLOTTER));
+    assert!(in_window(&h, Some(Role::Button), jb::RATE).is_empty());
     assert_eq!(app(&h).ui.jobs.count(), 0);
-    click_clear(&mut h, jw::UNDO_CLEAR);
+    click_clear(&mut h, jb::UNDO_CLEAR);
     check(&h);
     assert_eq!(app(&h).ui.jobs.count(), 2);
 }
@@ -1509,10 +1510,10 @@ fn clear_is_dimmed_with_nothing_finished() {
             "2026-11-01T10:00:00Z",
         ),
     );
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     assert!(shown(&h, "Old birthday card"));
-    let clear = clear_button(&h, jw::CLEAR).expect("Clear stays visible");
+    let clear = clear_button(&h, jb::CLEAR).expect("Clear stays visible");
     assert!(clear.accesskit_node().is_disabled());
     clear.hover();
     h.run_plan();
@@ -1548,27 +1549,27 @@ fn a_second_clear_takes_the_new_finished_jobs_and_replaces_the_undo() {
     let mut h = harness_with(&dir, s.clone(), |a| a);
     h.run_plan();
     file_job(&s, &mut h);
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     assert_eq!(app(&h).ui.jobs.count(), 1);
-    click_clear(&mut h, jw::CLEAR);
+    click_clear(&mut h, jb::CLEAR);
     assert_eq!(app(&h).ui.jobs.count(), 0);
     // Nothing new yet: only Undo clear.
-    assert!(clear_button(&h, jw::UNDO_CLEAR).is_some());
-    assert!(clear_button(&h, jw::CLEAR).is_none());
+    assert!(clear_button(&h, jb::UNDO_CLEAR).is_some());
+    assert!(clear_button(&h, jb::CLEAR).is_none());
     file_job(&s, &mut h);
     assert_eq!(app(&h).ui.jobs.count(), 1);
     // A new finished job: Clear is back beside Undo clear.
-    assert!(clear_button(&h, jw::UNDO_CLEAR).is_some());
-    let clear = clear_button(&h, jw::CLEAR).expect("Clear beside Undo clear");
+    assert!(clear_button(&h, jb::UNDO_CLEAR).is_some());
+    let clear = clear_button(&h, jb::CLEAR).expect("Clear beside Undo clear");
     assert!(!clear.accesskit_node().is_disabled());
-    click_clear(&mut h, jw::CLEAR);
+    click_clear(&mut h, jb::CLEAR);
     assert_eq!(app(&h).ui.jobs.count(), 0);
-    assert!(clear_button(&h, jw::CLEAR).is_none());
+    assert!(clear_button(&h, jb::CLEAR).is_none());
     // Undo brings back only what the second Clear took off.
-    click_clear(&mut h, jw::UNDO_CLEAR);
+    click_clear(&mut h, jb::UNDO_CLEAR);
     assert_eq!(app(&h).ui.jobs.count(), 1);
-    assert!(clear_button(&h, jw::UNDO_CLEAR).is_none());
+    assert!(clear_button(&h, jb::UNDO_CLEAR).is_none());
 }
 
 /// Test machine jobs the list does not show (Developer off) are not
@@ -1598,10 +1599,10 @@ fn clear_leaves_hidden_test_jobs_alone() {
     s.lock().unwrap().prefs.developer = false;
     app_mut(&mut h).ui.outcome = None;
     app_mut(&mut h).ui.outcome_next.clear();
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     assert_eq!(app(&h).ui.jobs.count(), 1, "the test job is hidden");
-    click_clear(&mut h, jw::CLEAR);
+    click_clear(&mut h, jb::CLEAR);
     assert_eq!(app(&h).ui.jobs.count(), 0);
     // With Developer on, the test job is still listed.
     s.lock().unwrap().prefs.developer = true;
@@ -1635,7 +1636,7 @@ fn the_list_shows_only_the_last_jobs() {
     let (s, mut h) = plain_window(&dir, |a| a);
     assert_eq!(s.lock().unwrap().prefs.jobs_list, JobsListLimit::Last(7));
     log_old_jobs(&dir, 9);
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     assert_eq!(app(&h).ui.jobs.count(), 7);
     assert!(shown(&h, "Old job 0"), "the newest is listed");
@@ -1667,7 +1668,7 @@ fn the_list_shows_the_jobs_of_the_last_days() {
             .to_string();
         log(&dir, &entry(name, name, Target::Usb, JobEnd::Done, &date));
     }
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     assert_eq!(app(&h).ui.jobs.count(), 1);
     assert!(shown(&h, "One day old"));
@@ -1679,7 +1680,7 @@ fn running_jobs_always_show() {
     let (dir, s, mut h, _machine, running, _go) = running_window();
     s.lock().unwrap().prefs.jobs_list = JobsListLimit::Last(1);
     log_old_jobs(&dir, 3);
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     assert_eq!(app(&h).ui.jobs.count(), 2, "the running job and one more");
     assert!(shown(&h, &job(&s, running).name));
@@ -1695,7 +1696,7 @@ fn a_removed_job_of_this_session_leaves_the_jobs_list() {
     let mut h = harness_with(&dir, s.clone(), |a| a);
     h.run_plan();
     let id = file_job(&s, &mut h);
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     assert_eq!(app(&h).ui.jobs.count(), 1);
     let entry = job(&s, id).cut_log_entry.unwrap();
@@ -1715,11 +1716,11 @@ fn clear_does_not_fill_the_list_from_older_jobs() {
     h.run_plan();
     file_job(&s, &mut h);
     file_job(&s, &mut h);
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     assert_eq!(app(&h).ui.jobs.count(), 2);
     assert!(!shown(&h, "Old job 0"));
-    click_clear(&mut h, jw::CLEAR);
+    click_clear(&mut h, jb::CLEAR);
     assert_eq!(app(&h).ui.jobs.count(), 0, "no history rows");
     assert!(!shown(&h, "Old job 0"));
 }
@@ -1780,7 +1781,7 @@ fn a_row_without_a_picture_shows_the_file_icon() {
     open_from_panel(&mut h);
     let t = app(&h).tokens;
     let tex = icons::texture_colored(&h.ctx, Icon::SvgFile, metrics::ICON_SMALL, t.text_dim).id();
-    let square = in_window(&h, Some(Role::Image), jw::PICTURE_NAME)[0].rect();
+    let square = in_window(&h, Some(Role::Image), jb::PICTURE_NAME)[0].rect();
     let found = common::painted(&h).into_iter().any(|s| match s {
         // An image is a rect filled with its texture.
         egui::Shape::Rect(r) if r.brush.as_ref().is_some_and(|b| b.fill_texture_id == tex) => {

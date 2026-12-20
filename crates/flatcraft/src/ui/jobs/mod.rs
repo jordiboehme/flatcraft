@@ -1,0 +1,566 @@
+//! Jobs: every job FlatCraft knows of, as rows of [`tree`] (Now, Next and
+//! Recent), with the state that keeps them: what Clear took off, which
+//! row is picked and which are open, and the pictures decoded for them.
+//! The texts and helpers every view of a job row shares live here too
+//! (the jobs list window, the journal, the Machines panel, Home's
+//! recipes).
+//!
+//! Rows are built again only when the jobs changed (not their progress,
+//! which the live rows take as it comes), the cut log, the Developer
+//! switch or the jobs list's limit changed. The runner is only called
+//! with the session lock released.
+
+pub mod tree;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use egui::{Sense, Ui, Vec2};
+use flatcraft_engine::cutlog::{self, CutEntry};
+use flatcraft_engine::jobs::JobId;
+use flatcraft_engine::jobs::state::{JobState, JobView, StepState};
+use flatcraft_engine::machines::{self, MachineId, MachineKind};
+use flatcraft_engine::prefs::JobsListLimit;
+
+use self::tree::{JobRow, RowKey, Thumb, TreeInput};
+use super::metrics;
+use super::theme::Tokens;
+use super::{FlatCraftApp, lock};
+
+// ---------------------------------------------------------------- texts
+
+/// The state of a job that went through to the end.
+pub const DONE: &str = "Done";
+/// The state of a job that did not finish.
+pub const FAILED: &str = "Failed";
+/// The state of a job you stopped.
+pub const STOPPED: &str = "Stopped";
+/// The state of a job cancelled on the plotter's touchscreen.
+pub const CANCELLED_AT_PLOTTER: &str = "Cancelled on the plotter";
+/// The first line of the card of [`CANCELLED_AT_PLOTTER`].
+const CANCELLED_WHILE_CUT: &str =
+    "Someone cancelled this job on the plotter's touchscreen while it cut.";
+/// The last line of the card of [`CANCELLED_AT_PLOTTER`].
+const CANCELLED_NO_RATING: &str = "There is no finished cut, so it cannot be rated.";
+/// "Rate..." and its card.
+pub const RATE: &str = "Rate...";
+pub const RATE_HINT: &str = "Opens \"How did it go?\" for this cut: did it go through, and is the backing or the mat cut? On a job FlatCraft wrote for your plotter, a step that worked becomes your setting, and every answer teaches FlatCraft. An export for another app changes no setting.";
+/// The rating cell of a cut that cannot be rated.
+pub const NOT_RATED: &str = "Not rated";
+/// Why the button that shows a file is dimmed.
+pub const MISSING: &str = "The file was moved or deleted.";
+/// The card of a logged job whose line does not say how it ended.
+pub const NO_END: &str = "The cut log does not say how this job ended, so FlatCraft counts it as not finished. Send it again if you need it.";
+/// Clear and its card.
+pub const CLEAR: &str = "Clear";
+pub const CLEAR_CARD: &str = "Takes the finished jobs of this session off the list: done, failed, stopped and cancelled on the plotter. Jobs that run, wait for you or wait in line stay. The cut log on disk is not touched, and Undo clear brings the rows back.";
+/// What Clear turns into, and its card.
+pub const UNDO_CLEAR: &str = "Undo clear";
+pub const UNDO_CLEAR_CARD: &str = "Brings back the rows you just cleared.";
+/// "Open the journal" and its card.
+pub const OPEN_JOURNAL: &str = "Open the journal";
+pub const OPEN_JOURNAL_CARD: &str = "Opens the journal: every job you ever sent, with its file and settings, so you can find it and make it again. This list shows only the latest ones.";
+/// The accessible name of a row's picture.
+pub const PICTURE_NAME: &str = "Job picture";
+/// The title of the card of a job of several steps.
+pub const STEPS_CARD: &str = "Steps of this job";
+
+/// The line the card of a job cancelled on the plotter adds for the `n`
+/// steps after the cancelled one, which were not sent.
+pub fn not_sent_line(n: usize) -> String {
+    match n {
+        1 => "The next step was not sent.".to_string(),
+        n => format!("The {n} steps after it were not sent."),
+    }
+}
+
+/// The card of [`CANCELLED_AT_PLOTTER`], with [`not_sent_line`] only when
+/// `not_sent` later steps of the job were not sent (a job of one step has
+/// none to talk about).
+pub fn cancelled_card(not_sent: usize) -> String {
+    match not_sent {
+        0 => format!("{CANCELLED_WHILE_CUT} {CANCELLED_NO_RATING}"),
+        n => format!(
+            "{CANCELLED_WHILE_CUT} {} {CANCELLED_NO_RATING}",
+            not_sent_line(n)
+        ),
+    }
+}
+
+/// The steps of a live job of several steps, one per line with how far
+/// each got, for its state's card; `None` for a job of one step.
+pub fn steps_text(steps: &[(String, StepState)]) -> Option<String> {
+    (steps.len() > 1).then(|| {
+        steps
+            .iter()
+            .enumerate()
+            .map(|(i, (name, st))| {
+                let how = match st {
+                    StepState::Pending => "to come",
+                    StepState::Running => "running",
+                    StepState::Done => "done",
+                    StepState::Failed => "failed",
+                    StepState::Stopped => "stopped",
+                };
+                format!("{}. {name} - {how}", i + 1)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+/// How many steps of a logged job were never sent (a job cancelled on
+/// the plotter), for [`cancelled_card`].
+pub fn not_sent_of(e: &CutEntry) -> usize {
+    e.steps
+        .iter()
+        .filter(|s| s.state == StepState::Pending)
+        .count()
+}
+
+// ---------------------------------------------------------------- sizes
+
+/// The height of a row.
+pub const ROW_H: f32 = metrics::ROW + metrics::SPACE_8;
+/// A row's picture, a square.
+pub const THUMB: f32 = metrics::ROW;
+/// The largest side of a row picture's texture: twice its drawn size,
+/// sharp on a Retina screen.
+pub const THUMB_TEXTURE_PX: usize = 2 * metrics::ROW as usize;
+
+// ---------------------------------------------------------------- pictures
+
+/// Decodes a job picture (a PNG) and uploads it as the texture `name`,
+/// shrunk so its larger side is at most [`THUMB_TEXTURE_PX`]: a row draws
+/// it at [`metrics::ROW`], and a full-size picture would hold about 400 KB
+/// per row. `None` when the bytes are not a PNG.
+pub(crate) fn decode_thumbnail(
+    ctx: &egui::Context,
+    png: &[u8],
+    name: String,
+) -> Option<egui::TextureHandle> {
+    let p = shrink(
+        tiny_skia::Pixmap::decode_png(png).ok()?,
+        THUMB_TEXTURE_PX as u32,
+    );
+    let image = egui::ColorImage::from_rgba_premultiplied(
+        [p.width() as usize, p.height() as usize],
+        p.data(),
+    );
+    Some(ctx.load_texture(name, image, egui::TextureOptions::LINEAR))
+}
+
+/// `p` scaled down so its larger side is at most `max` pixels; as it is
+/// when it is that small already.
+fn shrink(p: tiny_skia::Pixmap, max: u32) -> tiny_skia::Pixmap {
+    let side = p.width().max(p.height());
+    if side <= max {
+        return p;
+    }
+    let scale = max as f32 / side as f32;
+    let w = ((p.width() as f32 * scale).round() as u32).max(1);
+    let h = ((p.height() as f32 * scale).round() as u32).max(1);
+    let Some(mut out) = tiny_skia::Pixmap::new(w, h) else {
+        return p;
+    };
+    let paint = tiny_skia::PixmapPaint {
+        quality: tiny_skia::FilterQuality::Bicubic,
+        ..tiny_skia::PixmapPaint::default()
+    };
+    out.draw_pixmap(
+        0,
+        0,
+        p.as_ref(),
+        &paint,
+        tiny_skia::Transform::from_scale(w as f32 / p.width() as f32, h as f32 / p.height() as f32),
+        None,
+    );
+    out
+}
+
+/// A row's picture; without one, the square with the file icon in it
+/// (small and dimmed, like Home's recipe rows).
+pub(crate) fn picture(ui: &mut Ui, t: &Tokens, tex: Option<egui::TextureHandle>) {
+    let size = Vec2::splat(THUMB);
+    let r = match tex {
+        Some(tex) => ui.add(
+            egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), size))
+                .fit_to_exact_size(size)
+                .corner_radius(t.radius),
+        ),
+        None => {
+            let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
+            ui.painter().rect_filled(rect, t.radius, t.surface);
+            let icon = super::icons::texture_colored(
+                ui.ctx(),
+                super::icons::Icon::SvgFile,
+                metrics::ICON_SMALL,
+                t.text_dim,
+            );
+            egui::Image::from_texture(egui::load::SizedTexture::new(
+                icon.id(),
+                Vec2::splat(metrics::ICON_SMALL),
+            ))
+            .paint_at(
+                ui,
+                egui::Rect::from_center_size(rect.center(), Vec2::splat(metrics::ICON_SMALL)),
+            );
+            r
+        }
+    };
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, PICTURE_NAME));
+}
+
+// ---------------------------------------------------------------- state
+
+/// The picked row: a job, or one of its steps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pick {
+    pub key: RowKey,
+    /// 0-based; `None` for the job itself.
+    pub step: Option<usize>,
+}
+
+/// The rows and what keeps them.
+#[derive(Default)]
+pub struct JobsState {
+    pub rows: Vec<JobRow>,
+    pub picked: Option<Pick>,
+    /// The job rows shown open, with their steps.
+    pub open: HashSet<RowKey>,
+    /// The rows Clear took off the list: the finished jobs of this
+    /// session and their cut log entries. Kept while FlatCraft runs; only
+    /// the view changes.
+    cleared: HashSet<RowKey>,
+    /// The keys the last Clear added, for Undo clear.
+    pub(crate) undo: Option<HashSet<RowKey>>,
+    /// The keys of this session's finished jobs at the last build, also
+    /// those not listed.
+    finished: HashSet<RowKey>,
+    /// What the rows were built from: the runner (its address), the
+    /// shape of its jobs ([`shape`]: not their progress), the cut log
+    /// (held, so a new read is a new log), the Developer switch and the
+    /// limit.
+    built: Option<Built>,
+    /// The runner revision the live rows were last read at.
+    read_at: Option<(usize, u64)>,
+    /// How often the rows were built, for tests.
+    builds: u64,
+    pub(crate) cache: Cache,
+}
+
+/// What the rows look up once per opening.
+#[derive(Default)]
+pub(crate) struct Cache {
+    /// The decoded thumbnails, by row; `None` when there is none.
+    thumbs: HashMap<RowKey, Option<egui::TextureHandle>>,
+    /// Whether each file shown is still there, checked once per opening.
+    exists: HashMap<PathBuf, bool>,
+}
+
+impl std::fmt::Debug for JobsState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobsState")
+            .field("rows", &self.rows.len())
+            .field("picked", &self.picked)
+            .finish_non_exhaustive()
+    }
+}
+
+impl JobsState {
+    /// How often the rows were built (tests: progress alone never builds
+    /// them again).
+    #[doc(hidden)]
+    pub fn builds(&self) -> u64 {
+        self.builds
+    }
+
+    /// How many rows there are: the panel's "All jobs (n)".
+    pub fn count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Whether a listed row is a finished job of this session: what Clear
+    /// would take off.
+    pub fn can_clear(&self) -> bool {
+        self.rows.iter().any(|r| self.finished.contains(&r.key))
+    }
+
+    /// Whether Undo clear has rows to bring back.
+    pub fn can_undo(&self) -> bool {
+        self.undo.is_some()
+    }
+
+    /// Clear: takes the listed finished jobs of this session off the list,
+    /// and replaces the undo. Rows not listed (a test machine job with
+    /// Developer off) stay as they are. Nothing is deleted.
+    pub fn clear(&mut self) {
+        let added: HashSet<RowKey> = self
+            .rows
+            .iter()
+            .map(|r| &r.key)
+            .filter(|k| self.finished.contains(*k) && !self.cleared.contains(*k))
+            .cloned()
+            .collect();
+        self.cleared.extend(added.iter().cloned());
+        self.undo = Some(added);
+        self.built = None;
+    }
+
+    /// Undo clear: brings back exactly the rows the last Clear took off.
+    pub fn undo_clear(&mut self) {
+        if let Some(added) = self.undo.take() {
+            self.cleared.retain(|k| !added.contains(k));
+            self.built = None;
+        }
+    }
+
+    /// Builds the rows from `input` (its `cleared` is replaced by the
+    /// rows Clear took off here).
+    pub fn rebuild(&mut self, input: TreeInput<'_>) {
+        self.finished = finished_keys(&input.jobs);
+        let cleared = self.cleared.clone();
+        self.rows = tree::build(TreeInput {
+            cleared: &cleared,
+            ..input
+        });
+        self.builds += 1;
+        // Forget the pictures of rows no longer listed.
+        let keys: HashSet<&RowKey> = self.rows.iter().map(|r| &r.key).collect();
+        self.cache.thumbs.retain(|k, _| keys.contains(k));
+    }
+
+    /// Files and pictures are looked at again, and the rows built again.
+    pub(crate) fn refresh(&mut self) {
+        self.cache = Cache::default();
+        self.built = None;
+        self.read_at = None;
+    }
+
+    /// The view that showed the rows closed: the undo and the pictures
+    /// go.
+    pub(crate) fn closed(&mut self) {
+        self.undo = None;
+        self.cache = Cache::default();
+    }
+}
+
+/// The keys of the jobs of this session that are not active: their own
+/// row and, when they have one, their cut log entry's.
+fn finished_keys(jobs: &[JobView]) -> HashSet<RowKey> {
+    jobs.iter()
+        .filter(|j| !j.state.is_active())
+        .flat_map(|j| {
+            std::iter::once(RowKey::Job(j.id)).chain(j.cut_log_entry.clone().map(RowKey::Entry))
+        })
+        .collect()
+}
+
+impl Cache {
+    pub(crate) fn thumb(
+        &mut self,
+        ctx: &egui::Context,
+        row: &JobRow,
+    ) -> Option<egui::TextureHandle> {
+        if let Some(t) = self.thumbs.get(&row.key) {
+            return t.clone();
+        }
+        // A job that is still prepared has no picture yet: not kept, so
+        // it shows once the job is planned.
+        if matches!(&row.thumb, Thumb::Png(b) if b.is_empty()) {
+            return None;
+        }
+        let bytes = match &row.thumb {
+            Thumb::None => None,
+            Thumb::Png(b) => Some(b.as_ref().clone()),
+            Thumb::File(p) => std::fs::read(p).ok(),
+        };
+        let name = match &row.key {
+            RowKey::Job(id) => format!("flatcraft-jobs-job-{}", id.0),
+            RowKey::Entry(e) => format!("flatcraft-jobs-entry-{e}"),
+        };
+        let tex = bytes.and_then(|b| decode_thumbnail(ctx, &b, name));
+        self.thumbs.insert(row.key.clone(), tex.clone());
+        tex
+    }
+
+    pub(crate) fn there(&mut self, file: &Path) -> bool {
+        *self
+            .exists
+            .entry(file.to_path_buf())
+            .or_insert_with(|| file.exists())
+    }
+}
+
+/// What the rows were built from.
+struct Built {
+    runner: usize,
+    shape: u64,
+    log: Arc<cutlog::CutLog>,
+    developer: bool,
+    limit: JobsListLimit,
+}
+
+/// The shape of the jobs: which jobs there are, their states (a wait with
+/// its reason and step), their steps' states, their cut log entries and
+/// files. Progress and time left are left out: they change on every tick
+/// and are read into the live rows without a new build.
+fn shape(jobs: &[JobView]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for j in jobs {
+        j.id.hash(&mut h);
+        std::mem::discriminant(&j.state).hash(&mut h);
+        match &j.state {
+            JobState::Waiting(c) => {
+                format!("{:?}", c.reason).hash(&mut h);
+                c.step_index.hash(&mut h);
+            }
+            JobState::Failed(why) => why.hash(&mut h),
+            JobState::Running { step, .. } | JobState::Paused { step, .. } => step.hash(&mut h),
+            _ => {}
+        }
+        for (_, st) in &j.steps {
+            std::mem::discriminant(st).hash(&mut h);
+        }
+        j.cut_log_entry.hash(&mut h);
+        j.files.hash(&mut h);
+        j.thumbnail.len().hash(&mut h);
+        j.name.hash(&mut h);
+        j.machine_name.hash(&mut h);
+    }
+    h.finish()
+}
+
+// ---------------------------------------------------------------- app
+
+impl FlatCraftApp {
+    /// Builds the rows again when the runner, the cut log, the Developer
+    /// switch or the jobs list's limit changed, while the jobs list or
+    /// the Machines panel (its "All jobs (n)") is open. Never call it
+    /// while holding the session lock.
+    pub(crate) fn pump_jobs(&mut self) {
+        if std::mem::take(&mut self.ui.jobs_list.fresh) {
+            self.ui.jobs.refresh();
+        }
+        if !self.ui.jobs_list.open && !self.machines_open() {
+            return;
+        }
+        let (runner, log, developer, limit) = {
+            let s = lock(&self.session);
+            (
+                Arc::clone(&s.jobs),
+                s.cut_log(),
+                s.prefs.developer,
+                s.prefs.jobs_list,
+            )
+        };
+        let at = (Arc::as_ptr(&runner) as usize, runner.revision());
+        let same_rest = self.ui.jobs.built.as_ref().is_some_and(|b| {
+            b.runner == at.0
+                && Arc::ptr_eq(&b.log, &log)
+                && b.developer == developer
+                && b.limit == limit
+        });
+        if same_rest && self.ui.jobs.read_at == Some(at) {
+            return;
+        }
+        let jobs = runner.jobs();
+        let shape = shape(&jobs);
+        self.ui.jobs.read_at = Some(at);
+        if same_rest
+            && self
+                .ui
+                .jobs
+                .built
+                .as_ref()
+                .is_some_and(|b| b.shape == shape)
+        {
+            // Only progress moved: the live rows take it, nothing is
+            // built again. Now and Next are the live rows, on top.
+            let fresh: HashMap<JobId, JobView> = jobs
+                .into_iter()
+                .filter(|j| j.state.is_active())
+                .map(|j| (j.id, j))
+                .collect();
+            for row in &mut self.ui.jobs.rows {
+                let Some(live) = &mut row.live else { break };
+                if let Some(j) = fresh.get(&live.id) {
+                    *live = j.clone();
+                }
+            }
+            return;
+        }
+        let (mut tests, config_dir) = {
+            let s = lock(&self.session);
+            let tests: HashSet<MachineId> = s
+                .machines
+                .list
+                .iter()
+                .filter(|m| {
+                    s.profiles
+                        .plotter(&m.profile_id)
+                        .is_ok_and(|p| machines::kind(&p) == MachineKind::Test)
+                })
+                .map(|m| m.id.clone())
+                .collect();
+            (tests, s.config_dir.clone())
+        };
+        // A job whose machine left the list says its kind itself.
+        for j in &jobs {
+            if !tests.contains(&j.machine)
+                && runner
+                    .frozen(j.id)
+                    .is_some_and(|f| machines::kind(&f.profile) == MachineKind::Test)
+            {
+                tests.insert(j.machine.clone());
+            }
+        }
+        let now = (self.wall_clock)()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        let frozen = |id: JobId| runner.frozen(id);
+        self.ui.jobs.rebuild(TreeInput {
+            jobs,
+            frozen: &frozen,
+            log: &log,
+            developer,
+            tests: &tests,
+            config_dir: &config_dir,
+            cleared: &HashSet::new(),
+            limit,
+            now,
+        });
+        self.ui.jobs.built = Some(Built {
+            runner: at.0,
+            shape,
+            log,
+            developer,
+            limit,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        tiny_skia::Pixmap::new(w, h).unwrap().encode_png().unwrap()
+    }
+
+    #[test]
+    fn a_row_picture_is_uploaded_small() {
+        let ctx = egui::Context::default();
+        let big = decode_thumbnail(&ctx, &png(320, 160), "big".into()).unwrap();
+        assert_eq!(big.resolution(), [THUMB_TEXTURE_PX, THUMB_TEXTURE_PX / 2]);
+        let small = decode_thumbnail(&ctx, &png(20, 10), "small".into()).unwrap();
+        assert_eq!(
+            small.resolution(),
+            [20, 10],
+            "a small picture stays as it is"
+        );
+        assert!(decode_thumbnail(&ctx, b"not a png", "x".into()).is_none());
+    }
+}

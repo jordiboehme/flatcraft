@@ -66,9 +66,9 @@ pub fn format_card(f: ExportFormat) -> &'static str {
 /// What an empty tab says, and why Copy and Export are dimmed there.
 pub const NOTHING_YET: &str = "Nothing here yet.";
 /// The Clear button of each tab.
-pub const CLEAR: &str = super::jobs_window::CLEAR;
+pub const CLEAR: &str = super::jobs::CLEAR;
 /// What Clear turns into until the window closes.
-pub const UNDO_CLEAR: &str = super::jobs_window::UNDO_CLEAR;
+pub const UNDO_CLEAR: &str = super::jobs::UNDO_CLEAR;
 /// The card of Clear on the Byte log.
 pub const BYTE_LOG_CLEAR_CARD: &str = "Wipes this view clean, Etch A Sketch style, so the next job starts on an empty page. Nothing is deleted: Undo clear brings the rows back, and a debug report still has them. Export first if you want a copy.";
 /// The card of Clear on the Listing.
@@ -77,7 +77,7 @@ pub const LISTING_CLEAR_CARD: &str = "Clears the last sent listing from this vie
 pub const CAPTURE_CLEAR_CARD: &str =
     "Closes the capture in this view. The file stays on disk, and Undo clear opens it again.";
 /// The card of Undo clear.
-pub const UNDO_CLEAR_CARD: &str = super::jobs_window::UNDO_CLEAR_CARD;
+pub const UNDO_CLEAR_CARD: &str = super::jobs::UNDO_CLEAR_CARD;
 /// Why Clear is dimmed on the preview listing.
 pub const PREVIEW_NO_CLEAR: &str = "The preview follows your document, so there is nothing to clear. Pick Last sent to clear that one.";
 /// What the Last sent listing says after a Clear.

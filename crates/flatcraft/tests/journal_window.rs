@@ -12,7 +12,7 @@ use common::{AppHarness, app, app_mut, session};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Action;
-use flatcraft::ui::jobs_window as jw;
+use flatcraft::ui::jobs as jb;
 use flatcraft::ui::journal_window as jn;
 use flatcraft::ui::menu_model::Cmd;
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog, Target};
@@ -127,9 +127,9 @@ fn the_texts_are_as_written() {
         jn::EMPTY,
         "No jobs in the journal yet. Every job you send lands here, so you can make it again later."
     );
-    assert_eq!(jw::OPEN_JOURNAL, "Open the journal");
+    assert_eq!(jb::OPEN_JOURNAL, "Open the journal");
     assert_eq!(
-        jw::OPEN_JOURNAL_CARD,
+        jb::OPEN_JOURNAL_CARD,
         "Opens the journal: every job you ever sent, with its file and settings, so you can find it and make it again. This list shows only the latest ones."
     );
     assert_eq!(
@@ -156,14 +156,14 @@ fn the_texts_are_as_written() {
 fn open_the_journal_from_the_jobs_list() {
     let dir = tempfile::tempdir().unwrap();
     let (_s, mut h) = window(&dir);
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     assert!(!shown(&h, jn::TITLE));
-    h.get_by_role_and_label(Role::Button, jw::OPEN_JOURNAL)
+    h.get_by_role_and_label(Role::Button, jb::OPEN_JOURNAL)
         .click();
     h.run_plan();
     assert!(app(&h).ui.journal.open, "the journal opens");
-    assert!(!app(&h).ui.jobs.open, "the jobs list closes");
+    assert!(!app(&h).ui.jobs_list.open, "the jobs list closes");
     assert!(shown(&h, jn::TITLE));
 }
 
@@ -174,7 +174,7 @@ fn open_the_journal_from_the_window_menu() {
     let dir = tempfile::tempdir().unwrap();
     let (_s, mut h) = window(&dir);
     // The menu works while only the jobs list is open, and closes it.
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     let asked = app(&h).menu_gate(vec![Action::OpenJournal]);
     assert_eq!(asked, vec![Action::OpenJournal]);
@@ -182,7 +182,7 @@ fn open_the_journal_from_the_window_menu() {
     app_mut(&mut h).apply(&ctx, asked);
     h.run_plan();
     assert!(app(&h).ui.journal.open);
-    assert!(!app(&h).ui.jobs.open, "the jobs list closed first");
+    assert!(!app(&h).ui.jobs_list.open, "the jobs list closed first");
     assert!(shown(&h, jn::TITLE));
     // Another dialog keeps the menu away.
     h.key_press(egui::Key::Escape);
@@ -208,7 +208,7 @@ fn window_journal_stays_enabled_over_the_jobs_list_only() {
     let dir = tempfile::tempdir().unwrap();
     let (_s, mut h) = window(&dir);
     assert!(menu_enabled(&h, &Cmd::Journal));
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     assert!(menu_enabled(&h, &Cmd::Journal), "over the jobs list");
     assert!(!menu_enabled(&h, &Cmd::Materials), "the rest stays dimmed");
@@ -229,13 +229,13 @@ fn a_job_logged_without_its_end_shows_done() {
     let (_s, mut h) = window(&dir);
     open(&mut h);
     assert_eq!(rows(&h), ["a"]);
-    assert!(in_journal(&h, jw::DONE));
-    assert!(!in_journal(&h, jw::FAILED));
+    assert!(in_journal(&h, jb::DONE));
+    assert!(!in_journal(&h, jb::FAILED));
     // "Not rated" carries no card that says it did not finish, but the
     // one that says why 0.1.0 jobs are not rated.
     assert!(!card_shows(
         &mut h,
-        jw::NOT_RATED,
+        jb::NOT_RATED,
         flatcraft_engine::cutlog::NOT_DONE_NOT_RATED
     ));
     assert!(
@@ -254,7 +254,7 @@ fn a_failed_job_says_why_in_the_detail() {
     });
     let (_s, mut h, _log) = journal_of(&dir, vec![e], vec![]);
     pick_only(&mut h, "Torn fox");
-    assert!(in_detail(&h, jw::FAILED));
+    assert!(in_detail(&h, jb::FAILED));
     assert!(in_detail(&h, "The plotter went away."), "the reason shows");
 }
 
@@ -464,9 +464,9 @@ fn the_window_controls_have_cards() {
     assert!(card_shows(&mut h, jn::CLOSE_NAME, jn::CLOSE_HINT));
     h.key_press(egui::Key::Escape);
     h.run_plan();
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
-    assert!(card_shows(&mut h, jw::OPEN_JOURNAL, jw::OPEN_JOURNAL_CARD));
+    assert!(card_shows(&mut h, jb::OPEN_JOURNAL, jb::OPEN_JOURNAL_CARD));
 }
 
 #[test]
@@ -563,7 +563,7 @@ fn thumbnails_are_small_and_the_cache_stays_bounded() {
         .thumb_size(&top)
         .expect("the top row's picture");
     assert!(
-        size[0] <= jw::THUMB_TEXTURE_PX && size[1] <= jw::THUMB_TEXTURE_PX,
+        size[0] <= jb::THUMB_TEXTURE_PX && size[1] <= jb::THUMB_TEXTURE_PX,
         "{size:?}: no larger than twice its drawn size"
     );
     for _ in 0..80 {
@@ -897,7 +897,7 @@ fn filters_narrow_the_rows() {
     let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
     choose(&mut h, jn::FILTER_MACHINE, "Cameo A");
     assert_eq!(rows(&h), ["cal", "bee", "fox", "owl"]);
-    choose(&mut h, jn::FILTER_END, jw::FAILED);
+    choose(&mut h, jn::FILTER_END, jb::FAILED);
     assert_eq!(rows(&h), ["cal", "bee", "owl"]);
     choose(&mut h, jn::FILTER_RATING, "Not rated");
     assert_eq!(rows(&h), ["cal", "owl"]);
@@ -1816,7 +1816,7 @@ fn rows_stand_one_row_height_apart() {
         .collect();
     assert!(tops.len() >= 3, "{tops:?}");
     for w in tops.windows(2) {
-        assert!((w[1] - w[0] - jw::ROW_H).abs() < 0.01, "{tops:?}");
+        assert!((w[1] - w[0] - jb::ROW_H).abs() < 0.01, "{tops:?}");
     }
 }
 
@@ -2054,7 +2054,7 @@ fn the_detail_shows_how_a_job_was_made() {
         assert!(in_detail(&h, value), "{value}");
     }
     assert!(in_detail(&h, jn::HOW_IT_ENDED));
-    assert!(in_detail(&h, jw::DONE));
+    assert!(in_detail(&h, jb::DONE));
     assert!(!in_detail(&h, jn::UNSAVED_CHANGES));
 }
 
@@ -2357,9 +2357,9 @@ fn rate_opens_how_did_it_go_for_that_job() {
     open(&mut h);
     for (id, doc) in [("new", "Logged fox"), ("old", "Archived fox")] {
         pick_only(&mut h, doc);
-        assert!(!dimmed(&mut h, jw::RATE), "{doc}");
-        assert!(detail_card(&mut h, jw::RATE, jw::RATE_HINT));
-        detail_button(&mut h, jw::RATE).click();
+        assert!(!dimmed(&mut h, jb::RATE), "{doc}");
+        assert!(detail_card(&mut h, jb::RATE, jb::RATE_HINT));
+        detail_button(&mut h, jb::RATE).click();
         h.run_plan();
         let d = app(&h).ui.outcome.as_ref().expect("How did it go? opens");
         assert_eq!(d.entry, id);
@@ -2384,7 +2384,7 @@ fn rating_an_archived_job_saves_from_the_loaded_entry() {
     let (_s, mut h) = window(&dir);
     open(&mut h);
     pick_only(&mut h, "Archived fox");
-    detail_button(&mut h, jw::RATE).click();
+    detail_button(&mut h, jb::RATE).click();
     h.run_plan();
     assert_eq!(
         app(&h)
@@ -2431,8 +2431,8 @@ fn rating_an_archived_job_shows_the_rating_and_drops_rate() {
     let (_s, mut h) = window(&dir);
     open(&mut h);
     pick_only(&mut h, "Archived fox");
-    assert!(!dimmed(&mut h, jw::RATE));
-    detail_button(&mut h, jw::RATE).click();
+    assert!(!dimmed(&mut h, jb::RATE));
+    detail_button(&mut h, jb::RATE).click();
     h.run_plan();
     for label in [outcome::THROUGH_YES, outcome::BACKING_NO] {
         h.get_by_role_and_label(Role::RadioButton, label).click();
@@ -2458,7 +2458,7 @@ fn rating_an_archived_job_shows_the_rating_and_drops_rate() {
     });
     h.run_plan();
     assert!(
-        h.query_all_by_label(jw::RATE).next().is_none(),
+        h.query_all_by_label(jb::RATE).next().is_none(),
         "Rate... is gone for the rated entry"
     );
 }
@@ -2472,7 +2472,7 @@ fn a_notice_does_not_cover_rate_over_the_journal() {
     app_mut(&mut h).toast(flatcraft::ui::toasts::Toast::error(NOTICE));
     open(&mut h);
     pick_only(&mut h, "Fox");
-    detail_button(&mut h, jw::RATE).click();
+    detail_button(&mut h, jb::RATE).click();
     for _ in 0..4 {
         h.step();
     }
@@ -2503,11 +2503,11 @@ fn a_job_from_0_1_0_cannot_be_rated_but_can_be_used() {
     let (_s, mut h, _log) = journal_of(&dir, vec![e], vec![]);
     common::to_layout(&mut h);
     pick_only(&mut h, "Old fox");
-    assert!(in_detail(&h, jw::DONE), "it shows Done");
-    assert!(!in_detail(&h, jw::NO_END));
-    assert!(dimmed(&mut h, jw::RATE), "Rate... stays, dimmed");
-    assert!(detail_card(&mut h, jw::RATE, jn::OLD_NOT_RATED));
-    assert!(!detail_card(&mut h, jw::RATE, cutlog::NOT_DONE_NOT_RATED));
+    assert!(in_detail(&h, jb::DONE), "it shows Done");
+    assert!(!in_detail(&h, jb::NO_END));
+    assert!(dimmed(&mut h, jb::RATE), "Rate... stays, dimmed");
+    assert!(detail_card(&mut h, jb::RATE, jn::OLD_NOT_RATED));
+    assert!(!detail_card(&mut h, jb::RATE, cutlog::NOT_DONE_NOT_RATED));
     assert!(!dimmed(&mut h, jn::USE), "Use these settings still works");
 }
 
@@ -2525,7 +2525,7 @@ fn a_removed_job_cannot_be_rated_or_used() {
     common::to_layout(&mut h);
     press(&mut h, jn::REMOVED);
     pick_only(&mut h, "Gone fox");
-    for name in [jw::RATE, jn::USE] {
+    for name in [jb::RATE, jn::USE] {
         assert!(dimmed(&mut h, name), "{name}");
         assert!(detail_card(&mut h, name, jn::REMOVED_WHY), "{name}");
     }
@@ -2555,13 +2555,13 @@ fn the_rating_and_note_show() {
     assert!(in_detail(&h, "Kiss cut: Too deep"));
     assert!(in_detail(&h, "Note: clean edges"));
     assert!(
-        detail_nodes(&h, jw::RATE).is_empty(),
+        detail_nodes(&h, jb::RATE).is_empty(),
         "no Rate... once rated"
     );
     pick_only(&mut h, "Plain fox");
-    assert!(in_detail(&h, jw::NOT_RATED));
-    assert!(detail_nodes(&h, jw::RATE).is_empty());
-    detail_nodes(&h, jw::NOT_RATED)[0].hover();
+    assert!(in_detail(&h, jb::NOT_RATED));
+    assert!(detail_nodes(&h, jb::RATE).is_empty());
+    detail_nodes(&h, jb::NOT_RATED)[0].hover();
     h.run_plan();
     h.run_plan();
     assert!(
@@ -2853,7 +2853,7 @@ fn the_detail_buttons_take_tab() {
     h.hover_at(egui::pos2(1.0, 1.0));
     node(&h, Role::TextInput, jn::SEARCH_NAME).click();
     h.run_plan();
-    let names = [jn::SHOW_FILE, jn::OPEN_FILE, jw::RATE, jn::USE];
+    let names = [jn::SHOW_FILE, jn::OPEN_FILE, jb::RATE, jn::USE];
     let mut seen = std::collections::HashSet::new();
     for _ in 0..40 {
         let rect = app(&h).ui.journal.detail.unwrap();
@@ -3080,7 +3080,7 @@ fn a_recipe_row_shows_its_name_over_the_document() {
         .map(|n| n.rect().top())
         .collect();
     for w in tops.windows(2) {
-        assert!((w[1] - w[0] - jw::ROW_H).abs() < 0.01, "{tops:?}");
+        assert!((w[1] - w[0] - jb::ROW_H).abs() < 0.01, "{tops:?}");
     }
 }
 
@@ -4105,7 +4105,7 @@ fn a_row_without_a_picture_shows_the_file_icon() {
     );
     let t = app(&h).tokens;
     let tex = icons::texture_colored(&h.ctx, Icon::SvgFile, metrics::ICON_SMALL, t.text_dim).id();
-    let square = node(&h, Role::Image, jw::PICTURE_NAME).rect();
+    let square = node(&h, Role::Image, jb::PICTURE_NAME).rect();
     let icons = meshes_of(&h, tex);
     assert!(
         icons.iter().any(|(r, _)| {

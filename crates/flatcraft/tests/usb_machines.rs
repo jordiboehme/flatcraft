@@ -2064,7 +2064,7 @@ fn a_send_only_hpgl_job_gets_no_rating_buttons() {
     // end note offers no rating and no question opens. "Rate..." stays.
     // (A Cameo 2 job with a confirmed end offers it:
     // a_confirmed_end_offers_the_rating_on_the_end_note.)
-    use flatcraft::ui::jobs_window as jw;
+    use flatcraft::ui::jobs as jb;
     let dir = tempfile::tempdir().unwrap();
     let jinka = Found {
         strings: Default::default(),
@@ -2094,14 +2094,14 @@ fn a_send_only_hpgl_job_gets_no_rating_buttons() {
     let logged = log.entries.iter().find(|e| e.id == entry).unwrap();
     assert!(flatcraft::ui::outcome::can_rate(logged));
     app_mut(&mut h).ui.start_check.open = None;
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, jw::RATE);
+    h.get_by_role_and_label(Role::Button, jb::RATE);
 }
 
 #[test]
 fn no_rating_question_while_the_end_was_not_seen() {
-    use flatcraft::ui::jobs_window as jw;
+    use flatcraft::ui::jobs as jb;
     use flatcraft_engine::machines::EjectReason;
     let (dir, bus, s, mut h, clock, machine) = scripted_usb(&["0", "0", "0"]);
     bus.send_only("usb-1");
@@ -2124,9 +2124,9 @@ fn no_rating_question_while_the_end_was_not_seen() {
     h.run_plan();
     assert_eq!(stored_one(dir.path(), &machine).eject, None);
     app_mut(&mut h).set_machines_open(false);
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, jw::RATE);
+    h.get_by_role_and_label(Role::Button, jb::RATE);
     // The next start check takes the person's word: it does not ask again.
     let next = send(&s, &machine);
     let check = match runner(&s).wait_settled(next).unwrap().state {
@@ -2145,7 +2145,7 @@ fn no_rating_question_while_the_end_was_not_seen() {
 
 #[test]
 fn a_job_cancelled_on_the_plotter_is_never_rated() {
-    use flatcraft::ui::jobs_window as jw;
+    use flatcraft::ui::jobs as jb;
     let (dir, bus, s, mut h, clock, machine) = scripted_usb(&CANCEL_SCRIPT);
     send_in_window(&mut h, &clock, &s, &machine);
     assert_eq!(ended(&mut h, &s).state, JobState::CancelledAtPlotter);
@@ -2153,12 +2153,12 @@ fn a_job_cancelled_on_the_plotter_is_never_rated() {
     assert!(app(&h).ui.outcome.is_none() && app(&h).ui.outcome_next.is_empty());
     let list = |h: &mut AppHarness| {
         app_mut(h).set_machines_open(false);
-        app_mut(h).ui.jobs.show();
+        app_mut(h).ui.jobs_list.show();
         h.run_plan();
         h.run_plan();
-        h.get_by_label(jw::CANCELLED_AT_PLOTTER);
-        assert!(h.query_by_label(jw::RATE).is_none(), "no Rate...");
-        app_mut(h).ui.jobs.open = false;
+        h.get_by_label(jb::CANCELLED_AT_PLOTTER);
+        assert!(h.query_by_label(jb::RATE).is_none(), "no Rate...");
+        app_mut(h).ui.jobs_list.open = false;
         h.run_plan();
     };
     list(&mut h);
@@ -2181,11 +2181,11 @@ fn a_job_cancelled_on_the_plotter_is_never_rated() {
     )));
     let (mut h, _clock) = window(&dir, &s2);
     list(&mut h);
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     assert!(card_says(
         &mut h,
-        jw::NOT_RATED,
+        jb::NOT_RATED,
         flatcraft_engine::cutlog::CANCELLED_NOT_RATED
     ));
 }
@@ -2306,7 +2306,7 @@ fn second_step(s: &SharedSession) {
 /// Opens the jobs list over a closed Machines panel.
 fn open_jobs_list(h: &mut AppHarness) {
     app_mut(h).set_machines_open(false);
-    app_mut(h).ui.jobs.show();
+    app_mut(h).ui.jobs_list.show();
     h.run_plan();
     h.run_plan();
 }

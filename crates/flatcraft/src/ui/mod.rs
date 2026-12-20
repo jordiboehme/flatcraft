@@ -32,6 +32,7 @@ pub mod icons;
 pub mod import_dialog;
 pub mod inside;
 pub mod inspector;
+pub mod jobs;
 pub mod jobs_window;
 pub mod journal_window;
 pub mod keep_pick;
@@ -294,8 +295,10 @@ pub struct UiState {
     pub machines: machines_panel::MachinesPanel,
     /// The Manage machines dialog.
     pub manage: manage_machines::ManageState,
+    /// The jobs and their rows (Now, Next, Recent).
+    pub jobs: jobs::JobsState,
     /// The jobs list window.
-    pub jobs: jobs_window::JobsWindow,
+    pub jobs_list: jobs_window::JobsWindow,
     /// The Journal window.
     pub journal: journal_window::JournalWindow,
     /// The "It didn't cut right..." helper.
@@ -5133,7 +5136,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_simulator_sends();
     app.pump_machines();
     app.pump_devices(&ctx);
-    app.pump_jobs_list();
+    app.pump_jobs();
     // A cut's "How did it go?" waits until no other dialog is open (the
     // jobs list is a window it may show over); held-back questions come
     // one after another.
@@ -5736,7 +5739,7 @@ impl FlatCraftApp {
 /// the "How did it go?" question, the start check, the Journal or the jobs list. The
 /// tool cards are not dialogs: the document stays usable behind them.
 pub fn modal_open(app: &FlatCraftApp) -> bool {
-    dialog_open(app) || app.ui.jobs.open
+    dialog_open(app) || app.ui.jobs_list.open
 }
 
 /// [`modal_open`] without the jobs list: the dialogs the jobs list opens

@@ -553,7 +553,7 @@ fn the_question_owns_the_delete_key() {
 /// The jobs list still offers "Rate...".
 #[test]
 fn file_output_end_note_stays_as_it_was() {
-    use flatcraft::ui::jobs_window as jw;
+    use flatcraft::ui::jobs as jb;
     use flatcraft::ui::toasts::{LIFETIME, ToastAction};
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
@@ -611,7 +611,7 @@ fn file_output_end_note_stays_as_it_was() {
     settle(&mut h);
     assert!(!app(&h).ui.toasts.iter().any(|t| t.id == note.id));
     // The jobs list still offers Rate...
-    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.jobs_list.show();
     settle(&mut h);
-    h.get_by_role_and_label(Role::Button, jw::RATE);
+    h.get_by_role_and_label(Role::Button, jb::RATE);
 }

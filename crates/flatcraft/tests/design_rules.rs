@@ -1366,12 +1366,8 @@ fn the_release_texts_say_what_is_true() {
 /// wrote for your plotter, and that an export changes no setting.
 #[test]
 fn the_rating_cards_tell_exports_apart() {
-    use flatcraft::ui::{jobs_window, outcome};
-    for t in [
-        outcome::ASK_HINT,
-        outcome::SAVE_HINT,
-        jobs_window::RATE_HINT,
-    ] {
+    use flatcraft::ui::{jobs, outcome};
+    for t in [outcome::ASK_HINT, outcome::SAVE_HINT, jobs::RATE_HINT] {
         assert!(t.contains("export"), "{t}");
         assert!(t.contains("changes no setting"), "{t}");
         assert!(!t.contains('\u{2014}'), "{t}");

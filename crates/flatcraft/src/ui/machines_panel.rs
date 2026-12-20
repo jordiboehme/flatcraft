@@ -98,7 +98,7 @@ pub const QUEUE: &str = "Up next";
 const NO_JOB: &str = "Nothing to do. Send a job from Prepare.";
 const SHOW_HINT: &str =
     "Opens the folder of the file this machine wrote last, with the file selected.";
-const SHOWS_WHY: &str = super::jobs_window::MISSING;
+const SHOWS_WHY: &str = super::jobs::MISSING;
 /// The meta line of a job's machine that is no longer in the list.
 pub const GONE: &str = "This machine is no longer in your list. Its job can still be stopped.";
 const DOT_HINT: &str = "Magenta: cutting. Amber: waiting for you, also a plotter that needs a reset or waits for Eject. Green: ready. An empty ring: not connected.";
@@ -1168,7 +1168,7 @@ pub(crate) fn content(ui: &mut Ui, app: &mut FlatCraftApp) {
     let t = app.tokens;
     // "All jobs (n)" counts the rows as they are now, also in the frame
     // the panel opened.
-    app.pump_jobs_list();
+    app.pump_jobs();
     let jobs = app.ui.machines.jobs.clone();
     let cards = cards(app, &jobs);
     let count = app.ui.jobs.count();
@@ -1333,7 +1333,7 @@ impl FlatCraftApp {
                 Do::Manage => self.ui.manage.show(),
                 // The list opens over the workspace; the panel stays as
                 // it is.
-                Do::AllJobs => self.ui.jobs.show(),
+                Do::AllJobs => self.ui.jobs_list.show(),
                 Do::Reset(id) => self.clear_reset_mark(&id),
                 Do::Eject(id) => self.clear_eject_mark(&id),
             }

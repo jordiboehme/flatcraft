@@ -38,7 +38,7 @@ use flatcraft_engine::journal::{self, EndKind, Filter, Kind, RatingKind, Sort, S
 
 use super::groups::card;
 use super::icons::Icon;
-use super::jobs_window;
+use super::jobs;
 use super::metrics;
 use super::outcome;
 use super::picks::{Picks, pickable_row_with};
@@ -348,7 +348,7 @@ const RATING_W: f32 = 88.0;
 /// The thumbnail, a square.
 const THUMB: f32 = metrics::ROW;
 /// A row is as high as a row of the jobs list.
-const ROW_H: f32 = jobs_window::ROW_H;
+const ROW_H: f32 = jobs::ROW_H;
 /// The room before a column's text.
 const GAP: f32 = metrics::SPACE_8;
 const PAD: f32 = metrics::WINDOW_PAD;
@@ -908,7 +908,7 @@ impl JournalWindow {
             self.decodes_left -= 1;
         }
         let tex = file.and_then(|p| std::fs::read(p).ok()).and_then(|b| {
-            jobs_window::decode_thumbnail(ctx, &b, format!("flatcraft-journal-entry-{}", e.id))
+            jobs::decode_thumbnail(ctx, &b, format!("flatcraft-journal-entry-{}", e.id))
         });
         self.thumbs.insert(e.id.clone(), tex.clone());
         tex
@@ -930,10 +930,10 @@ pub fn list_when(date: &str, tz: &jiff::tz::TimeZone) -> String {
 /// How the job ended, in the jobs list's words.
 fn end_word(kind: EndKind) -> &'static str {
     match kind {
-        EndKind::Done => jobs_window::DONE,
-        EndKind::Failed => jobs_window::FAILED,
-        EndKind::Stopped => jobs_window::STOPPED,
-        EndKind::CancelledAtPlotter => jobs_window::CANCELLED_AT_PLOTTER,
+        EndKind::Done => jobs::DONE,
+        EndKind::Failed => jobs::FAILED,
+        EndKind::Stopped => jobs::STOPPED,
+        EndKind::CancelledAtPlotter => jobs::CANCELLED_AT_PLOTTER,
     }
 }
 
@@ -948,7 +948,7 @@ fn end_of(e: &CutEntry, t: &Tokens) -> (&'static str, egui::Color32, Option<Stri
         (_, EndKind::CancelledAtPlotter) => (
             word,
             t.text_dim,
-            Some(jobs_window::cancelled_card(jobs_window::not_sent_of(e))),
+            Some(jobs::cancelled_card(jobs::not_sent_of(e))),
         ),
         (_, EndKind::Stopped) => (word, t.text_dim, None),
         _ => (word, t.text, None),
@@ -1302,7 +1302,7 @@ fn row_ui(
         ui.allocate_ui_with_layout(
             vec2(THUMB, ROW_H),
             Layout::left_to_right(Align::Center),
-            |ui| jobs_window::picture(ui, t, tex),
+            |ui| jobs::picture(ui, t, tex),
         );
         cell(ui, WHEN_W, |ui| {
             text(ui, RichText::new(list_when(&e.date, tz)).color(dim));
@@ -1337,12 +1337,12 @@ fn row_ui(
                 card(&r, word, &outcome::rating_card(e), None, false);
             }
             None => {
-                let r = text(ui, RichText::new(jobs_window::NOT_RATED).color(dim));
+                let r = text(ui, RichText::new(jobs::NOT_RATED).color(dim));
                 // An entry without its end (0.1.0) shows Done: its card
                 // says why 0.1.0 jobs are not rated, not that it did not
                 // finish.
                 if let Some(why) = not_rated_why(e) {
-                    card(&r, jobs_window::NOT_RATED, why, None, false);
+                    card(&r, jobs::NOT_RATED, why, None, false);
                 }
             }
         });
@@ -1570,9 +1570,9 @@ fn rating_ui(ui: &mut Ui, t: &Tokens, e: &CutEntry, removed: bool, out: &mut Vec
         return;
     }
     let old = logged_by_0_1_0(e);
-    let r = ui.label(RichText::new(jobs_window::NOT_RATED).color(t.text_dim));
+    let r = ui.label(RichText::new(jobs::NOT_RATED).color(t.text_dim));
     if let Some(why) = not_rated_why(e) {
-        card(&r, jobs_window::NOT_RATED, why, None, false);
+        card(&r, jobs::NOT_RATED, why, None, false);
     }
     if outcome::can_rate(e) || old {
         let why = if removed {
@@ -1582,7 +1582,7 @@ fn rating_ui(ui: &mut Ui, t: &Tokens, e: &CutEntry, removed: bool, out: &mut Vec
         } else {
             None
         };
-        if button(ui, jobs_window::RATE, jobs_window::RATE_HINT, why) {
+        if button(ui, jobs::RATE, jobs::RATE_HINT, why) {
             out.push(Do::Rate(e.id.clone()));
         }
     }
@@ -2123,7 +2123,7 @@ impl FlatCraftApp {
     /// Opens the journal (the jobs list's "Open the journal", Window >
     /// Journal). The jobs list closes: one window at a time.
     pub(crate) fn open_journal(&mut self) {
-        self.ui.jobs.close();
+        self.close_jobs_list();
         self.ui.journal.show();
     }
 
