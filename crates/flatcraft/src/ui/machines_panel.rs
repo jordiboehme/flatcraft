@@ -68,13 +68,13 @@ pub const PAUSE: &str = "Pause";
 /// The card of Pause.
 pub const PAUSE_HINT: &str = "Pause stops sending. The plotter still cuts what it already has, and that can be the whole job.";
 pub const RESUME: &str = "Resume";
-const RESUME_HINT: &str = "Goes on with the paused job. On a machine with a knife, the start check comes first, since the mat may have been touched.";
+pub(crate) const RESUME_HINT: &str = "Goes on with the paused job. On a machine with a knife, the start check comes first, since the mat may have been touched.";
 pub const STOP: &str = "Stop";
-const STOP_HINT: &str = "Ends this job here. FlatCraft asks first. The steps that did not run are dropped, and the cut stays unfinished.";
+pub(crate) const STOP_HINT: &str = "Ends this job here. FlatCraft asks first. The steps that did not run are dropped, and the cut stays unfinished.";
 /// The card of Stop on a job to a plotter over USB: what Stop reaches.
 pub const STOP_USB_HINT: &str = "Stop ends the sending. What the plotter already holds is cut unless you cancel on its touchscreen. Only the touchscreen or the power switch stops the knife.";
 pub const CANCEL: &str = "Cancel";
-const CANCEL_HINT: &str =
+pub(crate) const CANCEL_HINT: &str =
     "Takes this job out of the queue. Nothing of it was sent, so nothing is lost on the mat.";
 pub const CONTINUE: &str = "Continue...";
 const CONTINUE_HINT: &str = "Opens the check before the next step: what to change on the machine, and the button that starts the step.";
@@ -333,6 +333,18 @@ impl MachinesPanel {
     }
 }
 
+/// A plotter over USB without an active job that shows a mark
+/// ([`FlatCraftApp::marked_idle`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Marked {
+    pub id: MachineId,
+    pub name: String,
+    pub mark: MarkKind,
+    /// It needs a reset, and FlatCraft saw its plotter go away and come
+    /// back ([`super::devices::BACK_AGAIN`]).
+    pub back_again: bool,
+}
+
 /// What the person asked for in the panel this frame.
 #[derive(Debug, Clone, PartialEq)]
 enum Do {
@@ -376,7 +388,7 @@ impl Seen {
 }
 
 /// Whether job `j` ran a step already.
-fn ran(j: &JobView) -> bool {
+pub(crate) fn ran(j: &JobView) -> bool {
     j.steps.iter().any(|(_, s)| *s != StepState::Pending)
 }
 
@@ -1044,33 +1056,50 @@ pub(crate) fn untested(ui: &mut Ui, t: &Tokens, text: &str) {
     card(&r, super::devices::UNTESTED, text, None, false);
 }
 
-/// The line of a card's mark and its button: a switch off and on
-/// ([`MarkKind::PowerCycle`], with what FlatCraft saw of the plotter), an
-/// end nobody saw ("It is done"), or Eject after a cancel or a stop.
-fn mark_lines(ui: &mut Ui, t: &Tokens, c: &Card, out: &mut Vec<Do>) {
+/// What the button under a mark asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MarkAsk {
+    /// "I turned it off and on again" for this machine.
+    Reset(MachineId),
+    /// "I pressed Eject" or "It is done" for this machine.
+    Eject(MachineId),
+}
+
+/// The line of machine `id`'s mark and its button: a switch off and on
+/// ([`MarkKind::PowerCycle`], with what FlatCraft saw of the plotter:
+/// `back_again`), an end nobody saw ("It is done"), or Eject after a
+/// cancel or a stop. Returns what the button asked for. The Machines
+/// panel's cards and the machine rows of Jobs share it.
+pub(crate) fn mark_lines(
+    ui: &mut Ui,
+    t: &Tokens,
+    id: &MachineId,
+    mark: Option<MarkKind>,
+    back_again: bool,
+) -> Option<MarkAsk> {
     use super::devices as d;
-    let (line, title, label, hint, act) = match c.mark {
-        None => return,
+    let (line, title, label, hint, act) = match mark {
+        None => return None,
         Some(MarkKind::PowerCycle) => (
             flatcraft_engine::jobs::usb::NEEDS_RESET,
             "Needs a reset",
             d::RESET_BUTTON,
             d::RESET_HINT,
-            Do::Reset(c.id.clone()),
+            MarkAsk::Reset(id.clone()),
         ),
         Some(MarkKind::Eject(EjectReason::EndNotSeen)) => (
             d::END_NOT_SEEN_TEXT,
             "Is it done?",
             d::END_SEEN_BUTTON,
             d::END_SEEN_HINT,
-            Do::Eject(c.id.clone()),
+            MarkAsk::Eject(id.clone()),
         ),
         Some(MarkKind::Eject(_)) => (
             d::EJECT_TEXT,
             "Eject first",
             d::EJECT_BUTTON,
             d::EJECT_HINT,
-            Do::Eject(c.id.clone()),
+            MarkAsk::Eject(id.clone()),
         ),
     };
     // The line's card says what the button below it does.
@@ -1080,12 +1109,10 @@ fn mark_lines(ui: &mut Ui, t: &Tokens, c: &Card, out: &mut Vec<Do>) {
             .sense(egui::Sense::hover()),
     );
     card(&r, title, hint, None, false);
-    if c.back_again {
+    if back_again {
         ui.add(egui::Label::new(RichText::new(d::BACK_AGAIN).color(t.text_dim)).wrap());
     }
-    if button(ui, label, hint, None) {
-        out.push(act);
-    }
+    button(ui, label, hint, None).then_some(act)
 }
 
 /// One machine's card.
@@ -1126,7 +1153,11 @@ fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, ou
             if let Some((title, text)) = &c.meta_card {
                 card(&meta, title, text, None, false);
             }
-            mark_lines(ui, t, c, out);
+            match mark_lines(ui, t, &c.id, c.mark, c.back_again) {
+                Some(MarkAsk::Reset(id)) => out.push(Do::Reset(id)),
+                Some(MarkAsk::Eject(id)) => out.push(Do::Eject(id)),
+                None => {}
+            }
             match c.jobs.split_first() {
                 Some((head, rest)) => {
                     let tex = panel.thumb(ui.ctx(), head);
@@ -1258,18 +1289,30 @@ impl FlatCraftApp {
     /// What the indicator counts: the jobs ([`MachinesPanel::counts`]),
     /// and as waiting for the person every plotter over USB without an
     /// active job that shows a mark (a reset, Eject, or "Is it done?"),
-    /// as its amber dot does ([`idle_status`]).
+    /// as its amber dot does ([`idle_status`]): [`Self::marked_idle`].
     pub fn indicator_counts(&self) -> Counts {
+        let mut c = self.ui.machines.counts();
+        c.waiting += self.marked_idle().len();
+        c
+    }
+
+    /// The plotters over USB without an active job that show a mark, in
+    /// the list's order: what the indicator counts besides the jobs, and
+    /// the machine rows at the top of Now in Jobs. One rule for both, so
+    /// they never disagree.
+    pub(crate) fn marked_idle(&self) -> Vec<Marked> {
         let p = &self.ui.machines;
-        let mut c = p.counts();
         let s = lock(&self.session);
+        let mut out = Vec::new();
         for m in &s.machines.list {
             let sending = self.devices.sending.contains(&m.id);
             let elsewhere = self.devices.elsewhere.contains(&m.id);
-            if shown_mark(m, sending, elsewhere).is_none()
-                || p.jobs
-                    .iter()
-                    .any(|j| j.machine == m.id && j.state.is_active())
+            let Some(mark) = shown_mark(m, sending, elsewhere) else {
+                continue;
+            };
+            if p.jobs
+                .iter()
+                .any(|j| j.machine == m.id && j.state.is_active())
             {
                 continue;
             }
@@ -1278,10 +1321,25 @@ impl FlatCraftApp {
                 .plotter(&m.profile_id)
                 .is_ok_and(|pr| machines::kind(&pr) == MachineKind::Usb);
             if usb {
-                c.waiting += 1;
+                out.push(Marked {
+                    id: m.id.clone(),
+                    name: m.name.clone(),
+                    mark,
+                    back_again: false,
+                });
             }
         }
-        c
+        // Lock order: session, watch.
+        if out.iter().any(|m| m.mark == MarkKind::PowerCycle) {
+            let watch = flatcraft_engine::devices::lock(&s.devices);
+            for m in &mut out {
+                m.back_again = m.mark == MarkKind::PowerCycle
+                    && s.machines
+                        .get(&m.id)
+                        .is_some_and(|machine| watch.seen_away_and_back(machine));
+            }
+        }
+        out
     }
 
     /// Reads the runner's jobs when they changed, for the indicator and

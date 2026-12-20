@@ -97,6 +97,9 @@ pub struct StepRow {
     pub material: String,
     /// Only for a step with a material colour.
     pub swatch: Option<Swatch>,
+    /// Speed, force and passes; `None` when not known yet (a job being
+    /// prepared).
+    pub values: Option<(u8, u8, u32)>,
     /// The box the step cuts, in mat coordinates; `None` for a step that
     /// cuts nothing and on cut log lines before 0.4.0.
     pub bounds: Option<Bounds>,
@@ -334,6 +337,7 @@ fn entry_row(e: &CutEntry, config_dir: &Path, source: Source) -> JobRow {
             machine: machine.clone(),
             material: s.material.clone(),
             swatch: swatch(&s.material, s.material_colour),
+            values: Some((s.speed, s.force, s.passes)),
             bounds: s.bounds,
             waits: false,
         })
@@ -390,6 +394,7 @@ fn job_row(j: JobView, frozen: &dyn Fn(JobId) -> Option<Arc<FrozenJob>>) -> JobR
                 state: *state,
                 machine: j.machine_name.clone(),
                 swatch: swatch(&material, fs.and_then(|s| s.step.material_colour)),
+                values: fs.map(|s| (s.speed, s.force, s.passes)),
                 material,
                 bounds: fs.and_then(|s| s.bounds),
                 waits: waits_at == Some(index),

@@ -1,22 +1,295 @@
-//! The Jobs panel on the right of Jobs: its header and, for now, the
-//! line that says there is no job yet. The tree of Now, Next and Recent
-//! draws here in a later step.
+//! The Jobs panel on the right of Jobs: its header, then the jobs as a
+//! tree in a scroll area, grouped Now, Next and Recent (an empty group is
+//! left out). A plotter over USB that needs the person and has no job
+//! (a reset, Eject, "Is it done?") gets a machine row at the top of Now
+//! with the line and the button the Machines panel shows.
+//!
+//! A job row: its caret, the material colours of its steps (small squares
+//! with a thin edge), its name and, right-aligned, its state word, with
+//! "<machine> · <size>" under it. A live job (Now and Next) has Pause or
+//! Resume, Stop and Cancel at its right end, each dimmed with its reason
+//! when it does not apply. A picked job that ended shows Rate... and the
+//! button that shows its file in one line under it. Open rows show their
+//! steps, indented: the waiting one with an amber dot and "Waits for
+//! you". A click picks a row ([`super::Pick`]); the caret opens or closes
+//! a job, but a job that waits for the person and the picked job stay
+//! open ([`super::is_open`]). Every row, group and button has a hover
+//! card. What a click asks for is done after drawing
+//! ([`FlatCraftApp::jobs_panel`](super::super::FlatCraftApp)).
 
-use egui::Ui;
+use egui::{RichText, Ui};
+use flatcraft_engine::jobs::state::{CheckReason, JobPhase, JobState, JobView, StepState};
 
+use super::tree::{End, Group, JobRow, RowKey, StepRow, Swatch, mark_text, size_text};
+use super::{
+    Ask, CANCELLED_AT_PLOTTER, DONE, FAILED, JobsState, MISSING, NOT_QUEUED, NOT_RATED, Pick, RATE,
+    RATE_HINT, STOPPED, cancelled_card, is_open,
+};
 use crate::ui::frame::FrameCx;
+use crate::ui::groups::card;
+use crate::ui::icons::Icon;
+use crate::ui::machines_panel::{self as mp, JobAsk, JobVerb, Marked, Status};
 use crate::ui::metrics;
-use crate::ui::rails::{self, Side, SidePanel, Summary};
+use crate::ui::rails::{self, Dot, Side, SidePanel, Summary};
+use crate::ui::theme::Tokens;
+use crate::ui::{Action, IconLook, small_icon_button};
+
+// ---------------------------------------------------------------- texts
 
 /// What the panel says while there is no job.
 pub const EMPTY: &str = "No jobs yet. Send one from Prepare, and it shows up here.";
+/// The group headings and their cards.
+pub const NOW_TITLE: &str = "NOW";
+pub const NOW_CARD: &str = "Jobs on a machine right now: cutting, paused, or waiting for you.";
+pub const NEXT_TITLE: &str = "NEXT";
+pub const NEXT_CARD: &str = "Jobs that wait their turn behind another job on the same machine.";
+pub const RECENT_TITLE: &str = "RECENT";
+pub const RECENT_CARD: &str = "The latest jobs that ended, as many as Settings > Cutting > Recent jobs says. The journal keeps every job.";
+/// The state words of a row.
+pub const WAITS: &str = "Waits for you";
+pub const PICK_FOLDER: &str = "Pick a folder";
+pub const CUTTING: &str = "Cutting";
+pub const PAUSED: &str = "Paused";
+pub const PREPARING: &str = "Getting ready...";
+pub const UP_NEXT: &str = "Up next";
+/// The state word of a step that has not run yet in a live job.
+pub const TO_COME: &str = "To come";
+/// The state word of a step of an ended job that was never sent.
+pub const NOT_SENT: &str = "Not sent";
+/// The line of a row's card when its size is not known.
+pub const NO_SIZE: &str = "FlatCraft 0.3 and earlier did not keep the size of a cut.";
+/// The accessible name of a material colour square starts so.
+pub const SWATCH_NAME: &str = "Material colour";
+/// The card of a caret.
+pub const CARET_CARD: &str =
+    "Shows or hides the steps of this job: the material, the size and the state of each.";
+/// Why a caret cannot close its job.
+pub const STAYS_OPEN_WAITS: &str = "This job waits for you at one of its steps, so it stays open until it goes on or you cancel it.";
+pub const STAYS_OPEN_PICKED: &str =
+    "This is the picked job, so it stays open. Pick another job to close it.";
+/// The verbs of a live row's buttons ([`action_name`]).
+pub const PAUSE: &str = mp::PAUSE;
+pub const RESUME: &str = mp::RESUME;
+pub const STOP: &str = mp::STOP;
+pub const CANCEL: &str = mp::CANCEL;
+/// Why Pause is dimmed on a job that does not cut.
+pub const NOT_CUTTING: &str =
+    "Pause works while a job cuts. This one does not cut right now, so there is nothing to pause.";
+/// Why Stop is dimmed on a job that did not start.
+pub const NOT_STARTED: &str =
+    "Nothing of this job ran yet, so there is nothing to stop. Cancel takes it out of the line.";
+/// The card of the button that shows a job's file.
+pub const SHOW_HINT: &str = "Opens the folder of the file this job wrote, with the file selected.";
+/// The card of a machine row.
+pub const MACHINE_CARD: &str = "This plotter has no job, but it needs you before its next one. The line under it says what to do, and the button says when it is done.";
+/// The most material colour squares a job row shows; the rest is "+n".
+pub const MAX_SWATCHES: usize = 4;
+
+/// The name of the caret of job `name`, by whether it is `open`.
+pub fn caret_name(name: &str, open: bool) -> String {
+    if open {
+        format!("Hide the steps of {name}")
+    } else {
+        format!("Show the steps of {name}")
+    }
+}
+
+/// The name of a live row's button: the verb and the job, "Pause Square".
+pub fn action_name(verb: &str, job: &str) -> String {
+    format!("{verb} {job}")
+}
+
+/// The name of a step row: "Step 1 Cut"; a step that keeps its first
+/// name ("Step 1") is not named twice.
+pub fn step_name(s: &StepRow) -> String {
+    let n = format!("Step {}", s.index + 1);
+    if s.name == n {
+        n
+    } else {
+        format!("{n} {}", s.name)
+    }
+}
+
+/// The accessible name of a material colour square.
+pub fn swatch_name(s: &Swatch) -> String {
+    if s.material.is_empty() {
+        SWATCH_NAME.to_string()
+    } else {
+        format!("{SWATCH_NAME}: {}", s.material)
+    }
+}
+
+/// Speed, force and passes in words: "speed 3, force 18, 1 pass".
+fn values_text((speed, force, passes): (u8, u8, u32)) -> String {
+    let pass = if passes == 1 { "pass" } else { "passes" };
+    format!("speed {speed}, force {force}, {passes} {pass}")
+}
+
+/// A job row's line under its name: "<machine> · <size>", the size left
+/// out when it is not known.
+pub fn job_line(row: &JobRow) -> String {
+    let mut parts = vec![row.machine.clone()];
+    parts.extend(row.bounds.map(size_text));
+    parts.join(" · ")
+}
+
+/// A step row's line: "<machine> · <material> · <size>", each left out
+/// when it is not known.
+pub fn step_line(s: &StepRow) -> String {
+    let mut parts = vec![s.machine.clone()];
+    if !s.material.is_empty() {
+        parts.push(s.material.clone());
+    }
+    parts.extend(s.bounds.map(size_text));
+    parts.join(" · ")
+}
+
+/// The state word of a live job, and whether it waits for the person
+/// (a check, a folder, a pause).
+fn live_word(j: &JobView) -> (String, bool) {
+    match &j.state {
+        JobState::Waiting(c) if c.reason == CheckReason::Folder => (PICK_FOLDER.into(), true),
+        JobState::Waiting(_) => (WAITS.into(), true),
+        JobState::Running {
+            progress, phase, ..
+        } => {
+            // A plotter over USB that has every byte cuts on its own.
+            if (j.usb && *phase != JobPhase::Sending) || *progress <= 0.0 {
+                (CUTTING.into(), false)
+            } else {
+                (mp::percent(*progress), false)
+            }
+        }
+        JobState::Paused { .. } => (PAUSED.into(), true),
+        JobState::Preparing => (PREPARING.into(), false),
+        _ => (UP_NEXT.into(), false),
+    }
+}
+
+/// The state word of a job row, and whether it waits for the person.
+pub fn state_word(row: &JobRow) -> (String, bool) {
+    if let Some(j) = &row.live {
+        return live_word(j);
+    }
+    let word = match &row.end {
+        End::Active => PREPARING,
+        End::Done => DONE,
+        End::Failed(_) => FAILED,
+        End::Stopped => STOPPED,
+        End::CancelledAtPlotter => CANCELLED_AT_PLOTTER,
+    };
+    (word.into(), false)
+}
+
+/// The state word of step `s` of `row`, and whether it waits.
+pub fn step_word(row: &JobRow, s: &StepRow) -> (String, bool) {
+    if s.waits {
+        return row.live.as_ref().map_or((WAITS.into(), true), live_word);
+    }
+    if let Some(j) = &row.live {
+        match &j.state {
+            JobState::Paused { step, .. } if *step == s.index => return (PAUSED.into(), true),
+            JobState::Running { step, .. } if *step == s.index => return live_word(j),
+            _ => {}
+        }
+    }
+    let word = match s.state {
+        StepState::Running => CUTTING,
+        StepState::Done => DONE,
+        StepState::Failed => FAILED,
+        StepState::Stopped => STOPPED,
+        StepState::Pending if row.live.is_some() => TO_COME,
+        StepState::Pending => NOT_SENT,
+    };
+    (word.into(), false)
+}
+
+/// The card of a job row: its machine, every material with its values,
+/// its size, its state, when it ended and its rating.
+pub fn job_card(row: &JobRow, tz: &jiff::tz::TimeZone) -> String {
+    let mut lines = vec![format!("Machine: {}", row.machine)];
+    let mut seen: Vec<String> = Vec::new();
+    for s in &row.steps {
+        if s.material.is_empty() {
+            continue;
+        }
+        let line = match s.values {
+            Some(v) => format!("{}: {}", s.material, values_text(v)),
+            None => s.material.clone(),
+        };
+        if !seen.contains(&line) {
+            seen.push(line);
+        }
+    }
+    lines.extend(seen.into_iter().map(|l| format!("Material: {l}")));
+    match row.bounds {
+        Some(b) => lines.push(format!("Size: {}", size_text(b))),
+        // An ended job of an earlier FlatCraft: its log line has no box.
+        None if row.live.is_none() => lines.push(NO_SIZE.into()),
+        None => {}
+    }
+    let (word, _) = state_word(row);
+    lines.push(format!("State: {word}"));
+    match &row.end {
+        End::Failed(why) => lines.push(why.clone()),
+        End::CancelledAtPlotter => lines.push(cancelled_card(row.not_sent)),
+        _ => {}
+    }
+    if row.live.is_none()
+        && row.at > 0
+        && let Ok(ts) = jiff::Timestamp::from_second(row.at)
+    {
+        lines.push(format!(
+            "Ended: {}",
+            crate::ui::journal_window::sent_at(ts, tz)
+        ));
+    }
+    if let Some((word, what)) = &row.rating {
+        lines.push(format!("Rating: {word}. {what}"));
+    } else if let Some(why) = row.not_rated {
+        lines.push(format!("{NOT_RATED}: {why}"));
+    }
+    lines.join("\n")
+}
+
+/// The card of step row `s` of `row`.
+pub fn step_card(row: &JobRow, s: &StepRow) -> String {
+    let mut lines = vec![format!("Machine: {}", s.machine)];
+    if !s.material.is_empty() {
+        lines.push(match s.values {
+            Some(v) => format!("Material: {}: {}", s.material, values_text(v)),
+            None => format!("Material: {}", s.material),
+        });
+    }
+    match s.bounds {
+        Some(b) => lines.push(format!("Size: {}", size_text(b))),
+        None if row.live.is_none() => lines.push(NO_SIZE.into()),
+        None => {}
+    }
+    let (word, _) = step_word(row, s);
+    lines.push(format!("State: {word}"));
+    lines.join("\n")
+}
+
+// ---------------------------------------------------------------- drawing
+
+/// What a frame of the panel asked for.
+#[derive(Default)]
+struct Out {
+    asks: Vec<Ask>,
+    pick: Option<Pick>,
+    toggle: Option<RowKey>,
+    reveal: Option<std::path::PathBuf>,
+}
 
 /// Draws the panel: the header with its chevron, then the rows.
 pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let t = cx.app.tokens;
     let fold = rails::header(ui, SidePanel::Jobs, Side::Right, SidePanel::Jobs.title());
     ui.add_space(metrics::SPACE_8);
-    if cx.app.ui.jobs.rows.is_empty() {
+    let marked = cx.app.marked_idle();
+    let mut out = Out::default();
+    if cx.app.ui.jobs.rows.is_empty() && marked.is_empty() {
         ui.add(
             egui::Label::new(
                 egui::RichText::new(EMPTY)
@@ -25,6 +298,27 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
             )
             .wrap(),
         );
+    } else {
+        // Looked up once a frame, for the dates in the cards.
+        let tz = jiff::tz::TimeZone::system();
+        let st = &mut cx.app.ui.jobs;
+        egui::ScrollArea::vertical()
+            .id_salt("flatcraft-jobs-tree")
+            .auto_shrink([false, true])
+            .show(ui, |ui| tree(ui, &t, st, &marked, &tz, &mut out));
+    }
+    let st = &mut cx.app.ui.jobs;
+    st.asked.extend(out.asks);
+    if let Some(p) = out.pick {
+        st.picked = Some(p);
+    }
+    if let Some(key) = out.toggle
+        && !st.open.remove(&key)
+    {
+        st.open.insert(key);
+    }
+    if let Some(file) = out.reveal {
+        cx.actions.push(Action::Reveal(file));
     }
     if fold {
         cx.app
@@ -35,12 +329,432 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     }
 }
 
-/// The rail's text: how many jobs the list holds.
+/// The groups with their rows.
+fn tree(
+    ui: &mut Ui,
+    t: &Tokens,
+    st: &mut JobsState,
+    marked: &[Marked],
+    tz: &jiff::tz::TimeZone,
+    out: &mut Out,
+) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for (group, title, what) in [
+        (Group::Now, NOW_TITLE, NOW_CARD),
+        (Group::Next, NEXT_TITLE, NEXT_CARD),
+        (Group::Recent, RECENT_TITLE, RECENT_CARD),
+    ] {
+        let machines = if group == Group::Now { marked } else { &[] };
+        if machines.is_empty() && !st.rows.iter().any(|r| r.group == group) {
+            continue;
+        }
+        heading(ui, t, title, what);
+        for m in machines {
+            ui.push_id(("flatcraft-jobs-machine", &m.id.0), |ui| {
+                machine_row(ui, t, m, out);
+            });
+        }
+        for i in 0..st.rows.len() {
+            if st.rows[i].group != group {
+                continue;
+            }
+            let row = &st.rows[i];
+            let open = is_open(st, row);
+            let picked = st.picked.as_ref().filter(|p| p.key == row.key);
+            let job_picked = picked.is_some_and(|p| p.step.is_none());
+            let stays = if row.steps.iter().any(|s| s.waits) {
+                Some(STAYS_OPEN_WAITS)
+            } else if picked.is_some() {
+                Some(STAYS_OPEN_PICKED)
+            } else {
+                None
+            };
+            let step_picked = picked.and_then(|p| p.step);
+            let file_there = row.file.as_ref().map(|f| st.cache.there(f));
+            let row = &st.rows[i];
+            ui.push_id(("flatcraft-jobs-row", &row.key), |ui| {
+                job_row(ui, t, row, open, stays, job_picked, tz, out);
+                // Also while one of its steps is picked.
+                if picked.is_some() && row.live.is_none() {
+                    ended_actions(ui, row, file_there, out);
+                }
+                if open {
+                    for s in &row.steps {
+                        step_row(ui, t, row, s, step_picked == Some(s.index), out);
+                    }
+                }
+            });
+        }
+        ui.add_space(metrics::SPACE_8);
+    }
+}
+
+/// A group's heading, in caption type, with its card.
+fn heading(ui: &mut Ui, t: &Tokens, title: &str, what: &str) {
+    let r = ui.add(
+        egui::Label::new(
+            RichText::new(title)
+                .font(metrics::caption())
+                .color(t.text_dim),
+        )
+        .selectable(false)
+        .sense(egui::Sense::hover()),
+    );
+    card(&r, title, what, None, false);
+    ui.add_space(metrics::SPACE_4);
+}
+
+/// The height of a row: its line and the caption line under it.
+fn row_height(ui: &Ui) -> f32 {
+    metrics::ROW + metrics::line_height(ui, &metrics::caption())
+}
+
+/// The click area of a row, with its accessible name and fill; returns
+/// it with the rect of its first line and of its caption line.
+fn row_area(ui: &mut Ui, name: &str, picked: bool) -> (egui::Response, egui::Rect, egui::Rect) {
+    let h = row_height(ui);
+    let (rect, r) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, picked, name));
+    let fill = if picked {
+        Some(ui.visuals().selection.bg_fill)
+    } else if r.hovered() {
+        Some(ui.visuals().widgets.hovered.weak_bg_fill)
+    } else {
+        None
+    };
+    if let Some(fill) = fill {
+        ui.painter().rect_filled(rect, 0.0, fill);
+    }
+    let line = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), metrics::ROW));
+    let below = egui::Rect::from_min_max(egui::pos2(rect.left(), line.bottom()), rect.max);
+    (r, line, below)
+}
+
+/// A child ui in `rect`, laid out `layout`.
+fn child(ui: &mut Ui, rect: egui::Rect, layout: egui::Layout) -> Ui {
+    ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout))
+}
+
+/// A text that is cut short with "..." when it does not fit, and lets
+/// clicks through to its row.
+fn text(ui: &mut Ui, text: RichText) {
+    ui.add(egui::Label::new(text).truncate().selectable(false));
+}
+
+/// A short text that lets clicks through to its row.
+fn word(ui: &mut Ui, text: RichText) -> egui::Response {
+    ui.add(egui::Label::new(text).selectable(false))
+}
+
+/// A material colour square with a thin edge, so white and black read on
+/// both themes.
+fn swatch(ui: &mut Ui, t: &Tokens, s: &Swatch) {
+    let (rect, r) =
+        ui.allocate_exact_size(egui::Vec2::splat(metrics::MARKER_W), egui::Sense::hover());
+    let [red, green, blue] = s.colour;
+    ui.painter().rect(
+        rect,
+        0.0,
+        egui::Color32::from_rgb(red, green, blue),
+        egui::Stroke::new(metrics::HAIRLINE, t.field_border),
+        egui::StrokeKind::Inside,
+    );
+    let name = swatch_name(s);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));
+}
+
+/// One job row.
+#[allow(clippy::too_many_arguments)]
+fn job_row(
+    ui: &mut Ui,
+    t: &Tokens,
+    row: &JobRow,
+    open: bool,
+    stays: Option<&str>,
+    picked: bool,
+    tz: &jiff::tz::TimeZone,
+    out: &mut Out,
+) {
+    let (r, line, below) = row_area(ui, &row.name, picked);
+    if r.clicked() {
+        out.pick = Some(Pick {
+            key: row.key.clone(),
+            step: None,
+        });
+    }
+    let dim = if picked { t.text } else { t.text_dim };
+    let (word, waits) = state_word(row);
+    let ink = match (picked, waits) {
+        (true, _) => t.text,
+        (false, true) => t.warn_text,
+        (false, false) => t.text_dim,
+    };
+    // Right end first: the buttons of a live job, then its state word.
+    let mut right = child(ui, line, egui::Layout::right_to_left(egui::Align::Center));
+    if let Some(j) = &row.live {
+        live_buttons(&mut right, j, out);
+    }
+    let buttons = right.min_rect();
+    self::word(&mut right, RichText::new(&word).color(ink));
+    let used = right.min_rect().width() + metrics::SPACE_8;
+    let left_rect =
+        egui::Rect::from_min_max(line.min, egui::pos2(line.right() - used, line.bottom()));
+    let mut left = child(
+        ui,
+        left_rect,
+        egui::Layout::left_to_right(egui::Align::Center),
+    );
+    let caret = caret_name(&row.name, open);
+    let icon = if open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    let why = if open { stays } else { None };
+    let caret_r = small_icon_button(&mut left, icon, IconLook::Flat, &caret, CARET_CARD, why);
+    if caret_r.clicked() {
+        out.toggle = Some(row.key.clone());
+    }
+    // One card at a time: a button's own while the pointer is on it.
+    let on_button = [caret_r.rect, buttons]
+        .into_iter()
+        .any(|b| b.is_positive() && ui.rect_contains_pointer(b));
+    if !on_button {
+        card(&r, &row.name, &job_card(row, tz), None, true);
+    }
+    let shown = row.swatches.len().min(MAX_SWATCHES);
+    for s in &row.swatches[..shown] {
+        swatch(&mut left, t, s);
+    }
+    if row.swatches.len() > shown {
+        self::word(
+            &mut left,
+            RichText::new(format!("+{}", row.swatches.len() - shown))
+                .font(metrics::caption())
+                .color(dim),
+        );
+    }
+    text(&mut left, RichText::new(&row.name).color(t.text).strong());
+    if let Some(mark) = mark_text(row) {
+        self::word(
+            &mut left,
+            RichText::new(mark).font(metrics::caption()).color(dim),
+        );
+    }
+    // The caption line starts under the name, past the caret.
+    let indent = metrics::ICON_BUTTON + ui.spacing().item_spacing.x;
+    let sub = egui::Rect::from_min_max(egui::pos2(below.left() + indent, below.top()), below.max);
+    let mut sub_ui = child(ui, sub, egui::Layout::left_to_right(egui::Align::Center));
+    text(
+        &mut sub_ui,
+        RichText::new(job_line(row))
+            .font(metrics::caption())
+            .color(dim),
+    );
+}
+
+/// Pause or Resume, Stop and Cancel of a live job, drawn right to left;
+/// each dimmed with its reason when it does not apply.
+fn live_buttons(ui: &mut Ui, j: &JobView, out: &mut Out) {
+    let ran = mp::ran(j);
+    let mut ask = |verb| out.asks.push(Ask::Job(JobAsk::new(verb, j)));
+    let cancel_why = ran.then_some(NOT_QUEUED);
+    if small_icon_button(
+        ui,
+        Icon::Error,
+        IconLook::Boxed,
+        &action_name(CANCEL, &j.name),
+        mp::CANCEL_HINT,
+        cancel_why,
+    )
+    .clicked()
+    {
+        ask(JobVerb::Cancel);
+    }
+    let stop_hint = if j.usb {
+        mp::STOP_USB_HINT
+    } else {
+        mp::STOP_HINT
+    };
+    if small_icon_button(
+        ui,
+        Icon::Stop,
+        IconLook::Boxed,
+        &action_name(STOP, &j.name),
+        stop_hint,
+        (!ran).then_some(NOT_STARTED),
+    )
+    .clicked()
+    {
+        ask(JobVerb::Stop);
+    }
+    match &j.state {
+        JobState::Paused { .. } => {
+            if small_icon_button(
+                ui,
+                Icon::Play,
+                IconLook::Boxed,
+                &action_name(RESUME, &j.name),
+                mp::RESUME_HINT,
+                None,
+            )
+            .clicked()
+            {
+                ask(JobVerb::Resume);
+            }
+        }
+        state => {
+            let why = match state {
+                JobState::Running { .. } => j.pause_refused,
+                _ => Some(NOT_CUTTING),
+            };
+            if small_icon_button(
+                ui,
+                Icon::Pause,
+                IconLook::Boxed,
+                &action_name(PAUSE, &j.name),
+                mp::PAUSE_HINT,
+                why,
+            )
+            .clicked()
+            {
+                ask(JobVerb::Pause);
+            }
+        }
+    }
+}
+
+/// Rate... and the button that shows the file, in one line under a
+/// picked job that ended.
+fn ended_actions(ui: &mut Ui, row: &JobRow, there: Option<bool>, out: &mut Out) {
+    if row.rate.is_none() && row.file.is_none() {
+        return;
+    }
+    ui.add_space(metrics::SPACE_4);
+    ui.horizontal(|ui| {
+        ui.add_space(metrics::ICON_BUTTON);
+        if let Some(entry) = &row.rate {
+            let r = ui.add(egui::Button::new(RATE));
+            card(&r, RATE, RATE_HINT, None, false);
+            if r.clicked() {
+                out.asks.push(Ask::Rate(entry.clone()));
+            }
+        }
+        if let Some(file) = &row.file {
+            let label = crate::ui::files::show_in_label();
+            let why = (there == Some(false)).then_some(MISSING);
+            let r = ui.add_enabled(why.is_none(), egui::Button::new(label));
+            card(&r, label, SHOW_HINT, why, false);
+            if r.clicked() {
+                out.reveal = Some(file.clone());
+            }
+        }
+    });
+    ui.add_space(metrics::SPACE_4);
+}
+
+/// One step row of an open job, indented: the amber dot of a waiting
+/// step, its material colour, "Step <n> <name>" and its state word, with
+/// "<machine> · <material> · <size>" under it.
+fn step_row(ui: &mut Ui, t: &Tokens, row: &JobRow, s: &StepRow, picked: bool, out: &mut Out) {
+    let name = step_name(s);
+    let (r, line, below) = row_area(ui, &name, picked);
+    if r.clicked() {
+        out.pick = Some(Pick {
+            key: row.key.clone(),
+            step: Some(s.index),
+        });
+    }
+    card(&r, &name, &step_card(row, s), None, true);
+    let dim = if picked { t.text } else { t.text_dim };
+    let (word, waits) = step_word(row, s);
+    let ink = match (picked, waits) {
+        (true, _) => t.text,
+        (false, true) => t.warn_text,
+        (false, false) => t.text_dim,
+    };
+    let mut right = child(ui, line, egui::Layout::right_to_left(egui::Align::Center));
+    self::word(&mut right, RichText::new(&word).color(ink));
+    let used = right.min_rect().width() + metrics::SPACE_8;
+    let start = line.left() + metrics::INDENT;
+    let left_rect = egui::Rect::from_min_max(
+        egui::pos2(start, line.top()),
+        egui::pos2(line.right() - used, line.bottom()),
+    );
+    let mut left = child(
+        ui,
+        left_rect,
+        egui::Layout::left_to_right(egui::Align::Center),
+    );
+    // The marker slot: an amber dot while the step waits.
+    let (slot, _) =
+        left.allocate_exact_size(egui::Vec2::splat(metrics::MARKER_W), egui::Sense::hover());
+    if s.waits {
+        left.painter()
+            .circle_filled(slot.center(), metrics::MARKER_W / 2.0, t.warn);
+    }
+    if let Some(sw) = &s.swatch {
+        swatch(&mut left, t, sw);
+    }
+    text(&mut left, RichText::new(&name).color(t.text));
+    let indent = metrics::INDENT + metrics::MARKER_W + ui.spacing().item_spacing.x;
+    let sub = egui::Rect::from_min_max(egui::pos2(below.left() + indent, below.top()), below.max);
+    let mut sub_ui = child(ui, sub, egui::Layout::left_to_right(egui::Align::Center));
+    text(
+        &mut sub_ui,
+        RichText::new(step_line(s))
+            .font(metrics::caption())
+            .color(dim),
+    );
+}
+
+/// A plotter over USB with a mark and no job: its dot and name, then the
+/// mark's line and button ([`mp::mark_lines`]).
+fn machine_row(ui: &mut Ui, t: &Tokens, m: &Marked, out: &mut Out) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(metrics::ROW);
+        let status = if m.mark == flatcraft_engine::machines::MarkKind::PowerCycle {
+            Status::NeedsReset
+        } else {
+            Status::Waiting
+        };
+        mp::dot(ui, t, status);
+        let r = ui.add(
+            egui::Label::new(RichText::new(&m.name).color(t.text).strong())
+                .selectable(false)
+                .sense(egui::Sense::hover()),
+        );
+        card(&r, &m.name, MACHINE_CARD, None, false);
+    });
+    ui.indent("flatcraft-jobs-mark", |ui| {
+        ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
+        if let Some(a) = mp::mark_lines(ui, t, &m.id, Some(m.mark), m.back_again) {
+            out.asks.push(Ask::Mark(a));
+        }
+    });
+    ui.add_space(metrics::SPACE_8);
+}
+
+/// The rail's text: how many jobs the list holds, with an amber dot while
+/// a row waits for the person (a job at a check or a folder, a paused
+/// job, a machine with a mark) and the cut colour while one cuts.
 pub fn summary(cx: &FrameCx<'_>) -> Summary {
-    let n = cx.app.ui.jobs.count();
+    let st = &cx.app.ui.jobs;
+    let n = st.count();
+    let live = || st.rows.iter().filter_map(|r| r.live.as_ref());
+    let waits = live().any(|j| matches!(j.state, JobState::Waiting(_) | JobState::Paused { .. }))
+        || !cx.app.marked_idle().is_empty();
+    let cuts = live().any(|j| matches!(j.state, JobState::Running { .. }));
     Summary {
         parts: vec![format!("{n} {}", if n == 1 { "job" } else { "jobs" })],
-        dot: None,
+        dot: if waits {
+            Some(Dot::WaitsForYou)
+        } else if cuts {
+            Some(Dot::Cutting)
+        } else {
+            None
+        },
         filter: None,
     }
 }

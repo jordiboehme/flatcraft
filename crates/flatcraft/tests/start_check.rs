@@ -5,6 +5,7 @@
 
 mod common;
 use common::RunPlan;
+use common::jobs::{Clock, harness_with_clock, past_quiet, step_until, test_machine};
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -23,7 +24,7 @@ use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{
     Change, ChangeKind, Check, CheckReason, JobState, JobView, ToolLine,
 };
-use flatcraft_engine::machines::{MachineId, Machines};
+use flatcraft_engine::machines::Machines;
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::{Value, json};
@@ -35,50 +36,10 @@ fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
         .unwrap()
 }
 
-/// A test machine named "Workbench test", picked for the document, with
-/// cardstock (blade 3) as the material.
-fn test_machine(s: &SharedSession) -> MachineId {
-    let mut g = s.lock().unwrap();
-    g.prefs.developer = true;
-    let info = PresetInfo {
-        id: "test-machine".into(),
-        name: "Workbench test".into(),
-        system: true,
-        inherits: None,
-        simulator: false,
-        developer: false,
-        import_hint: None,
-    };
-    let dir = g.config_dir.clone();
-    let mut id = None;
-    let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
-        id = Some(m.add(&info, info.id != "test-machine"))
-    });
-    written.unwrap();
-    g.machines = fresh;
-    drop(g);
-    run(s, "job.set_plotter", json!({ "id": "test-machine" }));
-    run(s, "job.set_material", json!({ "id": "cardstock-light" }));
-    id.unwrap()
-}
-
 fn jobs(s: &SharedSession) -> Vec<JobView> {
     let runner = s.lock().unwrap().jobs.clone();
     runner.jobs()
 }
-
-/// Steps frames until `done` holds; fails after 10 s.
-fn step_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> bool) {
-    let start = std::time::Instant::now();
-    while !done(h) {
-        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
-        h.step();
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-/// The window's clock, moved by hand.
-type Clock = Arc<Mutex<Instant>>;
 
 /// A window on Cut with a square and the test machine; the person's Send
 /// queued a job, and its start check is open and past its quiet moment.
@@ -88,13 +49,6 @@ fn waiting_check() -> (tempfile::TempDir, SharedSession, AppHarness) {
     (d, s, h)
 }
 
-/// Moves the window's clock past the quiet moment of a check that opened
-/// by itself.
-fn past_quiet(h: &mut AppHarness, clock: &Clock) {
-    *clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
-    h.run_plan();
-}
-
 /// Like [`waiting_check`], in the frame the check opened by itself, with
 /// the window's clock standing still.
 fn fresh_check() -> (tempfile::TempDir, SharedSession, AppHarness, Clock) {
@@ -102,11 +56,7 @@ fn fresh_check() -> (tempfile::TempDir, SharedSession, AppHarness, Clock) {
     let s = session(&dir);
     import_square(&s);
     test_machine(&s);
-    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
-    let c = clock.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
-        a.with_clock(move || *c.lock().unwrap())
-    });
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
@@ -928,11 +878,7 @@ fn a_check_is_rebuilt_quietly_for_the_next_step() {
         job.steps.push(step);
         common::square_in_step(&mut g, 2);
     }
-    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
-    let c = clock.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
-        a.with_clock(move || *c.lock().unwrap())
-    });
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
@@ -1494,11 +1440,7 @@ fn recall_check() -> (tempfile::TempDir, SharedSession, AppHarness, Clock) {
 /// A window on Cut; the Send button `send` clicked, the check open and
 /// past its quiet moment.
 fn sent(dir: &tempfile::TempDir, s: &SharedSession, send: &str) -> (AppHarness, Clock) {
-    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
-    let c = clock.clone();
-    let mut h = harness_with(dir, s.clone(), move |a| {
-        a.with_clock(move || *c.lock().unwrap())
-    });
+    let (mut h, clock) = harness_with_clock(dir, s.clone());
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
@@ -1766,11 +1708,7 @@ fn use_those_is_dimmed_for_an_agents_job() {
     .unwrap();
     let id = JobId(r["job_id"].as_u64().unwrap());
     s.lock().unwrap().jobs.clone().wait_settled(id);
-    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
-    let c = clock.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
-        a.with_clock(move || *c.lock().unwrap())
-    });
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     step_until(&mut h, "the start check", |h| {
@@ -1881,11 +1819,7 @@ fn use_those_is_dimmed_for_cut_selected_only() {
     test_machine(&s);
     set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
     good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
-    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
-    let c = clock.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
-        a.with_clock(move || *c.lock().unwrap())
-    });
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
@@ -2004,11 +1938,7 @@ fn use_those_ignores_a_click_in_the_first_moment() {
     test_machine(&s);
     set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
     good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
-    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
-    let c = clock.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
-        a.with_clock(move || *c.lock().unwrap())
-    });
+    let (mut h, _clock) = harness_with_clock(&dir, s.clone());
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
@@ -2258,11 +2188,7 @@ fn the_cut_panels_use_those_is_out_of_reach_behind_the_check() {
     test_machine(&s);
     set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
     good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
-    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
-    let c = clock.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
-        a.with_clock(move || *c.lock().unwrap())
-    });
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     // Only the panel shows it before Send.
@@ -2348,11 +2274,7 @@ fn the_window_title_says_waiting() {
     let s = session(&dir);
     import_square(&s);
     test_machine(&s);
-    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
-    let c = clock.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
-        a.with_clock(move || *c.lock().unwrap())
-    });
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     let before = commands_of(&mut h, 3);
     assert!(titles(&before).is_empty(), "nothing waits: {before:?}");

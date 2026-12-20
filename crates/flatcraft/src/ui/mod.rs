@@ -5501,6 +5501,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         },
     );
     app.machines_panel(&ctx);
+    app.jobs_panel(&ctx);
     app.ui.debug.window_rect = None;
     if app.ui.show_debug && frame::row(workspace).debug {
         debug::show(&ctx, app, &mut actions);

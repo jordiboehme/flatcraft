@@ -219,3 +219,64 @@ fn send_debug_1400() {
         app_mut(h).ui.show_debug = true
     });
 }
+
+/// Jobs with two jobs of the test machine: one done, one waiting at its
+/// start check (the person said Not now, and its notice is gone).
+#[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "goldens are blessed on macOS")]
+fn jobs_two_jobs_1400() {
+    use common::RunPlan as _;
+    use common::jobs::{step_until, test_machine};
+    use flatcraft_engine::jobs::JobId;
+    use flatcraft_engine::jobs::state::JobState;
+    use flatcraft_engine::session::Origin;
+    scenario("jobs_two_jobs_1400", 1400.0, Workspace::Jobs, |h| {
+        let s = app(h).session.clone();
+        import_square(&s);
+        let machine = test_machine(&s);
+        let runner = s.lock().unwrap().jobs.clone();
+        let send = || {
+            let s2 = s.clone();
+            let m = machine.0.clone();
+            let r = std::thread::spawn(move || {
+                flatcraft_engine::unlocked::execute(
+                    &s2,
+                    "job.send",
+                    serde_json::json!({ "machine_id": m }),
+                    Origin::User,
+                )
+            })
+            .join()
+            .unwrap()
+            .unwrap();
+            JobId(r["job_id"].as_u64().unwrap())
+        };
+        let done = send();
+        runner.start(done, Origin::User, false).unwrap();
+        step_until(h, "the first job is done", |_| {
+            runner.get(done).is_some_and(|j| j.state == JobState::Done)
+        });
+        let waiting = send();
+        step_until(h, "the second job's start check", |h| {
+            app(h).ui.start_check.open.is_some()
+        });
+        assert!(matches!(
+            runner.get(waiting).unwrap().state,
+            JobState::Waiting(_)
+        ));
+        // Not now, past the check's quiet moment: the job keeps waiting.
+        std::thread::sleep(
+            flatcraft::ui::start_check::QUIET + std::time::Duration::from_millis(50),
+        );
+        h.run_plan();
+        h.get_by_role_and_label(
+            egui::accesskit::Role::Button,
+            flatcraft::ui::start_check::NOT_NOW,
+        )
+        .click();
+        h.run_plan();
+        assert!(app(h).ui.start_check.open.is_none());
+        app_mut(h).ui.toasts.clear();
+        app_mut(h).ui.outcome = None;
+    });
+}

@@ -604,7 +604,7 @@ impl FlatCraftApp {
     /// "Rate..." of a row: opens "How did it go?" for the cut log entry
     /// `entry`, read again, when it can still be rated and no other dialog
     /// is open.
-    fn rate(&mut self, entry: &str) {
+    pub(crate) fn rate(&mut self, entry: &str) {
         if super::dialog_open(self) {
             return;
         }

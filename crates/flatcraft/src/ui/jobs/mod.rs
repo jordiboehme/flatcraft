@@ -26,7 +26,8 @@ use flatcraft_engine::jobs::state::{JobState, JobView, StepState};
 use flatcraft_engine::machines::{self, MachineId, MachineKind};
 use flatcraft_engine::prefs::JobsListLimit;
 
-use self::tree::{JobRow, RowKey, Thumb, TreeInput};
+use self::tree::{Group, JobRow, RowKey, Thumb, TreeInput};
+use super::machines_panel::{JobAsk, MarkAsk};
 use super::metrics;
 use super::theme::Tokens;
 use super::{FlatCraftApp, lock};
@@ -68,6 +69,9 @@ pub const OPEN_JOURNAL_CARD: &str = "Opens the journal: every job you ever sent,
 pub const PICTURE_NAME: &str = "Job picture";
 /// The title of the card of a job of several steps.
 pub const STEPS_CARD: &str = "Steps of this job";
+/// Why Cancel is dimmed on a job that ran already.
+pub const NOT_QUEUED: &str =
+    "Cancel takes a job out of the line before it runs. This one runs already: use Stop.";
 
 /// The line the card of a job cancelled on the plotter adds for the `n`
 /// steps after the cancelled one, which were not sent.
@@ -225,6 +229,56 @@ pub struct Pick {
     pub step: Option<usize>,
 }
 
+/// Where the pick is after the rows changed to `rows`: `picked` while its
+/// row is still there (a step pick needs its step too). Only when it is
+/// gone, or nothing was picked, it moves: to the first step that waits
+/// for the person, else the first job of Now, else of Next, else of
+/// Recent; `None` without rows. A new wait never moves a pick whose row
+/// is there.
+pub fn pick_after_change(rows: &[JobRow], picked: Option<&Pick>) -> Option<Pick> {
+    if let Some(p) = picked
+        && rows
+            .iter()
+            .any(|r| r.key == p.key && p.step.is_none_or(|i| i < r.steps.len()))
+    {
+        return Some(p.clone());
+    }
+    let waiting = rows.iter().find_map(|r| {
+        r.steps.iter().find(|s| s.waits).map(|s| Pick {
+            key: r.key.clone(),
+            step: Some(s.index),
+        })
+    });
+    waiting.or_else(|| {
+        [Group::Now, Group::Next, Group::Recent]
+            .into_iter()
+            .find_map(|g| rows.iter().find(|r| r.group == g))
+            .map(|r| Pick {
+                key: r.key.clone(),
+                step: None,
+            })
+    })
+}
+
+/// Whether job row `row` shows open, with its steps: always while one of
+/// its steps waits for the person (it cannot be closed then) and while it
+/// is picked; else when the person opened it.
+pub fn is_open(state: &JobsState, row: &JobRow) -> bool {
+    row.steps.iter().any(|s| s.waits)
+        || state.picked.as_ref().is_some_and(|p| p.key == row.key)
+        || state.open.contains(&row.key)
+}
+
+/// What the person asked for in the Jobs panel this frame, done after
+/// the frame's drawing ([`FlatCraftApp::jobs_panel`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Ask {
+    Job(JobAsk),
+    /// "Rate..." of a cut log entry.
+    Rate(String),
+    Mark(MarkAsk),
+}
+
 /// The rows and what keeps them.
 #[derive(Default)]
 pub struct JobsState {
@@ -254,6 +308,8 @@ pub struct JobsState {
     /// How often the rows were built, for tests.
     builds: u64,
     pub(crate) cache: Cache,
+    /// What the panel asked for this frame.
+    pub(crate) asked: Vec<Ask>,
 }
 
 /// What the rows look up once per opening.
@@ -324,16 +380,41 @@ impl JobsState {
 
     /// Builds the rows from `input` (its `cleared` is replaced by the
     /// rows Clear took off here).
+    /// The pick follows a job that ended to its cut log row, and moves
+    /// only when its row is gone ([`pick_after_change`]).
     pub fn rebuild(&mut self, input: TreeInput<'_>) {
         self.finished = finished_keys(&input.jobs);
+        // A job that ended and was logged shows as its log entry's row:
+        // the pick and the open row go with it.
+        let logged: HashMap<RowKey, RowKey> = input
+            .jobs
+            .iter()
+            .filter(|j| !j.state.is_active())
+            .filter_map(|j| {
+                let e = j.cut_log_entry.clone()?;
+                Some((RowKey::Job(j.id), RowKey::Entry(e)))
+            })
+            .collect();
         let cleared = self.cleared.clone();
         self.rows = tree::build(TreeInput {
             cleared: &cleared,
             ..input
         });
         self.builds += 1;
-        // Forget the pictures of rows no longer listed.
         let keys: HashSet<&RowKey> = self.rows.iter().map(|r| &r.key).collect();
+        if let Some(p) = &mut self.picked
+            && !keys.contains(&p.key)
+            && let Some(entry) = logged.get(&p.key).filter(|e| keys.contains(e))
+        {
+            p.key = entry.clone();
+        }
+        self.open = std::mem::take(&mut self.open)
+            .into_iter()
+            .map(|k| logged.get(&k).cloned().unwrap_or(k))
+            .filter(|k| keys.contains(k))
+            .collect();
+        self.picked = pick_after_change(&self.rows, self.picked.as_ref());
+        // Forget the pictures of rows no longer listed.
         self.cache.thumbs.retain(|k, _| keys.contains(k));
     }
 
@@ -442,6 +523,24 @@ fn shape(jobs: &[JobView]) -> u64 {
 // ---------------------------------------------------------------- app
 
 impl FlatCraftApp {
+    /// Does what the person asked for in the Jobs panel this frame
+    /// ([`super::frame::show`] drew it), with the session lock released.
+    pub(crate) fn jobs_panel(&mut self, ctx: &egui::Context) {
+        let asked = std::mem::take(&mut self.ui.jobs.asked);
+        if asked.is_empty() {
+            return;
+        }
+        for a in asked {
+            match a {
+                Ask::Job(ask) => self.act_on_job(ask),
+                Ask::Rate(entry) => self.rate(&entry),
+                Ask::Mark(MarkAsk::Reset(id)) => self.clear_reset_mark(&id),
+                Ask::Mark(MarkAsk::Eject(id)) => self.clear_eject_mark(&id),
+            }
+        }
+        ctx.request_repaint();
+    }
+
     /// Builds the rows again when the runner, the cut log, the Developer
     /// switch or the jobs list's limit changed, while the jobs list or
     /// the Machines panel (its "All jobs (n)") is open. Never call it
@@ -449,6 +548,11 @@ impl FlatCraftApp {
     pub(crate) fn pump_jobs(&mut self) {
         if std::mem::take(&mut self.ui.jobs_list.fresh) {
             self.ui.jobs.refresh();
+        }
+        // Away from every view that shows the files, the next one looks
+        // at them again: a file moved meanwhile dims its button.
+        if !self.ui.jobs_list.open && self.ui.workspace != super::Workspace::Jobs {
+            self.ui.jobs.cache.exists.clear();
         }
         if !self.ui.jobs_list.open
             && !self.machines_open()
