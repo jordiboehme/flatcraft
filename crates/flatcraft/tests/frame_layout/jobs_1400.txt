@@ -11,6 +11,15 @@ Button	Close Untitled 1	450 16 466 32
 Button	New document	473 11 507 37
 Button	Workspace	16 44 111 132
 Button	Debug panel	1354 70 1380 92
+Button	Start	123 58 163 104
+Button	Pause	167 58 207 104
+Button	Stop	211 58 251 104
+Button	Cancel	255 58 296 104
+Button	Job actions	123 115 296 129
+Button	Clear	310 58 350 104
+Button	Undo clear	354 58 416 104
+Button	Open the journal	420 58 510 104
+Button	List actions	310 115 510 129
 Button	Collapse the Jobs panel	1358 147 1380 169
 Splitter	Resize panel	1029 136 1035 892
 canvas.prepare	inf inf -inf -inf

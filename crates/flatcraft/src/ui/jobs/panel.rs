@@ -554,74 +554,90 @@ fn job_row(
     );
 }
 
+/// What Pause or Resume, Stop and Cancel do on the live job `j`, each
+/// with why it is dimmed when it does not apply. The rows and the Jobs
+/// bar read the same reasons.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LiveVerbs {
+    /// [`JobVerb::Pause`] or, on a paused job, [`JobVerb::Resume`].
+    pub pause: (JobVerb, Option<&'static str>),
+    pub stop: Option<&'static str>,
+    pub cancel: Option<&'static str>,
+}
+
+/// The [`LiveVerbs`] of the live job `j`: Pause only while it cuts and the
+/// runner can pause it (its `can_pause` reason), Stop once a step ran,
+/// Cancel only before.
+pub(crate) fn live_verbs(j: &JobView) -> LiveVerbs {
+    let ran = mp::ran(j);
+    let pause = match &j.state {
+        JobState::Paused { .. } => (JobVerb::Resume, None),
+        JobState::Running { .. } => (JobVerb::Pause, j.pause_refused),
+        _ => (JobVerb::Pause, Some(NOT_CUTTING)),
+    };
+    LiveVerbs {
+        pause,
+        stop: (!ran).then_some(NOT_STARTED),
+        cancel: ran.then_some(NOT_QUEUED),
+    }
+}
+
+/// The card of Stop on the live job `j`: a plotter over USB says what
+/// Stop reaches.
+pub(crate) fn stop_hint(j: &JobView) -> &'static str {
+    if j.usb {
+        mp::STOP_USB_HINT
+    } else {
+        mp::STOP_HINT
+    }
+}
+
 /// Pause or Resume, Stop and Cancel of a live job, drawn right to left;
 /// each dimmed with its reason when it does not apply.
 fn live_buttons(ui: &mut Ui, j: &JobView, name: &str, out: &mut Out) {
-    let ran = mp::ran(j);
+    let verbs = live_verbs(j);
     let mut ask = |verb| out.asks.push(Ask::Job(JobAsk::new(verb, j)));
-    let cancel_why = ran.then_some(NOT_QUEUED);
     if small_icon_button(
         ui,
         Icon::Error,
         IconLook::Boxed,
         &action_name(CANCEL, name),
         mp::CANCEL_HINT,
-        cancel_why,
+        verbs.cancel,
     )
     .clicked()
     {
         ask(JobVerb::Cancel);
     }
-    let stop_hint = if j.usb {
-        mp::STOP_USB_HINT
-    } else {
-        mp::STOP_HINT
-    };
     if small_icon_button(
         ui,
         Icon::Stop,
         IconLook::Boxed,
         &action_name(STOP, name),
-        stop_hint,
-        (!ran).then_some(NOT_STARTED),
+        stop_hint(j),
+        verbs.stop,
     )
     .clicked()
     {
         ask(JobVerb::Stop);
     }
-    match &j.state {
-        JobState::Paused { .. } => {
-            if small_icon_button(
-                ui,
-                Icon::Play,
-                IconLook::Boxed,
-                &action_name(RESUME, name),
-                mp::RESUME_HINT,
-                None,
-            )
-            .clicked()
-            {
-                ask(JobVerb::Resume);
-            }
-        }
-        state => {
-            let why = match state {
-                JobState::Running { .. } => j.pause_refused,
-                _ => Some(NOT_CUTTING),
-            };
-            if small_icon_button(
-                ui,
-                Icon::Pause,
-                IconLook::Boxed,
-                &action_name(PAUSE, name),
-                mp::PAUSE_HINT,
-                why,
-            )
-            .clicked()
-            {
-                ask(JobVerb::Pause);
-            }
-        }
+    let (verb, why) = verbs.pause;
+    let (icon, word, hint) = if verb == JobVerb::Resume {
+        (Icon::Play, RESUME, mp::RESUME_HINT)
+    } else {
+        (Icon::Pause, PAUSE, mp::PAUSE_HINT)
+    };
+    if small_icon_button(
+        ui,
+        icon,
+        IconLook::Boxed,
+        &action_name(word, name),
+        hint,
+        why,
+    )
+    .clicked()
+    {
+        ask(verb);
     }
 }
 

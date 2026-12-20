@@ -2137,10 +2137,14 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
 // ---------------------------------------------------------------- app
 
 impl FlatCraftApp {
-    /// Opens the journal (the jobs list's "Open the journal", Window >
-    /// Journal). The jobs list closes: one window at a time.
+    /// Opens the journal (the jobs list's and the Jobs bar's "Open the
+    /// journal", Window > Journal). An open jobs list closes: one window
+    /// at a time. Jobs stays behind the journal as it is, its Undo clear
+    /// too.
     pub(crate) fn open_journal(&mut self) {
-        self.close_jobs_list();
+        if self.ui.jobs_list.open {
+            self.close_jobs_list();
+        }
         self.ui.journal.show();
     }
 

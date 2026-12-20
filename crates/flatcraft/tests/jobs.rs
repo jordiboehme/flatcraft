@@ -1398,3 +1398,268 @@ fn a_drag_that_starts_on_a_label_pans_the_preview() {
         "{before:?} -> {after:?}"
     );
 }
+
+// ---------------------------------------------------------------- the bar
+
+use flatcraft::ui::collapse::{self, Level};
+use flatcraft::ui::jobs::bar::{self, JobsGroup};
+
+/// True when the bar's button `name` is dimmed.
+fn bar_dimmed(h: &AppHarness, name: &str) -> bool {
+    h.get_by_role_and_label(Role::Button, name)
+        .accesskit_node()
+        .is_disabled()
+}
+
+#[test]
+fn the_bar_acts_on_the_picked_job() {
+    let (mut w, first, second) = running_and_queued();
+    let h = &mut w.h;
+    assert_eq!(
+        bar::GROUPS.iter().map(|g| g.title()).collect::<Vec<_>>(),
+        ["Job", "List"]
+    );
+    // Pick the job that waits in line (Next, under the running one).
+    h.query_all_by_role_and_label(Role::ListItem, "Square")
+        .nth(1)
+        .unwrap()
+        .click();
+    h.run_plan();
+    assert_eq!(app(h).ui.jobs.picked.as_ref().unwrap().key, job(second.0));
+    assert!(bar_dimmed(h, panel::PAUSE));
+    assert!(bar_dimmed(h, panel::STOP));
+    assert!(card_says(h, panel::STOP, panel::NOT_STARTED));
+    assert!(bar_dimmed(h, bar::START));
+    assert!(card_says(h, bar::START, bar::NOT_WAITING));
+    assert!(!bar_dimmed(h, panel::CANCEL));
+    h.get_by_role_and_label(Role::Button, panel::CANCEL).click();
+    h.run_plan();
+    assert_eq!(common::held::job(&w.s, second).state, JobState::Cancelled);
+    // Pick the running one: Cancel is dimmed, Pause pauses it.
+    let h = &mut w.h;
+    row(h, "Square").click();
+    h.run_plan();
+    assert_eq!(app(h).ui.jobs.picked.as_ref().unwrap().key, job(first.0));
+    assert!(bar_dimmed(h, panel::CANCEL));
+    assert!(card_says(h, panel::CANCEL, jb::NOT_QUEUED));
+    assert!(!bar_dimmed(h, panel::PAUSE));
+    h.get_by_role_and_label(Role::Button, panel::PAUSE).click();
+    h.run_plan();
+    let s = w.s.clone();
+    step_until(&mut w.h, "the job pauses", |_| {
+        matches!(common::held::job(&s, first).state, JobState::Paused { .. })
+    });
+    w.h.run_plan();
+    // Paused, the bar offers Resume in Pause's place.
+    assert!(!bar_dimmed(&w.h, panel::RESUME));
+    assert!(
+        w.h.query_by_role_and_label(Role::Button, panel::PAUSE)
+            .is_none()
+    );
+    // Stop asks first, with the name the row shows.
+    assert!(app(&w.h).ui.machines.stop.is_none());
+    w.h.get_by_role_and_label(Role::Button, panel::STOP).click();
+    w.h.run_plan();
+    let ask = app(&w.h)
+        .ui
+        .machines
+        .stop
+        .clone()
+        .expect("the Stop question");
+    assert_eq!(ask.job, first);
+    w.h.get_by_label(&flatcraft::ui::machines_panel::stop_title("Square"));
+    assert!(common::held::job(&w.s, first).state.is_active());
+}
+
+#[test]
+fn bar_buttons_without_a_pick_are_dimmed_and_say_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness_with(&dir, s, |a| a);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    to_jobs(&mut h);
+    assert!(app(&h).ui.jobs.picked.is_none());
+    for name in [bar::START, panel::PAUSE, panel::STOP, panel::CANCEL] {
+        assert!(bar_dimmed(&h, name), "{name}");
+        assert!(card_says(&mut h, name, bar::NOTHING_PICKED), "{name}");
+    }
+    assert!(bar_dimmed(&h, jb::CLEAR));
+    assert!(card_says(&mut h, jb::CLEAR, jb::NOTHING_TO_CLEAR));
+    assert!(bar_dimmed(&h, jb::UNDO_CLEAR));
+    assert!(card_says(&mut h, jb::UNDO_CLEAR, jb::NOTHING_TO_UNDO));
+    assert!(!bar_dimmed(&h, jb::OPEN_JOURNAL));
+    // Each group's footer says what the group is for.
+    for g in bar::GROUPS {
+        assert!(card_says(&mut h, &bar::footer_name(g), g.card()), "{g:?}");
+    }
+    assert_eq!(
+        JobsGroup::Job.card(),
+        "What to do with the picked job: start it at its check, pause, stop or take it out of the line."
+    );
+    assert_eq!(
+        JobsGroup::List.card(),
+        "Tidy the list: clear what ended in this session, or open the journal with every job."
+    );
+    assert_eq!(bar::NOTHING_PICKED, "Pick a job on the right first.");
+    assert_eq!(
+        bar::NOT_WAITING,
+        "The picked job does not wait for you. Start works on a job at its start check."
+    );
+    assert_eq!(
+        bar::NOT_LIVE,
+        "The picked job has ended. Only a job that runs or waits can be paused, stopped or cancelled."
+    );
+    // A job that ended: only Start says it does not wait.
+    cutlog::append(dir.path(), &log_entry("e1")).unwrap();
+    app_mut(&mut h).ui.workspace = Workspace::Home;
+    h.run_plan();
+    to_jobs(&mut h);
+    row(&h, "Kept sticker");
+    assert!(app(&h).ui.jobs.picked.is_some());
+    assert!(card_says(&mut h, bar::START, bar::NOT_WAITING));
+    for name in [panel::PAUSE, panel::STOP, panel::CANCEL] {
+        assert!(bar_dimmed(&h, name), "{name}");
+        assert!(card_says(&mut h, name, bar::NOT_LIVE), "{name}");
+    }
+    for text in [
+        bar::NOTHING_PICKED,
+        bar::NOT_WAITING,
+        bar::NOT_LIVE,
+        bar::NO_CARD,
+        bar::START_CARD,
+        jb::NOTHING_TO_CLEAR,
+        jb::NOTHING_TO_UNDO,
+        JobsGroup::Job.card(),
+        JobsGroup::List.card(),
+    ] {
+        assert!(!text.contains('\u{2014}'), "{text}");
+    }
+}
+
+/// A square sent to File Output from this session: it is done and
+/// logged, and Jobs shows.
+fn one_done_job() -> (tempfile::TempDir, SharedSession, AppHarness) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    common::import_square(&s);
+    let file_output = s.lock().unwrap().machines.list[0].id.clone();
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    h.run_plan();
+    let done = send(&s, &file_output);
+    step_until(&mut h, "the job is done and logged", |_| {
+        runner_jobs(&s)
+            .iter()
+            .any(|j| j.id == done && j.state == JobState::Done && j.cut_log_entry.is_some())
+    });
+    h.run_plan();
+    // A held back "How did it go?" is not part of these tests.
+    app_mut(&mut h).ui.outcome = None;
+    app_mut(&mut h).ui.outcome_next.clear();
+    to_jobs(&mut h);
+    (dir, s, h)
+}
+
+#[test]
+fn clear_and_undo_clear_work_from_the_bar() {
+    let (dir, s, mut h) = one_done_job();
+    assert_eq!(app(&h).ui.jobs.count(), 1);
+    let log_bytes = std::fs::read(cutlog::path(dir.path())).unwrap();
+    assert!(!bar_dimmed(&h, jb::CLEAR));
+    assert!(card_says(&mut h, jb::CLEAR, jb::CLEAR_CARD));
+    assert!(bar_dimmed(&h, jb::UNDO_CLEAR));
+    h.get_by_role_and_label(Role::Button, jb::CLEAR).click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.count(), 0);
+    h.get_by_label(panel::EMPTY);
+    // Nothing is deleted.
+    assert_eq!(std::fs::read(cutlog::path(dir.path())).unwrap(), log_bytes);
+    assert_eq!(runner_jobs(&s).len(), 1);
+    assert!(bar_dimmed(&h, jb::CLEAR));
+    assert!(!bar_dimmed(&h, jb::UNDO_CLEAR));
+    assert!(card_says(&mut h, jb::UNDO_CLEAR, jb::UNDO_CLEAR_CARD));
+    h.get_by_role_and_label(Role::Button, jb::UNDO_CLEAR)
+        .click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.count(), 1);
+    assert!(!bar_dimmed(&h, jb::CLEAR));
+    assert!(bar_dimmed(&h, jb::UNDO_CLEAR));
+}
+
+#[test]
+fn open_the_journal_from_the_bar() {
+    let (_dir, _s, mut h) = one_done_job();
+    assert!(card_says(&mut h, jb::OPEN_JOURNAL, jb::OPEN_JOURNAL_CARD));
+    // A Clear before keeps its undo: Jobs stays behind the journal.
+    h.get_by_role_and_label(Role::Button, jb::CLEAR).click();
+    h.run_plan();
+    assert!(app(&h).ui.jobs.can_undo());
+    assert!(!app(&h).ui.journal.open);
+    h.get_by_role_and_label(Role::Button, jb::OPEN_JOURNAL)
+        .click();
+    h.run_plan();
+    assert!(app(&h).ui.journal.open, "the journal opens");
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+    assert!(app(&h).ui.jobs.can_undo(), "the undo stays");
+}
+
+/// The bar folds List first and Job last, and Job never becomes a tile
+/// (D16). Seven buttons fit the bar down to the smallest window
+/// (`MIN_WINDOW`, 900 pt), so the folds show only in a test window
+/// narrower than that.
+#[test]
+fn the_bar_folds_list_first() {
+    let at = |width: f32| {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let mut h = common::harness_sized(&dir, s, [width, 700.0], 8, |a| a);
+        to_jobs(&mut h);
+        let level = collapse::level(&h.ctx, bar::bar_id()).expect("drawn");
+        // It stays as it is.
+        h.step();
+        assert_eq!(collapse::level(&h.ctx, bar::bar_id()), Some(level));
+        (dir, h, level)
+    };
+    let list_tile = |h: &AppHarness| {
+        h.query_by_role_and_label(Role::Button, JobsGroup::List.title())
+            .is_some()
+    };
+    // Every size the window can take: both groups whole, with labels.
+    for width in [flatcraft::ui::MIN_WINDOW[0], 1000.0, 1400.0] {
+        let (_d, h, level) = at(width);
+        assert_eq!(level, Level::Full, "{width}");
+        assert!(!list_tile(&h), "{width}");
+        let debug = h.get_by_label("Debug panel").rect();
+        for g in bar::GROUPS {
+            let r = h.get_by_label(&bar::footer_name(g)).rect();
+            assert!(r.right() < debug.left(), "{width}: {g:?}");
+        }
+    }
+    // Narrower, List goes icon-only first, then becomes its tile while
+    // Job keeps its labels.
+    let (_d, _h, level) = at(500.0);
+    assert_eq!(level, Level::Folded(1));
+    let (_d, mut h, level) = at(440.0);
+    assert_eq!(level, Level::Folded(2));
+    assert!(list_tile(&h));
+    h.get_by_label(&bar::footer_name(JobsGroup::Job));
+    assert!(
+        h.query_by_label(&bar::footer_name(JobsGroup::List))
+            .is_none()
+    );
+    // The tile opens the group's buttons with their names.
+    h.get_by_role_and_label(Role::Button, JobsGroup::List.title())
+        .click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, jb::OPEN_JOURNAL);
+    // Even narrower, Job goes icon-only but never becomes a tile.
+    let (_d, h, level) = at(380.0);
+    assert_eq!(level, Level::Folded(3));
+    assert!(
+        h.query_by_role_and_label(Role::Button, JobsGroup::Job.title())
+            .is_none()
+    );
+    h.get_by_role_and_label(Role::Button, bar::START);
+}

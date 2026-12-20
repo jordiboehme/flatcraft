@@ -62,6 +62,11 @@ pub const CLEAR_CARD: &str = "Takes the finished jobs of this session off the li
 /// What Clear turns into, and its card.
 pub const UNDO_CLEAR: &str = "Undo clear";
 pub const UNDO_CLEAR_CARD: &str = "Brings back the rows you just cleared.";
+/// Why Clear is dimmed.
+pub const NOTHING_TO_CLEAR: &str = "No finished jobs from this session to clear yet.";
+/// Why Undo clear is dimmed.
+pub const NOTHING_TO_UNDO: &str =
+    "Nothing to bring back yet. After a Clear, this puts the cleared rows back.";
 /// "Open the journal" and its card.
 pub const OPEN_JOURNAL: &str = "Open the journal";
 pub const OPEN_JOURNAL_CARD: &str = "Opens the journal: every job you ever sent, with its file and settings, so you can find it and make it again. This list shows only the latest ones.";
@@ -307,6 +312,10 @@ pub(crate) enum Ask {
     /// "Rate..." of a cut log entry.
     Rate(String),
     Mark(MarkAsk),
+    /// The Jobs bar's Clear, Undo clear and "Open the journal".
+    Clear,
+    UndoClear,
+    OpenJournal,
 }
 
 /// The rows and what keeps them.
@@ -377,6 +386,13 @@ impl JobsState {
     /// would take off.
     pub fn can_clear(&self) -> bool {
         self.rows.iter().any(|r| self.finished.contains(&r.key))
+    }
+
+    /// The row of the pick: the picked job, or the job of the picked
+    /// step.
+    pub fn picked_row(&self) -> Option<&JobRow> {
+        let p = self.picked.as_ref()?;
+        self.rows.iter().find(|r| r.key == p.key)
     }
 
     /// Whether Undo clear has rows to bring back.
@@ -625,8 +641,9 @@ impl FlatCraftApp {
         }
     }
 
-    /// Does what the person asked for in the Jobs panel this frame
-    /// ([`super::frame::show`] drew it), with the session lock released.
+    /// Does what the person asked for in the Jobs panel or the Jobs bar
+    /// this frame ([`super::frame::show`] drew them), with the session
+    /// lock released.
     pub(crate) fn jobs_panel(&mut self, ctx: &egui::Context) {
         let asked = std::mem::take(&mut self.ui.jobs.asked);
         if asked.is_empty() {
@@ -638,6 +655,15 @@ impl FlatCraftApp {
                 Ask::Rate(entry) => self.rate(&entry),
                 Ask::Mark(MarkAsk::Reset(id)) => self.clear_reset_mark(&id),
                 Ask::Mark(MarkAsk::Eject(id)) => self.clear_eject_mark(&id),
+                Ask::Clear => {
+                    self.ui.jobs.clear();
+                    self.pump_jobs();
+                }
+                Ask::UndoClear => {
+                    self.ui.jobs.undo_clear();
+                    self.pump_jobs();
+                }
+                Ask::OpenJournal => self.open_journal(),
             }
         }
         ctx.request_repaint();

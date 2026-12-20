@@ -70,7 +70,7 @@ const SHOW_HINT: &str = "Opens the folder of the file this job wrote, with the f
 /// The When of a job that is going on.
 pub const NOW: &str = "Now";
 /// Why Clear is dimmed.
-pub const NOTHING_TO_CLEAR: &str = "No finished jobs from this session to clear yet.";
+pub const NOTHING_TO_CLEAR: &str = super::jobs::NOTHING_TO_CLEAR;
 const NO_JOBS: &str = "No jobs yet. Send one from Prepare, and it shows up here.";
 const NONE_HERE: &str = "No jobs here. Pick All to see every job.";
 
