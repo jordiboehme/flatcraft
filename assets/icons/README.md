@@ -134,6 +134,9 @@ except the two files below.
 | Ellipse | circle |
 | Polygon | hexagon |
 | Star | star |
+| Jobs (workspace) | list-checks |
+| Pause (Jobs) | pause |
+| Stop (Jobs) | circle-stop |
 
 The Align directions "to the cutting area" use the Align icons above. The app draws
 them smaller inside a dashed frame at render time; the files are not changed.

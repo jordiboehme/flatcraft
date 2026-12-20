@@ -30,5 +30,6 @@ Button	Send menu	907 754 921 780
 Group	Send, compact	640 745 930 841
 canvas.prepare	inf inf -inf -inf
 canvas.cut	8 136 936 849
+canvas.jobs	none
 machines.rect	none
 machines.rail	936 136 964 892

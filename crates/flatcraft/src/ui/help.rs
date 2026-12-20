@@ -493,6 +493,7 @@ impl Shortcut {
 pub const SHOW_HOME: &str = "Show Home";
 pub const SHOW_LAYOUT: &str = "Show Layout";
 pub const SHOW_PREPARE: &str = "Show Prepare";
+pub const SHOW_JOBS: &str = "Show Jobs";
 pub const SEND_JOB: &str = "Send the job (in Prepare, when Send can be pressed)";
 
 /// The Paste row: Cmd+V takes FlatCraft's objects and what other apps copied.
@@ -603,7 +604,7 @@ const fn on_double_click(what: &'static str, action: PrepareKey) -> Shortcut {
 /// Every shortcut the app has. The key handler runs the entries with a
 /// `run`, in this order (a Shift variant before its plain key), and the
 /// Shortcuts page of Settings lists all of them.
-pub const SHORTCUTS: [Shortcut; 77] = [
+pub const SHORTCUTS: [Shortcut; 78] = [
     global(
         CMD_SHIFT,
         Key::S,
@@ -641,6 +642,13 @@ pub const SHORTCUTS: [Shortcut; 77] = [
         Key::Num3,
         SHOW_PREPARE,
         |_| Action::SetWorkspace(Workspace::Prepare),
+        true,
+    ),
+    global(
+        CMD,
+        Key::Num4,
+        SHOW_JOBS,
+        |_| Action::SetWorkspace(Workspace::Jobs),
         true,
     ),
     global(CMD, Key::Enter, SEND_JOB, Action::SendKey, true).when_menu_dimmed(),

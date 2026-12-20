@@ -1,8 +1,9 @@
 //! The workspaces from one table: each [`WorkspaceRow`] says what a
 //! workspace is called, its colours, its toolbar, its main view, its side
-//! panels, whether the Machines panel docks in it and whether it has the
-//! debug panel. [`toolbar`] and [`show`] draw the current workspace from
-//! its row, so `shell` never matches on the workspace to draw it.
+//! panels, whether the Machines panel docks in it, whether it has the
+//! debug panel and whether it shows the open document. [`toolbar`] and
+//! [`show`] draw the current workspace from its row, so `shell` never
+//! matches on the workspace to draw it.
 
 use egui::{Color32, Ui};
 
@@ -10,7 +11,7 @@ use super::icons::Icon;
 use super::prepare::{RibbonTab, Snapshot};
 use super::rails::SidePanel;
 use super::theme::Tokens;
-use super::{FlatCraftApp, Workspace, cut_bar, panel, toasts};
+use super::{FlatCraftApp, Workspace, cut_bar, jobs, panel, toasts};
 
 pub use super::panel::FrameCx;
 
@@ -23,6 +24,8 @@ pub enum Toolbar {
     Ribbon,
     /// The Prepare bar.
     CutBar,
+    /// The Jobs bar.
+    JobsBar,
 }
 
 impl Toolbar {
@@ -32,14 +35,17 @@ impl Toolbar {
             Toolbar::HomeBand => Vec::new(),
             Toolbar::Ribbon => RibbonTab::ALL.iter().map(|t| t.name()).collect(),
             Toolbar::CutBar => cut_bar::GROUPS.iter().map(|g| g.title()).collect(),
+            Toolbar::JobsBar => jobs::bar::GROUPS.to_vec(),
         }
     }
 
     /// Draws it right of the workspace tile. The ribbon and the Prepare bar
-    /// need the document's snapshot and draw nothing without one.
+    /// need the document's snapshot and draw nothing without one; the
+    /// Jobs bar never reads it.
     pub fn show(self, ui: &mut Ui, cx: &mut FrameCx<'_>) {
         match (self, cx.snap) {
             (Toolbar::HomeBand, _) => super::switcher::home_band(ui, &cx.app.tokens),
+            (Toolbar::JobsBar, _) => jobs::bar::show(ui, cx),
             (Toolbar::Ribbon, Some(snap)) => {
                 let app = &mut *cx.app;
                 super::ribbon::show(ui, &mut app.ui.prepare, snap, cx.actions);
@@ -69,6 +75,9 @@ pub enum MainView {
     Arrange,
     /// Prepare's canvas with the planned cut and its playback bar (`cut.rs`).
     Send,
+    /// Jobs' preview of the picked job or step (`jobs/preview.rs`). It
+    /// never reads the snapshot.
+    Jobs,
 }
 
 impl MainView {
@@ -76,7 +85,7 @@ impl MainView {
     /// them) and the state its panels read.
     pub fn before_panels(self, ui: &mut Ui, cx: &mut FrameCx<'_>) {
         match self {
-            MainView::Home => {}
+            MainView::Home | MainView::Jobs => {}
             MainView::Arrange => {
                 if let Some(snap) = self.snapshot(cx) {
                     Self::arrange_before_panels(ui, cx, snap);
@@ -90,7 +99,7 @@ impl MainView {
         }
     }
 
-    /// The snapshot a view other than Home draws with.
+    /// The snapshot a view other than Home and Jobs draws with.
     fn snapshot<'a>(self, cx: &FrameCx<'a>) -> Option<&'a Snapshot> {
         let snap = cx.snap;
         debug_assert!(snap.is_some(), "{self:?} draws only with a snapshot");
@@ -139,6 +148,7 @@ impl MainView {
                     Self::send_show(ui, cx, snap);
                 }
             }
+            MainView::Jobs => jobs::preview::show(ui, cx),
         }
     }
 
@@ -181,6 +191,15 @@ impl MainView {
                 pills: None,
                 // The compact Send of a narrow window, bottom right.
                 bar: app.ui.cut.compact_send_rect,
+                banner: None,
+                debug: None,
+            }),
+            // Jobs' preview takes the place of a canvas.
+            MainView::Jobs => app.ui.jobs.preview_rect.map(|canvas| toasts::Place {
+                canvas,
+                report: None,
+                pills: None,
+                bar: None,
                 banner: None,
                 debug: None,
             }),
@@ -229,10 +248,13 @@ pub struct WorkspaceRow {
     pub in_switcher: bool,
     /// The number on the workspace's marker; 0 shows none.
     pub marker: fn(&FlatCraftApp) -> usize,
+    /// It shows the open document: a snapshot is taken for it, and it is
+    /// stored as a recent project's workspace. Home and Jobs do not.
+    pub document: bool,
 }
 
-/// The three workspaces, in the order of [`Workspace`].
-pub static WORKSPACES: [WorkspaceRow; 3] = [
+/// The four workspaces, in the order of [`Workspace`].
+pub static WORKSPACES: [WorkspaceRow; 4] = [
     WorkspaceRow {
         workspace: Workspace::Home,
         name: "Home",
@@ -248,6 +270,7 @@ pub static WORKSPACES: [WorkspaceRow; 3] = [
         debug: false,
         in_switcher: false,
         marker: no_marker,
+        document: false,
     },
     WorkspaceRow {
         workspace: Workspace::Layout,
@@ -264,6 +287,7 @@ pub static WORKSPACES: [WorkspaceRow; 3] = [
         debug: false,
         in_switcher: true,
         marker: no_marker,
+        document: true,
     },
     WorkspaceRow {
         workspace: Workspace::Prepare,
@@ -280,10 +304,34 @@ pub static WORKSPACES: [WorkspaceRow; 3] = [
         debug: true,
         in_switcher: true,
         marker: no_marker,
+        document: true,
+    },
+    WorkspaceRow {
+        workspace: Workspace::Jobs,
+        name: "Jobs",
+        icon: Icon::Jobs,
+        accent: |t| t.accent_jobs,
+        ink: |t| t.jobs_ink,
+        purpose: "What runs now, what waits next, and what ran lately.",
+        toolbar: Toolbar::JobsBar,
+        main: MainView::Jobs,
+        left: &[],
+        right: &[SidePanel::Jobs],
+        machines_dock: false,
+        debug: true,
+        in_switcher: true,
+        marker: jobs_marker,
+        document: false,
     },
 ];
 
 fn no_marker(_: &FlatCraftApp) -> usize {
+    0
+}
+
+/// What waits for the person in Jobs. None yet: the count comes with the
+/// start check cards.
+fn jobs_marker(_: &FlatCraftApp) -> usize {
     0
 }
 
@@ -293,6 +341,7 @@ pub fn row(w: Workspace) -> &'static WorkspaceRow {
         Workspace::Home => &WORKSPACES[0],
         Workspace::Layout => &WORKSPACES[1],
         Workspace::Prepare => &WORKSPACES[2],
+        Workspace::Jobs => &WORKSPACES[3],
     }
 }
 
@@ -318,6 +367,13 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
         // Left of the right panels or their rails, the whole height under
         // the ribbon; on Home at the window's right edge.
         panel::show(ui, cx, SidePanel::Machines);
+    } else {
+        // Not drawn here: no rect of an earlier frame stays behind.
+        let none = panel::Shown {
+            rail: None,
+            panel: None,
+        };
+        (panel::panel(SidePanel::Machines).shown)(cx.app, none);
     }
     row.main.show(ui, cx);
 }

@@ -1,5 +1,6 @@
-//! The four side panels from one table: the Objects panel and the Cut and
-//! Job panel of Layout, the Cut panel of Prepare and the Machines panel.
+//! The five side panels from one table: the Objects panel and the Cut and
+//! Job panel of Layout, the Cut panel of Prepare, the Machines panel and
+//! the Jobs panel.
 //! Each [`Panel`] says where it sits, its egui ids, its width, below which
 //! window width it folds on its own, and how it draws its rail and its
 //! content. [`show`] draws one of them, as a panel or as its rail.
@@ -12,13 +13,14 @@ use super::rails::{self, Side, SidePanel, Summary};
 use super::{Action, FlatCraftApp};
 
 /// What a frame's parts draw with: the app, the open document's snapshot
-/// (none on Home), whether a modal window is open, and the actions to
-/// apply after the frame.
+/// (None on Home and Jobs), whether a modal window is open, and the
+/// actions to apply after the frame.
 pub struct FrameCx<'a> {
     pub app: &'a mut FlatCraftApp,
-    /// The open document's snapshot. Only Home draws without one, and the
-    /// only panel it draws is Machines; every other panel and main view
-    /// expects one (a debug build asserts it).
+    /// The open document's snapshot: None on Home and Jobs, the
+    /// workspaces whose row has no `document`. Their panels (Machines,
+    /// Jobs) and main views never read it; every other panel and main
+    /// view expects one (a debug build asserts it).
     pub snap: Option<&'a Snapshot>,
     /// A modal window is open: it owns the keys.
     pub modal: bool,
@@ -58,8 +60,8 @@ pub struct Panel {
     pub shown: fn(&mut FlatCraftApp, Shown),
 }
 
-/// The four side panels, in the order of [`SidePanel`].
-pub static PANELS: [Panel; 4] = [
+/// The five side panels, in the order of [`SidePanel`].
+pub static PANELS: [Panel; 5] = [
     Panel {
         id: SidePanel::Objects,
         side: Side::Left,
@@ -119,6 +121,21 @@ pub static PANELS: [Panel; 4] = [
         summary: machines_summary,
         content: machines_content,
         shown: super::machines_panel::shown,
+    },
+    Panel {
+        id: SidePanel::Jobs,
+        side: Side::Right,
+        title: "Jobs",
+        what: "every job: what runs now, what waits its turn, and the latest ones that ended",
+        pref_key: "panel_jobs",
+        egui_id: "flatcraft-jobs-panel",
+        rail_id: "flatcraft-jobs-rail",
+        default_width: metrics::JOBS_PANEL_W,
+        auto_below: rails::RIGHT_BELOW,
+        margin: metrics::panel_margin,
+        summary: super::jobs::panel::summary,
+        content: super::jobs::panel::content,
+        shown: no_shown,
     },
 ];
 

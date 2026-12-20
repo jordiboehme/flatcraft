@@ -54,5 +54,6 @@ Button	Simulate	980 859 1048 884
 Slider	Toolpath	66 861 931 881
 canvas.prepare	inf inf -inf -inf
 canvas.cut	8 136 1056 849
+canvas.jobs	none
 machines.rect	1056 136 1396 892
 machines.rail	none

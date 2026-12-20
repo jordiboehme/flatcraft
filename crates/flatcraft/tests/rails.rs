@@ -396,7 +396,7 @@ fn the_choices_round_trip_in_the_preferences() {
     drop(h);
     let h2 = harness(&dir, s, false);
     assert!(app(&h2).ui.prepare.panels.collapsed(SidePanel::Settings));
-    // The fourth panel keeps its choice too.
+    // The fourth and the fifth panel keep their choice too.
     let mut p4 = Preferences::default();
     rails::Panels::write(
         [
@@ -404,12 +404,15 @@ fn the_choices_round_trip_in_the_preferences() {
             PanelUser::None,
             PanelUser::None,
             PanelUser::Open,
+            PanelUser::Collapsed,
         ],
         &mut p4,
     );
     assert_eq!(p4.panel_machines, PanelUser::Open);
     assert!(!rails::Panels::from_prefs(&p4).collapsed(SidePanel::Machines));
     assert_eq!(p4.panel_cut, PanelUser::None);
+    assert_eq!(p4.panel_jobs, PanelUser::Collapsed);
+    assert!(rails::Panels::from_prefs(&p4).collapsed(SidePanel::Jobs));
     // Older files without the keys read as "none".
     let p: Preferences = toml::from_str("theme = \"Dark\"").unwrap();
     assert_eq!(p.panel_objects, PanelUser::None);
@@ -444,6 +447,29 @@ fn an_open_tool_card_holds_the_settings_panel_open() {
     p.window_w = 900.0;
     assert!(p.collapsed(SidePanel::Objects));
     assert!(rails::auto_collapsed(SidePanel::Cut, 1000.0));
+}
+
+#[test]
+fn a_waiting_start_check_holds_the_jobs_panel_open() {
+    let mut p = rails::Panels::default();
+    p.window_w = 900.0;
+    assert!(p.collapsed(SidePanel::Jobs), "a rail at 900 pt");
+    p.jobs_wait = true;
+    assert!(!p.collapsed(SidePanel::Jobs), "open while a check waits");
+    // Even when the person folded it; their choice stays as it was.
+    p.jobs_wait = false;
+    p.window_w = 1400.0;
+    p.set_collapsed(SidePanel::Jobs, true);
+    p.jobs_wait = true;
+    assert!(!p.collapsed(SidePanel::Jobs));
+    assert_eq!(p.user(SidePanel::Jobs), PanelUser::Collapsed);
+    assert!(
+        p.take_changed()
+            .is_some_and(|u| u[4] == PanelUser::Collapsed)
+    );
+    // The others do not care.
+    p.window_w = 900.0;
+    assert!(p.collapsed(SidePanel::Cut));
 }
 
 fn rotated(h: &AppHarness) -> Vec<TextShape> {

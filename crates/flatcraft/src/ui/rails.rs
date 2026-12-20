@@ -1,7 +1,7 @@
 //! Collapsible side panels. Every side panel (the Layout Objects panel,
-//! the Layout Cut and Job panel, the Prepare workspace's stage panel and the
-//! Machines panel) has a chevron in its header that collapses it into a
-//! [`RAIL_W`] wide rail. The rail is one button: a click anywhere on it
+//! the Layout Cut and Job panel, the Prepare workspace's stage panel, the
+//! Machines panel and the Jobs panel) has a chevron in its header that
+//! collapses it into a [`RAIL_W`] wide rail. The rail is one button: a click anywhere on it
 //! opens the panel again.
 //! It shows the arrow, a state dot (right rails), and a one-line summary
 //! turned on its side, starting right under the arrow. The left rail reads
@@ -52,6 +52,8 @@ pub enum SidePanel {
     Cut,
     /// What each machine is doing, left of the right panel.
     Machines,
+    /// Jobs, right: every job, grouped Now, Next and Recent.
+    Jobs,
 }
 
 impl SidePanel {
@@ -62,6 +64,7 @@ impl SidePanel {
             SidePanel::Settings => 1,
             SidePanel::Cut => 2,
             SidePanel::Machines => 3,
+            SidePanel::Jobs => 4,
         }
     }
 
@@ -81,27 +84,32 @@ pub fn auto_collapsed(kind: SidePanel, window_w: f32) -> bool {
     window_w < super::panel::panel(kind).auto_below
 }
 
-/// The collapse state of the four panels: what the person chose, and the
+/// The collapse state of the five panels: what the person chose, and the
 /// window the panels follow when they chose nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Panels {
-    users: [PanelUser; 4],
-    saved: [PanelUser; 4],
+    users: [PanelUser; 5],
+    saved: [PanelUser; 5],
     /// The window width of this frame, in points.
     pub window_w: f32,
     /// A tool card is open (Layout). It sits on top of the inspector, so
     /// the Cut and Job panel shows while it is open, whatever the width
     /// and the person's choice. Never stored: the choice stays as it was.
     pub card_open: bool,
+    /// A start check waits in Jobs: the Jobs panel shows whatever the
+    /// width and the person's choice, so the wait is never missed. Never
+    /// stored: the choice stays as it was.
+    pub jobs_wait: bool,
 }
 
 impl Default for Panels {
     fn default() -> Self {
         Self {
-            users: [PanelUser::None; 4],
-            saved: [PanelUser::None; 4],
+            users: [PanelUser::None; 5],
+            saved: [PanelUser::None; 5],
             window_w: 1400.0,
             card_open: false,
+            jobs_wait: false,
         }
     }
 }
@@ -114,6 +122,7 @@ impl Panels {
             p.panel_settings,
             p.panel_cut,
             p.panel_machines,
+            p.panel_jobs,
         ];
         Self {
             users,
@@ -129,6 +138,9 @@ impl Panels {
     /// Whether the panel shows as a rail now.
     pub fn collapsed(&self, kind: SidePanel) -> bool {
         if kind == SidePanel::Settings && self.card_open {
+            return false;
+        }
+        if kind == SidePanel::Jobs && self.jobs_wait {
             return false;
         }
         match self.user(kind) {
@@ -162,7 +174,7 @@ impl Panels {
 
     /// The choices when they changed since they were last stored; the
     /// caller stores them in the preferences.
-    pub fn take_changed(&mut self) -> Option<[PanelUser; 4]> {
+    pub fn take_changed(&mut self) -> Option<[PanelUser; 5]> {
         (self.users != self.saved).then(|| {
             self.saved = self.users;
             self.users
@@ -178,17 +190,19 @@ impl Panels {
             p.panel_settings,
             p.panel_cut,
             p.panel_machines,
+            p.panel_jobs,
         ];
         self.saved = self.users;
     }
 
     /// Stores the choices in a preferences value.
-    pub fn write(users: [PanelUser; 4], p: &mut Preferences) {
+    pub fn write(users: [PanelUser; 5], p: &mut Preferences) {
         [
             p.panel_objects,
             p.panel_settings,
             p.panel_cut,
             p.panel_machines,
+            p.panel_jobs,
         ] = users;
     }
 }

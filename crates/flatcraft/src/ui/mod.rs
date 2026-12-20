@@ -183,13 +183,15 @@ enum SaveFirst {
     Save(flatcraft_engine::save_offer::SaveTarget),
 }
 
-/// The three places of the app.
+/// The four places of the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Workspace {
     #[default]
     Home,
     Layout,
     Prepare,
+    /// Every job: what runs now, what waits next and what ran lately.
+    Jobs,
 }
 
 impl Workspace {
@@ -201,12 +203,12 @@ impl Workspace {
         frame::row(self).icon
     }
 
-    /// The text a recent project's last workspace is stored as. Home is
-    /// never stored.
+    /// The text a recent project's last workspace is stored as. Home and
+    /// Jobs are never stored: neither shows the document.
     pub fn saved_key(self) -> Option<&'static str> {
         use flatcraft_engine::prefs::{RECENT_LAYOUT, RECENT_PREPARE};
         match self {
-            Workspace::Home => None,
+            Workspace::Home | Workspace::Jobs => None,
             Workspace::Layout => Some(RECENT_LAYOUT),
             Workspace::Prepare => Some(RECENT_PREPARE),
         }
@@ -214,7 +216,7 @@ impl Workspace {
 
     /// Reads a stored workspace. Files from 0.1.0 to 0.3.x hold "Prepare"
     /// (now Layout) or "Cut" (now Prepare); new files hold the keys of
-    /// [`Workspace::saved_key`].
+    /// [`Workspace::saved_key`]. It never gives Home or Jobs.
     pub fn from_saved(text: &str) -> Option<Workspace> {
         use flatcraft_engine::prefs::{RECENT_LAYOUT, RECENT_PREPARE};
         match text {
@@ -437,8 +439,8 @@ pub enum Action {
     /// (`Preferences::snap`; the snap distance stays as it is).
     RememberSnap(flatcraft_engine::prefs::SnapPrefs),
     /// Store what the person chose for the side panels (Objects, Cut and
-    /// Job, Cut) in the preferences.
-    RememberPanels([flatcraft_engine::prefs::PanelUser; 4]),
+    /// Job, Cut, Machines, Jobs) in the preferences.
+    RememberPanels([flatcraft_engine::prefs::PanelUser; 5]),
     /// Store the side panel sections opened or folded since the last time
     /// (merged into `Preferences::panel_sections`).
     RememberSections(std::collections::BTreeMap<String, bool>),
@@ -3458,8 +3460,8 @@ impl FlatCraftApp {
                         .map(|i| !s.docs[i].selection.is_empty())
                 };
                 match has_selection {
-                    Some(_) if self.ui.workspace == Workspace::Home => {
-                        self.toast(Toast::info(export_dialog::NO_DOCUMENT));
+                    Some(_) if !frame::row(self.ui.workspace).document => {
+                        self.toast(Toast::info(export_dialog::away_why(self.ui.workspace)));
                     }
                     Some(has) => {
                         self.ui.export = Some(export_dialog::ExportDialog::new(doc_id, has));
@@ -3832,7 +3834,9 @@ impl FlatCraftApp {
                 self.ui.show_settings = true;
             }
             Action::Troubleshoot => {
-                if self.ui.workspace == Workspace::Home {
+                // It reads the document's job: from Home or Jobs it opens
+                // in Prepare.
+                if !frame::row(self.ui.workspace).document {
                     self.ui.workspace = Workspace::Prepare;
                 }
                 self.ui.troubleshoot.open();
@@ -4749,7 +4753,8 @@ impl FlatCraftApp {
     /// list. The preferences are written only when it changed.
     fn note_workspace(&mut self) {
         let workspace = self.ui.workspace;
-        if workspace == Workspace::Home {
+        // Home and Jobs do not show the document: they are never stored.
+        if !frame::row(workspace).document {
             return;
         }
         let path = lock(&self.session).doc().path.clone();
@@ -4823,6 +4828,9 @@ impl FlatCraftApp {
         }
         .saved_key()
         .expect("Layout and Prepare have a key");
+        // A workspace that does not show the document (Home, Jobs) keeps
+        // the one stored; a new entry starts in Layout.
+        let keep = !frame::row(self.ui.workspace).document;
         let result = lock(&self.session).update_prefs(|p| {
             let recent = &mut p.recent_projects;
             recent.retain(|p| p != &path);
@@ -4840,7 +4848,9 @@ impl FlatCraftApp {
                 }
             };
             detail.opened_unix_s = now;
-            detail.workspace = workspace.to_string();
+            if !keep || detail.workspace.is_empty() {
+                detail.workspace = workspace.to_string();
+            }
             p.prune_recent_details();
             if saved {
                 p.last_save_folder = path.parent().map(Path::to_path_buf);
@@ -5265,18 +5275,22 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             .panel
             .as_ref()
             .is_some_and(|p| p.kind == arrange::PanelKind::AutoBridges);
+    // Only a workspace that shows the document takes its snapshot; the
+    // Debug panel needs none (it reads the session), so in Jobs it plans
+    // nothing.
+    let document = frame::row(workspace).document;
     let wants_job = workspace == Workspace::Prepare
         || kept_overlay
         || auto_bridges
-        || (app.ui.show_debug && frame::row(workspace).debug)
+        || (app.ui.show_debug && frame::row(workspace).debug && document)
         || app.ui.troubleshoot.open
         || rail_dot
         || report_check;
-    let snap = (workspace != Workspace::Home).then(|| prepare::snapshot_with(app, &ctx, wants_job));
+    let snap = document.then(|| prepare::snapshot_with(app, &ctx, wants_job));
     // The workers' results are taken on every frame, whatever shows: a
-    // check, plan or simulation that runs when the person goes Home ends
-    // there (and Home's pictures behind Layout or Prepare), so no worker
-    // stays busy until its workspace shows again.
+    // check, plan or simulation that runs when the person goes Home or to
+    // Jobs ends there (and Home's pictures behind the other workspaces),
+    // so no worker stays busy until its workspace shows again.
     if let Some((doc, rev, input)) = app.ui.prepare.object_hints.poll(&ctx) {
         lock(&app.session).offer_cut_geometry(doc, rev, &input);
     }
@@ -5305,7 +5319,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         if let Some((doc, rev, input)) = app.ui.prepare.cut_view.poll(&ctx) {
             lock(&app.session).offer_cut_geometry(doc, rev, &input);
         }
-    } else {
+    }
+    if workspace != Workspace::Home {
         app.ui.home.collect(&ctx);
     }
     // The simulation view belongs to Prepare and to the document it opened

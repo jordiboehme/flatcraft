@@ -45,5 +45,6 @@ Button	Open the Cut and Job panel. square: Object outlines · File · Copy paper
 Button	Open the Machines panel. Machines	937 136 964 892
 canvas.prepare	36 136 936 892
 canvas.cut	inf inf -inf -inf
+canvas.jobs	none
 machines.rect	none
 machines.rail	936 136 964 892

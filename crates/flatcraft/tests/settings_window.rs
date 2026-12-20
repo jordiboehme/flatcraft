@@ -48,7 +48,7 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 32] = [
+const REACHABLE: [(&str, &[&str]); 33] = [
     ("hidden_tips", &["Show hidden tips again"]),
     (
         "snap_distance_px",
@@ -73,6 +73,7 @@ const REACHABLE: [(&str, &[&str]); 32] = [
     ("panel_settings", &["Cut and Job panel: Auto"]),
     ("panel_cut", &["Cut panel: Auto"]),
     ("panel_machines", &["Machines panel: Auto"]),
+    ("panel_jobs", &["Jobs panel: Auto"]),
     ("ribbon_pins", &["Reset pins"]),
     ("default_plotter", &["Default device"]),
     ("default_material", &["Default material"]),
@@ -1089,6 +1090,7 @@ fn searching_layout_finds_the_panel_rows() {
         "Cut and Job panel (Panels)",
         "Cut panel (Panels)",
         "Machines panel (Panels)",
+        "Jobs panel (Panels)",
     ] {
         h.get_by_label(row);
     }

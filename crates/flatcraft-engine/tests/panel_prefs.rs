@@ -113,3 +113,94 @@ fn a_pin_list_of_an_unknown_id_and_the_debug_toggle_loads_empty() {
     let p = load("theme = \"Dark\"\nribbon_pins = [\"bogus\", \"panel.debug\"]\n");
     assert!(p.ribbon_pins.is_empty());
 }
+
+/// The 0.1.0 and 0.3.0 shapes (as in `recent_workspace.rs`) load with an
+/// Auto Jobs panel and every other field as before.
+#[test]
+fn a_0_3_0_preference_file_gets_an_auto_jobs_panel() {
+    let v010 = r#"
+theme = "Dark"
+panel_objects = "open"
+panel_settings = "open"
+panel_cut = "open"
+recent_projects = ["/tmp/a.flatcraft"]
+
+[[recent_details]]
+path = "/tmp/a.flatcraft"
+opened_unix_s = 1765000000
+workspace = "Prepare"
+"#;
+    let p = load(v010);
+    assert_eq!(p.panel_jobs, PanelUser::None);
+    assert_eq!(p.theme, Theme::Dark);
+    assert_eq!(
+        (
+            p.panel_objects,
+            p.panel_settings,
+            p.panel_cut,
+            p.panel_machines
+        ),
+        (
+            PanelUser::Open,
+            PanelUser::Open,
+            PanelUser::Open,
+            PanelUser::None
+        )
+    );
+    assert_eq!(p.recent_details.len(), 1);
+    assert_eq!(p.recent_details[0].workspace, "Prepare");
+
+    let v030 = r#"
+theme = "Dark"
+panel_objects = "open"
+panel_settings = "open"
+panel_cut = "collapsed"
+panel_machines = "collapsed"
+jobs_list = 20
+ribbon_pins = ["panel.objects"]
+recent_projects = ["/tmp/a.flatcraft", "/tmp/b.flatcraft"]
+
+[[recent_details]]
+path = "/tmp/a.flatcraft"
+opened_unix_s = 1765000000
+workspace = "Prepare"
+
+[[recent_details]]
+path = "/tmp/b.flatcraft"
+opened_unix_s = 1765000100
+workspace = "Cut"
+"#;
+    let p = load(v030);
+    assert_eq!(p.panel_jobs, PanelUser::None);
+    assert_eq!(
+        (
+            p.panel_objects,
+            p.panel_settings,
+            p.panel_cut,
+            p.panel_machines
+        ),
+        (
+            PanelUser::Open,
+            PanelUser::Open,
+            PanelUser::Collapsed,
+            PanelUser::Collapsed
+        )
+    );
+    assert_eq!(p.ribbon_pins, ["panel.objects"]);
+    assert_eq!(p.recent_details.len(), 2);
+    assert_eq!(p.recent_details[1].workspace, "Cut");
+}
+
+#[test]
+fn the_jobs_panel_choice_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Preferences {
+        panel_jobs: PanelUser::Collapsed,
+        ..Preferences::default()
+    };
+    p.save(dir.path()).unwrap();
+    assert_eq!(
+        Preferences::load(dir.path()).panel_jobs,
+        PanelUser::Collapsed
+    );
+}

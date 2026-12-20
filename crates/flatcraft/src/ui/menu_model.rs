@@ -746,7 +746,7 @@ fn file_menu(inp: &MenuInput) -> Sub {
                 item(
                     Cmd::Close,
                     "Close",
-                    inp.workspace != Workspace::Home,
+                    frame::row(inp.workspace).document,
                     Accel::of("Close the document"),
                 ),
                 Entry::Separator,
@@ -1075,6 +1075,7 @@ fn view_menu(inp: &MenuInput) -> Sub {
             Workspace::Home => help::SHOW_HOME,
             Workspace::Layout => help::SHOW_LAYOUT,
             Workspace::Prepare => help::SHOW_PREPARE,
+            Workspace::Jobs => help::SHOW_JOBS,
         };
         Entry::Item(Leaf {
             checked: Some(inp.workspace == w),
@@ -1091,6 +1092,7 @@ fn view_menu(inp: &MenuInput) -> Sub {
                 workspace(Workspace::Home),
                 workspace(Workspace::Layout),
                 workspace(Workspace::Prepare),
+                workspace(Workspace::Jobs),
                 Entry::Item(leaf(
                     Cmd::Simulation,
                     SIMULATION,

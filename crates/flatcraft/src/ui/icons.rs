@@ -191,6 +191,12 @@ pub enum Icon {
     Polygon,
     /// The Star tool and a star.
     Star,
+    /// The Jobs workspace: a list with ticks.
+    Jobs,
+    /// Pause a job.
+    Pause,
+    /// Stop a job.
+    Stop,
 }
 
 macro_rules! svg {
@@ -200,7 +206,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 120] = [
+    pub const ALL: [Icon; 123] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -321,6 +327,9 @@ impl Icon {
         Icon::Ellipse,
         Icon::Polygon,
         Icon::Star,
+        Icon::Jobs,
+        Icon::Pause,
+        Icon::Stop,
     ];
 
     /// The plain icon a framed "to the cutting area" icon is made from.
@@ -458,6 +467,9 @@ impl Icon {
             Icon::Lasso => svg!("lasso"),
             Icon::Export => svg!("share"),
             Icon::WeedBox => svg!("square-bottom-dashed-scissors"),
+            Icon::Jobs => svg!("list-checks"),
+            Icon::Pause => svg!("pause"),
+            Icon::Stop => svg!("circle-stop"),
             Icon::AlignLeftArea
             | Icon::AlignCentreArea
             | Icon::AlignRightArea

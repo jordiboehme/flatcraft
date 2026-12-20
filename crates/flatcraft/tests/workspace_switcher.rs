@@ -30,7 +30,12 @@ fn open_list(h: &mut AppHarness) {
 fn the_closed_tile_is_narrow_and_as_tall_as_the_ribbon() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
-    for w in [Workspace::Home, Workspace::Layout, Workspace::Prepare] {
+    for w in [
+        Workspace::Home,
+        Workspace::Layout,
+        Workspace::Prepare,
+        Workspace::Jobs,
+    ] {
         app_mut(&mut h).ui.workspace = w;
         h.run_plan();
         let r = h.get_by_role_and_label(Role::Button, "Workspace").rect();
@@ -67,6 +72,7 @@ fn the_list_has_a_heading_rows_a_badge_and_a_footer() {
     h.get_by_label(switcher::FOOTER);
     h.get_by_role_and_label(Role::Button, "Layout");
     h.get_by_role_and_label(Role::Button, "Prepare");
+    h.get_by_role_and_label(Role::Button, "Jobs");
     let t = texts(&h);
     for want in [
         "Current",
@@ -74,13 +80,15 @@ fn the_list_has_a_heading_rows_a_badge_and_a_footer() {
         "Layout \u{b7} View",
         "Choose plotter and material, see the cut and send it.",
         "Machine \u{b7} Material \u{b7} Mirror \u{b7} Cut order \u{b7} Weeding \u{b7} Show",
+        "What runs now, what waits next, and what ran lately.",
+        "Job \u{b7} List",
     ] {
         assert!(t.iter().any(|s| s == want), "missing {want:?} in {t:?}");
     }
     assert_eq!(t.iter().filter(|s| *s == "Current").count(), 1);
     assert_eq!(
         switcher::FOOTER,
-        "Both workspaces work on the same document. Only the tools change."
+        "Layout and Prepare work on the open document. Jobs follows what your machines do."
     );
 }
 
@@ -142,7 +150,12 @@ fn texts_come_from_the_cut_bar_groups() {
     for g in flatcraft::ui::cut_bar::GROUPS {
         assert!(switcher::holds(Workspace::Prepare).contains(g.title()));
     }
-    for w in [Workspace::Home, Workspace::Layout, Workspace::Prepare] {
+    for w in [
+        Workspace::Home,
+        Workspace::Layout,
+        Workspace::Prepare,
+        Workspace::Jobs,
+    ] {
         assert!(!switcher::purpose(w).contains('\u{2014}'));
         assert!(!switcher::holds(w).contains('\u{2014}'));
     }

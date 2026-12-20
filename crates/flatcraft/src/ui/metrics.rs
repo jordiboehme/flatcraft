@@ -77,6 +77,9 @@ pub const RIGHT_PANEL_W: f32 = 296.0;
 pub const LEFT_PANEL_W: f32 = 224.0;
 /// The width the docked Machines panel opens with.
 pub const MACHINES_PANEL_W: f32 = 340.0;
+/// The width the Jobs panel opens with: a start check card's label column
+/// and its mat drawing side by side.
+pub const JOBS_PANEL_W: f32 = 360.0;
 /// Room beside the simulation's time slider for its clock ("0:42 of 2:10").
 pub const TIMELINE_CLOCK_W: f32 = 200.0;
 /// More room beside the time slider while a send to the simulator plays,
@@ -318,6 +321,7 @@ mod tests {
             RIGHT_PANEL_W,
             LEFT_PANEL_W,
             MACHINES_PANEL_W,
+            JOBS_PANEL_W,
         ] {
             assert_eq!(v % GRID, 0.0, "{v}");
         }

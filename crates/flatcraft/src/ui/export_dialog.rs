@@ -47,6 +47,19 @@ pub const SELECTED_HINT: &str =
 /// Why Export is dimmed: no document is open (Home).
 pub const NO_DOCUMENT: &str =
     "Open a project or start a new one first. Export works on the document you are working on.";
+/// Why Export is dimmed in Jobs, which does not show the document.
+pub const NOT_SHOWN: &str =
+    "Export works on the document in Layout or Prepare. Go to one of them first.";
+
+/// Why Export is dimmed in a workspace that does not show the document:
+/// on Home there is none to work on, in Jobs it is not shown.
+pub fn away_why(w: super::Workspace) -> &'static str {
+    if w == super::Workspace::Home {
+        NO_DOCUMENT
+    } else {
+        NOT_SHOWN
+    }
+}
 /// Why: the document has no objects.
 pub const NO_OBJECTS: &str = "There is nothing to export yet. Import a design first.";
 /// Why: every object in scope is hidden.

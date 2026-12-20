@@ -12,11 +12,13 @@ single source of the colour values. `crates/flatcraft/src/ui/theme.rs` takes the
   cut lines on the mat and "Craft" in the wordmark. Use it with restraint, never as a large
   background.
 - **Teal is Layout.** Teal marks the Layout workspace, selection and links.
+- **Violet is Jobs.** Violet marks the Jobs workspace. Its values are provisional: the colorize
+  pass picks the final ones.
 - **Fills are not text.** The bright accents are for fills, bars, icons and lines. Text and thin
-  lines in an accent use its ink shade: `layout_ink` and `cut_ink`, 4.5:1 on the panels. Text on a
-  magenta fill is `on_cut`, a deep magenta, never white.
+  lines in an accent use its ink shade: `layout_ink`, `cut_ink` and `jobs_ink`, 4.5:1 on the
+  panels. Text on a magenta fill is `on_cut`, a deep magenta, never white.
 - **Status colours stay their own.** Green (ok, good), amber (warning), red (danger, bad) and the
-  orange change dot never reuse the cut magenta or the Layout teal.
+  orange change dot never reuse the cut magenta, the Layout teal or the Jobs violet.
 - **Control edges reach 3:1.** A field, a button or a combo box has a `field_border` edge at 3:1
   against the panel, so it shows where it starts. `border` is for decorative lines only.
 
@@ -56,6 +58,8 @@ carry no green and no cream, so the teal and the magenta stand out. A value with
 | `accent_cut` | #FF3D8B | #FF3D8B | Cut magenta: fills, bars, icons, the Send button. |
 | `layout_ink` | #2BB3A3 | #0A7468 | Teal text and thin lines: links, badges. |
 | `cut_ink` | #FF8DBB | #B0145A | Magenta text and thin lines. |
+| `accent_jobs` | #8B7CF6 | #8B7CF6 | Jobs violet: fills, bars, icons. Provisional. |
+| `jobs_ink` | #B4A8FF | #5B47D6 | Violet text and thin lines, 4.5:1 on the panels. Provisional. |
 | `on_cut` | #2B0616 | #2B0616 | Text on a magenta fill. |
 | `danger` | #E5484D | #C82E34 | Errors. |
 | `weed_path` | #4A86E8 | #2563EB | Weed paths: a blue, apart from teal and magenta. |

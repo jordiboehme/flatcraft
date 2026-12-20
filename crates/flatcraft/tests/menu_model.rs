@@ -233,6 +233,7 @@ fn the_menus_and_their_items_come_in_order() {
             "Home",
             "Layout",
             "Prepare",
+            "Jobs",
             "Simulation",
             "-",
             "Zoom to fit",
@@ -1588,4 +1589,36 @@ fn the_simulation_item_is_dimmed_on_an_empty_document() {
     h.run_plan();
     let m = model_of(&mut h, &[]);
     assert!(!leaf(&m, &Cmd::Simulation).enabled);
+}
+
+/// The View menu lists Jobs fourth, with Cmd+4, under its own id.
+#[test]
+fn the_view_menu_lists_jobs_fourth() {
+    use flatcraft::ui::help::SHOW_JOBS;
+    assert_eq!(
+        Cmd::Workspace(Workspace::Jobs).id(),
+        "flatcraft.workspace.Jobs"
+    );
+    assert_eq!(
+        Cmd::parse("flatcraft.workspace.Jobs"),
+        Some(Cmd::Workspace(Workspace::Jobs))
+    );
+    assert_eq!(key(SHOW_JOBS), egui::Key::Num4);
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(&dir, session(&dir), false);
+    let m = home_model(&h);
+    let view = m.subs().into_iter().find(|s| s.id == "view").unwrap();
+    let leaves: Vec<&Leaf> = view
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Item(l) => Some(l),
+            _ => None,
+        })
+        .take(4)
+        .collect();
+    let titles: Vec<&str> = leaves.iter().map(|l| l.title.as_str()).collect();
+    assert_eq!(titles, ["Home", "Layout", "Prepare", "Jobs"]);
+    assert_eq!(leaves[3].accel.map(|a| a.key), Some(key(SHOW_JOBS)));
+    assert_eq!(leaves[3].checked, Some(false));
 }

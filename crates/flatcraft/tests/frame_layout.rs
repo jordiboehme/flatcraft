@@ -1,6 +1,6 @@
-//! Golden layout of the three workspaces (Home, Arrange, Send) at three
-//! window widths: one line per labelled accesskit node with its role,
-//! label and rect, plus the canvas and Machines rects.
+//! Golden layout of the four workspaces (Home, Arrange, Send, Jobs) at
+//! three window widths: one line per labelled accesskit node with its
+//! role, label and rect, plus the canvas, Jobs preview and Machines rects.
 //!
 //! The goldens in `tests/frame_layout/` are permanent. A task that changes
 //! a screen on purpose re-blesses them with
@@ -88,6 +88,7 @@ fn fingerprint(h: &AppHarness, dir: &Path) -> String {
     }
     let _ = writeln!(out, "canvas.prepare\t{}", rect(a.ui.prepare.canvas_rect));
     let _ = writeln!(out, "canvas.cut\t{}", rect(a.ui.cut.canvas_rect));
+    let _ = writeln!(out, "canvas.jobs\t{}", opt(a.ui.jobs.preview_rect));
     let _ = writeln!(out, "machines.rect\t{}", opt(a.ui.machines.rect));
     let _ = writeln!(out, "machines.rail\t{}", opt(a.ui.machines.rail));
     if debug.is_some() {
@@ -159,10 +160,12 @@ fn scenario(name: &str, w: f32, ws: Workspace, setup: impl FnOnce(&mut AppHarnes
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness_sized(&dir, s.clone(), [w, 900.0], 8, |a| a);
-    if ws != Workspace::Home {
+    // A workspace that shows the document gets a square to show; Jobs
+    // starts from a fresh session.
+    if flatcraft::ui::frame::row(ws).document {
         import_square(&s);
-        app_mut(&mut h).ui.workspace = ws;
     }
+    app_mut(&mut h).ui.workspace = ws;
     setup(&mut h);
     wait_for_source_check(&mut h);
     settle(&mut h);
@@ -188,6 +191,9 @@ t!(arrange_1700, "arrange_1700", 1700.0, Workspace::Layout);
 t!(send_1000, "send_1000", 1000.0, Workspace::Prepare);
 t!(send_1400, "send_1400", 1400.0, Workspace::Prepare);
 t!(send_1700, "send_1700", 1700.0, Workspace::Prepare);
+t!(jobs_1000, "jobs_1000", 1000.0, Workspace::Jobs);
+t!(jobs_1400, "jobs_1400", 1400.0, Workspace::Jobs);
+t!(jobs_1700, "jobs_1700", 1700.0, Workspace::Jobs);
 
 #[test]
 #[cfg_attr(not(target_os = "macos"), ignore = "goldens are blessed on macOS")]

@@ -51,7 +51,7 @@ fn the_panel_table_keeps_todays_ids_sizes_and_widths() {
             rails::MACHINES_BELOW,
         ),
     ];
-    assert_eq!(panel::PANELS.len(), 4);
+    assert_eq!(panel::PANELS.len(), 5);
     for (id, side, title, key, egui_id, rail_id, w, below) in want {
         let p = panel::panel(id);
         assert_eq!((p.id, p.side, p.title, p.pref_key), (id, side, title, key));
@@ -82,7 +82,7 @@ fn every_panel_row_sits_at_its_index() {
 }
 
 #[test]
-fn the_workspace_table_has_todays_three_rows() {
+fn the_workspace_table_has_todays_four_rows() {
     use flatcraft::ui::{
         Workspace,
         frame::{self, MainView, Toolbar},
@@ -91,7 +91,12 @@ fn the_workspace_table_has_todays_three_rows() {
     let order: Vec<_> = frame::WORKSPACES.iter().map(|r| r.workspace).collect();
     assert_eq!(
         order,
-        [Workspace::Home, Workspace::Layout, Workspace::Prepare]
+        [
+            Workspace::Home,
+            Workspace::Layout,
+            Workspace::Prepare,
+            Workspace::Jobs
+        ]
     );
     for r in &frame::WORKSPACES {
         assert_eq!(frame::row(r.workspace).workspace, r.workspace);
@@ -139,11 +144,11 @@ fn the_workspaces_are_called_home_layout_and_prepare() {
     assert_eq!(switcher::holds(Workspace::Layout), "Layout \u{b7} View");
     assert_eq!(
         switcher::choices().collect::<Vec<_>>(),
-        [Workspace::Layout, Workspace::Prepare]
+        [Workspace::Layout, Workspace::Prepare, Workspace::Jobs]
     );
     assert_eq!(
         switcher::KEYS,
-        "Keys: Cmd+1 Home, Cmd+2 Layout, Cmd+3 Prepare (Ctrl instead of Cmd on Windows and Linux)."
+        "Keys: Cmd+1 Home, Cmd+2 Layout, Cmd+3 Prepare, Cmd+4 Jobs (Ctrl instead of Cmd on Windows and Linux)."
     );
     assert_eq!(
         switcher::HOME_BAND_LINE,
@@ -213,4 +218,232 @@ fn old_recent_values_map_to_the_new_workspaces() {
         assert_eq!(W::from_saved(w.saved_key().unwrap()), Some(w));
     }
     assert_eq!(W::Home.saved_key(), None);
+}
+
+#[test]
+fn jobs_is_the_fourth_workspace() {
+    use flatcraft::ui::{
+        Workspace as W,
+        frame::{self, MainView, Toolbar},
+        rails::SidePanel,
+        switcher,
+    };
+    let order: Vec<_> = frame::WORKSPACES.iter().map(|r| r.workspace).collect();
+    assert_eq!(order, [W::Home, W::Layout, W::Prepare, W::Jobs]);
+    let j = frame::row(W::Jobs);
+    assert_eq!(j.name, "Jobs");
+    assert!(matches!(
+        (j.toolbar, j.main),
+        (Toolbar::JobsBar, MainView::Jobs)
+    ));
+    assert_eq!((j.left, j.right), (&[][..], &[SidePanel::Jobs][..]));
+    assert!(!j.machines_dock && j.debug && j.in_switcher && !j.document);
+    assert!(
+        frame::row(W::Layout).document
+            && frame::row(W::Prepare).document
+            && !frame::row(W::Home).document
+    );
+    assert_eq!(
+        switcher::choices().collect::<Vec<_>>(),
+        [W::Layout, W::Prepare, W::Jobs]
+    );
+    assert_eq!(
+        switcher::purpose(W::Jobs),
+        "What runs now, what waits next, and what ran lately."
+    );
+    assert_eq!(switcher::holds(W::Jobs), "Job \u{b7} List");
+    assert_eq!(
+        switcher::FOOTER,
+        "Layout and Prepare work on the open document. Jobs follows what your machines do."
+    );
+    assert_eq!(W::Jobs.saved_key(), None);
+    assert_eq!(W::from_saved("Jobs"), None);
+    assert_eq!(W::from_saved("jobs"), None);
+}
+
+#[test]
+fn the_jobs_panel_has_its_own_ids_and_pref() {
+    use flatcraft::ui::{
+        metrics, panel,
+        rails::{self, Side, SidePanel},
+    };
+    let p = panel::panel(SidePanel::Jobs);
+    assert_eq!(
+        (p.id, p.side, p.title, p.pref_key, p.egui_id, p.rail_id),
+        (
+            SidePanel::Jobs,
+            Side::Right,
+            "Jobs",
+            "panel_jobs",
+            "flatcraft-jobs-panel",
+            "flatcraft-jobs-rail"
+        )
+    );
+    assert_eq!(
+        (p.default_width, p.auto_below),
+        (metrics::JOBS_PANEL_W, rails::RIGHT_BELOW)
+    );
+    assert_eq!(metrics::JOBS_PANEL_W, 360.0);
+    assert_eq!(
+        p.what,
+        "every job: what runs now, what waits its turn, and the latest ones that ended"
+    );
+    assert_eq!(panel::PANELS.len(), 5);
+    assert_eq!(SidePanel::Jobs.index(), 4);
+}
+
+/// A fresh session (no import) in Jobs: the frame draws without a
+/// document snapshot and the panel and the main view say there is
+/// nothing yet.
+#[test]
+fn jobs_draws_without_a_document_snapshot() {
+    use egui_kittest::kittest::Queryable as _;
+    use flatcraft::ui::{Workspace, jobs};
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = common::harness(&dir, common::session(&dir), false);
+    common::app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    common::RunPlan::run_plan(&mut h);
+    h.get_by_label(jobs::panel::EMPTY);
+    h.get_by_label(jobs::preview::EMPTY);
+    assert_eq!(
+        jobs::panel::EMPTY,
+        "No jobs yet. Send one from Prepare, and it shows up here."
+    );
+    assert_eq!(
+        jobs::preview::EMPTY,
+        "Pick a job or a step on the right to see it here."
+    );
+    let a = common::app(&h);
+    assert!(a.ui.jobs.preview_rect.is_some(), "the preview has its rect");
+    // No Layout or Prepare canvas was drawn.
+    assert!(!a.ui.prepare.canvas_rect.is_positive());
+    assert!(!a.ui.cut.canvas_rect.is_positive());
+}
+
+/// The Debug panel opens in Jobs as it is: it reads the session's log,
+/// report and last sent job, and no job is planned for it.
+#[test]
+fn debug_opens_in_jobs_without_a_document() {
+    use flatcraft::ui::Workspace;
+    let dir = tempfile::tempdir().unwrap();
+    let s = common::session(&dir);
+    common::import_square(&s);
+    let mut h = common::harness(&dir, s, false);
+    {
+        let a = common::app_mut(&mut h);
+        a.ui.workspace = Workspace::Jobs;
+        a.ui.show_debug = true;
+    }
+    common::RunPlan::run_plan(&mut h);
+    common::RunPlan::run_plan(&mut h);
+    let a = common::app(&h);
+    assert!(a.ui.debug.window_rect.is_some(), "the Debug panel shows");
+    assert!(a.ui.cut.plan.is_none(), "no snapshot, so no plan");
+    assert!(!a.ui.cut.canvas_rect.is_positive());
+}
+
+/// Export in Jobs says where it works instead of opening a dialog that
+/// has no document to show.
+#[test]
+fn export_in_jobs_says_where_it_works() {
+    use flatcraft::ui::{Action, Workspace, export_dialog};
+    let dir = tempfile::tempdir().unwrap();
+    let s = common::session(&dir);
+    common::import_square(&s);
+    let mut h = common::harness(&dir, s.clone(), false);
+    common::app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    common::RunPlan::run_plan(&mut h);
+    let doc_id = s.lock().unwrap().doc().id();
+    let ctx = h.ctx.clone();
+    common::app_mut(&mut h).apply(&ctx, vec![Action::ExportDialog { doc_id }]);
+    let a = common::app(&h);
+    assert!(a.ui.export.is_none());
+    assert!(
+        a.ui.toasts
+            .iter()
+            .any(|t| t.text == export_dialog::NOT_SHOWN)
+    );
+    assert_eq!(
+        export_dialog::NOT_SHOWN,
+        "Export works on the document in Layout or Prepare. Go to one of them first."
+    );
+    assert_eq!(
+        export_dialog::away_why(Workspace::Home),
+        export_dialog::NO_DOCUMENT
+    );
+}
+
+/// Jobs is never stored as a recent project's workspace: going there
+/// keeps the workspace it was last in.
+#[test]
+fn being_in_jobs_never_writes_the_recent_workspace() {
+    use flatcraft::ui::{Action, Workspace};
+    use flatcraft_engine::session::Origin;
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let s = common::session(&dir);
+    let path = dir.path().join("coasters.flatcraft");
+    common::import_square(&s);
+    s.lock()
+        .unwrap()
+        .execute("project.save", json!({ "path": path }), Origin::User)
+        .unwrap();
+    let mut h = common::harness(&dir, s.clone(), false);
+    let ctx = h.ctx.clone();
+    common::app_mut(&mut h).apply(&ctx, vec![Action::Open(path.clone())]);
+    common::wait_for_long(&mut h);
+    common::app_mut(&mut h).ui.workspace = Workspace::Layout;
+    common::RunPlan::run_plan(&mut h);
+    let stored = |s: &flatcraft_mcp::SharedSession| {
+        s.lock()
+            .unwrap()
+            .prefs
+            .recent_detail(&std::path::absolute(&path).unwrap())
+            .map(|d| d.workspace.clone())
+    };
+    assert_eq!(stored(&s).as_deref(), Some("layout"));
+    common::app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    common::RunPlan::run_plan(&mut h);
+    common::RunPlan::run_plan(&mut h);
+    assert_eq!(stored(&s).as_deref(), Some("layout"));
+    // In Prepare it is stored as Prepare; a Save from Jobs keeps that.
+    common::app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    common::RunPlan::run_plan(&mut h);
+    assert_eq!(stored(&s).as_deref(), Some("prepare-job"));
+    common::app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    common::RunPlan::run_plan(&mut h);
+    let doc_id = s.lock().unwrap().doc().id();
+    common::app_mut(&mut h).apply(&ctx, vec![Action::Save { doc_id }]);
+    common::wait_for_long(&mut h);
+    common::RunPlan::run_plan(&mut h);
+    assert_eq!(stored(&s).as_deref(), Some("prepare-job"));
+}
+
+/// A cut log line as 0.1.0 wrote it.
+const LOGGED: &str = r#"{"kind":"cut","id":"c-0001","date":"2026-12-10T10:00:00Z","document":"Fox","plotter_id":"file-output-gpgl-cameo2","plotter":"File Output (GPGL, Cameo 2)","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","mat_id":"cameo-12x12","mat":"Cameo 12 x 12 in","speed":5,"force":14,"passes":1,"strategy":"quality","keep_mode":"pieces","size":{"bytes":1200,"toolpaths":3,"cut_mm":400.0,"travel_mm":120.0},"target":{"kind":"file","files":["/tmp/out/Fox.gpgl"]},"machine_id":"m-0123456789abcdef","machine":"File Output","end":{"state":"done"}}"#;
+
+/// The rows stay fresh in Jobs: with the Machines panel folded and the
+/// jobs list closed, a logged job still reaches the Jobs panel.
+#[test]
+fn jobs_reads_the_rows_while_it_shows() {
+    use egui_kittest::kittest::Queryable as _;
+    use flatcraft::ui::{Workspace, jobs, rails::SidePanel};
+    let dir = tempfile::tempdir().unwrap();
+    let s = common::session(&dir);
+    std::fs::write(
+        flatcraft_engine::cutlog::path(dir.path()),
+        format!("{LOGGED}\n"),
+    )
+    .unwrap();
+    let mut h = common::harness(&dir, s, false);
+    {
+        let a = common::app_mut(&mut h);
+        a.ui.prepare.panels.set_collapsed(SidePanel::Machines, true);
+        a.ui.workspace = Workspace::Jobs;
+    }
+    assert!(!common::app(&h).machines_open());
+    common::RunPlan::run_plan(&mut h);
+    common::RunPlan::run_plan(&mut h);
+    assert!(common::app(&h).ui.jobs.count() >= 1);
+    assert!(h.query_by_label(jobs::panel::EMPTY).is_none());
 }

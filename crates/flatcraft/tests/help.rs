@@ -1041,3 +1041,27 @@ fn readme_names_the_materials_window() {
         }
     }
 }
+
+/// Cmd+4 opens Jobs; the Shortcuts table has its row.
+#[test]
+fn cmd_4_opens_jobs() {
+    use egui::{Key, Modifiers};
+    use flatcraft::ui::{Workspace as W, help};
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = common::harness(&dir, common::session(&dir), false);
+    let row = help::SHORTCUTS
+        .iter()
+        .find(|r| r.key() == Some(Key::Num4) && r.modifiers == Modifiers::COMMAND)
+        .expect("a row for Cmd+4");
+    assert_eq!(row.what, help::SHOW_JOBS);
+    assert_eq!(help::SHOW_JOBS, "Show Jobs");
+    if cfg!(target_os = "macos") {
+        let ctx = h.ctx.clone();
+        let action = (row.run.expect("a global key"))(0);
+        common::app_mut(&mut h).apply(&ctx, vec![action]);
+    } else {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Num4);
+    }
+    common::RunPlan::run_plan(&mut h);
+    assert_eq!(common::app(&h).ui.workspace, W::Jobs);
+}

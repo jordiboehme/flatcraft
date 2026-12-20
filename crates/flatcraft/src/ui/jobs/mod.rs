@@ -10,6 +10,9 @@
 //! switch or the jobs list's limit changed. The runner is only called
 //! with the session lock released.
 
+pub mod bar;
+pub mod panel;
+pub mod preview;
 pub mod tree;
 
 use std::collections::{HashMap, HashSet};
@@ -226,6 +229,9 @@ pub struct Pick {
 #[derive(Default)]
 pub struct JobsState {
     pub rows: Vec<JobRow>,
+    /// Where the main view of Jobs was drawn in the last frame it showed;
+    /// the notices stand over it.
+    pub preview_rect: Option<egui::Rect>,
     pub picked: Option<Pick>,
     /// The job rows shown open, with their steps.
     pub open: HashSet<RowKey>,
@@ -444,7 +450,10 @@ impl FlatCraftApp {
         if std::mem::take(&mut self.ui.jobs_list.fresh) {
             self.ui.jobs.refresh();
         }
-        if !self.ui.jobs_list.open && !self.machines_open() {
+        if !self.ui.jobs_list.open
+            && !self.machines_open()
+            && self.ui.workspace != super::Workspace::Jobs
+        {
             return;
         }
         let (runner, log, developer, limit) = {

@@ -171,9 +171,9 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
         let doc = s.doc();
         (tabs, doc.id(), doc.undo.can_undo(), doc.undo.can_redo())
     };
-    // Export works on the document shown, so not on Home.
-    let export_why = if app.ui.workspace == Workspace::Home {
-        Some(super::export_dialog::NO_DOCUMENT)
+    // Export works on the document shown, so not on Home or in Jobs.
+    let export_why = if !super::frame::row(app.ui.workspace).document {
+        Some(super::export_dialog::away_why(app.ui.workspace))
     } else {
         let s = lock(&app.session);
         let doc = &s.doc().document;

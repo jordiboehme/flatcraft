@@ -60,6 +60,12 @@ pub struct Tokens {
     pub layout_ink: Color32,
     /// Magenta for text and thin lines. 4.5:1 on the panels.
     pub cut_ink: Color32,
+    /// Violet, the colour of the Jobs workspace. Fills, bars and icons;
+    /// text in violet is `jobs_ink`. Provisional: the colorize pass picks
+    /// the final value.
+    pub accent_jobs: Color32,
+    /// Violet for text and thin lines. 4.5:1 on the panels. Provisional.
+    pub jobs_ink: Color32,
     /// Text on a magenta fill (the Send button): a deep magenta, never
     /// white.
     pub on_cut: Color32,
@@ -174,6 +180,8 @@ impl Tokens {
             accent_cut: Color32::from_rgb(0xFF, 0x3D, 0x8B),
             layout_ink: Color32::from_rgb(0x2B, 0xB3, 0xA3),
             cut_ink: Color32::from_rgb(0xFF, 0x8D, 0xBB),
+            accent_jobs: Color32::from_rgb(0x8B, 0x7C, 0xF6),
+            jobs_ink: Color32::from_rgb(0xB4, 0xA8, 0xFF),
             on_cut: Color32::from_rgb(0x2B, 0x06, 0x16),
             danger: Color32::from_rgb(0xE5, 0x48, 0x4D),
             weed_path: rgb(flatcraft_core::colour::WEED_DARK),
@@ -214,6 +222,8 @@ impl Tokens {
             accent_cut: Color32::from_rgb(0xFF, 0x3D, 0x8B),
             layout_ink: Color32::from_rgb(0x0A, 0x74, 0x68),
             cut_ink: Color32::from_rgb(0xB0, 0x14, 0x5A),
+            accent_jobs: Color32::from_rgb(0x8B, 0x7C, 0xF6),
+            jobs_ink: Color32::from_rgb(0x5B, 0x47, 0xD6),
             on_cut: Color32::from_rgb(0x2B, 0x06, 0x16),
             danger: Color32::from_rgb(0xC8, 0x2E, 0x34),
             weed_path: rgb(flatcraft_core::colour::WEED_LIGHT),
@@ -559,6 +569,36 @@ mod tests {
         }
     }
 
+    /// The provisional Jobs violet: its ink reads at 4.5:1 on the panels,
+    /// and its accent is no other workspace's colour, no weed blue and no
+    /// status colour.
+    #[test]
+    fn the_jobs_colours_read_and_stand_apart() {
+        for t in [Tokens::dark(), Tokens::light()] {
+            assert!(
+                contrast(t.jobs_ink, t.panel) >= 4.5,
+                "{:?} on {:?}",
+                t.jobs_ink,
+                t.panel
+            );
+            for other in [
+                t.accent_layout,
+                t.accent_cut,
+                t.weed_path,
+                t.danger,
+                t.ok,
+                t.warn,
+                t.warn_text,
+                t.changed,
+                t.quality_good,
+                t.quality_warn,
+                t.quality_bad,
+            ] {
+                assert_ne!(t.accent_jobs, other);
+            }
+        }
+    }
+
     #[test]
     fn token_values() {
         let d = Tokens::dark();
@@ -588,6 +628,8 @@ mod tests {
             accent_cut,
             layout_ink,
             cut_ink,
+            accent_jobs,
+            jobs_ink,
             on_cut,
             danger,
             weed_path,
@@ -625,6 +667,8 @@ mod tests {
             ("accent_cut", accent_cut),
             ("layout_ink", layout_ink),
             ("cut_ink", cut_ink),
+            ("accent_jobs", accent_jobs),
+            ("jobs_ink", jobs_ink),
             ("on_cut", on_cut),
             ("danger", danger),
             ("weed_path", weed_path),

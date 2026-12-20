@@ -25,22 +25,22 @@ const LIST_WIDTH: f32 = 380.0;
 const ROW_HEIGHT: f32 = 76.0;
 
 /// The workspace keys, in the switcher's card.
-pub const KEYS: &str =
-    "Keys: Cmd+1 Home, Cmd+2 Layout, Cmd+3 Prepare (Ctrl instead of Cmd on Windows and Linux).";
+pub const KEYS: &str = "Keys: Cmd+1 Home, Cmd+2 Layout, Cmd+3 Prepare, Cmd+4 Jobs (Ctrl instead of Cmd on Windows and Linux).";
 
 /// The one sentence of what a workspace is for.
 pub fn purpose(w: Workspace) -> &'static str {
     frame::row(w).purpose
 }
 
-/// What a workspace holds: its ribbon tabs or the Prepare bar's groups,
-/// joined with dots.
+/// What a workspace holds: its ribbon tabs or its bar's groups, joined
+/// with dots.
 pub fn holds(w: Workspace) -> String {
     frame::row(w).toolbar.group_names().join(" \u{b7} ")
 }
 
 /// The note under the list.
-pub const FOOTER: &str = "Both workspaces work on the same document. Only the tools change.";
+pub const FOOTER: &str =
+    "Layout and Prepare work on the open document. Jobs follows what your machines do.";
 
 /// The ribbon row: the switcher, then the workspace's tools
 /// ([`frame::toolbar`]).
@@ -112,7 +112,7 @@ fn switcher(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
             format!("You are on Home. Pick Layout or Prepare to start working. {KEYS}")
         }
         w => format!(
-            "You are in {}. Click to switch to the other workspace. Both work on the same document. {KEYS}",
+            "You are in {}. Click to pick another workspace. {KEYS}",
             w.name()
         ),
     };

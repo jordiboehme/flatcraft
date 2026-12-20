@@ -27,6 +27,7 @@ shape of the lock or a caret) may keep a local constant next to its drawing.
 | `INDENT` | 16 pt | Indent per group level in Objects. |
 | `RIGHT_PANEL_W` / `LEFT_PANEL_W` | 296 / 224 pt | Width a side panel opens with. |
 | `MACHINES_PANEL_W` | 340 pt | The width the docked Machines panel opens with. |
+| `JOBS_PANEL_W` | 360 pt | The width the Jobs panel opens with: a start check card's label column and its mat drawing. |
 | `TIMELINE_CLOCK_W` / `TIMELINE_NOTE_W` | 200 / 192 pt | Room beside the simulation's time slider for its clock / more room for the note while a send to the simulator plays. |
 | `ICON_COMPACT` / `ICON_BIG` / `ICON_SMALL` | 16 / 24 / 12 pt | Icons in compact places / big ribbon buttons and tiles / chevrons and a card's close X. |
 | `TEXT_BODY` (`body()`) | 12.5 pt | Body text: labels, values, rows. |
@@ -87,7 +88,7 @@ Drawing inside a hand-painted row or card (an icon's offset, a badge's padding, 
 
 Each rule names where it is enforced.
 
-- **Frame.** Every workspace is one row of `frame::WORKSPACES`; `frame::show` draws its panels (`panel::PANELS`), the Machines dock and its main view, in that order. A new workspace or panel is a new row, never a new match in `shell`. Enforced by `tests/frame.rs` `the_workspace_table_has_todays_three_rows`.
+- **Frame.** Every workspace is one row of `frame::WORKSPACES`; `frame::show` draws its panels (`panel::PANELS`), the Machines dock and its main view, in that order. A new workspace or panel is a new row, never a new match in `shell`. A row's `document` says whether the workspace shows the open document: only then is a snapshot taken (Home and Jobs draw without one, and Jobs is never stored as a recent project's workspace). Enforced by `tests/frame.rs` `the_workspace_table_has_todays_four_rows` and `jobs_draws_without_a_document_snapshot`.
 - **Grid and spacing.** Panel sizes are multiples of 4 pt and spacing comes from the scale. Enforced by `metrics::tests::panel_values_sit_on_the_grid`.
 - **Row height.** A panel row is 28 pt: a 24 pt control with 2 pt above and below, so two controls are 4 pt apart and nothing else is added between rows. Enforced by `blocks::row`, `blocks::panel_spacing` and `tests/design_rules.rs` `inspector_rows_share_one_height`.
 - **Both panels alike.** Objects rows and inspector rows share the row height and the 12 pt padding. Enforced by `panels_share_row_height_and_padding`.

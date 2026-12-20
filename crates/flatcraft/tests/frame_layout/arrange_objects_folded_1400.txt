@@ -74,5 +74,6 @@ Splitter	Resize panel	1093 136 1099 892
 Button	Open the Machines panel. Machines	1069 136 1096 892
 canvas.prepare	36 136 1068 892
 canvas.cut	inf inf -inf -inf
+canvas.jobs	none
 machines.rect	none
 machines.rail	1068 136 1096 892

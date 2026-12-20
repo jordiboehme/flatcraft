@@ -24,5 +24,6 @@ Button	Window star	644 858 938 1120
 Button	Maker quotes	32 1138 326 1400
 canvas.prepare	inf inf -inf -inf
 canvas.cut	inf inf -inf -inf
+canvas.jobs	none
 machines.rect	none
 machines.rail	964 136 992 892
