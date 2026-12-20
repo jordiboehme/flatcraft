@@ -92,6 +92,9 @@ pub struct Panel<'a> {
     /// The force range of the machine's plotter.
     pub force_range: [u8; 2],
     pub job: Option<&'a JobContext>,
+    /// Why the job's actions are dimmed without a job
+    /// ([`text::no_job_why`]).
+    pub no_job: &'static str,
     /// Why no force ladder can be added now (an export, another machine
     /// than the job's, a full job).
     pub ladder_why: Option<&'a str>,
@@ -219,7 +222,7 @@ fn confidence_hint(c: Confidence) -> &'static str {
 /// another machine (F11).
 fn job_why(p: &Panel) -> Option<String> {
     let Some(job) = p.job else {
-        return Some(text::NO_DOCUMENT.into());
+        return Some(p.no_job.into());
     };
     if job.pen {
         return Some(crate::ui::inspector::job::PEN_VALUES_WHY.into());
@@ -539,7 +542,7 @@ fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
         |ui| {
             blocks::buttons_line(ui, |ui| {
                 let use_why = match p.job {
-                    None => Some(text::NO_DOCUMENT.to_string()),
+                    None => Some(p.no_job.to_string()),
                     Some(j) if j.material == p.canonical => {
                         Some(text::USE_IN_JOB_ALREADY.to_string())
                     }

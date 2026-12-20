@@ -4347,3 +4347,37 @@ fn use_and_make_again_wait_for_a_job_of_the_document() {
     common::held::runner(&w.s).stop(id);
     common::held::runner(&w.s).stop(first);
 }
+
+/// In Jobs the open document is not shown: Use these settings is dimmed
+/// with the Jobs reason and changes nothing.
+#[test]
+fn use_these_settings_is_dimmed_in_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let two = two_steps(&s);
+    exec(
+        &s,
+        "steps.set",
+        serde_json::json!({ "id": 1, "material_id": VINYL }),
+    );
+    exec(
+        &s,
+        "steps.set",
+        serde_json::json!({ "id": two, "material_id": PAPER }),
+    );
+    let e = two_step_job(two, (PAPER, "Copy paper"));
+    let mut h = use_window(&dir, &s, vec![e]);
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Jobs;
+    h.run_plan();
+    pick_only(&mut h, "Two steps");
+    assert!(dimmed(&mut h, jn::USE));
+    assert!(detail_card(&mut h, jn::USE, jn::NOT_SHOWN));
+    assert_eq!(
+        jn::NOT_SHOWN,
+        "Use these settings works on the document in Layout or Prepare. Go to one of them first."
+    );
+    let undo = common::undo_len(&s);
+    detail_button(&mut h, jn::USE).click();
+    h.run_plan();
+    assert_eq!(common::undo_len(&s), undo, "the document did not change");
+}

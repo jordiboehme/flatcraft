@@ -3420,3 +3420,42 @@ fn the_steady_feed_switch_says_why_it_is_dimmed() {
         engine_materials::STEADY_NO_CAPABILITY
     ));
 }
+
+/// In Jobs a project may be open, but it is not shown: the job's actions
+/// are dimmed with the Jobs reason, not "Open a project first".
+#[test]
+fn job_actions_are_dimmed_in_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    save_setting(&s, "copy-paper", 10);
+    let mut h = tall(&dir, &s);
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    for name in [
+        text::USE_THIS,
+        text::LOWER,
+        text::USE_IN_JOB,
+        text::SAVE_SETTING,
+    ] {
+        assert!(disabled_button(&h, name), "{name}");
+    }
+    quick_cards(&mut h);
+    for name in [text::LOWER, text::USE_IN_JOB, text::SAVE_SETTING] {
+        assert!(
+            card_says(&mut h, Role::Button, name, text::NOT_SHOWN),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        text::NOT_SHOWN,
+        "These set the values of the job in Layout or Prepare. Go to one of them first."
+    );
+    assert_eq!(text::no_job_why(Workspace::Home), text::NO_DOCUMENT);
+    assert_eq!(
+        text::row_hint_away(Workspace::Jobs),
+        "Click to see its details on the right. To use it in a job, go to Layout or Prepare: then a double-click or Enter does it."
+    );
+}

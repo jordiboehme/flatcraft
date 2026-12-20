@@ -447,3 +447,22 @@ fn jobs_reads_the_rows_while_it_shows() {
     assert!(common::app(&h).ui.jobs.count() >= 1);
     assert!(h.query_by_label(jobs::panel::EMPTY).is_none());
 }
+
+/// The troubleshooter reads the document's job: from Jobs it opens in
+/// Prepare, where it shows.
+#[test]
+fn troubleshoot_from_jobs_opens_in_prepare() {
+    use flatcraft::ui::{Action, Workspace};
+    let dir = tempfile::tempdir().unwrap();
+    let s = common::session(&dir);
+    common::import_square(&s);
+    let mut h = common::harness(&dir, s, false);
+    common::app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    common::RunPlan::run_plan(&mut h);
+    let ctx = h.ctx.clone();
+    common::app_mut(&mut h).apply(&ctx, vec![Action::Troubleshoot]);
+    common::RunPlan::run_plan(&mut h);
+    let a = common::app(&h);
+    assert_eq!(a.ui.workspace, Workspace::Prepare);
+    assert!(a.ui.troubleshoot.open);
+}

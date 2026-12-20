@@ -99,6 +99,19 @@ pub const CLIP_TITLE: &str = "Out of reach";
 pub const ROW_HINT: &str =
     "Click to see its details on the right. Double-click or press Enter to use it in this job.";
 pub const ROW_HINT_HOME: &str = "Click to see its details on the right. Open a project first to use it in a job: then a double-click or Enter does it.";
+/// The card of a row in Jobs, where a project may be open but is not
+/// shown.
+pub const ROW_HINT_JOBS: &str = "Click to see its details on the right. To use it in a job, go to Layout or Prepare: then a double-click or Enter does it.";
+
+/// The card of a row while no document is shown: on Home there is none,
+/// in Jobs it is not shown.
+pub fn row_hint_away(w: crate::ui::Workspace) -> &'static str {
+    if w == crate::ui::Workspace::Home {
+        ROW_HINT_HOME
+    } else {
+        ROW_HINT_JOBS
+    }
+}
 
 /// The list when nothing matches.
 pub const NO_ROWS: &str = "Nothing matches. Try fewer letters, or pick Everything, All types and All to see the whole list.";
@@ -301,6 +314,20 @@ pub fn unlink_name(name: &str) -> String {
 /// Why the job's actions are dimmed (spec Review Focus 2 and F11).
 pub const NO_DOCUMENT: &str =
     "Open a project first: these set the values of the job you are working on.";
+/// Why the job's actions are dimmed in Jobs, which does not show the
+/// document.
+pub const NOT_SHOWN: &str =
+    "These set the values of the job in Layout or Prepare. Go to one of them first.";
+
+/// Why the job's actions are dimmed while no document is shown: on Home
+/// there is none, in Jobs it is not shown.
+pub fn no_job_why(w: crate::ui::Workspace) -> &'static str {
+    if w == crate::ui::Workspace::Home {
+        NO_DOCUMENT
+    } else {
+        NOT_SHOWN
+    }
+}
 pub fn other_material(name: &str) -> String {
     format!("The step you are working on cuts {name}. Use in this job first.")
 }

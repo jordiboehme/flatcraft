@@ -311,6 +311,9 @@ struct Frame {
     /// Why the machine never asks for Steady feed, which dims the
     /// switch of the material form.
     steady_why: Option<&'static str>,
+    /// The workspace the window opened over: without a job, it says why
+    /// (Home has no document, Jobs does not show it).
+    workspace: crate::ui::Workspace,
 }
 
 /// The person's machine a job on the active document's plotter cuts on
@@ -335,7 +338,12 @@ fn conv_of(s: &Session, profile_id: &str) -> Option<Conv> {
 }
 
 /// `doc_machine` is [`job_machine`].
-fn frame(s: &Session, st: &MaterialsWindowState, doc_machine: Option<MachineId>) -> Frame {
+fn frame(
+    s: &Session,
+    st: &MaterialsWindowState,
+    doc_machine: Option<MachineId>,
+    workspace: crate::ui::Workspace,
+) -> Frame {
     let developer = s.prefs.developer;
     let kind = |profile: &str| s.profiles.plotter(profile).ok().map(|p| machines::kind(&p));
     let machines_list: Vec<(MachineId, String)> = s
@@ -405,6 +413,7 @@ fn frame(s: &Session, st: &MaterialsWindowState, doc_machine: Option<MachineId>)
         driven: !forms::driven_machines(s).is_empty(),
         default_material: s.prefs.default_material.clone(),
         steady_why,
+        workspace,
         types: types.into_iter().map(|(_, name, id)| (id, name)).collect(),
         brands,
     }
@@ -974,7 +983,7 @@ fn row_ui(
     units: Units,
     conv: Option<&Conv>,
     selected: bool,
-    home: bool,
+    hint: &'static str,
     export: bool,
     t: &Tokens,
 ) -> egui::Response {
@@ -991,17 +1000,7 @@ fn row_ui(
     if let Some(fill) = fill {
         ui.painter().rect_filled(rect, t.radius, fill);
     }
-    card(
-        &r,
-        &name,
-        if home {
-            text::ROW_HINT_HOME
-        } else {
-            text::ROW_HINT
-        },
-        None,
-        false,
-    );
+    card(&r, &name, hint, None, false);
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(rect)
@@ -1227,6 +1226,7 @@ fn draw(
                                 is_default: f.default_material == detail.material.id,
                                 force_range: f.force_range,
                                 job,
+                                no_job: text::no_job_why(f.workspace),
                                 ladder_why,
                                 rooms,
                             };
@@ -1305,7 +1305,11 @@ fn draw(
                                         units,
                                         conv.as_ref(),
                                         on,
-                                        home,
+                                        if home {
+                                            text::row_hint_away(f.workspace)
+                                        } else {
+                                            text::ROW_HINT
+                                        },
                                         f.export,
                                         t,
                                     )
@@ -1375,7 +1379,12 @@ impl FlatCraftApp {
         let (f, job, ladder_why, pages) = {
             let s = lock(&self.session);
             let doc_machine = job_machine(&s, &mut self.ui.materials.cache.doc_machine);
-            let f = frame(&s, &self.ui.materials, doc_machine.clone());
+            let f = frame(
+                &s,
+                &self.ui.materials,
+                doc_machine.clone(),
+                self.ui.workspace,
+            );
             refresh(&s, &mut self.ui.materials, &f);
             refresh_detail(&s, &mut self.ui.materials, &f);
             refresh_graph(&s, &mut self.ui.materials, &f);

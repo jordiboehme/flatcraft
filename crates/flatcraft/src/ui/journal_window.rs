@@ -182,6 +182,22 @@ pub const USE: &str = "Use these settings";
 pub const USE_CARD: &str = "Puts this job's material and passes on the open document, step by step, and speed and force where FlatCraft sent them, as one change you can undo. Use it to cut the same thing again the same way.";
 /// Why Use these settings is dimmed on Home.
 pub const NO_DOC: &str = "Open a document first: the settings go onto the document that is open.";
+/// Why Use these settings is dimmed in Jobs, which does not show the
+/// document.
+pub const NOT_SHOWN: &str =
+    "Use these settings works on the document in Layout or Prepare. Go to one of them first.";
+
+/// Why Use these settings is dimmed in a workspace that does not show
+/// the document, or `None` where it shows.
+fn away_why(w: super::Workspace) -> Option<&'static str> {
+    if super::frame::row(w).document {
+        None
+    } else if w == super::Workspace::Home {
+        Some(NO_DOC)
+    } else {
+        Some(NOT_SHOWN)
+    }
+}
 /// The detail area with no job picked.
 pub const NONE_PICKED: &str = "Pick a job to see how it was made and to make it again.";
 /// The card of a "-" in the step table of an HPGL job.
@@ -1761,8 +1777,9 @@ struct Held {
 }
 
 /// The detail area: with one job picked, its file, how it was made, how
-/// it ended, its rating, its recipe and notes, and Use these settings. `home`: no document is
-/// open; `held`: a job of the document holds Use these settings or Make
+/// it ended, its rating, its recipe and notes, and Use these settings.
+/// `away`: why it is dimmed when no document is shown (Home, Jobs);
+/// `held`: a job of the document holds Use these settings or Make
 /// it again.
 #[expect(
     clippy::too_many_arguments,
@@ -1772,7 +1789,7 @@ fn detail_ui(
     ui: &mut Ui,
     t: &Tokens,
     st: &JournalWindow,
-    (home, held): (bool, Held),
+    (away, held): (Option<&'static str>, Held),
     tz: &jiff::tz::TimeZone,
     names: &Names,
     edits: &mut Edits,
@@ -1884,8 +1901,8 @@ fn detail_ui(
             ui.add_space(metrics::SPACE_16);
             let why = if removed {
                 Some(REMOVED_WHY)
-            } else if home {
-                Some(NO_DOC)
+            } else if let Some(why) = away {
+                Some(why)
             } else if let Some(why) = held.use_why {
                 Some(why)
             } else {
@@ -1907,13 +1924,13 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
     // Escape closes the window, unless a text field, a menu or a dialog
     // over it has it.
     let others = !super::journal_on_top(&app.ui);
-    let home = app.ui.workspace == super::Workspace::Home;
+    let away = away_why(app.ui.workspace);
     let names = material_names(app);
     // A job of the open document (Use these settings) or of the picked
     // recipe's open file (Make it again) waits or runs: the Cut panel's
     // reasons.
     let held = Held {
-        use_why: if home {
+        use_why: if away.is_some() {
             None
         } else {
             let doc = lock(&app.session).doc().id();
@@ -2091,7 +2108,7 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
                 |ui| {
                     ui.set_clip_rect(detail.intersect(ui.clip_rect()));
                     let mut edits = std::mem::take(&mut st.edits);
-                    detail_ui(ui, &t, st, (home, held), tz, &names, &mut edits, &mut out);
+                    detail_ui(ui, &t, st, (away, held), tz, &names, &mut edits, &mut out);
                     st.edits = edits;
                 },
             );
@@ -2171,7 +2188,7 @@ impl FlatCraftApp {
     /// (looked at once per pick) and why Use these settings is dimmed (worked out again when the pick or the
     /// open document changed).
     fn look_at_pick(&mut self) {
-        let home = self.ui.workspace == super::Workspace::Home;
+        let away = away_why(self.ui.workspace).is_some();
         let w = &mut self.ui.journal;
         let Some(id) = w.one_picked() else {
             w.there = None;
@@ -2199,7 +2216,7 @@ impl FlatCraftApp {
             let there = e.path.as_ref().is_some_and(|p| (w.file_check)(p));
             w.there = Some((id.clone(), there));
         }
-        if home || w.is_removed(&id) {
+        if away || w.is_removed(&id) {
             return;
         }
         let s = lock(&self.session);
@@ -2243,7 +2260,7 @@ impl FlatCraftApp {
     /// document, as one `steps.apply` (one undo step), then a notice that
     /// names what was left out.
     fn use_settings(&mut self, id: &str) {
-        if self.ui.workspace == super::Workspace::Home || self.ui.journal.is_removed(id) {
+        if away_why(self.ui.workspace).is_some() || self.ui.journal.is_removed(id) {
             return;
         }
         let Some(e) = self.ui.journal.loaded(id).cloned() else {
