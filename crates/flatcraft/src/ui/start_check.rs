@@ -544,14 +544,26 @@ pub fn show(
         // the window: they scroll, the title and the buttons stay.
         .scrolls()
         .blocked_line(super::save_offer::NO_FOLDER_KNIFE, NO_FOLDER_LINE);
-    if let Some(failed) = failure_line(&c) {
-        dialog = dialog.body(failed);
-    }
-    dialog = dialog.body(lead(&c));
     if stops(&c) {
         dialog = dialog.secondary(STOP_JOB, false).secondary_hint(STOP_HINT);
     }
     let texture = open.texture(ctx);
+    dialog.show_with(ctx, t, |ui| body(ui, open, t, texture, quiet.is_some()))
+}
+
+/// Everything between the title and the footer; returns the reason Start waits, if any.
+pub(crate) fn body(
+    ui: &mut Ui,
+    open: &mut StartCheck,
+    t: &Tokens,
+    texture: Option<egui::TextureHandle>,
+    quiet: bool,
+) -> Option<String> {
+    let c = open.check.clone();
+    // The lines under the title, dimmed: what failed, then what to check.
+    for text in failure_line(&c).into_iter().chain([lead(&c)]) {
+        ui.add(egui::Label::new(RichText::new(text).color(t.text_dim)).wrap());
+    }
     let ticked = &mut open.ticked;
     let offer = &mut open.offer;
     let changed = open.changed;
@@ -559,163 +571,160 @@ pub fn show(
     let recalls = &open.recall;
     let use_why = open.use_why;
     let mut use_clicked = false;
-    let answer = dialog.show_with(ctx, t, |ui| {
-        // The room before the next block: SPACE_8, SPACE_12 after the line.
-        let mut gap = metrics::SPACE_8;
-        // What happens to the design first: above everything else, apart
-        // from the check below by a hairline.
-        let parted = if let Some(offer) = offer.as_mut() {
-            ui.add_space(metrics::SPACE_8);
-            super::save_offer::area(ui, t, offer, Where::Knife);
-            true
-        } else if changed {
-            ui.add_space(metrics::SPACE_8);
-            changed_note(ui, t);
-            true
+    // The room before the next block: SPACE_8, SPACE_12 after the line.
+    let mut gap = metrics::SPACE_8;
+    // What happens to the design first: above everything else, apart
+    // from the check below by a hairline.
+    let parted = if let Some(offer) = offer.as_mut() {
+        ui.add_space(metrics::SPACE_8);
+        super::save_offer::area(ui, t, offer, Where::Knife);
+        true
+    } else if changed {
+        ui.add_space(metrics::SPACE_8);
+        changed_note(ui, t);
+        true
+    } else {
+        false
+    };
+    if parted {
+        ui.add_space(metrics::SPACE_12);
+        let y = ui.cursor().top();
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            y,
+            egui::Stroke::new(metrics::HAIRLINE, t.border),
+        );
+        gap = metrics::SPACE_12;
+    }
+    let mut space = |ui: &mut Ui| ui.add_space(std::mem::replace(&mut gap, metrics::SPACE_8));
+    if !c.hand_actions.is_empty() {
+        space(ui);
+        tone_card(
+            ui,
+            t,
+            None,
+            Some((DO_THIS_NOW, DO_THIS_NOW_CARD)),
+            &numbered(&c.hand_actions),
+            &[],
+            None,
+            Tone::Warn,
+            &[],
+        );
+    }
+    // What differs from the last good cut: only a hint.
+    if !recalls.is_empty() {
+        space(ui);
+        // An HPGL cutter takes no force or speed from FlatCraft
+        // (ruling X2).
+        let card = if recalls
+            .iter()
+            .any(flatcraft_engine::recall::StepRecall::hpgl)
+        {
+            super::recall::USE_CHECK_CARD_HPGL
         } else {
-            false
+            super::recall::USE_CHECK_CARD
         };
-        if parted {
-            ui.add_space(metrics::SPACE_12);
-            let y = ui.cursor().top();
-            ui.painter().hline(
-                ui.max_rect().x_range(),
-                y,
-                egui::Stroke::new(metrics::HAIRLINE, t.border),
-            );
-            gap = metrics::SPACE_12;
-        }
-        let mut space = |ui: &mut Ui| ui.add_space(std::mem::replace(&mut gap, metrics::SPACE_8));
-        if !c.hand_actions.is_empty() {
-            space(ui);
-            tone_card(
+        use_clicked = super::recall::show(ui, t, recalls, card, use_why);
+    }
+    if !c.machine_changes.is_empty() {
+        space(ui);
+        ui.label(RichText::new(MACHINE_CHANGES_HEADING).color(t.text_dim));
+        ui.add(
+            egui::Label::new(RichText::new(Change::line(&c.machine_changes)).color(t.text)).wrap(),
+        );
+    }
+    for line in &c.info {
+        space(ui);
+        ui.add(egui::Label::new(RichText::new(line).color(t.text_dim)).wrap());
+    }
+    space(ui);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
+        {
+            let connected = plug_line(&c);
+            let [machine, mat, material, tool] = ticked;
+            line(
                 ui,
                 t,
-                None,
-                Some((DO_THIS_NOW, DO_THIS_NOW_CARD)),
-                &numbered(&c.hand_actions),
-                &[],
-                None,
-                Tone::Warn,
-                &[],
+                machine,
+                "Machine",
+                &c.machine,
+                Some(&connected),
+                |ui| {
+                    // A model nobody has cut with in FlatCraft yet.
+                    if c.untested {
+                        use super::devices::{UNTESTED, untested_card};
+                        let r = ui.add(
+                            egui::Label::new(
+                                RichText::new(UNTESTED)
+                                    .font(metrics::caption())
+                                    .color(t.warn_text),
+                            )
+                            .sense(egui::Sense::hover()),
+                        );
+                        card(&r, UNTESTED, untested_card(c.send_only), None, false);
+                    }
+                },
             );
-        }
-        // What differs from the last good cut: only a hint.
-        if !recalls.is_empty() {
-            space(ui);
-            // An HPGL cutter takes no force or speed from FlatCraft
-            // (ruling X2).
-            let card = if recalls
-                .iter()
-                .any(flatcraft_engine::recall::StepRecall::hpgl)
-            {
-                super::recall::USE_CHECK_CARD_HPGL
-            } else {
-                super::recall::USE_CHECK_CARD
+            let stays = c.mat_stays_loaded.then_some(MAT_STAYS);
+            line(ui, t, mat, "Mat", &c.mat, stays, |ui| {
+                if let Some(tex) = &texture {
+                    let image =
+                        egui::Image::from_texture(egui::load::SizedTexture::from_handle(tex))
+                            .max_size(egui::Vec2::splat(DRAWING))
+                            .alt_text(DRAWING_NAME);
+                    ui.add(image);
+                }
+            });
+            // The values and where they come from ("speed 5, force 10,
+            // 1 pass, blade 1 (your setting)"); an export machine
+            // shows none: the other app sets them.
+            let values = c
+                .values
+                .strip_prefix(&format!("{}: ", c.material))
+                .map(str::to_string);
+            // A mirrored cut says so, for material cut from the back.
+            let numbers = match (values, flatcraft_engine::mirror::line(c.mirror)) {
+                (Some(v), Some(how)) => Some(format!("{v}. {how}")),
+                (v, how) => v.or_else(|| how.map(str::to_string)),
             };
-            use_clicked = super::recall::show(ui, t, recalls, card, use_why);
-        }
-        if !c.machine_changes.is_empty() {
-            space(ui);
-            ui.label(RichText::new(MACHINE_CHANGES_HEADING).color(t.text_dim));
-            ui.add(
-                egui::Label::new(RichText::new(Change::line(&c.machine_changes)).color(t.text))
-                    .wrap(),
+            line(
+                ui,
+                t,
+                material,
+                "Material",
+                &c.material,
+                numbers.as_deref(),
+                |_| {},
             );
-        }
-        for line in &c.info {
-            space(ui);
-            ui.add(egui::Label::new(RichText::new(line).color(t.text_dim)).wrap());
-        }
-        space(ui);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
-            {
-                let connected = plug_line(&c);
-                let [machine, mat, material, tool] = ticked;
-                line(
-                    ui,
-                    t,
-                    machine,
-                    "Machine",
-                    &c.machine,
-                    Some(&connected),
-                    |ui| {
-                        // A model nobody has cut with in FlatCraft yet.
-                        if c.untested {
-                            use super::devices::{UNTESTED, untested_card};
-                            let r = ui.add(
-                                egui::Label::new(
-                                    RichText::new(UNTESTED)
-                                        .font(metrics::caption())
-                                        .color(t.warn_text),
-                                )
-                                .sense(egui::Sense::hover()),
-                            );
-                            card(&r, UNTESTED, untested_card(c.send_only), None, false);
-                        }
-                    },
-                );
-                let stays = c.mat_stays_loaded.then_some(MAT_STAYS);
-                line(ui, t, mat, "Mat", &c.mat, stays, |ui| {
-                    if let Some(tex) = &texture {
-                        let image =
-                            egui::Image::from_texture(egui::load::SizedTexture::from_handle(tex))
-                                .max_size(egui::Vec2::splat(DRAWING))
-                                .alt_text(DRAWING_NAME);
-                        ui.add(image);
-                    }
-                });
-                // The values and where they come from ("speed 5, force 10,
-                // 1 pass, blade 1 (your setting)"); an export machine
-                // shows none: the other app sets them.
-                let values = c
-                    .values
-                    .strip_prefix(&format!("{}: ", c.material))
-                    .map(str::to_string);
-                // A mirrored cut says so, for material cut from the back.
-                let numbers = match (values, flatcraft_engine::mirror::line(c.mirror)) {
-                    (Some(v), Some(how)) => Some(format!("{v}. {how}")),
-                    (v, how) => v.or_else(|| how.map(str::to_string)),
-                };
-                line(
-                    ui,
-                    t,
-                    material,
-                    "Material",
-                    &c.material,
-                    numbers.as_deref(),
-                    |_| {},
-                );
-                match &c.tool {
-                    ToolLine::Pen => line(ui, t, tool, "Pen", PEN_LINE, None, |_| {}),
-                    ToolLine::Blade { setting } => {
-                        let value = match setting {
-                            Some(n) => format!("Set to {n}"),
-                            None => BLADE_ANY.to_string(),
-                        };
-                        line(ui, t, tool, "Blade", &value, Some(BLADE_SUB), |_| {});
-                    }
+            match &c.tool {
+                ToolLine::Pen => line(ui, t, tool, "Pen", PEN_LINE, None, |_| {}),
+                ToolLine::Blade { setting } => {
+                    let value = match setting {
+                        Some(n) => format!("Set to {n}"),
+                        None => BLADE_ANY.to_string(),
+                    };
+                    line(ui, t, tool, "Blade", &value, Some(BLADE_SUB), |_| {});
                 }
             }
-        });
-        ui.add_space(metrics::SPACE_8);
-        ui.add(
-            egui::Label::new(
-                RichText::new(FOOTER)
-                    .color(t.text_dim)
-                    .font(metrics::secondary()),
-            )
-            .wrap(),
-        );
-        // After the area drew: a tick or a name typed in this frame counts.
-        let hold = save_hold(offer.as_ref(), job_saving, saver_busy);
-        c.blocked.clone().or(hold.map(str::to_string))
+        }
     });
+    ui.add_space(metrics::SPACE_8);
+    ui.add(
+        egui::Label::new(
+            RichText::new(FOOTER)
+                .color(t.text_dim)
+                .font(metrics::secondary()),
+        )
+        .wrap(),
+    );
+    // After the area drew: a tick or a name typed in this frame counts.
+    let hold = save_hold(offer.as_ref(), job_saving, saver_busy);
+    let blocked = c.blocked.clone().or(hold.map(str::to_string));
     // Too soon after it opened by itself: the click was meant for
     // something else, as for the start button.
-    open.use_clicked = use_clicked && quiet.is_none() && use_why.is_none();
-    answer
+    open.use_clicked = use_clicked && !quiet && use_why.is_none();
+    blocked
 }
 
 /// The start check `c` of job `id`, with the job's drawing, what it

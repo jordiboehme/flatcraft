@@ -515,48 +515,37 @@ impl Dialog {
                                 // Right to left: the primary action is last.
                                 let primary = self.primary.as_ref();
                                 if let Some(label) = primary {
-                                    let mut b =
-                                        egui::Button::new(RichText::new(label).color(ink).strong())
-                                            .fill(fill);
-                                    let keyboard = self.safe_default && self.keyboard_primary;
-                                    if self.safe_default && !keyboard {
-                                        // Never focusable: Tab never
-                                        // reaches it, so Enter or Space
-                                        // cannot run it. It takes a click.
-                                        b = b.sense(egui::Sense::CLICK);
-                                    }
-                                    let r = ui.add_enabled(primary_blocked.is_none(), b);
-                                    // A key press on it counts only when
-                                    // it is a fresh press (no auto-repeat
-                                    // of a held key), the dialog is armed,
-                                    // the button had the focus before this
-                                    // frame, no key moved the focus now
-                                    // (Tab, Shift+Tab, the arrows) and the
-                                    // question is the one it had focus in.
-                                    let ignored = keyboard && {
-                                        let keys = key_presses(ctx);
-                                        let had = ctx.memory(|m| m.had_focus_last_frame(r.id));
-                                        keys.enter_or_space
-                                            && !(keys.fresh
-                                                && armed
-                                                && had
-                                                && !keys.moved
-                                                && !new_question)
+                                    let started = if self.safe_default {
+                                        let g = StartGuard {
+                                            keyboard: self.keyboard_primary,
+                                            armed,
+                                            quiet: self.quiet,
+                                            new_question,
+                                        };
+                                        start_button(
+                                            ui,
+                                            label,
+                                            &self.primary_hint,
+                                            primary_blocked.as_deref(),
+                                            g,
+                                            t,
+                                        )
+                                    } else {
+                                        let b = egui::Button::new(
+                                            RichText::new(label).color(ink).strong(),
+                                        )
+                                        .fill(fill);
+                                        let r = ui.add_enabled(primary_blocked.is_none(), b);
+                                        card(
+                                            &r,
+                                            label,
+                                            &self.primary_hint,
+                                            primary_blocked.as_deref(),
+                                            false,
+                                        );
+                                        r.clicked()
                                     };
-                                    if keyboard && (self.quiet || new_question) {
-                                        // Not reached during the quiet
-                                        // moment, nor kept from the
-                                        // question before.
-                                        ctx.memory_mut(|m| m.surrender_focus(r.id));
-                                    }
-                                    card(
-                                        &r,
-                                        label,
-                                        &self.primary_hint,
-                                        primary_blocked.as_deref(),
-                                        false,
-                                    );
-                                    if r.clicked() && !ignored {
+                                    if started {
                                         out = Some(Answer::Primary);
                                     }
                                 }
@@ -666,6 +655,59 @@ impl Dialog {
         }
         None
     }
+}
+
+/// What keeps a key press from starting by accident (see [`start_button`]).
+pub(crate) struct StartGuard {
+    /// The person asked for it: Tab reaches the button and Enter or Space
+    /// presses it (see [`Dialog::keyboard_primary`]).
+    pub keyboard: bool,
+    /// Every key that was down when the question appeared is up again.
+    pub armed: bool,
+    /// The question opened by itself a moment ago: the button lets go of
+    /// the focus.
+    pub quiet: bool,
+    /// Another question than in the frame before: a focus the button had
+    /// belongs to the old one.
+    pub new_question: bool,
+}
+
+/// The filled start button: a click starts; with `keyboard`, a focused button takes Enter or Space
+/// only as a fresh press, focused last frame, with no focus move this frame, past `quiet`, same question.
+pub(crate) fn start_button(
+    ui: &mut Ui,
+    label: &str,
+    hint: &str,
+    blocked: Option<&str>,
+    g: StartGuard,
+    t: &Tokens,
+) -> bool {
+    let ctx = ui.ctx().clone();
+    // The accent fill with a text that keeps its contrast in both themes.
+    let (fill, ink) = t.prepare_button();
+    let mut b = egui::Button::new(RichText::new(label).color(ink).strong()).fill(fill);
+    if !g.keyboard {
+        // Never focusable: Tab never reaches it, so Enter or Space cannot
+        // run it. It takes a click.
+        b = b.sense(egui::Sense::CLICK);
+    }
+    let r = ui.add_enabled(blocked.is_none(), b);
+    // A key press on it counts only when it is a fresh press (no
+    // auto-repeat of a held key), the question is armed, the button had
+    // the focus before this frame, no key moved the focus now (Tab,
+    // Shift+Tab, the arrows) and the question is the one it had focus in.
+    let ignored = g.keyboard && {
+        let keys = key_presses(&ctx);
+        let had = ctx.memory(|m| m.had_focus_last_frame(r.id));
+        keys.enter_or_space && !(keys.fresh && g.armed && had && !keys.moved && !g.new_question)
+    };
+    if g.keyboard && (g.quiet || g.new_question) {
+        // Not reached during the quiet moment, nor kept from the question
+        // before.
+        ctx.memory_mut(|m| m.surrender_focus(r.id));
+    }
+    card(&r, label, hint, blocked, false);
+    r.clicked() && !ignored
 }
 
 /// The key presses of this frame that matter to a focused primary button.
