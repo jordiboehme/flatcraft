@@ -1185,7 +1185,6 @@ impl FlatCraftApp {
             workspace: self.ui.workspace,
             snap,
             prepare: &self.ui.prepare,
-            show_debug: self.ui.show_debug,
             can_undo,
             can_redo,
             text_focused: text_keys(ctx),
@@ -1294,13 +1293,7 @@ impl FlatCraftApp {
                 };
                 let snap = prepare::snapshot(self, ctx);
                 let mut actions = Vec::new();
-                clipboard::run_key(
-                    key,
-                    &snap,
-                    &mut self.ui.prepare,
-                    &mut self.ui.show_debug,
-                    &mut actions,
-                );
+                clipboard::run_key(key, &snap, &mut self.ui.prepare, &mut actions);
                 self.apply(ctx, actions);
             }
             Cmd::SelectAll
@@ -1341,12 +1334,7 @@ impl FlatCraftApp {
                     }
                     Cmd::Tool(id) => {
                         if let Some(t) = tools::by_id(id) {
-                            t.run(
-                                &snap,
-                                &mut self.ui.prepare,
-                                &mut self.ui.show_debug,
-                                &mut actions,
-                            );
+                            t.run(&snap, &mut self.ui.prepare, &mut actions);
                         }
                     }
                     other => {
@@ -5476,13 +5464,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             clipboard::Route::Text(cmd) => ctx.send_viewport_cmd(cmd),
             clipboard::Route::Objects(key) => {
                 if let Some(snap) = &snap {
-                    clipboard::run_key(
-                        key,
-                        snap,
-                        &mut app.ui.prepare,
-                        &mut app.ui.show_debug,
-                        &mut actions,
-                    );
+                    clipboard::run_key(key, snap, &mut app.ui.prepare, &mut actions);
                 }
             }
             clipboard::Route::Notice(text) => actions.push(Action::Notice(text)),

@@ -92,7 +92,6 @@ pub fn show(
     snap: &Snapshot,
     dot: Dot,
     t: &Tokens,
-    show_debug: &mut bool,
     actions: &mut Vec<Action>,
 ) {
     let open = job_over_selection(st, snap);
@@ -147,7 +146,7 @@ pub fn show(
         job::go_to_prepare(ui, w, t, actions);
         ui.add_space(metrics::SPACE_8);
         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-            scroll(ui, st, snap, t, show_debug, actions, objects, pad);
+            scroll(ui, st, snap, t, actions, objects, pad);
         });
     });
 }
@@ -160,7 +159,6 @@ fn scroll(
     st: &mut PrepareState,
     snap: &Snapshot,
     t: &Tokens,
-    show_debug: &mut bool,
     actions: &mut Vec<Action>,
     objects: bool,
     pad: f32,
@@ -186,7 +184,7 @@ fn scroll(
             ui.set_max_width((ui.available_width() - pad).max(0.0));
             blocks::panel_spacing(ui);
             if objects {
-                object::panel(ui, st, snap, t, show_debug, actions);
+                object::panel(ui, st, snap, t, actions);
             } else {
                 let (line, card) = job_subtitle(st, snap);
                 blocks::heading(ui, "Job", line, card);

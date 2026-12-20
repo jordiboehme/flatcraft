@@ -2298,7 +2298,6 @@ fn menu_bar(h: &mut AppHarness) -> MenuModel {
         workspace: a.ui.workspace,
         snap: Some(&snap),
         prepare: &a.ui.prepare,
-        show_debug: a.ui.show_debug,
         can_undo: true,
         can_redo: false,
         text_focused: false,

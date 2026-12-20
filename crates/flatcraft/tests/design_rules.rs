@@ -1398,9 +1398,20 @@ fn no_text_names_the_old_workspaces() {
     let mut files = Vec::new();
     ui_sources(&root.join("crates/flatcraft/src"), &mut files);
     ui_sources(&root.join("crates/flatcraft-engine/src"), &mut files);
+    ui_sources(&root.join("crates/flatcraft-core/src"), &mut files);
+    ui_sources(&root.join("crates/flatcraft-mcp/src"), &mut files);
     files.push(root.join("docs/design/ui-rules.md"));
-    // The scan reaches both crates and the rules.
-    for known in ["flatcraft/src/ui/mod.rs", "flatcraft-engine/src/lib.rs"] {
+    files.push(root.join("DESIGN.md"));
+    files.push(root.join("assets/icons/README.md"));
+    // The scan reaches every crate named here and the docs.
+    for known in [
+        "flatcraft/src/ui/mod.rs",
+        "flatcraft-engine/src/lib.rs",
+        "flatcraft-core/src/document.rs",
+        "flatcraft-mcp/src/lib.rs",
+        "DESIGN.md",
+        "assets/icons/README.md",
+    ] {
         assert!(
             files.iter().any(|f| f.ends_with(known)),
             "{known} was not scanned"

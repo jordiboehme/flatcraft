@@ -267,7 +267,6 @@ mod tests {
             workspace: crate::ui::Workspace::Home,
             snap: None,
             prepare: &prepare,
-            show_debug: false,
             can_undo: true,
             can_redo: true,
             text_focused: true,

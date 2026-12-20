@@ -231,15 +231,7 @@ fn settings_content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let t = cx.app.tokens;
     let app = &mut *cx.app;
     let dot = rails::job_dot(snap, Some(&app.ui.cut));
-    super::inspector::show(
-        ui,
-        &mut app.ui.prepare,
-        snap,
-        dot,
-        &t,
-        &mut app.ui.show_debug,
-        cx.actions,
-    );
+    super::inspector::show(ui, &mut app.ui.prepare, snap, dot, &t, cx.actions);
 }
 
 fn cut_content(ui: &mut Ui, cx: &mut FrameCx<'_>) {

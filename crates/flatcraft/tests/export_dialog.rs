@@ -251,7 +251,6 @@ fn model(h: &mut AppHarness, workspace: Workspace) -> MenuModel {
         workspace,
         snap: (workspace != Workspace::Home).then_some(&snap),
         prepare: &a.ui.prepare,
-        show_debug: false,
         can_undo: false,
         can_redo: false,
         text_focused: false,

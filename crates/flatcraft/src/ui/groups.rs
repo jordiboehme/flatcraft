@@ -45,7 +45,6 @@ const UNPIN_CARD: &str = "Takes this action's button off the ribbon. It stays in
 pub struct Cx<'a> {
     pub st: &'a mut PrepareState,
     pub snap: &'a Snapshot,
-    pub show_debug: &'a mut bool,
     pub actions: &'a mut Vec<Action>,
 }
 
@@ -595,14 +594,14 @@ fn pinned_buttons(ui: &mut Ui, mode: Mode, pins: &[&'static Tool], cx: &mut Cx) 
             continue;
         }
         let on = t.blocked(cx.snap).is_none();
-        let sel = t.selected(cx.st, *cx.show_debug);
+        let sel = t.selected(cx.st);
         let name = t.button_name();
         let label = t.ribbon_label();
         let show_label = mode == Mode::Full && !label.is_empty();
         let r = big_button(ui, t.icon, label, &name, show_label, on, sel);
         tool_card(&r, t, cx.snap, false);
         if r.clicked() {
-            t.run(cx.snap, cx.st, cx.show_debug, cx.actions);
+            t.run(cx.snap, cx.st, cx.actions);
         }
     }
     let small: Vec<&Tool> = pins
@@ -629,7 +628,7 @@ fn pinned_buttons(ui: &mut Ui, mode: Mode, pins: &[&'static Tool], cx: &mut Cx) 
                     let r = small_button(ui, t.icon, &t.button_name(), on);
                     tool_card(&r, t, cx.snap, false);
                     if r.clicked() {
-                        t.run(cx.snap, cx.st, cx.show_debug, cx.actions);
+                        t.run(cx.snap, cx.st, cx.actions);
                     }
                 }
             });
@@ -679,14 +678,14 @@ fn split_button(ui: &mut Ui, mode: Mode, cx: &mut Cx, main: Act, more: Act) {
     ui.spacing_mut().item_spacing.x = gap;
     tool_card(&r, main, cx.snap, false);
     if r.clicked() {
-        main.run(cx.snap, cx.st, cx.show_debug, cx.actions);
+        main.run(cx.snap, cx.st, cx.actions);
     }
     let on = more.blocked(cx.snap).is_none();
     let r = chevron_part(ui, &more.button_name(), on);
     split_line(ui, &r);
     tool_card(&r, more, cx.snap, false);
     if r.clicked() {
-        more.run(cx.snap, cx.st, cx.show_debug, cx.actions);
+        more.run(cx.snap, cx.st, cx.actions);
     }
 }
 
@@ -728,7 +727,7 @@ fn split_menu_button(ui: &mut Ui, cx: &mut Cx) {
     ui.spacing_mut().item_spacing.x = gap;
     tool_card(&r, main, cx.snap, false);
     if r.clicked() {
-        main.run(cx.snap, cx.st, cx.show_debug, cx.actions);
+        main.run(cx.snap, cx.st, cx.actions);
     }
     let r = chevron_part(ui, main.title, more.blocked(cx.snap).is_none());
     split_line(ui, &r);
@@ -745,7 +744,7 @@ fn split_menu_button(ui: &mut Ui, cx: &mut Cx) {
                 set_name(ui, &r, &t.row_name());
                 tool_card(&r, t, cx.snap, true);
                 if r.clicked() {
-                    t.run(cx.snap, cx.st, cx.show_debug, cx.actions);
+                    t.run(cx.snap, cx.st, cx.actions);
                     ui.close();
                 }
             }
@@ -976,14 +975,14 @@ fn row(ui: &mut Ui, t: &'static Tool, cx: &mut Cx) {
             Some(key) => b.shortcut_text(help::hint(key)),
             None => b.right_text(""),
         };
-        if let Some(on) = t.selected(cx.st, *cx.show_debug) {
+        if let Some(on) = t.selected(cx.st) {
             b = b.selected(on);
         }
         let r = ui.add_enabled(t.blocked(cx.snap).is_none(), b);
         set_name(ui, &r, &t.row_name());
         tool_card(&r, t, cx.snap, true);
         if r.clicked() {
-            t.run(cx.snap, cx.st, cx.show_debug, cx.actions);
+            t.run(cx.snap, cx.st, cx.actions);
             ui.close();
         }
         has_focus = r.has_focus();

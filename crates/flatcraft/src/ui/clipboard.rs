@@ -22,7 +22,7 @@ use super::tools::{self, Act};
 /// Why Cut and Copy are dimmed with nothing selected.
 pub const SELECT_OBJECTS: &str = tools::SELECT_FIRST;
 /// Why a Paste key does nothing outside Layout.
-pub const ONLY_IN_PREPARE: &str = "Switch to Layout to work with objects.";
+pub const ONLY_IN_LAYOUT: &str = "Switch to Layout to work with objects.";
 /// Why Cut, Copy and the Pastes wait inside an object.
 pub const INSIDE: &str = "Cut, copy and paste work on whole objects. Leave the object (Esc) first.";
 /// Why the Paste here row is always dimmed: it needs the point of a
@@ -324,7 +324,7 @@ pub fn route(
         ClipKey::Cut | ClipKey::Copy => Route::Text(key.text_command()),
         ClipKey::Paste | ClipKey::PasteInPlace if modal => Route::Nothing,
         ClipKey::Paste | ClipKey::PasteInPlace => {
-            Route::Notice(why.flatten().unwrap_or(ONLY_IN_PREPARE))
+            Route::Notice(why.flatten().unwrap_or(ONLY_IN_LAYOUT))
         }
     }
 }
@@ -332,13 +332,7 @@ pub fn route(
 /// Runs the clipboard key `key` on the objects: its ribbon row. A Paste
 /// reads the clipboard also while its row is dimmed with
 /// [`NOTHING_ANYWHERE`] (see [`route`]).
-pub fn run_key(
-    key: ClipKey,
-    snap: &Snapshot,
-    st: &mut PrepareState,
-    show_debug: &mut bool,
-    actions: &mut Vec<Action>,
-) {
+pub fn run_key(key: ClipKey, snap: &Snapshot, st: &mut PrepareState, actions: &mut Vec<Action>) {
     match key {
         ClipKey::Paste | ClipKey::PasteInPlace => {
             // A late key or menu click on a row that cannot run does
@@ -348,6 +342,6 @@ pub fn run_key(
                 actions.push(paste_action(snap, st, key == ClipKey::PasteInPlace, None));
             }
         }
-        ClipKey::Cut | ClipKey::Copy => tools::by_act(key.act()).run(snap, st, show_debug, actions),
+        ClipKey::Cut | ClipKey::Copy => tools::by_act(key.act()).run(snap, st, actions),
     }
 }

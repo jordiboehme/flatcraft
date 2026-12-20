@@ -346,9 +346,9 @@ fn the_ribbon_toggles_act_on_the_same_state() {
             .iter()
             .find(|t| t.id == id)
             .unwrap();
-        let (mut dbg, mut actions) = (false, Vec::new());
-        tool.run(&sn, &mut app_mut(h).ui.prepare, &mut dbg, &mut actions);
-        let checked = tool.selected(&app(h).ui.prepare, false);
+        let mut actions = Vec::new();
+        tool.run(&sn, &mut app_mut(h).ui.prepare, &mut actions);
+        let checked = tool.selected(&app(h).ui.prepare);
         h.run_plan();
         checked
     };
@@ -364,7 +364,7 @@ fn the_ribbon_toggles_act_on_the_same_state() {
         .iter()
         .find(|t| t.id == "panel.objects")
         .unwrap();
-    assert_eq!(tool.selected(&app(&h).ui.prepare, false), Some(true));
+    assert_eq!(tool.selected(&app(&h).ui.prepare), Some(true));
     // Narrow window: the toggle shows what is on screen, and a press opens.
     resize(&mut h, 900.0);
     app_mut(&mut h)
@@ -583,7 +583,7 @@ fn the_ribbon_toggle_knows_about_an_open_tool_card_in_the_same_frame() {
         .iter()
         .find(|t| t.id == "panel.settings")
         .unwrap();
-    assert_eq!(tool.selected(&app(&h).ui.prepare, false), Some(false));
+    assert_eq!(tool.selected(&app(&h).ui.prepare), Some(false));
     let sn = snap(&mut h);
     flatcraft::ui::arrange::open(
         &mut app_mut(&mut h).ui.prepare,
@@ -593,7 +593,7 @@ fn the_ribbon_toggle_knows_about_an_open_tool_card_in_the_same_frame() {
     h.step();
     // The frame has set card_open before the ribbon asked.
     assert!(app(&h).ui.prepare.panels.card_open);
-    assert_eq!(tool.selected(&app(&h).ui.prepare, false), Some(true));
+    assert_eq!(tool.selected(&app(&h).ui.prepare), Some(true));
 }
 
 const THIN_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="100" y="20" width="50" height="0.0001"/></svg>"#;

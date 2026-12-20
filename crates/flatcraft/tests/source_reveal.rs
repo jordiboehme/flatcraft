@@ -93,7 +93,6 @@ fn model(r: &mut Rig) -> MenuModel {
         workspace: Workspace::Layout,
         snap: Some(&snap),
         prepare: &a.ui.prepare,
-        show_debug: false,
         can_undo: true,
         can_redo: false,
         text_focused: false,

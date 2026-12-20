@@ -24,7 +24,7 @@ except the two files below.
 | Delete | trash |
 | Scale | scaling |
 | Rotate | rotate-cw |
-| Mirror, Mirror (Cut bar group) | square-axis-dashed-vertical (formerly flip-horizontal) |
+| Mirror, Mirror (Prepare bar group) | square-axis-dashed-vertical (formerly flip-horizontal) |
 | Align, Align middle | align-center-horizontal |
 | Arrange | layout-grid |
 | Undo | undo-2 |
@@ -102,7 +102,7 @@ except the two files below.
 | Select tool | mouse-pointer-2 |
 | Lasso tool | lasso |
 | Export | share |
-| Weed box, Weeding (Cut bar) | square-bottom-dashed-scissors |
+| Weed box, Weeding (Prepare bar) | square-bottom-dashed-scissors |
 | Simulate (Cut stage) | play |
 | Send (Cut stage) | send |
 | Bring to front | bring-to-front |
@@ -125,9 +125,9 @@ except the two files below.
 | Convert to paths | type-outline |
 | Bridge, Bridge layers row | bridge |
 | Auto bridges... | waypoints |
-| Mirror Off (Cut bar) | ban |
-| Mirror the whole layout (Cut bar) | arrows-from-axis-dashed-vertical |
-| Mirror each group in place (Cut bar) | carets-from-axis-dashed-vertical |
+| Mirror Off (Prepare bar) | ban |
+| Mirror the whole layout (Prepare bar) | arrows-from-axis-dashed-vertical |
+| Mirror each group in place (Prepare bar) | carets-from-axis-dashed-vertical |
 | Shapes (its row in the Create list) | shapes |
 | Line | slash |
 | Rectangle | square |

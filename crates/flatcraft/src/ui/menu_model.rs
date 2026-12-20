@@ -389,7 +389,6 @@ pub struct MenuInput<'a> {
     /// The document as Layout draws it; `None` on Home.
     pub snap: Option<&'a Snapshot>,
     pub prepare: &'a PrepareState,
-    pub show_debug: bool,
     pub can_undo: bool,
     pub can_redo: bool,
     /// A text field has the keyboard: the Edit items work on its text.
@@ -625,7 +624,7 @@ fn tool_item(id: &'static str, inp: &MenuInput) -> Entry {
     let enabled =
         inp.prepare_open() && !field_has_keys && inp.snap.is_some_and(|s| t.blocked(s).is_none());
     Entry::Item(Leaf {
-        checked: t.selected(inp.prepare, inp.show_debug).filter(|_| {
+        checked: t.selected(inp.prepare).filter(|_| {
             matches!(
                 t.act,
                 Act::Grid | Act::Rulers | Act::KeptWaste | Act::ObjectsPanel | Act::SettingsPanel

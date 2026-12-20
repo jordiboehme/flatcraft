@@ -311,7 +311,7 @@ pub const ROWS: [Row; 32] = [
         Card::Text(
             "The list of objects on the left of Layout. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
-        "left sidebar rail fold",
+        "left sidebar rail fold layout",
     ),
     pref(
         "panel_settings",
@@ -321,7 +321,7 @@ pub const ROWS: [Row; 32] = [
         Card::Text(
             "The cut options and the job on the right of Layout. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
-        "right sidebar rail fold",
+        "right sidebar rail fold layout",
     ),
     pref(
         "panel_cut",
@@ -331,7 +331,7 @@ pub const ROWS: [Row; 32] = [
         Card::Text(
             "The panel on the right of Prepare, with the hints, the details of the cut and the Send button. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
-        "prepare workspace sidebar rail fold",
+        "prepare workspace sidebar rail fold layout",
     ),
     pref(
         "panel_machines",
@@ -341,7 +341,7 @@ pub const ROWS: [Row; 32] = [
         Card::Text(
             "The panel with your machines and their jobs, left of the right panel. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width. The machines button in the title bar opens and folds it too.",
         ),
-        "printer machines queue jobs sidebar rail fold",
+        "printer machines queue jobs sidebar rail fold layout",
     ),
     pref(
         "ribbon_pins",

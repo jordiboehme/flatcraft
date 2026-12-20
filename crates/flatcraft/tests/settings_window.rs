@@ -1073,3 +1073,23 @@ fn the_side_panel_choices_are_on_the_panels_page() {
     let card = settings_window::row("panel_objects").card.text();
     assert!(card.contains("left of Layout"), "{card}");
 }
+
+#[test]
+fn searching_layout_finds_the_panel_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "General");
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::F);
+    h.run_plan();
+    h.get_by_label(SEARCH_NAME).type_text("layout");
+    h.run_plan();
+    for row in [
+        "Objects panel (Panels)",
+        "Cut and Job panel (Panels)",
+        "Cut panel (Panels)",
+        "Machines panel (Panels)",
+    ] {
+        h.get_by_label(row);
+    }
+}

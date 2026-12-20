@@ -723,7 +723,7 @@ impl Step {
 }
 
 /// How a job is mirrored at cut time, for material cut from the back
-/// (iron-on). The Prepare canvas is never flipped: only the cut is.
+/// (iron-on). The Layout canvas is never flipped: only the cut is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mirror {

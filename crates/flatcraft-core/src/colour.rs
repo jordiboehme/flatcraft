@@ -152,7 +152,7 @@ pub const WEED_DARK: [u8; 3] = [0x4A, 0x86, 0xE8];
 /// The colour of weed paths on `mat`: the theme's blue (`preferred`, one
 /// of [`WEED_LIGHT`] and [`WEED_DARK`]) when it reads on the mat (ratio at
 /// least 3), else whichever of the two reads better. A blue, so it is
-/// never the cut magenta nor the Prepare and selection teal; the dashes
+/// never the cut magenta nor the Layout and selection teal; the dashes
 /// tell weed paths apart without colour too.
 pub fn weed_colour(mat: [u8; 3], preferred: [u8; 3]) -> [u8; 3] {
     if contrast_ratio(mat, preferred) >= 3.0 {

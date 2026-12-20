@@ -1620,7 +1620,7 @@ impl Tool {
     }
 
     /// On or off, for the actions that switch something.
-    pub fn selected(&self, st: &PrepareState, _show_debug: bool) -> Option<bool> {
+    pub fn selected(&self, st: &PrepareState) -> Option<bool> {
         Some(match self.act {
             Act::Grid => st.show_grid,
             Act::Rulers => st.show_rulers,
@@ -1634,13 +1634,7 @@ impl Tool {
     /// Runs the action on the selection: pushes its command, opens its
     /// panel or dialog, or switches what it switches. A blocked action
     /// does nothing.
-    pub fn run(
-        &self,
-        snap: &Snapshot,
-        st: &mut PrepareState,
-        _show_debug: &mut bool,
-        actions: &mut Vec<Action>,
-    ) {
+    pub fn run(&self, snap: &Snapshot, st: &mut PrepareState, actions: &mut Vec<Action>) {
         if self.blocked(snap).is_some() {
             return;
         }

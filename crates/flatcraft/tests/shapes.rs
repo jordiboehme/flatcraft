@@ -2251,7 +2251,6 @@ fn edit_shapes_goes_inside_from_the_context_menu_and_the_menu_bar() {
             workspace: a.ui.workspace,
             snap: Some(&sn),
             prepare: &a.ui.prepare,
-            show_debug: false,
             can_undo: false,
             can_redo: false,
             text_focused: false,

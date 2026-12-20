@@ -157,11 +157,11 @@ fn cmd_c_without_objects_still_copies_label_text() {
     assert_eq!(route(ClipKey::Copy, false, false, None), copy);
     assert_eq!(
         route(ClipKey::Paste, false, false, None),
-        Route::Notice(clipboard::ONLY_IN_PREPARE)
+        Route::Notice(clipboard::ONLY_IN_LAYOUT)
     );
     assert_eq!(
         route(ClipKey::PasteInPlace, false, false, None),
-        Route::Notice(clipboard::ONLY_IN_PREPARE)
+        Route::Notice(clipboard::ONLY_IN_LAYOUT)
     );
     // A text field in a dialog.
     assert_eq!(route(ClipKey::Copy, true, true, Some((&sn, st))), copy);
@@ -263,7 +263,7 @@ fn a_paste_outside_prepare_says_where_to_go() {
     assert_eq!(ids(&s), vec![id]);
     let texts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
     assert!(
-        texts.iter().any(|t| t == clipboard::ONLY_IN_PREPARE),
+        texts.iter().any(|t| t == clipboard::ONLY_IN_LAYOUT),
         "{texts:?}"
     );
 }
@@ -809,7 +809,7 @@ fn the_clipboard_keys_outside_prepare_say_to_switch() {
         .ui
         .toasts
         .iter()
-        .find(|t| t.text == clipboard::ONLY_IN_PREPARE)
+        .find(|t| t.text == clipboard::ONLY_IN_LAYOUT)
         .expect("the notice");
     assert_eq!(t.kind, flatcraft::ui::toasts::ToastKind::Info);
 }

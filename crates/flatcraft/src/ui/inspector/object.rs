@@ -406,7 +406,6 @@ pub fn panel(
     st: &mut PrepareState,
     snap: &Snapshot,
     t: &Tokens,
-    show_debug: &mut bool,
     actions: &mut Vec<Action>,
 ) {
     let (title, sub) = heading(snap);
@@ -464,7 +463,7 @@ pub fn panel(
     }
     cut(ui, st, snap, actions);
     position(ui, st, snap, actions);
-    arrange(ui, st, snap, show_debug, actions);
+    arrange(ui, st, snap, actions);
     source(ui, st, snap, actions);
     hints(ui, st, snap, t, actions);
 }
@@ -1146,7 +1145,6 @@ fn tool_button(
     act: Act,
     st: &mut PrepareState,
     snap: &Snapshot,
-    show_debug: &mut bool,
     actions: &mut Vec<Action>,
 ) {
     let tool = tools::by_act(act);
@@ -1171,7 +1169,7 @@ fn tool_button(
         false,
     );
     if r.clicked() {
-        tool.run(snap, st, show_debug, actions);
+        tool.run(snap, st, actions);
     }
 }
 
@@ -1180,13 +1178,7 @@ fn tool_button(
 /// what it holds is in its hover card.
 pub const ARRANGE_SUMMARY: &str = "";
 
-fn arrange(
-    ui: &mut Ui,
-    st: &mut PrepareState,
-    snap: &Snapshot,
-    show_debug: &mut bool,
-    actions: &mut Vec<Action>,
-) {
+fn arrange(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Action>) {
     blocks::section_named(
         ui,
         ARRANGE,
@@ -1195,18 +1187,12 @@ fn arrange(
         ARRANGE_CARD,
         ARRANGE_SUMMARY,
         false,
-        |ui| arrange_body(ui, st, snap, show_debug, actions),
+        |ui| arrange_body(ui, st, snap, actions),
         None,
     );
 }
 
-fn arrange_body(
-    ui: &mut Ui,
-    st: &mut PrepareState,
-    snap: &Snapshot,
-    show_debug: &mut bool,
-    actions: &mut Vec<Action>,
-) {
+fn arrange_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Action>) {
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     blocks::labels(ui, &["Align", "Distribute", "Order", "Groups"]);
     let to = AlignTo::of(st.fields.align_to_area);
@@ -1219,7 +1205,7 @@ fn arrange_body(
             AlignMode::Middle,
             AlignMode::Bottom,
         ] {
-            tool_button(ui, Act::Align(mode, to), st, snap, show_debug, actions);
+            tool_button(ui, Act::Align(mode, to), st, snap, actions);
         }
     });
     blocks::actions_row(ui, "", "What Align lines the objects up with.", |ui| {
@@ -1237,7 +1223,7 @@ fn arrange_body(
     });
     blocks::actions_row(ui, "Distribute", Item::Distribute.description(), |ui| {
         for act in [Act::DistributeHorizontal, Act::DistributeVertical] {
-            tool_button(ui, act, st, snap, show_debug, actions);
+            tool_button(ui, act, st, snap, actions);
         }
     });
     blocks::actions_row(
@@ -1251,7 +1237,7 @@ fn arrange_body(
                 ReorderTo::Backward,
                 ReorderTo::Back,
             ] {
-                tool_button(ui, Act::Order(to), st, snap, show_debug, actions);
+                tool_button(ui, Act::Order(to), st, snap, actions);
             }
         },
     );

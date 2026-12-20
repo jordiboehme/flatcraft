@@ -107,3 +107,9 @@ fn a_0_3_0_pin_list_with_the_debug_toggle_loads_without_it() {
     );
     assert!(!flatcraft_engine::prefs::default_ribbon_pins().contains(&"panel.debug".to_string()));
 }
+
+#[test]
+fn a_pin_list_of_an_unknown_id_and_the_debug_toggle_loads_empty() {
+    let p = load("theme = \"Dark\"\nribbon_pins = [\"bogus\", \"panel.debug\"]\n");
+    assert!(p.ribbon_pins.is_empty());
+}

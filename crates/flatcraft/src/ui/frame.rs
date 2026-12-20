@@ -7,7 +7,7 @@
 use egui::{Color32, Ui};
 
 use super::icons::Icon;
-use super::prepare::RibbonTab;
+use super::prepare::{RibbonTab, Snapshot};
 use super::rails::SidePanel;
 use super::theme::Tokens;
 use super::{FlatCraftApp, Workspace, cut_bar, panel, toasts};
@@ -42,13 +42,7 @@ impl Toolbar {
             (Toolbar::HomeBand, _) => super::switcher::home_band(ui, &cx.app.tokens),
             (Toolbar::Ribbon, Some(snap)) => {
                 let app = &mut *cx.app;
-                super::ribbon::show(
-                    ui,
-                    &mut app.ui.prepare,
-                    snap,
-                    &mut app.ui.show_debug,
-                    cx.actions,
-                );
+                super::ribbon::show(ui, &mut app.ui.prepare, snap, cx.actions);
             }
             (Toolbar::CutBar, Some(snap)) => {
                 let app = &mut *cx.app;
@@ -81,70 +75,92 @@ impl MainView {
     /// Before any panel draws: the keys of the view (unless a dialog owns
     /// them) and the state its panels read.
     pub fn before_panels(self, ui: &mut Ui, cx: &mut FrameCx<'_>) {
-        if self == MainView::Home {
-            return;
-        }
-        let Some(snap) = cx.snap else {
-            debug_assert!(false, "{self:?} draws only with a snapshot");
-            return;
-        };
-        let ctx = ui.ctx().clone();
-        let app = &mut *cx.app;
         match self {
             MainView::Home => {}
             MainView::Arrange => {
-                // A dialog owns Escape, and Delete must not remove what is
-                // behind it (for the Trace dialog, the image it traces).
-                if !cx.modal {
-                    let now = (app.clock)();
-                    super::prepare_keys(&ctx, snap, &mut app.ui.prepare, now, cx.actions);
+                if let Some(snap) = self.snapshot(cx) {
+                    Self::arrange_before_panels(ui, cx, snap);
                 }
-                super::prepare::before_panels(app, snap);
             }
             MainView::Send => {
-                // A dialog owns Escape, also the "How did it go?" one.
-                if !cx.modal {
-                    app.ui.cut.keys(&ctx);
+                if let Some(snap) = self.snapshot(cx) {
+                    Self::send_before_panels(ui, cx, snap);
                 }
-                super::cut::before_panels(ui, app, snap, cx.actions);
             }
         }
+    }
+
+    /// The snapshot a view other than Home draws with.
+    fn snapshot<'a>(self, cx: &FrameCx<'a>) -> Option<&'a Snapshot> {
+        let snap = cx.snap;
+        debug_assert!(snap.is_some(), "{self:?} draws only with a snapshot");
+        snap
+    }
+
+    fn arrange_before_panels(ui: &mut Ui, cx: &mut FrameCx<'_>, snap: &Snapshot) {
+        let ctx = ui.ctx().clone();
+        let app = &mut *cx.app;
+        // A dialog owns Escape, and Delete must not remove what is
+        // behind it (for the Trace dialog, the image it traces).
+        if !cx.modal {
+            let now = (app.clock)();
+            super::prepare_keys(&ctx, snap, &mut app.ui.prepare, now, cx.actions);
+        }
+        super::prepare::before_panels(app, snap);
+    }
+
+    fn send_before_panels(ui: &mut Ui, cx: &mut FrameCx<'_>, snap: &Snapshot) {
+        let ctx = ui.ctx().clone();
+        let app = &mut *cx.app;
+        // A dialog owns Escape, also the "How did it go?" one.
+        if !cx.modal {
+            app.ui.cut.keys(&ctx);
+        }
+        super::cut::before_panels(ui, app, snap, cx.actions);
     }
 
     /// Draws the view in the central panel, after the side panels (a
     /// bottom bar goes before the central panel), and what follows it.
     pub fn show(self, ui: &mut Ui, cx: &mut FrameCx<'_>) {
-        let ctx = ui.ctx().clone();
-        let app = &mut *cx.app;
-        if self == MainView::Home {
-            egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(app.tokens.bg))
-                .show(ui, |ui| super::home::show(ui, app, cx.actions));
-            return;
-        }
-        let Some(snap) = cx.snap else {
-            debug_assert!(false, "{self:?} draws only with a snapshot");
-            return;
-        };
         match self {
-            MainView::Home => {}
+            MainView::Home => {
+                let app = &mut *cx.app;
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(app.tokens.bg))
+                    .show(ui, |ui| super::home::show(ui, app, cx.actions));
+            }
             MainView::Arrange => {
-                super::prepare::canvas_view(ui, app, snap, cx.actions);
-                let p = &mut app.ui.prepare;
-                p.text_focus_elsewhere = super::text_focus_outside(&ctx, p.panel_rect);
-                p.popup_was_open = egui::Popup::is_any_open(&ctx);
-                let t = app.tokens;
-                if let Some(why) =
-                    super::import_dialog::show(&ctx, &mut app.ui.trace, snap, &t, cx.actions)
-                {
-                    app.toast(toasts::Toast::info(why));
+                if let Some(snap) = self.snapshot(cx) {
+                    Self::arrange_show(ui, cx, snap);
                 }
             }
             MainView::Send => {
-                super::cut::main_view(ui, app, snap, cx.actions);
-                app.ui.cut.note_keys(&ctx);
+                if let Some(snap) = self.snapshot(cx) {
+                    Self::send_show(ui, cx, snap);
+                }
             }
         }
+    }
+
+    fn arrange_show(ui: &mut Ui, cx: &mut FrameCx<'_>, snap: &Snapshot) {
+        let ctx = ui.ctx().clone();
+        let app = &mut *cx.app;
+        super::prepare::canvas_view(ui, app, snap, cx.actions);
+        let p = &mut app.ui.prepare;
+        p.text_focus_elsewhere = super::text_focus_outside(&ctx, p.panel_rect);
+        p.popup_was_open = egui::Popup::is_any_open(&ctx);
+        let t = app.tokens;
+        if let Some(why) = super::import_dialog::show(&ctx, &mut app.ui.trace, snap, &t, cx.actions)
+        {
+            app.toast(toasts::Toast::info(why));
+        }
+    }
+
+    fn send_show(ui: &mut Ui, cx: &mut FrameCx<'_>, snap: &Snapshot) {
+        let ctx = ui.ctx().clone();
+        let app = &mut *cx.app;
+        super::cut::main_view(ui, app, snap, cx.actions);
+        app.ui.cut.note_keys(&ctx);
     }
 
     /// Where the notices stand: over the canvas, so no notice covers Send
