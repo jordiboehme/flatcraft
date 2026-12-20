@@ -27,9 +27,10 @@ Button	Stop Untitled 1	1328 207 1350 229
 Button	Pause Untitled 1	1298 207 1320 229
 Button	Hide the steps of Untitled 1	1045 207 1067 229
 ListItem	Step 1	1045 246 1380 289
-ListItem	Untitled 1	1045 315 1380 357
-Button	Hide the steps of Untitled 1	1045 318 1067 340
-ListItem	Step 1	1045 357 1380 399
+Button	Show the check	1070 323 1178 348
+ListItem	Untitled 1	1045 391 1380 433
+Button	Hide the steps of Untitled 1	1045 394 1067 416
+ListItem	Step 1	1045 433 1380 475
 Splitter	Resize panel	1029 136 1035 892
 canvas.prepare	inf inf -inf -inf
 canvas.cut	inf inf -inf -inf

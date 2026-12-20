@@ -1655,18 +1655,12 @@ fn a_second_send_says_queued_behind() {
     // The test machine waits at its start check: a second send queues.
     h.get_by_role_and_label(Role::Button, send).click();
     h.run_plan();
-    // The check keeps the keys and the clicks: put it off first.
+    // Its check is a card in Jobs: nothing here waits for it.
     let start = std::time::Instant::now();
-    while app(&h).ui.start_check.open.is_none() {
+    while app(&h).ui.start_check.cards.is_empty() {
         assert!(start.elapsed() < Duration::from_secs(10), "the start check");
         h.step();
     }
-    // Past the moment a check that opened by itself ignores clicks.
-    *now.lock().unwrap() += flatcraft::ui::start_check::QUIET + Duration::from_millis(1);
-    h.run_plan();
-    h.get_by_role_and_label(Role::Button, flatcraft::ui::start_check::NOT_NOW)
-        .click();
-    h.run_plan();
     *now.lock().unwrap() += Duration::from_secs(2);
     h.run_plan();
     wait_for(&mut h, "A new send waits behind 1 job.");
@@ -2960,17 +2954,7 @@ fn use_those_is_dimmed_while_a_job_of_the_document_runs() {
         common::square_in_step(&mut g, 2);
     }
     good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
-    // The window's clock, moved by hand past the quiet moment of a check
-    // that opened by itself.
-    let clock = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
-    let c = clock.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
-        a.with_clock(move || *c.lock().unwrap())
-    });
-    let past_quiet = |h: &mut AppHarness| {
-        *clock.lock().unwrap() += flatcraft::ui::start_check::QUIET + Duration::from_millis(1);
-        h.run_plan();
-    };
+    let mut h = harness_with(&dir, s.clone(), |a| a);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     to_cut(&mut h);
@@ -2978,20 +2962,21 @@ fn use_those_is_dimmed_while_a_job_of_the_document_runs() {
     assert!(!use_button_disabled(&h), "nothing runs yet");
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
         .click();
+    // Its start check waits in Jobs; start step 1 from there.
     step_until(&mut h, "the start check", |h| {
-        h.query_by_label("Start cutting").is_some()
+        !app(h).ui.start_check.cards.is_empty()
     });
-    past_quiet(&mut h);
-    h.get_by_role_and_label(Role::Button, "Start cutting")
-        .click();
+    let runner = s.lock().unwrap().jobs.clone();
+    let job = app(&h).ui.start_check.cards[0].job;
+    runner
+        .start(job, flatcraft_engine::session::Origin::User, false)
+        .unwrap();
     step_until(&mut h, "the next step's check", |h| {
-        h.query_by_label("Step 2 of 2 - Second").is_some()
-    });
-    past_quiet(&mut h);
-    h.get_by_role_and_label(Role::Button, flatcraft::ui::start_check::NOT_NOW)
-        .click();
-    step_until(&mut h, "the check closes", |h| {
-        app(h).ui.start_check.open.is_none()
+        app(h)
+            .ui
+            .start_check
+            .card(job)
+            .is_some_and(|c| c.title() == "Step 2 of 2 - Second")
     });
     h.run_plan();
     h.get_by_label(recall::HEADING);
@@ -3226,23 +3211,17 @@ fn the_line_follows_the_default_material() {
     );
 }
 
-/// Waits for the start check of the held window, then answers Not now:
-/// the check closes and the job keeps waiting.
+/// Waits for the start check card of the held window: the job waits in
+/// Jobs while the person stays in Cut.
 fn not_now(w: &mut common::held::Held) {
     step_until(&mut w.h, "the start check", |h| {
-        app(h).ui.start_check.open.is_some()
+        !app(h).ui.start_check.cards.is_empty()
     });
-    *w.clock.lock().unwrap() += flatcraft::ui::start_check::QUIET + Duration::from_millis(1);
     w.h.run_plan();
-    w.h.get_by_role_and_label(Role::Button, flatcraft::ui::start_check::NOT_NOW)
-        .click();
-    step_until(&mut w.h, "the check closes", |h| {
-        app(h).ui.start_check.open.is_none()
-    });
 }
 
 /// The panel's "Use those" while a job of the document waits at its
-/// first start check (after Not now) or after a failure: dimmed, and a
+/// first start check or after a failure: dimmed, and a
 /// click from an older frame changes nothing.
 #[test]
 fn use_those_is_dimmed_while_a_job_of_the_document_waits_at_its_check() {

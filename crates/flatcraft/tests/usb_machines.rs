@@ -144,6 +144,26 @@ fn open_panel(h: &mut AppHarness) {
     }
 }
 
+/// Waits for the start check card of `job` and shows it in Jobs.
+fn card_in_jobs(h: &mut AppHarness, job: flatcraft_engine::jobs::JobId) {
+    step_until(h, "the start check card", |h| {
+        app(h).ui.start_check.card(job).is_some()
+    });
+    app_mut(h).ui.workspace = flatcraft::ui::Workspace::Jobs;
+    h.run_plan();
+    if let Some(start) = h.query_by_role_and_label(Role::Button, "Start cutting") {
+        start.scroll_to_me();
+        h.run_plan();
+    }
+}
+
+/// Leaves Jobs for the design, where the Machines panel and Manage
+/// machines are.
+fn back_to_prepare(h: &mut AppHarness) {
+    app_mut(h).ui.workspace = flatcraft::ui::Workspace::Prepare;
+    h.run_plan();
+}
+
 fn open_manage(h: &mut AppHarness) {
     app_mut(h).ui.manage.show();
     h.run_plan();
@@ -459,11 +479,8 @@ fn an_untested_model_says_so_in_add_card_and_check() {
     h.run_plan();
     let id = send(&s, &cameo4.id);
     runner(&s).wait_settled(id);
-    step_until(&mut h, "the start check opens", |h| {
-        app(h).ui.start_check.open.is_some()
-    });
-    h.run_plan();
-    let check = app(&h).ui.start_check.open.as_ref().unwrap().check.clone();
+    card_in_jobs(&mut h, id);
+    let check = app(&h).ui.start_check.card(id).unwrap().check.clone();
     assert!(check.untested, "the check carries it");
     assert!(check.connected);
     h.get_by_label(usb_ui::UNTESTED);
@@ -766,23 +783,14 @@ fn the_start_check_asks_if_the_plotter_stopped() {
         runner(&s).wait_finished(first).unwrap().state,
         JobState::Done
     );
-    app_mut(&mut h).ui.start_check.open = None;
     h.run_plan();
     let second = send(&s, &ids[0]);
     runner(&s).wait_settled(second);
-    step_until(&mut h, "the start check opens", |h| {
-        app(h)
-            .ui
-            .start_check
-            .open
-            .as_ref()
-            .is_some_and(|o| o.job == second)
-    });
-    h.run_plan();
+    card_in_jobs(&mut h, second);
     h.get_by_label_contains(flatcraft_engine::jobs::check::END_NOT_SEEN);
     runner(&s).cancel(second);
+    back_to_prepare(&mut h);
     // The Machines panel asks the same, with its own button.
-    app_mut(&mut h).ui.start_check.open = None;
     open_panel(&mut h);
     h.get_by_label(usb_ui::END_NOT_SEEN_TEXT);
     h.get_by_role_and_label(Role::Button, usb_ui::END_SEEN_BUTTON);
@@ -1196,14 +1204,7 @@ fn the_start_check_follows_a_mark_of_another_machine_on_the_plotter() {
     let (mut h, clock) = window(&dir, &s);
     let id = send(&s, &ids[1]);
     runner(&s).wait_settled(id);
-    step_until(&mut h, "the start check opens", |h| {
-        app(h)
-            .ui
-            .start_check
-            .open
-            .as_ref()
-            .is_some_and(|o| o.job == id)
-    });
+    card_in_jobs(&mut h, id);
     *clock.lock().unwrap() += Duration::from_secs(1);
     h.run_plan();
     let start = h.get_by_role_and_label(Role::Button, "Start cutting");
@@ -1231,18 +1232,16 @@ fn the_start_check_dims_start_while_the_plotter_needs_a_reset() {
     let (mut h, clock) = window(&dir, &s);
     let id = send(&s, &ids[0]);
     runner(&s).wait_settled(id);
-    step_until(&mut h, "the start check opens", |h| {
-        app(h)
-            .ui
-            .start_check
-            .open
-            .as_ref()
-            .is_some_and(|o| o.job == id)
-    });
+    card_in_jobs(&mut h, id);
     // Past the quiet moment of a check that opened by itself.
     *clock.lock().unwrap() += Duration::from_secs(1);
     h.run_plan();
-    h.get_by_label_contains("needs a reset");
+    // The card says it twice: its mark line, and the start button's card.
+    assert!(
+        h.query_all_by_label_contains("needs a reset")
+            .next()
+            .is_some()
+    );
     let start = h.get_by_role_and_label(Role::Button, "Start cutting");
     assert!(start.accesskit_node().is_disabled(), "Start is dimmed");
     assert!(card_says(&mut h, "Start cutting", NEEDS_RESET));
@@ -1253,6 +1252,47 @@ fn the_start_check_dims_start_while_the_plotter_needs_a_reset() {
     h.run_plan();
     let start = h.get_by_role_and_label(Role::Button, "Start cutting");
     assert!(!start.accesskit_node().is_disabled(), "Start is back");
+    runner(&s).cancel(id);
+}
+
+/// A waiting job's machine with an Eject mark: its card in Jobs says it,
+/// with the Machines panel's button, and the button clears the mark.
+#[test]
+fn an_eject_mark_shows_on_the_waiting_card() {
+    use flatcraft_engine::machines::EjectReason;
+    let dir = tempfile::tempdir().unwrap();
+    let bus = finder(vec![plotter(CAMEO_2, Some("SER1"), "usb-1")]);
+    let (s, ids) = usb_session(&dir, &bus, &[("silhouette-cameo-2", "Cameo", Some("SER1"))]);
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    import_square(&s);
+    let mut all = Machines::read(dir.path()).unwrap();
+    all.set_marks(
+        dir.path(),
+        &ids[0],
+        false,
+        Some(EjectReason::CancelledAtPlotter),
+    )
+    .unwrap();
+    let (mut h, clock) = window(&dir, &s);
+    let id = send(&s, &ids[0]);
+    runner(&s).wait_settled(id);
+    card_in_jobs(&mut h, id);
+    *clock.lock().unwrap() += Duration::from_secs(1);
+    h.run_plan();
+    h.get_by_label(usb_ui::EJECT_TEXT);
+    h.get_by_role_and_label(Role::Button, usb_ui::EJECT_BUTTON)
+        .scroll_to_me();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, usb_ui::EJECT_BUTTON)
+        .click();
+    h.run_plan();
+    assert_eq!(stored_one(dir.path(), &ids[0]).eject, None);
+    h.run_plan();
+    assert!(h.query_by_label(usb_ui::EJECT_TEXT).is_none());
+    assert!(
+        app(&h).ui.start_check.card(id).is_some(),
+        "the job still waits"
+    );
     runner(&s).cancel(id);
 }
 
@@ -1657,14 +1697,21 @@ fn send_in_window_to(
     h.run_plan();
     h.get_by_role_and_label(Role::Button, send).click();
     h.run_plan();
-    step_until(h, "the start check opens", |h| {
-        h.query_by_role_and_label(Role::Button, "Start cutting")
-            .is_some()
+    step_until(h, "the start check card", |h| {
+        !app(h).ui.start_check.cards.is_empty()
     });
+    app_mut(h).ui.workspace = flatcraft::ui::Workspace::Jobs;
+    h.run_plan();
     *clock.lock().unwrap() += Duration::from_secs(1);
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Start cutting")
+        .scroll_to_me();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Start cutting")
         .click();
+    h.run_plan();
+    // Back to the design: the notes are read there.
+    app_mut(h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     h.run_plan();
 }
 
@@ -1995,7 +2042,6 @@ fn a_job_with_two_blade_steps_shows_only_rate() {
         }
         last.is_some_and(|j| !j.state.is_active())
     });
-    app_mut(&mut h).ui.start_check.open = None;
     assert_eq!(ended(&mut h, &s).state, JobState::Done);
     assert!(matches!(
         rating_offered(&h),
@@ -2093,7 +2139,6 @@ fn a_send_only_hpgl_job_gets_no_rating_buttons() {
     let log = flatcraft_engine::cutlog::read(dir.path());
     let logged = log.entries.iter().find(|e| e.id == entry).unwrap();
     assert!(flatcraft::ui::outcome::can_rate(logged));
-    app_mut(&mut h).ui.start_check.open = None;
     app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     h.get_by_role_and_label(Role::Button, jb::RATE);
@@ -2117,7 +2162,6 @@ fn no_rating_question_while_the_end_was_not_seen() {
     );
     assert!(app(&h).ui.outcome.is_none() && app(&h).ui.outcome_next.is_empty());
     // The person says it is done; the jobs list offers Rate.
-    app_mut(&mut h).ui.start_check.open = None;
     open_panel(&mut h);
     h.get_by_role_and_label(Role::Button, usb_ui::END_SEEN_BUTTON)
         .click();
@@ -3062,11 +3106,8 @@ fn hpgl_untested_card_asks_for_a_100_mm_line() {
     let (mut h, _clock) = window(&dir, &s);
     let id = send(&s, &ids[0]);
     runner(&s).wait_settled(id);
-    step_until(&mut h, "the start check opens", |h| {
-        app(h).ui.start_check.open.is_some()
-    });
-    h.run_plan();
-    let check = app(&h).ui.start_check.open.as_ref().unwrap().check.clone();
+    card_in_jobs(&mut h, id);
+    let check = app(&h).ui.start_check.card(id).unwrap().check.clone();
     assert!(check.untested && check.send_only);
     assert!(card_says(
         &mut h,
@@ -3074,8 +3115,8 @@ fn hpgl_untested_card_asks_for_a_100_mm_line() {
         usb_ui::UNTESTED_HPGL_CARD
     ));
     runner(&s).cancel(id);
+    back_to_prepare(&mut h);
     // Its row in Manage machines and its card in the Machines panel too.
-    app_mut(&mut h).ui.start_check.open = None;
     open_manage(&mut h);
     assert!(card_says(
         &mut h,
@@ -3301,7 +3342,6 @@ fn a_ladder_only_job_shows_only_rate() {
         }
         last.is_some_and(|j| !j.state.is_active())
     });
-    app_mut(&mut h).ui.start_check.open = None;
     assert_eq!(ended(&mut h, &s).state, JobState::Done);
     assert!(matches!(
         rating_offered(&h),

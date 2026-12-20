@@ -90,7 +90,7 @@ const PAD: f32 = metrics::WINDOW_PAD;
 const BAR: f32 = metrics::WINDOW_BAR;
 const MARGIN: f32 = metrics::SPACE_16;
 
-/// Room the actions keep in a narrow window: "Open the start check"
+/// Room the actions keep in a narrow window: "Show the check"
 /// and Cancel side by side.
 const ACTIONS_W: f32 = 216.0;
 

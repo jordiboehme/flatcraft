@@ -583,12 +583,6 @@ fn a_multi_step_job_lists_its_steps() {
         |_| matches!(&job(&s, id).state, JobState::Waiting(c) if c.reason == CheckReason::NextStep),
     );
     past_quiet(&mut h, &clock);
-    // The start check of step 2 opened by itself; put it off.
-    if app(&h).ui.start_check.open.is_some() {
-        h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
-            .click();
-        h.run_plan();
-    }
     let shown = texts(&h);
     assert!(
         shown
@@ -652,14 +646,17 @@ fn pause_and_resume_on_a_knife_machine_lead_to_the_start_check() {
     h.get_by_role_and_label(Role::Button, panel::RESUME).click();
     h.run_plan();
     assert!(matches!(&job(&s, id).state, JobState::Waiting(c) if c.reason == CheckReason::Resume));
-    // The person's own click: the check opens at once, without the quiet
-    // moment.
+    // Resume leads to Jobs, where the check waits as a card under its
+    // step.
     step_until(&mut h, "the resume check", |h| {
-        app(h).ui.start_check.open.is_some()
+        app(h).ui.start_check.card(id).is_some()
     });
-    let open = app(&h).ui.start_check.open.as_ref().unwrap();
-    assert_eq!(open.check.reason, CheckReason::Resume);
-    assert!(open.opened_by_itself.is_none());
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+    let card = app(&h).ui.start_check.card(id).unwrap();
+    assert_eq!(card.check.reason, CheckReason::Resume);
+    let title = card.title();
+    h.run_plan();
+    h.get_by_label(&title);
     runner(&s).stop(id);
 }
 
@@ -730,32 +727,19 @@ fn a_waiting_knife_job_offers_the_start_check() {
     let (_d, s, mut h, clock, machine, _go) = held_window();
     let id = send(&s, &machine, Origin::User);
     step_until(&mut h, "the start check", |h| {
-        app(h).ui.start_check.open.is_some()
+        app(h).ui.start_check.card(id).is_some()
     });
     past_quiet(&mut h, &clock);
-    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
-        .click();
-    h.run_plan();
-    // The person closes the message that offers the check again.
-    h.get_by_role_and_label(Role::Button, toasts::CLOSE_NAME)
-        .click();
-    h.run_plan();
-    assert!(
-        h.query_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
-            .is_none()
-    );
-    // The panel is the way back.
+    // The panel is a way to the card: Show the check switches to Jobs.
     open_panel(&mut h);
     h.get_by_label(panel::WAITING_CHECK);
     h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
         .click();
     h.run_plan();
-    step_until(&mut h, "the start check again", |h| {
-        app(h).ui.start_check.open.is_some()
-    });
-    let open = app(&h).ui.start_check.open.as_ref().unwrap();
-    assert_eq!(open.job, id);
-    assert!(open.opened_by_itself.is_none(), "no quiet moment");
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+    assert!(!app(&h).ui.start_check.folded(id));
+    let title = app(&h).ui.start_check.card(id).unwrap().title();
+    h.get_by_label(&title);
     runner(&s).cancel(id);
 }
 
@@ -970,13 +954,24 @@ fn send_from_window(h: &mut AppHarness) {
     h.run_plan();
 }
 
-/// Waits for the start check that opened by itself and moves past its
-/// quiet moment.
+/// Waits for the start check card, shows it in Jobs and moves past its
+/// quiet moment, with its start button in view.
 fn check_shown(h: &mut AppHarness, clock: &Clock) {
-    step_until(h, "the start check", |h| {
-        app(h).ui.start_check.open.is_some()
-    });
+    check_waits(h);
+    app_mut(h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
     past_quiet(h, clock);
+    if let Some(start) = h.query_by_role_and_label(Role::Button, "Start cutting") {
+        start.scroll_to_me();
+        h.run_plan();
+    }
+}
+
+/// Waits for a start check card; the person stays where they are.
+fn check_waits(h: &mut AppHarness) {
+    step_until(h, "the start check", |h| {
+        !app(h).ui.start_check.cards.is_empty()
+    });
 }
 
 fn an_outcome() -> flatcraft::ui::outcome::RatingDialog {
@@ -1151,10 +1146,7 @@ fn a_queued_knife_job_offers_the_rating_once() {
     let (_d, s, mut h, clock, machine, go) = held_window();
     go.0.release();
     send_from_window(&mut h);
-    check_shown(&mut h, &clock);
-    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
-        .click();
-    h.run_plan();
+    check_waits(&mut h);
     // Send rests a moment after a send.
     *clock.lock().unwrap() += Duration::from_secs(2);
     h.run_plan();
@@ -1249,10 +1241,7 @@ fn a_queued_job_that_is_stopped_or_cancelled_stays_silent() {
     let (_d, s, mut h, clock, _machine, _go) = held_window();
     // Cancelled at its start check.
     send_from_window(&mut h);
-    check_shown(&mut h, &clock);
-    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
-        .click();
-    h.run_plan();
+    check_waits(&mut h);
     let first = jobs(&s)[0].id;
     runner(&s).cancel(first);
     for _ in 0..5 {
@@ -1359,9 +1348,8 @@ fn cancel_on_a_job_that_ran_a_step_asks_like_stop() {
         "between the steps",
         |_| matches!(&job(&s, id).state, JobState::Waiting(c) if c.reason == CheckReason::NextStep),
     );
-    check_shown(&mut h, &clock);
-    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
-        .click();
+    check_waits(&mut h);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     open_panel(&mut h);
     // A job that ran a step offers Stop, which asks.

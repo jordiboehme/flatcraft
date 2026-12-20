@@ -516,11 +516,32 @@ fn offer_on(s: &SharedSession, folder: Option<&Path>) {
 /// The window's clock, moved by hand.
 type Clock = Arc<Mutex<Instant>>;
 
-/// Moves the window's clock past the quiet moment of a check that opened
-/// by itself.
+thread_local! {
+    /// The clock of the window this test built (`window`).
+    static CLOCK: std::cell::RefCell<Option<Clock>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Moves the window's clock past the quiet moment of a card first seen.
 fn past_quiet(h: &mut AppHarness, clock: &Clock) {
     *clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
     h.run_plan();
+}
+
+/// Moves the clock of the window `window` built past the quiet moment,
+/// stepping frames only (a spinner never lets the window settle).
+fn quiet_over(h: &mut AppHarness) {
+    let clock = CLOCK.with(|c| c.borrow().clone()).expect("a window");
+    *clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
+    for _ in 0..3 {
+        h.step();
+    }
+}
+
+/// Scrolls the button `label` of the card into view and clicks it.
+fn press(h: &mut AppHarness, label: &str) {
+    h.get_by_role_and_label(Role::Button, label).scroll_to_me();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, label).click();
 }
 
 /// Steps frames until `done` holds; fails after 10 s. Never waits for the
@@ -544,8 +565,8 @@ fn send(s: &SharedSession) -> JobId {
     JobId(r["job_id"].as_u64().unwrap())
 }
 
-/// A window on Cut whose start check opened by itself and is past its
-/// quiet moment. `setup` adjusts the app first.
+/// A window on Jobs whose start check card shows and is past its quiet
+/// moment. `setup` adjusts the app first.
 fn window(
     dir: &tempfile::TempDir,
     s: &SharedSession,
@@ -559,9 +580,12 @@ fn window(
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     step_until(&mut h, "the start check", |h| {
-        app(h).ui.start_check.open.is_some()
+        !app(h).ui.start_check.cards.is_empty()
     });
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
     past_quiet(&mut h, &clock);
+    CLOCK.with(|c| *c.borrow_mut() = Some(clock));
     h
 }
 
@@ -574,8 +598,7 @@ fn is_waiting(s: &SharedSession, id: JobId) -> bool {
 }
 
 fn start(h: &mut AppHarness) {
-    h.get_by_role_and_label(Role::Button, "Start cutting")
-        .click();
+    press(h, "Start cutting");
     h.step();
 }
 
@@ -590,22 +613,31 @@ fn entry(dir: &tempfile::TempDir) -> CutEntry {
     log.entries[0].clone()
 }
 
+/// True while the first card shows unfolded.
 fn check_open(h: &AppHarness) -> bool {
-    app(h).ui.start_check.open.is_some()
+    let sc = &app(h).ui.start_check;
+    sc.cards.first().is_some_and(|c| !sc.folded(c.job))
 }
 
-/// Not now, then the message's button opens the check again.
-fn not_now_and_back(h: &mut AppHarness) {
-    h.key_press(Key::Escape);
+/// Not now folds the card to its title.
+fn not_now(h: &mut AppHarness) {
+    press(h, start_check::NOT_NOW);
     h.run_plan();
+}
+
+/// Not now, then the folded card's button opens the check again.
+fn not_now_and_back(h: &mut AppHarness) {
+    not_now(h);
     assert!(!check_open(h));
     open_again(h);
 }
 
+/// "Show the check" on the folded card, then past the quiet moment of a
+/// card that shows again.
 fn open_again(h: &mut AppHarness) {
-    h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
-        .click();
+    press(h, start_check::OPEN_AGAIN);
     h.run_plan();
+    quiet_over(h);
     assert!(check_open(h));
 }
 
@@ -623,6 +655,14 @@ fn card_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
     h.input_mut()
         .events
         .push(egui::Event::PointerMoved(egui::pos2(1.0, 1.0)));
+    for _ in 0..4 {
+        h.step();
+    }
+    // In view first: a card in the Jobs panel may be taller than it.
+    h.query_all_by_label(label)
+        .next()
+        .unwrap_or_else(|| panic!("no {label}"))
+        .scroll_to_me();
     for _ in 0..4 {
         h.step();
     }
@@ -762,8 +802,8 @@ fn a_failed_save_keeps_the_check_open_and_dont_save_starts() {
     let error = app(&h)
         .ui
         .start_check
-        .open
-        .as_ref()
+        .cards
+        .first()
         .unwrap()
         .offer
         .as_ref()
@@ -837,14 +877,17 @@ fn not_now_while_saving_starts_nothing() {
     let not_now = h
         .query_by_role_and_label(Role::Button, start_check::NOT_NOW)
         .is_some();
-    h.key_press(Key::Escape);
+    if not_now {
+        h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+            .click();
+    }
     for _ in 0..5 {
         h.step();
     }
     let closed = !check_open(&h);
     go.send(()).unwrap();
     assert!(not_now, "Not now is there while saving");
-    assert!(closed, "Escape is Not now while saving");
+    assert!(closed, "Not now folds the card while saving");
     step_until(&mut h, "the save ends", |h| !app(h).saver.busy());
     h.run_plan();
     for _ in 0..5 {
@@ -886,7 +929,7 @@ fn enter_in_the_name_field_keeps_the_check_open() {
     );
     h.key_press(Key::Enter);
     h.run_plan();
-    assert!(!check_open(&h), "Enter is Not now");
+    assert!(check_open(&h), "Enter does nothing to a card");
     assert!(is_waiting(&s, id));
 }
 
@@ -962,8 +1005,8 @@ fn no_save_area_between_steps() {
         app(h)
             .ui
             .start_check
-            .open
-            .as_ref()
+            .cards
+            .first()
             .is_some_and(|o| o.check.reason == CheckReason::NextStep)
     });
     h.run_plan();
@@ -994,8 +1037,7 @@ fn a_design_saved_meanwhile_logs_its_file_with_the_offer_off() {
     test_machine(&s);
     let id = send(&s);
     let mut h = window(&dir, &s, |a| a);
-    h.key_press(Key::Escape);
-    h.run_plan();
+    not_now(&mut h);
     let doc_id = s.lock().unwrap().doc().id();
     let path = dir.path().join("Card.flatcraft");
     let ctx = h.ctx.clone();
@@ -1025,8 +1067,7 @@ fn an_edit_after_send_shows_the_changed_note() {
     offer_on(&s, Some(dir.path()));
     let id = send(&s);
     let mut h = window(&dir, &s, |a| a);
-    h.key_press(Key::Escape);
-    h.run_plan();
+    not_now(&mut h);
     import_square(&s);
     open_again(&mut h);
     assert!(shows(&h, CHANGED_HEADING));
@@ -1052,8 +1093,7 @@ fn an_edit_after_send_shows_the_changed_note() {
     let mut h = window(&dir, &s, |a| a);
     assert!(shows(&h, CHANGES));
     not_now_and_back(&mut h);
-    h.key_press(Key::Escape);
-    h.run_plan();
+    not_now(&mut h);
     import_square(&s);
     open_again(&mut h);
     assert!(shows(&h, CHANGED_HEADING));
@@ -1073,8 +1113,7 @@ fn a_design_saved_meanwhile_shows_no_area_and_logs_its_file() {
     let id = send(&s);
     let mut h = window(&dir, &s, |a| a);
     assert!(shows(&h, TICK_KNIFE));
-    h.key_press(Key::Escape);
-    h.run_plan();
+    not_now(&mut h);
     let doc_id = s.lock().unwrap().doc().id();
     let path = dir.path().join("Card.flatcraft");
     let ctx = h.ctx.clone();
@@ -1097,12 +1136,10 @@ fn a_design_saved_meanwhile_shows_no_area_and_logs_its_file() {
     assert!(!e.unsaved_changes);
 }
 
-/// Over the Journal (it counts as a dialog, and notices rise above it
-/// only while no other dialog stands over it): the folder picker opens
-/// from the area, a check opened again while its save runs waits for it,
-/// and the "Saved" notice never covers the check.
+/// On a card folded and shown again: the folder picker opens from the
+/// area, and a check shown again while its save runs waits for it.
 #[test]
-fn the_save_area_works_over_the_journal() {
+fn the_save_area_works_on_a_card_shown_again() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let projects = dir.path().join("Projects");
@@ -1114,13 +1151,7 @@ fn the_save_area_works_over_the_journal() {
     let picker = FakePicker::answering([projects.clone()]);
     let p = picker.clone();
     let mut h = window(&dir, &s, move |a| a.with_file_picker(p));
-    h.key_press(Key::Escape);
-    h.run_plan();
-    app_mut(&mut h).ui.journal.show();
-    h.run_plan();
-    app_mut(&mut h).ui.start_check.ask(id);
-    step_until(&mut h, "the check opens over the journal", check_open);
-    h.run_plan();
+    not_now_and_back(&mut h);
     h.get_by_label(PICK_FOLDER).click();
     h.run_plan();
     assert_eq!(*picker.kinds.lock().unwrap(), vec!["pick_folder"]);
@@ -1130,15 +1161,18 @@ fn the_save_area_works_over_the_journal() {
     for _ in 0..5 {
         h.step();
     }
-    h.key_press(Key::Escape);
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .click();
     for _ in 0..5 {
         h.step();
     }
-    app_mut(&mut h).ui.start_check.ask(id);
+    h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
+        .click();
     for _ in 0..5 {
         h.step();
     }
-    // Opened again while its save runs: Start waits for it.
+    quiet_over(&mut h);
+    // Shown again while its save runs: Start waits for it.
     let open = check_open(&h);
     let held = start_disabled(&h);
     let card = card_says(&mut h, "Start cutting", SAVING_WHY);
@@ -1151,14 +1185,6 @@ fn the_save_area_works_over_the_journal() {
     assert!(check_open(&h), "the save never starts a check opened again");
     assert!(is_waiting(&s, id));
     assert!(saved_toast(&h));
-    // The notice lies under the check's backdrop.
-    let at = h.get_by_label("Saved").rect().center();
-    let top = h.ctx.layer_id_at(at).expect("a layer there");
-    assert_ne!(
-        top.id,
-        egui::Id::unique("flatcraft-toasts"),
-        "the notices cover the start check"
-    );
     // It offers nothing now: the file is noted on the job.
     assert!(!shows(&h, TICK_KNIFE));
     assert!(!start_disabled(&h));
@@ -1270,14 +1296,17 @@ fn a_check_opened_again_waits_for_its_save_from_the_start() {
     for _ in 0..3 {
         h.step();
     }
-    h.key_press(Key::Escape);
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .click();
     for _ in 0..3 {
         h.step();
     }
-    app_mut(&mut h).ui.start_check.ask(id);
+    h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
+        .click();
     for _ in 0..3 {
         h.step();
     }
+    quiet_over(&mut h);
     let open = check_open(&h);
     if open {
         h.get_by_label(TICK_KNIFE).click();
@@ -1304,7 +1333,7 @@ fn a_check_opened_again_waits_for_its_save_from_the_start() {
     );
 }
 
-// ------------------------------------------- the start check over other layers
+// ------------------------------------------- the start check and other layers
 
 /// A write hook that holds the first write until the returned sender is
 /// used (or dropped, or 10 s pass), then puts a folder where the file
@@ -1331,40 +1360,8 @@ fn hold_then_fail(
     (go, held_rx)
 }
 
-/// The layer on top at the middle of the first widget named `label`.
-fn top_layer(h: &AppHarness, label: &str) -> egui::LayerId {
-    let at = h
-        .query_all_by_label(label)
-        .next()
-        .unwrap_or_else(|| panic!("no {label}"))
-        .rect()
-        .center();
-    h.ctx.layer_id_at(at).expect("a layer there")
-}
-
-/// With no other dialog open, a notice that shows up stays under the
-/// start check.
-#[test]
-fn the_start_check_stays_above_a_new_notice() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    import_square(&s);
-    test_machine(&s);
-    offer_on(&s, None);
-    send(&s);
-    let mut h = window(&dir, &s, |a| a);
-    app_mut(&mut h).toast(flatcraft::ui::toasts::Toast::info("Hello from the toaster"));
-    h.run_plan();
-    assert!(check_open(&h));
-    assert_eq!(
-        top_layer(&h, "Hello from the toaster"),
-        flatcraft::ui::dialog::layer_of(start_check::DIALOG_ID),
-        "the notice covers the start check"
-    );
-}
-
-/// A dialog opened over a saving check (which never steps aside) stays on
-/// top when a notice shows up, and takes clicks.
+/// A dialog opened while a card saves stays on top when a notice shows
+/// up, and takes clicks; the card stays.
 #[test]
 fn a_dialog_over_a_saving_check_stays_on_top() {
     let dir = tempfile::tempdir().unwrap();
@@ -1390,7 +1387,6 @@ fn a_dialog_over_a_saving_check_stays_on_top() {
         h.step();
     }
     let open = check_open(&h);
-    let top = top_layer(&h, "Plotters");
     h.get_by_role_and_label(Role::Tab, "Plotters").click();
     for _ in 0..5 {
         h.step();
@@ -1398,20 +1394,15 @@ fn a_dialog_over_a_saving_check_stays_on_top() {
     let reacts = h.query_by_label("Silhouette Cameo 2").is_some();
     go.send(()).unwrap();
     assert!(open, "the saving check stays");
-    assert_ne!(
-        top,
-        flatcraft::ui::dialog::layer_of(start_check::DIALOG_ID),
-        "the start check jumped over Settings"
-    );
     assert!(reacts, "Settings takes the click");
     app_mut(&mut h).ui.show_settings = false;
     until_done(&mut h, &s, id);
 }
 
-/// A check that steps aside for another dialog after a failed save comes
-/// back with the reason, and with what the person picked.
+/// A card keeps the reason of a failed save while another dialog opens
+/// and after it closes.
 #[test]
-fn a_failed_save_is_still_said_after_the_check_steps_aside() {
+fn a_failed_save_is_still_said_after_another_dialog() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
@@ -1434,8 +1425,8 @@ fn a_failed_save_is_still_said_after_the_check_steps_aside() {
     let error = app(&h)
         .ui
         .start_check
-        .open
-        .as_ref()
+        .cards
+        .first()
         .unwrap()
         .offer
         .as_ref()
@@ -1445,9 +1436,9 @@ fn a_failed_save_is_still_said_after_the_check_steps_aside() {
     let error = error.expect("the area says why");
     app_mut(&mut h).ui.show_settings = true;
     h.run_plan();
-    assert!(!check_open(&h), "the check steps aside");
+    assert!(check_open(&h), "the card stays");
     app_mut(&mut h).ui.show_settings = false;
-    step_until(&mut h, "the check comes back", check_open);
+    h.run_plan();
     h.run_plan();
     assert!(shows(&h, &error), "the reason is still there");
 }
@@ -1709,11 +1700,17 @@ fn a_running_save_holds_another_save_back() {
     for _ in 0..3 {
         h.step();
     }
-    h.key_press(Key::Escape);
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .click();
     for _ in 0..5 {
         h.step();
     }
     let closed = !check_open(&h);
+    // Back to the design, where Send is.
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    for _ in 0..3 {
+        h.step();
+    }
     let busy = shows(&h, SAVE_BUSY);
     let disabled = send_disabled(&h);
     click_send(&mut h);
@@ -1724,7 +1721,7 @@ fn a_running_save_holds_another_save_back() {
     let queued = jobs(&s).len();
     let said = toasted(&h, SAVE_BUSY);
     go.send(()).unwrap();
-    assert!(closed, "Not now closed the check");
+    assert!(closed, "Not now folded the check");
     assert!(busy, "the Send line says another save runs");
     assert!(disabled, "Send waits");
     assert_eq!(queued, 1, "only the knife job");
@@ -2217,8 +2214,8 @@ fn use_those_with_the_save_offer_open() {
         app(h)
             .ui
             .start_check
-            .open
-            .as_ref()
+            .cards
+            .first()
             .is_some_and(|o| o.job != old)
     });
     h.run_plan();
@@ -2226,7 +2223,7 @@ fn use_those_with_the_save_offer_open() {
         shows(&h, CHANGES),
         "the new check offers to save the change"
     );
-    let new = app(&h).ui.start_check.open.as_ref().unwrap().job;
+    let new = app(&h).ui.start_check.cards.first().unwrap().job;
     let runner = s.lock().unwrap().jobs.clone();
     assert_eq!(runner.frozen(new).unwrap().steps[0].force, 14);
     assert_eq!(state(&s, old), JobState::Cancelled);
@@ -2269,13 +2266,13 @@ fn use_those_while_the_save_area_shows() {
             app(h)
                 .ui
                 .start_check
-                .open
-                .as_ref()
+                .cards
+                .first()
                 .is_some_and(|o| o.job != old)
         });
         h.run_plan();
         assert!(shows(&h, area), "saved {saved}: the new check shows it too");
-        let new = app(&h).ui.start_check.open.as_ref().unwrap().job;
+        let new = app(&h).ui.start_check.cards.first().unwrap().job;
         let runner = s.lock().unwrap().jobs.clone();
         assert_eq!(runner.frozen(new).unwrap().steps[0].force, 14);
         assert_eq!(state(&s, old), JobState::Cancelled);
@@ -2283,11 +2280,15 @@ fn use_those_while_the_save_area_shows() {
     }
 }
 
-/// Back to Prepare with the check open: the Cut panel names the same
-/// difference behind the check, and the tests read the check's.
+/// In Jobs, where only the card names the difference (the Cut panel
+/// names it too), with the card's "Use those" in view.
 fn off_cut(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Layout;
+    app_mut(h).ui.workspace = Workspace::Jobs;
     h.run_plan();
+    if let Some(b) = h.query_by_role_and_label(Role::Button, flatcraft::ui::recall::USE) {
+        b.scroll_to_me();
+        h.run_plan();
+    }
 }
 
 // ------------------------------------------------- polish (0.3.0)
@@ -2425,8 +2426,12 @@ fn no_folder_says_why_under_the_footer() {
     test_machine(&s);
     offer_on(&s, None);
     let _id = send(&s);
-    let h = window(&dir, &s, |a| a);
+    let mut h = window(&dir, &s, |a| a);
     assert!(start_disabled(&h));
+    // The line goes with the footer: in view with it.
+    h.get_by_label("Pick a folder above to start.")
+        .scroll_to_me();
+    h.run_plan();
     let start = h
         .get_by_role_and_label(Role::Button, "Start cutting")
         .rect();

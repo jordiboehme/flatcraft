@@ -291,7 +291,8 @@ pub struct UiState {
     /// first: each opens once no other dialog is open (one dialog at a
     /// time), one after another.
     pub outcome_next: std::collections::VecDeque<outcome::RatingDialog>,
-    /// The start check before a knife moves, and the ones put off.
+    /// The start checks before a knife moves: one card per waiting job in
+    /// Jobs.
     pub start_check: start_check::StartChecks,
     /// The Machines panel and its indicator.
     pub machines: machines_panel::MachinesPanel,
@@ -5538,7 +5539,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.materials_window(&ctx, snap.as_ref(), &mut actions);
     outcome::show(&ctx, &mut app.ui.outcome, &t, &mut actions);
     app.stop_question(&ctx);
-    app.start_check_dialog(&ctx);
+    app.start_check_cards(&ctx);
     app.tell_agent_gone();
     app.skip_settled_quit_question(&ctx);
     unsaved_modal(&ctx, app, &mut actions);
@@ -5616,19 +5617,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // notices keep their keys and clicks while it is open.
     toasts::set_behind_dialog(&ctx, notices_behind(&app.ui));
     let events = toasts::show(&ctx, &mut app.ui.toasts, &t, now, reduce, place, right_free);
-    // Only while no dialog stands over the Journal: a start check, the Stop
-    // question or "How did it go?" stays above the notices.
+    // Only while no dialog stands over the Journal: the Stop question or
+    // "How did it go?" stays above the notices.
     if journal_on_top(&app.ui) && !app.ui.toasts.is_empty() {
         toasts::bring_to_front(&ctx);
-    } else if app.ui.start_check.open.is_some()
-        && !app.ui.toasts.is_empty()
-        && !other_modal_open(&app.ui)
-    {
-        // A notice that shows up while the start check is open (the
-        // "Saved" of a save) rises by itself: the check goes back above it.
-        // Not over a dialog opened after it (a saving check never steps
-        // aside): that one stays on top and keeps its clicks.
-        ctx.move_to_top(dialog::layer_of(start_check::DIALOG_ID));
     } else if app.ui.toasts.iter().any(|t| {
         matches!(
             t.action,
@@ -5656,8 +5648,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 app.sends.ask_first(job);
                 ctx.request_repaint();
             }
-            toasts::Event::Action(_, toasts::ToastAction::StartCheck(job)) => {
-                app.ui.start_check.ask(job);
+            toasts::Event::Action(_, toasts::ToastAction::ShowJob(job)) => {
+                app.show_job(job);
                 ctx.request_repaint();
             }
             toasts::Event::Rate {
@@ -5752,29 +5744,28 @@ impl FlatCraftApp {
 }
 
 /// A dialog that owns the keyboard is open: About, Settings, Materials, Trace, Rename, Export, unsaved changes,
-/// the "How did it go?" question, the start check, the Journal or the jobs list. The
-/// tool cards are not dialogs: the document stays usable behind them.
+/// the "How did it go?" question, the Journal or the jobs list. The tool
+/// cards and the start check cards in Jobs are not dialogs.
 pub fn modal_open(app: &FlatCraftApp) -> bool {
     dialog_open(app) || app.ui.jobs_list.open
 }
 
 /// [`modal_open`] without the jobs list: the dialogs the jobs list opens
-/// (the Stop question, "How did it go?", the start check) show over it,
-/// one at a time. The Journal counts: while it is open, "How did it go?"
-/// after a cut, the Stop question and the folder picker wait.
+/// (the Stop question, "How did it go?") show over it, one at a time. The
+/// Journal counts: while it is open, "How did it go?" after a cut, the
+/// Stop question and the folder picker wait.
 pub(crate) fn dialog_open(app: &FlatCraftApp) -> bool {
-    other_modal_open(&app.ui) || app.ui.start_check.open.is_some() || app.ui.journal.open
+    other_modal_open(&app.ui) || app.ui.journal.open
 }
 
-/// The Journal is open and no other dialog stands over it (a start
-/// check, the Stop question, "How did it go?", Settings and the rest of
+/// The Journal is open and no other dialog stands over it (the Stop
+/// question, "How did it go?", Settings and the rest of
 /// [`other_modal_open`]): its keys and the notices above it are its own.
 pub(crate) fn journal_on_top(ui: &UiState) -> bool {
-    ui.journal.open && ui.start_check.open.is_none() && !other_modal_open(ui)
+    ui.journal.open && !other_modal_open(ui)
 }
 
-/// [`modal_open`] without the start check: a new start check waits until
-/// these are closed.
+/// The dialogs and the Trace window.
 pub(crate) fn other_modal_open(ui: &UiState) -> bool {
     ui.trace.is_some() || modal_dialog_open(ui)
 }
@@ -5783,7 +5774,7 @@ pub(crate) fn other_modal_open(ui: &UiState) -> bool {
 /// clicks then. The Journal on top keeps its notices usable, and so does
 /// the Trace window, which stands beside the document, not over it.
 pub(crate) fn notices_behind(ui: &UiState) -> bool {
-    ui.start_check.open.is_some() || modal_dialog_open(ui)
+    modal_dialog_open(ui)
 }
 
 /// [`other_modal_open`] without the Trace window.

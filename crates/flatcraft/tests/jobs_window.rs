@@ -943,8 +943,8 @@ fn a_row_acts_only_on_the_state_it_showed() {
 }
 
 #[test]
-fn resume_in_a_row_opens_the_start_check_over_the_list() {
-    let (_dir, s, mut h, _machine, running, _go) = running_window();
+fn resume_in_a_row_shows_the_start_check_in_jobs() {
+    let (_dir, s, mut h, _machine, running, _go, clock) = running_window_sized([1400.0, 900.0]);
     open_from_panel(&mut h);
     in_window(&h, Some(Role::Button), panel::PAUSE)[0].click();
     h.run_plan();
@@ -954,47 +954,37 @@ fn resume_in_a_row_opens_the_start_check_over_the_list() {
     h.run_plan();
     in_window(&h, Some(Role::Button), panel::RESUME)[0].click();
     h.run_plan();
-    let open = app(&h)
+    // Resume switches to Jobs, where the check waits as a card under its
+    // step; the list window closes.
+    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Jobs);
+    assert!(!app(&h).ui.jobs_list.open, "the list closes");
+    let card = app(&h)
         .ui
         .start_check
-        .open
-        .as_ref()
-        .expect("the start check opens");
-    assert_eq!(open.check.reason, CheckReason::Resume);
-    assert!(app(&h).ui.jobs_list.open, "the list stays below it");
-    // The check is on top: its start button takes the click.
-    let start = start_check::start_label(&open.check);
+        .card(running)
+        .expect("the start check card");
+    assert_eq!(card.check.reason, CheckReason::Resume);
+    let start = start_check::start_label(&card.check);
+    *clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
     h.run_plan();
     h.get_by_role_and_label(Role::Button, &start).click();
     h.run_plan();
     step_until(&mut h, "the job runs again", |_| {
         matches!(job(&s, running).state, JobState::Running { .. })
     });
-    assert!(app(&h).ui.start_check.open.is_none());
-    assert!(app(&h).ui.jobs_list.open);
+    assert!(app(&h).ui.start_check.card(running).is_none());
     runner(&s).stop(running);
 }
 
 #[test]
 fn a_narrow_window_keeps_the_row_buttons_whole() {
-    let (_dir, s, mut h, machine, running, _go, clock) = running_window_sized([900.0, 600.0]);
-    // The next job waits at its start check, which the person put off.
+    let (_dir, s, mut h, machine, running, _go, _clock) = running_window_sized([900.0, 600.0]);
+    // The next job waits at its start check.
     let next = send(&s, &machine);
     runner(&s).stop(running);
-    step_until(&mut h, "the start check opens", |h| {
-        app(h)
-            .ui
-            .start_check
-            .open
-            .as_ref()
-            .is_some_and(|o| o.job == next)
+    step_until(&mut h, "the start check card", |h| {
+        app(h).ui.start_check.card(next).is_some()
     });
-    *clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
-    h.run_plan();
-    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
-        .click();
-    h.run_plan();
-    assert!(app(&h).ui.start_check.open.is_none());
     app_mut(&mut h).ui.toasts.clear();
     open_from_panel(&mut h);
     let window = window_rect(&h);
@@ -1007,14 +997,12 @@ fn a_narrow_window_keeps_the_row_buttons_whole() {
             "{label} is whole: {r:?} in {window:?}"
         );
     }
-    // The way back works from the list: the check opens over it.
+    // The way back works from the list: it shows the card in Jobs.
     in_window(&h, Some(Role::Button), start_check::OPEN_AGAIN)[0].click();
     h.run_plan();
-    assert_eq!(
-        app(&h).ui.start_check.open.as_ref().map(|o| o.job),
-        Some(next)
-    );
-    assert!(app(&h).ui.jobs_list.open);
+    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Jobs);
+    assert!(!app(&h).ui.start_check.folded(next));
+    assert!(!app(&h).ui.jobs_list.open);
     runner(&s).stop(next);
 }
 

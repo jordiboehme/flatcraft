@@ -492,8 +492,8 @@ fn remove_asks_and_cancels_queued_jobs() {
     let dir = tempfile::tempdir().unwrap();
     let (s, bench, _go) = bench(&dir);
     let mut h = window(&dir, &s);
-    // Manage machines is open first: the start check of the first job
-    // waits behind it (one dialog at a time).
+    // Manage machines is open first: the first job waits at its start
+    // check, a card in Jobs and no dialog.
     open_from_panel(&mut h);
     let first = send(&s, &bench);
     let second = send(&s, &bench);
@@ -502,7 +502,7 @@ fn remove_asks_and_cancels_queued_jobs() {
             && job(&s, second).state == JobState::Queued
     });
     h.run_plan();
-    assert!(app(&h).ui.start_check.open.is_none());
+    assert_eq!(app(&h).ui.start_check.waiting(), 1);
     pick(&mut h, "Bench");
     click(&mut h, manage::REMOVE);
     let title = manage::remove_title("Bench");
@@ -529,12 +529,12 @@ fn remove_asks_and_cancels_queued_jobs() {
     assert_eq!(job(&s, first).state, JobState::Cancelled);
     assert_eq!(job(&s, second).state, JobState::Cancelled);
     assert!(h.query_by_role_and_label(Role::Button, "Bench").is_none());
-    // Nothing waits any more, so no start check opens once it closes.
+    // Nothing waits any more: its card goes.
     click(&mut h, manage::DONE);
     for _ in 0..3 {
         h.step();
     }
-    assert!(app(&h).ui.start_check.open.is_none());
+    assert!(app(&h).ui.start_check.cards.is_empty());
     assert!(jobs(&s).iter().all(|j| !j.state.is_active()));
 }
 

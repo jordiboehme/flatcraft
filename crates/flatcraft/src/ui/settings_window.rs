@@ -422,7 +422,7 @@ pub const ROWS: [Row; 33] = [
         "Machines",
         "Start button",
         Card::Text(
-            "On: in the start check, Tab moves to the start button and Enter or Space presses it, for people who work with the keyboard. Enter and Escape on their own still mean Not now. Off: only a click starts the knife, so a stray key never moves it.",
+            "On: Tab reaches the start button of the picked card in Jobs, and Enter or Space presses it, for people who work with the keyboard. Enter on its own does nothing. Off: only a click starts the knife, so a stray key never moves it.",
         ),
         "keyboard tab enter space start check knife focus click accessibility",
     ),

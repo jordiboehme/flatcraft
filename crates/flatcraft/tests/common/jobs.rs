@@ -99,3 +99,11 @@ pub fn send_to(h: &mut AppHarness, machine_label: &str) {
         .click();
     h.run_plan();
 }
+
+/// Scrolls the button `label` into view (a card in the Jobs panel may be
+/// taller than the window) and clicks it.
+pub fn press(h: &mut AppHarness, label: &str) {
+    h.get_by_role_and_label(Role::Button, label).scroll_to_me();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, label).click();
+}

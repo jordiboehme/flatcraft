@@ -1404,8 +1404,8 @@ impl FlatCraftApp {
     /// reach the runner): when it moved on since the button was drawn,
     /// nothing happens and the next frame shows its new buttons. Stop
     /// asks first, and so does Cancel of a job that ran a step; a
-    /// question never opens over another dialog. Resume opens the start
-    /// check at once on a knife machine. Cancel forgets a watched send
+    /// question never opens over another dialog. Resume and the way back
+    /// to a check show the job in Jobs ([`FlatCraftApp::show_job`]). Cancel forgets a watched send
     /// only when the job really ended Cancelled.
     pub fn act_on_job(&mut self, ask: JobAsk) {
         let runner = Arc::clone(&lock(&self.session).jobs);
@@ -1439,9 +1439,9 @@ impl FlatCraftApp {
             JobVerb::Pause => runner.pause(id),
             JobVerb::Resume => {
                 runner.resume(id);
-                // The person's own click: on a knife machine the start
-                // check opens at once.
-                self.ui.start_check.ask(id);
+                // The person's own click: its Resume check shows in Jobs,
+                // unfolded.
+                self.show_job(id);
             }
             JobVerb::Stop => ask_stop(self),
             // A job that already ran a step is stopped, not cancelled:
@@ -1456,19 +1456,19 @@ impl FlatCraftApp {
                     self.sends.forget(id);
                 }
             }
-            JobVerb::OpenCheck => self.ui.start_check.ask(id),
+            JobVerb::OpenCheck => self.show_job(id),
             JobVerb::PickFolder => self.sends.ask_first(id),
         }
     }
 
     /// Shows Stop's question while it is open, and stops the job when the
-    /// person confirms. Not while the start check or the outcome question
-    /// is open: one dialog at a time. Enter and Escape keep going.
+    /// person confirms. Not while the outcome question is open: one dialog
+    /// at a time. Enter and Escape keep going.
     pub(crate) fn stop_question(&mut self, ctx: &egui::Context) {
         let Some(ask) = self.ui.machines.stop.clone() else {
             return;
         };
-        if self.ui.start_check.open.is_some() || self.ui.outcome.is_some() {
+        if self.ui.outcome.is_some() {
             return;
         }
         let t = self.tokens;

@@ -538,8 +538,8 @@ fn a_knife_one_off_marks_the_test_when_it_is_done() {
     assert!(!item_disabled(&w.h), "{:?}", reason(&mut w.h));
     w.h.get_by_role_and_label(Role::Button, CUT_SELECTED)
         .click();
-    held::step_until(&mut w.h, "the start check opens", |h| {
-        app(h).ui.start_check.open.is_some()
+    held::step_until(&mut w.h, "the start check card", |h| {
+        !app(h).ui.start_check.cards.is_empty()
     });
     assert!(!cut_alone(&w.s, p), "not marked before it is done");
     let runner = held::runner(&w.s);

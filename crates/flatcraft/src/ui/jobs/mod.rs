@@ -309,6 +309,10 @@ pub fn is_open(state: &JobsState, row: &JobRow) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Ask {
     Job(JobAsk),
+    /// The Jobs bar's Start: the start of the picked card, which showed
+    /// the check `Key` (done with the card's answers, see
+    /// [`FlatCraftApp::start_check_cards`]).
+    Start(super::start_check::Key),
     /// "Rate..." of a cut log entry.
     Rate(String),
     Mark(MarkAsk),
@@ -641,6 +645,29 @@ impl FlatCraftApp {
         }
     }
 
+    /// Shows job `job` in Jobs: the workspace switches to Jobs, the job
+    /// is picked (the step it waits at, if it waits) and its start check
+    /// card opens if it was folded. The jobs list window closes: Jobs
+    /// stands in its place.
+    pub(crate) fn show_job(&mut self, job: JobId) {
+        if self.ui.jobs_list.open {
+            self.close_jobs_list();
+        }
+        self.ui.workspace = super::Workspace::Jobs;
+        let runner = Arc::clone(&lock(&self.session).jobs);
+        let step = match runner.get(job).map(|j| j.state) {
+            Some(JobState::Waiting(c)) => Some(c.step_index),
+            _ => None,
+        };
+        self.ui.jobs.picked = Some(Pick {
+            key: RowKey::Job(job),
+            step,
+        });
+        self.ui.start_check.show(job);
+        // Rows for the pick, built now if they are not there yet.
+        self.pump_jobs();
+    }
+
     /// Does what the person asked for in the Jobs panel or the Jobs bar
     /// this frame ([`super::frame::show`] drew them), with the session
     /// lock released.
@@ -652,6 +679,7 @@ impl FlatCraftApp {
         for a in asked {
             match a {
                 Ask::Job(ask) => self.act_on_job(ask),
+                Ask::Start(key) => self.ui.start_check.start_from_bar(key),
                 Ask::Rate(entry) => self.rate(&entry),
                 Ask::Mark(MarkAsk::Reset(id)) => self.clear_reset_mark(&id),
                 Ask::Mark(MarkAsk::Eject(id)) => self.clear_eject_mark(&id),

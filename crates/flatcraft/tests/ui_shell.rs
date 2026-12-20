@@ -858,22 +858,18 @@ fn close_request(h: &mut common::AppHarness) -> common::Captured {
 #[test]
 fn quitting_with_a_waiting_job_asks_first() {
     let mut w = held_window();
-    // A job at its start check: the check opens by itself.
+    // A job at its start check: its card shows in Jobs.
     let id = held::send(&w.s, &w.machine);
-    held::step_until(&mut w.h, "the start check opens", |h| {
-        app(h).ui.start_check.open.is_some()
+    held::step_until(&mut w.h, "the start check card", |h| {
+        !app(h).ui.start_check.cards.is_empty()
     });
+    app_mut(&mut w.h).ui.workspace = flatcraft::ui::Workspace::Jobs;
+    w.h.run_plan();
     *w.clock.lock().unwrap() += start_check::QUIET + std::time::Duration::from_millis(1);
     w.h.run_plan();
     assert!(matches!(held::job(&w.s, id).state, JobState::Waiting(_)));
     ask_quit(&mut w.h);
     w.h.get_by_label("1 job is not finished. A running cut stops, and queued jobs are dropped.");
-    // One dialog at a time: the start check steps aside.
-    assert!(
-        w.h.query_by_role_and_label(Role::Button, "Start cutting")
-            .is_none(),
-        "the start check waits behind the quit question"
-    );
     let got = capture(&mut w.h, |h| {
         h.get_by_role_and_label(Role::Button, "Keep working")
             .click();
@@ -882,9 +878,9 @@ fn quitting_with_a_waiting_job_asks_first() {
     assert!(!got.closes());
     assert!(!quit_asked(&w.h));
     assert!(!app(&w.h).ui.closing);
-    // The job still waits, and its check comes back.
+    // The job still waits, and its card is still there.
     assert!(matches!(held::job(&w.s, id).state, JobState::Waiting(_)));
-    held::step_until(&mut w.h, "the start check comes back", |h| {
+    held::step_until(&mut w.h, "the start check card", |h| {
         h.query_by_role_and_label(Role::Button, "Start cutting")
             .is_some()
     });
@@ -1056,8 +1052,8 @@ fn a_running_knife_job_holds_the_computer_awake() {
     assert!(!w.awake.log().held);
     // Waiting at the check: nothing moves yet.
     let waiting = held::send(&w.s, &w.machine);
-    held::step_until(&mut w.h, "the start check opens", |h| {
-        app(h).ui.start_check.open.is_some()
+    held::step_until(&mut w.h, "the start check card", |h| {
+        !app(h).ui.start_check.cards.is_empty()
     });
     assert!(!w.awake.log().held, "a job at its check does not hold");
     held::runner(&w.s)

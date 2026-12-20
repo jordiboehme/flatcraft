@@ -157,16 +157,33 @@ fn check(name: &str, h: &AppHarness, dir: &Path) {
 }
 
 fn scenario(name: &str, w: f32, ws: Workspace, setup: impl FnOnce(&mut AppHarness)) {
+    scenario_clocked(name, w, ws, |h, _| setup(h));
+}
+
+/// The window's clock, moved by hand.
+type Clock = std::sync::Arc<std::sync::Mutex<std::time::Instant>>;
+
+/// [`scenario`] with the window's clock in the test's hand.
+fn scenario_clocked(
+    name: &str,
+    w: f32,
+    ws: Workspace,
+    setup: impl FnOnce(&mut AppHarness, &Clock),
+) {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
-    let mut h = harness_sized(&dir, s.clone(), [w, 900.0], 8, |a| a);
+    let clock: Clock = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+    let c = clock.clone();
+    let mut h = harness_sized(&dir, s.clone(), [w, 900.0], 8, move |a| {
+        a.with_clock(move || *c.lock().unwrap())
+    });
     // A workspace that shows the document gets a square to show; Jobs
     // starts from a fresh session.
     if flatcraft::ui::frame::row(ws).document {
         import_square(&s);
     }
     app_mut(&mut h).ui.workspace = ws;
-    setup(&mut h);
+    setup(&mut h, &clock);
     wait_for_source_check(&mut h);
     settle(&mut h);
     check(name, &h, dir.path());
@@ -220,63 +237,97 @@ fn send_debug_1400() {
     });
 }
 
+/// The person's send of the active document to the test machine `m`,
+/// from another thread, as the window never holds the session lock.
+fn send_to(s: &flatcraft_mcp::SharedSession, m: &str) -> flatcraft_engine::jobs::JobId {
+    let (s2, m) = (s.clone(), m.to_string());
+    let r = std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(
+            &s2,
+            "job.send",
+            serde_json::json!({ "machine_id": m }),
+            flatcraft_engine::session::Origin::User,
+        )
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    flatcraft_engine::jobs::JobId(r["job_id"].as_u64().unwrap())
+}
+
+/// Waits for the card of `job`'s start check and moves past its quiet
+/// moment.
+fn card_shown(h: &mut AppHarness, clock: &Clock, job: flatcraft_engine::jobs::JobId) {
+    use common::RunPlan as _;
+    common::jobs::step_until(h, "the start check card", |h| {
+        app(h).ui.start_check.card(job).is_some()
+    });
+    h.run_plan();
+    *clock.lock().unwrap() +=
+        flatcraft::ui::start_check::QUIET + std::time::Duration::from_millis(1);
+    h.run_plan();
+}
+
 /// Jobs with two jobs of the test machine: one done, one waiting at its
-/// start check (the person said Not now, and its notice is gone).
+/// start check (the person said Not now: its card is folded).
 #[test]
 #[cfg_attr(not(target_os = "macos"), ignore = "goldens are blessed on macOS")]
 fn jobs_two_jobs_1400() {
     use common::RunPlan as _;
     use common::jobs::{step_until, test_machine};
-    use flatcraft_engine::jobs::JobId;
+    use egui::accesskit::Role;
+    use flatcraft::ui::start_check::NOT_NOW;
     use flatcraft_engine::jobs::state::JobState;
     use flatcraft_engine::session::Origin;
-    scenario("jobs_two_jobs_1400", 1400.0, Workspace::Jobs, |h| {
+    scenario_clocked("jobs_two_jobs_1400", 1400.0, Workspace::Jobs, |h, clock| {
         let s = app(h).session.clone();
         import_square(&s);
         let machine = test_machine(&s);
         let runner = s.lock().unwrap().jobs.clone();
-        let send = || {
-            let s2 = s.clone();
-            let m = machine.0.clone();
-            let r = std::thread::spawn(move || {
-                flatcraft_engine::unlocked::execute(
-                    &s2,
-                    "job.send",
-                    serde_json::json!({ "machine_id": m }),
-                    Origin::User,
-                )
-            })
-            .join()
-            .unwrap()
-            .unwrap();
-            JobId(r["job_id"].as_u64().unwrap())
-        };
-        let done = send();
+        let done = send_to(&s, &machine.0);
         runner.start(done, Origin::User, false).unwrap();
         step_until(h, "the first job is done", |_| {
             runner.get(done).is_some_and(|j| j.state == JobState::Done)
         });
-        let waiting = send();
-        step_until(h, "the second job's start check", |h| {
-            app(h).ui.start_check.open.is_some()
-        });
+        let waiting = send_to(&s, &machine.0);
+        card_shown(h, clock, waiting);
+        // Not now: the card folds and the job keeps waiting.
+        h.get_by_role_and_label(Role::Button, NOT_NOW)
+            .scroll_to_me();
+        h.run_plan();
+        h.get_by_role_and_label(Role::Button, NOT_NOW).click();
+        h.run_plan();
+        assert!(app(h).ui.start_check.folded(waiting));
         assert!(matches!(
             runner.get(waiting).unwrap().state,
             JobState::Waiting(_)
         ));
-        // Not now, past the check's quiet moment: the job keeps waiting.
-        std::thread::sleep(
-            flatcraft::ui::start_check::QUIET + std::time::Duration::from_millis(50),
-        );
-        h.run_plan();
-        h.get_by_role_and_label(
-            egui::accesskit::Role::Button,
-            flatcraft::ui::start_check::NOT_NOW,
-        )
-        .click();
-        h.run_plan();
-        assert!(app(h).ui.start_check.open.is_none());
         app_mut(h).ui.toasts.clear();
         app_mut(h).ui.outcome = None;
     });
+}
+
+/// Jobs with a test-machine job at its start check: the card under its
+/// step, the Jobs panel shown whatever the width.
+fn jobs_waiting(name: &str, w: f32) {
+    scenario_clocked(name, w, Workspace::Jobs, |h, clock| {
+        let s = app(h).session.clone();
+        import_square(&s);
+        let machine = common::jobs::test_machine(&s);
+        let waiting = send_to(&s, &machine.0);
+        card_shown(h, clock, waiting);
+        app_mut(h).ui.toasts.clear();
+    });
+}
+
+#[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "goldens are blessed on macOS")]
+fn jobs_waiting_1000() {
+    jobs_waiting("jobs_waiting_1000", 1000.0);
+}
+
+#[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "goldens are blessed on macOS")]
+fn jobs_waiting_1400() {
+    jobs_waiting("jobs_waiting_1400", 1400.0);
 }

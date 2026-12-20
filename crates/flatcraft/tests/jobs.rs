@@ -145,7 +145,6 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
 use flatcraft::ui::jobs::{self as jb, Pick, panel, pick_after_change};
-use flatcraft::ui::start_check;
 use flatcraft_engine::cutlog::{self, CutEntry, CutLanguage, JobEnd, JobSize, LoggedStep, Target};
 use flatcraft_engine::jobs::state::CheckReason;
 use flatcraft_mcp::SharedSession;
@@ -193,8 +192,8 @@ fn to_jobs(h: &mut AppHarness) {
 }
 
 /// A window with a 40 x 30 mm rectangle on the test machine: the person
-/// sent it, said Not now in the start check, and Jobs shows. Cards show
-/// at once.
+/// sent it, its start check waits as a card, and Jobs shows. Hover cards
+/// show at once.
 fn waiting_window() -> (
     tempfile::TempDir,
     SharedSession,
@@ -221,14 +220,10 @@ fn waiting_window() -> (
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     send_to(&mut h, "Workbench test");
     step_until(&mut h, "the start check", |h| {
-        app(h).ui.start_check.open.is_some()
+        !app(h).ui.start_check.cards.is_empty()
     });
-    past_quiet(&mut h, &clock);
-    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
-        .click();
-    h.run_plan();
-    assert!(app(&h).ui.start_check.open.is_none());
     to_jobs(&mut h);
+    past_quiet(&mut h, &clock);
     (dir, s, h, clock, machine)
 }
 
@@ -841,6 +836,11 @@ fn every_row_and_group_has_a_hover_card() {
 
 /// The accessible name of the Jobs rail, while the panel is folded.
 fn rail_name(h: &mut AppHarness) -> String {
+    rail_name_folded(h).expect("the Jobs rail")
+}
+
+/// The Jobs rail's name once the person folded the panel, if it shows.
+fn rail_name_folded(h: &mut AppHarness) -> Option<String> {
     app_mut(h)
         .ui
         .prepare
@@ -850,21 +850,35 @@ fn rail_name(h: &mut AppHarness) -> String {
     h.query_all_by_role(Role::Button)
         .filter_map(|n| n.accesskit_node().label())
         .find(|l| l.starts_with("Open the Jobs panel"))
-        .expect("the Jobs rail")
 }
 
 #[test]
 fn the_rail_marks_a_waiting_job_amber_and_a_cutting_one_magenta() {
+    // A job at its start check keeps the panel open (its card shows):
+    // no rail then.
     let (_d, _s, mut h, _clock, _m) = waiting_window();
-    assert_eq!(
-        rail_name(&mut h),
-        "Open the Jobs panel. 1 job · A job waits for you"
+    assert!(
+        rail_name_folded(&mut h).is_none(),
+        "the panel stays while a card waits"
     );
-    let (mut w, _first, _second) = running_and_queued();
+    let (mut w, first, _second) = running_and_queued();
     assert_eq!(
         rail_name(&mut w.h),
         "Open the Jobs panel. 2 jobs · A job is cutting"
     );
+    // A paused job waits for the person too.
+    common::held::runner(&w.s).pause(first);
+    common::held::step_until(&mut w.h, "it pauses", |h| {
+        matches!(
+            common::held::job(&app(h).session, first).state,
+            JobState::Paused { .. }
+        )
+    });
+    assert_eq!(
+        rail_name(&mut w.h),
+        "Open the Jobs panel. 2 jobs · A job waits for you"
+    );
+    common::held::runner(&w.s).stop(first);
 }
 
 #[test]
@@ -880,13 +894,10 @@ fn an_unsaved_designs_job_is_named_after_its_tab() {
     let (mut h, clock) = harness_with_clock(&dir, s.clone());
     send_to(&mut h, "Workbench test");
     step_until(&mut h, "the start check", |h| {
-        app(h).ui.start_check.open.is_some()
+        !app(h).ui.start_check.cards.is_empty()
     });
-    past_quiet(&mut h, &clock);
-    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
-        .click();
-    h.run_plan();
     to_jobs(&mut h);
+    past_quiet(&mut h, &clock);
     // The tab, the start check and the row say the same name.
     row(&h, "Untitled 1");
     h.get_by_role_and_label(Role::Button, &panel::action_name(panel::STOP, "Untitled 1"));
@@ -1254,15 +1265,12 @@ fn a_picked_step_shows_its_own_box_also_after_an_empty_step() {
     let machine = test_machine(&s);
     let (mut h, clock) = harness_with_clock(&dir, s.clone());
     send(&s, &machine);
-    // Not now in the start check: the job waits in Jobs.
+    // The job waits at its start check in Jobs.
     step_until(&mut h, "the start check", |h| {
-        app(h).ui.start_check.open.is_some()
+        !app(h).ui.start_check.cards.is_empty()
     });
-    past_quiet(&mut h, &clock);
-    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
-        .click();
-    h.run_plan();
     to_jobs(&mut h);
+    past_quiet(&mut h, &clock);
     let f = live_frozen(&h);
     assert_eq!(f.steps.len(), 2, "the empty step is left out");
     // Open the job and pick its second step row.
@@ -1527,6 +1535,7 @@ fn bar_buttons_without_a_pick_are_dimmed_and_say_why() {
         bar::NOT_WAITING,
         bar::NOT_LIVE,
         bar::NO_CARD,
+        bar::FOLDED,
         bar::START_CARD,
         jb::NOTHING_TO_CLEAR,
         jb::NOTHING_TO_UNDO,
@@ -1544,14 +1553,15 @@ fn a_job_waiting_for_a_folder_says_what_it_waits_for() {
     let mut st = JobsState::default();
     rebuild(&mut st, vec![view(1, JobState::Waiting(check))]);
     assert!(st.picked.is_some());
-    let why = bar::start_why_of(&st);
-    assert_eq!(why, Some(bar::WAITS_FOR_FOLDER));
+    let none = flatcraft::ui::start_check::StartChecks::default();
+    let why = bar::start_why_of(&st, &none);
+    assert_eq!(why.as_deref(), Some(bar::WAITS_FOR_FOLDER));
     assert!(!why.unwrap().contains("does not wait"));
     assert!(bar::WAITS_FOR_FOLDER.contains(flatcraft::ui::toasts::PICK_FOLDER));
     assert!(!bar::WAITS_FOR_FOLDER.contains('\u{2014}'));
-    // At its start check it waits for Start (Task 11 gives it the card).
+    // At its start check without a card yet: the card is on its way.
     rebuild(&mut st, vec![view(1, JobState::Waiting(start_check_of(0)))]);
-    assert_eq!(bar::start_why_of(&st), Some(bar::NO_CARD));
+    assert_eq!(bar::start_why_of(&st, &none).as_deref(), Some(bar::NO_CARD));
     // Start moves whatever the machine holds, a pen too.
     assert!(bar::START_CARD.contains("the machine moves right away"));
     assert!(!bar::START_CARD.contains("knife"));

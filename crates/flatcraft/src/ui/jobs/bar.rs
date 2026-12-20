@@ -3,9 +3,13 @@
 //! Full -> Icons -> Tile through [`collapse::show`]).
 //!
 //! - Job: Start, Pause or Resume, Stop and Cancel of the picked job (a
-//!   picked step acts on its job). They ask through the same path as the
-//!   row buttons ([`FlatCraftApp::act_on_job`]): the job must still be as
-//!   the bar showed it, and Stop asks first.
+//!   picked step acts on its job). Start is the start button of the
+//!   picked job's start check card, with its guard: only a click presses
+//!   it, not in the card's quiet moment, dimmed with the card's reasons,
+//!   and it counts only while the card shows the check it showed. The
+//!   others ask through the same path as the row buttons
+//!   ([`FlatCraftApp::act_on_job`]): the job must still be as the bar
+//!   showed it, and Stop asks first.
 //! - List: Clear, Undo clear and "Open the journal".
 //!
 //! List folds first; Job goes icon-only last and never becomes a tile.
@@ -27,6 +31,7 @@ use crate::ui::icons::Icon;
 use crate::ui::machines_panel::{self as mp, JobAsk, JobVerb};
 use crate::ui::metrics::{self, BUTTON_GAP, CUT_ROW, CUT_TOOLS_ROW, GROUP_GAP, RIBBON_PAD};
 use crate::ui::settings::set_name;
+use crate::ui::start_check::StartChecks;
 use crate::ui::{FlatCraftApp, cut_bar, ribbon, start_check, theme};
 
 // ---------------------------------------------------------------- texts
@@ -43,9 +48,11 @@ pub const NOT_WAITING: &str =
 /// Why Pause, Stop and Cancel are dimmed on a job that ended.
 pub const NOT_LIVE: &str =
     "The picked job has ended. Only a job that runs or waits can be paused, stopped or cancelled.";
-/// Why Start is dimmed on a job at its start check, until the check
-/// moves into Jobs.
-pub const NO_CARD: &str = "For now this job's start check opens in its own window: start the job there. The message at the bottom of the window opens it again.";
+/// Why Start is dimmed on a job at its start check whose card is not
+/// there yet (for a moment after the job came to its check).
+pub const NO_CARD: &str = "The start check of the picked job is still on its way. It shows under its step on the right in a moment, then Start works.";
+/// Why Start is dimmed while the picked job's card is folded.
+pub const FOLDED: &str = "The start check of the picked job is folded. Press Show the check under its step on the right and look it over first, then start.";
 
 // ---------------------------------------------------------------- groups
 
@@ -127,22 +134,47 @@ pub fn footer_name(g: JobsGroup) -> String {
 pub const WAITS_FOR_FOLDER: &str = "The picked job waits for a folder to save its file into, not for Start. Use \"Pick a folder\" in its message at the bottom of the window, and it goes on.";
 
 /// Why Start is dimmed: nothing picked, the picked job waits for a
-/// folder, it does not wait at all, or ([`NO_CARD`]) its start check
-/// still opens in its own window.
-pub fn start_why(app: &FlatCraftApp) -> Option<&'static str> {
-    start_why_of(&app.ui.jobs)
+/// folder or does not wait at all, its card is not there yet or folded,
+/// or what its card's own start button waits for.
+pub fn start_why(app: &FlatCraftApp) -> Option<String> {
+    start_why_of(&app.ui.jobs, &app.ui.start_check)
 }
 
-/// [`start_why`] of the rows and the pick `st`.
-pub fn start_why_of(st: &JobsState) -> Option<&'static str> {
+/// [`start_why`] of the rows and the pick `st` and the cards `sc`.
+pub fn start_why_of(st: &JobsState, sc: &StartChecks) -> Option<String> {
     let Some(row) = st.picked_row() else {
-        return Some(NOTHING_PICKED);
+        return Some(NOTHING_PICKED.into());
     };
-    match row.live.as_ref().map(|j| &j.state) {
-        Some(JobState::Waiting(c)) if start_check::is_start_check(c) => Some(NO_CARD),
-        Some(JobState::Waiting(_)) => Some(WAITS_FOR_FOLDER),
-        _ => Some(NOT_WAITING),
+    match row.live.as_ref().map(|j| (j.id, &j.state)) {
+        Some((id, JobState::Waiting(c))) if start_check::is_start_check(c) => {
+            let Some(card) = sc.card(id) else {
+                return Some(NO_CARD.into());
+            };
+            if sc.folded(id) {
+                return Some(FOLDED.into());
+            }
+            // The same reasons as the card's start button.
+            card.check
+                .blocked
+                .clone()
+                .or_else(|| card.save_hold().map(str::to_string))
+                .or_else(|| card.hold.map(str::to_string))
+        }
+        Some((_, JobState::Waiting(_))) => Some(WAITS_FOR_FOLDER.into()),
+        _ => Some(NOT_WAITING.into()),
     }
+}
+
+/// The check the bar's Start would start now: the picked card's, when
+/// nothing holds it and its quiet moment is over.
+fn start_key(app: &FlatCraftApp, why: Option<&str>) -> Option<start_check::Key> {
+    if why.is_some() {
+        return None;
+    }
+    let job = app.ui.jobs.picked_row()?.live.as_ref()?.id;
+    let sc = &app.ui.start_check;
+    let card = sc.card(job)?;
+    (!sc.quiet(job, (app.clock)())).then(|| card.key())
 }
 
 // ---------------------------------------------------------------- drawing
@@ -150,7 +182,9 @@ pub fn start_why_of(st: &JobsState) -> Option<&'static str> {
 /// What the bar draws with and works on.
 struct BarCx<'a> {
     jobs: &'a mut JobsState,
-    start_why: Option<&'static str>,
+    start_why: Option<String>,
+    /// The check Start starts now (see [`start_key`]).
+    start: Option<start_check::Key>,
 }
 
 /// One button of the bar, as it shows this frame.
@@ -158,8 +192,10 @@ struct Button {
     icon: Icon,
     label: &'static str,
     card: &'static str,
-    why: Option<&'static str>,
-    ask: fn(&JobsState) -> Option<Ask>,
+    why: Option<String>,
+    /// Only a click presses it: the keyboard never reaches it (Start).
+    click_only: bool,
+    ask: fn(&BarCx) -> Option<Ask>,
 }
 
 /// The job buttons for the pick: Start, Pause or Resume, Stop, Cancel.
@@ -171,8 +207,12 @@ fn job_buttons(cx: &BarCx) -> [Button; 4] {
         Some(None) => (Err(NOT_LIVE), mp::STOP_HINT),
         None => (Err(NOTHING_PICKED), mp::STOP_HINT),
     };
-    let why =
-        |f: fn(&LiveVerbs) -> Option<&'static str>| verbs.as_ref().map_or_else(|w| Some(*w), f);
+    let why = |f: fn(&LiveVerbs) -> Option<&'static str>| {
+        verbs
+            .as_ref()
+            .map_or_else(|w| Some(*w), f)
+            .map(str::to_string)
+    };
     let resume = matches!(&verbs, Ok(v) if v.pause.0 == JobVerb::Resume);
     let (icon, label, card) = if resume {
         (Icon::Play, panel::RESUME, mp::RESUME_HINT)
@@ -184,30 +224,33 @@ fn job_buttons(cx: &BarCx) -> [Button; 4] {
             icon: Icon::Play,
             label: START,
             card: START_CARD,
-            why: cx.start_why,
-            // Task 11 gives Start its card; until then it stays dimmed.
-            ask: |_| None,
+            why: cx.start_why.clone(),
+            click_only: true,
+            ask: |cx| cx.start.map(Ask::Start),
         },
         Button {
             icon,
             label,
             card,
             why: why(|v| v.pause.1),
-            ask: |st| job_ask(st, |v| v.pause.0),
+            click_only: false,
+            ask: |cx| job_ask(cx.jobs, |v| v.pause.0),
         },
         Button {
             icon: Icon::Stop,
             label: panel::STOP,
             card: stop_card,
             why: why(|v| v.stop),
-            ask: |st| job_ask(st, |_| JobVerb::Stop),
+            click_only: false,
+            ask: |cx| job_ask(cx.jobs, |_| JobVerb::Stop),
         },
         Button {
             icon: Icon::Error,
             label: panel::CANCEL,
             card: mp::CANCEL_HINT,
             why: why(|v| v.cancel),
-            ask: |st| job_ask(st, |_| JobVerb::Cancel),
+            click_only: false,
+            ask: |cx| job_ask(cx.jobs, |_| JobVerb::Cancel),
         },
     ]
 }
@@ -225,14 +268,16 @@ fn list_buttons(cx: &BarCx) -> [Button; 3] {
             icon: Icon::Delete,
             label: CLEAR,
             card: CLEAR_CARD,
-            why: (!cx.jobs.can_clear()).then_some(NOTHING_TO_CLEAR),
+            why: (!cx.jobs.can_clear()).then(|| NOTHING_TO_CLEAR.into()),
+            click_only: false,
             ask: |_| Some(Ask::Clear),
         },
         Button {
             icon: Icon::Undo,
             label: UNDO_CLEAR,
             card: UNDO_CLEAR_CARD,
-            why: (!cx.jobs.can_undo()).then_some(NOTHING_TO_UNDO),
+            why: (!cx.jobs.can_undo()).then(|| NOTHING_TO_UNDO.into()),
+            click_only: false,
             ask: |_| Some(Ask::UndoClear),
         },
         Button {
@@ -240,6 +285,7 @@ fn list_buttons(cx: &BarCx) -> [Button; 3] {
             label: OPEN_JOURNAL,
             card: OPEN_JOURNAL_CARD,
             why: None,
+            click_only: false,
             ask: |_| Some(Ask::OpenJournal),
         },
     ]
@@ -252,6 +298,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     theme::tight(ui.style_mut());
     let t = cx.app.tokens;
     let start_why = start_why(cx.app);
+    let start = start_key(cx.app, start_why.as_deref());
     let mut full = ui.available_rect_before_wrap();
     full.set_height(metrics::TILE_HEIGHT);
     ui.painter().rect(
@@ -288,6 +335,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let mut bar = BarCx {
         jobs: &mut cx.app.ui.jobs,
         start_why,
+        start,
     };
     let sig = signature(&bar);
     ui.scope_builder(
@@ -316,7 +364,9 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
 }
 
 /// What the widths of the groups depend on, besides the window: the
-/// labels shown (Pause or Resume).
+/// labels shown (Pause or Resume). Start keeps one label whatever its
+/// card says ("Start cutting", "Start step 2" stay on the card), so the
+/// widths never move with the pick.
 fn signature(cx: &BarCx) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -373,17 +423,32 @@ fn buttons(ui: &mut Ui, mode: Mode, g: JobsGroup, cx: &mut BarCx) {
     };
     for b in shown {
         let enabled = b.why.is_none();
+        // Never focusable: Tab never reaches it, so Enter or Space cannot
+        // press it.
+        let sense = if b.click_only {
+            egui::Sense::CLICK
+        } else {
+            egui::Sense::click()
+        };
         let r = match mode {
-            Mode::Full => groups::big_button(ui, b.icon, b.label, b.label, true, enabled, None),
-            Mode::Icons => groups::big_button(ui, b.icon, b.label, b.label, false, enabled, None),
+            Mode::Full | Mode::Icons => groups::big_button_sensing(
+                ui,
+                b.icon,
+                b.label,
+                b.label,
+                mode == Mode::Full,
+                enabled,
+                None,
+                sense,
+            ),
             Mode::Collapsed | Mode::List => {
-                groups::wide_button(ui, Mode::List, b.icon, b.label, enabled, None)
+                groups::wide_button_sensing(ui, Mode::List, b.icon, b.label, enabled, sense)
             }
         };
-        groups::card(&r, b.label, b.card, b.why, false);
+        groups::card(&r, b.label, b.card, b.why.as_deref(), false);
         if r.clicked()
             && enabled
-            && let Some(ask) = (b.ask)(cx.jobs)
+            && let Some(ask) = (b.ask)(cx)
         {
             cx.jobs.asked.push(ask);
         }

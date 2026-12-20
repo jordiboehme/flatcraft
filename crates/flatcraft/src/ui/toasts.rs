@@ -73,13 +73,20 @@ pub const UNDO_PLAIN_CARD: &str =
 pub const RESTORE_CARD: &str =
     "Puts the removed jobs back into the journal and the jobs list, with their ratings.";
 
+/// The button of a notice about a job: it shows the job in Jobs.
+pub const SHOW_JOB: &str = "Show in Jobs";
+
+/// The hover card of [`SHOW_JOB`].
+pub const SHOW_JOB_CARD: &str = "Switches to Jobs and picks this job, so you see what it waits for and the button that goes on.";
+
 /// What the button of a toast does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToastAction {
     /// Opens the folder picker for this job, which waits for a folder.
     PickFolder(flatcraft_engine::jobs::JobId),
-    /// Opens the start check of this job again, put off with "Not now".
-    StartCheck(flatcraft_engine::jobs::JobId),
+    /// Switches to Jobs and picks this job (its waiting step, if any), its
+    /// start check card unfolded.
+    ShowJob(flatcraft_engine::jobs::JobId),
     /// Takes back the last step of document `doc_id` (`edit.undo`), only
     /// while the document is still at `revision`: the window drops the
     /// button as soon as anything else changed. `card` is the button's
@@ -116,7 +123,7 @@ impl ToastAction {
     pub fn label(&self) -> &'static str {
         match self {
             Self::PickFolder(_) => PICK_FOLDER,
-            Self::StartCheck(_) => super::start_check::OPEN_AGAIN,
+            Self::ShowJob(_) => SHOW_JOB,
             Self::Undo { .. } | Self::RestoreEntries { .. } => UNDO,
             Self::Rate { .. } => super::outcome::RATE_TAP,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP,
@@ -127,7 +134,7 @@ impl ToastAction {
     pub fn card(&self) -> &'static str {
         match self {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
-            Self::StartCheck(_) => super::start_check::OPEN_AGAIN_CARD,
+            Self::ShowJob(_) => SHOW_JOB_CARD,
             Self::Undo { card, .. } => card,
             Self::RestoreEntries { .. } => RESTORE_CARD,
             Self::Rate { .. } => super::outcome::RATE_TAP_CARD,

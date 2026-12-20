@@ -1076,7 +1076,14 @@ fn a_simulator_send_of_two_steps_plays_each_step_with_the_pause_card_between() {
     });
     for _ in 0..3 {
         h.step();
-        assert!(app(&h).ui.start_check.open.is_none(), "not while it plays");
+        assert!(
+            app(&h)
+                .ui
+                .start_check
+                .card(id)
+                .is_some_and(|c| c.hold == Some(flatcraft::ui::start_check::SIM_HOLD)),
+            "its start waits while it plays"
+        );
     }
     assert_eq!(simulated_toasts(&h), 0);
     fast_forward(&mut h);
@@ -1084,12 +1091,14 @@ fn a_simulator_send_of_two_steps_plays_each_step_with_the_pause_card_between() {
         app(h)
             .ui
             .start_check
-            .open
-            .as_ref()
-            .is_some_and(|c| c.check.reason == CheckReason::NextStep)
+            .card(id)
+            .is_some_and(|c| c.check.reason == CheckReason::NextStep && c.hold.is_none())
     });
     h.run_plan();
-    h.get_by_label("Step 2 of 2 - Step 2");
+    assert_eq!(
+        app(&h).ui.start_check.card(id).unwrap().title(),
+        "Step 2 of 2 - Step 2"
+    );
     assert_eq!(simulated_toasts(&h), 0, "not between the steps");
     // The view keeps step 1's run while the card waits.
     assert!(Arc::ptr_eq(&shown(&h), &first.0));
@@ -1649,7 +1658,7 @@ fn two_step_send(
 fn to_the_pause_card(h: &mut AppHarness) {
     fast_forward(h);
     frames_until(h, "the pause card", |h| {
-        app(h).ui.start_check.open.is_some()
+        app(h).ui.start_check.cards.iter().any(|c| c.hold.is_none())
     });
 }
 
@@ -1737,9 +1746,8 @@ fn a_step_that_could_not_be_simulated_says_why() {
         app(h)
             .ui
             .start_check
-            .open
-            .as_ref()
-            .is_some_and(|c| c.job == again)
+            .card(again)
+            .is_some_and(|c| c.hold.is_none())
     });
 }
 

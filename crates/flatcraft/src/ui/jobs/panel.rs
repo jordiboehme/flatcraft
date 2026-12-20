@@ -11,7 +11,8 @@
 //! when it does not apply. A picked job that ended shows Rate... and the
 //! button that shows its file in one line under it. Open rows show their
 //! steps, indented: the waiting one with an amber dot and "Waits for
-//! you". A click picks a row ([`super::Pick`]); the caret opens or closes
+//! you", and under it the job's start check card
+//! ([`crate::ui::start_check::card_ui`]). A click picks a row ([`super::Pick`]); the caret opens or closes
 //! a job, but a job that waits for the person and the picked job stay
 //! open ([`super::is_open`]). Every row, group and button has a hover
 //! card. What a click asks for is done after drawing
@@ -31,6 +32,7 @@ use crate::ui::icons::Icon;
 use crate::ui::machines_panel::{self as mp, JobAsk, JobVerb, Marked, Status};
 use crate::ui::metrics;
 use crate::ui::rails::{self, Dot, Side, SidePanel, Summary};
+use crate::ui::start_check::{self, StartChecks};
 use crate::ui::theme::Tokens;
 use crate::ui::{Action, IconLook, small_icon_button};
 
@@ -288,6 +290,8 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let fold = rails::header(ui, SidePanel::Jobs, Side::Right, SidePanel::Jobs.title());
     ui.add_space(metrics::SPACE_8);
     let marked = cx.app.marked_idle();
+    let keyboard = crate::ui::lock(&cx.app.session).prefs.keyboard_start;
+    let now = (cx.app.clock)();
     let mut out = Out::default();
     if cx.app.ui.jobs.rows.is_empty() && marked.is_empty() {
         ui.add(
@@ -301,11 +305,19 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     } else {
         // Looked up once a frame, for the dates in the cards.
         let tz = jiff::tz::TimeZone::system();
-        let st = &mut cx.app.ui.jobs;
+        let state = &mut cx.app.ui;
+        let st = &mut state.jobs;
+        let mut cards = Cards {
+            sc: &mut state.start_check,
+            keyboard,
+            now,
+        };
         egui::ScrollArea::vertical()
             .id_salt("flatcraft-jobs-tree")
             .auto_shrink([false, true])
-            .show(ui, |ui| tree(ui, &t, st, &marked, &tz, &mut out));
+            .show(ui, |ui| {
+                tree(ui, &t, st, &mut cards, &marked, &tz, &mut out)
+            });
     }
     let st = &mut cx.app.ui.jobs;
     st.asked.extend(out.asks);
@@ -329,15 +341,28 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     }
 }
 
+/// The start check cards, drawn under the steps their jobs wait at.
+struct Cards<'a> {
+    sc: &'a mut StartChecks,
+    /// The person's "Reach the start button with the keyboard".
+    keyboard: bool,
+    /// The window's clock, for the cards' quiet moment.
+    now: std::time::Instant,
+}
+
 /// The groups with their rows.
 fn tree(
     ui: &mut Ui,
     t: &Tokens,
     st: &mut JobsState,
+    cards: &mut Cards<'_>,
     marked: &[Marked],
     tz: &jiff::tz::TimeZone,
     out: &mut Out,
 ) {
+    // Tab reaches the start button of the picked job's card only.
+    let picked_job = st.picked_row().and_then(|r| r.live.as_ref()).map(|j| j.id);
+    let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
     for (group, title, what) in [
         (Group::Now, NOW_TITLE, NOW_CARD),
@@ -381,12 +406,41 @@ fn tree(
                 if open {
                     for s in &row.steps {
                         step_row(ui, t, row, s, step_picked == Some(s.index), out);
+                        if let Some(j) = row.live.as_ref().filter(|_| s.waits) {
+                            check_card(ui, t, cards, j.id, picked_job == Some(j.id), spacing);
+                        }
                     }
                 }
             });
         }
         ui.add_space(metrics::SPACE_8);
     }
+}
+
+/// The start check card of job `job` under its waiting step, indented
+/// like the step's text, in the panel's usual spacing.
+fn check_card(
+    ui: &mut Ui,
+    t: &Tokens,
+    cards: &mut Cards<'_>,
+    job: flatcraft_engine::jobs::JobId,
+    picked: bool,
+    spacing: f32,
+) {
+    if cards.sc.card(job).is_none() {
+        return;
+    }
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: metrics::INDENT as i8,
+            right: 0,
+            top: metrics::SPACE_4 as i8,
+            bottom: metrics::SPACE_8 as i8,
+        })
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = spacing;
+            start_check::card_ui(ui, cards.sc, job, t, cards.keyboard && picked, cards.now);
+        });
 }
 
 /// A group's heading, in caption type, with its card.

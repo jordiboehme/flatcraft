@@ -185,6 +185,31 @@ pub fn big_button(
     enabled: bool,
     selected: Option<bool>,
 ) -> Response {
+    big_button_sensing(
+        ui,
+        icon,
+        label,
+        name,
+        show_label,
+        enabled,
+        selected,
+        egui::Sense::click(),
+    )
+}
+
+/// A [`big_button`] that takes `sense`: `Sense::CLICK` alone makes one the
+/// keyboard never reaches, so only a click presses it (a start button).
+#[allow(clippy::too_many_arguments)]
+pub fn big_button_sensing(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    name: &str,
+    show_label: bool,
+    enabled: bool,
+    selected: Option<bool>,
+    sense: egui::Sense,
+) -> Response {
     const ICON: f32 = metrics::ICON_BIG;
     ui.add_enabled_ui(enabled, |ui| {
         let font = egui::TextStyle::Small.resolve(ui.style());
@@ -197,8 +222,7 @@ pub fn big_button(
         } else {
             ICON + 2.0 * BIG_PAD_X
         };
-        let (rect, resp) =
-            ui.allocate_exact_size(egui::vec2(width, BIG_HEIGHT), egui::Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, BIG_HEIGHT), sense);
         let on = ui.is_enabled();
         resp.widget_info(|| match selected {
             Some(sel) => egui::WidgetInfo::selected(egui::accesskit::Role::Button, on, sel, name),
@@ -357,6 +381,30 @@ pub fn wide_button(
     enabled: bool,
     selected: Option<bool>,
 ) -> Response {
+    ui.add_enabled(enabled, wide(ui, mode, icon, text, enabled, selected))
+}
+
+/// A [`wide_button`] that takes `sense` (see [`big_button_sensing`]).
+pub fn wide_button_sensing(
+    ui: &mut Ui,
+    mode: Mode,
+    icon: Icon,
+    text: &str,
+    enabled: bool,
+    sense: egui::Sense,
+) -> Response {
+    let b = wide(ui, mode, icon, text, enabled, None).sense(sense);
+    ui.add_enabled(enabled, b)
+}
+
+fn wide<'a>(
+    ui: &Ui,
+    mode: Mode,
+    icon: Icon,
+    text: &'a str,
+    enabled: bool,
+    selected: Option<bool>,
+) -> egui::Button<'a> {
     let img = image(ui, icon, ICON_SIZE);
     let mut b = match mode {
         Mode::Icons | Mode::Collapsed => egui::Button::image(img.alt_text(text)),
@@ -371,7 +419,7 @@ pub fn wide_button(
         Some(on) => b = b.selected(on),
         None => {}
     }
-    ui.add_enabled(enabled, b)
+    b
 }
 
 /// The width of a group's tile: the same numbers [`tile`] sizes itself
