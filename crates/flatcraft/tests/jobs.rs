@@ -1537,6 +1537,26 @@ fn bar_buttons_without_a_pick_are_dimmed_and_say_why() {
     }
 }
 
+#[test]
+fn a_job_waiting_for_a_folder_says_what_it_waits_for() {
+    let mut check = start_check_of(0);
+    check.reason = CheckReason::Folder;
+    let mut st = JobsState::default();
+    rebuild(&mut st, vec![view(1, JobState::Waiting(check))]);
+    assert!(st.picked.is_some());
+    let why = bar::start_why_of(&st);
+    assert_eq!(why, Some(bar::WAITS_FOR_FOLDER));
+    assert!(!why.unwrap().contains("does not wait"));
+    assert!(bar::WAITS_FOR_FOLDER.contains(flatcraft::ui::toasts::PICK_FOLDER));
+    assert!(!bar::WAITS_FOR_FOLDER.contains('\u{2014}'));
+    // At its start check it waits for Start (Task 11 gives it the card).
+    rebuild(&mut st, vec![view(1, JobState::Waiting(start_check_of(0)))]);
+    assert_eq!(bar::start_why_of(&st), Some(bar::NO_CARD));
+    // Start moves whatever the machine holds, a pen too.
+    assert!(bar::START_CARD.contains("the machine moves right away"));
+    assert!(!bar::START_CARD.contains("knife"));
+}
+
 /// A square sent to File Output from this session: it is done and
 /// logged, and Jobs shows.
 fn one_done_job() -> (tempfile::TempDir, SharedSession, AppHarness) {
@@ -1639,8 +1659,20 @@ fn the_bar_folds_list_first() {
     }
     // Narrower, List goes icon-only first, then becomes its tile while
     // Job keeps its labels.
-    let (_d, _h, level) = at(500.0);
+    let (_d, h, level) = at(500.0);
     assert_eq!(level, Level::Folded(1));
+    // List went icon-only: its buttons have no label, Job's keep theirs.
+    let width = |name: &str| h.get_by_role_and_label(Role::Button, name).rect().width();
+    let (_d, full, _) = at(1000.0);
+    let full_width = |name: &str| {
+        full.get_by_role_and_label(Role::Button, name)
+            .rect()
+            .width()
+    };
+    assert!(width(jb::OPEN_JOURNAL) < full_width(jb::OPEN_JOURNAL));
+    assert_eq!(width(bar::START), full_width(bar::START));
+    assert!(!list_tile(&h));
+    h.get_by_label(&bar::footer_name(JobsGroup::List));
     let (_d, mut h, level) = at(440.0);
     assert_eq!(level, Level::Folded(2));
     assert!(list_tile(&h));

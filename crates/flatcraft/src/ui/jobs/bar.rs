@@ -34,7 +34,7 @@ use crate::ui::{FlatCraftApp, cut_bar, ribbon, start_check, theme};
 /// The Start button.
 pub const START: &str = "Start";
 /// The card of Start.
-pub const START_CARD: &str = "Starts the picked job at its start check, once the machine is set up the way the check says. Check first, then go: the knife moves right away.";
+pub const START_CARD: &str = "Starts the picked job at its start check, once the machine is set up the way the check says. Check first, then go: the machine moves right away.";
 /// Why the job buttons are dimmed while nothing is picked.
 pub const NOTHING_PICKED: &str = "Pick a job on the right first.";
 /// Why Start is dimmed on a job that does not wait at its start check.
@@ -123,15 +123,24 @@ pub fn footer_name(g: JobsGroup) -> String {
     format!("{} actions", g.title())
 }
 
-/// Why Start is dimmed: nothing picked, the picked job does not wait at
-/// its start check, or ([`NO_CARD`]) the check still opens in its own
-/// window.
+/// Why Start is dimmed on a job that waits for a folder to save into.
+pub const WAITS_FOR_FOLDER: &str = "The picked job waits for a folder to save its file into, not for Start. Use \"Pick a folder\" in its message at the bottom of the window, and it goes on.";
+
+/// Why Start is dimmed: nothing picked, the picked job waits for a
+/// folder, it does not wait at all, or ([`NO_CARD`]) its start check
+/// still opens in its own window.
 pub fn start_why(app: &FlatCraftApp) -> Option<&'static str> {
-    let Some(row) = app.ui.jobs.picked_row() else {
+    start_why_of(&app.ui.jobs)
+}
+
+/// [`start_why`] of the rows and the pick `st`.
+pub fn start_why_of(st: &JobsState) -> Option<&'static str> {
+    let Some(row) = st.picked_row() else {
         return Some(NOTHING_PICKED);
     };
     match row.live.as_ref().map(|j| &j.state) {
         Some(JobState::Waiting(c)) if start_check::is_start_check(c) => Some(NO_CARD),
+        Some(JobState::Waiting(_)) => Some(WAITS_FOR_FOLDER),
         _ => Some(NOT_WAITING),
     }
 }
