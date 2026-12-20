@@ -1561,3 +1561,55 @@ fn the_indicator_looks_pressed_while_the_panel_is_open() {
     h.run_plan();
     assert!(framed(&h, rect(&h)), "the counts look pressed");
 }
+
+/// Resume of a job that goes on without a start check (a file job)
+/// leaves the person where they are: only a Resume check shows in Jobs.
+#[test]
+fn resume_of_a_file_job_stays_in_prepare() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let hold = common::held::HoldAll::default();
+    s.lock().unwrap().use_transports(Box::new(hold.clone()));
+    let _go = common::held::LetGo(hold.0.clone());
+    let machine = s.lock().unwrap().machines.list[0].id.clone();
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    // A file send answers once the file is written: it is held, so the
+    // send waits on a thread of its own.
+    let s2 = s.clone();
+    let m = machine.0.clone();
+    let sending = std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(
+            &s2,
+            "job.send",
+            json!({ "machine_id": m }),
+            Origin::User,
+        )
+    });
+    let r = runner(&s);
+    step_until(&mut h, "the file job runs", |_| {
+        r.jobs()
+            .iter()
+            .any(|j| matches!(j.state, JobState::Running { .. }))
+    });
+    let id = r.jobs()[0].id;
+    r.pause(id);
+    step_until(&mut h, "it pauses", |_| {
+        matches!(job(&s, id).state, JobState::Paused { .. })
+    });
+    let seen = job(&s, id);
+    app_mut(&mut h).act_on_job(panel::JobAsk::new(panel::JobVerb::Resume, &seen));
+    h.step();
+    assert!(
+        !matches!(job(&s, id).state, JobState::Paused { .. }),
+        "it goes on"
+    );
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    hold.0.release();
+    step_until(&mut h, "it is done", |_| {
+        job(&s, id).state == JobState::Done
+    });
+    sending.join().unwrap().unwrap();
+}

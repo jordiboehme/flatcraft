@@ -222,7 +222,7 @@ pub fn is_start_check(c: &Check) -> bool {
 
 /// Which check of a job: the same job waits again at a later step or a
 /// resume, and that check shows again.
-pub(crate) type Key = (JobId, usize, &'static str);
+pub type Key = (JobId, usize, &'static str);
 
 pub(crate) fn key(id: JobId, c: &Check) -> Key {
     let kind = match c.reason {
@@ -369,7 +369,7 @@ impl StartCheck {
     }
 
     /// Which check this is (see [`key`]).
-    pub(crate) fn key(&self) -> Key {
+    pub fn key(&self) -> Key {
         key(self.job, &self.check)
     }
 
@@ -502,8 +502,16 @@ impl StartChecks {
             .collect()
     }
 
+    /// True when the card of job `job` was drawn whole in the pass before
+    /// `pass`: the Jobs bar, drawn before the cards, may start it.
+    pub(crate) fn on_screen(&self, job: JobId, pass: u64) -> bool {
+        self.card(job)
+            .and_then(|c| self.drawn.get(&c.key()))
+            .is_some_and(|p| p + 1 >= pass)
+    }
+
     /// The Jobs bar's Start for the card `key`, done after the frame.
-    pub(crate) fn start_from_bar(&mut self, key: Key) {
+    pub fn start_from_bar(&mut self, key: Key) {
         self.answers.push((key, CardAnswer::Start));
     }
 
@@ -1446,7 +1454,11 @@ impl super::FlatCraftApp {
             }
             let job = k.0;
             match answer {
-                CardAnswer::Start => self.start_or_save(ctx, &runner, job, now),
+                // The card showed again in this frame (back in Jobs, or
+                // shown again after Not now): a Start of the bar drawn
+                // before it was meant for something else.
+                CardAnswer::Start if self.ui.start_check.quiet(job, now) => {}
+                CardAnswer::Start => self.start_or_save(ctx, &runner, job),
                 CardAnswer::Stop => runner.stop(job),
                 CardAnswer::NotNow => {
                     self.ui.start_check.folded.insert(k);
@@ -1476,13 +1488,7 @@ impl super::FlatCraftApp {
     /// the area says so (the card stays meanwhile and the job starts once
     /// the file is written, see [`Self::pump_saves`]), else starts the job
     /// now. Nothing while its start waits for something.
-    fn start_or_save(
-        &mut self,
-        ctx: &egui::Context,
-        runner: &JobRunner,
-        job: JobId,
-        now: std::time::Instant,
-    ) {
+    fn start_or_save(&mut self, ctx: &egui::Context, runner: &JobRunner, job: JobId) {
         let Some(card) = self.ui.start_check.card_mut(job) else {
             return;
         };
@@ -1523,7 +1529,7 @@ impl super::FlatCraftApp {
                 job.0
             );
         }
-        self.start_job(runner, job, c.step_index, &c.reason, now);
+        self.start_job(runner, job, c.step_index, &c.reason);
     }
 
     /// The person's start of job `job` at its check `step_index`, `reason`.
@@ -1533,7 +1539,6 @@ impl super::FlatCraftApp {
         job: JobId,
         step_index: usize,
         reason: &CheckReason,
-        _now: std::time::Instant,
     ) {
         match runner.start_if(job, step_index, reason, Origin::User, false) {
             // Gone at once: no second press reaches it before the next
@@ -1654,7 +1659,6 @@ impl super::FlatCraftApp {
         saved: Saved,
     ) {
         let runner: Arc<JobRunner> = Arc::clone(&super::lock(&self.session).jobs);
-        let now = (self.clock)();
         match saved {
             Ok((_, path)) => {
                 // The "Saved" message, the recent list and the last folder.
@@ -1677,7 +1681,7 @@ impl super::FlatCraftApp {
                     card.adopt = adopt;
                 }
                 if go {
-                    self.start_job(&runner, job, step_index, reason, now);
+                    self.start_job(&runner, job, step_index, reason);
                 }
             }
             Err(e) => {

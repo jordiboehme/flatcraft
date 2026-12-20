@@ -1439,9 +1439,15 @@ impl FlatCraftApp {
             JobVerb::Pause => runner.pause(id),
             JobVerb::Resume => {
                 runner.resume(id);
-                // The person's own click: its Resume check shows in Jobs,
-                // unfolded.
-                self.show_job(id);
+                // The person's own click: a Resume check shows in Jobs,
+                // unfolded. A job that goes on without one (a file job)
+                // leaves the person where they are.
+                let checks = runner.get(id).is_some_and(|j| {
+                    matches!(&j.state, JobState::Waiting(c) if super::start_check::is_start_check(c))
+                });
+                if checks {
+                    self.show_job(id);
+                }
             }
             JobVerb::Stop => ask_stop(self),
             // A job that already ran a step is stopped, not cancelled:

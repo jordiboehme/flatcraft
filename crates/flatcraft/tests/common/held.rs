@@ -280,3 +280,19 @@ impl Held {
         id
     }
 }
+
+/// Like [`Hold`], for every machine: a File Output job holds at 42% too.
+#[derive(Clone, Default)]
+pub struct HoldAll(pub Hold);
+
+impl flatcraft_engine::jobs::TransportFactory for HoldAll {
+    fn open(
+        &self,
+        _machine: &flatcraft_engine::machines::Machine,
+        _profile: &flatcraft_device::PlotterProfile,
+        _folder: Option<flatcraft_engine::jobs::runner::OutputFolder>,
+        _estimate_s: f64,
+    ) -> Result<Box<dyn flatcraft_device::Transport + Send>, flatcraft_device::TransportError> {
+        Ok(Box::new(HeldTransport(self.0.0.clone(), self.0.1.clone())))
+    }
+}

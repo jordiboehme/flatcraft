@@ -167,14 +167,16 @@ pub fn start_why_of(st: &JobsState, sc: &StartChecks) -> Option<String> {
 
 /// The check the bar's Start would start now: the picked card's, when
 /// nothing holds it and its quiet moment is over.
-fn start_key(app: &FlatCraftApp, why: Option<&str>) -> Option<start_check::Key> {
+/// The card must have been drawn in the frame before (the bar is drawn
+/// before the cards): in the frame a card shows again, Start is quiet.
+fn start_key(app: &FlatCraftApp, why: Option<&str>, pass: u64) -> Option<start_check::Key> {
     if why.is_some() {
         return None;
     }
     let job = app.ui.jobs.picked_row()?.live.as_ref()?.id;
     let sc = &app.ui.start_check;
     let card = sc.card(job)?;
-    (!sc.quiet(job, (app.clock)())).then(|| card.key())
+    (sc.on_screen(job, pass) && !sc.quiet(job, (app.clock)())).then(|| card.key())
 }
 
 // ---------------------------------------------------------------- drawing
@@ -298,7 +300,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     theme::tight(ui.style_mut());
     let t = cx.app.tokens;
     let start_why = start_why(cx.app);
-    let start = start_key(cx.app, start_why.as_deref());
+    let start = start_key(cx.app, start_why.as_deref(), ui.ctx().cumulative_pass_nr());
     let mut full = ui.available_rect_before_wrap();
     full.set_height(metrics::TILE_HEIGHT);
     ui.painter().rect(

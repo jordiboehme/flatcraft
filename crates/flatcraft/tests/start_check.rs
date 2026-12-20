@@ -2103,7 +2103,7 @@ fn the_recall_card_sits_between_the_hand_actions_and_the_machine_changes() {
 /// panel's own "Use those" (which sends nothing) is out of reach while it
 /// waits: dimmed with where to press it, and a click does nothing.
 #[test]
-fn the_cut_panels_use_those_is_out_of_reach_behind_the_check() {
+fn the_cut_panels_use_those_waits_while_a_card_waits_in_jobs() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
@@ -2935,4 +2935,100 @@ fn an_agent_start_leaves_no_stale_click_for_the_next_step() {
     h.get_by_label_contains("Step 2 of 2");
     assert!(app(&h).ui.start_check.quiet(job, *clock.lock().unwrap()));
     runner.stop(job);
+}
+
+/// A press and a release at `at` in one frame: a click the window sees in
+/// the very frame it draws.
+fn click_in_one_frame(h: &mut AppHarness, at: egui::Pos2) {
+    let ev = &mut h.input_mut().events;
+    ev.push(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        ev.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.step();
+    h.run_plan();
+}
+
+/// The waiting job of `waiting_check_clock`, picked in Jobs, and the place
+/// of the bar's Start, which is ready.
+fn bar_start_ready(h: &mut AppHarness) -> (JobId, egui::Pos2) {
+    let job = app(h).ui.start_check.cards[0].job;
+    app_mut(h).ui.jobs.picked = Some(Pick {
+        key: RowKey::Job(job),
+        step: Some(0),
+    });
+    h.run_plan();
+    let start = h.get_by_role_and_label(Role::Button, bar::START);
+    assert!(
+        !start.accesskit_node().is_disabled(),
+        "the bar's Start is ready"
+    );
+    (job, start.rect().center())
+}
+
+#[test]
+fn the_bar_start_is_quiet_in_the_first_frame_back_in_jobs() {
+    let (_d, s, mut h, _clock) = waiting_check_clock();
+    let (job, at) = bar_start_ready(&mut h);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    // Back in Jobs: the card shows again, and the click of that very
+    // frame on the bar's Start starts nothing.
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    click_in_one_frame(&mut h, at);
+    assert!(waits_at_start(&s, job));
+    s.lock().unwrap().jobs.clone().stop(job);
+}
+
+#[test]
+fn the_bar_start_is_quiet_when_a_folded_card_shows_again() {
+    let (_d, s, mut h, clock) = waiting_check_clock();
+    let (job, at) = bar_start_ready(&mut h);
+    press(&mut h, start_check::NOT_NOW);
+    h.run_plan();
+    assert!(app(&h).ui.start_check.folded(job));
+    past_quiet(&mut h, &clock);
+    // Shown again: the click of that very frame starts nothing.
+    app_mut(&mut h).ui.start_check.show(job);
+    click_in_one_frame(&mut h, at);
+    assert!(!app(&h).ui.start_check.folded(job));
+    assert!(waits_at_start(&s, job));
+    s.lock().unwrap().jobs.clone().stop(job);
+}
+
+/// The bar's Start reaches the cards as an answer after the frame. One
+/// that comes in the frame a card shows again (back in Jobs, or shown
+/// again after Not now) is dropped: the card is quiet then.
+#[test]
+fn a_start_in_the_frame_a_card_shows_again_starts_nothing() {
+    for again in ["back in Jobs", "shown again"] {
+        let (_d, s, mut h, clock) = waiting_check_clock();
+        let card = &app(&h).ui.start_check.cards[0];
+        let (job, key) = (card.job, card.key());
+        if again == "back in Jobs" {
+            app_mut(&mut h).ui.workspace = Workspace::Prepare;
+            h.run_plan();
+            app_mut(&mut h).ui.workspace = Workspace::Jobs;
+        } else {
+            press(&mut h, start_check::NOT_NOW);
+            h.run_plan();
+            past_quiet(&mut h, &clock);
+            app_mut(&mut h).ui.start_check.show(job);
+        }
+        app_mut(&mut h).ui.start_check.start_from_bar(key);
+        h.step();
+        h.run_plan();
+        assert!(waits_at_start(&s, job), "{again}");
+        // Past its quiet moment the same Start starts it.
+        past_quiet(&mut h, &clock);
+        app_mut(&mut h).ui.start_check.start_from_bar(key);
+        h.run_plan();
+        assert!(!waits_at_start(&s, job), "{again}: then it starts");
+        s.lock().unwrap().jobs.clone().stop(job);
+    }
 }
