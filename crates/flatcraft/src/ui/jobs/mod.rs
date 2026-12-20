@@ -21,8 +21,8 @@ use std::sync::Arc;
 
 use egui::{Sense, Ui, Vec2};
 use flatcraft_engine::cutlog::{self, CutEntry};
-use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{JobState, JobView, StepState};
+use flatcraft_engine::jobs::{FrozenJob, JobId};
 use flatcraft_engine::machines::{self, MachineId, MachineKind};
 use flatcraft_engine::prefs::JobsListLimit;
 
@@ -69,6 +69,27 @@ pub const OPEN_JOURNAL_CARD: &str = "Opens the journal: every job you ever sent,
 pub const PICTURE_NAME: &str = "Job picture";
 /// The title of the card of a job of several steps.
 pub const STEPS_CARD: &str = "Steps of this job";
+/// What a job of a design without a file reads as once its tab is
+/// closed: never the engine's own name for it.
+pub const UNSAVED: &str = "Unsaved design";
+
+/// What follows the engine's name of a job of a design without a file
+/// ([`flatcraft_engine::job::DEFAULT_NAME`]): "" or "-selection" (Cut
+/// selected only); `None` for a job named after its file.
+fn default_rest(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix(flatcraft_engine::job::DEFAULT_NAME)?;
+    (rest.is_empty() || rest == "-selection").then_some(rest)
+}
+
+/// [`UNSAVED`] for the engine's name `rest` follows ([`default_rest`]).
+fn unsaved_name(rest: &str) -> String {
+    if rest.is_empty() {
+        UNSAVED.to_string()
+    } else {
+        format!("{UNSAVED} (selection)")
+    }
+}
+
 /// Why Cancel is dimmed on a job that ran already.
 pub const NOT_QUEUED: &str =
     "Cancel takes a job out of the line before it runs. This one runs already: use Stop.";
@@ -523,6 +544,59 @@ fn shape(jobs: &[JobView]) -> u64 {
 // ---------------------------------------------------------------- app
 
 impl FlatCraftApp {
+    /// The tab's name of the design of the frozen `job` named `name` when
+    /// the job has no file name of its own (the design had no file and
+    /// nobody named the job): "Untitled 1", "Untitled 1-selection" for
+    /// Cut selected only, as the tab and the save area name it. `None`
+    /// while the job has its own name or the tab is closed. The start
+    /// check's title and the Jobs rows share it. Never call it while
+    /// holding the session lock.
+    pub(crate) fn tab_name_of(&self, job: &FrozenJob, name: &str) -> Option<String> {
+        if job.path.is_some() {
+            return None;
+        }
+        let rest = default_rest(name)?;
+        let doc = job.at_click.as_ref()?.doc_id;
+        lock(&self.session).doc_index(doc).ok()?;
+        Some(format!("{}{rest}", self.doc_name(doc)))
+    }
+
+    /// Names the rows of jobs of a design without a file as a person
+    /// knows them: after the tab while it is open ([`Self::tab_name_of`]),
+    /// else [`UNSAVED`]. A row of a file named like the engine's own name
+    /// keeps its name.
+    fn name_rows(&mut self, log: &cutlog::CutLog) {
+        let names: Vec<Option<String>> = self
+            .ui
+            .jobs
+            .rows
+            .iter()
+            .map(|row| {
+                let rest = default_rest(&row.name)?;
+                let has_file = match (&row.source, &row.key) {
+                    (tree::Source::Live(f), _) => f.path.is_some(),
+                    (tree::Source::Logged, RowKey::Entry(e)) => {
+                        log.get(e).is_some_and(|e| e.path.is_some())
+                    }
+                    (tree::Source::Logged, RowKey::Job(_)) => false,
+                };
+                if has_file {
+                    return None;
+                }
+                let tab = match &row.source {
+                    tree::Source::Live(f) => self.tab_name_of(f, &row.name),
+                    tree::Source::Logged => None,
+                };
+                Some(tab.unwrap_or_else(|| unsaved_name(rest)))
+            })
+            .collect();
+        for (row, name) in self.ui.jobs.rows.iter_mut().zip(names) {
+            if let Some(name) = name {
+                row.name = name;
+            }
+        }
+    }
+
     /// Does what the person asked for in the Jobs panel this frame
     /// ([`super::frame::show`] drew it), with the session lock released.
     pub(crate) fn jobs_panel(&mut self, ctx: &egui::Context) {
@@ -645,6 +719,7 @@ impl FlatCraftApp {
             limit,
             now,
         });
+        self.name_rows(&log);
         self.ui.jobs.built = Some(Built {
             runner: at.0,
             shape,

@@ -12,14 +12,14 @@ Button	New document	482 11 516 37
 Button	Workspace	16 44 111 132
 Button	Debug panel	1354 70 1380 92
 Button	Collapse the Jobs panel	1358 147 1380 169
-ListItem	flatcraft-job	1045 204 1380 246
-Button	Cancel flatcraft-job	1358 207 1380 229
-Button	Stop flatcraft-job	1328 207 1350 229
-Button	Pause flatcraft-job	1298 207 1320 229
-Button	Hide the steps of flatcraft-job	1045 207 1067 229
+ListItem	Untitled 1	1045 204 1380 246
+Button	Cancel Untitled 1	1358 207 1380 229
+Button	Stop Untitled 1	1328 207 1350 229
+Button	Pause Untitled 1	1298 207 1320 229
+Button	Hide the steps of Untitled 1	1045 207 1067 229
 ListItem	Step 1	1045 246 1380 289
-ListItem	flatcraft-job	1045 315 1380 357
-Button	Hide the steps of flatcraft-job	1045 318 1067 340
+ListItem	Untitled 1	1045 315 1380 357
+Button	Hide the steps of Untitled 1	1045 318 1067 340
 ListItem	Step 1	1045 357 1380 399
 Splitter	Resize panel	1029 136 1035 892
 canvas.prepare	inf inf -inf -inf

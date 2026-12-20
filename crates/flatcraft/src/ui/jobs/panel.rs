@@ -81,7 +81,7 @@ pub const NOT_STARTED: &str =
 /// The card of the button that shows a job's file.
 pub const SHOW_HINT: &str = "Opens the folder of the file this job wrote, with the file selected.";
 /// The card of a machine row.
-pub const MACHINE_CARD: &str = "This plotter has no job, but it needs you before its next one. The line under it says what to do, and the button says when it is done.";
+pub const MACHINE_CARD: &str = "This plotter has no job, but it needs you before the next one. The line under it says what to do. Press the button once you did it.";
 /// The most material colour squares a job row shows; the rest is "+n".
 pub const MAX_SWATCHES: usize = 4;
 
@@ -493,7 +493,7 @@ fn job_row(
     // Right end first: the buttons of a live job, then its state word.
     let mut right = child(ui, line, egui::Layout::right_to_left(egui::Align::Center));
     if let Some(j) = &row.live {
-        live_buttons(&mut right, j, out);
+        live_buttons(&mut right, j, &row.name, out);
     }
     let buttons = right.min_rect();
     self::word(&mut right, RichText::new(&word).color(ink));
@@ -556,7 +556,7 @@ fn job_row(
 
 /// Pause or Resume, Stop and Cancel of a live job, drawn right to left;
 /// each dimmed with its reason when it does not apply.
-fn live_buttons(ui: &mut Ui, j: &JobView, out: &mut Out) {
+fn live_buttons(ui: &mut Ui, j: &JobView, name: &str, out: &mut Out) {
     let ran = mp::ran(j);
     let mut ask = |verb| out.asks.push(Ask::Job(JobAsk::new(verb, j)));
     let cancel_why = ran.then_some(NOT_QUEUED);
@@ -564,7 +564,7 @@ fn live_buttons(ui: &mut Ui, j: &JobView, out: &mut Out) {
         ui,
         Icon::Error,
         IconLook::Boxed,
-        &action_name(CANCEL, &j.name),
+        &action_name(CANCEL, name),
         mp::CANCEL_HINT,
         cancel_why,
     )
@@ -581,7 +581,7 @@ fn live_buttons(ui: &mut Ui, j: &JobView, out: &mut Out) {
         ui,
         Icon::Stop,
         IconLook::Boxed,
-        &action_name(STOP, &j.name),
+        &action_name(STOP, name),
         stop_hint,
         (!ran).then_some(NOT_STARTED),
     )
@@ -595,7 +595,7 @@ fn live_buttons(ui: &mut Ui, j: &JobView, out: &mut Out) {
                 ui,
                 Icon::Play,
                 IconLook::Boxed,
-                &action_name(RESUME, &j.name),
+                &action_name(RESUME, name),
                 mp::RESUME_HINT,
                 None,
             )
@@ -613,7 +613,7 @@ fn live_buttons(ui: &mut Ui, j: &JobView, out: &mut Out) {
                 ui,
                 Icon::Pause,
                 IconLook::Boxed,
-                &action_name(PAUSE, &j.name),
+                &action_name(PAUSE, name),
                 mp::PAUSE_HINT,
                 why,
             )

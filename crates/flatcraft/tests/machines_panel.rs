@@ -1386,10 +1386,10 @@ fn turning_developer_off_keeps_a_queued_test_job_in_the_jobs_list() {
     }
     h.run_plan();
     // Both jobs are not finished: they stay listed, so they can be
-    // stopped or cancelled.
-    let name = job(&s, queued).name;
+    // stopped or cancelled. A design without a file: the rows say its
+    // tab's name.
     assert_eq!(
-        h.query_all_by_label(&name).count(),
+        h.query_all_by_label("Untitled 1").count(),
         2,
         "the running and the queued job"
     );

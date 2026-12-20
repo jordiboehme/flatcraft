@@ -849,16 +849,7 @@ impl super::FlatCraftApp {
     /// the session lock.
     fn tab_name(&self, runner: &JobRunner, id: JobId, c: &Check) -> Option<String> {
         let job = runner.frozen(id)?;
-        if job.path.is_some() {
-            return None;
-        }
-        let rest = c.job.strip_prefix(flatcraft_engine::job::DEFAULT_NAME)?;
-        if !(rest.is_empty() || rest == "-selection") {
-            return None;
-        }
-        let doc = job.at_click?.doc_id;
-        super::lock(&self.session).doc_index(doc).ok()?;
-        Some(format!("{}{rest}", self.doc_name(doc)))
+        self.tab_name_of(&job, &c.job)
     }
 
     /// Fills `recall` of `check`: on a Start or AfterFailure check every

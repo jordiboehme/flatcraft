@@ -46,6 +46,9 @@ fn job(s: &SharedSession, id: JobId) -> JobView {
 
 /// The test machine "Workbench test", with the developer switch on and
 /// the document on its preset.
+/// The tab of the unsaved design these tests send.
+const UNSAVED_TAB: &str = "Untitled 1";
+
 fn test_machine(s: &SharedSession) -> MachineId {
     let mut g = s.lock().unwrap();
     g.prefs.developer = true;
@@ -398,13 +401,14 @@ fn the_list_shows_queue_rows_above_history() {
     );
     h.run_plan();
     open_from_panel(&mut h);
-    let name = job(&s, running).name;
     assert_eq!(
         job(&s, queued).name,
-        name,
+        job(&s, running).name,
         "both jobs carry the document's name"
     );
-    let rows = in_window(&h, None, &name);
+    // A design without a file: the rows say its tab's name.
+    let name = UNSAVED_TAB;
+    let rows = in_window(&h, None, name);
     assert_eq!(rows.len(), 2, "the running and the queued job");
     let history = top_of(&h, "Old birthday card");
     assert!(
@@ -433,7 +437,7 @@ fn the_list_shows_queue_rows_above_history() {
     h.run_plan();
     assert_eq!(job(&s, queued).state, JobState::Cancelled);
     assert!(job(&s, running).state.is_active());
-    assert_eq!(in_window(&h, None, &name).len(), 1);
+    assert_eq!(in_window(&h, None, name).len(), 1);
     runner(&s).stop(running);
 }
 
@@ -477,7 +481,8 @@ fn filters_narrow_the_rows() {
     );
     h.run_plan();
     open_from_panel(&mut h);
-    let name = job(&s, running).name;
+    // A design without a file: the rows say its tab's name.
+    let name = UNSAVED_TAB.to_string();
     let all = [
         "Done sticker",
         "Failed sticker",
@@ -883,6 +888,7 @@ fn stop_in_a_row_asks_over_the_list() {
     open_from_panel(&mut h);
     in_window(&h, Some(Role::Button), panel::STOP)[0].click();
     h.run_plan();
+    // The question still names the job as the runner has it.
     let name = job(&s, running).name;
     h.get_by_label(&panel::stop_title(&name));
     // Escape answers the question with Keep going; the list stays.
@@ -1363,7 +1369,8 @@ fn clear_hides_finished_jobs_of_this_session_only() {
     app_mut(&mut h).ui.outcome_next.clear();
     h.run_plan();
     open_from_panel(&mut h);
-    let name = job(&s, running).name;
+    // A design without a file: the rows say its tab's name.
+    let name = UNSAVED_TAB.to_string();
     assert_eq!(
         in_window(&h, None, &name).len(),
         3,
@@ -1683,7 +1690,7 @@ fn running_jobs_always_show() {
     app_mut(&mut h).ui.jobs_list.show();
     h.run_plan();
     assert_eq!(app(&h).ui.jobs.count(), 2, "the running job and one more");
-    assert!(shown(&h, &job(&s, running).name));
+    assert!(shown(&h, UNSAVED_TAB));
     assert!(shown(&h, "Old job 0"));
     runner(&s).stop(running);
 }

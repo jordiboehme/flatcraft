@@ -866,3 +866,55 @@ fn the_rail_marks_a_waiting_job_amber_and_a_cutting_one_magenta() {
         "Open the Jobs panel. 2 jobs · A job is cutting"
     );
 }
+
+#[test]
+fn an_unsaved_designs_job_is_named_after_its_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": RECT_SVG, "name": "rect" }),
+    );
+    test_machine(&s);
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
+    send_to(&mut h, "Workbench test");
+    step_until(&mut h, "the start check", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    past_quiet(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .click();
+    h.run_plan();
+    to_jobs(&mut h);
+    // The tab, the start check and the row say the same name.
+    row(&h, "Untitled 1");
+    h.get_by_role_and_label(Role::Button, &panel::action_name(panel::STOP, "Untitled 1"));
+    assert!(
+        h.query_all_by_label_contains(flatcraft_engine::job::DEFAULT_NAME)
+            .next()
+            .is_none(),
+        "the engine's name never shows"
+    );
+}
+
+#[test]
+fn an_unsaved_design_without_its_tab_reads_as_unsaved() {
+    let mut e = log_entry("e-9");
+    e.document = flatcraft_engine::job::DEFAULT_NAME.into();
+    let mut sel = log_entry("e-10");
+    sel.document = format!("{}-selection", flatcraft_engine::job::DEFAULT_NAME);
+    let dir = tempfile::tempdir().unwrap();
+    cutlog::append(dir.path(), &e).unwrap();
+    cutlog::append(dir.path(), &sel).unwrap();
+    let s = session(&dir);
+    let mut h = harness_with(&dir, s, |a| a);
+    to_jobs(&mut h);
+    row(&h, "Unsaved design");
+    row(&h, "Unsaved design (selection)");
+    assert!(
+        h.query_all_by_label_contains(flatcraft_engine::job::DEFAULT_NAME)
+            .next()
+            .is_none()
+    );
+}
