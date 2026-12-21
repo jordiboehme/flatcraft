@@ -783,7 +783,7 @@ proptest! {
         step in crowd(12),
         other in proptest::option::of(crowd(4)),
         d in prop_oneof![Just(0.45), 0.1f64..1.0],
-        units in prop_oneof![Just(20.0), Just(40.0)],
+        units in prop_oneof![Just(10.0), Just(20.0), Just(40.0)],
         wrong in proptest::collection::vec(-179.0f64..179.0, 4),
     ) {
         let settings = PipelineSettings {
@@ -837,7 +837,7 @@ proptest! {
         }
         // Every spot that would have been better, with a hair more room
         // than the search asks for.
-        let enough = ALIGN_CLEAR_MM + d + 0.05 + 0.02;
+        let enough = ALIGN_CLEAR_MM + d + 0.05f64.max(0.5f64.hypot(0.5) / units) + 0.02;
         for ring in 2..=20 {
             for k in 0..16 {
                 let round = Vec2::from_angle(std::f64::consts::TAU * f64::from(k) / 16.0);

@@ -1039,7 +1039,8 @@ impl KeptMaterial {
 
     /// The same rings with other keep modes: `f` gets each object's id and
     /// mode and gives its new mode. The keep picker previews a mode with it
-    /// before anything changes.
+    /// before anything changes. [`Self::keeps_sheet_without_shape`] stays as
+    /// it was: it is about objects without rings, which `f` never sees.
     pub fn with_modes_of(&self, f: impl Fn(ObjectId, KeepMode) -> KeepMode) -> Self {
         let mut out = self.clone();
         for (o, mode) in out.modes.iter_mut().enumerate() {

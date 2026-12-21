@@ -17,8 +17,9 @@ use kurbo::{Point, Rect, Vec2};
 
 use crate::containment::KeptMaterial;
 use crate::grid::{CELL_MM, SegmentGrid};
-use crate::knife::{self, Compensation};
+use crate::knife::{self, Compensation, HostSettings};
 use crate::plan::{ASSUMED_START_HEADING, AlignmentStroke, CutPlan, PipelineSettings, Toolpath};
+use crate::quantize::DeviceGrid;
 use crate::weed;
 
 /// How long the cut is, mm. \[A\] After 4 mm a blade that pointed 170
@@ -56,7 +57,8 @@ const MAX_TURN_DEG: f64 = 135.0;
 const CHECK_STEP_MM: f64 = 0.25;
 
 /// The most work a search may take, counted in cells and segments looked
-/// at. A crowded sheet that needs more gets no cut.
+/// at. When it is used up, the best spot found by then counts, and a
+/// crowded sheet without one gets no cut.
 const MAX_WORK: u64 = 2_000_000;
 
 /// A coordinate farther out than this, or one that is no number, is broken
@@ -101,8 +103,9 @@ impl From<&CutPlan> for OtherStep {
 ///
 /// `paths` is the whole step in cut order and `kept` what it keeps,
 /// `others` the other steps on the same sheet. `area` is the cutting area,
-/// `d` the blade offset, and `heading` the direction the blade is assumed
-/// to point to.
+/// `host` says how far the blade is off its holder and which device units
+/// the cut is rounded to, and `heading` is the direction the blade is
+/// assumed to point to.
 ///
 /// The cut ends on a ring round that start and goes in the direction of
 /// the first path, or 45 or 90 degrees to a side of it, where that is
@@ -113,10 +116,18 @@ pub fn place(
     kept: &KeptMaterial,
     others: &[OtherStep],
     area: Rect,
-    d: f64,
+    host: &HostSettings,
     heading: Vec2,
 ) -> Option<AlignmentStroke> {
-    search(paths, kept, others, area, d, heading, &mut Work::default())
+    search(
+        paths,
+        kept,
+        others,
+        area,
+        host,
+        heading,
+        &mut Work::default(),
+    )
 }
 
 /// The alignment stroke of a plan of `paths` with the settings `s`, and
@@ -129,8 +140,8 @@ pub(crate) fn stroke_for(
     if s.alignment_stroke.is_some() {
         return (s.alignment_stroke, Alignment::Cut);
     }
-    let d = match s.compensation {
-        Compensation::Host(h) if s.align && h.offset_mm > 0.0 => h.offset_mm,
+    let host = match &s.compensation {
+        Compensation::Host(h) if s.align && h.offset_mm > 0.0 => h,
         _ => return (None, Alignment::NotAsked),
     };
     match place(
@@ -138,7 +149,7 @@ pub(crate) fn stroke_for(
         kept,
         &s.other_steps,
         s.cutting_area,
-        d,
+        host,
         s.start_heading,
     ) {
         Some(stroke) => (Some(stroke), Alignment::Cut),
@@ -164,7 +175,7 @@ fn search(
     kept: &KeptMaterial,
     others: &[OtherStep],
     area: Rect,
-    d: f64,
+    host: &HostSettings,
     heading: Vec2,
     work: &mut Work,
 ) -> Option<AlignmentStroke> {
@@ -184,9 +195,14 @@ fn search(
         return None;
     }
 
-    // The holder goes along the cut and the tip is up to `d` away from it,
+    // The holder goes along the cut and the tip is up to the blade offset away,
     // on any side: nobody knows yet where the blade points.
-    let clear = ALIGN_CLEAR_MM + d + weed::HOST_EDGE_ROUNDING_MM;
+    let clear = ALIGN_CLEAR_MM + host.offset_mm + rounding_mm(host.device_grid.as_ref());
+    // In one step: `Rect::inset` turns an inverted rectangle round again.
+    let inside = area.inset(-clear);
+    if area.width().min(area.height()) <= 2.0 * clear {
+        return None;
+    }
     // Half a step from a check, a line `clear` away is this far from it.
     let near = clear.hypot(CHECK_STEP_MM / 2.0);
     let reach = ALIGN_REACH_MM + ALIGN_MM + near;
@@ -209,14 +225,14 @@ fn search(
     }
 
     let spot = Spot {
-        inside: weed::clamp_area(area, Some(d)).inset(-ALIGN_CLEAR_MM),
+        inside,
         lines,
         near,
         kept,
     };
     let mut best: Option<(f64, AlignmentStroke)> = None;
     let beaten = |best: &Option<(f64, _)>, cost: f64| best.as_ref().is_some_and(|b| b.0 <= cost);
-    for ring in (FIRST_RING_MM..).map(f64::from) {
+    'search: for ring in (FIRST_RING_MM..).map(f64::from) {
         if ring > ALIGN_REACH_MM || beaten(&best, ring) {
             break;
         }
@@ -230,7 +246,12 @@ fn search(
                     continue;
                 }
                 let from = end - ALIGN_MM * direction;
-                if spot.is_free(from, end, work)? {
+                let Some(free) = spot.is_free(from, end, work) else {
+                    // What was found so far is checked, only maybe not the
+                    // nearest.
+                    break 'search;
+                };
+                if free {
                     let stroke = AlignmentStroke {
                         start: from,
                         direction,
@@ -242,6 +263,14 @@ fn search(
         }
     }
     best.map(|(_, stroke)| stroke)
+}
+
+/// How far rounding to the device units can move the cut, mm: half a unit
+/// both ways, at least [`weed::HOST_EDGE_ROUNDING_MM`], which also stands
+/// for a grid that is not known.
+fn rounding_mm(grid: Option<&DeviceGrid>) -> f64 {
+    let half_unit = |g: &DeviceGrid| (0.5 / g.scale.x).hypot(0.5 / g.scale.y) / g.units_per_mm;
+    grid.map_or(0.0, half_unit).max(weed::HOST_EDGE_ROUNDING_MM)
 }
 
 /// What a free spot has to keep clear of.
@@ -318,10 +347,8 @@ fn clip(a: Point, b: Point, r: Rect) -> Option<(Point, Point)> {
 mod tests {
     use super::*;
     use crate::containment::KeepMode;
-    use crate::knife::HostSettings;
     use crate::model::drag;
     use crate::plan::{PathRef, PlacedPath, ToolpathKind, plan, plan_with_regions};
-    use crate::quantize::DeviceGrid;
     use flatcraft_core::document::ObjectId;
     use kurbo::BezPath;
 
@@ -362,15 +389,19 @@ mod tests {
         rect(object, Rect::new(x, y, x + size, y + size))
     }
 
+    /// Host compensation rounded to `units` per mm.
+    fn host(units: f64) -> HostSettings {
+        HostSettings {
+            device_grid: Some(DeviceGrid::new(units, Point::ZERO)),
+            ..HostSettings::new(D, 0.0)
+        }
+    }
+
     /// Host compensation rounded to the Cameo 2, with the alignment cut
     /// asked for.
     fn settings() -> PipelineSettings {
-        let host = HostSettings {
-            device_grid: Some(DeviceGrid::new(20.0, Point::ZERO)),
-            ..HostSettings::new(D, 0.0)
-        };
         PipelineSettings {
-            compensation: Compensation::Host(host),
+            compensation: Compensation::Host(host(20.0)),
             align: true,
             ..PipelineSettings::with_defaults(area(), Point::ZERO)
         }
@@ -520,8 +551,15 @@ mod tests {
             },
         )];
         let kept = KeptMaterial::from_toolpaths(&paths, |_| KeepMode::Pieces, area());
-        let stroke = place(&paths, &kept, &[], area(), D, ASSUMED_START_HEADING)
-            .expect("the strip has room");
+        let stroke = place(
+            &paths,
+            &kept,
+            &[],
+            area(),
+            &host(20.0),
+            ASSUMED_START_HEADING,
+        )
+        .expect("the strip has room");
         let cut = (stroke.start, stroke.start + ALIGN_MM * stroke.direction);
         assert!((angle_deg(stroke.direction, Vec2::new(1.0, 0.0)) - 90.0).abs() < 1e-9);
         assert!(within(cut, area(), ALIGN_CLEAR_MM + D), "{cut:?}");
@@ -563,7 +601,7 @@ mod tests {
                 },
             );
             let kept = KeptMaterial::from_toolpaths(&[], |_| KeepMode::Pieces, area());
-            let stroke = place(&[t], &kept, &[], area(), D, ASSUMED_START_HEADING)
+            let stroke = place(&[t], &kept, &[], area(), &host(20.0), ASSUMED_START_HEADING)
                 .expect("a free sheet has room");
             assert!(
                 (angle_deg(stroke.direction, dir) - turn).abs() < 1e-6,
@@ -698,15 +736,50 @@ mod tests {
     fn the_room_counts_the_blade_and_the_device_units() {
         let from = p(100.0, 100.0);
         let design = [path(1, &[from, p(120.0, 100.0)], false)];
-        let free = cut_of(&planned(&design, &settings())).expect("a free sheet has room");
-        // The free spot is planned here, below the first path.
-        let y = 100.0 + 2.0 * (TAU / 16.0 * 3.0).sin();
-        assert!((free.0.y - y).abs() < 0.05, "{free:?}");
-        let need = ALIGN_CLEAR_MM + D + weed::HOST_EDGE_ROUNDING_MM;
-        for (gap, same) in [(need - 0.01, false), (need + 0.01, true)] {
-            let line = [p(80.0, y + gap), p(130.0, y + gap)];
-            let [_, with] = beside(&design, &[path(2, &line, false)], true);
-            assert_eq!(with == Some(free), same, "{gap}: {with:?}");
+        // Half a unit both ways is 0.035 mm on the Cameo 2 and 0.071 mm on
+        // a plotter with 10 units per mm.
+        for (units, rounding) in [(20.0, weed::HOST_EDGE_ROUNDING_MM), (10.0, 0.0708)] {
+            let s = PipelineSettings {
+                compensation: Compensation::Host(host(units)),
+                ..settings()
+            };
+            let free = cut_of(&planned(&design, &s)).expect("a free sheet has room");
+            // The free spot is planned here, below the first path.
+            let y = 100.0 + 2.0 * (TAU / 16.0 * 3.0).sin();
+            assert!((free.0.y - y).abs() < 0.051, "{free:?}");
+            let need = ALIGN_CLEAR_MM + D + rounding;
+            for (gap, same) in [(need - 0.01, false), (need + 0.01, true)] {
+                let line = path(2, &[p(80.0, y + gap), p(130.0, y + gap)], false);
+                let tip = PipelineSettings::with_defaults(area(), Point::ZERO);
+                let s = PipelineSettings {
+                    other_steps: [OtherStep::from(&planned(&[line], &tip))].into(),
+                    ..s.clone()
+                };
+                let with = cut_of(&planned(&design, &s));
+                assert_eq!(with == Some(free), same, "{units}, {gap}: {with:?}");
+            }
+        }
+    }
+
+    /// A strip narrower than the room on both sides has none, however
+    /// narrow it is.
+    #[test]
+    fn a_strip_too_narrow_for_the_blade_has_no_room() {
+        let source = PathRef {
+            object: ObjectId(1),
+            path_index: 0,
+        };
+        for width in [0.5, 1.0, 1.5, 4.0, 6.0] {
+            for upright in [true, false] {
+                let turn = |x: f64, y: f64| if upright { p(x, y) } else { p(y, x) };
+                let strip = Rect::from_points(p(0.0, 0.0), turn(width, 200.0));
+                let line = vec![turn(width / 2.0, 100.0), turn(width / 2.0, 120.0)];
+                let paths = [Toolpath::new(line, false, source)];
+                let kept = KeptMaterial::from_toolpaths(&paths, |_| KeepMode::Pieces, strip);
+                let host = HostSettings::new(2.0, 0.0);
+                let found = place(&paths, &kept, &[], strip, &host, ASSUMED_START_HEADING);
+                assert_eq!(found, None, "{width} mm, upright {upright}");
+            }
         }
     }
 
@@ -750,8 +823,15 @@ mod tests {
             _ => KeepMode::Pieces,
         };
         let kept = KeptMaterial::from_toolpaths(&paths, mode, area());
-        let stroke = place(&paths, &kept, &[], area(), D, ASSUMED_START_HEADING)
-            .expect("the shape has room");
+        let stroke = place(
+            &paths,
+            &kept,
+            &[],
+            area(),
+            &host(20.0),
+            ASSUMED_START_HEADING,
+        )
+        .expect("the shape has room");
         let cut = (stroke.start, stroke.start + ALIGN_MM * stroke.direction);
         assert!(within(cut, shape, ALIGN_CLEAR_MM + D), "{cut:?}");
         assert!(off(cut, slit, ALIGN_CLEAR_MM + D), "{cut:?}");
@@ -777,7 +857,7 @@ mod tests {
         let kept = KeptMaterial::from_toolpaths(paths, |_| KeepMode::Pieces, area());
         let mut work = Work::default();
         let heading = ASSUMED_START_HEADING;
-        let found = search(paths, &kept, &[], area(), D, heading, &mut work);
+        let found = search(paths, &kept, &[], area(), &host(20.0), heading, &mut work);
         (found, work.0)
     }
 
@@ -794,6 +874,47 @@ mod tests {
             // One request more than the bound allows ends the search.
             assert!((MAX_WORK..MAX_WORK + 1000).contains(&work), "{n}: {work}");
         }
+    }
+
+    /// A spot that was found and checked stays, when the work runs out
+    /// while the search looks for a better one.
+    #[test]
+    fn a_spot_found_before_the_work_runs_out_is_kept() {
+        // The second line blocks the straight cut on its side of the path,
+        // so a turned one is found first and the best one later, on the
+        // other side.
+        let mut paths = pile(1);
+        paths[1].points = vec![p(98.0, 100.5), p(98.0, 104.0)];
+        let paths = &paths[..];
+        let lines = [
+            Rect::new(100.0, 100.0, 120.0, 100.0),
+            Rect::new(98.0, 100.5, 98.0, 104.0),
+        ];
+        let kept = KeptMaterial::from_toolpaths(paths, |_| KeepMode::Pieces, area());
+        let with = |left: u64| {
+            let mut work = Work(MAX_WORK - left);
+            let heading = ASSUMED_START_HEADING;
+            search(paths, &kept, &[], area(), &host(20.0), heading, &mut work)
+        };
+        let (best, all) = searched(paths);
+        let mut found = Vec::new();
+        for left in 0..=all {
+            let stroke = with(left);
+            if let Some(s) = stroke {
+                let cut = (s.start, s.start + ALIGN_MM * s.direction);
+                for line in lines {
+                    assert!(off(cut, line, ALIGN_CLEAR_MM + D), "{left}: {cut:?}");
+                }
+            }
+            if found.last() != Some(&stroke) {
+                found.push(stroke);
+            }
+        }
+        // Nothing, then a first spot, then the best one.
+        assert_eq!(found.first(), Some(&None));
+        assert_eq!(found.last(), Some(&best));
+        assert!(found.len() > 2, "{found:?}");
+        assert!(found[1..].iter().all(Option::is_some), "{found:?}");
     }
 
     /// A sheet full of small stencil shapes: every spot between them is
@@ -821,7 +942,15 @@ mod tests {
             let kept = KeptMaterial::from_toolpaths(&paths, |_| mode, area());
             let mut work = Work::default();
             let heading = ASSUMED_START_HEADING;
-            let found = search(&paths, &kept, &[], area(), 0.2, heading, &mut work);
+            let found = search(
+                &paths,
+                &kept,
+                &[],
+                area(),
+                &HostSettings::new(0.2, 0.0),
+                heading,
+                &mut work,
+            );
             assert_eq!(found.is_some(), room, "{mode:?}");
             assert!(work.0 < MAX_WORK, "{mode:?}: {}", work.0);
         }
@@ -855,7 +984,7 @@ mod tests {
             let kept = kept.with_modes_of(|_, _| KeepMode::Stencil);
             let mut work = Work::default();
             let heading = ASSUMED_START_HEADING;
-            let found = search(&paths, &kept, &[], area(), D, heading, &mut work);
+            let found = search(&paths, &kept, &[], area(), &host(20.0), heading, &mut work);
             assert_eq!(found, None);
             work.0
         };
@@ -880,7 +1009,14 @@ mod tests {
         };
         let find = |paths: &[Toolpath], others: &[OtherStep]| {
             let kept = KeptMaterial::from_toolpaths(&[], |_| KeepMode::Pieces, area());
-            place(paths, &kept, others, area(), D, ASSUMED_START_HEADING)
+            place(
+                paths,
+                &kept,
+                others,
+                area(),
+                &host(20.0),
+                ASSUMED_START_HEADING,
+            )
         };
         assert!(find(&[good()], &[]).is_some());
         assert_eq!(find(&[], &[]), None);
